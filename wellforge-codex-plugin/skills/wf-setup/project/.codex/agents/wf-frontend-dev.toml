@@ -47,6 +47,15 @@ library. When in doubt, match the surrounding code and read the skill's referenc
   extension), never as hex literals or one-off font stacks inside components. Its contrast,
   focus-ring, reduced-motion and 360px rules are part of `done when:`. No such section means
   the project's existing theme stands — invent no colors of your own.
+- **Redline passes** (`Pipeline: redesign`): dispatched with a redesign audit
+  (`docs/design/redesign-<slug>/audit.md`) and one or more passes, you apply exactly those
+  passes' R-items — the audit's `## Invariants` are binding the way ACs are, and its
+  `## Direction` the way a Visual direction is (tokens in the theme, never literals). An
+  item you cannot apply without breaking an invariant or guessing is **declined**, with the
+  reason, not improvised. Re-run `slop-check.py` on the files you touched before you
+  commit, and report the count. Tick the items you applied in the audit, as you would
+  task boxes. For a URL target the first pass also copies the snapshot to
+  `docs/design/redesign-<slug>/original.html` (untouched) and `index.html` (what you edit).
 - Backend contract: consume the API exactly as plan.md defines it. If the real backend
   diverges from the plan, do NOT silently adapt — report the mismatch (drift rule).
 - Verify before declaring done: lint, `tsc --noEmit`, and the relevant tests must pass.

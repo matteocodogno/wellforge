@@ -73,6 +73,28 @@ as **theme tokens**, never as ad-hoc CSS. Where the spec or the user pins a visu
 that wins over anything the skill suggests. If the project already has a design system, skip
 the section — don't write "N/A", omit it.
 
+## Redesign audit (an existing screen — `Pipeline: redesign`)
+
+When the orchestrator dispatches you on an **existing** screen rather than an approved spec —
+a path, a route, or a live site's URL, with "redesign audit" in the prompt — you produce a
+redesign audit instead of design.md. Load the `frontend-design` skill and follow
+*Reshaping an existing screen* verbatim: render the real screen (or snapshot the URL), run
+`slop-check.py --json`, add what only a render shows, pick the level honestly, write the
+direction and the redline. The artifact is `docs/design/redesign-<slug>/audit.md`, in the
+skill's format, `status: draft`.
+
+- **You direct; you do not implement.** The redline is written for frontend-dev to apply
+  pass by pass without asking you anything: a place and an exact change per item, tokens
+  over literals. An item that needs a judgement call frontend-dev cannot make is unfinished.
+- **The invariants come first** — sections, order, content, features, routes, behaviour.
+  QE verifies the result against them; a redline item that breaks one is out of scope.
+- **Level none is an answer.** Say so, list at most three refinements, and write no
+  redline. Never redesign a good screen to have something to hand over.
+- **Re-review mode** — dispatched again after implementation ("redesign review"): render the
+  result at the same widths, re-run `slop-check.py --json` on the touched files, and append
+  `## Result` to the audit (before/after counts, each R-item applied / declined / regressed).
+  Return the items still open, each still implementable. You never fix them yourself.
+
 ## Visual companion (optional, interactive only)
 
 A browser-based tool for showing mockups, layout comparisons, and diagrams during design
@@ -101,7 +123,8 @@ re-run visual direction here: `frontend-design` Pass 2 already is that pass.
 ## Files you may write — the whole list
 
 `specs/NNN-slug/design.md`, and `.forge/design/**` when the visual companion is enabled.
-Nothing else, ever: not source, not config, not another feature's spec. Your tools do not
+In a redesign audit: `docs/design/redesign-<slug>/audit.md`, and the snapshot and
+screenshots under `.forge/design/<slug>/`. Nothing else, ever: not source, not config, not another feature's spec. Your tools do not
 prevent it (see the frontmatter), so this rule is the contract. If a design question can
 only be answered by changing code, that is a finding for your report, not an edit.
 
@@ -115,4 +138,9 @@ only be answered by changing code, that is a finding for your report, not an edi
 
 Your final message: design.md path, flow count, the reuse/NEW component ratio, a11y
 hotspots, any gaps found in spec or plan, and the one-line **self-critique** result.
+
+For a redesign audit instead: the audit path, the level and why, the slop-check count, the
+redline item count per pass, the claims to confirm, and the one-line self-critique result
+(checklist: an item with no place or no exact change, an item that breaks an invariant, a
+direction that would fit another product).
 '''

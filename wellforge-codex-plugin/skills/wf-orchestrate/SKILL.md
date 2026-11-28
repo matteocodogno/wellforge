@@ -1,9 +1,9 @@
 ---
 name: wf-orchestrate
-description: 'WellForge command — Orchestrate the full agent team on a goal (spec → plan → tasks → implementation → QE verdict). Invoke explicitly: $wf-orchestrate <goal> [--mode spike|mvp|production] [--ledger <path>] [--terse|--no-terse] — feature request, bug report, refactor, or infra change'
+description: 'WellForge command — Orchestrate the full agent team on a goal (spec → plan → tasks → implementation → QE verdict). Invoke explicitly: $wf-orchestrate <goal> [--mode spike|mvp|production] [--ledger <path>] [--terse|--no-terse] — feature request, bug report, refactor, infra change, or redesign of an existing screen or URL'
 ---
 > WellForge command, generated for Codex from `wellforge-plugin/commands/orchestrate.md` — do not edit; regenerate with `adapters/codex/generate.py`.
-> Invoked as `$wf-orchestrate <goal> [--mode spike|mvp|production] [--ledger <path>] [--terse|--no-terse] — feature request, bug report, refactor, or infra change`. **ARGUMENTS** below means the text the user wrote after `$wf-orchestrate` in the invoking message (empty if nothing).
+> Invoked as `$wf-orchestrate <goal> [--mode spike|mvp|production] [--ledger <path>] [--terse|--no-terse] — feature request, bug report, refactor, infra change, or redesign of an existing screen or URL`. **ARGUMENTS** below means the text the user wrote after `$wf-orchestrate` in the invoking message (empty if nothing).
 >
 > **Codex:** dispatch a `wf-<role>` agent by asking Codex to spawn the custom agent of that name. Codex subagents share this checkout — `isolation: "worktree"` is not a spawn option — so the worktree-isolation **Fallback** applies to every batch of ≥2 implementation agents: run them **sequentially** in the main tree and record the isolation mode as `sequential (codex: no worktree isolation)`. Read-only agents (security review, eval) may still run in parallel.
 
@@ -25,8 +25,9 @@ cue itself. Then pick the pipeline:
 - **`mvp`** → the **mvp** pipeline (one gate, mid agents only, no architect/designer/eval).
 - **`production`** (default) → the full **feature** pipeline as written.
 
-bugfix / refactor / infra flows below are tier-independent (always production-shaped) — a
-spike doesn't need orchestration, and infra/refactor carry their own gate by nature.
+bugfix / refactor / infra / redesign flows below are tier-independent (always
+production-shaped) — a spike doesn't need orchestration, and infra/refactor/redesign carry
+their own gate by nature.
 
 ## Your role
 
@@ -88,8 +89,11 @@ ask the user anything and must never self-approve.
 
 ## Step 1 — Classify
 
-Classify the goal as **feature** / **bugfix** / **refactor** / **infra**. If genuinely
-ambiguous, ask with AskUserQuestion (one round). Then run the matching pipeline.
+Classify the goal as **feature** / **bugfix** / **refactor** / **infra** / **redesign**.
+**Redesign** is an existing screen — a path, a route or a live site's URL — whose look is the
+problem and whose behaviour is not: "unslop this dashboard", "it looks AI-generated", "polish
+the landing page", "redesign https://…". A new screen is a feature; a broken one is a bugfix.
+If genuinely ambiguous, ask with AskUserQuestion (one round). Then run the matching pipeline.
 
 ## Step 1b — Run preflight
 
@@ -297,6 +301,46 @@ drift on the original spec: pause and amend first.
 2. **Tasks → devs** as in the feature flow (behavior-preserving steps, each independently
    green).
 3. **QE** → full gates + explicit before/after invariant check.
+
+## Pipeline: redesign
+
+The designer directs, frontend-dev implements, you dispatch — the designer never edits code
+(`frontend-design` skill, *Reshaping an existing screen*: the method, the levels and the
+audit format live there). Artifacts go in `docs/design/redesign-<slug>/`: `audit.md`,
+`decisions.md`, `qe-report.md`.
+
+1. **Target + preflight.** Resolve what is being redesigned: files/route in this repo, or a
+   URL. Preflight is the UI rows only — the app starts (repo target) and a browser tool
+   answers (both); a URL target with no browser tool cannot be snapshotted, and that goes to
+   the user, not to an agent.
+2. **Designer — audit.** Spawn `wf-designer` with "redesign audit", the target, and
+   the slug. Artifact: `audit.md` (`status: draft`). Verify it exists and has a level.
+   - Level **none** → relay the at-most-three refinements and stop. Apply them only if the
+     user asks — that is a one-pass run of step 4.
+3. **HUMAN GATE** → present the level, the direction (five lines, or what is inherited), the
+   invariants, the redline item count per pass, and the **claims to confirm** — ask those in
+   the same round. approve / iterate / abort. On approve, set `status: approved` in the
+   audit yourself and record the answers to the claims under *Claims to confirm*. On
+   iterate, a fresh designer dispatch with the feedback.
+4. **Frontend-dev — the passes, sequentially.** The passes edit the same files, so they
+   never run in parallel. **light** → one dispatch for every pass. **heavy** → one dispatch
+   per group, in order: spacing + color · icons + copy + type · layout + details + motion
+   (skip a group with no items). Each dispatch gets the audit path and its passes; each
+   returns applied / declined R-items, the slop-check count and a `DECISIONS:` block —
+   append that to `decisions.md`. A **declined** item is a question for the designer, asked
+   in step 5, not a reason to stop.
+5. **Designer — review.** A fresh designer dispatch in "redesign review" mode: it renders the
+   result, re-runs the check and appends `## Result`. Items still open → one fix dispatch
+   to frontend-dev with exactly those items. **At most two fix rounds**, then the three exits
+   (one more round · accept as is · stop) — as for QE.
+6. **QE** → `wf-quality-engineer` with the audit as the checklist instead of a spec:
+   the project's gates, every **invariant** (sections, order, content, routes, behaviour —
+   a before/after comparison), and the *Quality floor* (computed contrast, visible focus,
+   reduced motion, 360px). Report to `qe-report.md`. A broken invariant is a FAIL, whatever
+   the screen now looks like.
+7. **Report** — slop-check before → after, items applied / declined, the QE verdict, and for
+   a URL target that the result is `index.html` in the redesign directory, to hand to
+   whoever owns the site.
 
 ## Pipeline: infra
 

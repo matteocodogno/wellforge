@@ -937,9 +937,20 @@ signs, each paired with its fix and grouped by the pass that fixes it.
   the in-session check and CI read the same file, with no mirror to keep in sync.
 - ☑ **The presets ship clean** — `ci.yml` runs the check `--strict` over `templates/`.
 - ☐ Wire `ui-slop.yml` into the generated `quality.yml` — needs a `gates-v*` tag first.
-- ☐ The redline loop: the designer audits a screen (code, or a live site from its URL) and
-  hands the findings to the orchestrator; frontend-dev applies them pass by pass; the check
-  re-runs. The designer still writes no code.
+- ☑ **The redline loop — `Pipeline: redesign`** in `/wellforge:orchestrate`. The designer
+  audits an existing screen (rendered in the app, or a live site snapshotted from its URL
+  with the browser tools), runs the check, picks a level (heavy / light / none), writes the
+  five-line direction and a redline grouped by pass, every item a place and an exact
+  change. One human gate (direction + claims to confirm). frontend-dev applies the passes
+  sequentially; a fresh designer re-reviews (max two fix rounds); QE checks the invariants
+  and the quality floor. The designer never edits code. Method in `frontend-design`
+  (*Reshaping an existing screen*); records in `docs/design/redesign-<slug>/`.
+  - A pipeline, not a command: the session-injection budget had 2 characters left, and a
+    goal like "unslop this dashboard" already reaches `/wellforge:orchestrate`.
+  - Not built: generated hero imagery (a *Suggestion* with its prompt, never a paid call)
+    and unslop's before/after story video.
+  - Not measured yet: no prompt eval covers the redesign classification or the audit's
+    shape. Wire one before relying on the routing.
 - Found on first run: `site/index.html` (wellforge.dev) carries 10 signs — gradient text, hue
   gradients, 800 weights, tracked uppercase. Not changed here.
 

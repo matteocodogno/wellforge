@@ -31,6 +31,7 @@ the documented exception.
 | A feature inside a project that already has a theme (every **adopted**/brownfield project, every scaffold past its first UI) | **The system wins** | Apply it well. No new palette, no new type pairing, no new radius scale. Reuse components, use existing tokens, add nothing to the token set. Read only the *Quality floor* and *CSS pitfalls* below, then go back to the designer's normal flow. |
 | A new **public-facing** area of an existing product (first landing page, marketing site, docs shell, a new product line) | **Extend, don't restart** | Inherit the existing type system and neutral scale. You get **one** new axis — usually an accent plus the signature element. State what you inherited and what you changed. |
 | A greenfield project's first UI, a standalone prototype, a demo or artifact whose whole job is impression | **Full direction** | The two-pass process below. |
+| An **existing** screen someone asked to fix because it looks generated — "unslop it", "polish this dashboard", "make it not look AI-made", or a live site given only by its URL | **Redline audit** | *Reshaping an existing screen* below: audit first, then decide how much to change. The audit's level, not taste, picks which of the three verdicts above the direction follows. |
 
 Ambiguous? **Ask** — same rule as discovering the component library: never resolve ambiguity
 by defaulting. And there is no path where distinctiveness beats a stated brief: **where the
@@ -123,6 +124,137 @@ Then, at implementation time:
   templates — it is scratch, not the record. If a rejected direction matters, it belongs in
   the `Risk:` line, not only in the scratch dir.
 
+## Reshaping an existing screen — the redline audit
+
+The two passes above design a surface that does not exist yet. A screen that exists, and
+reads as generated, needs the opposite order: **find what is wrong before deciding what it
+should be**. The work is a designer's redline review — one layer at a time across the whole
+screen — and its product is a document someone else implements: the designer audits and
+directs, the orchestrator dispatches, frontend-dev changes the code (`/wellforge:orchestrate`,
+*Pipeline: redesign*).
+
+The method — audit before direction, the three levels, the five-line direction, the pass
+order — is adapted from unslop by Damir Sokolovsky (https://github.com/heydamir/unslop,
+CC BY 4.0), reworked for a pipeline where the designer never edits code.
+
+**Fix the craft, keep the product.** The features, the content, the facts and the order of
+sections stay; every size, color, word and image becomes deliberate. That is the redesign's
+invariant, and it is written down before anything else.
+
+### 1. Look at the real screen
+
+- **In the repository:** find the files that render it, and render it — the Playwright
+  browser tools against the running app, at the widths the screen is used at. Judge what
+  people see, not only the code.
+- **A live site, URL only:** snapshot it. With the browser tools: navigate, scroll to the
+  bottom and back (lazy sections load), take a full-page screenshot, then capture
+  `document.documentElement.outerHTML` with a `<base href="<url>">` injected into `<head>`
+  so relative assets still resolve offline. Save both under `.forge/design/<slug>/`
+  (`original.html`, `original.png`) and render the saved copy once to compare. Scripted
+  backgrounds and canvas effects do not survive a snapshot — describe them in the audit from
+  the live page. A page too large to capture whole: capture the section in scope plus its
+  stylesheet links, and say so. The redesign is then a static page in code the user hands to
+  whoever owns the site; say that in the audit too.
+- **A screenshot only:** frontend-dev rebuilds it as one static HTML file first, and that is
+  the original.
+
+### 2. Audit — deterministic first, then your eyes
+
+Run `<plugin>/scripts/slop-check.py --json` over the screen's files (or the snapshot) — the
+mechanical tells, each with its fix (the *Quality floor* bullet below). Then add what a scanner
+cannot see, from the render: hierarchy that does not read, things off a shared column,
+sibling cards with different padding, a chart type that does not fit its data, every element
+highlighted so nothing leads, a headline that would fit another product. One line per sign,
+with where it lives.
+
+### 3. Decide how much to change — honestly
+
+| Level | When | Direction |
+|---|---|---|
+| **heavy** | signs across most passes (color, type, icons, copy) | full five-line direction below, then the redline over every pass |
+| **light** | mostly designed, a few signs left | **polish**: fix only what the audit found; inherit the existing brand, palette, type and layout. Bigger ideas go to *Suggestions*, not the redline |
+| **none** | nothing of substance | say so; at most three refinements with exact values, applied only if the user asks. Never change a good screen to make it different |
+
+`slop-check`'s `summary.level` is a starting point for this call, not the call.
+
+### 4. Direction — five lines, from the product
+
+Derived from what the screen says the product does and for whom, never from what is trending.
+
+- **Product** — what it does, for whom, one plain sentence.
+- **Character** — two or three concrete words (`calm, exact, a little warm`). *Clean, modern,
+  sleek, minimal, premium* are refused: they describe every template.
+- **World** — the place or material the product belongs to; it tints the neutrals and picks
+  the accent.
+- **Moments** — the one or two places that get rich color and detail (the main chart, a
+  rendered object, the product preview). Everything else is quiet chrome.
+- **Signature** — one small detail only this product would have, used consistently.
+
+A real brand (a logo, a color, a face that is not itself a tell) is kept and the direction is
+built around it. A violet-to-blue gradient and a sparkle are not a brand unless the user says
+they are. In a project with a design system the direction is expressed **in its tokens** —
+the system still wins on components; what changes is which tokens, how many, and where.
+
+### 5. The redline — passes in order, every item implementable
+
+Grouped by pass, in this order, because each changes how the next reads: **spacing → color →
+icons → copy → type → layout → details → motion**. Copy comes before type and layout because
+a headline's length decides its size and placement; motion comes last because it should fit a
+screen that already works without it.
+
+Every item names a place and an exact change — `R2.3 src/pages/Dashboard.tsx:41 — card
+surface: drop bg-gradient-to-br, use the raised-surface token (--surface-2)`. Not "improve
+the colors". An item frontend-dev cannot implement without asking is not finished. Tokens,
+not literals: a value that appears in more than one item belongs in the theme, and the item
+says which token.
+
+Out of the redline, by rule:
+- **Claims that cannot be checked** (`Loved by 10,000+ teams`, `10x faster`) — listed under
+  *Claims to confirm* for the user; the redline keeps them unchanged until answered.
+- **Generated imagery** — a hero scene or an object is a *Suggestion* with the prompt you
+  would use; no paid generation runs from this pipeline.
+- **Anything that changes what the product does** — a new section, a removed feature, a new
+  route. That is a feature with its own spec.
+
+### Where it lands
+
+`docs/design/redesign-<slug>/audit.md` — the durable record (`.forge/design/` is scratch):
+
+```markdown
+---
+target: <paths, or the URL>
+level: heavy | light | none
+status: draft          # the orchestrator records approved at the gate — never the designer
+date: YYYY-MM-DD
+---
+
+# Redesign audit: <screen>
+
+## Target
+<what was looked at, how it was rendered, widths; for a URL, the snapshot paths>
+
+## Invariants
+<what must not change: sections and their order, content and facts, features and routes,
+behaviour, the a11y floor — QE checks the result against this list>
+
+## Findings
+<by pass: one line per sign, where it lives, slop-check id when it came from the scanner>
+
+## Direction
+<heavy: the five lines · light: "inherited — <brand, palette, type kept>" · none: omitted>
+
+## Redline
+### 1. Spacing
+- [ ] R1.1 <file:line> — <change, exact value or token>
+### 2. Color
+…  (only the passes that have items)
+
+## Claims to confirm
+## Suggestions
+## Result
+<appended after implementation: slop-check before/after, items applied / declined and why>
+```
+
 ## Quality floor — checkable, not aspirational
 
 - **Contrast: compute it, don't eyeball it.** Every text/background pair the palette allows
@@ -154,7 +286,8 @@ Then, at implementation time:
 
 - No new UI library, no new CSS-in-JS runtime, no font that the project's CSP or build cannot
   actually deliver ([`react-ts-vite`](../react-ts-vite/SKILL.md) conventions still hold).
-- No rewriting existing screens because the new direction is nicer — that is a separate
-  feature with its own spec (the drift rule).
-- The designer still writes no code: this produces the `## Visual direction` section, and
-  frontend-dev implements it.
+- No rewriting existing screens because the new direction is nicer — not as a side effect
+  of another feature (the drift rule). Reshaping a screen is its own unit of work: a redline
+  audit with its own gate (*Pipeline: redesign*), never something a feature picks up on the way.
+- The designer still writes no code: this produces the `## Visual direction` section or the
+  redesign audit, and frontend-dev implements it.

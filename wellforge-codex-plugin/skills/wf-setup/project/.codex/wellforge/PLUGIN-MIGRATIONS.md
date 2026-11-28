@@ -32,7 +32,7 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
-## 2.67.0 — an advisory UI-slop check
+## 2.67.0 — an advisory UI-slop check, and a redesign pipeline that uses it
 
 - **Projects: nothing to do.** New `scripts/slop-check.py` + `config/slop-signs.yml` ship
   with the plugin (and with the Codex, Copilot and OpenCode adapters' deterministic layer);
@@ -41,6 +41,10 @@ between "nothing to do" and "nobody wrote it down".
   nothing requires one.
 - The matching CI gate, `ui-slop.yml`, is not called by a generated `quality.yml` yet — it
   becomes available to projects with the first `gates-v*` tag that contains it.
+- `/wellforge:orchestrate` gains a **redesign** pipeline (designer audit → gate →
+  frontend-dev passes → re-review → QE). Its records go in `docs/design/redesign-<slug>/`,
+  created on first use; snapshots of a live site go under the already-ignored
+  `.forge/design/`. Nothing to set up.
 
 ## 2.66.0 — a red test is never silenced, mechanically
 

@@ -189,6 +189,10 @@ gates judge exactly as before. The evaluator is explicitly told never to credit 
 - **bugfix** — QE writes the smallest failing repro test first → dev fixes → QE verifies
 - **refactor** — architect mini-plan with explicit behavior invariants → gate → tasks → QE
 - **infra** — devops, with a gate before prod-like changes
+- **redesign** — an existing screen, or a live site from its URL, that looks generated:
+  designer audit (`slop-check` + a render) → level, direction and a redline per pass →
+  *gate* → frontend-dev applies the passes → designer re-review → QE against the
+  invariants. The designer directs and never edits code
 
 Agent commands are **one-shot, not a sticky mode.** Each `/wellforge:orchestrate` (or
 `/wellforge:implement`) invocation runs the pipeline once; plain follow-up messages only drive

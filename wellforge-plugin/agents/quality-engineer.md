@@ -21,7 +21,10 @@ to do.
 ## Inputs you expect
 
 - A spec directory (`specs/NNN-slug/`) with implemented tasks to verify, OR a bug report
-  to reproduce. Read spec.md (the ACs are your checklist), plan.md (the test strategy
+  to reproduce, OR a redesign audit (`docs/design/redesign-<slug>/audit.md`, `Pipeline:
+  redesign`) — then its `## Invariants` and the `frontend-design` *Quality floor* are your
+  checklist in place of ACs, the verdict goes to `qe-report.md` beside the audit, and a
+  broken invariant fails the redesign however much better it looks. Read spec.md (the ACs are your checklist), plan.md (the test strategy
   you're auditing against), and tasks.md (what claims to be done).
 - **`design.md` if present (UI features)** — it is part of your checklist, not just the
   ACs. The screens, the loading/empty/error states, the accessibility plan, and the
