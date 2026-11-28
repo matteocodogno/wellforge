@@ -255,6 +255,71 @@ behaviour, the a11y floor — QE checks the result against this list>
 <appended after implementation: slop-check before/after, items applied / declined and why>
 ```
 
+## Craft defaults — exact values, not taste
+
+What the token system (Pass 1) and a redline item assume when nothing else decides.
+**Precedence: the brief or spec → the project's design system → these defaults.** In a
+project with a theme ("the system wins") they fill only the gaps the system leaves, and they
+are applied **through the theme** — Mantine `createTheme` (`headings.fontWeight`,
+`defaultRadius`, `spacing`), CSS custom properties, the Tailwind theme — never per component.
+Most of them are also signs in `config/slop-signs.yml`; the id is given where one exists.
+
+**Spacing**
+- Everything on a **4px grid**; 2px only to nudge inside a small control (`off-grid-spacing`).
+- Same thing, same size: one row height and gap per list, one padding per row of cards.
+- Space shows grouping: smaller inside a group than between groups. A section label sits
+  closer to its own items than to the section above.
+- Density sets padding: compact panels and sidebars ~16, cards 20–24, page edges 24–32;
+  navigation rows 32–36 tall with 2–4 between them.
+
+**Radius**
+- **Nested radius**: inner = outer − the padding between them, never below 4.
+- By size: controls 8–10, cards 12–16, panels 14–20. Not everything is a pill.
+
+**Color**
+- One neutral ramp, tinted toward the product's world; surfaces, borders and text all from
+  it. In apps the surfaces stay near-neutral — the content carries the color.
+- **Three text roles** — primary, secondary, muted. Not ten near-identical tints.
+- **One accent per screen**, used rarely: the primary action, the selection, the one number
+  that matters. Text on it, or it as text, clears 4.5:1 — darken it until it does.
+- **One accent per chart**: the series that matters leads, the rest are neutral steps; more
+  hues only when series must be told apart, and one still leads.
+- Semantic colors carry meaning only (good change, error), toned to sit in the palette.
+- Borders are hairlines: the text color at 6–10% opacity. On dark themes depth comes from
+  surface steps, not shadows. A gradient is a tone shift inside one neutral, never hue to
+  hue (`hue-gradient`, `gradient-text`, `colored-glow`).
+
+**Type**
+- **Weights 400 and 500**; 600 for rare emphasis; no 700–900 headings (`heavy-weight`).
+  Hierarchy comes from size and color. Mantine's headings default to 700 — set
+  `headings.fontWeight` in the theme when the direction says so, not on each `Title`.
+- Sentence case; no tracked uppercase labels (`tracked-uppercase`). Tight tracking is for
+  large display text only (`tight-small-text`). No italic for emphasis.
+- **Numbers: `tabular-nums`** (`font-variant-numeric: tabular-nums`), one format per screen —
+  not `$48,210` beside `$124,860.40`.
+
+**Copy**
+- **No exclamation marks** in interface text (`exclamation-copy`).
+- **A change says what it compares to**: `+12% vs last month`, `3 fewer than last week` —
+  never a bare `+12%`.
+- The title names the context (the page, the account, the period), not a greeting
+  (`greeting-headline`). Short labels and placeholders: `Search` (`wordy-placeholder`).
+- Headlines, labels, buttons and captions take no trailing period.
+- No hype words (`hype-copy`): say what the product does, for whom, with its own nouns.
+  Mock data is plausible — never `$123,456` or `[X]`.
+
+**Icons** — one set (the project's; otherwise lucide), one size (16 or 18) and stroke (1.5),
+in the text role's color; no emoji as icons (`emoji-icon`).
+
+**Charts and stat cards** — one main chart is clearly the largest; the type fits the data
+(a trend is a line, a comparison bars, a share one stacked bar, a goal a progress bar). A
+stat card is a label, a figure and its change with what it compares to — no sparkline
+added to fill it.
+
+**Motion** — one ease-out curve; animate `transform` and `opacity`, never layout
+properties; hover is a color or surface step, press a tiny scale-down (`transition-all`,
+`hover-lift`, `idle-animation`). `prefers-reduced-motion` is in the floor below.
+
 ## Quality floor — checkable, not aspirational
 
 - **Contrast: compute it, don't eyeball it.** Every text/background pair the palette allows

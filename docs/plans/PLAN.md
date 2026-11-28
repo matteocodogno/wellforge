@@ -957,6 +957,13 @@ signs, each paired with its fix and grouped by the pass that fixes it.
   forgets the dimension on a UI diff scores 1 on it, not N/A. `run-eval.py` adds the
   slop-check output to the materials. Weight 10, floor 2: the gate is advisory, so only a
   feature that ships the generated look wholesale fails on this dimension alone.
+- ☑ **Craft defaults in `frontend-design`** — exact values for spacing (4px grid, density),
+  nested radius, color (three text roles, one accent per screen and per chart, hairlines),
+  type (400/500, `tabular-nums`, sentence case), copy (no `!`, every change names its
+  comparison), icons, charts and motion, each cross-referenced to its slop-sign id.
+  Precedence is explicit: brief/spec → the project's design system → these defaults, applied
+  through the theme. Not mechanised where a regex would lie: `tabular-nums` and "a change
+  names its comparison" stay review items for the designer and the eval.
 - Found on first run: `site/index.html` (wellforge.dev) carries 10 signs — gradient text, hue
   gradients, 800 weights, tracked uppercase. Not changed here.
 
