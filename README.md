@@ -42,7 +42,7 @@ lifecycle that keeps your whole fleet upgradeable.
 
 - 🏗️ **Scaffold** from a versioned template — pick a stack, get a working monorepo.
 - 🤝 **A spec-driven agent team** — idea → spec → plan → design → tasks → code → QE → LM-judge eval.
-- ✅ **Quality gates as law** — coverage, lint, types, SAST, secret-scan; enforced in CI, not by vibes.
+- ✅ **Quality gates as law** — coverage, lint, types, SAST, secret-scan; enforced in CI, not by vibes. Plus an advisory check for UI that looks generated.
 - 🚀 **Rigor tiers** — `spike` a PoC in minutes, or run full `production` rigor. Your call, per feature.
 - 📦 **Release & lifecycle** — Conventional-Commit releases (release-it), `copier`-based upgrades, fleet view.
 - 🧩 **Brownfield-friendly** — adopt an existing repo incrementally, one layer at a time.
@@ -99,7 +99,7 @@ In a hurry? **`/wellforge:spike <idea>`** gets a working prototype in minutes.
 /wellforge:spike        fast lane — main-loop build from a brief, advisory gates (PoC in minutes)
 /wellforge:spec|plan|design|tasks   the spec-driven feature workflow (2 human gates)
 /wellforge:grill-me     one question at a time until an idea, spec or plan is decided  ·  --docs
-/wellforge:orchestrate  the full agent team on a goal   ·   --mode spike|mvp|production
+/wellforge:orchestrate  the full agent team on a goal: feature, bugfix, refactor, infra, redesign  ·  --mode spike|mvp|production
 /wellforge:implement    build a feature's tasks — parallel dev agents, QE-verified
 /wellforge:eval         LM-judge score against the central rubric (the gate into "done")
 /wellforge:done         close a feature — verifies the tier's done gate (tasks + QE + eval)
@@ -121,6 +121,14 @@ In a hurry? **`/wellforge:spike <idea>`** gets a working prototype in minutes.
 (`.claude/context/glossary.md` — one word per concept) and offers ADRs for the decisions it
 turns up. The dev agents implement **test-first**: one behavior per cycle, the test seen to
 fail before the code exists.
+
+A screen that looks AI-generated — in the repo, or a live site you only have the URL of —
+has its own pipeline: `/wellforge:orchestrate "unslop the billing dashboard"` (or
+`"redesign https://…"`). The designer audits it (an advisory `slop-check` plus a render),
+picks how much to change, and writes a redline per pass; you approve it once; frontend-dev
+applies it; QE checks that nothing the product *does* changed. The designer never edits
+code. The same check runs in CI as the advisory `ui-slop` gate and feeds the eval's
+`ui_craft` score.
 
 `--dry-run` on `upgrade`, `promote`, `adopt` and `release` shows the plan of record —
 files, commands, what's irreversible, and what it honestly cannot predict — and changes

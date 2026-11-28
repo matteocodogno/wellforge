@@ -5,18 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WellForge — idea → a building, CI-gated, AI-ready repo, in minutes</title>
 <meta name="description" content="WellForge turns a week of AI-infrastructure setup into one command. An open platform for reproducible, standard, fast AI-assisted project setup — for any team.">
-<link rel="canonical" href="https://matteocodogno.github.io/wellforge/">
+<link rel="canonical" href="https://wellforge.dev/">
 <meta name="theme-color" content="#0d1117">
 <meta property="og:title" content="WellForge — a week of AI-infra setup, turned into one command">
 <meta property="og:description" content="Reproducible, standard, fast AI-assisted project setup: a spec-driven agent team, quality gates as law, versioned scaffolds, and an upgradeable lifecycle.">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://matteocodogno.github.io/wellforge/">
-<meta property="og:image" content="https://matteocodogno.github.io/wellforge/brand/og-image.png">
+<meta property="og:url" content="https://wellforge.dev/">
+<meta property="og:image" content="https://wellforge.dev/brand/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Forgey, the WellForge robot-octopus mascot, next to the tagline: a week of AI-infra setup, turned into one command.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://matteocodogno.github.io/wellforge/brand/og-image.png">
+<meta name="twitter:image" content="https://wellforge.dev/brand/og-image.png">
 <link rel="icon" href="brand/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="32x32" href="brand/icon-32.png">
 <link rel="apple-touch-icon" href="brand/apple-touch-icon.png">
@@ -208,6 +208,7 @@
   /* Playbooks */
   .plays { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.1rem; }
   @media (max-width: 800px) { .plays { grid-template-columns: minmax(0, 1fr); } }
+  .play.wide { grid-column: 1 / -1; }  /* an odd play out spans the row instead of leaving a hole */
   .play-more { text-align: center; margin-top: 0.6rem; color: var(--muted); font-size: 0.95rem; }
   .play { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; display: flex; flex-direction: column; transition: border-color .15s, transform .15s; }
   .play:hover { border-color: var(--ember); transform: translateY(-3px); }
@@ -487,7 +488,7 @@
         <div class="card"><div class="num">04 · Scaffold</div><h3>Scaffolder + connections</h3>
           <p>Recommends a stack, generates from a versioned template, and guides MCP/CLI connections to GitHub, CI, cloud, and observability.</p></div>
         <div class="card"><div class="num">05 · Gates</div><h3>Quality gates as law</h3>
-          <p>Coverage, lint, types, SAST, dependency and secret scans: defined centrally, enforced in CI and locally. Never left to individual discretion.</p></div>
+          <p>Coverage, lint, types, SAST, dependency and secret scans: defined centrally, enforced in CI and locally. Never left to individual discretion. An advisory UI check flags the tells of generated interfaces.</p></div>
         <div class="card"><div class="num">06 · Lifecycle</div><h3>Upgradeable lifecycle</h3>
           <p>Every project records the template + version that made it, and can be re-templated when presets evolve. A scaffold that doesn't rot.</p></div>
       </div>
@@ -653,7 +654,7 @@
       <div class="sec-head">
         <span class="kicker">One command per job</span>
         <h2>Playbooks for the everyday jobs</h2>
-        <p>The four jobs you'll do most. Each is one command.</p>
+        <p>The five jobs you'll do most. Each is one command.</p>
       </div>
       <div class="plays">
 
@@ -693,9 +694,19 @@
 <span class="c"># calibrated gates → release wiring</span></pre>
         </div>
 
+        <div class="play wide">
+          <span class="when">Existing UI</span>
+          <h3>Redesign a screen that looks generated</h3>
+          <p>The designer audits the screen, or a live site from its URL, and writes a redline: what is wrong, the direction, the exact change per pass. You approve it; frontend-dev applies it pass by pass; QE checks nothing the product does has changed. The designer never touches the code.</p>
+<pre><span class="p">/wellforge:orchestrate</span> <span class="c">"unslop the billing dashboard"</span>
+<span class="p">/wellforge:orchestrate</span> <span class="c">"redesign https://example.com"</span>
+<span class="c"># audit (slop-check + render) → direction + redline →</span>
+<span class="c"># approve → passes → designer review → QE</span></pre>
+        </div>
+
                                               </div>
       <p class="play-note">Not sure which fits? <b>/wellforge:orchestrate</b> classifies any goal
-      (feature, bugfix, refactor or infra) and runs the matching pipeline.</p>
+      (feature, bugfix, refactor, infra or redesign) and runs the matching pipeline.</p>
       <p class="play-more">Spikes, idea grilling, evals, retros, releases and upgrades have their own commands:
       <a href="https://github.com/matteocodogno/wellforge#the-commands">see every command →</a></p>
     </div>

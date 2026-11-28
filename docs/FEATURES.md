@@ -304,6 +304,15 @@ reusable workflows' `env` blocks and change **only via PR** to this repo:
   enforcement *with a visible CI notice*.
 - Locally, plugin hooks run the same project tasks (lint/typecheck/compile) for fast
   feedback; the QE agent runs the full gate set and reports numbers.
+- **UI slop check (advisory)** — `ui-slop.yml` scans the UI files a PR changes for the
+  tells of a generated interface: off-grid spacing (`mt-[13px]`), hue gradients, glows,
+  gradient text, emoji icons, hype copy, 800–900 weights, tracked uppercase labels, idle
+  `animate-pulse`, `transition-all`. Twenty signs, each with its fix
+  (`config/slop-signs.yml`), shown as warnings on the diff and a summary table — never a red
+  build, since every sign has a legitimate use somewhere; a deliberate one is kept with a
+  `slop-ok: <reason>` comment. The same scanner (`scripts/slop-check.py`) is what the
+  designer and frontend-dev run in-session, the evidence for the eval's `ui_craft`
+  dimension, and the first step of the **redesign** pipeline.
 
 **Eval gate (LM-judge).** Tests + the gates above cover the *deterministic* half. The
 **eval** covers what only judgment can: spec fidelity, test *quality* (not just pass),
