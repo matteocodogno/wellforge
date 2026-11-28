@@ -69,6 +69,11 @@ motion).
   in every project.
 - Not yet wired into the generated `quality.yml`: that waits for the first `gates-v*` tag
   that contains the workflow.
+- **It is also eval evidence.** The rubric's conditional `ui_craft` dimension (`default-v3`)
+  applies when a feature's diff touches UI files; `run-eval.py` then adds `slop-check` over
+  those files to the judge's materials, and the in-session evaluator runs it itself. The
+  gate stays advisory; the eval is where a feature that ships the generated look wholesale
+  (score 1, floor 2) can fail.
 
 ## Eval gate (LM-judge — opt-in)
 

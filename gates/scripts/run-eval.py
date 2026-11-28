@@ -114,11 +114,51 @@ def gate(rubric, by_key, scores, present=None):
 
 ARTIFACTS = ("spec.md", "plan.md", "tasks.md", "design.md")
 
+# `ui-diff` is the one condition that is not a file: the feature's diff touches UI files.
+# The scanner and its extension list live in the plugin (one catalogue for the in-session
+# check, the ui-slop gate and this judge); a gates checkout is the whole repository, so the
+# plugin sits two directories up. Missing — an older or partial checkout — the condition is
+# simply never met: ui_craft goes N/A rather than being scored on no evidence.
+_SLOP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                     "wellforge-plugin", "scripts", "slop-check.py")
 
-def gather_present(spec_dir):
-    """Which rubric artifacts exist on disk. This is what decides whether a conditional
+
+def _slop_module():
+    if not os.path.exists(_SLOP):
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("slop_check", _SLOP)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def changed_ui_files(base, repo="."):
+    """UI files the feature changed since `base` (empty without a base or the scanner)."""
+    sc = _slop_module()
+    if not base or sc is None:
+        return []
+    files, err = sc.collect([], [], base, repo)
+    return [] if err else files
+
+
+def gather_present(spec_dir, base="", repo="."):
+    """Which rubric conditions hold on disk. This is what decides whether a conditional
     dimension applies — not the judge's choice of what to score."""
-    return {name for name in ARTIFACTS if os.path.exists(os.path.join(spec_dir, name))}
+    present = {name for name in ARTIFACTS if os.path.exists(os.path.join(spec_dir, name))}
+    if changed_ui_files(base, repo):
+        present.add("ui-diff")
+    return present
+
+
+def slop_evidence(base, repo="."):
+    """slop-check over the feature's changed UI files, as judge material."""
+    sc = _slop_module()
+    files = changed_ui_files(base, repo)
+    if sc is None or not files:
+        return ""
+    findings = sc.scan(files, sc.load_config())
+    return sc.render(findings, sc.summarize(findings, len(files)), "text")
 
 
 def gather(spec_dir, base):
@@ -136,6 +176,13 @@ def gather(spec_dir, base):
                 parts.append(f"===== git diff {base}...HEAD =====\n{diff[:60000]}")
         except Exception as e:  # noqa: BLE001
             parts.append(f"(diff unavailable: {e})")
+        slop = slop_evidence(base)
+        if slop:
+            # The header carries the condition's own words: the judge is told to score a
+            # conditional dimension only when its `applies_when` appears in the materials.
+            parts.append("===== ui-diff present — slop-check over the changed UI files "
+                         "(ui_craft evidence; judge only signs on lines this diff ADDED) "
+                         "=====\n" + slop)
     return "\n\n".join(parts)
 
 
@@ -188,7 +235,7 @@ def main():
 
     # Presence on disk decides which conditional dimensions apply — see applies().
     verdict, total, rows, failed, errors = gate(rubric, by_key, scores,
-                                                gather_present(args.spec_dir))
+                                                gather_present(args.spec_dir, args.base))
     print(f"Eval ({rubric['version']}) — {args.spec_dir}")
     print(f"{'dimension':32} {'score':>5} {'floor':>5} {'weighted':>9}")
     for title, _w, score, floor, weighted, below in rows:

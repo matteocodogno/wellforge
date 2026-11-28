@@ -6,7 +6,7 @@
 # Changing it is like changing a gate threshold: PR to gates/ only (the discretion point).
 # Per-feature overrides live in specs/NNN-slug/eval.md and may only ADD dimensions or
 # RAISE floors, never lower them.
-version: default-v2     # v2: added conditional design_fidelity dimension (UI features)
+version: default-v3     # v2: conditional design_fidelity (UI features); v3: conditional ui_craft (UI diffs)
 
 # Pass = weighted total >= pass_score AND every (applicable) dimension >= its floor.
 # (A single dimension under its floor fails the eval, mirroring QE's "single ✗ = FAIL".)
@@ -79,6 +79,26 @@ dimensions:
       3: Happy-path matches, but the design omits or the build misses some empty/error states or a11y requirements.
       2: Notable divergence — missing states/flows in the design or unhonored in code, or reuse ignored (NEW components where the inventory had one).
       1: Implementation does not follow design.md; required flows/states/a11y largely absent.
+
+  # Conditional — scored ONLY when the feature's diff touches UI files (tsx/jsx/vue/svelte/
+  # astro/html/css/scss — slop-check's set). The evidence is slop-check over those files
+  # (wellforge-plugin/config/slop-signs.yml): run-eval.py puts its output in the materials,
+  # the in-session evaluator runs it with --diff-base. Judged on what THIS feature introduced
+  # — the diff's added lines — never on signs the screen already had. Independent of
+  # design_fidelity: an mvp feature has no designer and no design.md, and still ships UI.
+  # The floor is low on purpose: the slop gate is advisory, so only a feature that ships the
+  # generated look wholesale fails on this dimension alone.
+  - key: ui_craft
+    title: UI craft (no generated-UI tells)
+    weight: 10
+    floor: 2
+    applies_when: ui-diff present
+    anchors:
+      5: No slop-check sign in the lines this feature added, or each one kept with a `slop-ok` and a stated reason; spacing on the scale, colors and type from the theme, copy specific to the product.
+      4: One or two minor signs added (a one-off value, a stray transition-all) that a user would not notice.
+      3: Several added signs within one pass, or one visible one (a hue gradient, an emoji icon, a hype headline).
+      2: Added signs across several passes — the screen this feature built reads as generated.
+      1: The feature ships the generated look wholesale, or silences signs with `slop-ok` and no reason.
 
   - key: trajectory
     title: Trajectory

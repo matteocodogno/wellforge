@@ -317,7 +317,8 @@ per-dimension floors, pass ≥ 80) and writes a verdict to `specs/NNN/eval-repor
 fails regardless of the total (floor rule). Also available as an opt-in CI gate
 (`quality-eval.yml@gates-v2`, needs `ANTHROPIC_API_KEY`) — note that pinned tag still carries
 the `default-v1` rubric (pre-`design_fidelity`); bump the `gates-ref` to pick up the current
-rubric. The in-session evaluator always reads the repo's current rubric (`default-v2`). The rubric is central and
+rubric. The in-session evaluator always reads the repo's current rubric (`default-v3`: adds a
+conditional `ui_craft` dimension, scored from `slop-check` whenever the feature's diff touches UI files). The rubric is central and
 PR-governed like every threshold; per-feature `eval.md` may raise floors, never lower.
 
 **Model routing (economics).** Agents don't all run the frontier model. A central

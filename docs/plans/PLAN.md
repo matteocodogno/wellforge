@@ -951,6 +951,12 @@ signs, each paired with its fix and grouped by the pass that fixes it.
     and unslop's before/after story video.
   - Not measured yet: no prompt eval covers the redesign classification or the audit's
     shape. Wire one before relying on the routing.
+- ☑ **`ui_craft` in the eval rubric (`default-v3`)** — conditional on a UI diff, not on
+  design.md, so `mvp` features (no designer) are judged too. Applicability is computed from
+  git through the plugin's scanner, like design.md presence is read from disk: a judge that
+  forgets the dimension on a UI diff scores 1 on it, not N/A. `run-eval.py` adds the
+  slop-check output to the materials. Weight 10, floor 2: the gate is advisory, so only a
+  feature that ships the generated look wholesale fails on this dimension alone.
 - Found on first run: `site/index.html` (wellforge.dev) carries 10 signs — gradient text, hue
   gradients, 800 weights, tracked uppercase. Not changed here.
 

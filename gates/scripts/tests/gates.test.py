@@ -61,8 +61,9 @@ print("gates matrix")
 print(f"  rubric: scale 1-{SCALE}, pass ≥ {rubric['pass_score']}, {len(ALL)} dimensions")
 
 # ── 1. the happy path ───────────────────────────────────────────────────────────
-DESIGN = {"spec.md", "plan.md", "tasks.md", "design.md"}
-NODESIGN = {"spec.md", "plan.md", "tasks.md"}
+DESIGN = {"spec.md", "plan.md", "tasks.md", "design.md", "ui-diff"}
+NODESIGN = {"spec.md", "plan.md", "tasks.md", "ui-diff"}
+NOUI = {"spec.md", "plan.md", "tasks.md"}
 
 v, total, rows, floors, errors = ev.gate(rubric, by_key, scores(), DESIGN)
 check("top marks pass", v, "PASS")
@@ -117,6 +118,19 @@ v, total, rows, floors, errors = ev.gate(rubric, by_key, scores(), NODESIGN)
 check("design.md absent + scored → the score is ignored", v, "FAIL")
 check("...and reported as a judge error", "does not apply" in errors[0], True)
 
+# ui_craft follows the same rule, on its own condition — a UI diff, not a design.md (an mvp
+# feature has no designer and still ships UI).
+noui = [s for s in scores() if s["key"] != "ui_craft"]
+v, total, rows, floors, errors = ev.gate(rubric, by_key, noui, NODESIGN | {"design.md"})
+check("ui-diff present + ui_craft unscored → applies and fails its floor", floors, ["ui_craft"])
+v, total, rows, floors, errors = ev.gate(rubric, by_key, noui, NOUI | {"design.md"})
+check("no ui-diff + unscored → ui_craft is N/A", (v, total), ("PASS", 100.0))
+v, total, rows, floors, errors = ev.gate(rubric, by_key, scores(ui_craft=1), DESIGN)
+check("ui_craft 1 fails the run on its own", floors, ["ui_craft"])
+v, total, rows, floors, errors = ev.gate(rubric, by_key, scores(ui_craft=2), DESIGN)
+check("ui_craft 2 is above its floor — the slop gate is advisory", (v, floors), ("PASS", []))
+check("ui_craft is conditional on a UI diff", by_key["ui_craft"].get("applies_when"), "ui-diff present")
+
 # The pre-fix fallback survives for a caller that cannot say what is on disk.
 v, total, rows, floors, errors = ev.gate(rubric, by_key, partial, None)
 check("with presence unknown, absence of a score still means N/A", v, "PASS")
@@ -127,6 +141,41 @@ open(os.path.join(d, "spec.md"), "w").write("# s\n")
 check("gather_present finds what exists", ev.gather_present(d), {"spec.md"})
 open(os.path.join(d, "design.md"), "w").write("# d\n")
 check("...and notices design.md", "design.md" in ev.gather_present(d), True)
+
+# ui-diff is computed from git, through the plugin's scanner: a UI file in the diff sets it,
+# a backend-only diff does not, and no base means no condition (N/A, never scored blind).
+g = tempfile.mkdtemp()
+
+
+def git(*a):
+    subprocess.run(["git", "-C", g, *a], check=True, capture_output=True)
+
+
+git("init", "-q", "-b", "main")
+git("config", "user.email", "t@example.invalid")
+git("config", "user.name", "t")
+open(os.path.join(g, "api.kt"), "w").write("fun main() {}\n")
+git("add", ".")
+git("commit", "-q", "-m", "base")
+open(os.path.join(g, "Service.kt"), "w").write("class S\n")
+git("add", ".")
+git("commit", "-q", "-m", "backend")
+check("a backend-only diff is not a ui-diff",
+      "ui-diff" in ev.gather_present(d, "HEAD~1", g), False)
+os.makedirs(os.path.join(g, "web"))
+open(os.path.join(g, "web", "Hero.tsx"), "w").write('<h1 className="font-black">Go!</h1>\n')
+git("add", ".")
+git("commit", "-q", "-m", "ui")
+check("a diff touching a .tsx is a ui-diff", "ui-diff" in ev.gather_present(d, "HEAD~1", g), True)
+check("...and with no base there is no condition", "ui-diff" in ev.gather_present(d, "", g), False)
+cwd = os.getcwd()
+os.chdir(g)
+try:
+    mat = ev.gather(d, "HEAD~1")
+finally:
+    os.chdir(cwd)
+check("the materials carry the condition's words", "ui-diff present" in mat, True)
+check("...and slop-check's findings as evidence", "heavy-weight" in mat and "exclamation-copy" in mat, True)
 
 # ── 7. end to end, because the exit code is what CI reads ───────────────────────
 jr = os.path.join(d, "judge.json")
@@ -140,7 +189,8 @@ check("...and never prints a total above 100",
       all(not l.startswith("TOTAL") or float(l.split()[1].split("/")[0]) <= 100.0
           for l in out.stdout.splitlines()), True)
 
-json.dump({"scores": scores()}, open(jr, "w"))
+# No --base here, so there is no ui-diff: a clean judge leaves ui_craft out.
+json.dump({"scores": [x for x in scores() if x["key"] != "ui_craft"]}, open(jr, "w"))
 out = subprocess.run([sys.executable, os.path.join(GATES, "run-eval.py"),
                       "--rubric", RUBRIC, "--judge-response", jr, "--spec-dir", d],
                      capture_output=True, text=True)

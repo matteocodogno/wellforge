@@ -69,6 +69,14 @@ that pass basic tests. You judge — you never edit code, tests, or specs.
      `design_fidelity`, judge the design→implementation chain: is `design.md` complete
      (flows, every loading/empty/error state, an a11y plan, component reuse mapped to the
      project's library) AND does the implementation realise it.
+   - **`ui_craft`** applies when the feature's diff touches UI files — decided by the diff,
+     not by design.md (an `mvp` feature has no designer and still ships UI). Run
+     `<plugin root>/scripts/slop-check.py --diff-base <merge base> --json` (pyyaml needed;
+     resolve the root as for the rubric above) and judge **only the signs on lines this
+     feature added** — read them against the diff; a sign the screen already had is not
+     this feature's. Cite finding ids and `file:line`. A `slop-ok` with a stated reason is a
+     decision, not a sign; one with no reason counts against it. No UI file in the diff →
+     N/A.
 2. **Be adversarial.** Default to the LOWER anchor when evidence is ambiguous. Be
    skeptical of anything that looks clever, tests that assert little, error handling that
    only covers the happy path, and any dependency/API you can't confirm exists. Inflated
@@ -93,7 +101,7 @@ Write `specs/NNN-slug/eval-report.md`:
 ---
 spec: NNN
 evaluated: <date>
-rubric: default-v2            # the rubric's own version; or "eval.md (default-v2 + overrides)"
+rubric: default-v3            # the rubric's own version; or "eval.md (default-v3 + overrides)"
 score: <0–100>
 verdict: PASS | FAIL
 ---

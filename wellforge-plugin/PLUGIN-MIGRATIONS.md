@@ -41,6 +41,10 @@ between "nothing to do" and "nobody wrote it down".
   nothing requires one.
 - The matching CI gate, `ui-slop.yml`, is not called by a generated `quality.yml` yet — it
   becomes available to projects with the first `gates-v*` tag that contains it.
+- The eval rubric is now **`default-v3`**: a conditional `ui_craft` dimension (weight 10,
+  floor 2), scored from `slop-check` whenever a feature's diff touches UI files. Earlier
+  `eval-report.md` files keep the version they were scored against — nothing to re-run. A
+  project calling `quality-eval.yml` picks it up with the next `gates-ref` bump.
 - `/wellforge:orchestrate` gains a **redesign** pipeline (designer audit → gate →
   frontend-dev passes → re-review → QE). Its records go in `docs/design/redesign-<slug>/`,
   created on first use; snapshots of a live site go under the already-ignored
