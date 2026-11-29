@@ -193,7 +193,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [spring-kotlin-react, hono-react, rust-axum, pulumi-gcp-ts]
+        preset: [spring-kotlin-react, hono-react, rust-axum, python-django, pulumi-gcp-ts]
         rigor: [mvp, production]
     steps:
       - uses: actions/checkout@v7
@@ -204,11 +204,11 @@ jobs:
       # against the last release instead of the branch under test.
       - name: Scaffold ${{ matrix.preset }} at rigor=${{ matrix.rigor }}
         run: |
-          # rust-axum refuses a pin older than gates-v17 (copier.yml's validator); the
-          # extra --data is a no-op once the default pin reaches it.
+          # rust-axum and python-django refuse a pin older than the gate they call (copier.yml's
+          # validator); the extra --data is a no-op once the default pin reaches it.
           uvx copier copy --defaults --vcs-ref HEAD \
             --data preset=${{ matrix.preset }} --data rigor=${{ matrix.rigor }} \
-            ${{ matrix.preset == 'rust-axum' && '--data gates_ref=gates-v17' || '' }} \
+            ${{ (matrix.preset == 'rust-axum' || matrix.preset == 'python-django') && '--data gates_ref=gates-v18' || '' }} \
             . "/tmp/rendered-${{ matrix.preset }}-${{ matrix.rigor }}"
 
       - name: Assert the floor is called, and that the file is valid YAML
@@ -324,7 +324,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [spring-kotlin-react, hono-react, rust-axum, pulumi-gcp-ts]
+        preset: [spring-kotlin-react, hono-react, rust-axum, python-django, pulumi-gcp-ts]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -333,7 +333,7 @@ jobs:
       # PR that broke a template passed it. Verified: the default render produced a
       # .claude/settings.json without the keys HEAD adds; `--vcs-ref HEAD` produced them.
       - name: copier copy --defaults (this branch, not the last tag)
-        run: uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/out --data preset=${{ matrix.preset }} ${{ matrix.preset == 'rust-axum' && '--data gates_ref=gates-v17' || '' }}
+        run: uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/out --data preset=${{ matrix.preset }} ${{ (matrix.preset == 'rust-axum' || matrix.preset == 'python-django') && '--data gates_ref=gates-v18' || '' }}
       - name: Assert every gate call passes gates-repo + gates-ref
         run: |
           # A generated workflow that calls a gate WITHOUT these inputs falls back to the
@@ -342,7 +342,7 @@ jobs:
           # the pin a project is on must be readable in the project's own workflow file.
           uv run --with pyyaml python - <<'PY'
           import pathlib, re, sys, yaml
-          TAKES = ('quality-node.yml', 'quality-jvm.yml', 'quality-rust.yml', 'commit-lint.yml')
+          TAKES = ('quality-node.yml', 'quality-jvm.yml', 'quality-rust.yml', 'quality-python.yml', 'commit-lint.yml')
           fail = 0
           for wf in sorted(pathlib.Path('/tmp/out/.github/workflows').glob('*.yml')):
               doc = yaml.safe_load(wf.read_text())
@@ -405,7 +405,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [hono-react, spring-kotlin-react, rust-axum]
+        preset: [hono-react, spring-kotlin-react, rust-axum, python-django]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -415,7 +415,7 @@ jobs:
 
       - name: Scaffold, then branch it into two worktrees
         run: |
-          uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/wt --data preset=${{ matrix.preset }} ${{ matrix.preset == 'rust-axum' && '--data gates_ref=gates-v17' || '' }}
+          uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/wt --data preset=${{ matrix.preset }} ${{ (matrix.preset == 'rust-axum' || matrix.preset == 'python-django') && '--data gates_ref=gates-v18' || '' }}
           cd /tmp/wt
           git init -q . && git add -A
           git -c user.email=ci@wellforge -c user.name=ci commit -qm "chore: scaffold"
@@ -508,7 +508,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [spring-kotlin-react, hono-react, rust-axum, pulumi-gcp-ts]
+        preset: [spring-kotlin-react, hono-react, rust-axum, python-django, pulumi-gcp-ts]
         # rigor is a single value today. It is in the matrix because the tier changes which
         # gates a project enforces, so a future `mvp` row is an added line rather than a
         # rewrite — and because "which tier was this proven at" should be on the job name.
@@ -525,7 +525,7 @@ jobs:
       - name: Scaffold ${{ matrix.preset }} (this branch, not the last tag)
         run: |
           uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/gen \
-            --data preset=${{ matrix.preset }} --data rigor=${{ matrix.rigor }} ${{ matrix.preset == 'rust-axum' && '--data gates_ref=gates-v17' || '' }}
+            --data preset=${{ matrix.preset }} --data rigor=${{ matrix.rigor }} ${{ (matrix.preset == 'rust-axum' || matrix.preset == 'python-django') && '--data gates_ref=gates-v18' || '' }}
 
       - name: Install the project's pinned toolchain
         working-directory: /tmp/gen
@@ -567,6 +567,15 @@ jobs:
         run: |
           mise exec -- cargo llvm-cov --locked --ignore-filename-regex 'src/main\.rs$' \
             --summary-only --fail-under-lines 80
+          mise run audit
+
+      # python-django: what quality-python.yml enforces beyond lint/test/build — line coverage
+      # at the gate's 80% and pip-audit on the production dependencies.
+      - name: coverage + audit (python-django)
+        if: matrix.preset == 'python-django'
+        working-directory: /tmp/gen
+        run: |
+          mise exec -- uv run --locked pytest --cov --cov-fail-under=80 -q
           mise run audit
 
       - name: typecheck (pulumi-gcp-ts)

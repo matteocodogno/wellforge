@@ -232,6 +232,7 @@ Mechanics that make it reliable:
 |---|---|
 | `spring-kotlin-react` | rich domain logic, transactions, long-lived products, JVM ecosystem (Spring Boot 4, Kotlin, jOOQ, Liquibase, Modulith / React TS Vite) |
 | `hono-react` | lightweight APIs, fast iteration, all-TypeScript teams (Hono, Drizzle / React TS Vite) |
+| `python-django` | a Python API service (backend only): the Django ORM, admin-grade data modelling and the Python ecosystem (data, ML, integrations) behind a typed API (Django, Django Ninja, uv, mypy strict) |
 | `rust-axum` | a single Rust service (API, no frontend): performance-sensitive or long-running, small memory footprint, a team that wants the compiler to catch what tests miss (Axum, Tokio, sqlx, utoipa) |
 | `pulumi-gcp-ts` | infrastructure-as-code, not an app — provisioning Google Cloud with Pulumi + TypeScript (per-env stacks, ComponentResources, CrossGuard policy, mock-runtime tests) |
 
@@ -256,7 +257,8 @@ like this die). `pulumi-gcp-ts` was added as a deliberate third — an infrastru
 path is orthogonal to the two application stacks and reuses the existing Node quality gate,
 so it doesn't carry the sprawl risk the cap guarded against. `rust-axum` is the fourth, added
 on request with that risk named: it brings a new gate (`quality-rust.yml`), so it also brings
-a scaffold that must pass that gate in this repo's own CI on every push.
+a scaffold that must pass that gate in this repo's own CI on every push. `python-django` is the
+fifth, on the same terms (`quality-python.yml`).
 
 **Brownfield:** existing projects onboard with `/wellforge:adopt` — AI-readiness files
 generated from *observed* conventions, the spec workflow, and optional layers: the central
@@ -276,14 +278,14 @@ scaffold-only (no template ancestry to re-apply).
 Objective, central, enforceable. CI is the enforcement point; thresholds live in the
 reusable workflows' `env` blocks and change **only via PR** to this repo:
 
-| Check | Node (`quality-node.yml`) | JVM (`quality-jvm.yml`) | Rust (`quality-rust.yml`) |
-|---|---|---|---|
-| Lint | `pnpm run lint`, zero warnings | ktlint | rustfmt `--check` + clippy, warnings are errors |
-| Types | `pnpm run typecheck` | Kotlin compiler | the compiler (clippy + tests) |
-| Coverage | Vitest lines ≥ 80% / branches ≥ 70% (CLI-enforced — project config can't weaken it) | JaCoCo lines ≥ 80% (branches reported) | cargo-llvm-cov lines ≥ 80% (`main.rs` excluded) |
-| Dependency audit | `pnpm audit --audit-level high` + lockfile required | osv-scanner | cargo-deny advisories (RustSec) + `Cargo.lock` required |
-| SAST | semgrep: WellForge rules + p/typescript | semgrep: WellForge rules + p/kotlin | semgrep: WellForge rules + p/rust (a small ruleset; clippy carries more) |
-| Mutation (`quality-mutation.yml`) | Stryker on the PR's changed files; ≥ 60% on changed lines at `production` | PIT on the PR's changed classes; same threshold, Kotlin null checks excluded | cargo-mutants on the PR's changed functions; same threshold, mutants that do not compile excluded |
+| Check | Node (`quality-node.yml`) | JVM (`quality-jvm.yml`) | Rust (`quality-rust.yml`) | Python (`quality-python.yml`) |
+|---|---|---|---|---|
+| Lint | `pnpm run lint`, zero warnings | ktlint | rustfmt `--check` + clippy, warnings are errors | ruff check + format check |
+| Types | `pnpm run typecheck` | Kotlin compiler | the compiler (clippy + tests) | mypy strict + django-stubs |
+| Coverage | Vitest lines ≥ 80% / branches ≥ 70% (CLI-enforced — project config can't weaken it) | JaCoCo lines ≥ 80% (branches reported) | cargo-llvm-cov lines ≥ 80% (`main.rs` excluded) | pytest-cov lines ≥ 80% |
+| Dependency audit | `pnpm audit --audit-level high` + lockfile required | osv-scanner | cargo-deny advisories (RustSec) + `Cargo.lock` required | pip-audit (production deps, hashes) + `uv.lock` required |
+| SAST | semgrep: WellForge rules + p/typescript | semgrep: WellForge rules + p/kotlin | semgrep: WellForge rules + p/rust (a small ruleset; clippy carries more) | semgrep: WellForge rules + p/python + p/django |
+| Mutation (`quality-mutation.yml`) | Stryker on the PR's changed files; ≥ 60% on changed lines at `production` | PIT on the PR's changed classes; same threshold, Kotlin null checks excluded | cargo-mutants on the PR's changed functions; same threshold, mutants that do not compile excluded | — (not yet: a later step) |
 
 - **Conventional Commits gate** — generated `quality.yml` also calls `commit-lint.yml`,
   which validates every PR commit against `type(scope)!: description`. CI is the

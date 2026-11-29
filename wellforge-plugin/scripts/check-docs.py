@@ -183,7 +183,7 @@ _readme_path = os.path.join(ROOT, "gates", "README.md")
 if os.path.exists(_readme_path) and os.path.isdir(_WORKFLOWS):
     _readme = open(_readme_path, encoding="utf-8").read()
     _env = {}
-    for wf in ("quality-node.yml", "quality-jvm.yml", "quality-rust.yml"):
+    for wf in ("quality-node.yml", "quality-jvm.yml", "quality-rust.yml", "quality-python.yml"):
         p = os.path.join(_WORKFLOWS, wf)
         if not os.path.exists(p):
             continue

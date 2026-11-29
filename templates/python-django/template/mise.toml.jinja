@@ -1,0 +1,152 @@
+# mise.toml — project root (a single Django service, so every task lives here)
+
+[tools]
+# uv manages the dependencies AND the Python interpreter: `.python-version` pins it and
+# `uv sync` downloads it. Python is deliberately not a mise tool — one manager per concern.
+uv = "0.13.10"
+# release-it (version + CHANGELOG from Conventional Commits) runs on Node — `mise run release`.
+node = "22"
+pnpm = "10"
+
+[env]
+# Project-level non-sensitive env vars only — secrets go in .mise.local.toml (gitignored).
+# Do NOT add `_.file` pointing at a dotenv file: this project deliberately has none (the
+# connections skill). The service reads its configuration from the process environment.
+#
+# uv uses its own downloaded interpreter, never whatever python3 a machine has on PATH, so
+# every checkout and CI run the same Python (.python-version).
+UV_PYTHON_PREFERENCE = "only-managed"
+LOG_LEVEL            = "info"
+DJANGO_DEBUG         = "true"
+DJANGO_ALLOWED_HOSTS = "localhost,127.0.0.1"
+# A key for LOCAL development only. config/settings.py refuses any key starting with
+# "dev-insecure-" when DJANGO_DEBUG is not true, so this cannot reach production by being
+# forgotten: production sets DJANGO_SECRET_KEY (and DJANGO_DEBUG=false) in its own environment.
+DJANGO_SECRET_KEY    = "dev-insecure-local-only"
+
+# ── Worktree isolation — see docs/adr/20260920-per-worktree-databases.md (wellforge repo) ──
+# A git worktree isolates the CHECKOUT and nothing else. Without this block two worktrees
+# resolve the same database name, the same host port and the same compose project, and one
+# drops or migrates what the other is mid-test against. It does not look like a collision;
+# it looks like your code broke.
+#
+# .wellforge/worktree-id.sh turns this checkout's absolute path into a stable identity.
+# The PRIMARY tree keeps the plain database name and port 5432 on purpose, so adopting
+# this never orphans a dev database you already have data in — only linked worktrees are
+# suffixed. Both values are derived from the path, never a timestamp, so re-running in the
+# same worktree always resolves to the SAME database (otherwise cleanup leaks).
+#
+# Machine-local overrides belong in .mise.local.toml, which wins over everything here:
+#   WF_DB_BASE_PORT — if 5432 is already taken on your machine
+#   WF_DB_NAME      — to deliberately share a database; `mise run db:guard` then agrees
+WF_WT_SUFFIX = "{% raw %}{{ exec(command='sh ' ~ config_root ~ '/.wellforge/worktree-id.sh suffix') }}{% endraw %}"
+{%- if db == "postgres" %}
+WF_DB_PORT   = "{% raw %}{{ exec(command='sh ' ~ config_root ~ '/.wellforge/worktree-id.sh port') }}{% endraw %}"
+WF_DB_NAME   = "{{ project_slug | replace('-', '_') }}{% raw %}{{ env.WF_WT_SUFFIX }}{% endraw %}"
+# docker compose reads this itself: one project (containers, volumes, network) per checkout.
+COMPOSE_PROJECT_NAME = "{{ project_slug }}{% raw %}{{ env.WF_WT_SUFFIX }}{% endraw %}"
+# The service, its migrations and the guard all read this one value — nothing hard-codes a database.
+DATABASE_URL = "postgres://postgres:postgres@localhost:{% raw %}{{ env.WF_DB_PORT }}/{{ env.WF_DB_NAME }}{% endraw %}"
+{%- endif %}
+
+
+[tasks.install]
+description = "Install Python and the dependencies (writes uv.lock — commit it)"
+run         = "uv sync"
+
+[tasks.build]
+description = "Django's system checks — the closest Python has to a build"
+run         = "uv run --locked python manage.py check"
+
+[tasks.test]
+description = "Unit + HTTP tests — no Docker, no database (the default lane)"
+depends     = ["db:guard"]
+run         = "uv run --locked pytest"
+{%- if db == "postgres" %}
+
+# Integration tests get an EPHEMERAL Postgres from Testcontainers: a fresh container on a
+# random host port per run, so there is no shared database for a sibling worktree to drop.
+# Kept out of `test` above because that lane must stay runnable without Docker.
+[tasks."test:integration"]
+description = "Integration tests against a throwaway Testcontainers Postgres (needs Docker)"
+run         = "uv run --locked pytest -m integration"
+{%- endif %}
+
+[tasks.lint]
+description = "ruff (lint + format check) and mypy (strict)"
+run = """
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked mypy .
+"""
+
+[tasks.fmt]
+description = "Format and auto-fix (ruff)"
+run = """
+uv run --locked ruff format .
+uv run --locked ruff check --fix .
+"""
+
+[tasks.coverage]
+description = "Line coverage, the way the CI gate measures it"
+run         = "uv run --locked pytest --cov --cov-report=term-missing"
+
+[tasks.audit]
+description = "Known vulnerabilities in the production dependencies (pip-audit)"
+run = """
+req=$(mktemp)
+uv export --frozen --no-dev --no-emit-project --format requirements-txt -o "$req" >/dev/null
+uvx --from "pip-audit==2.10.1" pip-audit --requirement "$req" --require-hashes --disable-pip --strict --progress-spinner off
+rm -f "$req"
+"""
+
+[tasks.dev]
+description = "Run the development server on :8000{% if db == 'postgres' %} (starts Postgres, applies migrations){% endif %}"
+depends     = ["db:guard"]
+{%- if db == "postgres" %}
+run = """
+docker compose up -d --wait
+uv run --locked python manage.py migrate
+uv run --locked python manage.py runserver
+"""
+{%- else %}
+run         = "uv run --locked python manage.py runserver"
+{%- endif %}
+{%- if db == "postgres" %}
+
+[tasks."db:migrate"]
+description = "Apply migrations to this checkout's database"
+depends     = ["db:guard"]
+run         = "uv run --locked python manage.py migrate"
+
+[tasks."db:makemigrations"]
+description = "Generate migrations from model changes (review them before committing)"
+run         = "uv run --locked python manage.py makemigrations"
+{%- endif %}
+
+[tasks."db:guard"]
+description = "Refuse to act on a database that is not this checkout's (worktree isolation)"
+run         = "sh .wellforge/db-guard.sh"
+
+[tasks."wt:info"]
+description = "Show this checkout's derived isolation identity (database, port, compose project)"
+run = """
+echo "checkout      $(git rev-parse --show-toplevel)"
+echo "worktree id   $(sh .wellforge/worktree-id.sh id)   (linked worktree: $(sh .wellforge/worktree-id.sh linked))"
+echo "database      ${WF_DB_NAME:-<none — db=none>}"
+echo "db port       ${WF_DB_PORT:-<none — db=none>}"
+echo "compose proj  ${COMPOSE_PROJECT_NAME:-<none — db=none>}"
+"""
+
+[tasks.release]
+description = "Cut a release — version + CHANGELOG from Conventional Commits, tag, GitHub release (release-it)"
+run = "pnpm --package=release-it@^17 --package=@release-it/conventional-changelog@^8 --package=@release-it/bumper@^6 dlx release-it"
+
+[tasks.git-policy]
+description = "Apply the WellForge git policy to this clone — linear history (run once after cloning)"
+run = """
+git config merge.ff only          # git merge fast-forwards or fails — never a merge commit
+git config pull.rebase true       # git pull rebases instead of merging origin back in
+git config rebase.autoStash true  # rebasing with a dirty tree stashes/restores
+echo 'git policy applied: linear history (no merge commits). CI enforces it on every PR.'
+"""

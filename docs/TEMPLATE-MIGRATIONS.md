@@ -23,6 +23,23 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v0.16.0 — a fifth preset, `python-django` (needs `gates-v18`)
+
+**Action: none for existing projects.** A new preset only: `--data preset=python-django`
+generates a single Python API service (Django 6.1, Django Ninja, the Django ORM on Postgres or
+`db: none`, uv, ruff, mypy strict, pytest with a Docker-free lane and a Testcontainers one).
+Every other preset renders exactly as before.
+
+- It calls the new `quality-python.yml` gate, from **`gates-v18`**; `copier.yml` refuses
+  `preset=python-django` with an older `gates_ref`.
+- No `uv.lock` is rendered: `mise run install` (`uv sync`) writes it and the project commits
+  it — the gate requires it (`--locked`). Python itself comes from uv (`.python-version`), not
+  from mise.
+- `mise.toml` sets a `dev-insecure-` `DJANGO_SECRET_KEY` for local development; the settings
+  refuse it whenever `DJANGO_DEBUG` is not true. Production must set its own.
+
+---
+
 ## v0.15.0 — a fourth preset, `rust-axum`; new projects pin `gates-v17`
 
 **Action: none for existing projects.** The `gates_ref` default moves from `gates-v16` to

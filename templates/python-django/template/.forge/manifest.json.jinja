@@ -1,0 +1,16 @@
+{
+  "template": "python-django",
+  "version": "{{ template_version }}",
+  "answers": {
+    "project_name": {{ project_name | tojson }},
+    "project_slug": {{ project_slug | tojson }},
+    "description": {{ description | tojson }},
+    "ci": {{ ci | tojson }},
+    "rigor": {{ rigor | tojson }},
+    "gates_repo": {{ gates_repo | tojson }},
+    "gates_ref": {{ gates_ref | tojson }},
+    "heartbeat": {{ heartbeat | tojson }},
+    "heartbeat_cron": {{ heartbeat_cron | tojson }},
+    "db": {{ db | tojson }}
+  }
+}

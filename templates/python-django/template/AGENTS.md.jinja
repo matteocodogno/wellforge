@@ -1,0 +1,132 @@
+# {{ project_name }} — Project Context
+
+{{ description }}
+
+A single **Python** service: **Django** with **Django Ninja** for the API{% if db == 'postgres' %}, **PostgreSQL** through the Django ORM{% endif %},
+OpenAPI generated from type hints, managed with **mise** + **uv**.
+
+## Stack & pinned versions
+
+The pins live in `pyproject.toml` (+ `uv.lock`, committed), `.python-version` and `mise.toml`.
+Read them there — this table is orientation, not the source of truth.
+
+| Layer | Tech |
+|---|---|
+| Python | 3.14 (`.python-version`; uv downloads it — not a mise tool) |
+| Package manager | uv (`uv.lock`) |
+| Framework | Django 6.1 |
+| API + OpenAPI | Django Ninja 1.8 (Pydantic 2) |
+{%- if db == 'postgres' %}
+| Database | PostgreSQL via psycopg 3, `DATABASE_URL` parsed by dj-database-url |
+| Integration tests | testcontainers (Postgres) |
+{%- endif %}
+| Tests | pytest + pytest-django + pytest-cov |
+| Lint / format | ruff |
+| Types | mypy (strict) + django-stubs |
+
+## mise commands
+
+| Command | What it does |
+|---|---|
+| `mise install` | Install the pinned tools (uv; node for releases) |
+| `mise run install` | `uv sync` — Python + dependencies; writes `uv.lock`, which is committed |
+| `mise run dev` | Development server on :8000{% if db == 'postgres' %}; starts Postgres and applies migrations first{% endif %} |
+| `mise run build` | `manage.py check` — Django's system checks |
+| `mise run test` | Unit + HTTP tests — no Docker, no database |
+{%- if db == 'postgres' %}
+| `mise run test:integration` | Tests against a throwaway Testcontainers Postgres (needs Docker) |
+| `mise run db:makemigrations` | Generate migrations from model changes — review them |
+| `mise run db:migrate` | Apply migrations to this checkout's database |
+{%- endif %}
+| `mise run lint` | ruff check + ruff format --check + mypy (strict) |
+| `mise run fmt` | Format and auto-fix |
+| `mise run coverage` | Line coverage, as the CI gate measures it |
+| `mise run audit` | Known vulnerabilities in the production dependencies (pip-audit) |
+| `mise run git-policy` | Apply the linear-history git config to this clone (run once) |
+
+Run anything else through uv: `uv run python manage.py <command>`, `uv add <package>`.
+
+## Configuration
+
+Everything comes from the environment (`config/settings.py`): `DJANGO_SECRET_KEY`,
+`DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS`, `LOG_LEVEL`{% if db == 'postgres' %}, `DATABASE_URL`{% endif %}. A variable with no
+default fails at startup. `mise.toml` sets local development values — including a
+`dev-insecure-` secret key that the settings **refuse whenever `DJANGO_DEBUG` is not true**, so
+it cannot reach production. Production sets its own values; secrets never go in a file.
+{%- if db == 'postgres' %}
+
+## Database, migrations and worktrees
+
+- **One variable.** The service, `manage.py migrate` and `db:guard` all read `DATABASE_URL`,
+  which `mise.toml` derives per checkout (worktree isolation — two worktrees never share a
+  database). Nothing hard-codes one.
+- **Migrations** are Django's: change a model, `mise run db:makemigrations`, read the file,
+  commit it. Never edit a migration that has been applied anywhere; add the next.
+- **Tests never touch your database.** The default lane forces `DATABASE_URL` to a closed port
+  (`tests/env_defaults.py`); the integration lane (`tests/integration/`, marker
+  `integration`) gets an ephemeral Testcontainers Postgres and pytest-django's test database.
+{%- endif %}
+
+## Git policy — linear history + Conventional Commits
+
+- **No merge commits, ever.** Rebase onto `main` and integrate fast-forward
+  (`git rebase main`, then `git merge --ff-only`); PRs merge as **squash or rebase**.
+  CI (`linear history`) fails on any merge commit in the PR range, and branch protection
+  has `required_linear_history`. `git log --oneline` is the changelog; `git bisect` stays honest.
+- **Conventional Commits** (`type(scope)!: description`) — CI (`commit messages`) lints every
+  commit in a PR, and `mise run release` derives the version + CHANGELOG from them.
+- **Releases** follow `RELEASING.md` — this project's checks before, steps after and rules.
+  Read it before any release, whichever tool runs it (`/wellforge:release` loads it).
+- Run **`mise run git-policy`** once per clone: sets `merge.ff=only` and `pull.rebase=true`
+  locally, so `git merge` / `git pull` cannot create a merge commit in the first place.
+
+## Layout
+
+```
+manage.py          Django's CLI (uv run python manage.py …)
+config/settings.py settings from the environment; fails on a missing required variable
+config/api.py      the NinjaAPI: every router mounted, the error shape, /openapi.json, /docs
+config/urls.py     the API at the root
+core/              the first app: the health route (api.py) and the error types (errors.py)
+tests/             pytest — HTTP tests through Django's test client
+{%- if db == 'postgres' %}
+tests/integration/ the Testcontainers lane (marker `integration`)
+{%- endif %}
+```
+
+## Service conventions
+
+- **One Django app per bounded area** (`core/` is the first). Each app exposes a Ninja
+  `Router` in `api.py`; `config/api.py` mounts it. Every route declares its response schemas,
+  so `/openapi.json` is the real contract.
+- **Schemas, not dicts.** Request and response bodies are Ninja `Schema` (Pydantic) classes;
+  never return a model instance or a raw dict from a route.
+- **Errors.** Raise a `core.errors.AppError` subclass (`NotFoundError`, `InvalidError`, or a
+  new one with its `status` and `code`) — `config/api.py` turns it into
+  `{"error": …, "message": …}`. Anything else is a 500 whose cause is logged, never returned.
+- **Types.** mypy runs strict on the service (tests are relaxed); no `Any` without a comment.
+- **Tests first** (the wellforge `tdd` skill): one behavior per test, seen to fail first. The
+  failure paths are behavior — a 503 or a 400 gets a test.
+
+## Spec-driven workflow
+
+Feature work follows the WellForge spec-driven workflow. Artifacts live in `specs/`.
+Drive it with the wellforge plugin commands:
+
+- `/wellforge:spec` — capture the feature specification
+- `/wellforge:plan` — turn the spec into a technical plan
+- `/wellforge:tasks` — break the plan into actionable tasks
+- `/wellforge:orchestrate` — execute the tasks
+
+See `specs/README.md` for the short version.
+
+**Project rigor tier: `{{ rigor }}`** (recorded in `.forge/manifest.json`). It sets the default
+ceremony for new work — see the wellforge `rigor-tiers` skill.
+{%- if rigor == 'production' %}
+Full rigor: every feature runs the complete pipeline and gates (80% coverage, SAST, eval).
+{%- elif rigor == 'mvp' %}
+MVP: coverage is advisory in CI (SAST + security floor still block); features may use `--mode mvp`.
+{%- else %}
+Spike: throwaway/feasibility tier — CI is build + secret-scan floor only. Use `/wellforge:spike`.
+Not production-ready; raise with `/wellforge:promote` before this becomes real.
+{%- endif %}

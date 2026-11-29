@@ -33,6 +33,7 @@ gates make a repository safe to point agents at.
 | `quality-node.yml` | Node/TS: install, lint, typecheck, test + coverage, SAST, dependency audit |
 | `quality-jvm.yml` | JVM: compile, ktlint, test, JaCoCo coverage, SAST, dependency audit |
 | `quality-rust.yml` | Rust: rustfmt, clippy (warnings are errors), test + cargo-llvm-cov coverage, cargo-deny advisories, SAST |
+| `quality-python.yml` | Python (uv): ruff, mypy, pytest + coverage, pip-audit on production dependencies, SAST |
 | `security-floor.yml` | Secret scan over full git history (betterleaks, pinned + checksum-verified). That is its whole scope — see "What the floor is" below |
 | `commit-lint.yml` | Conventional Commits over the PR range ([`git-policy`](../git-policy/SKILL.md)) |
 | `linear-history.yml` | No merge commits in the PR range ([`git-policy`](../git-policy/SKILL.md)) |
@@ -73,7 +74,7 @@ is missing.
 It used to be described here as "secret scan, hardcoded credentials, CRITICAL-CVE audit".
 The first two are the same check. The third it has never run, and it should not:
 
-- The floor is **stack-neutral** — one workflow serves all four presets. `pnpm audit` would
+- The floor is **stack-neutral** — one workflow serves all five presets. `pnpm audit` would
   make it uniform in name and Node-only in fact.
 - `osv-scanner` *is* stack-neutral (`quality-jvm.yml` already uses it), but it reports dev
   and production dependencies alike: no `--prod` flag, no dependency group in its JSON

@@ -36,6 +36,7 @@ preset:
     - spring-kotlin-react
     - hono-react
     - rust-axum
+    - python-django
     - pulumi-gcp-ts
   default: spring-kotlin-react
 
@@ -85,13 +86,14 @@ gates_ref:
   type: str
   help: Tag pinning the gate workflows in generated CI
   default: gates-v17
-  # rust-axum calls quality-rust.yml, which exists from gates-v17 on. An older pin would
-  # render a CI that calls a workflow its tag does not contain, and fail on every push —
-  # refuse it at generation instead. Only a gates-vN tag can be checked; any other ref (a
-  # branch, a SHA) is the caller's explicit choice and passes.
+  # rust-axum calls quality-rust.yml (from gates-v17), python-django quality-python.yml (from
+  # gates-v18). An older pin would render a CI that calls a workflow its tag does not
+  # contain, and fail on every push — refuse it at generation instead. Only a gates-vN tag
+  # can be checked; any other ref (a branch, a SHA) is the caller's explicit choice and passes.
   validator: >-
-    {% if preset == 'rust-axum' and gates_ref.startswith('gates-v') and gates_ref[7:].isdigit()
-    and gates_ref[7:] | int < 17 %}rust-axum needs gates-v17 or later (quality-rust.yml); got {{ gates_ref }}{% endif %}
+    {% set need = {'rust-axum': 17, 'python-django': 18}.get(preset, 0) %}{% if need
+    and gates_ref.startswith('gates-v') and gates_ref[7:].isdigit() and gates_ref[7:] | int < need
+    %}{{ preset }} needs gates-v{{ need }} or later; got {{ gates_ref }}{% endif %}
 
 heartbeat:
   type: bool
@@ -134,7 +136,8 @@ db:
   type: str
   help: >-
     Database. postgres wires the full DB stack (Liquibase+jOOQ on JVM, Drizzle on Hono,
-    sqlx + migrations on Rust, docker-compose); none omits all DB code.
+    sqlx + migrations on Rust, the Django ORM + migrations on Django, docker-compose); none
+    omits all DB code.
   choices:
     - postgres
     - none

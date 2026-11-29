@@ -10,6 +10,7 @@ newest `vX.Y.Z` (see [`docs/VERSIONING.md`](../docs/VERSIONING.md)).
 |---|---|
 | `spring-kotlin-react/` | Spring Boot 4 + Kotlin + jOOQ + Liquibase / React + TS + Vite |
 | `hono-react/` | Hono + TS + Drizzle / React + TS + Vite |
+| `python-django/` | Python service, backend only — Django + Django Ninja (OpenAPI) + Postgres via the ORM; uv, ruff, mypy strict, pytest; Testcontainers integration lane |
 | `rust-axum/` | Rust service, backend only — Axum + Tokio + sqlx (Postgres, migrations) + utoipa OpenAPI; Testcontainers integration lane |
 | `pulumi-gcp-ts/` | Pulumi Infrastructure-as-Code (TypeScript) on GCP — stacks, ComponentResources, CrossGuard policy, mock tests |
 | `_shared/CONTRACT.md` | the binding contract every template must satisfy (questions, required files, versioning) |
@@ -44,3 +45,7 @@ revisiting the pilot decision.
 the sprawl risk the cap named — so it came with what keeps a gate honest: a scaffold that
 passes its own gate in CI (`generated-gates` runs lint, tests, 80% coverage and the RustSec
 check on every push), and the gate's tools pinned centrally. A fifth needs the same bar.
+
+**`python-django` is the fifth (2026-11-29), and met it**: a new gate (`quality-python.yml`) with
+its tools pinned centrally, and a scaffold that passes it in this repo's CI on every push
+(`generated-gates` runs ruff, mypy strict, tests, 80% coverage and pip-audit).

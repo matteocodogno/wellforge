@@ -1,0 +1,75 @@
+"""Settings from the process environment — mise's `[env]` locally (secrets in the gitignored
+local mise file), the platform's in production. No dotenv file, and no default for anything
+that must differ between environments: a missing value fails at startup, not in production.
+"""
+
+import os
+from pathlib import Path
+
+{% if db == "postgres" -%}
+import dj_database_url
+{% endif -%}
+from django.core.exceptions import ImproperlyConfigured
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def env(name: str, default: str | None = None) -> str:
+    value = os.environ.get(name, default)
+    if value is None:
+        raise ImproperlyConfigured(f"{name} is not set")
+    return value
+
+
+DEBUG = env("DJANGO_DEBUG", "false").lower() == "true"
+SECRET_KEY = env("DJANGO_SECRET_KEY")
+# mise.toml ships a key for local development only; refuse it anywhere DEBUG is off, so it
+# cannot reach production by being forgotten.
+if not DEBUG and SECRET_KEY.startswith("dev-insecure-"):
+    raise ImproperlyConfigured("DJANGO_SECRET_KEY is the local development key; set a real one")
+ALLOWED_HOSTS = [
+    h.strip() for h in env("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()
+]
+
+INSTALLED_APPS = [
+    "ninja",  # the interactive docs page at /docs
+    "core",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "django.middleware.common.CommonMiddleware",
+]
+
+ROOT_URLCONF = "config.urls"
+WSGI_APPLICATION = "config.wsgi.application"
+TEMPLATES = [{"BACKEND": "django.template.backends.django.DjangoTemplates", "APP_DIRS": True}]
+
+{% if db == "postgres" -%}
+# One variable, derived per checkout by mise.toml (worktree isolation); nothing hard-codes a
+# database. conn_health_checks: a connection dropped by the server is replaced, not reused.
+DATABASES = {
+    "default": dj_database_url.parse(
+        env("DATABASE_URL"),
+        conn_max_age=60,
+        conn_health_checks=True,
+    ),
+}
+{% else -%}
+# No database (db: none). Add one with `dj-database-url` + a driver and a DATABASES entry.
+DATABASES: dict[str, dict[str, object]] = {}
+{% endif -%}
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+LANGUAGE_CODE = "en-us"
+TIME_ZONE = "UTC"
+USE_I18N = False
+USE_TZ = True
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {"plain": {"format": "%(asctime)s %(levelname)s %(name)s %(message)s"}},
+    "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "plain"}},
+    "root": {"handlers": ["console"], "level": env("LOG_LEVEL", "INFO").upper()},
+}

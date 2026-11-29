@@ -284,7 +284,7 @@ printf '\n%sgenerated project%s\n' "$BOLD" "$RST"
 if [ "$QUICK" = "1" ]; then
   skip "generated-gates" "--quick"
 elif [ -z "$PRESET" ]; then
-  skip "generated-gates" "no --preset given (use --preset spring-kotlin-react|hono-react|rust-axum|pulumi-gcp-ts)"
+  skip "generated-gates" "no --preset given (use --preset spring-kotlin-react|hono-react|rust-axum|python-django|pulumi-gcp-ts)"
 elif ! have mise; then
   skip "generated-gates ($PRESET)" "mise not installed"
 elif ! have uvx && ! have copier; then
@@ -294,7 +294,7 @@ else
   copier_cmd=(uvx copier)
   have copier && copier_cmd=(copier)
   extra=()
-  [ "$PRESET" = rust-axum ] && extra=(--data gates_ref=gates-v17)   # copier.yml's validator
+  case "$PRESET" in rust-axum|python-django) extra=(--data gates_ref=gates-v18) ;; esac   # copier.yml's validator
   if run "scaffold $PRESET" "${copier_cmd[@]}" copy --defaults --vcs-ref HEAD \
         --data "preset=$PRESET" "${extra[@]}" "$ROOT" "$out"; then
     ( cd "$out" && mise trust --all >/dev/null 2>&1 || true )
@@ -306,6 +306,7 @@ else
       hono-react)   tasks=(install lint test build) ;;
       pulumi-gcp-ts) tasks=(install lint test build) ;;
       rust-axum)    tasks=(install lint test build coverage audit) ;;
+      python-django) tasks=(install lint test build coverage audit) ;;
       *)            tasks=(install lint test build) ;;
     esac
     for t in "${tasks[@]}"; do

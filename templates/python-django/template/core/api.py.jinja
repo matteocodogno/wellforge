@@ -1,0 +1,54 @@
+{% if db == "postgres" -%}
+import logging
+from typing import Literal
+
+from django.db import DatabaseError, connection
+from django.http import HttpRequest
+from ninja import Router, Schema, Status
+
+logger = logging.getLogger(__name__)
+router = Router(tags=["health"])
+
+
+class Services(Schema):
+    database: Literal["up", "down"]
+
+
+class Health(Schema):
+    status: Literal["healthy", "unhealthy"]
+    services: Services
+
+
+@router.get("/health", response={200: Health, 503: Health})
+def health(request: HttpRequest) -> Status[Health]:
+    """Liveness plus a database round-trip. 503 when the database does not answer, so an
+    orchestrator stops routing traffic here."""
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+        database: Literal["up", "down"] = "up"
+    except DatabaseError as error:
+        logger.warning("database health check failed: %s", error)
+        database = "down"
+    if database == "up":
+        return Status(200, Health(status="healthy", services=Services(database="up")))
+    return Status(503, Health(status="unhealthy", services=Services(database="down")))
+{% else -%}
+from typing import Literal
+
+from django.http import HttpRequest
+from ninja import Router, Schema
+
+router = Router(tags=["health"])
+
+
+class Health(Schema):
+    status: Literal["healthy"]
+
+
+@router.get("/health", response=Health)
+def health(request: HttpRequest) -> Health:
+    """Liveness: the process is up and serving. Add a check per backing service as the service
+    grows one, and answer 503 when it does not respond."""
+    return Health(status="healthy")
+{% endif %}

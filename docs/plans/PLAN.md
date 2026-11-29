@@ -917,6 +917,48 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 46 — A Python service preset, `python-django` (added 2026-11-29)
+
+Asked for by the owner right after `rust-axum`. Decisions taken with them first: **API service,
+backend only**, **Django Ninja** (typed, OpenAPI from hints), **uv + ruff + mypy**, and
+**everything in steps**: (1) template + gate, (2) a stack skill, (3) mutation testing (mutmut).
+
+- ☑ **Step 1 — the preset and its gate.**
+  - **Measured before templated**, in a throwaway prototype: Python 3.14.10, Django 6.1.3,
+    django-ninja 1.8, Pydantic 2.14, psycopg 3.3, pytest 9.2 + pytest-django 4.14, ruff 0.17,
+    mypy 2.4 strict + django-stubs 6.1, testcontainers 4.15, uv 0.13.10. 13 tests without
+    Docker + 1 against a real Postgres; coverage 95%; pip-audit clean (production deps, hashes);
+    semgrep p/python + p/django — 56 rules, no findings; `mise run dev` → `/health` up,
+    `/openapi.json` and `/docs` served.
+  - **Python comes from uv, not mise**: mise 2026.2 on the dev machine picks a broken
+    free-threaded build; `.python-version` + `UV_PYTHON_PREFERENCE=only-managed` gives every
+    checkout and CI the same interpreter (uv first found Homebrew's 3.14.0 without it).
+  - **Found by running it**:
+    - pytest-django configures Django BEFORE a root `conftest.py` loads, so test defaults
+      live in a `-p tests.env_defaults` plugin.
+    - `DATABASE_URL` is FORCED there, not defaulted: mise exports the real dev URL, and a
+      test would otherwise reach the developer's database and pass or fail with it.
+    - The 500 handler used `logger.exception` outside an `except` — it logged "NoneType:
+      None" instead of the cause. A test caught it; now `exc_info=exc`.
+    - Ninja 1.8 deprecates tuple returns → `Status(…)`.
+    - The django-stubs mypy plugin imports the settings, which require `DJANGO_SECRET_KEY`:
+      a `dev-insecure-` key in `mise.toml`, refused by the settings unless `DJANGO_DEBUG` is
+      true (tested in a subprocess) — and the gate runs everything through `mise exec`.
+    - Jinja whitespace control ate indentation and newlines; and ruff's formatting of
+      `NinjaAPI(...)` depended on the project's name length. Arguments are now exploded with
+      a trailing comma, E501 is left to the formatter, and all four combinations (db ×
+      short/long name) render clean.
+  - **`quality-python.yml`**: ruff, mypy, pytest-cov ≥ 80% (mvp advisory, raise-only
+    baseline), pip-audit 2.10.1, semgrep p/python + p/django. **`gates_ref` ≥ v18** enforced by
+    the copier validator (now a per-preset table).
+  - **Wired** like rust-axum: copier.yml, ci.yml (scaffold, rendered-gates, generated-gates +
+    coverage/audit, worktree-isolation), check-all, check-docs (semgrep pin across four
+    gates), `/wellforge:new`, template-extraction, every preset list, README, the site.
+  - **Not proven here**: `quality-python.yml` has not run as a gate in a project yet;
+    `generated-gates` runs the same commands on the scaffold.
+- ☐ Step 2 — a `python-django` stack skill (budget: a raise, in its own commit).
+- ☐ Step 3 — mutation testing with mutmut.
+
 ## Phase 45 — A Rust service preset, `rust-axum` (added 2026-11-29)
 
 Asked for by the owner: a template for Rust services. Decisions taken with them first —

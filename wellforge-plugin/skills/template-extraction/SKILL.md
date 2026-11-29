@@ -65,7 +65,7 @@ assumptions. Write this schema (omit keys you genuinely can't determine; don't g
   "container": "docker-compose | dockerfile | none",
   "gap": {
     "verdict": "covered | partial | novel",
-    "closest_preset": "spring-kotlin-react | hono-react | rust-axum | pulumi-gcp-ts | null",
+    "closest_preset": "spring-kotlin-react | hono-react | rust-axum | python-django | pulumi-gcp-ts | null",
     "matched": ["frontend: react-ts-vite"],
     "unmatched": ["backend: fastapi (no preset)"],
     "recommendation": "<one line>"
@@ -84,6 +84,7 @@ are the authoritative list; these are their contents):
 - **`spring-kotlin-react`** — backend: Spring Boot + Kotlin + jOOQ + Liquibase + Maven +
   Spring Modulith; frontend: React + TypeScript + Vite + Mantine + Tailwind + TanStack.
 - **`hono-react`** — backend: Hono + TypeScript + Drizzle + pnpm; frontend: same React TS Vite.
+- **`python-django`** — backend only: Python + Django + Django Ninja + uv + pytest; no frontend.
 - **`rust-axum`** — backend only: Rust + Axum + Tokio + sqlx (Postgres) + utoipa + Cargo; no frontend.
 - **`pulumi-gcp-ts`** — **infrastructure, not an application**: Pulumi IaC in TypeScript on
   GCP (stacks, typed config, `ComponentResource` abstractions, CrossGuard policy, mock tests).

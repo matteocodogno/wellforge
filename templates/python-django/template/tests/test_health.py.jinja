@@ -1,0 +1,43 @@
+{% if db == "postgres" -%}
+"""HTTP-level tests through Django's test client — the whole stack, URL routing included.
+
+No Docker: DATABASE_URL is forced to a closed port (tests/env_defaults.py), so the path a unit
+test can reach is the one that matters most for an orchestrator — the database being DOWN.
+The healthy path needs a real database and lives in tests/integration/.
+"""
+{% else -%}
+"""HTTP-level tests through Django's test client — the whole stack, URL routing included."""
+{% endif %}
+import pytest
+from django.test import Client
+
+
+@pytest.fixture
+def client() -> Client:
+    return Client()
+
+
+{% if db == "postgres" -%}
+def test_health_is_503_and_unhealthy_when_the_database_is_down(client, django_db_blocker):
+    with django_db_blocker.unblock():  # let the view try — and fail — to reach the database
+        response = client.get("/health")
+    assert response.status_code == 503
+    assert response.json() == {"status": "unhealthy", "services": {"database": "down"}}
+{% else -%}
+def test_health_is_200_and_healthy(client):
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "healthy"}
+{% endif %}
+
+def test_openapi_documents_the_health_route(client):
+    response = client.get("/openapi.json")
+    assert response.status_code == 200
+    doc = response.json()
+    assert doc["info"]["title"] == {{ project_slug | tojson }}
+    responses = doc["paths"]["/health"]["get"]["responses"]
+    assert {% if db == "postgres" %}{"200", "503"}{% else %}{"200"}{% endif %} <= responses.keys()
+
+
+def test_an_unknown_route_is_404(client):
+    assert client.get("/nope").status_code == 404

@@ -1,0 +1,142 @@
+# Reusable quality gate — Python (uv) service. The python-django preset calls it; any uv
+# project with ruff, mypy and pytest can. Same contract as the other quality-*.yml gates:
+# thresholds live in the env block below and change only by PR to this repo; projects pin
+# @gates-v*.
+#
+#   jobs:
+#     service:
+#       uses: matteocodogno/wellforge/.github/workflows/quality-python.yml@gates-vN
+#       with: { rigor: production }
+#
+# What it runs, in order: ruff check, ruff format --check, mypy (the project's own config —
+# strict in the preset), pytest + line coverage (pytest-cov), pip-audit on the PRODUCTION
+# dependencies exported from uv.lock with hashes, semgrep SAST (WellForge rules + p/python +
+# p/django). The default pytest lane only: tests that need Docker carry a marker the project
+# deselects by default (the preset's `integration`).
+name: quality-python
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Directory holding pyproject.toml (default the repository root)
+        required: false
+        type: string
+        default: .
+      gates-repo:
+        description: owner/repo hosting gate configs
+        required: false
+        type: string
+        default: matteocodogno/wellforge
+      gates-ref:
+        description: tag/ref of the gates release
+        required: false
+        type: string
+        default: ''
+      coverage-lines-baseline:
+        description: per-project line-coverage ratchet (0 = central threshold). Raise-only.
+        required: false
+        type: number
+        default: 0
+      rigor:
+        description: production (enforce all) | mvp (coverage advisory)
+        required: false
+        type: string
+        default: production
+
+env:
+  COVERAGE_LINES: "80"
+  SEMGREP_VERSION: 1.173.0
+  SEMGREP_SEND_METRICS: "off"
+  PIP_AUDIT_VERSION: 2.10.1
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Checkout gate configs
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.gates-repo }}
+          ref: ${{ inputs.gates-ref || github.job_workflow_sha }}
+          path: .wellforge-gates
+
+      - name: Verify gate configs resolved
+        run: |
+          ref="${{ inputs.gates-ref || github.job_workflow_sha }}"
+          missing=0
+          for f in gates/configs/semgrep/wellforge.yml; do
+            [ -f ".wellforge-gates/$f" ] || { echo "::error::gate config missing at ref ${ref}: $f"; missing=1; }
+          done
+          if [ "$missing" = "1" ]; then
+            echo "::error::The gates checkout (${{ inputs.gates-repo }}@${ref}) does not contain this gate's configs. Pass gates-ref explicitly, matching the tag you call this workflow with."
+            exit 1
+          fi
+          echo "gate configs OK at ${ref}"
+
+      - name: Install toolchain (mise)
+        uses: jdx/mise-action@v4
+
+      - name: Require lockfile (reproducible builds)
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          if [ ! -f uv.lock ]; then
+            echo "::error::uv.lock missing in ${{ inputs.working-directory }} — run 'mise run install' locally and commit the lockfile."
+            exit 1
+          fi
+
+      - name: Cache uv
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles(format('{0}/uv.lock', inputs.working-directory)) }}
+          restore-keys: uv-${{ runner.os }}-
+
+      # Every command below runs through `mise exec`, so the project's [env] applies — the
+      # settings a Django project needs at import time (mypy's django-stubs plugin imports
+      # them) come from the same place locally and here.
+      - name: Install dependencies (uv sync --locked)
+        working-directory: ${{ inputs.working-directory }}
+        run: mise exec -- uv sync --locked
+
+      - name: Lint (ruff)
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          mise exec -- uv run --locked ruff check .
+          mise exec -- uv run --locked ruff format --check .
+
+      - name: Types (mypy)
+        working-directory: ${{ inputs.working-directory }}
+        run: mise exec -- uv run --locked mypy .
+
+      - name: Tests + coverage
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          LINES="$COVERAGE_LINES"
+          if [ "${{ inputs.rigor }}" = "mvp" ]; then
+            echo "::notice::rigor mvp — coverage ADVISORY (central target ${COVERAGE_LINES}% lines, not enforced). Promote with /wellforge:promote to enforce."
+            LINES=0
+          elif [ "${{ inputs.coverage-lines-baseline }}" != "0" ]; then
+            LINES="${{ inputs.coverage-lines-baseline }}"
+            echo "::notice::ratchet baseline in effect: lines ≥ ${LINES}% (central target ${COVERAGE_LINES}%) — raise-only, via PR"
+          fi
+          mise exec -- uv run --locked pytest --cov --cov-report=term-missing --cov-fail-under="$LINES"
+
+      - name: Dependency audit (pip-audit, production dependencies)
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          req=$(mktemp)
+          mise exec -- uv export --frozen --no-dev --no-emit-project --format requirements-txt -o "$req" >/dev/null
+          mise exec -- uvx --from "pip-audit==${PIP_AUDIT_VERSION}" pip-audit \
+            --requirement "$req" --require-hashes --disable-pip --strict --progress-spinner off
+
+      - name: Semgrep SAST
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          pipx run semgrep=="$SEMGREP_VERSION" scan \
+            --config "$GITHUB_WORKSPACE/.wellforge-gates/gates/configs/semgrep/wellforge.yml" \
+            --config p/python --config p/django \
+            --error --severity ERROR \
+            --exclude .wellforge-gates --exclude .venv

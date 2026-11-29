@@ -1,0 +1,18 @@
+"""Test-run defaults for the settings that have none in production.
+
+Loaded as a pytest plugin (`-p tests.env_defaults`, pyproject) — before pytest-django configures
+Django, which a conftest.py is NOT (it loads too late), so `config.settings` sees these instead of
+failing on a missing variable. DATABASE_URL points at a port nothing listens on: the default
+test lane never needs a database, and a test that reaches one by accident fails loudly
+instead of touching a developer's data. The integration lane replaces it with a
+Testcontainers Postgres (tests/integration/conftest.py).
+"""
+
+import os
+
+os.environ.setdefault("DJANGO_SECRET_KEY", "test-only-not-a-secret")
+{%- if db == "postgres" %}
+# FORCED, not defaulted: mise exports this checkout's real dev DATABASE_URL, and a test must
+# never reach it — nor pass or fail depending on whether the dev database happens to be up.
+os.environ["DATABASE_URL"] = "postgres://nobody:nothing@127.0.0.1:1/none"
+{%- endif %}

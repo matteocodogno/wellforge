@@ -55,8 +55,9 @@ It fits best if you have:
 - **Claude Code**, **Codex**, **OpenCode**, or **GitHub Copilot** (VS Code) — the last three via a generated adapter + model access — it's a plugin/adapter, not a standalone tool
 - **macOS or Linux** with Homebrew (Windows isn't supported yet)
 - **GitHub** — the quality gates are GitHub Actions; connections & releases assume `gh`
-- **Greenfield**: one of four presets — **Spring-Kotlin + React**, **Hono + React**, a **Rust
-  service** (Axum, backend only), or **Pulumi GCP (TypeScript)** for infrastructure
+- **Greenfield**: one of five presets — **Spring-Kotlin + React**, **Hono + React**, a **Rust
+  service** (Axum), a **Python service** (Django + Ninja) — both backend only — or **Pulumi GCP
+  (TypeScript)** for infrastructure
 - **Brownfield**: any **Node (pnpm)** or **JVM (Maven)** repo on GitHub, via `/wellforge:adopt`
 
 Outside that (other stacks, other CIs, Windows) the fit drops off — broadening is on
