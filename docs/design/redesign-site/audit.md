@@ -529,3 +529,106 @@ Out of the redline on purpose (a bigger idea, a content decision, or a new asset
    table ever becomes interactive, raise `--border` for UI boundaries to 3:1.
 
 ## Result
+
+Re-review of commits f22c1e1, 7f7250a, 0179c68 against the baseline 0dfa41d, 2026-11-29.
+Rendered with headless Chrome (reduced motion) at 1280 and 500 wide, result and baseline,
+compared section by section (shots in `.forge/design/site/review-{base,new}-{1280,500}.png`,
+not committed).
+
+### Numbers
+
+| | Before | After |
+|---|---|---|
+| `slop-check.py site --json` findings | 10 (color 4, type 6, level heavy) | **0** (level none; the `body` glow is acknowledged with `slop-ok`) |
+| R-items (102) applied as written | 0 | **102** |
+| R-items declined | | 0 |
+| R-items regressed something | | 0 |
+| Off-grid `rem` spacing declarations | 70 | 0 in the redlined set; the remainder (`1.5rem`, `2rem`, `3rem`, `4.5rem`, `1rem`, `0.5rem`) are already on the 4px grid |
+| Distinct font sizes | 22 | 6 tokens plus 3 fluid `clamp()` display sizes |
+
+The diff was read line by line against R1-R8; every item is present, anchored by selector.
+Decisions in decisions.md, judged: all sound. Keeping `.tier-table thead th` at `1rem` until
+`--fs-5` existed (round 1) was correct, and round 2 closed it. Leaving the small positive
+tracking on `.preset-tag` (0.03em) and `.foot h4` (0.02em) is right: R5.10 targets negative
+tracking only. Keeping the `.btn` transition so `:active` animates is right (`transform` is
+an allowed animated property). The `slop-ok` on the `body` declaration line is as specified.
+The shield-colour assumption left one inconsistency behind (R9.1).
+
+### What the render shows changed
+
+- **Hero:** the eyebrow reads as a sentence-case pill instead of tracked caps; the headline is
+  600 weight, the `turned into one command.` line is flat ember (no fade) and no longer the
+  heaviest thing on the screen; the terminal's orange halo is gone (neutral shadow); wrapped
+  commands hang under the command, not under the `$` / `>` prompt (`brew tap ... / https://...`,
+  `... work / orders`), at 1280 and at 500.
+- **Badges:** three hues (blue, purple, green) collapsed to one grey-on-dark family, so the CTA
+  is the only saturated thing beside the headline.
+- **Accent:** ember now marks the CTA, links, section kickers, pillar numbers and the
+  `infrastructure` chip. The 5 `when` labels and the 8 `dt` labels in Why-not are muted/text;
+  the layer tags, the tier headers and the `full-stack` chips are neutral. The page reads as
+  one accent, not four hues.
+- **Type:** kickers and labels are sentence case at normal tracking; h1-h4 at 600; card titles
+  are one size across card types. The widows `can't` and `answer.` are gone at 1280
+  (`Three layers, because a plugin alone can't` on one line; the Why-not subtitle balances to
+  two even lines).
+- **Tier table at 500:** scrolls inside its container at a 36rem minimum instead of crushing
+  cells over five lines; keyboard-focusable region with a label.
+- **Motion:** no lift on non-links; the pipeline wave plays once; one easing curve.
+- **Unchanged by design:** section order and rhythm (still 11 identical centred heads, still
+  in Suggestions), the hero's right column, the footer mascot.
+
+### Invariants: verdict PASS
+
+1. Sections, order, ids: the id set and the `href` set are identical to the baseline.
+2. Content: the body diff against the baseline is exactly R4.1 (`licence` to `license`), the
+   R2.11 colour parameters, the R7.1 attributes, and the R5.11 inline size on the "these
+   projects move fast" span. Playbook commands and install blocks are byte-identical; the
+   script block is byte-identical.
+3. Links: unchanged.
+4. Brand: Forgey (`brand/forgey-440.webp`, alt text), `icon-192.png` in nav and footer,
+   favicon / manifest / og-image: unchanged.
+5. Shields: with the colour parameters removed, all four URLs are identical to the baseline
+   (same data sources, query and order). Still live.
+6. Self-contained: no new host, font, CDN or image.
+7. Reduced motion: the block is intact (`.btn:active { transform: none; }` replaces the hover
+   rule); the JS is untouched; nothing is hidden without JS.
+8. Contrast, recomputed for every pair that changed: ember on `--ember-wash` 6.86; `--muted`
+   (#9aa5b1) on `--ember-wash` 7.07, on `--bg-warm` 6.58, on `--surface` 6.91, on
+   `--surface-2` 6.35; `--text` on `--surface-2` 13.46 (layer tags, `full-stack` chip);
+   `--text` on `--ember-wash` 14.97; `--comment` (the `✕` marks) on `--bg` 6.15; `--code-text`
+   on `--code-bg` 14.37; ember on `--bg-warm` 6.38; white on the badge grey `#30363d` 12.2 and
+   on the license badge's default `#555` label 7.46. Lowest pair on the page: 6.15. All pass.
+9. Focus ring: untouched; the `tier-scroll` region picks it up.
+10. Responsive: no horizontal page overflow at 500; `pre` and the tier table scroll inside
+    their own containers. (360 not rendered; headless Chrome clips below about 500. The one
+    change that matters there is `min-width: 36rem` inside the scroll container, which cannot
+    widen the page.)
+11. Behaviour: terminal typing and replay, copy buttons, reveal, sticky nav: JS identical.
+
+### Still open
+
+No regression. R9.1-R9.3 are small leftovers of the passes; R9.4 is a render defect that was
+already in the baseline and the audit missed. Each is a place and an exact change.
+
+- [ ] R9.1 `site/index.html`, the license badge `<img alt="license: MIT">` (line 392) — change
+  `src="https://img.shields.io/badge/license-MIT-30363d"` to
+  `src="https://img.shields.io/badge/license-MIT-30363d?labelColor=161b22"`. R2.11 specified
+  the bare URL, which leaves the default grey label (`#555`), so this one badge no longer
+  matches the other three (dark `161b22` label); the render shows it. Colour parameter only;
+  data and order unchanged.
+- [ ] R9.2 `.card h3` (line 167) — `margin: 0.5rem 0 0.5rem;;` -> `margin: var(--sp-2) 0;`.
+  `.play h3` (line 229) — `margin: var(--sp-1) 0 var(--sp-2);;` -> `margin: var(--sp-1) 0 var(--sp-2);`.
+  The double `;` is the residue of deleting `letter-spacing` (R5.10). Harmless, but a linter
+  will flag it.
+- [ ] R9.3 Motion comment in the `<style>` block (line 282) — replace "so they compose with
+  the hover `transform`." with "so they compose with any `transform`." The hover transforms
+  were removed by R8.3-R8.5, so the comment is now false.
+- [ ] R9.4 `pre.code` (line 204) — `padding: var(--sp-4) var(--sp-5)` ->
+  `padding: var(--sp-9) var(--sp-5) var(--sp-4)`. The absolutely-positioned `.copy` button
+  (top `--sp-2`, about 24px tall) sits over the first line: in the third install block
+  (`# ...or in Codex: install the plugin, then once per project`) the line runs under the
+  button at 1280. Already so in the baseline; the extra top padding puts the first line
+  below the button in all three blocks. Check the blocks still align with the step list at
+  1280.
+
+The Suggestions list above is unchanged and still needs the owner's call.
