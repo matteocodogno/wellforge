@@ -940,6 +940,7 @@ brownfield Rust, Python or Go repo got the workflow and release management but n
 - README, FEATURES, the site and the plugin README no longer say "Node (pnpm) or JVM (Maven)".
 - **Not proven here**: no adoption was run end to end on a real Rust, Python or Go repository;
   the checks are the gates' own commands, proven on the preset scaffolds.
+- ☑ **Released** as plugin `2.72.0`.
 
 ## Phase 47 — A Go service preset, `go-service` (added 2026-11-29)
 

@@ -32,6 +32,16 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.72.0 — `/wellforge:adopt` wires the Rust, Python and Go gates
+
+- **Projects: nothing to do.** An adopted project keeps what it has. Re-running
+  `/wellforge:adopt` on a Rust (Cargo), Python (uv) or Go repository adopted earlier now offers
+  the **Quality gates** layer, which was missing for those stacks: interface checks first
+  (`Cargo.lock`; `uv.lock` with ruff, mypy, pytest and pytest-cov as dev dependencies; `go.sum`
+  and clean gofmt/golangci-lint), a `mise.toml` added when there is none (these gates install
+  their toolchain through mise, pinned to the versions the project already uses), and a
+  coverage baseline measured the way each gate measures it.
+
 ## 2.71.0 — `/wellforge:new` knows the Go preset
 
 - **Projects: nothing to do.** `/wellforge:new` can now recommend `go-service` (a Go service,
