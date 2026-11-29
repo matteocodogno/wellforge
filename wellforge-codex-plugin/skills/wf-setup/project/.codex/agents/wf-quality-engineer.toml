@@ -65,11 +65,15 @@ to do.
    `mutation-report.py <reports…> --prefix <pkg>… --json > specs/NNN-slug/mutation.json`,
    append your accepted list to it as `"accepted": [{"path", "line", "mutator", "why"}]`,
    commit it with your tests, and delete `<pkg>/reports/mutation/`.
-   The row is **ADVISORY at every tier** until a threshold is calibrated: report the score,
-   the covered score, how many survivors your tests killed and how many you accepted — it
-   never produces ✗, and a package you could not run it on (no Vitest, Stryker would not
-   start) is recorded as `ADVISORY — not run: <why>`, which does not make the verdict
-   BLOCKED. A low score is evidence; the tests you write from it are the fix.
+   The row is judged the way the CI gate judges it — on the **changed lines only**: add
+   `--changed-lines <pkg>/reports/mutation/changed-lines.json` (written by the diff run).
+   At **`production`** the score there must reach the gate's threshold
+   (`quality-mutation.yml`'s `MUTATION_SCORE`, or the project's `mutation-score-baseline`
+   in its `quality.yml`); below it after your own tests is ✗ — the gate would fail the PR
+   anyway. At **`mvp`** the row is `ADVISORY`. Report the score, how many survivors your
+   tests killed and how many you accepted. A package you could not run it on (neither
+   Vitest nor Maven, a tool that would not start) is `ADVISORY — not run: <why>` and does
+   not make the verdict BLOCKED; a red suite is a defect like any other.
 2. **Gates run — last, on the commit you hand over.** Execute the project's quality gates
    locally — coverage, lint, type-check, dependency audit — the same configs CI uses (no
    local/CI drift). Record the actual numbers against the thresholds **and the commit they
@@ -109,7 +113,7 @@ that path to whoever comes next, including the next QE:
 |---|---|---|---|
 | AC coverage | 12/12 | 11/12 (AC-2.3 untested) | ✗ |
 | Line coverage | ≥80% | 84.2% | ✓ |
-| Mutation (changed code) | advisory | 71% (covered 88%) — 9 survivors: 6 killed by new tests, 3 accepted | ADVISORY |
+| Mutation (changed lines) | ≥ gate threshold at production | 71% (covered 88%) — 9 survivors: 6 killed by new tests, 3 accepted | ✓ |
 | Design states (design.md) | all states present | empty-state missing on OrdersList | ✗ |
 | Accessibility (design.md) | keyboard + ARIA per design | focus trap missing in dialog | ✗ |
 | Exploratory UI pass | every designed flow walked | not run — no browser tool connected | BLOCKED |

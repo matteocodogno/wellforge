@@ -98,6 +98,39 @@ check("PIT: the headline names the uncounted compiler-generated mutants",
       "11 compiler-generated (Kotlin null checks) not counted" in out, True)
 check("PIT: no column printed (PIT reports none)", "Pricing.kt:24:" in out, False)
 
+# ── --changed-lines: the threshold judges the change, not the file's history ──────────
+with tempfile.TemporaryDirectory() as d:
+    cl = os.path.join(d, "cl.json")
+    json.dump({"src/routes/health.ts": [[43, 43]]}, open(cl, "w"))
+    only = mr.collect([mr.load(FIX)], ["backend/"], [mr.load_lines(cl)])
+    check("changed lines: only mutants on those lines are kept", {m["line"] for m in only}, {43})
+    check("…from that file only", {m["path"] for m in only}, {"backend/src/routes/health.ts"})
+    rc, out = run([FIX, "--prefix", "backend", "--changed-lines", cl])
+    check("the headline says the score is on changed lines", out.startswith("mutation on changed lines"), True)
+    # The whole file fails 60; the changed line passes or fails on its own merits.
+    whole = mr.summarize(mr.collect([mr.load(FIX)], ["backend/"]))["score"]
+    on_line = mr.summarize(only)["score"]
+    check("whole-file and changed-line scores differ (the point of the filter)", whole != on_line, True)
+    empty = os.path.join(d, "empty-cl.json")
+    json.dump({}, open(empty, "w"))
+    rc, out = run([FIX, "--changed-lines", empty, "--min-score", "60"])
+    check("no changed lines in the report → nothing to judge → exit 0", rc, 0)
+    check("…and says nothing was mutated", "nothing was mutated" in out, True)
+    rc, _ = run([FIX, "--changed-lines", os.path.join(d, "missing.json")])
+    check("a missing changed-lines file → exit 2", rc, 2)
+    bad = os.path.join(d, "bad-cl.json")
+    open(bad, "w").write("[1, 2]")
+    rc, _ = run([FIX, "--changed-lines", bad])
+    check("changed-lines that is not an object → exit 2", rc, 2)
+    rc, _ = run([FIX, FIX, "--changed-lines", cl, "--changed-lines", cl, "--changed-lines", cl])
+    check("changed-lines count mismatch → exit 2", rc, 2)
+    pitcl = os.path.join(d, "pit-cl.json")
+    json.dump({"src/main/kotlin/com/example/myservice/pricing/Pricing.kt": [[20, 30]]}, open(pitcl, "w"))
+    pk = mr.collect([mr.load(os.path.join(HERE, "fixtures", "mutation", "kotlin-pit.xml"))], [""],
+                    [mr.load_lines(pitcl)])
+    check("changed lines filter PIT reports too", {m["path"] for m in pk},
+          {"src/main/kotlin/com/example/myservice/pricing/Pricing.kt"})
+
 # ── status accounting on a synthetic report ─────────────────────────────────────────
 with tempfile.TemporaryDirectory() as d:
     def write(name, doc):

@@ -37,7 +37,7 @@ fail their own gate); the skip is printed as a CI notice, never silent.
 | `/.github/workflows/linear-history.yml` | reusable linear-history gate (`workflow_call`) — no merge commits in the PR range |
 | `/.github/workflows/heartbeat-report.yml` | reusable heartbeat reporter (`workflow_call`) — dedup-issue manager (see below) |
 | `/.github/workflows/ui-slop.yml` | reusable **advisory** UI-slop gate (`workflow_call`, inputs: `working-directory`, `changed-only`) — see below |
-| `/.github/workflows/quality-mutation.yml` | reusable **advisory** mutation-testing gate for a Vitest (Stryker) or Maven (PIT) package (`workflow_call`, inputs: `working-directory`, `changed-only`, `env-file`) — see below |
+| `/.github/workflows/quality-mutation.yml` | reusable mutation-testing gate for a Vitest (Stryker) or Maven (PIT) package — threshold on changed lines at `production`, advisory otherwise (`workflow_call`, inputs: `working-directory`, `changed-only`, `rigor`, `mutation-score-baseline`, `env-file`) — see below |
 
 ## UI slop gate (advisory)
 
@@ -76,7 +76,7 @@ motion).
   gate stays advisory; the eval is where a feature that ships the generated look wholesale
   (score 1, floor 2) can fail.
 
-## Mutation gate (advisory)
+## Mutation gate
 
 Coverage says a line **ran** under a test. Mutation testing changes the line — `===` into
 `!==`, a string into `""`, a branch into `true` — and asks whether any test noticed. A mutant
@@ -89,10 +89,20 @@ one test checking only the HTTP status, catches **11 of 108**.
 | `wellforge-plugin/scripts/run-mutation.sh` | Stryker `STRYKER_VERSION` (10.1.1) or PIT `PIT_VERSION` (1.30.2, + `pitest-junit5-plugin` 1.2.3), added to the package for the run only if the project lacks it (`package.json`/lockfile/`pom.xml` restored byte for byte); config generated, never committed. In the plugin, not here, because QE runs it in-session in projects that have no `gates/` |
 | `wellforge-plugin/scripts/mutation-report.py` | reads either report (Stryker JSON, PIT XML): score, covered score, the undetected mutants by file and line; Kotlin's compiler-inserted null checks counted apart |
 
-- **Advisory, until calibrated.** The job is green whatever the score; it fails only when
-  mutation testing could not run (no lockfile, Stryker would not start, no report). No
-  threshold yet: an invented one makes a gate always red or useless. `mutation-report.py
-  --min-score` exists for when one is calibrated (Phase 7 pilot), then at `production` only.
+- **Threshold: 60% on changed lines, at `production`** (`MUTATION_SCORE`, central, in the
+  workflow's `env`). The score is taken over the mutants on the lines the change **added or
+  modified** (`changed-lines.json`, written by `run-mutation.sh --diff-base`), not over the
+  whole files mutated: a PR that edits one line of a file nobody ever tested is judged on
+  that line. Measured on the hono-react scaffold: a one-line change to `health.ts` scores
+  44.4% on its line (the unhealthy path is untested — a real gap) where the file scores
+  28.6%. Everything else is advisory: `mvp`, and every full run (`changed-only: false`, a
+  first push, the heartbeat). **Provisional** — set 2026-11-29 without calibration data, by
+  decision; the Phase 7 pilot calibrates it, by PR here. `check-docs.py` fails if this
+  README or the quality-gates skill quote a different number than the workflow.
+- **Per-project ratchet:** `mutation-score-baseline` in the project's `quality.yml` (raise-only,
+  reviewed like the coverage baseline) for a team that needs a lower floor while it catches up.
+- The job also fails when mutation testing could not run (no lockfile, Stryker/PIT would not
+  start, a red suite, no report): a broken run is not a clean one.
 - **Only what changed.** On a PR, only the source files the PR changed are mutated (a full
   run multiplies the suite by the mutant count); `changed-only: false` for a full run, which
   belongs in the scheduled heartbeat. A change to tests alone mutates nothing.
@@ -121,7 +131,10 @@ one test checking only the HTTP status, catches **11 of 108**.
   file, none named after it, plus the `<File>Kt` facade) to build PIT's `targetClasses`;
   every test in the root package runs against them. `*IT` (Docker) is excluded. PIT refuses
   a red suite, which is reported as a broken run. ~7 s on the scaffold.
-- **Not yet:** wiring into the generated `quality.yml` (needs a `gates-v*` tag).
+- **Wired into the presets** (`hono-react`: backend + frontend; `spring-kotlin-react`: backend
+  PIT + frontend Stryker; not `pulumi-gcp-ts`), next to `ui-slop` on the frontend — rendered
+  only when the project's `gates_ref` is `gates-v16` or later, so a project still pinned to
+  an older tag never calls a workflow its tag does not contain.
 
 ## Eval gate (LM-judge — opt-in)
 

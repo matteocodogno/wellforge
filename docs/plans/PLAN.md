@@ -969,9 +969,28 @@ it by hand ("mutation-checked" throughout this file) — generated projects did 
     no error. Its green tick proves nothing — a `continue-on-error` step reports success
     either way — so that log is the evidence. Enough to take `continue-on-error` out; not
     done here.
-- ☐ Step 4 — a threshold at `production`, calibrated on the Phase 7 pilot; a raise-only
-  baseline for adopted projects. Wire the gate into the generated `quality.yml` once a
-  `gates-v*` tag carries it.
+- ☑ **Step 4 — a threshold at `production`, and the gate in the presets.**
+  - **60% on changed lines, provisional — the owner's call** (2026-11-29), made knowing there
+    is no calibration data; the Phase 7 pilot calibrates it. `MUTATION_SCORE` in
+    `quality-mutation.yml`'s env; `check-docs.py` fails if the README or the quality-gates
+    skill quote another number.
+  - **Changed lines, not changed files.** Built after seeing what the file-level score would
+    do: the presets' own scaffold code is barely tested (hono `health.ts` 28.6%, Kotlin
+    `Result.kt` mostly untested), so the first PR touching it would fail for code it did not
+    write, and a first push would mutate the whole package. `run-mutation.sh --diff-base`
+    writes `changed-lines.json` (`git diff -U0` hunks); `mutation-report.py --changed-lines`
+    scores only those mutants. Measured: a one-line change to `health.ts` → 44.4% on its line
+    (its new condition is genuinely untested) vs 28.6% for the file. Full runs (first push,
+    heartbeat, `changed-only: false`) are measured, never enforced. Enforcement simulated
+    locally on that report: production → red; mvp → notice; baseline 40 → green.
+  - **Raise-only baseline**: `mutation-score-baseline` per project. `/wellforge:adopt` sets
+    none — with changed-line scoring a legacy codebase is not judged on its past, so there is
+    nothing to measure at adoption.
+  - **QE** holds the same line at production (✗ below the threshold on changed lines).
+  - **Wired into hono-react and spring-kotlin-react** (backend + frontend mutation, ui-slop),
+    rendered only for `gates_ref` ≥ `gates-v16`. Rendered in all 12 combinations of preset ×
+    tier × v15/v16 locally; `rendered-gates` in ci.yml asserts both directions.
+  - Cut `gates-v16` after this lands; then new projects pin it (template default).
 
 ## Phase 43 — The UI-slop check (added 2026-11-28)
 

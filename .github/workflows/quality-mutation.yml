@@ -8,10 +8,20 @@
 # caught). That is the half of test quality the coverage gate cannot see, measured instead
 # of judged.
 #
-# ADVISORY: the job stays green whatever the score. No threshold is calibrated yet, and an
-# invented one makes a gate either always red or useless. It fails only when mutation
-# testing could not RUN (no lockfile, Stryker could not start, no report) — a broken run is
-# not a clean one. Calibration, and a threshold at `production`, come later (PLAN, Phase 44).
+# THRESHOLD — at rigor `production`, on a pull request or push (a diff), the score on the
+# LINES THE CHANGE ADDED OR MODIFIED must reach MUTATION_SCORE (below), or the job fails.
+# Only those lines: a PR that edits one line of a file nobody ever tested is judged on that
+# line, not on the file's history — which also keeps the presets' own scaffold code from
+# failing the first PR that touches it. Everything else is ADVISORY: rigor `mvp`, and every
+# full run (changed-only: false, a first push with no previous commit, the heartbeat), which
+# measures code nobody changed. The job also fails when mutation testing could not RUN (no
+# lockfile, Stryker/PIT could not start, a red suite, no report) — a broken run is not a
+# clean one.
+#
+# MUTATION_SCORE is PROVISIONAL (60, set 2026-11-29 without calibration data, by decision):
+# the Phase 7 pilot is where it gets calibrated, by PR to this file like every threshold.
+# `mutation-score-baseline` is the per-project ratchet (raise-only, visible in the
+# project's quality.yml), for a team that needs a lower floor while it catches up.
 #
 # Scope: on a pull request only the source files the PR changed are mutated (a full run
 # multiplies the test suite by the number of mutants); on a push, those changed since the
@@ -46,6 +56,16 @@ on:
         required: false
         type: string
         default: ''
+      rigor:
+        description: production (threshold enforced on changed lines) | mvp (advisory)
+        required: false
+        type: string
+        default: production
+      mutation-score-baseline:
+        description: per-project minimum score on changed lines (0 = the central MUTATION_SCORE). Raise-only.
+        required: false
+        type: number
+        default: 0
       gates-repo:
         required: false
         type: string
@@ -57,6 +77,8 @@ on:
         default: ''
 
 env:
+  # Score on changed lines required at rigor production. PROVISIONAL — see the header.
+  MUTATION_SCORE: "60"
   STRYKER_VERSION: 10.1.1
   PIT_VERSION: 1.30.2
   PIT_JUNIT5_VERSION: 1.2.3
@@ -150,22 +172,50 @@ jobs:
           # Exit 2 from the script is a run that could not happen — that fails the job.
           "$GITHUB_WORKSPACE/.wellforge-gates/wellforge-plugin/scripts/run-mutation.sh" "${args[@]}"
 
-      - name: Report (advisory)
+      - name: Report, and the threshold at production
         if: success()
         env:
           WD: ${{ inputs.working-directory }}
+          RIGOR: ${{ inputs.rigor }}
+          BASELINE: ${{ inputs.mutation-score-baseline }}
         run: |
           set -euo pipefail
-          report="$WD/reports/mutation/mutation.json"
-          [ -f "$report" ] || report="$WD/reports/mutation/mutations.xml"   # PIT
+          dir="$WD/reports/mutation"
+          report="$dir/mutation.json"
+          [ -f "$report" ] || report="$dir/mutations.xml"   # PIT
           if [ ! -f "$report" ]; then
-            echo "## Mutation testing (advisory)" >> "$GITHUB_STEP_SUMMARY"
+            echo "## Mutation testing" >> "$GITHUB_STEP_SUMMARY"
             echo "No changed source files in \`$WD\` — nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           rep="$GITHUB_WORKSPACE/.wellforge-gates/wellforge-plugin/scripts/mutation-report.py"
+          scope=()
+          [ -f "$dir/changed-lines.json" ] && scope=(--changed-lines "$dir/changed-lines.json")
+          # Annotations and the table cover what was mutated (the whole changed files): the
+          # survivors next to the change are worth seeing. The verdict covers the change only.
           python3 "$rep" "$report" --prefix "$WD" --format github
           python3 "$rep" "$report" --prefix "$WD" --format markdown >> "$GITHUB_STEP_SUMMARY"
+          if [ ${#scope[@]} -eq 0 ]; then
+            echo "::notice::full run of ${WD} — measured, not enforced (the threshold judges changed lines)"
+            exit 0
+          fi
+          python3 "$rep" "$report" --prefix "$WD" "${scope[@]}" --format markdown --max-list 0 \
+            | sed -n '3p' | sed 's/^/**Verdict scope —** /' >> "$GITHUB_STEP_SUMMARY"
+          threshold="$MUTATION_SCORE"
+          if [ "$BASELINE" != "0" ]; then
+            threshold="$BASELINE"
+            echo "::notice::ratchet baseline in effect: ${BASELINE}% on changed lines (central ${MUTATION_SCORE}%) — raise-only, via PR"
+          fi
+          if [ "$RIGOR" != "production" ]; then
+            echo "::notice::rigor ${RIGOR} — mutation score ADVISORY (production requires ${threshold}% on changed lines). Promote with /wellforge:promote to enforce."
+            exit 0
+          fi
+          if ! python3 "$rep" "$report" --prefix "$WD" "${scope[@]}" --min-score "$threshold" > /tmp/verdict.txt; then
+            cat /tmp/verdict.txt
+            echo "::error::mutation score on the lines this change added or modified is below ${threshold}% — the tests do not notice those lines being wrong. The surviving mutants are listed above and in the job summary: each is a test to write."
+            exit 1
+          fi
+          head -1 /tmp/verdict.txt
 
       # One caller per package (backend, frontend) in the same run: the artifact name must be
       # unique per package, and an artifact name may not contain `/`.

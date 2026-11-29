@@ -304,12 +304,12 @@ reusable workflows' `env` blocks and change **only via PR** to this repo:
   enforcement *with a visible CI notice*.
 - Locally, plugin hooks run the same project tasks (lint/typecheck/compile) for fast
   feedback; the QE agent runs the full gate set and reports numbers.
-- **Mutation testing (advisory)** — `quality-mutation.yml` runs Stryker on the source files a
-  PR changed and reports which changes to the code no test noticed — the half of test
-  quality coverage cannot see (a fresh scaffold's backend, whose one test checks only the
-  HTTP status: 11 of 108 mutants caught). One annotation per file, every undetected mutant in the job
-  summary. Green whatever the score until a threshold is calibrated; red only when it could
-  not run. Vitest packages run Stryker; Maven packages (Kotlin or Java) run PIT, with
+- **Mutation testing** — `quality-mutation.yml` mutates the source files a PR changed and
+  reports which changes to the code no test noticed — the half of test quality coverage
+  cannot see (a fresh scaffold's backend, whose one test checks only the HTTP status: 11 of
+  108 mutants caught). One annotation per file, every undetected mutant in the job summary.
+  At `production` the score on the **lines the PR added or modified** must reach 60%
+  (provisional until the pilot calibrates it); `mvp` and full runs are advisory. Vitest packages run Stryker; Maven packages (Kotlin or Java) run PIT, with
   Kotlin's compiler-inserted null checks counted apart so they never read as missing tests.
   In-session, QE runs the same script on what a feature changed, writes the test that fails
   on each surviving mutant an AC covers, accepts the rest with a reason, and leaves

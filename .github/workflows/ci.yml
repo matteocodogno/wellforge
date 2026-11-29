@@ -236,6 +236,28 @@ jobs:
 
           exit "$rc"
 
+      # The mutation and ui-slop jobs are rendered only from gates-v16 on: a project pinned
+      # to an older tag must never call a workflow that tag does not contain (its CI would
+      # fail on a missing file), and one pinned to v16+ must get them. Both directions.
+      - name: Gates added at v16 appear from v16 on, and never before
+        if: matrix.preset != 'pulumi-gcp-ts'
+        run: |
+          set -euo pipefail
+          for ref in gates-v15 gates-v16; do
+            d="/tmp/pin-${{ matrix.preset }}-${{ matrix.rigor }}-$ref"
+            uvx copier copy --defaults --vcs-ref HEAD --data preset=${{ matrix.preset }} \
+              --data rigor=${{ matrix.rigor }} --data gates_ref=$ref . "$d" >/dev/null
+            uv run --with pyyaml python3 -c '
+          import sys, yaml
+          jobs = set(yaml.safe_load(open(sys.argv[1]))["jobs"])
+          new = {"backend-mutation", "frontend-mutation", "ui-slop"}
+          want = sys.argv[2] == "gates-v16"
+          got = new <= jobs if want else not (new & jobs)
+          print(("  OK   " if got else "  FAIL ") + sys.argv[2] + ": " + str(sorted(new & jobs)))
+          sys.exit(0 if got else 1)
+          ' "$d/.github/workflows/quality.yml" "$ref"
+          done
+
   # SAST self-test. The gates ship semgrep as a PINNED Python app, and an old pin eventually
   # stops starting on a newer runner Python — which surfaces as a red SAST gate in every
   # downstream project, not here (this repo runs no quality-*.yml on itself). That is exactly
@@ -622,6 +644,10 @@ jobs:
           files=$(python3 -c 'import json;print(sorted(json.load(open("backend/reports/mutation/mutation.json"))["files"]))')
           echo "mutated: $files"
           [ "$files" = "['src/lib/twice.ts']" ] || { echo "::error::diff mode mutated $files, expected only src/lib/twice.ts"; exit 1; }
+          # The threshold judges changed lines: the diff run must say which ones.
+          cl=$(python3 -c 'import json;print(json.load(open("backend/reports/mutation/changed-lines.json")))')
+          echo "changed lines: $cl"
+          [ "$cl" = "{'src/lib/twice.ts': [[1, 1]]}" ] || { echo "::error::changed-lines.json is $cl"; exit 1; }
           rm -rf backend/reports
           git checkout -q -- backend/package.json backend/pnpm-lock.yaml
           echo "// note" >> backend/src/routes/health.test.ts
@@ -711,6 +737,9 @@ jobs:
           echo "mutated: $files"
           [ "$files" = "['src/main/kotlin/com/example/myservice/shipping/Shipping.kt']" ] \
             || { echo "::error::diff mode mutated $files, expected only Shipping.kt"; exit 1; }
+          cl=$(python3 -c 'import json;print(sorted(json.load(open("backend/reports/mutation/changed-lines.json"))))')
+          [ "$cl" = "['src/main/kotlin/com/example/myservice/shipping/Shipping.kt']" ] \
+            || { echo "::error::changed-lines.json covers $cl"; exit 1; }
           rm -rf backend/reports
           echo "// note" >> backend/src/test/kotlin/com/example/myservice/pricing/PricingServiceTest.kt
           git -c user.email=ci@example.invalid -c user.name=ci commit -qam "test: note"

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read a mutation-testing report and say which wrong lines the tests would NOT catch.
 
-  mutation-report.py REPORT.json [REPORT.json …] [--prefix DIR/] [--format text|json|github|markdown]
-                     [--min-score N] [--max-list N]
+  mutation-report.py REPORT [REPORT …] [--prefix DIR/]… [--changed-lines FILE]…
+                     [--format text|json|github|markdown] [--min-score N] [--max-list N]
 
 REPORT is either the mutation-testing-elements JSON that Stryker writes (`reporters:
 ["json"]`), or PIT's `mutations.xml` (JVM). PIT is read into the same records: its statuses
@@ -28,6 +28,13 @@ Scores, as Stryker defines them:
   covered score  = detected / (detected + survived)     — only over code some test ran
   detected = Killed + Timeout, undetected = Survived + NoCoverage. CompileError,
   RuntimeError, Ignored and Pending are excluded from both.
+
+--changed-lines (one per report, in order, like --prefix) keeps only the mutants on lines
+the change added or modified — the JSON `run-mutation.sh --diff-base` writes next to the
+report, `{"src/a.ts": [[12, 18], [40, 40]]}`, paths relative to the package. A threshold is
+a judgement on THIS change: a PR that edits one line of a file nobody ever tested must not
+be failed for the rest of the file, and the preset's own scaffold code would otherwise fail
+the first PR that touches it.
 
 ADVISORY by default: exit 0 whatever the score, because no threshold is calibrated yet.
 --min-score makes it exit 1 below N (for a caller that has calibrated one). Exit 2 means
@@ -86,15 +93,33 @@ def load(path):
     return doc
 
 
-def collect(docs, prefixes):
-    """Flatten reports into mutant records with repo-relative paths."""
+def load_lines(path):
+    """{path: [[start, end], …]} → {path: [(start, end), …]}; raises on a malformed file."""
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: changed-lines must be an object of path → ranges")
+    return {k.replace("\\", "/").lstrip("./"): [(int(a), int(b)) for a, b in v] for k, v in raw.items()}
+
+
+def _on_changed_line(path, line, ranges):
+    return any(a <= line <= b for a, b in ranges.get(path, ()))
+
+
+def collect(docs, prefixes, lines=None):
+    """Flatten reports into mutant records with repo-relative paths. `lines`, when given, is
+    one changed-lines map (or None) per report: only mutants on those lines are kept."""
     out = []
-    for doc, prefix in zip(docs, prefixes):
+    for i, (doc, prefix) in enumerate(zip(docs, prefixes)):
+        keep = lines[i] if lines else None
         for path, entry in sorted(doc["files"].items()):
+            rel = path.replace("\\", "/").lstrip("./")
             for m in entry.get("mutants") or []:
                 loc = (m.get("location") or {}).get("start") or {}
+                if keep is not None and not _on_changed_line(rel, loc.get("line", 0), keep):
+                    continue
                 out.append({
-                    "path": prefix + path.replace("\\", "/").lstrip("./"),
+                    "path": prefix + rel,
                     "line": loc.get("line", 0),
                     "col": loc.get("column", 0),
                     "mutator": m.get("mutatorName", "?"),
@@ -155,7 +180,8 @@ def _headline(s):
         return "mutation: no mutants — nothing was mutated"
     gen = (f"; {s['compiler_generated']} compiler-generated (Kotlin null checks) not counted"
            if s.get("compiler_generated") else "")
-    return (f"mutation: score {_pct(s['score'])} (covered {_pct(s['covered_score'])}) — "
+    scope = " on changed lines" if s.get("scope") == "changed lines" else ""
+    return (f"mutation{scope}: score {_pct(s['score'])} (covered {_pct(s['covered_score'])}) — "
             f"{s['detected']} detected, {s['survived']} survived, {s['no_coverage']} without "
             f"coverage, of {s['mutants']} mutants in {len(s['files'])} file(s){gen}")
 
@@ -223,6 +249,8 @@ def main(argv=None):
     ap.add_argument("--min-score", type=float, default=None,
                     help="exit 1 when the score is below this (no default: advisory)")
     ap.add_argument("--max-list", type=int, default=50, help="undetected mutants to list")
+    ap.add_argument("--changed-lines", action="append", default=[],
+                    help="changed-lines JSON per report (repeat in order), or one for all")
     args = ap.parse_args(argv)
 
     prefixes = args.prefix or [""]
@@ -233,6 +261,18 @@ def main(argv=None):
         return 2
     prefixes = [p if not p or p.endswith("/") else p + "/" for p in prefixes]
 
+    lines = None
+    if args.changed_lines:
+        cl = args.changed_lines * len(args.reports) if len(args.changed_lines) == 1 else args.changed_lines
+        if len(cl) != len(args.reports):
+            print("mutation-report: give one --changed-lines per report, or one for all", file=sys.stderr)
+            return 2
+        try:
+            lines = [load_lines(p) for p in cl]
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as e:
+            print(f"mutation-report: cannot read changed lines: {e}", file=sys.stderr)
+            return 2
+
     docs = []
     for r in args.reports:
         try:
@@ -241,8 +281,9 @@ def main(argv=None):
             print(f"mutation-report: cannot read {r}: {e}", file=sys.stderr)
             return 2
 
-    mutants = collect(docs, prefixes)
+    mutants = collect(docs, prefixes, lines)
     s = summarize(mutants)
+    s["scope"] = "changed lines" if lines else "files"
     surv = survivors(mutants)
     print(render(s, surv, args.format, args.max_list))
     if args.min_score is not None and s["score"] is not None and s["score"] < args.min_score:

@@ -23,8 +23,9 @@
 #   has its own stryker.config.* keeps it — the gate then only narrows `mutate`.
 # - pnpm's isolated node_modules hides @stryker-mutator/vitest-runner from core's plugin
 #   discovery ("no TestRunner plugins were loaded"), so the plugin is named explicitly.
-# - --diff-base: mutate only the source files changed since REF. Nothing changed → exit 0
-#   with a notice and no report: there is nothing new to judge.
+# - --diff-base: mutate only the source files changed since REF, and write
+#   changed-lines.json beside the report — the lines the change added or modified, which is
+#   what a threshold judges. Nothing changed → exit 0 with a notice and no report.
 #
 # Exit: 0 when Stryker ran (or there was nothing to mutate), 2 when it could not run.
 # Never 1 on a low score — this script measures; mutation-report.py judges, and the gate
@@ -59,6 +60,31 @@ changed_files() {
   git -C "$top" diff --name-only --diff-filter=ACMR "${BASE}...HEAD" -- "$rel" 2>/dev/null \
     | while IFS= read -r f; do [ "$rel" = "." ] && echo "$f" || echo "${f#"$rel"/}"; done
   return "${PIPESTATUS[0]}"
+}
+
+# Diff mode also records WHICH lines each selected file changed, next to the report, so a
+# threshold judges the change and not the rest of the file (mutation-report.py
+# --changed-lines). Paths relative to the package, as the report's are. New/modified lines
+# only: `git diff -U0` hunks, `+start,count`.
+write_changed_lines() {
+  local dest="$1"; shift
+  mkdir -p "$(dirname "$dest")"
+  python3 - "$BASE" "$dest" "$@" <<'PY'
+import json, re, subprocess, sys
+base, dest, files = sys.argv[1], sys.argv[2], sys.argv[3:]
+out = {}
+for f in files:
+    diff = subprocess.run(["git", "diff", "-U0", f"{base}...HEAD", "--", f],
+                          capture_output=True, text=True, check=True).stdout
+    ranges = []
+    for m in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+        start, count = int(m.group(1)), int(m.group(2) or 1)
+        if count:
+            ranges.append([start, start + count - 1])
+    if ranges:
+        out[f] = ranges
+json.dump(out, open(dest, "w"), indent=1, sort_keys=True)
+PY
 }
 
 if [ -f pom.xml ] && [ ! -f package.json ]; then
@@ -176,6 +202,10 @@ PY
     echo "run-mutation: PIT generated no mutants for ${classes} — nothing to mutate"
     exit 0
   fi
+  if [ -n "$BASE" ]; then
+    mapfile -t jvm_changed < <(printf '%s\n' "$CHANGED" | grep -E '^src/main/(kotlin|java)/.*\.(kt|java)$' || true)
+    write_changed_lines "$(dirname "$OUT")/changed-lines.json" "${jvm_changed[@]}"
+  fi
   echo "run-mutation: report at $PKG/$OUT"
   exit 0
 fi
@@ -278,4 +308,7 @@ if ! pnpm exec stryker run "$cfgdir/stryker.config.json"; then
   exit 2
 fi
 [ -f "$OUT" ] || { echo "run-mutation: Stryker exited 0 but wrote no report at $OUT" >&2; exit 2; }
+if [ -n "$BASE" ]; then
+  write_changed_lines "$(dirname "$OUT")/changed-lines.json" "${MUTATE[@]}"
+fi
 echo "run-mutation: report at $PKG/$OUT"

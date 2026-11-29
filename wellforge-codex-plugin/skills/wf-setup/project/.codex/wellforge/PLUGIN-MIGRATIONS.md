@@ -44,6 +44,10 @@ between "nothing to do" and "nobody wrote it down".
   file in the spec dir. Stryker is added for that run only — `package.json` and the lockfile
   are restored — so no project dependency changes. Its row in `qe-report.md` is advisory at
   every tier and never makes a verdict FAIL or BLOCKED.
+- **The mutation row in `qe-report.md` can now fail at `production`.** It is judged like the
+  CI gate: on the lines the feature changed (`mutation-report.py --changed-lines`), against
+  the gate's threshold (60%, provisional) or the project's `mutation-score-baseline`. `mvp`:
+  still advisory. No project file changes.
 - The eval rubric is now **`default-v4`**: `test_quality` reads `mutation.json` as its
   measured evidence, and every dimension's `note` now reaches the CI judge (it was in the
   rubric and never sent). Earlier `eval-report.md` files keep the version they were scored

@@ -23,6 +23,28 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v0.14.0 — mutation testing and the UI-slop check in CI (from `gates-v16`)
+
+**Action: none to render; one decision to make.** `hono-react` and `spring-kotlin-react` gain
+three jobs in `.github/workflows/quality.yml` — `backend-mutation`, `frontend-mutation` and
+`ui-slop` — **rendered only when the project's `gates_ref` is `gates-v16` or later**. A project
+still on `gates-v15` gets an identical file after `copier update`; the jobs appear when
+`/wellforge:upgrade` raises the pin (an explicit step, as always).
+
+- At `rigor: production`, the mutation jobs fail a PR whose **changed lines** score under the
+  central threshold (60%, provisional): the tests must notice those lines being wrong. Older
+  code in the same files is not judged. `rigor: mvp`: advisory.
+- If the first PRs after raising the pin go red on code the team is not ready to test yet,
+  add `mutation-score-baseline: <n>` under `with:` of the mutation job — a per-project floor,
+  raise-only, reviewed like the coverage baseline. Removing the jobs is not the fix.
+- Stryker and PIT are added to `package.json` / `pom.xml` **for the CI run only**: nothing to
+  install or commit. Locally, `run-mutation.sh <pkg> --install` does the same and restores the
+  files afterwards.
+- `ui-slop` is advisory at every tier: annotations on the PR, never a red build.
+- `pulumi-gcp-ts`: nothing changes.
+
+---
+
 ## v0.13.1 — `pulumi-gcp-ts`: the Pulumi CLI is pinned to an exact version
 
 **Action (pulumi-gcp-ts only): none beyond the update.** `mise.toml` now pins

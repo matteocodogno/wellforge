@@ -217,6 +217,32 @@ if os.path.exists(_readme_path) and os.path.isdir(_WORKFLOWS):
                     fail.append(f"gates/README.md:{lineno} says {label} {found} but the gate "
                                 f"workflows pin {pinned} — the README is the number people copy")
 
+# ── the mutation threshold: one number, stated where people read it ─────────────────
+# MUTATION_SCORE lives in quality-mutation.yml's env, the only place the gate reads it. The
+# README and the quality-gates skill state it as "N% on changed lines", because that is the
+# number a team plans its tests against — and a threshold quoted wrong in the skill is one
+# QE would hold a feature to. Every "…% on changed lines" in those two files must be it.
+_mut_wf = os.path.join(_WORKFLOWS, "quality-mutation.yml")
+if os.path.exists(_mut_wf):
+    _m = re.search(r'^\s*MUTATION_SCORE:\s*"?(\d+)"?\s*$', open(_mut_wf, encoding="utf-8").read(), re.M)
+    if not _m:
+        fail.append("quality-mutation.yml has no MUTATION_SCORE in its env — the threshold has no source")
+    else:
+        _score = _m.group(1)
+        for _doc in (os.path.join(ROOT, "gates", "README.md"),
+                     os.path.join(PLUGIN, "skills", "quality-gates", "SKILL.md")):
+            if not os.path.exists(_doc):
+                continue
+            _txt = open(_doc, encoding="utf-8").read()
+            _found = re.findall(r"(\d+)\s?% on changed lines", _txt)
+            if not _found:
+                fail.append(f"{os.path.relpath(_doc, ROOT)} never states the mutation threshold "
+                            f"(\"{_score}% on changed lines\")")
+            for _n in _found:
+                if _n != _score:
+                    fail.append(f"{os.path.relpath(_doc, ROOT)} says {_n}% on changed lines but "
+                                f"quality-mutation.yml's MUTATION_SCORE is {_score}")
+
 # ── the CLI's version lives in three files and a tag ────────────────────────────────
 # Formula/wellforge.rb had no `version` line at all and its url still pointed at the
 # TEMPLATE tag v0.9.0, so Homebrew guessed 0.9.0 while the script printed 1.4.0 — and the

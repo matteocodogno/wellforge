@@ -93,5 +93,42 @@ jobs:
       gates-ref: {{ gates_ref }}
       working-directory: frontend
       rigor: {{ rigor }}
+{%- set gates_n = (gates_ref[7:] | int) if gates_ref.startswith('gates-v') else 0 %}
+{%- if gates_n >= 16 %}
+
+  # ── Since gates-v16: mutation testing and the UI-slop check ────────────────────────
+  # Rendered only when gates_ref is gates-v16 or later: an older tag does not contain these
+  # workflows, and calling one would fail CI. `/wellforge:upgrade` raises the pin.
+  #
+  # Mutation testing: at rigor production the score on the lines a PR added or modified
+  # must reach the central threshold; mvp is advisory. To lower the floor for this project
+  # while the tests catch up, add `mutation-score-baseline: <n>` under `with:` — raise-only.
+  backend-mutation:
+    name: backend mutation testing
+    uses: {{ gates_repo }}/.github/workflows/quality-mutation.yml@{{ gates_ref }}
+    with:
+      gates-repo: {{ gates_repo }}
+      gates-ref: {{ gates_ref }}
+      working-directory: backend
+      rigor: {{ rigor }}
+
+  frontend-mutation:
+    name: frontend mutation testing
+    uses: {{ gates_repo }}/.github/workflows/quality-mutation.yml@{{ gates_ref }}
+    with:
+      gates-repo: {{ gates_repo }}
+      gates-ref: {{ gates_ref }}
+      working-directory: frontend
+      rigor: {{ rigor }}
+
+  # Advisory at every tier: annotations on the PR, never a red build.
+  ui-slop:
+    name: UI slop check (advisory)
+    uses: {{ gates_repo }}/.github/workflows/ui-slop.yml@{{ gates_ref }}
+    with:
+      gates-repo: {{ gates_repo }}
+      gates-ref: {{ gates_ref }}
+      working-directory: frontend
+{%- endif %}
 
 {%- endif %}
