@@ -73,7 +73,7 @@ is missing.
 It used to be described here as "secret scan, hardcoded credentials, CRITICAL-CVE audit".
 The first two are the same check. The third it has never run, and it should not:
 
-- The floor is **stack-neutral** — one workflow serves all three presets. `pnpm audit` would
+- The floor is **stack-neutral** — one workflow serves all four presets. `pnpm audit` would
   make it uniform in name and Node-only in fact.
 - `osv-scanner` *is* stack-neutral (`quality-jvm.yml` already uses it), but it reports dev
   and production dependencies alike: no `--prod` flag, no dependency group in its JSON

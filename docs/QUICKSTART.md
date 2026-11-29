@@ -30,7 +30,7 @@ What happens (you stay in the loop at every decision):
    answer also sets the **rigor tier** (`spike`/`mvp`/`production`) — how strict the
    generated CI is. Throwaway PoC → `spike`; first real release → `mvp`; long-lived →
    `production` (default). Raise it later with `/wellforge:promote`.
-2. **Stack recommendation** — one of the three presets, with the rationale and why not the
+2. **Stack recommendation** — one of the four presets, with the rationale and why not the
    others. You confirm or override; your choice wins.
 
    | Preset | Pick when |
