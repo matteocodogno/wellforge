@@ -964,6 +964,26 @@ existing `db: none` option), **backend only**, and **everything in steps**: (1) 
     preset list, README, the site.
   - **Not proven here**: `quality-go.yml` has not run as a gate in a project yet;
     `generated-gates` runs the same commands on the scaffold.
+- ☑ **Step 2 — the `go-service` stack skill.** Layout and principles, routes + handlers +
+  OpenAPI, errors, pgx + sqlc + goose (queries, parameters, `Store`, transactions,
+  migrations), configuration, testing (httptest, table-driven, fakes that embed the
+  interface, the integration tag, `-race`), runtime (SIGTERM, context, goroutine ownership,
+  slog), a container image recipe and a hand-over checklist.
+  - **Its example ran against a real Postgres** on a scaffold (`GET /orders/{id}` +
+    `POST /orders` through sqlc, a goose migration): 201, 200, a 404 with the error shape, a 400,
+    three paths in `/openapi.json`; lint clean, 95.6% coverage. Two things it changed in the
+    **template**: the test fake now embeds `Store` (the first new query would otherwise have
+    broken every existing fake), and `sqlc.yaml` maps `timestamptz` to `time.Time` (sqlc's
+    default, `pgtype.Timestamptz`, leaks into every wire type). And two in the skill, both
+    caught by compiling the snippet: a bare `defer tx.Rollback(ctx)` fails errcheck, and
+    `sqlc.narg` generates a `pgtype.Text` parameter.
+  - **Budget** +207, its own commit, with the decision the last raise asked for: a stack
+    skill's description is triggers + disambiguation, no "Covers …" tail (rust-axum and
+    python-django lost theirs), and a new stack is not added to every existing description
+    (ADR 20260920-keep-full-stack-skill-descriptions, update 2026-11-29).
+  - Wired: the four other backend skills detect `go.mod` and hand over; `backend-dev` names
+    it; Copilot applies it to `**/*.go,**/go.mod`; a `route-go-add-endpoint` eval on a
+    `go-service` fixture (it builds). Eval **not run**.
 
 ## Phase 46 — A Python service preset, `python-django` (added 2026-11-29)
 
