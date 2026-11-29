@@ -917,6 +917,30 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 44 — Mutation testing: a test suite that catches, not one that covers (added 2026-11-29)
+
+Coverage counts lines a test executed; `test_quality` in the eval is a judgment. Neither says
+whether the tests would notice a wrong line. Mutation testing does, and this repo already does
+it by hand ("mutation-checked" throughout this file) — generated projects did not.
+
+- ☑ **Step 1 — the advisory gate, TypeScript presets.** `quality-mutation.yml` +
+  `gates/scripts/run-mutation.sh` + `wellforge-plugin/scripts/mutation-report.py`. Stryker
+  10.1.1 pinned centrally, installed into the package at run time when the project lacks it
+  (refused outside CI without `--install`: a local run must not dirty the tree). Measured on
+  a fresh hono-react scaffold: backend 3 s, 108 mutants, 11 killed (the one test checks only
+  the HTTP status); frontend 2 s, 9 mutants. Two failure modes found by running it, not by
+  reading docs: pnpm's isolated `node_modules` hides the Vitest runner from plugin discovery
+  ("no TestRunner plugins were loaded") → named explicitly; Vitest `related` mode turns a
+  PR that adds an untested file into a FAILED run ("No tests were executed") → off, so the
+  file reads as no coverage. `mutation-selftest` in `ci.yml` runs the gate's own script on a
+  scaffold, full and diff, both packages. 35 report cases against a real Stryker report.
+- ☐ Step 2 — undetected mutants as input: QE writes the missing tests from them; the
+  evaluator cites them for `test_quality` instead of inferring it.
+- ☐ Step 3 — the JVM preset (PIT), after measuring Kotlin's compiler-generated mutants.
+- ☐ Step 4 — a threshold at `production`, calibrated on the Phase 7 pilot; a raise-only
+  baseline for adopted projects. Wire the gate into the generated `quality.yml` once a
+  `gates-v*` tag carries it.
+
 ## Phase 43 — The UI-slop check (added 2026-11-28)
 
 `frontend-design` named the looks that dominate generated UI, but naming them was text only:

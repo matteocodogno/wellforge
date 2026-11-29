@@ -304,6 +304,12 @@ reusable workflows' `env` blocks and change **only via PR** to this repo:
   enforcement *with a visible CI notice*.
 - Locally, plugin hooks run the same project tasks (lint/typecheck/compile) for fast
   feedback; the QE agent runs the full gate set and reports numbers.
+- **Mutation testing (advisory)** — `quality-mutation.yml` runs Stryker on the source files a
+  PR changed and reports which changes to the code no test noticed — the half of test
+  quality coverage cannot see (a fresh scaffold's backend, whose one test checks only the
+  HTTP status: 11 of 108 mutants caught). One annotation per file, every undetected mutant in the job
+  summary. Green whatever the score until a threshold is calibrated; red only when it could
+  not run. TypeScript/Vitest packages today; the JVM preset (PIT) comes after measuring it.
 - **UI slop check (advisory)** — `ui-slop.yml` scans the UI files a PR changes for the
   tells of a generated interface: off-grid spacing (`mt-[13px]`), hue gradients, glows,
   gradient text, emoji icons, hype copy, 800–900 weights, tracked uppercase labels, idle

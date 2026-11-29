@@ -37,6 +37,8 @@ fail their own gate); the skip is printed as a CI notice, never silent.
 | `/.github/workflows/linear-history.yml` | reusable linear-history gate (`workflow_call`) — no merge commits in the PR range |
 | `/.github/workflows/heartbeat-report.yml` | reusable heartbeat reporter (`workflow_call`) — dedup-issue manager (see below) |
 | `/.github/workflows/ui-slop.yml` | reusable **advisory** UI-slop gate (`workflow_call`, inputs: `working-directory`, `changed-only`) — see below |
+| `/.github/workflows/quality-mutation.yml` | reusable **advisory** mutation-testing gate for a Vitest package (`workflow_call`, inputs: `working-directory`, `changed-only`, `env-file`) — see below |
+| `scripts/run-mutation.sh` | runs Stryker (pinned) on a package, whole or only the files changed since a ref — shared by the gate and `ci.yml`'s `mutation-selftest` |
 
 ## UI slop gate (advisory)
 
@@ -74,6 +76,39 @@ motion).
   those files to the judge's materials, and the in-session evaluator runs it itself. The
   gate stays advisory; the eval is where a feature that ships the generated look wholesale
   (score 1, floor 2) can fail.
+
+## Mutation gate (advisory)
+
+Coverage says a line **ran** under a test. Mutation testing changes the line — `===` into
+`!==`, a string into `""`, a branch into `true` — and asks whether any test noticed. A mutant
+that survives is a test nobody has written yet. A freshly scaffolded hono-react backend, its
+one test checking only the HTTP status, catches **11 of 108**.
+
+| Path | What |
+|---|---|
+| `/.github/workflows/quality-mutation.yml` | the gate: one call per Vitest package (`backend`, `frontend`) |
+| `scripts/run-mutation.sh` | Stryker `STRYKER_VERSION` (10.1.1), installed into the package at run time if the project lacks it; config generated, never committed |
+| `wellforge-plugin/scripts/mutation-report.py` | reads the report: score, covered score, the undetected mutants by file and line |
+
+- **Advisory, until calibrated.** The job is green whatever the score; it fails only when
+  mutation testing could not run (no lockfile, Stryker would not start, no report). No
+  threshold yet: an invented one makes a gate always red or useless. `mutation-report.py
+  --min-score` exists for when one is calibrated (Phase 7 pilot), then at `production` only.
+- **Only what changed.** On a PR, only the source files the PR changed are mutated (a full
+  run multiplies the suite by the mutant count); `changed-only: false` for a full run, which
+  belongs in the scheduled heartbeat. A change to tests alone mutates nothing.
+- **Score, as Stryker counts it:** detected (Killed + Timeout) over detected + undetected
+  (Survived + NoCoverage); errors excluded. The *covered* score leaves out code no test ran.
+- **Output:** one warning annotation per file (the ten worst — GitHub shows at most ten per
+  step), every undetected mutant in the job summary, the JSON report as an artifact.
+- Two things that would otherwise break it, both handled in `run-mutation.sh` and proven by
+  `ci.yml`'s `mutation-selftest` on a real scaffold: pnpm's isolated `node_modules` hides
+  the Vitest runner from Stryker's plugin discovery (it is named explicitly), and Vitest's
+  `related` mode fails the run when a PR adds a file no test imports (turned off, so that
+  file reads as what it is: no coverage).
+- **Not yet:** the JVM preset (PIT, after measuring Kotlin's generated-code noise), wiring
+  into the generated `quality.yml` (needs a `gates-v*` tag), and surviving mutants as input
+  to QE and the evaluator.
 
 ## Eval gate (LM-judge — opt-in)
 

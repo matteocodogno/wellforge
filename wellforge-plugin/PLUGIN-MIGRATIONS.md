@@ -32,6 +32,13 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.68.0 — mutation reports
+
+- **Projects: nothing to do.** The plugin ships `scripts/mutation-report.py` (and the
+  adapters' deterministic layer does), the reader behind the new advisory
+  `quality-mutation.yml` gate. It reads a report; it writes nothing. The gate itself is not
+  called by a generated `quality.yml` yet — that needs a `gates-v*` tag that contains it.
+
 ## 2.67.0 — an advisory UI-slop check, and a redesign pipeline that uses it
 
 - **Projects: nothing to do.** New `scripts/slop-check.py` + `config/slop-signs.yml` ship

@@ -566,6 +566,71 @@ jobs:
           mise run backend:test
           mise run backend:build
 
+  # Mutation-gate self-test: run the gate's OWN script (gates/scripts/run-mutation.sh) on a
+  # fresh hono-react scaffold, both packages, full and diff mode, the way
+  # quality-mutation.yml runs it. What can rot here is invisible from this repo's tests:
+  # a Stryker release that no longer loads under pnpm's isolated node_modules ("no
+  # TestRunner plugins were loaded" — the reason the plugin is named explicitly), a preset
+  # whose Vitest config Stryker cannot drive, or a diff filter that selects nothing. Each of
+  # those would surface in a downstream project as a red advisory gate nobody can explain.
+  mutation-selftest:
+    name: mutation gate runs on a scaffold (hono-react, full + diff)
+    runs-on: ubuntu-latest
+    env:
+      CI: "true"
+      STRYKER_VERSION: 10.1.1     # keep equal to quality-mutation.yml's pin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+      - name: Scaffold hono-react (this branch)
+        run: uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/mut --data preset=hono-react
+      - name: Install the project's toolchain and dependencies
+        working-directory: /tmp/mut
+        run: |
+          mise trust --all
+          mise install
+          git init -q -b main
+          git -c user.email=ci@example.invalid -c user.name=ci commit -q --allow-empty -m "chore: empty"
+          mise run install
+          git add -A
+          git -c user.email=ci@example.invalid -c user.name=ci commit -q -m "chore: scaffold"
+      - name: Full run, both packages — a report with mutants, read by mutation-report.py
+        working-directory: /tmp/mut
+        run: |
+          set -euo pipefail
+          for pkg in backend frontend; do
+            mise exec -- "$GITHUB_WORKSPACE/gates/scripts/run-mutation.sh" "$pkg"
+            out=$(python3 "$GITHUB_WORKSPACE/wellforge-plugin/scripts/mutation-report.py" \
+                  "$pkg/reports/mutation/mutation.json" --prefix "$pkg" --json)
+            n=$(printf '%s' "$out" | python3 -c 'import json,sys;print(json.load(sys.stdin)["summary"]["mutants"])')
+            echo "$pkg: $n mutants"
+            [ "$n" -gt 0 ] || { echo "::error::$pkg: Stryker produced no mutants"; exit 1; }
+            rm -rf "$pkg/reports"
+            git checkout -q -- "$pkg/package.json" "$pkg/pnpm-lock.yaml"
+          done
+      - name: Diff mode — only the changed source file is mutated; a test-only change mutates nothing
+        working-directory: /tmp/mut
+        run: |
+          set -euo pipefail
+          run() { mise exec -- "$GITHUB_WORKSPACE/gates/scripts/run-mutation.sh" "$@"; }
+          echo "export const twice = (n: number) => n * 2" > backend/src/lib/twice.ts
+          git add -A && git -c user.email=ci@example.invalid -c user.name=ci commit -q -m "feat: twice"
+          run backend --diff-base HEAD~1
+          files=$(python3 -c 'import json;print(sorted(json.load(open("backend/reports/mutation/mutation.json"))["files"]))')
+          echo "mutated: $files"
+          [ "$files" = "['src/lib/twice.ts']" ] || { echo "::error::diff mode mutated $files, expected only src/lib/twice.ts"; exit 1; }
+          rm -rf backend/reports
+          git checkout -q -- backend/package.json backend/pnpm-lock.yaml
+          echo "// note" >> backend/src/routes/health.test.ts
+          git -c user.email=ci@example.invalid -c user.name=ci commit -qam "test: note"
+          out=$(run backend --diff-base HEAD~1)
+          echo "$out"
+          printf '%s' "$out" | grep -q "nothing to mutate" || { echo "::error::a test-only change should mutate nothing"; exit 1; }
+          [ ! -e backend/reports ] || { echo "::error::a run with nothing to mutate wrote a report"; exit 1; }
+
   # Service-container self-test. The gates start a project's OWN compose file so integration
   # tests get a real database (a pilot project hit this: shared node gate, no Postgres, red
   # CI). What can rot here is the generated compose file itself — a missing/broken healthcheck
@@ -664,6 +729,9 @@ jobs:
       # built from near misses, and the exit stays 0 on findings (advisory). Then the presets'
       # own UI must scan clean: a template that ships slop puts it in every project.
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/slop-check.test.py
+      # Mutation reports: Stryker's statuses counted the way Stryker counts them (errors
+      # excluded, NoCoverage against the score), and a missing report is exit 2, never 100%.
+      - run: python3 wellforge-plugin/scripts/tests/mutation-report.test.py
       - run: uv run --with pyyaml python wellforge-plugin/scripts/slop-check.py templates --strict
       # The GATE scripts themselves: run-eval.py turns a judge's JSON into a PASS/FAIL and
       # check-jacoco.py turns a coverage report into one. gates/README.md has claimed
@@ -792,7 +860,7 @@ jobs:
           # A genuine warning still fails this step, and that is the line that matters.
           shellcheck -s bash --severity=warning -f gcc \
             scripts/wellforge scripts/*.sh scripts/tests/*.sh \
-            gates/hooks/* \
+            gates/hooks/* gates/scripts/*.sh \
             wellforge-plugin/hooks/scripts/*.sh \
             wellforge-plugin/hooks/scripts/tests/*.sh \
             adapters/*/hooks/*.sh \
@@ -1076,6 +1144,7 @@ jobs:
       - generated-gates
       - hook-fixtures
       - linear
+      - mutation-selftest
       - plugin-evals
       - rendered-gates
       - routing

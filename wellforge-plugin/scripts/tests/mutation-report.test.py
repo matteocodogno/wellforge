@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Fixture matrix for mutation-report.py — reading a mutation-testing report honestly.
+
+The fixture is a REAL Stryker 10.1.1 report from a freshly scaffolded hono-react backend
+(the scaffold's one test checks only the HTTP status): 108 mutants, 11 killed, 25 survived,
+71 without coverage, 1 runtime error. Those numbers are pinned below, so a change to how
+scores are counted shows up here rather than as a quietly different number in CI.
+
+What matters most: errors are excluded (not counted as detected), NoCoverage counts against
+the score (it is the most undetected a mutant can be), a missing report is exit 2 and never
+"no survivors", and the exit stays 0 without --min-score — the gate is advisory.
+
+Run: python3 wellforge-plugin/scripts/tests/mutation-report.test.py
+"""
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+from contextlib import redirect_stdout
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("mr", os.path.join(HERE, "..", "mutation-report.py"))
+mr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mr)
+FIX = os.path.join(HERE, "fixtures", "mutation", "hono-backend.json")
+
+passed = failed = 0
+
+
+def check(desc, got, want):
+    global passed, failed
+    if got == want:
+        passed += 1
+    else:
+        failed += 1
+        print(f"  FAIL: {desc}\n        want {want!r}\n        got  {got!r}")
+
+
+def run(argv):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = mr.main(argv)
+    return rc, buf.getvalue()
+
+
+def report(mutants_by_file):
+    """A minimal report: {path: [status, …]} → mutation-testing-elements JSON."""
+    files = {}
+    for path, statuses in mutants_by_file.items():
+        files[path] = {"language": "typescript", "source": "", "mutants": [
+            {"id": str(i), "mutatorName": "M", "replacement": "x", "status": st,
+             "location": {"start": {"line": i + 1, "column": 1}, "end": {"line": i + 1, "column": 2}}}
+            for i, st in enumerate(statuses)]}
+    return {"schemaVersion": "1.0", "thresholds": {"high": 80, "low": 60}, "files": files}
+
+
+print("mutation-report matrix")
+
+# ── the real report: numbers pinned ─────────────────────────────────────────────────
+mutants = mr.collect([mr.load(FIX)], ["backend/"])
+s = mr.summarize(mutants)
+check("108 mutants", s["mutants"], 108)
+check("11 detected (Killed + Timeout)", s["detected"], 11)
+check("25 survived", s["survived"], 25)
+check("71 without coverage", s["no_coverage"], 71)
+check("1 excluded (RuntimeError)", s["excluded"], 1)
+check("score counts NoCoverage against it", s["score"], round(100 * 11 / (11 + 25 + 71), 1))
+check("covered score counts only Survived", s["covered_score"], round(100 * 11 / (11 + 25), 1))
+check("paths carry the prefix", all(m["path"].startswith("backend/src/") for m in mutants), True)
+check("health.ts score", s["files"]["backend/src/routes/health.ts"]["score"], round(100 * 11 / 37, 1))
+
+surv = mr.survivors(mutants)
+check("undetected = survived + no coverage", len(surv), 96)
+check("Survived are listed before NoCoverage",
+      [m["status"] for m in surv][:25], ["Survived"] * 25)
+
+# ── status accounting on a synthetic report ─────────────────────────────────────────
+with tempfile.TemporaryDirectory() as d:
+    def write(name, doc):
+        p = os.path.join(d, name)
+        json.dump(doc, open(p, "w"))
+        return p
+
+    mixed = write("mixed.json", report({"src/a.ts": ["Killed", "Timeout", "Survived", "NoCoverage",
+                                                     "CompileError", "RuntimeError", "Ignored", "Pending"]}))
+    s = mr.summarize(mr.collect([mr.load(mixed)], [""]))
+    check("Timeout counts as detected", s["detected"], 2)
+    check("errors, ignored and pending are excluded", s["excluded"], 4)
+    check("score over detected + undetected only", s["score"], 50.0)
+
+    allkilled = write("killed.json", report({"src/a.ts": ["Killed", "Killed"]}))
+    s = mr.summarize(mr.collect([mr.load(allkilled)], [""]))
+    check("all killed → 100", (s["score"], s["covered_score"]), (100.0, 100.0))
+
+    onlyerr = write("err.json", report({"src/a.ts": ["CompileError"]}))
+    s = mr.summarize(mr.collect([mr.load(onlyerr)], [""]))
+    check("nothing countable → score n/a, not 0 or 100", s["score"], None)
+
+    empty = write("empty.json", report({}))
+    rc, out = run([empty])
+    check("an empty report says nothing was mutated", "nothing was mutated" in out, True)
+
+    # two packages in one run (backend + frontend), each with its own prefix
+    fe = write("fe.json", report({"src/App.tsx": ["Survived"]}))
+    rc, out = run([FIX, fe, "--prefix", "backend", "--prefix", "frontend", "--json"])
+    doc = json.loads(out)
+    check("two reports merge", doc["summary"]["mutants"], 109)
+    check("…each with its own prefix", "frontend/src/App.tsx" in doc["summary"]["files"], True)
+    rc, _ = run([FIX, fe, "--prefix", "a", "--prefix", "b", "--prefix", "c"])
+    check("prefix count mismatch → exit 2", rc, 2)
+
+    # ── the advisory exit contract ──────────────────────────────────────────────────
+    rc, out = run([FIX])
+    check("advisory: a 10% score still exits 0", rc, 0)
+    rc, _ = run([FIX, "--min-score", "50"])
+    check("--min-score below → exit 1", rc, 1)
+    rc, _ = run([allkilled, "--min-score", "90"])
+    check("--min-score met → exit 0", rc, 0)
+    rc, _ = run([onlyerr, "--min-score", "90"])
+    check("--min-score with no countable mutant → exit 0 (nothing to judge)", rc, 0)
+
+    # ── unreadable input is exit 2, never a clean report ────────────────────────────
+    rc, _ = run([os.path.join(d, "missing.json")])
+    check("missing report → exit 2", rc, 2)
+    bad = os.path.join(d, "bad.json")
+    open(bad, "w").write("{not json")
+    rc, _ = run([bad])
+    check("invalid JSON → exit 2", rc, 2)
+    nofiles = write("nofiles.json", {"schemaVersion": "1.0"})
+    rc, _ = run([nofiles])
+    check("JSON without `files` → exit 2", rc, 2)
+
+    # ── output formats ──────────────────────────────────────────────────────────────
+    many = write("many.json", report({f"src/f{i:02}.ts": ["Survived"] * (i + 1) for i in range(14)}))
+    rc, out = run([many, "--format", "github"])
+    warns = [l for l in out.splitlines() if l.startswith("::warning ")]
+    check("github: at most 10 annotations (GitHub's per-step cap)", len(warns), 10)
+    check("…the worst files first", "src/f13.ts" in warns[0], True)
+    check("…and the overflow is said, not dropped", "4 more file(s)" in out, True)
+    check("github: never ::error (advisory)", "::error" in out, False)
+
+    rc, out = run([FIX, "--prefix", "backend", "--format", "markdown", "--max-list", "5"])
+    check("markdown: a row per file", out.count("| `backend/src/"), 10 + 5)
+    check("markdown: the list is capped and says so", "(first 5)" in out, True)
+
+    pipe = write("pipe.json", {"files": {"src/a.ts": {"mutants": [
+        {"mutatorName": "M", "replacement": "a || b", "status": "Survived",
+         "location": {"start": {"line": 1, "column": 1}}}]}}})
+    rc, out = run([pipe, "--format", "markdown"])
+    check("markdown: a `|` in a replacement does not break the table", "a \\|\\| b" in out, True)
+
+    rc, out = run([FIX, "--max-list", "3"])
+    check("text: capped list names how many more", "… 93 more" in out, True)
+
+print(f"\n{passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)

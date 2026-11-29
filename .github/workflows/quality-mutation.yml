@@ -1,0 +1,168 @@
+# Reusable ADVISORY gate — mutation testing for a Vitest package (Stryker).
+#
+# Coverage says a line RAN under a test. Mutation testing changes the line — a `===` into
+# `!==`, a string into "", a branch into `true` — and asks whether any test noticed. A
+# mutant that survives is a test nobody has written yet; a suite can hold 80% coverage and
+# notice almost none of them (a freshly scaffolded hono-react backend: 108 mutants, 11
+# caught). That is the half of test quality the coverage gate cannot see, measured instead
+# of judged.
+#
+# ADVISORY: the job stays green whatever the score. No threshold is calibrated yet, and an
+# invented one makes a gate either always red or useless. It fails only when mutation
+# testing could not RUN (no lockfile, Stryker could not start, no report) — a broken run is
+# not a clean one. Calibration, and a threshold at `production`, come later (PLAN, Phase 44).
+#
+# Scope: on a pull request only the source files the PR changed are mutated (a full run
+# multiplies the test suite by the number of mutants); on a push, those changed since the
+# previous commit; set changed-only: false for a full run (the scheduled heartbeat).
+#
+# Stryker is pinned here (STRYKER_VERSION) and installed into the package at run time when
+# the project does not already depend on it, so a project needs no change to be measured.
+#
+# Consume it pinned, like every other gate:
+#   jobs:
+#     backend-mutation:
+#       uses: matteocodogno/wellforge/.github/workflows/quality-mutation.yml@gates-vN
+#       with: { working-directory: backend }
+name: quality-mutation
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Package directory with a Vitest suite (e.g. backend, frontend)
+        required: true
+        type: string
+      changed-only:
+        description: Mutate only the source files changed by the PR / push (false = the whole package)
+        required: false
+        type: boolean
+        default: true
+      env-file:
+        description: KEY=VALUE file exported into the job env before the run (tests that parse env at import)
+        required: false
+        type: string
+        default: ''
+      gates-repo:
+        required: false
+        type: string
+        default: matteocodogno/wellforge
+      gates-ref:
+        required: false
+        type: string
+        # EMPTY, resolved to github.job_workflow_sha — the commit of THIS workflow.
+        default: ''
+
+env:
+  STRYKER_VERSION: 10.1.1
+
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0          # the diff base must be reachable
+
+      - name: Checkout gate scripts
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.gates-repo }}
+          ref: ${{ inputs.gates-ref || github.job_workflow_sha }}
+          path: .wellforge-gates
+
+      - name: Verify gate files resolved
+        run: |
+          set -euo pipefail
+          ref="${{ inputs.gates-ref || github.job_workflow_sha }}"
+          missing=0
+          for f in gates/scripts/run-mutation.sh wellforge-plugin/scripts/mutation-report.py; do
+            [ -f ".wellforge-gates/$f" ] || { echo "::error::gate file missing at ref ${ref}: $f"; missing=1; }
+          done
+          if [ "$missing" = "1" ]; then
+            echo "::error::The gates checkout (${{ inputs.gates-repo }}@${ref}) does not contain this gate's files. Pass gates-ref explicitly, matching the tag you call this workflow with."
+            exit 1
+          fi
+
+      - name: Install toolchain (mise)
+        uses: jdx/mise-action@v4
+
+      - name: Require lockfile (reproducible builds)
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          if [ ! -f pnpm-lock.yaml ]; then
+            echo "::error::pnpm-lock.yaml missing in ${{ inputs.working-directory }} — run 'mise run install' locally and commit the lockfile."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        working-directory: ${{ inputs.working-directory }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Export env file
+        if: inputs.env-file != ''
+        env:
+          ENV_FILE_INPUT: ${{ inputs.env-file }}
+        run: |
+          grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$ENV_FILE_INPUT" >> "$GITHUB_ENV"
+          echo "exported $(grep -cE '^[A-Za-z_][A-Za-z0-9_]*=' "$ENV_FILE_INPUT") var(s)"
+
+      - name: Mutation testing (advisory)
+        env:
+          WD: ${{ inputs.working-directory }}
+          CHANGED_ONLY: ${{ inputs.changed-only }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=""
+          if [ "$CHANGED_ONLY" = "true" ]; then
+            if [ -n "$PR_BASE" ]; then
+              base="$PR_BASE"
+            elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+              base="$PUSH_BEFORE"
+            fi
+          fi
+          args=("$WD")
+          if [ -n "$base" ]; then
+            args+=(--diff-base "$base")
+          else
+            echo "::notice::mutating the whole of ${WD} (no diff base)"
+          fi
+          # Exit 2 from the script is a run that could not happen — that fails the job.
+          "$GITHUB_WORKSPACE/.wellforge-gates/gates/scripts/run-mutation.sh" "${args[@]}"
+
+      - name: Report (advisory)
+        if: success()
+        env:
+          WD: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          report="$WD/reports/mutation/mutation.json"
+          if [ ! -f "$report" ]; then
+            echo "## Mutation testing (advisory)" >> "$GITHUB_STEP_SUMMARY"
+            echo "No changed source files in \`$WD\` — nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          rep="$GITHUB_WORKSPACE/.wellforge-gates/wellforge-plugin/scripts/mutation-report.py"
+          python3 "$rep" "$report" --prefix "$WD" --format github
+          python3 "$rep" "$report" --prefix "$WD" --format markdown >> "$GITHUB_STEP_SUMMARY"
+
+      # One caller per package (backend, frontend) in the same run: the artifact name must be
+      # unique per package, and an artifact name may not contain `/`.
+      - name: Name the artifact
+        id: art
+        if: success()
+        env:
+          WD: ${{ inputs.working-directory }}
+        run: echo "name=mutation-$(printf '%s' "$WD" | tr -c 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the report
+        if: success() && hashFiles(format('{0}/reports/mutation/mutation.json', inputs.working-directory)) != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.art.outputs.name }}
+          path: ${{ inputs.working-directory }}/reports/mutation/mutation.json
+          retention-days: 14
