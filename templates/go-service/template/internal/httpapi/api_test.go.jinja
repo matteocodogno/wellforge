@@ -95,6 +95,29 @@ func TestAnUnknownRouteIs404(t *testing.T) {
 	}
 }
 
+func TestEveryRequestIsLogged(t *testing.T) {
+	var logs bytes.Buffer
+	h := New(Deps{Logger: slog.New(slog.NewJSONHandler(&logs, nil)){% if db == 'postgres' %}, DB: fakeDB{}{% endif %}})
+	serve(t, h, http.MethodGet, "/nope")
+	var entry struct {
+		Msg        string  `json:"msg"`
+		Method     string  `json:"method"`
+		Path       string  `json:"path"`
+		Status     int     `json:"status"`
+		DurationMS float64 `json:"duration_ms"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+		t.Fatalf("one JSON log line expected: %v (%q)", err, logs.String())
+	}
+	if entry.Msg != "request" || entry.Method != "GET" || entry.Path != "/nope" || entry.Status != http.StatusNotFound {
+		t.Fatalf("got %+v", entry)
+	}
+	// In milliseconds: an in-process request takes far less than one second.
+	if entry.DurationMS < 0 || entry.DurationMS >= 1000 {
+		t.Fatalf("duration_ms = %v", entry.DurationMS)
+	}
+}
+
 func TestAPanickingHandlerIsA500ThatHidesItsCause(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))

@@ -71,6 +71,14 @@ func TestRejectsAnInvalidPort(t *testing.T) {
 	}
 }
 
+func TestAcceptsTheBoundaryPorts(t *testing.T) {
+	for _, v := range []string{"1", "65535"} {
+		if _, err := FromLookup(lookup(map[string]string{"PORT": v{% if db == 'postgres' %}, "DATABASE_URL": "x"{% endif %}})); err != nil {
+			t.Errorf("PORT=%s: %v", v, err)
+		}
+	}
+}
+
 func TestRejectsAnUnknownLogLevel(t *testing.T) {
 	_, err := FromLookup(lookup(map[string]string{"LOG_LEVEL": "loud"{% if db == 'postgres' %}, "DATABASE_URL": "x"{% endif %}}))
 	if err == nil {
