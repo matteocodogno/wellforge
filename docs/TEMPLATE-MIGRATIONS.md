@@ -23,9 +23,12 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
-## v0.16.0 — a fifth preset, `python-django` (needs `gates-v18`)
+## v0.16.0 — a fifth preset, `python-django`; new projects pin `gates-v18`
 
-**Action: none for existing projects.** A new preset only: `--data preset=python-django`
+**Action: none for existing projects.** The `gates_ref` default moves from `gates-v17` to
+`gates-v18` (new scaffolds only; existing projects move with `/wellforge:upgrade`). `gates-v18`
+adds `quality-python.yml` and mutmut support in `quality-mutation.yml`; nothing a `gates-v17`
+project calls changed behavior. A new preset only: `--data preset=python-django`
 generates a single Python API service (Django 6.1, Django Ninja, the Django ORM on Postgres or
 `db: none`, uv, ruff, mypy strict, pytest with a Docker-free lane and a Testcontainers one).
 Every other preset renders exactly as before.
