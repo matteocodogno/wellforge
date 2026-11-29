@@ -79,7 +79,16 @@ session_injection:
   # TypeScript/JVM disambiguation is what keeps it out of the other two. Written to that
   # floor: one sentence of triggers, one of disambiguation, one of coverage. ~113 tokens per
   # session. Mis-routing is measured by the route-rust-add-route prompt eval (added with it).
-  max_chars: 20702
+  #
+  # 2026-11-29, later: 20,702 → 21,169 (+467), for the `python-django` stack skill — the
+  # seventh, added with the python-django preset at the owner's request, the same day and for
+  # the same reason as rust-axum above: a stack skill keeps its trigger phrases and its
+  # disambiguation (now four ways: TypeScript, JVM, Rust, Python), per ADR
+  # 20260920-keep-full-stack-skill-descriptions. ~117 tokens per session; routing measured by
+  # the route-django-add-endpoint prompt eval added with it. Two raises in a day is the
+  # pattern the notes above warn about: the next stack preset should come with a decision on
+  # the stack skills' descriptions (the ADR), not a third raise.
+  max_chars: 21169
 
   # Estimated tokens = chars / 4. Stated, not implied: the true count is tokenizer-specific
   # (Claude 4.7+ uses a different one than earlier models), so the CHARACTER count is what
