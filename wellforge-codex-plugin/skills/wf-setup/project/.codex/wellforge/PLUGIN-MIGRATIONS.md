@@ -32,6 +32,16 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.71.0 — `/wellforge:new` knows the Go preset
+
+- **Projects: nothing to do.** `/wellforge:new` can now recommend `go-service` (a Go service,
+  backend only, on the standard library's router), and the template-extraction gap check knows
+  it. A new `go-service` skill carries the preset's conventions for `backend-dev`; the other
+  backend skills hand a `go.mod` repository over to it. QE's mutation pass covers Go modules
+  (gremlins, fetched for the run by mise; no project change). The `rust-axum` and
+  `python-django` skill descriptions lost their "Covers …" tails (session budget; the bodies
+  are unchanged).
+
 ## 2.70.0 — `/wellforge:new` knows the Django preset
 
 - **Projects: nothing to do.** `/wellforge:new` can now recommend `python-django` (a Python API

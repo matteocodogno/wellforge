@@ -23,6 +23,25 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v0.17.0 — a sixth preset, `go-service`; new projects pin `gates-v19`
+
+**Action: none for existing projects.** The `gates_ref` default moves from `gates-v18` to
+`gates-v19` (new scaffolds only; existing projects move with `/wellforge:upgrade`). `gates-v19`
+adds `quality-go.yml` and gremlins support in `quality-mutation.yml`; nothing a `gates-v18`
+project calls changed behavior. A new preset only: `--data preset=go-service` generates a
+single Go service (Go 1.27, the standard library's `net/http` router, pgx + sqlc + goose on
+Postgres or `db: none`, golangci-lint, race-detector tests with a Docker-free lane and a
+Testcontainers one). Every other preset renders exactly as before.
+
+- It calls the new `quality-go.yml` gate, from **`gates-v19`**; `copier.yml` refuses
+  `preset=go-service` with an older `gates_ref`.
+- A new question, **`go_module`** (default: the slug) — the module path every import starts
+  with. Set the real one at generation: changing it later means rewriting every import.
+- `go.sum` and sqlc's generated code (`internal/db`) are rendered and committed; after
+  changing `queries/` or `migrations/`, `mise run db:generate` — CI fails (`sqlc diff`) on
+  stale generated code.
+- `openapi.json` is hand-written; a test fails when its paths differ from the routes.
+
 ## v0.16.0 — a fifth preset, `python-django`; new projects pin `gates-v18`
 
 **Action: none for existing projects.** The `gates_ref` default moves from `gates-v17` to
