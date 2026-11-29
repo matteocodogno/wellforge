@@ -631,6 +631,93 @@ jobs:
           printf '%s' "$out" | grep -q "nothing to mutate" || { echo "::error::a test-only change should mutate nothing"; exit 1; }
           [ ! -e backend/reports ] || { echo "::error::a run with nothing to mutate wrote a report"; exit 1; }
 
+  # The same proof for the JVM preset: PIT on a spring-kotlin-react scaffold. The scaffold's
+  # main code has almost nothing under unit test, so a small feature with a test is added
+  # first — a `when` on a nullable value, which is exactly where Kotlin inserts the
+  # Intrinsics null checks that mutation-report.py must count apart. Asserted: the pom is
+  # restored byte for byte, those compiler-generated mutants are present and kept out of the
+  # score, diff mode mutates only the changed file (several classes, none named after it),
+  # and a test-only change mutates nothing.
+  mutation-selftest-jvm:
+    name: mutation gate runs on a scaffold (spring-kotlin-react, PIT)
+    runs-on: ubuntu-latest
+    env:
+      CI: "true"
+      PIT_VERSION: 1.30.2         # keep equal to quality-mutation.yml's pins
+      PIT_JUNIT5_VERSION: 1.2.3
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+      - name: Scaffold spring-kotlin-react (this branch) and add a tested feature
+        run: |
+          set -euo pipefail
+          uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/jvm --data preset=spring-kotlin-react
+          cd /tmp/jvm
+          mise trust --all
+          mise install
+          d=backend/src/main/kotlin/com/example/myservice/pricing
+          t=backend/src/test/kotlin/com/example/myservice/pricing
+          mkdir -p "$d" "$t"
+          printf '%s\n' 'package com.example.myservice.pricing' '' \
+            'class PricingService {' \
+            '    fun price(total: Long, coupon: String?): Long {' \
+            '        val off = when (coupon?.uppercase()) { "WELCOME" -> 2_00L; else -> 0L }' \
+            '        return maxOf(total - off, 0L)' \
+            '    }' '}' > "$d/PricingService.kt"
+          printf '%s\n' 'package com.example.myservice.pricing' '' \
+            'import org.junit.jupiter.api.Assertions.assertEquals' 'import org.junit.jupiter.api.Test' '' \
+            'class PricingServiceTest {' \
+            '    @Test fun coupon() = assertEquals(48_00L, PricingService().price(50_00, "welcome"))' '}' > "$t/PricingServiceTest.kt"
+          git init -q -b main
+          git add -A
+          git -c user.email=ci@example.invalid -c user.name=ci commit -q -m "chore: scaffold + pricing"
+      - name: Full run — mutants, compiler-generated ones counted apart, pom restored
+        working-directory: /tmp/jvm
+        run: |
+          set -euo pipefail
+          before=$(sha256sum backend/pom.xml)
+          mise exec -- "$GITHUB_WORKSPACE/wellforge-plugin/scripts/run-mutation.sh" backend
+          [ "$(sha256sum backend/pom.xml)" = "$before" ] || { echo "::error::pom.xml was not restored"; exit 1; }
+          python3 "$GITHUB_WORKSPACE/wellforge-plugin/scripts/mutation-report.py" \
+            backend/reports/mutation/mutations.xml --prefix backend --json > /tmp/jvm-summary.json
+          python3 - <<'PY'
+          import json
+          s = json.load(open("/tmp/jvm-summary.json"))["summary"]
+          print(s["mutants"], "mutants,", s["compiler_generated"], "compiler-generated,", s["detected"], "detected")
+          assert s["mutants"] > 0, "PIT produced no mutants"
+          assert s["compiler_generated"] > 0, "no Kotlin Intrinsics mutant recognised — the filter has stopped matching"
+          assert s["detected"] > 0, "the pricing test killed nothing"
+          PY
+          rm -rf backend/reports
+      - name: Diff mode — only the changed file; a test-only change mutates nothing
+        working-directory: /tmp/jvm
+        run: |
+          set -euo pipefail
+          run() { mise exec -- "$GITHUB_WORKSPACE/wellforge-plugin/scripts/run-mutation.sh" "$@"; }
+          d=backend/src/main/kotlin/com/example/myservice/shipping
+          mkdir -p "$d"
+          printf '%s\n' 'package com.example.myservice.shipping' '' \
+            'data class Parcel(val grams: Int)' '' \
+            'class ShippingCalculator { fun cost(p: Parcel): Int = if (p.grams > 2000) 1200 else 600 }' '' \
+            'fun freeShipping(total: Long): Boolean = total >= 50_00' > "$d/Shipping.kt"
+          git add -A && git -c user.email=ci@example.invalid -c user.name=ci commit -q -m "feat: shipping"
+          run backend --diff-base HEAD~1
+          files=$(python3 "$GITHUB_WORKSPACE/wellforge-plugin/scripts/mutation-report.py" \
+                  backend/reports/mutation/mutations.xml --json \
+                  | python3 -c 'import json,sys;print(sorted(json.load(sys.stdin)["summary"]["files"]))')
+          echo "mutated: $files"
+          [ "$files" = "['src/main/kotlin/com/example/myservice/shipping/Shipping.kt']" ] \
+            || { echo "::error::diff mode mutated $files, expected only Shipping.kt"; exit 1; }
+          rm -rf backend/reports
+          echo "// note" >> backend/src/test/kotlin/com/example/myservice/pricing/PricingServiceTest.kt
+          git -c user.email=ci@example.invalid -c user.name=ci commit -qam "test: note"
+          out=$(run backend --diff-base HEAD~1)
+          echo "$out"
+          printf '%s' "$out" | grep -q "nothing to mutate" || { echo "::error::a test-only change should mutate nothing"; exit 1; }
+
   # Service-container self-test. The gates start a project's OWN compose file so integration
   # tests get a real database (a pilot project hit this: shared node gate, no Postgres, red
   # CI). What can rot here is the generated compose file itself — a missing/broken healthcheck
@@ -1145,6 +1232,7 @@ jobs:
       - hook-fixtures
       - linear
       - mutation-selftest
+      - mutation-selftest-jvm
       - plugin-evals
       - rendered-gates
       - routing

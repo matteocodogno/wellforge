@@ -3,7 +3,11 @@
 # wrong line, which coverage cannot give: coverage counts lines a test executed, and a test
 # with no assertion executes plenty.
 #
-#   run-mutation.sh <package-dir> [--diff-base REF] [--mutate GLOB]... [--out FILE]
+#   run-mutation.sh <package-dir> [--diff-base REF] [--mutate GLOB]... [--out FILE] [--install]
+#
+# Two stacks, chosen by what the package holds:
+# - package.json → Stryker + Vitest; report: reports/mutation/mutation.json
+# - pom.xml      → PIT + JUnit 5 (Kotlin or Java); report: reports/mutation/mutations.xml
 #
 # Called by .github/workflows/quality-mutation.yml, by ci.yml's self-test on a scaffold, and
 # by the quality-engineer in-session — so the gate, its proof and QE run the same steps. It
@@ -28,7 +32,9 @@
 set -euo pipefail
 
 STRYKER_VERSION="${STRYKER_VERSION:-10.1.1}"
-PKG="" BASE="" OUT="reports/mutation/mutation.json" INSTALL=0 manifests=""
+PIT_VERSION="${PIT_VERSION:-1.30.2}"
+PIT_JUNIT5_VERSION="${PIT_JUNIT5_VERSION:-1.2.3}"
+PKG="" BASE="" OUT="" INSTALL=0 manifests=""
 MUTATE=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -36,14 +42,146 @@ while [ $# -gt 0 ]; do
     --mutate) MUTATE+=("$2"); shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     --install) INSTALL=1; shift ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
     -*) echo "run-mutation: unknown option $1" >&2; exit 2 ;;
     *) PKG="$1"; shift ;;
   esac
 done
 [ -n "$PKG" ] && [ -d "$PKG" ] || { echo "run-mutation: package dir required (got '${PKG}')" >&2; exit 2; }
 cd "$PKG"
-[ -f package.json ] || { echo "run-mutation: no package.json in $PKG" >&2; exit 2; }
+
+# Changed files under this package since BASE, relative to it (ACMR: a deleted file has no
+# code left to judge). Shared by both stacks; each filters to its own sources.
+changed_files() {
+  local top rel
+  top=$(git rev-parse --show-toplevel)
+  rel=$(python3 -c 'import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))' "$PWD" "$top")
+  git -C "$top" diff --name-only --diff-filter=ACMR "${BASE}...HEAD" -- "$rel" 2>/dev/null \
+    | while IFS= read -r f; do [ "$rel" = "." ] && echo "$f" || echo "${f#"$rel"/}"; done
+  return "${PIPESTATUS[0]}"
+}
+
+if [ -f pom.xml ] && [ ! -f package.json ]; then
+  # ── JVM: PIT ─────────────────────────────────────────────────────────────────────────
+  # PIT runs as a Maven plugin, and its JUnit 5 support is a plugin DEPENDENCY, which the
+  # command line cannot add. So, unless the pom already configures pitest-maven, the plugin
+  # is inserted into <build><plugins> for this run only and the pom is restored byte for
+  # byte afterwards — the same contract as Stryker's temporary install below.
+  OUT="${OUT:-reports/mutation/mutations.xml}"
+  command -v mvn >/dev/null || { echo "run-mutation: mvn not on PATH (mise install?)" >&2; exit 2; }
+
+  CHANGED=""
+  if [ -n "$BASE" ]; then
+    CHANGED=$(changed_files) || { echo "run-mutation: git diff against ${BASE} failed" >&2; exit 2; }
+  fi
+  # Line 1: the class globs to mutate. Line 2: the test globs (always every test in the
+  # root package — a mutant must meet every test that could kill it, not only one whose
+  # name matches the class).
+  targets=$(CHANGED="$CHANGED" python3 - "$BASE" <<'PY'
+import os, re, sys
+base, changed = sys.argv[1], os.environ.get("CHANGED", "")
+roots = [r for r in ("src/main/kotlin", "src/main/java") if os.path.isdir(r)]
+def pkg_of(path):
+    for r in roots:
+        if path.startswith(r + "/"):
+            return os.path.dirname(path[len(r) + 1:]).replace("/", ".")
+    return None
+DECL = re.compile(r"^(?:(?:public|internal|private|data|enum|sealed|abstract|open|value|annotation|inline)\s+)*"
+                  r"(?:class|object|interface)\s+(\w+)", re.M)
+def classes(path):
+    """Class globs for one source file. Kotlin puts several classes in one file under names
+    that are not the file's, plus a `<File>Kt` facade for top-level functions — so read the
+    top-level declarations instead of guessing from the file name."""
+    pkg, stem = pkg_of(path), os.path.splitext(os.path.basename(path))[0]
+    prefix = f"{pkg}." if pkg else ""
+    if path.endswith(".java"):
+        return [f"{prefix}{stem}*"]
+    names = set(DECL.findall(open(path, encoding="utf-8", errors="replace").read())) | {f"{stem}Kt"}
+    return sorted(f"{prefix}{n}*" for n in names)
+srcs = [os.path.join(d, f) for r in roots for d, _, fs in os.walk(r) for f in fs if f.endswith((".kt", ".java"))]
+pkgs = sorted({p for p in map(pkg_of, srcs) if p})
+segs = [p.split(".") for p in pkgs]
+common = []
+for parts in zip(*segs) if segs else []:
+    if len(set(parts)) != 1:
+        break
+    common.append(parts[0])
+tests = ".".join(common) + ".*" if common else "*"
+if base:
+    sel = [f for f in changed.splitlines() if f.endswith((".kt", ".java")) and pkg_of(f) and os.path.exists(f)]
+    globs = sorted({g for f in sel for g in classes(f)})
+else:
+    globs = [tests]
+print(",".join(globs))
+print(tests)
+PY
+  ) || { echo "run-mutation: could not work out the classes to mutate" >&2; exit 2; }
+  classes=$(sed -n 1p <<< "$targets")
+  tests=$(sed -n 2p <<< "$targets")
+  if [ -z "$classes" ]; then
+    echo "run-mutation: no changed main sources under $PKG since ${BASE} — nothing to mutate"
+    exit 0
+  fi
+
+  pomsave=""
+  restore_pom() { if [ -n "$pomsave" ]; then cp "$pomsave/pom.xml" pom.xml; rm -rf "$pomsave"; fi; }
+  trap restore_pom EXIT
+  if ! grep -q "<artifactId>pitest-maven</artifactId>" pom.xml; then
+    if [ "${CI:-}" != "true" ] && [ "$INSTALL" != 1 ]; then
+      echo "run-mutation: PIT is not configured in $PKG/pom.xml." >&2
+      echo "Pass --install to add pitest-maven ${PIT_VERSION} for this run only (the pom is restored)." >&2
+      exit 2
+    fi
+    pomsave=$(mktemp -d)
+    cp pom.xml "$pomsave/pom.xml"
+    python3 - "$PIT_VERSION" "$PIT_JUNIT5_VERSION" <<'PY' || { echo "run-mutation: could not add PIT to pom.xml (no <build><plugins>?)" >&2; exit 2; }
+import sys
+pit, junit5 = sys.argv[1], sys.argv[2]
+s = open("pom.xml", encoding="utf-8").read()
+b = s.find("<build>")
+i = s.find("<plugins>", b) if b >= 0 else -1
+if i < 0:
+    sys.exit(1)
+i += len("<plugins>")
+plugin = f"""
+            <plugin>
+                <groupId>org.pitest</groupId>
+                <artifactId>pitest-maven</artifactId>
+                <version>{pit}</version>
+                <dependencies>
+                    <dependency>
+                        <groupId>org.pitest</groupId>
+                        <artifactId>pitest-junit5-plugin</artifactId>
+                        <version>{junit5}</version>
+                    </dependency>
+                </dependencies>
+            </plugin>"""
+open("pom.xml", "w", encoding="utf-8").write(s[:i] + plugin + s[i:])
+PY
+  fi
+
+  # Integration tests (*IT) need Docker and a database; they are not the suite a mutant
+  # should be judged by, and PIT would run them once per mutant.
+  threads=$(python3 -c 'import os;print(max(1,(os.cpu_count() or 2)-1))')
+  reportdir="$PWD/$(dirname "$OUT")"
+  echo "run-mutation: PIT ${PIT_VERSION} on ${classes} in $PKG"
+  if ! mvn -q --no-transfer-progress test-compile org.pitest:pitest-maven:mutationCoverage \
+      "-DtargetClasses=${classes}" "-DtargetTests=${tests}" "-DexcludedTestClasses=*IT" \
+      -DoutputFormats=XML -DtimestampedReports=false -DfailWhenNoMutations=false \
+      "-Dthreads=${threads}" "-DreportsDirectory=${reportdir}"; then
+    echo "run-mutation: PIT failed to run (not a low score — a broken run; see the log above)" >&2
+    exit 2
+  fi
+  if [ ! -f "$OUT" ]; then
+    echo "run-mutation: PIT generated no mutants for ${classes} — nothing to mutate"
+    exit 0
+  fi
+  echo "run-mutation: report at $PKG/$OUT"
+  exit 0
+fi
+
+[ -f package.json ] || { echo "run-mutation: neither package.json nor pom.xml in $PKG" >&2; exit 2; }
+OUT="${OUT:-reports/mutation/mutation.json}"
 
 # Default scope: the package's sources, never its tests, declarations or test helpers.
 if [ ${#MUTATE[@]} -eq 0 ]; then
@@ -54,15 +192,10 @@ fi
 if [ -n "$BASE" ]; then
   # Changed sources under this package, as paths relative to it. A changed test file alone
   # selects nothing: the files it tests did not change, and judging them is the full run's job.
-  top=$(git rev-parse --show-toplevel)
-  rel=$(python3 -c 'import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))' "$PWD" "$top")
-  changed=$(git -C "$top" diff --name-only --diff-filter=ACMR "${BASE}...HEAD" -- "$rel" 2>/dev/null) \
-    || { echo "run-mutation: git diff against ${BASE} failed" >&2; exit 2; }
+  changed=$(changed_files) || { echo "run-mutation: git diff against ${BASE} failed" >&2; exit 2; }
   files=()
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    p="${f#"$rel"/}"
-    [ "$rel" = "." ] && p="$f"
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
     case "$p" in
       src/*) ;; *) continue ;;
     esac

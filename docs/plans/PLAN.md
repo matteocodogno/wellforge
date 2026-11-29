@@ -949,7 +949,26 @@ it by hand ("mutation-checked" throughout this file) — generated projects did 
     only `typeof … === 'number'` (100% line coverage) caught 1 of 6 mutants; three tests
     written from the survivors (the boundary at 100, 99, the exact amount) caught 6 of 6.
   - Not measured: an actual QE agent run doing this; no prompt eval covers step 1b yet.
-- ☐ Step 3 — the JVM preset (PIT), after measuring Kotlin's compiler-generated mutants.
+- ☑ **Step 3 — the JVM preset (PIT 1.30.2 + junit5 plugin 1.2.3).** Measured first, on the
+  spring-kotlin-react scaffold plus a small feature: data-class methods and default-argument
+  bridges produce no mutants under PIT's defaults; Kotlin's `Intrinsics` null checks produce
+  11 of 87, one a false survivor in a `when` on a nullable. `avoidCallsTo` would drop whole
+  lines (real mutants included), so `mutation-report.py` reads PIT XML and counts them as
+  *compiler-generated*: out of the score, named in the headline. `run-mutation.sh` adds
+  pitest-maven to `<build><plugins>` for the run only (pom restored, same hash measured);
+  diff mode derives `targetClasses` from each changed Kotlin file's top-level declarations
+  (+ the `<File>Kt` facade) and runs every test in the root package against them; `*IT`
+  excluded. ~7 s full run. `mutation-selftest-jvm` in `ci.yml` replays it on a scaffold
+  (replayed locally first): pom restored, compiler-generated mutants present and excluded,
+  diff mode → only the changed file, test-only change → nothing. 49 report cases.
+  - Found on the way: PIT refuses a red suite. The first measurement failed because the test
+    feature broke a Spring Modulith boundary — `ModularityTest` was genuinely red. The script
+    reports that as a broken run, never as a score.
+  - CI's own Maven half ("advisory until Maven Central access is confirmed"): in the two runs
+    whose step logs were read (46251300093, 46249558279) it resolved, tested and built with
+    no error. Its green tick proves nothing — a `continue-on-error` step reports success
+    either way — so that log is the evidence. Enough to take `continue-on-error` out; not
+    done here.
 - ☐ Step 4 — a threshold at `production`, calibrated on the Phase 7 pilot; a raise-only
   baseline for adopted projects. Wire the gate into the generated `quality.yml` once a
   `gates-v*` tag carries it.

@@ -309,7 +309,8 @@ reusable workflows' `env` blocks and change **only via PR** to this repo:
   quality coverage cannot see (a fresh scaffold's backend, whose one test checks only the
   HTTP status: 11 of 108 mutants caught). One annotation per file, every undetected mutant in the job
   summary. Green whatever the score until a threshold is calibrated; red only when it could
-  not run. TypeScript/Vitest packages today; the JVM preset (PIT) comes after measuring it.
+  not run. Vitest packages run Stryker; Maven packages (Kotlin or Java) run PIT, with
+  Kotlin's compiler-inserted null checks counted apart so they never read as missing tests.
   In-session, QE runs the same script on what a feature changed, writes the test that fails
   on each surviving mutant an AC covers, accepts the rest with a reason, and leaves
   `specs/NNN-slug/mutation.json` for the evaluator's `test_quality` score.

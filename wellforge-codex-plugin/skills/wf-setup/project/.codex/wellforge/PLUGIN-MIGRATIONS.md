@@ -38,7 +38,8 @@ between "nothing to do" and "nobody wrote it down".
   `scripts/run-mutation.sh` (so do the adapters' deterministic layers), the pair behind the
   new advisory `quality-mutation.yml` gate. The gate is not called by a generated
   `quality.yml` yet — that needs a `gates-v*` tag that contains it.
-- **QE runs a mutation pass** on what a feature changed (Vitest packages): it writes tests
+- **QE runs a mutation pass** on what a feature changed (Vitest packages with Stryker; Maven
+  packages, Kotlin or Java, with PIT — added to `pom.xml` for the run only and restored): it writes tests
   from the surviving mutants and commits `specs/NNN-slug/mutation.json`, a new optional
   file in the spec dir. Stryker is added for that run only — `package.json` and the lockfile
   are restored — so no project dependency changes. Its row in `qe-report.md` is advisory at

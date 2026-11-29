@@ -37,7 +37,7 @@ fail their own gate); the skip is printed as a CI notice, never silent.
 | `/.github/workflows/linear-history.yml` | reusable linear-history gate (`workflow_call`) — no merge commits in the PR range |
 | `/.github/workflows/heartbeat-report.yml` | reusable heartbeat reporter (`workflow_call`) — dedup-issue manager (see below) |
 | `/.github/workflows/ui-slop.yml` | reusable **advisory** UI-slop gate (`workflow_call`, inputs: `working-directory`, `changed-only`) — see below |
-| `/.github/workflows/quality-mutation.yml` | reusable **advisory** mutation-testing gate for a Vitest package (`workflow_call`, inputs: `working-directory`, `changed-only`, `env-file`) — see below |
+| `/.github/workflows/quality-mutation.yml` | reusable **advisory** mutation-testing gate for a Vitest (Stryker) or Maven (PIT) package (`workflow_call`, inputs: `working-directory`, `changed-only`, `env-file`) — see below |
 
 ## UI slop gate (advisory)
 
@@ -85,9 +85,9 @@ one test checking only the HTTP status, catches **11 of 108**.
 
 | Path | What |
 |---|---|
-| `/.github/workflows/quality-mutation.yml` | the gate: one call per Vitest package (`backend`, `frontend`) |
-| `wellforge-plugin/scripts/run-mutation.sh` | Stryker `STRYKER_VERSION` (10.1.1), installed into the package at run time if the project lacks it; config generated, never committed. In the plugin, not here, because QE runs it in-session in projects that have no `gates/` |
-| `wellforge-plugin/scripts/mutation-report.py` | reads the report: score, covered score, the undetected mutants by file and line |
+| `/.github/workflows/quality-mutation.yml` | the gate: one call per package (`backend`, `frontend`); `package.json` → Stryker, `pom.xml` → PIT |
+| `wellforge-plugin/scripts/run-mutation.sh` | Stryker `STRYKER_VERSION` (10.1.1) or PIT `PIT_VERSION` (1.30.2, + `pitest-junit5-plugin` 1.2.3), added to the package for the run only if the project lacks it (`package.json`/lockfile/`pom.xml` restored byte for byte); config generated, never committed. In the plugin, not here, because QE runs it in-session in projects that have no `gates/` |
+| `wellforge-plugin/scripts/mutation-report.py` | reads either report (Stryker JSON, PIT XML): score, covered score, the undetected mutants by file and line; Kotlin's compiler-inserted null checks counted apart |
 
 - **Advisory, until calibrated.** The job is green whatever the score; it fails only when
   mutation testing could not run (no lockfile, Stryker would not start, no report). No
@@ -101,7 +101,7 @@ one test checking only the HTTP status, catches **11 of 108**.
 - **Output:** one warning annotation per file (the ten worst — GitHub shows at most ten per
   step), every undetected mutant in the job summary, the JSON report as an artifact.
 - Two things that would otherwise break it, both handled in `run-mutation.sh` and proven by
-  `ci.yml`'s `mutation-selftest` on a real scaffold: pnpm's isolated `node_modules` hides
+  `ci.yml`'s `mutation-selftest` (and `mutation-selftest-jvm`) on a real scaffold: pnpm's isolated `node_modules` hides
   the Vitest runner from Stryker's plugin discovery (it is named explicitly), and Vitest's
   `related` mode fails the run when a PR adds a file no test imports (turned off, so that
   file reads as what it is: no coverage).
@@ -111,8 +111,17 @@ one test checking only the HTTP status, catches **11 of 108**.
   the rest with a reason, and saves `specs/NNN-slug/mutation.json`. The rubric (`default-v4`)
   makes that file the measured evidence for `test_quality`, and `run-eval.py` hands it to
   the judge.
-- **Not yet:** the JVM preset (PIT, after measuring Kotlin's generated-code noise), and
-  wiring into the generated `quality.yml` (needs a `gates-v*` tag).
+- **JVM (PIT), measured on the spring-kotlin-react scaffold.** Kotlin's data-class methods
+  (`equals`, `hashCode`, `copy`, `componentN`) and default-argument bridges produced **no**
+  mutants under PIT's default mutators. The noise is elsewhere: the `Intrinsics` null checks
+  the compiler inserts — 11 of 87 mutants, one a false "survivor" inside a `when` on a
+  nullable value. PIT's `avoidCallsTo` would skip those whole lines, real mutants with them,
+  so `mutation-report.py` counts them as *compiler-generated*, out of the score and shown.
+  Diff mode reads each changed Kotlin file's top-level declarations (several classes per
+  file, none named after it, plus the `<File>Kt` facade) to build PIT's `targetClasses`;
+  every test in the root package runs against them. `*IT` (Docker) is excluded. PIT refuses
+  a red suite, which is reported as a broken run. ~7 s on the scaffold.
+- **Not yet:** wiring into the generated `quality.yml` (needs a `gates-v*` tag).
 
 ## Eval gate (LM-judge — opt-in)
 

@@ -45,16 +45,22 @@ to do.
    write). An AC that can't pass is a defect; an AC that can't be tested is a spec bug —
    report both, fix neither.
 1b. **Mutation pass — would the tests notice a wrong line?** For each package the feature
-   changed that runs its tests with **Vitest** (`vitest` in its `package.json`; the JVM
-   comes later), mutate only what the feature changed and read what survived:
+   changed that runs its tests with **Vitest** (`vitest` in its `package.json` — Stryker) or
+   with **Maven + JUnit 5** (a `pom.xml`, Kotlin or Java — PIT), mutate only what the feature
+   changed and read what survived:
    ```bash
    WF=<plugin root>        # resolve as /wellforge:doctor does
    base=$(git merge-base HEAD origin/HEAD 2>/dev/null || git merge-base HEAD main)
    "$WF/scripts/run-mutation.sh" <pkg> --diff-base "$base" --install
    python3 "$WF/scripts/mutation-report.py" <pkg>/reports/mutation/mutation.json --prefix <pkg>
+   #   …mutations.xml instead of mutation.json for a Maven package
    ```
-   `--install` adds Stryker for this run only — `package.json` and the lockfile are put
-   back byte for byte. "nothing to mutate" means the feature changed no source there.
+   `--install` adds Stryker (or PIT to the pom) for this run only — `package.json`, the
+   lockfile and `pom.xml` are put back byte for byte. "nothing to mutate" means the feature
+   changed no source there. PIT refuses a red suite ("Mutation testing requires a green
+   suite"): that is a failing test to report, not a mutation result. On Kotlin, the
+   compiler's own null checks are counted apart as *compiler-generated* and are never a
+   survivor to triage.
    Then triage every **Survived** and **NoCoverage** mutant in the feature's code, one line
    each:
    - **The behavior an AC or design.md names** → write the test that fails on that change

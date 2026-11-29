@@ -1,4 +1,5 @@
-# Reusable ADVISORY gate — mutation testing for a Vitest package (Stryker).
+# Reusable ADVISORY gate — mutation testing: Stryker for a Vitest package (package.json), PIT
+# for a Maven one (pom.xml, Kotlin or Java). The package's own files decide which.
 #
 # Coverage says a line RAN under a test. Mutation testing changes the line — a `===` into
 # `!==`, a string into "", a branch into `true` — and asks whether any test noticed. A
@@ -16,8 +17,10 @@
 # multiplies the test suite by the number of mutants); on a push, those changed since the
 # previous commit; set changed-only: false for a full run (the scheduled heartbeat).
 #
-# Stryker is pinned here (STRYKER_VERSION) and installed into the package at run time when
-# the project does not already depend on it, so a project needs no change to be measured.
+# Stryker and PIT are pinned here and added to the package for the run only (package.json /
+# pom.xml restored afterwards) when the project does not already have them, so a project
+# needs no change to be measured. Kotlin's compiler-inserted null checks are counted apart
+# and kept out of the score by mutation-report.py.
 #
 # Consume it pinned, like every other gate:
 #   jobs:
@@ -30,7 +33,7 @@ on:
   workflow_call:
     inputs:
       working-directory:
-        description: Package directory with a Vitest suite (e.g. backend, frontend)
+        description: Package directory — a Vitest package (package.json) or a Maven one (pom.xml)
         required: true
         type: string
       changed-only:
@@ -55,6 +58,8 @@ on:
 
 env:
   STRYKER_VERSION: 10.1.1
+  PIT_VERSION: 1.30.2
+  PIT_JUNIT5_VERSION: 1.2.3
 
 jobs:
   mutation:
@@ -89,7 +94,17 @@ jobs:
       - name: Install toolchain (mise)
         uses: jdx/mise-action@v4
 
+      - name: Which stack
+        id: stack
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          if [ -f package.json ]; then echo "kind=node" >> "$GITHUB_OUTPUT"
+          elif [ -f pom.xml ]; then echo "kind=jvm" >> "$GITHUB_OUTPUT"
+          else echo "::error::${{ inputs.working-directory }} has neither package.json nor pom.xml"; exit 1
+          fi
+
       - name: Require lockfile (reproducible builds)
+        if: steps.stack.outputs.kind == 'node'
         working-directory: ${{ inputs.working-directory }}
         run: |
           if [ ! -f pnpm-lock.yaml ]; then
@@ -98,6 +113,7 @@ jobs:
           fi
 
       - name: Install dependencies
+        if: steps.stack.outputs.kind == 'node'
         working-directory: ${{ inputs.working-directory }}
         run: pnpm install --frozen-lockfile
 
@@ -141,6 +157,7 @@ jobs:
         run: |
           set -euo pipefail
           report="$WD/reports/mutation/mutation.json"
+          [ -f "$report" ] || report="$WD/reports/mutation/mutations.xml"   # PIT
           if [ ! -f "$report" ]; then
             echo "## Mutation testing (advisory)" >> "$GITHUB_STEP_SUMMARY"
             echo "No changed source files in \`$WD\` — nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
@@ -160,9 +177,9 @@ jobs:
         run: echo "name=mutation-$(printf '%s' "$WD" | tr -c 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
 
       - name: Upload the report
-        if: success() && hashFiles(format('{0}/reports/mutation/mutation.json', inputs.working-directory)) != ''
+        if: success() && hashFiles(format('{0}/reports/mutation/mutation*', inputs.working-directory)) != ''
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.art.outputs.name }}
-          path: ${{ inputs.working-directory }}/reports/mutation/mutation.json
+          path: ${{ inputs.working-directory }}/reports/mutation/mutation*
           retention-days: 14

@@ -4,8 +4,17 @@
   mutation-report.py REPORT.json [REPORT.json …] [--prefix DIR/] [--format text|json|github|markdown]
                      [--min-score N] [--max-list N]
 
-REPORT is the mutation-testing-elements JSON that Stryker writes (`reporters: ["json"]`);
-the schema is tool-neutral, so a PIT report converted to it reads the same. --prefix is
+REPORT is either the mutation-testing-elements JSON that Stryker writes (`reporters:
+["json"]`), or PIT's `mutations.xml` (JVM). PIT is read into the same records: its statuses
+map onto Stryker's, and its class + source-file pair becomes `src/main/<kotlin|java>/<pkg>/<file>`.
+
+Kotlin: the compiler inserts `kotlin.jvm.internal.Intrinsics` null checks on lines that also
+hold real logic, and PIT mutates them ("removed call to …Intrinsics::checkNotNull…"). They
+are not behavior anyone wrote, so they are counted as `CompilerGenerated` — excluded from the
+score and shown as their own number, never silently dropped. (Measured on the
+spring-kotlin-react scaffold: 11 of 87 mutants, one of them a false "survivor" in a `when`
+on a nullable value. PIT's `avoidCallsTo` would instead skip the whole line, real mutants
+with it.) --prefix is
 prepended to the report's package-relative paths, so annotations land on repo paths
 (`--prefix backend/`). One prefix per report, in order, or one for all.
 
@@ -31,11 +40,45 @@ import json
 import sys
 
 DETECTED = {"Killed", "Timeout"}
+# PIT status → the Stryker name the rest of this script counts with. Errors and runs that
+# never finished are excluded, as Stryker excludes CompileError and RuntimeError.
+PIT_STATUS = {"KILLED": "Killed", "TIMED_OUT": "Timeout", "SURVIVED": "Survived",
+              "NO_COVERAGE": "NoCoverage", "MEMORY_ERROR": "RuntimeError",
+              "RUN_ERROR": "RuntimeError", "NON_VIABLE": "CompileError",
+              "NOT_STARTED": "Pending", "STARTED": "Pending"}
+KOTLIN_INTRINSICS = "kotlin/jvm/internal/Intrinsics"
 UNDETECTED = {"Survived", "NoCoverage"}
 GITHUB_ANNOTATIONS = 10   # GitHub's own per-step cap on warning annotations
 
 
+def load_pit(path):
+    """PIT's mutations.xml → the mutation-testing-elements shape (files → mutants)."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(path).getroot()
+    if root.tag != "mutations":
+        raise ValueError(f"{path}: not a PIT mutations.xml (root <{root.tag}>)")
+    files = {}
+    for m in root.findall("mutation"):
+        src = m.findtext("sourceFile") or "?"
+        cls = m.findtext("mutatedClass") or ""
+        pkg = cls.rsplit(".", 1)[0].replace(".", "/") if "." in cls else ""
+        lang = "kotlin" if src.endswith(".kt") else "java"
+        rel = "/".join(p for p in ("src/main", lang, pkg, src) if p)
+        desc = m.findtext("description") or ""
+        status = PIT_STATUS.get(m.get("status", ""), "Pending")
+        if KOTLIN_INTRINSICS in desc:
+            status = "CompilerGenerated"
+        mutator = (m.findtext("mutator") or "?").rsplit(".", 1)[-1].removesuffix("Mutator")
+        line = int(m.findtext("lineNumber") or 0)
+        files.setdefault(rel, {"language": lang, "mutants": []})["mutants"].append({
+            "mutatorName": mutator, "replacement": desc, "status": status,
+            "location": {"start": {"line": line, "column": 0}}})
+    return {"schemaVersion": "pit", "files": files}
+
+
 def load(path):
+    if path.endswith(".xml"):
+        return load_pit(path)
     with open(path, encoding="utf-8") as f:
         doc = json.load(f)
     if not isinstance(doc, dict) or not isinstance(doc.get("files"), dict):
@@ -68,13 +111,16 @@ def _score(det, undet):
 def summarize(mutants):
     files = {}
     for m in mutants:
-        f = files.setdefault(m["path"], {"detected": 0, "survived": 0, "no_coverage": 0, "other": 0})
+        f = files.setdefault(m["path"], {"detected": 0, "survived": 0, "no_coverage": 0, "other": 0,
+                                         "generated": 0})
         if m["status"] in DETECTED:
             f["detected"] += 1
         elif m["status"] == "Survived":
             f["survived"] += 1
         elif m["status"] == "NoCoverage":
             f["no_coverage"] += 1
+        elif m["status"] == "CompilerGenerated":
+            f["generated"] += 1
         else:
             f["other"] += 1
     for f in files.values():
@@ -86,6 +132,7 @@ def summarize(mutants):
         "mutants": len(mutants),
         "detected": det, "survived": surv, "no_coverage": nocov,
         "excluded": sum(f["other"] for f in files.values()),
+        "compiler_generated": sum(f["generated"] for f in files.values()),
         "score": _score(det, surv + nocov),
         "covered_score": _score(det, surv),
         "files": files,
@@ -106,9 +153,11 @@ def _pct(v):
 def _headline(s):
     if not s["mutants"]:
         return "mutation: no mutants — nothing was mutated"
+    gen = (f"; {s['compiler_generated']} compiler-generated (Kotlin null checks) not counted"
+           if s.get("compiler_generated") else "")
     return (f"mutation: score {_pct(s['score'])} (covered {_pct(s['covered_score'])}) — "
             f"{s['detected']} detected, {s['survived']} survived, {s['no_coverage']} without "
-            f"coverage, of {s['mutants']} mutants in {len(s['files'])} file(s)")
+            f"coverage, of {s['mutants']} mutants in {len(s['files'])} file(s){gen}")
 
 
 def _short(text, n=60):
@@ -156,7 +205,8 @@ def render(s, surv, fmt, max_list):
         return "\n".join(out)
     out = [_headline(s)]
     for m in surv[:max_list]:
-        out.append(f"  {m['path']}:{m['line']}:{m['col']}  [{m['status']}] {m['mutator']} → "
+        where = f"{m['path']}:{m['line']}" + (f":{m['col']}" if m["col"] else "")  # PIT has no column
+        out.append(f"  {where}  [{m['status']}] {m['mutator']} → "
                    f"{_short(m['replacement'])}")
     if len(surv) > max_list:
         out.append(f"  … {len(surv) - max_list} more (--max-list, or --format json)")
@@ -187,7 +237,7 @@ def main(argv=None):
     for r in args.reports:
         try:
             docs.append(load(r))
-        except (OSError, ValueError, json.JSONDecodeError) as e:
+        except (OSError, ValueError, json.JSONDecodeError, SyntaxError) as e:
             print(f"mutation-report: cannot read {r}: {e}", file=sys.stderr)
             return 2
 

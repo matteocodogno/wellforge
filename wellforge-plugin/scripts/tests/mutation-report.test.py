@@ -76,6 +76,28 @@ check("undetected = survived + no coverage", len(surv), 96)
 check("Survived are listed before NoCoverage",
       [m["status"] for m in surv][:25], ["Survived"] * 25)
 
+# ── PIT (JVM): a REAL mutations.xml from the spring-kotlin-react scaffold plus a small
+#    pricing feature with three tests that miss the `>= 100_00` boundary ───────────────
+PIT = os.path.join(HERE, "fixtures", "mutation", "kotlin-pit.xml")
+pm = mr.collect([mr.load(PIT)], ["backend/"])
+ps = mr.summarize(pm)
+check("PIT: 87 mutants read", ps["mutants"], 87)
+check("PIT: KILLED → detected", ps["detected"], 11)
+check("PIT: Kotlin Intrinsics null checks are compiler-generated, not survivors", ps["compiler_generated"], 11)
+check("PIT: …so only the real boundary survives", ps["survived"], 1)
+check("PIT: NO_COVERAGE counts against the score", ps["no_coverage"], 64)
+check("PIT: generated mutants are not in the score", ps["score"], round(100 * 11 / (11 + 1 + 64), 1))
+survivor = [m for m in mr.survivors(pm) if m["status"] == "Survived"]
+check("PIT: the survivor is the boundary in Pricing.kt:24",
+      [(m["path"], m["line"], m["mutator"]) for m in survivor],
+      [("backend/src/main/kotlin/com/example/myservice/pricing/Pricing.kt", 24, "ConditionalsBoundary")])
+check("PIT: package + source file → the Kotlin source path",
+      "backend/src/main/kotlin/com/example/myservice/common/model/Result.kt" in ps["files"], True)
+rc, out = run([PIT, "--prefix", "backend"])
+check("PIT: the headline names the uncounted compiler-generated mutants",
+      "11 compiler-generated (Kotlin null checks) not counted" in out, True)
+check("PIT: no column printed (PIT reports none)", "Pricing.kt:24:" in out, False)
+
 # ── status accounting on a synthetic report ─────────────────────────────────────────
 with tempfile.TemporaryDirectory() as d:
     def write(name, doc):
@@ -131,6 +153,22 @@ with tempfile.TemporaryDirectory() as d:
     nofiles = write("nofiles.json", {"schemaVersion": "1.0"})
     rc, _ = run([nofiles])
     check("JSON without `files` → exit 2", rc, 2)
+    notpit = os.path.join(d, "other.xml")
+    open(notpit, "w").write("<report/>")
+    rc, _ = run([notpit])
+    check("an XML that is not PIT's → exit 2", rc, 2)
+    brokenxml = os.path.join(d, "broken.xml")
+    open(brokenxml, "w").write("<mutations><mutation")
+    rc, _ = run([brokenxml])
+    check("unparseable XML → exit 2", rc, 2)
+    java = os.path.join(d, "java.xml")
+    open(java, "w").write('<mutations><mutation status="SURVIVED"><sourceFile>Svc.java</sourceFile>'
+                          '<mutatedClass>com.acme.Svc</mutatedClass><lineNumber>7</lineNumber>'
+                          '<mutator>org.pitest.X.MathMutator</mutator><description>d</description>'
+                          '</mutation></mutations>')
+    jm = mr.collect([mr.load(java)], [""])
+    check("PIT: a .java source maps to src/main/java", jm[0]["path"], "src/main/java/com/acme/Svc.java")
+    check("PIT: the mutator class name is shortened", jm[0]["mutator"], "Math")
 
     # ── output formats ──────────────────────────────────────────────────────────────
     many = write("many.json", report({f"src/f{i:02}.ts": ["Survived"] * (i + 1) for i in range(14)}))
