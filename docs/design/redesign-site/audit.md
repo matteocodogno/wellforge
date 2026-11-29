@@ -610,20 +610,20 @@ The shield-colour assumption left one inconsistency behind (R9.1).
 No regression. R9.1-R9.3 are small leftovers of the passes; R9.4 is a render defect that was
 already in the baseline and the audit missed. Each is a place and an exact change.
 
-- [ ] R9.1 `site/index.html`, the license badge `<img alt="license: MIT">` (line 392) — change
+- [x] R9.1 `site/index.html`, the license badge `<img alt="license: MIT">` (line 392) — change
   `src="https://img.shields.io/badge/license-MIT-30363d"` to
   `src="https://img.shields.io/badge/license-MIT-30363d?labelColor=161b22"`. R2.11 specified
   the bare URL, which leaves the default grey label (`#555`), so this one badge no longer
   matches the other three (dark `161b22` label); the render shows it. Colour parameter only;
   data and order unchanged.
-- [ ] R9.2 `.card h3` (line 167) — `margin: 0.5rem 0 0.5rem;;` -> `margin: var(--sp-2) 0;`.
+- [x] R9.2 `.card h3` (line 167) — `margin: 0.5rem 0 0.5rem;;` -> `margin: var(--sp-2) 0;`.
   `.play h3` (line 229) — `margin: var(--sp-1) 0 var(--sp-2);;` -> `margin: var(--sp-1) 0 var(--sp-2);`.
   The double `;` is the residue of deleting `letter-spacing` (R5.10). Harmless, but a linter
   will flag it.
-- [ ] R9.3 Motion comment in the `<style>` block (line 282) — replace "so they compose with
+- [x] R9.3 Motion comment in the `<style>` block (line 282) — replace "so they compose with
   the hover `transform`." with "so they compose with any `transform`." The hover transforms
   were removed by R8.3-R8.5, so the comment is now false.
-- [ ] R9.4 `pre.code` (line 204) — `padding: var(--sp-4) var(--sp-5)` ->
+- [x] R9.4 `pre.code` (line 204) — `padding: var(--sp-4) var(--sp-5)` ->
   `padding: var(--sp-9) var(--sp-5) var(--sp-4)`. The absolutely-positioned `.copy` button
   (top `--sp-2`, about 24px tall) sits over the first line: in the third install block
   (`# ...or in Codex: install the plugin, then once per project`) the line runs under the

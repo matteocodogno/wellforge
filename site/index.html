@@ -164,7 +164,7 @@
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--sp-4); }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; }
   .card .num { font-family: ui-monospace, monospace; font-size: var(--fs-2); color: var(--ember); }
-  .card h3 { font-size: var(--fs-6); margin: 0.5rem 0 0.5rem;; }
+  .card h3 { font-size: var(--fs-6); margin: var(--sp-2) 0; }
   .card p { color: var(--muted); font-size: var(--fs-4); }
 
   /* Layers */
@@ -201,7 +201,7 @@
   .step h3 { font-size: var(--fs-6); margin-bottom: var(--sp-1); }
   .step p { color: var(--muted); font-size: var(--fs-4); }
   .codebox { position: relative; }
-  pre.code { background: var(--code-bg); border: 1px solid var(--border); border-radius: 12px; padding: var(--sp-4) var(--sp-5);
+  pre.code { background: var(--code-bg); border: 1px solid var(--border); border-radius: 12px; padding: var(--sp-9) var(--sp-5) var(--sp-4);
     overflow-x: auto; font-size: var(--fs-2); color: var(--code-text); line-height: 1.7; }
   pre.code .c { color: var(--comment); }
   pre.code .p { color: var(--purple); }
@@ -226,7 +226,7 @@
   .play-more { text-align: center; margin-top: var(--sp-2); color: var(--muted); font-size: var(--fs-4); }
   .play { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; display: flex; flex-direction: column; }
   .play .when { color: var(--muted); font-weight: 500; font-size: var(--fs-2); }
-  .play h3 { font-size: var(--fs-6); margin: var(--sp-1) 0 var(--sp-2);; }
+  .play h3 { font-size: var(--fs-6); margin: var(--sp-1) 0 var(--sp-2); }
   .play > p { color: var(--muted); font-size: var(--fs-4); margin-bottom: var(--sp-4); }
   .play pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px; padding: var(--sp-3) var(--sp-4);
     overflow-x: auto; font-size: var(--fs-2); color: var(--code-text); margin-top: auto; line-height: 1.75; white-space: pre-wrap; }
@@ -279,7 +279,7 @@
      One orchestrated moment: the hero terminal forging a repo. Everything else is a quiet
      scroll-reveal plus the pipeline wave. Progressive enhancement: nothing is hidden until
      the script tags it, so without JS the page is fully visible. Reveals use the individual
-     `translate` property so they compose with the hover `transform`. All of it is switched
+     `translate` property so they compose with any `transform`. All of it is switched
      off under prefers-reduced-motion. */
   @keyframes rise { from { opacity: 0; translate: 0 18px; } to { opacity: 1; translate: 0 0; } }
   .hero-copy > *, .hero .term { animation: rise .7s var(--ease) both; }
@@ -389,7 +389,7 @@
           <img alt="template version" src="https://img.shields.io/github/v/release/matteocodogno/wellforge?label=template&amp;labelColor=161b22&amp;color=30363d">
           <img alt="plugin version" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fmatteocodogno%2Fwellforge%2Fmain%2Fwellforge-plugin%2F.claude-plugin%2Fplugin.json&amp;query=%24.version&amp;prefix=v&amp;label=plugin&amp;labelColor=161b22&amp;color=30363d">
           <img alt="gates version" src="https://img.shields.io/github/v/tag/matteocodogno/wellforge?filter=gates-v*&amp;label=gates&amp;labelColor=161b22&amp;color=30363d">
-          <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-30363d">
+          <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-30363d?labelColor=161b22">
         </div>
       </div>
 
