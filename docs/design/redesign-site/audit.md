@@ -199,129 +199,131 @@ R5.1 and R8.1 together, so later items can reference them.
 
 ### 1. Spacing
 
-- [ ] R1.1 `site/index.html:47` `:root` — add the spacing scale (multiples of 4px):
+- [x] R1.1 `site/index.html:47` `:root` — add the spacing scale (multiples of 4px):
   `--sp-1: 0.25rem; --sp-2: 0.5rem; --sp-3: 0.75rem; --sp-4: 1rem; --sp-5: 1.25rem;
   --sp-6: 1.5rem; --sp-7: 1.75rem; --sp-9: 2.25rem; --sp-10: 2.5rem;`
   Rounding rule used below: nearest multiple of 4px; ties go to the smaller value that
   keeps siblings equal.
-- [ ] R1.2 `:63` `.skip` — `padding: 0.5rem 0.9rem` -> `padding: var(--sp-2) var(--sp-4)`.
-- [ ] R1.3 `:74` `.brand` — `gap: 0.6rem` -> `gap: var(--sp-2)`.
-- [ ] R1.4 `:77` `.nav-links` — `gap: 1.4rem` -> `gap: var(--sp-6)`.
-- [ ] R1.5 `:80` `.nav-cta` — `padding: 0.45rem 0.9rem` -> `padding: var(--sp-2) var(--sp-4)`.
-- [ ] R1.6 `:87` `.hero-grid` (inside `max-width: 960px`) — `gap: 2.4rem` -> `gap: var(--sp-10)`.
-- [ ] R1.7 `:89` `.eyebrow` — `padding: 0.3rem 0.9rem` -> `padding: var(--sp-1) var(--sp-4)`;
+- [x] R1.2 `:63` `.skip` — `padding: 0.5rem 0.9rem` -> `padding: var(--sp-2) var(--sp-4)`.
+- [x] R1.3 `:74` `.brand` — `gap: 0.6rem` -> `gap: var(--sp-2)`.
+- [x] R1.4 `:77` `.nav-links` — `gap: 1.4rem` -> `gap: var(--sp-6)`.
+- [x] R1.5 `:80` `.nav-cta` — `padding: 0.45rem 0.9rem` -> `padding: var(--sp-2) var(--sp-4)`.
+- [x] R1.6 `:87` `.hero-grid` (inside `max-width: 960px`) — `gap: 2.4rem` -> `gap: var(--sp-10)`.
+- [x] R1.7 `:89` `.eyebrow` — `padding: 0.3rem 0.9rem` -> `padding: var(--sp-1) var(--sp-4)`;
   `margin-bottom: 1.4rem` -> `margin-bottom: var(--sp-6)`.
-- [ ] R1.8 `:93` `.flow` — `margin-top: 1.3rem` -> `margin-top: var(--sp-5)`.
-- [ ] R1.9 `:95` `.cta-row` — `gap: 0.8rem` -> `gap: var(--sp-3)`.
-- [ ] R1.10 `:96` `.btn` — `padding: 0.7rem 1.3rem` -> `padding: var(--sp-3) var(--sp-5)`.
-- [ ] R1.11 `:101` `.badges` — `margin-top: 1.8rem` -> `margin-top: var(--sp-7)`.
-- [ ] R1.12 `:106` `.sec-head` — `margin: 0 auto 2.6rem` -> `margin: 0 auto var(--sp-10)`.
-- [ ] R1.13 `:108` `.sec-head p` — `margin-top: 0.8rem` -> `margin-top: var(--sp-3)`.
-- [ ] R1.14 `:114` `.vs` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
-- [ ] R1.15 `:116` `.vs-col` — `padding: 1.5rem 1.6rem` -> `padding: var(--sp-6)`.
-- [ ] R1.16 `:118` `.vs-col h3` — `margin-bottom: 0.9rem` -> `margin-bottom: var(--sp-4)`.
-- [ ] R1.17 `:121` `.vs-col ul` — `gap: 0.65rem` -> `gap: var(--sp-3)`.
-- [ ] R1.18 `:122` `.vs-col li` — `padding-left: 1.6rem` -> `padding-left: var(--sp-6)`.
-- [ ] R1.19 `:129` `.tree-wrap` — `gap: 2.2rem` -> `gap: var(--sp-9)`.
-- [ ] R1.20 `:131` `pre.tree` — `padding: 1.2rem 1.3rem` -> `padding: var(--sp-5)`.
-- [ ] R1.21 `:136` `.tree-points` — `gap: 1.2rem` -> `gap: var(--sp-5)`.
-- [ ] R1.22 `:137` `.tree-points h3` — `margin-bottom: 0.2rem` -> `margin-bottom: var(--sp-1)`.
-- [ ] R1.23 `:141` `.grid` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
-- [ ] R1.24 `:149` `.layers` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
-- [ ] R1.25 `:153` `.layer .tag` — `padding: 0.25rem 0.6rem` -> `padding: var(--sp-1) var(--sp-2)`;
+- [x] R1.8 `:93` `.flow` — `margin-top: 1.3rem` -> `margin-top: var(--sp-5)`.
+- [x] R1.9 `:95` `.cta-row` — `gap: 0.8rem` -> `gap: var(--sp-3)`.
+- [x] R1.10 `:96` `.btn` — `padding: 0.7rem 1.3rem` -> `padding: var(--sp-3) var(--sp-5)`.
+- [x] R1.11 `:101` `.badges` — `margin-top: 1.8rem` -> `margin-top: var(--sp-7)`.
+- [x] R1.12 `:106` `.sec-head` — `margin: 0 auto 2.6rem` -> `margin: 0 auto var(--sp-10)`.
+- [x] R1.13 `:108` `.sec-head p` — `margin-top: 0.8rem` -> `margin-top: var(--sp-3)`.
+- [x] R1.14 `:114` `.vs` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
+- [x] R1.15 `:116` `.vs-col` — `padding: 1.5rem 1.6rem` -> `padding: var(--sp-6)`.
+- [x] R1.16 `:118` `.vs-col h3` — `margin-bottom: 0.9rem` -> `margin-bottom: var(--sp-4)`.
+- [x] R1.17 `:121` `.vs-col ul` — `gap: 0.65rem` -> `gap: var(--sp-3)`.
+- [x] R1.18 `:122` `.vs-col li` — `padding-left: 1.6rem` -> `padding-left: var(--sp-6)`.
+- [x] R1.19 `:129` `.tree-wrap` — `gap: 2.2rem` -> `gap: var(--sp-9)`.
+- [x] R1.20 `:131` `pre.tree` — `padding: 1.2rem 1.3rem` -> `padding: var(--sp-5)`.
+- [x] R1.21 `:136` `.tree-points` — `gap: 1.2rem` -> `gap: var(--sp-5)`.
+- [x] R1.22 `:137` `.tree-points h3` — `margin-bottom: 0.2rem` -> `margin-bottom: var(--sp-1)`.
+- [x] R1.23 `:141` `.grid` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
+- [x] R1.24 `:149` `.layers` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
+- [x] R1.25 `:153` `.layer .tag` — `padding: 0.25rem 0.6rem` -> `padding: var(--sp-1) var(--sp-2)`;
   `margin-bottom: 0.9rem` -> `margin-bottom: var(--sp-4)`.
-- [ ] R1.26 `:159` `.layer .covers` — `margin-top: 0.9rem` -> `margin-top: var(--sp-4)`.
-- [ ] R1.27 `:165` `.tier-table th, .tier-table td` — `padding: 0.85rem 1.1rem` ->
+- [x] R1.26 `:159` `.layer .covers` — `margin-top: 0.9rem` -> `margin-top: var(--sp-4)`.
+- [x] R1.27 `:165` `.tier-table th, .tier-table td` — `padding: 0.85rem 1.1rem` ->
   `padding: var(--sp-3) var(--sp-4)`.
-- [ ] R1.28 `:175` `.floor` — `margin: 1.4rem auto 0` -> `margin: var(--sp-6) auto 0`.
-- [ ] R1.29 `:179` `.start-grid` — `gap: 2.4rem` -> `gap: var(--sp-10)`.
-- [ ] R1.30 `:181` `.step` — `gap: 1.1rem` -> `gap: var(--sp-4)`; `padding: 1.1rem 0` ->
+- [x] R1.28 `:175` `.floor` — `margin: 1.4rem auto 0` -> `margin: var(--sp-6) auto 0`.
+- [x] R1.29 `:179` `.start-grid` — `gap: 2.4rem` -> `gap: var(--sp-10)`.
+- [x] R1.30 `:181` `.step` — `gap: 1.1rem` -> `gap: var(--sp-4)`; `padding: 1.1rem 0` ->
   `padding: var(--sp-4) 0`.
-- [ ] R1.31 `:187` `.step h3` — `margin-bottom: 0.2rem` -> `margin-bottom: var(--sp-1)`.
-- [ ] R1.32 `:190` `pre.code` — `padding: 1.1rem 1.2rem` -> `padding: var(--sp-4) var(--sp-5)`.
-- [ ] R1.33 `:194` `.copy` — `top: 0.6rem; right: 0.6rem` -> `top: var(--sp-2); right: var(--sp-2)`.
-- [ ] R1.34 `:195` `.copy` — `padding: 0.2rem 0.6rem` -> `padding: var(--sp-1) var(--sp-2)`.
-- [ ] R1.35 `:200` `.preset-tag` — `padding: 0.22rem 0.6rem` -> `padding: var(--sp-1) var(--sp-2)`;
+- [x] R1.31 `:187` `.step h3` — `margin-bottom: 0.2rem` -> `margin-bottom: var(--sp-1)`.
+- [x] R1.32 `:190` `pre.code` — `padding: 1.1rem 1.2rem` -> `padding: var(--sp-4) var(--sp-5)`.
+- [x] R1.33 `:194` `.copy` — `top: 0.6rem; right: 0.6rem` -> `top: var(--sp-2); right: var(--sp-2)`.
+- [x] R1.34 `:195` `.copy` — `padding: 0.2rem 0.6rem` -> `padding: var(--sp-1) var(--sp-2)`.
+- [x] R1.35 `:200` `.preset-tag` — `padding: 0.22rem 0.6rem` -> `padding: var(--sp-1) var(--sp-2)`;
   `margin-bottom: 0.7rem` -> `margin-bottom: var(--sp-3)`.
-- [ ] R1.36 `:204` `.card .stack` — `margin-top: 0.9rem` -> `margin-top: var(--sp-4)`.
-- [ ] R1.37 `:206` `.adopt-note` — `margin-top: 1.6rem` -> `margin-top: var(--sp-6)`.
-- [ ] R1.38 `:209` `.plays` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
-- [ ] R1.39 `:212` `.play-more` — `margin-top: 0.6rem` -> `margin-top: var(--sp-2)`.
-- [ ] R1.40 `:216` `.play h3` — `margin: 0.35rem 0 0.5rem` -> `margin: var(--sp-1) 0 var(--sp-2)`.
-- [ ] R1.41 `:217` `.play > p` — `margin-bottom: 1.1rem` -> `margin-bottom: var(--sp-4)`.
-- [ ] R1.42 `:218` `.play pre` — `padding: 0.85rem 1rem` -> `padding: var(--sp-3) var(--sp-4)`.
-- [ ] R1.43 `:227` `.whynot` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
-- [ ] R1.44 `:230` `.whynot dl` — `margin-top: 0.7rem` -> `margin-top: var(--sp-3)`.
-- [ ] R1.45 `:233` `.scope-note` — `margin: 1.8rem auto 0` -> `margin: var(--sp-7) auto 0`.
-- [ ] R1.46 `:237` `.status` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
-- [ ] R1.47 `:239` `.status-col` — `padding: 1.5rem 1.6rem` -> `padding: var(--sp-6)`.
-- [ ] R1.48 `:240` `.status-col h3` — `margin-bottom: 0.9rem` -> `margin-bottom: var(--sp-4)`.
-- [ ] R1.49 `:243` `.status-col ul` — `gap: 0.7rem` -> `gap: var(--sp-3)`.
-- [ ] R1.50 `:244` `.status-col li` — `padding-left: 1.6rem` -> `padding-left: var(--sp-6)`.
-- [ ] R1.51 `:249` `.status-foot` — `margin: 1.6rem auto 0` -> `margin: var(--sp-6) auto 0`.
-- [ ] R1.52 `:255` `.foot h4` — `margin-bottom: 0.7rem` -> `margin-bottom: var(--sp-3)`.
-- [ ] R1.53 `:256` `.foot ul` — `gap: 0.4rem` -> `gap: var(--sp-2)`.
-- [ ] R1.54 `:263` `.foot-base` — `margin-top: 2.2rem` -> `margin-top: var(--sp-9)`;
+- [x] R1.36 `:204` `.card .stack` — `margin-top: 0.9rem` -> `margin-top: var(--sp-4)`.
+- [x] R1.37 `:206` `.adopt-note` — `margin-top: 1.6rem` -> `margin-top: var(--sp-6)`.
+- [x] R1.38 `:209` `.plays` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
+- [x] R1.39 `:212` `.play-more` — `margin-top: 0.6rem` -> `margin-top: var(--sp-2)`.
+- [x] R1.40 `:216` `.play h3` — `margin: 0.35rem 0 0.5rem` -> `margin: var(--sp-1) 0 var(--sp-2)`.
+- [x] R1.41 `:217` `.play > p` — `margin-bottom: 1.1rem` -> `margin-bottom: var(--sp-4)`.
+- [x] R1.42 `:218` `.play pre` — `padding: 0.85rem 1rem` -> `padding: var(--sp-3) var(--sp-4)`.
+- [x] R1.43 `:227` `.whynot` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
+- [x] R1.44 `:230` `.whynot dl` — `margin-top: 0.7rem` -> `margin-top: var(--sp-3)`.
+- [x] R1.45 `:233` `.scope-note` — `margin: 1.8rem auto 0` -> `margin: var(--sp-7) auto 0`.
+- [x] R1.46 `:237` `.status` — `gap: 1.1rem` -> `gap: var(--sp-4)`.
+- [x] R1.47 `:239` `.status-col` — `padding: 1.5rem 1.6rem` -> `padding: var(--sp-6)`.
+- [x] R1.48 `:240` `.status-col h3` — `margin-bottom: 0.9rem` -> `margin-bottom: var(--sp-4)`.
+- [x] R1.49 `:243` `.status-col ul` — `gap: 0.7rem` -> `gap: var(--sp-3)`.
+- [x] R1.50 `:244` `.status-col li` — `padding-left: 1.6rem` -> `padding-left: var(--sp-6)`.
+- [x] R1.51 `:249` `.status-foot` — `margin: 1.6rem auto 0` -> `margin: var(--sp-6) auto 0`.
+- [x] R1.52 `:255` `.foot h4` — `margin-bottom: 0.7rem` -> `margin-bottom: var(--sp-3)`.
+- [x] R1.53 `:256` `.foot ul` — `gap: 0.4rem` -> `gap: var(--sp-2)`.
+- [x] R1.54 `:263` `.foot-base` — `margin-top: 2.2rem` -> `margin-top: var(--sp-9)`;
   `padding-top: 1.4rem` -> `padding-top: var(--sp-6)`.
-- [ ] R1.55 `:287` `.pipe` — `gap: 1.6rem` -> `gap: var(--sp-6)`.
-- [ ] R1.56 `:289` `.node` — `padding: 1.1rem 1rem` -> `padding: var(--sp-4)`; `gap: 0.35rem` ->
+- [x] R1.55 `:287` `.pipe` — `gap: 1.6rem` -> `gap: var(--sp-6)`.
+- [x] R1.56 `:289` `.node` — `padding: 1.1rem 1rem` -> `padding: var(--sp-4)`; `gap: 0.35rem` ->
   `gap: var(--sp-1)`.
-- [ ] R1.57 `:293` `.node:not(:last-child)::after` — `right: -1.6rem; width: 1.6rem` ->
+- [x] R1.57 `:293` `.node:not(:last-child)::after` — `right: -1.6rem; width: 1.6rem` ->
   `right: calc(-1 * var(--sp-6)); width: var(--sp-6)` (the connector spans the new gap).
-- [ ] R1.58 `:294` `.pipe-note` — `margin: 1.6rem auto 0` -> `margin: var(--sp-6) auto 0`.
-- [ ] R1.59 `:296-297` (inside `max-width: 800px`) `.pipe` and `.node:not(:last-child)::after` —
+- [x] R1.58 `:294` `.pipe-note` — `margin: 1.6rem auto 0` -> `margin: var(--sp-6) auto 0`.
+- [x] R1.59 `:296-297` (inside `max-width: 800px`) `.pipe` and `.node:not(:last-child)::after` —
   `gap: 1.4rem` -> `gap: var(--sp-6)`; `bottom: -1.4rem` -> `bottom: calc(-1 * var(--sp-6))`;
   `height: 1.4rem` -> `height: var(--sp-6)`.
-- [ ] R1.60 `:307` `.term-bar` — `gap: 0.8rem` -> `gap: var(--sp-3)`; `padding: 0.6rem 0.9rem` ->
+- [x] R1.60 `:307` `.term-bar` — `gap: 0.8rem` -> `gap: var(--sp-3)`; `padding: 0.6rem 0.9rem` ->
   `padding: var(--sp-2) var(--sp-4)`.
-- [ ] R1.61 `:311` `.replay` — `padding: 0.2rem 0.6rem` -> `padding: var(--sp-1) var(--sp-2)`.
-- [ ] R1.62 `:313` `.term-steps` — `padding: 0.7rem 0.9rem 0` -> `padding: var(--sp-3) var(--sp-4) 0`.
-- [ ] R1.63 `:314` `.term-steps li` — `padding: 0.15rem 0.7rem` -> `padding: var(--sp-1) var(--sp-3)`.
-- [ ] R1.64 `:316` `.term-steps li b` — `margin-right: 0.3rem` -> `margin-right: var(--sp-1)`.
-- [ ] R1.65 `:319` `.term-body` — `padding: 1rem 1.2rem` -> `padding: var(--sp-4) var(--sp-5)`.
-- [ ] R1.66 `:325` `.term-note` — `padding: 0 1.2rem 0.9rem` -> `padding: 0 var(--sp-5) var(--sp-4)`.
+- [x] R1.61 `:311` `.replay` — `padding: 0.2rem 0.6rem` -> `padding: var(--sp-1) var(--sp-2)`.
+- [x] R1.62 `:313` `.term-steps` — `padding: 0.7rem 0.9rem 0` -> `padding: var(--sp-3) var(--sp-4) 0`.
+- [x] R1.63 `:314` `.term-steps li` — `padding: 0.15rem 0.7rem` -> `padding: var(--sp-1) var(--sp-3)`.
+- [x] R1.64 `:316` `.term-steps li b` — `margin-right: 0.3rem` -> `margin-right: var(--sp-1)`.
+- [x] R1.65 `:319` `.term-body` — `padding: 1rem 1.2rem` -> `padding: var(--sp-4) var(--sp-5)`.
+- [x] R1.66 `:325` `.term-note` — `padding: 0 1.2rem 0.9rem` -> `padding: 0 var(--sp-5) var(--sp-4)`.
 
 ### 2. Color
 
-- [ ] R2.1 `:47` `:root` — add, after `--ember-soft`: `--bg-warm: #2a1c16;`
+- [x] R2.1 `:47` `:root` — add, after `--ember-soft`: `--bg-warm: #2a1c16;`
   `--ember-line: rgba(255,123,57,0.55);` `--ember-wash: #1c171a;` `--code-text: #d7dee8;`.
   Then **delete `--blue: #4c8dff;`** once R2.6-R2.8 are applied (no other use remains;
   `grep -n "var(--blue)"` must return nothing).
-- [ ] R2.2 `:53` `body` — replace `#2a1c16` with `var(--bg-warm)` and append, on the same
+- [x] R2.2 `:53` `body` — replace `#2a1c16` with `var(--bg-warm)` and append, on the same
   line, `/* slop-ok: tone shift inside one warm neutral, the page's single light source */`.
   Result: scanner reports this line as acknowledged, not as a finding.
-- [ ] R2.3 `:91-92` `.hero h1 .hot` — replace the whole rule with
+- [x] R2.3 `:91-92` `.hero h1 .hot` — replace the whole rule with
   `.hero h1 .hot { color: var(--ember); }` (drops `linear-gradient`, `background-clip`,
   `color: transparent`). Contrast 7.3:1 on `--bg`, 6.4 on `--bg-warm`.
-- [ ] R2.4 `:117` `.vs-col.with` — `border-color: rgba(255,123,57,0.55); background:
+- [x] R2.4 `:117` `.vs-col.with` — `border-color: rgba(255,123,57,0.55); background:
   linear-gradient(180deg, var(--ember-soft), transparent 70%), var(--bg);` ->
   `border-color: var(--ember-line); background: var(--ember-wash);`.
-- [ ] R2.5 `:306` `.term` — `box-shadow: 0 30px 80px -30px rgba(255,123,57,0.25)` ->
+- [x] R2.5 `:306` `.term` — `box-shadow: 0 30px 80px -30px rgba(255,123,57,0.25)` ->
   `box-shadow: 0 24px 64px -32px rgba(0,0,0,0.6)` (neutral depth; the `body` glow already
   carries the warmth).
-- [ ] R2.6 `:154-156` `.layer:nth-child(1|2|3) .tag` — delete the three rules; in `.layer .tag`
+- [x] R2.6 `:154-156` `.layer:nth-child(1|2|3) .tag` — delete the three rules; in `.layer .tag`
   (line 153) add `background: var(--surface-2); color: var(--text);`. The three layers are not
   categories colour-coded anywhere else. Contrast 13.5:1.
-- [ ] R2.7 `:167-170` `.tier-table thead th` — delete `.s`, `.m`, `.p` colour rules (lines
+- [x] R2.7 `:167-170` `.tier-table thead th` — delete `.s`, `.m`, `.p` colour rules (lines
   168-170); set line 167 to `.tier-table thead th { font-family: ui-monospace, monospace;
   font-size: var(--fs-5); color: var(--text); }`. The tier name already says which tier.
-- [ ] R2.8 `:201` `.preset-tag.full` — `background: rgba(76,141,255,0.16); color: var(--blue)` ->
+  Applied with `font-size: 1rem` kept: `--fs-5` does not exist until R5.1 (pass 5), and an undefined
+  token would drop the size to the inherited 0.93rem. Pass 5 (R5.11, `:167`) swaps it to `var(--fs-5)`.
+- [x] R2.8 `:201` `.preset-tag.full` — `background: rgba(76,141,255,0.16); color: var(--blue)` ->
   `background: var(--surface-2); color: var(--text)`. `.preset-tag.infra` (ember) stays: the
   odd one out is the one that gets the accent.
-- [ ] R2.9 `:215` `.play .when` — `color: var(--ember)` -> `color: var(--muted)`.
+- [x] R2.9 `:215` `.play .when` — `color: var(--ember)` -> `color: var(--muted)`.
   `:231` `.whynot dt` — `color: var(--ember)` -> `color: var(--text)`. (Casing / weight in
   R5.7, R5.8.)
-- [ ] R2.10 `:125` `.vs-col.without li::before` — `color: #8b949e` -> `color: var(--comment)`.
+- [x] R2.10 `:125` `.vs-col.without li::before` — `color: #8b949e` -> `color: var(--comment)`.
   `:132`, `:191`, `:219`, `:319` (`pre.tree`, `pre.code`, `.play pre`, `.term-body`) —
   `color: #d7dee8` -> `color: var(--code-text)`.
-- [ ] R2.11 `:376-379` the four shield `img`s — change **only** colour params in the `src`;
+- [x] R2.11 `:376-379` the four shield `img`s — change **only** colour params in the `src`;
   keep every other character of each URL: `color=1f6feb` -> `labelColor=161b22&amp;color=30363d`;
   `color=8957e5` -> `labelColor=161b22&amp;color=30363d`; `color=2da44e` ->
   `labelColor=161b22&amp;color=30363d`; `license-MIT-green` -> `license-MIT-30363d`. The
   badges stay live and in the same order; they stop adding three hues next to the CTA.
-- [ ] R2.12 `:25-30` `Tokens` comment — update to match: `Purple stays only as the prompt
+- [x] R2.12 `:25-30` `Tokens` comment — update to match: `Purple stays only as the prompt
   glyph in code` is now literally true; add `bg-warm, ember-wash, ember-line, code-text,
-  spacing --sp-*, type --fs-*` to the list of tokens and `ember on ember-wash 6.9,
+  spacing --sp-*, type --fs-*` (`--fs-*` left out until R5.1 defines it) to the list of tokens and `ember on ember-wash 6.9,
   muted on bg-warm 6.6` to the computed-contrast list.
 
 ### 4. Copy
