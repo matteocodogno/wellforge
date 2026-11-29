@@ -1,0 +1,12 @@
+[package]
+name = "inventory"
+version = "0.4.2"
+edition = "2024"
+
+[dependencies]
+axum = "0.8.9"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net"] }
+serde = { version = "1.0.229", features = ["derive"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "macros"] }
+utoipa = "6.0.0"
+utoipa-axum = "0.3.0"

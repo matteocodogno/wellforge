@@ -959,8 +959,25 @@ agents, (3) mutation testing (cargo-mutants).
     same commands. Its first real run is the first rust-axum project's first push.
   - Not touched: `groma/` (Groma-owned; AGENTS.md forbids hand edits), `format-templates.sh`
     (prettier/biome only — the Rust sources were formatted with rustfmt directly).
-- ☐ Step 2 — a `rust-axum` stack skill for backend-dev (the session-injection budget has two
-  characters left: a new description needs a decision, see `config/budget.yml`).
+- ☑ **Step 2 — the `rust-axum` stack skill.** Layout and principles, routing + OpenAPI,
+  errors, sqlx (runtime API only, bind never format, plain async data functions,
+  transactions, forward-only migrations), config and state, testing (oneshot, the DOWN path
+  with a lazy pool, the `integration` feature), runtime (SIGTERM, `spawn_blocking`, tracing
+  fields), a container image recipe and a hand-over checklist.
+  - **Its route example was compiled and run**, not just written: a `/orders/{id}` handler in
+    the prototype builds clippy-clean, matches at runtime and appears in `/openapi.json` with
+    its 404 — which exposed that `ErrorBody` needed `ToSchema` to be an OpenAPI body. Fixed in
+    the template too.
+  - **No version table.** The first draft had one; `springboot-scaffold` records why that
+    goes stale silently. The skill points at the project's `Cargo.toml` / `mise.toml` and
+    keeps only what the current majors change about writing code (axum 0.8's `/{id}`, …).
+  - **Budget**: +451 characters, its own commit with the reason (`config/budget.yml`) — the
+    sixth stack skill, written to the floor ADR 20260920 allows. Routing is measured by a new
+    prompt eval, `route-rust-add-route`, on a new `fixtures/stacks/rust-service` (compiled);
+    **not run** — it costs API credit.
+  - Wired: `hono-ts-backend` and `springboot-scaffold` detect `Cargo.toml` and hand over;
+    `backend-dev` names it; the Copilot adapter applies it to `**/*.rs,**/Cargo.toml`; the
+    template contract lists it as the source of truth for the preset's conventions.
 - ☐ Step 3 — mutation testing with cargo-mutants (run-mutation.sh, mutation-report.py, the
   gate, QE).
 

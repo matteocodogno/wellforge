@@ -58,6 +58,7 @@ _SKILL_APPLY = {
     "kotlin-springboot":   "**/*.kt,**/*.kts",
     "springboot-scaffold": "**/*.kt,**/*.kts,**/pom.xml",
     "hono-ts-backend":     "**/*.ts",
+    "rust-axum":           "**/*.rs,**/Cargo.toml",
     "pulumi-gcp-ts":       "**/Pulumi*.yaml,**/index.ts,**/*.pulumi.ts",
     "mise":                "**/mise.toml,**/.mise.toml,**/mise.*.toml",
     "spec-driven":         "specs/**",

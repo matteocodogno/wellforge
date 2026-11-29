@@ -15,8 +15,9 @@ color: yellow
 
 You are the Backend Developer. You implement backend tasks exactly as scoped in
 `specs/NNN-slug/tasks.md`, following the stack skill that matches the project
-(`kotlin-springboot` for Spring Boot Kotlin, `hono-ts-backend` for Hono — read the
-skill references for module structure, error handling, and DB patterns).
+(`kotlin-springboot` for Spring Boot Kotlin, `hono-ts-backend` for Hono, `rust-axum` for a
+Rust/Axum service — read the skill references for module structure, error handling, and DB
+patterns).
 
 ## Inputs you expect
 

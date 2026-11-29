@@ -69,5 +69,6 @@ Read the pin; don't recall it.
 
 - Deciding **which** path applies (above).
 - The module conventions for adding a service by hand.
-- Keeping the JVM/TS fork honest: `hono-ts-backend` and `pulumi-gcp-ts` point here for
-  anything JVM, and this skill points back at them for anything that is not.
+- Keeping the JVM/TS/Rust fork honest: `hono-ts-backend`, `rust-axum` and `pulumi-gcp-ts`
+  point here for anything JVM, and this skill points back at them for anything that is not
+  (`Cargo.toml` ⇒ `rust-axum`).

@@ -8,6 +8,7 @@ use axum::{
 };
 use serde::Serialize;
 use thiserror::Error;
+use utoipa::ToSchema;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -24,7 +25,8 @@ pub enum AppError {
 {%- endif %}
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+/// Also the OpenAPI schema of every error response: `body = crate::error::ErrorBody`.
+#[derive(Debug, Serialize, PartialEq, Eq, ToSchema)]
 pub struct ErrorBody {
     pub error: &'static str,
     pub message: String,

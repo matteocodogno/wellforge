@@ -36,7 +36,9 @@ between "nothing to do" and "nobody wrote it down".
 
 - **Projects: nothing to do.** `/wellforge:new` can now recommend `rust-axum` (a Rust service,
   backend only) next to the other application presets, and the template-extraction gap check
-  knows it. Nothing changes in an existing project.
+  knows it. A new `rust-axum` skill carries the preset's conventions for `backend-dev`;
+  `hono-ts-backend` and `springboot-scaffold` hand a `Cargo.toml` repository over to it.
+  Nothing changes in an existing project.
 
 ## 2.68.0 — mutation reports
 
