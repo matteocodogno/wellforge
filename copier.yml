@@ -83,7 +83,7 @@ gates_repo:
 gates_ref:
   type: str
   help: Tag pinning the gate workflows in generated CI
-  default: gates-v15
+  default: gates-v16
 
 heartbeat:
   type: bool

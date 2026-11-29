@@ -23,9 +23,13 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
-## v0.14.0 — mutation testing and the UI-slop check in CI (from `gates-v16`)
+## v0.14.0 — new projects pin `gates-v16`: mutation testing and the UI-slop check in CI
 
-**Action: none to render; one decision to make.** `hono-react` and `spring-kotlin-react` gain
+**Action: none to render; one decision to make.** The `gates_ref` default moves from
+`gates-v15` to `gates-v16`, so **new** scaffolds get the jobs below from their first commit;
+an existing project keeps its recorded pin through `copier update` and moves with
+`/wellforge:upgrade` (the raise-only gates step) or `copier update --trust --data
+gates_ref=gates-v16`. `gates-v16` also carries eval rubric `default-v4`. `hono-react` and `spring-kotlin-react` gain
 three jobs in `.github/workflows/quality.yml` — `backend-mutation`, `frontend-mutation` and
 `ui-slop` — **rendered only when the project's `gates_ref` is `gates-v16` or later**. A project
 still on `gates-v15` gets an identical file after `copier update`; the jobs appear when
