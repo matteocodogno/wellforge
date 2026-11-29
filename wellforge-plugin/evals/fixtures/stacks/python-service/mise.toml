@@ -1,0 +1,5 @@
+[tools]
+uv = "0.13.10"
+
+[tasks.test]
+run = "uv run pytest"

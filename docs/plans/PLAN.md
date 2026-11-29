@@ -956,7 +956,20 @@ backend only**, **Django Ninja** (typed, OpenAPI from hints), **uv + ruff + mypy
     gates), `/wellforge:new`, template-extraction, every preset list, README, the site.
   - **Not proven here**: `quality-python.yml` has not run as a gate in a project yet;
     `generated-gates` runs the same commands on the scaffold.
-- ☐ Step 2 — a `python-django` stack skill (budget: a raise, in its own commit).
+- ☑ **Step 2 — the `python-django` stack skill.** Layout, routers + schemas + OpenAPI, errors,
+  models / queries / migrations (N+1 with a query-count assertion, `atomic`, parameterised raw
+  SQL), configuration, testing (the two lanes, the 503 path), running it, a hand-over checklist.
+  - **Its example ran against a real Postgres** in the prototype (an `Order` model, a
+    migration, `GET /orders/{id}` + `POST /orders`): 201, 200, a 404 with the error shape, a
+    400 with issues, three paths in `/openapi.json`. It caught two things: the draft returned
+    `201, obj` — deprecated in Ninja 1.8, a 500 under `-W error` — so the skill teaches
+    `Status(201, obj)`; and ruff flagged Django's generated migration, so the **template**
+    now excludes `*/migrations/*` (every project's first `makemigrations` would have failed CI).
+  - **Budget** +467 in its own commit, with a note: the next stack preset comes with a
+    decision on stack-skill descriptions, not a third raise.
+  - Wired: the three other backend skills detect Django and hand over; `backend-dev` names
+    it; Copilot applies it to `**/*.py,**/pyproject.toml`; a `route-django-add-endpoint` eval
+    on a `python-service` fixture (it runs: `GET /products` → 200). Eval **not run**.
 - ☐ Step 3 — mutation testing with mutmut.
 
 ## Phase 45 — A Rust service preset, `rust-axum` (added 2026-11-29)

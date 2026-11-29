@@ -42,6 +42,9 @@ omit = ["config/wsgi.py", "config/asgi.py"]
 
 [tool.ruff]
 line-length = 100
+# Django generates migrations; they are reviewed, not hand-formatted (ruff would flag the
+# first `makemigrations` of every project).
+extend-exclude = ["*/migrations/*"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "DJ", "N", "SIM", "RUF"]

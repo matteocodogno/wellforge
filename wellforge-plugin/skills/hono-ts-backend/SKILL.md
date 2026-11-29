@@ -22,11 +22,11 @@ When asked to scaffold a *new* service, confirm the stack first — don't build 
 
 - **Brownfield (project already has code):** detect the stack from `AGENTS.md`,
   `.forge/adoption.json`, and build files — `package.json`/`pnpm-lock.yaml` ⇒ TS/Node;
-  `pom.xml`/`build.gradle(.kts)` ⇒ JVM; `Cargo.toml` ⇒ Rust. Match the project's stack; if it's
-  JVM/Spring, **STOP and use the `springboot-scaffold` skill instead**; if it's Rust, the
-  `rust-axum` skill.
-- **Ambiguous / greenfield:** ask which backend, offering **all three** (Hono-TS, Spring-Kotlin,
-  and a Rust service — `rust-axum`, backend only).
+  `pom.xml`/`build.gradle(.kts)` ⇒ JVM; `Cargo.toml` ⇒ Rust; `pyproject.toml` + `manage.py` ⇒
+  Django. Match the project's stack; if it's JVM/Spring, **STOP and use the `springboot-scaffold`
+  skill instead**; if it's Rust, the `rust-axum` skill; if it's Django, `python-django`.
+- **Ambiguous / greenfield:** ask which backend, offering **all four** (Hono-TS, Spring-Kotlin,
+  and the backend-only services `rust-axum` and `python-django`).
 - Once confirmed TS/Node: scaffold from scratch following `references/project-setup.md` (pnpm, tsx,
   Biome, the Hono app skeleton, Drizzle, Docker) — ask only for the service name; apply the
   conventions below.

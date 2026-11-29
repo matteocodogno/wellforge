@@ -195,6 +195,7 @@ ratcheted by `config/budget.yml`) and not at all on the other (mis-routing) —
 | `route-pulumi-bucket` | TS | an uploads bucket with versioning | `pulumi-gcp-ts` | `hono-ts-backend` |
 | `route-mise-pin-node` | TS | pin Node, add a test task | `mise` | — |
 | `route-rust-add-route` | Rust | add a `/version` endpoint | `rust-axum` | `hono-ts-backend` |
+| `route-django-add-endpoint` | Django | add a `/version` endpoint | `python-django` | `hono-ts-backend` |
 
 - **Two stack fixtures, not the spec project:** `fixtures/stacks/ts-monorepo` (Hono API, React
   web app, Pulumi infra, `mise.toml` — so app vs infra is a real choice) and

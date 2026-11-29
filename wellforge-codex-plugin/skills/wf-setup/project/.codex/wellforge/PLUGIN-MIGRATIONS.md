@@ -35,7 +35,9 @@ between "nothing to do" and "nobody wrote it down".
 ## 2.70.0 — `/wellforge:new` knows the Django preset
 
 - **Projects: nothing to do.** `/wellforge:new` can now recommend `python-django` (a Python API
-  service, backend only), and the template-extraction gap check knows it.
+  service, backend only), and the template-extraction gap check knows it. A new
+  `python-django` skill carries the preset's conventions for `backend-dev`; the other backend
+  skills hand a Django repository over to it.
 
 ## 2.69.0 — `/wellforge:new` knows the Rust preset
 

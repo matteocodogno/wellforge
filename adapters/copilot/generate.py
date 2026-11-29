@@ -59,6 +59,7 @@ _SKILL_APPLY = {
     "springboot-scaffold": "**/*.kt,**/*.kts,**/pom.xml",
     "hono-ts-backend":     "**/*.ts",
     "rust-axum":           "**/*.rs,**/Cargo.toml",
+    "python-django":       "**/*.py,**/pyproject.toml",
     "pulumi-gcp-ts":       "**/Pulumi*.yaml,**/index.ts,**/*.pulumi.ts",
     "mise":                "**/mise.toml,**/.mise.toml,**/mise.*.toml",
     "spec-driven":         "specs/**",
