@@ -84,7 +84,7 @@ gates_repo:
 gates_ref:
   type: str
   help: Tag pinning the gate workflows in generated CI
-  default: gates-v16
+  default: gates-v17
   # rust-axum calls quality-rust.yml, which exists from gates-v17 on. An older pin would
   # render a CI that calls a workflow its tag does not contain, and fail on every push —
   # refuse it at generation instead. Only a gates-vN tag can be checked; any other ref (a

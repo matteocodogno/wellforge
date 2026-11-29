@@ -23,9 +23,12 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
-## v0.15.0 — a fourth preset, `rust-axum` (needs `gates-v17`)
+## v0.15.0 — a fourth preset, `rust-axum`; new projects pin `gates-v17`
 
-**Action: none for existing projects.** A new preset only: `--data preset=rust-axum` generates
+**Action: none for existing projects.** The `gates_ref` default moves from `gates-v16` to
+`gates-v17` (new scaffolds only; an existing project keeps its pin and moves with
+`/wellforge:upgrade`). `gates-v17` adds `quality-rust.yml` and cargo-mutants support in
+`quality-mutation.yml`; nothing a `gates-v16` project calls changed behavior. A new preset only: `--data preset=rust-axum` generates
 a single Rust service (Axum, Tokio, sqlx + Postgres migrations or `db: none`, utoipa OpenAPI,
 a Docker-free test lane plus a Testcontainers one). `spring-kotlin-react`, `hono-react` and
 `pulumi-gcp-ts` render exactly as before.
