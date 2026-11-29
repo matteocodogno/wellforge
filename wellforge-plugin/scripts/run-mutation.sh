@@ -11,6 +11,7 @@
 # - Cargo.toml   → cargo-mutants (Rust); report: reports/mutation/mutants.out/outcomes.json
 # - pyproject.toml (+ uv) → mutmut (Python); report: reports/mutation/mutation.json, converted
 #   to the same mutation-testing-elements JSON Stryker writes
+# - go.mod       → gremlins (Go); report: reports/mutation/mutation.json, converted the same way
 #
 # Called by .github/workflows/quality-mutation.yml, by ci.yml's self-test on a scaffold, and
 # by the quality-engineer in-session — so the gate, its proof and QE run the same steps. It
@@ -40,6 +41,7 @@ PIT_VERSION="${PIT_VERSION:-1.30.2}"
 PIT_JUNIT5_VERSION="${PIT_JUNIT5_VERSION:-1.2.3}"
 CARGO_MUTANTS_VERSION="${CARGO_MUTANTS_VERSION:-27.1.0}"
 MUTMUT_VERSION="${MUTMUT_VERSION:-3.9.0}"
+GREMLINS_VERSION="${GREMLINS_VERSION:-0.6.0}"
 PKG="" BASE="" OUT="" INSTALL=0 manifests=""
 MUTATE=()
 while [ $# -gt 0 ]; do
@@ -93,6 +95,80 @@ for f in files:
 json.dump(out, open(dest, "w"), indent=1, sort_keys=True)
 PY
 }
+
+if [ -f go.mod ] && [ ! -f package.json ] && [ ! -f pom.xml ] && [ ! -f Cargo.toml ]; then
+  # ── Go: gremlins ─────────────────────────────────────────────────────────────────────
+  # No project change: gremlins is a prebuilt binary fetched for the run by mise. It runs the
+  # suite once for coverage, then each covered mutant (conditionals, boundaries, arithmetic,
+  # increments, negations). Excluded, as the coverage gate excludes them: generated files (the
+  # `Code generated … DO NOT EDIT.` header — sqlc's output) and package main (process
+  # wiring). The default test lane only, like the gate: no `integration` tag.
+  # --timeout-coefficient 10: gremlins' timeout is derived from the coverage run, and with
+  # every core busy, mutants that fail fast still overran it — 5 of 14 "timed out" on a fresh
+  # scaffold, and a timeout counts as detected, so the score was inflated by contention.
+  OUT="${OUT:-reports/mutation/mutation.json}"
+  command -v go >/dev/null || { echo "run-mutation: go not on PATH (mise install?)" >&2; exit 2; }
+  command -v mise >/dev/null || { echo "run-mutation: mise is needed to fetch gremlins" >&2; exit 2; }
+  skip_list=$( { grep -rlE '^// Code generated .* DO NOT EDIT\.$' --include='*.go' . || true
+                 grep -rlE '^package main$' --include='*.go' . || true; } | sed 's|^\./||' | sort -u)
+  raw="$(mktemp -d)/gremlins.json"
+  args=(unleash --timeout-coefficient=10 -o "$raw")
+  while IFS= read -r f; do
+    [ -n "$f" ] && args+=(-E "^$(python3 -c 'import re,sys;print(re.escape(sys.argv[1]))' "$f")\$")
+  done <<< "$skip_list"
+  go_changed=()
+  if [ -n "$BASE" ]; then
+    CHANGED=$(changed_files) || { echo "run-mutation: git diff against ${BASE} failed" >&2; exit 2; }
+    while IFS= read -r f; do
+      case "$f" in *.go) ;; *) continue ;; esac
+      case "$f" in *_test.go) continue ;; esac
+      printf '%s\n' "$skip_list" | grep -qxF "$f" && continue
+      [ -f "$f" ] && go_changed+=("$f")
+    done <<< "$CHANGED"
+    if [ ${#go_changed[@]} -eq 0 ]; then
+      echo "run-mutation: no changed Go sources under $PKG since ${BASE} — nothing to mutate"
+      exit 0
+    fi
+    args+=(--diff "$BASE")
+  fi
+  echo "run-mutation: gremlins ${GREMLINS_VERSION} in $PKG${BASE:+ (changed since ${BASE})}"
+  if ! mise exec "github:go-gremlins/gremlins@${GREMLINS_VERSION}" -- gremlins "${args[@]}" .; then
+    echo "run-mutation: gremlins failed to run (a red suite, or a build error — not a score)" >&2
+    exit 2
+  fi
+  [ -f "$raw" ] || { echo "run-mutation: gremlins wrote no report at $raw" >&2; exit 2; }
+  mkdir -p "$(dirname "$OUT")"
+  # gremlins' JSON → the mutation-testing-elements JSON Stryker writes. It has no replacement
+  # text, so the report shows the mutator and the source line.
+  python3 - "$raw" "$OUT" <<'PY'
+import json, sys
+raw, out = sys.argv[1], sys.argv[2]
+STATUS = {"KILLED": "Killed", "LIVED": "Survived", "NOT COVERED": "NoCoverage",
+          "TIMED OUT": "Timeout", "NOT VIABLE": "CompileError", "SKIPPED": "Ignored"}
+files = {}
+for f in json.load(open(raw)).get("files") or []:
+    path = f["file_name"]
+    try:
+        src = open(path, encoding="utf-8").read().splitlines()
+    except OSError:
+        src = []
+    for i, m in enumerate(f.get("mutations") or []):
+        line = m.get("line", 0)
+        text = src[line - 1].strip() if 0 < line <= len(src) else ""
+        files.setdefault(path, {"language": "go", "mutants": []})["mutants"].append({
+            "id": f"{path}:{line}:{m.get('column', 0)}:{i}", "mutatorName": m.get("type", "?"),
+            "replacement": text, "status": STATUS.get(m.get("status", ""), "Ignored"),
+            "location": {"start": {"line": line, "column": m.get("column", 1)},
+                         "end": {"line": line, "column": m.get("column", 1)}}})
+json.dump({"schemaVersion": "1.0", "thresholds": {"high": 80, "low": 60}, "files": files},
+          open(out, "w"), indent=1)
+PY
+  if [ -n "$BASE" ]; then
+    write_changed_lines "$(dirname "$OUT")/changed-lines.json" "${go_changed[@]}"
+  fi
+  echo "run-mutation: report at $PKG/$OUT"
+  exit 0
+fi
 
 if [ -f pyproject.toml ] && [ -f uv.lock ] && [ ! -f package.json ] && [ ! -f pom.xml ] && [ ! -f Cargo.toml ]; then
   # ── Python: mutmut ───────────────────────────────────────────────────────────────────

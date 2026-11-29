@@ -158,7 +158,11 @@ New setting → a field on `Config`, read in `FromLookup` with an explicit defau
   `mise run test:integration`. `go test ./...` must stay Docker-free: CI's gate runs it.
 - **The race detector is on** (`-race`) in every lane. A data race is a failing test.
 - **Coverage** ≥ 80% statements (`mise run coverage`, as CI measures it; `package main` and
-  generated files excluded).
+  generated files excluded). **Mutation testing** (gremlins, CI's `service-mutation` job; QE
+  runs the same `run-mutation.sh`) tells you which of those statements the tests would not
+  notice changing: at `production` the Go files a PR touches must score ≥ the gate's threshold
+  on the changed lines. A survivor like `CONDITIONALS_BOUNDARY` on `port > 65535` is a missing
+  boundary test — the scaffold's own first run found exactly that.
 
 ## Runtime
 

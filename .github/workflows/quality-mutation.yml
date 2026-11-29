@@ -1,6 +1,7 @@
 # Reusable gate — mutation testing: Stryker for a Vitest package (package.json), PIT for a
 # Maven one (pom.xml, Kotlin or Java), cargo-mutants for a Cargo one (Cargo.toml, Rust), mutmut
-# for a uv one (pyproject.toml + uv.lock, Python). The package's own files decide which.
+# for a uv one (pyproject.toml + uv.lock, Python), gremlins for a Go module (go.mod). The
+# package's own files decide which.
 #
 # Coverage says a line RAN under a test. Mutation testing changes the line — a `===` into
 # `!==`, a string into "", a branch into `true` — and asks whether any test noticed. A
@@ -44,7 +45,7 @@ on:
   workflow_call:
     inputs:
       working-directory:
-        description: Package directory — a Vitest package (package.json) or a Maven one (pom.xml)
+        description: Package directory — package.json (Vitest), pom.xml, Cargo.toml, pyproject.toml + uv.lock or go.mod
         required: true
         type: string
       changed-only:
@@ -85,6 +86,7 @@ env:
   PIT_JUNIT5_VERSION: 1.2.3
   CARGO_MUTANTS_VERSION: 27.1.0
   MUTMUT_VERSION: 3.9.0
+  GREMLINS_VERSION: 0.6.0
 
 jobs:
   mutation:
@@ -127,7 +129,8 @@ jobs:
           elif [ -f pom.xml ]; then echo "kind=jvm" >> "$GITHUB_OUTPUT"
           elif [ -f Cargo.toml ]; then echo "kind=rust" >> "$GITHUB_OUTPUT"
           elif [ -f pyproject.toml ] && [ -f uv.lock ]; then echo "kind=python" >> "$GITHUB_OUTPUT"
-          else echo "::error::${{ inputs.working-directory }} has no package.json, pom.xml, Cargo.toml or pyproject.toml + uv.lock"; exit 1
+          elif [ -f go.mod ]; then echo "kind=go" >> "$GITHUB_OUTPUT"
+          else echo "::error::${{ inputs.working-directory }} has no package.json, pom.xml, Cargo.toml, pyproject.toml + uv.lock or go.mod"; exit 1
           fi
 
       - name: Require lockfile (reproducible builds)

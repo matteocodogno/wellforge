@@ -40,7 +40,7 @@ gates make a repository safe to point agents at.
 | `linear-history.yml` | No merge commits in the PR range ([`git-policy`](../git-policy/SKILL.md)) |
 | `quality-eval.yml` | Opt-in LM-judge against the central rubric; needs `ANTHROPIC_API_KEY` |
 | `heartbeat-report.yml` | Deduplicated tracking issue for scheduled runs ([`heartbeat`](../heartbeat/SKILL.md)) |
-| `quality-mutation.yml` | Mutation testing of a package — Stryker (Vitest), PIT (Maven, Kotlin/Java), cargo-mutants (Cargo, Rust) or mutmut (uv, Python) — on the files a PR changed. At `production`: ≥ 60% on changed lines (provisional; raise-only per-project baseline), else red. `mvp` and full runs: advisory. Red too when it cannot run |
+| `quality-mutation.yml` | Mutation testing of a package — Stryker (Vitest), PIT (Maven, Kotlin/Java), cargo-mutants (Cargo, Rust), mutmut (uv, Python) or gremlins (Go) — on the files a PR changed. At `production`: ≥ 60% on changed lines (provisional; raise-only per-project baseline), else red. `mvp` and full runs: advisory. Red too when it cannot run |
 | `ui-slop.yml` | **Advisory** UI-slop scan (`config/slop-signs.yml` via `scripts/slop-check.py`): annotations + summary, never red on findings ([`frontend-design`](../frontend-design/SKILL.md)) |
 
 ### When the owasp-reviewer runs — `config/security-triggers.yml`

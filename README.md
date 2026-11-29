@@ -125,7 +125,7 @@ fail before the code exists.
 
 Coverage only says a line *ran* under a test. **Mutation testing** changes the line — `>=`
 into `>`, a value into `""` — and asks whether any test noticed. CI runs it on what a PR
-changed (Stryker for TypeScript, PIT for Kotlin/Java, cargo-mutants for Rust, mutmut for Python); at `production` the lines the PR added
+changed (Stryker for TypeScript, PIT for Kotlin/Java, cargo-mutants for Rust, mutmut for Python, gremlins for Go); at `production` the lines the PR added
 or modified must score at least 60% (provisional, until the pilot calibrates it). In-session,
 QE writes the missing test for every surviving mutant an acceptance criterion covers, and the
 evaluator reads the result as evidence for test quality.

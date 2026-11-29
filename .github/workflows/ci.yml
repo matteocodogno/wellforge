@@ -919,6 +919,73 @@ jobs:
           echo "$out"
           printf '%s' "$out" | grep -q "nothing to mutate" || { echo "::error::a test-only change should mutate nothing"; exit 1; }
 
+  # The same proof for Go: gremlins on a go-service scaffold, through the gate's own script —
+  # a full run that scores the scaffold and leaves the tree clean, a diff that mutates only
+  # the new function, and a test-only change that mutates nothing.
+  mutation-selftest-go:
+    name: mutation gate runs on a scaffold (go-service, gremlins)
+    runs-on: ubuntu-latest
+    env:
+      CI: "true"
+      GREMLINS_VERSION: 0.6.0   # keep equal to quality-mutation.yml's pin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+      - name: Scaffold go-service (this branch)
+        run: |
+          set -euo pipefail
+          # --data gates_ref: copier.yml's validator, until the default pin reaches gates-v19.
+          uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/go \
+            --data preset=go-service --data gates_ref=gates-v19
+          cd /tmp/go
+          mise trust --all
+          mise install
+          mise run install
+          git init -q -b main
+          git add -A
+          git -c user.email=ci@example.invalid -c user.name=ci commit -q -m "chore: scaffold"
+      - name: Full run — the scaffold is scored, the tree stays clean
+        working-directory: /tmp/go
+        run: |
+          set -euo pipefail
+          mise exec -- "$GITHUB_WORKSPACE/wellforge-plugin/scripts/run-mutation.sh" .
+          [ -z "$(git status --porcelain)" ] || { echo "::error::the run left the tree dirty"; git status --short; exit 1; }
+          python3 "$GITHUB_WORKSPACE/wellforge-plugin/scripts/mutation-report.py" \
+            reports/mutation/mutation.json --json > /tmp/go-summary.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open("/tmp/go-summary.json"))
+          s = d["summary"]
+          print(s["mutants"], "mutants,", s["detected"], "detected, score", s["score"])
+          assert s["mutants"] >= 10, "gremlins mutated almost nothing"
+          assert s["score"] >= 80, "the scaffold's own tests should catch its mutants"
+          assert not any(m["path"].startswith(("internal/db/", "cmd/")) for m in d["undetected"]), "generated / main code was mutated"
+          PY
+          rm -rf reports
+      - name: Diff mode — only the new function; a test-only change mutates nothing
+        working-directory: /tmp/go
+        run: |
+          set -euo pipefail
+          run() { mise exec -- "$GITHUB_WORKSPACE/wellforge-plugin/scripts/run-mutation.sh" "$@"; }
+          printf 'package httpapi\n\nfunc freeShipping(quantity int) bool { return quantity >= 3 }\n' > internal/httpapi/shipping.go
+          printf 'package httpapi\n\nimport "testing"\n\nfunc TestFreeShippingRuns(t *testing.T) { _ = freeShipping(5) }\n' > internal/httpapi/shipping_test.go
+          git add -A && git -c user.email=ci@example.invalid -c user.name=ci commit -qm "feat: free shipping"
+          run . --diff-base HEAD~1
+          lines=$(python3 "$GITHUB_WORKSPACE/wellforge-plugin/scripts/mutation-report.py" \
+                  reports/mutation/mutation.json --changed-lines reports/mutation/changed-lines.json --json \
+                  | python3 -c 'import json,sys;d=json.load(sys.stdin);print(sorted({(m["path"],m["line"]) for m in d["undetected"]}))')
+          echo "undetected on changed lines: $lines"
+          python3 -c 'import sys,ast;l=ast.literal_eval(sys.argv[1]);assert l and all(p=="internal/httpapi/shipping.go" for p,_ in l), l' "$lines"
+          rm -rf reports
+          printf '\nfunc TestNothing(t *testing.T) {}\n' >> internal/config/config_test.go
+          git -c user.email=ci@example.invalid -c user.name=ci commit -qam "test: nothing"
+          out=$(run . --diff-base HEAD~1)
+          echo "$out"
+          printf '%s' "$out" | grep -q "nothing to mutate" || { echo "::error::a test-only change should mutate nothing"; exit 1; }
+
   # Service-container self-test. The gates start a project's OWN compose file so integration
   # tests get a real database (a pilot project hit this: shared node gate, no Postgres, red
   # CI). What can rot here is the generated compose file itself — a missing/broken healthcheck
@@ -1435,6 +1502,7 @@ jobs:
       - mutation-selftest
       - mutation-selftest-jvm
       - mutation-selftest-python
+      - mutation-selftest-go
       - mutation-selftest-rust
       - plugin-evals
       - rendered-gates

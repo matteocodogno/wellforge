@@ -81,4 +81,17 @@ jobs:
       gates-ref: {{ gates_ref }}
       rigor: {{ rigor }}
 
+  # Mutation testing (gremlins) on the Go files a PR changed: at rigor production the score on
+  # the lines it added or modified must reach the central threshold; mvp is advisory. To
+  # lower the floor for this project while the tests catch up, add
+  # `mutation-score-baseline: <n>` under `with:` — raise-only.
+  service-mutation:
+    name: service mutation testing
+    uses: {{ gates_repo }}/.github/workflows/quality-mutation.yml@{{ gates_ref }}
+    with:
+      gates-repo: {{ gates_repo }}
+      gates-ref: {{ gates_ref }}
+      working-directory: .
+      rigor: {{ rigor }}
+
 {%- endif %}

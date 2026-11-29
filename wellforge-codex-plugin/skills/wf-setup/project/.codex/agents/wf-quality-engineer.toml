@@ -40,8 +40,8 @@ to do.
 1b. **Mutation pass — would the tests notice a wrong line?** For each package the feature
    changed that runs its tests with **Vitest** (`vitest` in its `package.json` — Stryker) or
    with **Maven + JUnit 5** (a `pom.xml`, Kotlin or Java — PIT), with **Cargo** (a
-   `Cargo.toml`, Rust — cargo-mutants) or with **uv + pytest** (`pyproject.toml` + `uv.lock`,
-   Python — mutmut), mutate only what the feature changed and read what survived:
+   `Cargo.toml`, Rust — cargo-mutants), with **uv + pytest** (`pyproject.toml` + `uv.lock`,
+   Python — mutmut) or with **go test** (a `go.mod` — gremlins), mutate only what the feature changed and read what survived:
    ```bash
    WF=<plugin root>        # resolve as $wf-doctor does
    base=$(git merge-base HEAD origin/HEAD 2>/dev/null || git merge-base HEAD main)
@@ -50,7 +50,7 @@ to do.
    #   …mutations.xml for a Maven package, mutants.out/outcomes.json for a Cargo one
    ```
    `--install` adds Stryker (or PIT to the pom) for this run only — `package.json`, the
-   lockfile and `pom.xml` are put back byte for byte; cargo-mutants and mutmut need no install at all (mutmut's config is written into
+   lockfile and `pom.xml` are put back byte for byte; cargo-mutants, mutmut and gremlins need no install at all (mutmut's config is written into
    `pyproject.toml` for the run and restored). mutmut **skips decorated functions** — every
    Django Ninja route: logic left inside a route is invisible to it; say so in the report and
    ask for it to move into a plain function, rather than reading a high score as coverage. "nothing to mutate" means the feature

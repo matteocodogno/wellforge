@@ -984,6 +984,25 @@ existing `db: none` option), **backend only**, and **everything in steps**: (1) 
   - Wired: the four other backend skills detect `go.mod` and hand over; `backend-dev` names
     it; Copilot applies it to `**/*.go,**/go.mod`; a `route-go-add-endpoint` eval on a
     `go-service` fixture (it builds). Eval **not run**.
+- ☑ **Step 3 — mutation testing with gremlins 0.6.0.** Measured first, on a scaffold: a
+  prebuilt binary through mise (Linux and macOS), no project change; it runs the suite once
+  for coverage, then each covered mutant; `--diff` limits it to the changed code. Generated
+  files and `package main` are excluded, as the coverage gate excludes them. `run-mutation.sh`
+  converts its JSON to the mutation-testing-elements format (no new reader in
+  `mutation-report.py`) and writes `changed-lines.json` in diff mode. The go-service
+  `quality.yml` calls it as `service-mutation`; `mutation-selftest-go` in ci.yml replays it
+  (replayed locally from the job's own steps before pushing).
+  - **Found by running it**: 5 of 14 mutants "timed out" on the first run — fast failures that
+    overran a timeout derived from the coverage run while every core was busy, and a timeout
+    counts as detected, so the score was inflated by contention. `--timeout-coefficient 10`
+    (or fewer workers) gives 0. And two real gaps in the **template's** tests: the port bounds
+    1 and 65535 were never accepted in a test, and nothing checked the request log's
+    `duration_ms` (`/1000` → `*1000` survived) — both now tested; the scaffold went from 76.9%
+    efficacy to 100% of covered mutants.
+  - Measured on a fresh scaffold: 14 mutants, 92.9% (the one undetected is a constant,
+    `2 * time.Second`, which Go's coverage does not instrument) in ~7 s; a new untested
+    `freeShipping` scores 0% on its changed lines at the right line, a boundary-tested one
+    100%; a test-only change mutates nothing.
 
 ## Phase 46 — A Python service preset, `python-django` (added 2026-11-29)
 
