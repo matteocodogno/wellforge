@@ -328,37 +328,37 @@ R5.1 and R8.1 together, so later items can reference them.
 
 ### 4. Copy
 
-- [ ] R4.1 `:830` `.foot-base` — `licence` -> `license` (matches `MIT License` at line 826).
+- [x] R4.1 `:830` `.foot-base` — `licence` -> `license` (matches `MIT License` at line 826).
 
 ### 5. Type
 
-- [ ] R5.1 `:47` `:root` — add the size scale and weights:
+- [x] R5.1 `:47` `:root` — add the size scale and weights:
   `--fs-1: 0.75rem; --fs-2: 0.8125rem; --fs-3: 0.875rem; --fs-4: 0.9375rem; --fs-5: 1rem;
   --fs-6: 1.125rem; --fw-heading: 600;`.
-- [ ] R5.2 `:61` (after the `code, pre, .mono` rule) — add
+- [x] R5.2 `:61` (after the `code, pre, .mono` rule) — add
   `h1, h2, h3, h4 { font-weight: var(--fw-heading); }`. This fixes the 700 that `h3` / `h4`
   get from the browser, in one place.
-- [ ] R5.3 `:90` `.hero h1` — delete `font-weight: 800;` (inherits 600). Keep
+- [x] R5.3 `:90` `.hero h1` — delete `font-weight: 800;` (inherits 600). Keep
   `letter-spacing: -0.03em` (56px display).
-- [ ] R5.4 `:107` `.sec-head h2` — delete `font-weight: 800;`. Keep `-0.02em`.
-- [ ] R5.5 `:88` `.eyebrow` — delete `letter-spacing: 0.08em; text-transform: uppercase;`;
+- [x] R5.4 `:107` `.sec-head h2` — delete `font-weight: 800;`. Keep `-0.02em`.
+- [x] R5.5 `:88` `.eyebrow` — delete `letter-spacing: 0.08em; text-transform: uppercase;`;
   `font-size: 0.78rem` -> `font-size: var(--fs-2)`; add `font-weight: 500`.
-- [ ] R5.6 `:109` `.kicker` — `font-weight: 700` -> `font-weight: 600`; delete
+- [x] R5.6 `:109` `.kicker` — `font-weight: 700` -> `font-weight: 600`; delete
   `letter-spacing: 0.1em; text-transform: uppercase;`; `font-size: 0.8rem` ->
   `font-size: var(--fs-3)`.
-- [ ] R5.7 `:215` `.play .when` — `font-weight: 700` -> `font-weight: 500`; delete
+- [x] R5.7 `:215` `.play .when` — `font-weight: 700` -> `font-weight: 500`; delete
   `letter-spacing: 0.08em; text-transform: uppercase;`; `font-size: 0.72rem` ->
   `font-size: var(--fs-2)`.
-- [ ] R5.8 `:231` `.whynot dt` — `font-weight: 700` -> `font-weight: 600`; delete
+- [x] R5.8 `:231` `.whynot dt` — `font-weight: 700` -> `font-weight: 600`; delete
   `letter-spacing: 0.08em; text-transform: uppercase;`; `font-size: 0.72rem` ->
   `font-size: var(--fs-2)`.
-- [ ] R5.9 Weights 650-700 onto the token: `:74` `.brand` `font-weight: 700` ->
+- [x] R5.9 Weights 650-700 onto the token: `:74` `.brand` `font-weight: 700` ->
   `var(--fw-heading)`; `:96` `.btn` `650` -> `600`; `:185` `.step .n` `700` -> `600`;
   `:290` `.node .role` `700` -> `var(--fw-heading)`.
-- [ ] R5.10 Tight tracking off small text (delete the declaration): `:74` `.brand`
+- [x] R5.10 Tight tracking off small text (delete the declaration): `:74` `.brand`
   `letter-spacing: -0.02em`; `:145` `.card h3` `letter-spacing: -0.01em`; `:216` `.play h3`
   `letter-spacing: -0.01em`; `:290` `.node .role` `letter-spacing: -0.01em`.
-- [ ] R5.11 Collapse the 22 sizes onto the scale. Each line: old value -> token.
+- [x] R5.11 Collapse the 22 sizes onto the scale. Each line: old value -> token.
   - `:74` `.brand` 1.1rem -> `var(--fs-6)`
   - `:77` `.nav-links` 0.92rem -> `var(--fs-3)`
   - `:96` `.btn` 0.98rem -> `var(--fs-5)`
@@ -376,7 +376,7 @@ R5.1 and R8.1 together, so later items can reference them.
   - `:158` `.layer p` 0.92rem -> `var(--fs-4)`
   - `:159` `.layer .covers` 0.82rem -> `var(--fs-2)`
   - `:163` `.tier-table` 0.93rem -> `var(--fs-4)`
-  - `:167` `.tier-table thead th` 1rem -> `var(--fs-5)` (written in R2.7)
+  - `:167` `.tier-table thead th` 1rem -> `var(--fs-5)` (written in R2.7; applied, now `var(--fs-5)`)
   - `:174` `.tier-table thead td` 0.86rem -> `var(--fs-3)`
   - `:175` `.floor` 0.94rem -> `var(--fs-4)`
   - `:185` `.step .n` 0.88rem -> `var(--fs-3)`
