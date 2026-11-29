@@ -285,7 +285,7 @@ reusable workflows' `env` blocks and change **only via PR** to this repo:
 | Coverage | Vitest lines ≥ 80% / branches ≥ 70% (CLI-enforced — project config can't weaken it) | JaCoCo lines ≥ 80% (branches reported) | cargo-llvm-cov lines ≥ 80% (`main.rs` excluded) | pytest-cov lines ≥ 80% |
 | Dependency audit | `pnpm audit --audit-level high` + lockfile required | osv-scanner | cargo-deny advisories (RustSec) + `Cargo.lock` required | pip-audit (production deps, hashes) + `uv.lock` required |
 | SAST | semgrep: WellForge rules + p/typescript | semgrep: WellForge rules + p/kotlin | semgrep: WellForge rules + p/rust (a small ruleset; clippy carries more) | semgrep: WellForge rules + p/python + p/django |
-| Mutation (`quality-mutation.yml`) | Stryker on the PR's changed files; ≥ 60% on changed lines at `production` | PIT on the PR's changed classes; same threshold, Kotlin null checks excluded | cargo-mutants on the PR's changed functions; same threshold, mutants that do not compile excluded | — (not yet: a later step) |
+| Mutation (`quality-mutation.yml`) | Stryker on the PR's changed files; ≥ 60% on changed lines at `production` | PIT on the PR's changed classes; same threshold, Kotlin null checks excluded | cargo-mutants on the PR's changed functions; same threshold, mutants that do not compile excluded | mutmut on the PR's changed functions; same threshold — routes stay thin, since mutmut skips decorated functions |
 
 - **Conventional Commits gate** — generated `quality.yml` also calls `commit-lint.yml`,
   which validates every PR commit against `type(scope)!: description`. CI is the

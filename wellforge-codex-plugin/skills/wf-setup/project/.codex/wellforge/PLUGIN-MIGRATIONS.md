@@ -37,7 +37,8 @@ between "nothing to do" and "nobody wrote it down".
 - **Projects: nothing to do.** `/wellforge:new` can now recommend `python-django` (a Python API
   service, backend only), and the template-extraction gap check knows it. A new
   `python-django` skill carries the preset's conventions for `backend-dev`; the other backend
-  skills hand a Django repository over to it.
+  skills hand a Django repository over to it. QE's mutation pass covers uv projects (mutmut,
+  run as a uv tool; `pyproject.toml` restored after the run).
 
 ## 2.69.0 — `/wellforge:new` knows the Rust preset
 

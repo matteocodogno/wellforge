@@ -1,12 +1,11 @@
 {% if db == "postgres" -%}
-import logging
 from typing import Literal
 
-from django.db import DatabaseError, connection
 from django.http import HttpRequest
 from ninja import Router, Schema, Status
 
-logger = logging.getLogger(__name__)
+from core import health as checks
+
 router = Router(tags=["health"])
 
 
@@ -21,18 +20,9 @@ class Health(Schema):
 
 @router.get("/health", response={200: Health, 503: Health})
 def health(request: HttpRequest) -> Status[Health]:
-    """Liveness plus a database round-trip. 503 when the database does not answer, so an
-    orchestrator stops routing traffic here."""
-    try:
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT 1")
-        database: Literal["up", "down"] = "up"
-    except DatabaseError as error:
-        logger.warning("database health check failed: %s", error)
-        database = "down"
-    if database == "up":
-        return Status(200, Health(status="healthy", services=Services(database="up")))
-    return Status(503, Health(status="unhealthy", services=Services(database="down")))
+    """Liveness plus a database round-trip. Thin on purpose: the logic is core/health.py."""
+    code, body = checks.report(checks.database_status())
+    return Status(code, Health.model_validate(body))
 {% else -%}
 from typing import Literal
 

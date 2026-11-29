@@ -37,6 +37,8 @@ Every other preset renders exactly as before.
   from mise.
 - `mise.toml` sets a `dev-insecure-` `DJANGO_SECRET_KEY` for local development; the settings
   refuse it whenever `DJANGO_DEBUG` is not true. Production must set its own.
+- Its `quality.yml` calls `quality-mutation.yml` (mutmut) as `service-mutation`. mutmut skips
+  decorated functions, so the preset keeps Ninja routes thin and the logic in plain functions.
 
 ---
 

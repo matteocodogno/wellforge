@@ -44,7 +44,7 @@ omit = ["config/wsgi.py", "config/asgi.py"]
 line-length = 100
 # Django generates migrations; they are reviewed, not hand-formatted (ruff would flag the
 # first `makemigrations` of every project).
-extend-exclude = ["*/migrations/*"]
+extend-exclude = ["*/migrations/*", "mutants"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "DJ", "N", "SIM", "RUF"]
@@ -58,6 +58,9 @@ ignore = ["E501"]
 
 [tool.mypy]
 strict = true
+# mutmut's working copy (mise run / CI mutation testing): a second `config` package that
+# mypy would report as a duplicate module.
+exclude = ["^mutants/"]
 plugins = ["mypy_django_plugin.main"]
 
 [tool.django-stubs]

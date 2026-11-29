@@ -48,3 +48,4 @@ def test_a_validation_error_is_a_400_with_its_issues():
     assert status == 400
     assert json_body["error"] == "validation_failed"
     assert json_body["issues"] == issues
+    assert json_body["message"] == "the request is not valid"

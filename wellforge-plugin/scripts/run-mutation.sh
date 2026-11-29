@@ -9,6 +9,8 @@
 # - package.json → Stryker + Vitest; report: reports/mutation/mutation.json
 # - pom.xml      → PIT + JUnit 5 (Kotlin or Java); report: reports/mutation/mutations.xml
 # - Cargo.toml   → cargo-mutants (Rust); report: reports/mutation/mutants.out/outcomes.json
+# - pyproject.toml (+ uv) → mutmut (Python); report: reports/mutation/mutation.json, converted
+#   to the same mutation-testing-elements JSON Stryker writes
 #
 # Called by .github/workflows/quality-mutation.yml, by ci.yml's self-test on a scaffold, and
 # by the quality-engineer in-session — so the gate, its proof and QE run the same steps. It
@@ -37,6 +39,7 @@ STRYKER_VERSION="${STRYKER_VERSION:-10.1.1}"
 PIT_VERSION="${PIT_VERSION:-1.30.2}"
 PIT_JUNIT5_VERSION="${PIT_JUNIT5_VERSION:-1.2.3}"
 CARGO_MUTANTS_VERSION="${CARGO_MUTANTS_VERSION:-27.1.0}"
+MUTMUT_VERSION="${MUTMUT_VERSION:-3.9.0}"
 PKG="" BASE="" OUT="" INSTALL=0 manifests=""
 MUTATE=()
 while [ $# -gt 0 ]; do
@@ -90,6 +93,128 @@ for f in files:
 json.dump(out, open(dest, "w"), indent=1, sort_keys=True)
 PY
 }
+
+if [ -f pyproject.toml ] && [ -f uv.lock ] && [ ! -f package.json ] && [ ! -f pom.xml ] && [ ! -f Cargo.toml ]; then
+  # ── Python: mutmut ───────────────────────────────────────────────────────────────────
+  # mutmut 3 SKIPS DECORATED FUNCTIONS by design, and every Django Ninja route is decorated:
+  # the preset keeps routes thin and puts logic in plain functions, which is what gets
+  # mutated. It is run as a uv tool (`--with`), so the project needs no change; its
+  # [tool.mutmut] config is written into pyproject.toml for the run only and restored byte
+  # for byte. Mutated: the project's packages except `config` (settings and wiring — Django
+  # runs settings at startup, before mutmut can record anything) and tests; in diff mode, only
+  # the changed .py files among them. Everything is copied so the tests can import it.
+  OUT="${OUT:-reports/mutation/mutation.json}"
+  command -v uv >/dev/null || { echo "run-mutation: uv not on PATH (mise install?)" >&2; exit 2; }
+  py_changed=""
+  if [ -n "$BASE" ]; then
+    py_changed=$(changed_files) || { echo "run-mutation: git diff against ${BASE} failed" >&2; exit 2; }
+  fi
+  plan=$(CHANGED="$py_changed" BASE="$BASE" python3 - <<'PY'
+import json, os
+pkgs = sorted(d for d in os.listdir(".") if os.path.isfile(os.path.join(d, "__init__.py"))
+              and d not in ("tests", "mutants", "config") and not d.startswith("."))
+copy = sorted(d for d in os.listdir(".") if os.path.isfile(os.path.join(d, "__init__.py"))
+              and d not in ("tests", "mutants") and not d.startswith("."))
+copy += [f for f in ("manage.py", "conftest.py") if os.path.isfile(f)]
+if os.environ.get("BASE"):
+    files = [f for f in os.environ.get("CHANGED", "").splitlines()
+             if f.endswith(".py") and f.split("/")[0] in pkgs and "/migrations/" not in f
+             and os.path.isfile(f)]
+    paths = sorted(set(files))
+else:
+    paths = pkgs
+print(json.dumps({"source_paths": paths, "also_copy": copy}))
+PY
+  ) || { echo "run-mutation: could not work out what to mutate" >&2; exit 2; }
+  if [ "$(printf '%s' "$plan" | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["source_paths"]))')" = 0 ]; then
+    echo "run-mutation: no changed Python sources to mutate under $PKG${BASE:+ since ${BASE}} — nothing to mutate"
+    exit 0
+  fi
+  pysave=$(mktemp -d)
+  cp pyproject.toml "$pysave/pyproject.toml"
+  restore_py() { cp "$pysave/pyproject.toml" pyproject.toml; rm -rf "$pysave" mutants; }
+  trap restore_py EXIT
+  PLAN="$plan" python3 - <<'PY'
+import json, os, re
+plan = json.loads(os.environ["PLAN"])
+s = open("pyproject.toml", encoding="utf-8").read()
+# drop the project's own [tool.mutmut] table for this run; the restore puts it back
+s = re.sub(r"(?ms)^\[tool\.mutmut\]\n.*?(?=^\[|\Z)", "", s)
+s += "\n[tool.mutmut]\nsource_paths = %s\nalso_copy = %s\n" % (
+    json.dumps(plan["source_paths"]), json.dumps(plan["also_copy"]))
+open("pyproject.toml", "w", encoding="utf-8").write(s)
+PY
+  rm -rf mutants
+  jobs=$(python3 -c 'import os;print(max(1,min(4,(os.cpu_count() or 2)-1)))')
+  echo "run-mutation: mutmut ${MUTMUT_VERSION} on $(printf '%s' "$plan" | python3 -c 'import json,sys;print(", ".join(json.load(sys.stdin)["source_paths"]))') in $PKG"
+  if ! uv run --with "mutmut==${MUTMUT_VERSION}" mutmut run --max-children "$jobs"; then
+    echo "run-mutation: mutmut failed to run (a red suite, or nothing the tests reach — not a score)" >&2
+    exit 2
+  fi
+  mkdir -p "$(dirname "$OUT")"
+  # mutmut's results are per-function exit codes in mutants/**/*.meta, with line spans in the
+  # MUTATED copy. Translate to the mutation-testing-elements JSON with ORIGINAL line numbers:
+  # the first line where a mutant's body differs from the original's, offset from the
+  # function's `def` line in the real source.
+  python3 - "$OUT" <<'PY'
+import glob, json, os, re, sys
+out = sys.argv[1]
+STATUS = {1: "Killed", 3: "Killed", 37: "Killed", 0: "Survived", 5: "NoCoverage", 33: "NoCoverage",
+          36: "Timeout", 24: "Timeout", -24: "Timeout", 152: "Timeout", 255: "Timeout"}
+files = {}
+for meta in glob.glob("mutants/**/*.py.meta", recursive=True):
+    rel = meta[len("mutants/"):-len(".meta")]
+    spans_path = meta[:-len(".meta")] + ".spans"
+    codes = json.load(open(meta)).get("exit_code_by_key", {})
+    if not codes or not os.path.exists(spans_path):
+        continue
+    spans = json.load(open(spans_path))["spans"]
+    mutated = open(meta[:-len(".meta")], encoding="utf-8").read().splitlines()
+    original = open(rel, encoding="utf-8").read().splitlines()
+    for key, code in codes.items():
+        local = key.rsplit(".", 1)[-1]                       # x_fn__mutmut_3 / xǁClsǁm__mutmut_3
+        base = local.rsplit("__mutmut_", 1)[0]
+        orig_key = base + "__mutmut_orig"
+        if local not in spans or orig_key not in spans:
+            continue
+        a0, a1 = spans[orig_key]; b0, b1 = spans[local]
+        # Each copy carries its own function name (…__mutmut_orig / …__mutmut_6): normalise it
+        # away, then the first line that still differs is the mutated one. Offsets count from
+        # each copy's `def` line, which is not always the span's first line.
+        def norm(lines, own):
+            return [l.replace(own, "FN") for l in lines]
+        o_body = norm(mutated[a0:a1], orig_key); m_body = norm(mutated[b0:b1], local)
+        o_def = next((i for i, l in enumerate(o_body) if re.match(r"\s*(async\s+)?def ", l)), 0)
+        m_def = next((i for i, l in enumerate(m_body) if re.match(r"\s*(async\s+)?def ", l)), 0)
+        o_rest, m_rest = o_body[o_def:], m_body[m_def:]
+        k = next((i for i in range(min(len(o_rest), len(m_rest))) if o_rest[i] != m_rest[i]),
+                 min(len(o_rest), len(m_rest)) - 1)
+        m_body = m_rest
+        name = base[2:]                                      # strip "x_" / "xǁ"
+        cls = None
+        if "ǁ" in name:
+            cls, name = name.split("ǁ")[0], name.split("ǁ")[1]
+        start = 0
+        if cls:
+            start = next((i for i, l in enumerate(original) if re.match(rf"\s*class {re.escape(cls)}\b", l)), 0)
+        d = next((i for i in range(start, len(original))
+                  if re.match(rf"\s*(async\s+)?def {re.escape(name)}\(", original[i])), None)
+        line = (d + k + 1) if d is not None else 0
+        repl = m_body[k].strip() if k < len(m_body) else ""
+        files.setdefault(rel, {"language": "python", "mutants": []})["mutants"].append({
+            "id": key, "mutatorName": "mutmut", "replacement": f"{name}: {repl}",
+            "status": STATUS.get(code, "Ignored"),
+            "location": {"start": {"line": line, "column": 1}, "end": {"line": line, "column": 1}}})
+json.dump({"schemaVersion": "1.0", "thresholds": {"high": 80, "low": 60}, "files": files},
+          open(out, "w"), indent=1)
+PY
+  if [ -n "$BASE" ]; then
+    mapfile -t py_files < <(printf '%s' "$plan" | python3 -c 'import json,sys;print("\n".join(json.load(sys.stdin)["source_paths"]))')
+    write_changed_lines "$(dirname "$OUT")/changed-lines.json" "${py_files[@]}"
+  fi
+  echo "run-mutation: report at $PKG/$OUT"
+  exit 0
+fi
 
 if [ -f Cargo.toml ] && [ ! -f package.json ] && [ ! -f pom.xml ]; then
   # ── Rust: cargo-mutants ──────────────────────────────────────────────────────────────
@@ -269,7 +394,7 @@ PY
   exit 0
 fi
 
-[ -f package.json ] || { echo "run-mutation: no package.json, pom.xml or Cargo.toml in $PKG" >&2; exit 2; }
+[ -f package.json ] || { echo "run-mutation: no package.json, pom.xml, Cargo.toml or pyproject.toml + uv.lock in $PKG" >&2; exit 2; }
 OUT="${OUT:-reports/mutation/mutation.json}"
 
 # Default scope: the package's sources, never its tests, declarations or test helpers.

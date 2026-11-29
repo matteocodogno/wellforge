@@ -63,6 +63,21 @@ tests/              pytest + pytest-django; tests/integration/ needs Docker (mar
   `# type: ignore` without a comment saying why.
 - **ruff owns formatting and lint** (`mise run fmt`); generated migrations are excluded.
 
+## Thin routes — the logic lives in plain functions
+
+A route parses, delegates and returns; the decision-making is a plain function next to it
+(`core/health.py`, `orders/services.py`). Two reasons, one of them mechanical:
+
+- **Mutation testing can only see plain functions.** mutmut skips every decorated function by
+  design, and every Ninja route is `@router.get`/`@router.post`. Logic inside a route is never
+  mutated, so a feature can score 100% with its rules untested. On the preset's prototype,
+  fat routes gave mutmut 3 mutants to work with; thin routes gave it 60.
+- **It is testable without HTTP or a database**: the preset unit-tests `health.report("up")`
+  — the healthy answer — in the Docker-free lane, which the route alone could not.
+
+The same goes for exception handlers: `config/api.py`'s are one-liners over
+`core.errors.error_body` / `validation_body` / `internal_body`.
+
 ## Routes, schemas and OpenAPI
 
 ```python
@@ -155,6 +170,10 @@ def create_order(request: HttpRequest, payload: OrderIn) -> Status[Order]:
   view whose dependency can be down.
 - **Coverage** ≥ 80% lines (`mise run coverage`), and the CI gate fails under it at
   `production`.
+- **Mutation testing** (mutmut, CI's `service-mutation` job; QE runs the same
+  `run-mutation.sh`): at `production` the lines a PR adds or modifies must reach the gate's
+  threshold. A survivor such as `return total_cents > 5000` (was `>=`) is a missing boundary
+  test. It only reaches plain functions — see Thin routes.
 
 ## Running it
 

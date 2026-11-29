@@ -970,7 +970,23 @@ backend only**, **Django Ninja** (typed, OpenAPI from hints), **uv + ruff + mypy
   - Wired: the three other backend skills detect Django and hand over; `backend-dev` names
     it; Copilot applies it to `**/*.py,**/pyproject.toml`; a `route-django-add-endpoint` eval
     on a `python-service` fixture (it runs: `GET /products` → 200). Eval **not run**.
-- ☐ Step 3 — mutation testing with mutmut.
+- ☑ **Step 3 — mutation testing with mutmut 3.9 — and the convention it forced.**
+  - **mutmut skips decorated functions** (its trampoline cannot wrap them): every Ninja route
+    and handler. On the prototype it found 3 mutants, none in the health logic. The owner chose
+    **thin routes**: logic in plain functions (`core/health.py`, `core/errors.py`), routes and
+    handlers one-line delegates — 60 mutants, and the healthy answer becomes unit-testable
+    without a database (`report("up")`, a new default-lane test).
+  - **Found by running it**: mutating `config/settings.py` made mutmut record no hits at all
+    (Django executes settings at startup, before collection) — `config/` is copied, not
+    mutated; `mutants/` left behind broke mypy ("duplicate module config") and ruff — excluded
+    in the template, removed by the script; mutmut needs no install: `uv run --with`.
+  - `run-mutation.sh`: a uv branch that writes `[tool.mutmut]` for the run (restored byte for
+    byte), mutates the app packages or the changed files, and converts `mutants/**/*.meta` +
+    `.spans` into the mutation-testing-elements JSON with **source** lines (the spans point
+    into mutmut's copy; the first normalised differing line, offset from the `def`).
+  - Measured on a fresh scaffold: 60 mutants, 83.3%; a new untested function: 0% on its
+    changed lines at the right line; a test-only change mutates nothing.
+    `mutation-selftest-python` replays it.
 
 ## Phase 45 — A Rust service preset, `rust-axum` (added 2026-11-29)
 

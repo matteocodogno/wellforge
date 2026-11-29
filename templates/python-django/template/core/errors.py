@@ -24,3 +24,22 @@ class NotFoundError(AppError):
 class InvalidError(AppError):
     status = 400
     code = "validation_failed"
+
+
+def error_body(exc: AppError) -> tuple[int, dict[str, object]]:
+    """Status and body for an error a caller can act on."""
+    return exc.status, {"error": exc.code, "message": exc.message}
+
+
+def validation_body(issues: list[dict[str, object]]) -> tuple[int, dict[str, object]]:
+    """A request that does not match its schema: 400, with what was wrong."""
+    return 400, {
+        "error": "validation_failed",
+        "message": "the request is not valid",
+        "issues": issues,
+    }
+
+
+def internal_body() -> tuple[int, dict[str, object]]:
+    """Anything else: a 500 that says nothing about its cause (the log does)."""
+    return 500, {"error": "internal", "message": "internal server error"}

@@ -23,6 +23,20 @@ def test_health_is_503_and_unhealthy_when_the_database_is_down(client, django_db
         response = client.get("/health")
     assert response.status_code == 503
     assert response.json() == {"status": "unhealthy", "services": {"database": "down"}}
+
+
+# The logic behind the route is a plain function (core/health.py), so the HEALTHY answer is
+# testable without a database too — the route only wires database_status() into report().
+def test_report_up_is_200_and_healthy():
+    from core.health import report
+
+    assert report("up") == (200, {"status": "healthy", "services": {"database": "up"}})
+
+
+def test_report_down_is_503_and_unhealthy():
+    from core.health import report
+
+    assert report("down") == (503, {"status": "unhealthy", "services": {"database": "down"}})
 {% else -%}
 def test_health_is_200_and_healthy(client):
     response = client.get("/health")

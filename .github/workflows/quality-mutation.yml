@@ -1,6 +1,6 @@
 # Reusable gate — mutation testing: Stryker for a Vitest package (package.json), PIT for a
-# Maven one (pom.xml, Kotlin or Java), cargo-mutants for a Cargo one (Cargo.toml, Rust). The
-# package's own files decide which.
+# Maven one (pom.xml, Kotlin or Java), cargo-mutants for a Cargo one (Cargo.toml, Rust), mutmut
+# for a uv one (pyproject.toml + uv.lock, Python). The package's own files decide which.
 #
 # Coverage says a line RAN under a test. Mutation testing changes the line — a `===` into
 # `!==`, a string into "", a branch into `true` — and asks whether any test noticed. A
@@ -84,6 +84,7 @@ env:
   PIT_VERSION: 1.30.2
   PIT_JUNIT5_VERSION: 1.2.3
   CARGO_MUTANTS_VERSION: 27.1.0
+  MUTMUT_VERSION: 3.9.0
 
 jobs:
   mutation:
@@ -125,7 +126,8 @@ jobs:
           if [ -f package.json ]; then echo "kind=node" >> "$GITHUB_OUTPUT"
           elif [ -f pom.xml ]; then echo "kind=jvm" >> "$GITHUB_OUTPUT"
           elif [ -f Cargo.toml ]; then echo "kind=rust" >> "$GITHUB_OUTPUT"
-          else echo "::error::${{ inputs.working-directory }} has no package.json, pom.xml or Cargo.toml"; exit 1
+          elif [ -f pyproject.toml ] && [ -f uv.lock ]; then echo "kind=python" >> "$GITHUB_OUTPUT"
+          else echo "::error::${{ inputs.working-directory }} has no package.json, pom.xml, Cargo.toml or pyproject.toml + uv.lock"; exit 1
           fi
 
       - name: Require lockfile (reproducible builds)
@@ -141,6 +143,11 @@ jobs:
         if: steps.stack.outputs.kind == 'node'
         working-directory: ${{ inputs.working-directory }}
         run: pnpm install --frozen-lockfile
+
+      - name: Install dependencies (uv)
+        if: steps.stack.outputs.kind == 'python'
+        working-directory: ${{ inputs.working-directory }}
+        run: mise exec -- uv sync --locked
 
       - name: Export env file
         if: inputs.env-file != ''

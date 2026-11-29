@@ -39,7 +39,7 @@ fail their own gate); the skip is printed as a CI notice, never silent.
 | `/.github/workflows/linear-history.yml` | reusable linear-history gate (`workflow_call`) — no merge commits in the PR range |
 | `/.github/workflows/heartbeat-report.yml` | reusable heartbeat reporter (`workflow_call`) — dedup-issue manager (see below) |
 | `/.github/workflows/ui-slop.yml` | reusable **advisory** UI-slop gate (`workflow_call`, inputs: `working-directory`, `changed-only`) — see below |
-| `/.github/workflows/quality-mutation.yml` | reusable mutation-testing gate for a Vitest (Stryker), Maven (PIT) or Cargo (cargo-mutants) package — threshold on changed lines at `production`, advisory otherwise (`workflow_call`, inputs: `working-directory`, `changed-only`, `rigor`, `mutation-score-baseline`, `env-file`) — see below |
+| `/.github/workflows/quality-mutation.yml` | reusable mutation-testing gate for a Vitest (Stryker), Maven (PIT), Cargo (cargo-mutants) or uv (mutmut) package — threshold on changed lines at `production`, advisory otherwise (`workflow_call`, inputs: `working-directory`, `changed-only`, `rigor`, `mutation-score-baseline`, `env-file`) — see below |
 
 ## UI slop gate (advisory)
 
@@ -87,8 +87,8 @@ one test checking only the HTTP status, catches **11 of 108**.
 
 | Path | What |
 |---|---|
-| `/.github/workflows/quality-mutation.yml` | the gate: one call per package (`backend`, `frontend`); `package.json` → Stryker, `pom.xml` → PIT, `Cargo.toml` → cargo-mutants |
-| `wellforge-plugin/scripts/run-mutation.sh` | Stryker `STRYKER_VERSION` (10.1.1), PIT `PIT_VERSION` (1.30.2, + `pitest-junit5-plugin` 1.2.3) or cargo-mutants `CARGO_MUTANTS_VERSION` (27.1.0, fetched by mise — no project change at all), added to the package for the run only if the project lacks it (`package.json`/lockfile/`pom.xml` restored byte for byte); config generated, never committed. In the plugin, not here, because QE runs it in-session in projects that have no `gates/` |
+| `/.github/workflows/quality-mutation.yml` | the gate: one call per package (`backend`, `frontend`); `package.json` → Stryker, `pom.xml` → PIT, `Cargo.toml` → cargo-mutants, `pyproject.toml` + `uv.lock` → mutmut |
+| `wellforge-plugin/scripts/run-mutation.sh` | Stryker `STRYKER_VERSION` (10.1.1), PIT `PIT_VERSION` (1.30.2, + `pitest-junit5-plugin` 1.2.3) cargo-mutants `CARGO_MUTANTS_VERSION` (27.1.0, fetched by mise — no project change at all) or mutmut `MUTMUT_VERSION` (3.9.0, a uv tool; its config written into `pyproject.toml` for the run and restored), added to the package for the run only if the project lacks it (`package.json`/lockfile/`pom.xml` restored byte for byte); config generated, never committed. In the plugin, not here, because QE runs it in-session in projects that have no `gates/` |
 | `wellforge-plugin/scripts/mutation-report.py` | reads any of the three reports (Stryker JSON, PIT XML, cargo-mutants `outcomes.json`): score, covered score, the undetected mutants by file and line; Kotlin's compiler-inserted null checks counted apart |
 
 - **Threshold: 60% on changed lines, at `production`** (`MUTATION_SCORE`, central, in the
@@ -142,10 +142,20 @@ one test checking only the HTTP status, catches **11 of 108**.
   on the scaffold ~60 s, 85.7% (the one survivor, `telemetry::init`, is not behavior); a new
   untested function scores 0% on its changed lines. Prebuilt for Linux x86_64 (CI); mise
   builds it once on Apple Silicon.
+- **Python (mutmut), measured on the python-django scaffold.** mutmut 3 **skips decorated
+  functions** by design — every Django Ninja route and exception handler. With the logic in
+  the routes it found 3 mutants on the prototype; the preset therefore keeps routes thin and
+  the logic in plain functions (`core/health.py`, `core/errors.py`), and then it finds 60.
+  `config/` is not mutated (settings and wiring: Django runs settings at startup, before mutmut
+  records anything, which made it record nothing at all). mutmut reports per-function exit
+  codes with spans in its own working copy; `run-mutation.sh` turns them into the
+  mutation-testing-elements JSON with **source** line numbers, then removes `mutants/` (which
+  mypy and ruff would otherwise read — the preset excludes it anyway). Scaffold: 60 mutants,
+  83.3%; a new untested function: 0% on its changed lines.
 - **Wired into the presets** (`hono-react`: backend + frontend; `spring-kotlin-react`: backend
-  PIT + frontend Stryker; `rust-axum`: the service; not `pulumi-gcp-ts`), next to `ui-slop` on
+  PIT + frontend Stryker; `rust-axum` and `python-django`: the service; not `pulumi-gcp-ts`), next to `ui-slop` on
   a frontend — rendered only when the project's `gates_ref` carries the gate (`gates-v16`, or
-  `gates-v17` for `rust-axum`, which copier enforces), so a project never calls a workflow its
+  `gates-v17` for `rust-axum`, `gates-v18` for `python-django`, which copier enforces), so a project never calls a workflow its
   tag does not contain.
 
 ## Eval gate (LM-judge — opt-in)

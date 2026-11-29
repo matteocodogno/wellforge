@@ -837,6 +837,76 @@ jobs:
           echo "$out"
           printf '%s' "$out" | grep -q "nothing to mutate" || { echo "::error::a test-only change should mutate nothing"; exit 1; }
 
+  # The same proof for Python: mutmut on a python-django scaffold, through the gate's own
+  # script. What it guards: mutmut 3 skips decorated functions (every Ninja route), so the
+  # preset's logic lives in plain functions — a scaffold that drifted back to fat routes would
+  # score on nothing; and the conversion of mutmut's per-function results into line-numbered
+  # findings. Asserted: the scaffold is scored, pyproject.toml / uv.lock are untouched and
+  # mutants/ is gone, a diff run mutates only the new function and records its lines, a
+  # test-only change mutates nothing.
+  mutation-selftest-python:
+    name: mutation gate runs on a scaffold (python-django, mutmut)
+    runs-on: ubuntu-latest
+    env:
+      CI: "true"
+      MUTMUT_VERSION: 3.9.0     # keep equal to quality-mutation.yml's pin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+      - name: Scaffold python-django (this branch)
+        run: |
+          set -euo pipefail
+          uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/py \
+            --data preset=python-django --data gates_ref=gates-v18
+          cd /tmp/py
+          mise trust --all
+          mise install
+          mise run install
+          git init -q -b main
+          git add -A
+          git -c user.email=ci@example.invalid -c user.name=ci commit -q -m "chore: scaffold"
+      - name: Full run — the scaffold is scored, manifests untouched, mutants/ removed
+        working-directory: /tmp/py
+        run: |
+          set -euo pipefail
+          before=$(sha256sum pyproject.toml uv.lock)
+          mise exec -- "$GITHUB_WORKSPACE/wellforge-plugin/scripts/run-mutation.sh" .
+          [ "$(sha256sum pyproject.toml uv.lock)" = "$before" ] || { echo "::error::pyproject.toml/uv.lock changed"; exit 1; }
+          [ ! -e mutants ] || { echo "::error::mutants/ left behind"; exit 1; }
+          python3 "$GITHUB_WORKSPACE/wellforge-plugin/scripts/mutation-report.py" \
+            reports/mutation/mutation.json --json > /tmp/py-summary.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open("/tmp/py-summary.json"))
+          s = d["summary"]
+          print(s["mutants"], "mutants,", s["detected"], "killed, score", s["score"])
+          assert s["mutants"] >= 20, "mutmut mutated almost nothing — has logic moved back into decorated routes?"
+          assert all(m["line"] > 0 for m in d["undetected"]), "a finding has no source line"
+          PY
+          rm -rf reports
+      - name: Diff mode — only the new function; a test-only change mutates nothing
+        working-directory: /tmp/py
+        run: |
+          set -euo pipefail
+          run() { mise exec -- "$GITHUB_WORKSPACE/wellforge-plugin/scripts/run-mutation.sh" "$@"; }
+          printf '\n\ndef free_shipping(total_cents: int) -> bool:\n    return total_cents >= 5000\n' >> core/health.py
+          git -c user.email=ci@example.invalid -c user.name=ci commit -qam "feat: free shipping"
+          run . --diff-base HEAD~1
+          lines=$(python3 "$GITHUB_WORKSPACE/wellforge-plugin/scripts/mutation-report.py" \
+                  reports/mutation/mutation.json --changed-lines reports/mutation/changed-lines.json --json \
+                  | python3 -c 'import json,sys;d=json.load(sys.stdin);print(sorted({(m["path"],m["line"]) for m in d["undetected"]}))')
+          echo "undetected on changed lines: $lines"
+          python3 -c 'import sys,ast;l=ast.literal_eval(sys.argv[1]);assert l and all(p=="core/health.py" for p,_ in l), l' "$lines"
+          rm -rf reports
+          echo "# note" >> tests/test_errors.py
+          git -c user.email=ci@example.invalid -c user.name=ci commit -qam "test: note"
+          out=$(run . --diff-base HEAD~1)
+          echo "$out"
+          printf '%s' "$out" | grep -q "nothing to mutate" || { echo "::error::a test-only change should mutate nothing"; exit 1; }
+
   # Service-container self-test. The gates start a project's OWN compose file so integration
   # tests get a real database (a pilot project hit this: shared node gate, no Postgres, red
   # CI). What can rot here is the generated compose file itself — a missing/broken healthcheck
@@ -1352,6 +1422,7 @@ jobs:
       - linear
       - mutation-selftest
       - mutation-selftest-jvm
+      - mutation-selftest-python
       - mutation-selftest-rust
       - plugin-evals
       - rendered-gates
