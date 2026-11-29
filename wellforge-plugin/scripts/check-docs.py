@@ -172,6 +172,30 @@ else:
                         fail.append(f"{rel}:{lineno} names `{found}` but the observability "
                                     f"skill's current schema is `{current}`")
 
+# ── workflow files have no duplicate keys ────────────────────────────────────────────
+# PyYAML keeps the LAST of two equal keys without a word; GitHub refuses the file. A gate
+# assembled from another one once carried that gate's `name:`/`on:`/`env:` twice
+# (quality-go.yml, 2026-11-29): it parsed here, and on GitHub it was "a workflow file issue"
+# that no project calling it would have survived.
+class _NoDupLoader(yaml.SafeLoader):
+    pass
+
+
+def _no_dup_mapping(loader, node, deep=False):
+    keys = [loader.construct_object(k, deep=deep) for k, _ in node.value]
+    for k in {k for k in keys if keys.count(k) > 1}:
+        raise yaml.constructor.ConstructorError(
+            None, None, f"duplicate key {k!r}", node.start_mark)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep)
+
+
+_NoDupLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _no_dup_mapping)
+for _wf in sorted(glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml"))):
+    try:
+        yaml.load(open(_wf, encoding="utf-8"), Loader=_NoDupLoader)
+    except yaml.YAMLError as e:
+        fail.append(f"{os.path.relpath(_wf, ROOT)}: {str(e).splitlines()[0]} ({getattr(e, 'problem_mark', '') or ''})".strip())
+
 # ── gates/README.md's pin numbers vs the workflows that actually pin them ───────────
 # The README is where a human looks up what the gates run. It said osv-scanner v2.0.0 and
 # semgrep 1.172.0 while the workflows pinned v2.5.1 and 1.173.0 — numbers that had drifted

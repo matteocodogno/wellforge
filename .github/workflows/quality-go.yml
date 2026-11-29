@@ -58,57 +58,6 @@ env:
   GOVULNCHECK_VERSION: v1.10.0
 
 jobs:
-#     service:
-#       uses: matteocodogno/wellforge/.github/workflows/quality-rust.yml@gates-vN
-#       with: { rigor: production }
-#
-# What it runs, in order: rustfmt --check, clippy (all targets and features, warnings are
-# errors), tests + line coverage (cargo-llvm-cov, main.rs excluded — it is process wiring),
-# RustSec advisories (cargo-deny), semgrep SAST (WellForge rules + p/rust). The default
-# `cargo test` lane only: integration tests that need Docker belong behind a Cargo feature
-# (the preset's `integration`), run by `mise run test:integration`.
-name: quality-rust
-
-on:
-  workflow_call:
-    inputs:
-      working-directory:
-        description: Directory holding Cargo.toml (default the repository root)
-        required: false
-        type: string
-        default: .
-      gates-repo:
-        description: owner/repo hosting gate configs
-        required: false
-        type: string
-        default: matteocodogno/wellforge
-      gates-ref:
-        description: tag/ref of the gates release
-        required: false
-        type: string
-        default: ''
-      coverage-lines-baseline:
-        description: per-project statement-coverage ratchet (0 = central threshold). Raise-only.
-        required: false
-        type: number
-        default: 0
-      rigor:
-        description: production (enforce all) | mvp (coverage advisory)
-        required: false
-        type: string
-        default: production
-
-env:
-  COVERAGE_LINES: "80"
-  SEMGREP_VERSION: 1.173.0
-  SEMGREP_SEND_METRICS: "off"
-  # Prebuilt binaries via mise's github: backend — seconds, where `cargo install` compiles
-  # for minutes. Pinned here, centrally, like every gate tool.
-  CARGO_LLVM_COV_VERSION: 0.9.2
-  CARGO_DENY_VERSION: 0.22.2
-  CARGO_TERM_COLOR: always
-
-jobs:
   quality:
     runs-on: ubuntu-latest
     steps:
