@@ -917,6 +917,30 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 48 — `/wellforge:adopt` wires the Rust, Python and Go gates (added 2026-11-29)
+
+Asked by the owner after the Go preset: adopt's gates layer still knew only Node (pnpm) and JVM
+(Maven), though `quality-rust.yml`, `quality-python.yml` and `quality-go.yml` existed — a
+brownfield Rust, Python or Go repo got the workflow and release management but no CI gates.
+
+- ☑ **Interface checks per stack**, read off what each gate actually runs: Rust — a committed
+  `Cargo.lock` (`--locked`), fmt + clippy `-D warnings` clean, a Docker-free `cargo test`;
+  Python — uv + `uv.lock` with ruff, mypy, pytest and pytest-cov already dev dependencies (the
+  gate runs them through `uv run --locked`, and adoption never edits `pyproject.toml`), else
+  STOP like npm; Go — `go.sum`, `go mod tidy -diff`, gofmt/goimports and golangci-lint clean,
+  a Docker-free `go test -race` (checked: with no `.golangci.yml`, `golangci-lint fmt` still
+  applies gofmt, so an unformatted repo would be born red).
+- ☑ **These three need a `mise.toml`** (the gates install through mise-action and run through
+  `mise exec`): a project without one gets the mise layer, pinning the versions it already
+  uses, never newer — with Rust's clippy/rustfmt/llvm-tools components.
+- ☑ **The baseline is measured the way each gate measures it** (llvm-cov with `main.rs`
+  excluded, pytest-cov, Go statements without generated files and `package main`), and the
+  dependency audit runs once first: it is the security floor, not ratcheted, so a finding is
+  reported before wiring rather than wired red.
+- README, FEATURES, the site and the plugin README no longer say "Node (pnpm) or JVM (Maven)".
+- **Not proven here**: no adoption was run end to end on a real Rust, Python or Go repository;
+  the checks are the gates' own commands, proven on the preset scaffolds.
+
 ## Phase 47 — A Go service preset, `go-service` (added 2026-11-29)
 
 Asked for by the owner after `python-django`. Decisions taken with them first: the standard

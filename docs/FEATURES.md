@@ -264,7 +264,9 @@ fifth, on the same terms (`quality-python.yml`), and `go-service` the sixth (`qu
 **Brownfield:** existing projects onboard with `/wellforge:adopt` — AI-readiness files
 generated from *observed* conventions, the spec workflow, and optional layers: the central
 gates with a **measured coverage baseline** (ratchet: raise-only, gap-to-target reported in
-CI) instead of the born-clean 80% bar, and **release management** (a stack-detected
+CI) instead of the born-clean 80% bar — for Node (pnpm), JVM (Maven), Rust (Cargo, with a
+committed `Cargo.lock`), Python (uv, with ruff/mypy/pytest-cov already dev dependencies) and
+Go; npm/yarn, Gradle and Poetry stop with what a migration would involve — and **release management** (a stack-detected
 `.release-it.json` — bumper targets its actual version files, git-tag-based, paired with
 commit-lint; skipped if the project already has a release tool). Adoption also records a
 **default rigor tier** in `.forge/adoption.json` — the brownfield equivalent of a scaffold's

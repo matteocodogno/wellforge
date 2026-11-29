@@ -58,7 +58,9 @@ It fits best if you have:
 - **Greenfield**: one of six presets — **Spring-Kotlin + React**, **Hono + React**, a **Rust
   service** (Axum), a **Python service** (Django + Ninja), a **Go service** (net/http + sqlc) —
   the last three backend only — or **Pulumi GCP (TypeScript)** for infrastructure
-- **Brownfield**: any **Node (pnpm)** or **JVM (Maven)** repo on GitHub, via `/wellforge:adopt`
+- **Brownfield**: any repo on GitHub via `/wellforge:adopt` for the workflow and release
+  management; the CI quality gates for **Node (pnpm)**, **JVM (Maven)**, **Rust (Cargo)**,
+  **Python (uv)** and **Go** projects
 
 Outside that (other stacks, other CIs, Windows) the fit drops off — broadening is on
 [the roadmap](docs/plans/PLAN.md).

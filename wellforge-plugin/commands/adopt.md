@@ -37,7 +37,8 @@ spawn is the deliverable.
      Release management — to an existing adoption; re-running `/wellforge:adopt` is safe and
      purely additive.
    - Neither → first-time adoption, full flow.
-2. Detect the stack: build files (package.json/pnpm-lock/pom.xml/build.gradle),
+2. Detect the stack: build files (package.json/pnpm-lock/pom.xml/build.gradle/Cargo.toml/
+   pyproject.toml + uv.lock/go.mod),
    languages, test runners, lint setup, CI provider, monorepo layout. Read the README
    and any existing AI-context files (CLAUDE.md, AGENTS.md, .cursorrules, …).
 3. **Stack profile + gap check (read-only).** Load the `template-extraction` skill and run its
@@ -127,8 +128,40 @@ new layers.** Only run steps 1–3 on a first-time adoption.
    - JVM: Maven (`mvnw` or mise-provided), kotlin sources. ktlint/JaCoCo run via full
      plugin coordinates — no pom changes needed. Gradle projects: not supported yet;
      report it as a gates/ feature request.
-2. **Measure the baseline** — run the project's coverage ONCE, locally. Record actual
-   line (and branch, node) percentages, rounded DOWN to the nearest integer.
+   - Rust (`quality-rust.yml`): a committed `Cargo.lock` (a library that does not commit one:
+     STOP and say so — the gate runs `--locked`); `cargo fmt --check` and
+     `cargo clippy --all-targets --all-features -- -D warnings` clean; plain `cargo test` must
+     not need Docker or a database (such tests belong behind a feature, as the `rust-axum`
+     preset's `integration` — that is a change to the project, so report it, don't make it).
+   - Python (`quality-python.yml`): **uv** with a committed `uv.lock`, and ruff, mypy, pytest
+     and pytest-cov among its dev dependencies — the gate runs each through
+     `uv run --locked`, and adoption never edits `pyproject.toml`. Poetry, pip-tools or a bare
+     `requirements.txt`, or any of the four missing: STOP and report what the migration
+     involves, as for npm. `ruff check`, `ruff format --check` and `mypy .` must pass with the
+     project's own config.
+   - Go (`quality-go.yml`): a committed `go.sum` when `go.mod` has dependencies;
+     `go mod tidy -diff` clean; gofmt + goimports clean (`golangci-lint fmt --diff ./...` — with
+     no `.golangci.yml` it still applies gofmt) and `golangci-lint run ./...` clean (the
+     project's `.golangci.yml`, or golangci-lint's standard set); `go test -race ./...` green
+     without Docker (tests that need it carry `//go:build integration`). With an `sqlc.yaml`,
+     `sqlc diff` must pass too.
+   - **Rust, Python and Go need a `mise.toml`.** These three gates install the toolchain with
+     `jdx/mise-action` and run every command through `mise exec`. A project without one gets
+     the **mise toolchain** layer with this one — pinning exactly what the project already
+     uses (`rust-toolchain.toml`'s channel, `.python-version`, `go.mod`'s `go` line), never a
+     newer version. Rust also needs the components:
+     `rust = { version = "<theirs>", components = "clippy,rustfmt,llvm-tools" }`. Python needs
+     `uv` pinned. A `mise.toml` is an added file, so the hard rule below holds.
+2. **Measure the baseline** — run the project's coverage ONCE, locally, the way the gate
+   measures it. Record actual line (and branch, node) percentages, rounded DOWN to the nearest
+   integer. Rust: `cargo llvm-cov --locked --ignore-filename-regex 'src/main\.rs$' --summary-only`
+   (TOTAL lines). Python: `uv run --locked pytest --cov` (TOTAL). Go: statements from
+   `go test -race -coverprofile=cover.out ./...`, excluding generated files and `package main`
+   exactly as `quality-go.yml` does (its "Tests (race detector) + coverage" step) — copy that
+   filter rather than re-deriving it. Also run the gate's dependency audit once (`pnpm audit`,
+   osv-scanner, `cargo deny check advisories`, pip-audit, govulncheck): it is the security
+   floor, not ratcheted, so a finding is reported as a finding before wiring — never wired
+   into a gate that is born red.
 3. **Wire** `.github/workflows/quality.yml` calling the reusable workflow(s) pinned to
    the current `gates-v*` tag, passing `coverage-lines-baseline` (and branches for
    node) from the measurement. Include the header comment:
@@ -136,8 +169,9 @@ new layers.** Only run steps 1–3 on a first-time adoption.
    # Ratchet rule: baselines may only be RAISED, never lowered (PR review enforces
    # this). Central target: 80/70 — close the gap over time, then drop the inputs.
    ```
-4. **Prove it locally**: lint + typecheck + coverage-at-baseline must pass before you
-   commit the workflow. A gate that is born red is a calibration failure — remeasure.
+4. **Prove it locally**: the gate's own steps for the stack (lint, types, tests +
+   coverage-at-baseline — for Rust, Python and Go the checks listed in step 1) must pass
+   before you commit the workflow. A gate that is born red is a calibration failure — remeasure.
 5. **Git policy** — wire `commit-lint.yml` and `linear-history.yml` (same `gates-v*` pin) into
    the same `quality.yml`, and tell the team to run `git config merge.ff only && git config
    pull.rebase true` per clone. Both gates only inspect the **PR range**, so an existing
@@ -225,7 +259,8 @@ its own git history, not in this project's tree. Record `template-extraction` in
    target, the release version source + files synced, what `RELEASING.md` holds and which
    answers became `.release-it.json` hooks instead, the gap verdict from Stage 0, the
    extracted template's destination + verification result if Stage 5b ran, and any stage
-   stopped with reasons — npm migration, Gradle, existing release tool, …).
+   stopped with reasons — npm migration, Gradle, Poetry, no `Cargo.lock`, existing release
+   tool, …).
 3. Suggest the natural next step: `/wellforge:spec <first feature>` — or
    `/wellforge:orchestrate` for a pending bugfix, which doubles as a workflow demo.
 
