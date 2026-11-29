@@ -501,7 +501,7 @@
         <div class="card"><div class="num">04 · Scaffold</div><h3>Scaffolder + connections</h3>
           <p>Recommends a stack, generates from a versioned template, and guides MCP/CLI connections to GitHub, CI, cloud, and observability.</p></div>
         <div class="card"><div class="num">05 · Gates</div><h3>Quality gates as law</h3>
-          <p>Coverage, lint, types, SAST, dependency and secret scans: defined centrally, enforced in CI and locally. Never left to individual discretion. An advisory UI check flags the tells of generated interfaces.</p></div>
+          <p>Coverage, lint, types, SAST, dependency and secret scans, and mutation testing so tests must catch wrong code, not just run it: defined centrally, enforced in CI and locally. Never left to individual discretion. An advisory UI check flags the tells of generated interfaces.</p></div>
         <div class="card"><div class="num">06 · Lifecycle</div><h3>Upgradeable lifecycle</h3>
           <p>Every project records the template + version that made it, and can be re-templated when presets evolve. A scaffold that doesn't rot.</p></div>
       </div>
@@ -653,6 +653,7 @@
             <tr><th scope="row">Human gates</th><td>None <span class="dim">(review the result)</span></td><td>Spec approval</td><td>Spec + plan</td></tr>
             <tr><th scope="row">Coverage</th><td class="dim">Advisory</td><td class="dim">Advisory</td><td>80%, blocking</td></tr>
             <tr><th scope="row">SAST (high)</th><td class="dim">Not run</td><td>Blocking</td><td>Blocking</td></tr>
+            <tr><th scope="row">Mutation testing</th><td class="dim">Not run</td><td class="dim">Advisory</td><td>60% on changed lines, blocking</td></tr>
             <tr><th scope="row">LM-judge eval</th><td class="dim">Off</td><td class="dim">Off</td><td>The gate into <span class="mono">done</span></td></tr>
           </tbody>
         </table>

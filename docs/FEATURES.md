@@ -127,8 +127,8 @@ selects how much pipeline runs:
 | Tier | Pipeline | Gates | For |
 |---|---|---|---|
 | `spike` | `/wellforge:spike` — main loop, `brief.md` → code, **no agents, no approval gate** | lint/typecheck/build advisory | PoC / feasibility / business-model experiments |
-| `mvp` | `--mode mvp` — PO → 1 gate → tasks → dev agents → light QE (no architect/designer/eval) | SAST-high blocks, coverage advisory | first release to validate with users |
-| `production` | the full flow above (unchanged) | full 80% + SAST + eval | long-lived products |
+| `mvp` | `--mode mvp` — PO → 1 gate → tasks → dev agents → light QE (no architect/designer/eval) | SAST-high blocks, coverage and mutation advisory | first release to validate with users |
+| `production` | the full flow above (unchanged) | full 80% + 60% on changed lines (mutation) + SAST + eval | long-lived products |
 
 The principle is **defer, don't lower**: a lower tier is a *declared, recorded* debt (the
 `rigor:` frontmatter), promoted to full rigor only via `/wellforge:promote` — never silently.
@@ -280,6 +280,7 @@ reusable workflows' `env` blocks and change **only via PR** to this repo:
 | Coverage | Vitest lines ≥ 80% / branches ≥ 70% (CLI-enforced — project config can't weaken it) | JaCoCo lines ≥ 80% (branches reported) |
 | Dependency audit | `pnpm audit --audit-level high` + lockfile required | osv-scanner |
 | SAST | semgrep: WellForge rules + p/typescript | semgrep: WellForge rules + p/kotlin |
+| Mutation (`quality-mutation.yml`) | Stryker on the PR's changed files; ≥ 60% on changed lines at `production` | PIT on the PR's changed classes; same threshold, Kotlin null checks excluded |
 
 - **Conventional Commits gate** — generated `quality.yml` also calls `commit-lint.yml`,
   which validates every PR commit against `type(scope)!: description`. CI is the

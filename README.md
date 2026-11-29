@@ -42,7 +42,7 @@ lifecycle that keeps your whole fleet upgradeable.
 
 - 🏗️ **Scaffold** from a versioned template — pick a stack, get a working monorepo.
 - 🤝 **A spec-driven agent team** — idea → spec → plan → design → tasks → code → QE → LM-judge eval.
-- ✅ **Quality gates as law** — coverage, lint, types, SAST, secret-scan; enforced in CI, not by vibes. Plus an advisory check for UI that looks generated.
+- ✅ **Quality gates as law** — coverage, lint, types, SAST, secret-scan, and mutation testing so the tests have to *catch* wrong code, not just run it; enforced in CI, not by vibes. Plus an advisory check for UI that looks generated.
 - 🚀 **Rigor tiers** — `spike` a PoC in minutes, or run full `production` rigor. Your call, per feature.
 - 📦 **Release & lifecycle** — Conventional-Commit releases (release-it), `copier`-based upgrades, fleet view.
 - 🧩 **Brownfield-friendly** — adopt an existing repo incrementally, one layer at a time.
@@ -122,6 +122,13 @@ In a hurry? **`/wellforge:spike <idea>`** gets a working prototype in minutes.
 turns up. The dev agents implement **test-first**: one behavior per cycle, the test seen to
 fail before the code exists.
 
+Coverage only says a line *ran* under a test. **Mutation testing** changes the line — `>=`
+into `>`, a value into `""` — and asks whether any test noticed. CI runs it on what a PR
+changed (Stryker for TypeScript, PIT for Kotlin/Java); at `production` the lines the PR added
+or modified must score at least 60% (provisional, until the pilot calibrates it). In-session,
+QE writes the missing test for every surviving mutant an acceptance criterion covers, and the
+evaluator reads the result as evidence for test quality.
+
 A screen that looks AI-generated — in the repo, or a live site you only have the URL of —
 has its own pipeline: `/wellforge:orchestrate "unslop the billing dashboard"` (or
 `"redesign https://…"`). The designer audits it (an advisory `slop-check` plus a render),
@@ -145,8 +152,8 @@ audit) blocks in **every** tier: fast never means leaky.
 | Tier | Pipeline | Gates | For |
 |---|---|---|---|
 | `spike` | main loop, no agents, no approval | build + secret-scan floor (advisory) | PoC / feasibility / experiments |
-| `mvp` | collapsed team, 1 gate | SAST blocks, coverage advisory | first release to validate with users |
-| `production` | full agent team, 2 gates | full 80% + SAST + eval | long-lived products |
+| `mvp` | collapsed team, 1 gate | SAST blocks, coverage + mutation advisory | first release to validate with users |
+| `production` | full agent team, 2 gates | full 80% + 60% on changed lines (mutation) + SAST + eval | long-lived products |
 
 ## Documentation
 

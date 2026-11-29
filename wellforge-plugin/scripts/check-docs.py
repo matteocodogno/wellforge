@@ -229,13 +229,19 @@ if os.path.exists(_mut_wf):
         fail.append("quality-mutation.yml has no MUTATION_SCORE in its env — the threshold has no source")
     else:
         _score = _m.group(1)
-        for _doc in (os.path.join(ROOT, "gates", "README.md"),
-                     os.path.join(PLUGIN, "skills", "quality-gates", "SKILL.md")):
+        # The first two MUST state it; the rest may, and must then agree. A tier table or a
+        # site row quoting last month's number is the drift this exists for.
+        _must = (os.path.join(ROOT, "gates", "README.md"),
+                 os.path.join(PLUGIN, "skills", "quality-gates", "SKILL.md"))
+        _may = (os.path.join(ROOT, "README.md"), os.path.join(ROOT, "docs", "FEATURES.md"),
+                os.path.join(ROOT, "site", "index.html"),
+                os.path.join(PLUGIN, "skills", "rigor-tiers", "SKILL.md"))
+        for _doc in _must + _may:
             if not os.path.exists(_doc):
                 continue
             _txt = open(_doc, encoding="utf-8").read()
             _found = re.findall(r"(\d+)\s?% on changed lines", _txt)
-            if not _found:
+            if not _found and _doc in _must:
                 fail.append(f"{os.path.relpath(_doc, ROOT)} never states the mutation threshold "
                             f"(\"{_score}% on changed lines\")")
             for _n in _found:

@@ -42,7 +42,7 @@ real. The failure mode this design exists to prevent: a spike silently becoming 
 | Spec ceremony | one `brief.md` | `spec.md` + `tasks.md` (plan folded into tasks) | spec + plan + design + tasks |
 | Models | inherits the session model (no per-agent routing) | mid agents only — frontier architect/evaluator are NOT spawned | full `model-routing.yml` |
 | Advisor | **recommended** — mid session + frontier advisor | **recommended** — mid session + frontier advisor | only to escalate a complex feature (`model-routing.yml`) |
-| Quality gates | lint + typecheck + build, **advisory** | + smoke tests + SAST-high **blocking**; coverage advisory | full 80% coverage + SAST + eval |
+| Quality gates | lint + typecheck + build, **advisory** | + smoke tests + SAST-high **blocking**; coverage and mutation score advisory | full 80% coverage + 60% on changed lines (mutation) + SAST + eval |
 | Eval (LM-judge) | off | off | on — the gate into `done` |
 | Effort cue | minimal (bias to speed) | moderate (pragmatic) | full (deliberate) — see below |
 | Self-critique pass | off (`// SPIKE:` markers instead) | on (checklist) | on (full) — see [`self-critique`](../self-critique/SKILL.md) |
@@ -389,7 +389,8 @@ the same mechanism as the brownfield ratchet baseline: measure, show the gap-to-
 block. The numbers are still visible (so the debt is honest); they just don't fail the run.
 
 - `spike`: lint/typecheck/build advisory. Report failures; don't stop on them.
-- `mvp`: SAST-high blocks; coverage is advisory (reported with gap-to-80%); lint/typecheck block.
+- `mvp`: SAST-high blocks; coverage is advisory (reported with gap-to-80%), and so is the
+  mutation score on changed lines; lint/typecheck block.
 - `production`: everything blocks (today's behavior).
 
 ## `rigor:` frontmatter & precedence
