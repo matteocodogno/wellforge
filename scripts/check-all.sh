@@ -294,7 +294,6 @@ else
   copier_cmd=(uvx copier)
   have copier && copier_cmd=(copier)
   extra=()
-  case "$PRESET" in go-service) extra=(--data gates_ref=gates-v19) ;; esac   # copier.yml's validator, until the default pin reaches v19
   if run "scaffold $PRESET" "${copier_cmd[@]}" copy --defaults --vcs-ref HEAD \
         --data "preset=$PRESET" "${extra[@]}" "$ROOT" "$out"; then
     ( cd "$out" && mise trust --all >/dev/null 2>&1 || true )

@@ -204,10 +204,8 @@ jobs:
       # against the last release instead of the branch under test.
       - name: Scaffold ${{ matrix.preset }} at rigor=${{ matrix.rigor }}
         run: |
-          # go-service refuses a pin older than the gate it calls (copier.yml's validator);
-          # the extra --data is a no-op once the default pin reaches gates-v19.
           uvx copier copy --defaults --vcs-ref HEAD \
-            --data preset=${{ matrix.preset }} --data rigor=${{ matrix.rigor }} ${{ matrix.preset == 'go-service' && '--data gates_ref=gates-v19' || '' }} \
+            --data preset=${{ matrix.preset }} --data rigor=${{ matrix.rigor }} \
             . "/tmp/rendered-${{ matrix.preset }}-${{ matrix.rigor }}"
 
       - name: Assert the floor is called, and that the file is valid YAML
@@ -332,7 +330,7 @@ jobs:
       # PR that broke a template passed it. Verified: the default render produced a
       # .claude/settings.json without the keys HEAD adds; `--vcs-ref HEAD` produced them.
       - name: copier copy --defaults (this branch, not the last tag)
-        run: uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/out --data preset=${{ matrix.preset }} ${{ matrix.preset == 'go-service' && '--data gates_ref=gates-v19' || '' }}
+        run: uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/out --data preset=${{ matrix.preset }}
       - name: Assert every gate call passes gates-repo + gates-ref
         run: |
           # A generated workflow that calls a gate WITHOUT these inputs falls back to the
@@ -414,7 +412,7 @@ jobs:
 
       - name: Scaffold, then branch it into two worktrees
         run: |
-          uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/wt --data preset=${{ matrix.preset }} ${{ matrix.preset == 'go-service' && '--data gates_ref=gates-v19' || '' }}
+          uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/wt --data preset=${{ matrix.preset }}
           cd /tmp/wt
           git init -q . && git add -A
           git -c user.email=ci@wellforge -c user.name=ci commit -qm "chore: scaffold"
@@ -524,7 +522,7 @@ jobs:
       - name: Scaffold ${{ matrix.preset }} (this branch, not the last tag)
         run: |
           uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/gen \
-            --data preset=${{ matrix.preset }} --data rigor=${{ matrix.rigor }} ${{ matrix.preset == 'go-service' && '--data gates_ref=gates-v19' || '' }}
+            --data preset=${{ matrix.preset }} --data rigor=${{ matrix.rigor }}
 
       - name: Install the project's pinned toolchain
         working-directory: /tmp/gen
@@ -937,9 +935,8 @@ jobs:
       - name: Scaffold go-service (this branch)
         run: |
           set -euo pipefail
-          # --data gates_ref: copier.yml's validator, until the default pin reaches gates-v19.
           uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/go \
-            --data preset=go-service --data gates_ref=gates-v19
+            --data preset=go-service
           cd /tmp/go
           mise trust --all
           mise install

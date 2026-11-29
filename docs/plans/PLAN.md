@@ -1003,6 +1003,9 @@ existing `db: none` option), **backend only**, and **everything in steps**: (1) 
     `2 * time.Second`, which Go's coverage does not instrument) in ~7 s; a new untested
     `freeShipping` scores 0% on its changed lines at the right line, a boundary-tested one
     100%; a test-only change mutates nothing.
+- ☑ **Released**: `gates-v19` (the gate and gremlins), then template `v0.17.0` (the preset; new
+  projects pin `gates-v19`, so CI's `--data gates_ref=gates-v19` overrides went), then plugin
+  `2.71.0` (the skill).
 
 ## Phase 46 — A Python service preset, `python-django` (added 2026-11-29)
 

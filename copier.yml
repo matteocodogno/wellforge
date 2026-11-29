@@ -86,7 +86,7 @@ gates_repo:
 gates_ref:
   type: str
   help: Tag pinning the gate workflows in generated CI
-  default: gates-v18
+  default: gates-v19
   # rust-axum calls quality-rust.yml (from gates-v17), python-django quality-python.yml (from
   # gates-v18), go-service quality-go.yml (from gates-v19). An older pin would render a CI
   # that calls a workflow its tag does not contain, and fail on every push — refuse it at
