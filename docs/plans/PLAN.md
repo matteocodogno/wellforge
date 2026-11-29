@@ -987,6 +987,10 @@ backend only**, **Django Ninja** (typed, OpenAPI from hints), **uv + ruff + mypy
   - Measured on a fresh scaffold: 60 mutants, 83.3%; a new untested function: 0% on its
     changed lines at the right line; a test-only change mutates nothing.
     `mutation-selftest-python` replays it.
+- ☑ **Released**: `gates-v18` (the gate and mutmut), then template `v0.16.0` (the preset; new
+  projects pin `gates-v18`), then plugin `2.70.0` (the skill). CI's `--data gates_ref=…`
+  overrides for rust-axum and python-django went with the default reaching v18, so the
+  scaffold jobs now render the path a user gets.
 
 ## Phase 45 — A Rust service preset, `rust-axum` (added 2026-11-29)
 
@@ -1067,6 +1071,7 @@ agents, (3) mutation testing (cargo-mutants).
     `run-mutation.sh` now resolves both sides; it affected every stack, unseen because the
     earlier runs lived under `/Users`.
   - 67 report cases (cargo-mutants fixture from the prototype, scrubbed of local paths).
+- ☑ **Released**: `gates-v17`, template `v0.15.0`, plugin `2.69.0`.
 
 ## Phase 44 — Mutation testing: a test suite that catches, not one that covers (added 2026-11-29)
 
@@ -1141,7 +1146,7 @@ it by hand ("mutation-checked" throughout this file) — generated projects did 
   - **Wired into hono-react and spring-kotlin-react** (backend + frontend mutation, ui-slop),
     rendered only for `gates_ref` ≥ `gates-v16`. Rendered in all 12 combinations of preset ×
     tier × v15/v16 locally; `rendered-gates` in ci.yml asserts both directions.
-  - Cut `gates-v16` after this lands; then new projects pin it (template default).
+  - ☑ Cut `gates-v16` after this lands; then new projects pin it (template default).
 
 ## Phase 43 — The UI-slop check (added 2026-11-28)
 
@@ -1162,7 +1167,8 @@ signs, each paired with its fix and grouped by the pass that fixes it.
   it the way a project would. The catalogue is the one gate config that lives in the plugin:
   the in-session check and CI read the same file, with no mirror to keep in sync.
 - ☑ **The presets ship clean** — `ci.yml` runs the check `--strict` over `templates/`.
-- ☐ Wire `ui-slop.yml` into the generated `quality.yml` — needs a `gates-v*` tag first.
+- ☑ Wire `ui-slop.yml` into the generated `quality.yml` — shipped with `gates-v16`: the
+  presets with a frontend render a `ui-slop` job when their `gates_ref` carries the gate.
 - ☑ **The redline loop — `Pipeline: redesign`** in `/wellforge:orchestrate`. The designer
   audits an existing screen (rendered in the app, or a live site snapshotted from its URL
   with the browser tools), runs the check, picks a level (heavy / light / none), writes the
