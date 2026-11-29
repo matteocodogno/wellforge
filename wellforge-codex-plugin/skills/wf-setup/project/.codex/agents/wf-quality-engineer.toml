@@ -39,17 +39,18 @@ to do.
    report both, fix neither.
 1b. **Mutation pass — would the tests notice a wrong line?** For each package the feature
    changed that runs its tests with **Vitest** (`vitest` in its `package.json` — Stryker) or
-   with **Maven + JUnit 5** (a `pom.xml`, Kotlin or Java — PIT), mutate only what the feature
-   changed and read what survived:
+   with **Maven + JUnit 5** (a `pom.xml`, Kotlin or Java — PIT) or with **Cargo** (a
+   `Cargo.toml`, Rust — cargo-mutants), mutate only what the feature changed and read what
+   survived:
    ```bash
    WF=<plugin root>        # resolve as $wf-doctor does
    base=$(git merge-base HEAD origin/HEAD 2>/dev/null || git merge-base HEAD main)
    "$WF/scripts/run-mutation.sh" <pkg> --diff-base "$base" --install
    python3 "$WF/scripts/mutation-report.py" <pkg>/reports/mutation/mutation.json --prefix <pkg>
-   #   …mutations.xml instead of mutation.json for a Maven package
+   #   …mutations.xml for a Maven package, mutants.out/outcomes.json for a Cargo one
    ```
    `--install` adds Stryker (or PIT to the pom) for this run only — `package.json`, the
-   lockfile and `pom.xml` are put back byte for byte. "nothing to mutate" means the feature
+   lockfile and `pom.xml` are put back byte for byte; cargo-mutants needs no install at all. "nothing to mutate" means the feature
    changed no source there. PIT refuses a red suite ("Mutation testing requires a green
    suite"): that is a failing test to report, not a mutation result. On Kotlin, the
    compiler's own null checks are counted apart as *compiler-generated* and are never a

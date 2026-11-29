@@ -98,6 +98,24 @@ check("PIT: the headline names the uncounted compiler-generated mutants",
       "11 compiler-generated (Kotlin null checks) not counted" in out, True)
 check("PIT: no column printed (PIT reports none)", "Pricing.kt:24:" in out, False)
 
+# ── cargo-mutants (Rust): a REAL outcomes.json from the rust-axum prototype plus an untested
+#    /orders route, main.rs excluded as run-mutation.sh excludes it ─────────────────────────
+CM = os.path.join(HERE, "fixtures", "mutation", "rust-cargo-mutants.json")
+cm = mr.collect([mr.load(CM)], ["service/"])
+cs = mr.summarize(cm)
+check("cargo-mutants: the Baseline scenario is not a mutant", cs["mutants"], 29)
+check("cargo-mutants: CaughtMutant → detected", cs["detected"], 6)
+check("cargo-mutants: MissedMutant → survived", cs["survived"], 3)
+check("cargo-mutants: Unviable (does not compile) is excluded, not scored", cs["excluded"], 20)
+check("cargo-mutants: no 'no coverage' notion", cs["no_coverage"], 0)
+check("cargo-mutants: score over caught + missed", cs["score"], round(100 * 6 / 9, 1))
+check("cargo-mutants: survivors name the function and the replacement",
+      sorted((m["path"], m["line"], m["replacement"]) for m in mr.survivors(cm)),
+      [("service/src/routes/orders.rs", 18, "router: OpenApiRouter::new()"),
+       ("service/src/routes/orders.rs", 22, "find: Ok(None)"),
+       ("service/src/telemetry.rs", 6, "init: ()")])
+check("cargo-mutants: main.rs was excluded from the run", any("main.rs" in m["path"] for m in cm), False)
+
 # ── --changed-lines: the threshold judges the change, not the file's history ──────────
 with tempfile.TemporaryDirectory() as d:
     cl = os.path.join(d, "cl.json")

@@ -8,6 +8,7 @@
 # Two stacks, chosen by what the package holds:
 # - package.json → Stryker + Vitest; report: reports/mutation/mutation.json
 # - pom.xml      → PIT + JUnit 5 (Kotlin or Java); report: reports/mutation/mutations.xml
+# - Cargo.toml   → cargo-mutants (Rust); report: reports/mutation/mutants.out/outcomes.json
 #
 # Called by .github/workflows/quality-mutation.yml, by ci.yml's self-test on a scaffold, and
 # by the quality-engineer in-session — so the gate, its proof and QE run the same steps. It
@@ -35,6 +36,7 @@ set -euo pipefail
 STRYKER_VERSION="${STRYKER_VERSION:-10.1.1}"
 PIT_VERSION="${PIT_VERSION:-1.30.2}"
 PIT_JUNIT5_VERSION="${PIT_JUNIT5_VERSION:-1.2.3}"
+CARGO_MUTANTS_VERSION="${CARGO_MUTANTS_VERSION:-27.1.0}"
 PKG="" BASE="" OUT="" INSTALL=0 manifests=""
 MUTATE=()
 while [ $# -gt 0 ]; do
@@ -56,7 +58,9 @@ cd "$PKG"
 changed_files() {
   local top rel
   top=$(git rev-parse --show-toplevel)
-  rel=$(python3 -c 'import os,sys;print(os.path.relpath(sys.argv[1],sys.argv[2]))' "$PWD" "$top")
+  # realpath on both sides: git reports the resolved toplevel, $PWD may go through a symlink
+  # (macOS /var → /private/var), and a relpath across the two climbs out of the repository.
+  rel=$(python3 -c 'import os,sys;print(os.path.relpath(os.path.realpath(sys.argv[1]),os.path.realpath(sys.argv[2])))' "$PWD" "$top")
   git -C "$top" diff --name-only --diff-filter=ACMR "${BASE}...HEAD" -- "$rel" 2>/dev/null \
     | while IFS= read -r f; do [ "$rel" = "." ] && echo "$f" || echo "${f#"$rel"/}"; done
   return "${PIPESTATUS[0]}"
@@ -86,6 +90,61 @@ for f in files:
 json.dump(out, open(dest, "w"), indent=1, sort_keys=True)
 PY
 }
+
+if [ -f Cargo.toml ] && [ ! -f package.json ] && [ ! -f pom.xml ]; then
+  # ── Rust: cargo-mutants ──────────────────────────────────────────────────────────────
+  # No project change at all: cargo-mutants is a cargo subcommand, fetched for the run by
+  # mise. It mutates whole functions (bodies replaced with a default value, operators
+  # swapped) and builds each mutant, so it is slower per mutant and produces fewer of them
+  # than Stryker or PIT; mutants that do not compile are "unviable" and are not scored.
+  # src/main.rs is excluded, as the coverage gate excludes it: it is process wiring.
+  OUT="${OUT:-reports/mutation/mutants.out/outcomes.json}"
+  command -v cargo >/dev/null || { echo "run-mutation: cargo not on PATH (mise install?)" >&2; exit 2; }
+  command -v mise >/dev/null || { echo "run-mutation: mise is needed to fetch cargo-mutants" >&2; exit 2; }
+  # Prebuilt binaries exist for Linux x86_64 (CI) but not for Apple Silicon, where mise's
+  # cargo backend builds it once.
+  if [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ]; then
+    tool="github:sourcefrog/cargo-mutants@${CARGO_MUTANTS_VERSION}"
+  else
+    tool="cargo:cargo-mutants@${CARGO_MUTANTS_VERSION}"
+  fi
+  outdir="$(dirname "$(dirname "$OUT")")"          # reports/mutation (holds mutants.out/)
+  jobs=$(python3 -c 'import os;print(max(1,min(4,(os.cpu_count() or 2)-1)))')
+  args=(--no-shuffle --exclude src/main.rs --output "$outdir" -j "$jobs")
+  rs_changed=()
+  if [ -n "$BASE" ]; then
+    CHANGED=$(changed_files) || { echo "run-mutation: git diff against ${BASE} failed" >&2; exit 2; }
+    mapfile -t rs_changed < <(printf '%s\n' "$CHANGED" | grep -E '^src/.*\.rs$' | grep -v '^src/main\.rs$' || true)
+    if [ ${#rs_changed[@]} -eq 0 ]; then
+      echo "run-mutation: no changed Rust sources under $PKG since ${BASE} — nothing to mutate"
+      exit 0
+    fi
+    diffile=$(mktemp)
+    trap 'rm -f "$diffile"' EXIT
+    git diff "${BASE}...HEAD" -- "${rs_changed[@]}" > "$diffile"
+    args+=(--in-diff "$diffile")
+  fi
+  rm -rf "$outdir/mutants.out" "$outdir/mutants.out.old"
+  mkdir -p "$outdir"
+  echo "run-mutation: cargo-mutants ${CARGO_MUTANTS_VERSION} in $PKG${BASE:+ (changed since ${BASE})}"
+  set +e
+  mise exec "$tool" -- cargo mutants "${args[@]}"
+  rc=$?
+  set -e
+  # 0 all caught, 2 some missed, 3 some timed out: a run that happened. 4 is a baseline that
+  # failed without any mutation (a red suite); anything else is a usage or tool error.
+  case "$rc" in
+    0|2|3) ;;
+    4) echo "run-mutation: the test suite fails without mutation — fix the tests first (a broken run, not a score)" >&2; exit 2 ;;
+    *) echo "run-mutation: cargo-mutants failed to run (exit $rc)" >&2; exit 2 ;;
+  esac
+  [ -f "$OUT" ] || { echo "run-mutation: cargo-mutants wrote no report at $OUT" >&2; exit 2; }
+  if [ -n "$BASE" ]; then
+    write_changed_lines "$outdir/changed-lines.json" "${rs_changed[@]}"
+  fi
+  echo "run-mutation: report at $PKG/$OUT"
+  exit 0
+fi
 
 if [ -f pom.xml ] && [ ! -f package.json ]; then
   # ── JVM: PIT ─────────────────────────────────────────────────────────────────────────
@@ -210,7 +269,7 @@ PY
   exit 0
 fi
 
-[ -f package.json ] || { echo "run-mutation: neither package.json nor pom.xml in $PKG" >&2; exit 2; }
+[ -f package.json ] || { echo "run-mutation: no package.json, pom.xml or Cargo.toml in $PKG" >&2; exit 2; }
 OUT="${OUT:-reports/mutation/mutation.json}"
 
 # Default scope: the package's sources, never its tests, declarations or test helpers.

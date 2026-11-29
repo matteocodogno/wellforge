@@ -1,0 +1,1059 @@
+{
+ "outcomes": [
+  {
+   "scenario": "Baseline",
+   "summary": "Success"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/lib.rs:24:5: replace app -> Router with Default::default()",
+     "package": "my-service",
+     "file": "src/lib.rs",
+     "function": {
+      "function_name": "app",
+      "return_type": "-> Router",
+      "span": {
+       "start": {
+        "line": 21,
+        "column": 1
+       },
+       "end": {
+        "line": 34,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 24,
+       "column": 5
+      },
+      "end": {
+       "line": 33,
+       "column": 27
+      }
+     },
+     "replacement": "Default::default()",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "CaughtMutant"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/error.rs:30:9: replace AppError::parts -> (StatusCode, &'static str) with (Default::default(), \"xyzzy\")",
+     "package": "my-service",
+     "file": "src/error.rs",
+     "function": {
+      "function_name": "AppError::parts",
+      "return_type": "-> (StatusCode, &'static str)",
+      "span": {
+       "start": {
+        "line": 29,
+        "column": 5
+       },
+       "end": {
+        "line": 35,
+        "column": 6
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 30,
+       "column": 9
+      },
+      "end": {
+       "line": 34,
+       "column": 10
+      }
+     },
+     "replacement": "(Default::default(), \"xyzzy\")",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "CaughtMutant"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/error.rs:40:9: replace <impl IntoResponse for AppError>::into_response -> Response with Default::default()",
+     "package": "my-service",
+     "file": "src/error.rs",
+     "function": {
+      "function_name": "<impl IntoResponse for AppError>::into_response",
+      "return_type": "-> Response",
+      "span": {
+       "start": {
+        "line": 39,
+        "column": 5
+       },
+       "end": {
+        "line": 56,
+        "column": 6
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 40,
+       "column": 9
+      },
+      "end": {
+       "line": 55,
+       "column": 29
+      }
+     },
+     "replacement": "Default::default()",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "CaughtMutant"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/error.rs:30:9: replace AppError::parts -> (StatusCode, &'static str) with (Default::default(), \"\")",
+     "package": "my-service",
+     "file": "src/error.rs",
+     "function": {
+      "function_name": "AppError::parts",
+      "return_type": "-> (StatusCode, &'static str)",
+      "span": {
+       "start": {
+        "line": 29,
+        "column": 5
+       },
+       "end": {
+        "line": 35,
+        "column": 6
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 30,
+       "column": 9
+      },
+      "end": {
+       "line": 34,
+       "column": 10
+      }
+     },
+     "replacement": "(Default::default(), \"\")",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "CaughtMutant"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/mod.rs:10:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::from_iter([Default::default()])",
+     "package": "my-service",
+     "file": "src/routes/mod.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 8,
+        "column": 1
+       },
+       "end": {
+        "line": 13,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 10,
+       "column": 5
+      },
+      "end": {
+       "line": 12,
+       "column": 43
+      }
+     },
+     "replacement": "OpenApiRouter::from_iter([Default::default()])",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/mod.rs:10:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::new(Default::default())",
+     "package": "my-service",
+     "file": "src/routes/mod.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 8,
+        "column": 1
+       },
+       "end": {
+        "line": 13,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 10,
+       "column": 5
+      },
+      "end": {
+       "line": 12,
+       "column": 43
+      }
+     },
+     "replacement": "OpenApiRouter::new(Default::default())",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/mod.rs:10:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::from(Default::default())",
+     "package": "my-service",
+     "file": "src/routes/mod.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 8,
+        "column": 1
+       },
+       "end": {
+        "line": 13,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 10,
+       "column": 5
+      },
+      "end": {
+       "line": 12,
+       "column": 43
+      }
+     },
+     "replacement": "OpenApiRouter::from(Default::default())",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/config.rs:23:9: replace Config::from_env -> Result<Self, ConfigError> with Ok(Default::default())",
+     "package": "my-service",
+     "file": "src/config.rs",
+     "function": {
+      "function_name": "Config::from_env",
+      "return_type": "-> Result<Self, ConfigError>",
+      "span": {
+       "start": {
+        "line": 22,
+        "column": 5
+       },
+       "end": {
+        "line": 24,
+        "column": 6
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 23,
+       "column": 9
+      },
+      "end": {
+       "line": 23,
+       "column": 57
+      }
+     },
+     "replacement": "Ok(Default::default())",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/mod.rs:10:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::new()",
+     "package": "my-service",
+     "file": "src/routes/mod.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 8,
+        "column": 1
+       },
+       "end": {
+        "line": 13,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 10,
+       "column": 5
+      },
+      "end": {
+       "line": 12,
+       "column": 43
+      }
+     },
+     "replacement": "OpenApiRouter::new()",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "CaughtMutant"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/config.rs:29:9: replace Config::from_lookup -> Result<Self, ConfigError> with Ok(Default::default())",
+     "package": "my-service",
+     "file": "src/config.rs",
+     "function": {
+      "function_name": "Config::from_lookup",
+      "return_type": "-> Result<Self, ConfigError>",
+      "span": {
+       "start": {
+        "line": 26,
+        "column": 5
+       },
+       "end": {
+        "line": 41,
+        "column": 6
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 29,
+       "column": 9
+      },
+      "end": {
+       "line": 40,
+       "column": 11
+      }
+     },
+     "replacement": "Ok(Default::default())",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/health.rs:34:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::from_iter([Default::default()])",
+     "package": "my-service",
+     "file": "src/routes/health.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 33,
+        "column": 1
+       },
+       "end": {
+        "line": 35,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 34,
+       "column": 5
+      },
+      "end": {
+       "line": 34,
+       "column": 49
+      }
+     },
+     "replacement": "OpenApiRouter::from_iter([Default::default()])",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/health.rs:34:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::from(Default::default())",
+     "package": "my-service",
+     "file": "src/routes/health.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 33,
+        "column": 1
+       },
+       "end": {
+        "line": 35,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 34,
+       "column": 5
+      },
+      "end": {
+       "line": 34,
+       "column": 49
+      }
+     },
+     "replacement": "OpenApiRouter::from(Default::default())",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/health.rs:49:5: replace health -> (StatusCode, Json<Health>) with (Default::default(), Json::new())",
+     "package": "my-service",
+     "file": "src/routes/health.rs",
+     "function": {
+      "function_name": "health",
+      "return_type": "-> (StatusCode, Json<Health>)",
+      "span": {
+       "start": {
+        "line": 37,
+        "column": 1
+       },
+       "end": {
+        "line": 67,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 49,
+       "column": 5
+      },
+      "end": {
+       "line": 66,
+       "column": 6
+      }
+     },
+     "replacement": "(Default::default(), Json::new())",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/health.rs:49:5: replace health -> (StatusCode, Json<Health>) with (Default::default(), Json::from_iter([Default::default()]))",
+     "package": "my-service",
+     "file": "src/routes/health.rs",
+     "function": {
+      "function_name": "health",
+      "return_type": "-> (StatusCode, Json<Health>)",
+      "span": {
+       "start": {
+        "line": 37,
+        "column": 1
+       },
+       "end": {
+        "line": 67,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 49,
+       "column": 5
+      },
+      "end": {
+       "line": 66,
+       "column": 6
+      }
+     },
+     "replacement": "(Default::default(), Json::from_iter([Default::default()]))",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/health.rs:49:5: replace health -> (StatusCode, Json<Health>) with (Default::default(), Json::new(Default::default()))",
+     "package": "my-service",
+     "file": "src/routes/health.rs",
+     "function": {
+      "function_name": "health",
+      "return_type": "-> (StatusCode, Json<Health>)",
+      "span": {
+       "start": {
+        "line": 37,
+        "column": 1
+       },
+       "end": {
+        "line": 67,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 49,
+       "column": 5
+      },
+      "end": {
+       "line": 66,
+       "column": 6
+      }
+     },
+     "replacement": "(Default::default(), Json::new(Default::default()))",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/health.rs:49:5: replace health -> (StatusCode, Json<Health>) with (Default::default(), Json::from(Default::default()))",
+     "package": "my-service",
+     "file": "src/routes/health.rs",
+     "function": {
+      "function_name": "health",
+      "return_type": "-> (StatusCode, Json<Health>)",
+      "span": {
+       "start": {
+        "line": 37,
+        "column": 1
+       },
+       "end": {
+        "line": 67,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 49,
+       "column": 5
+      },
+      "end": {
+       "line": 66,
+       "column": 6
+      }
+     },
+     "replacement": "(Default::default(), Json::from(Default::default()))",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/telemetry.rs:6:5: replace init with ()",
+     "package": "my-service",
+     "file": "src/telemetry.rs",
+     "function": {
+      "function_name": "init",
+      "return_type": "",
+      "span": {
+       "start": {
+        "line": 3,
+        "column": 1
+       },
+       "end": {
+        "line": 8,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 6,
+       "column": 5
+      },
+      "end": {
+       "line": 7,
+       "column": 62
+      }
+     },
+     "replacement": "()",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "MissedMutant"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/health.rs:34:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::new(Default::default())",
+     "package": "my-service",
+     "file": "src/routes/health.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 33,
+        "column": 1
+       },
+       "end": {
+        "line": 35,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 34,
+       "column": 5
+      },
+      "end": {
+       "line": 34,
+       "column": 49
+      }
+     },
+     "replacement": "OpenApiRouter::new(Default::default())",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/orders.rs:18:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::from_iter([Default::default()])",
+     "package": "my-service",
+     "file": "src/routes/orders.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 17,
+        "column": 1
+       },
+       "end": {
+        "line": 19,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 18,
+       "column": 5
+      },
+      "end": {
+       "line": 18,
+       "column": 52
+      }
+     },
+     "replacement": "OpenApiRouter::from_iter([Default::default()])",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/orders.rs:18:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::from(Default::default())",
+     "package": "my-service",
+     "file": "src/routes/orders.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 17,
+        "column": 1
+       },
+       "end": {
+        "line": 19,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 18,
+       "column": 5
+      },
+      "end": {
+       "line": 18,
+       "column": 52
+      }
+     },
+     "replacement": "OpenApiRouter::from(Default::default())",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/orders.rs:18:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::new(Default::default())",
+     "package": "my-service",
+     "file": "src/routes/orders.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 17,
+        "column": 1
+       },
+       "end": {
+        "line": 19,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 18,
+       "column": 5
+      },
+      "end": {
+       "line": 18,
+       "column": 52
+      }
+     },
+     "replacement": "OpenApiRouter::new(Default::default())",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/health.rs:34:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::new()",
+     "package": "my-service",
+     "file": "src/routes/health.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 33,
+        "column": 1
+       },
+       "end": {
+        "line": 35,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 34,
+       "column": 5
+      },
+      "end": {
+       "line": 34,
+       "column": 49
+      }
+     },
+     "replacement": "OpenApiRouter::new()",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "CaughtMutant"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/orders.rs:22:5: replace find -> Result<Option<Order>, sqlx::Error> with Ok(Some(Default::default()))",
+     "package": "my-service",
+     "file": "src/routes/orders.rs",
+     "function": {
+      "function_name": "find",
+      "return_type": "-> Result<Option<Order>, sqlx::Error>",
+      "span": {
+       "start": {
+        "line": 21,
+        "column": 1
+       },
+       "end": {
+        "line": 26,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 22,
+       "column": 5
+      },
+      "end": {
+       "line": 25,
+       "column": 15
+      }
+     },
+     "replacement": "Ok(Some(Default::default()))",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/orders.rs:40:5: replace get_order -> Result<Json<Order>, AppError> with Ok(Json::new())",
+     "package": "my-service",
+     "file": "src/routes/orders.rs",
+     "function": {
+      "function_name": "get_order",
+      "return_type": "-> Result<Json<Order>, AppError>",
+      "span": {
+       "start": {
+        "line": 28,
+        "column": 1
+       },
+       "end": {
+        "line": 47,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 40,
+       "column": 5
+      },
+      "end": {
+       "line": 46,
+       "column": 11
+      }
+     },
+     "replacement": "Ok(Json::new())",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/orders.rs:40:5: replace get_order -> Result<Json<Order>, AppError> with Ok(Json::from_iter([Default::default()]))",
+     "package": "my-service",
+     "file": "src/routes/orders.rs",
+     "function": {
+      "function_name": "get_order",
+      "return_type": "-> Result<Json<Order>, AppError>",
+      "span": {
+       "start": {
+        "line": 28,
+        "column": 1
+       },
+       "end": {
+        "line": 47,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 40,
+       "column": 5
+      },
+      "end": {
+       "line": 46,
+       "column": 11
+      }
+     },
+     "replacement": "Ok(Json::from_iter([Default::default()]))",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/orders.rs:40:5: replace get_order -> Result<Json<Order>, AppError> with Ok(Json::new(Default::default()))",
+     "package": "my-service",
+     "file": "src/routes/orders.rs",
+     "function": {
+      "function_name": "get_order",
+      "return_type": "-> Result<Json<Order>, AppError>",
+      "span": {
+       "start": {
+        "line": 28,
+        "column": 1
+       },
+       "end": {
+        "line": 47,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 40,
+       "column": 5
+      },
+      "end": {
+       "line": 46,
+       "column": 11
+      }
+     },
+     "replacement": "Ok(Json::new(Default::default()))",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/orders.rs:40:5: replace get_order -> Result<Json<Order>, AppError> with Ok(Json::from(Default::default()))",
+     "package": "my-service",
+     "file": "src/routes/orders.rs",
+     "function": {
+      "function_name": "get_order",
+      "return_type": "-> Result<Json<Order>, AppError>",
+      "span": {
+       "start": {
+        "line": 28,
+        "column": 1
+       },
+       "end": {
+        "line": 47,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 40,
+       "column": 5
+      },
+      "end": {
+       "line": 46,
+       "column": 11
+      }
+     },
+     "replacement": "Ok(Json::from(Default::default()))",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "Unviable"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/orders.rs:18:5: replace router -> OpenApiRouter<AppState> with OpenApiRouter::new()",
+     "package": "my-service",
+     "file": "src/routes/orders.rs",
+     "function": {
+      "function_name": "router",
+      "return_type": "-> OpenApiRouter<AppState>",
+      "span": {
+       "start": {
+        "line": 17,
+        "column": 1
+       },
+       "end": {
+        "line": 19,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 18,
+       "column": 5
+      },
+      "end": {
+       "line": 18,
+       "column": 52
+      }
+     },
+     "replacement": "OpenApiRouter::new()",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "MissedMutant"
+  },
+  {
+   "scenario": {
+    "Mutant": {
+     "name": "src/routes/orders.rs:22:5: replace find -> Result<Option<Order>, sqlx::Error> with Ok(None)",
+     "package": "my-service",
+     "file": "src/routes/orders.rs",
+     "function": {
+      "function_name": "find",
+      "return_type": "-> Result<Option<Order>, sqlx::Error>",
+      "span": {
+       "start": {
+        "line": 21,
+        "column": 1
+       },
+       "end": {
+        "line": 26,
+        "column": 2
+       }
+      }
+     },
+     "span": {
+      "start": {
+       "line": 22,
+       "column": 5
+      },
+      "end": {
+       "line": 25,
+       "column": 15
+      }
+     },
+     "replacement": "Ok(None)",
+     "genre": "FnValue"
+    }
+   },
+   "summary": "MissedMutant"
+  }
+ ],
+ "total_mutants": 29,
+ "missed": 3,
+ "caught": 6,
+ "timeout": 0,
+ "unviable": 20,
+ "success": 0,
+ "cargo_mutants_version": "27.1.0"
+}

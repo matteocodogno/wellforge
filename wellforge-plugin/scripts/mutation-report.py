@@ -4,8 +4,8 @@
   mutation-report.py REPORT [REPORT …] [--prefix DIR/]… [--changed-lines FILE]…
                      [--format text|json|github|markdown] [--min-score N] [--max-list N]
 
-REPORT is either the mutation-testing-elements JSON that Stryker writes (`reporters:
-["json"]`), or PIT's `mutations.xml` (JVM). PIT is read into the same records: its statuses
+REPORT is the mutation-testing-elements JSON that Stryker writes (`reporters: ["json"]`),
+PIT's `mutations.xml` (JVM), or cargo-mutants' `mutants.out/outcomes.json` (Rust). PIT is read into the same records: its statuses
 map onto Stryker's, and its class + source-file pair becomes `src/main/<kotlin|java>/<pkg>/<file>`.
 
 Kotlin: the compiler inserts `kotlin.jvm.internal.Intrinsics` null checks on lines that also
@@ -54,6 +54,10 @@ PIT_STATUS = {"KILLED": "Killed", "TIMED_OUT": "Timeout", "SURVIVED": "Survived"
               "RUN_ERROR": "RuntimeError", "NON_VIABLE": "CompileError",
               "NOT_STARTED": "Pending", "STARTED": "Pending"}
 KOTLIN_INTRINSICS = "kotlin/jvm/internal/Intrinsics"
+# cargo-mutants outcome → the Stryker name. "Unviable" is a mutant that does not compile —
+# excluded, as Stryker excludes CompileError. The unmutated "Baseline" scenario is skipped.
+CARGO_STATUS = {"CaughtMutant": "Killed", "MissedMutant": "Survived", "Timeout": "Timeout",
+                "Unviable": "CompileError"}
 UNDETECTED = {"Survived", "NoCoverage"}
 GITHUB_ANNOTATIONS = 10   # GitHub's own per-step cap on warning annotations
 
@@ -83,11 +87,33 @@ def load_pit(path):
     return {"schemaVersion": "pit", "files": files}
 
 
+def from_cargo_mutants(doc):
+    """cargo-mutants' outcomes.json → the mutation-testing-elements shape. It has no
+    "no coverage" notion: an undetected mutant is Survived (MissedMutant)."""
+    files = {}
+    for o in doc.get("outcomes") or []:
+        scen = o.get("scenario")
+        if not isinstance(scen, dict) or "Mutant" not in scen:
+            continue                                   # the "Baseline" run, not a mutant
+        m = scen["Mutant"]
+        line = ((m.get("span") or {}).get("start") or {}).get("line", 0)
+        col = ((m.get("span") or {}).get("start") or {}).get("column", 0)
+        fn = ((m.get("function") or {}).get("function_name")) or ""
+        files.setdefault(m.get("file", "?"), {"language": "rust", "mutants": []})["mutants"].append({
+            "mutatorName": m.get("genre", "?"),
+            "replacement": (f"{fn}: " if fn else "") + (m.get("replacement") or ""),
+            "status": CARGO_STATUS.get(o.get("summary", ""), "Pending"),
+            "location": {"start": {"line": line, "column": col}}})
+    return {"schemaVersion": "cargo-mutants", "files": files}
+
+
 def load(path):
     if path.endswith(".xml"):
         return load_pit(path)
     with open(path, encoding="utf-8") as f:
         doc = json.load(f)
+    if isinstance(doc, dict) and "outcomes" in doc and "files" not in doc:
+        return from_cargo_mutants(doc)
     if not isinstance(doc, dict) or not isinstance(doc.get("files"), dict):
         raise ValueError(f"{path}: not a mutation-testing report (no `files` object)")
     return doc

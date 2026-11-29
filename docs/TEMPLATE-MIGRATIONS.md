@@ -35,6 +35,8 @@ a Docker-free test lane plus a Testcontainers one). `spring-kotlin-react`, `hono
   missing workflow.
 - No `Cargo.lock` is rendered: `mise run install` writes it on first install and the project
   commits it — the gate requires it (`--locked`).
+- Its `quality.yml` also calls `quality-mutation.yml` (cargo-mutants) as `service-mutation`:
+  at `rigor: production` the lines a PR adds or modifies must score the central threshold.
 
 ---
 

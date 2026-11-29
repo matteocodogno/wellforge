@@ -761,6 +761,73 @@ jobs:
           echo "$out"
           printf '%s' "$out" | grep -q "nothing to mutate" || { echo "::error::a test-only change should mutate nothing"; exit 1; }
 
+  # The same proof for Rust: cargo-mutants on a rust-axum scaffold, through the gate's own
+  # script. The scaffold is the repository root (working-directory "."), the path a backend/
+  # package never exercises. Asserted: a full run scores the scaffold, a new untested function
+  # is the only thing a diff run mutates and its changed lines are recorded, a test-only change
+  # mutates nothing, and Cargo.toml / Cargo.lock are untouched.
+  mutation-selftest-rust:
+    name: mutation gate runs on a scaffold (rust-axum, cargo-mutants)
+    runs-on: ubuntu-latest
+    env:
+      CI: "true"
+      CARGO_MUTANTS_VERSION: 27.1.0   # keep equal to quality-mutation.yml's pin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+      - name: Scaffold rust-axum (this branch)
+        run: |
+          set -euo pipefail
+          uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/rs \
+            --data preset=rust-axum --data gates_ref=gates-v17
+          cd /tmp/rs
+          mise trust --all
+          mise install
+          mise run install
+          git init -q -b main
+          git add -A
+          git -c user.email=ci@example.invalid -c user.name=ci commit -q -m "chore: scaffold"
+      - name: Full run — the scaffold is scored, manifests untouched
+        working-directory: /tmp/rs
+        run: |
+          set -euo pipefail
+          before=$(sha256sum Cargo.toml Cargo.lock)
+          mise exec -- "$GITHUB_WORKSPACE/wellforge-plugin/scripts/run-mutation.sh" .
+          [ "$(sha256sum Cargo.toml Cargo.lock)" = "$before" ] || { echo "::error::Cargo.toml/Cargo.lock changed"; exit 1; }
+          python3 "$GITHUB_WORKSPACE/wellforge-plugin/scripts/mutation-report.py" \
+            reports/mutation/mutants.out/outcomes.json --json > /tmp/rs-summary.json
+          python3 - <<'PY'
+          import json
+          s = json.load(open("/tmp/rs-summary.json"))["summary"]
+          print(s["mutants"], "mutants,", s["detected"], "caught,", s["excluded"], "unviable")
+          assert s["mutants"] > 0 and s["detected"] > 0, "cargo-mutants scored nothing"
+          PY
+          rm -rf reports
+      - name: Diff mode — only the new function; a test-only change mutates nothing
+        working-directory: /tmp/rs
+        run: |
+          set -euo pipefail
+          run() { mise exec -- "$GITHUB_WORKSPACE/wellforge-plugin/scripts/run-mutation.sh" "$@"; }
+          printf '%s\n' '' 'pub fn free_shipping(total_cents: i64) -> bool {' '    total_cents >= 50_00' '}' >> src/lib.rs
+          git -c user.email=ci@example.invalid -c user.name=ci commit -qam "feat: free shipping"
+          run . --diff-base HEAD~1
+          files=$(python3 "$GITHUB_WORKSPACE/wellforge-plugin/scripts/mutation-report.py" \
+                  reports/mutation/mutants.out/outcomes.json --json \
+                  | python3 -c 'import json,sys;print(sorted(json.load(sys.stdin)["summary"]["files"]))')
+          echo "mutated: $files"
+          [ "$files" = "['src/lib.rs']" ] || { echo "::error::diff mode mutated $files, expected only src/lib.rs"; exit 1; }
+          cl=$(python3 -c 'import json;print(sorted(json.load(open("reports/mutation/changed-lines.json"))))')
+          [ "$cl" = "['src/lib.rs']" ] || { echo "::error::changed-lines.json covers $cl"; exit 1; }
+          rm -rf reports
+          echo "// note" >> tests/health.rs
+          git -c user.email=ci@example.invalid -c user.name=ci commit -qam "test: note"
+          out=$(run . --diff-base HEAD~1)
+          echo "$out"
+          printf '%s' "$out" | grep -q "nothing to mutate" || { echo "::error::a test-only change should mutate nothing"; exit 1; }
+
   # Service-container self-test. The gates start a project's OWN compose file so integration
   # tests get a real database (a pilot project hit this: shared node gate, no Postgres, red
   # CI). What can rot here is the generated compose file itself — a missing/broken healthcheck
@@ -1276,6 +1343,7 @@ jobs:
       - linear
       - mutation-selftest
       - mutation-selftest-jvm
+      - mutation-selftest-rust
       - plugin-evals
       - rendered-gates
       - routing

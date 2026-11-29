@@ -38,7 +38,8 @@ between "nothing to do" and "nobody wrote it down".
   backend only) next to the other application presets, and the template-extraction gap check
   knows it. A new `rust-axum` skill carries the preset's conventions for `backend-dev`;
   `hono-ts-backend` and `springboot-scaffold` hand a `Cargo.toml` repository over to it.
-  Nothing changes in an existing project.
+  QE's mutation pass covers Cargo packages too (cargo-mutants, fetched for the run by mise;
+  `mutation-report.py` reads its `outcomes.json`). Nothing changes in an existing project.
 
 ## 2.68.0 — mutation reports
 

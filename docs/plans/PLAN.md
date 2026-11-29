@@ -978,8 +978,24 @@ agents, (3) mutation testing (cargo-mutants).
   - Wired: `hono-ts-backend` and `springboot-scaffold` detect `Cargo.toml` and hand over;
     `backend-dev` names it; the Copilot adapter applies it to `**/*.rs,**/Cargo.toml`; the
     template contract lists it as the source of truth for the preset's conventions.
-- ☐ Step 3 — mutation testing with cargo-mutants (run-mutation.sh, mutation-report.py, the
-  gate, QE).
+- ☑ **Step 3 — mutation testing with cargo-mutants 27.1.0.** Measured first: it mutates whole
+  functions and builds each mutant, so fewer mutants and many *unviable* (excluded from the
+  score — 12 of 19 on the scaffold); `--in-diff` limits a run to touched functions (22 s for
+  a one-line change); it does not remove method calls (`.to_lowercase()` produced nothing).
+  No prebuilt binary for Apple Silicon — mise's `cargo:` backend builds it there, the
+  `github:` one fetches it on Linux x86_64 (CI). No project change: no install, no manifest
+  to restore. `run-mutation.sh` maps exit 4 (baseline red) to a broken run, writes
+  `changed-lines.json` in diff mode; `mutation-report.py` reads `outcomes.json` (Baseline
+  skipped). The rust-axum `quality.yml` calls it as `service-mutation`.
+  - Measured on a fresh scaffold: full run ~60 s, 85.7% (one survivor, `telemetry::init`);
+    a new untested `free_shipping` scores 0% on its changed lines (3 survivors); a test-only
+    change mutates nothing. `mutation-selftest-rust` in ci.yml replays it.
+  - **Found by running it**: on macOS `$PWD` can go through `/var → /private/var` while git
+    reports the resolved path, and the relative path to the package climbed out of the
+    repository — diff mode failed with "git diff failed" for a package at the repo root.
+    `run-mutation.sh` now resolves both sides; it affected every stack, unseen because the
+    earlier runs lived under `/Users`.
+  - 67 report cases (cargo-mutants fixture from the prototype, scrubbed of local paths).
 
 ## Phase 44 — Mutation testing: a test suite that catches, not one that covers (added 2026-11-29)
 

@@ -1,5 +1,6 @@
-# Reusable ADVISORY gate — mutation testing: Stryker for a Vitest package (package.json), PIT
-# for a Maven one (pom.xml, Kotlin or Java). The package's own files decide which.
+# Reusable gate — mutation testing: Stryker for a Vitest package (package.json), PIT for a
+# Maven one (pom.xml, Kotlin or Java), cargo-mutants for a Cargo one (Cargo.toml, Rust). The
+# package's own files decide which.
 #
 # Coverage says a line RAN under a test. Mutation testing changes the line — a `===` into
 # `!==`, a string into "", a branch into `true` — and asks whether any test noticed. A
@@ -82,6 +83,7 @@ env:
   STRYKER_VERSION: 10.1.1
   PIT_VERSION: 1.30.2
   PIT_JUNIT5_VERSION: 1.2.3
+  CARGO_MUTANTS_VERSION: 27.1.0
 
 jobs:
   mutation:
@@ -122,7 +124,8 @@ jobs:
         run: |
           if [ -f package.json ]; then echo "kind=node" >> "$GITHUB_OUTPUT"
           elif [ -f pom.xml ]; then echo "kind=jvm" >> "$GITHUB_OUTPUT"
-          else echo "::error::${{ inputs.working-directory }} has neither package.json nor pom.xml"; exit 1
+          elif [ -f Cargo.toml ]; then echo "kind=rust" >> "$GITHUB_OUTPUT"
+          else echo "::error::${{ inputs.working-directory }} has no package.json, pom.xml or Cargo.toml"; exit 1
           fi
 
       - name: Require lockfile (reproducible builds)
@@ -182,7 +185,8 @@ jobs:
           set -euo pipefail
           dir="$WD/reports/mutation"
           report="$dir/mutation.json"
-          [ -f "$report" ] || report="$dir/mutations.xml"   # PIT
+          [ -f "$report" ] || report="$dir/mutations.xml"                  # PIT
+          [ -f "$report" ] || report="$dir/mutants.out/outcomes.json"      # cargo-mutants
           if [ ! -f "$report" ]; then
             echo "## Mutation testing" >> "$GITHUB_STEP_SUMMARY"
             echo "No changed source files in \`$WD\` — nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
@@ -227,9 +231,12 @@ jobs:
         run: echo "name=mutation-$(printf '%s' "$WD" | tr -c 'A-Za-z0-9._-' '-')" >> "$GITHUB_OUTPUT"
 
       - name: Upload the report
-        if: success() && hashFiles(format('{0}/reports/mutation/mutation*', inputs.working-directory)) != ''
+        if: success() && hashFiles(format('{0}/reports/mutation/**', inputs.working-directory)) != ''
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.art.outputs.name }}
-          path: ${{ inputs.working-directory }}/reports/mutation/mutation*
+          path: |
+            ${{ inputs.working-directory }}/reports/mutation/mutation*
+            ${{ inputs.working-directory }}/reports/mutation/mutants.out/outcomes.json
+            ${{ inputs.working-directory }}/reports/mutation/changed-lines.json
           retention-days: 14

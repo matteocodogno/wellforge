@@ -276,14 +276,14 @@ scaffold-only (no template ancestry to re-apply).
 Objective, central, enforceable. CI is the enforcement point; thresholds live in the
 reusable workflows' `env` blocks and change **only via PR** to this repo:
 
-| Check | Node (`quality-node.yml`) | JVM (`quality-jvm.yml`) |
-|---|---|---|
-| Lint | `pnpm run lint`, zero warnings | ktlint |
-| Types | `pnpm run typecheck` | Kotlin compiler |
-| Coverage | Vitest lines ≥ 80% / branches ≥ 70% (CLI-enforced — project config can't weaken it) | JaCoCo lines ≥ 80% (branches reported) |
-| Dependency audit | `pnpm audit --audit-level high` + lockfile required | osv-scanner |
-| SAST | semgrep: WellForge rules + p/typescript | semgrep: WellForge rules + p/kotlin |
-| Mutation (`quality-mutation.yml`) | Stryker on the PR's changed files; ≥ 60% on changed lines at `production` | PIT on the PR's changed classes; same threshold, Kotlin null checks excluded |
+| Check | Node (`quality-node.yml`) | JVM (`quality-jvm.yml`) | Rust (`quality-rust.yml`) |
+|---|---|---|---|
+| Lint | `pnpm run lint`, zero warnings | ktlint | rustfmt `--check` + clippy, warnings are errors |
+| Types | `pnpm run typecheck` | Kotlin compiler | the compiler (clippy + tests) |
+| Coverage | Vitest lines ≥ 80% / branches ≥ 70% (CLI-enforced — project config can't weaken it) | JaCoCo lines ≥ 80% (branches reported) | cargo-llvm-cov lines ≥ 80% (`main.rs` excluded) |
+| Dependency audit | `pnpm audit --audit-level high` + lockfile required | osv-scanner | cargo-deny advisories (RustSec) + `Cargo.lock` required |
+| SAST | semgrep: WellForge rules + p/typescript | semgrep: WellForge rules + p/kotlin | semgrep: WellForge rules + p/rust (a small ruleset; clippy carries more) |
+| Mutation (`quality-mutation.yml`) | Stryker on the PR's changed files; ≥ 60% on changed lines at `production` | PIT on the PR's changed classes; same threshold, Kotlin null checks excluded | cargo-mutants on the PR's changed functions; same threshold, mutants that do not compile excluded |
 
 - **Conventional Commits gate** — generated `quality.yml` also calls `commit-lint.yml`,
   which validates every PR commit against `type(scope)!: description`. CI is the
@@ -313,7 +313,7 @@ reusable workflows' `env` blocks and change **only via PR** to this repo:
   cannot see (a fresh scaffold's backend, whose one test checks only the HTTP status: 11 of
   108 mutants caught). One annotation per file, every undetected mutant in the job summary.
   At `production` the score on the **lines the PR added or modified** must reach 60%
-  (provisional until the pilot calibrates it); `mvp` and full runs are advisory. Vitest packages run Stryker; Maven packages (Kotlin or Java) run PIT, with
+  (provisional until the pilot calibrates it); `mvp` and full runs are advisory. Vitest packages run Stryker; Maven packages (Kotlin or Java) run PIT; Cargo packages run cargo-mutants, with
   Kotlin's compiler-inserted null checks counted apart so they never read as missing tests.
   In-session, QE runs the same script on what a feature changed, writes the test that fails
   on each surviving mutant an AC covers, accepts the rest with a reason, and leaves

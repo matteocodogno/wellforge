@@ -38,7 +38,7 @@ fail their own gate); the skip is printed as a CI notice, never silent.
 | `/.github/workflows/linear-history.yml` | reusable linear-history gate (`workflow_call`) — no merge commits in the PR range |
 | `/.github/workflows/heartbeat-report.yml` | reusable heartbeat reporter (`workflow_call`) — dedup-issue manager (see below) |
 | `/.github/workflows/ui-slop.yml` | reusable **advisory** UI-slop gate (`workflow_call`, inputs: `working-directory`, `changed-only`) — see below |
-| `/.github/workflows/quality-mutation.yml` | reusable mutation-testing gate for a Vitest (Stryker) or Maven (PIT) package — threshold on changed lines at `production`, advisory otherwise (`workflow_call`, inputs: `working-directory`, `changed-only`, `rigor`, `mutation-score-baseline`, `env-file`) — see below |
+| `/.github/workflows/quality-mutation.yml` | reusable mutation-testing gate for a Vitest (Stryker), Maven (PIT) or Cargo (cargo-mutants) package — threshold on changed lines at `production`, advisory otherwise (`workflow_call`, inputs: `working-directory`, `changed-only`, `rigor`, `mutation-score-baseline`, `env-file`) — see below |
 
 ## UI slop gate (advisory)
 
@@ -86,9 +86,9 @@ one test checking only the HTTP status, catches **11 of 108**.
 
 | Path | What |
 |---|---|
-| `/.github/workflows/quality-mutation.yml` | the gate: one call per package (`backend`, `frontend`); `package.json` → Stryker, `pom.xml` → PIT |
-| `wellforge-plugin/scripts/run-mutation.sh` | Stryker `STRYKER_VERSION` (10.1.1) or PIT `PIT_VERSION` (1.30.2, + `pitest-junit5-plugin` 1.2.3), added to the package for the run only if the project lacks it (`package.json`/lockfile/`pom.xml` restored byte for byte); config generated, never committed. In the plugin, not here, because QE runs it in-session in projects that have no `gates/` |
-| `wellforge-plugin/scripts/mutation-report.py` | reads either report (Stryker JSON, PIT XML): score, covered score, the undetected mutants by file and line; Kotlin's compiler-inserted null checks counted apart |
+| `/.github/workflows/quality-mutation.yml` | the gate: one call per package (`backend`, `frontend`); `package.json` → Stryker, `pom.xml` → PIT, `Cargo.toml` → cargo-mutants |
+| `wellforge-plugin/scripts/run-mutation.sh` | Stryker `STRYKER_VERSION` (10.1.1), PIT `PIT_VERSION` (1.30.2, + `pitest-junit5-plugin` 1.2.3) or cargo-mutants `CARGO_MUTANTS_VERSION` (27.1.0, fetched by mise — no project change at all), added to the package for the run only if the project lacks it (`package.json`/lockfile/`pom.xml` restored byte for byte); config generated, never committed. In the plugin, not here, because QE runs it in-session in projects that have no `gates/` |
+| `wellforge-plugin/scripts/mutation-report.py` | reads any of the three reports (Stryker JSON, PIT XML, cargo-mutants `outcomes.json`): score, covered score, the undetected mutants by file and line; Kotlin's compiler-inserted null checks counted apart |
 
 - **Threshold: 60% on changed lines, at `production`** (`MUTATION_SCORE`, central, in the
   workflow's `env`). The score is taken over the mutants on the lines the change **added or
@@ -102,7 +102,7 @@ one test checking only the HTTP status, catches **11 of 108**.
   README or the quality-gates skill quote a different number than the workflow.
 - **Per-project ratchet:** `mutation-score-baseline` in the project's `quality.yml` (raise-only,
   reviewed like the coverage baseline) for a team that needs a lower floor while it catches up.
-- The job also fails when mutation testing could not run (no lockfile, Stryker/PIT would not
+- The job also fails when mutation testing could not run (no lockfile, Stryker/PIT/cargo-mutants would not
   start, a red suite, no report): a broken run is not a clean one.
 - **Only what changed.** On a PR, only the source files the PR changed are mutated (a full
   run multiplies the suite by the mutant count); `changed-only: false` for a full run, which
@@ -132,10 +132,20 @@ one test checking only the HTTP status, catches **11 of 108**.
   file, none named after it, plus the `<File>Kt` facade) to build PIT's `targetClasses`;
   every test in the root package runs against them. `*IT` (Docker) is excluded. PIT refuses
   a red suite, which is reported as a broken run. ~7 s on the scaffold.
+- **Rust (cargo-mutants), measured on the rust-axum scaffold.** It mutates whole functions
+  (a body replaced with a default value, a binary operator swapped) and builds each mutant,
+  so it produces fewer mutants than Stryker or PIT and many do not compile — those are
+  *unviable* and excluded from the score (12 of 19 on the scaffold). Its operator set is
+  narrower: it does not remove a method call such as `.to_lowercase()`. `--in-diff` limits a
+  run to the functions a change touched; `src/main.rs` is excluded, as for coverage. Full run
+  on the scaffold ~60 s, 85.7% (the one survivor, `telemetry::init`, is not behavior); a new
+  untested function scores 0% on its changed lines. Prebuilt for Linux x86_64 (CI); mise
+  builds it once on Apple Silicon.
 - **Wired into the presets** (`hono-react`: backend + frontend; `spring-kotlin-react`: backend
-  PIT + frontend Stryker; not `pulumi-gcp-ts`), next to `ui-slop` on the frontend — rendered
-  only when the project's `gates_ref` is `gates-v16` or later, so a project still pinned to
-  an older tag never calls a workflow its tag does not contain.
+  PIT + frontend Stryker; `rust-axum`: the service; not `pulumi-gcp-ts`), next to `ui-slop` on
+  a frontend — rendered only when the project's `gates_ref` carries the gate (`gates-v16`, or
+  `gates-v17` for `rust-axum`, which copier enforces), so a project never calls a workflow its
+  tag does not contain.
 
 ## Eval gate (LM-judge — opt-in)
 

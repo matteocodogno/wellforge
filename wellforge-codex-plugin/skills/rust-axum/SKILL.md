@@ -141,7 +141,10 @@ return `AppError::Validation` with a message a caller can act on.
   `#![cfg(feature = "integration")]`, start a Testcontainers database per test file, and run
   with `mise run test:integration`. `cargo test` must stay Docker-free: CI's gate runs it.
 - **Coverage** ≥ 80% lines (`mise run coverage`, as CI measures it; `main.rs` excluded).
-  Mutation testing tells you which of those lines the tests would not notice changing.
+  **Mutation testing** (cargo-mutants, CI's `service-mutation` job; QE runs the same
+  `run-mutation.sh`) tells you which of those lines the tests would not notice changing: at
+  `production` the functions a PR touches must score ≥ the gate's threshold on the changed
+  lines. A survivor like `replace free_shipping -> bool with true` is a missing assertion.
 
 ## Runtime
 
