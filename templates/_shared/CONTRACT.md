@@ -220,5 +220,5 @@ marketplace, not an invention of this contract.
   a `ci: none` answer must not leave an empty `.github/` directory.
 - Pinned versions (Spring Boot, Kotlin, Node, library versions) come from the stack
   skills (`springboot-scaffold`, `react-ts-vite`, `hono-ts-backend`, `rust-axum`,
-  `python-django`, `mise`, `pulumi-gcp-ts`)
+  `python-django`, `go-service`, `mise`, `pulumi-gcp-ts`)
   — the skills are the source of truth; templates mirror them.

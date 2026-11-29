@@ -187,6 +187,7 @@ something a guard once got wrong — add yours there rather than only widening a
 | `skills/grilling/` | the one-at-a-time interview — read first, parents before children, a recommendation per question, the decision ledger |
 | `skills/heartbeat/` | Scheduled-automation conventions — surface-never-ship, dedup, deterministic-vs-agentic, cost bound |
 | `skills/hono-ts-backend/` | Hono + TypeScript + Drizzle + Effect — best practices and scaffolding |
+| `skills/go-service/` | Go + net/http + pgx + sqlc + goose — the conventions of the `go-service` preset (routes, errors, database, testing, runtime) |
 | `skills/python-django/` | Django + Django Ninja + uv — the conventions of the `python-django` preset (routers, schemas, ORM, errors, testing, tooling) |
 | `skills/rust-axum/` | Rust + Axum + sqlx + utoipa — the conventions of the `rust-axum` preset (routing, errors, database, testing, runtime) |
 | `skills/kotlin-springboot/` | Spring Boot + Kotlin + jOOQ + Liquibase + Modulith |

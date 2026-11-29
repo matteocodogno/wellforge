@@ -18,7 +18,8 @@ Conventions for the `python-django` preset and any Django API built the same way
 Confirm the stack before writing a line:
 
 - **Brownfield:** `pyproject.toml` with Django + `manage.py` ⇒ this skill. `package.json` ⇒
-  `hono-ts-backend`; `pom.xml` ⇒ `springboot-scaffold`; `Cargo.toml` ⇒ `rust-axum`. A Django
+  `hono-ts-backend`; `pom.xml` ⇒ `springboot-scaffold`; `Cargo.toml` ⇒ `rust-axum`; `go.mod` ⇒
+  `go-service`. A Django
   project on Django REST Framework keeps DRF — do not mix in Ninja; apply the rest of this
   skill (ORM, errors, tests, tooling) as far as it fits.
 - **Greenfield:** `/wellforge:new` → preset `python-django`. It is an **API service without a

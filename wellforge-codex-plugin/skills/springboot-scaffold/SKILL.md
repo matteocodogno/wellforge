@@ -69,6 +69,7 @@ Read the pin; don't recall it.
 
 - Deciding **which** path applies (above).
 - The module conventions for adding a service by hand.
-- Keeping the JVM/TS/Rust/Python fork honest: `hono-ts-backend`, `rust-axum`, `python-django`
-  and `pulumi-gcp-ts` point here for anything JVM, and this skill points back at them for
-  anything that is not (`Cargo.toml` ⇒ `rust-axum`, Django ⇒ `python-django`).
+- Keeping the JVM/TS/Rust/Python/Go fork honest: `hono-ts-backend`, `rust-axum`,
+  `python-django`, `go-service` and `pulumi-gcp-ts` point here for anything JVM, and this skill
+  points back at them for anything that is not (`Cargo.toml` ⇒ `rust-axum`, Django ⇒
+  `python-django`, `go.mod` ⇒ `go-service`).

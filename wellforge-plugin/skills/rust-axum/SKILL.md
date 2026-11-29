@@ -18,7 +18,8 @@ Confirm the stack before writing a line:
 
 - **Brownfield:** `Cargo.toml` ⇒ Rust (this skill). `package.json` ⇒ `hono-ts-backend`;
   `pom.xml` / `build.gradle(.kts)` ⇒ `springboot-scaffold` / `kotlin-springboot`; Django
-  (`manage.py`) ⇒ `python-django`. Match the project; never put Axum into a non-Rust repo.
+  (`manage.py`) ⇒ `python-django`; `go.mod` ⇒ `go-service`. Match the project; never put Axum
+  into a non-Rust repo.
 - **Greenfield:** `/wellforge:new` → preset `rust-axum`. It is a **service without a frontend**;
   a UI is a second project. Never hand-roll the scaffold: the template carries the gates, the
   worktree isolation and the release wiring.

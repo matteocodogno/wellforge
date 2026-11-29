@@ -60,6 +60,7 @@ _SKILL_APPLY = {
     "hono-ts-backend":     "**/*.ts",
     "rust-axum":           "**/*.rs,**/Cargo.toml",
     "python-django":       "**/*.py,**/pyproject.toml",
+    "go-service":          "**/*.go,**/go.mod",
     "pulumi-gcp-ts":       "**/Pulumi*.yaml,**/index.ts,**/*.pulumi.ts",
     "mise":                "**/mise.toml,**/.mise.toml,**/mise.*.toml",
     "spec-driven":         "specs/**",

@@ -18,7 +18,12 @@ import (
 
 {%- if db == 'postgres' %}
 
-type fakeDB struct{ err error }
+// fakeDB embeds Store, so it satisfies the interface as it grows: a method a test does not
+// override panics (nil interface), which says exactly which stand-in is missing.
+type fakeDB struct {
+	Store
+	err error
+}
 
 func (f fakeDB) Ping(context.Context) (int32, error) { return 1, f.err }
 {%- endif %}
