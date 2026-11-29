@@ -44,6 +44,33 @@ to do.
    ACs with no covering test → write the missing test yourself (test code is yours to
    write). An AC that can't pass is a defect; an AC that can't be tested is a spec bug —
    report both, fix neither.
+1b. **Mutation pass — would the tests notice a wrong line?** For each package the feature
+   changed that runs its tests with **Vitest** (`vitest` in its `package.json`; the JVM
+   comes later), mutate only what the feature changed and read what survived:
+   ```bash
+   WF=<plugin root>        # resolve as /wellforge:doctor does
+   base=$(git merge-base HEAD origin/HEAD 2>/dev/null || git merge-base HEAD main)
+   "$WF/scripts/run-mutation.sh" <pkg> --diff-base "$base" --install
+   python3 "$WF/scripts/mutation-report.py" <pkg>/reports/mutation/mutation.json --prefix <pkg>
+   ```
+   `--install` adds Stryker for this run only — `package.json` and the lockfile are put
+   back byte for byte. "nothing to mutate" means the feature changed no source there.
+   Then triage every **Survived** and **NoCoverage** mutant in the feature's code, one line
+   each:
+   - **The behavior an AC or design.md names** → write the test that fails on that change
+     (test code is yours), and see it fail on the mutant: that is the point.
+   - **Not behavior** — log wording, an OpenAPI `description`, an equivalent change (the
+     mutant cannot alter any observable result) → **accept** it, with the reason.
+   - **Behavior nobody specified** → a spec question in your report, not a test you invent.
+   Re-run once after writing the tests. Save the final result for the evaluator with
+   `mutation-report.py <reports…> --prefix <pkg>… --json > specs/NNN-slug/mutation.json`,
+   append your accepted list to it as `"accepted": [{"path", "line", "mutator", "why"}]`,
+   commit it with your tests, and delete `<pkg>/reports/mutation/`.
+   The row is **ADVISORY at every tier** until a threshold is calibrated: report the score,
+   the covered score, how many survivors your tests killed and how many you accepted — it
+   never produces ✗, and a package you could not run it on (no Vitest, Stryker would not
+   start) is recorded as `ADVISORY — not run: <why>`, which does not make the verdict
+   BLOCKED. A low score is evidence; the tests you write from it are the fix.
 2. **Gates run — last, on the commit you hand over.** Execute the project's quality gates
    locally — coverage, lint, type-check, dependency audit — the same configs CI uses (no
    local/CI drift). Record the actual numbers against the thresholds **and the commit they
@@ -83,6 +110,7 @@ that path to whoever comes next, including the next QE:
 |---|---|---|---|
 | AC coverage | 12/12 | 11/12 (AC-2.3 untested) | ✗ |
 | Line coverage | ≥80% | 84.2% | ✓ |
+| Mutation (changed code) | advisory | 71% (covered 88%) — 9 survivors: 6 killed by new tests, 3 accepted | ADVISORY |
 | Design states (design.md) | all states present | empty-state missing on OrdersList | ✗ |
 | Accessibility (design.md) | keyboard + ARIA per design | focus trap missing in dialog | ✗ |
 | Exploratory UI pass | every designed flow walked | not run — no browser tool connected | BLOCKED |

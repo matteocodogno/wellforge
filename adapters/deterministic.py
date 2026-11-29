@@ -33,7 +33,8 @@ SCRIPTS = ("forge-state.py", "run-report.py", "security-triggers.py",
            "migrate-ids.py",  # imports forge-state.py from its own directory
            "otel-sink.py",
            "slop-check.py",  # the designer's audit and frontend-dev's re-check (ui-slop gate)
-           "mutation-report.py")  # surviving mutants → QE and the evaluator (mutation gate)
+           "mutation-report.py",  # surviving mutants → QE and the evaluator (mutation gate)
+           "run-mutation.sh")     # QE runs Stryker in-session with it
 
 # Plugin-root files the prompts cite as $WF/<name>.
 ROOT_FILES = ("PLUGIN-MIGRATIONS.md",)
@@ -87,7 +88,7 @@ def ship(plugin, out, root_rel):
                 continue
             dst = os.path.join(dst_dir, name)
             shutil.copyfile(src, dst)
-            if name.endswith(".py"):
+            if name.endswith((".py", ".sh")):
                 os.chmod(dst, 0o755)
             written.append(os.path.join(root_rel, kind, name))
 

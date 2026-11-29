@@ -177,6 +177,18 @@ finally:
 check("the materials carry the condition's words", "ui-diff present" in mat, True)
 check("...and slop-check's findings as evidence", "heavy-weight" in mat and "exclamation-copy" in mat, True)
 
+# mutation.json (QE's mutation pass) is judge material for test_quality, never a condition:
+# its presence must not switch any dimension on, and it must reach the judge.
+open(os.path.join(d, "mutation.json"), "w").write('{"summary": {"score": 42.0}, "undetected": []}')
+check("mutation.json is not a rubric condition", "mutation.json" in ev.gather_present(d), False)
+check("...but it is in the judge's materials", "===== mutation.json =====" in ev.gather(d, ""), True)
+check("test_quality says how to read it", "mutation.json" in str(by_key["test_quality"].get("note", "")), True)
+prompt = ev.judge_prompt(rubric, "MATERIALS")
+check("a dimension's note reaches the judge (it used to be dropped)",
+      "How to judge:" in prompt and "mutation.json" in prompt, True)
+check("...and the trajectory note too", "run traces" in prompt, True)
+os.remove(os.path.join(d, "mutation.json"))
+
 # ── 7. end to end, because the exit code is what CI reads ───────────────────────
 jr = os.path.join(d, "judge.json")
 json.dump({"scores": scores(default=9)}, open(jr, "w"))

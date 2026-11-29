@@ -34,10 +34,19 @@ between "nothing to do" and "nobody wrote it down".
 
 ## 2.68.0 — mutation reports
 
-- **Projects: nothing to do.** The plugin ships `scripts/mutation-report.py` (and the
-  adapters' deterministic layer does), the reader behind the new advisory
-  `quality-mutation.yml` gate. It reads a report; it writes nothing. The gate itself is not
-  called by a generated `quality.yml` yet — that needs a `gates-v*` tag that contains it.
+- **Projects: nothing to do.** The plugin ships `scripts/mutation-report.py` and
+  `scripts/run-mutation.sh` (so do the adapters' deterministic layers), the pair behind the
+  new advisory `quality-mutation.yml` gate. The gate is not called by a generated
+  `quality.yml` yet — that needs a `gates-v*` tag that contains it.
+- **QE runs a mutation pass** on what a feature changed (Vitest packages): it writes tests
+  from the surviving mutants and commits `specs/NNN-slug/mutation.json`, a new optional
+  file in the spec dir. Stryker is added for that run only — `package.json` and the lockfile
+  are restored — so no project dependency changes. Its row in `qe-report.md` is advisory at
+  every tier and never makes a verdict FAIL or BLOCKED.
+- The eval rubric is now **`default-v4`**: `test_quality` reads `mutation.json` as its
+  measured evidence, and every dimension's `note` now reaches the CI judge (it was in the
+  rubric and never sent). Earlier `eval-report.md` files keep the version they were scored
+  against.
 
 ## 2.67.0 — an advisory UI-slop check, and a redesign pipeline that uses it
 

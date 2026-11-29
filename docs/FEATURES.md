@@ -310,6 +310,9 @@ reusable workflows' `env` blocks and change **only via PR** to this repo:
   HTTP status: 11 of 108 mutants caught). One annotation per file, every undetected mutant in the job
   summary. Green whatever the score until a threshold is calibrated; red only when it could
   not run. TypeScript/Vitest packages today; the JVM preset (PIT) comes after measuring it.
+  In-session, QE runs the same script on what a feature changed, writes the test that fails
+  on each surviving mutant an AC covers, accepts the rest with a reason, and leaves
+  `specs/NNN-slug/mutation.json` for the evaluator's `test_quality` score.
 - **UI slop check (advisory)** — `ui-slop.yml` scans the UI files a PR changes for the
   tells of a generated interface: off-grid spacing (`mt-[13px]`), hue gradients, glows,
   gradient text, emoji icons, hype copy, 800–900 weights, tracked uppercase labels, idle
@@ -332,8 +335,9 @@ per-dimension floors, pass ≥ 80) and writes a verdict to `specs/NNN/eval-repor
 fails regardless of the total (floor rule). Also available as an opt-in CI gate
 (`quality-eval.yml@gates-v2`, needs `ANTHROPIC_API_KEY`) — note that pinned tag still carries
 the `default-v1` rubric (pre-`design_fidelity`); bump the `gates-ref` to pick up the current
-rubric. The in-session evaluator always reads the repo's current rubric (`default-v3`: adds a
-conditional `ui_craft` dimension, scored from `slop-check` whenever the feature's diff touches UI files). The rubric is central and
+rubric. The in-session evaluator always reads the repo's current rubric (`default-v4`: a
+conditional `ui_craft` dimension, scored from `slop-check` whenever the feature's diff touches UI
+files, and QE's mutation report as the measured evidence for `test_quality`). The rubric is central and
 PR-governed like every threshold; per-feature `eval.md` may raise floors, never lower.
 
 **Model routing (economics).** Agents don't all run the frontier model. A central

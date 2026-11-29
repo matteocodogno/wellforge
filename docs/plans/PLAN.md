@@ -934,8 +934,21 @@ it by hand ("mutation-checked" throughout this file) — generated projects did 
   PR that adds an untested file into a FAILED run ("No tests were executed") → off, so the
   file reads as no coverage. `mutation-selftest` in `ci.yml` runs the gate's own script on a
   scaffold, full and diff, both packages. 35 report cases against a real Stryker report.
-- ☐ Step 2 — undetected mutants as input: QE writes the missing tests from them; the
-  evaluator cites them for `test_quality` instead of inferring it.
+- ☑ **Step 2 — undetected mutants as input.** QE's new step 1b runs `run-mutation.sh` on
+  what the feature changed, triages every survivor (an AC's behavior → write the test that
+  fails on it; not behavior → accept with the reason; unspecified → spec question), re-runs
+  once, and commits `specs/NNN-slug/mutation.json`. Advisory at every tier: never ✗, and a
+  package it cannot run on does not make the verdict BLOCKED. The rubric (`default-v4`)
+  makes the file `test_quality`'s measured evidence; the evaluator checks each accepted
+  reason against the code. `run-eval.py` passes it to the CI judge — and now sends each
+  dimension's `note`, which had been in the rubric and never reached the judge.
+  - `run-mutation.sh` moved from `gates/scripts/` to `wellforge-plugin/scripts/`: QE runs it
+    in projects with no `gates/`. A Stryker install it makes is temporary — `package.json`
+    and the lockfile restored byte for byte (same md5 before and after, measured).
+  - Measured end to end on a scaffold, the way QE would: a feature with one test asserting
+    only `typeof … === 'number'` (100% line coverage) caught 1 of 6 mutants; three tests
+    written from the survivors (the boundary at 100, 99, the exact amount) caught 6 of 6.
+  - Not measured: an actual QE agent run doing this; no prompt eval covers step 1b yet.
 - ☐ Step 3 — the JVM preset (PIT), after measuring Kotlin's compiler-generated mutants.
 - ☐ Step 4 — a threshold at `production`, calibrated on the Phase 7 pilot; a raise-only
   baseline for adopted projects. Wire the gate into the generated `quality.yml` once a

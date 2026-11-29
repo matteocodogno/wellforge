@@ -41,6 +41,7 @@ specs/
 │   ├── decisions.md # what the implementing agents decided for you (main loop appends)
 │   ├── eval.md      # optional — per-feature rubric overrides (add dims / raise floors only)
 │   ├── qe-report.md    # the latest QE verdict table (written by the quality-engineer)
+│   ├── mutation.json   # optional — QE's mutation pass: undetected mutants + what it accepted (evaluator evidence)
 │   └── eval-report.md  # LM-judge scored verdict (written by $wf-eval)
 ├── 20261109-csv-export/
 │   └── spec.md

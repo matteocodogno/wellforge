@@ -6,7 +6,7 @@
 # Changing it is like changing a gate threshold: PR to gates/ only (the discretion point).
 # Per-feature overrides live in specs/NNN-slug/eval.md and may only ADD dimensions or
 # RAISE floors, never lower them.
-version: default-v3     # v2: conditional design_fidelity (UI features); v3: conditional ui_craft (UI diffs)
+version: default-v4     # v2: design_fidelity (UI); v3: ui_craft (UI diffs); v4: mutation evidence for test_quality
 
 # Pass = weighted total >= pass_score AND every (applicable) dimension >= its floor.
 # (A single dimension under its floor fails the eval, mirroring QE's "single ✗ = FAIL".)
@@ -52,6 +52,15 @@ dimensions:
       3: Tests pass but are shallow — happy-path only, or assert little.
       2: Tautological/vacuous tests, or coverage gamed to hit the number.
       1: Tests absent where the plan required them, or don't exercise the feature.
+    note: >
+      Evidence first, reading second. When specs/NNN-slug/mutation.json exists (QE's mutation
+      pass), it is the measured half of this dimension: a Survived or NoCoverage mutant on
+      behavior an AC names, and not in QE's `accepted` list, is a regression these tests
+      would not catch — score 3 or below for it, whatever the coverage. Accepted mutants
+      count only when the stated reason holds (log text, a description, an equivalent
+      change). A high covered score with every survivor triaged supports 4–5. No
+      mutation.json (non-Vitest code, or QE could not run it) → judge from reading the tests,
+      and say the score has no mutation evidence behind it.
 
   - key: code_quality
     title: Code quality & conventions

@@ -566,7 +566,7 @@ jobs:
           mise run backend:test
           mise run backend:build
 
-  # Mutation-gate self-test: run the gate's OWN script (gates/scripts/run-mutation.sh) on a
+  # Mutation-gate self-test: run the gate's OWN script (wellforge-plugin/scripts/run-mutation.sh) on a
   # fresh hono-react scaffold, both packages, full and diff mode, the way
   # quality-mutation.yml runs it. What can rot here is invisible from this repo's tests:
   # a Stryker release that no longer loads under pnpm's isolated node_modules ("no
@@ -602,7 +602,7 @@ jobs:
         run: |
           set -euo pipefail
           for pkg in backend frontend; do
-            mise exec -- "$GITHUB_WORKSPACE/gates/scripts/run-mutation.sh" "$pkg"
+            mise exec -- "$GITHUB_WORKSPACE/wellforge-plugin/scripts/run-mutation.sh" "$pkg"
             out=$(python3 "$GITHUB_WORKSPACE/wellforge-plugin/scripts/mutation-report.py" \
                   "$pkg/reports/mutation/mutation.json" --prefix "$pkg" --json)
             n=$(printf '%s' "$out" | python3 -c 'import json,sys;print(json.load(sys.stdin)["summary"]["mutants"])')
@@ -615,7 +615,7 @@ jobs:
         working-directory: /tmp/mut
         run: |
           set -euo pipefail
-          run() { mise exec -- "$GITHUB_WORKSPACE/gates/scripts/run-mutation.sh" "$@"; }
+          run() { mise exec -- "$GITHUB_WORKSPACE/wellforge-plugin/scripts/run-mutation.sh" "$@"; }
           echo "export const twice = (n: number) => n * 2" > backend/src/lib/twice.ts
           git add -A && git -c user.email=ci@example.invalid -c user.name=ci commit -q -m "feat: twice"
           run backend --diff-base HEAD~1
@@ -860,7 +860,7 @@ jobs:
           # A genuine warning still fails this step, and that is the line that matters.
           shellcheck -s bash --severity=warning -f gcc \
             scripts/wellforge scripts/*.sh scripts/tests/*.sh \
-            gates/hooks/* gates/scripts/*.sh \
+            gates/hooks/* wellforge-plugin/scripts/*.sh \
             wellforge-plugin/hooks/scripts/*.sh \
             wellforge-plugin/hooks/scripts/tests/*.sh \
             adapters/*/hooks/*.sh \

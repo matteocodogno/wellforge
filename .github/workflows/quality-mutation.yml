@@ -78,7 +78,7 @@ jobs:
           set -euo pipefail
           ref="${{ inputs.gates-ref || github.job_workflow_sha }}"
           missing=0
-          for f in gates/scripts/run-mutation.sh wellforge-plugin/scripts/mutation-report.py; do
+          for f in wellforge-plugin/scripts/run-mutation.sh wellforge-plugin/scripts/mutation-report.py; do
             [ -f ".wellforge-gates/$f" ] || { echo "::error::gate file missing at ref ${ref}: $f"; missing=1; }
           done
           if [ "$missing" = "1" ]; then
@@ -132,7 +132,7 @@ jobs:
             echo "::notice::mutating the whole of ${WD} (no diff base)"
           fi
           # Exit 2 from the script is a run that could not happen — that fails the job.
-          "$GITHUB_WORKSPACE/.wellforge-gates/gates/scripts/run-mutation.sh" "${args[@]}"
+          "$GITHUB_WORKSPACE/.wellforge-gates/wellforge-plugin/scripts/run-mutation.sh" "${args[@]}"
 
       - name: Report (advisory)
         if: success()

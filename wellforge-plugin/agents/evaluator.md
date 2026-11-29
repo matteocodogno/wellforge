@@ -69,6 +69,12 @@ that pass basic tests. You judge — you never edit code, tests, or specs.
      `design_fidelity`, judge the design→implementation chain: is `design.md` complete
      (flows, every loading/empty/error state, an a11y plan, component reuse mapped to the
      project's library) AND does the implementation realise it.
+   - **`test_quality` — read `specs/NNN-slug/mutation.json` first** when it exists (QE's
+     mutation pass; the rubric's `note` on this dimension says how): survivors on behavior
+     an AC names that QE neither killed nor accepted with a sound reason are regressions the
+     tests would not catch, cited as `file:line` + mutator. Check each `accepted` reason
+     against the code — "equivalent" is a claim, not a pass. No mutation.json for a feature
+     whose tests run on Vitest is itself worth a line: say the score rests on reading alone.
    - **`ui_craft`** applies when the feature's diff touches UI files — decided by the diff,
      not by design.md (an `mvp` feature has no designer and still ships UI). Run
      `<plugin root>/scripts/slop-check.py --diff-base <merge base> --json` (pyyaml needed;
@@ -101,7 +107,7 @@ Write `specs/NNN-slug/eval-report.md`:
 ---
 spec: NNN
 evaluated: <date>
-rubric: default-v3            # the rubric's own version; or "eval.md (default-v3 + overrides)"
+rubric: default-v4            # the rubric's own version; or "eval.md (default-v4 + overrides)"
 score: <0–100>
 verdict: PASS | FAIL
 ---

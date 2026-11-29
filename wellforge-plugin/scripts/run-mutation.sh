@@ -5,14 +5,16 @@
 #
 #   run-mutation.sh <package-dir> [--diff-base REF] [--mutate GLOB]... [--out FILE]
 #
-# Called by .github/workflows/quality-mutation.yml and by ci.yml's self-test on a scaffold,
-# so the gate and its proof run the same steps.
+# Called by .github/workflows/quality-mutation.yml, by ci.yml's self-test on a scaffold, and
+# by the quality-engineer in-session — so the gate, its proof and QE run the same steps. It
+# lives in the plugin, not in gates/, because a generated project has no gates/ on disk.
 #
 # - Stryker is pinned centrally (STRYKER_VERSION) and installed into the package at run
 #   time when the project does not already have it — the gate works on a project that never
-#   heard of Stryker, without a template change. Because that rewrites package.json and the
-#   lockfile, it is refused outside CI unless --install is passed: a local run must not
-#   leave a dirty tree behind.
+#   heard of Stryker, without a template change. Outside CI that needs --install, and an
+#   install made by this script is TEMPORARY: package.json and the lockfile are put back
+#   byte for byte when the run ends (node_modules keeps the packages; it is gitignored and
+#   the next `pnpm install` prunes them). A run must not leave a dirty tree behind.
 # - No committed Stryker config is needed: one is generated in a temp dir. A project that
 #   has its own stryker.config.* keeps it — the gate then only narrows `mutate`.
 # - pnpm's isolated node_modules hides @stryker-mutator/vitest-runner from core's plugin
@@ -26,7 +28,7 @@
 set -euo pipefail
 
 STRYKER_VERSION="${STRYKER_VERSION:-10.1.1}"
-PKG="" BASE="" OUT="reports/mutation/mutation.json" INSTALL=0
+PKG="" BASE="" OUT="reports/mutation/mutation.json" INSTALL=0 manifests=""
 MUTATE=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -76,21 +78,34 @@ if [ -n "$BASE" ]; then
   MUTATE=("${files[@]}")
 fi
 
+cfgdir=""
+# Set BEFORE anything is installed: a failed `pnpm add` must still put the manifests back.
+restore() {
+  rm -rf "${cfgdir:-}" .stryker-tmp
+  if [ -n "${manifests:-}" ]; then
+    cp "$manifests/package.json" package.json
+    if [ -f "$manifests/pnpm-lock.yaml" ]; then cp "$manifests/pnpm-lock.yaml" pnpm-lock.yaml; else rm -f pnpm-lock.yaml; fi
+    rm -rf "$manifests"
+  fi
+}
+trap restore EXIT
+
 if [ ! -d node_modules/@stryker-mutator/core ] || [ ! -d node_modules/@stryker-mutator/vitest-runner ]; then
   if [ "${CI:-}" != "true" ] && [ "$INSTALL" != 1 ]; then
     echo "run-mutation: Stryker is not installed in $PKG. Add it once:" >&2
     echo "  pnpm add -D @stryker-mutator/core@${STRYKER_VERSION} @stryker-mutator/vitest-runner@${STRYKER_VERSION}" >&2
-    echo "or pass --install to add it now (rewrites package.json and the lockfile)." >&2
+    echo "or pass --install to add it for this run only (package.json and the lockfile are restored)." >&2
     exit 2
   fi
+  # Snapshot the manifests first; the EXIT trap above restores them.
+  manifests=$(mktemp -d)
+  cp package.json "$manifests/package.json"
+  [ -f pnpm-lock.yaml ] && cp pnpm-lock.yaml "$manifests/pnpm-lock.yaml"
   pnpm add -D "@stryker-mutator/core@${STRYKER_VERSION}" "@stryker-mutator/vitest-runner@${STRYKER_VERSION}" >/dev/null \
     || { echo "run-mutation: installing Stryker ${STRYKER_VERSION} failed" >&2; exit 2; }
 fi
 
 cfgdir=$(mktemp -d)
-# Stryker's cleanTempDir leaves empty sandbox dirs behind when a worker is killed; the
-# package must look the same after a run as before it, apart from the report.
-trap 'rm -rf "$cfgdir" .stryker-tmp' EXIT
 python3 - "$cfgdir/stryker.config.json" "$OUT" "${MUTATE[@]}" <<'PY'
 import glob, json, os, sys
 out, report, mutate = sys.argv[1], sys.argv[2], sys.argv[3:]

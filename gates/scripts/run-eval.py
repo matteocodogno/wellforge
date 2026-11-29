@@ -113,6 +113,9 @@ def gate(rubric, by_key, scores, present=None):
 
 
 ARTIFACTS = ("spec.md", "plan.md", "tasks.md", "design.md")
+# Evidence files QE leaves in the spec dir. Judge material, never a condition: no dimension's
+# applicability depends on them (a feature with no mutation.json still has test_quality).
+EVIDENCE = ("mutation.json",)
 
 # `ui-diff` is the one condition that is not a file: the feature's diff touches UI files.
 # The scanner and its extension list live in the plugin (one catalogue for the in-session
@@ -163,7 +166,7 @@ def slop_evidence(base, repo="."):
 
 def gather(spec_dir, base):
     parts = []
-    for name in ARTIFACTS:
+    for name in ARTIFACTS + EVIDENCE:
         p = os.path.join(spec_dir, name)
         if os.path.exists(p):
             parts.append(f"===== {name} =====\n{open(p).read()}")
@@ -186,20 +189,19 @@ def gather(spec_dir, base):
     return "\n\n".join(parts)
 
 
-def judge_via_api(rubric, materials, model):
-    try:
-        import anthropic
-    except ImportError:
-        sys.exit("run-eval.py needs the anthropic SDK for live judging (uv run --with anthropic)")
-    client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
+def judge_prompt(rubric, materials):
+    """The judge's whole instruction — pure, so a test can see what the judge is told."""
     dims = "\n".join(
         f"- {d['key']} (1–{rubric['scale']}, floor {d['floor']}): {d['title']}. "
         + (f"[CONDITIONAL — score ONLY if {d['applies_when']} appears in the materials; "
            "otherwise OMIT this key entirely] " if d.get("applies_when") else "")
         + f"Anchors: {d['anchors']}"
+        # The note carries HOW to read the evidence for a dimension (trajectory's run traces,
+        # test_quality's mutation report). It was in the rubric and never reached the judge.
+        + (f" How to judge: {' '.join(str(d['note']).split())}" if d.get("note") else "")
         for d in rubric["dimensions"]
     )
-    prompt = (
+    return (
         "You are an adversarial LM-judge scoring a software feature against a rubric. "
         "Default to the LOWER anchor when evidence is ambiguous; cite concrete evidence "
         "for every score. Omit any CONDITIONAL dimension whose condition isn't met by the "
@@ -207,6 +209,15 @@ def judge_via_api(rubric, materials, model):
         '{\"scores\":[{\"key\":...,\"score\":int,\"evidence\":str}, ...]}.\n\n'
         f"RUBRIC DIMENSIONS:\n{dims}\n\nFEATURE MATERIALS:\n{materials}"
     )
+
+
+def judge_via_api(rubric, materials, model):
+    try:
+        import anthropic
+    except ImportError:
+        sys.exit("run-eval.py needs the anthropic SDK for live judging (uv run --with anthropic)")
+    client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY
+    prompt = judge_prompt(rubric, materials)
     msg = client.messages.create(
         model=model, max_tokens=2000,
         messages=[{"role": "user", "content": prompt}],

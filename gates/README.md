@@ -38,7 +38,6 @@ fail their own gate); the skip is printed as a CI notice, never silent.
 | `/.github/workflows/heartbeat-report.yml` | reusable heartbeat reporter (`workflow_call`) — dedup-issue manager (see below) |
 | `/.github/workflows/ui-slop.yml` | reusable **advisory** UI-slop gate (`workflow_call`, inputs: `working-directory`, `changed-only`) — see below |
 | `/.github/workflows/quality-mutation.yml` | reusable **advisory** mutation-testing gate for a Vitest package (`workflow_call`, inputs: `working-directory`, `changed-only`, `env-file`) — see below |
-| `scripts/run-mutation.sh` | runs Stryker (pinned) on a package, whole or only the files changed since a ref — shared by the gate and `ci.yml`'s `mutation-selftest` |
 
 ## UI slop gate (advisory)
 
@@ -87,7 +86,7 @@ one test checking only the HTTP status, catches **11 of 108**.
 | Path | What |
 |---|---|
 | `/.github/workflows/quality-mutation.yml` | the gate: one call per Vitest package (`backend`, `frontend`) |
-| `scripts/run-mutation.sh` | Stryker `STRYKER_VERSION` (10.1.1), installed into the package at run time if the project lacks it; config generated, never committed |
+| `wellforge-plugin/scripts/run-mutation.sh` | Stryker `STRYKER_VERSION` (10.1.1), installed into the package at run time if the project lacks it; config generated, never committed. In the plugin, not here, because QE runs it in-session in projects that have no `gates/` |
 | `wellforge-plugin/scripts/mutation-report.py` | reads the report: score, covered score, the undetected mutants by file and line |
 
 - **Advisory, until calibrated.** The job is green whatever the score; it fails only when
@@ -106,9 +105,14 @@ one test checking only the HTTP status, catches **11 of 108**.
   the Vitest runner from Stryker's plugin discovery (it is named explicitly), and Vitest's
   `related` mode fails the run when a PR adds a file no test imports (turned off, so that
   file reads as what it is: no coverage).
-- **Not yet:** the JVM preset (PIT, after measuring Kotlin's generated-code noise), wiring
-  into the generated `quality.yml` (needs a `gates-v*` tag), and surviving mutants as input
-  to QE and the evaluator.
+- **In-session too.** The quality-engineer runs `run-mutation.sh` on what a feature changed
+  (`--install` adds Stryker for that run only and restores `package.json` and the lockfile
+  byte for byte), writes the test that fails on each surviving mutant an AC covers, accepts
+  the rest with a reason, and saves `specs/NNN-slug/mutation.json`. The rubric (`default-v4`)
+  makes that file the measured evidence for `test_quality`, and `run-eval.py` hands it to
+  the judge.
+- **Not yet:** the JVM preset (PIT, after measuring Kotlin's generated-code noise), and
+  wiring into the generated `quality.yml` (needs a `gates-v*` tag).
 
 ## Eval gate (LM-judge — opt-in)
 

@@ -260,7 +260,7 @@ fi
 # agree, maintained apart, is the failure this whole file exists to stop. If you change one,
 # change the other, and the release-guard job compares them.
 printf '\n%sshellcheck%s\n' "$BOLD" "$RST"
-sc_files=(scripts/wellforge scripts/*.sh scripts/tests/*.sh gates/hooks/* gates/scripts/*.sh
+sc_files=(scripts/wellforge scripts/*.sh scripts/tests/*.sh gates/hooks/* wellforge-plugin/scripts/*.sh
           wellforge-plugin/hooks/scripts/*.sh wellforge-plugin/hooks/scripts/tests/*.sh
           adapters/*/hooks/*.sh adapters/*/plugin/*/scripts/*.sh)
 # `command -v shellcheck` is not enough: mise installs SHIMS on PATH, and a shim for a tool
