@@ -88,7 +88,18 @@ session_injection:
   # the route-django-add-endpoint prompt eval added with it. Two raises in a day is the
   # pattern the notes above warn about: the next stack preset should come with a decision on
   # the stack skills' descriptions (the ADR), not a third raise.
-  max_chars: 21169
+  #
+  # 2026-11-29, last: 21,169 → 21,376 (+207), for the `go-service` stack skill (371 chars) —
+  # with the decision the note above asked for, recorded in ADR
+  # 20260920-keep-full-stack-skill-descriptions (update 2026-11-29): a stack skill's
+  # description carries its trigger phrases and its disambiguation, and NOT a "Covers …"
+  # enumeration — the body has that list, and Option C of the ADR already judged it the safe
+  # cut. Applied to the two newest stack skills: rust-axum lost 90 chars, python-django 74.
+  # And a new stack is not added to the existing descriptions' disambiguation (that grows
+  # pairwise); their bodies' brownfield checks hand `go.mod` over. Net +207 rather than +371.
+  # Routing measured by the route-go-add-endpoint eval added with it — not run (API credit),
+  # like the rust and django ones.
+  max_chars: 21376
 
   # Estimated tokens = chars / 4. Stated, not implied: the true count is tokenizer-specific
   # (Claude 4.7+ uses a different one than earlier models), so the CHARACTER count is what

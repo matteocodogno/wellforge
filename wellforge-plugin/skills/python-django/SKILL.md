@@ -5,8 +5,7 @@ description: >
   ANY change to a Django service, however small, BEFORE editing it: "add an endpoint", "add a
   model", "add a migration", "fix a view" — and for reviewing one or scaffolding a new
   **Python** service. FIRST confirm the stack: TypeScript → `hono-ts-backend`, JVM →
-  `springboot-scaffold`, Rust → `rust-axum`. Covers Ninja routers, schemas, the ORM, errors,
-  pytest-django, uv, mypy.
+  `springboot-scaffold`, Rust → `rust-axum`.
 ---
 
 # Django + Django Ninja — a WellForge API service

@@ -150,6 +150,19 @@ every trigger phrase and still mis-routed small edits, because those phrases sat
 Reordering them (same length) fixed both. Where a phrase sits counts as much as whether it
 is there.
 
+**Update 2026-11-29 — the rule for adding a stack skill.** Three stack skills landed in one
+day (`rust-axum`, `python-django`, `go-service`), and the budget note asked that the third come
+with a decision rather than a third raise. The decision: a stack skill's description is
+**trigger phrases + disambiguation**, nothing else. The "Covers X, Y, Z" enumeration goes —
+Option C above already judged it the cut without routing risk, and the body lists it anyway.
+Applied to the newest skills (`rust-axum` −90, `python-django` −74 chars; the older five keep
+theirs, since their routing was tuned by the 2026-11-20 eval pass and is not re-run here). And
+a new stack is **not** added to every existing description's disambiguation clause — that grows
+with the square of the stacks; the existing skills' bodies hand over by manifest (`go.mod` ⇒
+`go-service`), and the new skill's own description names the others. Net cost of the Go skill:
++207 chars instead of +371. Option D (stack skills as a separate plugin) is the next lever if
+another stack arrives.
+
 ## Compliance notes
 
 Not applicable — this decision has no data-protection, residency, or audit-trail impact.

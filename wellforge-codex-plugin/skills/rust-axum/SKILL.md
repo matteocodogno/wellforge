@@ -4,8 +4,7 @@ description: >
   Rust + Axum service best practices (the **Rust backend path**). Trigger for ANY change to a
   Rust/Axum service, however small, BEFORE editing it: "add an endpoint", "add a route", "add
   a migration", "fix a handler" — and for reviewing one or scaffolding a new **Rust** service.
-  FIRST confirm the stack: TypeScript → `hono-ts-backend`, JVM → `springboot-scaffold`. Covers
-  Axum routing, utoipa OpenAPI, error types, sqlx + Postgres, Tokio, testing, clippy.
+  FIRST confirm the stack: TypeScript → `hono-ts-backend`, JVM → `springboot-scaffold`.
 ---
 
 # Rust + Axum — a WellForge service
