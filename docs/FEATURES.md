@@ -232,6 +232,7 @@ Mechanics that make it reliable:
 |---|---|
 | `spring-kotlin-react` | rich domain logic, transactions, long-lived products, JVM ecosystem (Spring Boot 4, Kotlin, jOOQ, Liquibase, Modulith / React TS Vite) |
 | `hono-react` | lightweight APIs, fast iteration, all-TypeScript teams (Hono, Drizzle / React TS Vite) |
+| `rust-axum` | a single Rust service (API, no frontend): performance-sensitive or long-running, small memory footprint, a team that wants the compiler to catch what tests miss (Axum, Tokio, sqlx, utoipa) |
 | `pulumi-gcp-ts` | infrastructure-as-code, not an app — provisioning Google Cloud with Pulumi + TypeScript (per-env stacks, ComponentResources, CrossGuard policy, mock-runtime tests) |
 
 3. **Generation** via the root `copier.yml` (one entry point, `--data preset=<name>`).
@@ -253,7 +254,9 @@ Mechanics that make it reliable:
 Preset count: the pilot rule originally capped this at 2 (template sprawl is how platforms
 like this die). `pulumi-gcp-ts` was added as a deliberate third — an infrastructure-as-code
 path is orthogonal to the two application stacks and reuses the existing Node quality gate,
-so it doesn't carry the sprawl risk the cap guarded against. The bar for a fourth stays high.
+so it doesn't carry the sprawl risk the cap guarded against. `rust-axum` is the fourth, added
+on request with that risk named: it brings a new gate (`quality-rust.yml`), so it also brings
+a scaffold that must pass that gate in this repo's own CI on every push.
 
 **Brownfield:** existing projects onboard with `/wellforge:adopt` — AI-readiness files
 generated from *observed* conventions, the spec workflow, and optional layers: the central

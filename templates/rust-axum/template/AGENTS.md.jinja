@@ -1,0 +1,129 @@
+# {{ project_name }} — Project Context
+
+{{ description }}
+
+A single **Rust** service: **Axum** on **Tokio**{% if db == 'postgres' %}, **PostgreSQL** through **sqlx**{% endif %},
+OpenAPI from **utoipa**, managed with **mise** + **Cargo**.
+
+## Stack & pinned versions
+
+| Layer | Tech | Version |
+|---|---|---|
+| Toolchain | Rust (edition 2024) + clippy, rustfmt, llvm-tools | 1.100.1 |
+| Async runtime | tokio | 1.54 |
+| Web framework | axum | 0.8 |
+| Middleware | tower-http (trace) | 0.7 |
+| API schema/docs | utoipa + utoipa-axum | 6.0 / 0.3 |
+| Errors | thiserror | 2.0 |
+| Logging | tracing + tracing-subscriber | 0.1 / 0.3 |
+{%- if db == 'postgres' %}
+| Database | sqlx (Postgres, migrations) | 0.9 |
+| Integration tests | testcontainers-modules (Postgres) | 0.15 |
+{%- endif %}
+| Coverage | cargo-llvm-cov | 0.9.2 |
+| Advisories | cargo-deny (RustSec) | 0.22.2 |
+
+## mise commands
+
+| Command | What it does |
+|---|---|
+| `mise install` | Install the pinned toolchain and tools |
+| `mise run install` | Fetch dependencies — writes `Cargo.lock`, which is committed |
+| `mise run dev` | Run the service on `PORT` (3000){% if db == 'postgres' %}; starts Postgres first and applies `migrations/`{% endif %} |
+| `mise run build` | `cargo build --locked` |
+| `mise run test` | Unit + HTTP tests — no Docker, no database |
+{%- if db == 'postgres' %}
+| `mise run test:integration` | Tests against a throwaway Testcontainers Postgres (needs Docker) |
+| `mise run db:migrate:new <name>` | Create an empty migration in `migrations/` |
+{%- endif %}
+| `mise run lint` | `cargo fmt --check` + clippy, warnings are errors |
+| `mise run fmt` | Format the code |
+| `mise run coverage` | Line coverage, as the CI gate measures it |
+| `mise run audit` | Known vulnerabilities in the dependency tree (RustSec) |
+| `mise run git-policy` | Apply the linear-history git config to this clone (run once) |
+{%- if db == 'postgres' %}
+
+## Database, migrations and worktrees
+
+- **One variable.** The service, its migrations and `db:guard` all read `DATABASE_URL`, which
+  the root `mise.toml` derives per checkout (worktree isolation — two worktrees never share a
+  database). Nothing hard-codes one.
+- **Migrations** are `migrations/<timestamp>_<name>.sql`, embedded at compile time with
+  `sqlx::migrate!` and applied at startup and in the integration tests. Never edit one that
+  has been applied anywhere; add the next.
+- **Queries** use the runtime API (`sqlx::query`, `query_as`), not the `query!` macros: the
+  macros need a live database or prepared `.sqlx` data at *build* time, and the default build
+  and test lane must not.
+- **Integration tests** (`tests/db.rs`) use an ephemeral Testcontainers database behind the
+  `integration` feature, so `cargo test` stays Docker-free and CI's gate runs the default lane.
+{%- endif %}
+
+## Git policy — linear history + Conventional Commits
+
+- **No merge commits, ever.** Rebase onto `main` and integrate fast-forward
+  (`git rebase main`, then `git merge --ff-only`); PRs merge as **squash or rebase**.
+  CI (`linear history`) fails on any merge commit in the PR range, and branch protection
+  has `required_linear_history`. `git log --oneline` is the changelog; `git bisect` stays honest.
+- **Conventional Commits** (`type(scope)!: description`) — CI (`commit messages`) lints every
+  commit in a PR, and `mise run release` derives the version + CHANGELOG from them.
+- **Releases** follow `RELEASING.md` — this project's checks before, steps after and rules.
+  Read it before any release, whichever tool runs it (`/wellforge:release` loads it).
+- Run **`mise run git-policy`** once per clone: sets `merge.ff=only` and `pull.rebase=true`
+  locally, so `git merge` / `git pull` cannot create a merge commit in the first place.
+
+## Layout
+
+```
+src/
+  main.rs         process wiring only: config, telemetry, {% if db == 'postgres' %}pool + migrations, {% endif %}listener, graceful shutdown
+  lib.rs          app(state) -> Router — the whole HTTP surface, plus /openapi.json
+  config.rs       Config from the environment (from_lookup: testable without env vars)
+  error.rs        AppError -> status + { "error", "message" }; 5xx never leak their cause
+  state.rs        AppState, shared by every handler
+  telemetry.rs    tracing subscriber (RUST_LOG overrides LOG_LEVEL)
+  routes/         one module per resource, each an OpenApiRouter
+tests/            HTTP-level tests driving app() with tower::ServiceExt::oneshot
+{%- if db == 'postgres' %}
+migrations/       sqlx migrations, applied at startup
+{%- endif %}
+```
+
+## Service conventions
+
+- **Library + thin binary.** Everything testable lives in the library (`lib.rs` and its
+  modules); `main.rs` only wires the process. Tests drive `app(state)` in-process — no port,
+  no listener.
+- **Routing.** One module per resource under `src/routes/`, exposing
+  `fn router() -> OpenApiRouter<AppState>`, merged in `routes/mod.rs`. Every handler carries
+  `#[utoipa::path]`, so `/openapi.json` is always the real contract.
+- **Errors.** Handlers return `Result<_, AppError>`. Add a variant per failure the caller
+  can act on (not found, validation, conflict); everything else is a 500 whose cause is
+  logged and never returned. No `unwrap()`/`expect()` outside tests and `main`.
+- **Configuration** comes from the environment through `Config`; a new variable gets a
+  `from_lookup` test for its default, its value and its invalid form.
+- **Tests first** (the wellforge `tdd` skill): one behavior per test, seen to fail before the
+  code exists. Test the failure paths — a 503 or a 400 is behavior. Clippy's warnings are
+  errors in CI; fix them, don't `#[allow]` them without a comment saying why.
+
+## Spec-driven workflow
+
+Feature work follows the WellForge spec-driven workflow. Artifacts live in `specs/`.
+Drive it with the wellforge plugin commands:
+
+- `/wellforge:spec` — capture the feature specification
+- `/wellforge:plan` — turn the spec into a technical plan
+- `/wellforge:tasks` — break the plan into actionable tasks
+- `/wellforge:orchestrate` — execute the tasks
+
+See `specs/README.md` for the short version.
+
+**Project rigor tier: `{{ rigor }}`** (recorded in `.forge/manifest.json`). It sets the default
+ceremony for new work — see the wellforge `rigor-tiers` skill.
+{%- if rigor == 'production' %}
+Full rigor: every feature runs the complete pipeline and gates (80% coverage, SAST, eval).
+{%- elif rigor == 'mvp' %}
+MVP: coverage is advisory in CI (SAST + security floor still block); features may use `--mode mvp`.
+{%- else %}
+Spike: throwaway/feasibility tier — CI is build + secret-scan floor only. Use `/wellforge:spike`.
+Not production-ready; raise with `/wellforge:promote` before this becomes real.
+{%- endif %}

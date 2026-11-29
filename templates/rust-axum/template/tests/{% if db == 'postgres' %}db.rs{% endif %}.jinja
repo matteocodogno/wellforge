@@ -1,0 +1,40 @@
+//! Integration tests against a real, ephemeral Postgres (Testcontainers): a fresh container
+//! on a random port per run, so there is no shared database for a sibling worktree to drop.
+//! Needs Docker, so it is compiled only with `--features integration`
+//! (`mise run test:integration`); the default `cargo test` lane stays Docker-free.
+#![cfg(feature = "integration")]
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use sqlx::postgres::PgPoolOptions;
+use testcontainers_modules::{postgres::Postgres, testcontainers::runners::AsyncRunner};
+use tower::ServiceExt;
+
+use {{ project_slug | replace('-', '_') }}::{AppState, app};
+
+#[tokio::test]
+async fn health_is_200_against_a_real_database_after_migrations() {
+    let container = Postgres::default().start().await.expect("start postgres");
+    let port = container.get_host_port_ipv4(5432).await.unwrap();
+    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+    let db = PgPoolOptions::new().connect(&url).await.expect("connect");
+    sqlx::migrate!("./migrations")
+        .run(&db)
+        .await
+        .expect("migrations apply");
+
+    let response = app(AppState { db })
+        .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({ "status": "healthy", "services": { "database": "up" } })
+    );
+}

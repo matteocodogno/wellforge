@@ -38,25 +38,28 @@ can be raised later with `$wf-promote`.
 
 **The preset list is the root `copier.yml`'s `preset:` choices — read it, don't trust this
 table's age.** Never invent a preset that isn't in that list; if the two disagree,
-`copier.yml` wins and this table is the bug. As of writing, three:
+`copier.yml` wins and this table is the bug. As of writing, four:
 
 | Preset | Sweet spot |
 |---|---|
 | `spring-kotlin-react` | rich domain logic, transactions, long-lived products, JVM ecosystem integration, Spring Modulith boundaries |
 | `hono-react` | lightweight APIs, fast iteration, prototypes→small products, all-TypeScript team, edge/container deploys |
+| `rust-axum` | a single Rust **service** (API, no frontend): performance-sensitive or long-running, small memory footprint, a team that wants the compiler to catch what tests miss (Axum, Tokio, sqlx, utoipa) |
 | `pulumi-gcp-ts` | **infrastructure, not an application** — Pulumi IaC in TypeScript on GCP: stacks, ComponentResources, CrossGuard policy, mock tests |
 
-The first two are alternatives to each other; `pulumi-gcp-ts` is **orthogonal** to both — it
-answers "what runs this", not "what is this". So:
+The first three are alternatives to each other — `rust-axum` only when the deliverable is a
+**service without a frontend** (it ships none; pairing it with a UI is two projects). `pulumi-gcp-ts`
+is **orthogonal** to all of them — it answers "what runs this", not "what is this". So:
 
-- Application project → recommend ONE of the two app presets with a 3-5 line rationale tied
-  to the interview answers, and say why not the other.
+- Application project → recommend ONE of the app presets with a 3-5 line rationale tied
+  to the interview answers, and say why not the others. A Rust request for a full-stack app
+  is `rust-axum` for the service plus a second project for the UI — say so, don't bolt one on.
 - Infrastructure project → `pulumi-gcp-ts`. Do not "fall back" to an app preset.
 - Both needed (an app *and* its infra) → they are two projects, and this command does one per
   invocation (hard rules). Scaffold the one they need first, and tell them the exact second
   command to run for the other.
 - Genuinely fits none (mobile, ML pipeline, desktop) → say so and stop; don't force a preset.
-  "Fits none" now means none of **three**, and an infra project is no longer one of them.
+  "Fits none" now means none of **four**, and an infra project is no longer one of them.
 
 User confirms or overrides; their choice wins.
 
@@ -67,7 +70,7 @@ User confirms or overrides; their choice wins.
 2. Collect the answers (read the root `copier.yml` for the full list — questions are
    preset-conditional, so let the file tell you which apply): always `preset`,
    `project_name`, `project_slug`, `description`, `ci`, `rigor`; plus `base_package` for
-   `spring-kotlin-react`, `db` for the two app presets, and `gcp_project` + `gcp_region` for
+   `spring-kotlin-react`, `db` for the three app presets, and `gcp_project` + `gcp_region` for
    `pulumi-gcp-ts` (which has no `db`).
 3. Run, from the target parent directory:
    ```bash

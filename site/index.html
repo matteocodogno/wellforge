@@ -162,6 +162,8 @@
 
   /* Pillars / presets grid */
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--sp-4); }
+  /* Four presets: two rows of two, not three and an orphan. */
+  @media (min-width: 801px) { .grid.two-up { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; }
   .card .num { font-family: ui-monospace, monospace; font-size: var(--fs-2); color: var(--ember); }
   .card h3 { font-size: var(--fs-6); margin: var(--sp-2) 0; }
@@ -603,10 +605,10 @@
       <div class="sec-head">
         <span class="kicker">Pick your stack</span>
         <h2>Versioned presets, ready to scaffold</h2>
-        <p>Every preset generates a building, gate-wired, spec-driven monorepo, backed by a stack skill
+        <p>Every preset generates a building, gate-wired, spec-driven repository, backed by a stack skill
         that keeps its conventions and pinned versions honest.</p>
       </div>
-      <div class="grid">
+      <div class="grid two-up">
         <div class="card">
           <span class="preset-tag full">full-stack</span>
           <h3><span class="mono-slug">spring-kotlin-react</span></h3>
@@ -620,6 +622,13 @@
           <p>An all-TypeScript, edge-ready full stack: one language end to end.</p>
           <div class="stack"><b>Backend:</b> Hono · TypeScript · Drizzle<br>
           <b>Frontend:</b> React · TypeScript · Vite</div>
+        </div>
+        <div class="card">
+          <span class="preset-tag full">service</span>
+          <h3><span class="mono-slug">rust-axum</span></h3>
+          <p>A Rust service, backend only: small footprint, and the compiler catches what tests miss.</p>
+          <div class="stack"><b>Service:</b> Axum · Tokio · sqlx (Postgres) · utoipa OpenAPI<br>
+          <b>Built in:</b> clippy as law · Testcontainers lane · graceful shutdown on SIGTERM</div>
         </div>
         <div class="card">
           <span class="preset-tag infra">infrastructure</span>

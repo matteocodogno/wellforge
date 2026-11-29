@@ -1,0 +1,59 @@
+use std::net::SocketAddr;
+
+{%- if db == "postgres" %}
+
+use sqlx::postgres::PgPoolOptions;
+{%- endif %}
+use tokio::net::TcpListener;
+
+use {{ project_slug | replace('-', '_') }}::{AppState, app, config::Config, telemetry};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = Config::from_env()?;
+    telemetry::init(&config.log_level);
+{%- if db == "postgres" %}
+
+    let db = PgPoolOptions::new()
+        .max_connections(10)
+        .connect(&config.database_url)
+        .await?;
+    sqlx::migrate!("./migrations").run(&db).await?;
+    let state = AppState { db };
+{%- else %}
+    let state = AppState::default();
+{%- endif %}
+
+    let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
+    let listener = TcpListener::bind(addr).await?;
+    tracing::info!(%addr, "listening");
+    axum::serve(listener, app(state))
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    Ok(())
+}
+
+/// Resolves on Ctrl+C or SIGTERM. SIGTERM is what Kubernetes, Cloud Run and `docker stop`
+/// send: without it the process is killed mid-request instead of draining.
+async fn shutdown() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                sigterm.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    tracing::info!("shutting down");
+}

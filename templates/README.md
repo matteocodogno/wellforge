@@ -10,6 +10,7 @@ newest `vX.Y.Z` (see [`docs/VERSIONING.md`](../docs/VERSIONING.md)).
 |---|---|
 | `spring-kotlin-react/` | Spring Boot 4 + Kotlin + jOOQ + Liquibase / React + TS + Vite |
 | `hono-react/` | Hono + TS + Drizzle / React + TS + Vite |
+| `rust-axum/` | Rust service, backend only — Axum + Tokio + sqlx (Postgres, migrations) + utoipa OpenAPI; Testcontainers integration lane |
 | `pulumi-gcp-ts/` | Pulumi Infrastructure-as-Code (TypeScript) on GCP — stacks, ComponentResources, CrossGuard policy, mock tests |
 | `_shared/CONTRACT.md` | the binding contract every template must satisfy (questions, required files, versioning) |
 
@@ -37,3 +38,9 @@ was added as a deliberate third — an Infrastructure-as-Code path is orthogonal
 application stacks (it reuses the existing `quality-node.yml` gate, adds no new toolchain to
 the gates), so the pilot risk it guarded against does not apply. Do not add a fourth without
 revisiting the pilot decision.
+
+**Revisited 2026-11-29: `rust-axum` is the fourth**, at the owner's request. Unlike
+`pulumi-gcp-ts` it does add a toolchain to the gates (`quality-rust.yml`), which is exactly
+the sprawl risk the cap named — so it came with what keeps a gate honest: a scaffold that
+passes its own gate in CI (`generated-gates` runs lint, tests, 80% coverage and the RustSec
+check on every push), and the gate's tools pinned centrally. A fifth needs the same bar.

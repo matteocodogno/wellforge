@@ -32,6 +32,7 @@ gates make a repository safe to point agents at.
 |---|---|
 | `quality-node.yml` | Node/TS: install, lint, typecheck, test + coverage, SAST, dependency audit |
 | `quality-jvm.yml` | JVM: compile, ktlint, test, JaCoCo coverage, SAST, dependency audit |
+| `quality-rust.yml` | Rust: rustfmt, clippy (warnings are errors), test + cargo-llvm-cov coverage, cargo-deny advisories, SAST |
 | `security-floor.yml` | Secret scan over full git history (betterleaks, pinned + checksum-verified). That is its whole scope — see "What the floor is" below |
 | `commit-lint.yml` | Conventional Commits over the PR range ([`git-policy`](../git-policy/SKILL.md)) |
 | `linear-history.yml` | No merge commits in the PR range ([`git-policy`](../git-policy/SKILL.md)) |

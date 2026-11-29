@@ -37,6 +37,7 @@ What happens (you stay in the loop at every decision):
    |---|---|
    | `spring-kotlin-react` | rich domain logic, transactions, long-lived product |
    | `hono-react` | lightweight API, fast iteration, all-TS team |
+   | `rust-axum` | a Rust service, backend only — performance, small footprint, compiler-checked |
    | `pulumi-gcp-ts` | infrastructure-as-code (not an app) — provision GCP with Pulumi + TypeScript |
 
 3. **Generation** — Copier renders the project; first commit is the pristine scaffold.

@@ -917,6 +917,53 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 45 — A Rust service preset, `rust-axum` (added 2026-11-29)
+
+Asked for by the owner: a template for Rust services. Decisions taken with them first —
+**Axum**, **backend only** ("services"), **Postgres + sqlx** (with the existing `db: none`
+option), and **everything in steps**: (1) template + gate, (2) a stack skill for the dev
+agents, (3) mutation testing (cargo-mutants).
+
+- ☑ **Step 1 — the preset and its gate.**
+  - **Measured before templated**, in a throwaway prototype: Rust 1.100.1 (edition 2024),
+    axum 0.8.9, tokio 1.54, sqlx 0.9.1, utoipa 6.0 + utoipa-axum 0.3, testcontainers-modules
+    0.15 — compiled first time; clippy `-D warnings` clean; 10 tests without Docker + 1 against
+    a real Postgres (Testcontainers); line coverage 93% (main.rs excluded); cargo-deny
+    advisories clean; `mise run dev` → `/health` up with migrations applied.
+  - **Testable without Docker by design**: the health check's DOWN path — the one an
+    orchestrator acts on — is tested with a lazy pool pointed at a closed port (the gap mutation
+    testing found in hono's `health.ts`); config parsing takes a lookup function, so no test
+    touches the shared process environment.
+  - **Found by running it**: SIGTERM was not handled — `docker stop`/Kubernetes would have
+    killed the process mid-request. `shutdown()` now drains on Ctrl+C or SIGTERM (verified:
+    "shutting down" logged on `kill -TERM`). And rustfmt sorts imports, so the crate's own
+    `use` sits in its own group — otherwise `fmt --check` would pass or fail by project name.
+  - **Both variants** (`db: postgres`, `db: none`) rendered with a non-default name and run
+    through fmt, clippy and tests; the postgres render through every mise task
+    (install, lint, test, coverage, audit, test:integration, db:migrate:new, wt:info, dev).
+  - **`quality-rust.yml`**: rustfmt, clippy, cargo-llvm-cov ≥ 80% (`--fail-under-lines`,
+    mvp advisory, raise-only baseline), cargo-deny advisories, semgrep `p/rust`. Tools are
+    prebuilt binaries via mise's `github:` backend, pinned in the gate's env. `p/rust` is a
+    small ruleset (3 rules when measured) — said so in gates/README rather than implied.
+  - **`gates_ref` ≥ v17 enforced by a copier validator**, because the gate exists from v17.
+    CI renders the preset with `--data gates_ref=gates-v17` until the default reaches it.
+  - **Wired**: `copier.yml`, ci.yml (`scaffold`, `rendered-gates`, `generated-gates` — which
+    also runs coverage at 80% and the advisory check on the scaffold — and
+    `worktree-isolation`), `check-all.sh --preset rust-axum`, `check-docs.py` (semgrep pin
+    across the three gates), `/wellforge:new`, template-extraction, every doc that lists the
+    presets, README and the site.
+  - **The preset cap** ("do not add a fourth without revisiting the pilot decision") was
+    revisited, not deleted: recorded in templates/README.md with what a fifth must also bring.
+  - **Not proven here**: `quality-rust.yml` itself has not run end to end — no workflow in
+    this repo can call it on a scaffold, as for `quality-node.yml`; `generated-gates` runs the
+    same commands. Its first real run is the first rust-axum project's first push.
+  - Not touched: `groma/` (Groma-owned; AGENTS.md forbids hand edits), `format-templates.sh`
+    (prettier/biome only — the Rust sources were formatted with rustfmt directly).
+- ☐ Step 2 — a `rust-axum` stack skill for backend-dev (the session-injection budget has two
+  characters left: a new description needs a decision, see `config/budget.yml`).
+- ☐ Step 3 — mutation testing with cargo-mutants (run-mutation.sh, mutation-report.py, the
+  gate, QE).
+
 ## Phase 44 — Mutation testing: a test suite that catches, not one that covers (added 2026-11-29)
 
 Coverage counts lines a test executed; `test_quality` in the eval is a judgment. Neither says

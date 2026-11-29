@@ -1,0 +1,94 @@
+{%- if db == "postgres" -%}
+use axum::{Json, extract::State, http::StatusCode};
+{%- else -%}
+use axum::Json;
+{%- endif %}
+use serde::Serialize;
+use utoipa::ToSchema;
+use utoipa_axum::{router::OpenApiRouter, routes};
+
+use crate::AppState;
+
+#[derive(Debug, Serialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Healthy,
+{%- if db == "postgres" %}
+    Unhealthy,
+{%- endif %}
+}
+{%- if db == "postgres" %}
+
+#[derive(Debug, Serialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceStatus {
+    Up,
+    Down,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Services {
+    pub database: ServiceStatus,
+}
+{%- endif %}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Health {
+    pub status: Status,
+{%- if db == "postgres" %}
+    pub services: Services,
+{%- endif %}
+}
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new().routes(routes!(health))
+}
+{%- if db == "postgres" %}
+
+/// Liveness plus a database round-trip. 503 when the database does not answer, so an
+/// orchestrator stops routing traffic here.
+#[utoipa::path(
+    get,
+    path = "",
+    tag = "health",
+    responses(
+        (status = 200, description = "Service is healthy", body = Health),
+        (status = 503, description = "Service is unhealthy", body = Health),
+    )
+)]
+async fn health(State(state): State<AppState>) -> (StatusCode, Json<Health>) {
+    let database = match sqlx::query("SELECT 1").execute(&state.db).await {
+        Ok(_) => ServiceStatus::Up,
+        Err(error) => {
+            tracing::warn!(%error, "database health check failed");
+            ServiceStatus::Down
+        }
+    };
+    let (code, status) = match database {
+        ServiceStatus::Up => (StatusCode::OK, Status::Healthy),
+        ServiceStatus::Down => (StatusCode::SERVICE_UNAVAILABLE, Status::Unhealthy),
+    };
+    (
+        code,
+        Json(Health {
+            status,
+            services: Services { database },
+        }),
+    )
+}
+{%- else %}
+
+/// Liveness: the process is up and serving. Add a check per backing service as the
+/// service grows one, and answer 503 when it does not respond.
+#[utoipa::path(
+    get,
+    path = "",
+    tag = "health",
+    responses((status = 200, description = "Service is healthy", body = Health))
+)]
+async fn health() -> Json<Health> {
+    Json(Health {
+        status: Status::Healthy,
+    })
+}
+{%- endif %}

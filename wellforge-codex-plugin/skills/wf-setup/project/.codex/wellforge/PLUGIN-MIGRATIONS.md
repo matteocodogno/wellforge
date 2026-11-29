@@ -32,6 +32,12 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.69.0 — `/wellforge:new` knows the Rust preset
+
+- **Projects: nothing to do.** `/wellforge:new` can now recommend `rust-axum` (a Rust service,
+  backend only) next to the other application presets, and the template-extraction gap check
+  knows it. Nothing changes in an existing project.
+
 ## 2.68.0 — mutation reports
 
 - **Projects: nothing to do.** The plugin ships `scripts/mutation-report.py` and

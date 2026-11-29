@@ -1,0 +1,124 @@
+//! Configuration from the process environment — mise's `[env]` locally (secrets in the
+//! gitignored local mise file), the platform's in production. No dotenv file.
+
+use thiserror::Error;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub port: u16,
+    pub log_level: String,
+{%- if db == "postgres" %}
+    pub database_url: String,
+{%- endif %}
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ConfigError {
+{%- if db == "postgres" %}
+    #[error("{0} is not set")]
+    Missing(&'static str),
+{%- endif %}
+    #[error("{name} is not a valid port: {value}")]
+    InvalidPort { name: &'static str, value: String },
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// The parsing half, taking the lookup as a function so tests never touch the real
+    /// process environment (which is shared across test threads).
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let port = match get("PORT") {
+            None => 3000,
+            Some(value) => value.parse().map_err(|_| ConfigError::InvalidPort {
+                name: "PORT",
+                value,
+            })?,
+        };
+        Ok(Self {
+            port,
+            log_level: get("LOG_LEVEL").unwrap_or_else(|| "info".to_owned()),
+{%- if db == "postgres" %}
+            database_url: get("DATABASE_URL").ok_or(ConfigError::Missing("DATABASE_URL"))?,
+{%- endif %}
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |key| map.get(key).cloned()
+    }
+{%- if db == "postgres" %}
+
+    #[test]
+    fn defaults_port_and_log_level() {
+        let config = Config::from_lookup(lookup(&[("DATABASE_URL", "postgres://x")])).unwrap();
+        assert_eq!(config.port, 3000);
+        assert_eq!(config.log_level, "info");
+        assert_eq!(config.database_url, "postgres://x");
+    }
+
+    #[test]
+    fn reads_every_variable() {
+        let config = Config::from_lookup(lookup(&[
+            ("PORT", "8080"),
+            ("LOG_LEVEL", "debug"),
+            ("DATABASE_URL", "postgres://y"),
+        ]))
+        .unwrap();
+        assert_eq!((config.port, config.log_level.as_str()), (8080, "debug"));
+    }
+
+    #[test]
+    fn database_url_is_required() {
+        assert_eq!(
+            Config::from_lookup(lookup(&[])),
+            Err(ConfigError::Missing("DATABASE_URL"))
+        );
+    }
+
+    #[test]
+    fn rejects_a_port_that_is_not_a_number() {
+        let err =
+            Config::from_lookup(lookup(&[("PORT", "http"), ("DATABASE_URL", "x")])).unwrap_err();
+{%- else %}
+
+    #[test]
+    fn defaults_port_and_log_level() {
+        let config = Config::from_lookup(lookup(&[])).unwrap();
+        assert_eq!(config.port, 3000);
+        assert_eq!(config.log_level, "info");
+    }
+
+    #[test]
+    fn reads_every_variable() {
+        let config =
+            Config::from_lookup(lookup(&[("PORT", "8080"), ("LOG_LEVEL", "debug")])).unwrap();
+        assert_eq!((config.port, config.log_level.as_str()), (8080, "debug"));
+    }
+
+    #[test]
+    fn rejects_a_port_that_is_not_a_number() {
+        let err = Config::from_lookup(lookup(&[("PORT", "http")])).unwrap_err();
+{%- endif %}
+        assert_eq!(
+            err,
+            ConfigError::InvalidPort {
+                name: "PORT",
+                value: "http".to_owned()
+            }
+        );
+        assert_eq!(err.to_string(), "PORT is not a valid port: http");
+    }
+}

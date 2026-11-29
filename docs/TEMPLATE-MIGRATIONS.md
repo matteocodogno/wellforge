@@ -23,6 +23,21 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v0.15.0 — a fourth preset, `rust-axum` (needs `gates-v17`)
+
+**Action: none for existing projects.** A new preset only: `--data preset=rust-axum` generates
+a single Rust service (Axum, Tokio, sqlx + Postgres migrations or `db: none`, utoipa OpenAPI,
+a Docker-free test lane plus a Testcontainers one). `spring-kotlin-react`, `hono-react` and
+`pulumi-gcp-ts` render exactly as before.
+
+- It calls the new `quality-rust.yml` gate, which exists from **`gates-v17`**. `copier.yml`
+  refuses `preset=rust-axum` with an older `gates_ref` rather than render a CI that calls a
+  missing workflow.
+- No `Cargo.lock` is rendered: `mise run install` writes it on first install and the project
+  commits it — the gate requires it (`--locked`).
+
+---
+
 ## v0.14.0 — new projects pin `gates-v16`: mutation testing and the UI-slop check in CI
 
 **Action: none to render; one decision to make.** The `gates_ref` default moves from

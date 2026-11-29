@@ -14,7 +14,7 @@ CI quality gates (`.github/workflows/` + `gates/`). What it does and why:
 - **Prompt evals (paid):** `mise run check -- --with-evals` (full, records `LAST-RUN`), or only
   what changed: `mise run check -- --eval-case '<glob>' --eval-runs 1`.
 - **Scaffold from the working tree:** `uvx copier copy --defaults --trust --vcs-ref HEAD .
-  <dir> --data preset=<spring-kotlin-react|hono-react|pulumi-gcp-ts>` (always the ROOT
+  <dir> --data preset=<spring-kotlin-react|hono-react|rust-axum|pulumi-gcp-ts>` (always the ROOT
   `copier.yml`, never `templates/<preset>/`).
 - **After any change under `wellforge-plugin/`:** regenerate the Codex package —
   `uv run --with pyyaml python adapters/codex/generate.py --package wellforge-codex-plugin

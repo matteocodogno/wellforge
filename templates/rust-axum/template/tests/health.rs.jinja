@@ -1,0 +1,92 @@
+{%- if db == "postgres" -%}
+//! HTTP-level tests, no Docker: the app is driven in-process with `oneshot`, and the
+//! database is a lazy pool pointed at a port nothing listens on — so the path a unit test can
+//! reach is the one that matters most for an orchestrator, the database being DOWN. The
+//! healthy path needs a real database and lives in `tests/db.rs` (feature `integration`).
+
+use std::time::Duration;
+{%- else -%}
+//! HTTP-level tests: the app is driven in-process with `oneshot` — no listener, no port.
+{%- endif %}
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+{%- if db == "postgres" %}
+use sqlx::postgres::PgPoolOptions;
+{%- endif %}
+use tower::ServiceExt;
+
+use {{ project_slug | replace('-', '_') }}::{AppState, app};
+{%- if db == "postgres" %}
+
+fn state() -> AppState {
+    let db = PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(200))
+        .connect_lazy("postgres://nobody:nothing@127.0.0.1:1/none")
+        .expect("a lazy pool never connects at construction");
+    AppState { db }
+}
+{%- else %}
+
+fn state() -> AppState {
+    AppState::default()
+}
+{%- endif %}
+
+async fn get(path: &str) -> (StatusCode, serde_json::Value) {
+    let response = app(state())
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+{%- if db == "postgres" %}
+async fn health_is_503_and_unhealthy_when_the_database_is_down() {
+    let (status, body) = get("/health").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body,
+        serde_json::json!({ "status": "unhealthy", "services": { "database": "down" } })
+    );
+}
+{%- else %}
+async fn health_is_200_and_healthy() {
+    let (status, body) = get("/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({ "status": "healthy" }));
+}
+{%- endif %}
+
+#[tokio::test]
+async fn openapi_documents_the_health_route() {
+    let (status, body) = get("/openapi.json").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["info"]["title"], {{ project_slug | tojson }});
+    let health = &body["paths"]["/health"]["get"];
+    assert!(
+        health["responses"]["200"].is_object(),
+        "200 documented: {health}"
+    );
+{%- if db == "postgres" %}
+    assert!(
+        health["responses"]["503"].is_object(),
+        "503 documented: {health}"
+    );
+{%- endif %}
+}
+
+#[tokio::test]
+async fn an_unknown_route_is_404() {
+    let response = app(state())
+        .oneshot(Request::get("/nope").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}

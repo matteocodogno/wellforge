@@ -1,0 +1,138 @@
+# Reusable quality gate — Rust (Cargo) service. The rust-axum preset calls it; any Cargo
+# project can. Same contract as quality-node.yml / quality-jvm.yml: thresholds live in the
+# env block below and change only by PR to this repo; projects pin @gates-v*.
+#
+#   jobs:
+#     service:
+#       uses: matteocodogno/wellforge/.github/workflows/quality-rust.yml@gates-vN
+#       with: { rigor: production }
+#
+# What it runs, in order: rustfmt --check, clippy (all targets and features, warnings are
+# errors), tests + line coverage (cargo-llvm-cov, main.rs excluded — it is process wiring),
+# RustSec advisories (cargo-deny), semgrep SAST (WellForge rules + p/rust). The default
+# `cargo test` lane only: integration tests that need Docker belong behind a Cargo feature
+# (the preset's `integration`), run by `mise run test:integration`.
+name: quality-rust
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Directory holding Cargo.toml (default the repository root)
+        required: false
+        type: string
+        default: .
+      gates-repo:
+        description: owner/repo hosting gate configs
+        required: false
+        type: string
+        default: matteocodogno/wellforge
+      gates-ref:
+        description: tag/ref of the gates release
+        required: false
+        type: string
+        default: ''
+      coverage-lines-baseline:
+        description: per-project line-coverage ratchet (0 = central threshold). Raise-only.
+        required: false
+        type: number
+        default: 0
+      rigor:
+        description: production (enforce all) | mvp (coverage advisory)
+        required: false
+        type: string
+        default: production
+
+env:
+  COVERAGE_LINES: "80"
+  SEMGREP_VERSION: 1.173.0
+  SEMGREP_SEND_METRICS: "off"
+  # Prebuilt binaries via mise's github: backend — seconds, where `cargo install` compiles
+  # for minutes. Pinned here, centrally, like every gate tool.
+  CARGO_LLVM_COV_VERSION: 0.9.2
+  CARGO_DENY_VERSION: 0.22.2
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Checkout gate configs
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.gates-repo }}
+          ref: ${{ inputs.gates-ref || github.job_workflow_sha }}
+          path: .wellforge-gates
+
+      - name: Verify gate configs resolved
+        run: |
+          ref="${{ inputs.gates-ref || github.job_workflow_sha }}"
+          missing=0
+          for f in gates/configs/semgrep/wellforge.yml; do
+            [ -f ".wellforge-gates/$f" ] || { echo "::error::gate config missing at ref ${ref}: $f"; missing=1; }
+          done
+          if [ "$missing" = "1" ]; then
+            echo "::error::The gates checkout (${{ inputs.gates-repo }}@${ref}) does not contain this gate's configs. Pass gates-ref explicitly, matching the tag you call this workflow with."
+            exit 1
+          fi
+          echo "gate configs OK at ${ref}"
+
+      - name: Install toolchain (mise)
+        uses: jdx/mise-action@v4
+
+      - name: Require lockfile (reproducible builds)
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          if [ ! -f Cargo.lock ]; then
+            echo "::error::Cargo.lock missing in ${{ inputs.working-directory }} — run 'mise run install' locally and commit the lockfile."
+            exit 1
+          fi
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ inputs.working-directory }}/target
+          key: cargo-${{ runner.os }}-${{ hashFiles(format('{0}/Cargo.lock', inputs.working-directory)) }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Format (rustfmt)
+        working-directory: ${{ inputs.working-directory }}
+        run: cargo fmt --check
+
+      - name: Lint (clippy, warnings are errors)
+        working-directory: ${{ inputs.working-directory }}
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Tests + coverage
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          LINES="$COVERAGE_LINES"
+          if [ "${{ inputs.rigor }}" = "mvp" ]; then
+            echo "::notice::rigor mvp — coverage ADVISORY (central target ${COVERAGE_LINES}% lines, not enforced). Promote with /wellforge:promote to enforce."
+            LINES=0
+          elif [ "${{ inputs.coverage-lines-baseline }}" != "0" ]; then
+            LINES="${{ inputs.coverage-lines-baseline }}"
+            echo "::notice::ratchet baseline in effect: lines ≥ ${LINES}% (central target ${COVERAGE_LINES}%) — raise-only, via PR"
+          fi
+          mise exec "github:taiki-e/cargo-llvm-cov@${CARGO_LLVM_COV_VERSION}" -- \
+            cargo llvm-cov --locked --ignore-filename-regex 'src/main\.rs$' \
+              --summary-only --fail-under-lines "$LINES"
+
+      - name: Dependency advisories (RustSec)
+        working-directory: ${{ inputs.working-directory }}
+        run: mise exec "github:EmbarkStudios/cargo-deny@${CARGO_DENY_VERSION}" -- cargo deny check advisories
+
+      - name: Semgrep SAST
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          pipx run semgrep=="$SEMGREP_VERSION" scan \
+            --config "$GITHUB_WORKSPACE/.wellforge-gates/gates/configs/semgrep/wellforge.yml" \
+            --config p/rust \
+            --error --severity ERROR \
+            --exclude .wellforge-gates --exclude target

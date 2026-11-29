@@ -1,0 +1,137 @@
+# mise.toml — project root (a single Rust service, so every task lives here)
+
+[tools]
+# The toolchain and its components: clippy and rustfmt for `lint`, llvm-tools for `coverage`.
+rust = { version = "1.100.1", components = "clippy,rustfmt,llvm-tools" }
+# Coverage and the RustSec advisory check, as prebuilt binaries (no `cargo install` compile).
+# The CI gate pins its own copies centrally; these are for running the same checks locally.
+"github:taiki-e/cargo-llvm-cov" = "0.9.2"
+"github:EmbarkStudios/cargo-deny" = "0.22.2"
+# release-it (version + CHANGELOG from Conventional Commits) runs on Node — `mise run release`.
+node = "22"
+pnpm = "10"
+
+[env]
+# Project-level non-sensitive env vars only — secrets go in .mise.local.toml (gitignored).
+# Do NOT add `_.file` pointing at a dotenv file: this project deliberately has none (the
+# connections skill). The service reads its configuration from the process environment.
+PORT      = "3000"
+LOG_LEVEL = "info"
+
+# ── Worktree isolation — see docs/adr/20260920-per-worktree-databases.md (wellforge repo) ──
+# A git worktree isolates the CHECKOUT and nothing else. Without this block two worktrees
+# resolve the same database name, the same host port and the same compose project, and one
+# drops or migrates what the other is mid-test against. It does not look like a collision;
+# it looks like your code broke.
+#
+# .wellforge/worktree-id.sh turns this checkout's absolute path into a stable identity.
+# The PRIMARY tree keeps the plain database name and port 5432 on purpose, so adopting
+# this never orphans a dev database you already have data in — only linked worktrees are
+# suffixed. Both values are derived from the path, never a timestamp, so re-running in the
+# same worktree always resolves to the SAME database (otherwise cleanup leaks).
+#
+# Machine-local overrides belong in .mise.local.toml, which wins over everything here:
+#   WF_DB_BASE_PORT — if 5432 is already taken on your machine
+#   WF_DB_NAME      — to deliberately share a database; `mise run db:guard` then agrees
+WF_WT_SUFFIX = "{% raw %}{{ exec(command='sh ' ~ config_root ~ '/.wellforge/worktree-id.sh suffix') }}{% endraw %}"
+{%- if db == "postgres" %}
+WF_DB_PORT   = "{% raw %}{{ exec(command='sh ' ~ config_root ~ '/.wellforge/worktree-id.sh port') }}{% endraw %}"
+WF_DB_NAME   = "{{ project_slug | replace('-', '_') }}{% raw %}{{ env.WF_WT_SUFFIX }}{% endraw %}"
+# docker compose reads this itself: one project (containers, volumes, network) per checkout.
+COMPOSE_PROJECT_NAME = "{{ project_slug }}{% raw %}{{ env.WF_WT_SUFFIX }}{% endraw %}"
+# The service, its migrations and the guard all read this one value — nothing hard-codes a database.
+DATABASE_URL = "postgres://postgres:postgres@localhost:{% raw %}{{ env.WF_DB_PORT }}/{{ env.WF_DB_NAME }}{% endraw %}"
+{%- endif %}
+
+
+[tasks.install]
+description = "Resolve and download dependencies (writes Cargo.lock — commit it)"
+run         = "cargo fetch"
+
+[tasks.build]
+description = "Build the service"
+run         = "cargo build --locked"
+
+[tasks.test]
+description = "Unit + HTTP tests — no Docker, no database (the default lane)"
+depends     = ["db:guard"]
+run         = "cargo test --locked"
+{%- if db == "postgres" %}
+
+# Integration tests get an EPHEMERAL Postgres from Testcontainers: a fresh container on a
+# random host port per run, so there is no shared database for a sibling worktree to drop.
+# Kept out of `test` above because that lane must stay runnable without Docker.
+[tasks."test:integration"]
+description = "Integration tests against a throwaway Testcontainers Postgres (needs Docker)"
+run         = "cargo test --locked --features integration --test db"
+{%- endif %}
+
+[tasks.lint]
+description = "rustfmt check + clippy, warnings are errors"
+run = """
+cargo fmt --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+"""
+
+[tasks.fmt]
+description = "Format the code (rustfmt)"
+run         = "cargo fmt"
+
+[tasks.coverage]
+description = "Line coverage, the way the CI gate measures it (main.rs is process wiring, excluded)"
+run         = "cargo llvm-cov --locked --ignore-filename-regex 'src/main\\.rs$' --summary-only"
+
+[tasks.audit]
+description = "Known vulnerabilities in the dependency tree (RustSec advisories)"
+run         = "cargo deny check advisories"
+
+[tasks.dev]
+description = "Run the service locally{% if db == 'postgres' %} (starts Postgres first){% endif %}"
+depends     = ["db:guard"]
+{%- if db == "postgres" %}
+run = """
+docker compose up -d --wait
+cargo run
+"""
+{%- else %}
+run         = "cargo run"
+{%- endif %}
+{%- if db == "postgres" %}
+
+[tasks."db:migrate:new"]
+description = "Create an empty migration: mise run db:migrate:new <name> (applied at startup)"
+run = """
+name="${usage_name:?name required}"
+f="migrations/$(date -u +%Y%m%d%H%M%S)_${name}.sql"
+printf -- '-- %s\\n' "$name" > "$f"
+echo "created $f"
+"""
+usage = 'arg "<name>" help="snake_case description, e.g. create_orders"'
+{%- endif %}
+
+[tasks."db:guard"]
+description = "Refuse to act on a database that is not this checkout's (worktree isolation)"
+run         = "sh .wellforge/db-guard.sh"
+
+[tasks."wt:info"]
+description = "Show this checkout's derived isolation identity (database, port, compose project)"
+run = """
+echo "checkout      $(git rev-parse --show-toplevel)"
+echo "worktree id   $(sh .wellforge/worktree-id.sh id)   (linked worktree: $(sh .wellforge/worktree-id.sh linked))"
+echo "database      ${WF_DB_NAME:-<none — db=none>}"
+echo "db port       ${WF_DB_PORT:-<none — db=none>}"
+echo "compose proj  ${COMPOSE_PROJECT_NAME:-<none — db=none>}"
+"""
+
+[tasks.release]
+description = "Cut a release — version + CHANGELOG from Conventional Commits, tag, GitHub release (release-it)"
+run = "pnpm --package=release-it@^17 --package=@release-it/conventional-changelog@^8 --package=@release-it/bumper@^6 dlx release-it"
+
+[tasks.git-policy]
+description = "Apply the WellForge git policy to this clone — linear history (run once after cloning)"
+run = """
+git config merge.ff only          # git merge fast-forwards or fails — never a merge commit
+git config pull.rebase true       # git pull rebases instead of merging origin back in
+git config rebase.autoStash true  # rebasing with a dirty tree stashes/restores
+echo 'git policy applied: linear history (no merge commits). CI enforces it on every PR.'
+"""

@@ -1,0 +1,34 @@
+//! {{ project_slug }} — the library half of the service. `main.rs` only wires the process
+//! (config, telemetry, the listener); everything a test needs to drive is reachable from here.
+
+pub mod config;
+pub mod error;
+pub mod routes;
+pub mod state;
+pub mod telemetry;
+
+use axum::Router;
+use tower_http::trace::TraceLayer;
+use utoipa::OpenApi;
+use utoipa_axum::router::OpenApiRouter;
+
+pub use state::AppState;
+
+#[derive(OpenApi)]
+#[openapi(info(title = {{ project_slug | tojson }}, description = {{ description | tojson }}))]
+struct ApiDoc;
+
+/// The whole HTTP surface: every route, the OpenAPI document at `/openapi.json`, and request
+/// tracing. Tests call this directly and drive it with `tower::ServiceExt::oneshot`.
+pub fn app(state: AppState) -> Router {
+    let (router, api) = OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .merge(routes::router())
+        .split_for_parts();
+    router
+        .route(
+            "/openapi.json",
+            axum::routing::get(move || async move { axum::Json(api) }),
+        )
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}

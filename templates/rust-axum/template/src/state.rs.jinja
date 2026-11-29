@@ -1,0 +1,14 @@
+{%- if db == "postgres" -%}
+use sqlx::PgPool;
+
+/// Shared by every handler. Cheap to clone: the pool is an `Arc` inside.
+#[derive(Clone)]
+pub struct AppState {
+    pub db: PgPool,
+}
+{%- else -%}
+/// Shared by every handler. Empty today; add clients and pools here — keep it cheap to
+/// clone (wrap anything heavy in an `Arc`).
+#[derive(Clone, Default)]
+pub struct AppState {}
+{%- endif %}
