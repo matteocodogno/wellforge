@@ -70,7 +70,16 @@ session_injection:
   # callers, routing text for an agent that callers spawn BY NAME. What a user types ("write
   # an ADR for …") stayed. Same reasoning holds for `scout`: spawned by name, so no trigger
   # phrases at all.
-  max_chars: 20251
+  #
+  # 2026-11-29: 20,251 → 20,702 (+451), for the `rust-axum` stack skill — the sixth stack
+  # skill, added with the rust-axum preset at the owner's request. A real raise, the fourth:
+  # nothing left to trim is anything but routing logic (the finding above still holds), and a
+  # stack skill is exactly the kind ADR 20260920-keep-full-stack-skill-descriptions says keeps
+  # its trigger phrases — "add an endpoint" in a Rust repo has to reach it, and the
+  # TypeScript/JVM disambiguation is what keeps it out of the other two. Written to that
+  # floor: one sentence of triggers, one of disambiguation, one of coverage. ~113 tokens per
+  # session. Mis-routing is measured by the route-rust-add-route prompt eval (added with it).
+  max_chars: 20702
 
   # Estimated tokens = chars / 4. Stated, not implied: the true count is tokenizer-specific
   # (Claude 4.7+ uses a different one than earlier models), so the CHARACTER count is what
