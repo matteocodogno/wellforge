@@ -36,7 +36,7 @@ can be raised later with `/wellforge:promote`.
 
 **The preset list is the root `copier.yml`'s `preset:` choices — read it, don't trust this
 table's age.** Never invent a preset that isn't in that list; if the two disagree,
-`copier.yml` wins and this table is the bug. As of writing, five:
+`copier.yml` wins and this table is the bug. As of writing, six:
 
 | Preset | Sweet spot |
 |---|---|
@@ -44,9 +44,10 @@ table's age.** Never invent a preset that isn't in that list; if the two disagre
 | `hono-react` | lightweight APIs, fast iteration, prototypes→small products, all-TypeScript team, edge/container deploys |
 | `python-django` | a Python **API service** (backend only): the Django ORM, admin-grade data modelling and the Python ecosystem (data, ML, integrations) behind a typed API (Django, Django Ninja, uv, mypy strict) |
 | `rust-axum` | a single Rust **service** (API, no frontend): performance-sensitive or long-running, small memory footprint, a team that wants the compiler to catch what tests miss (Axum, Tokio, sqlx, utoipa) |
+| `go-service` | a single Go **service** (API, no frontend): simple to operate and to read, one static binary, fast builds, the standard library over frameworks (net/http, pgx + sqlc, goose) |
 | `pulumi-gcp-ts` | **infrastructure, not an application** — Pulumi IaC in TypeScript on GCP: stacks, ComponentResources, CrossGuard policy, mock tests |
 
-The first four are alternatives to each other — `rust-axum` and `python-django` only when the
+The first five are alternatives to each other — `rust-axum`, `python-django` and `go-service` only when the
 deliverable is a **service without a frontend** (they ship none; pairing one with a UI is two
 projects). `pulumi-gcp-ts`
 is **orthogonal** to all of them — it answers "what runs this", not "what is this". So:
@@ -54,7 +55,8 @@ is **orthogonal** to all of them — it answers "what runs this", not "what is t
 - Application project → recommend ONE of the app presets with a 3-5 line rationale tied
   to the interview answers, and say why not the others. A Rust request for a full-stack app
   is `rust-axum` for the service plus a second project for the UI — say so, don't bolt one on;
-  the same for a Django request (`python-django` is an API service, not a server-rendered site).
+  the same for a Django request (`python-django` is an API service, not a server-rendered site)
+  and a Go one (`go-service`).
 - Infrastructure project → `pulumi-gcp-ts`. Do not "fall back" to an app preset.
 - Both needed (an app *and* its infra) → they are two projects, and this command does one per
   invocation (hard rules). Scaffold the one they need first, and tell them the exact second

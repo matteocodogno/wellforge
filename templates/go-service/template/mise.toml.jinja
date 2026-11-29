@@ -1,0 +1,158 @@
+# mise.toml — project root (a single Go service, so every task lives here)
+
+[tools]
+go = "1.27.4"
+# Lint + format (gofmt, goimports) in one binary; sqlc generates the typed query code.
+# The CI gate pins its own copies centrally; these are for running the same checks locally.
+"github:golangci/golangci-lint" = "2.15.0"
+{%- if db == "postgres" %}
+"github:sqlc-dev/sqlc" = "1.31.1"
+{%- endif %}
+# release-it (version + CHANGELOG from Conventional Commits) runs on Node — `mise run release`.
+node = "22"
+pnpm = "10"
+
+[env]
+# Project-level non-sensitive env vars only — secrets go in .mise.local.toml (gitignored).
+# Do NOT add `_.file` pointing at a dotenv file: this project deliberately has none (the
+# connections skill). The service reads its configuration from the process environment.
+PORT      = "3000"
+LOG_LEVEL = "info"
+
+# ── Worktree isolation — see docs/adr/20260920-per-worktree-databases.md (wellforge repo) ──
+# A git worktree isolates the CHECKOUT and nothing else. Without this block two worktrees
+# resolve the same database name, the same host port and the same compose project, and one
+# drops or migrates what the other is mid-test against. It does not look like a collision;
+# it looks like your code broke.
+#
+# .wellforge/worktree-id.sh turns this checkout's absolute path into a stable identity.
+# The PRIMARY tree keeps the plain database name and port 5432 on purpose, so adopting
+# this never orphans a dev database you already have data in — only linked worktrees are
+# suffixed. Both values are derived from the path, never a timestamp, so re-running in the
+# same worktree always resolves to the SAME database (otherwise cleanup leaks).
+#
+# Machine-local overrides belong in .mise.local.toml, which wins over everything here:
+#   WF_DB_BASE_PORT — if 5432 is already taken on your machine
+#   WF_DB_NAME      — to deliberately share a database; `mise run db:guard` then agrees
+WF_WT_SUFFIX = "{% raw %}{{ exec(command='sh ' ~ config_root ~ '/.wellforge/worktree-id.sh suffix') }}{% endraw %}"
+{%- if db == "postgres" %}
+WF_DB_PORT   = "{% raw %}{{ exec(command='sh ' ~ config_root ~ '/.wellforge/worktree-id.sh port') }}{% endraw %}"
+WF_DB_NAME   = "{{ project_slug | replace('-', '_') }}{% raw %}{{ env.WF_WT_SUFFIX }}{% endraw %}"
+# docker compose reads this itself: one project (containers, volumes, network) per checkout.
+COMPOSE_PROJECT_NAME = "{{ project_slug }}{% raw %}{{ env.WF_WT_SUFFIX }}{% endraw %}"
+# The service, its migrations and the guard all read this one value — nothing hard-codes a database.
+DATABASE_URL = "postgres://postgres:postgres@localhost:{% raw %}{{ env.WF_DB_PORT }}/{{ env.WF_DB_NAME }}{% endraw %}"
+{%- endif %}
+
+
+[tasks.install]
+description = "Download dependencies (go.sum is committed: builds are reproducible)"
+run         = "go mod download"
+
+[tasks.build]
+description = "Build the service binary into bin/"
+run         = "go build -o bin/server ./cmd/server"
+
+[tasks.test]
+description = "Unit + HTTP tests with the race detector — no Docker, no database (the default lane)"
+depends     = ["db:guard"]
+run         = "go test -race ./..."
+{%- if db == "postgres" %}
+
+# Integration tests get an EPHEMERAL Postgres from Testcontainers: a fresh container on a
+# random host port per run, so there is no shared database for a sibling worktree to drop.
+# Kept out of `test` above because that lane must stay runnable without Docker.
+[tasks."test:integration"]
+description = "Integration tests against a throwaway Testcontainers Postgres (needs Docker)"
+run         = "go test -race -tags integration ./..."
+{%- endif %}
+
+[tasks.lint]
+description = "go.mod tidy, gofmt/goimports and golangci-lint — both build tags{% if db == 'postgres' %}; sqlc output up to date{% endif %}"
+run = """
+go mod tidy -diff
+golangci-lint fmt --diff ./...
+golangci-lint run ./...
+golangci-lint run --build-tags integration ./...
+{%- if db == "postgres" %}
+sqlc diff
+{%- endif %}
+"""
+
+[tasks.fmt]
+description = "Format the code (gofmt + goimports)"
+run         = "golangci-lint fmt ./..."
+
+[tasks.coverage]
+description = "Statement coverage, the way the CI gate measures it (main packages and generated code excluded)"
+# A literal string ('''): the regexes below keep their backslashes.
+run = '''
+go test -race -coverprofile=cover.out ./...
+mod=$(go list -m)
+# `|| true` on each grep: mise runs tasks with -e, and a grep that finds nothing exits 1.
+{ grep -rlE '^// Code generated .* DO NOT EDIT\.$' --include='*.go' . || true
+  grep -rlE '^package main$' --include='*.go' . || true
+} | sed "s|^\./|$mod/|" > cover.skip
+# -f with an empty file excludes nothing (an empty -e pattern would exclude everything).
+grep -vFf cover.skip cover.out > cover.measured
+go tool cover -func=cover.measured | tail -1
+'''
+
+[tasks.audit]
+description = "Known vulnerabilities the code can actually reach (govulncheck)"
+run         = "go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./..."
+
+[tasks.dev]
+description = "Run the service locally{% if db == 'postgres' %} (starts Postgres first; migrations apply at startup){% endif %}"
+depends     = ["db:guard"]
+{%- if db == "postgres" %}
+run = """
+docker compose up -d --wait
+go run ./cmd/server
+"""
+{%- else %}
+run         = "go run ./cmd/server"
+{%- endif %}
+{%- if db == "postgres" %}
+
+[tasks."db:migrate:new"]
+description = "Create an empty goose migration: mise run db:migrate:new <name> (applied at startup)"
+run = """
+name="${usage_name:?name required}"
+f="migrations/$(date -u +%Y%m%d%H%M%S)_${name}.sql"
+printf -- '-- %s\n\n-- +goose Up\n\n-- +goose Down\n' "$name" > "$f"
+echo "created $f"
+"""
+usage = 'arg "<name>" help="snake_case description, e.g. create_orders"'
+
+[tasks."db:generate"]
+description = "Regenerate internal/db from queries/ and migrations/ (sqlc) — commit the result"
+run         = "sqlc generate"
+{%- endif %}
+
+[tasks."db:guard"]
+description = "Refuse to act on a database that is not this checkout's (worktree isolation)"
+run         = "sh .wellforge/db-guard.sh"
+
+[tasks."wt:info"]
+description = "Show this checkout's derived isolation identity (database, port, compose project)"
+run = """
+echo "checkout      $(git rev-parse --show-toplevel)"
+echo "worktree id   $(sh .wellforge/worktree-id.sh id)   (linked worktree: $(sh .wellforge/worktree-id.sh linked))"
+echo "database      ${WF_DB_NAME:-<none — db=none>}"
+echo "db port       ${WF_DB_PORT:-<none — db=none>}"
+echo "compose proj  ${COMPOSE_PROJECT_NAME:-<none — db=none>}"
+"""
+
+[tasks.release]
+description = "Cut a release — version + CHANGELOG from Conventional Commits, tag, GitHub release (release-it)"
+run = "pnpm --package=release-it@^17 --package=@release-it/conventional-changelog@^8 dlx release-it"
+
+[tasks.git-policy]
+description = "Apply the WellForge git policy to this clone — linear history (run once after cloning)"
+run = """
+git config merge.ff only          # git merge fast-forwards or fails — never a merge commit
+git config pull.rebase true       # git pull rebases instead of merging origin back in
+git config rebase.autoStash true  # rebasing with a dirty tree stashes/restores
+echo 'git policy applied: linear history (no merge commits). CI enforces it on every PR.'
+"""

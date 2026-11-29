@@ -1,0 +1,107 @@
+// Package httpapi is the whole HTTP surface of the service. cmd/server only wires the
+// process; tests drive New(...) in-process with httptest — no port, no listener.
+package httpapi
+
+import (
+{%- if db == 'postgres' %}
+	"context"
+{%- endif %}
+	_ "embed"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+)
+
+{%- if db == 'postgres' %}
+
+// Store is the part of the database the handlers use: the sqlc-generated methods they
+// call, declared here so a test can stand in for them. *db.Queries satisfies it; add a
+// method when a handler starts calling one.
+type Store interface {
+	Ping(ctx context.Context) (int32, error)
+}
+
+// Deps is everything the handlers need. Add a field per backing service.
+type Deps struct {
+	Logger *slog.Logger
+	DB     Store
+}
+{%- else %}
+
+// Deps is everything the handlers need. Add a field per backing service (a database, a
+// client for another API), as an interface declared here so a test can stand in for it.
+type Deps struct {
+	Logger *slog.Logger
+}
+{%- endif %}
+
+type route struct {
+	method, pattern string
+	handler         http.Handler
+}
+
+// routes is the single list of endpoints: New registers exactly these, and a test checks
+// that openapi.json documents exactly these — the spec cannot drift from the code.
+func routes(d Deps) []route {
+	return []route{
+		{http.MethodGet, "/health", handle(d.Logger, health({% if db == 'postgres' %}d.Logger, d.DB{% endif %}))},
+	}
+}
+
+//go:embed openapi.json
+var openapi []byte
+
+// New returns the service's handler: every route, the OpenAPI document at /openapi.json,
+// panic recovery and request logging.
+func New(d Deps) http.Handler {
+	mux := http.NewServeMux()
+	for _, rt := range routes(d) {
+		mux.Handle(rt.method+" "+rt.pattern, rt.handler)
+	}
+	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(openapi)
+	})
+	return logRequests(d.Logger, recoverPanics(d.Logger, mux))
+}
+
+// statusRecorder remembers the status a handler wrote, for the request log.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		logger.InfoContext(r.Context(), "request",
+			"method", r.Method, "path", r.URL.Path, "status", rec.status,
+			"duration_ms", float64(time.Since(start).Microseconds())/1000)
+	})
+}
+
+// recoverPanics turns a panicking handler into the same 500 any other failure gets, instead
+// of net/http's default: a dropped connection and a stack trace on stderr only.
+func recoverPanics(logger *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				// ErrAbortHandler is net/http's own "abort this response": let it through.
+				if err, ok := v.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+					panic(v)
+				}
+				logger.ErrorContext(r.Context(), "handler panicked", "method", r.Method, "path", r.URL.Path, "panic", v)
+				writeJSON(w, http.StatusInternalServerError, ErrorBody{Error: "internal", Message: "internal server error"})
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}

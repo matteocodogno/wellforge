@@ -30,7 +30,7 @@ What happens (you stay in the loop at every decision):
    answer also sets the **rigor tier** (`spike`/`mvp`/`production`) — how strict the
    generated CI is. Throwaway PoC → `spike`; first real release → `mvp`; long-lived →
    `production` (default). Raise it later with `/wellforge:promote`.
-2. **Stack recommendation** — one of the five presets, with the rationale and why not the
+2. **Stack recommendation** — one of the six presets, with the rationale and why not the
    others. You confirm or override; your choice wins.
 
    | Preset | Pick when |
@@ -39,6 +39,7 @@ What happens (you stay in the loop at every decision):
    | `hono-react` | lightweight API, fast iteration, all-TS team |
    | `python-django` | a Python API service, backend only — Django ORM, typed API, Python ecosystem |
    | `rust-axum` | a Rust service, backend only — performance, small footprint, compiler-checked |
+   | `go-service` | a Go service, backend only — stdlib router, one binary, simple to operate |
    | `pulumi-gcp-ts` | infrastructure-as-code (not an app) — provision GCP with Pulumi + TypeScript |
 
 3. **Generation** — Copier renders the project; first commit is the pristine scaffold.

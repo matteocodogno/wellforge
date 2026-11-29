@@ -12,6 +12,7 @@ newest `vX.Y.Z` (see [`docs/VERSIONING.md`](../docs/VERSIONING.md)).
 | `hono-react/` | Hono + TS + Drizzle / React + TS + Vite |
 | `python-django/` | Python service, backend only — Django + Django Ninja (OpenAPI) + Postgres via the ORM; uv, ruff, mypy strict, pytest; Testcontainers integration lane |
 | `rust-axum/` | Rust service, backend only — Axum + Tokio + sqlx (Postgres, migrations) + utoipa OpenAPI; Testcontainers integration lane |
+| `go-service/` | Go service, backend only — net/http (stdlib router) + pgx + sqlc (generated queries) + goose (migrations), OpenAPI checked against the routes; golangci-lint, race-detector tests; Testcontainers integration lane |
 | `pulumi-gcp-ts/` | Pulumi Infrastructure-as-Code (TypeScript) on GCP — stacks, ComponentResources, CrossGuard policy, mock tests |
 | `_shared/CONTRACT.md` | the binding contract every template must satisfy (questions, required files, versioning) |
 
@@ -49,3 +50,8 @@ check on every push), and the gate's tools pinned centrally. A fifth needs the s
 **`python-django` is the fifth (2026-11-29), and met it**: a new gate (`quality-python.yml`) with
 its tools pinned centrally, and a scaffold that passes it in this repo's CI on every push
 (`generated-gates` runs ruff, mypy strict, tests, 80% coverage and pip-audit).
+
+**`go-service` is the sixth (2026-11-29), on the same bar**: a new gate (`quality-go.yml`) with
+golangci-lint, sqlc and govulncheck pinned centrally, and a scaffold that passes it in this repo's
+CI on every push (`generated-gates` runs golangci-lint, race-detector tests, 80% statement
+coverage, govulncheck and the Testcontainers lane).

@@ -10,14 +10,14 @@ propagates on the next ref bump, no re-scaffold needed.
 
 ## What's enforced
 
-| Check | Node (`quality-node.yml`) | JVM (`quality-jvm.yml`) | Rust (`quality-rust.yml`) | Python (`quality-python.yml`) |
-|---|---|---|---|---|
-| Lint | `pnpm run lint` (zero warnings) | ktlint via `com.github.gantsign.maven:ktlint-maven-plugin:3.2.0:check` | `cargo fmt --check` + `cargo clippy --all-targets --all-features -- -D warnings` | ruff check + ruff format --check |
-| Types | `pnpm run typecheck` | Kotlin compiler (via tests) | the compiler (via clippy and tests) | mypy (the project's config — strict + django-stubs in the preset) |
-| Coverage | Vitest: lines ≥ **80%**, branches ≥ **70%** (CLI-enforced) | JaCoCo: lines ≥ **80%** enforced, branches reported (`scripts/check-jacoco.py`) | cargo-llvm-cov 0.9.2: lines ≥ **80%** (`--fail-under-lines`; `src/main.rs` excluded — process wiring) | pytest-cov: lines ≥ **80%** (`--cov-fail-under`) |
-| Dependency audit | `pnpm audit --prod --audit-level high` | `osv-scanner v2.5.1` (fails on any known vuln) | cargo-deny 0.22.2 `check advisories` (RustSec; fails on any advisory) | pip-audit 2.10.1 on the production dependencies (`uv export --no-dev`, hashes required) |
-| SAST | semgrep 1.173.0: `configs/semgrep/wellforge.yml` + `p/typescript` | semgrep 1.173.0: `configs/semgrep/wellforge.yml` + `p/kotlin` | semgrep 1.173.0: `configs/semgrep/wellforge.yml` + `p/rust` (a small registry ruleset — 3 rules when measured; clippy carries most of the Rust-specific weight) | semgrep 1.173.0: `configs/semgrep/wellforge.yml` + `p/python` + `p/django` (56 rules when measured) |
-| Reproducibility | `pnpm-lock.yaml` required, `--frozen-lockfile` | mise-pinned toolchain | `Cargo.lock` required, `--locked`; mise-pinned toolchain | `uv.lock` required, `uv sync --locked`; Python pinned by `.python-version`, uv-managed |
+| Check | Node (`quality-node.yml`) | JVM (`quality-jvm.yml`) | Rust (`quality-rust.yml`) | Python (`quality-python.yml`) | Go (`quality-go.yml`) |
+|---|---|---|---|---|---|
+| Lint | `pnpm run lint` (zero warnings) | ktlint via `com.github.gantsign.maven:ktlint-maven-plugin:3.2.0:check` | `cargo fmt --check` + `cargo clippy --all-targets --all-features -- -D warnings` | ruff check + ruff format --check | `golangci-lint fmt --diff` (gofmt + goimports) + `golangci-lint run` 2.15.0 (the project's `.golangci.yml`; default and `integration` build tags); `go mod tidy -diff` |
+| Types | `pnpm run typecheck` | Kotlin compiler (via tests) | the compiler (via clippy and tests) | mypy (the project's config — strict + django-stubs in the preset) | the compiler (via lint and tests) |
+| Coverage | Vitest: lines ≥ **80%**, branches ≥ **70%** (CLI-enforced) | JaCoCo: lines ≥ **80%** enforced, branches reported (`scripts/check-jacoco.py`) | cargo-llvm-cov 0.9.2: lines ≥ **80%** (`--fail-under-lines`; `src/main.rs` excluded — process wiring) | pytest-cov: lines ≥ **80%** (`--cov-fail-under`) | `go test -race -coverprofile`: statements ≥ **80%** (`package main` and generated files — the `Code generated … DO NOT EDIT.` header — excluded) |
+| Dependency audit | `pnpm audit --prod --audit-level high` | `osv-scanner v2.5.1` (fails on any known vuln) | cargo-deny 0.22.2 `check advisories` (RustSec; fails on any advisory) | pip-audit 2.10.1 on the production dependencies (`uv export --no-dev`, hashes required) | govulncheck v1.10.0 — only vulnerabilities the code can reach (source mode); fails on any |
+| SAST | semgrep 1.173.0: `configs/semgrep/wellforge.yml` + `p/typescript` | semgrep 1.173.0: `configs/semgrep/wellforge.yml` + `p/kotlin` | semgrep 1.173.0: `configs/semgrep/wellforge.yml` + `p/rust` (a small registry ruleset — 3 rules when measured; clippy carries most of the Rust-specific weight) | semgrep 1.173.0: `configs/semgrep/wellforge.yml` + `p/python` + `p/django` (56 rules when measured) | semgrep 1.173.0: `configs/semgrep/wellforge.yml` + `p/golang` (42 rules when measured) |
+| Reproducibility | `pnpm-lock.yaml` required, `--frozen-lockfile` | mise-pinned toolchain | `Cargo.lock` required, `--locked`; mise-pinned toolchain | `uv.lock` required, `uv sync --locked`; Python pinned by `.python-version`, uv-managed | `go.sum` required when `go.mod` has dependencies; `go mod tidy -diff`; sqlc 1.31.1 `sqlc diff` when `sqlc.yaml` exists (generated code matches its SQL); Go pinned by the project's mise |
 
 Coverage enforcement skips modules under **50 total lines** (fresh scaffolds must not
 fail their own gate); the skip is printed as a CI notice, never silent.
@@ -30,6 +30,7 @@ fail their own gate); the skip is printed as a CI notice, never silent.
 | `/.github/workflows/quality-jvm.yml` | reusable JVM gate (same interface) |
 | `/.github/workflows/quality-rust.yml` | reusable Rust (Cargo) gate — inputs `working-directory` (default `.`), `rigor`, `coverage-lines-baseline`. Tools as prebuilt binaries through mise's `github:` backend, pinned in its `env` |
 | `/.github/workflows/quality-python.yml` | reusable Python (uv) gate — inputs `working-directory` (default `.`), `rigor`, `coverage-lines-baseline`. Every command runs through `mise exec`, so the project's `[env]` (Django's settings at import time) applies |
+| `/.github/workflows/quality-go.yml` | reusable Go gate — inputs `working-directory` (default `.`), `rigor`, `coverage-lines-baseline`. golangci-lint and sqlc as prebuilt binaries through mise's `github:` backend, govulncheck through `go run`, all pinned in its `env`; Go itself comes from the project's mise |
 | `configs/semgrep/wellforge.yml` | org-specific SAST rules (secrets, println, debugger) |
 | `configs/betterleaks.toml` | security-floor betterleaks config: default rules + allowlist for 1Password `op://` references (pointers, not secrets). `security-floor.yml` checks out the gates and passes it explicitly — it used to read the path from the *caller's* checkout, where no generated project has one, so downstream every scan silently fell back to pure defaults. Point a local pre-commit betterleaks hook at it too |
 | `scripts/check-jacoco.py` | JaCoCo threshold enforcement (tested: pass/fail/floor) |

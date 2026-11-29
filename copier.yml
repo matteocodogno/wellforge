@@ -37,6 +37,7 @@ preset:
     - hono-react
     - rust-axum
     - python-django
+    - go-service
     - pulumi-gcp-ts
   default: spring-kotlin-react
 
@@ -87,11 +88,12 @@ gates_ref:
   help: Tag pinning the gate workflows in generated CI
   default: gates-v18
   # rust-axum calls quality-rust.yml (from gates-v17), python-django quality-python.yml (from
-  # gates-v18). An older pin would render a CI that calls a workflow its tag does not
-  # contain, and fail on every push — refuse it at generation instead. Only a gates-vN tag
-  # can be checked; any other ref (a branch, a SHA) is the caller's explicit choice and passes.
+  # gates-v18), go-service quality-go.yml (from gates-v19). An older pin would render a CI
+  # that calls a workflow its tag does not contain, and fail on every push — refuse it at
+  # generation instead. Only a gates-vN tag can be checked; any other ref (a branch, a SHA)
+  # is the caller's explicit choice and passes.
   validator: >-
-    {% set need = {'rust-axum': 17, 'python-django': 18}.get(preset, 0) %}{% if need
+    {% set need = {'rust-axum': 17, 'python-django': 18, 'go-service': 19}.get(preset, 0) %}{% if need
     and gates_ref.startswith('gates-v') and gates_ref[7:].isdigit() and gates_ref[7:] | int < need
     %}{{ preset }} needs gates-v{{ need }} or later; got {{ gates_ref }}{% endif %}
 
@@ -136,7 +138,8 @@ db:
   type: str
   help: >-
     Database. postgres wires the full DB stack (Liquibase+jOOQ on JVM, Drizzle on Hono,
-    sqlx + migrations on Rust, the Django ORM + migrations on Django, docker-compose); none
+    sqlx + migrations on Rust, the Django ORM + migrations on Django, pgx + sqlc + goose on
+    Go, docker-compose); none
     omits all DB code.
   choices:
     - postgres
@@ -144,6 +147,19 @@ db:
   default: postgres
   # Not applicable to the infrastructure preset (no application database).
   when: "{{ preset != 'pulumi-gcp-ts' }}"
+
+# ── go-service questions ──
+go_module:
+  type: str
+  help: >-
+    Go module path — what imports start with, e.g. github.com/acme/order-service. Changing it
+    later means rewriting every import, so set the real one now.
+  default: "{{ project_slug }}"
+  when: "{{ preset == 'go-service' }}"
+  validator: >-
+    {% if go_module != go_module | lower or ' ' in go_module or ':' in go_module
+    or go_module.startswith('/') or go_module.endswith('/') or '//' in go_module
+    %}a module path is lowercase, with no scheme or spaces, e.g. github.com/acme/{{ project_slug }}{% endif %}
 
 # ── pulumi-gcp-ts questions ──
 gcp_project:

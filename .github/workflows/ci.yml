@@ -193,7 +193,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [spring-kotlin-react, hono-react, rust-axum, python-django, pulumi-gcp-ts]
+        preset: [spring-kotlin-react, hono-react, rust-axum, python-django, go-service, pulumi-gcp-ts]
         rigor: [mvp, production]
     steps:
       - uses: actions/checkout@v7
@@ -204,8 +204,10 @@ jobs:
       # against the last release instead of the branch under test.
       - name: Scaffold ${{ matrix.preset }} at rigor=${{ matrix.rigor }}
         run: |
+          # go-service refuses a pin older than the gate it calls (copier.yml's validator);
+          # the extra --data is a no-op once the default pin reaches gates-v19.
           uvx copier copy --defaults --vcs-ref HEAD \
-            --data preset=${{ matrix.preset }} --data rigor=${{ matrix.rigor }} \
+            --data preset=${{ matrix.preset }} --data rigor=${{ matrix.rigor }} ${{ matrix.preset == 'go-service' && '--data gates_ref=gates-v19' || '' }} \
             . "/tmp/rendered-${{ matrix.preset }}-${{ matrix.rigor }}"
 
       - name: Assert the floor is called, and that the file is valid YAML
@@ -321,7 +323,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [spring-kotlin-react, hono-react, rust-axum, python-django, pulumi-gcp-ts]
+        preset: [spring-kotlin-react, hono-react, rust-axum, python-django, go-service, pulumi-gcp-ts]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -330,7 +332,7 @@ jobs:
       # PR that broke a template passed it. Verified: the default render produced a
       # .claude/settings.json without the keys HEAD adds; `--vcs-ref HEAD` produced them.
       - name: copier copy --defaults (this branch, not the last tag)
-        run: uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/out --data preset=${{ matrix.preset }}
+        run: uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/out --data preset=${{ matrix.preset }} ${{ matrix.preset == 'go-service' && '--data gates_ref=gates-v19' || '' }}
       - name: Assert every gate call passes gates-repo + gates-ref
         run: |
           # A generated workflow that calls a gate WITHOUT these inputs falls back to the
@@ -339,7 +341,7 @@ jobs:
           # the pin a project is on must be readable in the project's own workflow file.
           uv run --with pyyaml python - <<'PY'
           import pathlib, re, sys, yaml
-          TAKES = ('quality-node.yml', 'quality-jvm.yml', 'quality-rust.yml', 'quality-python.yml', 'commit-lint.yml')
+          TAKES = ('quality-node.yml', 'quality-jvm.yml', 'quality-rust.yml', 'quality-python.yml', 'quality-go.yml', 'commit-lint.yml')
           fail = 0
           for wf in sorted(pathlib.Path('/tmp/out/.github/workflows').glob('*.yml')):
               doc = yaml.safe_load(wf.read_text())
@@ -402,7 +404,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [hono-react, spring-kotlin-react, rust-axum, python-django]
+        preset: [hono-react, spring-kotlin-react, rust-axum, python-django, go-service]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -412,7 +414,7 @@ jobs:
 
       - name: Scaffold, then branch it into two worktrees
         run: |
-          uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/wt --data preset=${{ matrix.preset }}
+          uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/wt --data preset=${{ matrix.preset }} ${{ matrix.preset == 'go-service' && '--data gates_ref=gates-v19' || '' }}
           cd /tmp/wt
           git init -q . && git add -A
           git -c user.email=ci@wellforge -c user.name=ci commit -qm "chore: scaffold"
@@ -505,7 +507,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [spring-kotlin-react, hono-react, rust-axum, python-django, pulumi-gcp-ts]
+        preset: [spring-kotlin-react, hono-react, rust-axum, python-django, go-service, pulumi-gcp-ts]
         # rigor is a single value today. It is in the matrix because the tier changes which
         # gates a project enforces, so a future `mvp` row is an added line rather than a
         # rewrite — and because "which tier was this proven at" should be on the job name.
@@ -522,7 +524,7 @@ jobs:
       - name: Scaffold ${{ matrix.preset }} (this branch, not the last tag)
         run: |
           uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/gen \
-            --data preset=${{ matrix.preset }} --data rigor=${{ matrix.rigor }}
+            --data preset=${{ matrix.preset }} --data rigor=${{ matrix.rigor }} ${{ matrix.preset == 'go-service' && '--data gates_ref=gates-v19' || '' }}
 
       - name: Install the project's pinned toolchain
         working-directory: /tmp/gen
@@ -574,6 +576,19 @@ jobs:
         run: |
           mise exec -- uv run --locked pytest --cov --cov-fail-under=80 -q
           mise run audit
+
+      # go-service: what quality-go.yml enforces beyond lint/test/build — statement coverage
+      # at the gate's 80% (main packages and generated code excluded, as the gate does) and
+      # govulncheck — plus the Testcontainers lane, which the runner's Docker can run.
+      - name: coverage + vulnerabilities + integration (go-service)
+        if: matrix.preset == 'go-service'
+        working-directory: /tmp/gen
+        run: |
+          total=$(mise run coverage 2>/dev/null | awk '/^total:/ { sub("%", "", $NF); print $NF }')
+          echo "statement coverage: ${total}%"
+          awk -v t="$total" 'BEGIN { exit !(t + 0 >= 80) }' || { echo "::error::scaffold coverage ${total}% < 80%"; exit 1; }
+          mise run audit
+          mise run test:integration
 
       - name: typecheck (pulumi-gcp-ts)
         if: matrix.preset == 'pulumi-gcp-ts'

@@ -917,6 +917,54 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 47 — A Go service preset, `go-service` (added 2026-11-29)
+
+Asked for by the owner after `python-django`. Decisions taken with them first: the standard
+library's **net/http** router (no framework), **pgx + sqlc + goose** for the database (with the
+existing `db: none` option), **backend only**, and **everything in steps**: (1) template + gate,
+(2) a stack skill, (3) mutation testing.
+
+- ☑ **Step 1 — the preset and its gate.**
+  - **Measured before templated**, in a throwaway prototype: Go 1.27.4, pgx 5.13, goose 3.30.2
+    (as a library, migrations embedded), sqlc 1.31.1 (pgx/v5 output), testcontainers-go 0.45,
+    golangci-lint 2.15.0, govulncheck 1.10.0 — lint clean, race-detector tests green, 95.1%
+    statement coverage (main and generated code excluded), govulncheck clean, the integration
+    test green against a real Postgres, `mise run dev` → `/health` up with migrations applied,
+    SIGTERM drains ("shutting down" logged).
+  - **No OpenAPI generator, and a test instead.** The stdlib router has no route metadata to
+    generate from; `openapi.json` is hand-written and embedded, and
+    `TestOpenAPIDocumentsExactlyTheRegisteredRoutes` compares its paths with `routes()` — the
+    single list `New` registers — so the document cannot drift from the code silently.
+  - **Handlers return errors**: `func(w, r) error`, `*Error` for what a caller can act on
+    (matched with `errors.As`, so wrapping works), anything else a 500 whose cause is logged;
+    a panicking handler gets the same 500 (net/http's default drops the connection).
+  - **sqlc refuses an empty query directory**, so the preset ships one query (`Ping`) and the
+    health check runs it: the same pool and generated code every other query uses. Handlers
+    depend on `httpapi.Store`, an interface of the generated methods they call, so the DOWN
+    path is a unit test with a fake — no Docker.
+  - **Found by running it**: mise runs tasks with `-e`, so a `grep` finding no generated file
+    (`db: none`) ended the coverage task's file list early, and an empty exclusion pattern then
+    excluded everything — the `none` variant measured 0.0%. The list now goes through a file
+    (`grep -vFf`, where an empty file excludes nothing), the same in the task and the gate. And
+    `PORT` in mise's `[env]` wins over the caller's shell, as in every preset.
+  - **Both variants** rendered (and with a real module path, `github.com/acme/…`, since
+    goimports groups by it) and run through install, lint, test, coverage, audit, build; the
+    postgres one through `test:integration`, `dev`, `db:migrate:new` + `db:generate` (a new
+    table and query: `sqlc diff` fails until regenerated, then passes; both migrations applied).
+  - **`quality-go.yml`**: `go mod tidy -diff`, gofmt/goimports + golangci-lint (both build
+    tags), `sqlc diff` when the project uses sqlc, `go test -race` + statement coverage ≥ 80%
+    (mvp advisory, raise-only baseline), govulncheck, semgrep `p/golang` (42 rules when
+    measured). **`gates_ref` ≥ v19** enforced by the copier validator; CI and `check-all
+    --preset go-service` render with `--data gates_ref=gates-v19` until the default reaches it.
+  - **A new question, `go_module`** (default: the slug): every import starts with it, so
+    renaming it later means rewriting imports — asked once, validated (lowercase, no scheme).
+  - **Wired**: copier.yml, ci.yml (scaffold, rendered-gates, generated-gates — which also runs
+    80% coverage, govulncheck and the Testcontainers lane — worktree-isolation), check-all,
+    check-docs (semgrep pin across five gates), `/wellforge:new`, template-extraction, every
+    preset list, README, the site.
+  - **Not proven here**: `quality-go.yml` has not run as a gate in a project yet;
+    `generated-gates` runs the same commands on the scaffold.
+
 ## Phase 46 — A Python service preset, `python-django` (added 2026-11-29)
 
 Asked for by the owner right after `rust-axum`. Decisions taken with them first: **API service,

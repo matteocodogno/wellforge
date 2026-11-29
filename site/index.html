@@ -636,6 +636,13 @@
           <b>Built in:</b> mypy strict · ruff · Testcontainers lane · fail-fast settings</div>
         </div>
         <div class="card">
+          <span class="preset-tag full">service</span>
+          <h3><span class="mono-slug">go-service</span></h3>
+          <p>A Go service, backend only: the standard library's router, one binary, nothing to outgrow.</p>
+          <div class="stack"><b>Service:</b> net/http · pgx · sqlc (typed queries) · goose migrations<br>
+          <b>Built in:</b> golangci-lint · race-detector tests · OpenAPI checked against the routes · Testcontainers lane</div>
+        </div>
+        <div class="card">
           <span class="preset-tag infra">infrastructure</span>
           <h3><span class="mono-slug">pulumi-gcp-ts</span></h3>
           <p>Infrastructure-as-Code, not an app: provision Google Cloud with real TypeScript.</p>
@@ -763,7 +770,7 @@
           <ul>
             <li><b>All six pillars are built</b>, plus rigor tiers and release management.</li>
             <li><b>The upgrade path works end to end:</b> scaffold at one version, change the template, <span class="mono">copier update</span>, zero conflicts.</li>
-            <li><b>WellForge's own CI</b> runs every self-test and smoke-tests all five presets on each commit.</li>
+            <li><b>WellForge's own CI</b> runs every self-test and smoke-tests all six presets on each commit.</li>
             <li><b>Real use feeds back:</b> the first real install on a generated project turned up five defects, all fixed in the templates.</li>
           </ul>
         </div>

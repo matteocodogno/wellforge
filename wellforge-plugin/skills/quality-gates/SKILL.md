@@ -34,6 +34,7 @@ gates make a repository safe to point agents at.
 | `quality-jvm.yml` | JVM: compile, ktlint, test, JaCoCo coverage, SAST, dependency audit |
 | `quality-rust.yml` | Rust: rustfmt, clippy (warnings are errors), test + cargo-llvm-cov coverage, cargo-deny advisories, SAST |
 | `quality-python.yml` | Python (uv): ruff, mypy, pytest + coverage, pip-audit on production dependencies, SAST |
+| `quality-go.yml` | Go: `go mod tidy -diff`, gofmt/goimports + golangci-lint, `sqlc diff` (when sqlc is used), `go test -race` + statement coverage, govulncheck, SAST |
 | `security-floor.yml` | Secret scan over full git history (betterleaks, pinned + checksum-verified). That is its whole scope — see "What the floor is" below |
 | `commit-lint.yml` | Conventional Commits over the PR range ([`git-policy`](../git-policy/SKILL.md)) |
 | `linear-history.yml` | No merge commits in the PR range ([`git-policy`](../git-policy/SKILL.md)) |

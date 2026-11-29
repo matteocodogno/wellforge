@@ -1,0 +1,47 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": {{ project_slug | tojson }}, "description": {{ description | tojson }}, "version": "0.1.0" },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": ["health"],
+{%- if db == 'postgres' %}
+        "summary": "Liveness plus a database round-trip",
+        "responses": {
+          "200": { "description": "Service is healthy", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" } } } },
+          "503": { "description": "Service is unhealthy", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" } } } }
+        }
+{%- else %}
+        "summary": "Liveness",
+        "responses": {
+          "200": { "description": "Service is healthy", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" } } } }
+        }
+{%- endif %}
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Health": {
+        "type": "object",
+{%- if db == 'postgres' %}
+        "required": ["status", "services"],
+        "properties": {
+          "status": { "type": "string", "enum": ["healthy", "unhealthy"] },
+          "services": { "type": "object", "additionalProperties": { "type": "string", "enum": ["up", "down"] } }
+        }
+{%- else %}
+        "required": ["status"],
+        "properties": {
+          "status": { "type": "string", "enum": ["healthy"] }
+        }
+{%- endif %}
+      },
+      "Error": {
+        "type": "object",
+        "required": ["error", "message"],
+        "properties": { "error": { "type": "string" }, "message": { "type": "string" } }
+      }
+    }
+  }
+}

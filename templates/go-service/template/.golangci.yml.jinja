@@ -1,0 +1,27 @@
+# golangci-lint v2. The `standard` set (errcheck, govet, ineffassign, staticcheck, unused)
+# plus linters for the mistakes a Go HTTP service makes most: an unclosed body or rows, an
+# error compared with == instead of errors.Is, an outbound request without a context.
+version: "2"
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - noctx
+    - sqlclosecheck
+    - rowserrcheck
+    - misspell
+    - gocritic
+    - revive
+  exclusions:
+    generated: strict  # sqlc's output (internal/db) says "Code generated … DO NOT EDIT."
+    presets:
+      - std-error-handling
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - {{ go_module }}

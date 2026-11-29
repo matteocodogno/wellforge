@@ -27,7 +27,7 @@ default.
 | Path | What lives there | A change here is… |
 |---|---|---|
 | `wellforge-plugin/` | the Claude Code plugin: commands, agents, skills, hooks, `config/`, `.mcp.json` | a **new skill** → `skills/<name>/SKILL.md`; a **new command** → `commands/<name>.md` *and* a row in the plugin README and `doctor.md` |
-| `templates/` | the five Copier presets (`spring-kotlin-react`, `hono-react`, `rust-axum`, `python-django`, `pulumi-gcp-ts`) | a **template fix** → `templates/<preset>/template/…`; never generate from here directly, always through the root `copier.yml` |
+| `templates/` | the six Copier presets (`spring-kotlin-react`, `hono-react`, `rust-axum`, `python-django`, `go-service`, `pulumi-gcp-ts`) | a **template fix** → `templates/<preset>/template/…`; never generate from here directly, always through the root `copier.yml` |
 | `gates/` + `.github/workflows/` | reusable CI gates and the central thresholds | a **gate threshold** → the `env:` block of the gate workflow, by PR. Never lower one locally — that is the whole point of the gate |
 | `adapters/` | the Copilot and OpenCode generators | the plugin is the source; change a prompt there and regenerate — see below |
 | `scripts/wellforge` | the `wellforge` CLI and its Homebrew formula | a **CLI fix** → `scripts/wellforge` + a case in its matrix |

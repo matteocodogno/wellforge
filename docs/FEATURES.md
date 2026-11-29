@@ -234,6 +234,7 @@ Mechanics that make it reliable:
 | `hono-react` | lightweight APIs, fast iteration, all-TypeScript teams (Hono, Drizzle / React TS Vite) |
 | `python-django` | a Python API service (backend only): the Django ORM, admin-grade data modelling and the Python ecosystem (data, ML, integrations) behind a typed API (Django, Django Ninja, uv, mypy strict) |
 | `rust-axum` | a single Rust service (API, no frontend): performance-sensitive or long-running, small memory footprint, a team that wants the compiler to catch what tests miss (Axum, Tokio, sqlx, utoipa) |
+| `go-service` | a single Go service (API, no frontend): simple to operate and to read, one static binary, the standard library over frameworks (net/http, pgx + sqlc, goose, golangci-lint) |
 | `pulumi-gcp-ts` | infrastructure-as-code, not an app — provisioning Google Cloud with Pulumi + TypeScript (per-env stacks, ComponentResources, CrossGuard policy, mock-runtime tests) |
 
 3. **Generation** via the root `copier.yml` (one entry point, `--data preset=<name>`).
@@ -258,7 +259,7 @@ path is orthogonal to the two application stacks and reuses the existing Node qu
 so it doesn't carry the sprawl risk the cap guarded against. `rust-axum` is the fourth, added
 on request with that risk named: it brings a new gate (`quality-rust.yml`), so it also brings
 a scaffold that must pass that gate in this repo's own CI on every push. `python-django` is the
-fifth, on the same terms (`quality-python.yml`).
+fifth, on the same terms (`quality-python.yml`), and `go-service` the sixth (`quality-go.yml`).
 
 **Brownfield:** existing projects onboard with `/wellforge:adopt` — AI-readiness files
 generated from *observed* conventions, the spec workflow, and optional layers: the central
@@ -278,14 +279,14 @@ scaffold-only (no template ancestry to re-apply).
 Objective, central, enforceable. CI is the enforcement point; thresholds live in the
 reusable workflows' `env` blocks and change **only via PR** to this repo:
 
-| Check | Node (`quality-node.yml`) | JVM (`quality-jvm.yml`) | Rust (`quality-rust.yml`) | Python (`quality-python.yml`) |
-|---|---|---|---|---|
-| Lint | `pnpm run lint`, zero warnings | ktlint | rustfmt `--check` + clippy, warnings are errors | ruff check + format check |
-| Types | `pnpm run typecheck` | Kotlin compiler | the compiler (clippy + tests) | mypy strict + django-stubs |
-| Coverage | Vitest lines ≥ 80% / branches ≥ 70% (CLI-enforced — project config can't weaken it) | JaCoCo lines ≥ 80% (branches reported) | cargo-llvm-cov lines ≥ 80% (`main.rs` excluded) | pytest-cov lines ≥ 80% |
-| Dependency audit | `pnpm audit --audit-level high` + lockfile required | osv-scanner | cargo-deny advisories (RustSec) + `Cargo.lock` required | pip-audit (production deps, hashes) + `uv.lock` required |
-| SAST | semgrep: WellForge rules + p/typescript | semgrep: WellForge rules + p/kotlin | semgrep: WellForge rules + p/rust (a small ruleset; clippy carries more) | semgrep: WellForge rules + p/python + p/django |
-| Mutation (`quality-mutation.yml`) | Stryker on the PR's changed files; ≥ 60% on changed lines at `production` | PIT on the PR's changed classes; same threshold, Kotlin null checks excluded | cargo-mutants on the PR's changed functions; same threshold, mutants that do not compile excluded | mutmut on the PR's changed functions; same threshold — routes stay thin, since mutmut skips decorated functions |
+| Check | Node (`quality-node.yml`) | JVM (`quality-jvm.yml`) | Rust (`quality-rust.yml`) | Python (`quality-python.yml`) | Go (`quality-go.yml`) |
+|---|---|---|---|---|---|
+| Lint | `pnpm run lint`, zero warnings | ktlint | rustfmt `--check` + clippy, warnings are errors | ruff check + format check | gofmt + goimports + golangci-lint (both build tags), `go mod tidy -diff` |
+| Types | `pnpm run typecheck` | Kotlin compiler | the compiler (clippy + tests) | mypy strict + django-stubs | the compiler |
+| Coverage | Vitest lines ≥ 80% / branches ≥ 70% (CLI-enforced — project config can't weaken it) | JaCoCo lines ≥ 80% (branches reported) | cargo-llvm-cov lines ≥ 80% (`main.rs` excluded) | pytest-cov lines ≥ 80% | `go test -race` statements ≥ 80% (`package main` + generated code excluded) |
+| Dependency audit | `pnpm audit --audit-level high` + lockfile required | osv-scanner | cargo-deny advisories (RustSec) + `Cargo.lock` required | pip-audit (production deps, hashes) + `uv.lock` required | govulncheck (reachable vulnerabilities only) + `go.sum` required; `sqlc diff` keeps generated queries in step |
+| SAST | semgrep: WellForge rules + p/typescript | semgrep: WellForge rules + p/kotlin | semgrep: WellForge rules + p/rust (a small ruleset; clippy carries more) | semgrep: WellForge rules + p/python + p/django | semgrep: WellForge rules + p/golang |
+| Mutation (`quality-mutation.yml`) | Stryker on the PR's changed files; ≥ 60% on changed lines at `production` | PIT on the PR's changed classes; same threshold, Kotlin null checks excluded | cargo-mutants on the PR's changed functions; same threshold, mutants that do not compile excluded | mutmut on the PR's changed functions; same threshold — routes stay thin, since mutmut skips decorated functions | not yet — planned |
 
 - **Conventional Commits gate** — generated `quality.yml` also calls `commit-lint.yml`,
   which validates every PR commit against `type(scope)!: description`. CI is the

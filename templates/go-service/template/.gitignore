@@ -1,0 +1,36 @@
+# Build output, coverage profiles and the reports the gates write
+/bin/
+/reports/
+cover.out
+cover.skip
+cover.measured
+
+# ─── Env files ───
+# ALL of them are ignored: this project commits none. Configuration comes from the process
+# environment — the root mise.toml [env] block for non-secret defaults, .mise.local.toml for
+# secrets (connections skill).
+.env
+.env.local
+.env.development
+.env.production
+.env.*.local
+
+# mise local overrides — never commit
+.mise.local.toml
+.mise.*.local.toml
+
+# Claude / WellForge local settings
+.claude/settings.local.json
+.claude/transcripts/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+# WellForge run-trace token events (transient; keep semantic run JSONs committed)
+.forge/runs/.events.jsonl
+
+# WellForge visual-companion mockups (design evidence; transient, referenced from design.md)
+.forge/design/
