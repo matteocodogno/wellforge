@@ -417,47 +417,47 @@ R5.1 and R8.1 together, so later items can reference them.
 
 ### 6. Layout
 
-- [ ] R6.1 `:90`, `:107`, `:108` — add `text-wrap: balance;` to `.hero h1`, `.sec-head h2` and
+- [x] R6.1 `:90`, `:107`, `:108` — add `text-wrap: balance;` to `.hero h1`, `.sec-head h2` and
   `.sec-head p`. Removes the `can't` and `answer.` widows; unsupported browsers ignore it.
-- [ ] R6.2 `:163` `.tier-table` — add `min-width: 36rem;`. The existing `.tier-scroll`
+- [x] R6.2 `:163` `.tier-table` — add `min-width: 36rem;`. The existing `.tier-scroll`
   (`overflow-x: auto`) then scrolls the table at 500px instead of crushing five-line cells.
 
 ### 7. Details
 
-- [ ] R7.1 `:632` `<div class="tier-scroll">` -> `<div class="tier-scroll" tabindex="0"
+- [x] R7.1 `:632` `<div class="tier-scroll">` -> `<div class="tier-scroll" tabindex="0"
   role="region" aria-label="Rigor tiers compared">` (keyboard scroll; the global
   `:focus-visible` ring applies; the ring needs `border-radius: 4px`, already set at line 60).
-- [ ] R7.2 `:320` after `.term-body .line { ... }` — add
+- [x] R7.2 `:320` after `.term-body .line { ... }` — add
   `.term-body .line.cmd { padding-left: 2ch; text-indent: -2ch; }`. Wrapped command lines
   hang under the command, not under the `$` / `>` prompt (both prompts are 2ch wide with the
   space). Check the typing animation (the `.t` span is typed in place; no layout change).
-- [ ] R7.3 `:688` and `:707` — whitespace only: `                <div class="play">` ->
+- [x] R7.3 `:688` and `:707` — whitespace only: `                <div class="play">` ->
   `        <div class="play">`; `                                              </div>` ->
   `      </div>`.
 
 ### 8. Motion
 
-- [ ] R8.1 `:47` `:root` — add `--ease: cubic-bezier(.2,.7,.2,1);`.
-- [ ] R8.2 One curve: `:272` `.hero-copy > *, .hero .term` `cubic-bezier(.2,.7,.2,1)` ->
+- [x] R8.1 `:47` `:root` — add `--ease: cubic-bezier(.2,.7,.2,1);`.
+- [x] R8.2 One curve: `:272` `.hero-copy > *, .hero .term` `cubic-bezier(.2,.7,.2,1)` ->
   `var(--ease)`; `:281` `[data-reveal]` transition -> `opacity .6s var(--ease) var(--d, 0s),
   translate .6s var(--ease) var(--d, 0s)` (drop the trailing `border-color .15s, transform
   .15s`, which only existed for the card hover removed in R8.3); `:327`
   `.term.anim .line.show` `animation: rise .35s ease both` -> `animation: rise .35s
   var(--ease) both`.
-- [ ] R8.3 No lift on things that are not links: delete the rules `.card:hover` (:143),
+- [x] R8.3 No lift on things that are not links: delete the rules `.card:hover` (:143),
   `.layer:hover` (:152), `.play:hover` (:214); delete `transition: border-color .15s,
   transform .15s;` from `.card` (:142), `.layer` (:151), `.play` (:213).
-- [ ] R8.4 `:98`, `:100` — `.btn-primary:hover` -> `{ text-decoration: none; filter:
+- [x] R8.4 `:98`, `:100` — `.btn-primary:hover` -> `{ text-decoration: none; filter:
   brightness(1.08); }`; `.btn-ghost:hover` -> `{ text-decoration: none; border-color:
   var(--ember); }`; (no `transform`). After line 100 add `.btn:active { transform:
   scale(0.98); }`.
-- [ ] R8.5 `:184-186` `.step .n` — delete `transition: transform .2s;` and the `.step:hover .n`
+- [x] R8.5 `:184-186` `.step .n` — delete `transition: transform .2s;` and the `.step:hover .n`
   rule (line 186).
-- [ ] R8.6 `:301-302` pipeline wave plays once: `.pipe.in .node { animation: node-lit 4s
+- [x] R8.6 `:301-302` pipeline wave plays once: `.pipe.in .node { animation: node-lit 4s
   ease-in-out 1; animation-delay: calc(var(--i) * .5s); }` and `.pipe.in .node::after {
   animation: link-lit 4s ease-in-out 1; animation-delay: calc(var(--i) * .5s + .25s); }`
   (`infinite` -> `1`, `7s` -> `4s`). The diagram settles, static, after about 5s.
-- [ ] R8.7 `:335` reduced-motion block — `.card:hover, .play:hover, .layer:hover, .btn:hover,
+- [x] R8.7 `:335` reduced-motion block — `.card:hover, .play:hover, .layer:hover, .btn:hover,
   .step:hover .n { transform: none; }` -> `.btn:active { transform: none; }`. The rest of
   the block (lines 331-334) is unchanged.
 

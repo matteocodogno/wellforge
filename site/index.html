@@ -50,6 +50,7 @@
     --green: #3fb950;
     --radius: 14px;
     --maxw: 1120px;
+    --ease: cubic-bezier(.2,.7,.2,1);
     --sp-1: 0.25rem;
     --sp-2: 0.5rem;
     --sp-3: 0.75rem;
@@ -109,24 +110,25 @@
   @media (max-width: 960px) { .hero-grid { grid-template-columns: minmax(0, 1fr); gap: var(--sp-10); } .hero { padding-top: 3rem; } }
   .eyebrow { display: inline-block; font-size: var(--fs-2); font-weight: 500;
     color: var(--ember); border: 1px solid var(--border); border-radius: 999px; padding: var(--sp-1) var(--sp-4); margin-bottom: var(--sp-6); }
-  .hero h1 { font-size: clamp(2.2rem, 4.6vw, 3.5rem); line-height: 1.06; letter-spacing: -0.03em; }
+  .hero h1 { font-size: clamp(2.2rem, 4.6vw, 3.5rem); line-height: 1.06; letter-spacing: -0.03em; text-wrap: balance; }
   .hero h1 .hot { color: var(--ember); }
   .flow { margin-top: var(--sp-5); font-size: clamp(1rem, 2vw, 1.15rem); color: var(--muted); max-width: 34em; }
   .flow b { color: var(--text); font-weight: 600; }
   .cta-row { display: flex; gap: var(--sp-3); flex-wrap: wrap; margin-top: 2rem; }
   .btn { display: inline-flex; align-items: center; gap: 0.5rem; padding: var(--sp-3) var(--sp-5); border-radius: 10px; font-weight: 600; font-size: var(--fs-5); border: 1px solid transparent; transition: transform .15s, filter .15s, border-color .15s; }
   .btn-primary { background: var(--ember); color: var(--bg); }
-  .btn-primary:hover { text-decoration: none; filter: brightness(1.08); transform: translateY(-2px); }
+  .btn-primary:hover { text-decoration: none; filter: brightness(1.08); }
   .btn-ghost { border-color: var(--border); color: var(--text); }
-  .btn-ghost:hover { text-decoration: none; border-color: var(--ember); transform: translateY(-2px); }
+  .btn-ghost:hover { text-decoration: none; border-color: var(--ember); }
+  .btn:active { transform: scale(0.98); }
   .badges { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: var(--sp-7); }
   .badges img { height: 20px; }
 
   /* ===== Sections ===== */
   section { padding: 4.5rem 0; border-top: 1px solid var(--border); }
   .sec-head { max-width: 720px; margin: 0 auto var(--sp-10); text-align: center; }
-  .sec-head h2 { font-size: clamp(1.6rem, 4vw, 2.4rem); letter-spacing: -0.02em; line-height: 1.15; }
-  .sec-head p { color: var(--muted); margin-top: var(--sp-3); font-size: var(--fs-5); }
+  .sec-head h2 { font-size: clamp(1.6rem, 4vw, 2.4rem); letter-spacing: -0.02em; line-height: 1.15; text-wrap: balance; }
+  .sec-head p { color: var(--muted); margin-top: var(--sp-3); font-size: var(--fs-5); text-wrap: balance; }
   .kicker { color: var(--ember); font-weight: 600; font-size: var(--fs-3); }
   .alt { background: var(--surface); }
   .alt .card, .alt .layer, .alt .play, .alt .tier-table { background: var(--bg); }
@@ -160,8 +162,7 @@
 
   /* Pillars / presets grid */
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--sp-4); }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; transition: border-color .15s, transform .15s; }
-  .card:hover { border-color: var(--ember); transform: translateY(-3px); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; }
   .card .num { font-family: ui-monospace, monospace; font-size: var(--fs-2); color: var(--ember); }
   .card h3 { font-size: var(--fs-6); margin: 0.5rem 0 0.5rem;; }
   .card p { color: var(--muted); font-size: var(--fs-4); }
@@ -169,8 +170,7 @@
   /* Layers */
   .layers { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--sp-4); }
   @media (max-width: 800px) { .layers { grid-template-columns: 1fr; } }
-  .layer { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; transition: border-color .15s, transform .15s; }
-  .layer:hover { border-color: var(--ember); transform: translateY(-3px); }
+  .layer { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; }
   .layer .tag { display: inline-block; font-family: ui-monospace, monospace; font-size: var(--fs-2); padding: var(--sp-1) var(--sp-2); border-radius: 6px; margin-bottom: var(--sp-4); background: var(--surface-2); color: var(--text); }
   .layer h3 { font-size: var(--fs-6); margin-bottom: 0.5rem; }
   .layer p { color: var(--muted); font-size: var(--fs-4); }
@@ -178,7 +178,7 @@
   .layer .covers b { color: var(--text); }
 
   /* Tiers: comparison table */
-  .tier-table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; font-size: var(--fs-4); }
+  .tier-table { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; font-size: var(--fs-4); min-width: 36rem; }
   .tier-scroll { overflow-x: auto; }
   .tier-table th, .tier-table td { padding: var(--sp-3) var(--sp-4); text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
   .tier-table tr:last-child td, .tier-table tr:last-child th { border-bottom: none; }
@@ -197,8 +197,7 @@
   .step:first-child { padding-top: 0; }
   .step:last-child { border-bottom: none; }
   .step .n { flex-shrink: 0; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
-    background: var(--ember); color: var(--bg); font-weight: 600; font-size: var(--fs-3); transition: transform .2s; }
-  .step:hover .n { transform: scale(1.1); }
+    background: var(--ember); color: var(--bg); font-weight: 600; font-size: var(--fs-3); }
   .step h3 { font-size: var(--fs-6); margin-bottom: var(--sp-1); }
   .step p { color: var(--muted); font-size: var(--fs-4); }
   .codebox { position: relative; }
@@ -225,8 +224,7 @@
   @media (max-width: 800px) { .plays { grid-template-columns: minmax(0, 1fr); } }
   .play.wide { grid-column: 1 / -1; }  /* an odd play out spans the row instead of leaving a hole */
   .play-more { text-align: center; margin-top: var(--sp-2); color: var(--muted); font-size: var(--fs-4); }
-  .play { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; display: flex; flex-direction: column; transition: border-color .15s, transform .15s; }
-  .play:hover { border-color: var(--ember); transform: translateY(-3px); }
+  .play { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; display: flex; flex-direction: column; }
   .play .when { color: var(--muted); font-weight: 500; font-size: var(--fs-2); }
   .play h3 { font-size: var(--fs-6); margin: var(--sp-1) 0 var(--sp-2);; }
   .play > p { color: var(--muted); font-size: var(--fs-4); margin-bottom: var(--sp-4); }
@@ -284,7 +282,7 @@
      `translate` property so they compose with the hover `transform`. All of it is switched
      off under prefers-reduced-motion. */
   @keyframes rise { from { opacity: 0; translate: 0 18px; } to { opacity: 1; translate: 0 0; } }
-  .hero-copy > *, .hero .term { animation: rise .7s cubic-bezier(.2,.7,.2,1) both; }
+  .hero-copy > *, .hero .term { animation: rise .7s var(--ease) both; }
   .hero-copy h1 { animation-delay: .06s; }
   .hero-copy .flow { animation-delay: .14s; }
   .hero-copy .cta-row { animation-delay: .22s; }
@@ -293,8 +291,7 @@
 
   [data-reveal] {
     opacity: 0; translate: 0 22px;
-    transition: opacity .6s ease var(--d, 0s), translate .6s cubic-bezier(.2,.7,.2,1) var(--d, 0s),
-                border-color .15s, transform .15s;
+    transition: opacity .6s var(--ease) var(--d, 0s), translate .6s var(--ease) var(--d, 0s);
   }
   [data-reveal].in { opacity: 1; translate: 0 0; }
 
@@ -313,8 +310,8 @@
   }
   @keyframes node-lit { 0%, 100% { border-color: var(--border); background: var(--surface); } 6%, 16% { border-color: var(--ember); background: var(--ember-soft); } }
   @keyframes link-lit { 0%, 100% { background: var(--border); } 6%, 16% { background: var(--ember); } }
-  .pipe.in .node { animation: node-lit 7s ease-in-out infinite; animation-delay: calc(var(--i) * .5s); }
-  .pipe.in .node::after { animation: link-lit 7s ease-in-out infinite; animation-delay: calc(var(--i) * .5s + .25s); }
+  .pipe.in .node { animation: node-lit 4s ease-in-out 1; animation-delay: calc(var(--i) * .5s); }
+  .pipe.in .node::after { animation: link-lit 4s ease-in-out 1; animation-delay: calc(var(--i) * .5s + .25s); }
 
   /* Hero terminal (the signature). The transcript is real markup, readable with no JS. */
   .term { background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
@@ -333,13 +330,14 @@
   .term-steps li.done { color: var(--text); border-color: var(--green); }
   .term-body { padding: var(--sp-4) var(--sp-5); font-size: var(--fs-2); line-height: 1.8; color: var(--code-text); white-space: normal; word-break: break-word; min-height: 17em; }
   .term-body .line { display: block; white-space: pre-wrap; }
+  .term-body .line.cmd { padding-left: 2ch; text-indent: -2ch; }
   .term-body .ps { color: var(--purple); }
   .term-body .cmt { color: var(--comment); }
   .term-body .out { color: var(--green); }
   .term-body .out.dim { color: var(--muted); }
   .term-note { padding: 0 var(--sp-5) var(--sp-4); font-size: var(--fs-1); color: var(--muted); }
   .term.anim .line { visibility: hidden; }
-  .term.anim .line.show { visibility: visible; animation: rise .35s ease both; }
+  .term.anim .line.show { visibility: visible; animation: rise .35s var(--ease) both; }
   .term.anim .line.typing .t::after { content: "▍"; color: var(--ember); animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
 
@@ -347,7 +345,7 @@
     html { scroll-behavior: auto; }
     *, *::before, *::after { animation: none !important; transition: none !important; }
     [data-reveal] { opacity: 1; translate: none; }
-    .card:hover, .play:hover, .layer:hover, .btn:hover, .step:hover .n { transform: none; }
+    .btn:active { transform: none; }
   }
 </style>
 </head>
@@ -644,7 +642,7 @@
         <p>A throwaway prototype and a regulated production service shouldn't pay the same setup cost.
         Pick a tier per feature. Lower tiers defer rigor as tracked debt; they never lower the bar.</p>
       </div>
-      <div class="tier-scroll">
+      <div class="tier-scroll" tabindex="0" role="region" aria-label="Rigor tiers compared">
         <table class="tier-table">
           <thead>
             <tr><td></td><th class="s" scope="col">spike</th><th class="m" scope="col">mvp</th><th class="p" scope="col">production</th></tr>
@@ -700,7 +698,7 @@
 <span class="c"># QE repro (failing test) → dev fix → QE verify</span></pre>
         </div>
 
-                <div class="play">
+        <div class="play">
           <span class="when">Existing code</span>
           <h3>Adopt a brownfield repo</h3>
           <p>Brings the workflow and calibrated gates to a project you already have. Additive only, one revertable commit.</p>
@@ -719,7 +717,7 @@
 <span class="c"># approve → passes → designer review → QE</span></pre>
         </div>
 
-                                              </div>
+      </div>
       <p class="play-note">Not sure which fits? <b>/wellforge:orchestrate</b> classifies any goal
       (feature, bugfix, refactor, infra or redesign) and runs the matching pipeline.</p>
       <p class="play-more">Spikes, idea grilling, evals, retros, releases and upgrades have their own commands:
