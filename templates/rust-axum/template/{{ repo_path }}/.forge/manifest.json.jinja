@@ -1,9 +1,10 @@
 {
-  "template": "python-django",
+  "template": "rust-axum",
   "version": "{{ template_version }}",
   "answers": {
     "project_name": {{ project_name | tojson }},
     "project_slug": {{ project_slug | tojson }},
+    "repo_path": {{ repo_path | tojson }},
     "description": {{ description | tojson }},
     "ci": {{ ci | tojson }},
     "rigor": {{ rigor | tojson }},

@@ -6,11 +6,11 @@ synced: 2026-11-30
 
 # Tasks: Generate WellForge projects into a subdirectory of a repository
 
-- [ ] T1: Add the `repo_path` common question and record it in every manifest — refs: US-1, AC-1.4, AC-4.1 — deps: none
+- [x] T1: Add the `repo_path` common question and record it in every manifest — refs: US-1, AC-1.4, AC-4.1 — deps: none
   - touch: `copier.yml`, `templates/*/template/.forge/manifest.json.jinja`, `templates/_shared/CONTRACT.md`
   - done when: `copier copy --defaults` renders `repo_path: .` in `.copier-answers.yml` and the manifest; the validator refuses `../x`, `/x`, `x/`, `X`
 
-- [ ] T2: Move every preset's tree under `{{ repo_path }}/`, workflows stay at the root with per-project names — refs: US-1, AC-1.3, AC-1.4, AC-4.1 — deps: T1
+- [x] T2: Move every preset's tree under `{{ repo_path }}/`, workflows stay at the root with per-project names — refs: US-1, AC-1.3, AC-1.4, AC-4.1 — deps: T1
   - touch: `templates/*/template/**`, `copier.yml` (`_skip_if_exists`)
   - done when: a render at `repo_path=.` lists the same paths as v0.17.0's; a render at `services/x` puts every project file under `services/x/` and the workflows at `.github/workflows/quality-<slug>.yml` / `heartbeat-<slug>.yml`
 

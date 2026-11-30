@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# A root-level render must not change across a template change that only adds the
+# subdirectory layout (specs/20261130-monorepo-subdir, AC-1.4, AC-2.3, AC-3.3).
+#
+#   scripts/check-root-render.sh [--base <tag>] [preset…]
+#
+# Renders each preset twice with the same answers — from <tag> (default: the newest vX.Y.Z)
+# and from the working tree (--vcs-ref HEAD, uncommitted changes included) — and diffs the
+# two trees. Allowed to differ, and nowhere else: in .copier-answers.yml the `_commit` line
+# and an added `repo_path: .`; in .forge/manifest.json the `"version"` line and an added
+# `"repo_path": "."`. Anything else is a change to what every root-level project gets.
+#
+# Exit 0 = identical (modulo the above), 1 = a difference (printed), 2 = could not run.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+BASE=""
+PRESETS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base) BASE="$2"; shift 2 ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    *) PRESETS+=("$1"); shift ;;
+  esac
+done
+[ -n "$BASE" ] || BASE=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1)
+[ -n "$BASE" ] || { echo "check-root-render: no vX.Y.Z tag to compare against" >&2; exit 2; }
+if [ ${#PRESETS[@]} -eq 0 ]; then
+  while IFS= read -r p; do PRESETS+=("$p"); done < <(
+    # The `choices:` list directly under `preset:` — read by indentation, no YAML parser
+    # needed on a machine that may lack pyyaml.
+    awk '/^preset:/{p=1;next} p&&/^[^ ]/{exit} p&&/^  choices:/{c=1;next} c&&/^    - /{print $2;next} c&&!/^    - /{c=0}' copier.yml)
+fi
+
+if command -v copier >/dev/null 2>&1; then COPIER=(copier)
+elif command -v uvx >/dev/null 2>&1; then COPIER=(uvx copier)
+else echo "check-root-render: neither copier nor uvx on PATH" >&2; exit 2
+fi
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# The answer-record lines that are allowed to differ, removed from both sides before diffing.
+normalise() {
+  local d="$1"
+  if [ -f "$d/.copier-answers.yml" ]; then
+    grep -v -E '^(_commit|_src_path|repo_path):' "$d/.copier-answers.yml" > "$d/.copier-answers.yml.n"
+    mv "$d/.copier-answers.yml.n" "$d/.copier-answers.yml"
+  fi
+  if [ -f "$d/.forge/manifest.json" ]; then
+    grep -v -E '^\s*"(version|repo_path)":' "$d/.forge/manifest.json" > "$d/.forge/manifest.json.n"
+    mv "$d/.forge/manifest.json.n" "$d/.forge/manifest.json"
+  fi
+}
+
+rc=0
+for p in "${PRESETS[@]}"; do
+  old="$WORK/$p-old" new="$WORK/$p-new"
+  # gates_ref pinned to the base's default so a later default bump is not read as a layout
+  # change; everything else at its default.
+  ref=$(git show "$BASE:copier.yml" | sed -n 's/^  default: \(gates-v[0-9]*\)$/\1/p' | head -1)
+  if ! "${COPIER[@]}" copy --defaults --trust --quiet --vcs-ref "$BASE" --data "preset=$p" \
+        --data "gates_ref=$ref" . "$old" >/dev/null 2>"$WORK/err"; then
+    echo "  SKIP  $p — not in $BASE ($(tail -1 "$WORK/err"))"; continue
+  fi
+  if ! "${COPIER[@]}" copy --defaults --trust --quiet --vcs-ref HEAD --data "preset=$p" \
+        --data "gates_ref=$ref" . "$new" >/dev/null 2>"$WORK/err"; then
+    echo "  FAIL  $p — the working tree does not render: $(tail -3 "$WORK/err")"; rc=1; continue
+  fi
+  normalise "$old"; normalise "$new"
+  if out=$(diff -r "$old" "$new"); then
+    echo "  ok    $p — identical to $BASE"
+  else
+    echo "  FAIL  $p — differs from $BASE:"; printf '%s\n' "$out" | sed 's/^/        /' | head -40; rc=1
+  fi
+done
+exit "$rc"

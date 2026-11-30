@@ -1,7 +1,7 @@
 ---
 id: 20261130
 slug: monorepo-subdir
-status: approved
+status: in-progress
 approved: 2026-11-30
 rigor: production
 created: 2026-11-30

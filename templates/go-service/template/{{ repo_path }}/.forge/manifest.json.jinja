@@ -1,9 +1,10 @@
 {
-  "template": "rust-axum",
+  "template": "go-service",
   "version": "{{ template_version }}",
   "answers": {
     "project_name": {{ project_name | tojson }},
     "project_slug": {{ project_slug | tojson }},
+    "repo_path": {{ repo_path | tojson }},
     "description": {{ description | tojson }},
     "ci": {{ ci | tojson }},
     "rigor": {{ rigor | tojson }},
@@ -11,6 +12,7 @@
     "gates_ref": {{ gates_ref | tojson }},
     "heartbeat": {{ heartbeat | tojson }},
     "heartbeat_cron": {{ heartbeat_cron | tojson }},
-    "db": {{ db | tojson }}
+    "db": {{ db | tojson }},
+    "go_module": {{ go_module | tojson }}
   }
 }

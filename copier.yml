@@ -52,6 +52,22 @@ project_slug:
   help: Kebab-case slug — directory + artifact name
   default: "{{ project_name | lower | replace(' ', '-') | replace('_', '-') }}"
 
+repo_path:
+  type: str
+  help: >-
+    Where the project lives inside its git repository, relative to the repository root: "."
+    (the default) for a repository of its own, or a subdirectory such as services/orders for
+    one project among several. Generate from the repository ROOT with
+    --answers-file <repo_path>/.copier-answers.yml; the CI workflow is written to the root's
+    .github/workflows/ (git and GitHub read it only there).
+  default: "."
+  # Recorded like every common answer (CONTRACT: no hidden answers). Segments must be plain
+  # names: an empty, "." or ".." segment would put files outside the project or the repo.
+  validator: >-
+    {% set segs = repo_path.split('/') %}{% if repo_path != '.' and (repo_path != repo_path | lower
+    or ' ' in repo_path or '' in segs or '.' in segs or '..' in segs) %}repo_path is "." or a
+    relative path of lowercase segments without "." or "..", e.g. services/orders; got {{ repo_path }}{% endif %}
+
 description:
   type: str
   help: One-line description of the project
