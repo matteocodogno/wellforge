@@ -32,6 +32,20 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.74.0 — projects in a subdirectory of their repository
+
+- **Projects: nothing to do.** `/wellforge:new` inside an existing git repository now asks
+  where the project goes and generates it in a subdirectory (template v0.18.0, `repo_path`);
+  `/wellforge:upgrade` updates such a project from the repository root with its own answers
+  file. Open the session in the project's directory.
+- Fixed along the way, and they matter at the root too: the Stop hook's drift check accepted
+  a `tasks.md` change in ANY feature as the re-sync for every changed spec. It now needs the
+  tasks.md of the same feature, so a Stop that passed before may now block, correctly, until
+  `/wellforge:tasks <slug>` re-syncs that feature. In a session opened in a subdirectory
+  project, the drift check, `forge-state.py` (dirty drift, the lifecycle exemption),
+  `post-spec-guard` (rigor-down, reopen, tasks re-sync) and `post-test-silencer-guard`
+  resolved paths from the repository root and silently did nothing. They now work there.
+
 ## 2.73.0 — the session says when the guards are off
 
 - **Projects: nothing to do.** When `jq` is missing (any repository) or neither python3 with

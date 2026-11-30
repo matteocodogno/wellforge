@@ -932,6 +932,40 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 50 — A project in a subdirectory of its repository (added 2026-11-30)
+
+Spec `specs/20261130-monorepo-subdir`. B-01's pilot (one repository, one project per preset)
+hit the fact that WellForge could only generate at a repository root; the owner stopped the
+pilot to fix that first. Template v0.18.0, gates-v20, plugin 2.74.0.
+
+- ☑ **`repo_path`** (default `.`): every preset's files live under `{{ repo_path }}/`; the
+  destination is always the repository root and the answers file lives in the project.
+  Root renders are byte-identical to v0.17.0 (29 preset × variant combinations, CI job
+  `root-render-unchanged`; a deliberate later change declares itself with the commit
+  trailer `Root-Render: changed`).
+- ☑ **CI per project at the root**: `quality-<slug>.yml`, prefixed paths, a `changes` job that
+  runs the gates only when the project's directory or its workflow changed (no usable base =
+  run), the three floor jobs always. Check names end in ` · <slug>`, which the spec missed: a
+  check is named after its job, so two presets reported identically named checks (AC-1.6,
+  added in implementation). **gates-v20**: mise-action takes the toolchain from the project's
+  directory — the plan first said no gates change was needed; it was wrong, and was amended.
+- ☑ **Releases per project**: `<slug>-v<version>` tags, changelog limited to the project's
+  path; proven with the real release-it on two rendered projects.
+- ☑ **Databases per project**: the worktree identity hashes the checkout path plus the
+  project's prefix. Found while testing: from a subdirectory, `--git-dir` is absolute and
+  `--git-common-dir` relative, so the primary tree read as a linked worktree.
+- ☑ **The plugin in a subdirectory session** — four scripts silently did nothing there, all
+  for one reason (a project-relative path read from the repository root): the Stop hook's
+  drift check, `forge-state.py`'s dirty drift and lifecycle exemption, `post-spec-guard`
+  (rigor-down, reopen, re-sync) and `post-test-silencer-guard`. Plus a bug at the root too:
+  any feature's `tasks.md` satisfied every other feature's drift.
+- ☑ `/wellforge:new` asks where a project goes inside an existing repository;
+  `/wellforge:upgrade` updates from the root with the project's answers file (run from the
+  project directory, copier nests a copy — proven in `subdir-update.test.sh`).
+- Known limitation, documented: Claude Code reads `.worktreeinclude` only at the repository
+  root.
+- ☐ Live proof on GitHub (AC-1.1): the B-01 pilot repository `wellforge-pilots`.
+
 ## Phase 49 — WF-001: audit, baseline and the three small fixes (added 2026-11-30)
 
 A repository audit at `5be31e1` (`docs/plans/WF-001-baseline-audit.md`: evidence matrix with

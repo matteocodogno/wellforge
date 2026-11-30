@@ -63,6 +63,25 @@ cd my-project && git init -b main && git add -A && git commit -m "chore: scaffol
 mise trust && mise install && mise run install && mise run build && mise run test
 ```
 
+### One of several projects in a repository
+
+Inside an existing git repository, put the project in a subdirectory: run copier from the
+repository root, with the root as destination and the answers file inside the project.
+`/wellforge:new` does this when you run it inside a repository.
+
+```bash
+cd "$(git rev-parse --show-toplevel)"
+uvx copier copy --trust <wellforge repo/URL> . --data preset=go-service --data project_name=orders \
+  --data repo_path=services/orders --answers-file services/orders/.copier-answers.yml
+git add services/orders .github/workflows/*-orders.yml && git commit -m "chore: scaffold orders"
+cd services/orders && mise trust && mise install && mise run test
+# later, from the root again: uvx copier update --trust --answers-file services/orders/.copier-answers.yml
+```
+
+The project gets its own CI workflow at the root (`quality-orders.yml`, which runs only when
+`services/orders/` changes), `orders-v<version>` release tags and its own local database.
+Open Claude Code in `services/orders/`.
+
 ## 2. First feature
 
 ### Going fast — a spike (PoC / feasibility)

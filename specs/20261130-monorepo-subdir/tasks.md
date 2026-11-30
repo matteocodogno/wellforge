@@ -54,6 +54,6 @@ synced: 2026-11-30
   - touch: `.github/workflows/ci.yml`, `scripts/check-all.sh`, `scripts/check-root-render.sh`, `scripts/tests/subdir-update.test.sh`
   - done when: `root-render-unchanged` diffs HEAD vs the last template tag for every preset (only the allowed answer-record lines differ); `subdir-render` renders two presets into one repo, checks layout, prefixed paths and YAML, and updates one from a local tag without touching the other; `check-all.sh --repo-path` runs a preset's tasks in a subdirectory
 
-- [ ] T11: Docs, README, site, migration notes — refs: US-1, US-2, US-3, US-4 — deps: T1–T10
+- [x] T11: Docs, README, site, migration notes — refs: US-1, US-2, US-3, US-4 — deps: T1–T10
   - touch: `docs/FEATURES.md`, `docs/QUICKSTART.md`, `README.md`, `site/index.html`, `templates/README.md`, `docs/TEMPLATE-MIGRATIONS.md`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `docs/plans/PLAN.md`
   - done when: the subdirectory layout, the `.worktreeinclude` limitation and the upgrade command are documented; `check-docs.py` passes

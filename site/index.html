@@ -478,6 +478,7 @@
           <div><h3>Agent-ready from the first commit</h3><p>The plugin is enabled in the repo itself, so every teammate who opens it gets the same agents, commands and hooks. Secret files are denied by permission rule in every mode, auto included.</p></div>
           <div><h3>Gates you can't quietly lower</h3><p>CI calls the central gate workflows at a pinned tag. Raising the bar is one PR for the whole fleet; lowering it locally isn't an option.</p></div>
           <div><h3>Upgradeable, not a snapshot</h3><p>The manifest records the template and version that made the repo, so <span class="mono">copier update</span> can bring it forward when presets evolve.</p></div>
+          <div><h3>Its own repository, or one of several</h3><p>Run inside an existing repository, a project lands in a subdirectory with its own CI workflow (gates that run when its directory changes), its own <span class="mono">&lt;slug&gt;-v</span> release tags and its own local database.</p></div>
         </div>
       </div>
     </div>

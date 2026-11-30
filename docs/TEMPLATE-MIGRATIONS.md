@@ -23,6 +23,43 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v0.18.0 — a project can live in a subdirectory of its repository (`repo_path`)
+
+**Action: none for existing projects.** A new question, **`repo_path`** (default `.`), puts
+the project at the repository root (as before) or in a subdirectory, one of several
+projects in one repository. A root-level render is byte-identical to v0.17.0: CI renders
+every preset and the answer variants from both versions and diffs them. The update re-renders
+nothing; it records `repo_path: .` in `.copier-answers.yml` and `"repo_path": "."` in
+`.forge/manifest.json`.
+
+A project in a subdirectory (`--data repo_path=services/orders`):
+
+- **Copier runs from the repository root**, with the answers file inside the project:
+  `copier copy … . --data repo_path=services/orders --answers-file
+  services/orders/.copier-answers.yml`. Every later `copier update` runs the same way.
+  Run from the project directory, copier renders a nested copy. `/wellforge:new` and
+  `/wellforge:upgrade` do this for you.
+- It needs **`gates-v20`** or later: from gates-v20 the gate workflows read the toolchain
+  (`mise.toml`) from the project's directory. `copier.yml` refuses an older `gates_ref`.
+- **CI stays at the root**, as GitHub requires: `.github/workflows/quality-<slug>.yml`
+  (and `heartbeat-<slug>.yml`), named `quality · <slug>`, with every path prefixed. A
+  `changes` job runs the project's gates only when something under its directory, or the
+  workflow itself, changed. Linear history, commit messages and the secret scan run on
+  every push. **Check names end in ` · <slug>`**: GitHub names a check after its job, so
+  without the suffix two projects reported identically named checks. A branch-protection
+  rule for a subdirectory project names the suffixed checks.
+- **Releases are per project**: tags are `<slug>-v<version>`, each project's changelog
+  holds only commits under its directory, and the previous release is found by
+  `<slug>-v*`. A root project keeps `v<version>`.
+- **Local databases are per project**: the worktree identity hashes the checkout path plus
+  the project's place in the repository. Two projects of one checkout get different ports
+  (in the primary tree too) and different databases. A root project resolves exactly the
+  values it did before.
+- Open the Claude Code session **in the project directory**: `specs/`, `.forge/` and the
+  hooks are per project. Known limitation: Claude Code reads `.worktreeinclude` only at the
+  repository root, so for a subdirectory project list its local-only files (relative to the
+  root) in a `.worktreeinclude` there.
+
 ## v0.17.0 — a sixth preset, `go-service`; new projects pin `gates-v19`
 
 **Action: none for existing projects.** The `gates_ref` default moves from `gates-v18` to

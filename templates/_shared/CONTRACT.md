@@ -25,11 +25,12 @@ uvx copier copy --trust <wellforge repo/URL> <dest> --data preset=<preset>
 |---|---|---|
 | `project_name` | str | human name, e.g. "Order Service" |
 | `project_slug` | str | default derived from project_name (kebab-case); dir + artifact name |
+| `repo_path` | str | default `.` — where in the repository the project lives (`.` = the root, or a relative lowercase path such as `services/orders`); recorded in the manifest. See "One of several projects in a repository" below |
 | `description` | str | one line |
 | `ci` | choice | `github` (default) / `none` |
 | `rigor` | choice | `production` (default) / `mvp` / `spike` — sets CI strictness; recorded in the manifest (wellforge rigor-tiers skill) |
 | `gates_repo` | str | default `matteocodogno/wellforge` — owner/repo hosting the reusable gate workflows |
-| `gates_ref` | str | default `gates-v11` — tag pinned in generated CI |
+| `gates_ref` | str | default: the latest `gates-v*` at the template release — tag pinned in generated CI |
 | `heartbeat` | bool | default `true` — add the scheduled heartbeat workflow (re-runs the gate on a cadence, files findings to one deduplicated issue). Takes effect only for `ci == github` and `rigor != spike`; recorded in the manifest |
 | `heartbeat_cron` | str | default `0 6 * * 1` (weekly, Mon 06:00 UTC) — cron for the heartbeat |
 
@@ -39,6 +40,41 @@ No "generated date" question/field: hidden (`when: false`) answers are not persi
 
 Stack-specific questions (base_package, db, auth, …) are free per template but must have
 sensible defaults so `copier copy --defaults` always produces a valid project.
+
+### One of several projects in a repository (`repo_path`, template `v0.18.0`+)
+
+The copier destination is always the **repository root**. Every preset's files live under
+`template/{{ repo_path }}/`, so `repo_path: .` renders exactly the root layout (CI proves it
+byte-identical to the last release: `scripts/check-root-render.sh`), and
+`repo_path: services/orders` renders the same project there:
+
+```bash
+uvx copier copy --trust <wellforge repo/URL> . --data preset=<preset> \
+  --data repo_path=services/orders --answers-file services/orders/.copier-answers.yml
+uvx copier update --trust --answers-file services/orders/.copier-answers.yml   # from the root
+```
+
+Rules for every template:
+
+- **Only what the platform reads from the root stays at the root**, named per project:
+  GitHub workflows are `{% if repo_path == '.' %}quality.yml{% else %}quality-{{ project_slug }}.yml{% endif %}`,
+  every path inside them is prefixed with `repo_path`, the workflow `name:` and every job
+  `name:` end in ` · <slug>` (a check is named after its job; two projects must not report
+  the same check name), and a `changes` job gates the project's jobs on a change under
+  `repo_path` or to the workflow file. The tier-independent jobs (linear history, commit
+  messages, security floor) do not depend on it. Everything else goes under
+  `{{ repo_path }}/`.
+- **Subdirectory-only content is conditional**, `{%- if repo_path != '.' %}…{%- endif %}`,
+  so a root render keeps its whitespace. A change that means to alter root renders carries
+  the commit trailer `Root-Render: changed` and a migration note.
+- **Per-project identity**: release tags `<slug>-v<version>` (release-it `tagMatch`, and the
+  changelog limited to the project's path); the worktree identity hashes the checkout path
+  plus `git rev-parse --show-prefix`.
+- A subdirectory render needs **`gates-v20`** or later (the gates read `mise.toml` from the
+  project's directory); `copier.yml` refuses an older `gates_ref`.
+- `scripts/check-subdir-render.py` renders every preset into one repository and checks the
+  above. `scripts/tests/subdir-{changes,release,isolation,update}.test.*` prove the
+  behaviour (the `changes` decision, releases, databases, one project's update).
 
 ## Required generated files
 

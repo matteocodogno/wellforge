@@ -26,6 +26,20 @@ uvx copier copy --trust <wellforge repo/URL> <dest> --data preset=<preset>
 — or use `/wellforge:new`, which interviews, recommends, generates, and verifies.
 Upgrades: `/wellforge:upgrade` in a generated project (releases = repo-wide `vX.Y.Z` tags).
 
+**One of several projects in a repository** (v0.18.0+): every preset's files live under
+`template/{{ repo_path }}/`; the question `repo_path` (default `.`, the repository root) puts
+the project in a subdirectory instead. The destination is then the repository root, and the
+answers file goes inside the project:
+
+```bash
+uvx copier copy --trust <wellforge repo/URL> . --data preset=<preset> \
+  --data repo_path=services/<slug> --answers-file services/<slug>/.copier-answers.yml
+```
+
+Only CI stays at the root (`.github/workflows/quality-<slug>.yml`), because GitHub reads it
+from there only. `scripts/check-root-render.sh` and `scripts/check-subdir-render.py` keep both
+layouts honest; see [`_shared/CONTRACT.md`](_shared/CONTRACT.md).
+
 ## Contract
 
 Every template MUST emit:

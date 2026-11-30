@@ -245,6 +245,23 @@ Mechanics that make it reliable:
    worktrees start with the env they need, `specs/` directory, mise toolchain (pinned
    versions, standard task names), CI calling the central gates, `.forge/manifest.json` (the
    upgrade contract).
+
+   **At the root, or one of several in a repository** (template v0.18.0). Run inside an
+   existing git repository, `/wellforge:new` puts the project in a subdirectory
+   (`repo_path`, e.g. `services/orders`): copier's destination is the repository root and the
+   answers file lives in the project, so `copier update` keeps working per project. What a
+   monorepo needs per project is generated per project:
+   - CI at the root, as GitHub requires: `quality-<slug>.yml` (named `quality · <slug>`, every
+     check name suffixed ` · <slug>`), whose gates run only when the project's directory or
+     its workflow changed. Linear history, commit messages and the secret scan run on every
+     push.
+   - Releases tagged `<slug>-v<version>`, with a changelog holding only the project's commits.
+   - A local database identity that includes the project's place in the repository, so two
+     projects never share a database or a port, in the primary tree or a worktree.
+   - Hooks, specs and run traces per project (open the session in the project directory).
+
+   A root-level render is unchanged byte for byte; CI diffs every preset against the last
+   release. A subdirectory project needs gates-v20.
 4. **Build verification** — `mise run install/build/test` is the acceptance bar; failures
    are template bugs to report, not things to patch around.
 5. **Connections** — standardized checklists (GitHub repo + branch protection, CI

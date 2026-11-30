@@ -40,7 +40,7 @@ One interview, and you get a **building, CI-gated, spec-driven, AI-ready reposit
 team of AI agents already wired in, quality gates that can't be silently weakened, and a
 lifecycle that keeps your whole fleet upgradeable.
 
-- 🏗️ **Scaffold** from a versioned template — pick a stack, get a working monorepo.
+- 🏗️ **Scaffold** from a versioned template — pick a stack, get a working monorepo, at the root of a new repository or as one of several projects in an existing one (its own CI, releases and database).
 - 🤝 **A spec-driven agent team** — idea → spec → plan → design → tasks → code → QE → LM-judge eval.
 - ✅ **Quality gates as law** — coverage, lint, types, SAST, secret-scan, and mutation testing so the tests have to *catch* wrong code, not just run it; enforced in CI, not by vibes. Plus an advisory check for UI that looks generated.
 - 🚀 **Rigor tiers** — `spike` a PoC in minutes, or run full `production` rigor. Your call, per feature.
