@@ -10,7 +10,7 @@ Use `@hono/zod-openapi` to define routes with automatic OpenAPI spec generation.
 
 ### Basic GET Route
 
-```typescript
+```typescript fragment
 import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi'
 
 const app = new OpenAPIHono()
@@ -72,7 +72,7 @@ app.openapi(getUserRoute, async c => {
 
 ## POST Route with Body Validation
 
-```typescript
+```typescript fragment
 const createUserRoute = createRoute({
   method: 'post',
   path: '/users',
@@ -147,7 +147,7 @@ app.openapi(createUserRoute, async c => {
 
 ## PATCH Route with Partial Updates
 
-```typescript
+```typescript fragment
 const updateUserRoute = createRoute({
   method: 'patch',
   path: '/users/{id}',
@@ -210,7 +210,7 @@ app.openapi(updateUserRoute, async c => {
 
 ## DELETE Route
 
-```typescript
+```typescript fragment
 const deleteUserRoute = createRoute({
   method: 'delete',
   path: '/users/{id}',
@@ -365,7 +365,7 @@ export const requestLogger: MiddlewareHandler = async (c, next) => {
 
 ### Authentication Middleware
 
-```typescript
+```typescript fragment
 import { type MiddlewareHandler } from 'hono'
 import { Effect } from 'effect'
 import type { AppContext } from '@/types/context'
@@ -478,6 +478,7 @@ app.use('*', cors({
 
 ```typescript
 import { type ErrorHandler } from 'hono'
+import { ZodError } from 'zod'
 import { logger } from '@/config/logger'
 
 export const errorHandler: ErrorHandler = (err, c) => {
@@ -488,8 +489,9 @@ export const errorHandler: ErrorHandler = (err, c) => {
     method: c.req.method,
   })
 
-  // Zod validation errors
-  if (err.name === 'ZodError') {
+  // Zod validation errors — `instanceof` narrows the type; comparing `err.name` does not,
+  // so `err.issues` would not type-check
+  if (err instanceof ZodError) {
     return c.json(
       {
         error: 'Validation failed',
@@ -550,7 +552,7 @@ export type AppContext = {
 
 Usage in routes:
 
-```typescript
+```typescript fragment
 import { OpenAPIHono } from '@hono/zod-openapi'
 import type { AppContext } from '@/types/context'
 
@@ -574,12 +576,12 @@ import { OpenAPIHono } from '@hono/zod-openapi'
 import type { AppContext } from '@/types/context'
 import { userRoutes } from './users'
 import { authRoutes } from './auth'
-import { healthRoute } from './health'
+import { healthRouter } from './health'
 
 export const createRouter = () => {
   const app = new OpenAPIHono<AppContext>()
 
-  app.route('/health', healthRoute)
+  app.route('/health', healthRouter)
   app.route('/auth', authRoutes)
   app.route('/users', userRoutes)
 
@@ -589,7 +591,7 @@ export const createRouter = () => {
 
 **routes/users.ts:**
 
-```typescript
+```typescript fragment
 import { OpenAPIHono } from '@hono/zod-openapi'
 import type { AppContext } from '@/types/context'
 import { authenticate, requireRole } from '@/middleware/auth'
@@ -623,6 +625,14 @@ const app = new OpenAPIHono()
 
 // ... routes ...
 
+// Components (security schemes, shared schemas) go in the registry: `@hono/zod-openapi` 1
+// no longer takes a `components` key in doc().
+app.openAPIRegistry.registerComponent('securitySchemes', 'Bearer', {
+  type: 'http',
+  scheme: 'bearer',
+  bearerFormat: 'JWT',
+})
+
 // OpenAPI spec
 app.doc('/openapi.json', {
   openapi: '3.1.0',
@@ -642,15 +652,6 @@ app.doc('/openapi.json', {
     },
   ],
   security: [{ Bearer: [] }],
-  components: {
-    securitySchemes: {
-      Bearer: {
-        type: 'http',
-        scheme: 'bearer',
-        bearerFormat: 'JWT',
-      },
-    },
-  },
 })
 
 // Swagger UI
@@ -718,22 +719,18 @@ app.openapi(healthRoute, async c => {
     checkDatabase.pipe(Effect.catchAll(() => Effect.succeed('down' as const)))
   )
 
-  const isHealthy = dbStatus === 'up'
-  const status = isHealthy ? 200 : 503
+  const timestamp = new Date().toISOString()
 
-  return c.json(
-    {
-      status: isHealthy ? 'healthy' : 'unhealthy',
-      timestamp: new Date().toISOString(),
-      services: {
-        database: dbStatus,
-      },
-    },
-    status
-  )
+  // One return per declared response: @hono/zod-openapi checks each body against the schema
+  // of its own status code, so a body built from `isHealthy ? … : …` with a status picked the
+  // same way does not type-check (the two unions are not tied together).
+  if (dbStatus === 'up') {
+    return c.json({ status: 'healthy' as const, timestamp, services: { database: dbStatus } }, 200)
+  }
+  return c.json({ status: 'unhealthy' as const, timestamp, services: { database: dbStatus } }, 503)
 })
 
-export { app as healthRoute }
+export { app as healthRouter }
 ```
 
 ---

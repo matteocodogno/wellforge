@@ -22,7 +22,7 @@ synced: 2026-11-30
   - touch: `wellforge-plugin/skills/hono-ts-backend/**`, `wellforge-plugin/skills/react-ts-vite/**`, `wellforge-plugin/scripts/check-docs.py`, its test
   - done when: no zod 3 idiom left (grep); `project-setup.md`'s table equals the preset's pins and the staleness note is gone; a check-docs rule fails on a copy with a mismatched pin or the note back
 
-- [ ] T5: Every skill example compiles — refs: AC-2.2 — deps: T4
+- [x] T5: Every skill example compiles — refs: AC-2.2 — deps: T4
   - touch: `scripts/check-skill-examples.py`, `scripts/tests/*`, `scripts/check-all.sh`, `.github/workflows/ci.yml`, the two skills (fragment fences)
   - done when: the script type-checks every non-fragment ts/tsx block against the preset's dependencies, prints the fragment count, passes, and fails on a planted broken block
 

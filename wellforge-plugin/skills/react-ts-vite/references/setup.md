@@ -73,7 +73,7 @@ TypeScript will now enforce that only declared vars are accessed, and they are t
 
 ### Accessing env vars
 
-```typescript
+```typescript fragment
 // ✅ Correct — typed, via a central config module
 // src/config.ts
 export const config = {

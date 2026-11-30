@@ -2,7 +2,7 @@
 
 ## 1. Types, Never Interfaces
 
-```typescript
+```typescript fragment
 // ✅ Correct
 type User = {
   id: string
@@ -28,7 +28,7 @@ interface ApiResponse<T> { ... }
 
 ## 2. Arrow Functions Everywhere
 
-```typescript
+```tsx
 // ✅ Correct — component
 const UserCard = ({ user }: UserCardProps) => {
   return <div>{user.name}</div>
@@ -50,6 +50,9 @@ const handleClick = (id: string) => () => {
   // ...
 }
 
+```
+
+```tsx fragment
 // ❌ Wrong
 function UserCard(props) { ... }
 function useUsers() { ... }
@@ -62,7 +65,7 @@ function formatDate(date) { ... }
 
 Components must be thin render trees. Extract everything else.
 
-```typescript
+```tsx fragment
 // ❌ Wrong — logic inside component
 const UsersPage = () => {
   const [users, setUsers] = useState<User[]>([])
@@ -117,7 +120,7 @@ export default UsersPage
 
 ## 4. Context for State
 
-```typescript
+```tsx fragment
 // src/contexts/AuthContext/AuthContext.tsx
 import { createContext, useState, useCallback } from 'react'
 
@@ -275,7 +278,7 @@ const useCreateUser = () => {
 
 Mantine is the component library. Tailwind is for layout composition only.
 
-```typescript
+```tsx
 // ✅ Mantine for all UI primitives
 import { Button, TextInput, Card, Group, Stack, Text } from '@mantine/core'
 
@@ -297,6 +300,9 @@ const UsersPage = () => (
   </div>
 )
 
+```
+
+```tsx fragment
 // ❌ Never build UI with raw Tailwind HTML when a Mantine component exists
 <button className="rounded bg-blue-600 px-4 py-2 text-white hover:bg-blue-700">
   Submit

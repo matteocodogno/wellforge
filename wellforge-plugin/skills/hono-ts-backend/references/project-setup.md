@@ -488,7 +488,7 @@ serve(
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { logger as loggerMiddleware } from './middleware/logger'
 import { errorHandler } from './middleware/error-handler'
-import { healthRoute } from './routes/health'
+import { healthRouter } from './routes/health'
 
 export const createApp = () => {
   const app = new OpenAPIHono()
@@ -498,7 +498,7 @@ export const createApp = () => {
   app.onError(errorHandler)
 
   // Routes
-  app.route('/health', healthRoute)
+  app.route('/health', healthRouter)
 
   // OpenAPI docs
   app.doc('/openapi.json', {

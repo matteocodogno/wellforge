@@ -151,7 +151,7 @@ src/
 
 ### Basic Route Pattern
 
-```typescript
+```typescript fragment
 import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi'
 import type { AppContext } from '@/types/context'
 
@@ -386,7 +386,7 @@ export type UserRepository = ReturnType<typeof createUserRepository>
 
 Services contain business logic and return `Effect` types:
 
-```typescript
+```typescript fragment
 import { Effect } from 'effect'
 import type { UserRepository } from '@/db/repositories/user.repository'
 
@@ -432,7 +432,7 @@ export type UserService = ReturnType<typeof createUserService>
 
 Pass services through Hono context:
 
-```typescript
+```typescript fragment
 // types/context.ts
 import type { UserService } from '@/services/user.service'
 import type { AuthService } from '@/services/auth.service'

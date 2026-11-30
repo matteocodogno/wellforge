@@ -36,7 +36,7 @@ export const router = createRouter({ routeTree })
 
 ### Suspense fallback at the root
 
-```typescript
+```tsx
 // src/App.tsx — the RootLayout wraps the outlet in Suspense
 import { Outlet } from '@tanstack/react-router'
 import { Suspense } from 'react'
@@ -61,7 +61,7 @@ One `<Suspense>` boundary at the router outlet is sufficient for route transitio
 
 Use sparingly — only for components that are large, rarely shown, and not on the critical path (e.g. a heavy chart, a rich text editor):
 
-```typescript
+```tsx
 import { lazy, Suspense } from 'react'
 import { Loader } from '@mantine/core'
 
@@ -106,7 +106,7 @@ const fullName = useMemo(() => `${user.first} ${user.last}`, [user.first, user.l
 
 Add `useCallback` only when the callback is passed as a prop to a **memoised child component** (`React.memo`) and would otherwise break the memo. Without `React.memo` on the child, `useCallback` has no effect.
 
-```typescript
+```tsx fragment
 // ✅ Justified — passed to a React.memo child
 const handleDelete = useCallback((id: string) => {
   deleteMutation.mutate(id)
@@ -126,8 +126,9 @@ Wrap a component in `React.memo` only when:
 2. Its props are **stable** (primitives or memoised objects/callbacks).
 3. It has a measurable re-render cost.
 
-```typescript
+```tsx
 // src/components/UserCard/UserCard.tsx
+import { Card, Text } from '@mantine/core'
 import { memo } from 'react'
 
 type UserCardProps = {

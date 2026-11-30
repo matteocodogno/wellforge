@@ -41,7 +41,7 @@ src/
 
 ### Service Test with Mocked Repository
 
-```typescript
+```typescript fragment
 import { describe, it, expect, vi } from 'vitest'
 import { Effect } from 'effect'
 import { createUserService } from './user.service'
@@ -260,7 +260,7 @@ afterAll(async () => {
 
 ### Repository Integration Test
 
-```typescript
+```typescript fragment
 import { describe, it, expect, beforeEach } from 'vitest'
 import { Effect } from 'effect'
 import { getTestDatabase } from '@/test/helpers/test-db'
@@ -405,7 +405,7 @@ export const createTestApp = () => {
 
 **src/routes/users.test.ts:**
 
-```typescript
+```typescript fragment
 import { describe, it, expect } from 'vitest'
 import { Effect } from 'effect'
 import { createTestApp } from '@/test/helpers/test-app'
@@ -623,7 +623,7 @@ export const createTestUsers = (
 
 **Usage:**
 
-```typescript
+```typescript fragment
 import { describe, it, expect } from 'vitest'
 import { Effect } from 'effect'
 import { createTestUser } from '@/test/helpers/fixtures'
@@ -651,7 +651,7 @@ describe('User Service', () => {
 
 ## Snapshot Testing
 
-```typescript
+```typescript fragment
 import { describe, it, expect } from 'vitest'
 
 describe('User API Response', () => {

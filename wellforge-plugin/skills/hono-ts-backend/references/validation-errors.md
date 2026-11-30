@@ -273,7 +273,7 @@ const findUserById = (id: string): Effect.Effect<User, NotFoundError | DatabaseE
 
 ### Composing Effects
 
-```typescript
+```typescript fragment
 import { Effect } from 'effect'
 
 const createUser = (
@@ -321,7 +321,7 @@ const createUser = (
 
 ### Catching Specific Errors
 
-```typescript
+```typescript fragment
 import { Effect } from 'effect'
 
 // Catch specific error tag
@@ -352,7 +352,7 @@ const result = await findUserById(id).pipe(
 
 ### Transforming Errors
 
-```typescript
+```typescript fragment
 import { Effect } from 'effect'
 
 // Map error to different type
@@ -472,7 +472,7 @@ export const errorToResponse = (err: AppError, c: Context) => {
 
 ### Route Handler with Error Mapping
 
-```typescript
+```typescript fragment
 import { Effect } from 'effect'
 
 app.openapi(getUserRoute, async c => {
@@ -513,7 +513,7 @@ app.openapi(createUserRoute, async c => {
 
 ### Validate Input with Effect
 
-```typescript
+```typescript fragment
 import { Effect } from 'effect'
 import { z } from 'zod'
 
@@ -585,7 +585,7 @@ export const errorHandler: ErrorHandler = (err, c) => {
     return c.json(
       {
         error: 'Validation failed',
-        issues: err.errors.map(e => ({
+        issues: err.issues.map(e => ({
           path: e.path.join('.'),
           message: e.message,
         })),

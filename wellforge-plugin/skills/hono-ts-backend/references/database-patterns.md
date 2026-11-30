@@ -380,13 +380,15 @@ const getUsers = (page: number, limit: number) => {
 
   return Effect.tryPromise({
     try: async () => {
-      const [data, [{ count }]] = await Promise.all([
+      // `total`, not `count`: destructuring a `count` would shadow drizzle's count() in its own
+      // initializer (used before its declaration).
+      const [data, [{ total }]] = await Promise.all([
         db.query.users.findMany({
           limit,
           offset,
           orderBy: [desc(users.createdAt)],
         }),
-        db.select({ count: count() }).from(users),
+        db.select({ total: count() }).from(users),
       ])
 
       return {
@@ -394,8 +396,8 @@ const getUsers = (page: number, limit: number) => {
         pagination: {
           page,
           limit,
-          total: Number(count),
-          totalPages: Math.ceil(Number(count) / limit),
+          total: Number(total),
+          totalPages: Math.ceil(Number(total) / limit),
         },
       }
     },
@@ -547,13 +549,20 @@ CREATE INDEX users_role_idx ON users(role);
 
 ```typescript
 import { sql } from 'drizzle-orm'
+import { customType, pgTable, text, uuid } from 'drizzle-orm/pg-core'
 
-// Create tsvector column
+// Postgres' tsvector has no built-in drizzle column type: declare one.
+const tsvector = customType<{ data: string }>({
+  dataType() {
+    return 'tsvector'
+  },
+})
+
 export const posts = pgTable('posts', {
   id: uuid('id').primaryKey().defaultRandom(),
   title: text('title').notNull(),
   content: text('content').notNull(),
-  searchVector: sql`tsvector`.as('search_vector'),
+  searchVector: tsvector('search_vector'),
 })
 
 // Generate search vector (in migration)

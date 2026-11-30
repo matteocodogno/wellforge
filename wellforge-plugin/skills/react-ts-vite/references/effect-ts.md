@@ -95,7 +95,7 @@ export type { User }
 
 ## Feature Data Layer (fetcher + validator combined)
 
-```typescript
+```typescript fragment
 // features/users/hooks/useUsers.ts — the Effect-powered queryFn
 import { Effect, pipe, Schema } from 'effect'
 import { fetchJson } from '@/utils/http'
@@ -135,7 +135,7 @@ export { useUsers }
 
 ## Option — Replace null/undefined
 
-```typescript
+```tsx
 import { Option, pipe } from 'effect'
 
 // Wrapping a nullable value
@@ -209,7 +209,7 @@ const useUserForm = () => {
 ## pipe — Composing transformations
 
 ```typescript
-import { pipe, Array as A, Option } from 'effect'
+import { pipe, Array as A, Option, Order } from 'effect'
 
 // Transforming a list functionally
 const getActiveAdminNames = (users: User[]): string[] =>
@@ -217,7 +217,7 @@ const getActiveAdminNames = (users: User[]): string[] =>
     users,
     A.filter(u => u.active && u.role === 'admin'),
     A.map(u => u.name),
-    A.sort(String.localeCompare)  // Effect's Order-aware sort
+    A.sort(Order.string)  // A.sort takes an Effect Order, not a comparator function
   )
 ```
 
@@ -235,7 +235,7 @@ const getActiveAdminNames = (users: User[]): string[] =>
 
 Never call `Effect.runPromise` inside a component. Always inside a hook.
 
-```typescript
+```typescript fragment
 // ✅ Correct — boundary is in the hook's mutationFn
 const useCreateUser = () =>
   useMutation({
@@ -261,7 +261,7 @@ const CreateUserPage = () => {
 
 Errors surfaced by TanStack Query have type `Error`. Map them in the hook:
 
-```typescript
+```typescript fragment
 type UserQueryError =
   | { _tag: 'NetworkError'; message: string }
   | { _tag: 'ValidationError'; message: string }

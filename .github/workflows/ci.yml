@@ -1039,6 +1039,21 @@ jobs:
           install: false
       - run: scripts/tests/subdir-isolation.test.sh
 
+  # Every TypeScript example in the Node stack skills type-checks against the versions the
+  # presets pin (specs/20260920-ts-stack-migration, AC-2.2). Agents copy these examples; a
+  # version bump that leaves them on old idioms would otherwise go unnoticed. --plant proves
+  # the check fails on a broken block.
+  skill-examples:
+    name: skill TypeScript examples compile against the preset pins
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+      - run: python3 scripts/check-skill-examples.py
+      - run: python3 scripts/check-skill-examples.py --plant
+
   # A root-level render must not change unless a commit says it means to (specs/20261130-
   # monorepo-subdir, AC-1.4): every preset × the answer variants that switch a template
   # branch, rendered from the last vX.Y.Z tag and from this commit, diffed. Only the answer
@@ -1679,6 +1694,7 @@ jobs:
       - mutation-selftest-go
       - subdir-release
       - subdir-isolation
+      - skill-examples
       - root-render-unchanged
       - subdir-render
       - mutation-selftest-rust

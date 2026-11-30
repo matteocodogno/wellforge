@@ -217,6 +217,8 @@ if [ "$QUICK" = "1" ]; then
 elif have copier || have uvx; then
   run "check-root-render.sh" bash scripts/check-root-render.sh
   run "check-subdir-render.py" pyrun scripts/check-subdir-render.py
+  if have mise; then run "check-skill-examples.py" python3 scripts/check-skill-examples.py
+  else skip "check-skill-examples.py" "needs mise (node + pnpm)"; fi
   run "subdir-update.test.sh" bash scripts/tests/subdir-update.test.sh
 else
   skip "root-render / subdir-render / subdir-update" "needs copier (or uvx)"

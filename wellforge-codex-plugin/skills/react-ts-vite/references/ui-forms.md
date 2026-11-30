@@ -13,9 +13,11 @@ pnpm add -D postcss postcss-preset-mantine postcss-simple-vars
 
 ### Provider setup (`src/main.tsx`)
 
-```typescript
+```tsx
 import { MantineProvider, createTheme } from '@mantine/core'
 import { Notifications } from '@mantine/notifications'
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
 import '@mantine/core/styles.css'
 import '@mantine/notifications/styles.css'
 
@@ -26,15 +28,15 @@ const theme = createTheme({
 })
 
 const root = document.getElementById('root')!
-ReactDOM.createRoot(root).render(
-  <React.StrictMode>
+createRoot(root).render(
+  <StrictMode>
     <MantineProvider theme={theme}>
       <Notifications />
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
       </QueryClientProvider>
     </MantineProvider>
-  </React.StrictMode>
+  </StrictMode>
 )
 ```
 
@@ -57,7 +59,7 @@ export default {
 
 ### Usage pattern
 
-```typescript
+```tsx fragment
 // ✅ Mantine for all UI components
 import { Button, TextInput, Stack, Group, Card, Text, Badge } from '@mantine/core'
 
@@ -85,6 +87,9 @@ const UsersPage = () => {
 }
 export default UsersPage
 
+```
+
+```tsx fragment
 // ❌ Never replace Mantine components with raw Tailwind HTML
 <button className="rounded bg-blue-600 px-4 py-2 text-white">Submit</button>
 ```
@@ -151,31 +156,27 @@ export type { CreateUserFormValues }
 
 ```typescript
 // src/utils/effectSchemaResolver.ts
-import { Effect, pipe, Schema } from 'effect'
-import type { Resolver } from 'react-hook-form'
+import { Either, ParseResult, Schema } from 'effect'
+import type { FieldErrors, FieldValues, Resolver } from 'react-hook-form'
 
-const effectSchemaResolver =
-  <T>(schema: Schema.Schema<T, unknown>): Resolver<T> =>
-  async values =>
-    pipe(
-      Effect.try(() => Schema.decodeUnknownSync(schema)(values)),
-      Effect.match({
-        onFailure: error => ({
-          values: {},
-          errors: Object.fromEntries(
-            // map ParseError issues to RHF error shape
-            (error as Schema.ParseError).issues?.map(issue => [
-              issue.path.join('.'),
-              { type: 'validation', message: issue.message },
-            ]) ?? [['root', { type: 'validation', message: String(error) }]]
-          ),
-        }),
-        onSuccess: data => ({ values: data as never, errors: {} }),
-      }),
-      Effect.runPromise
-    )
-
-export { effectSchemaResolver }
+// Decode with the schema; on failure, Effect's ArrayFormatter flattens the parse error into
+// `{ path, message }` issues, which map one-to-one onto react-hook-form's error shape.
+export const effectSchemaResolver =
+  <T extends FieldValues>(schema: Schema.Schema<T, T>): Resolver<T> =>
+  async values => {
+    const result = Schema.decodeUnknownEither(schema)(values)
+    if (Either.isRight(result)) {
+      return { values: result.right, errors: {} }
+    }
+    const issues = ParseResult.ArrayFormatter.formatErrorSync(result.left)
+    const errors = Object.fromEntries(
+      issues.map(issue => [
+        issue.path.join('.') || 'root',
+        { type: 'validation', message: issue.message },
+      ])
+    ) as FieldErrors<T>
+    return { values: {}, errors }
+  }
 ```
 
 **Step 3 — Encapsulate form logic in a hook**
@@ -208,7 +209,7 @@ export { useCreateUserForm }
 
 **Step 4 — Component is a pure render tree**
 
-```typescript
+```tsx
 // features/users/components/CreateUserForm.tsx
 import { TextInput, Select, Button, Stack } from '@mantine/core'
 import { Controller } from 'react-hook-form'
@@ -286,7 +287,7 @@ pnpm add react-error-boundary
 
 ### Standard fallback component
 
-```typescript
+```tsx
 // src/components/ErrorFallback/ErrorFallback.tsx
 import { Button, Stack, Text, Title } from '@mantine/core'
 import type { FallbackProps } from 'react-error-boundary'
@@ -303,7 +304,7 @@ export default ErrorFallback
 
 ### Route-level usage (wraps every page)
 
-```typescript
+```tsx
 // Applied inside the router — see architecture.md
 // Each route component wraps its content:
 
@@ -322,19 +323,21 @@ export default UsersPage
 
 ### App-root usage
 
-```typescript
+```tsx
 // src/main.tsx
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
 import { ErrorBoundary } from 'react-error-boundary'
 import ErrorFallback from '@/components/ErrorFallback/ErrorFallback'
 
-ReactDOM.createRoot(root).render(
-  <React.StrictMode>
+createRoot(root).render(
+  <StrictMode>
     <ErrorBoundary FallbackComponent={ErrorFallback}>
       <MantineProvider theme={theme}>
         ...
       </MantineProvider>
     </ErrorBoundary>
-  </React.StrictMode>
+  </StrictMode>
 )
 ```
 
