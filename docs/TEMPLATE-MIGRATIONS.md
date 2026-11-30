@@ -23,6 +23,30 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v0.18.1 — scaffolds born green on coverage; new projects pin `gates-v21`
+
+**Action: for `rust-axum` and `python-django` projects, bump the gate pin; for `hono-react`
+and `spring-kotlin-react` projects, nothing is required.** Found by the B-01 pilot, the first
+time every preset ran its own gates in its own GitHub CI.
+
+- **`rust-axum`, `python-django`: the secret scan failed on every project from day one.** Their
+  test fixtures connect to `postgres://nobody:nothing@127.0.0.1:1/none`, a deliberately
+  unreachable URL, and the floor's placeholder allowlist did not know `nothing`. `gates-v21`
+  adds it. The scan walks the whole history, so no template change could fix an existing
+  project: bump `gates_ref` (`/wellforge:upgrade` offers it). In a repository with several
+  projects, every project's floor saw that finding.
+- **`hono-react`, `spring-kotlin-react`: coverage, measured as the gate measures it, was far
+  below the gate on a fresh scaffold.** Lines: hono-react backend 22%, frontend 47%;
+  spring-kotlin-react backend 0%, frontend 17%. Coverage is now scoped to `src/`, excluding
+  entry points a unit test cannot reach (`index.ts`, `main.tsx`) and the database wiring,
+  which the integration lane covers. The scaffolds ship tests for their own code. JaCoCo
+  ignores the Kotlin `Result` class, because its `inline` functions never execute at the
+  declaration. A fresh scaffold now measures 92–100%.
+  `copier update` brings the new `vitest.config.ts` / `pom.xml` sections and tests. If you
+  edited those files, expect a conflict to merge, and keep your `include`/`exclude` lines
+  alongside the new ones. Thresholds did not change. A project that had a `coverage-*-baseline`
+  for this reason can raise it now (raise-only).
+
 ## v0.18.0 — a project can live in a subdirectory of its repository (`repo_path`); new projects pin `gates-v20`
 
 **Action: none for existing projects.** The `gates_ref` default moves from `gates-v19` to
