@@ -42,6 +42,11 @@ terse state up front, next to the tier line above.
 
 ## Procedure
 
+Before anything else, take the run's start time: `date -u +%FT%TZ` → `started` (step 6
+records it). Measured cost (the observability skill's OTel export) is attributed to a run by
+its `[started, finished]` window. A trace with a date for `started`, or no `finished`, has no
+window, and its whole cost lands outside every run (B-01 pilot, the first measured spike).
+
 1. **Resolve the folder.** `specs/<YYYYMMDD>-<slug>/` — today's date, slug from the goal. Reuse an
    existing folder only if the goal clearly continues it.
 
@@ -86,7 +91,9 @@ terse state up front, next to the tier line above.
 
 6. **Record the run (lightweight).** Per the **observability** skill, write
    `.forge/runs/<run_id>.json` (schema `wellforge-run/v3`) with `command: spike`,
-   `rigor: spike`, `plugin_version` (the running plugin), no agents (`agents: []`), the
+   `rigor: spike`, `started` (taken before step 1) and `finished` (`date -u +%FT%TZ` now) as
+   full UTC timestamps, `run_id` = `started` with `:` → `-`, then `-spike-<feature>`,
+   `plugin_version` (the running plugin), no agents (`agents: []`), the
    advisory gate outcomes, and `result`. Set
    `terse` to the boolean resolved in Step 0 (`true` unless `--no-terse` was passed — spike
    defaults terse ON); leave `control_run_id` `null` (pairing to a control run is a later

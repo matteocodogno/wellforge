@@ -197,8 +197,9 @@ keep them committed unless the team chooses otherwise. `.events.jsonl` is gitign
 
 ## Producers (the commands)
 
-`orchestrate`, `implement`, `eval`: at the START of the run, `date -u +%FT%TZ` →
-`started`; dispatch agents as usual; at the END, write
+`orchestrate`, `implement`, `eval`, `spike`: at the START of the run, `date -u +%FT%TZ` →
+`started`; dispatch agents as usual (a spike dispatches none); at the END, `finished` the same
+way, and write
 `.forge/runs/<run_id>.json` with every agent's outcome, drift events, and verdicts.
 Write it even on escalation/partial (`result` records that). One file per run; never
 overwrite a prior run. `orchestrate`, `implement`, and `spike` additionally set `terse`
