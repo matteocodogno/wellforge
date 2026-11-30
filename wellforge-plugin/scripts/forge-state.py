@@ -533,8 +533,16 @@ def _newer(a_path, b_path, repo, order):
     # Only a REAL change (new content, or a file with no committed baseline) makes mtime
     # the better clock. A lifecycle-only edit leaves commit order in charge, which is what
     # keeps closing a feature from counting as drift against its own task list.
-    if change_class(a_path, repo) in ("content", "untracked") \
-       or change_class(b_path, repo) in ("content", "untracked"):
+    a_dirty = change_class(a_path, repo) in ("content", "untracked")
+    b_dirty = change_class(b_path, repo) in ("content", "untracked")
+    if a_dirty or b_dirty:
+        # a_path (spec/plan) has no uncommitted REQUIREMENTS change: its last one is
+        # committed, and b_path (tasks.md) changed after it — it is uncommitted. Not newer.
+        # Comparing mtimes here was wrong: /wellforge:done ticks the closing task, then
+        # writes `status: done`, so the spec's mtime is seconds later and the close read as
+        # drift (B-01 pilot). A lifecycle-only edit must not move the spec's clock.
+        if not a_dirty:
+            return False
         if os.path.exists(a_path) and os.path.exists(b_path):
             return os.path.getmtime(a_path) > os.path.getmtime(b_path)
         return None

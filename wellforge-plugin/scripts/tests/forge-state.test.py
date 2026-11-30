@@ -581,6 +581,27 @@ check("a code change AFTER the eval makes it stale", g["passes"], False)
 check("...and the reason says so", any("stale" in f for f in g["failing"]), True)
 shutil.rmtree(r, ignore_errors=True)
 
+# ── the close sequence: tick the last task, THEN write `status: done` ──────────────
+# Both edits uncommitted. tasks.md has a real change (the tick), spec.md only lifecycle
+# fields, written seconds later. The old rule fell back to mtime for BOTH files whenever
+# either was dirty, so the spec "was newer" and the guard blocked the close it was asked to
+# perform (B-01 pilot, the first production feature closed end to end). The spec's last
+# REQUIREMENTS change is committed; a tasks.md changed after it cannot be older.
+r, d = drift_fixture()
+open(os.path.join(d, "tasks.md"), "a").write("- [x] T2: closing task ticked\n")
+time.sleep(1.05)
+open(os.path.join(d, "spec.md"), "w").write(spec_text(status="done", extra="\ndone: 2026-11-30"))
+check("tick the last task, then status: done, both uncommitted → NOT drift", drifted(r, d)["drifted"], False)
+shutil.rmtree(r, ignore_errors=True)
+
+# ...the guard must not go blind the other way: a real spec change after the tick still drifts.
+r, d = drift_fixture()
+open(os.path.join(d, "tasks.md"), "a").write("- [x] T2: ticked\n")
+time.sleep(1.05)
+open(os.path.join(d, "spec.md"), "w").write(spec_text(body="\n\n# X\n\nA NEW requirement after the tick.\n"))
+check("tick, then a spec BODY change, both uncommitted → drift", drifted(r, d)["drifted"], True)
+shutil.rmtree(r, ignore_errors=True)
+
 # ── a project in a SUBDIRECTORY of its repository (specs/20261130-monorepo-subdir) ────
 # The session is opened in services/a, so `root` is services/a, not the git top. git reports
 # porcelain paths relative to the repository root and `git show HEAD:<p>` reads <p> from the
