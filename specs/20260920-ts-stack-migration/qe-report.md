@@ -44,3 +44,55 @@ Environment faults:
 Blocked: none. Tests added: none. Temp renders removed. owasp-reviewer pass: recommended per
 plan.md Security (the lockfile / transitive-zod-3 check); the audit result here covers
 advisories only.
+
+---
+
+# Re-verification after the eval fix round (2026-12-01)
+
+## QE verdict: PASS (production mode)        (measured at 3865e60)
+
+3865e60 = 0f8310c (eval fix round) + commits of other specs on top; also in range since 70382c3:
+4a0eb7e (hardening), f0d1c0f (mise pin). Tree clean when measured. Nothing in this pass changed
+the tree except this section; no test added. I found one non-AC residual (advisory note 1).
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| `check-skill-examples.py` | 0 failing | 97 checked, 32 fragments skipped, 0 failing | ✓ |
+| `--plant` | all 3 kinds caught | 100 checked, 3 failing, all caught: zod3-error (TS2339 `errors`), zod3-deprecated (`z .string() .email(` split across lines), typo (TS2552 `useEfect`, did you mean `useEffect`) | ✓ |
+| AC-2.1 own search (plugin + codex copy) | no `.uuid()`/string-format method, no `error.errors` | own multi-line regex over every file under both trees: 0 hits for `z.string().email/uuid/url/datetime/ip/...` (incl. split across lines, with arguments), 0 for `error.errors`/`err.errors`, 0 for `required_error`/`invalid_type_error`/`errorMap`/`nativeEnum`/`.merge(`/`.flatten`/`.format`. validation-errors.md:51-53 and :660 now `z.email({ error })` / `z.uuid({ error })`. Only hits outside skills: `wellforge-plugin/scripts/tests/fixtures/mutation/hono-backend.json:613,2106` (a recorded mutation-tool fixture, not a skill) | ✓ |
+| Codex copy in sync | identical | `diff -rq` of hono-ts-backend and react-ts-vite, plugin vs codex: no difference | ✓ |
+| Fresh render hono-react db=postgres + db=none, install `--ignore-scripts` | exit 0 | 0 in backend and frontend, both variants (deprecated-subdependency warnings only, upstream) | ✓ |
+| Lint (Biome 2 backend, ESLint 10 `--max-warnings 0` frontend) | 0 | 0 x4; frontend lint 0 again after a coverage run | ✓ |
+| Typecheck | 0 | 0 x4 | ✓ |
+| Build | 0 | 0 x4 | ✓ |
+| Coverage, thresholds enforced (`--coverage.thresholds.lines=80 --coverage.thresholds.branches=70`) | >=80 / >=70 | exit 0 x4. backend postgres 10 tests, 100 lines / 90 branches; backend none 9 tests, 100 / 83.33; frontend 2 tests, 100 / 100 (both) | ✓ |
+| `pnpm audit --prod --audit-level high` | exit 0 | exit 0 x4; frontend "No known vulnerabilities"; backend 1 moderate only | ✓ |
+| Integration lane (db=postgres, Testcontainers) | pass | `test:integration` 2/2 | ✓ |
+| Built server (`node dist/index.js`, port 3901/3902) | /health, /openapi.json | postgres, unreachable DB: /health 503 `database: down`, /openapi.json 3.1.0 `['/health']`; none: /health 200, /openapi.json 3.1.0 | ✓ |
+| Vite 8 `__dirname` warning | gone | no "__dirname", "configLoader" or "unsupported" in any install/lint/typecheck/build/coverage/integration log, both variants; vitest/vite configs use `import.meta.dirname` | ✓ |
+| plan.md amendment | describes context resolution | plan.md item 7 "Amended in implementation (2026-12-01, after the eval)": per-name `any` stubs, real imports for forgotten library exports, near-miss typo fails, fragments by design, zod 3 lint over all blocks, `--plant` proves 3 kinds. Matches script behaviour measured above | ✓ |
+| TEMPLATE-MIGRATIONS v0.19.0 note | no overclaim | now says typecheck lists what zod 4 REMOVED; what it only DEPRECATED (`z.string().email()` etc., `message:` params, `.merge()`) compiles, so search for those, with the replacements listed | ✓ |
+| AC-0.1 audit, both halves, both variants | no high/critical | see audit row | ✓ |
+| AC-0.2 CI `generated-gates (hono-react)` audits | step present | ci.yml audit step unchanged since cafc1e2 (green, run 46530969201); only diff since is the mise pin (f0d1c0f). CI for 3865e60 is still `in_progress`; not awaited | ✓ (carried, step unchanged) |
+| AC-0.3 pilot storefront on v0.19.0 | green | not re-run; carried from the 70382c3 pass (run 46526682240) | ✓ (carried) |
+| AC-1.1 install/build/test | all succeed | install, build, test/coverage exit 0 | ✓ |
+| AC-1.2 Biome 2 lint | passes, no deprecation output | exit 0, no warnings | ✓ |
+| AC-1.3 built backend starts | reaches runtime | see server row | ✓ |
+| AC-1.4 coverage 80/70 | met | see coverage row | ✓ |
+| AC-2.1 | none | see own-search row (spec wording: no string-method `.uuid()`, no `error.errors`) | ✓ |
+| AC-2.2 | 0 failing | 0 failing, and the checker now fails typos | ✓ |
+| AC-2.3 / AC-3.1 | pass | `check-docs.py` ok (version 2.76.0 in sync); `check-docs-drift.test.py` 12 passed, 0 failed | ✓ |
+| AC-3.2 spec status `done` | done | spec.md still `in-progress` | pending (closing step via /wellforge:done, not a defect) |
+
+Defects: none.
+
+Eval findings, each re-checked: (1) AC-2.1 two zod 3 idioms: fixed, no occurrence left. (2) typo passed as `any`: fixed, `--plant` proves it. (3) plan.md silent on context resolution: amended. (4) migration note overclaim: corrected.
+
+Advisory notes (not defects):
+1. Residual zod 3 forms in skills that zod 4 deprecates, outside AC-2.1's wording and outside the new lint: `.refine(..., { message: '...' })` at hono-ts-backend/references/validation-errors.md:74, :160 and routing-middleware.md:165 (and the codex copy), and `code: z.ZodIssueCode.custom` at validation-errors.md:178-179. They compile and work in zod 4 (`error` is the preferred name). The v0.19.0 migration note itself tells users to search for `message:` params, so the skills still teach what the note says to migrate. Suggest `{ error: '...' }` / `code: 'custom'` and adding both to the ZOD3 lint. Not blocking: the AC text is met.
+2. Mutation score 39.8% on the scaffold from the previous pass is unchanged and still has no baseline; no `mutation.json` in the spec dir (eval note).
+3. CI for 3865e60 was in progress at measuring time; the last completed ci runs (e265b29) failed in rust-axum and the release guard, unrelated to hono-react.
+
+Environment faults: first install failed in each render with "mise config not trusted" (render dir outside the trust list). Re-run with `MISE_TRUSTED_CONFIG_PATHS` set to the render root; not a defect.
+
+Blocked: none. Tests added: none. Renders were under /Users/hermes/claude-workspace/qe-render-tmp and are removed; worktree status clean apart from this file. owasp-reviewer: already passed per the run trace; the lockfile/transitive-zod-3 point is covered by the audit rows.

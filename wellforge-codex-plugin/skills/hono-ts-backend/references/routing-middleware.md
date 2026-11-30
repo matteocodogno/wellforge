@@ -162,7 +162,7 @@ const updateUserRoute = createRoute({
             name: z.string().min(2).max(100).optional(),
             email: z.email().optional(),
           }).refine(data => Object.keys(data).length > 0, {
-            message: 'At least one field must be provided',
+            error: 'At least one field must be provided',
           }),
         },
       },

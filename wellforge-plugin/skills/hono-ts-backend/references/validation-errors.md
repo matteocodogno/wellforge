@@ -71,7 +71,7 @@ export const DateRangeSchema = z
     endDate: z.coerce.date(),
   })
   .refine(data => data.endDate > data.startDate, {
-    message: 'End date must be after start date',
+    error: 'End date must be after start date',
     path: ['endDate'],
   })
 
@@ -157,7 +157,7 @@ export const CreateOrderSchema = z
       return true
     },
     {
-      message: 'Shipping address is required when different from billing',
+      error: 'Shipping address is required when different from billing',
       path: ['shippingAddress'],
     }
   )
@@ -175,7 +175,7 @@ export const JsonSchema = z.string().transform((str, ctx) => {
     return JSON.parse(str)
   } catch {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: 'Invalid JSON',
     })
     return z.NEVER

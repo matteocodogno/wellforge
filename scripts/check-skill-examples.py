@@ -29,8 +29,9 @@ How:
   - a lint pass over every block, fragments included, fails on zod 3 idioms zod 4 only
     deprecates (they compile, so tsc cannot see them).
 
---plant adds three deliberately broken blocks (a removed zod 3 API, a deprecated zod 3
-idiom split across lines, a typo of a React hook) and expects every one of them caught:
+--plant adds four deliberately broken blocks (a removed zod 3 API, a deprecated zod 3
+idiom split across lines, a deprecated `.refine(fn, { message })`, a typo of a React hook)
+and expects every one of them caught:
 the proof that the check checks. Exit 0 = every non-fragment block compiles.
 """
 import difflib
@@ -108,7 +109,11 @@ ZOD3 = re.compile(
     r"z\s*\.\s*string\s*\(\s*\)\s*\.\s*(email|uuid|url|datetime|cuid2?|ulid|ip|emoji|nanoid|base64)\s*\("
     r"|\b(?:err|error|zodError|parsed\.error|result\.error)\.errors\b"
     r"|\brequired_error\b|\binvalid_type_error\b|\berrorMap\b|z\s*\.\s*nativeEnum\b"
-    r"|\.merge\s*\(\s*[A-Z]\w*Schema", re.S)
+    r"|\.merge\s*\(\s*[A-Z]\w*Schema"
+    # zod 4 renamed the custom-message param to `error` and the issue-code enum to string
+    # literals: `.refine(fn, { message })` and `z.ZodIssueCode.custom` still work, deprecated.
+    r"|\.(?:refine|superRefine)\s*\([^;]{0,700}?\{\s*message\s*:"
+    r"|\bZodIssueCode\b", re.S)
 
 where = {}
 checked = skipped = 0
@@ -119,6 +124,9 @@ if plant:
          "import { z } from 'zod'\nexport const f = (e: z.ZodError) => e.errors\n"),
         ("<planted:zod3-deprecated>", 1, "ts", False,
          "import { z } from 'zod'\nexport const Email = z\n  .string()\n  .email('bad email')\n"),
+        ("<planted:zod3-refine-message>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const Range = z.object({ a: z.number(), b: z.number() })\n"
+         "  .refine(d => d.b > d.a, {\n    message: 'b must exceed a',\n  })\n"),
         ("<planted:typo>", 1, "tsx", False,
          "import { useEffect } from 'react'\nexport const useTick = () => useEfect(() => {}, [])\n"),
     ]
@@ -246,7 +254,8 @@ else:
 print(f"\nskill examples: {checked} checked, {skipped} fragments skipped, "
       f"{len(errors)} failing block(s)")
 if plant:
-    want = {"<planted:zod3-error>", "<planted:zod3-deprecated>", "<planted:typo>"}
+    want = {"<planted:zod3-error>", "<planted:zod3-deprecated>", "<planted:zod3-refine-message>",
+            "<planted:typo>"}
     caught = {md for md, _ in errors if md.startswith("<planted")}
     for w in sorted(want):
         print(f"plant: {w} " + ("caught" if w in caught else "NOT caught"))
