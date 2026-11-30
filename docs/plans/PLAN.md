@@ -244,6 +244,13 @@ three times over.** Running the outstanding pilot item instead of reasoning abou
   WF-001 measured where it stands: no required review, `enforce_admins` off, and the required
   checks name only three of the six scaffolds and none of `generated-gates` or the mutation
   self-tests — add those whatever the review decision is.
+  **Decided 2026-11-30 (B-08):** the 15 missing checks are now required on `main` (22 in all:
+  the six scaffolds, `generated-gates` × 6, the five mutation self-tests, `plugin hooks`, plus
+  the seven before). No required review and no `CODEOWNERS` while there is one maintainer — a
+  required review would block their own PRs. `enforce_admins` stays off, deliberately: the
+  owner integrates by direct fast-forward push, which an enforced check would refuse; the
+  `pre-push` self-tests are the local net, CI the remote one. Revisit both with a second
+  maintainer.
 
 ---
 
@@ -979,6 +986,10 @@ already lived — this phase adds only what had no home.
   case too. Nothing fails closed: the guards still allow when they cannot run — the change is
   that nobody finds that out later. 10 new cases in `session-start.test.sh`, on a PATH built
   from symlinks so the developer's own jq/uv cannot leak in; they fail against the old hook.
+- ☑ **B-08 — branch governance** — see Phase 7 *Ownership*: 15 checks made required
+  (22 in all), no required review and `enforce_admins` off while there is one maintainer.
+  Applied with `gh api …/protection/required_status_checks`; every added job runs on
+  `pull_request` with no condition, so none can leave a PR waiting on a check that never comes.
 - ☐ **B-02 — automated upgrade regression**: scaffold each preset at the previous template
   tag, `copier update` to HEAD, assert zero conflicts and green gates. Today the loop has been
   run once, by hand, at v0.1.0 → v0.1.1 (Phase 6). Needs a spec (CI minutes per preset).
