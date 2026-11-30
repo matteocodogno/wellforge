@@ -98,7 +98,7 @@ jobs:
         run: |
           set -euo pipefail
           url="https://github.com/betterleaks/betterleaks/releases/download/v${GL}/betterleaks_${GL}_linux_x64.tar.gz"
-          curl -sSL --fail "$url" -o betterleaks.tgz
+          curl -sSL --fail --retry 4 --retry-all-errors --retry-delay 5 "$url" -o betterleaks.tgz
           # A version pin says WHICH release; only the checksum says the bytes are that
           # release. Without this the floor trusts whatever the URL serves — an odd thing
           # for the one gate whose job is to distrust what is in the repo.
