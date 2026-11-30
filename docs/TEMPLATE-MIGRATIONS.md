@@ -64,7 +64,10 @@ dependency audit (security floor) was red: drizzle-orm SQL injection through ide
 (fixed in 0.45.2), and zod 3 memory exhaustion (fixed only in zod 4, which
 `@hono/zod-openapi` 0.18 cannot use). `copier update` brings the new `package.json`,
 `tsconfig`, `biome.json` and the scaffold's own sources. **Code you wrote** on zod 3 and
-`@hono/zod-openapi` 0.x must move with it, and `pnpm run typecheck` lists every place:
+`@hono/zod-openapi` 0.x must move with it. `pnpm run typecheck` lists what zod 4 REMOVED
+(`error.errors`, `components` in `doc()`, response typing). What it only DEPRECATED
+(`z.string().email()` and the other string formats, `message:` params, `.merge()`) still
+compiles, so search for those too:
 
 - zod 4: `z.string().email()` / `.uuid()` / `.url()` → `z.email()` / `z.uuid()` / `z.url()`;
   `z.string().datetime()` → `z.iso.datetime()`; `error.errors` → `error.issues`;

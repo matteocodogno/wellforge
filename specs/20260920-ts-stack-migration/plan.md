@@ -84,6 +84,16 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
      is a fragment by design (it references names defined elsewhere) is fenced
      ```ts fragment and is skipped, with a count printed. That keeps the rule enforceable
      instead of aspirational. Wired into `check-all.sh` and a CI job.
+     *Amended in implementation (2026-12-01, after the eval):* fencing every block that uses
+     a project name would have left most of them unchecked, so context is resolved first.
+     The project's own imports become per-name `any` stubs. A library export a snippet
+     forgot to import gets the real import, so its API is still checked. Other missing
+     names are declared `any`, except a near-miss of a library or imported name (a typo,
+     e.g. `useEfect`), which fails. Fragments remain for blocks that cannot compile alone by
+     design: several files in one block, placeholders, anti-patterns, and Effect chains over
+     services the snippet does not define. Because zod 4 only *deprecates* the zod 3 string
+     formats, which therefore compile, a lint pass fails on zod 3 idioms in every block,
+     fragments included. `--plant` proves all three failure kinds are caught.
 8. **`.github/workflows/ci.yml`** — `generated-gates (hono-react)` gains the dependency audit
    (closing the gap the job records, AC-0.2). The frontend test step's coverage keeps
    working unchanged.

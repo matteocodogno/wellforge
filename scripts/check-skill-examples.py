@@ -22,11 +22,18 @@ How:
     an anti-pattern shown as such, or Effect code whose error types come from services the
     snippet does not define (an `any` service erases them, and catchTag then fails for a
     reason that is not the example's). The count is printed, so a jump shows.
-  - `tsc --noEmit`, strict; an error is reported at the markdown file and line it came from.
+  - `tsc --noEmit`, strict except `noImplicitAny` (a snippet's parameters are often typed by
+    a context it does not show); an error is reported at the markdown file and line;
+  - a name that is a TYPO of one in scope (TS2552, "did you mean …?") is a failure, never
+    context: `useEfect` must not pass as `any`;
+  - a lint pass over every block, fragments included, fails on zod 3 idioms zod 4 only
+    deprecates (they compile, so tsc cannot see them).
 
---plant adds one deliberately broken block (a zod 3 idiom) and expects the run to FAIL
-naming it: the proof that the check checks. Exit 0 = every non-fragment block compiles.
+--plant adds three deliberately broken blocks (a removed zod 3 API, a deprecated zod 3
+idiom split across lines, a typo of a React hook) and expects every one of them caught:
+the proof that the check checks. Exit 0 = every non-fragment block compiles.
 """
+import difflib
 import glob
 import json
 import os
@@ -93,13 +100,33 @@ open(os.path.join(src, "_local.d.ts"), "w").write(
     "declare module '@local/*'\n"
     "declare module '*.css'\n")
 
+# zod 3 idioms that zod 4 only DEPRECATES: they still compile, so the type check cannot see
+# them, and agents would keep copying them. Matched on the raw block text (fragments too —
+# they teach as much as the rest), across line breaks. `.errors` only on an error variable:
+# react-hook-form's `formState.errors` is not zod.
+ZOD3 = re.compile(
+    r"z\s*\.\s*string\s*\(\s*\)\s*\.\s*(email|uuid|url|datetime|cuid2?|ulid|ip|emoji|nanoid|base64)\s*\("
+    r"|\b(?:err|error|zodError|parsed\.error|result\.error)\.errors\b"
+    r"|\brequired_error\b|\binvalid_type_error\b|\berrorMap\b|z\s*\.\s*nativeEnum\b"
+    r"|\.merge\s*\(\s*[A-Z]\w*Schema", re.S)
+
 where = {}
 checked = skipped = 0
 items = list(blocks())
 if plant:
-    items.append(("<planted>", 1, "ts", False,
-                  "import { z } from 'zod'\nexport const E = z.string().email().nonempty()\n"
-                  "export const f = (e: z.ZodError) => e.errors\n"))
+    items += [
+        ("<planted:zod3-error>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const f = (e: z.ZodError) => e.errors\n"),
+        ("<planted:zod3-deprecated>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const Email = z\n  .string()\n  .email('bad email')\n"),
+        ("<planted:typo>", 1, "tsx", False,
+         "import { useEffect } from 'react'\nexport const useTick = () => useEfect(() => {}, [])\n"),
+    ]
+idioms = {}
+for md, line, lang, fragment, code in items:
+    for m in ZOD3.finditer(code):
+        at = line + code.count("\n", 0, m.start())
+        idioms.setdefault((md, line), []).append(f"line {at}: zod 3 idiom `{' '.join(m.group(0).split())}`")
 for i, (md, line, lang, fragment, code) in enumerate(items):
     if fragment:
         skipped += 1
@@ -170,7 +197,7 @@ for _pass in range(4):
     tsc = run("pnpm", "exec", "tsc", "-p", ".")
     missing = {}
     for l in (tsc.stdout + tsc.stderr).splitlines():
-        m = re.match(r"src/(b\d+\.tsx?)\(\d+,\d+\): error TS(2304|2503|2552|2749|2693): .*?'([A-Za-z_$][\w$]*)'", l)
+        m = re.match(r"src/(b\d+\.tsx?)\(\d+,\d+\): error TS(2304|2503|2749|2693): .*?'([A-Za-z_$][\w$]*)'", l)
         if m:
             missing.setdefault(m.group(1), set()).add(m.group(3))
     if not missing:
@@ -179,7 +206,17 @@ for _pass in range(4):
         path = os.path.join(src, name)
         code = open(path).read()
         head = []
+        imported = set(re.findall(r"import\s+(?:type\s+)?\{([^}]*)\}", code))
+        imported = {p.strip().split(" as ")[-1].strip() for grp in imported for p in grp.split(",") if p.strip()}
+        known = set(LIBRARY) | imported
         for ident in sorted(ids):
+            # A near-miss of a name the block imports or a library exports is a TYPO
+            # (`useEfect`), not context: it stays an error instead of becoming `any`.
+            # A case-only difference is a naming convention (`queryClient` for a `QueryClient`).
+            near = [k for k in difflib.get_close_matches(ident, known, n=3, cutoff=0.85)
+                    if k.lower() != ident.lower()]
+            if ident not in known and near:
+                continue
             if re.search(r"\b(?:const|let|var|function|class|type|interface|enum)\s+" + re.escape(ident) + r"\b", code):
                 continue
             if ident in LIBRARY:
@@ -196,8 +233,10 @@ for l in (tsc.stdout + tsc.stderr).splitlines():
     if m and m.group(1) in where:
         md, line, off = where[m.group(1)]
         errors.setdefault((md, line), [f"({m.group(1)})"]).append(f"+{int(m.group(2)) - 1 - off}: {m.group(3)}")
+for key, found in idioms.items():
+    errors.setdefault(key, ["(zod 3)"]).extend(found)
 for (md, line), errs in sorted(errors.items()):
-    print(f"  FAIL  {os.path.relpath(md, ROOT) if md != '<planted>' else md}:{line}")
+    print(f"  FAIL  {md if md.startswith('<planted') else os.path.relpath(md, ROOT)}:{line}")
     for e in errs[:6]:
         print(f"          {e}")
 if keep:
@@ -207,7 +246,10 @@ else:
 print(f"\nskill examples: {checked} checked, {skipped} fragments skipped, "
       f"{len(errors)} failing block(s)")
 if plant:
-    planted = any(md == "<planted>" for md, _ in errors)
-    print("plant: the broken block was " + ("caught" if planted else "NOT caught"))
-    sys.exit(0 if planted else 1)
+    want = {"<planted:zod3-error>", "<planted:zod3-deprecated>", "<planted:typo>"}
+    caught = {md for md, _ in errors if md.startswith("<planted")}
+    for w in sorted(want):
+        print(f"plant: {w} " + ("caught" if w in caught else "NOT caught"))
+    real = [k for k in errors if not k[0].startswith("<planted")]
+    sys.exit(0 if caught == want and not real else 1)
 sys.exit(1 if errors else 0)

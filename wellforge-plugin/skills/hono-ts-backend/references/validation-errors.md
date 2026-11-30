@@ -49,8 +49,7 @@ export type UpdateUserInput = z.infer<typeof UpdateUserSchema>
 ```typescript
 // Email validation with custom error
 export const EmailSchema = z
-  .string()
-  .email('Invalid email format')
+  .email({ error: 'Invalid email format' })
   .transform(email => email.toLowerCase())
 
 // Password with complexity requirements
@@ -657,12 +656,12 @@ import { z } from 'zod'
 
 // UUID validator with custom message
 export const uuidSchema = () =>
-  z.string().uuid({ message: 'Invalid UUID format' })
+  z.uuid({ error: 'Invalid UUID format' })
 
 // Phone number validator
 export const phoneSchema = () =>
   z.string().regex(/^\+?[1-9]\d{1,14}$/, {
-    message: 'Invalid phone number format (E.164)',
+    error: 'Invalid phone number format (E.164)',
   })
 
 // Strong password validator
@@ -680,7 +679,7 @@ export const strongPasswordSchema = () =>
 export const fileSizeSchema = (maxSizeMB: number) =>
   z.custom<File>(
     file => file instanceof File && file.size <= maxSizeMB * 1024 * 1024,
-    { message: `File size must not exceed ${maxSizeMB}MB` }
+    { error: `File size must not exceed ${maxSizeMB}MB` }
   )
 ```
 
