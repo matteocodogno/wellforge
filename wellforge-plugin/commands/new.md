@@ -145,7 +145,12 @@ Stage 4's commands there.
 
 In the generated project: `mise trust && mise install`, then `mise run install`,
 `mise run build`, `mise run test`. All three must pass — this is the acceptance bar for
-the scaffold itself. A failure here is a TEMPLATE bug: report it precisely (file a note
+the scaffold itself.
+
+**Then commit the lockfiles the install created** (`pnpm-lock.yaml`, `uv.lock`,
+`Cargo.lock` — the scaffold ships only `go.sum`): `chore: lock dependencies`. The gates
+install with `--frozen-lockfile` / `--locked`, so a project pushed without them fails CI on
+its first run. A separate commit, so the scaffold commit stays pristine. A failure here is a TEMPLATE bug: report it precisely (file a note
 to add to the wellforge repo), apply the minimal local fix, and continue.
 
 ## Stage 5 — Connect

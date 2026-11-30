@@ -98,8 +98,8 @@ ls "$WF/PLUGIN-MIGRATIONS.md"
 uvx copier update --trust --skip-answered --conflict inline [--vcs-ref <target>]
 ```
 
-**A project in a subdirectory of its repository** (`repo_path` in `.forge/manifest.json` is
-not `.`, e.g. `services/orders`): copier's destination is the REPOSITORY ROOT, because the
+**A project in a subdirectory of its repository** (`answers.repo_path` in
+`.forge/manifest.json` is not `.`, e.g. `services/orders`): copier's destination is the REPOSITORY ROOT, because the
 project's CI workflows live in the root `.github/workflows/`. Run every `copier update` in
 this command — the one above, `--pretend`, and the gate-pin bump below — from the root, naming
 the project's answers file:

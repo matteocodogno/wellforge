@@ -37,6 +37,16 @@ spawn is the deliverable.
      Release management — to an existing adoption; re-running `/wellforge:adopt` is safe and
      purely additive.
    - Neither → first-time adoption, full flow.
+
+   **Where the project sits in its repository.** `git rev-parse --show-prefix` from the project
+   directory: empty → the project IS the repository (everything below as written). Non-empty
+   (e.g. `services/notes/`) → **a subdirectory project**, one of several in a repository, and
+   the steps marked *Subdirectory* below apply: CI lives at the repository root (GitHub reads
+   workflows nowhere else) and is named, scoped and path-prefixed per project; releases are
+   tagged per project. Everything else — AGENTS.md, `specs/`, `.claude/`, `.forge/`,
+   `RELEASING.md`, `.release-it.json` — goes in the project directory, which is where the
+   session should be opened. Call the project's slug `<slug>` (its directory name, unless the
+   user names it otherwise).
 2. Detect the stack: build files (package.json/pnpm-lock/pom.xml/build.gradle/Cargo.toml/
    pyproject.toml + uv.lock/go.mod),
    languages, test runners, lint setup, CI provider, monorepo layout. Read the README
@@ -164,7 +174,24 @@ new layers.** Only run steps 1–3 on a first-time adoption.
    into a gate that is born red.
 3. **Wire** `.github/workflows/quality.yml` calling the reusable workflow(s) pinned to
    the current `gates-v*` tag, passing `coverage-lines-baseline` (and branches for
-   node) from the measurement. Include the header comment:
+   node) from the measurement.
+   *Subdirectory:* the file is `.github/workflows/quality-<slug>.yml` at the **repository
+   root**, and it needs **gates-v20** or later (the gates read the toolchain from the
+   project's directory since then). Shape it exactly as a generated subdirectory project's —
+   the template is the reference; `copier copy --defaults --data preset=<closest>
+   --data repo_path=<path> <wellforge> <temp dir>` renders one into a scratch directory if you
+   need to look:
+   - workflow `name: quality · <slug>`, and every job `name:` ending in ` · <slug>` — GitHub
+     names a check after its job, so two projects must never share one;
+   - every `working-directory` (and `compose-file`, `env-file`) prefixed with the path;
+   - a `changes` job (copy it from the rendered template) that outputs `project=true` when
+     the project's directory or this workflow file changed, and on any doubt; every gate job
+     carries `needs: changes` and `if: needs.changes.outputs.project == 'true'`; the
+     commit-lint, linear-history and security-floor jobs do not.
+   The security floor scans the WHOLE repository's history, not just this project: run it
+   once before wiring (`gates/configs/betterleaks.toml`), and report a finding anywhere in the
+   repository as a finding.
+   Include the header comment:
    ```yaml
    # Ratchet rule: baselines may only be RAISED, never lowered (PR review enforces
    # this). Central target: 80/70 — close the gap over time, then drop the inputs.
@@ -215,6 +242,13 @@ Commits (the `release` task / `/wellforge:release`). Additive; never destructive
    unless the user explicitly asks), `github.release:true`, the `@release-it/conventional-changelog`
    plugin (`preset: conventionalcommits`, `infile: CHANGELOG.md`), and the bumper `out`/hooks
    from step 3. Mirror the project's commit/tag conventions.
+   *Subdirectory:* tags must be per project, or two projects read each other's tags as
+   their previous release and each other's commits as their changes — as a generated
+   subdirectory project does: `git.tagName: "<slug>-v${version}"`, `git.tagMatch:
+   "<slug>-v*"`, `<slug>` in `commitMessage`, `tagAnnotation` and `github.releaseName`, and in
+   the changelog plugin `"tagPrefix": "<slug>-v"` with `"gitRawCommitsOpts": { "path": "." }`
+   (only commits under the project). An existing `v*` tag history from before the move into
+   a shared repository is the starting version, not a tag to keep matching.
 5. **How to run it** — if the repo uses mise, add a `release` task like the scaffold's
    (`pnpm --package=release-it@^17 --package=@release-it/conventional-changelog@^8 --package=@release-it/bumper@^6 dlx release-it`);
    otherwise document `npx release-it` in AGENTS.md. Needs Node available.
@@ -253,7 +287,8 @@ its own git history, not in this project's tree. Record `template-extraction` in
 ## Stage 6 — Hand off
 
 1. One commit: `chore: adopt WellForge (workflow[, gates][, release][, connections])` —
-   adoption must be a single revertable diff. In add-layers mode, name only what was added,
+   adoption must be a single revertable diff. *Subdirectory:* stage only the project
+   directory and its `quality-<slug>.yml`. In add-layers mode, name only what was added,
    e.g. `chore: adopt WellForge release management`.
 2. Summary table: layer / added files / status (incl. measured baseline vs central
    target, the release version source + files synced, what `RELEASING.md` holds and which
