@@ -138,7 +138,7 @@ repo_path=services/S --answers-file services/S/.copier-answers.yml`; upgrade —
 
 | AC | Test | Level |
 |---|---|---|
-| AC-1.4, AC-2.3, AC-3.3 | ci.yml `root-render-unchanged`: render every preset at `repo_path=.` from HEAD and from the last template tag with the same answers; the diff is empty except, in `.copier-answers.yml` and `.forge/manifest.json` only, the added `repo_path: .` and the template version (`_commit`, `version`) — any other changed line fails the job | CI, every push |
+| AC-1.4, AC-2.3, AC-3.3 | ci.yml `root-render-unchanged`: render every preset at `repo_path=.` from HEAD and from the last template tag with the same answers; the diff is empty except, in `.copier-answers.yml` and `.forge/manifest.json` only, the added `repo_path: .` and the template version (`_commit`, `version`) — any other changed line fails the job. A later template change that MEANS to change root renders declares it with a `Root-Render: changed` commit trailer since the tag: the diff is then reported, not failed (amended in T10, 2026-11-30 — without it the job would block every future template change) | CI, every push |
 | AC-1.6 | `check-subdir-render.py`: across all renders in one repository, no two quality jobs share a `name:` | CI (`subdir-render`) |
 | AC-1.1, AC-1.3 | ci.yml `subdir-render`: render two presets into `services/a` and `services/b` of one repo; assert the file layout, two distinct workflow files and names, every `working-directory` prefixed and existing, valid YAML | CI |
 | AC-1.1 (live) | the B-01 pilot repository `wellforge-pilots`: a real push shows the subdirectory project's gates running | pilot (manual, recorded in PLAN) |

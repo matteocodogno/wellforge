@@ -948,6 +948,35 @@ jobs:
           install: false
       - run: scripts/tests/subdir-isolation.test.sh
 
+  # A root-level render must not change unless a commit says it means to (specs/20261130-
+  # monorepo-subdir, AC-1.4): every preset × the answer variants that switch a template
+  # branch, rendered from the last vX.Y.Z tag and from this commit, diffed. Only the answer
+  # records may differ. A deliberate change carries the trailer `Root-Render: changed` on a
+  # commit since the tag — then the diff is reported, not failed, and belongs in
+  # docs/TEMPLATE-MIGRATIONS.md.
+  root-render-unchanged:
+    name: root-level renders unchanged since the last template tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0          # the last vX.Y.Z tag and the commits since it (trailers)
+      - uses: astral-sh/setup-uv@v7
+      - run: scripts/check-root-render.sh
+
+  # Several projects in ONE repository (specs/20261130-monorepo-subdir, AC-1.1, AC-1.3,
+  # AC-1.6, AC-4.1): every preset rendered into services/<preset> of one repository — layout,
+  # prefixed paths, valid YAML, gate jobs scoped by `changes`, per-project check names — and
+  # one real `copier update` of one project from a newer local tag, the other untouched.
+  subdir-render:
+    name: several projects in one repository (render + update)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv run --with pyyaml --with copier python scripts/check-subdir-render.py
+      - run: scripts/tests/subdir-update.test.sh
+
   # The same proof for Go: gremlins on a go-service scaffold, through the gate's own script —
   # a full run that scores the scaffold and leaves the tree clean, a diff that mutates only
   # the new function, and a test-only change that mutates nothing.
@@ -1559,6 +1588,8 @@ jobs:
       - mutation-selftest-go
       - subdir-release
       - subdir-isolation
+      - root-render-unchanged
+      - subdir-render
       - mutation-selftest-rust
       - plugin-evals
       - rendered-gates

@@ -17,6 +17,9 @@
 #   scripts/check-all.sh                 # everything that runs without a toolchain
 #   scripts/check-all.sh --preset hono-react
 #                                        # ...plus that preset's OWN gates on a fresh scaffold
+#   scripts/check-all.sh --preset go-service --repo-path services/api
+#                                        # ...the same, with the project in a SUBDIRECTORY of
+#                                        # the repository (one of several, copier's repo_path)
 #   scripts/check-all.sh --quick         # skip the slow scaffold/gate work
 #   scripts/check-all.sh --with-evals    # ...plus the prompt evals (paid; records LAST-RUN)
 #   scripts/check-all.sh --eval-case 'done-*' --eval-runs 1
@@ -30,12 +33,15 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
 
 PRESET=""
+REPO_PATH="."
 QUICK=0; WITH_EVALS=0
 EVAL_CASE=""; EVAL_RUNS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --preset) PRESET="${2:-}"; shift 2 ;;
     --preset=*) PRESET="${1#*=}"; shift ;;
+    --repo-path) REPO_PATH="${2:-}"; shift 2 ;;
+    --repo-path=*) REPO_PATH="${1#*=}"; shift ;;
     --quick) QUICK=1; shift ;;
     # OFF by default and that is the point: each case is N full agent runs against the API.
     # The default sweep must stay free, or people stop running it.
@@ -204,6 +210,17 @@ else
   skip "subdir-release.test.sh" "needs mise and copier (or uvx)"
   skip "subdir-isolation.test.sh" "needs mise and copier (or uvx)"
 fi
+# Both layouts, rendered (specs/20261130-monorepo-subdir): a root render unchanged since the
+# last template tag, several projects in one repository, one real update of one of them.
+if [ "$QUICK" = "1" ]; then
+  skip "root-render / subdir-render / subdir-update" "--quick"
+elif have copier || have uvx; then
+  run "check-root-render.sh" bash scripts/check-root-render.sh
+  run "check-subdir-render.py" pyrun scripts/check-subdir-render.py
+  run "subdir-update.test.sh" bash scripts/tests/subdir-update.test.sh
+else
+  skip "root-render / subdir-render / subdir-update" "needs copier (or uvx)"
+fi
 # A plugin release regenerates the Codex package, which needs pyyaml (python3 or uv).
 if python3 -c "import yaml" >/dev/null 2>&1 || have uv; then
   run "release.test.sh" bash scripts/tests/release.test.sh
@@ -324,8 +341,18 @@ else
   copier_cmd=(uvx copier)
   have copier && copier_cmd=(copier)
   extra=()
-  if run "scaffold $PRESET" "${copier_cmd[@]}" copy --defaults --vcs-ref HEAD \
+  # --repo-path: the project goes in a subdirectory of a fresh repository, rendered the way
+  # /wellforge:new does it (destination = repository root, answers file inside the project),
+  # and its tasks run from there. A subdirectory render needs gates-v20 or later.
+  if [ "$REPO_PATH" != "." ]; then
+    git init -q -b main "$out" 2>/dev/null
+    extra=(--data "repo_path=$REPO_PATH" --answers-file "$REPO_PATH/.copier-answers.yml")
+    grep -q 'default: gates-v\(1[0-9]\|[0-9]\)$' copier.yml && extra+=(--data gates_ref=gates-v20)
+  fi
+  where=""; [ "$REPO_PATH" != "." ] && where=" at $REPO_PATH"
+  if run "scaffold $PRESET$where" "${copier_cmd[@]}" copy --defaults --vcs-ref HEAD \
         --data "preset=$PRESET" "${extra[@]}" "$ROOT" "$out"; then
+    out="$out/$REPO_PATH"
     # --all trusts this directory and its parents, not the backend/, frontend/, infra/
     # configs of the multi-service presets — on mise 2026.2 those stayed untrusted and every
     # task of hono-react, spring-kotlin-react and pulumi-gcp-ts failed before running (WF-001).

@@ -10,7 +10,14 @@
 # and an added `repo_path: .`; in .forge/manifest.json the `"version"` line and an added
 # `"repo_path": "."`. Anything else is a change to what every root-level project gets.
 #
-# Exit 0 = identical (modulo the above), 1 = a difference (printed), 2 = could not run.
+# A template change that MEANS to change what root-level projects get declares it: a commit
+# since <tag> carrying the trailer `Root-Render: changed` (git commit --trailer
+# "Root-Render: changed"). The check then reports the differences and exits 0, so the
+# change is a recorded decision — one that belongs in docs/TEMPLATE-MIGRATIONS.md — and not
+# an accident nobody saw. Without the trailer, any difference fails.
+#
+# Exit 0 = identical (modulo the above) or declared, 1 = an undeclared difference, 2 = could
+# not run.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -37,6 +44,10 @@ if command -v copier >/dev/null 2>&1; then COPIER=(copier)
 elif command -v uvx >/dev/null 2>&1; then COPIER=(uvx copier)
 else echo "check-root-render: neither copier nor uvx on PATH" >&2; exit 2
 fi
+
+DECLARED=$(git log "$BASE..HEAD" --format='%h %(trailers:key=Root-Render,valueonly,separator=%x20)' 2>/dev/null \
+  | awk '$2 == "changed" {print $1}' | head -1)
+[ -n "$DECLARED" ] && echo "check-root-render: commit $DECLARED declares 'Root-Render: changed' — differences are reported, not failed"
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -86,4 +97,8 @@ for v in "${VARIANTS[@]}"; do
   rm -rf "$old" "$new"
 done
 done
+if [ "$rc" -ne 0 ] && [ -n "$DECLARED" ]; then
+  echo "check-root-render: the differences above are declared by $DECLARED (Root-Render: changed) — record them in docs/TEMPLATE-MIGRATIONS.md"
+  exit 0
+fi
 exit "$rc"
