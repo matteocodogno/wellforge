@@ -27,7 +27,7 @@ g() { git -c user.email=t@t -c user.name=t -c commit.gpgsign=false -c tag.gpgsig
 
 git init -q --bare "$W/origin.git"
 git init -q --template= -b main "$W/repo"
-cd "$W/repo"
+cd "$W/repo" || exit 1
 git remote add origin "file://$W/origin.git"
 for s in orders billing; do
   "${COPIER[@]}" copy --defaults --trust --quiet --vcs-ref HEAD --data preset=go-service \
