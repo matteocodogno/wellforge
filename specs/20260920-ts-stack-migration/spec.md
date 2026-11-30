@@ -1,10 +1,11 @@
 ---
 id: 20260920
 slug: ts-stack-migration
-status: draft
+status: approved
 rigor: production
 created: 2026-09-20
 updated: 2026-11-30
+approved: 2026-11-30
 ---
 
 # TypeScript stack migration — bring the Node presets to current majors
