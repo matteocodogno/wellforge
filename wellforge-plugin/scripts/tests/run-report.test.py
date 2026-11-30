@@ -126,6 +126,14 @@ check("budgets load", BUDGETS is not None, True)
 check("budgets are advisory_only", BUDGETS["advisory_only"], True)
 check("all three tiers have a feature ceiling",
       sorted(BUDGETS["tiers"]), ["mvp", "production", "spike"])
+# The state logic below is tested against FIXED ceilings, not the shipped ones: the shipped
+# values are calibrated from measured runs and move (B-01 recalibrated them), and a logic
+# test must not break when a number in a config file is tuned.
+import copy
+FIXED = copy.deepcopy(BUDGETS)
+for _tier, (_feat, _run) in {"spike": (1.0, 0.5), "mvp": (4.0, 1.5), "production": (12.0, 4.0)}.items():
+    FIXED["tiers"][_tier]["cost_per_feature_usd"] = _feat
+    FIXED["tiers"][_tier]["cost_per_run_usd"] = _run
 
 def _mkrun(rid, feature, tier, verdicts, agents):
     return {"schema": "wellforge-run/v3", "run_id": rid, "feature": feature, "rigor": tier,
@@ -152,16 +160,16 @@ check("a single dispatch is not a repeat", "backend-dev" in rw["repeat_dispatche
 # budget states: over / within / unknown — and unknown is NOT within.
 _report_over = [{"run_id": "r1", "feature": "001-x", "rigor": "production",
                  "est_cost_usd": 20.0, "events": 3, "agents": []}]
-b = rr.budget_report(_report_over, _runs, BUDGETS)
+b = rr.budget_report(_report_over, _runs, FIXED)
 check("spend above the tier ceiling is `over`", b["per_feature"][0]["state"], "over")
 check("...with a percentage", b["per_feature"][0]["pct"], 167)
 _report_within = [{"run_id": "r1", "feature": "001-x", "rigor": "production",
                    "est_cost_usd": 2.0, "events": 3, "agents": []}]
 check("spend below the ceiling is `within`",
-      rr.budget_report(_report_within, _runs, BUDGETS)["per_feature"][0]["state"], "within")
+      rr.budget_report(_report_within, _runs, FIXED)["per_feature"][0]["state"], "within")
 _report_nodata = [{"run_id": "r1", "feature": "001-x", "rigor": "production",
                    "est_cost_usd": 0.0, "events": 0, "agents": []}]
-b0 = rr.budget_report(_report_nodata, _runs, BUDGETS)
+b0 = rr.budget_report(_report_nodata, _runs, FIXED)
 check("NO token data is `unknown`, never `within`", b0["per_feature"][0]["state"], "unknown")
 check("...and carries no misleading percentage", b0["per_feature"][0]["pct"], None)
 check("a missing budgets file yields no report rather than a crash",
@@ -170,7 +178,7 @@ check("a missing budgets file yields no report rather than a crash",
 # the tier ceiling actually used is the run's own tier
 _mvp = [{"run_id": "r4", "feature": "002-y", "rigor": "mvp",
          "est_cost_usd": 5.0, "events": 2, "agents": []}]
-bm = rr.budget_report(_mvp, _runs, BUDGETS)
+bm = rr.budget_report(_mvp, _runs, FIXED)
 check("mvp is measured against the mvp ceiling", bm["per_feature"][0]["ceiling_usd"], 4.0)
 check("...and 5.00 over a 4.00 ceiling is over", bm["per_feature"][0]["state"], "over")
 

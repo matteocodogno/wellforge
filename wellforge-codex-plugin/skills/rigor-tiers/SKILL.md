@@ -319,9 +319,14 @@ ceiling; `run-report.py --budget` shows spend vs ceiling with the agent that con
 
 | Tier | per feature | per run | per batch |
 |---|---|---|---|
-| `spike` | $1.00 | $0.50 | 30 min |
-| `mvp` | $4.00 | $1.50 | 60 min |
-| `production` | $12.00 | $4.00 | 120 min |
+| `spike` | $2.00 | $1.50 | 30 min |
+| `mvp` | $10.00 | $4.00 | 60 min |
+| `production` | $20.00 | $10.00 | 120 min |
+
+Calibrated 2026-11-30 from one measured feature per tier (B-01 pilot, OTel basis, main loop
+on Opus): spike $0.54, mvp $3.42, production $6.23. Ceilings sit at about 3× that, so they
+flag an outlier rather than a normal run. The file records the measurements and when to
+re-tune.
 
 Three things about these numbers, all of which matter more than the numbers:
 
