@@ -1,7 +1,7 @@
+import { OpenAPIHono } from '@hono/zod-openapi'
 import { errorHandler } from '@/middleware/error-handler'
 import { requestLogger } from '@/middleware/logger'
 import { createRouter } from '@/routes'
-import { OpenAPIHono } from '@hono/zod-openapi'
 
 export const createApp = () => {
   const app = new OpenAPIHono()

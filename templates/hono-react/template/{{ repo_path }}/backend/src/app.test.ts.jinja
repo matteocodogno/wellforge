@@ -1,6 +1,5 @@
-import { describe, expect, it } from 'vitest'
-{% if db == "postgres" %}import { vi } from 'vitest'
-
+import { describe, expect, it{% if db == "postgres" %}, vi{% endif %} } from 'vitest'
+{% if db == "postgres" %}
 // The assembled app mounts the health route, which queries the database: stub the db
 // module so these tests need no running PostgreSQL (the integration lane has a real one).
 vi.mock('@/config/database', () => ({

@@ -1,6 +1,7 @@
 ---
 spec: 20260920
-status: draft
+status: approved
+approved: 2026-11-30
 ---
 
 # Plan: TypeScript stack migration (hono-react)

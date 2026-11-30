@@ -1,7 +1,7 @@
 ---
 id: 20260920
 slug: ts-stack-migration
-status: approved
+status: in-progress
 rigor: production
 created: 2026-09-20
 updated: 2026-11-30

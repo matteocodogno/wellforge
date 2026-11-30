@@ -1,6 +1,5 @@
-import { describe, expect, it } from 'vitest'
-{% if db == "postgres" %}import { vi } from 'vitest'
-
+import { describe, expect, it{% if db == "postgres" %}, vi{% endif %} } from 'vitest'
+{% if db == "postgres" %}
 // Avoid opening a real DB connection in this example test: stub the db module so the
 // health check needs no running PostgreSQL. `execute` is a mock each test can steer.
 const execute = vi.hoisted(() => vi.fn(() => Promise.resolve([] as unknown[])))
