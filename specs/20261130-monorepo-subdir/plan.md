@@ -75,8 +75,11 @@ Components touched:
    - paths from `git diff --name-only` are relative to the repository root, and the hook
      resolved them against `$PROJECT_DIR`. In a session opened in `services/a/` the hook
      looked for `services/a/services/a/specs/…`, found nothing and **never blocked** — drift
-     silently off for every subdirectory project. Resolve against
-     `git rev-parse --show-toplevel`.
+     silently off for every subdirectory project. The hook takes its changed paths with
+     `git diff --relative` (relative to the project and limited to it), which fixes the
+     drift check and the two compile checks that resolve paths the same way; a change in
+     another project of the repository is that project's session's concern (amended in T7,
+     2026-11-30 — the plan first said "resolve against the toplevel").
 7. **Plugin — `session-start.sh`, `post-spec-guard.sh`, `forge-state.py`, `/wellforge:status`,
    `/wellforge:done`** (AC-4.3): they read `$CLAUDE_PROJECT_DIR/specs` and `.forge`, which
    is the project directory when the session is opened there (open question 3, accepted).

@@ -43,11 +43,17 @@ resolve_base() {
 }
 
 BASE=$(resolve_base)
+# Paths RELATIVE TO THE PROJECT and limited to it (`--relative`; ls-files already is). Every
+# check below resolves a path against $PROJECT_DIR, and git's default is relative to the
+# repository root: in a session opened in a subdirectory project (services/a, one of several
+# in the repository) the hook looked for services/a/services/a/specs/…, found nothing, and
+# never blocked. At the repository root `--relative` changes nothing. A change in ANOTHER
+# project of the repository is that project's session's business, not this one's.
 CHANGED=$(
   {
-    [ -n "$BASE" ] && git -C "$PROJECT_DIR" diff --name-only "$BASE" 2>/dev/null
-    git -C "$PROJECT_DIR" diff --name-only 2>/dev/null            # unstaged
-    git -C "$PROJECT_DIR" diff --name-only --cached 2>/dev/null   # staged
+    [ -n "$BASE" ] && git -C "$PROJECT_DIR" diff --name-only --relative "$BASE" 2>/dev/null
+    git -C "$PROJECT_DIR" diff --name-only --relative 2>/dev/null            # unstaged
+    git -C "$PROJECT_DIR" diff --name-only --relative --cached 2>/dev/null   # staged
     git -C "$PROJECT_DIR" ls-files --others --exclude-standard 2>/dev/null  # untracked
   } | sort -u
 )
@@ -76,13 +82,13 @@ strip_lifecycle() {
     { print }'
 }
 
-# lifecycle_only <repo-relative path> → 0 when the file differs from its baseline ONLY in
+# lifecycle_only <project-relative path> → 0 when the file differs from its baseline ONLY in
 # lifecycle fields. Baseline = the merge base when the branch has commits ahead (the drift
 # check spans the branch), else HEAD. No baseline version → a new file → not exempt.
 lifecycle_only() {
   local f="$1" ref="${BASE:-HEAD}" old new
   [ -f "$PROJECT_DIR/$f" ] || return 1
-  old=$(git -C "$PROJECT_DIR" show "$ref:$f" 2>/dev/null) || return 1
+  old=$(git -C "$PROJECT_DIR" show "$ref:./$f" 2>/dev/null) || return 1   # ./ = from the project
   old=$(printf '%s\n' "$old" | strip_lifecycle)
   new=$(strip_lifecycle < "$PROJECT_DIR/$f")
   [ "$old" = "$new" ]
@@ -94,30 +100,32 @@ SPECS_CHANGED=$(
     lifecycle_only "$f" || echo "$f"
   done
 )
-TASKS_CHANGED=$(echo "$CHANGED" | grep -E 'specs/[^/]+/tasks\.md')
-if [ -n "$SPECS_CHANGED" ] && [ -z "$TASKS_CHANGED" ]; then
+# Per FEATURE: a changed spec.md/plan.md is satisfied only by a change to the tasks.md in
+# the same feature directory. It used to be satisfied by ANY changed tasks.md — re-syncing one
+# feature silenced drift in every other, which a repository of several projects (each with its
+# own specs/) makes routine rather than rare.
+echo "$SPECS_CHANGED" | while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  SPEC_DIR=$(dirname "$f")
   # Only block if the changed spec dir actually has a tasks.md to drift from
-  for f in $SPECS_CHANGED; do
-    SPEC_DIR=$(dirname "$f")
-    if [ -f "$PROJECT_DIR/$SPEC_DIR/tasks.md" ]; then
-      SLUG=$(basename "$SPEC_DIR")
-      echo "Drift: $f changed but $SPEC_DIR/tasks.md was not re-synced." >&2
-      echo "  Fix:      /wellforge:tasks $SLUG   (re-sync mode — preserves checked tasks)" >&2
-      # The surprise this message exists to defuse: the check spans the BRANCH, not just
-      # uncommitted work, so the spec edit may be several commits back and feel unrelated
-      # to the turn being blocked.
-      if [ -n "$BASE" ]; then
-        echo "  Why now:  the drift check covers every change on this branch since ${BASE:0:8}," >&2
-        echo "            not just uncommitted edits — this may be an earlier commit." >&2
-      fi
-      echo "  Note:     a re-sync that finds nothing to change still stamps \`synced:\` in" >&2
-      echo "            tasks.md, which is what clears this. A cosmetic spec edit is still" >&2
-      echo "            a spec edit: the rule is that the task list was RE-CHECKED, not" >&2
-      echo "            that it had to change." >&2
-      exit 2
-    fi
-  done
-fi
+  [ -f "$PROJECT_DIR/$SPEC_DIR/tasks.md" ] || continue
+  echo "$CHANGED" | grep -qxF "$SPEC_DIR/tasks.md" && continue
+  SLUG=$(basename "$SPEC_DIR")
+  echo "Drift: $f changed but $SPEC_DIR/tasks.md was not re-synced." >&2
+  echo "  Fix:      /wellforge:tasks $SLUG   (re-sync mode — preserves checked tasks)" >&2
+  # The surprise this message exists to defuse: the check spans the BRANCH, not just
+  # uncommitted work, so the spec edit may be several commits back and feel unrelated
+  # to the turn being blocked.
+  if [ -n "$BASE" ]; then
+    echo "  Why now:  the drift check covers every change on this branch since ${BASE:0:8}," >&2
+    echo "            not just uncommitted edits — this may be an earlier commit." >&2
+  fi
+  echo "  Note:     a re-sync that finds nothing to change still stamps \`synced:\` in" >&2
+  echo "            tasks.md, which is what clears this. A cosmetic spec edit is still" >&2
+  echo "            a spec edit: the rule is that the task list was RE-CHECKED, not" >&2
+  echo "            that it had to change." >&2
+  exit 2
+done || exit 2   # the loop runs in a subshell (pipe): its exit 2 is the block
 
 # ── Skip a compile that already passed on this exact tree ───────────────────────
 # The checks below run over the whole BRANCH, so without this every Stop re-ran tsc / mvnw

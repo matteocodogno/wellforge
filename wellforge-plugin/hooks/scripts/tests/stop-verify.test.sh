@@ -354,6 +354,70 @@ PF=$(git -C "$REPO" rev-parse --path-format=absolute --git-path wellforge/stop-v
   || { FAIL=$((FAIL+1)); echo "  FAIL: pass record missing from the git dir, or the tree changed"; }
 unset TSC_LOG
 
+# ── drift is per feature, and a session may be opened in a subdirectory ─────────
+# specs/20261130-monorepo-subdir, AC-4.2. Two bugs: any tasks.md anywhere satisfied every
+# changed spec, and paths from git (repository-root relative) were resolved against
+# CLAUDE_PROJECT_DIR, so in a session opened in services/a the hook looked for
+# services/a/services/a/specs/… and never blocked.
+
+# 35. spec change in feature A + tasks change in feature B → block (single project)
+new_repo
+mkdir -p specs/002-y; printf -- '# Spec\n' > specs/002-y/spec.md; printf -- '# Tasks\n' > specs/002-y/tasks.md
+git add -A; git commit -qm "chore: second feature"
+echo "change" >> specs/001-x/spec.md
+echo "- [ ] T9" >> specs/002-y/tasks.md
+run 2 "a tasks.md of ANOTHER feature does not satisfy this feature's drift"
+
+mono_repo() {   # two projects in one repository: services/a and services/b, each with a feature
+  REPO_TOP=$(mktemp -d); cd "$REPO_TOP" || exit 1
+  git init -q -b main . 2>/dev/null
+  git config user.email t@t; git config user.name T; git config commit.gpgsign false
+  for p in a b; do
+    mkdir -p "services/$p/specs/001-x"
+    printf -- '---\nid: 001\n---\n# Spec\n' > "services/$p/specs/001-x/spec.md"
+    printf -- '# Tasks\n- [ ] T1\n' > "services/$p/specs/001-x/tasks.md"
+  done
+  git add -A; git commit -qm "chore: base"
+}
+
+# 36. session opened in services/a, its spec changed → block (today: silently passes)
+mono_repo; REPO="$REPO_TOP/services/a"
+echo "change" >> services/a/specs/001-x/spec.md
+run 2 "drift is detected in a session opened in a subdirectory project"
+
+# 37. …also when the change is committed on a branch
+mono_repo; REPO="$REPO_TOP/services/a"
+git switch -qc feat/a; echo "change" >> services/a/specs/001-x/spec.md; git commit -qam "docs: spec"
+run 2 "committed drift is detected in a subdirectory session"
+
+# 38. project a's spec + project b's tasks, session at the repository root → block
+mono_repo; REPO="$REPO_TOP"
+echo "change" >> services/a/specs/001-x/spec.md
+echo "- [ ] T9" >> services/b/specs/001-x/tasks.md
+run 2 "another project's tasks.md does not satisfy this project's drift (AC-4.2)"
+
+# 39. …and in a session opened in project a
+mono_repo; REPO="$REPO_TOP/services/a"
+echo "change" >> services/a/specs/001-x/spec.md
+echo "- [ ] T9" >> services/b/specs/001-x/tasks.md
+run 2 "another project's tasks.md does not satisfy drift in a subdirectory session"
+
+# 40. project a re-synced → pass, from its own session
+mono_repo; REPO="$REPO_TOP/services/a"
+echo "change" >> services/a/specs/001-x/spec.md
+echo "- [ ] T9" >> services/a/specs/001-x/tasks.md
+run 0 "a re-synced subdirectory feature does not block"
+
+# 41. a lifecycle-only edit in a subdirectory project is still bookkeeping (git show by path)
+mono_repo; REPO="$REPO_TOP/services/a"
+printf -- '---\nid: 001\nstatus: done\n---\n# Spec\n' > services/a/specs/001-x/spec.md
+run 0 "a status change in a subdirectory project is not drift"
+
+# 42. a session in project b is not blocked by project a's drift: the session owns its project
+mono_repo; REPO="$REPO_TOP/services/b"
+echo "change" >> services/a/specs/001-x/spec.md
+run 0 "a session in another project is not blocked by this project's drift"
+
 echo
 echo "stop-verify: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

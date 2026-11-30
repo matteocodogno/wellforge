@@ -34,7 +34,7 @@ synced: 2026-11-30
   - touch: `templates/*/template/{{ repo_path }}/.wellforge/worktree-id.sh.jinja`, `.github/workflows/ci.yml` (`subdir-isolation`), `scripts/tests/subdir-isolation.test.sh`, `scripts/check-all.sh`
   - done when: two database projects in one primary tree and in one linked worktree resolve pairwise-distinct names, ports and compose projects; a root project resolves today's values; `db:guard` of one refuses the other's database
 
-- [ ] T7: Drift check per feature, with paths resolved from the repository root — refs: US-4, AC-4.2 — deps: none
+- [x] T7: Drift check per feature, with paths resolved from the repository root — refs: US-4, AC-4.2 — deps: none
   - touch: `wellforge-plugin/hooks/scripts/stop-verify.sh`, `wellforge-plugin/hooks/scripts/tests/stop-verify.test.sh`
   - done when: spec change in feature A + tasks change in feature B blocks; a session opened in a subdirectory project detects drift (red against today's hook)
 
