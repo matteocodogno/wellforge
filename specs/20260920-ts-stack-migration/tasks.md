@@ -1,7 +1,7 @@
 ---
 spec: 20260920
 generated: 2026-11-30
-synced: 2026-11-30
+synced: 2026-12-01 (re-checked after the plan amendment on the checker: still T5)
 ---
 
 # Tasks: TypeScript stack migration (hono-react)
