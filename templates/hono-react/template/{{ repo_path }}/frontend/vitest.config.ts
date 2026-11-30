@@ -15,6 +15,19 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    coverage: {
+      provider: 'v8',
+      // Measure the application. Without `include` the scaffold counted its bootstrap as
+      // untested source and measured 47% against the gate's 80% — born red (B-01 pilot).
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: [
+        '**/*.test.{ts,tsx}',
+        'src/vite-env.d.ts',
+        // The DOM entry point: it only mounts <App /> into #root, which a unit test does
+        // not have. App itself is covered by App.test.tsx.
+        'src/main.tsx',
+      ],
+    },
   },
   resolve: {
     alias: {
