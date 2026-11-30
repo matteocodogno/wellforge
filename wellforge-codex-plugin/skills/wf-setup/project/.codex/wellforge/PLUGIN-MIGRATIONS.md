@@ -32,6 +32,16 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.74.1 — what the pilot found in new, adopt and upgrade
+
+- **Projects: nothing to do.** `/wellforge:new` now commits the lockfiles its first install
+  creates, without which the gates' frozen installs fail on the first push. `/wellforge:adopt`
+  works for a project in a subdirectory of its repository: CI at the root named and scoped
+  per project, release tags `<slug>-v*`. It also pins a `mise.toml` for Node projects, whose
+  gate installs pnpm through mise. An adopted Node project without one has a red gate:
+  re-run `/wellforge:adopt` to add the **mise toolchain** layer.
+  `/wellforge:upgrade` reads the subdirectory from `answers.repo_path`.
+
 ## 2.74.0 — projects in a subdirectory of their repository
 
 - **Projects: nothing to do.** `/wellforge:new` inside an existing git repository now asks
