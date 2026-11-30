@@ -85,6 +85,18 @@ to do.
    before your own last commit measured a tree that no longer exists, and "zero new lint
    findings" reported from it is a claim about someone else's commit. If you commit after
    the gates, run them again.
+   **The CI-only checks** (the secret scan with betterleaks and the gates' allowlist, SAST
+   with semgrep and the gates' rules) usually have no local install. Their evidence is the
+   project's CI run **on the commit you are judging**, which you read yourself, never from a
+   caller's summary. The workflow lives at the **repository root**,
+   `$(git rev-parse --show-toplevel)/.github/workflows/`: `quality.yml`, or
+   `quality-<slug>.yml` when the project is one of several in its repository (its
+   `.forge/manifest.json` → `answers.repo_path`). Then `gh run list --commit <sha>
+   --workflow <file>` and `gh run view <id>`. Record the run id, the commit and each job's
+   conclusion in the row. No run for that commit, or no access to read one: the row is
+   BLOCKED, with what would unblock it (a push, a run id, a permission). The B-01 pilot's QE
+   looked only inside the project directory, concluded "no CI", and stayed BLOCKED on
+   evidence that existed.
 3. **Exploratory pass.** For UI features, drive the running app with Playwright browser
    tools: happy path, error states, empty states, keyboard-only navigation. For APIs,
    probe the contract edges (validation, error shapes, auth boundaries).
