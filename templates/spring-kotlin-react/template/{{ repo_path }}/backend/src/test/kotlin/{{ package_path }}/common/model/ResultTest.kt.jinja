@@ -1,0 +1,73 @@
+package {{ base_package }}.common.model
+
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
+import org.junit.jupiter.api.Test
+{% if db == 'postgres' %}import org.springframework.dao.DataIntegrityViolationException
+{% endif %}
+// Plain unit tests, no Spring context: the unit lane stays fast and Docker-free.
+class ResultTest {
+    private val ok: Result<Int> = Result.success(2)
+    private val notFound = DomainError.NotFoundError("order 7")
+    private val failed: Result<Int> = Result.failure(notFound)
+
+    @Test
+    fun `map and flatMap transform a success and pass a failure through`() {
+        ok.map { it * 10 } shouldBe Result.Success(20)
+        failed.map { it * 10 } shouldBe failed
+        ok.flatMap { Result.success(it + 1) } shouldBe Result.Success(3)
+        failed.flatMap { Result.success(it + 1) } shouldBe failed
+    }
+
+    @Test
+    fun `mapError rewrites only a failure`() {
+        val asValidation: (DomainError) -> DomainError = { DomainError.ValidationError(it.message) }
+        ok.mapError(asValidation) shouldBe ok
+        failed.mapError(asValidation) shouldBe Result.Failure(DomainError.ValidationError("order 7"))
+    }
+
+    @Test
+    fun `fold and the side-effect hooks pick the right arm`() {
+        ok.fold({ "value $it" }, { "error ${it.message}" }) shouldBe "value 2"
+        failed.fold({ "value $it" }, { "error ${it.message}" }) shouldBe "error order 7"
+
+        val seen = mutableListOf<String>()
+        ok.onSuccess { seen += "success $it" }.onFailure { seen += "failure" }
+        failed.onSuccess { seen += "success" }.onFailure { seen += "failure ${it.message}" }
+        seen shouldBe listOf("success 2", "failure order 7")
+        ok.isSuccess shouldBe true
+        failed.isFailure shouldBe true
+    }
+
+    @Test
+    fun `the getters return the value, a default, or throw the mapped exception`() {
+        ok.getOrThrow() shouldBe 2
+        shouldThrow<NotFoundException> { failed.getOrThrow() }.message shouldBe "order 7"
+        ok.getOrElse(0) shouldBe 2
+        failed.getOrElse(0) shouldBe 0
+        ok.getOrElse { -1 } shouldBe 2
+        failed.getOrElse { it.message.length } shouldBe 7
+        ok.getOrNull() shouldBe 2
+        failed.getOrNull() shouldBe null
+    }
+
+    @Test
+    fun `recover and recoverWith turn a failure back into a result`() {
+        ok.recover { 0 } shouldBe ok
+        failed.recover { 0 } shouldBe Result.Success(0)
+        ok.recoverWith { Result.success(0) } shouldBe ok
+        failed.recoverWith { Result.success(0) } shouldBe Result.Success(0)
+    }
+
+    @Test
+    fun `catching wraps a thrown exception as a failure`() {
+        Result.catching { 5 } shouldBe Result.Success(5)
+        val unexpected = Result.catching<Int> { error("boom") }.shouldBeInstanceOf<Result.Failure>().error
+        unexpected.shouldBeInstanceOf<DomainError.UnexpectedError>().message shouldBe "boom"
+{% if db == 'postgres' %}        Result.catching<Int> { throw DataIntegrityViolationException("duplicate key") }
+            .shouldBeInstanceOf<Result.Failure>()
+            .error
+            .shouldBeInstanceOf<DomainError.DatabaseError>()
+{% endif %}    }
+}

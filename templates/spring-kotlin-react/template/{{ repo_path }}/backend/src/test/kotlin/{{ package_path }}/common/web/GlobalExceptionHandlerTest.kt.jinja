@@ -1,0 +1,42 @@
+package {{ base_package }}.common.web
+
+import {{ base_package }}.common.model.DatabaseException
+import {{ base_package }}.common.model.DomainError
+import {{ base_package }}.common.model.NotFoundException
+import {{ base_package }}.common.model.UnexpectedException
+import {{ base_package }}.common.model.ValidationException
+import io.kotest.matchers.shouldBe
+import org.junit.jupiter.api.Test
+
+class GlobalExceptionHandlerTest {
+    private val handler = GlobalExceptionHandler()
+
+    @Test
+    fun `client errors keep their message, server errors hide it`() {
+        handler.handleNotFound(NotFoundException("order 7")).let {
+            it.statusCode.value() shouldBe 404
+            it.body shouldBe ErrorResponse("order 7")
+        }
+        handler.handleValidation(ValidationException("email is required")).let {
+            it.statusCode.value() shouldBe 400
+            it.body shouldBe ErrorResponse("email is required")
+        }
+        handler.handleDatabase(DatabaseException("password authentication failed")).let {
+            it.statusCode.value() shouldBe 500
+            it.body shouldBe ErrorResponse("Internal error")
+        }
+        handler.handleUnexpected(UnexpectedException("NPE in OrderService")).let {
+            it.statusCode.value() shouldBe 500
+            it.body shouldBe ErrorResponse("Internal error")
+        }
+    }
+
+    @Test
+    fun `a domain error maps to the status its kind means`() {
+        DomainError.NotFoundError("x").toResponse().statusCode.value() shouldBe 404
+        DomainError.ValidationError("x").toResponse().statusCode.value() shouldBe 400
+        DomainError.StateError("x").toResponse().statusCode.value() shouldBe 409
+        DomainError.DatabaseError("x").toResponse().body shouldBe ErrorResponse("Internal error")
+        DomainError.UnexpectedError("x").toResponse().statusCode.value() shouldBe 500
+    }
+}

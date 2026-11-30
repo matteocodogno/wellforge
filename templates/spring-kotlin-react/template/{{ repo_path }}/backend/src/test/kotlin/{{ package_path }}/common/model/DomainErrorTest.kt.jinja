@@ -1,0 +1,29 @@
+package {{ base_package }}.common.model
+
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
+import org.junit.jupiter.api.Test
+
+class DomainErrorTest {
+    private val cause = IllegalArgumentException("root cause")
+
+    @Test
+    fun `every domain error maps to its exception, message and cause kept`() {
+        val mapped =
+            listOf(
+                DomainError.DatabaseError("db", cause).toException(),
+                DomainError.ValidationError("bad", cause).toException(),
+                DomainError.NotFoundError("missing", cause).toException(),
+                DomainError.UnexpectedError("oops", cause).toException(),
+                DomainError.StateError("wrong state", cause).toException(),
+            )
+
+        mapped[0].shouldBeInstanceOf<DatabaseException>()
+        mapped[1].shouldBeInstanceOf<ValidationException>()
+        mapped[2].shouldBeInstanceOf<NotFoundException>()
+        mapped[3].shouldBeInstanceOf<UnexpectedException>()
+        mapped[4].shouldBeInstanceOf<IllegalStateException>()
+        mapped.map { it.message } shouldBe listOf("db", "bad", "missing", "oops", "wrong state")
+        mapped.all { it.cause === cause } shouldBe true
+    }
+}

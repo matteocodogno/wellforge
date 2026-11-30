@@ -199,6 +199,25 @@
         <sourceDirectory>${project.basedir}/src/main/kotlin</sourceDirectory>
         <testSourceDirectory>${project.basedir}/src/test/kotlin</testSourceDirectory>
         <plugins>
+            <!-- Coverage scope for the WellForge JVM gate, which runs
+                 `jacoco-maven-plugin:<version>:prepare-agent test …:report` by coordinates: Maven
+                 applies this configuration to that call, and nothing is bound to the build here.
+                 Result's functions are `inline`, so their bodies run at each call site and never
+                 at the declaration — JaCoCo counts every one of those lines as missed however
+                 thoroughly ResultTest exercises them (the scaffold measured 60% for that reason
+                 alone; B-01 pilot). Excluding the class is the honest fix: removing `inline`
+                 would change what callers can write (non-local returns, suspend calls inside
+                 `catching`). Nothing else is excluded; new code is measured as usual. -->
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>0.8.15</version>
+                <configuration>
+                    <excludes>
+                        <exclude>**/common/model/Result*</exclude>
+                    </excludes>
+                </configuration>
+            </plugin>
             <!-- Unit tests (surefire) and integration tests (failsafe) are separate lanes.
                  `mvn test` must stay runnable with no Docker: the *IT classes below start a
                  Testcontainers database, so they belong to `mvn verify` / the
