@@ -120,7 +120,17 @@ if [ ${#hook_tests[@]} -eq 0 ]; then
   skip "hook matrices" "none found — did the layout move?"
   FAILED=$((FAILED + 1))   # an empty test list is a failure, not a pass
 else
-  for t in "${hook_tests[@]}"; do run "$(basename "$t")" bash "$t"; done
+  for t in "${hook_tests[@]}"; do
+    # post-spec-guard drives the done gate, which reads frontmatter with pyyaml: without it
+    # (and without uv) the hook is advisory by design, so its matrix cannot pass — that is a
+    # missing prerequisite, reported as a skip like every other suite, not a red hook.
+    if [ "$(basename "$t")" = post-spec-guard.test.sh ] \
+       && ! python3 -c "import yaml" >/dev/null 2>&1 && ! have uv; then
+      skip "$(basename "$t")" "no python3+pyyaml and no uv"
+      continue
+    fi
+    run "$(basename "$t")" bash "$t"
+  done
 fi
 
 # ── 3. python suites (plugin + gates) ───────────────────────────────────────────────
@@ -179,7 +189,12 @@ else
   FAILED=$((FAILED + 1))
 fi
 # The plugin/template release script, in a throwaway clone with a local bare origin.
-run "release.test.sh" bash scripts/tests/release.test.sh
+# A plugin release regenerates the Codex package, which needs pyyaml (python3 or uv).
+if python3 -c "import yaml" >/dev/null 2>&1 || have uv; then
+  run "release.test.sh" bash scripts/tests/release.test.sh
+else
+  skip "release.test.sh" "no python3+pyyaml and no uv"
+fi
 
 # ── 4b. prompt-layer evals (opt-in: they cost tokens) ───────────────────────────────
 # Every script and hook in this repo has a matrix; commands/ and agents/ — most of what the
@@ -296,7 +311,13 @@ else
   extra=()
   if run "scaffold $PRESET" "${copier_cmd[@]}" copy --defaults --vcs-ref HEAD \
         --data "preset=$PRESET" "${extra[@]}" "$ROOT" "$out"; then
-    ( cd "$out" && mise trust --all >/dev/null 2>&1 || true )
+    # --all trusts this directory and its parents, not the backend/, frontend/, infra/
+    # configs of the multi-service presets — on mise 2026.2 those stayed untrusted and every
+    # task of hono-react, spring-kotlin-react and pulumi-gcp-ts failed before running (WF-001).
+    # Trust each config by path, as ci.yml's worktree-isolation job does.
+    ( cd "$out" && mise trust --all >/dev/null 2>&1
+      find . -name mise.toml -not -path '*/node_modules/*' -exec mise trust -q {} \; >/dev/null 2>&1
+      true )
     # The same task names ci.yml's generated-gates job runs, per preset.
     case "$PRESET" in
       spring-kotlin-react)

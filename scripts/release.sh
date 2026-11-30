@@ -206,7 +206,14 @@ if f"plugin-v{nxt}" not in para or f"plugin `{nxt}`" not in para:
     sys.exit("AGENTS.md versions paragraph did not take the new plugin version")
 open("AGENTS.md", "w").write("\n".join(lines))
 PY
-  uv run -q --with pyyaml python adapters/codex/generate.py --package wellforge-codex-plugin \
+  # python3 with pyyaml first, uv as the fallback — the same order as check-all.sh's pyrun.
+  # uv alone made a machine without it unable to release (and release.test.sh red) even
+  # with a perfectly good .venv; neither available is a clear refusal, not a mystery.
+  if python3 -c "import yaml" >/dev/null 2>&1; then gen=(python3)
+  elif command -v uv >/dev/null 2>&1; then gen=(uv run -q --with pyyaml python)
+  else die "the Codex package needs python3 with pyyaml, or uv — run 'mise run setup'"
+  fi
+  "${gen[@]}" adapters/codex/generate.py --package wellforge-codex-plugin \
     --marketplace .agents/plugins/marketplace.json >/dev/null 2>&1 || die "Codex package regeneration failed"
 elif [ "$SERIES" = gates ]; then
   TOUCHED=(AGENTS.md)

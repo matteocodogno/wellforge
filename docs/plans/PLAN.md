@@ -11,7 +11,9 @@ Status legend: ☐ todo · ◐ in progress · ☑ done
 documents and were deleted in `63d107e`. Everything in them had shipped **except** these
 two, which the deletion took with it — recorded here so they exist somewhere that is read.
 
-- ☐ **Plugin evals.** `claude plugin eval` can run a suite against the plugin's own
+- ☑ **Plugin evals.** (Reconciled by WF-001: shipped as the prompt-eval suite —
+  `scripts/check-all.sh --with-evals`, 19 cases, the optional `plugin-evals` CI job. What is
+  open now is its freshness, tracked in Phase 49.) `claude plugin eval` can run a suite against the plugin's own
   commands and skills (see the `claude-code-guide` agent for the current JSON/report shape,
   sandbox and CI story). WellForge has regression matrices for every *script* and hook but
   nothing that exercises a command end to end as a user would invoke it, so a command whose
@@ -22,7 +24,9 @@ two, which the deletion took with it — recorded here so they exist somewhere t
   `/wellforge:doctor` reports `jq` in its toolchain table, but nothing surfaces it at the
   moment a guard declines to run. Decide between a one-time session-start notice and
   leaving it to doctor — and if the answer is "leave it", write that down, because the
-  question has now been asked twice.
+  question has now been asked twice. **WF-001 widened it:** without pyyaml *and* uv the done
+  gate opens the same way (`post-spec-guard.sh`, "done gate not verified (advisory)"), and
+  `SECURITY.md`'s threat model names only `jq`. One decision for both, then the threat model.
 
 
 ## Phase 0 — Foundations & decisions (½ day)
@@ -236,6 +240,9 @@ three times over.** Running the outstanding pilot item instead of reasoning abou
 - ☐ Fix the top friction points; cut `v1.0.0` of plugin + templates + gates.
 - ☐ Onboarding doc for the team (install marketplace, one happy-path walkthrough).
 - ☐ Ownership: PRs to `templates/` and `gates/` require review; changelog per release.
+  WF-001 measured where it stands: no required review, `enforce_admins` off, and the required
+  checks name only three of the six scaffolds and none of `generated-gates` or the mutation
+  self-tests — add those whatever the review decision is.
 
 ---
 
@@ -916,6 +923,65 @@ Pricing was also re-verified against the **live** page rather than the `claude-a
 cached table (a cache checking a cache): every base rate matched, six older/retired models
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
+
+## Phase 49 — WF-001: audit, baseline and the three small fixes (added 2026-11-30)
+
+A repository audit at `5be31e1` (`docs/plans/WF-001-baseline-audit.md`: evidence matrix with
+file:line, the roadmap reconciled, a de-duplicated backlog B-01…B-12, the check log). The owner
+approved the three small items; the rest wait for a decision and are tracked where they
+already lived — this phase adds only what had no home.
+
+- ☑ **B-07 — regression tests for untested gate and hook code.**
+  - `gates/scripts/tests/check-commit-msg.test.py`, 54 cases: the validator that blocks every
+    generated project's commits had only ever been fed accepted messages. Mutation-checked
+    (a dropped space after the colon, a looser scope, a case-insensitive exemption all fail it;
+    `search` for `match` is an equivalent mutant — the pattern is anchored).
+  - Matrices for the three hooks that had none: `post-lint` (29), `notify` (24),
+    `pre-compact-backup` (18), with stubs for `pnpm`, `mvnw`, `ktlint`, `osascript`, `curl`.
+  - **Found by writing them — two real bugs in `post-lint.sh`, fixed:** config detection ran
+    `ls .prettierrc* prettier.config.*`, which fails when either glob is missing, so a project
+    with only a `.prettierrc` (or only `.eslintrc*`) read as unconfigured and was never
+    formatted — since the brownfield fix of 2026-07-27. And `[[ $EXT == js* ]]` matched `json`,
+    so eslint `--fix` ran on every JSON file of an eslint project.
+  - **Found by wiring them:** three suites existed that no CI job ran — `check-routing`,
+    `migrate-ids`, `evals-preflight` — the same failure `ci.yml` already told for
+    `check-docs-formula`. Now in `hook-fixtures`, and `check-docs.py` fails any `*.test.*`
+    file not named on a non-comment line of `ci.yml`.
+  - Not changed, decision needed: `check-commit-msg.py` accepts a description that is only
+    whitespace (`feat:␣␣`). git's default cleanup strips trailing whitespace, so it cannot
+    arrive through a normal commit; tightening it is a gates release.
+- ☑ **B-10 — local checks that tell the truth.**
+  - `check-all.sh --preset` trusted only the scaffold root (`mise trust --all` covers the
+    directory and its parents), so on mise 2026.2 every task of hono-react,
+    spring-kotlin-react and pulumi-gcp-ts failed before running. Each `mise.toml` is now
+    trusted by path.
+  - `release.sh` regenerated the Codex package through `uv` only; it now uses python3 with
+    pyyaml first and `uv` as the fallback (as `check-all.sh`'s `pyrun`), and refuses clearly
+    when neither exists.
+  - `post-spec-guard.test.sh` and `release.test.sh` are skipped, not failed, without pyyaml
+    and uv — like the other 21 suites. Measured: an empty venv with no uv went from rc=1
+    (2 red) to rc=0 (7 skipped); pyyaml without uv from rc=1 to rc=0.
+- ☑ **B-11 — doc drift, and rules so it does not return.** FEATURES.md (eleven agents, the
+  five mutation tools, the upgrade loop verified once by hand — not "E2E-tested"), AGENTS.md
+  (isolation covers every preset with a database), the Copilot and OpenCode README counts
+  (removed: the smoke test prints them). `check-docs.py` now fails on: FEATURES.md's agent
+  count word vs `agents/`, a mutation tool pinned in `quality-mutation.yml` that FEATURES.md
+  or README.md does not name (or a pin the rule does not know), a count in an adapter
+  README's Status. `check-docs-drift.test.py` proves each rule fails on a copy with that drift.
+- ☐ **B-02 — automated upgrade regression**: scaffold each preset at the previous template
+  tag, `copier update` to HEAD, assert zero conflicts and green gates. Today the loop has been
+  run once, by hand, at v0.1.0 → v0.1.1 (Phase 6). Needs a spec (CI minutes per preset).
+- ☐ **B-04 — prompt-eval freshness**: the suite last passed at `50dcada` (2026-10-06); since
+  then the prompt layer changed throughout, the `route-rust` / `route-django` / `route-go`
+  cases never ran, and two stack-skill descriptions were shortened (2.71.0). Paid — needs
+  approval of the spend.
+- ☐ **B-12 — groma rescan**: the map dates from 2026-11-12 ("three presets", no Codex adapter,
+  no Rust/Python/Go). Needs the `groma` CLI; its files are not edited by hand.
+- Tracked where they already were, not repeated: the pilot and calibration (Phase 7, Phase 8,
+  Phase 41), the fail-open guards (carried-over `jq` item, widened above), branch governance
+  (Phase 7 *Ownership*, widened above), the Codex live pass (Phase 40), the debugging-rule
+  decision and chaos cases (Phase 42), the TS migration (spec `20260920-ts-stack-migration`,
+  whose "build/test unverified" blocker WF-001 answered: green at `5be31e1`).
 
 ## Phase 48 — `/wellforge:adopt` wires the Rust, Python and Go gates (added 2026-11-29)
 

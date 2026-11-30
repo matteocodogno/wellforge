@@ -12,15 +12,23 @@ FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.notebook_path
 [ ! -f "$FILE" ] && exit 0
 EXT="${FILE##*.}"
 
+# Each pattern on its own: `ls a* b*` exits non-zero when EITHER is missing, so a project
+# with only a `.prettierrc` (the common case) used to read as unconfigured and was never
+# formatted — the same for `.eslintrc*` vs `eslint.config.*`. Caught by post-lint.test.sh.
+has_any() {  # has_any <glob>… — true when at least one glob matches an existing path
+  local f
+  for f in "$@"; do [ -e "$f" ] && return 0; done
+  return 1
+}
 has_prettier_config() {
   local d="$1"
-  ls "$d"/.prettierrc* "$d"/prettier.config.* >/dev/null 2>&1 && return 0
+  has_any "$d"/.prettierrc* "$d"/prettier.config.* && return 0
   [ -f "$d/package.json" ] && grep -q '"prettier"[[:space:]]*:' "$d/package.json" && return 0
   return 1
 }
 has_eslint_config() {
   local d="$1"
-  ls "$d"/.eslintrc* "$d"/eslint.config.* >/dev/null 2>&1 && return 0
+  has_any "$d"/.eslintrc* "$d"/eslint.config.* && return 0
   [ -f "$d/package.json" ] && grep -q '"eslintConfig"[[:space:]]*:' "$d/package.json" && return 0
   return 1
 }
@@ -44,8 +52,9 @@ case "$EXT" in
       pnpm exec prettier --write "$FILE" >/dev/null 2>&1 \
         || echo "post-lint: prettier skipped/failed on $FILE (advisory)" >&2
     fi
-    # ESLint: only JS/TS, only when configured; report but do NOT block.
-    if [[ "$EXT" == ts* || "$EXT" == js* ]] && has_eslint_config "$FRONTEND_DIR"; then
+    # ESLint: only JS/TS, only when configured; report but do NOT block. An explicit list:
+    # `js*` also matched `json`, so eslint --fix ran on every JSON file in an eslint project.
+    if [[ "$EXT" =~ ^(ts|tsx|js|jsx)$ ]] && has_eslint_config "$FRONTEND_DIR"; then
       OUT=$(pnpm exec eslint --fix "$FILE" 2>&1) \
         || { echo "post-lint: eslint issues in $FILE (advisory, not blocking):" >&2; echo "$OUT" >&2; }
     fi

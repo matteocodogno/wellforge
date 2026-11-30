@@ -196,6 +196,80 @@ for _wf in sorted(glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml"))
     except yaml.YAMLError as e:
         fail.append(f"{os.path.relpath(_wf, ROOT)}: {str(e).splitlines()[0]} ({getattr(e, 'problem_mark', '') or ''})".strip())
 
+# ── counts and lists the docs used to keep by hand ──────────────────────────────────
+# WF-001 found three of them stale at once: FEATURES.md said "Ten agents" with eleven in
+# agents/, its mutation paragraph named three of the five tools, and both adapter READMEs
+# listed counts (agents, skills, MCP servers) two plugin releases out of date — one of them
+# directly above a sentence saying the counts were no longer kept by hand.
+_NUMBER_WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+    "fifteen sixteen seventeen eighteen nineteen twenty".split())}
+_features_path = os.path.join(ROOT, "docs", "FEATURES.md")
+if os.path.exists(_features_path):
+    _features = open(_features_path, encoding="utf-8").read()
+    _n_agents = len(glob.glob(os.path.join(PLUGIN, "agents", "*.md")))
+    _m = re.search(r"^(\w+) agents with crisp role boundaries", _features, re.M)
+    if not _m:
+        fail.append("docs/FEATURES.md: the '<N> agents with crisp role boundaries' line is gone "
+                    "— update this check if the section was rewritten on purpose")
+    elif _NUMBER_WORDS.get(_m.group(1).lower()) != _n_agents:
+        fail.append(f"docs/FEATURES.md says '{_m.group(1)} agents'; agents/ has {_n_agents}")
+
+    # Every mutation tool the gate pins is named where the docs explain the gate.
+    _mut_wf = os.path.join(ROOT, ".github", "workflows", "quality-mutation.yml")
+    _TOOL = {"STRYKER_VERSION": "Stryker", "PIT_VERSION": "PIT",
+             "CARGO_MUTANTS_VERSION": "cargo-mutants", "MUTMUT_VERSION": "mutmut",
+             "GREMLINS_VERSION": "gremlins"}
+    if os.path.exists(_mut_wf):
+        _readme_txt = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+        _para = _features[_features.find("- **Mutation testing**"):]
+        _para = _para[:_para.find("\n- **", 3)]
+        for _line in open(_mut_wf, encoding="utf-8"):
+            _v = re.match(r"\s+([A-Z_]+_VERSION):", _line)
+            if not _v or _v.group(1) == "PIT_JUNIT5_VERSION":
+                continue
+            _tool = _TOOL.get(_v.group(1))
+            if _tool is None:
+                fail.append(f"quality-mutation.yml pins {_v.group(1)}, which check-docs.py does not "
+                            "know — add it to _TOOL so the docs are held to name it")
+                continue
+            for _where, _txt in (("docs/FEATURES.md (Mutation testing)", _para),
+                                 ("README.md", _readme_txt)):
+                if _tool not in _txt:
+                    fail.append(f"{_where} does not name {_tool}, which quality-mutation.yml runs")
+
+# Adapter READMEs: the Status section names what is generated, never how many — the smoke
+# test (adapters/smoke-test.py) prints the counts from a real generation.
+for _rd in sorted(glob.glob(os.path.join(ROOT, "adapters", "*", "README.md"))):
+    _txt = open(_rd, encoding="utf-8").read()
+    _st = _txt[_txt.find("## Status"):] if "## Status" in _txt else ""
+    _st = _st[:_st.find("\n## ", 3)] if "\n## " in _st[3:] else _st
+    for _c in re.finditer(r"\b\d+\s+(agents|skills|commands|prompts|chat modes|MCP servers|"
+                          r"scoped instructions)\b", _st):
+        fail.append(f"{os.path.relpath(_rd, ROOT)} Status states a count ('{_c.group(0)}') — "
+                    "the smoke test measures it; name the output without the number")
+
+# ── every test suite is run by CI, by name ──────────────────────────────────────────
+# check-all.sh finds suites by glob; ci.yml lists them one by one. A suite added to a tests/
+# directory therefore ran on the developer's machine and nowhere else — WF-001 found three
+# (check-routing, migrate-ids, evals-preflight), and ci.yml carried the story of a fourth
+# (check-docs-formula). Name the file in a `run:` of ci.yml (a comment does not count).
+_ci_path = os.path.join(ROOT, ".github", "workflows", "ci.yml")
+if os.path.exists(_ci_path):
+    _ci = open(_ci_path, encoding="utf-8").read()
+    _suites = []
+    for _pat in ("wellforge-plugin/hooks/scripts/tests/*.test.sh",
+                 "wellforge-plugin/scripts/tests/*.test.py",
+                 "gates/scripts/tests/*.test.py",
+                 "scripts/tests/*.test.py", "scripts/tests/*.test.sh"):
+        _suites += sorted(glob.glob(os.path.join(ROOT, _pat)))
+    for _t in _suites:
+        _rel = os.path.relpath(_t, ROOT)
+        # Any non-comment line naming it: a one-line `run:` or a line inside a `run: |` block.
+        if not any(_rel in _l and not _l.lstrip().startswith("#") for _l in _ci.splitlines()):
+            fail.append(f"{_rel} is never run by .github/workflows/ci.yml — add a `run:` line, "
+                        "or check-all.sh is the only place it runs")
+
 # ── gates/README.md's pin numbers vs the workflows that actually pin them ───────────
 # The README is where a human looks up what the gates run. It said osv-scanner v2.0.0 and
 # semgrep 1.172.0 while the workflows pinned v2.5.1 and 1.173.0 — numbers that had drifted

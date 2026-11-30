@@ -87,13 +87,14 @@ for the human pass this script is the mechanical half of.
 
 ## Status
 
-Generator complete: **23 prompts · 10 chat modes · 9 scoped instructions + the full skill
-library (24 skills, refs translated) · 4 MCP servers · git-hook enforcement fallback.**
-Provider swap working; all generated frontmatter validated as YAML; ref translation clean
-(0 leftover `/wellforge:`).
+Generator complete: prompts, chat modes, scoped instructions, the full skill library (refs
+translated), the MCP servers and the git-hook enforcement fallback. Provider swap working; all
+generated frontmatter validated as YAML; ref translation clean (0 leftover `/wellforge:`).
 
-Those counts are not maintained by hand any more, and they were wrong (17 / 13 / 3) before
-`adapters/smoke-test.py` existed — which is the whole argument for it. CI now regenerates
+The counts are measured, not written here: `python3 adapters/smoke-test.py --adapter copilot`
+prints them. A hand-kept line was wrong twice — before the smoke test existed, and again by
+plugin 2.72 (WF-001) — which is the whole argument for it; `check-docs.py` now refuses a
+count in this section. CI now regenerates
 this adapter on every push and asserts the output is non-empty, that its links resolve,
 that coverage is complete, and that its model names match `config/model-tiers.yml`.
 

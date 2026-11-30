@@ -138,9 +138,9 @@ blocks in *every* tier; "fast" never means "leaks credentials." Canonical refere
 
 ## 2. Multi-agent team
 
-Ten agents with crisp role boundaries — each has explicit inputs, one artifact, and a
+Eleven agents with crisp role boundaries — each has explicit inputs, one artifact, and a
 "must NOT" list that prevents role bleed (seven role agents, the LM-judge evaluator, and
-two specialists):
+three specialists):
 
 | Agent | Produces | Hard boundary |
 |---|---|---|
@@ -318,8 +318,10 @@ reusable workflows' `env` blocks and change **only via PR** to this repo:
   cannot see (a fresh scaffold's backend, whose one test checks only the HTTP status: 11 of
   108 mutants caught). One annotation per file, every undetected mutant in the job summary.
   At `production` the score on the **lines the PR added or modified** must reach 60%
-  (provisional until the pilot calibrates it); `mvp` and full runs are advisory. Vitest packages run Stryker; Maven packages (Kotlin or Java) run PIT; Cargo packages run cargo-mutants, with
-  Kotlin's compiler-inserted null checks counted apart so they never read as missing tests.
+  (provisional until the pilot calibrates it); `mvp` and full runs are advisory. Vitest
+  packages run Stryker; Maven packages (Kotlin or Java) run PIT, with Kotlin's
+  compiler-inserted null checks counted apart so they never read as missing tests; Cargo
+  packages run cargo-mutants; uv packages run mutmut; Go modules run gremlins.
   In-session, QE runs the same script on what a feature changed, writes the test that fails
   on each surviving mutant an AC covers, accepts the rest with a reason, and leaves
   `specs/NNN-slug/mutation.json` for the evaluator's `test_quality` score.
@@ -403,8 +405,10 @@ Generated projects are not snapshots — they follow the template:
 - **Fleet visibility**: `scripts/fleet-status.sh <org>` prints every generated project
   with its template version vs the latest release.
 
-The whole loop is E2E-tested: scaffold at v0.1.0 → template evolves → `copier update`
-→ project at v0.1.1 with zero conflicts.
+The loop was verified end to end once, by hand, on 2026-06-05: scaffold at v0.1.0 → template
+evolves → `copier update` → project at v0.1.1 with zero conflicts. No CI job repeats it across
+template releases yet — an automated upgrade regression per preset is on the backlog
+(`docs/plans/PLAN.md`, Phase 49).
 
 - **`--dry-run`** on `upgrade`, `promote`, `adopt` and `release`: the plan of record —
   every file that would change, the exact commands, what is **irreversible**, and what the
