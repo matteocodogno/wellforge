@@ -30,6 +30,6 @@ synced: 2026-11-30
   - touch: `docs/TEMPLATE-MIGRATIONS.md` (v0.19.0), `docs/FEATURES.md`, `README.md`, `site/index.html`, `docs/plans/PLAN.md`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`
   - done when: the migration note says what a project's own zod 3 / zod-openapi 0.x code must change; docs name the new versions; `check-docs.py` passes
 
-- [ ] T7: Released and proven on the pilot — refs: AC-0.3 — deps: T1–T6
+- [x] T7: Released and proven on the pilot — refs: AC-0.3 — deps: T1–T6
   - touch: none in this repository (releases; `wellforge-pilots/services/storefront`)
   - done when: template v0.19.0 is released; the pilot's storefront upgraded to it is green on GitHub, audit included

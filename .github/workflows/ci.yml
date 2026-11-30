@@ -395,7 +395,7 @@ jobs:
           wf=.github/workflows/security-floor.yml
           GL=$(grep -A4 'betterleaks-version:' "$wf" | sed -n 's/.*default: "\(.*\)"/\1/p')
           GL_SHA=$(grep -A4 'betterleaks-sha256:' "$wf" | sed -n 's/.*default: "\(.*\)"/\1/p')
-          curl -sSL --fail "https://github.com/betterleaks/betterleaks/releases/download/v${GL}/betterleaks_${GL}_linux_x64.tar.gz" -o /tmp/bl.tgz
+          curl -sSL --fail --retry 4 --retry-all-errors --retry-delay 5 "https://github.com/betterleaks/betterleaks/releases/download/v${GL}/betterleaks_${GL}_linux_x64.tar.gz" -o /tmp/bl.tgz
           echo "${GL_SHA}  /tmp/bl.tgz" | sha256sum -c -
           tar -xzf /tmp/bl.tgz -C /tmp betterleaks
           cd /tmp/out

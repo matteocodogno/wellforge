@@ -123,6 +123,12 @@ one repository are upgraded one at a time, one commit each.
   security tooling.
 - Copier applies per-version `_migrations` automatically — list any that ran.
 
+**After an update that moves dependency pins** (`package.json`, `pyproject.toml`,
+`Cargo.toml`), run the project's install so the lockfile follows, and commit it with the
+update: the gates install with `--frozen-lockfile` / `--locked`, and a stale lockfile fails
+CI on its first step. In the B-01 pilot, the v0.19.0 update of a hono-react project
+needed `pnpm install` in `backend/` and `frontend/` before the push.
+
 ## Bump the gate pin (the one deliberate exception to `--skip-answered`)
 
 `gates_ref` is a recorded answer, so `--skip-answered` freezes it — **a template release does
