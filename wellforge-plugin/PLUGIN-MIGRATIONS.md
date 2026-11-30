@@ -32,6 +32,14 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.73.0 — the session says when the guards are off
+
+- **Projects: nothing to do.** When `jq` is missing (any repository) or neither python3 with
+  pyyaml nor `uv` is available (WellForge projects), the session now starts with a
+  `WELLFORGE WARNING — guards are off` block and `/wellforge:doctor` reports a FAIL: the guards
+  still fail open, you are told. Also in this release: `post-lint` formats a project that has
+  only a `.prettierrc` or `.eslintrc*` (it skipped them) and no longer runs eslint on `.json`.
+
 ## 2.72.0 — `/wellforge:adopt` wires the Rust, Python and Go gates
 
 - **Projects: nothing to do.** An adopted project keeps what it has. Re-running

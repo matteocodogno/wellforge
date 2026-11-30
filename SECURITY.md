@@ -61,6 +61,18 @@ a machine without `jq` the guards are decoration, silently. `/wellforge:doctor` 
 prerequisite, but nothing stops a session running without it. If you rely on these guards,
 check `jq --version` first.
 
+**The done gate fails open without pyyaml *and* uv.** `post-spec-guard.sh` evaluates the
+done gate through `forge-state.py`, which needs pyyaml; with no python3 that can import it and
+no `uv` to supply it, the hook prints "done gate not verified (advisory)" and lets the close
+through. So on such a machine a feature can be marked `done` without its tasks, QE or eval
+being checked.
+
+**What tells you, since plugin 2.73.0:** the SessionStart hook prints a `WELLFORGE WARNING —
+guards are off` block at the start of the session, and asks the model to tell you before
+anything else — for a missing `jq` in every repository (the secret and command guards fire
+everywhere), for pyyaml/uv in WellForge projects. `/wellforge:doctor` reports both as FAIL
+with the fix. Neither makes the guards work: they still fail open, and you are told.
+
 ### MCP servers are fetched from npm and run as you
 
 `.mcp.json` starts two stdio servers through `npx`, which means npm downloads and executes

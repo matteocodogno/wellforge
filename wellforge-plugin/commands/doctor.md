@@ -41,16 +41,21 @@ useful complete.
 | Tool | Needed for | On FAIL |
 |---|---|---|
 | `git` | everything | — |
-| `jq` | every hook (they exit 0 without it, silently doing nothing) | `brew install jq` |
+| `jq` | every hook — **missing = FAIL**: each guard reads its input with jq and allows everything without it, so the secret-file, dangerous-command and lifecycle guards are all off, in every repository | `brew install jq`, then restart the session |
 | `uv` / `uvx` | `/wellforge:new`, `/wellforge:upgrade` (copier) | `brew install uv` or `mise use -g uv` |
 | `mise` | generated projects' tasks | `brew install mise` |
 | `gh` | connections, releases, the `gh issue` heartbeat path | `brew install gh && gh auth login` |
 | `python3` | the gate scripts and run-report | — |
-| `python3` + **pyyaml** | `forge-state.py` parses frontmatter with it; without it every status/rigor/verdict reads as *unknown*, not absent | `uv` covers it (the commands fall back to `uv run --with pyyaml python`), else `pip install pyyaml` |
+| `python3` + **pyyaml** | `forge-state.py` parses frontmatter with it; without it every status/rigor/verdict reads as *unknown*, not absent. **Neither pyyaml nor `uv` = FAIL in a WellForge project**: `post-spec-guard` cannot evaluate the done gate and lets `status: done` through as "not verified" | `uv` covers it (the commands fall back to `uv run --with pyyaml python`), else `pip install pyyaml` |
 | `node`, `pnpm` | Node/TS presets | via mise |
 | `java`, `mvn` | JVM preset | via mise |
 
 `gh` additionally: `gh auth status` — authenticated or not.
+
+These two FAILs are the guards failing **open**, and they are reported twice on purpose: the
+SessionStart hook prints a `WELLFORGE WARNING — guards are off` block at the start of every
+session that has the problem (owner decision, 2026-11-30), and this check says it again with
+the fix. Report them first, in those words — "the guards are off", not "a tool is missing".
 
 **MCP servers** ⟨plugin⟩ — read `.mcp.json` from the plugin root and list what it declares
 (`playwright`, `context-hub`). You cannot introspect live

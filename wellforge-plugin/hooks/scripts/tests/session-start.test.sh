@@ -77,5 +77,62 @@ check "bare project: no output, no .forge" bare_untouched
 gone=1; for _ in $(seq 1 30); do answers || { gone=0; break; }; sleep 0.5; done
 ok "sink idle-exits" "$gone"
 
+# 6. The fail-open notice (B-03). A PATH holding only what the hook needs, plus — case by
+#    case — jq, a python3 that can or cannot import yaml, and uv. Built from symlinks, so
+#    the developer's own jq / uv / python3 cannot leak into a case that must lack them.
+MINBIN="$TMPROOT/minbin"; mkdir -p "$MINBIN"
+for t in git dirname basename cat date mkdir; do ln -sf "$(command -v "$t")" "$MINBIN/$t"; done
+mkbin() {  # mkbin <dir> <jq 0|1> <python3: none|noyaml|yaml> <uv 0|1>
+  rm -rf "$1"; mkdir -p "$1"
+  for f in "$MINBIN"/*; do ln -sf "$(readlink "$f")" "$1/$(basename "$f")"; done
+  [ "$2" = 1 ] && ln -sf "$(command -v jq)" "$1/jq"
+  case "$3" in
+    noyaml) printf '#!/bin/sh\ncase "$*" in *"import yaml"*) exit 1 ;; esac\nexit 0\n' > "$1/python3"; chmod +x "$1/python3" ;;
+    yaml)   printf '#!/bin/sh\nexit 0\n' > "$1/python3"; chmod +x "$1/python3" ;;
+  esac
+  [ "$4" = 1 ] && { printf '#!/bin/sh\nexit 0\n' > "$1/uv"; chmod +x "$1/uv"; }
+  true
+}
+run_with() {  # run_with <bin dir> <project dir> → stdout+stderr in $TMPROOT/out, exit in $RC
+  printf '{"session_id":"s","hook_event_name":"SessionStart"}' |
+    env -i PATH="$1" HOME="$TMPROOT" CLAUDE_PROJECT_DIR="$2" /bin/bash "$HOOK" >"$TMPROOT/out" 2>&1
+  RC=$?
+}
+warned() { grep -q 'WELLFORGE WARNING' "$TMPROOT/out"; }
+B="$TMPROOT/bin-case"
+
+mkbin "$B" 1 yaml 0;   run_with "$B" "$PROJ"
+ok "all present: exit 0" "$RC";           check "all present: no warning" not warned
+check "all present: context still printed" grep -q 'SESSION CONTEXT' "$TMPROOT/out"
+
+mkbin "$B" 0 yaml 0;   run_with "$B" "$PROJ"
+ok "no jq: exit 0" "$RC";                 check "no jq: warned" warned
+check "no jq: names jq and the fix" grep -q 'jq is not installed.*brew install jq' "$TMPROOT/out"
+check "no jq: tells the model to tell the user" grep -q 'Tell the user this' "$TMPROOT/out"
+check "no jq: the context still follows" grep -q 'SESSION CONTEXT' "$TMPROOT/out"
+
+mkbin "$B" 0 yaml 0;   run_with "$B" "$BARE"
+check "no jq outside a project: still warned (the guards fire everywhere)" warned
+check "…but no WellForge context there" not grep -q 'SESSION CONTEXT' "$TMPROOT/out"
+check "…and nothing written there" not test -e "$BARE/.forge"
+
+mkbin "$B" 1 noyaml 0; run_with "$B" "$PROJ"
+check "python3 without pyyaml, no uv: warned about the done gate" grep -q 'done gate is off' "$TMPROOT/out"
+check "…and not about jq" not grep -q 'jq is not installed' "$TMPROOT/out"
+
+mkbin "$B" 1 none 0;   run_with "$B" "$PROJ"
+check "no python3 at all, no uv: warned about the done gate" grep -q 'done gate is off' "$TMPROOT/out"
+
+mkbin "$B" 1 noyaml 1; run_with "$B" "$PROJ"
+check "no pyyaml but uv present: no warning (uv runs the gate)" not warned
+
+mkbin "$B" 1 noyaml 0; run_with "$B" "$BARE"
+check "no pyyaml outside a project: silent (no done gate there)" not warned
+check "…and no output at all" not test -s "$TMPROOT/out"
+
+mkbin "$B" 0 none 0;   run_with "$B" "$PROJ"
+check "both missing: both notices" sh -c "grep -q 'jq is not installed' '$TMPROOT/out' && grep -q 'done gate is off' '$TMPROOT/out'"
+check "both missing: one warning block" test "$(grep -c 'WELLFORGE WARNING' "$TMPROOT/out")" = 1
+
 printf 'session-start: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

@@ -18,7 +18,8 @@ two, which the deletion took with it — recorded here so they exist somewhere t
   sandbox and CI story). WellForge has regression matrices for every *script* and hook but
   nothing that exercises a command end to end as a user would invoke it, so a command whose
   prose stops making sense fails silently — the failure mode this repo keeps rediscovering.
-- ☐ **The `jq` / AskUserQuestion hook item.** Hook scripts exit 0 when `jq` is missing
+- ☑ **The `jq` / AskUserQuestion hook item.** (Decided by the owner 2026-11-30: both — a
+  session-start notice **and** `/wellforge:doctor`. Shipped in Phase 49, B-03.) Hook scripts exit 0 when `jq` is missing
   (`post-spec-guard.sh` says so explicitly), which is correct as a fallback and invisible as
   a state: a machine without `jq` runs with every lifecycle guard silently disabled.
   `/wellforge:doctor` reports `jq` in its toolchain table, but nothing surfaces it at the
@@ -968,6 +969,16 @@ already lived — this phase adds only what had no home.
   count word vs `agents/`, a mutation tool pinned in `quality-mutation.yml` that FEATURES.md
   or README.md does not name (or a pin the rule does not know), a count in an adapter
   README's Status. `check-docs-drift.test.py` proves each rule fails on a copy with that drift.
+- ☑ **B-03 — fail-open guards, said out loud** (owner decision: a session-start notice and
+  `/wellforge:doctor`). `session-start.sh` prints a `WELLFORGE WARNING — guards are off`
+  block, and asks the model to tell the user first: no `jq` in **every** repository (the
+  secret and command guards fire everywhere, so this is the one output the hook gives outside
+  a WellForge project), no python3+pyyaml and no uv in WellForge projects (the done gate).
+  Plain checks only — it has to work on exactly the machine that lacks jq. Doctor reports both
+  as FAIL, worded as "the guards are off"; `SECURITY.md`'s threat model now names the pyyaml/uv
+  case too. Nothing fails closed: the guards still allow when they cannot run — the change is
+  that nobody finds that out later. 10 new cases in `session-start.test.sh`, on a PATH built
+  from symlinks so the developer's own jq/uv cannot leak in; they fail against the old hook.
 - ☐ **B-02 — automated upgrade regression**: scaffold each preset at the previous template
   tag, `copier update` to HEAD, assert zero conflicts and green gates. Today the loop has been
   run once, by hand, at v0.1.0 → v0.1.1 (Phase 6). Needs a spec (CI minutes per preset).
