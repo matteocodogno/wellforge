@@ -86,7 +86,9 @@ mise run wt:info                      # all of it, plus the resolved database an
 The key is `sha256(git rev-parse --show-toplevel) | cut -c1-8`. A project in a SUBDIRECTORY of
 its repository (one of several, copier's `repo_path`) hashes the top plus its place in it,
 `sha256(<top>/<git rev-parse --show-prefix>)`, and derives a port in the primary tree too, so
-two projects of one checkout never share one; its database name there stays the plain slug.
+two projects of one checkout almost never share one (the port is base + hash mod 1000, so a
+pair collides 1 time in 1,000: give one project another `WF_DB_BASE_PORT` in its
+`.mise.local.toml`); its database name there stays the plain slug, unique per project.
 Ask git from the checkout's top in that case: from a subdirectory `--git-dir` comes back
 absolute and `--git-common-dir` relative, and the primary tree reads as linked. For anything
 older, or a project that is not WellForge-scaffolded, compute the same thing the same way:

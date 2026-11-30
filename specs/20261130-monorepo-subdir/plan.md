@@ -51,6 +51,11 @@ Components touched:
      run on every push, once per project workflow — at least once, as AC-1.5 asks;
    - the workflow `name:` carries the slug (`Quality · <slug>`) so two projects' workflows are
      distinguishable (AC-1.3);
+   - the heartbeat's `report` job passes `issue-label: heartbeat-<slug>` and a per-project
+     `issue-title`; template-drift passes `issue-label: template-drift-<slug>`, an input
+     `template-drift.yml` gains in gates-v22 (rendered only when `gates_ref` ≥ v22). Without
+     them every project shared one deduplicated issue, and one project's green run closed
+     another's finding (AC-1.7, added after the eval 2026-12-01);
    - every job `name:` of the quality workflow carries it too (`backend (JVM) · <slug>`),
      because a check is named after its job — for a reusable-workflow call, `<caller job
      name> / <called job name>` — never after its workflow (AC-1.6, added in implementation

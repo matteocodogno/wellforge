@@ -1,7 +1,7 @@
 ---
 spec: 20261130
 generated: 2026-11-30
-synced: 2026-11-30
+synced: 2026-12-01
 ---
 
 # Tasks: Generate WellForge projects into a subdirectory of a repository
@@ -49,6 +49,10 @@ synced: 2026-11-30
 - [x] T13: Check names are per project — refs: AC-1.6 — deps: T3
   - touch: `templates/*/template/{% if ci == 'github' %}.github{% endif %}/workflows/{% if repo_path == '.' %}quality.yml{% else %}quality-{{ project_slug }}.yml{% endif %}.jinja`, `scripts/check-subdir-render.py`
   - done when: `check-subdir-render.py` fails when two projects' quality jobs share a `name:` (red before the change) and passes after; `check-root-render.sh` still reports every root render identical
+
+- [x] T14: Eval fix round — per-project heartbeat issues, a tighter `repo_path`, tests of the refusals, honest port wording — refs: AC-1.7, AC-1.3, AC-3.1 — deps: T3, T6, T10
+  - touch: `templates/*/template/{% if ci == 'github' %}.github{% endif %}/workflows/*heartbeat*.jinja`, `.github/workflows/template-drift.yml`, `copier.yml`, `scripts/check-subdir-render.py`, `docs/TEMPLATE-MIGRATIONS.md`, `wellforge-plugin/skills/worktree-isolation/SKILL.md`, `docs/FEATURES.md`
+  - done when: check-subdir-render.py fails when two projects' heartbeat or template-drift labels collide (red before) and passes after; a render with `repo_path` `.git`, `.github`, a quote or `..`, and a subdirectory render on gates-v19, are refused by tests in check-subdir-render.py; the docs say the derived ports collide with probability 1/1000 per pair and how to separate them (`WF_DB_BASE_PORT`)
 
 - [x] T10: CI proves both layouts — root render unchanged, two subdirectory projects, one real update — refs: AC-1.1, AC-1.3, AC-1.4, AC-1.6, AC-4.1 — deps: T3, T5, T6, T13
   - touch: `.github/workflows/ci.yml`, `scripts/check-all.sh`, `scripts/check-root-render.sh`, `scripts/tests/subdir-update.test.sh`

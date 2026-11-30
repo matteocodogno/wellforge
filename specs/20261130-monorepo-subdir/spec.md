@@ -64,6 +64,11 @@ project is gated exactly as a root-level one is.
   them. *(Added during implementation, 2026-11-30: GitHub names a check after its job, not
   its workflow, so distinct workflow names (AC-1.3) were not enough — two presets with a
   `backend (JVM)` job reported two checks of that name.)*
+- AC-1.7: Given two projects in one repository with heartbeats, then each project's
+  scheduled heartbeat and template-drift issues carry a label of their own, so a green run of
+  one project neither updates nor closes the issue another project's failing run opened.
+  *(Added after the eval, 2026-12-01: both heartbeats used the shared default labels
+  `heartbeat` and `template-drift`, so one project's green run closed another's finding.)*
 
 ### US-2: Projects in one repository release independently
 As a maintainer of a repository with several WellForge projects, I want to release one

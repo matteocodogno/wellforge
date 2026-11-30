@@ -41,6 +41,12 @@ GitHub no longer turns the secret scan red), and whose gates pin mise to 2026.11
 Also, from the security review of the monorepo and TS-migration features:
 - hono-react's request logger logs the path, not the full URL, because query strings can
   carry tokens.
+- In a repository with several projects, each project's heartbeat and template-drift issues
+  are its own (`heartbeat-<slug>`, `template-drift-<slug>`). They used to share one label,
+  so one project's green run closed another's open finding. Existing subdirectory projects
+  get this with the update; an issue still open under the old shared label can be closed by
+  hand.
+- `repo_path` refuses segments starting with `.` (`.git`, `.github`).
 - `repo_path` accepts only `[a-z0-9._-/]`.
 - The Vite and Vitest configs use `import.meta.dirname`, which silences Vite 8's warning on
   every run.
@@ -152,8 +158,10 @@ A project in a subdirectory (`--data repo_path=services/orders`):
   holds only commits under its directory, and the previous release is found by
   `<slug>-v*`. A root project keeps `v<version>`.
 - **Local databases are per project**: the worktree identity hashes the checkout path plus
-  the project's place in the repository. Two projects of one checkout get different ports
-  (in the primary tree too) and different databases. A root project resolves exactly the
+  the project's place in the repository. Two projects of one checkout get different
+  databases, and different ports (in the primary tree too) except for a 1-in-1,000 chance per
+  pair, since the port is the base plus a hash modulo 1000. If two collide, set another
+  `WF_DB_BASE_PORT` in one project's `.mise.local.toml`. A root project resolves exactly the
   values it did before.
 - Open the Claude Code session **in the project directory**: `specs/`, `.forge/` and the
   hooks are per project. Known limitation: Claude Code reads `.worktreeinclude` only at the

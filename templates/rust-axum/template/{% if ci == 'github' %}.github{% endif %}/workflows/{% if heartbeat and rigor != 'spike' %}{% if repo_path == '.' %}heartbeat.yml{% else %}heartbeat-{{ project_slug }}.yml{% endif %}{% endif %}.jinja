@@ -31,6 +31,12 @@ jobs:
     if: always()
     uses: {{ gates_repo }}/.github/workflows/heartbeat-report.yml@{{ gates_ref }}
     with:
+{%- if repo_path != '.' %}
+      # One tracking issue per project: a shared label would let one project's green run
+      # close another's finding.
+      issue-label: heartbeat-{{ project_slug }}
+      issue-title: "🩺 Heartbeat · {{ project_slug }}: scheduled gate findings"
+{%- endif %}
       failed: {% raw %}${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}{% endraw %}
 
@@ -42,4 +48,7 @@ jobs:
 {%- if repo_path != '.' %}
     with:
       manifest-path: {{ repo_path }}/.forge/manifest.json
+{%- if (gates_ref[7:] | int if gates_ref.startswith('gates-v') else 0) >= 22 %}
+      issue-label: template-drift-{{ project_slug }}
+{%- endif %}
 {%- endif %}

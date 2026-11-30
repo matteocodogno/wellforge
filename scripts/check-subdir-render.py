@@ -49,7 +49,7 @@ def _no_dup(loader, node, deep=False):
 
 NoDupLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _no_dup)
 FLOOR = {"linear-history", "commits", "security-floor", "changes"}
-GATES_REF = "gates-v20"   # subdirectory projects need it (copier.yml validator)
+GATES_REF = "gates-v22"   # subdirectories need >= v20; v22 adds template-drift's issue-label
 
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 keep = "--keep" in sys.argv
@@ -96,6 +96,7 @@ renders.append((presets[0] + "-spike", {"preset": presets[0], "rigor": "spike"})
 
 names = {}
 job_names = {}
+issue_labels = {}
 for slug, extra in renders:
     preset = extra.get("preset", slug)
     path = f"services/{slug}"
@@ -168,6 +169,18 @@ for slug, extra in renders:
                 d = ((job.get("defaults") or {}).get("run") or {}).get("working-directory")
                 if d != path:
                     fail(f"{slug}: {kind} job {jid} runs steps outside {path} (defaults={d!r})")
+        if kind == "heartbeat":
+            # AC-1.7: each project's scheduled issues are its own. A shared label is one
+            # deduplicated issue for every project: one green run closes another's finding.
+            for jid, want in (("report", "heartbeat"), ("template-drift", "template-drift")):
+                w = (jobs.get(jid) or {}).get("with") or {}
+                label = w.get("issue-label")
+                if label is None:
+                    fail(f"{slug}: heartbeat job {jid} passes no issue-label — it would share '{want}' with every project")
+                elif label in issue_labels:
+                    fail(f"{slug}: heartbeat issue label {label!r} also used by {issue_labels[label]}")
+                else:
+                    issue_labels[label] = f"{slug}/{jid}"
         if kind == "quality":
             ch = jobs.get("changes")
             if not ch:
@@ -176,6 +189,37 @@ for slug, extra in renders:
                 env = ch["steps"][1].get("env", {})
                 if env.get("PROJECT") != path or env.get("WORKFLOW") != f".github/workflows/quality-{slug}.yml":
                     fail(f"{slug}: changes job looks at {env.get('PROJECT')!r}, {env.get('WORKFLOW')!r}")
+
+# What must be REFUSED at generation: a repo_path that leaves the project directory, lands in
+# git's or GitHub's own directories, or carries characters that break the unquoted YAML it
+# is written into; and a subdirectory project on a gates tag older than v20.
+# Refused FOR THE RIGHT REASON: the validator's own message must be in the output. A
+# validator that errors out (a Jinja test copier does not have) refuses everything, and a
+# test that only checked the exit code passed on it — measured, while this was written.
+BY_PATH, BY_GATES = 'repo_path is "." or a relative path', "needs gates-v20"
+refusals = [
+    ({"repo_path": ".git"}, "repo_path .git", BY_PATH),
+    ({"repo_path": ".github/x"}, "repo_path .github/x", BY_PATH),
+    ({"repo_path": "services/.hidden"}, "repo_path services/.hidden", BY_PATH),
+    ({"repo_path": "../x"}, "repo_path ../x", BY_PATH),
+    ({"repo_path": 'services/a"b'}, "repo_path with a quote", BY_PATH),
+    ({"repo_path": "services/Orders"}, "repo_path with uppercase", BY_PATH),
+    ({"repo_path": "services/x", "gates_ref": "gates-v19"}, "a subdirectory on gates-v19", BY_GATES),
+]
+for data, what, because in refusals:
+    tmp = tempfile.mkdtemp(prefix="wf-refuse-")
+    argv = cmd + ["copy", "--defaults", "--trust", "--quiet", "--vcs-ref", "HEAD",
+                  "--answers-file", "p/.copier-answers.yml", "--data", f"preset={presets[0]}"]
+    for k, v in {"gates_ref": GATES_REF, **data}.items():
+        argv += ["--data", f"{k}={v}"]
+    r = subprocess.run(argv + [ROOT, tmp], capture_output=True, text=True)
+    shutil.rmtree(tmp, ignore_errors=True)
+    if r.returncode == 0:
+        fail(f"refusal: {what} was accepted")
+    elif because not in r.stdout + r.stderr:
+        fail(f"refusal: {what} failed, but not with the validator's message: {(r.stderr.strip().splitlines() or ['?'])[-1]}")
+    else:
+        print(f"  ok    refused: {what}")
 
 if keep:
     print(f"kept: {repo}")

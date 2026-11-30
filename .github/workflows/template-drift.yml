@@ -23,6 +23,13 @@ on:
         required: false
         type: string
         default: ""
+      issue-label:
+        description: >
+          label of the deduplicated drift issue. One per project when several share a
+          repository (template-drift-<slug>), or one project's catch-up closes another's issue.
+        required: false
+        type: string
+        default: template-drift
 
   # Dispatchable so this can be EXERCISED rather than first tried on a schedule in
   # somebody's project. Nothing in CI calls it — `uses:` workflows only run when something
@@ -44,6 +51,11 @@ on:
         required: false
         type: string
         default: ""
+      issue-label:
+        description: label of the deduplicated drift issue (template-drift-<slug> per project)
+        required: false
+        type: string
+        default: template-drift
 
 permissions:
   contents: read
@@ -156,7 +168,7 @@ jobs:
       issues: write
     with:
       failed: ${{ needs.check.outputs.behind == 'true' }}
-      issue-label: template-drift
+      issue-label: ${{ inputs.issue-label }}
       issue-title: ${{ needs.check.outputs.title || '📦 Template drift' }}
       body: ${{ needs.check.outputs.body }}
       run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -177,6 +189,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RESULT: ${{ needs.check.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LABEL: ${{ inputs.issue-label }}
         run: |
           set -euo pipefail
           echo "::error::template-drift check did not succeed (result: ${RESULT}) — the drift" \
@@ -184,7 +197,7 @@ jobs:
           # Comment on the existing drift issue if there is one, so the staleness is visible
           # where someone will look. Never close it, never open a new one: this job knows
           # that the check failed, not whether the project is behind.
-          num=$(gh issue list --label template-drift --state open \
+          num=$(gh issue list --label "$LABEL" --state open \
                   --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -n "${num:-}" ] && [ "${num}" != "null" ]; then
             gh issue comment "$num" --body \
