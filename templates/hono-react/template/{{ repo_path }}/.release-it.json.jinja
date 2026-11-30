@@ -1,0 +1,23 @@
+{
+  "git": {
+    "commitMessage": "chore(release): {% if repo_path != '.' %}{{ project_slug }} {% endif %}v${version}",
+    "tagName": "{% if repo_path != '.' %}{{ project_slug }}-{% endif %}v${version}",{% if repo_path != '.' %}
+    "tagMatch": "{{ project_slug }}-v*",{% endif %}
+    "tagAnnotation": "Release {% if repo_path != '.' %}{{ project_slug }} {% endif %}v${version}",
+    "requireCleanWorkingDir": true,
+    "requireBranch": "main"
+  },
+  "npm": { "publish": false },
+  "github": { "release": true, "releaseName": "{% if repo_path != '.' %}{{ project_slug }} {% endif %}v${version}" },
+  "plugins": {
+    "@release-it/conventional-changelog": {
+      "preset": "conventionalcommits",
+      "infile": "CHANGELOG.md"{% if repo_path != '.' %},
+      "tagPrefix": "{{ project_slug }}-v",
+      "gitRawCommitsOpts": { "path": "." }{% endif %}
+    },
+    "@release-it/bumper": {
+      "out": ["backend/package.json", "frontend/package.json"]
+    }
+  }
+}

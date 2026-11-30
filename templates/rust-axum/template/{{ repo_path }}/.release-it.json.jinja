@@ -1,0 +1,27 @@
+{
+  "git": {
+    "commitMessage": "chore(release): {% if repo_path != '.' %}{{ project_slug }} {% endif %}v${version}",
+    "tagName": "{% if repo_path != '.' %}{{ project_slug }}-{% endif %}v${version}",{% if repo_path != '.' %}
+    "tagMatch": "{{ project_slug }}-v*",{% endif %}
+    "tagAnnotation": "Release {% if repo_path != '.' %}{{ project_slug }} {% endif %}v${version}",
+    "requireCleanWorkingDir": true,
+    "requireBranch": "main"
+  },
+  "npm": { "publish": false, "ignoreVersion": true },
+  "github": { "release": true, "releaseName": "{% if repo_path != '.' %}{{ project_slug }} {% endif %}v${version}" },
+  "hooks": {
+    "after:bump": "cargo update --workspace --offline && git add Cargo.lock"
+  },
+  "plugins": {
+    "@release-it/conventional-changelog": {
+      "preset": "conventionalcommits",
+      "infile": "CHANGELOG.md"{% if repo_path != '.' %},
+      "tagPrefix": "{{ project_slug }}-v",
+      "gitRawCommitsOpts": { "path": "." }{% endif %}
+    },
+    "@release-it/bumper": {
+      "in": { "file": "Cargo.toml", "path": "package.version", "type": "application/toml" },
+      "out": { "file": "Cargo.toml", "path": "package.version", "type": "application/toml" }
+    }
+  }
+}

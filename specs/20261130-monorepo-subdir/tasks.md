@@ -26,7 +26,7 @@ synced: 2026-11-30
   - touch: `scripts/tests/subdir-changes.test.py`, `.github/workflows/ci.yml`
   - done when: only-other-project → false; own file → true; own workflow file → true; new branch / unknown base → true; the script tested is extracted from a render, not restated
 
-- [ ] T5: Per-project releases — tag, previous tag and changelog scoped to the project — refs: US-2, AC-2.1, AC-2.2, AC-2.3 — deps: T2
+- [x] T5: Per-project releases — tag, previous tag and changelog scoped to the project — refs: US-2, AC-2.1, AC-2.2, AC-2.3 — deps: T2
   - touch: `templates/*/template/{{ repo_path }}/.release-it.json*`, `scripts/tests/subdir-release.test.sh`, `.github/workflows/ci.yml`
   - done when: in a temp repo with two subdirectory projects, release-it `--dry-run` in each proposes `<slug>-v<next>` from its own last tag and a changelog with only its own commits; a root render keeps `v${version}`
 

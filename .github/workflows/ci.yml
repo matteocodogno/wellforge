@@ -917,6 +917,20 @@ jobs:
           echo "$out"
           printf '%s' "$out" | grep -q "nothing to mutate" || { echo "::error::a test-only change should mutate nothing"; exit 1; }
 
+  # Per-project releases in one repository (specs/20261130-monorepo-subdir, US-2): two
+  # projects rendered into subdirectories, previous tags on different commits, release-it
+  # --dry-run in each — the template's own release config, the real release-it.
+  subdir-release:
+    name: per-project releases in one repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+      - run: scripts/tests/subdir-release.test.sh
+
   # The same proof for Go: gremlins on a go-service scaffold, through the gate's own script —
   # a full run that scores the scaffold and leaves the tree clean, a diff that mutates only
   # the new function, and a test-only change that mutates nothing.
@@ -1526,6 +1540,7 @@ jobs:
       - mutation-selftest-jvm
       - mutation-selftest-python
       - mutation-selftest-go
+      - subdir-release
       - mutation-selftest-rust
       - plugin-evals
       - rendered-gates
