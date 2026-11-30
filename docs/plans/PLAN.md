@@ -964,7 +964,14 @@ pilot to fix that first. Template v0.18.0, gates-v20, plugin 2.74.0.
   project directory, copier nests a copy — proven in `subdir-update.test.sh`).
 - Known limitation, documented: Claude Code reads `.worktreeinclude` only at the repository
   root.
+- ☑ Released: `gates-v20`, the pin bump, template `v0.18.0`, plugin `2.74.0`. The four new
+  CI jobs (`root-render-unchanged`, `subdir-render`, `subdir-release`, `subdir-isolation`)
+  are required on `main` (26 required checks).
 - ☐ Live proof on GitHub (AC-1.1): the B-01 pilot repository `wellforge-pilots`.
+- ☐ Found while releasing, not caused by it: `session-start.test.sh`'s two OTel-sink cases
+  fail under Homebrew Python 3.14 (they pass under the pinned 3.13, and fail identically at
+  `plugin-v2.73.0`). The pre-push hook runs with whatever `python3` is on PATH, so a release
+  from a shell without the project venv is refused. Needs a look at `otel-sink.py` on 3.14.
 
 ## Phase 49 — WF-001: audit, baseline and the three small fixes (added 2026-11-30)
 
