@@ -199,6 +199,14 @@ otherwise report by stopping, one dispatch at a time.
     can't cover — set the bar at the eval, not the QE demo. FAIL → **triage each failing
     dimension to its owner** (as in step 9: code → dev, spec → PO, plan → architect, design →
     designer), same bounded 2-round loop, re-eval.
+    **Every invocation is a run, gates included.** Take `started` (`date -u +%FT%TZ`) at
+    the start of THIS invocation, before step 1 or before resuming after a gate. When the
+    pipeline stops at a human gate and the session ends there (a headless run, or an answer
+    that comes later), write this step's trace for the stretch that ran (`result: partial`,
+    the agents dispatched so far, `finished` now), and let the resumed invocation open a new
+    run. Measured cost is attributed by run window: in the B-01 pilot, a trace started only
+    after the gates left the PO, scout and architect spend ($1.1-1.3 a feature) outside
+    every run.
 11. **Record the run** → write the run trace per the **observability** skill:
     `.forge/runs/<run_id>.json` (schema `wellforge-run/v3`, include `rigor: production`, and
     `rigor_recorded` when a `--mode` flag ran this pass at a tier other than the feature's,
