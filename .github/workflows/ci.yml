@@ -669,19 +669,36 @@ jobs:
               --min-line "$LINES" --min-branch 0 --floor-lines 50
           fi
 
+      # The built backend starts (specs/20260920-ts-stack-migration, AC-1.3): a version bump
+      # can compile and test green and still fail at runtime (an ESM/CJS export, a removed
+      # API reached only at import). An unreachable database is the expected state: /health
+      # answers 503 and the OpenAPI document is served.
+      - name: the built backend starts (hono-react)
+        if: matrix.preset == 'hono-react'
+        working-directory: /tmp/gen/backend
+        run: |
+          set -euo pipefail
+          mise exec -- pnpm run build
+          DATABASE_URL=postgres://u:p@127.0.0.1:1/none PORT=3999 mise exec -- node dist/index.js > /tmp/server.log 2>&1 &
+          for i in $(seq 1 30); do curl -s -o /dev/null localhost:3999/health && break; sleep 1; done
+          code=$(curl -s -o /dev/null -w '%{http_code}' localhost:3999/health)
+          echo "/health → $code"; case "$code" in 200|503) ;; *) cat /tmp/server.log; exit 1 ;; esac
+          curl -sf localhost:3999/openapi.json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["openapi"].startswith("3."), d; print("openapi", d["openapi"], sorted(d["paths"]))'
+          pkill -f "node dist/index.js" || true
+
       # The dependency audit each gate runs (security floor: never ratcheted, never advisory).
-      # spring-kotlin-react's catalog in the B-01 pilot was red on it: Spring Boot 4.0.0
-      # carried 69 known vulnerabilities. hono-react is NOT here yet, and that is a known
-      # gap, not an oversight: its zod 3 finding needs zod 4 (with @hono/zod-openapi 1), the
-      # TS stack migration (specs/20260920-ts-stack-migration). Add it with that change.
-      - name: dependency audit at the gate level (JVM and pulumi presets)
-        if: contains(fromJSON('["spring-kotlin-react","pulumi-gcp-ts"]'), matrix.preset)
+      # In the B-01 pilot, spring-kotlin-react was red on it (Spring Boot 4.0.0, 69 known
+      # vulnerabilities) and so was hono-react (drizzle-orm SQL injection, zod 3), until the
+      # TS stack migration (specs/20260920-ts-stack-migration).
+      - name: dependency audit at the gate level (Node and JVM presets)
+        if: contains(fromJSON('["hono-react","spring-kotlin-react","pulumi-gcp-ts"]'), matrix.preset)
         working-directory: /tmp/gen
         run: |
           set -euo pipefail
           gw="$GITHUB_WORKSPACE/.github/workflows"
           LEVEL=$(sed -n 's/^  AUDIT_LEVEL: \([a-z]*\).*/\1/p' "$gw/quality-node.yml")
           case "${{ matrix.preset }}" in
+            hono-react) node_dirs="backend frontend" ;;
             spring-kotlin-react) node_dirs="frontend" ;;
             pulumi-gcp-ts) node_dirs="infra" ;;
           esac

@@ -14,7 +14,7 @@ synced: 2026-11-30
   - touch: `templates/hono-react/template/{{ repo_path }}/frontend/*` (package.json.jinja, tsconfig.app.json, eslint.config.js, vitest.config.ts)
   - done when: a fresh render passes install, lint (also after a coverage run), typecheck, build, tests with coverage ≥ 80/70 and the audit
 
-- [ ] T3: CI proves it — refs: AC-0.2, AC-1.3 — deps: T1, T2
+- [x] T3: CI proves it — refs: AC-0.2, AC-1.3 — deps: T1, T2
   - touch: `.github/workflows/ci.yml` (`generated-gates`)
   - done when: `generated-gates (hono-react)` runs the dependency audit and a start-up check of the built backend; the comment recording the gap is gone
 
