@@ -49,8 +49,13 @@ Components touched:
      carry `needs: changes` and `if: needs.changes.outputs.project == 'true'`; the three
      tier-independent jobs (linear history, commit messages, security floor) do not, so they
      run on every push, once per project workflow — at least once, as AC-1.5 asks;
-   - the workflow `name:` carries the slug (`Quality · <slug>`) so two projects' checks are
-     distinguishable (AC-1.3).
+   - the workflow `name:` carries the slug (`Quality · <slug>`) so two projects' workflows are
+     distinguishable (AC-1.3);
+   - every job `name:` of the quality workflow carries it too (`backend (JVM) · <slug>`),
+     because a check is named after its job — for a reusable-workflow call, `<caller job
+     name> / <called job name>` — never after its workflow (AC-1.6, added in implementation
+     2026-11-30). The `.` case keeps today's names, so existing branch-protection rules
+     still match.
 4. **`.release-it.json` → `.release-it.json.jinja`**, subdirectory case: `tagName`
    `<project_slug>-v${version}`, `git.tagMatch` `<project_slug>-v*` (the previous tag is the
    project's own — AC-2.1), and the conventional-changelog plugin limited to the project's
@@ -134,6 +139,7 @@ repo_path=services/S --answers-file services/S/.copier-answers.yml`; upgrade —
 | AC | Test | Level |
 |---|---|---|
 | AC-1.4, AC-2.3, AC-3.3 | ci.yml `root-render-unchanged`: render every preset at `repo_path=.` from HEAD and from the last template tag with the same answers; the diff is empty except, in `.copier-answers.yml` and `.forge/manifest.json` only, the added `repo_path: .` and the template version (`_commit`, `version`) — any other changed line fails the job | CI, every push |
+| AC-1.6 | `check-subdir-render.py`: across all renders in one repository, no two quality jobs share a `name:` | CI (`subdir-render`) |
 | AC-1.1, AC-1.3 | ci.yml `subdir-render`: render two presets into `services/a` and `services/b` of one repo; assert the file layout, two distinct workflow files and names, every `working-directory` prefixed and existing, valid YAML | CI |
 | AC-1.1 (live) | the B-01 pilot repository `wellforge-pilots`: a real push shows the subdirectory project's gates running | pilot (manual, recorded in PLAN) |
 | AC-1.2, AC-1.5 | the `changes` job's script extracted and driven with synthetic diffs (only-other-project, own files, workflow file, new branch) — the `evals-preflight.test.py` pattern | unit (`scripts/tests/`) |

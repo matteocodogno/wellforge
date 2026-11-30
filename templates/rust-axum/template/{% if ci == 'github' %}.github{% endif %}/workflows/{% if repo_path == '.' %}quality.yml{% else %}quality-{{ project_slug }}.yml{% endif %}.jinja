@@ -18,18 +18,18 @@ jobs:
   # security-floor ran only at `spike`, commit-lint only at `mvp`/`production`. An mvp
   # project — the default — had no secret scan in CI at all.
   linear-history:
-    name: linear history (no merge commits)
+    name: linear history (no merge commits){% if repo_path != '.' %} · {{ project_slug }}{% endif %}
     uses: {{ gates_repo }}/.github/workflows/linear-history.yml@{{ gates_ref }}
 
   commits:
-    name: commit messages (Conventional Commits)
+    name: commit messages (Conventional Commits){% if repo_path != '.' %} · {{ project_slug }}{% endif %}
     uses: {{ gates_repo }}/.github/workflows/commit-lint.yml@{{ gates_ref }}
     with:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
 
   security-floor:
-    name: security floor (secrets)
+    name: security floor (secrets){% if repo_path != '.' %} · {{ project_slug }}{% endif %}
     uses: {{ gates_repo }}/.github/workflows/security-floor.yml@{{ gates_ref }}
     with:
       gates-repo: {{ gates_repo }}
@@ -84,7 +84,7 @@ jobs:
   # advisory column at `spike` — measure and report, do not block. The result is still
   # visible in the summary, so the debt is honest rather than hidden.
   build:
-    name: Build (sanity)
+    name: Build (sanity){% if repo_path != '.' %} · {{ project_slug }}{% endif %}
 {%- if repo_path != '.' %}
     needs: changes
     if: needs.changes.outputs.project == 'true'
@@ -125,7 +125,7 @@ jobs:
   # advisories (cargo-deny) and SAST (semgrep p/rust). The default test lane is Docker-free;
   # the Testcontainers tests (`--features integration`) are `mise run test:integration`.
   service:
-    name: service (Rust)
+    name: service (Rust){% if repo_path != '.' %} · {{ project_slug }}{% endif %}
 {%- if repo_path != '.' %}
     needs: changes
     if: needs.changes.outputs.project == 'true'
@@ -144,7 +144,7 @@ jobs:
   # advisory. To lower the floor for this project while the tests catch up, add
   # `mutation-score-baseline: <n>` under `with:` — raise-only.
   service-mutation:
-    name: service mutation testing
+    name: service mutation testing{% if repo_path != '.' %} · {{ project_slug }}{% endif %}
 {%- if repo_path != '.' %}
     needs: changes
     if: needs.changes.outputs.project == 'true'

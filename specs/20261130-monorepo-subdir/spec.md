@@ -58,6 +58,12 @@ project is gated exactly as a root-level one is.
 - AC-1.5: Given the tier-independent gates (linear history, commit messages, security floor),
   when several projects share a repository, then each still runs on every push to the
   repository, at least once — none is lost because no project's paths matched.
+- AC-1.6: Given two projects in one repository, then every check a project's quality
+  workflow reports on a commit has a name no other project's workflow reports, so branch
+  protection can require one project's checks without another project's result satisfying
+  them. *(Added during implementation, 2026-11-30: GitHub names a check after its job, not
+  its workflow, so distinct workflow names (AC-1.3) were not enough — two presets with a
+  `backend (JVM)` job reported two checks of that name.)*
 
 ### US-2: Projects in one repository release independently
 As a maintainer of a repository with several WellForge projects, I want to release one

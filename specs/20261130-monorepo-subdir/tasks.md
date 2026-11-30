@@ -46,7 +46,11 @@ synced: 2026-11-30
   - touch: `wellforge-plugin/commands/new.md`, `wellforge-plugin/commands/upgrade.md`, `wellforge-plugin/skills/template-contract/SKILL.md`
   - done when: both commands name the exact copier invocation for a subdirectory project (destination = repository root, `--answers-file <repo_path>/.copier-answers.yml`)
 
-- [ ] T10: CI proves both layouts — root render unchanged, two subdirectory projects, one real update — refs: AC-1.1, AC-1.3, AC-1.4, AC-4.1 — deps: T3, T5, T6
+- [x] T13: Check names are per project — refs: AC-1.6 — deps: T3
+  - touch: `templates/*/template/{% if ci == 'github' %}.github{% endif %}/workflows/{% if repo_path == '.' %}quality.yml{% else %}quality-{{ project_slug }}.yml{% endif %}.jinja`, `scripts/check-subdir-render.py`
+  - done when: `check-subdir-render.py` fails when two projects' quality jobs share a `name:` (red before the change) and passes after; `check-root-render.sh` still reports every root render identical
+
+- [ ] T10: CI proves both layouts — root render unchanged, two subdirectory projects, one real update — refs: AC-1.1, AC-1.3, AC-1.4, AC-1.6, AC-4.1 — deps: T3, T5, T6, T13
   - touch: `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `root-render-unchanged` diffs HEAD vs the last template tag for every preset (only the allowed answer-record lines differ); `subdir-render` renders two presets into one repo, checks layout, prefixed paths and YAML, and updates one from a local tag without touching the other; `check-all.sh --repo-path` runs a preset's tasks in a subdirectory
 

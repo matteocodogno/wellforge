@@ -14,7 +14,10 @@ For each preset P (default: all, plus a spike variant of the first), render it a
   - the floor jobs (linear-history, commits, security-floor) and `changes` have no
     `needs: changes`; every other job has it and the matching `if:`;
   - the `changes` job looks at services/P and its own workflow file;
-  - every mise-action step points at the project.
+  - every mise-action step points at the project;
+  - no two quality jobs in the repository share a `name:` — a check is named after its job,
+    not its workflow, so a shared name lets one project's result satisfy another's required
+    check (AC-1.6).
 Exit 0 = all hold, 1 = a failure (listed), 2 = could not run.
 """
 import os
@@ -92,6 +95,7 @@ renders = [(p, {}) for p in presets]
 renders.append((presets[0] + "-spike", {"preset": presets[0], "rigor": "spike"}))
 
 names = {}
+job_names = {}
 for slug, extra in renders:
     preset = extra.get("preset", slug)
     path = f"services/{slug}"
@@ -133,6 +137,12 @@ for slug, extra in renders:
         names[name] = f"{kind}-{slug}.yml"
         jobs = doc.get("jobs") or {}
         for jid, job in jobs.items():
+            if kind == "quality":
+                jn = str(job.get("name", jid))
+                if jn in job_names:
+                    fail(f"{slug}: quality job {jid} is named {jn!r}, as is {job_names[jn]} — one check name, two projects")
+                else:
+                    job_names[jn] = f"{slug}/{jid}"
             w = job.get("with") or {}
             for key in ("working-directory", "compose-file", "env-file", "manifest-path"):
                 if key in w:
