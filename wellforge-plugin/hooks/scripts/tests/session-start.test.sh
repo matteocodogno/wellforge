@@ -134,5 +134,19 @@ mkbin "$B" 0 none 0;   run_with "$B" "$PROJ"
 check "both missing: both notices" sh -c "grep -q 'jq is not installed' '$TMPROOT/out' && grep -q 'done gate is off' '$TMPROOT/out'"
 check "both missing: one warning block" test "$(grep -c 'WELLFORGE WARNING' "$TMPROOT/out")" = 1
 
+# ── a session opened in a subdirectory project (specs/20261130-monorepo-subdir, AC-4.3) ──
+# Two projects in one repository; the session is opened in services/a. The hook must treat
+# services/a as the project: its context, and any .forge/ it writes, are services/a's — never
+# the repository root's, and never services/b's.
+MONO="$TMPROOT/mono"; mkdir -p "$MONO/services/a/specs" "$MONO/services/b/specs"
+git init -q -b main "$MONO"
+hook "$MONO/services/a" 0
+check "subdirectory: exits 0" test "$RC" = 0
+check "subdirectory: recognised as a WellForge project (context printed)" grep -q "SESSION CONTEXT" "$TMPROOT/out"
+check "subdirectory: nothing written at the repository root" test ! -e "$MONO/.forge"
+check "subdirectory: nothing written in the other project" test ! -e "$MONO/services/b/.forge"
+hook "$MONO" 0
+check "the repository root (no specs/ of its own) is not a WellForge project" test ! -s "$TMPROOT/out"
+
 printf 'session-start: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

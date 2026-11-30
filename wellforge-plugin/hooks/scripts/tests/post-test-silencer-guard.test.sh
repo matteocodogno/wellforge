@@ -110,5 +110,17 @@ for want in "Revert" "ENV-FAULT" "spec/plan" "it.skip"; do
   if grep -q "$want" "$TMPROOT/msg"; then pass=$((pass + 1)); else fail=$((fail + 1)); printf '  FAIL  message lacks %s\n' "$want"; fi
 done
 
+# A project in a SUBDIRECTORY of its repository (specs/20261130-monorepo-subdir): the HEAD
+# version must be read relative to the project. Read from the repository root it is never
+# found, so a rewrite that KEEPS a marker the file already had was blocked as if it added one.
+MONO="$TMPROOT/mono"; SUB="$MONO/services/a"; mkdir -p "$SUB/specs" "$SUB/test"
+git -C "$MONO" init -q
+printf 'import { test } from "node:test";\ntest.skip("legacy", () => {});\n' > "$SUB/test/old.test.js"
+git -C "$MONO" add -A && git -C "$MONO" -c user.name=t -c user.email=t@x.invalid commit -qm init
+expect "subdirectory: Write keeping an existing marker" 0 \
+  "$(write "$SUB/test/old.test.js" "$(printf 'import { test } from "node:test";\ntest.skip("legacy", () => {});\ntest("new", () => {});\n')")" "$SUB"
+expect "subdirectory: Write adding a second marker" 2 \
+  "$(write "$SUB/test/old.test.js" "$(printf 'test.skip("legacy", () => {});\ntest.skip("new", () => {});\n')")" "$SUB"
+
 printf 'post-test-silencer-guard: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

@@ -38,8 +38,8 @@ synced: 2026-11-30
   - touch: `wellforge-plugin/hooks/scripts/stop-verify.sh`, `wellforge-plugin/hooks/scripts/tests/stop-verify.test.sh`
   - done when: spec change in feature A + tasks change in feature B blocks; a session opened in a subdirectory project detects drift (red against today's hook)
 
-- [ ] T8: The plugin's per-project state works in a subdirectory session — refs: US-4, AC-4.3 — deps: T7
-  - touch: `wellforge-plugin/hooks/scripts/tests/session-start.test.sh`, `wellforge-plugin/hooks/scripts/tests/post-spec-guard.test.sh`, `wellforge-plugin/scripts/tests/forge-state.test.py`, any of their scripts a test proves wrong
+- [x] T8: The plugin's per-project state works in a subdirectory session — refs: US-4, AC-4.3 — deps: T7
+  - touch: `wellforge-plugin/hooks/scripts/tests/session-start.test.sh`, `wellforge-plugin/hooks/scripts/tests/post-spec-guard.test.sh`, `wellforge-plugin/scripts/tests/forge-state.test.py`, any of their scripts a test proves wrong (proved wrong and fixed: `forge-state.py`, `post-spec-guard.sh`, and `post-test-silencer-guard.sh` with its test — the same `HEAD:<path>` read from the repository root)
   - done when: with `CLAUDE_PROJECT_DIR` = a subdirectory project, session-start, the done gate and forge-state read that project's `specs/` and `.forge/`
 
 - [ ] T9: `/wellforge:new` and `/wellforge:upgrade` handle `repo_path` — refs: US-1, US-4, AC-4.1 — deps: T2

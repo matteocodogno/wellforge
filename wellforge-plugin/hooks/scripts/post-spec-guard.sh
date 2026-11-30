@@ -74,7 +74,9 @@ field() {  # field <name> <text>
 # Only CREATION is gated (no version at HEAD). Re-syncing an existing tasks.md after drift
 # is the drift rule's own remedy, and blocking it would dead-end the feature.
 if [ "$(basename "$FILE")" = "tasks.md" ]; then
-  git -C "$PROJECT_DIR" cat-file -e "HEAD:$REL" 2>/dev/null && exit 0
+  # `./`: REL is relative to the project, which may be a subdirectory of its repository;
+  # a bare `HEAD:<path>` is read from the repository root and never found there.
+  git -C "$PROJECT_DIR" cat-file -e "HEAD:./$REL" 2>/dev/null && exit 0
   DIR=$(dirname "$FILE")
   SPEC_TEXT=$(cat "$DIR/spec.md" 2>/dev/null || true)
   TIER=$(field rigor "$SPEC_TEXT")
@@ -114,7 +116,7 @@ fi
 AFTER=$(cat "$FILE")
 # Untracked file → "before" is empty, which is how a brand-new spec reads as a creation
 # rather than a transition. git show is quiet about a path that does not exist at HEAD.
-BEFORE=$(git -C "$PROJECT_DIR" show "HEAD:$REL" 2>/dev/null || true)
+BEFORE=$(git -C "$PROJECT_DIR" show "HEAD:./$REL" 2>/dev/null || true)   # ./ — see the tasks.md check
 
 OLD_STATUS=$(field status "$BEFORE"); NEW_STATUS=$(field status "$AFTER")
 OLD_RIGOR=$(field rigor "$BEFORE");   NEW_RIGOR=$(field rigor "$AFTER")

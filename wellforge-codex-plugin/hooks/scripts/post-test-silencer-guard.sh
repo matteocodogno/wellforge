@@ -54,11 +54,11 @@ case "$TOOL" in
   disk)
     [ -f "$FILE" ] || exit 0
     AFTER=$(count < "$FILE")
-    BEFORE=$(git -C "$PROJECT_DIR" show "HEAD:$REL" 2>/dev/null | count)
+    BEFORE=$(git -C "$PROJECT_DIR" show "HEAD:./$REL" 2>/dev/null | count)   # ./ = from the project, which may be a subdirectory
     ;;
   Write)
     AFTER=$(printf '%s' "$INPUT" | jq -r '.tool_input.content // empty' | count)
-    BEFORE=$(git -C "$PROJECT_DIR" show "HEAD:$REL" 2>/dev/null | count)
+    BEFORE=$(git -C "$PROJECT_DIR" show "HEAD:./$REL" 2>/dev/null | count)   # ./ = from the project, which may be a subdirectory
     ;;
   Edit|MultiEdit)
     BEFORE=$(printf '%s' "$INPUT" | jq -r '[.tool_input.old_string // empty, (.tool_input.edits[]?.old_string // empty)] | join("\n")' | count)

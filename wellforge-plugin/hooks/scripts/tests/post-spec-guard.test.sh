@@ -325,6 +325,31 @@ new_project; spec approved production; plan approved; tasks 0 2; commit_all; pla
 T="$REPO/specs/001-x/tasks.md"
 run 0 "an EXISTING tasks.md (re-sync) is never gated" "$T"
 
+# ── a project in a SUBDIRECTORY of its repository (specs/20261130-monorepo-subdir) ────
+# The session is opened in services/a. `git show HEAD:<path>` reads <path> from the
+# REPOSITORY ROOT, and the hook passes a path relative to the PROJECT: no HEAD version was
+# ever found, so every edit read as a creation — a lowered rigor and a reopened feature
+# passed, and an existing tasks.md re-sync was gated like a new one.
+new_project() {
+  TOP=$(mktemp -d); REPO="$TOP/services/a"
+  git init -q -b main "$TOP"
+  git -C "$TOP" config user.email t@t; git -C "$TOP" config user.name T
+  git -C "$TOP" config commit.gpgsign false
+  mkdir -p "$REPO/specs/001-x" "$REPO/.forge/runs"
+}
+new_project; spec in-progress production; commit_all; spec in-progress mvp
+run 2 "subdirectory: rigor lowered is blocked"
+new_project; spec "done"; tasks 1 1; qe_pass; commit_all; spec draft
+run 2 "subdirectory: done → draft (reopening by edit) is blocked"
+new_project; spec in-progress; tasks 1 3; commit_all; spec "done"
+run 2 "subdirectory: done with a failing gate is blocked"
+new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
+run 0 "subdirectory: done with a passing gate is allowed"
+new_project; spec approved production; plan approved; tasks 0 2; commit_all; plan draft; tasks 1 3
+run 0 "subdirectory: an EXISTING tasks.md (re-sync) is never gated" "$REPO/specs/001-x/tasks.md"
+new_project; spec approved production; plan draft; commit_all; tasks 0 2
+run 2 "subdirectory: a new tasks.md on a DRAFT plan is refused" "$REPO/specs/001-x/tasks.md"
+
 echo
 echo "post-spec-guard: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

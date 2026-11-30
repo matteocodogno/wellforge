@@ -581,6 +581,57 @@ check("a code change AFTER the eval makes it stale", g["passes"], False)
 check("...and the reason says so", any("stale" in f for f in g["failing"]), True)
 shutil.rmtree(r, ignore_errors=True)
 
+# ── a project in a SUBDIRECTORY of its repository (specs/20261130-monorepo-subdir) ────
+# The session is opened in services/a, so `root` is services/a, not the git top. git reports
+# porcelain paths relative to the repository root and `git show HEAD:<p>` reads <p> from the
+# root too, while forge-state computes paths relative to the project: compared naively,
+# nothing in a subdirectory project was ever dirty and no HEAD version ever existed — the
+# dirty-drift path and the lifecycle exemption dead again, the way the /var symlink once
+# made them. The same four cells, from a subdirectory.
+def drift_fixture_sub():
+    top = repo()
+    proj = os.path.join(top, "services", "a")
+    d = os.path.join(proj, "specs", "001-x")
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "spec.md"), "w").write(spec_text())
+    open(os.path.join(d, "tasks.md"), "w").write("---\nspec: 001\nsynced: 2026-09-01\n---\n\n- [x] T1\n")
+    commit(top)
+    time.sleep(1.05)
+    return top, proj, d
+
+
+top, r, d = drift_fixture_sub()
+open(os.path.join(d, "spec.md"), "w").write(spec_text(body="\n\n# X\n\nA DIFFERENT requirement.\n"))
+res = drifted(r, d)
+check("subdirectory: spec dirty / body changed is drift", res["drifted"], True)
+check("subdirectory: ...on the mtime-dirty clock", (res["sources"] or [{}])[0].get("clock"), "mtime-dirty")
+shutil.rmtree(top, ignore_errors=True)
+
+top, r, d = drift_fixture_sub()
+open(os.path.join(d, "spec.md"), "w").write(spec_text(status="done", extra="\ndone: 2026-09-20"))
+check("subdirectory: lifecycle frontmatter only is NOT drift", drifted(r, d)["drifted"], False)
+shutil.rmtree(top, ignore_errors=True)
+
+top, r, d = drift_fixture_sub()
+open(os.path.join(d, "spec.md"), "w").write(spec_text(body="\n\n# X\n\nNEW requirement.\n"))
+commit(top)
+check("subdirectory: committed spec body change, tasks not re-synced → drift", drifted(r, d)["drifted"], True)
+time.sleep(1.05)
+open(os.path.join(d, "tasks.md"), "a").write("- [x] T2: resynced\n")
+check("subdirectory: uncommitted re-sync clears drift", drifted(r, d)["drifted"], False)
+shutil.rmtree(top, ignore_errors=True)
+
+# The whole report, run as the session would: --root is the subdirectory project.
+top, r, d = drift_fixture_sub()
+out = subprocess.run([sys.executable, SCRIPT, "--json", "--root", r,
+                      "--specs-dir", os.path.join(r, "specs"),
+                      "--runs-dir", os.path.join(r, ".forge", "runs")],
+                     capture_output=True, text=True)
+env = json.loads(out.stdout or "{}")
+check("subdirectory: the CLI reads the project's own specs/",
+      [f["slug"] for f in env.get("features", [])], ["001-x"])
+shutil.rmtree(top, ignore_errors=True)
+
 # ── --explain-gate is the single definition the docs quote ───────────────────
 out = subprocess.run([sys.executable, SCRIPT, "--explain-gate"],
                      capture_output=True, text=True)

@@ -186,10 +186,16 @@ def dirty_paths(repo):
     try:
         r = subprocess.run(["git", "-C", repo, "status", "--porcelain", "-z", "--untracked-files=all"],
                            capture_output=True, text=True, timeout=10)
+        # Porcelain paths are relative to the REPOSITORY ROOT; every caller asks about a path
+        # relative to `repo`, the project. They differ when the project is a subdirectory of
+        # its repository (one of several): strip the project's prefix, or nothing is dirty.
+        p = subprocess.run(["git", "-C", repo, "rev-parse", "--show-prefix"],
+                           capture_output=True, text=True, timeout=10)
+        prefix = p.stdout.strip() if p.returncode == 0 else ""
         if r.returncode == 0:
             for entry in r.stdout.split("\0"):
-                if len(entry) > 3:
-                    out.add(entry[3:])
+                if len(entry) > 3 and entry[3:].startswith(prefix):
+                    out.add(entry[3 + len(prefix):])
     except Exception:  # noqa: BLE001
         pass
     _DIRTY_CACHE[repo] = out
@@ -253,7 +259,9 @@ def _head_text(path, repo):
     if not rel:
         return None
     try:
-        out = subprocess.run(["git", "-C", repo, "show", f"HEAD:{rel}"],
+        # `./`: the path is relative to the project, which may be a subdirectory of the
+        # repository; a bare `HEAD:<path>` is read from the repository root.
+        out = subprocess.run(["git", "-C", repo, "show", f"HEAD:./{rel}"],
                              capture_output=True, text=True, timeout=10)
     except Exception:  # noqa: BLE001
         return None
@@ -315,7 +323,7 @@ def _classify(old, new):
 def _show(repo, rev, rel):
     """A path's text at a revision, or None when it does not exist there."""
     try:
-        out = subprocess.run(["git", "-C", repo, "show", f"{rev}:{rel}"],
+        out = subprocess.run(["git", "-C", repo, "show", f"{rev}:./{rel}"],   # see _head_text
                              capture_output=True, text=True, timeout=10)
     except Exception:  # noqa: BLE001
         return None
