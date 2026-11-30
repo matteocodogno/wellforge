@@ -424,6 +424,12 @@ main ──●───────────────●──────
 
 - **Template**, semver: patch = cosmetic, minor = additive, major = needs `_migrations`.
   Bump the `template_version` default in the release commit; the manifest reads it.
+  A change to what a **root-level** project renders is never silent: CI's
+  `root-render-unchanged` job diffs every preset against the last `vX.Y.Z` tag and fails on
+  any difference outside the answer records. When the change is meant, declare it on a commit
+  since the tag (`git commit --trailer "Root-Render: changed"`). The job then reports the
+  diff instead of failing, and the change gets its entry in
+  [`TEMPLATE-MIGRATIONS.md`](TEMPLATE-MIGRATIONS.md).
 - **Gates**: increment by one whenever the workflows or their configs change in a way
   consumers should adopt. Consumers pin, so an unbumped change reaches nobody.
 - **Plugin**, semver: patch = fix/wording, minor = new command, agent, skill, hook or
