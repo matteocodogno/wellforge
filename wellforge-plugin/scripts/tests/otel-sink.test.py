@@ -167,5 +167,22 @@ with tempfile.TemporaryDirectory() as spool:
         time.sleep(0.5)
     check("idle sink exits on its own", sink.answers(port, 0.2), False)
 
+# ── the sink starts without DNS ──────────────────────────────────────────────────
+# HTTPServer.server_bind does a reverse lookup (getfqdn) of its own address; where the
+# resolver stalls on it (Homebrew Python 3.14 on macOS), the sink never bound its port and
+# every session silently lost its measured cost. The sink must bind with DNS unusable.
+_real_getfqdn = socket.getfqdn
+def _no_dns(*a, **k):
+    raise AssertionError("the sink asked DNS for its name")
+socket.getfqdn = _no_dns
+try:
+    srv = sink.LoopbackHTTPServer(("127.0.0.1", 0), sink.make_handler(tempfile.mkdtemp(), lambda: None))
+    check("binds without a DNS lookup", srv.server_address[0], "127.0.0.1")
+    srv.server_close()
+except AssertionError as e:
+    check("binds without a DNS lookup", str(e), "no DNS lookup")
+finally:
+    socket.getfqdn = _real_getfqdn
+
 print(f"\notel-sink: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

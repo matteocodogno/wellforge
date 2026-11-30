@@ -158,9 +158,25 @@ def make_handler(spool, touch):
     return Handler
 
 
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    """A ThreadingHTTPServer that binds without asking DNS for its own name.
+
+    HTTPServer.server_bind calls socket.getfqdn(host) — a reverse lookup of 127.0.0.1 — only
+    to fill `server_name`, which nothing here reads. On a machine whose resolver stalls on
+    that lookup (seen with Homebrew Python 3.14 on macOS) the sink never reached bind():
+    the process lived, the port stayed closed, and every session silently lost its measured
+    cost. A loopback sink has no reason to depend on DNS to start."""
+
+    def server_bind(self):
+        import socketserver
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name, self.server_port = host, port
+
+
 def serve(port, spool, idle_exit):
     last = [time.monotonic()]
-    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(spool, lambda: last.__setitem__(0, time.monotonic())))
+    srv = LoopbackHTTPServer(("127.0.0.1", port), make_handler(spool, lambda: last.__setitem__(0, time.monotonic())))
     if idle_exit > 0:
         def reaper():
             while True:
