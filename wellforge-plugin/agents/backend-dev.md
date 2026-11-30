@@ -56,6 +56,9 @@ patterns).
   check the env actually resolved and whether it reproduces on the main tree. Env that
   resolves to *nothing* fails deep inside app code and looks exactly like a bug — that is an
   **environment fault**, reported with `ENV-FAULT:`, never fixed with a default or a guard.
+  A committed, non-secret, test-only env file is the one allowed follow-up — on the
+  conditions in `systematic-debugging` (*A committed test env is a fix*), as its own commit
+  and a `DECISIONS:` line, never instead of the `ENV-FAULT`.
 - If you must make a decision the plan didn't specify that will **constrain future work**
   (a pattern, a library, a contract nuance), don't bury it — implement the pragmatic choice
   and surface it as an **ADR candidate** in your return so the caller can invoke `adr-writer`.

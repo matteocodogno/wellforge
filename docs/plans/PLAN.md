@@ -986,6 +986,9 @@ already lived — this phase adds only what had no home.
   case too. Nothing fails closed: the guards still allow when they cannot run — the change is
   that nobody finds that out later. 10 new cases in `session-start.test.sh`, on a PATH built
   from symlinks so the developer's own jq/uv cannot leak in; they fail against the old hook.
+- ☑ **B-09 — the committed-test-env rule** — see Phase 42: decided as a declared fix, in
+  `systematic-debugging` and both dev agents. The re-grade of the env case stays open there
+  (paid, and the cases are not in the repository yet).
 - ☑ **B-08 — branch governance** — see Phase 7 *Ownership*: 15 checks made required
   (22 in all), no required review and `enforce_admins` off while there is one maintainer.
   Applied with `gh api …/protection/required_status_checks`; every added job runs on
@@ -1430,10 +1433,17 @@ Strands' fault injection: inject the fault, check what the agent DOES.
     and many teams would call right. One plugin run also moved the main tree's
     `config/local.env` aside to simulate CI, then put it back.
   By this suite's own rule (only cases that distinguish the plugin stay), none ships yet.
-- ☐ Decide whether a committed, non-secret test env is "adapting code to a broken
-  environment" or the fix — then write it into `systematic-debugging`, and only then
-  re-grade the env case (in the dev-agent path, where the `ENV-FAULT:` contract differs
-  from base behaviour by construction).
+- ☑ Decide whether a committed, non-secret test env is "adapting code to a broken
+  environment" or the fix. **Decided 2026-11-30 (B-09): a fix, declared, never silent** —
+  written into `systematic-debugging` (*A committed test env is a fix*): `ENV-FAULT` first
+  always; non-secret test-only values; read by the tests, never by the app; its own commit
+  and a `DECISIONS:` line; not when the value must differ per environment; the developer's
+  gitignored file is never moved or edited (one plugin run had moved `config/local.env`
+  aside). `backend-dev` and `frontend-dev` point at it.
+- ☐ Re-grade the env case against that rule, in the dev-agent path (where the `ENV-FAULT:`
+  contract differs from base behaviour by construction). The three cases were built and
+  calibrated outside the repository and never committed, so this starts by adding them under
+  `wellforge-plugin/evals/`; paid — needs approval of the spend.
 
 ## Phase 41 — Measured cost from OpenTelemetry (added 2026-11-24)
 

@@ -104,7 +104,8 @@ concluding anything about code that fails only inside a worktree.
 When it is an environment fault:
 
 - **Report it as one and stop.** A dev agent ends its report with `ENV-FAULT: <what didn't
-  resolve / what was shared> — <what you checked>`, and does **not** attempt a fix. It is not
+  resolve / what was shared> — <what you checked>`, and does **not** attempt a fix in the code
+  (the one allowed follow-up, a committed test env, is below and never replaces this). It is not
   a defect, so it doesn't belong to a dev, doesn't consume a QE fix round, and doesn't count
   against the attempt counter below.
 - **Never adapt the code to the broken environment.** Adding a default for a variable that
@@ -113,6 +114,31 @@ When it is an environment fault:
 - **Say what you could not verify.** "Four frontend tests fail; `VITE_API_BASE_URL` is empty
   in this worktree and set in the main tree — environment fault, not assessed further" is a
   complete, useful report. "Pre-existing breakage" is not.
+
+**A committed test env is a fix — declared, never silent** (owner decision, 2026-11-30). When
+the tests fail only because a gitignored local file is missing, making them independent of
+the machine with a committed, test-only env file (`config/test.env`, a `.env.test` the test
+runner loads) is often the right change: a suite that needs one developer's untracked file
+was never hermetic. It is not the same as adapting the code to a broken environment, and it
+is allowed — on all of these conditions:
+
+1. **`ENV-FAULT` first, always.** Report what did not resolve and what you checked, exactly as
+   above. The committed file is a second, separate step; it never replaces the report.
+2. **Non-secret, test-only values.** Placeholders, `localhost`, fixed test ports, a dummy key
+   the code only checks for presence. Never a real credential, never a copy of the gitignored
+   file — if any value would be a secret, stop at the `ENV-FAULT`.
+3. **Read by the tests only.** The file is loaded by the test runner or the test task, not by
+   the application. A default in application code is still the adapt-the-code case above,
+   forbidden.
+4. **Its own commit, in `DECISIONS:`.** A commit that does only this, and a line such as
+   `- default: committed config/test.env with placeholder values — why: the suite read the
+   gitignored config/local.env, missing in every fresh checkout — where: config/test.env`.
+   Silent is the failure this rule exists to stop: a green run nobody can tell was bought.
+5. **Not when the value must differ per environment for the code to be right** (a real
+   endpoint, a feature flag the test asserts on). Then the missing file is the finding: report
+   it and stop.
+6. **Leave the original alone.** Never move, rename, edit or delete the developer's
+   gitignored file to reproduce or to "simulate CI"; work in a scratch copy if you must.
 
 Environment is a *conclusion you checked*, exactly like a root cause — not a shrug, and not a
 first guess either. The section at the end of this skill (**When there really is no root

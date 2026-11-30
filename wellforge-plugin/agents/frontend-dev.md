@@ -86,7 +86,9 @@ library. When in doubt, match the surrounding code and read the skill's referenc
   like a bug. Before blaming the code: check the variable actually resolved, and whether the
   failure reproduces on the main tree. If not, it is an **environment fault** — report it with
   `ENV-FAULT:` and stop; never add a fallback URL or a guard to make it pass
-  (`worktree-isolation` skill). Touch nothing outside your worktree beyond the allowances
+  (`worktree-isolation` skill). A committed, non-secret, test-only env file is the one allowed follow-up — on the
+  conditions in `systematic-debugging` (*A committed test env is a fix*), as its own commit
+  and a `DECISIONS:` line, never instead of the `ENV-FAULT`. Touch nothing outside your worktree beyond the allowances
   your caller listed.
 - If you must make a decision the plan didn't specify that will **constrain future work**
   (a pattern, a library, a state-management choice), don't bury it — implement the pragmatic

@@ -39,6 +39,9 @@ between "nothing to do" and "nobody wrote it down".
   `WELLFORGE WARNING — guards are off` block and `/wellforge:doctor` reports a FAIL: the guards
   still fail open, you are told. Also in this release: `post-lint` formats a project that has
   only a `.prettierrc` or `.eslintrc*` (it skipped them) and no longer runs eslint on `.json`.
+  And the dev agents may now commit a non-secret, test-only env file when a suite depends on
+  a gitignored local one — always after reporting the `ENV-FAULT`, as its own commit and a
+  `DECISIONS:` line (`systematic-debugging`).
 
 ## 2.72.0 — `/wellforge:adopt` wires the Rust, Python and Go gates
 
