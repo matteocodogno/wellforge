@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest'
+{% if db == "postgres" %}import { vi } from 'vitest'
+
+// The assembled app mounts the health route, which queries the database: stub the db
+// module so these tests need no running PostgreSQL (the integration lane has a real one).
+vi.mock('@/config/database', () => ({
+  db: { execute: () => Promise.resolve([]) },
+}))
+
+{% endif %}import { createApp } from './app'
+
+describe('createApp', () => {
+  it('serves the health route through the global middleware', async () => {
+    const res = await createApp().request('/health')
+
+    expect(res.status).toBe(200)
+  })
+
+  it('answers 404 for a route that does not exist', async () => {
+    const res = await createApp().request('/no-such-route')
+
+    expect(res.status).toBe(404)
+  })
+
+  it('publishes its OpenAPI document, health route included', async () => {
+    const res = await createApp().request('/openapi.json')
+    const doc = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(doc.openapi).toBe('3.1.0')
+    expect(doc.info.title).toBe({% if "'" in project_name %}{{ project_name | tojson }}{% else %}'{{ project_name }}'{% endif %})
+    expect(Object.keys(doc.paths)).toContain('/health')
+  })
+})
