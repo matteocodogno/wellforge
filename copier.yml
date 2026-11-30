@@ -63,9 +63,13 @@ repo_path:
   default: "."
   # Recorded like every common answer (CONTRACT: no hidden answers). Segments must be plain
   # names: an empty, "." or ".." segment would put files outside the project or the repo.
+  # And only [a-z0-9._-/]: the value is written unquoted into the generated workflows' YAML
+  # (working-directory, the changes job's env), so a quote, `$`, `\` or newline has no place
+  # in it (security review of the monorepo-subdir feature, 2026-12-01).
   validator: >-
     {% set segs = repo_path.split('/') %}{% if repo_path != '.' and (repo_path != repo_path | lower
-    or ' ' in repo_path or '' in segs or '.' in segs or '..' in segs) %}repo_path is "." or a
+    or ' ' in repo_path or '' in segs or '.' in segs or '..' in segs
+    or (repo_path | reject('in', 'abcdefghijklmnopqrstuvwxyz0123456789._-/') | list)) %}repo_path is "." or a
     relative path of lowercase segments without "." or "..", e.g. services/orders; got {{ repo_path }}{% endif %}
 
 description:

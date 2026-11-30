@@ -32,6 +32,15 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.77.0 — measured cost works on more machines
+
+- **Projects: nothing to do.** The OTel sink no longer asks DNS for its own name before
+  binding (HTTPServer does a reverse lookup of 127.0.0.1 on start). Where the resolver
+  stalled on that lookup, for example Homebrew Python 3.14 on macOS, the sink never opened
+  its port, and sessions with the cost export on silently recorded no measured cost. The
+  react-ts-vite skill's ESLint example matches template v1.1.0 (ESLint 10, the two classic
+  react-hooks rules).
+
 ## 2.76.0 — the Node skills speak zod 4 and their examples compile
 
 - **Projects: nothing to do.** `hono-ts-backend` and `react-ts-vite` teach the stack the

@@ -341,11 +341,13 @@ const result = await createUser(input).pipe(
   Effect.runPromise
 )
 
-// Catch all errors
+// Catch all errors: log the cause, answer generically — an unexpected error's message is
+// internal (a driver error, a stack detail) and must not reach the client
 const result = await findUserById(id).pipe(
-  Effect.catchAll(err =>
-    Effect.succeed(c.json({ error: err.message }, 500))
-  ),
+  Effect.catchAll(err => {
+    logger.error({ error: err })
+    return Effect.succeed(c.json({ error: 'Internal server error' }, 500))
+  }),
   Effect.runPromise
 )
 ```
@@ -453,7 +455,8 @@ export const errorToResponse = (err: AppError, c: Context) => {
       return c.json(
         {
           error: `External service error: ${err.service}`,
-          details: err.message,
+          // An upstream's error text is internal: show it in development only, as above
+          details: process.env.NODE_ENV === 'development' ? err.message : undefined,
         },
         502
       )

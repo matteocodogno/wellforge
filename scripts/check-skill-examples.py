@@ -140,7 +140,7 @@ with open(os.path.join(src, "_local.d.ts"), "a") as d:
 
 run = lambda *a, **k: subprocess.run(["mise", "x", "node@22", "pnpm@10", "--", *a], cwd=work,
                                      capture_output=True, text=True, **k)
-inst = run("pnpm", "install", "--silent", "--config.strict-peer-dependencies=false")
+inst = run("pnpm", "install", "--silent", "--ignore-scripts", "--config.strict-peer-dependencies=false")
 if inst.returncode != 0:
     print(inst.stdout[-2000:], inst.stderr[-2000:])
     sys.exit("check-skill-examples: dependency install failed")
