@@ -976,7 +976,21 @@ the toolchain is cached. Logs: `audit-logs/B-01/` in the workspace.
   the TS stack migration, spec `20260920-ts-stack-migration` — approved 2026-11-30, plan
   drafted from a measured spike (TypeScript lags to 6.0: typescript-eslint does not support
   7 yet), awaiting plan approval.
-- ☐ Rigor budgets from OTel-measured features (spend approved 2026-11-30).
+- ☑ **Rigor budgets calibrated** (spend approved 2026-11-30): one real feature per tier, headless
+  Claude Code with the OTel export on, plugin from the checkout, the pilot operator approving
+  the pilot features' gates (delegated by the owner, recorded in each spec). spike `/version`
+  (Go) $0.54 / 1.2 min; mvp item stock (Django) $3.42 / ~12 min; production tag rename (the
+  adopted Express API: spec, plan, 2 tasks, QE with mutation 95% on changed lines, security,
+  eval 87) $6.23 / ~24 min. Ceilings ~3x: 2/1.5, 10/4, 20/10 (feature/run). Found by running
+  them, all fixed:
+  - `post-spec-guard` refused the production close as drift: ticking the last task then
+    writing `status: done` made a lifecycle-only spec edit look newer (forge-state's mtime
+    fallback);
+  - QE looked for CI only inside the project (monorepo), and had no way to read a CI run as
+    evidence for the scans it cannot run locally; adoption wired no mutation job and did
+    not ignore the event spool;
+  - the spike trace had no run window, and orchestrate's started after the gates, so
+    measured cost fell outside every run.
 - ☐ v1.0.0 and the onboarding guide.
 
 ## Phase 50 — A project in a subdirectory of its repository (added 2026-11-30)
