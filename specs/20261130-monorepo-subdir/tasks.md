@@ -42,7 +42,7 @@ synced: 2026-11-30
   - touch: `wellforge-plugin/hooks/scripts/tests/session-start.test.sh`, `wellforge-plugin/hooks/scripts/tests/post-spec-guard.test.sh`, `wellforge-plugin/scripts/tests/forge-state.test.py`, any of their scripts a test proves wrong (proved wrong and fixed: `forge-state.py`, `post-spec-guard.sh`, and `post-test-silencer-guard.sh` with its test — the same `HEAD:<path>` read from the repository root)
   - done when: with `CLAUDE_PROJECT_DIR` = a subdirectory project, session-start, the done gate and forge-state read that project's `specs/` and `.forge/`
 
-- [ ] T9: `/wellforge:new` and `/wellforge:upgrade` handle `repo_path` — refs: US-1, US-4, AC-4.1 — deps: T2
+- [x] T9: `/wellforge:new` and `/wellforge:upgrade` handle `repo_path` — refs: US-1, US-4, AC-4.1 — deps: T2
   - touch: `wellforge-plugin/commands/new.md`, `wellforge-plugin/commands/upgrade.md`, `wellforge-plugin/skills/template-contract/SKILL.md`
   - done when: both commands name the exact copier invocation for a subdirectory project (destination = repository root, `--answers-file <repo_path>/.copier-answers.yml`)
 

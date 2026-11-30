@@ -98,6 +98,25 @@ ls "$WF/PLUGIN-MIGRATIONS.md"
 uvx copier update --trust --skip-answered --conflict inline [--vcs-ref <target>]
 ```
 
+**A project in a subdirectory of its repository** (`repo_path` in `.forge/manifest.json` is
+not `.`, e.g. `services/orders`): copier's destination is the REPOSITORY ROOT, because the
+project's CI workflows live in the root `.github/workflows/`. Run every `copier update` in
+this command — the one above, `--pretend`, and the gate-pin bump below — from the root, naming
+the project's answers file:
+
+```bash
+cd "$(git rev-parse --show-toplevel)"
+uvx copier update --trust --skip-answered --conflict inline \
+  --answers-file <repo_path>/.copier-answers.yml [--vcs-ref <target>]
+```
+
+Run from `<repo_path>` instead, copier would treat the project directory as the root and
+render a second copy of the project inside it. The update touches only `<repo_path>/` and the
+project's own `quality-<project_slug>.yml` / `heartbeat-<project_slug>.yml`; a change to any
+other path (another project, a root file) is a failure to report, not to commit. The
+`git status` pre-flight and the final commit stay scoped the same way. Several projects in
+one repository are upgraded one at a time, one commit each.
+
 - Never change recorded answers during an upgrade (that's re-configuration, a separate
   concern — `--skip-answered` enforces it). **One exception: `gates_ref`** — see the next
   section; it is template-owned infrastructure, and freezing it silently ages a project's
@@ -122,6 +141,7 @@ infrastructure the template owns, not a user preference like `project_name`:
 
    ```bash
    uvx copier update --trust --data gates_ref=<latest>
+   # subdirectory project: from the repository root, with --answers-file <repo_path>/.copier-answers.yml
    ```
 
 4. **Raise-only.** Never lower a gate pin to make CI green — that is the same discretion the

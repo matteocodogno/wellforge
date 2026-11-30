@@ -83,8 +83,13 @@ sh .wellforge/worktree-id.sh linked   # no | yes
 mise run wt:info                      # all of it, plus the resolved database and compose project
 ```
 
-The key is `sha256(git rev-parse --show-toplevel) | cut -c1-8`. For anything older, or a project
-that is not WellForge-scaffolded, compute the same thing the same way:
+The key is `sha256(git rev-parse --show-toplevel) | cut -c1-8`. A project in a SUBDIRECTORY of
+its repository (one of several, copier's `repo_path`) hashes the top plus its place in it,
+`sha256(<top>/<git rev-parse --show-prefix>)`, and derives a port in the primary tree too, so
+two projects of one checkout never share one; its database name there stays the plain slug.
+Ask git from the checkout's top in that case: from a subdirectory `--git-dir` comes back
+absolute and `--git-common-dir` relative, and the primary tree reads as linked. For anything
+older, or a project that is not WellForge-scaffolded, compute the same thing the same way:
 
 ```bash
 # Am I in a linked worktree?  (git-dir and git-common-dir diverge only there)

@@ -34,6 +34,35 @@ goes with it.
 uvx copier copy --trust <repo or URL> <dest> --data preset=<name>
 ```
 
+## A project at the root, or one of several in a repository
+
+The copier destination is always the **repository root**. Inside each preset's tree, every
+project file sits under a `{{ repo_path }}/` directory; `repo_path` is a recorded question
+whose default `.` puts the project at the root, exactly as before it existed (the render is
+byte-identical). Set it, and the project lands in that subdirectory:
+
+```bash
+cd "$(git rev-parse --show-toplevel)"
+uvx copier copy --trust <repo or URL> . --data preset=<name> \
+  --data repo_path=services/<slug> --answers-file services/<slug>/.copier-answers.yml
+# and every later update, from the same place:
+uvx copier update --trust --answers-file services/<slug>/.copier-answers.yml
+```
+
+The one thing that stays at the root is CI: GitHub reads workflows only from the root
+`.github/workflows/`. So workflow files are named per project when `repo_path` is not `.`
+(`quality-<slug>.yml`), every path inside them is prefixed with `repo_path`, and a `changes`
+job runs the project's gates only when its directory or its workflow changed (the
+linear-history, commit-lint and security-floor jobs always run). A template that adds a root
+file must follow the same rule: under `{{ repo_path }}/`, unless the platform reads it only
+from the root, and then named per project. Anything else collides with the next project.
+
+Rules for a template change: a subdirectory render needs `gates_ref` gates-v20 or later
+(the gate workflows take the toolchain from the project's directory since then); a
+root-level render must not change when `repo_path` is `.` — wrap subdirectory-only
+content in `{%- if repo_path != '.' %}` so whitespace stays identical. The repo's
+`scripts/check-root-render.sh` and `scripts/check-subdir-render.py` check both.
+
 Note for anyone testing a template change: copier renders from the **latest tag**, not your
 working tree. To exercise an uncommitted edit, copy the repo without `.git` and render from
 there, or pass an explicit `--vcs-ref`.
@@ -43,8 +72,8 @@ there, or pass an explicit `--vcs-ref`.
 Every preset asks these, with these names — `/wellforge:new` fills them and
 `/wellforge:upgrade` re-uses the recorded answers:
 
-`project_name`, `project_slug`, `description`, `ci`, `rigor`, `gates_repo`, `gates_ref`,
-`heartbeat`, `heartbeat_cron`. Stack-specific questions are free per preset but **must have
+`project_name`, `project_slug`, `repo_path`, `description`, `ci`, `rigor`, `gates_repo`,
+`gates_ref`, `heartbeat`, `heartbeat_cron`. Stack-specific questions are free per preset but **must have
 defaults**, so `copier copy --defaults` always produces a valid project — that is what CI
 smoke-tests every preset with.
 
@@ -55,7 +84,7 @@ date lives in git history, where it already was.
 
 ## Required generated files
 
-- `.forge/manifest.json` — template, version, answers. **The upgrade contract.** Never
+- `.forge/manifest.json` — template, version, answers, `repo_path`. **The upgrade contract.** Never
   hand-edit it, and never hand-edit `.copier-answers.yml`; between them they are the only
   record of where a project came from. It also carries a `plugin` object —
   `{version, set_by: new|adopt|upgrade, at}` — recording which **plugin** version last set

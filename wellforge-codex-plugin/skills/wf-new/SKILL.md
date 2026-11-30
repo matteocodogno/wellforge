@@ -85,6 +85,28 @@ User confirms or overrides; their choice wins.
    (requires `uv`; if missing: `brew install uv` or `mise use -g uv`.)
    Prefer the git URL over a local path once wellforge is hosted — it makes
    `$wf-upgrade` work for every team member, not just this machine.
+
+   **Inside an existing git repository** (the target directory is in a working tree:
+   `git -C <target parent> rev-parse --show-toplevel` succeeds), the project goes in a
+   SUBDIRECTORY of it — one of several projects in one repository. Ask where (suggest
+   `services/<project_slug>`), then run from the **repository root**, with the root as the
+   destination and the answers file inside the project:
+   ```bash
+   cd "$(git rev-parse --show-toplevel)"
+   uvx copier copy --trust <wellforge repo/URL> . \
+     --data repo_path=services/<project_slug> \
+     --answers-file services/<project_slug>/.copier-answers.yml \
+     --data preset=<preset> --data project_name=... [--data ...]
+   ```
+   `repo_path` must be lowercase, relative, without `.`/`..` segments, and must not exist
+   yet. Everything of the project lands under it, except its CI workflows: GitHub reads
+   those only from the root `.github/workflows/`, so they arrive there as
+   `quality-<project_slug>.yml` (and `heartbeat-<project_slug>.yml`), named
+   `quality · <project_slug>` and run only when something under `repo_path` (or the
+   workflow itself) changed. A subdirectory project needs `gates_ref` gates-v20 or later;
+   copier refuses an older one. Releases are tagged `<project_slug>-v<version>`.
+   Outside a git repository, the command above (destination `<project_slug>`, `repo_path`
+   left at its default `.`) is unchanged.
 4. **Stamp the plugin version into `.forge/manifest.json`** — copier cannot, and this is
    the only record of which plugin set the project up (its `AGENTS.md` conventions, spec
    formats, trace schema and hooks all move with the plugin):
@@ -114,6 +136,12 @@ User confirms or overrides; their choice wins.
 5. Initialize: `git init -b main && git add -A && git commit -m "chore: scaffold from <template> v<version>"`.
    The scaffold commit must be pristine — no manual edits before it, and the manifest
    including its `plugin` object is part of that first commit.
+   In a subdirectory project the repository already exists: no `git init`; commit only the
+   new project and its workflows — `git add <repo_path> .github/workflows/*-<project_slug>.yml`.
+
+From here on, a subdirectory project is worked on from `<repo_path>`: open the Claude Code
+session there (its `specs/`, `.forge/` and `mise.toml` are the project's own), and run
+Stage 4's commands there.
 
 ## Stage 4 — Verify the build
 
@@ -145,4 +173,5 @@ the natural next step is `$wf-spec <first feature>` (or `$wf-orchestrate`).
 - The root `copier.yml`'s `preset:` choices are the authoritative preset list. Read it before
   recommending; a preset that exists there but not in Stage 2's table is reachable and this
   file is out of date — say so rather than steering the user away from it.
-- One project per invocation.
+- One project per invocation. A second project in the same repository is a second
+  invocation with its own `repo_path`.
