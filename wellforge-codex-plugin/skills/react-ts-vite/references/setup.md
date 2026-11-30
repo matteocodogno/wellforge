@@ -136,7 +136,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
 
 export default tseslint.config(
-  { ignores: ['dist', 'node_modules'] },
+  { ignores: ['dist', 'node_modules', 'coverage'] },
   {
     extends: [js.configs.recommended, ...tseslint.configs.strictTypeChecked],
     files: ['**/*.{ts,tsx}'],
@@ -151,8 +151,11 @@ export default tseslint.config(
       'react-refresh': reactRefresh,
     },
     rules: {
-      // React Hooks
-      ...reactHooks.configs.recommended.rules,
+      // React Hooks: the two classic rules. eslint-plugin-react-hooks 7's `recommended` also
+      // enables the React Compiler rules; spread `...reactHooks.configs.recommended.rules`
+      // instead to opt in.
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
 
       // Enforce skill conventions

@@ -4,7 +4,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
 
 export default tseslint.config(
-  { ignores: ['dist', 'node_modules'] },
+  { ignores: ['dist', 'node_modules', 'coverage'] },
   {
     extends: [js.configs.recommended, ...tseslint.configs.strictTypeChecked],
     files: ['**/*.{ts,tsx}'],
@@ -20,7 +20,12 @@ export default tseslint.config(
     },
     rules: {
       // React Hooks
-      ...reactHooks.configs.recommended.rules,
+      // The two rules eslint-plugin-react-hooks 5 recommended, named explicitly. Since 7 its
+      // `recommended` also turns on the React Compiler rules (purity, refs, immutability, …),
+      // which would make an existing project's lint red on update — opt in by spreading
+      // `...reactHooks.configs.recommended.rules` here instead.
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
 
       // Enforce skill conventions
