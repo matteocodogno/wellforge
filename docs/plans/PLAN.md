@@ -932,6 +932,53 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 51 — B-01: the pilot, and what it calibrated (added 2026-11-30)
+
+`github.com/matteocodogno/wellforge-pilots` (public): one project per preset generated from
+the published template into subdirectories (`services/catalog` spring-kotlin-react,
+`services/storefront` hono-react, `services/pricing` rust-axum, `services/inventory`
+python-django, `services/shipping` go-service, `infra/platform` pulumi-gcp-ts), and
+`services/notes`, a small Express/TypeScript API written by hand and then adopted. Local
+setup (Stage 4 of `/wellforge:new`): every project green, install+build+test 1–35 s once
+the toolchain is cached. Logs: `audit-logs/B-01/` in the workspace.
+
+- ☑ **Live proof of Phase 50.** Every project's gates run in the shared repository's
+  Actions; a push touching only `services/notes` skips the others' gates and still runs
+  their floor jobs; six `copier update`s v0.18.0 → v0.18.1 from the root: zero conflicts,
+  each touching only its project.
+- ☑ **Born red, found on the first run, fixed and released** (gates-v21, v0.18.1, v0.18.2,
+  plugin 2.74.1):
+  - the secret scan failed every rust-axum/python-django project (a fixture placeholder
+    password missing from the allowlist) — and, the scan walking the whole history, every
+    other project of the repository;
+  - coverage, measured as the gates measure it: hono-react 22% / 47%, spring-kotlin-react
+    0% / 17% against 80% (scope included config files and bootstraps; the spring unit lane
+    ran only ModularityTest). Now 92–100%, no threshold changed. JaCoCo ignores the
+    Kotlin `Result` class (inline functions never execute at the declaration);
+  - spring-kotlin-react's dependency audit: Spring Boot 4.0.0 carried 69 known
+    vulnerabilities (11 critical) — 4.0.10, and commons-compress managed over
+    Testcontainers 1.21.4;
+  - `/wellforge:adopt` assumed the project is the repository (root `quality.yml`, `v*`
+    tags) and that Node needs no `mise.toml`; `/wellforge:new` did not commit lockfiles.
+  - **Why this repo's CI never saw any of it**: `generated-gates` ran lint/test/build, not
+    the thresholds, the audit or the secret scan the gates run. It runs all three now.
+- ☑ **Adoption, piloted**: core + release first; the gates layer stopped, correctly, on two
+  package.json prerequisites (no `typecheck` script, no coverage provider) that adoption may
+  not add; the team's own commit added them; add-layers mode wired the gates with a measured
+  baseline (66% lines, branches already ≥ 70) — green on GitHub.
+- ☑ **Mutation threshold calibrated: 60% on changed lines stays** (owner decision). Full-mode
+  scores, overall / on covered code: Go 92.9/100, Rust 85.7/85.7, Python 83.3/83.3, Pulumi
+  81/81, JVM 55.7/85, React (catalog) 62.5/100, adopted Node API 39.5/73.1, Hono backend
+  42.6/**50.6**. The Hono outlier is declarative literals (OpenAPI route metadata, zod enums,
+  pino options); `ignoreStatic` lifts it to 77.8 but also discards real kills on tested
+  module-level code (catalog's query-client defaults) — left off. Runtime: 4–64 s full.
+- ☐ **hono-react's dependency audit** (drizzle-orm SQL injection, zod 3 memory exhaustion):
+  the TS stack migration, spec `20260920-ts-stack-migration` — approved 2026-11-30, plan
+  drafted from a measured spike (TypeScript lags to 6.0: typescript-eslint does not support
+  7 yet), awaiting plan approval.
+- ☐ Rigor budgets from OTel-measured features (spend approved 2026-11-30).
+- ☐ v1.0.0 and the onboarding guide.
+
 ## Phase 50 — A project in a subdirectory of its repository (added 2026-11-30)
 
 Spec `specs/20261130-monorepo-subdir`. B-01's pilot (one repository, one project per preset)

@@ -20,8 +20,14 @@
 # lockfile, Stryker/PIT could not start, a red suite, no report) — a broken run is not a
 # clean one.
 #
-# MUTATION_SCORE is PROVISIONAL (60, set 2026-11-29 without calibration data, by decision):
-# the Phase 7 pilot is where it gets calibrated, by PR to this file like every threshold.
+# MUTATION_SCORE (60) was set 2026-11-29 without data and CALIBRATED 2026-11-30 by the B-01
+# pilot (wellforge-pilots): full-mode scores of every preset's scaffold and an adopted
+# project, on covered code — Go 100, Rust 85.7, Python 83.3, Pulumi 81, JVM 85, React 100,
+# adopted Node API 73.1, Hono backend 50.6. 60 holds for every stack. The Hono outlier is
+# declarative literals (OpenAPI route metadata, zod enums) killed by no sensible test; Stryker's
+# `ignoreStatic` would lift it to 77.8 but also drops real kills on tested module-level code,
+# so it stays off, by decision. Revisit after the TS stack migration. Raw data:
+# docs/plans/PLAN.md, Phase 51.
 # `mutation-score-baseline` is the per-project ratchet (raise-only, visible in the
 # project's quality.yml), for a team that needs a lower floor while it catches up.
 #
