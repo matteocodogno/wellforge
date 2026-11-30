@@ -4,7 +4,7 @@ import { db } from '@/config/database'
 
 const healthSchema = z.object({
   status: z.enum(['healthy', 'unhealthy']),
-  timestamp: z.string().datetime(),
+  timestamp: z.iso.datetime(),
   services: z.object({
     database: z.enum(['up', 'down']),
   }),
@@ -12,7 +12,7 @@ const healthSchema = z.object({
 {% else %}
 const healthSchema = z.object({
   status: z.literal('healthy'),
-  timestamp: z.string().datetime(),
+  timestamp: z.iso.datetime(),
 })
 {% endif %}
 const healthRoute = createRoute({

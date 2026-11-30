@@ -18,7 +18,7 @@ synced: 2026-11-30
   - touch: `.github/workflows/ci.yml` (`generated-gates`)
   - done when: `generated-gates (hono-react)` runs the dependency audit and a start-up check of the built backend; the comment recording the gap is gone
 
-- [ ] T4: Skills speak zod 4 and pin what the preset pins — refs: US-2, US-3, AC-2.1, AC-2.3, AC-3.1 — deps: T1, T2
+- [x] T4: Skills speak zod 4 and pin what the preset pins — refs: US-2, US-3, AC-2.1, AC-2.3, AC-3.1 — deps: T1, T2
   - touch: `wellforge-plugin/skills/hono-ts-backend/**`, `wellforge-plugin/skills/react-ts-vite/**`, `wellforge-plugin/scripts/check-docs.py`, its test
   - done when: no zod 3 idiom left (grep); `project-setup.md`'s table equals the preset's pins and the staleness note is gone; a check-docs rule fails on a copy with a mismatched pin or the note back
 

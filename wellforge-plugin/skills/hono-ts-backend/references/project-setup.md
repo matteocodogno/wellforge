@@ -75,14 +75,11 @@ pnpm add jose               # JWT utilities
 
 ---
 
-> **Version pins below are from 2025-01 and are a major behind on several packages**
-> (checked against the registry 2026-09-20: zod 3→4, @hono/zod-openapi 0.18→1.x, Biome
-> 1.9→2.x, Vitest 2→5, TypeScript 5→7). They are left as-is deliberately: each is a
-> migration with code changes — zod 4 alone moves `.uuid()` to `z.uuid()` and
-> `error.errors` to `error.issues`, and `@hono/zod-openapi` 1.x requires zod 4 — and this
-> file's examples use the v3 idioms throughout. Bumping the numbers without migrating the
-> examples would ship code that doesn't compile: do it as one coordinated change, verified
-> against a project that builds and tests green.
+> **The pins below are the `hono-react` preset's** (`templates/hono-react/template/…/backend/
+> package.json.jinja`), and `check-docs.py` fails when a package both name differs. zod 4,
+> `@hono/zod-openapi` 1, drizzle 0.45, Biome 2, Vitest 5 and TypeScript 6 since the TS stack
+> migration (spec `20260920-ts-stack-migration`, 2026-11-30). TypeScript stays at 6 until
+> typescript-eslint supports 7. To move a pin, move the preset's and this file together.
 
 ## Package.json Scripts
 
@@ -117,27 +114,28 @@ pnpm add jose               # JWT utilities
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",
-    "@hono/zod-openapi": "^0.18.4",
+    "@hono/zod-openapi": "^1.6.3",
     "@node-rs/bcrypt": "^1.11.0",
-    "drizzle-orm": "^0.37.0",
+    "drizzle-orm": "^0.45.4",
     "effect": "^3.12.5",
-    "hono": "^4.6.15",
+    "hono": "^4.13.23",
     "jose": "^5.9.6",
     "pino": "^9.5.0",
     "pino-pretty": "^13.0.0",
     "postgres": "^3.4.5",
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "^1.9.4",
+    "@biomejs/biome": "^2.6.9",
     "@types/node": "^22.10.5",
-    "@vitest/coverage-v8": "^2.1.8",
-    "drizzle-kit": "^0.28.1",
+    "@vitest/coverage-v8": "^5.1.2",
+    "drizzle-kit": "^0.31.11",
     "testcontainers": "^10.17.0",
     "tsc-alias": "^1.8.10",
     "tsx": "^4.19.2",
-    "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
+    "typescript": "^6.0.3",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=20.0.0",
@@ -177,7 +175,6 @@ pnpm add jose               # JWT utilities
     "sourceMap": true,
     "outDir": "./dist",
     "rootDir": "./src",
-    "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
     }
@@ -202,14 +199,12 @@ pnpm add jose               # JWT utilities
 
 ```json
 {
-  "$schema": "https://biomejs.dev/schemas/1.9.4/schema.json",
-  "organizeImports": {
-    "enabled": true
-  },
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  "assist": { "actions": { "source": { "organizeImports": "on" } } },
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       "suspicious": {
         "noExplicitAny": "error",
         "noExtraNonNullAssertion": "error"
@@ -239,7 +234,7 @@ pnpm add jose               # JWT utilities
     }
   },
   "files": {
-    "ignore": ["node_modules", "dist", "coverage", ".next", ".turbo"]
+    "includes": ["**", "!**/node_modules", "!**/dist", "!**/coverage", "!src/db/migrations"]
   }
 }
 ```
@@ -360,7 +355,7 @@ import { z } from 'zod'
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
-  DATABASE_URL: z.string().url(),
+  DATABASE_URL: z.url(),
   JWT_SECRET: z.string().min(32),
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
 })

@@ -20,7 +20,7 @@ const getUserRoute = createRoute({
   path: '/users/{id}',
   request: {
     params: z.object({
-      id: z.string().uuid(),
+      id: z.uuid(),
     }),
   },
   responses: {
@@ -28,10 +28,10 @@ const getUserRoute = createRoute({
       content: {
         'application/json': {
           schema: z.object({
-            id: z.string().uuid(),
-            email: z.string().email(),
+            id: z.uuid(),
+            email: z.email(),
             name: z.string(),
-            createdAt: z.string().datetime(),
+            createdAt: z.iso.datetime(),
           }),
         },
       },
@@ -81,7 +81,7 @@ const createUserRoute = createRoute({
       content: {
         'application/json': {
           schema: z.object({
-            email: z.string().email(),
+            email: z.email(),
             name: z.string().min(2).max(100),
             password: z.string().min(8),
           }),
@@ -153,14 +153,14 @@ const updateUserRoute = createRoute({
   path: '/users/{id}',
   request: {
     params: z.object({
-      id: z.string().uuid(),
+      id: z.uuid(),
     }),
     body: {
       content: {
         'application/json': {
           schema: z.object({
             name: z.string().min(2).max(100).optional(),
-            email: z.string().email().optional(),
+            email: z.email().optional(),
           }).refine(data => Object.keys(data).length > 0, {
             message: 'At least one field must be provided',
           }),
@@ -216,7 +216,7 @@ const deleteUserRoute = createRoute({
   path: '/users/{id}',
   request: {
     params: z.object({
-      id: z.string().uuid(),
+      id: z.uuid(),
     }),
   },
   responses: {
@@ -679,7 +679,7 @@ const healthRoute = createRoute({
         'application/json': {
           schema: z.object({
             status: z.literal('healthy'),
-            timestamp: z.string().datetime(),
+            timestamp: z.iso.datetime(),
             services: z.object({
               database: z.enum(['up', 'down']),
             }),
@@ -693,7 +693,7 @@ const healthRoute = createRoute({
         'application/json': {
           schema: z.object({
             status: z.literal('unhealthy'),
-            timestamp: z.string().datetime(),
+            timestamp: z.iso.datetime(),
             services: z.object({
               database: z.enum(['up', 'down']),
             }),

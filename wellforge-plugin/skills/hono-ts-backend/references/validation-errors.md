@@ -13,13 +13,13 @@ import { z } from 'zod'
 
 // Simple object schema
 export const UserSchema = z.object({
-  id: z.string().uuid(),
-  email: z.string().email(),
+  id: z.uuid(),
+  email: z.email(),
   name: z.string().min(2).max(100),
   role: z.enum(['user', 'admin']),
   isActive: z.boolean(),
-  createdAt: z.string().datetime(),
-  updatedAt: z.string().datetime(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
 })
 
 // Infer TypeScript type
@@ -63,7 +63,7 @@ export const PasswordSchema = z
   .regex(/[^A-Za-z0-9]/, 'Password must contain at least one special character')
 
 // URL validation
-export const UrlSchema = z.string().url().startsWith('https://')
+export const UrlSchema = z.url({ protocol: /^https$/ })
 
 // Date validation
 export const DateRangeSchema = z
@@ -112,7 +112,7 @@ const CreditCardSchema = z.object({
 
 const PayPalSchema = z.object({
   type: z.literal('paypal'),
-  email: z.string().email(),
+  email: z.email(),
 })
 
 const BankTransferSchema = z.object({
@@ -141,7 +141,7 @@ const validatePayment = (input: unknown): PaymentMethod => {
 export const CreateOrderSchema = z
   .object({
     items: z.array(z.object({
-      productId: z.string().uuid(),
+      productId: z.uuid(),
       quantity: z.number().int().positive(),
     })).min(1),
     shippingMethod: z.enum(['standard', 'express', 'overnight']),
@@ -527,7 +527,7 @@ export const validateWithEffect = <T>(
       if (error instanceof z.ZodError) {
         return new ValidationError({
           message: 'Validation failed',
-          issues: error.errors.map(err => ({
+          issues: error.issues.map(err => ({
             path: err.path.map(String),
             message: err.message,
           })),
@@ -641,7 +641,7 @@ export const SearchSchema = z.object({
 
 // Combined list query schema
 export const createListQuerySchema = <T extends readonly [string, ...string[]]>(sortFields: T) =>
-  PaginationSchema.merge(SortSchema(sortFields)).merge(SearchSchema)
+  PaginationSchema.extend(SortSchema(sortFields).shape).extend(SearchSchema.shape)
 
 // Usage
 export const UserListQuerySchema = createListQuerySchema(['name', 'email', 'createdAt'])

@@ -160,7 +160,7 @@ const route = createRoute({
   path: '/users/{id}',
   request: {
     params: z.object({
-      id: z.string().uuid()
+      id: z.uuid()
     })
   },
   responses: {
@@ -230,7 +230,7 @@ import { z } from 'zod'
 
 // Define schema
 export const CreateUserSchema = z.object({
-  email: z.string().email(),
+  email: z.email(),
   name: z.string().min(2).max(100),
   role: z.enum(['user', 'admin']).default('user')
 })
@@ -568,7 +568,7 @@ import { z } from 'zod'
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().default(3000),
-  DATABASE_URL: z.string().url(),
+  DATABASE_URL: z.url(),
   JWT_SECRET: z.string().min(32),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info')
 })

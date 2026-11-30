@@ -168,7 +168,6 @@ Always use the `@/` alias for imports instead of relative `../../` paths.
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
-    "baseUrl": ".",
     "paths": { "@/*": ["./src/*"] },
     "skipLibCheck": true
   }

@@ -11,7 +11,9 @@ pass), then breaks one thing per case and asserts the rule names it:
     a new pin the rule does not know is a failure, not a silent pass;
   - an adapter README's Status section states no counts (the smoke test measures them);
   - every *.test.* suite is named on a non-comment line of ci.yml;
-  - no workflow file carries a duplicate key (PyYAML keeps the last, GitHub refuses the file).
+  - no workflow file carries a duplicate key (PyYAML keeps the last, GitHub refuses the file);
+  - hono-ts-backend's example package.json pins what the hono-react preset pins, and the
+    "a major behind" note does not come back.
 
 Run: uv run --with pyyaml python wellforge-plugin/scripts/tests/check-docs-drift.test.py
 """
@@ -116,6 +118,15 @@ with tempfile.TemporaryDirectory() as tmp:
              "  # gates/scripts/tests/orphan.test.py is mentioned only here\n  hook-fixtures:\n")
     expect_failure("a suite named only in a comment still fails", base,
                    "gates/scripts/tests/orphan.test.py is never run", comment_only)
+
+    # hono-ts-backend's example pins = the hono-react preset's (TS stack migration, AC-2.3/3.1).
+    setup = "wellforge-plugin/skills/hono-ts-backend/references/project-setup.md"
+    expect_failure("a skill pin that differs from the preset's fails", base,
+                   "pins zod ^3.24.1 but the hono-react preset pins ^4.6.7",
+                   lambda r: edit(r, setup, '"zod": "^4.6.7"', '"zod": "^3.24.1"'))
+    expect_failure("the 'a major behind' note coming back fails", base, "says its pins are a major behind",
+                   lambda r: edit(r, setup, "## Package.json Scripts",
+                                  "> Version pins below are a major behind.\n\n## Package.json Scripts"))
 
     # Duplicate keys in a workflow file.
     expect_failure("a duplicate key in a workflow fails", base, "duplicate key 'name'",

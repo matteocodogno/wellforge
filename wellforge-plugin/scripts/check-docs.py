@@ -627,6 +627,29 @@ else:
         fail.append(f"AGENTS.md's `Latest tags` paragraph does not name cli-v{cli_version} "
                     f"(scripts/wellforge) — the one line that states current versions is stale")
 
+# ── hono-ts-backend's example package.json pins what the hono-react preset pins ──────────
+# (specs/20260920-ts-stack-migration, AC-2.3, AC-3.1). The skill once carried a second list
+# of versions a major behind the preset, with a note apologising for it; agents copied the
+# skill. One source of truth: every package both name has the preset's pin, and the
+# staleness note does not come back.
+_setup = os.path.join(PLUGIN, "skills", "hono-ts-backend", "references", "project-setup.md")
+_preset_pkg = os.path.join(ROOT, "templates", "hono-react", "template", "{{ repo_path }}",
+                           "backend", "package.json.jinja")
+if os.path.exists(_setup) and os.path.exists(_preset_pkg):
+    _setup_txt = open(_setup, encoding="utf-8").read()
+    if re.search(r"a major behind|are from 2025-01", _setup_txt):
+        fail.append("hono-ts-backend/references/project-setup.md says its pins are a major "
+                    "behind — the TS stack migration removed that note; keep the pins current "
+                    "instead")
+    _pins = lambda txt: dict(re.findall(r'^\s*"(@?[a-z0-9][\w./-]*)": "([~^]?\d[^"]*)"', txt, re.M))
+    _skill_pins = _pins(_setup_txt)
+    _preset_pins = _pins(re.sub(r"{%.*?%}", "", open(_preset_pkg, encoding="utf-8").read()))
+    for _name in sorted((set(_skill_pins) & set(_preset_pins)) - {"version", "node", "pnpm"}):
+        if _skill_pins[_name] != _preset_pins[_name]:
+            fail.append(f"hono-ts-backend/references/project-setup.md pins {_name} "
+                        f"{_skill_pins[_name]} but the hono-react preset pins "
+                        f"{_preset_pins[_name]} — move both together")
+
 if fail:
     print("✗ docs drift:")
     for f in fail:
