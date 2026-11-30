@@ -669,6 +669,32 @@ jobs:
               --min-line "$LINES" --min-branch 0 --floor-lines 50
           fi
 
+      # The dependency audit each gate runs (security floor: never ratcheted, never advisory).
+      # spring-kotlin-react's catalog in the B-01 pilot was red on it: Spring Boot 4.0.0
+      # carried 69 known vulnerabilities. hono-react is NOT here yet, and that is a known
+      # gap, not an oversight: its zod 3 finding needs zod 4 (with @hono/zod-openapi 1), the
+      # TS stack migration (specs/20260920-ts-stack-migration). Add it with that change.
+      - name: dependency audit at the gate level (JVM and pulumi presets)
+        if: contains(fromJSON('["spring-kotlin-react","pulumi-gcp-ts"]'), matrix.preset)
+        working-directory: /tmp/gen
+        run: |
+          set -euo pipefail
+          gw="$GITHUB_WORKSPACE/.github/workflows"
+          LEVEL=$(sed -n 's/^  AUDIT_LEVEL: \([a-z]*\).*/\1/p' "$gw/quality-node.yml")
+          case "${{ matrix.preset }}" in
+            spring-kotlin-react) node_dirs="frontend" ;;
+            pulumi-gcp-ts) node_dirs="infra" ;;
+          esac
+          for d in $node_dirs; do
+            (cd "$d" && mise exec -- pnpm audit --prod --audit-level "$LEVEL")
+          done
+          if [ "${{ matrix.preset }}" = spring-kotlin-react ]; then
+            OSV=$(sed -n 's/^  OSV_SCANNER_VERSION: \(v[0-9.]*\).*/\1/p' "$gw/quality-jvm.yml")
+            # As quality-jvm.yml: the runner's Go, which fetches the toolchain osv-scanner needs.
+            go install "github.com/google/osv-scanner/v2/cmd/osv-scanner@${OSV}"
+            (cd backend && "$(go env GOPATH)/bin/osv-scanner" scan source -r .)
+          fi
+
   # Mutation-gate self-test: run the gate's OWN script (wellforge-plugin/scripts/run-mutation.sh) on a
   # fresh hono-react scaffold, both packages, full and diff mode, the way
   # quality-mutation.yml runs it. What can rot here is invisible from this repo's tests:
