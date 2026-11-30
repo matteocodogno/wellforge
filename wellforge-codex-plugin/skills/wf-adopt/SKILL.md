@@ -89,7 +89,7 @@ experimental repo → `spike`; validating an MVP → `mvp`; a long-lived product
 
 ## Stage 2 — AI-readiness + spec workflow
 
-**Add-layers mode: skip steps 1–3 (the core already exists) and go to step 4 to record the
+**Add-layers mode: skip steps 1–3 (the core already exists), add step 4 if the line is missing, and go to step 5 to record the
 new layers.** Only run steps 1–3 on a first-time adoption.
 
 1. `AGENTS.md` (canonical context file, cross-tool standard): generate from the survey —
@@ -110,7 +110,9 @@ new layers.** Only run steps 1–3 on a first-time adoption.
    `extraKnownMarketplaces.wellforge` + `enabledPlugins["wellforge@wellforge"]`, so the
    adopted repo states its dependency the same way a generated one does. Merge those two
    keys in; leave any marketplace or plugin the project already declares untouched.
-4. `.forge/adoption.json` — `{ "adopted": "<date>", "plugin": { "version": "<version>", "set_by": "adopt", "at": "<date>", "marketplace": "<wellforge@wellforge | local>" }, "rigor": "<tier>", "layers": [...] }`.
+4. `.gitignore` — add `.forge/runs/.events.jsonl`, the transient event spool the hooks write
+   (scaffolds ignore it; without the line it shows up untracked after the first agent run).
+5. `.forge/adoption.json` — `{ "adopted": "<date>", "plugin": { "version": "<version>", "set_by": "adopt", "at": "<date>", "marketplace": "<wellforge@wellforge | local>" }, "rigor": "<tier>", "layers": [...] }`.
    Records that this is an ADOPTED project: `$wf-upgrade` stays unavailable
    (no template ancestry) and fleet tooling can distinguish adopted from scaffolded.
    - **`rigor`** — the project's default tier (from the Stage 1 interview; `production` if not
@@ -203,7 +205,14 @@ new layers.** Only run steps 1–3 on a first-time adoption.
 4. **Prove it locally**: the gate's own steps for the stack (lint, types, tests +
    coverage-at-baseline — for Rust, Python and Go the checks listed in step 1) must pass
    before you commit the workflow. A gate that is born red is a calibration failure — remeasure.
-5. **Git policy** — wire `commit-lint.yml` and `linear-history.yml` (same `gates-v*` pin) into
+5. **Mutation testing** — wire `quality-mutation.yml` (same pin, gates-v16+) next to the
+   stack's quality gate, with the same `working-directory` and the project's `rigor`, as every
+   generated project has it: at `production` it judges the lines a change added or modified,
+   so a legacy codebase is not judged on its past. A project that needs a lower floor while
+   its tests catch up passes `mutation-score-baseline` (raise-only). The B-01 pilot's adopted
+   project shipped without it, and its first production feature had no mutation score to
+   close on.
+6. **Git policy** — wire `commit-lint.yml` and `linear-history.yml` (same `gates-v*` pin) into
    the same `quality.yml`, and tell the team to run `git config merge.ff only && git config
    pull.rebase true` per clone. Both gates only inspect the **PR range**, so an existing
    history full of merge commits stays untouched — the policy binds from adoption forward.
