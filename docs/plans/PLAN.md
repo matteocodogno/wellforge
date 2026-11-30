@@ -236,10 +236,13 @@ three times over.** Running the outstanding pilot item instead of reasoning abou
   `spring-modulith-starter-jdbc`, which is what backs the event publication registry;
   the application's own data access is still jOOQ. See `docs/TEMPLATE-MIGRATIONS.md`
   → v0.10.2 for the `EVENT_PUBLICATION` schema initialisation this then exposed.
-- ☐ Use WellForge end-to-end on the next real project start; time-box and measure
-  (setup time, gate violations caught, friction notes).
-- ☐ Fix the top friction points; cut `v1.0.0` of plugin + templates + gates.
-- ☐ Onboarding doc for the team (install marketplace, one happy-path walkthrough).
+- ☑ Use WellForge end-to-end — done as the B-01 pilot (Phase 51): six generated projects and
+  one adopted, in one repository, every one green in GitHub Actions; one feature per rigor
+  tier run end to end and measured.
+- ☑ Fix the top friction points (Phase 50, 51) and cut **template `v1.0.0`** (2026-11-30). The
+  plugin was already past 1.0 (2.x) and the gates use `gates-vN`, so 1.0 is the template
+  series: its contract is now a versioning promise (VERSIONING.md).
+- ☑ Onboarding doc for the team: [`docs/ONBOARDING.md`](../ONBOARDING.md).
 - ☐ Ownership: PRs to `templates/` and `gates/` require review; changelog per release.
   WF-001 measured where it stands: no required review, `enforce_admins` off, and the required
   checks name only three of the six scaffolds and none of `generated-gates` or the mutation
@@ -980,7 +983,8 @@ the toolchain is cached. Logs: `audit-logs/B-01/` in the workspace.
   defects in the examples (a zod 3 idiom the grep missed, two @hono/zod-openapi 1 typing
   errors, a drizzle `count` shadowed before declaration, a non-column tsvector, a wrong
   Effect sort and a resolver built on APIs that do not exist).
-- ☐ v1.0.0 and the onboarding guide.
+- ☑ v1.0.0 (template series) and the onboarding guide (`docs/ONBOARDING.md`). `skill-examples`
+  is a required check on `main` (27 in all).
 
 ## Phase 50 — A project in a subdirectory of its repository (added 2026-11-30)
 

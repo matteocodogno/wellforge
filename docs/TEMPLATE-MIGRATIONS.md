@@ -23,6 +23,15 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v1.0.0 — the template contract is stable
+
+**Action: none.** v1.0.0 renders exactly what v0.19.0 renders. The number is a promise
+(see [VERSIONING](VERSIONING.md)): the question set, the layout, the manifest and the
+answers file are stable, and a change that would break an existing project's update now
+needs a major version with `_migrations`. It was cut after the B-01 pilot: every preset
+generated into one repository plus an adopted project, every one green on its own gates in
+GitHub Actions, and the defects that pilot found fixed (v0.18.1, v0.18.2, v0.19.0).
+
 ## v0.19.0 — hono-react on zod 4, @hono/zod-openapi 1, drizzle 0.45, Biome 2, Vitest 5, TypeScript 6
 
 **Action: hono-react projects, take the update and migrate your own code. Other presets:

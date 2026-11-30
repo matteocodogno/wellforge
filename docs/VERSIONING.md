@@ -423,6 +423,11 @@ main ──●───────────────●──────
 ```
 
 - **Template**, semver: patch = cosmetic, minor = additive, major = needs `_migrations`.
+  **Since v1.0.0 (2026-11-30) this is a promise, not a habit:** the question set, the
+  layout (`{{ repo_path }}/`, root CI per project), the manifest and the answers file are
+  stable. A change that would make an existing project's `copier update` fail, or leave it
+  wrong without a human step, is a major with `_migrations`. Under 0.x, minors broke things
+  and said so in the migration notes; from 1.0 they may not.
   Bump the `template_version` default in the release commit; the manifest reads it.
   A change to what a **root-level** project renders is never silent: CI's
   `root-render-unchanged` job diffs every preset against the last `vX.Y.Z` tag and fails on

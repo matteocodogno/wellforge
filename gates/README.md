@@ -254,7 +254,7 @@ whose failure must block a merge:
 | `scaffold` | every preset still produces a contract-complete project |
 | **`generated-gates`** | **every preset's OWN lint / typecheck / test / build pass in the generated project** |
 | `worktree-isolation` | two worktrees of a scaffold derive different databases and cannot reach each other's |
-| `root-render-unchanged`, `subdir-render`, `subdir-release`, `subdir-isolation` | a root-level render is unchanged since the last template tag unless a commit declares otherwise; several projects in one repository get their own CI paths, check names, release tags, databases and update (template v0.18.0) |
+| `root-render-unchanged`, `subdir-render`, `subdir-release`, `subdir-isolation`, `skill-examples` | a root-level render is unchanged since the last template tag unless a commit declares otherwise; several projects in one repository get their own CI paths, check names, release tags, databases and update (template v0.18.0); every TypeScript example in the Node skills compiles against the preset pins |
 | `services-selftest` | the generated compose file's healthcheck does not lie |
 | `hook-fixtures`, `terse-mode-fixtures`, `adapter-smoke`, `cli` | the plugin's hooks, the terse fixtures, both adapters, and the CLI |
 
