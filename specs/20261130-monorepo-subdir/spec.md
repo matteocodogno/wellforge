@@ -1,7 +1,8 @@
 ---
 id: 20261130
 slug: monorepo-subdir
-status: draft
+status: approved
+approved: 2026-11-30
 rigor: production
 created: 2026-11-30
 ---
@@ -49,7 +50,11 @@ project is gated exactly as a root-level one is.
   generation.
 - AC-1.4: Given a project generated at the repository root with the same answers as today,
   then the rendered files are identical to today's render, byte for byte (no change for
-  existing and new root-level projects).
+  existing and new root-level projects) — except the two answer records,
+  `.copier-answers.yml` and `.forge/manifest.json`, which also record the new answer
+  (`repo_path: .`) and the template version. *(Amended at planning, 2026-11-30: copier records
+  every answer, and the template contract requires the manifest to, so the strict reading
+  could not hold.)*
 - AC-1.5: Given the tier-independent gates (linear history, commit messages, security floor),
   when several projects share a repository, then each still runs on every push to the
   repository, at least once — none is lost because no project's paths matched.
