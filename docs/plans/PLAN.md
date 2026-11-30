@@ -983,6 +983,19 @@ the toolchain is cached. Logs: `audit-logs/B-01/` in the workspace.
   defects in the examples (a zod 3 idiom the grep missed, two @hono/zod-openapi 1 typing
   errors, a drizzle `count` shadowed before declaration, a non-column tsvector, a wrong
   Effect sort and a resolver built on APIs that do not exist).
+- ☑ **The open points after v1.0.0, closed (2026-12-01):**
+  - the OTel sink on Python 3.14 (Phase 50);
+  - the security floor retries its scanner download, and every mise-action step pins mise
+    2026.11.14 (jdx/mise#16285, #16287 made CI fail on a random scaffold per run, the
+    v1.0.0 release commit included);
+  - the React frontends are on ESLint 10, with the two classic react-hooks rules so nothing
+    new fires;
+  - the low findings of the security reviews are applied: the `repo_path` character set, a
+    path-only request log, and two skill examples that leaked internal error text.
+
+  Both features got their QE, security review and eval, and were closed through
+  `/wellforge:done`. TypeScript 7 stays blocked upstream: no typescript-eslint release, the
+  canary included, accepts it (peer `<6.1.0`). Move when one does.
 - ☑ v1.0.0 (template series) and the onboarding guide (`docs/ONBOARDING.md`). `skill-examples`
   is a required check on `main` (27 in all).
 
@@ -1022,10 +1035,11 @@ pilot to fix that first. Template v0.18.0, gates-v20, plugin 2.74.0.
   CI jobs (`root-render-unchanged`, `subdir-render`, `subdir-release`, `subdir-isolation`)
   are required on `main` (26 required checks).
 - ☐ Live proof on GitHub (AC-1.1): the B-01 pilot repository `wellforge-pilots`.
-- ☐ Found while releasing, not caused by it: `session-start.test.sh`'s two OTel-sink cases
-  fail under Homebrew Python 3.14 (they pass under the pinned 3.13, and fail identically at
-  `plugin-v2.73.0`). The pre-push hook runs with whatever `python3` is on PATH, so a release
-  from a shell without the project venv is refused. Needs a look at `otel-sink.py` on 3.14.
+- ☑ Found while releasing: `session-start.test.sh`'s OTel-sink cases failed under Homebrew
+  Python 3.14. Root cause (2026-12-01): `HTTPServer.server_bind` does a reverse DNS lookup of
+  127.0.0.1, which stalled there, so the sink never bound its port — every session on such a
+  machine silently lost its measured cost. The sink binds without the lookup now (plugin
+  2.77.0), with a test that makes DNS raise.
 
 ## Phase 49 — WF-001: audit, baseline and the three small fixes (added 2026-11-30)
 

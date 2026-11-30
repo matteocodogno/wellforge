@@ -23,6 +23,30 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v1.1.0 — React frontends on ESLint 10; new projects pin `gates-v22`
+
+**Action: none required.** `hono-react` and `spring-kotlin-react` frontends move to ESLint
+10 (ESLint 9 is deprecated upstream) with @eslint/js 10, typescript-eslint 8.74,
+eslint-plugin-react-hooks 7 and eslint-plugin-react-refresh 0.5. Lint behaves as before.
+react-hooks 7's `recommended` now also enables the React Compiler rules; the config names
+the two rules it used to (`rules-of-hooks`, `exhaustive-deps`), so nothing new fires. To opt
+in, spread `...reactHooks.configs.recommended.rules` instead. After the update, run
+`pnpm install` in `frontend/` and commit the lockfile. spring-kotlin-react's ESLint also
+ignores `coverage/` now: lint failed after a local coverage run. The `gates_ref` default
+moves to `gates-v22`, whose security floor retries its scanner download (a transient from
+GitHub no longer turns the secret scan red), and whose gates pin mise to 2026.11.14:
+2026.11.15 and .16 fail a random tool's install verification on GitHub Actions
+(jdx/mise#16285, #16287), so a project's CI could go red with nothing wrong in it.
+
+Also, from the security review of the monorepo and TS-migration features:
+- hono-react's request logger logs the path, not the full URL, because query strings can
+  carry tokens.
+- `repo_path` accepts only `[a-z0-9._-/]`.
+- The Vite and Vitest configs use `import.meta.dirname`, which silences Vite 8's warning on
+  every run.
+
+None of these needs action.
+
 ## v1.0.0 — the template contract is stable
 
 **Action: none.** v1.0.0 renders exactly what v0.19.0 renders. The number is a promise
