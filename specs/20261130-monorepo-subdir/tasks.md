@@ -22,7 +22,7 @@ synced: 2026-11-30
   - touch: `templates/*/template/{% if ci == 'github' %}.github{% endif %}/workflows/*`
   - done when: every `working-directory`/path input in a subdirectory render exists under the project; gate jobs need `changes`, the three floor jobs do not; the root render's workflow text is unchanged
 
-- [ ] T4: Test the `changes` job's decision on synthetic diffs — refs: AC-1.2, AC-1.5 — deps: T3
+- [x] T4: Test the `changes` job's decision on synthetic diffs — refs: AC-1.2, AC-1.5 — deps: T3
   - touch: `scripts/tests/subdir-changes.test.py`, `.github/workflows/ci.yml`
   - done when: only-other-project → false; own file → true; own workflow file → true; new branch / unknown base → true; the script tested is extracted from a render, not restated
 

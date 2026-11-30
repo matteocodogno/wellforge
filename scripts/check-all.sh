@@ -144,7 +144,14 @@ if [ ${#py_tests[@]} -eq 0 ]; then
   skip "python suites" "none found — did the layout move?"
   FAILED=$((FAILED + 1))
 elif python3 -c "import yaml" >/dev/null 2>&1 || have uv; then
-  for t in "${py_tests[@]}"; do run "$(basename "$t")" pyrun "$t"; done
+  for t in "${py_tests[@]}"; do
+    # subdir-changes renders the template, so it needs copier; without it that is a missing
+    # prerequisite, reported as a skip like every other one.
+    if [ "$(basename "$t")" = subdir-changes.test.py ] && ! have copier && ! have uvx; then
+      skip "$(basename "$t")" "needs copier (or uvx)"; continue
+    fi
+    run "$(basename "$t")" pyrun "$t"
+  done
 else
   skip "python suites (${#py_tests[@]})" "no python3+pyyaml and no uv"
 fi

@@ -1141,6 +1141,10 @@ jobs:
       # adapter READMEs, every suite in this file, no duplicate workflow keys), each seen to
       # fail on a copy of the repository with exactly that drift introduced.
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/check-docs-drift.test.py
+      # The changes job a subdirectory project's workflow starts with (specs/20261130-monorepo-
+      # subdir): extracted from a real render and run on real git histories — a wrong answer
+      # either skips a project's gates on a change that needed them, or runs them for nothing.
+      - run: uv run --with pyyaml --with copier python scripts/tests/subdir-changes.test.py
 
   # Adapter outputs. Both generators print a healthy summary whether or not what they wrote
   # is usable — they count files, and every failure in this class is invisible in a count:
