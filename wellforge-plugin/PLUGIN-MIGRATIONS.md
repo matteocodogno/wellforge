@@ -32,6 +32,23 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.75.0 — rigor budgets calibrated, and what the first measured features found
+
+- **Projects: nothing required. Two optional actions for adopted projects.** If
+  `.github/workflows/quality*.yml` has no `quality-mutation.yml` job, re-run `/wellforge:adopt`
+  (or add the job as a generated project has it). Then add `.forge/runs/.events.jsonl` to
+  `.gitignore`.
+- **Budgets** (`config/rigor-budgets.yml`, advisory): calibrated from one measured feature
+  per tier (OTel basis). Ceilings per feature / per run: spike $2 / $1.50, mvp $10 / $4,
+  production $20 / $10, up from $1 / $0.50, $4 / $1.50 and $12 / $4. A feature that
+  `/wellforge:triage` flagged as over budget under the old values may now read within.
+- **Fixed:**
+  - Closing a feature after ticking its last task no longer reads as drift.
+  - QE finds the project's CI at the repository root, including `quality-<slug>.yml` in a
+    monorepo, and reads a CI run as evidence for the scans it cannot run locally.
+  - A spike and every orchestrate invocation record a run window, so measured cost reaches
+    the run, the spec and plan phases included.
+
 ## 2.74.1 — what the pilot found in new, adopt and upgrade
 
 - **Projects: nothing to do.** `/wellforge:new` now commits the lockfiles its first install
