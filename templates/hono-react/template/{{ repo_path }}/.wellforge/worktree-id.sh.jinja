@@ -12,10 +12,23 @@
 #
 # The primary tree keeps the plain name and base port on purpose: upgrading an existing
 # project must not orphan the dev database someone already has data in.
+{%- if repo_path != '.' %}
+#
+# This project lives in a SUBDIRECTORY of its repository ({{ repo_path }}), possibly one of
+# several. Its path inside the repository joins the identity: two projects of one checkout must
+# not share a port either, so here the primary tree's port is derived too (base + hash mod
+# 1000), while the database name stays the plain slug (slugs already differ per project).
+# The path is read at run time (`git rev-parse --show-prefix`), not templated in, so it stays
+# right if the project is moved.
+{%- endif %}
 set -eu
 
 top=$(git rev-parse --show-toplevel 2>/dev/null) || top=""
 base_port=${WF_DB_BASE_PORT:-5432}
+{%- if repo_path != '.' %}
+project_dir=$(cd "$(dirname "$0")/.." && pwd)
+prefix=$(git -C "$project_dir" rev-parse --show-prefix 2>/dev/null) || prefix=""
+{%- endif %}
 
 if [ -z "$top" ]; then
   # Not a git tree (a tarball, a Docker build context). No worktrees exist here, so there
@@ -28,20 +41,37 @@ if [ -z "$top" ]; then
 fi
 
 # A linked worktree is the only case where .git-dir and .git-common-dir diverge.
+{%- if repo_path != '.' %}
+# Asked from the checkout's top: from a subdirectory git prints --git-dir absolute and
+# --git-common-dir relative, and the primary tree would read as a linked worktree.
+if [ "$(git -C "$top" rev-parse --git-dir)" != "$(git -C "$top" rev-parse --git-common-dir)" ]; then
+{%- else %}
 if [ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ]; then
+{%- endif %}
   linked=yes
 else
   linked=no
 fi
+{%- if repo_path != '.' %}
 
-hash=$(printf %s "$top" | { command -v sha256sum >/dev/null 2>&1 && sha256sum || shasum -a 256; } | cut -c1-8)
+# The checkout path plus the project's place in the repository: two projects of one checkout
+# hash apart.
+hash=$(printf %s "$top/$prefix" |
+{%- else %}
+
+hash=$(printf %s "$top" |
+{%- endif %} { command -v sha256sum >/dev/null 2>&1 && sha256sum || shasum -a 256; } | cut -c1-8)
 
 case "${1:-id}" in
   linked) printf '%s' "$linked" ;;
   suffix) [ "$linked" = yes ] && printf '_wt%s' "$hash" || printf '' ;;
   id)     [ "$linked" = yes ] && printf 'wt%s' "$hash" || printf 'main' ;;
   port)
+{%- if repo_path != '.' %}
+    # The primary tree keeps the base port only for a project at the repository root.
+{%- else %}
     if [ "$linked" = no ]; then printf '%s' "$base_port"; exit 0; fi
+{%- endif %}
     # Hex -> decimal in awk: `$((16#..))` is not POSIX and dash rejects it.
     off=$(awk -v h="$hash" 'BEGIN{n=0;for(i=1;i<=length(h);i++){n=(n*16+index("0123456789abcdef",substr(h,i,1))-1)%1000}print n}')
     printf '%s' "$((base_port + off))" ;;

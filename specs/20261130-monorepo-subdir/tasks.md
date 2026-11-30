@@ -30,8 +30,8 @@ synced: 2026-11-30
   - touch: `templates/*/template/{{ repo_path }}/.release-it.json*`, `scripts/tests/subdir-release.test.sh`, `.github/workflows/ci.yml`
   - done when: in a temp repo with two subdirectory projects, release-it `--dry-run` in each proposes `<slug>-v<next>` from its own last tag and a changelog with only its own commits; a root render keeps `v${version}`
 
-- [ ] T6: Worktree identity includes the project's path in the repository — refs: US-3, AC-3.1, AC-3.2, AC-3.3, AC-3.4 — deps: T2
-  - touch: `templates/*/template/{{ repo_path }}/.wellforge/worktree-id.sh`, `.github/workflows/ci.yml` (`worktree-isolation`)
+- [x] T6: Worktree identity includes the project's path in the repository — refs: US-3, AC-3.1, AC-3.2, AC-3.3, AC-3.4 — deps: T2
+  - touch: `templates/*/template/{{ repo_path }}/.wellforge/worktree-id.sh.jinja`, `.github/workflows/ci.yml` (`subdir-isolation`), `scripts/tests/subdir-isolation.test.sh`, `scripts/check-all.sh`
   - done when: two database projects in one primary tree and in one linked worktree resolve pairwise-distinct names, ports and compose projects; a root project resolves today's values; `db:guard` of one refuses the other's database
 
 - [ ] T7: Drift check per feature, with paths resolved from the repository root — refs: US-4, AC-4.2 — deps: none

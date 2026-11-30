@@ -931,6 +931,23 @@ jobs:
           install: false
       - run: scripts/tests/subdir-release.test.sh
 
+  # Per-worktree database isolation with two projects in ONE repository (specs/20261130-
+  # monorepo-subdir, US-3): python-django at services/a and go-service at services/b, in the
+  # primary tree and in a linked worktree — four places, pairwise-different database names,
+  # ports and compose projects; one project's db:guard refuses the other's database; a
+  # root-level project still resolves the plain values. The per-preset job above covers the
+  # root case for every preset; this one the path component of the identity.
+  subdir-isolation:
+    name: per-worktree database isolation, two projects in one repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+      - run: scripts/tests/subdir-isolation.test.sh
+
   # The same proof for Go: gremlins on a go-service scaffold, through the gate's own script —
   # a full run that scores the scaffold and leaves the tree clean, a diff that mutates only
   # the new function, and a test-only change that mutates nothing.
@@ -1541,6 +1558,7 @@ jobs:
       - mutation-selftest-python
       - mutation-selftest-go
       - subdir-release
+      - subdir-isolation
       - mutation-selftest-rust
       - plugin-evals
       - rendered-gates

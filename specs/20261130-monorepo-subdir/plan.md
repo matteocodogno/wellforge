@@ -58,12 +58,16 @@ Components touched:
    prefix (AC-2.2). Root case unchanged (`v${version}`, AC-2.3).
 5. **`.wellforge/worktree-id.sh`** (five presets with a database) — the identity becomes the
    checkout path **plus** the project's path inside it, read at run time with
-   `git rev-parse --show-prefix` from the project directory (no template answer needed, and
-   it stays right if a project is moved). Empty prefix → exactly today's computation
-   (AC-3.3). Non-empty prefix → the primary tree also gets a derived port
-   (`base + hash(prefix) mod 1000`) and suffix, so two projects in one primary tree differ
-   (AC-3.1); linked worktrees hash path + prefix (AC-3.2). `db-guard.sh` is unchanged — it
-   already compares against `WF_DB_NAME` (AC-3.4).
+   `git rev-parse --show-prefix` from the project directory (it stays right if a project is
+   moved). The file becomes `worktree-id.sh.jinja` and the subdirectory logic renders only
+   when `repo_path != '.'`, so a root project's script stays byte-identical (AC-1.4, AC-3.3).
+   In a subdirectory project the primary tree also gets a derived port
+   (`base + hash(path + prefix) mod 1000`); its database name and compose project stay the
+   plain slug, which already differs per project (AC-3.1); linked worktrees add a suffix from
+   the same hash (AC-3.2). The linked-worktree test runs `git rev-parse` from the checkout's
+   top: from a subdirectory git prints `--git-dir` absolute and `--git-common-dir` relative,
+   and the primary tree read as linked (found in T6, amended 2026-11-30). `db-guard.sh` is
+   unchanged — it already compares against `WF_DB_NAME` (AC-3.4).
 6. **Plugin — `stop-verify.sh`** (AC-4.2, and a bug it uncovered):
    - drift is matched **per feature**: a changed `spec.md`/`plan.md` is satisfied only by a
      change to `tasks.md` in the same feature directory. Today any `tasks.md` anywhere

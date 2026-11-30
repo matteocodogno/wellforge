@@ -199,8 +199,10 @@ fi
 # Per-project releases in a monorepo: renders the template and runs release-it through mise.
 if have mise && { have copier || have uvx; }; then
   run "subdir-release.test.sh" bash scripts/tests/subdir-release.test.sh
+  run "subdir-isolation.test.sh" bash scripts/tests/subdir-isolation.test.sh
 else
   skip "subdir-release.test.sh" "needs mise and copier (or uvx)"
+  skip "subdir-isolation.test.sh" "needs mise and copier (or uvx)"
 fi
 # A plugin release regenerates the Codex package, which needs pyyaml (python3 or uv).
 if python3 -c "import yaml" >/dev/null 2>&1 || have uv; then
