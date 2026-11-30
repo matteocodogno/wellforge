@@ -10,7 +10,7 @@ synced: 2026-11-30
   - touch: `templates/hono-react/template/{{ repo_path }}/backend/*` (package.json.jinja, tsconfig.json, biome.json, sources and tests for the import order)
   - done when: a fresh render (db=postgres and db=none) passes install, lint (Biome 2, no deprecation output), typecheck, build, unit tests with coverage ≥ 80/70, `pnpm audit --prod --audit-level high`, the integration lane and `drizzle-kit generate`; `node dist/index.js` answers /health and /openapi.json
 
-- [ ] T2: Frontend on the target stack — refs: US-0, US-1, AC-0.1, AC-1.1, AC-1.4 — deps: none
+- [x] T2: Frontend on the target stack — refs: US-0, US-1, AC-0.1, AC-1.1, AC-1.4 — deps: none
   - touch: `templates/hono-react/template/{{ repo_path }}/frontend/*` (package.json.jinja, tsconfig.app.json, eslint.config.js, vitest.config.ts)
   - done when: a fresh render passes install, lint (also after a coverage run), typecheck, build, tests with coverage ≥ 80/70 and the audit
 
