@@ -23,9 +23,12 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
-## v0.18.0 — a project can live in a subdirectory of its repository (`repo_path`)
+## v0.18.0 — a project can live in a subdirectory of its repository (`repo_path`); new projects pin `gates-v20`
 
-**Action: none for existing projects.** A new question, **`repo_path`** (default `.`), puts
+**Action: none for existing projects.** The `gates_ref` default moves from `gates-v19` to
+`gates-v20` (new scaffolds only; existing projects move with `/wellforge:upgrade`). `gates-v20`
+runs mise from the gate's `working-directory`, so a multi-service preset's `backend/` or
+`frontend/` gate also reads that service's own `mise.toml`. Nothing else changed. A new question, **`repo_path`** (default `.`), puts
 the project at the repository root (as before) or in a subdirectory, one of several
 projects in one repository. A root-level render is byte-identical to v0.17.0: CI renders
 every preset and the answer variants from both versions and diffs them. The update re-renders
