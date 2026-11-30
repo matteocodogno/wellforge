@@ -110,6 +110,8 @@ jobs:
         uses: jdx/mise-action@v4
         with:
           install: false
+          # The project's directory, not the repository root (repo_path subdirectories).
+          working_directory: ${{ inputs.working-directory }}
 
       - name: Install toolchain (maven plugin + tools)
         run: |

@@ -343,6 +343,11 @@ ignore gates. Both workflows accept an optional `coverage-lines-baseline` (node 
   same project tasks locally for fast feedback; the QE agent runs the full gate set.
 - Threshold changes happen only via PR to this directory — review is the single
   discretion point.
+- **Every gate works from its `working-directory`, toolchain included** (since `gates-v20`):
+  the mise-action step receives the same directory, so a project generated into a
+  subdirectory of its repository (`repo_path`) gets the tools its own `mise.toml` pins, not
+  the repository root's. Before v20 mise read only the root's config; a root-level project
+  sees no difference beyond its service directories' configs being read too.
 - Consumers pin `@gates-v*` tags; bumping is a one-line PR per project. That series is
   **separate from the template's `vX.Y.Z` tags on purpose** — a threshold change must reach
   projects without re-templating them, and `gates-v*` is deliberately not PEP440-parseable

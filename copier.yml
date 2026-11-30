@@ -104,14 +104,17 @@ gates_ref:
   help: Tag pinning the gate workflows in generated CI
   default: gates-v19
   # rust-axum calls quality-rust.yml (from gates-v17), python-django quality-python.yml (from
-  # gates-v18), go-service quality-go.yml (from gates-v19). An older pin would render a CI
+  # gates-v18), go-service quality-go.yml (from gates-v19); a project in a subdirectory
+  # (repo_path) needs gates that install the toolchain from its directory (gates-v20). An
+  # older pin would render a CI
   # that calls a workflow its tag does not contain, and fail on every push — refuse it at
   # generation instead. Only a gates-vN tag can be checked; any other ref (a branch, a SHA)
   # is the caller's explicit choice and passes.
   validator: >-
-    {% set need = {'rust-axum': 17, 'python-django': 18, 'go-service': 19}.get(preset, 0) %}{% if need
+    {% set need = {'rust-axum': 17, 'python-django': 18, 'go-service': 19}.get(preset, 0) %}{% if
+    repo_path != '.' and need < 20 %}{% set need = 20 %}{% endif %}{% if need
     and gates_ref.startswith('gates-v') and gates_ref[7:].isdigit() and gates_ref[7:] | int < need
-    %}{{ preset }} needs gates-v{{ need }} or later; got {{ gates_ref }}{% endif %}
+    %}{{ preset }}{% if repo_path != '.' %} in a subdirectory ({{ repo_path }}){% endif %} needs gates-v{{ need }} or later; got {{ gates_ref }}{% endif %}
 
 heartbeat:
   type: bool

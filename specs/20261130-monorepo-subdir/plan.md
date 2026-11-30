@@ -83,7 +83,17 @@ Components touched:
    <repo_path>/.copier-answers.yml` with the repository root as destination;
    **`/wellforge:upgrade`** runs `copier update --answers-file <repo_path>/.copier-answers.yml`
    from the repository root when the manifest's `repo_path` is not `.`.
-9. **Known limitation, documented, not built:** Claude Code reads `.worktreeinclude` at the
+9. **Gates — the toolchain from the project's directory (`gates-v20`).** *(Added during
+   implementation, 2026-11-30 — the plan said no gate change was needed; that was wrong.)*
+   Every gate installs its toolchain with `jdx/mise-action` and no `working_directory`, so it
+   reads the repository root's `mise.toml`. A subdirectory project's root has none: the gate
+   would run without its `pnpm`/`cargo`/`go`. Each gate passes its own `working-directory`
+   input to mise-action (`working_directory:`); mise then reads that directory's config and
+   its parents' — for a root-level project the same tools as before plus, for
+   `backend`/`frontend`, that service's own config. Released as `gates-v20`; `copier.yml`
+   refuses `repo_path != "."` with an older `gates_ref`, as it refuses `go-service` before
+   v19.
+10. **Known limitation, documented, not built:** Claude Code reads `.worktreeinclude` at the
    repository root, so a subdirectory project's env carry-in list would have to be merged
    into a root file shared by every project. The rendered `.worktreeinclude` stays in the
    project; the docs say to copy its lines to the root one. (Not an AC.)
@@ -143,6 +153,10 @@ subdirectory render too.
 - **Hash collisions** for the primary-tree port of subdirectory projects (1 in 1,000 per
   pair). Accepted, documented: `WF_DB_BASE_PORT` in `.mise.local.toml` resolves one.
 - **`changes` job semantics** on force-pushes and tag pushes: unknown base → run everything.
+- **Root-level projects after `gates-v20`**: mise-action now also reads `backend/`,
+  `frontend/`, `infra/` configs. Those pin the same tools as the root (the presets' rule), so
+  no new tool is expected; proven by the existing `generated-gates` and mutation self-test jobs
+  running against the new gates on every push.
 
 ## Security
 

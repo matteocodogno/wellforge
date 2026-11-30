@@ -120,6 +120,10 @@ jobs:
 
       - name: Install toolchain (mise)
         uses: jdx/mise-action@v4
+        # The project's directory, not the repository root: a project generated into a
+        # subdirectory (repo_path) has its mise.toml there, and the root may have none.
+        with:
+          working_directory: ${{ inputs.working-directory }}
 
       - name: Which stack
         id: stack
