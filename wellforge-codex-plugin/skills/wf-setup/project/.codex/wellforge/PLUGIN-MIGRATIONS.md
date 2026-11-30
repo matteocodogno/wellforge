@@ -32,6 +32,15 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.76.0 — the Node skills speak zod 4 and their examples compile
+
+- **Projects: nothing to do.** `hono-ts-backend` and `react-ts-vite` teach the stack the
+  hono-react preset pins since template v0.19.0: zod 4 idioms, `@hono/zod-openapi` 1 typed
+  responses and the component registry, Biome 2, TypeScript 6. Every example that stands
+  alone type-checks against those pins (the repository's CI checks it on every push). An
+  agent writing code from the skills in a project still on the old pins will produce zod 4
+  code there: take template v0.19.0 first.
+
 ## 2.75.0 — rigor budgets calibrated, and what the first measured features found
 
 - **Projects: nothing required. Two optional actions for adopted projects.** If

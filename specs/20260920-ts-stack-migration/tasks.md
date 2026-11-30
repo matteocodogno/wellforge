@@ -26,7 +26,7 @@ synced: 2026-11-30
   - touch: `scripts/check-skill-examples.py`, `scripts/tests/*`, `scripts/check-all.sh`, `.github/workflows/ci.yml`, the two skills (fragment fences)
   - done when: the script type-checks every non-fragment ts/tsx block against the preset's dependencies, prints the fragment count, passes, and fails on a planted broken block
 
-- [ ] T6: Docs and migration note — refs: US-3, Constraints — deps: T1–T5
+- [x] T6: Docs and migration note — refs: US-3, Constraints — deps: T1–T5
   - touch: `docs/TEMPLATE-MIGRATIONS.md` (v0.19.0), `docs/FEATURES.md`, `README.md`, `site/index.html`, `docs/plans/PLAN.md`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`
   - done when: the migration note says what a project's own zod 3 / zod-openapi 0.x code must change; docs name the new versions; `check-docs.py` passes
 

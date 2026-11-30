@@ -972,25 +972,14 @@ the toolchain is cached. Logs: `audit-logs/B-01/` in the workspace.
   42.6/**50.6**. The Hono outlier is declarative literals (OpenAPI route metadata, zod enums,
   pino options); `ignoreStatic` lifts it to 77.8 but also discards real kills on tested
   module-level code (catalog's query-client defaults) — left off. Runtime: 4–64 s full.
-- ☐ **hono-react's dependency audit** (drizzle-orm SQL injection, zod 3 memory exhaustion):
-  the TS stack migration, spec `20260920-ts-stack-migration` — approved 2026-11-30, plan
-  drafted from a measured spike (TypeScript lags to 6.0: typescript-eslint does not support
-  7 yet), awaiting plan approval.
-- ☑ **Rigor budgets calibrated** (spend approved 2026-11-30): one real feature per tier, headless
-  Claude Code with the OTel export on, plugin from the checkout, the pilot operator approving
-  the pilot features' gates (delegated by the owner, recorded in each spec). spike `/version`
-  (Go) $0.54 / 1.2 min; mvp item stock (Django) $3.42 / ~12 min; production tag rename (the
-  adopted Express API: spec, plan, 2 tasks, QE with mutation 95% on changed lines, security,
-  eval 87) $6.23 / ~24 min. Ceilings ~3x: 2/1.5, 10/4, 20/10 (feature/run). Found by running
-  them, all fixed:
-  - `post-spec-guard` refused the production close as drift: ticking the last task then
-    writing `status: done` made a lifecycle-only spec edit look newer (forge-state's mtime
-    fallback);
-  - QE looked for CI only inside the project (monorepo), and had no way to read a CI run as
-    evidence for the scans it cannot run locally; adoption wired no mutation job and did
-    not ignore the event spool;
-  - the spike trace had no run window, and orchestrate's started after the gates, so
-    measured cost fell outside every run.
+- ☑ **hono-react's dependency audit** (drizzle-orm SQL injection, zod 3 memory exhaustion):
+  the TS stack migration, spec `20260920-ts-stack-migration` — zod 4, `@hono/zod-openapi` 1,
+  drizzle 0.45, Biome 2, Vitest 5, Vite 8, TypeScript 6 (not 7: typescript-eslint). Audit
+  clean, coverage 100%, the built server starts. `scripts/check-skill-examples.py` now
+  compiles every skill example against the preset pins (97 blocks); writing it found real
+  defects in the examples (a zod 3 idiom the grep missed, two @hono/zod-openapi 1 typing
+  errors, a drizzle `count` shadowed before declaration, a non-column tsvector, a wrong
+  Effect sort and a resolver built on APIs that do not exist).
 - ☐ v1.0.0 and the onboarding guide.
 
 ## Phase 50 — A project in a subdirectory of its repository (added 2026-11-30)

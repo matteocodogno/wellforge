@@ -23,6 +23,33 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v0.19.0 — hono-react on zod 4, @hono/zod-openapi 1, drizzle 0.45, Biome 2, Vitest 5, TypeScript 6
+
+**Action: hono-react projects, take the update and migrate your own code. Other presets:
+none.** The preset's pins carried two high advisories, so every hono-react project's
+dependency audit (security floor) was red: drizzle-orm SQL injection through identifiers
+(fixed in 0.45.2), and zod 3 memory exhaustion (fixed only in zod 4, which
+`@hono/zod-openapi` 0.18 cannot use). `copier update` brings the new `package.json`,
+`tsconfig`, `biome.json` and the scaffold's own sources. **Code you wrote** on zod 3 and
+`@hono/zod-openapi` 0.x must move with it, and `pnpm run typecheck` lists every place:
+
+- zod 4: `z.string().email()` / `.uuid()` / `.url()` → `z.email()` / `z.uuid()` / `z.url()`;
+  `z.string().datetime()` → `z.iso.datetime()`; `error.errors` → `error.issues`;
+  `a.merge(b)` → `a.extend(b.shape)`. The full list is in zod's v4 migration guide.
+- `@hono/zod-openapi` 1: a handler's `c.json(body, status)` must match the schema declared
+  for that status (return once per declared response); `components` move from `doc()` to
+  `app.openAPIRegistry.registerComponent(...)`. Narrow errors with `instanceof ZodError`,
+  not `err.name`.
+- Biome 2: run `pnpm exec biome migrate --write`, then `pnpm run lint:fix` (import order
+  changes: packages before `@/` paths). Add `!src/db/migrations` to `files.includes` if you
+  generate migrations.
+- TypeScript 6: remove `"baseUrl"` from your tsconfigs (`paths` resolve without it). TS 7
+  waits for typescript-eslint.
+- Vitest 5: the backend needs `vite` as a dev dependency (the template adds it). Coverage
+  config is unchanged.
+- drizzle 0.45 reads existing schemas as before (`drizzle-kit generate` reports no changes
+  on the scaffold).
+
 ## v0.18.2 — spring-kotlin-react: Spring Boot 4.0.10
 
 **Action: `spring-kotlin-react` projects, take the update (or bump the parent yourself).** The

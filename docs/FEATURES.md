@@ -270,6 +270,11 @@ Mechanics that make it reliable:
    executed **verification command**: "connected" is an observed fact. Incompletable
    steps become explicit PENDING items, never silent skips.
 
+**The stack skills' examples compile.** Agents copy the `hono-ts-backend` and `react-ts-vite`
+examples, so CI type-checks every one of them against the versions the presets pin
+(`scripts/check-skill-examples.py`). A version bump that leaves an example on an old idiom
+fails the build instead of reaching a project.
+
 Preset count: the pilot rule originally capped this at 2 (template sprawl is how platforms
 like this die). `pulumi-gcp-ts` was added as a deliberate third — an infrastructure-as-code
 path is orthogonal to the two application stacks and reuses the existing Node quality gate,
