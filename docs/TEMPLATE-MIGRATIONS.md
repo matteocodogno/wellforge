@@ -23,6 +23,16 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v0.18.2 — spring-kotlin-react: Spring Boot 4.0.10
+
+**Action: `spring-kotlin-react` projects, take the update (or bump the parent yourself).** The
+preset pinned Spring Boot 4.0.0, whose managed Tomcat (11.0.14), logback and log4j carry 69
+known vulnerabilities, 11 of them critical. The JVM gate's dependency audit (osv-scanner,
+part of the security floor) therefore failed on every project (B-01 pilot). 4.0.10 manages the
+fixed versions. Testcontainers 1.21.4, the last 1.x, still pins `commons-compress` 1.24.0,
+which the pom now manages to 1.28.0. A fresh scaffold scans clean. If you already moved the
+parent past 4.0.10, keep yours.
+
 ## v0.18.1 — scaffolds born green on coverage; new projects pin `gates-v21`
 
 **Action: for `rust-axum` and `python-django` projects, bump the gate pin; for `hono-react`

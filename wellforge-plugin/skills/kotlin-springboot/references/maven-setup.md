@@ -140,8 +140,8 @@ Complete POM skeleton for a WellForge Spring Boot Kotlin service.
 > anyone to notice.
 >
 > **The source of truth is the pom you are editing**, and for a new project that is
-> `templates/spring-kotlin-react/template/backend/pom.xml` — which today pins Spring Boot
-> `4.0.0`, Modulith `2.0.0`, Testcontainers `1.21.4`, MockK `1.13.14`, Kotest `5.9.1` in
+> `templates/spring-kotlin-react/template/{{ repo_path }}/backend/pom.xml.jinja` — which today
+> pins Spring Boot `4.0.10` (and manages `commons-compress` 1.28.0 over Testcontainers'), Modulith `2.0.0`, Testcontainers `1.21.4`, MockK `1.13.14`, Kotest `5.9.1` in
 > `<properties>` and references them everywhere else. Read the pin from there; do not recall
 > it from here, and do not copy a number out of this file into a project.
 
