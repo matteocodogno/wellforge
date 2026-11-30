@@ -1,4 +1,4 @@
-name: heartbeat
+name: heartbeat{% if repo_path != '.' %} · {{ project_slug }}{% endif %}
 
 # Scheduled "heartbeat" (WellForge Phase 14a) — re-runs the stack quality gate on a cadence
 # to catch what PR-time gates cannot: CVEs newly disclosed against already-merged code (the
@@ -20,7 +20,7 @@ jobs:
     with:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
-      working-directory: backend
+      working-directory: {{ '' if repo_path == '.' else repo_path ~ '/' }}backend
       rigor: {{ rigor }}
 
   frontend:
@@ -29,7 +29,7 @@ jobs:
     with:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
-      working-directory: frontend
+      working-directory: {{ '' if repo_path == '.' else repo_path ~ '/' }}frontend
       rigor: {{ rigor }}
 
   report:
@@ -46,3 +46,7 @@ jobs:
   template-drift:
     name: template drift
     uses: {{ gates_repo }}/.github/workflows/template-drift.yml@{{ gates_ref }}
+{%- if repo_path != '.' %}
+    with:
+      manifest-path: {{ repo_path }}/.forge/manifest.json
+{%- endif %}

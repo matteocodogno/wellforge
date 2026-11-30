@@ -1,4 +1,4 @@
-name: Quality
+name: Quality{% if repo_path != '.' %} · {{ project_slug }}{% endif %}
 
 on:
   push:
@@ -35,6 +35,45 @@ jobs:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
 
+{%- if repo_path != '.' %}
+
+  # ── Did this push touch the project? ─────────────────────────────────────────────────
+  # This repository holds several projects (repo_path: {{ repo_path }}). The project's gates
+  # run only when something under its directory, or this workflow file, changed; the three
+  # tier-independent gates above run on every push regardless. No usable base (a new branch,
+  # a force-push, an unknown sha) means "run": a doubt runs the gates, it never skips them.
+  changes:
+    name: changes in {{ repo_path }}
+    runs-on: ubuntu-latest
+    outputs:
+      project: {% raw %}${{ steps.diff.outputs.project }}{% endraw %}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: {% raw %}${{ github.event_name }}{% endraw %}
+          BEFORE: {% raw %}${{ github.event.before }}{% endraw %}
+          PR_BASE: {% raw %}${{ github.event.pull_request.base.sha }}{% endraw %}
+          PROJECT: {{ repo_path }}
+          WORKFLOW: .github/workflows/quality-{{ project_slug }}.yml
+        run: |
+          base=""
+          case "$EVENT" in
+            pull_request) base="$PR_BASE" ;;
+            push) [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || base="$BEFORE" ;;
+          esac
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "no usable base (${base:-none}) — running the project's gates"
+            echo "project=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "$base" HEAD -- "$PROJECT" "$WORKFLOW" | grep -q .; then
+            echo "project=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "nothing under $PROJECT changed — the project's gates are skipped"
+            echo "project=false" >> "$GITHUB_OUTPUT"
+          fi
+{%- endif %}
 {%- if rigor == 'spike' %}
 
   # rigor: spike — build sanity only; the floor above already covers secrets, history and
@@ -46,11 +85,24 @@ jobs:
   # visible in the summary, so the debt is honest rather than hidden.
   build:
     name: Build (sanity)
+{%- if repo_path != '.' %}
+    needs: changes
+    if: needs.changes.outputs.project == 'true'
+{%- endif %}
     runs-on: ubuntu-latest
     continue-on-error: true
+{%- if repo_path != '.' %}
+    defaults:
+      run:
+        working-directory: {{ repo_path }}
+{%- endif %}
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v4
+{%- if repo_path != '.' %}
+        with:
+          working_directory: {{ repo_path }}
+{%- endif %}
       - name: Build
         id: buildstep
         run: |
@@ -74,8 +126,15 @@ jobs:
   # the Testcontainers tests (`--features integration`) are `mise run test:integration`.
   service:
     name: service (Rust)
+{%- if repo_path != '.' %}
+    needs: changes
+    if: needs.changes.outputs.project == 'true'
+{%- endif %}
     uses: {{ gates_repo }}/.github/workflows/quality-rust.yml@{{ gates_ref }}
     with:
+{%- if repo_path != '.' %}
+      working-directory: {{ repo_path }}
+{%- endif %}
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
       rigor: {{ rigor }}
@@ -86,11 +145,15 @@ jobs:
   # `mutation-score-baseline: <n>` under `with:` — raise-only.
   service-mutation:
     name: service mutation testing
+{%- if repo_path != '.' %}
+    needs: changes
+    if: needs.changes.outputs.project == 'true'
+{%- endif %}
     uses: {{ gates_repo }}/.github/workflows/quality-mutation.yml@{{ gates_ref }}
     with:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
-      working-directory: .
+      working-directory: {{ repo_path }}
       rigor: {{ rigor }}
 
 {%- endif %}

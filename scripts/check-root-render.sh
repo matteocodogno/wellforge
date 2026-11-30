@@ -54,25 +54,36 @@ normalise() {
   fi
 }
 
+# Answer variants: the defaults, plus every value that switches a branch of the templates
+# (a branch only one variant renders is a branch only that variant can prove unchanged).
+VARIANTS=("" "rigor=spike" "rigor=mvp" "db=none" "heartbeat=false")
+
 rc=0
 for p in "${PRESETS[@]}"; do
-  old="$WORK/$p-old" new="$WORK/$p-new"
+for v in "${VARIANTS[@]}"; do
+  extra=()
+  [ -n "$v" ] && extra=(--data "$v")
+  [ "$p" = pulumi-gcp-ts ] && [ "$v" = "db=none" ] && continue   # no db question there
+  label="$p${v:+ ($v)}"
+  old="$WORK/$p-old-${v:-default}" new="$WORK/$p-new-${v:-default}"
   # gates_ref pinned to the base's default so a later default bump is not read as a layout
   # change; everything else at its default.
   ref=$(git show "$BASE:copier.yml" | sed -n 's/^  default: \(gates-v[0-9]*\)$/\1/p' | head -1)
   if ! "${COPIER[@]}" copy --defaults --trust --quiet --vcs-ref "$BASE" --data "preset=$p" \
-        --data "gates_ref=$ref" . "$old" >/dev/null 2>"$WORK/err"; then
-    echo "  SKIP  $p — not in $BASE ($(tail -1 "$WORK/err"))"; continue
+        --data "gates_ref=$ref" "${extra[@]}" . "$old" >/dev/null 2>"$WORK/err"; then
+    echo "  SKIP  $label — not in $BASE ($(tail -1 "$WORK/err"))"; continue
   fi
   if ! "${COPIER[@]}" copy --defaults --trust --quiet --vcs-ref HEAD --data "preset=$p" \
-        --data "gates_ref=$ref" . "$new" >/dev/null 2>"$WORK/err"; then
-    echo "  FAIL  $p — the working tree does not render: $(tail -3 "$WORK/err")"; rc=1; continue
+        --data "gates_ref=$ref" "${extra[@]}" . "$new" >/dev/null 2>"$WORK/err"; then
+    echo "  FAIL  $label — the working tree does not render: $(tail -3 "$WORK/err")"; rc=1; continue
   fi
   normalise "$old"; normalise "$new"
   if out=$(diff -r "$old" "$new"); then
-    echo "  ok    $p — identical to $BASE"
+    echo "  ok    $label — identical to $BASE"
   else
-    echo "  FAIL  $p — differs from $BASE:"; printf '%s\n' "$out" | sed 's/^/        /' | head -40; rc=1
+    echo "  FAIL  $label — differs from $BASE:"; printf '%s\n' "$out" | sed 's/^/        /' | head -40; rc=1
   fi
+  rm -rf "$old" "$new"
+done
 done
 exit "$rc"

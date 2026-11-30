@@ -18,7 +18,7 @@ synced: 2026-11-30
   - touch: `.github/workflows/quality-{node,jvm,rust,python,go,mutation}.yml`, `copier.yml` (validator), `gates/README.md`
   - done when: every gate's mise-action step carries `working_directory: <its working-directory input>`; `copier copy --data repo_path=services/x --data gates_ref=gates-v19` is refused; root-level projects' gates stay green in CI
 
-- [ ] T3: Rendered workflows for the subdirectory case — prefixed paths, the `changes` job, slugged names — refs: US-1, AC-1.1, AC-1.2, AC-1.3, AC-1.5 — deps: T2, T12
+- [x] T3: Rendered workflows for the subdirectory case — prefixed paths, the `changes` job, slugged names — refs: US-1, AC-1.1, AC-1.2, AC-1.3, AC-1.5 — deps: T2, T12
   - touch: `templates/*/template/{% if ci == 'github' %}.github{% endif %}/workflows/*`
   - done when: every `working-directory`/path input in a subdirectory render exists under the project; gate jobs need `changes`, the three floor jobs do not; the root render's workflow text is unchanged
 

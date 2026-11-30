@@ -1,4 +1,4 @@
-name: heartbeat
+name: heartbeat{% if repo_path != '.' %} · {{ project_slug }}{% endif %}
 
 # Scheduled "heartbeat" (WellForge Phase 14a) — re-runs the stack quality gate on a cadence
 # to catch what PR-time gates cannot: CVEs newly disclosed against already-merged code (the
@@ -20,16 +20,16 @@ jobs:
     with:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
-      working-directory: backend
+      working-directory: {{ '' if repo_path == '.' else repo_path ~ '/' }}backend
       rigor: {{ rigor }}
 {%- if db == 'postgres' %}
       # Integration tests get the same Postgres the project already runs locally. Add more
       # services (mailhog, redis, minio) to docker-compose.yml and CI picks them up — the
       # shared gate needs no change, because it starts YOUR compose file.
-      compose-file: docker-compose.yml
+      compose-file: {{ '' if repo_path == '.' else repo_path ~ '/' }}docker-compose.yml
       # backend/src/config/env.ts parses DATABASE_URL at import time, so tests need it set
       # even when they never touch the database. This file matches docker-compose.yml.
-      env-file: backend/.env.example
+      env-file: {{ '' if repo_path == '.' else repo_path ~ '/' }}backend/.env.example
       # Once the project has migrations, uncomment so integration tests meet a real schema:
       # pretest-command: pnpm db:migrate
 {%- endif %}
@@ -40,7 +40,7 @@ jobs:
     with:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
-      working-directory: frontend
+      working-directory: {{ '' if repo_path == '.' else repo_path ~ '/' }}frontend
       rigor: {{ rigor }}
 
   report:
@@ -57,3 +57,7 @@ jobs:
   template-drift:
     name: template drift
     uses: {{ gates_repo }}/.github/workflows/template-drift.yml@{{ gates_ref }}
+{%- if repo_path != '.' %}
+    with:
+      manifest-path: {{ repo_path }}/.forge/manifest.json
+{%- endif %}

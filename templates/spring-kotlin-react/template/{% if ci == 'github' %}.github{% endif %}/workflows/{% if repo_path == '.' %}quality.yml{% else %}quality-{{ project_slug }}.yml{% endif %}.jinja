@@ -1,4 +1,4 @@
-name: quality
+name: quality{% if repo_path != '.' %} · {{ project_slug }}{% endif %}
 
 {% raw %}on:
   push:
@@ -37,6 +37,45 @@ jobs:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
 
+{%- if repo_path != '.' %}
+
+  # ── Did this push touch the project? ─────────────────────────────────────────────────
+  # This repository holds several projects (repo_path: {{ repo_path }}). The project's gates
+  # run only when something under its directory, or this workflow file, changed; the three
+  # tier-independent gates above run on every push regardless. No usable base (a new branch,
+  # a force-push, an unknown sha) means "run": a doubt runs the gates, it never skips them.
+  changes:
+    name: changes in {{ repo_path }}
+    runs-on: ubuntu-latest
+    outputs:
+      project: {% raw %}${{ steps.diff.outputs.project }}{% endraw %}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: {% raw %}${{ github.event_name }}{% endraw %}
+          BEFORE: {% raw %}${{ github.event.before }}{% endraw %}
+          PR_BASE: {% raw %}${{ github.event.pull_request.base.sha }}{% endraw %}
+          PROJECT: {{ repo_path }}
+          WORKFLOW: .github/workflows/quality-{{ project_slug }}.yml
+        run: |
+          base=""
+          case "$EVENT" in
+            pull_request) base="$PR_BASE" ;;
+            push) [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || base="$BEFORE" ;;
+          esac
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "no usable base (${base:-none}) — running the project's gates"
+            echo "project=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "$base" HEAD -- "$PROJECT" "$WORKFLOW" | grep -q .; then
+            echo "project=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "nothing under $PROJECT changed — the project's gates are skipped"
+            echo "project=false" >> "$GITHUB_OUTPUT"
+          fi
+{%- endif %}
 {%- if rigor == 'spike' %}
 
   # rigor: spike — build sanity only; the floor above already covers secrets, history and
@@ -48,13 +87,25 @@ jobs:
   # visible in the summary, so the debt is honest rather than hidden.
   build:
     name: build (sanity)
+{%- if repo_path != '.' %}
+    needs: changes
+    if: needs.changes.outputs.project == 'true'
+{%- endif %}
     runs-on: ubuntu-latest
     continue-on-error: true
+{%- if repo_path != '.' %}
+    defaults:
+      run:
+        working-directory: {{ repo_path }}
+{%- endif %}
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v4
         with:
           install: false
+{%- if repo_path != '.' %}
+          working_directory: {{ repo_path }}
+{%- endif %}
       - name: Build
         id: buildstep
         run: |
@@ -78,20 +129,28 @@ jobs:
 {%- else %}
   backend:
     name: backend (JVM)
+{%- if repo_path != '.' %}
+    needs: changes
+    if: needs.changes.outputs.project == 'true'
+{%- endif %}
     uses: {{ gates_repo }}/.github/workflows/quality-jvm.yml@{{ gates_ref }}
     with:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
-      working-directory: backend
+      working-directory: {{ '' if repo_path == '.' else repo_path ~ '/' }}backend
       rigor: {{ rigor }}
 
   frontend:
     name: frontend (Node)
+{%- if repo_path != '.' %}
+    needs: changes
+    if: needs.changes.outputs.project == 'true'
+{%- endif %}
     uses: {{ gates_repo }}/.github/workflows/quality-node.yml@{{ gates_ref }}
     with:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
-      working-directory: frontend
+      working-directory: {{ '' if repo_path == '.' else repo_path ~ '/' }}frontend
       rigor: {{ rigor }}
 {%- set gates_n = (gates_ref[7:] | int) if gates_ref.startswith('gates-v') else 0 %}
 {%- if gates_n >= 16 %}
@@ -105,30 +164,42 @@ jobs:
   # while the tests catch up, add `mutation-score-baseline: <n>` under `with:` — raise-only.
   backend-mutation:
     name: backend mutation testing
+{%- if repo_path != '.' %}
+    needs: changes
+    if: needs.changes.outputs.project == 'true'
+{%- endif %}
     uses: {{ gates_repo }}/.github/workflows/quality-mutation.yml@{{ gates_ref }}
     with:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
-      working-directory: backend
+      working-directory: {{ '' if repo_path == '.' else repo_path ~ '/' }}backend
       rigor: {{ rigor }}
 
   frontend-mutation:
     name: frontend mutation testing
+{%- if repo_path != '.' %}
+    needs: changes
+    if: needs.changes.outputs.project == 'true'
+{%- endif %}
     uses: {{ gates_repo }}/.github/workflows/quality-mutation.yml@{{ gates_ref }}
     with:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
-      working-directory: frontend
+      working-directory: {{ '' if repo_path == '.' else repo_path ~ '/' }}frontend
       rigor: {{ rigor }}
 
   # Advisory at every tier: annotations on the PR, never a red build.
   ui-slop:
     name: UI slop check (advisory)
+{%- if repo_path != '.' %}
+    needs: changes
+    if: needs.changes.outputs.project == 'true'
+{%- endif %}
     uses: {{ gates_repo }}/.github/workflows/ui-slop.yml@{{ gates_ref }}
     with:
       gates-repo: {{ gates_repo }}
       gates-ref: {{ gates_ref }}
-      working-directory: frontend
+      working-directory: {{ '' if repo_path == '.' else repo_path ~ '/' }}frontend
 {%- endif %}
 
 {%- endif %}
