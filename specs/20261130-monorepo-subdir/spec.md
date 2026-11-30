@@ -90,8 +90,11 @@ the other's data.
 
 **Acceptance criteria:**
 - AC-3.1: Given two database projects in one checkout (primary tree), when both run
-  `mise run wt:info`, then their database names, host ports and compose project names are
-  pairwise different.
+  `mise run wt:info`, then their database names and compose project names are pairwise
+  different, and so are their host ports except for a hash collision (1 in 1,000 per pair,
+  documented with its remedy, `WF_DB_BASE_PORT`). *(Amended after the eval, 2026-12-01: the
+  port is base + hash mod 1000, so "always different" could not be promised; plan.md's Risks
+  already said so.)*
 - AC-3.2: Given a linked git worktree of that repository, then each project's identity there
   differs from its identity in the primary tree and from the other project's in both trees.
 - AC-3.3: Given a database project generated at the repository root, then `wt:info` resolves
