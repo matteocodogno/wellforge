@@ -384,6 +384,25 @@ jobs:
           done
           exit $fail
 
+      # The scaffold must pass its OWN security floor on its first push. It did not: the
+      # rust-axum and python-django test fixtures carried a placeholder database password the
+      # floor's allowlist does not know, so every such project was born red — found by the
+      # B-01 pilot, not here, because nothing here ran the floor on a rendered project. Same
+      # binary, same checksum, same config and mode as security-floor.yml (pin read from it).
+      - name: The rendered project passes the secret scan (security floor)
+        run: |
+          set -euo pipefail
+          wf=.github/workflows/security-floor.yml
+          GL=$(grep -A4 'betterleaks-version:' "$wf" | sed -n 's/.*default: "\(.*\)"/\1/p')
+          GL_SHA=$(grep -A4 'betterleaks-sha256:' "$wf" | sed -n 's/.*default: "\(.*\)"/\1/p')
+          curl -sSL --fail "https://github.com/betterleaks/betterleaks/releases/download/v${GL}/betterleaks_${GL}_linux_x64.tar.gz" -o /tmp/bl.tgz
+          echo "${GL_SHA}  /tmp/bl.tgz" | sha256sum -c -
+          tar -xzf /tmp/bl.tgz -C /tmp betterleaks
+          cd /tmp/out
+          git init -q . && git add -A
+          git -c user.email=ci@wellforge -c user.name=ci commit -qm "chore: scaffold"
+          /tmp/betterleaks git . --redact --no-banner --verbose --config "$GITHUB_WORKSPACE/gates/configs/betterleaks.toml"
+
   # Per-worktree database isolation (template v0.10.0, ADR 20260920-per-worktree-databases). Two git worktrees of one
   # repo used to resolve the same database name, host port and compose project, so a
   # parallel batch could drop the database a sibling was mid-test against — a failure that

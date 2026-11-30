@@ -37,13 +37,21 @@ regexes = [
 # defaults, not secrets, and every generated project contains them — so without this the very
 # first CI run of a scaffold fails its own security floor.
 #
-# Narrow on purpose: the finding's SECRET must be exactly one of these three values, and only
+# Narrow on purpose: the finding's SECRET must be exactly one of these four values, and only
 # the two generic rules may be suppressed. A real credential next to them, a vendor-specific
 # token rule, or any other password value still trips the floor.
+#
+# `nothing` is the password of the deliberately unreachable test URL the rust-axum and
+# python-django test fixtures use (postgres://nobody:nothing@127.0.0.1:1/none). It was missing
+# here since those presets shipped (rust-axum v0.15.0, python-django v0.16.0), so every such
+# project failed its first secret scan. The B-01 pilot found it: nothing ran the floor on a
+# rendered scaffold (ci.yml's `scaffold` job does now).
+# The fix belongs here and not in the fixtures: the scan walks the whole history, so an
+# existing project keeps the old value in its commits whatever the template says now.
 [[allowlists]]
 description = "published local-dev placeholder credentials (docker-compose, .env.example, test fixtures)"
 targetRules = ["generic-password", "generic-credential-uri"]
 regexTarget = "secret"
 regexes = [
-  '''^(?:postgres|secret|Password123!)$''',
+  '''^(?:postgres|secret|nothing|Password123!)$''',
 ]
