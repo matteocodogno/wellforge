@@ -624,21 +624,50 @@ jobs:
           mise run frontend:test
           mise run frontend:build
 
-      # ADVISORY, and this is the condition for removing it: the Maven half resolves the
-      # whole Spring Boot 4 tree from Maven Central on a runner whose access to it has not
-      # been confirmed from here — it has never been exercised in this repo's CI. Once one
-      # run shows it resolving, delete `continue-on-error` and this comment; leaving it
-      # would turn a real backend failure into a green tick, which is the thing this job
-      # exists to stop. It is NOT a licence for the backend to be broken.
-      - name: Maven half (advisory until Maven Central access is confirmed on the runner)
+      # Required since 2026-11-30: it was advisory until a run showed Maven Central resolving
+      # the Spring Boot 4 tree on a GitHub runner, and the B-01 pilot's catalog project did
+      # exactly that (wellforge-pilots, quality · catalog).
+      - name: Maven half
         if: matrix.preset == 'spring-kotlin-react'
-        continue-on-error: true
         working-directory: /tmp/gen
         run: |
           mise run backend:install
           mise run backend:lint
           mise run backend:test
           mise run backend:build
+
+      # ── Coverage at the gates' own thresholds, for the presets whose gate measures it ────
+      # rust-axum, python-django and go-service check theirs above. The Node and JVM presets
+      # did not, and on its first real CI run (the B-01 pilot) every one of them was born
+      # red: 22% / 47% (hono-react), 0% / 17% (spring-kotlin-react) against 80%. Same
+      # commands as quality-node.yml and quality-jvm.yml, thresholds read from them.
+      - name: coverage at the gate thresholds (Node and JVM presets)
+        if: contains(fromJSON('["hono-react","spring-kotlin-react","pulumi-gcp-ts"]'), matrix.preset)
+        working-directory: /tmp/gen
+        run: |
+          set -euo pipefail
+          gw="$GITHUB_WORKSPACE/.github/workflows"
+          LINES=$(sed -n 's/^  COVERAGE_LINES: "\([0-9]*\)".*/\1/p' "$gw/quality-node.yml")
+          BRANCHES=$(sed -n 's/^  COVERAGE_BRANCHES: "\([0-9]*\)".*/\1/p' "$gw/quality-node.yml")
+          JACOCO=$(sed -n 's/^  JACOCO_VERSION: \([0-9.]*\).*/\1/p' "$gw/quality-jvm.yml")
+          case "${{ matrix.preset }}" in
+            hono-react) node_dirs="backend frontend" ;;
+            spring-kotlin-react) node_dirs="frontend" ;;
+            pulumi-gcp-ts) node_dirs="infra" ;;
+          esac
+          for d in $node_dirs; do
+            echo "── $d: vitest coverage ≥ ${LINES}% lines / ${BRANCHES}% branches"
+            (cd "$d" && mise exec -- pnpm exec vitest run --coverage \
+               --coverage.thresholds.lines="$LINES" --coverage.thresholds.branches="$BRANCHES")
+          done
+          if [ "${{ matrix.preset }}" = spring-kotlin-react ]; then
+            echo "── backend: JaCoCo ${JACOCO} ≥ ${LINES}% lines"
+            (cd backend && mise exec -- mvn -B --no-transfer-progress \
+               "org.jacoco:jacoco-maven-plugin:${JACOCO}:prepare-agent" test \
+               "org.jacoco:jacoco-maven-plugin:${JACOCO}:report")
+            python3 "$GITHUB_WORKSPACE/gates/scripts/check-jacoco.py" backend/target/site/jacoco/jacoco.xml \
+              --min-line "$LINES" --min-branch 0 --floor-lines 50
+          fi
 
   # Mutation-gate self-test: run the gate's OWN script (wellforge-plugin/scripts/run-mutation.sh) on a
   # fresh hono-react scaffold, both packages, full and diff mode, the way

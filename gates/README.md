@@ -263,7 +263,9 @@ whose failure must block a merge:
 | Job | Why not |
 |---|---|
 | `formula` (macos-latest) | a macOS runner is billed at 10×, and the Homebrew formula only has to be right at release time, where `scripts/release-cli.sh` runs the same install+test ([RELEASING-CLI.md](../docs/RELEASING-CLI.md)) |
-| the Maven half of `generated-gates (spring-kotlin-react)` | **temporary.** Maven Central access from the runner has never been exercised in this repo's CI; the step carries `continue-on-error` until one run proves it resolves, then the flag comes out. It is not a licence for the backend to be broken — the condition and the reason are in the job |
+| ~~the Maven half of `generated-gates (spring-kotlin-react)`~~ | **required since 2026-11-30**: the B-01 pilot showed Maven Central resolving on a GitHub runner, the condition the advisory flag was waiting for |
+
+`generated-gates` is the one that was missing. Since 2026-11-30 it also enforces coverage at the gates' own thresholds for every preset: the B-01 pilot found the Node and JVM scaffolds born red against 80%, which lint/test/build alone could not show.
 
 `generated-gates` is the one that was missing. `scaffold` proved the CONTRACT files existed
 and `worktree-isolation` proved the checkouts differed, but nothing ever RAN what a preset
