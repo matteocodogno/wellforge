@@ -115,6 +115,8 @@ jobs:
         # The project's directory, not the repository root: a project generated into a
         # subdirectory (repo_path) has its mise.toml there, and the root may have none.
         with:
+          # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
+          version: 2026.11.14
           working_directory: ${{ inputs.working-directory }}
 
       - name: Require lockfile (reproducible builds)

@@ -427,6 +427,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - uses: jdx/mise-action@v4
         with:
+          # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
+          version: 2026.11.14
           install: false          # the mise binary only — no project tools needed here
 
       - name: Scaffold, then branch it into two worktrees
@@ -536,6 +538,8 @@ jobs:
       # to run under the same action its own CI will use.
       - uses: jdx/mise-action@v4
         with:
+          # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
+          version: 2026.11.14
           install: false          # the mise binary; the project's own tools come below
 
       - name: Scaffold ${{ matrix.preset }} (this branch, not the last tag)
@@ -730,6 +734,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - uses: jdx/mise-action@v4
         with:
+          # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
+          version: 2026.11.14
           install: false
       - name: Scaffold hono-react (this branch)
         run: uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/mut --data preset=hono-react
@@ -800,6 +806,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - uses: jdx/mise-action@v4
         with:
+          # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
+          version: 2026.11.14
           install: false
       - name: Scaffold spring-kotlin-react (this branch) and add a tested feature
         run: |
@@ -887,6 +895,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - uses: jdx/mise-action@v4
         with:
+          # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
+          version: 2026.11.14
           install: false
       - name: Scaffold rust-axum (this branch)
         run: |
@@ -956,6 +966,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - uses: jdx/mise-action@v4
         with:
+          # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
+          version: 2026.11.14
           install: false
       - name: Scaffold python-django (this branch)
         run: |
@@ -1019,6 +1031,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - uses: jdx/mise-action@v4
         with:
+          # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
+          version: 2026.11.14
           install: false
       - run: scripts/tests/subdir-release.test.sh
 
@@ -1036,6 +1050,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - uses: jdx/mise-action@v4
         with:
+          # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
+          version: 2026.11.14
           install: false
       - run: scripts/tests/subdir-isolation.test.sh
 
@@ -1050,6 +1066,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v4
         with:
+          # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
+          version: 2026.11.14
           install: false
       - run: python3 scripts/check-skill-examples.py
       - run: python3 scripts/check-skill-examples.py --plant
@@ -1097,6 +1115,8 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - uses: jdx/mise-action@v4
         with:
+          # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
+          version: 2026.11.14
           install: false
       - name: Scaffold go-service (this branch)
         run: |
