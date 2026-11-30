@@ -1,7 +1,7 @@
 ---
 spec: 20261130
 generated: 2026-11-30
-synced: 2026-12-01
+synced: 2026-12-01 (re-checked after the AC-3.1 wording amendment: still covered by T6)
 ---
 
 # Tasks: Generate WellForge projects into a subdirectory of a repository
