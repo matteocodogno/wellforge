@@ -155,11 +155,13 @@ new layers.** Only run steps 1–3 on a first-time adoption.
      project's `.golangci.yml`, or golangci-lint's standard set); `go test -race ./...` green
      without Docker (tests that need it carry `//go:build integration`). With an `sqlc.yaml`,
      `sqlc diff` must pass too.
-   - **Rust, Python and Go need a `mise.toml`.** These three gates install the toolchain with
-     `jdx/mise-action` and run every command through `mise exec`. A project without one gets
-     the **mise toolchain** layer with this one — pinning exactly what the project already
-     uses (`rust-toolchain.toml`'s channel, `.python-version`, `go.mod`'s `go` line), never a
-     newer version. Rust also needs the components:
+   - **Rust, Python, Go — and Node — need a `mise.toml`.** These gates install the
+     toolchain with `jdx/mise-action` from the project's directory; without a config the Node
+     gate's runner has no pnpm and fails at its first command (found adopting the B-01
+     pilot's Node project). A project without one gets the **mise toolchain** layer with this
+     one — pinning exactly what the project already uses (`rust-toolchain.toml`'s channel,
+     `.python-version`, `go.mod`'s `go` line, `.nvmrc` or `engines.node`, and the pnpm of
+     `packageManager`), never a newer version. Rust also needs the components:
      `rust = { version = "<theirs>", components = "clippy,rustfmt,llvm-tools" }`. Python needs
      `uv` pinned. A `mise.toml` is an added file, so the hard rule below holds.
 2. **Measure the baseline** — run the project's coverage ONCE, locally, the way the gate
