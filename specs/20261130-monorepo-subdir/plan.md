@@ -1,6 +1,7 @@
 ---
 spec: 20261130
-status: draft
+status: approved
+approved: 2026-11-30
 ---
 
 # Plan: Generate WellForge projects into a subdirectory of a repository
