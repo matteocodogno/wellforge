@@ -68,8 +68,11 @@ Your main checkout keeps the plain name and port 5432, so nothing you already ha
 - **Integration tests never touch it.** `mise run backend:test:integration` starts a
   throwaway PostgreSQL (Testcontainers, needs Docker); the default `mise run test` needs no
   Docker at all.
-- **If port 5432 is already taken on your machine**, set `WF_DB_BASE_PORT` in
-  `.mise.local.toml` — it is machine-local, which is why it is not a project setting.
+- **If port 5432 is already taken on your machine**, put
+  `WF_DB_BASE_PORT=7432` (any free base) in `.wellforge/local.env`. The file is gitignored
+  and machine-local, which is why this is not a project setting. `WF_DB_NAME=<name>` there
+  deliberately shares a database. Not in `.mise.local.toml`: mise reads it too late for
+  `DATABASE_URL`.
 - Run `mise trust` once in each new worktree. An untrusted config resolves these values to
   nothing, which silently puts every checkout back on one database.
 

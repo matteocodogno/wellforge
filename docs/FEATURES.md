@@ -258,7 +258,7 @@ Mechanics that make it reliable:
    - Releases tagged `<slug>-v<version>`, with a changelog holding only the project's commits.
    - A local database identity that includes the project's place in the repository, so two
      projects never share a database, and share a port only on a 1-in-1,000 hash collision
-     (set another `WF_DB_BASE_PORT` for one of them), in the primary tree or a worktree.
+     (set another `WF_DB_BASE_PORT` in one of them's `.wellforge/local.env`), in the primary tree or a worktree.
    - Hooks, specs and run traces per project (open the session in the project directory).
 
    A root-level render is unchanged byte for byte; CI diffs every preset against the last

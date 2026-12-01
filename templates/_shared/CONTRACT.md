@@ -184,8 +184,11 @@ Requirements:
   a `db == none` project (there is nothing to guard) — a guard that fails there would break
   `mise run test` for every database-less scaffold.
 
-**No new copier question.** The one knob, `WF_DB_BASE_PORT`, is a `.mise.local.toml`
-override, documented in the generated README — not an answer. A persisted answer would replay
+**No new copier question.** The two knobs, `WF_DB_BASE_PORT` and `WF_DB_NAME`, are
+machine-local overrides in `.wellforge/local.env` (gitignored, read by `worktree-id.sh`),
+documented in the generated README — not answers. They cannot live in `.mise.local.toml`:
+mise evaluates the project's `mise.toml` [env] first, so `DATABASE_URL`, composed there, would
+never see them (until v1.1.1 they were documented there and silently ignored). A persisted answer would replay
 one machine's port choice into every future render on every machine, which is the same trap as
 a copy-time date.
 

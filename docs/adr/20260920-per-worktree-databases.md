@@ -167,7 +167,16 @@ Give every checkout, primary included, a derived suffix and port.
   `hash mod 1000`): both derive the same published port. The second `docker compose up` fails
   to bind — loud and immediate, not silent cross-talk. The database *names* still differ (they
   carry the full 8-hex hash, not the modulo), so no worktree can read or migrate another's data
-  even in this case. Escape hatch: set `WF_DB_BASE_PORT` in `.mise.local.toml`.
+  even in this case. Escape hatch: set `WF_DB_BASE_PORT` (see the amendment below).
+
+**Amendment (2026-12-01, template v1.1.1).** The knobs moved from `.mise.local.toml` to
+`.wellforge/local.env`. mise evaluates the project's `mise.toml` [env] before
+`.mise.local.toml`, so a `WF_DB_BASE_PORT` or `WF_DB_NAME` set there reached `wt:info` (a task,
+evaluated afterwards) but never the `DATABASE_URL` composed in `mise.toml`: the app kept the
+old port and database while `wt:info` showed the new ones. `worktree-id.sh` now reads those two
+keys, and only those, from the gitignored `.wellforge/local.env`, and `WF_DB_NAME` is derived
+by the script too, so `DATABASE_URL` is right from the start. This is one new gitignored file,
+contrary to the trade-off above; the secrets file is never read.
 - **Two separate clones of the same repo** both present as primary trees, so both resolve to
   the plain name and port 5432. This is **not** isolated, by decision point 2 above — a known
   limitation, not an oversight, with the same `WF_DB_BASE_PORT` escape hatch. Worktrees, not

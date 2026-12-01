@@ -34,6 +34,8 @@ dist/
 # ─── mise local overrides — never commit ───
 .mise.local.toml
 .mise.*.local.toml
+# this checkout's database overrides (WF_DB_BASE_PORT, WF_DB_NAME) — machine-local
+.wellforge/local.env
 
 # ─── Claude local settings — never commit ───
 .claude/settings.local.json

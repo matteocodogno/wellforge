@@ -9,6 +9,7 @@
 #   id      "main"                          | "wt<hash8>"
 #   port    $WF_DB_BASE_PORT (default 5432) | base + (hash mod 1000)
 #   linked  "no" | "yes"
+#   name <slug>  WF_DB_NAME from .wellforge/local.env | <slug><suffix>
 #
 # The primary tree keeps the plain name and base port on purpose: upgrading an existing
 # project must not orphan the dev database someone already has data in.
@@ -24,9 +25,23 @@
 set -eu
 
 top=$(git rev-parse --show-toplevel 2>/dev/null) || top=""
-base_port=${WF_DB_BASE_PORT:-5432}
-{%- if repo_path != '.' %}
 project_dir=$(cd "$(dirname "$0")/.." && pwd)
+
+# Machine-local overrides: .wellforge/local.env (gitignored), lines KEY=value. Only this file
+# is read, and only two keys. They cannot live in the machine-local mise config: mise
+# evaluates this project's mise.toml [env] BEFORE that file, so a value set there never
+# reached the DATABASE_URL composed in mise.toml (`wt:info` showed the override while the app
+# still connected to the old port and database).
+local_value() {  # local_value <KEY> -> the KEY=value set in .wellforge/local.env
+  [ -f "$project_dir/.wellforge/local.env" ] || return 0
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*[\"']\{0,1\}\([A-Za-z0-9_]*\)[\"']\{0,1\}[[:space:]]*$/\1/p" \
+    "$project_dir/.wellforge/local.env" | tail -n 1
+}
+# An exported WF_DB_BASE_PORT wins (a one-off run), then .wellforge/local.env, then 5432.
+base_port=${WF_DB_BASE_PORT:-$(local_value WF_DB_BASE_PORT)}
+case "$base_port" in ''|*[!0-9]*) base_port=5432 ;; esac
+local_name=$(local_value WF_DB_NAME)
+{%- if repo_path != '.' %}
 prefix=$(git -C "$project_dir" rev-parse --show-prefix 2>/dev/null) || prefix=""
 {%- endif %}
 
@@ -35,7 +50,8 @@ if [ -z "$top" ]; then
   # is nothing to isolate from: behave exactly like the primary tree.
   case "${1:-id}" in
     suffix) printf '' ;; id) printf 'main' ;; port) printf '%s' "$base_port" ;; linked) printf 'no' ;;
-    *) echo "usage: worktree-id.sh [suffix|id|port|linked]" >&2; exit 2 ;;
+    name) printf '%s' "${local_name:-${2:?usage: worktree-id.sh name <slug>}}" ;;
+    *) echo "usage: worktree-id.sh [suffix|id|port|linked|name <slug>]" >&2; exit 2 ;;
   esac
   exit 0
 fi
@@ -66,6 +82,11 @@ case "${1:-id}" in
   linked) printf '%s' "$linked" ;;
   suffix) [ "$linked" = yes ] && printf '_wt%s' "$hash" || printf '' ;;
   id)     [ "$linked" = yes ] && printf 'wt%s' "$hash" || printf 'main' ;;
+  name)
+    # The machine-local WF_DB_NAME (deliberately sharing a database), else slug + suffix.
+    if [ -n "$local_name" ]; then printf '%s' "$local_name"; exit 0; fi
+    slug=${2:?usage: worktree-id.sh name <slug>}
+    [ "$linked" = yes ] && printf '%s_wt%s' "$slug" "$hash" || printf '%s' "$slug" ;;
   port)
 {%- if repo_path != '.' %}
     # The primary tree keeps the base port only for a project at the repository root.
@@ -75,5 +96,5 @@ case "${1:-id}" in
     # Hex -> decimal in awk: `$((16#..))` is not POSIX and dash rejects it.
     off=$(awk -v h="$hash" 'BEGIN{n=0;for(i=1;i<=length(h);i++){n=(n*16+index("0123456789abcdef",substr(h,i,1))-1)%1000}print n}')
     printf '%s' "$((base_port + off))" ;;
-  *) echo "usage: worktree-id.sh [suffix|id|port|linked]" >&2; exit 2 ;;
+  *) echo "usage: worktree-id.sh [suffix|id|port|linked|name <slug>]" >&2; exit 2 ;;
 esac

@@ -31,13 +31,15 @@ LOG_LEVEL = "info"
 # suffixed. Both values are derived from the path, never a timestamp, so re-running in the
 # same worktree always resolves to the SAME database (otherwise cleanup leaks).
 #
-# Machine-local overrides belong in .mise.local.toml, which wins over everything here:
+# Machine-local overrides go in .wellforge/local.env (gitignored, one KEY=value per line),
+# NOT in .mise.local.toml: mise reads that file after this [env] block, so DATABASE_URL below
+# would never see them. worktree-id.sh reads only these two keys:
 #   WF_DB_BASE_PORT — if 5432 is already taken on your machine
 #   WF_DB_NAME      — to deliberately share a database; `mise run db:guard` then agrees
 WF_WT_SUFFIX = "{% raw %}{{ exec(command='sh ' ~ config_root ~ '/.wellforge/worktree-id.sh suffix') }}{% endraw %}"
 {%- if db == "postgres" %}
 WF_DB_PORT   = "{% raw %}{{ exec(command='sh ' ~ config_root ~ '/.wellforge/worktree-id.sh port') }}{% endraw %}"
-WF_DB_NAME   = "{{ project_slug | replace('-', '_') }}{% raw %}{{ env.WF_WT_SUFFIX }}{% endraw %}"
+WF_DB_NAME   = "{% raw %}{{ exec(command='sh ' ~ config_root ~ '/.wellforge/worktree-id.sh name {% endraw %}{{ project_slug | replace('-', '_') }}{% raw %}') }}{% endraw %}"
 # docker compose reads this itself: one project (containers, volumes, network) per checkout.
 COMPOSE_PROJECT_NAME = "{{ project_slug }}{% raw %}{{ env.WF_WT_SUFFIX }}{% endraw %}"
 # The service, its migrations and the guard all read this one value — nothing hard-codes a database.

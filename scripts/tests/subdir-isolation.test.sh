@@ -61,7 +61,10 @@ for v in WF_DB_NAME WF_DB_PORT COMPOSE_PROJECT_NAME; do
     # documented collision, not a regression: prove its remedy instead. A different
     # WF_DB_BASE_PORT for one of the colliding projects must separate them.
     for i in "${!vals[@]}"; do [ "${vals[$i]}" = "$dup" ] && break; done
-    vals[$i]=$(cd "${places[$i]}" && WF_DB_BASE_PORT=7432 mise env 2>/dev/null | sed -n "s/^export WF_DB_PORT=//p" | tr -d "'")
+    # The documented way: the machine-local file, read through `mise env` like the app is.
+    printf 'WF_DB_BASE_PORT=7432\n' > "${places[$i]}/.wellforge/local.env"
+    vals[$i]=$(read_var "${places[$i]}" WF_DB_PORT)
+    rm -f "${places[$i]}/.wellforge/local.env"
     echo "        WF_DB_PORT collided on $dup (the documented 1-in-1,000 case); ${labels[$i]} with WF_DB_BASE_PORT=7432 -> ${vals[$i]}"
     dup=$(printf '%s\n' "${vals[@]}" | sort | uniq -d | head -1)
     check "WF_DB_PORT: the collision's remedy (WF_DB_BASE_PORT) separates them (AC-3.1)" test -z "$dup"
@@ -75,6 +78,19 @@ done
 check "primary tree, services/a: plain database name" test "$(read_var "$W/repo/services/a" WF_DB_NAME)" = alpha
 check "primary tree, services/b: plain database name" test "$(read_var "$W/repo/services/b" WF_DB_NAME)" = beta
 check "linked worktree: suffixed database name" bash -c "case '$(read_var "$W/wt/services/a" WF_DB_NAME)' in alpha_wt*) ;; *) exit 1;; esac"
+
+# The machine-local overrides reach DATABASE_URL, not only wt:info (template v1.1.1: set in
+# the machine-local mise config they reached wt:info and nothing else, because mise evaluates
+# mise.toml's [env] first). Always exercised here, not only on a port collision.
+a="$W/repo/services/a"
+printf 'WF_DB_BASE_PORT=7432\nWF_DB_NAME=shared_db\n' > "$a/.wellforge/local.env"
+url=$(read_var "$a" DATABASE_URL); info=$(cd "$a" && mise run -q wt:info 2>/dev/null | sed -n 's/^db port *//p')
+echo "        with .wellforge/local.env: DATABASE_URL=$url, wt:info port=$info"
+check "local.env: DATABASE_URL takes the overridden name" bash -c "case '$url' in */shared_db) ;; *) exit 1;; esac"
+check "local.env: DATABASE_URL takes the overridden base port, as wt:info shows" \
+  bash -c "p='$url'; p=\${p##*localhost:}; p=\${p%%/*}; [ \"\$p\" = '$info' ] && [ \"\$p\" -ge 7432 ] && [ \"\$p\" -lt 8432 ]"
+check "local.env is gitignored" bash -c "cd '$a' && git check-ignore -q .wellforge/local.env"
+rm -f "$a/.wellforge/local.env"
 
 # AC-3.4: one project's guard refuses the other's database, accepts its own.
 own=$(read_var "$W/repo/services/a" WF_DB_NAME)

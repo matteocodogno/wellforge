@@ -23,6 +23,22 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v1.1.1 — database overrides move to `.wellforge/local.env` (they were silently ignored)
+
+**Action: only if you set `WF_DB_BASE_PORT` or `WF_DB_NAME` in `.mise.local.toml`.** Move
+those lines to `.wellforge/local.env` as `WF_DB_BASE_PORT=7432` / `WF_DB_NAME=shared_db`
+(one `KEY=value` per line; the file is gitignored by this version), and delete them from
+`.mise.local.toml`.
+
+Why: mise evaluates the project's `mise.toml` [env] **before** `.mise.local.toml`, so an
+override there never reached `DATABASE_URL`, which `mise.toml` composes. `mise run wt:info`
+showed the new port and name while the app, `mise env` and `mise exec` kept the old ones: on a
+port collision the documented remedy did nothing, and a deliberately shared database was not
+shared. `.wellforge/worktree-id.sh` now reads those two keys — and nothing else — from
+`.wellforge/local.env`, and derives `WF_DB_NAME` as well, so every consumer sees one value.
+Database presets only (spring-kotlin-react, hono-react, rust-axum, python-django, go-service
+with `db=postgres`); nothing changes for a project that never set an override.
+
 ## v1.1.0 — React frontends on ESLint 10; new projects pin `gates-v22`
 
 **Action: none required.** `hono-react` and `spring-kotlin-react` frontends move to ESLint
