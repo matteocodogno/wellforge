@@ -108,7 +108,7 @@ gates_repo:
 gates_ref:
   type: str
   help: Tag pinning the gate workflows in generated CI
-  default: gates-v21
+  default: gates-v22
   # rust-axum calls quality-rust.yml (from gates-v17), python-django quality-python.yml (from
   # gates-v18), go-service quality-go.yml (from gates-v19); a project in a subdirectory
   # (repo_path) needs gates that install the toolchain from its directory (gates-v20). An
