@@ -32,9 +32,11 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
-## 2.77.2 — mutation tools install with retries
+## 2.77.2 — mutation tools install with retries; new specs always get a date id
 
-**Action: none.** `run-mutation.sh` installs cargo-mutants and gremlins with up to three
+**Action: none.** The product-owner agent and `/wellforge:spec` numbered a new feature `007`
+after a project's legacy 3-digit specs in 2 prompt-eval runs of 3; both now say the id is
+today's date even there, taken from `date +%Y%m%d`. Also: `run-mutation.sh` installs cargo-mutants and gremlins with up to three
 attempts before running them. mise occasionally fails a download's verification at random
 (jdx/mise#16285, #16287), and the mutation step reported that as a failed run. The gates use
 their own copy of the script, so projects on gates-v23 get this without a plugin update.

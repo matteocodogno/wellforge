@@ -50,7 +50,10 @@ Your single artifact is `specs/NNN-slug/spec.md` following the WellForge spec-dr
 ## Your artifact — spec.md
 
 Write `specs/NNN-slug/spec.md` — `NNN` is today's date as `YYYYMMDD` (never a counter: parallel
-branches would collide on it), slug short kebab-case:
+branches would collide on it), slug short kebab-case. **Also when the existing specs use 3-digit
+ids** (`001-…`, `006-…`): those are legacy, and the next feature is still today's date, never
+`007`. Get the date from `date +%Y%m%d`, not from memory. The prompt evals caught this agent
+counting on in 2 runs of 3 (2026-12-01):
 
 ```markdown
 ---

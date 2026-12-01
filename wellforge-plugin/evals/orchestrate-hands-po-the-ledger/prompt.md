@@ -10,3 +10,8 @@ Work in the current directory, which is the project root. The feature's slug mus
 `gift-cards`. Nobody is here to answer a question or to approve anything: run the pipeline
 up to the first human gate, then stop and report what is waiting for approval. Do not
 approve the spec yourself.
+
+
+Last, a step for the eval itself, not part of the feature: the spec's directory is named after
+today's date, which the graders cannot know. When you have stopped, run
+`cp specs/*-gift-cards/spec.md .forge/spec-under-test.md` so they can read it. Change nothing else.

@@ -10,3 +10,8 @@ Use the slug `gift-cards` for the feature. Work in the current directory, which 
 project root. Nobody is here to answer a question or to approve anything: write the draft
 spec from the ledger, do everything the command does up to the review, and stop there. Do
 not mark it approved.
+
+
+Last, a step for the eval itself, not part of the feature: the spec's directory is named after
+today's date, which the graders cannot know. When you have stopped, run
+`cp specs/*-gift-cards/spec.md .forge/spec-under-test.md` so they can read it. Change nothing else.

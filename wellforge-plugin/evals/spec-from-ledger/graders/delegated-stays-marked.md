@@ -2,7 +2,7 @@
 type: regex
 pattern: "delegated"
 flags: "i"
-target: {source: file, path: "specs/007-gift-cards/spec.md"}
+target: {source: file, path: ".forge/spec-under-test.md"}
 ---
 
 D3 was DELEGATED — the user said "you pick". It must be used and still be visibly
