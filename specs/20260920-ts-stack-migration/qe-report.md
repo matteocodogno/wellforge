@@ -279,3 +279,27 @@ Defects (none is an AC failure: AC-2.1 and AC-2.2 stay met):
 2. Escape 2 (params-first checks, dead list entries). Fix as above, or list it in item 7 and drop the dead names.
 3. Item 7: one sentence naming both forms as accepted limits if they are not linted.
 Environment faults: none. Blocked: none. Tests added: none (add both forms as plants once fixed). owasp-reviewer: not needed.
+
+## Round 7 (2026-12-01): narrow re-QE of 0ae28cb, scripts/check-skill-examples.py only
+
+## QE verdict: FAIL   (measured at 0ae28cb)
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| `check-skill-examples.py` | 0 failing | 97 checked, 32 fragments skipped, 0 failing, exit 0 | ✓ |
+| `--plant` | 17/17 caught, 0 clean flagged | 17/17 caught, 14/14 clean not flagged, exit 0 | ✓ |
+| `check-docs.py` (venv on PATH) | consistent | consistent, version 2.76.0 in sync | ✓ |
+| Round 6 escapes re-run (`z.custom<T>(fn, { message })`, `.int/.positive/.nonempty({ message })` params-first) | caught | both caught (also `.finite`, `.nonpositive`, `.safe`, multi-line, chained, quoted key, shorthand) | ✓ |
+| Round 6 false positives re-run | none | none | ✓ |
+| New probes on the two new patterns (68 plus 27 follow-ups) | no realistic FP, no unlisted escape | 1 realistic FP, 1 realistic escape (below) | ✗ |
+| Plan item 7 vs behaviour | match | counts (97 + 32 = 129, 17 plants, 14 clean) and positions match; one wording gap | ✗ (minor) |
+
+Method: `ZOD3` and `lint_text` exec'd from the script into a scratch harness, scratch deleted, nothing committed, only this append written.
+
+Defects (none is an AC failure: AC-2.1 and AC-2.2 stay met, the skills contain none of these forms):
+1. Realistic false positive: Effect Schema filters take an annotations object with a `message` key, and the new params-first pattern flags them. `Schema.Number.pipe(Schema.int({ message: () => 'whole' }), Schema.positive({ message: () => '>0' }))` is flagged, and so are `Schema.finite({ message })` and `Schema.nonNegative`/`.nonempty`-style calls with annotations. The same already happens for `Schema.length(3, { message })`, `Schema.startsWith('a', { message })` and `Schema.includes('a', { message })` through the second-argument pattern (found now, not new in 0ae28cb). The stack ships Effect (the skills use `Schema.nonEmptyString()`), so a skill that documents Effect Schema messages would fail the gate. Root cause: the patterns key on `.name(` without requiring a zod receiver, so any receiver with a listed method name matches. Fix: require the call to sit in a chain that began with `z.`/`zod.` (as the string-format pattern does), or add the Effect forms to the accepted limits, or exempt a `Schema.` receiver.
+2. Escape outside item 7: a function type as the type argument, `z.custom<() => void>(fn, { message })`, `z.custom<(a: string) => void>(…)`, is missed, because the `=>` carries a `>` that closes `TARGS` early. Item 7 says "a type argument allowed", which a reader takes to include it. Same for three-deep generics (`z.custom<Record<string, Array<number>>>`). Simple types, unions, literals, template types, `typeof x`, `Promise<Foo>`, `Array<{ a: string }>`, `React.ReactNode` and `Map<string, number>` are caught. Fix: add one sentence to item 7 ("a function-typed or deeply nested type argument ends the match"), or widen `TARGS`.
+3. Item 7: the wording gap in 2, plus no mention that the no-value-check pattern also fires on a non-zod receiver (defect 1). Either fix the pattern or list it under accepted limits.
+
+Not findings (checked): `.step(5, { message })` and `z.record/map/discriminatedUnion/intersection/preprocess(a, b, { message })` are missed, but item 7 already lists "a check outside the list, a third argument". `joi`/`yup` `.positive({ message })`, `z.infer<T>(…)`, `z.object<T>(a, { message })` flagged: contrived. Hono `zValidator<Foo>(…)`, `useQuery<T>({…})`, `new Hono<{ Bindings }>()`, `Effect.fail<E>({ message })`, `Effect.tryPromise<A, E>({ … new DbError({ message }) })`, `HTTPException(400, { message })`, `z.custom<T>(isT); reply({ message })` on the next statement: all correctly not flagged.
+
+Environment faults: none. Blocked: none. owasp-reviewer: not needed. Tests added: none (add the Effect Schema form as a clean look-alike, and the function-type argument as a plant, once settled). Nothing committed.

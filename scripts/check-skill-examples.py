@@ -29,14 +29,14 @@ How:
   - a lint pass over every block, fragments included, fails on zod 3 idioms zod 4 only
     deprecates (they compile, so tsc cannot see them).
 
---plant adds seventeen deliberately broken blocks: removed and deprecated zod 3 APIs (split
+--plant adds eighteen deliberately broken blocks: removed and deprecated zod 3 APIs (split
 across lines, chained, with nested parentheses and a comment in the chain, under a `zod`
 alias, `.errors` in a catch, `.passthrough()`, `{ message }` in a `.refine` with a statement
 body, after a regex holding `{n}`, as a quoted key after `path`, as a check's second
 argument after a `'src/*'` string, as a no-value check's only argument (`.int({ message })`),
-after a type argument (`z.custom<T>(fn, { message })`)) and three typos
+after a type argument, a function type's included (`z.custom<(a) => T>(fn, { message })`)) and three typos
 (of a hono class nothing imports, a React hook's case, a React hook), and expects every one
-caught; and fourteen pieces of legitimate code that look close (a notification's `{ message }`,
+caught; and fifteen pieces of legitimate code that look close (a notification's `{ message }`,
 a schema field named `message`, `formState.errors`) and expects none flagged: the proof that
 the check checks, both ways. Exit 0 = every non-fragment block compiles.
 """
@@ -118,7 +118,9 @@ ERRVAR = r"\b(?:e|\w*[eE]rr|\w*[eE]rror)"                    # `e`, `err`, `zerr
 # `{ 'message': … }`. One level of nested braces / brackets inside it.
 MSGOBJ = r"\{(?:[^{}]|\{[^{}]*\})*?(?<![\w$])['\"]?message['\"]?\s*[:,}]"
 # A first argument: anything up to its top-level comma, nested () [] {} one or two levels deep.
-TARGS = r"(?:\s*<[^<>()]*(?:<[^<>]*>[^<>()]*)*>)?"            # an optional type argument: <T>, <Map<K, V>>
+_G2 = r"(?:[^<>()]|<[^<>()]*>|\([^()]*\))*"                  # generics, 3 levels, (…) => … types
+TARGS = r"(?:\s*<(?:[^<>()]|<" + _G2 + r">|\([^()]*\))*>)?"      # an optional type argument
+NOT_EFFECT = r"(?<!\bSchema)(?<!\bS)"   # Effect Schema has its own .int/.length({ message }), not zod's
 FIRST = r"(?:[^(){}\[\],]|\(" + ARGS + r"\)|\[[^\[\]]*\]|\{[^{}]*\})*"
 ZOD3 = re.compile(
     # `z.string(…)` (or `zod.`, `z.coerce.`), then any chain of calls, then a string format zod
@@ -137,10 +139,10 @@ ZOD3 = re.compile(
     # (`z.enum([…], { message })`, `z.array(x, { message })`); or as a type's first argument
     # (`z.string({ message })`, but not `z.object({ message: … })`, where it is a field).
     r"|\.(?:refine|superRefine)\s*\((?:[^(){}]|\(" + ARGS + r"\)|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*?" + MSGOBJ
-    + r"|\.(?:min|max|length|gt|gte|lt|lte|regex|startsWith|endsWith|includes|multipleOf|size)\s*\("
+    + r"|" + NOT_EFFECT + r"\.(?:min|max|length|gt|gte|lt|lte|regex|startsWith|endsWith|includes|multipleOf|size)\s*\("
     + FIRST + r",\s*" + MSGOBJ
     # …a check that takes no value has its params as the FIRST argument: `.int({ message })`
-    + r"|\.(?:int|positive|negative|nonnegative|nonpositive|finite|safe|nonempty)\s*\(\s*" + MSGOBJ
+    + r"|" + NOT_EFFECT + r"\.(?:int|positive|negative|nonnegative|nonpositive|finite|safe|nonempty)\s*\(\s*" + MSGOBJ
     + r"|" + Z + r"\w+" + TARGS + r"\s*\(" + FIRST + r",\s*" + MSGOBJ
     + r"|" + Z + r"(?!object\b|looseObject\b|strictObject\b)\w+" + TARGS + r"\s*\(\s*" + MSGOBJ
     + r"|\bZodIssueCode\b|\bZodSchema\b|\bZodTypeAny\b", re.S)
@@ -193,7 +195,9 @@ def lint_text(code):
             out.append(blank(code[i:j])); i = j
         else:
             out.append(c); i += 1
-    return "".join(out)
+    # `=>` becomes `=:` (same length): its `>` would otherwise close a type argument early
+    # (`z.custom<() => void>(…)`); no pattern reads arrows.
+    return "".join(out).replace("=>", "=:")
 
 where = {}
 checked = skipped = 0
@@ -232,6 +236,9 @@ if plant:
          "import { z } from 'zod'\nexport const Qty = z.number().int({ message: 'whole' }).positive({ message: '>0' })\n"),
         ("<planted:zod3-type-arg>", 1, "ts", False,
          "import { z } from 'zod'\nexport const Px = z.custom<`${number}px`>(v => typeof v === 'string', { message: 'px' })\n"),
+        ("<planted:zod3-fn-type-arg>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const Cb = z.custom<(a: string) => Record<string, Array<number>>>(\n"
+         "  v => typeof v === 'function', { message: 'callback' })\n"),
         ("<planted:typo-unimported>", 1, "ts", False,
          "export const fail = () => { throw new HTTPExeption(404, { message: 'x' }) }\n"),
         ("<planted:typo-case>", 1, "tsx", False,
@@ -405,7 +412,8 @@ if plant:
             "<planted:zod3-catch-errors>", "<planted:zod3-passthrough>",
             "<planted:zod3-check-message>", "<planted:zod3-refine-body>",
             "<planted:zod3-regex-message>", "<planted:zod3-message-key>",
-            "<planted:zod3-noarg-check>", "<planted:zod3-type-arg>"}
+            "<planted:zod3-noarg-check>", "<planted:zod3-type-arg>",
+            "<planted:zod3-fn-type-arg>"}
     caught = {md for md, _ in errors if md.startswith("<planted")}
     for w in sorted(want):
         print(f"plant: {w} " + ("caught" if w in caught else "NOT caught"))
@@ -426,6 +434,7 @@ if plant:
         "register('age', { min: { value: 1, message: 'x' } }); c.json({ message: 'bad' }, 400)",
         "z.string().regex(/^\\+?[1-9]\\d{1,14}$/, { error: 'x' }); const half = a / b / c",
         "z.number().int({ error: 'whole' }).positive(); z.custom<string>(isString, { error: 'x' })",
+        "Schema.Number.pipe(Schema.int({ message: () => 'whole' }), Schema.length(3, { message: () => 'x' }))",
     ]
     flagged = [c for c in clean if ZOD3.search(lint_text(c))]
     for c in clean:
