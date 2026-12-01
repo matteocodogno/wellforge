@@ -49,7 +49,7 @@ def _no_dup(loader, node, deep=False):
 
 NoDupLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _no_dup)
 FLOOR = {"linear-history", "commits", "security-floor", "changes"}
-GATES_REF = "gates-v22"   # subdirectories need >= v20; v22 adds template-drift's issue-label
+GATES_REF = "gates-v23"   # subdirectories need >= v20; v22 adds template-drift's issue-label
 
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 keep = "--keep" in sys.argv
