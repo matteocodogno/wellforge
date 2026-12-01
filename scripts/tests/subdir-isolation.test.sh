@@ -55,6 +55,17 @@ for v in WF_DB_NAME WF_DB_PORT COMPOSE_PROJECT_NAME; do
   empty=0; for x in "${vals[@]}"; do [ -z "$x" ] && empty=1; done
   check "$v resolves in all four places" test "$empty" = 0
   dup=$(printf '%s\n' "${vals[@]}" | sort | uniq -d | head -1)
+  if [ "$v" = WF_DB_PORT ] && [ -n "$dup" ]; then
+    # AC-3.1: the port is base + (hash of the path) mod 1000, and this test's paths are a
+    # fresh temp dir each run, so two of the four collide about 6 runs in 1,000. That is the
+    # documented collision, not a regression: prove its remedy instead. A different
+    # WF_DB_BASE_PORT for one of the colliding projects must separate them.
+    for i in "${!vals[@]}"; do [ "${vals[$i]}" = "$dup" ] && break; done
+    vals[$i]=$(cd "${places[$i]}" && WF_DB_BASE_PORT=7432 mise env 2>/dev/null | sed -n "s/^export WF_DB_PORT=//p" | tr -d "'")
+    echo "        WF_DB_PORT collided on $dup (the documented 1-in-1,000 case); ${labels[$i]} with WF_DB_BASE_PORT=7432 -> ${vals[$i]}"
+    dup=$(printf '%s\n' "${vals[@]}" | sort | uniq -d | head -1)
+    check "WF_DB_PORT: the collision's remedy (WF_DB_BASE_PORT) separates them (AC-3.1)" test -z "$dup"
+  fi
   check "$v is pairwise different across the four (AC-3.1, AC-3.2)" test -z "$dup"
 done
 
