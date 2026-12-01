@@ -34,7 +34,7 @@ jobs:
 {%- if repo_path != '.' %}
       # One tracking issue per project: a shared label would let one project's green run
       # close another's finding.
-      issue-label: heartbeat-{{ project_slug }}
+      issue-label: {{ ('heartbeat-' ~ project_slug)[:50] | trim('-') }}
       issue-title: "🩺 Heartbeat · {{ project_slug }}: scheduled gate findings"
 {%- endif %}
       failed: {% raw %}${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
@@ -49,6 +49,6 @@ jobs:
     with:
       manifest-path: {{ repo_path }}/.forge/manifest.json
 {%- if (gates_ref[7:] | int if gates_ref.startswith('gates-v') else 0) >= 22 %}
-      issue-label: template-drift-{{ project_slug }}
+      issue-label: {{ ('template-drift-' ~ project_slug)[:50] | trim('-') }}
 {%- endif %}
 {%- endif %}

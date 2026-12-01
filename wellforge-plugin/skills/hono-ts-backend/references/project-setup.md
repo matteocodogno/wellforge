@@ -76,9 +76,9 @@ pnpm add jose               # JWT utilities
 ---
 
 > **The pins below are the `hono-react` preset's** (`templates/hono-react/template/…/backend/
-> package.json.jinja`), and `check-docs.py` fails when a package both name differs. zod 4,
-> `@hono/zod-openapi` 1, drizzle 0.45, Biome 2, Vitest 5 and TypeScript 6 since the TS stack
-> migration (spec `20260920-ts-stack-migration`, 2026-11-30). TypeScript stays at 6 until
+> package.json.jinja`): `check-docs.py` fails when a package named in both has a different
+> pin. zod 4, `@hono/zod-openapi` 1, drizzle 0.45, Biome 2, Vitest 5 and TypeScript 6 since
+> the TS stack migration (spec `20260920-ts-stack-migration`, 2026-11-30). TypeScript stays at 6 until
 > typescript-eslint supports 7. To move a pin, move the preset's and this file together.
 
 ## Package.json Scripts

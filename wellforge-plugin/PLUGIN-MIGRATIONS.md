@@ -32,6 +32,12 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.77.1 — one skill sentence fixed
+
+**Action: none.** `hono-ts-backend/references/project-setup.md` had a garbled sentence about
+how its version pins are checked against the hono-react preset; it now reads correctly. No
+behaviour changes.
+
 ## 2.77.0 — measured cost works on more machines
 
 - **Projects: nothing to do.** The OTel sink no longer asks DNS for its own name before

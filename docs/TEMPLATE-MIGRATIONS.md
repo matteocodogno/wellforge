@@ -39,6 +39,12 @@ shared. `.wellforge/worktree-id.sh` now reads those two keys — and nothing els
 Database presets only (spring-kotlin-react, hono-react, rust-axum, python-django, go-service
 with `db=postgres`); nothing changes for a project that never set an override.
 
+Also: a project in a subdirectory whose slug is longer than 35 characters got a
+`template-drift-<slug>` label over GitHub's 50-character limit. Both per-project labels are now
+capped at 50 characters. **Action: none** for slugs up to 35 characters, whose labels are
+unchanged. A longer slug's template-drift label changes once; close the old issue by hand if
+one was ever filed.
+
 ## v1.1.0 — React frontends on ESLint 10; new projects pin `gates-v22`
 
 **Action: none required.** `hono-react` and `spring-kotlin-react` frontends move to ESLint

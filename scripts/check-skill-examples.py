@@ -29,14 +29,14 @@ How:
   - a lint pass over every block, fragments included, fails on zod 3 idioms zod 4 only
     deprecates (they compile, so tsc cannot see them).
 
---plant adds eighteen deliberately broken blocks: removed and deprecated zod 3 APIs (split
+--plant adds twenty-six deliberately broken blocks (one for every lint pattern): removed and deprecated zod 3 APIs (split
 across lines, chained, with nested parentheses and a comment in the chain, under a `zod`
 alias, `.errors` in a catch, `.passthrough()`, `{ message }` in a `.refine` with a statement
 body, after a regex holding `{n}`, as a quoted key after `path`, as a check's second
 argument after a `'src/*'` string, as a no-value check's only argument (`.int({ message })`),
 after a type argument, a function type's included (`z.custom<(a) => T>(fn, { message })`)) and three typos
 (of a hono class nothing imports, a React hook's case, a React hook), and expects every one
-caught; and seventeen pieces of legitimate code that look close (a notification's `{ message }`,
+caught; and eighteen pieces of legitimate code that look close (a notification's `{ message }`,
 a schema field named `message`, `formState.errors`) and expects none flagged: the proof that
 the check checks, both ways. Exit 0 = every non-fragment block compiles.
 """
@@ -130,9 +130,11 @@ ZOD3 = re.compile(
     r"(email|uuid|guid|url|datetime|date|time|duration|cuid2?|ulid|xid|ksuid|ip|ipv4|ipv6"
     r"|cidr|emoji|nanoid|base64|base64url|jwt|e164)\s*\("
     # ZodError's zod 3 surface on an error-named variable or a catch's `e`
-    r"|" + ERRVAR + r"\.errors\b|" + ERRVAR + r"\.(?:format|flatten)\s*\(|\.passthrough\s*\(\s*\)"
+    # (optional chaining included: `res.error?.errors`, `parsed.error?.format()`)
+    r"|" + ERRVAR + r"\??\.errors\b|" + ERRVAR + r"\??\.(?:format|flatten)\s*\(|\.passthrough\s*\(\s*\)"
     r"|\brequired_error\b|\binvalid_type_error\b|\berrorMap\b|" + Z + r"nativeEnum\b"
-    r"|\.merge\s*\(\s*[A-Z]\w*"
+    # `.merge(PascalCase…)`, but not lodash's `_.merge(Defaults, x)` / `lodash.merge(…)`
+    r"|(?<!\b_)(?<!\blodash)\.merge\s*\(\s*[A-Z]\w*"
     # zod 4 renamed the custom-message param to `error`. A `message` key in the params object:
     # inside a `.refine(…)` / `.superRefine(…)` call (bounded by the call's own parentheses, so
     # a `{ message }` in the next statement is not this call's); as a check's second argument
@@ -240,6 +242,22 @@ if plant:
         ("<planted:zod3-fn-type-arg>", 1, "ts", False,
          "import { z } from 'zod'\nexport const Cb = z.custom<(a: string) => Record<string, Array<number>>>(\n"
          "  v => typeof v === 'function', { message: 'callback' })\n"),
+        ("<planted:zod3-error-format>", 1, "ts", False,
+         "export const f = (parseError: any) => [parseError.format(), parseError?.flatten()]\n"),
+        ("<planted:zod3-optional-errors>", 1, "ts", False,
+         "export const f = (res: any) => res.error?.errors\n"),
+        ("<planted:zod3-native-enum>", 1, "ts", False,
+         "import { z } from 'zod'\nenum Role { A = 'a' }\nexport const R = z.nativeEnum(Role)\n"),
+        ("<planted:zod3-merge>", 1, "ts", False,
+         "import { z } from 'zod'\nconst BaseSchema = z.object({ a: z.string() })\nexport const S = z.object({ b: z.string() }).merge(BaseSchema)\n"),
+        ("<planted:zod3-issue-code>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const code = z.ZodIssueCode.custom\n"),
+        ("<planted:zod3-zodschema>", 1, "ts", False,
+         "import { z } from 'zod'\nexport type V = z.ZodSchema<string>\n"),
+        ("<planted:zod3-zodtypeany>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const take = (s: z.ZodTypeAny) => s\n"),
+        ("<planted:zod3-type-first-message>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const N = z.number({ message: 'a number' })\n"),
         ("<planted:typo-unimported>", 1, "ts", False,
          "export const fail = () => { throw new HTTPExeption(404, { message: 'x' }) }\n"),
         ("<planted:typo-case>", 1, "tsx", False,
@@ -409,14 +427,8 @@ print(f"\nproject names typed `any` ({len(typed_any)}): {', '.join(sorted(typed_
 print(f"\nskill examples: {checked} checked, {skipped} fragments skipped, "
       f"{len(errors)} failing block(s)")
 if plant:
-    want = {"<planted:zod3-error>", "<planted:zod3-deprecated>", "<planted:zod3-refine-message>",
-            "<planted:zod3-chained>", "<planted:typo>", "<planted:typo-unimported>",
-            "<planted:typo-case>", "<planted:zod3-nested-chain>", "<planted:zod3-alias>",
-            "<planted:zod3-catch-errors>", "<planted:zod3-passthrough>",
-            "<planted:zod3-check-message>", "<planted:zod3-refine-body>",
-            "<planted:zod3-regex-message>", "<planted:zod3-message-key>",
-            "<planted:zod3-noarg-check>", "<planted:zod3-type-arg>",
-            "<planted:zod3-fn-type-arg>"}
+    # Built from the planted blocks themselves: a second hand-written list drifted from them.
+    want = {md for md, *_ in items if md.startswith("<planted")}
     caught = {md for md, _ in errors if md.startswith("<planted")}
     for w in sorted(want):
         print(f"plant: {w} " + ("caught" if w in caught else "NOT caught"))
@@ -437,6 +449,7 @@ if plant:
         "register('age', { min: { value: 1, message: 'x' } }); c.json({ message: 'bad' }, 400)",
         "z.string().regex(/^\\+?[1-9]\\d{1,14}$/, { error: 'x' }); const half = a / b / c",
         "z.number().int({ error: 'whole' }).positive(); z.custom<string>(isString, { error: 'x' })",
+        "const cfg = _.merge(Defaults, overrides); const all = lodash.merge(Base, x)",
         "Schema.Number.pipe(Schema.int({ message: () => 'whole' }), Schema.length(3, { message: () => 'x' }))",
         "z.string().min(1, { error: (iss) => iss.message }); z.string({ error: (iss) => iss.message })",
         "const req = (message: string) => z.string().min(1, { error: message }).refine(ok, { error: message })",

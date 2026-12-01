@@ -93,6 +93,9 @@ repo = tempfile.mkdtemp(prefix="wf-subdir-")
 subprocess.run(["git", "init", "-q", repo], check=True)
 renders = [(p, {}) for p in presets]
 renders.append((presets[0] + "-spike", {"preset": presets[0], "rigor": "spike"}))
+# A slug long enough to push `template-drift-<slug>` past GitHub's 50-character label limit:
+# the label is capped, and must stay distinct from every other project's.
+renders.append(("go-service-with-a-slug-longer-than-thirty-five", {"preset": "go-service"}))
 
 names = {}
 job_names = {}
@@ -177,6 +180,8 @@ for slug, extra in renders:
                 label = w.get("issue-label")
                 if label is None:
                     fail(f"{slug}: heartbeat job {jid} passes no issue-label — it would share '{want}' with every project")
+                elif len(label) > 50:
+                    fail(f"{slug}: heartbeat issue label {label!r} is {len(label)} characters — GitHub refuses labels over 50")
                 elif label in issue_labels:
                     fail(f"{slug}: heartbeat issue label {label!r} also used by {issue_labels[label]}")
                 else:
