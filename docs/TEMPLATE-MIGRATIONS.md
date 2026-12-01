@@ -23,6 +23,16 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v1.1.2 — new projects pin `gates-v23`: the template-drift heartbeat runs at all
+
+**Action: move `gates_ref` to `gates-v23`** (`copier update --data gates_ref=gates-v23`, or
+`/wellforge:upgrade`). Every heartbeat on gates-v7 through gates-v22 failed at startup in a
+generated project ("error parsing called workflow ... workflow was not found"). template-drift
+called `./.github/workflows/heartbeat-report.yml`, and from a consumer GitHub resolves `./`
+against the consumer's repository. gates-v23's template-drift files its issue itself. The
+scheduled gate checks and the per-project issues start working with that pin; nothing else
+changes. gates-v23 also retries the mutation tools' download (cargo-mutants, gremlins).
+
 ## v1.1.1 — database overrides move to `.wellforge/local.env` (they were silently ignored)
 
 **Action: only if you set `WF_DB_BASE_PORT` or `WF_DB_NAME` in `.mise.local.toml`.** Move

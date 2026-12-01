@@ -60,6 +60,20 @@ cd "$PKG"
 
 # Changed files under this package since BASE, relative to it (ACMR: a deleted file has no
 # code left to judge). Shared by both stacks; each filters to its own sources.
+mise_fetch() {  # mise_fetch <tool@version> — install it, retried
+  # mise occasionally fails a download's verification at random (jdx/mise#16285, #16287,
+  # seen on the pinned 2026.11.14 too). A fresh attempt downloads it again; verification still
+  # fails closed, so a retry never runs an unverified tool. Installing first also keeps a
+  # failed download from being reported as a failed mutation run.
+  local i
+  for i in 1 2 3; do
+    mise install "$1" && return 0
+    echo "run-mutation: installing $1 failed (attempt $i of 3)" >&2
+    [ "$i" = 3 ] || sleep 10
+  done
+  return 1
+}
+
 changed_files() {
   local top rel
   top=$(git rev-parse --show-toplevel)
@@ -132,6 +146,8 @@ if [ -f go.mod ] && [ ! -f package.json ] && [ ! -f pom.xml ] && [ ! -f Cargo.to
     args+=(--diff "$BASE")
   fi
   echo "run-mutation: gremlins ${GREMLINS_VERSION} in $PKG${BASE:+ (changed since ${BASE})}"
+  mise_fetch "github:go-gremlins/gremlins@${GREMLINS_VERSION}" \
+    || { echo "run-mutation: could not install gremlins ${GREMLINS_VERSION}" >&2; exit 2; }
   if ! mise exec "github:go-gremlins/gremlins@${GREMLINS_VERSION}" -- gremlins "${args[@]}" .; then
     echo "run-mutation: gremlins failed to run (a red suite, or a build error — not a score)" >&2
     exit 2
@@ -328,6 +344,7 @@ if [ -f Cargo.toml ] && [ ! -f package.json ] && [ ! -f pom.xml ]; then
   rm -rf "$outdir/mutants.out" "$outdir/mutants.out.old"
   mkdir -p "$outdir"
   echo "run-mutation: cargo-mutants ${CARGO_MUTANTS_VERSION} in $PKG${BASE:+ (changed since ${BASE})}"
+  mise_fetch "$tool" || { echo "run-mutation: could not install cargo-mutants ${CARGO_MUTANTS_VERSION}" >&2; exit 2; }
   set +e
   mise exec "$tool" -- cargo mutants "${args[@]}"
   rc=$?

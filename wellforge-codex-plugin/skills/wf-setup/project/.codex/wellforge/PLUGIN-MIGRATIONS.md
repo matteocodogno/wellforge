@@ -32,6 +32,13 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.77.2 — mutation tools install with retries
+
+**Action: none.** `run-mutation.sh` installs cargo-mutants and gremlins with up to three
+attempts before running them. mise occasionally fails a download's verification at random
+(jdx/mise#16285, #16287), and the mutation step reported that as a failed run. The gates use
+their own copy of the script, so projects on gates-v23 get this without a plugin update.
+
 ## 2.77.1 — one skill sentence fixed
 
 **Action: none.** `hono-ts-backend/references/project-setup.md` had a garbled sentence about
