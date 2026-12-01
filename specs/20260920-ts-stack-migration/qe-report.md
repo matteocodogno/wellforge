@@ -380,3 +380,14 @@ Defect (item 7 mismatch; **new since the fix**: the 9c2222d lookbehind flagged t
 1. plan.md item 7 says the destructured parameter `{ error: ({ message }) => … }` "is flagged: that `{ message }` is in key position". Observed: it is NOT flagged, in any position (`.min(1, …)`, `.refine(fn, …)`, `z.string({…})`, `.int({…})`, `z.enum([…], {…})`; `({ path, message })` too). The pattern's `(?:[^{}]|\{[^{}]*\})*?` consumes the nested `{ … }` as a unit, so a key inside it is never reached. Direction is harmless (a miss of a form zod 4 does not produce, not a false positive), so this is a wording defect only. Fix in plan.md item 7 (and the matching line in tasks.md T5 if it repeats it): say "is not flagged: the nested `{ message }` is consumed whole, and zod 4's raw issue has no `message` anyway", or move the bullet next to "nested deeper than one brace level".
 
 Required to turn PASS: correct that one item 7 bullet (docs only, no code change). Everything else passes. Environment faults: none. Blocked: none. owasp-reviewer: not needed. Tests added: none. Nothing committed.
+
+## Round 10, closure (2026-12-01)
+
+## QE verdict: PASS   (measured at 33acd42)
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| `check-skill-examples.py` | 0 failing | 97 checked, 32 fragments skipped, 0 failing, exit 0 | ✓ |
+| `--plant` | 18/18 caught, 17/17 clean not flagged, exit 0 | 35 result lines (18 caught + 17 clean not flagged), exit 0 | ✓ |
+| Plan item 7 destructured-parameter bullet vs behaviour | match | new bullet says a nested `{ message }` is not reached and `{ error: ({ message }) => … }` is not flagged; Round 10 probes (5 positions, with and without `path`) confirmed not flagged | ✓ |
+
+The diff f1d6d4b..33acd42 touches only plan.md (that one bullet) and the Round 10 section of this file; tasks.md T5 does not repeat the bullet. The Round 10 defect is closed. Environment faults: none. Blocked: none. Nothing committed by QE.
