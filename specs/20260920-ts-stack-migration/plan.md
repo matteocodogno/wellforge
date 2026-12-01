@@ -78,7 +78,7 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
      (`.uuid()`/`.email()` as string methods, `error.errors`, `z.string().datetime()`).
    - `hono-ts-backend/references/project-setup.md` — the version table becomes the preset's
      pins (AC-2.3), and the "a major behind" note goes (AC-3.1).
-   - **Every TypeScript block compiles (AC-2.2)**: 126 blocks (81 + 45). A new script,
+   - **Every TypeScript block compiles (AC-2.2)**: 126 blocks (81 + 45) at planning; 129 by the end, 97 compiled and 32 fragments. A new script,
      `scripts/check-skill-examples.py`, extracts each ```ts / ```tsx block into a scratch
      project that has the preset's dependencies and runs `tsc --noEmit` on it. A block that
      is a fragment by design (it references names defined elsewhere) is fenced
@@ -105,28 +105,37 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
        `usestate` fails.
      - Every run lists the project names typed `any`.
      - `--plant` plants seven failure kinds and requires every one caught.
-     *After the second re-QE, the third eval and the fourth QE (2026-12-01):* the lint reads
-     each block through a small scanner that blanks comments (full-line and trailing) and
-     string contents, keeping quotes and newlines, so a comment inside a chain, a `'src/*'`
-     glob or a `'see (x'` string cannot hide or fake code. Its patterns, each bounded by the
-     call it belongs to:
-     - `z.string(…)` / `zod.string(…)` (not `foo.z.`), any chain of calls two parenthesis
-       levels deep, then one of the string formats it lists (`email`, `uuid`, `url`,
-       `datetime`, `date`, `time`, `duration`, `cuid`, `ulid`, `xid`, `ksuid`, `ip`, `jwt`,
-       `base64url`, …);
+     *After the second re-QE, the third eval and QE rounds 4–5 (2026-12-01):* the lint reads
+     each block through a small scanner. The scanner blanks comments (full-line and
+     trailing), string contents and regex-literal bodies, keeping quotes, slashes and
+     newlines. A bare identifier string (`'message'`) is kept. So a comment inside a chain,
+     a `'src/*'` glob, a `{n}` in a regex or a `'see (x'` string cannot hide or fake code. A
+     `/` starts a regex after an operator, an opening bracket, a comma or
+     `return`/`typeof`/`case`, the usual heuristic. Template literals are blanked whole. Its
+     patterns, each bounded by the call it belongs to:
+     - `z.string(…)` / `zod.string(…)` / `z.coerce.string(…)` (not `foo.z.`), any chain of
+       calls two parenthesis levels deep, then one of the string formats it lists (`email`,
+       `uuid`, `url`, `datetime`, `date`, `time`, `duration`, `cuid`, `ulid`, `xid`, `ksuid`,
+       `ip`, `jwt`, `base64url`, …);
      - `.errors`, `.format()`, `.flatten()` on `e` or a name ending in `err`/`error`;
        `.passthrough()`, `.merge(PascalCase…)`, `required_error`, `invalid_type_error`,
        `errorMap`, `nativeEnum`, `ZodIssueCode`, `ZodSchema`, `ZodTypeAny`;
-     - `{ message }` inside a `.refine(…)`/`.superRefine(…)` call (its own parentheses, not
-       the next statement's), as a check's second argument (`.min(1, { message })`), after an
-       enum's values, or as a type's first argument (`z.string({ message })`, but not
-       `z.object({ message: … })`, where it is a field).
+     - an object with a `message` key anywhere in it (`message:`, shorthand `message`, quoted
+       `'message'`) in one of four positions:
+       - inside a `.refine(…)`/`.superRefine(…)` call (its own parentheses, not the next
+         statement's);
+       - as the second argument of a listed check (`.min`, `.max`, `.length`, `.regex`, …);
+       - as the second argument of a `z.<type>(…)` (`z.enum([…], {…})`,
+         `z.array(x, {…})`);
+       - as the first argument of a `z.<type>(…)` other than `z.object`, where `message` is
+         a field.
 
-     `--plant` plants thirteen broken blocks, and also runs nine pieces of legitimate code
-     that look close (a notification's `{ message }`, a schema field named `message`,
-     `formState.errors`, `terrain.errors`, a `'src/*'` glob). It fails if any of the nine
-     is flagged. The `.d.ts` vocabulary is read in full, in sorted order, so it is the same
-     on macOS and CI.
+     `--plant` plants fifteen broken blocks. It also runs thirteen pieces of legitimate code
+     that look close, and fails if any of them is flagged. They include a notification's
+     `{ message }`, a schema field named `message`, `ctx.addIssue({ message })` inside
+     `.superRefine`, react-hook-form's `min: { value, message }`, `formState.errors`, a
+     `'src/*'` glob and a division. The `.d.ts` vocabulary is read in full, in sorted order,
+     so it is the same on macOS and CI.
 
      **Accepted limits.** The lint matches text against a list. It does not parse and does
      not resolve types, so it misses what the list does not name. The skills contain none of
@@ -134,10 +143,13 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
      - a format method on a schema held in a variable (`S.uuid()` where `S = z.string()`);
      - `.errors` on a variable whose name does not end in `err`/`error`;
      - an alias other than `z`/`zod`, and a chain nested deeper than two parenthesis levels;
-     - a regex literal holding an unbalanced parenthesis or a `//` (`/\(/`): telling a
-       regex from a division needs a parser;
-     - `{ message }` as an argument the list does not name (a custom method's second
-       argument), and `.merge(lowerCase)` (the name collides with lodash);
+     - zod code inside a template literal's `${…}`, which is blanked with the rest of the
+       literal;
+     - a regex literal the heuristic reads as a division (after `)` or an identifier, as in
+       `x = cond ? a : b /re/`): telling them apart for certain needs a parser;
+     - a `{ message }` params object in a position the list does not name (a check outside
+       the list, a custom method), or nested deeper than one brace level inside it;
+     - `.merge(lowerCase)` (the name collides with lodash);
      - a typo of a lower-case or short name (`defineConfg`, `Hnoo`) stays `any`: near-miss
        detection is PascalCase-only, with a 0.85 cutoff;
      - a typo inside a fragment (fragments are not compiled; the lint still reads them).

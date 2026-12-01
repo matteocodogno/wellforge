@@ -213,3 +213,37 @@ Defects (none is an AC failure: the skills contain none of these forms; AC-2.1 a
 Environment faults: none. Blocked: none.
 Worktree note: `scripts/tests/subdir-isolation.test.sh` shows an uncommitted +11-line change that I did not make; it predates this pass and is out of scope. I did not touch or commit anything.
 owasp-reviewer: not needed.
+
+## Round 5 (2026-12-01): narrow re-QE of 0feafd6, scripts/check-skill-examples.py only
+
+## QE verdict: FAIL   (measured at 0feafd6)
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| `check-skill-examples.py` | 0 failing | 97 checked, 32 fragments skipped, 0 failing, exit 0 | ✓ |
+| `--plant` | 13/13 caught, 0 clean flagged | 13/13 caught, 9/9 clean not flagged, exit 0 | ✓ |
+| `check-docs.py` (`wellforge-plugin/scripts/`, wellforge venv) | consistent | consistent, version 2.76.0 in sync | ✓ |
+| Round 4 false positives re-run | none | all 4 gone (refine then `{ message }` in the next statement, `terrain.errors`, `foo.z.`, `errors.errors`) | ✓ |
+| Round 4 escapes re-run | fixed or listed | 6/6 fixed (trailing comment, unbalanced paren in a string, `'src/*'`, `min`/`enum` message, refine statement body, `.merge(Pascal)`/`.format()`/`xid`/`ksuid`); the regex-literal paren is now listed | ✓ |
+| New realistic false positives (about 60 probes: Hono, Effect, Mantine, TanStack, rhf, drizzle) | none | none | ✓ |
+| New escapes outside plan item 7 | none | 3 (below) | ✗ |
+| Plan item 7 text vs behaviour | match | 2 mismatches (below) | ✗ |
+
+Method: ZOD3 and `lint_text` exec'd from the script into a scratch harness (about 130 probes), scratch deleted. Note: check-docs.py lives at `wellforge-plugin/scripts/check-docs.py`, not `scripts/`.
+Not flagged, correct: Hono `zValidator` hook `c.json({ message })`, `HTTPException(404, { message })`, `.superRefine` with `ctx.addIssue({ message })` in the callback, `.refine` followed by `notifications.show({ message })` or `c.json({ message })` (also with `/\(/` or a template in the callback: the unbalanced case fails safe), Effect `mapError`/`Data.TaggedError<{ message }>`, rhf `register(..., { min: { value, message } })`/`setError`/`zodResolver`, Mantine `form.errors`/`validate`, TanStack `validateSearch`, drizzle columns, `.pipe(z.coerce.date())`, `z.email().min(3, { error })`.
+
+Escapes NOT listed in item 7 (each reproduced, none is in the skills today):
+1. `.regex(/…{n}…/, { message: '…' })` is missed: the check pattern's first-argument class `[^(){},]*` stops at the regex's `{`. `z.string().regex(/^[A-Z]{2}\d{4}$/, { message: 'Invalid code' })` is not flagged; the same without braces, or with parentheses, is. This is the most likely one: `validation-errors.md:663` teaches exactly `.regex(/^\+?[1-9]\d{1,14}$/, { error: … })`, so a regression of that line to `{ message }` passes the lint. Item 7's regex limit names only an unbalanced paren and `//`.
+2. `.refine(fn, { path: ['confirm'], message: '…' })`: `message` must be the first key. `{ path, message }` is the usual cross-field-refine shape, so this is realistic. The same for `.min(1, { abort: true, message })`.
+3. Shorthand and quoted key: `.refine(f, { message })`, `.min(1, { message })`, `{ 'message': … }`. Item 7 writes the flagged form as `{ message }` but only `message:` matches.
+Lower likelihood, same class (not listed): `z.coerce.string().email()` (the chain must start at `z.string`); `z.enum(Object.values(X), { message })` (a call in the values); `` `${z.string().email()}` `` (template expression blanked); a regex literal holding a quote or a backtick (`/'/.test(s) && z.string().email()`, or `/`/g` which blanks to the next backtick, even across lines): item 7 names only paren and `//`; `z.array(z.string(), { message })`, `z.union([…], { message })` (covered only if read as "an argument the list does not name").
+Name-based by design, documented by item 7's wording, not a defect: `err.errors` on an `AggregateError`, `error.errors` on an API error body, `err.format()` on a non-zod value are flagged. Contrived: `_.merge(Base, x)`, `.includes(x, { message })`, `.size(n, { message })`.
+
+Item 7 text vs behaviour (verified word for word: the pattern list, the `z.`/`zod.`/`foo.z.`/`$z.` rule, two parenthesis levels (2 flagged, 3 missed), `e`/`err`/`error` names, thirteen plants, nine clean, formats `xid ksuid ip jwt base64url`, sorted `.d.ts` read):
+1. The first bullet still says "126 blocks (81 + 45)". The extractor sees 129 (97 checked + 32 fragments). Stale, not amended.
+2. The accepted-limits regex bullet is incomplete (quote/backtick in a regex; see escapes 1 and the lower-likelihood list), and "`{ message }` as an argument the list does not name" does not cover escapes 2 and 3, which are named positions. The "Second fix round" line "plants seven failure kinds" is history and is superseded two paragraphs later; harmless.
+
+Defects (none is an AC failure: AC-2.1 and AC-2.2 stay met, the skills contain none of these forms):
+1. Escape 1. Root cause: the first-argument class excludes `{}`, so a regex quantifier ends the match. Fix: allow a regex literal there, or blank regex literals in `lint_text`, or list it in item 7.
+2. Escapes 2 and 3. Root cause: `\{\s*message\s*:` anchors on the first key and on a colon. Fix: `\{[^{}]*\bmessage\b\s*[:,}]` in the three `{ message }` patterns, or list them.
+3. Item 7: fix the 126 count and the limits wording (or lint the forms above).
+Environment faults: none. Blocked: none. owasp-reviewer: not needed. Tests added: none (the planted blocks are in the script's `--plant`; adding the three escapes above as plants would turn them into regression guards once fixed). Nothing committed. The worktree was clean at the start of this pass.

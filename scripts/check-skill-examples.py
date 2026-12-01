@@ -29,12 +29,13 @@ How:
   - a lint pass over every block, fragments included, fails on zod 3 idioms zod 4 only
     deprecates (they compile, so tsc cannot see them).
 
---plant adds thirteen deliberately broken blocks: removed and deprecated zod 3 APIs (split
+--plant adds fifteen deliberately broken blocks: removed and deprecated zod 3 APIs (split
 across lines, chained, with nested parentheses and a comment in the chain, under a `zod`
 alias, `.errors` in a catch, `.passthrough()`, `{ message }` in a `.refine` with a statement
-body and as a check's second argument after a `'src/*'` string) and three typos
+body, after a regex holding `{n}`, as a quoted key after `path`, and as a check's second
+argument after a `'src/*'` string) and three typos
 (of a hono class nothing imports, a React hook's case, a React hook), and expects every one
-caught; and nine pieces of legitimate code that look close (a notification's `{ message }`,
+caught; and thirteen pieces of legitimate code that look close (a notification's `{ message }`,
 a schema field named `message`, `formState.errors`) and expects none flagged: the proof that
 the check checks, both ways. Exit 0 = every non-fragment block compiles.
 """
@@ -112,33 +113,47 @@ open(os.path.join(src, "_local.d.ts"), "w").write(
 ARGS = r"[^()]*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)[^()]*)*"   # a call's arguments, 2 levels deep
 Z = r"(?<![.\w$])(?:z|zod)\s*\.\s*"                         # `z.` / `zod.`, not `foo.z.`
 ERRVAR = r"\b(?:e|\w*[eE]rr|\w*[eE]rror)"                    # `e`, `err`, `zerr`, `parseError`
+# An object literal with a `message` key anywhere in it: `{ message: … }`, `{ path, message }`,
+# `{ 'message': … }`. One level of nested braces / brackets inside it.
+MSGOBJ = r"\{(?:[^{}]|\{[^{}]*\})*?(?<![\w$])['\"]?message['\"]?\s*[:,}]"
+# A first argument: anything up to its top-level comma, nested () [] {} one or two levels deep.
+FIRST = r"(?:[^(){}\[\],]|\(" + ARGS + r"\)|\[[^\[\]]*\]|\{[^{}]*\})*"
 ZOD3 = re.compile(
-    # `z.string(…)`, then any chain of calls, then a string format zod 4 moved to the top level
-    Z + r"string\s*\(" + ARGS + r"\)(?:\s*\.\s*\w+\s*\(" + ARGS + r"\))*\s*\.\s*"
+    # `z.string(…)` (or `zod.`, `z.coerce.`), then any chain of calls, then a string format zod
+    # 4 moved to the top level
+    Z + r"(?:coerce\s*\.\s*)?string\s*\(" + ARGS + r"\)(?:\s*\.\s*\w+\s*\(" + ARGS + r"\))*\s*\.\s*"
     r"(email|uuid|guid|url|datetime|date|time|duration|cuid2?|ulid|xid|ksuid|ip|ipv4|ipv6"
     r"|cidr|emoji|nanoid|base64|base64url|jwt|e164)\s*\("
     # ZodError's zod 3 surface on an error-named variable or a catch's `e`
     r"|" + ERRVAR + r"\.errors\b|" + ERRVAR + r"\.(?:format|flatten)\s*\(|\.passthrough\s*\(\s*\)"
     r"|\brequired_error\b|\binvalid_type_error\b|\berrorMap\b|" + Z + r"nativeEnum\b"
     r"|\.merge\s*\(\s*[A-Z]\w*"
-    # zod 4 renamed the custom-message param to `error`: `{ message }` inside a `.refine(…)` /
-    # `.superRefine(…)` call (bounded by the call's own parentheses, so a `{ message }` in the
-    # next statement is not this call's), as a check's second argument (`.min(1, { message })`),
-    # after an enum's values, or as a type's first argument (`z.string({ message })`; not
-    # `z.object({ message: … })`, where it is a field). And the issue-code enum became literals.
-    r"|\.(?:refine|superRefine)\s*\((?:[^(){}]|\(" + ARGS + r"\)|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*?\{\s*message\s*:"
-    r"|\.(?:min|max|length|gt|gte|lt|lte|regex|startsWith|endsWith|includes|multipleOf|nonempty"
-    r"|size|positive|negative|nonnegative|nonpositive|int|finite)\s*\([^(){},]*(?:\([^()]*\)[^(){},]*)*,\s*\{\s*message\s*:"
-    r"|" + Z + r"(?:enum|literal)\s*\(\s*\[?[^()\]]*\]?\s*,\s*\{\s*message\s*:"
-    r"|" + Z + r"(?!object\b|looseObject\b|strictObject\b)\w+\s*\(\s*\{\s*message\s*:"
-    r"|\bZodIssueCode\b|\bZodSchema\b|\bZodTypeAny\b", re.S)
+    # zod 4 renamed the custom-message param to `error`. A `message` key in the params object:
+    # inside a `.refine(…)` / `.superRefine(…)` call (bounded by the call's own parentheses, so
+    # a `{ message }` in the next statement is not this call's); as a check's second argument
+    # (`.min(1, { message })`, `.regex(/…/, { message })`); as a type's second argument
+    # (`z.enum([…], { message })`, `z.array(x, { message })`); or as a type's first argument
+    # (`z.string({ message })`, but not `z.object({ message: … })`, where it is a field).
+    r"|\.(?:refine|superRefine)\s*\((?:[^(){}]|\(" + ARGS + r"\)|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*?" + MSGOBJ
+    + r"|\.(?:min|max|length|gt|gte|lt|lte|regex|startsWith|endsWith|includes|multipleOf|nonempty"
+    r"|size|positive|negative|nonnegative|nonpositive|int|finite)\s*\(" + FIRST + r",\s*" + MSGOBJ
+    + r"|" + Z + r"\w+\s*\(" + FIRST + r",\s*" + MSGOBJ
+    + r"|" + Z + r"(?!object\b|looseObject\b|strictObject\b)\w+\s*\(\s*" + MSGOBJ
+    + r"|\bZodIssueCode\b|\bZodSchema\b|\bZodTypeAny\b", re.S)
+
+def _regex_may_start(out):
+    """A `/` starts a regex literal (not a division) after an operator, an opening bracket, a
+    comma, or `return`/`typeof`/`case` — the usual heuristic; a parser would know for sure."""
+    prev = "".join(out[-40:]).rstrip()
+    return not prev or prev[-1] in "(,=:[!&|?{};+-*%<>~^" or re.search(r"\b(?:return|typeof|case)$", prev)
 
 
 def lint_text(code):
     """The block as the lint reads it: comments blanked and string contents blanked, quotes
-    kept, newlines kept (so line numbers hold). A comment inside a chain must not break the
-    match, and a `/*` or an unbalanced `(` inside a string ('src/*', 'see (x') must not be
-    read as code. Regex literals are not recognised (a JS lexer needs the parse state)."""
+    kept, newlines kept (so line numbers hold), and regex-literal bodies blanked the same way.
+    A comment inside a chain must not break the match, and a `/*`, a quote, a `{n}` or an
+    unbalanced `(` inside a string or a regex ('src/*', /^[A-Z]{2}$/) must not be read as
+    code. Template literals are blanked whole, `${…}` included."""
     out, i, n = [], 0, len(code)
     blank = lambda t: re.sub(r"[^\n]", " ", t)
     while i < n:
@@ -147,8 +162,23 @@ def lint_text(code):
             j = i + 1
             while j < n and code[j] != c and not (c != "`" and code[j] == "\n"):
                 j += 2 if code[j] == "\\" else 1
-            out.append(c + blank(code[i + 1:j]) + (c if j < n and code[j] == c else ""))
+            body = code[i + 1:j]       # a bare identifier ('message', 'custom') is kept: it
+            # cannot fake a bracket or a comment, and `{ 'message': … }` must still read as a key
+            out.append(c + (body if re.fullmatch(r"[A-Za-z_$][\w$]*", body) else blank(body))
+                       + (c if j < n and code[j] == c else ""))
             i = j + 1 if j < n and code[j] == c else j
+        elif c == "/" and not code.startswith(("//", "/*"), i) and _regex_may_start(out):
+            j = i + 1                                  # a regex literal: blank its body
+            in_class = False
+            while j < n and code[j] != "\n" and (in_class or code[j] != "/"):
+                if code[j] == "\\": j += 1
+                elif code[j] == "[": in_class = True
+                elif code[j] == "]": in_class = False
+                j += 1
+            if j < n and code[j] == "/":
+                out.append("/" + blank(code[i + 1:j]) + "/"); i = j + 1
+            else:
+                out.append(c); i += 1
         elif code.startswith("//", i):
             j = code.find("\n", i)
             j = n if j < 0 else j
@@ -189,6 +219,11 @@ if plant:
         ("<planted:zod3-refine-body>", 1, "ts", False,
          "import { z } from 'zod'\nexport const P = z.string().refine(v => { const n = v.length; return n > 1 },\n"
          "  { message: 'too short' })\n"),
+        ("<planted:zod3-regex-message>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const Code = z.string().regex(/^[A-Z]{2}\\d{4}$/, { message: 'bad' })\n"),
+        ("<planted:zod3-message-key>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const P = z.object({ a: z.string(), b: z.string() })\n"
+         "  .refine(d => d.a === d.b, { path: ['b'], 'message': 'must match' })\n"),
         ("<planted:typo-unimported>", 1, "ts", False,
          "export const fail = () => { throw new HTTPExeption(404, { message: 'x' }) }\n"),
         ("<planted:typo-case>", 1, "tsx", False,
@@ -360,7 +395,8 @@ if plant:
             "<planted:zod3-chained>", "<planted:typo>", "<planted:typo-unimported>",
             "<planted:typo-case>", "<planted:zod3-nested-chain>", "<planted:zod3-alias>",
             "<planted:zod3-catch-errors>", "<planted:zod3-passthrough>",
-            "<planted:zod3-check-message>", "<planted:zod3-refine-body>"}
+            "<planted:zod3-check-message>", "<planted:zod3-refine-body>",
+            "<planted:zod3-regex-message>", "<planted:zod3-message-key>"}
     caught = {md for md, _ in errors if md.startswith("<planted")}
     for w in sorted(want):
         print(f"plant: {w} " + ("caught" if w in caught else "NOT caught"))
@@ -376,6 +412,10 @@ if plant:
         "z.string().refine(fn, { error: 'x' })",
         "toast.show(x, { message: 'y' })",
         "class NotFound extends Data.TaggedError('NotFound')<{ message: string }> {}",
+        "z.object({ id: z.string(), message: z.string() })",
+        "z.string().superRefine((v, ctx) => { ctx.addIssue({ code: 'custom', message: 'x' }) })",
+        "register('age', { min: { value: 1, message: 'x' } }); c.json({ message: 'bad' }, 400)",
+        "z.string().regex(/^\\+?[1-9]\\d{1,14}$/, { error: 'x' }); const half = a / b / c",
     ]
     flagged = [c for c in clean if ZOD3.search(lint_text(c))]
     for c in clean:

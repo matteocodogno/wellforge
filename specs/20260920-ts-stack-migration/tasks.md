@@ -24,7 +24,7 @@ synced: 2026-12-01
 
 - [x] T5: Every skill example compiles — refs: AC-2.2 — deps: T4
   - touch: `scripts/check-skill-examples.py`, `scripts/tests/*`, `scripts/check-all.sh`, `.github/workflows/ci.yml`, the two skills (fragment fences)
-  - done when: the script type-checks every non-fragment ts/tsx block against the preset's dependencies, prints the fragment count, passes, and fails on a planted broken block; `--plant` catches all thirteen planted kinds and flags none of its nine legitimate look-alikes (plan item 7), and the lint's accepted limits are the ones plan item 7 lists
+  - done when: the script type-checks every non-fragment ts/tsx block against the preset's dependencies, prints the fragment count, passes, and fails on a planted broken block; `--plant` catches all fifteen planted kinds and flags none of its thirteen legitimate look-alikes (plan item 7), and the lint's accepted limits are the ones plan item 7 lists
 
 - [x] T6: Docs and migration note — refs: US-3, Constraints — deps: T1–T5
   - touch: `docs/TEMPLATE-MIGRATIONS.md` (v0.19.0), `docs/FEATURES.md`, `README.md`, `site/index.html`, `docs/plans/PLAN.md`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`
