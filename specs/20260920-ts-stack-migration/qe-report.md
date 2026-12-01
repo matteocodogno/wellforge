@@ -358,3 +358,25 @@ Defects (not an AC failure: AC-2.1 and AC-2.2 stay met, the skills contain none 
 Not findings: `iss . message` with spaces around the dot is flagged (contrived formatting); `{ ...{ message: 'x' } }` and `['message']: 'x'` computed key are missed (contrived, nested deeper than the limit); `{ error: (iss) => ({ message: … }) }` is correctly not flagged (valid zod 4, return value of the function).
 
 Required to turn PASS: fix defect 1 (and add the look-alike) or list "a variable named `message` used as a value" in item 7, which would make a real zod 4 form a known false positive, so fixing is the better option. Environment faults: none. Blocked: none. owasp-reviewer: not needed. Tests added: none. Nothing committed.
+
+## Round 10 (2026-12-01): narrow re-QE of f1d6d4b, scripts/check-skill-examples.py only
+
+## QE verdict: FAIL   (measured at f1d6d4b)
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| `check-skill-examples.py` | 0 failing | 97 checked, 32 fragments skipped, 0 failing, exit 0 | ✓ |
+| `--plant` | 18/18 caught, 17/17 clean not flagged, exit 0 | 18/18 caught, 17/17 clean not flagged, exit 0 | ✓ |
+| `check-docs.py` (venv on PATH) | consistent | consistent, version 2.76.0 in sync, exit 0 | ✓ |
+| Round 9 defect 1 (`{ error: message }` flagged) | fixed | fixed: `{ error: message }`, `{ error: cond ? a : message }`, `{ error: m, abort: true }`, `{ error: x.message, … }`, multiline `error: message,`, `{ error: x, ...message }`, `{ error: x, message2 }` all not flagged; 17th look-alike present | ✓ |
+| Round 9 defect 2 (destructured parameter, item 7) | listed and matching | listed, but the wording does not match behaviour (below) | ✗ |
+| Regression probes (46 + 5 + 9: spread, shorthand, quoted, double-quoted, multiline, after line and block comment, `{[k]: 1, message}`, `{message:'x'}` without spaces, `{a:1,message:'x'}`, `.refine` with path, Effect/`S.`, notification, `z.object` field, `c.json`, a `{ message }` in a trailing comment) | no miss, no realistic FP | 0 misses, 0 false positives on 46 key-form and look-alike probes | ✓ |
+| Plan item 7 vs behaviour | match | one mismatch (below); counts (18, 17, 97 + 32 = 129) and the key-position clause match | ✗ |
+
+Method: `ZOD3` and `lint_text` exec'd from the script into a scratch harness; scratch deleted; nothing committed; only this section appended; `git status` clean apart from it.
+
+Key-position rule: no real zod 3 `{ message }` form is hidden. Caught: `{ message: 'x' }`, `{ ...base, message: 'x' }`, `{ path, ...rest, message }`, shorthand, `'message'` and `"message"`, multiline, `message` after a `//` or `/* */` comment, after `{ abort: true, // c`, `{ [k]: 1, message }`, `{message:'x'}`, `{a:1,message:'x'}`, in `.refine`, `.min`, `.int`, `z.string`, `z.enum`, `z.array`. No false positive on property reads (`iss.message`, `iss?.message`, `x.message`, `${iss.message}`), variables as values, `message2`/`messages` keys, `z.object({ message })` fields, notifications, `c.json({ message })`, a comment, or `S.positive({ message })`.
+
+Defect (item 7 mismatch; **new since the fix**: the 9c2222d lookbehind flagged this form, the f1d6d4b key-position change stopped flagging it, and the item 7 text was written for the old behaviour):
+1. plan.md item 7 says the destructured parameter `{ error: ({ message }) => … }` "is flagged: that `{ message }` is in key position". Observed: it is NOT flagged, in any position (`.min(1, …)`, `.refine(fn, …)`, `z.string({…})`, `.int({…})`, `z.enum([…], {…})`; `({ path, message })` too). The pattern's `(?:[^{}]|\{[^{}]*\})*?` consumes the nested `{ … }` as a unit, so a key inside it is never reached. Direction is harmless (a miss of a form zod 4 does not produce, not a false positive), so this is a wording defect only. Fix in plan.md item 7 (and the matching line in tasks.md T5 if it repeats it): say "is not flagged: the nested `{ message }` is consumed whole, and zod 4's raw issue has no `message` anyway", or move the bullet next to "nested deeper than one brace level".
+
+Required to turn PASS: correct that one item 7 bullet (docs only, no code change). Everything else passes. Environment faults: none. Blocked: none. owasp-reviewer: not needed. Tests added: none. Nothing committed.

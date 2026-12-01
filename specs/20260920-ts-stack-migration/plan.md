@@ -151,9 +151,10 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
      - `.errors` on a variable whose name does not end in `err`/`error`;
      - an alias other than `z`/`zod`, a chain nested deeper than two parenthesis levels, and
        a type argument nested deeper than three levels;
-     - a destructured parameter in zod 4's error function, `{ error: ({ message }) => … }`,
-       is flagged: that `{ message }` is in key position (zod 4's raw issue has no `message`,
-       so the form does not arise);
+     - a `{ message }` nested inside the params object is not reached: the lint reads a
+       nested `{ … }` whole. So a destructured parameter in zod 4's error function,
+       `{ error: ({ message }) => … }`, is not flagged (harmless: zod 4's raw issue has no
+       `message`, so the form does not arise);
      - the receiver test is by name: a zod schema held in a variable named `Schema` or `S`
        (`S.positive({ message })`) is not checked, and an Effect chain whose `.int(` starts a
        new line after a bare `Schema` is flagged;
