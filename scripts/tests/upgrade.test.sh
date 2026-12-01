@@ -48,7 +48,7 @@ if [ -z "$FROM" ]; then
 fi
 [ -n "$FROM" ] || { echo "upgrade: no released vX.Y.Z tag to upgrade from (shallow clone? fetch tags)"; exit 1; }
 
-pass=0 fail=0
+pass=0 fail=0 compare_fail=0
 check() {  # check <name> <command…>
   local name="$1"; shift
   if "$@"; then pass=$((pass + 1)); echo "  ok    $name"; else fail=$((fail + 1)); echo "  FAIL  $name"; fi
@@ -133,6 +133,7 @@ case_() {  # case_ <preset> <repo_path>
   if [ -z "$d" ]; then
     check "$label: updated project == fresh render of the tree under test" true
   else
+    compare_fail=$((compare_fail + 1))
     check "$label: updated project == fresh render of the tree under test" false
     printf '%s\n' "$d" | head -n 15 | sed 's/^/          /'
     diff -r -u -x .git "${SKIP[@]}" "$up" "$fresh" 2>/dev/null | head -n 40 | sed 's/^/          /'
@@ -146,9 +147,10 @@ case_ go-service services/orders
 echo
 echo "upgrade: $pass passed, $fail failed"
 if [ -n "$PLANT" ]; then
-  # Every case must have been caught by the comparison, and nothing else must have failed.
+  # Every case's comparison must have failed. (Other checks may fail too: the planted line can
+  # also collide with the team's README edit, which is the merge doing its job.)
   cases=$(( ${#PRESETS[@]} + 1 ))
-  [ "$fail" -gt 0 ] && [ "$fail" -le "$cases" ] && echo "upgrade: plant caught ($fail case(s))" && exit 0
-  echo "upgrade: plant NOT caught"; exit 1
+  if [ "$compare_fail" = "$cases" ]; then echo "upgrade: plant caught in all $cases case(s)"; exit 0; fi
+  echo "upgrade: plant NOT caught ($compare_fail of $cases comparisons failed)"; exit 1
 fi
 [ "$fail" = 0 ]
