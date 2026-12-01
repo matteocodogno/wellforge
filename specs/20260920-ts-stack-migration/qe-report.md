@@ -160,3 +160,56 @@ DECISIONS
 - Verdict PASS at 089ae7a: all 9 evaluator escapes are fixed (confirmed by own plants) and the new CI step is right and green.
 - The 7 leftover plant gaps are accepted limits, not AC failures; recommended plan.md item 7 wording or lint widening, owner: caller.
 - CI run as a whole not awaited; only the hono-react job read.
+
+
+---
+## Round 4 (2026-12-01): narrow re-QE of f41ce8d, scripts/check-skill-examples.py only
+
+## QE verdict: FAIL   (measured at f41ce8d)
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| `check-skill-examples.py` | 0 failing | 97 checked, 32 fragments skipped, 0 failing | ✓ |
+| `--plant` | 11/11 caught | 11/11 caught, exit 0 | ✓ |
+| `check-docs.py` (wellforge venv) | consistent | consistent, version 2.76.0 in sync | ✓ |
+| Own attacks, false positives (legit code) | none | 1 realistic, 3 contrived (below) | ✗ |
+| Own attacks, escapes vs plan item 7 | every escape listed | 6 escapes NOT listed (below) | ✗ |
+| Plan item 7 text vs behaviour | match | 1 overclaim ("every string format") | ✗ |
+
+Method: ZOD3 regex and `lint_text` exec'd from the script into a scratch harness (about 70 probes,
+scratch deleted). Correct, by design: `z.object({ message: z.string() })`, rhf `formState.errors`,
+URL/`//` inside a string, `z.coerce.string().min()`, `.refine(fn, { error })`, `z.email()` (no hit).
+Block-comment and full-line `//` comments inside a chain are handled.
+
+False positives:
+1. Realistic: `.refine(...)` followed, in a semicolon-free file (this repo's style), by any
+   `{ message:` within 700 chars with no `;` between. `const A = z.string().refine(v => v.length > 1)`
+   then `notifications.show({ message: 'Saved' })` is flagged as a zod 3 idiom. Cause: the pattern is
+   `\.(?:refine|superRefine)\s*\([^;]{0,700}?\{\s*message\s*:`, bounded by `;`, not by the call's closing paren.
+   Mantine `notifications.show({ message })` is taught in react-ts-vite, so a future example hits this.
+2. `\w*[eE]rr(?:or)?\w*\.errors` matches any name containing "err": `terrain.errors`, `referrer.errors`,
+   `interrupt.errors`, `errors.errors`. Contrived.
+3. `\b(?:z|zod)\s*\.` also matches after a dot: `foo.z.string({ message })`. Contrived.
+4. `z.string().min(1)` newline `.time(...)` (an unrelated call on the next statement) matches. Contrived.
+
+Escapes NOT listed in plan item 7 (the listed ones were confirmed as escapes: variable-held schema,
+non-error-named `.errors`, other alias, deeper-than-one nesting, `.merge(lower)`):
+1. A trailing comment on a chain line: `z.string() // trim` newline `.email()` is missed (only full-line comments are blanked).
+2. Unbalanced parentheses inside a string or regex argument: `z.string().regex(/\(/).email()`,
+   `.describe('see (x').email()`. Not the same as "deeper nesting".
+3. `/*` inside a string (a glob) opens a "block comment" that runs to the next `*/`, blanking real code in between:
+   `'src/*'` newline `z.string().email()` newline `'lib/*/x'` is missed. Vite/tailwind/vitest globs make this plausible.
+4. The message param on a non-first argument: `.min(1, { message })`, `z.enum([...], { message })`.
+   Item 7 says only `z.<type>({ message })`.
+5. `.refine(v => { const n = ...; ... }, { message })`: a `;` in the callback body (or more than 700 chars) ends the match.
+6. `.merge(Base)` with a PascalCase name not ending in `Schema`; `.format()`; `.xid()`/`.ksuid()` string formats.
+
+Plan item 7 overclaim: "knows every string format zod 4 moved to the top level". `xid` and `ksuid` (and `cidrv4/6`) are not matched.
+
+Defects (none is an AC failure: the skills contain none of these forms; AC-2.1 and AC-2.2 stay met):
+1. False positive 1 above, root cause: the `;` bound. Fix: bound the match by balanced parens (reuse ARGS), or
+   widen to `[^;]` only after the callback closes.
+2. Item 7 is incomplete: add escapes 1-6 as accepted limits (or lint them) and reword "every string format".
+   Cheapest fix for escape 3: blank `/* ... */` only when `/*` is not inside a quote.
+Environment faults: none. Blocked: none.
+Worktree note: `scripts/tests/subdir-isolation.test.sh` shows an uncommitted +11-line change that I did not make; it predates this pass and is out of scope. I did not touch or commit anything.
+owasp-reviewer: not needed.

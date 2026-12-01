@@ -105,21 +105,39 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
        `usestate` fails.
      - Every run lists the project names typed `any`.
      - `--plant` plants seven failure kinds and requires every one caught.
-     *After the second re-QE and the third eval (2026-12-01):* the lint matches `z.string(…)`
-     with arguments and under a `zod` alias, crosses one level of nested parentheses and
-     comment lines inside a chain, knows every string format zod 4 moved to the top level
-     (`date`, `time`, `duration`, `jwt`, `base64url`, …), matches `.errors` on any `*err*`
-     variable or a bare `e`, `z.<type>({ message })` (not `z.object`, where `message` is a
-     field), `.passthrough()`, `ZodSchema` and `ZodTypeAny`. `--plant` plants eleven kinds,
-     one per added pattern. The `.d.ts` vocabulary is read in full, in sorted order, so it is
-     the same on macOS and CI.
+     *After the second re-QE, the third eval and the fourth QE (2026-12-01):* the lint reads
+     each block through a small scanner that blanks comments (full-line and trailing) and
+     string contents, keeping quotes and newlines, so a comment inside a chain, a `'src/*'`
+     glob or a `'see (x'` string cannot hide or fake code. Its patterns, each bounded by the
+     call it belongs to:
+     - `z.string(…)` / `zod.string(…)` (not `foo.z.`), any chain of calls two parenthesis
+       levels deep, then one of the string formats it lists (`email`, `uuid`, `url`,
+       `datetime`, `date`, `time`, `duration`, `cuid`, `ulid`, `xid`, `ksuid`, `ip`, `jwt`,
+       `base64url`, …);
+     - `.errors`, `.format()`, `.flatten()` on `e` or a name ending in `err`/`error`;
+       `.passthrough()`, `.merge(PascalCase…)`, `required_error`, `invalid_type_error`,
+       `errorMap`, `nativeEnum`, `ZodIssueCode`, `ZodSchema`, `ZodTypeAny`;
+     - `{ message }` inside a `.refine(…)`/`.superRefine(…)` call (its own parentheses, not
+       the next statement's), as a check's second argument (`.min(1, { message })`), after an
+       enum's values, or as a type's first argument (`z.string({ message })`, but not
+       `z.object({ message: … })`, where it is a field).
 
-     **Accepted limits** (the lint reads text; it does not resolve types), recorded rather
-     than chased. The skills contain none of these forms (re-QE and eval searches):
+     `--plant` plants thirteen broken blocks, and also runs nine pieces of legitimate code
+     that look close (a notification's `{ message }`, a schema field named `message`,
+     `formState.errors`, `terrain.errors`, a `'src/*'` glob). It fails if any of the nine
+     is flagged. The `.d.ts` vocabulary is read in full, in sorted order, so it is the same
+     on macOS and CI.
+
+     **Accepted limits.** The lint matches text against a list. It does not parse and does
+     not resolve types, so it misses what the list does not name. The skills contain none of
+     these forms (QE and eval searches):
      - a format method on a schema held in a variable (`S.uuid()` where `S = z.string()`);
-     - `.errors` on a variable whose name does not say it is an error;
-     - an alias other than `z`/`zod`, and chains nested deeper than one parenthesis level;
-     - `.merge(lowerCase)` and `.flatten()` (the names collide with lodash and arrays);
+     - `.errors` on a variable whose name does not end in `err`/`error`;
+     - an alias other than `z`/`zod`, and a chain nested deeper than two parenthesis levels;
+     - a regex literal holding an unbalanced parenthesis or a `//` (`/\(/`): telling a
+       regex from a division needs a parser;
+     - `{ message }` as an argument the list does not name (a custom method's second
+       argument), and `.merge(lowerCase)` (the name collides with lodash);
      - a typo of a lower-case or short name (`defineConfg`, `Hnoo`) stays `any`: near-miss
        detection is PascalCase-only, with a 0.85 cutoff;
      - a typo inside a fragment (fragments are not compiled; the lint still reads them).

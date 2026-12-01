@@ -29,11 +29,14 @@ How:
   - a lint pass over every block, fragments included, fails on zod 3 idioms zod 4 only
     deprecates (they compile, so tsc cannot see them).
 
---plant adds eleven deliberately broken blocks: removed and deprecated zod 3 APIs (split
+--plant adds thirteen deliberately broken blocks: removed and deprecated zod 3 APIs (split
 across lines, chained, with nested parentheses and a comment in the chain, under a `zod`
-alias, `.errors` in a catch, `.passthrough()`, `.refine(fn, { message })`) and three typos
+alias, `.errors` in a catch, `.passthrough()`, `{ message }` in a `.refine` with a statement
+body and as a check's second argument after a `'src/*'` string) and three typos
 (of a hono class nothing imports, a React hook's case, a React hook), and expects every one
-caught: the proof that the check checks. Exit 0 = every non-fragment block compiles.
+caught; and nine pieces of legitimate code that look close (a notification's `{ message }`,
+a schema field named `message`, `formState.errors`) and expects none flagged: the proof that
+the check checks, both ways. Exit 0 = every non-fragment block compiles.
 """
 import difflib
 import glob
@@ -106,30 +109,57 @@ open(os.path.join(src, "_local.d.ts"), "w").write(
 # them, and agents would keep copying them. Matched on the raw block text (fragments too —
 # they teach as much as the rest), across line breaks. `.errors` only on an error variable:
 # react-hook-form's `formState.errors` is not zod.
-ARGS = r"[^()]*(?:\([^()]*\)[^()]*)*"
+ARGS = r"[^()]*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)[^()]*)*"   # a call's arguments, 2 levels deep
+Z = r"(?<![.\w$])(?:z|zod)\s*\.\s*"                         # `z.` / `zod.`, not `foo.z.`
+ERRVAR = r"\b(?:e|\w*[eE]rr|\w*[eE]rror)"                    # `e`, `err`, `zerr`, `parseError`
 ZOD3 = re.compile(
-    # `z.string(...)` (or `zod.string`), then any chain of calls (`.min(1)`, `.regex(/a(b)/)`:
-    # one level of nested parentheses), then a string format zod 4 moved to the top level
-    r"\b(?:z|zod)\s*\.\s*string\s*\(" + ARGS + r"\)(?:\s*\.\s*\w+\s*\(" + ARGS + r"\))*\s*\.\s*"
-    r"(email|uuid|guid|url|datetime|date|time|duration|cuid2?|ulid|ip|ipv4|ipv6|cidr|emoji"
-    r"|nanoid|base64|base64url|jwt|e164)\s*\("
-    # `.errors` on an error-named variable or a bare `e` (catch clauses)
-    r"|\b(?:e|\w*[eE]rr(?:or)?\w*|parsed\.error|result\.error)\.errors\b|\.passthrough\s*\(\s*\)"
-    r"|\brequired_error\b|\binvalid_type_error\b|\berrorMap\b|\b(?:z|zod)\s*\.\s*nativeEnum\b"
-    r"|\.merge\s*\(\s*[A-Z]\w*Schema"
-    # zod 4 renamed the custom-message param to `error` and the issue-code enum to string
-    # literals: `.refine(fn, { message })`, `z.string({ message })` and `z.ZodIssueCode.custom`
-    # still work, deprecated. (Not `z.object({ message: … })`: there it is a field name.)
-    r"|\.(?:refine|superRefine)\s*\([^;]{0,700}?\{\s*message\s*:"
-    r"|\b(?:z|zod)\s*\.\s*(?!object\b|looseObject\b|strictObject\b)\w+\s*\(\s*\{\s*message\s*:"
+    # `z.string(…)`, then any chain of calls, then a string format zod 4 moved to the top level
+    Z + r"string\s*\(" + ARGS + r"\)(?:\s*\.\s*\w+\s*\(" + ARGS + r"\))*\s*\.\s*"
+    r"(email|uuid|guid|url|datetime|date|time|duration|cuid2?|ulid|xid|ksuid|ip|ipv4|ipv6"
+    r"|cidr|emoji|nanoid|base64|base64url|jwt|e164)\s*\("
+    # ZodError's zod 3 surface on an error-named variable or a catch's `e`
+    r"|" + ERRVAR + r"\.errors\b|" + ERRVAR + r"\.(?:format|flatten)\s*\(|\.passthrough\s*\(\s*\)"
+    r"|\brequired_error\b|\binvalid_type_error\b|\berrorMap\b|" + Z + r"nativeEnum\b"
+    r"|\.merge\s*\(\s*[A-Z]\w*"
+    # zod 4 renamed the custom-message param to `error`: `{ message }` inside a `.refine(…)` /
+    # `.superRefine(…)` call (bounded by the call's own parentheses, so a `{ message }` in the
+    # next statement is not this call's), as a check's second argument (`.min(1, { message })`),
+    # after an enum's values, or as a type's first argument (`z.string({ message })`; not
+    # `z.object({ message: … })`, where it is a field). And the issue-code enum became literals.
+    r"|\.(?:refine|superRefine)\s*\((?:[^(){}]|\(" + ARGS + r"\)|\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})*?\{\s*message\s*:"
+    r"|\.(?:min|max|length|gt|gte|lt|lte|regex|startsWith|endsWith|includes|multipleOf|nonempty"
+    r"|size|positive|negative|nonnegative|nonpositive|int|finite)\s*\([^(){},]*(?:\([^()]*\)[^(){},]*)*,\s*\{\s*message\s*:"
+    r"|" + Z + r"(?:enum|literal)\s*\(\s*\[?[^()\]]*\]?\s*,\s*\{\s*message\s*:"
+    r"|" + Z + r"(?!object\b|looseObject\b|strictObject\b)\w+\s*\(\s*\{\s*message\s*:"
     r"|\bZodIssueCode\b|\bZodSchema\b|\bZodTypeAny\b", re.S)
 
 
 def lint_text(code):
-    """The block with its comments blanked (newlines kept, so line numbers hold): a comment
-    line inside a chain (`z.string()` / `// why` / `.uuid()`) must not break the match."""
-    code = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), code, flags=re.S)
-    return re.sub(r"(?m)^(\s*)//.*$", r"\1", code)
+    """The block as the lint reads it: comments blanked and string contents blanked, quotes
+    kept, newlines kept (so line numbers hold). A comment inside a chain must not break the
+    match, and a `/*` or an unbalanced `(` inside a string ('src/*', 'see (x') must not be
+    read as code. Regex literals are not recognised (a JS lexer needs the parse state)."""
+    out, i, n = [], 0, len(code)
+    blank = lambda t: re.sub(r"[^\n]", " ", t)
+    while i < n:
+        c = code[i]
+        if c in "'\"`":
+            j = i + 1
+            while j < n and code[j] != c and not (c != "`" and code[j] == "\n"):
+                j += 2 if code[j] == "\\" else 1
+            out.append(c + blank(code[i + 1:j]) + (c if j < n and code[j] == c else ""))
+            i = j + 1 if j < n and code[j] == c else j
+        elif code.startswith("//", i):
+            j = code.find("\n", i)
+            j = n if j < 0 else j
+            out.append(blank(code[i:j])); i = j
+        elif code.startswith("/*", i):
+            j = code.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(blank(code[i:j])); i = j
+        else:
+            out.append(c); i += 1
+    return "".join(out)
 
 where = {}
 checked = skipped = 0
@@ -154,6 +184,11 @@ if plant:
          "export const f = (g: () => void) => { try { g() } catch (e: any) { return e.errors } }\n"),
         ("<planted:zod3-passthrough>", 1, "ts", False,
          "import { z } from 'zod'\nexport const Loose = z.object({ a: z.string() }).passthrough()\n"),
+        ("<planted:zod3-check-message>", 1, "ts", False,
+         "import { z } from 'zod'\nconst glob = 'src/*'\nexport const Name = z.string().min(1, { message: 'Required' })\n"),
+        ("<planted:zod3-refine-body>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const P = z.string().refine(v => { const n = v.length; return n > 1 },\n"
+         "  { message: 'too short' })\n"),
         ("<planted:typo-unimported>", 1, "ts", False,
          "export const fail = () => { throw new HTTPExeption(404, { message: 'x' }) }\n"),
         ("<planted:typo-case>", 1, "tsx", False,
@@ -324,10 +359,27 @@ if plant:
     want = {"<planted:zod3-error>", "<planted:zod3-deprecated>", "<planted:zod3-refine-message>",
             "<planted:zod3-chained>", "<planted:typo>", "<planted:typo-unimported>",
             "<planted:typo-case>", "<planted:zod3-nested-chain>", "<planted:zod3-alias>",
-            "<planted:zod3-catch-errors>", "<planted:zod3-passthrough>"}
+            "<planted:zod3-catch-errors>", "<planted:zod3-passthrough>",
+            "<planted:zod3-check-message>", "<planted:zod3-refine-body>"}
     caught = {md for md, _ in errors if md.startswith("<planted")}
     for w in sorted(want):
         print(f"plant: {w} " + ("caught" if w in caught else "NOT caught"))
+    # …and the other half of the proof: legitimate code the lint must NOT flag. A lint that
+    # cries wolf on a Mantine notification or a schema field named `message` gets switched off.
+    clean = [
+        "const A = z.string().refine(v => v.length > 1)\nnotifications.show({ message: 'Saved' })",
+        "z.object({ message: z.string() })",
+        "const { formState: { errors } } = form",
+        "terrain.errors; referrer.errors; errors.errors",
+        "foo.z.string({ message: 'x' })",
+        "const glob = 'src/*'; const url = 'http://x//y'",
+        "z.string().refine(fn, { error: 'x' })",
+        "toast.show(x, { message: 'y' })",
+        "class NotFound extends Data.TaggedError('NotFound')<{ message: string }> {}",
+    ]
+    flagged = [c for c in clean if ZOD3.search(lint_text(c))]
+    for c in clean:
+        print("clean: " + ("FLAGGED " if c in flagged else "not flagged ") + " ".join(c.split())[:70])
     real = [k for k in errors if not k[0].startswith("<planted")]
-    sys.exit(0 if caught == want and not real else 1)
+    sys.exit(0 if caught == want and not real and not flagged else 1)
 sys.exit(1 if errors else 0)
