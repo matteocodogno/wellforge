@@ -278,13 +278,16 @@ else
   #   with-plugin arm only. Run the ablation by hand when the delta is the question.
   # -j 4: runs are independent sessions in their own scaffold dirs; four at once share one
   #   rate limit and keep case order in the report. Together: ~7 min instead of ~56.
-  # --max-cost-usd 12: a hard ceiling, so a looping case cannot turn a gate into a bill.
+  # --max-cost-usd 25: a hard ceiling, so a looping case cannot turn a gate into a bill. It was
+  #   12 until 2026-12-01, when the suite had grown to 16 cases: a full pass at --runs 3 costs
+  #   about $16-18 (13 cases cost $13.62), so 12 cut every full pass short and LAST-RUN could
+  #   never be recorded.
   EVAL_ARGS=()
   [ -n "$EVAL_CASE" ] && EVAL_ARGS+=(--case "$EVAL_CASE")
   [ -n "$EVAL_RUNS" ] && EVAL_ARGS+=(--runs "$EVAL_RUNS")
   run "prompt evals" claude plugin eval ./wellforge-plugin \
     --scaffold --trust-plugin --no-publish --allow-tools Bash Write Edit --threshold 0.8 \
-    --ablation none -j 4 --max-cost-usd 12 ${EVAL_ARGS[@]+"${EVAL_ARGS[@]}"}
+    --ablation none -j 4 --max-cost-usd 25 ${EVAL_ARGS[@]+"${EVAL_ARGS[@]}"}
   # Record the tree they passed against, so the release path can tell whether the prompt
   # layer has moved since. Only on a green run, and only from a clean tree: recording HEAD
   # while files are modified would claim the evals covered code that was never committed.

@@ -79,7 +79,12 @@ If anyone does enable it, three things are worth knowing before they do:
   cost $0.41 and $1.23. The suite (nine cases then, six since 2026-11-10) in both arms at `--runs 1` is roughly **$10–15 per
   pass**; at the suite default `--runs 3`, roughly **$30–45** — an estimate that turned out
   about 3x high: the two full passes at `--runs 3` on 2026-10-05/06 cost **$10.79** and
-  **$13.10** (26 and 31 minutes, sequential).
+  **$13.10** (26 and 31 minutes, sequential). With 16 cases, the with-plugin arm only at
+  `--runs 3` and `-j 4` (what `check-all.sh --with-evals` runs): 13 cases cost **$13.62** in
+  6.5 minutes on 2026-12-01, so a full pass is about $16–18. The ceiling is `--max-cost-usd 25`.
+- **pyyaml must be importable by the eval sandbox's python** (see the prerequisite above). On
+  2026-12-01 the sandbox refused the project venv's interpreter and the system python had no
+  pyyaml, so `status-rows` failed for that reason alone: `/wellforge:status` said so itself.
 - **Use a dedicated key with a spend limit**, not a personal or production one. A workflow
   that spends money on every push is one bad loop away from an unpleasant invoice.
 - CI pins `--runs 1` and only runs the job when something under
