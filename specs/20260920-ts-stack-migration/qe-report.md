@@ -96,3 +96,67 @@ Advisory notes (not defects):
 Environment faults: first install failed in each render with "mise config not trusted" (render dir outside the trust list). Re-run with `MISE_TRUSTED_CONFIG_PATHS` set to the render root; not a defect.
 
 Blocked: none. Tests added: none. Renders were under /Users/hermes/claude-workspace/qe-render-tmp and are removed; worktree status clean apart from this file. owasp-reviewer: already passed per the run trace; the lockfile/transitive-zod-3 point is covered by the audit rows.
+
+---
+
+# Re-verification after the SECOND eval fix round (2026-12-01)
+
+## QE verdict: PASS (production mode)        (measured at 089ae7a, tree clean)
+
+I read the checker and attacked it with my own plants in a scratch copy (deleted afterwards).
+Nothing else in the tree was touched and no test was added.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| `check-skill-examples.py` | 0 failing | 97 checked, 32 fragments skipped, 0 failing; the 53 names typed `any` are printed | ✓ |
+| `--plant` | all 7 kinds caught | 104 checked, 7 failing, 7 caught (typo-case, typo-unimported, typo, zod3-chained, zod3-deprecated, zod3-error, zod3-refine-message) | ✓ |
+| Own plants (26, scratch copy) | evaluator-style attack | 13 caught, 13 got through: 6 real gaps, 4 valid-code non-gaps, 3 by design (see below) | accepted limit |
+| Real skill content vs the gaps | none present | own multi-line search over both skills and the codex copy: no string format after a chain with parens, no `{ message }` on a zod call, no `.passthrough/.flatten/.format/.merge(`, no `ZodTypeAny`; `{ message }` hits are Effect error classes only | ✓ |
+| `check-docs.py` | ok | ok, version 2.76.0 in sync | ✓ |
+| `check-docs-drift.test.py` | pass | 12 passed, 0 failed | ✓ |
+| CI step `db=none` (ci.yml) | correct | read: renders with `--data db=none`, trusts mise, lint, typecheck, coverage at thresholds read from quality-node.yml, audit at its level, build, starts on 3998, requires /health 200 and OpenAPI 3.x. Consistent with the db=postgres step. CI run 46542913176 (089ae7a): job `generated-gates (hono-react)` completed success, with that step success; the run as a whole was still in_progress when read | ✓ |
+
+Own plants. Caught: `useStae` (camel typo), `useEffet` (imported), `OpenAPIHonoo`, `QueryClinet`,
+`useQueryClinet`, `React.useEfect`, `HTTPExeption` with another import, `Efect.succeed`,
+`z.string().min(1).email()`, split `.string().min(3).uuid()`, `.url().optional()`,
+`.trim().datetime()`, `.refine(...).ip()` (tsc), and the chained form inside a fragment.
+
+Got through, and what each means:
+1. `defineConfg(` (typo of an ambiguous or lower-case library name) typed `any`. Listed in the
+   "typed any" output but not failed. Gap of the lower-case rule, as recorded.
+2. `new Hnoo()` (short PascalCase, similarity under the 0.85 cutoff). Gap of the cutoff.
+3. `z.string().regex(/a(b)/).email()`: the chain pattern `[^()]*` cannot cross a call with
+   nested parentheses. Real gap in the lint.
+4. `z.string().min(1, { message })`: `message:` is only linted inside `.refine`/`.superRefine`.
+5. `.passthrough()`, `.merge(lowerCaseVar)`, `.flatten()`: deprecated in zod 4 but compile; not
+   in the lint (already advisory note 1 of the previous pass for related forms).
+6. `zerr.errors` on an untyped variable: the `.errors` lint only knows a few variable names.
+7. `dbb.select()` (typo of a lower-case project name): typed `any` by design.
+Not gaps (valid or by design): `React.FC` unimported (valid, gets the React import),
+`z.ZodTypeAny` (still current in zod 4), a typo inside a ```ts fragment (fragments are skipped
+by design; the zod lint still covers them).
+
+Judgement. None of the 7 leftover gaps leaves an AC unmet. AC-2.1 and AC-2.2 are statements
+about the skill content, and the content is clean by my own search that does not use the
+checker's patterns. The remaining holes are limits of an automated guard against future
+regressions. plan.md item 7 records the lower-case-names limit, fragments by design, and the
+`.d.ts` vocabulary for PascalCase only; gaps 2, 3, 4 and 6 are NOT written there, and 5 only
+in the migration note. They are accepted limits, not defects, but item 7 should name them (or
+the lint should be widened: allow one level of nested parens in the chain, lint `{ message` on
+any zod call, add `.passthrough/.flatten/.format`, a `\w*[eE]rr\w*\.errors` pattern).
+
+Defects: none.
+
+Advisory notes (non-blocking, no owner assigned):
+1. plan.md item 7: name the gaps 2, 3, 4, 6 above as accepted limits, or widen the lint.
+2. Previous notes 1 and 2 (residual `message:`/`ZodIssueCode` in skills, mutation baseline) were
+   not re-examined here; the ZodIssueCode and `z.ZodSchema` forms are now linted and absent.
+3. CI run 46542913176 had not finished at read time; the hono-react job is green with the new step.
+
+Environment faults: none. Blocked: none. Scratch plants copy under /tmp removed; worktree clean
+apart from this file. owasp-reviewer: not needed for this round (script and CI step only).
+
+DECISIONS
+- Verdict PASS at 089ae7a: all 9 evaluator escapes are fixed (confirmed by own plants) and the new CI step is right and green.
+- The 7 leftover plant gaps are accepted limits, not AC failures; recommended plan.md item 7 wording or lint widening, owner: caller.
+- CI run as a whole not awaited; only the hono-react job read.

@@ -104,6 +104,15 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
        `usestate` fails.
      - Every run lists the project names typed `any`.
      - `--plant` plants seven failure kinds and requires every one caught.
+     *After the second re-QE (2026-12-01):* the lint also crosses one level of nested
+     parentheses in a chain (`.regex(/a(b)/).email()`), matches `.errors` on any `*err*`
+     variable, and flags `.passthrough()`. Accepted limits, recorded rather than chased:
+     a typo of a lower-case or short name (`defineConfg`, `Hnoo`) stays `any`, since the
+     near-miss check is PascalCase-only with a 0.85 cutoff; `{ message }` is linted only in
+     `.refine`/`.superRefine` (a schema field named `message` makes the general case
+     ambiguous); `.merge(lowerCase)` and `.flatten()` are not linted (lodash, arrays). The
+     skills themselves contain none of these (re-QE search); the limits are the guard's,
+     not the content's.
 8. **`.github/workflows/ci.yml`** — `generated-gates (hono-react)` gains the dependency audit
    (closing the gap the job records, AC-0.2). The frontend test step's coverage keeps
    working unchanged.

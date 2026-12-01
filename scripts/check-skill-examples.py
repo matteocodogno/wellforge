@@ -106,9 +106,10 @@ open(os.path.join(src, "_local.d.ts"), "w").write(
 # they teach as much as the rest), across line breaks. `.errors` only on an error variable:
 # react-hook-form's `formState.errors` is not zod.
 ZOD3 = re.compile(
-    # `z.string()` then any chain of calls (`.min(1)`, `.trim()`) then a string format
-    r"z\s*\.\s*string\s*\(\s*\)(?:\s*\.\s*\w+\s*\([^()]*\))*\s*\.\s*(email|uuid|url|datetime|cuid2?|ulid|ip|emoji|nanoid|base64)\s*\("
-    r"|\b(?:err|error|zodError|parsed\.error|result\.error)\.errors\b"
+    # `z.string()` then any chain of calls (`.min(1)`, `.regex(/a(b)/)`: one level of nested
+    # parentheses) then a string format
+    r"z\s*\.\s*string\s*\(\s*\)(?:\s*\.\s*\w+\s*\([^()]*(?:\([^()]*\)[^()]*)*\))*\s*\.\s*(email|uuid|url|datetime|cuid2?|ulid|ip|emoji|nanoid|base64)\s*\("
+    r"|\b(?:\w*[eE]rr(?:or)?\w*|parsed\.error|result\.error)\.errors\b|\.passthrough\s*\(\s*\)"
     r"|\brequired_error\b|\binvalid_type_error\b|\berrorMap\b|z\s*\.\s*nativeEnum\b"
     r"|\.merge\s*\(\s*[A-Z]\w*Schema"
     # zod 4 renamed the custom-message param to `error` and the issue-code enum to string
