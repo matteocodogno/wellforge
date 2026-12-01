@@ -553,6 +553,14 @@ as scheduled agents:
     calling workflow, at the same commit. Keeping `./` is also the only maintainable
     choice, because `uses:` accepts no expressions and a fully-qualified form would need a
     hardcoded `@gates-vN` bumped by hand every release.
+    **Corrected 2026-12-01: this was wrong.** The run above called template-drift from inside
+    this repository, where `./` and "the repository containing the workflow" are the same
+    thing. Called from a consumer (wellforge-pilots, gates-v22), GitHub rejected every
+    heartbeat at startup: `"./.github/workflows/heartbeat-report.yml" ... workflow was not
+    found`, i.e. `./` resolved against the CALLER. So the template-drift heartbeat never ran
+    in any generated project from gates-v7 to gates-v22. gates-v23 carries the issue step in
+    template-drift itself, and `scripts/check-workflow-calls.py` refuses `./` calls in
+    reusable workflows and keeps the two copies of the step identical.
 
   Still not covered: the failing path (an actually-behind manifest opening an issue) and a
   real scheduled trigger in a generated repo. Both need the Phase 7 pilot, as 14a already

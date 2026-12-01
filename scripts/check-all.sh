@@ -113,9 +113,10 @@ printf '%sguards%s\n' "$BOLD" "$RST"
 if python3 -c "import yaml" >/dev/null 2>&1 || have uv; then
   run "check-routing.py" pyrun wellforge-plugin/scripts/check-routing.py --tool claude
   run "check-docs.py"    pyrun wellforge-plugin/scripts/check-docs.py
+  run "check-workflow-calls.py" pyrun scripts/check-workflow-calls.py
   run "check-budget.py"  pyrun wellforge-plugin/scripts/check-budget.py
 else
-  skip "guards (3)" "no python3+pyyaml and no uv"
+  skip "guards (4)" "no python3+pyyaml and no uv"
 fi
 
 # ── 2. hook matrices ────────────────────────────────────────────────────────────────

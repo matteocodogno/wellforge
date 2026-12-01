@@ -150,28 +150,85 @@ jobs:
   # So this job now runs ONLY on a successful check, and a separate one below speaks up when
   # the check did not succeed. `if: always()` is kept nowhere that decides green/red.
   #
-  # NOTE on `uses: ./...`, deliberately kept local. Per GitHub's reusable-workflow docs a
-  # `./` reference resolves against the repository containing THIS file, at the same commit
-  # — which is precisely what is wanted: a consumer calling template-drift.yml@gates-v13 gets
-  # heartbeat-report.yml from gates-v13. Fully qualifying it would be worse, not better,
-  # because `uses:` accepts no contexts or expressions: the ref would have to be a hardcoded
-  # `@gates-vN` literal that must be bumped by hand every release and goes stale silently.
-  # (The generated projects spell it out only because Jinja renders their `uses:` to a
-  # literal at scaffold time, which is a different mechanism.)
+  # NOTE: the report runs HERE, not through `uses: ./.github/workflows/heartbeat-report.yml`.
+  # That local call was here from gates-v7 to gates-v22, on the belief that `./` resolves
+  # against the repository holding this file. It does not: from a consumer it resolves against
+  # the CALLER's repository, where the file does not exist, so every generated project's
+  # heartbeat failed at startup ("error parsing called workflow ... workflow was not found",
+  # wellforge-pilots, 2026-12-01). This repo's CI never saw it because it calls this file from
+  # inside wellforge, where `./` happens to be right. A fully-qualified `uses:` would need a
+  # hand-bumped literal ref, so the step is carried here instead, byte-identical to
+  # heartbeat-report.yml's (scripts/check-workflow-calls.py fails CI if the two drift, and if
+  # any reusable workflow uses `./` again).
   report:
     name: file / update the drift issue
     needs: check
     if: needs.check.result == 'success'
-    uses: ./.github/workflows/heartbeat-report.yml
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       issues: write
-    with:
-      failed: ${{ needs.check.outputs.behind == 'true' }}
-      issue-label: ${{ inputs.issue-label }}
-      issue-title: ${{ needs.check.outputs.title || '📦 Template drift' }}
-      body: ${{ needs.check.outputs.body }}
-      run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open / update / close the tracking issue
+        uses: actions/github-script@v9
+        env:
+          # Pass inputs via env (never interpolate into the script body — injection-safe).
+          FAILED: ${{ needs.check.outputs.behind == 'true' }}
+          TITLE: ${{ needs.check.outputs.title || '📦 Template drift' }}
+          LABEL: ${{ inputs.issue-label }}
+          BODY: ${{ needs.check.outputs.body }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          script: |
+            const failed = process.env.FAILED === 'true';
+            const title = process.env.TITLE;
+            const label = process.env.LABEL;
+            const runUrl = process.env.RUN_URL || '(run url unavailable)';
+            const { owner, repo } = context.repo;
+            const stamp = new Date().toISOString();
+
+            // Dedup key: one OPEN issue carrying `label`. GitHub auto-creates the label on
+            // first `create` — no separate ensure-label step needed.
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', labels: label, per_page: 100,
+            });
+            const existing = open.find(i => !i.pull_request);
+
+            if (failed) {
+              const customBody = process.env.BODY || '';
+              const body = customBody.trim() ? customBody : [
+                'The scheduled **heartbeat** run found failing gate checks — a dependency/CVE',
+                'audit, SAST scan, or coverage check did not pass on the default branch.',
+                '',
+                `- Latest run: ${runUrl}`,
+                `- Last checked: ${stamp}`,
+                '',
+                'This issue is **updated in place** on each run — it will not open a new issue',
+                'every cycle. Triage the run, fix or explicitly accept each finding, then close',
+                'this issue; the next clean heartbeat confirms it stays closed.',
+              ].join('\n');
+              if (existing) {
+                await github.rest.issues.update({ owner, repo, issue_number: existing.number, body });
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: existing.number,
+                  body: `🔴 Still failing as of ${stamp} — ${runUrl}`,
+                });
+                core.notice(`Updated heartbeat issue #${existing.number}`);
+              } else {
+                const created = await github.rest.issues.create({ owner, repo, title, body, labels: [label] });
+                core.notice(`Opened heartbeat issue #${created.data.number}`);
+              }
+            } else if (existing) {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: existing.number,
+                body: `✅ Heartbeat green again as of ${stamp} — ${runUrl}. Closing.`,
+              });
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, state: 'closed' });
+              core.notice(`Closed heartbeat issue #${existing.number}`);
+            } else {
+              core.info('Heartbeat green and no open tracking issue — nothing to do.');
+            }
+
 
   # The heartbeat failing is itself news. Without this the only signal was an empty output
   # silently read as "not behind".
