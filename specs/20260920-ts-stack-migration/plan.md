@@ -93,7 +93,17 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
      design: several files in one block, placeholders, anti-patterns, and Effect chains over
      services the snippet does not define. Because zod 4 only *deprecates* the zod 3 string
      formats, which therefore compile, a lint pass fails on zod 3 idioms in every block,
-     fragments included. `--plant` proves all three failure kinds are caught.
+     fragments included (chained calls too). *Second fix round, 2026-12-01:*
+     - A missing name that one skill block imports from a library elsewhere gets that real
+       import, unless several modules export it (`defineConfig`), in which case it stays
+       `any`.
+     - Near-miss detection compares against the libraries' real vocabulary: the names
+       exported by the installed dependencies' `.d.ts` files, for PascalCase names only,
+       because lower-case project variables would hit near-misses by sheer volume.
+     - The case exemption is only the instance-of-a-class convention (`queryClient`), so
+       `usestate` fails.
+     - Every run lists the project names typed `any`.
+     - `--plant` plants seven failure kinds and requires every one caught.
 8. **`.github/workflows/ci.yml`** — `generated-gates (hono-react)` gains the dependency audit
    (closing the gap the job records, AC-0.2). The frontend test step's coverage keeps
    working unchanged.

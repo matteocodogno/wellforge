@@ -106,14 +106,15 @@ open(os.path.join(src, "_local.d.ts"), "w").write(
 # they teach as much as the rest), across line breaks. `.errors` only on an error variable:
 # react-hook-form's `formState.errors` is not zod.
 ZOD3 = re.compile(
-    r"z\s*\.\s*string\s*\(\s*\)\s*\.\s*(email|uuid|url|datetime|cuid2?|ulid|ip|emoji|nanoid|base64)\s*\("
+    # `z.string()` then any chain of calls (`.min(1)`, `.trim()`) then a string format
+    r"z\s*\.\s*string\s*\(\s*\)(?:\s*\.\s*\w+\s*\([^()]*\))*\s*\.\s*(email|uuid|url|datetime|cuid2?|ulid|ip|emoji|nanoid|base64)\s*\("
     r"|\b(?:err|error|zodError|parsed\.error|result\.error)\.errors\b"
     r"|\brequired_error\b|\binvalid_type_error\b|\berrorMap\b|z\s*\.\s*nativeEnum\b"
     r"|\.merge\s*\(\s*[A-Z]\w*Schema"
     # zod 4 renamed the custom-message param to `error` and the issue-code enum to string
     # literals: `.refine(fn, { message })` and `z.ZodIssueCode.custom` still work, deprecated.
     r"|\.(?:refine|superRefine)\s*\([^;]{0,700}?\{\s*message\s*:"
-    r"|\bZodIssueCode\b", re.S)
+    r"|\bZodIssueCode\b|\bz\s*\.\s*ZodSchema\b", re.S)
 
 where = {}
 checked = skipped = 0
@@ -127,6 +128,12 @@ if plant:
         ("<planted:zod3-refine-message>", 1, "ts", False,
          "import { z } from 'zod'\nexport const Range = z.object({ a: z.number(), b: z.number() })\n"
          "  .refine(d => d.b > d.a, {\n    message: 'b must exceed a',\n  })\n"),
+        ("<planted:zod3-chained>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const Id = z.string().trim().uuid({ error: 'bad' })\n"),
+        ("<planted:typo-unimported>", 1, "ts", False,
+         "export const fail = () => { throw new HTTPExeption(404, { message: 'x' }) }\n"),
+        ("<planted:typo-case>", 1, "tsx", False,
+         "import { useState } from 'react'\nexport const useN = () => usestate(0)\n"),
         ("<planted:typo>", 1, "tsx", False,
          "import { useEffect } from 'react'\nexport const useTick = () => useEfect(() => {}, [])\n"),
     ]
@@ -201,6 +208,33 @@ for mod, names in {
 }.items():
     for n in names.split():
         LIBRARY.setdefault(n, mod)
+# Every name the skills import from a LIBRARY anywhere — the widest honest "known" set: a
+# snippet that uses one without importing gets the real import (its API stays checked), and
+# a near-miss of one is a typo (`HTTPExeption` when another example imports HTTPException).
+SKILL_IMPORTS, _sources = {}, {}
+for _md, _ln, _lang, _frag, _code in items:
+    for grp, mod in re.findall(r"import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['\"]([^'\".@][^'\"]*|@[^/'\"]+/[^'\"]+)['\"]", _code):
+        for part in grp.split(","):
+            nm = re.sub(r"^\s*type\s+", "", part).split(" as ")[-1].strip()
+            if nm and not mod.startswith("@local"):
+                _sources.setdefault(nm, set()).add(mod)
+# A name imported from several modules (`defineConfig`: vite, vitest/config, drizzle-kit) is
+# ambiguous: injecting one of them would type-check the snippet against the wrong API.
+SKILL_IMPORTS = {nm: next(iter(mods)) for nm, mods in _sources.items() if len(mods) == 1}
+# The libraries' own vocabulary, from the type declarations installed above: every name a
+# direct dependency's .d.ts exports. Used only to recognise TYPOS (`HTTPExeption` is a
+# near-miss of hono's HTTPException even if no skill imports it), never to inject imports.
+LIB_EXPORTS = set()
+for dep in deps:
+    root = os.path.join(work, "node_modules", dep)
+    for dts in glob.glob(os.path.join(root, "**", "*.d.ts"), recursive=True)[:400]:
+        try:
+            LIB_EXPORTS.update(re.findall(
+                r"export\s+(?:declare\s+)?(?:abstract\s+)?(?:class|function|const|interface|type|enum)\s+([A-Za-z_$][\w$]*)",
+                open(dts, encoding="utf-8", errors="ignore").read()))
+        except OSError:
+            pass
+typed_any = set()
 for _pass in range(4):
     tsc = run("pnpm", "exec", "tsc", "-p", ".")
     missing = {}
@@ -216,21 +250,29 @@ for _pass in range(4):
         head = []
         imported = set(re.findall(r"import\s+(?:type\s+)?\{([^}]*)\}", code))
         imported = {p.strip().split(" as ")[-1].strip() for grp in imported for p in grp.split(",") if p.strip()}
-        known = set(LIBRARY) | imported
+        known = set(LIBRARY) | set(SKILL_IMPORTS) | imported
         for ident in sorted(ids):
+            # The libraries' whole vocabulary only for PascalCase names (a class or type, as
+            # `HTTPExeption`): matched against thousands of exports, a project's lower-case
+            # variable (`products`, `root`) would find a near-miss by sheer volume.
+            known_here = known | LIB_EXPORTS if ident[:1].isupper() else known
             # A near-miss of a name the block imports or a library exports is a TYPO
-            # (`useEfect`), not context: it stays an error instead of becoming `any`.
-            # A case-only difference is a naming convention (`queryClient` for a `QueryClient`).
-            near = [k for k in difflib.get_close_matches(ident, known, n=3, cutoff=0.85)
-                    if k.lower() != ident.lower()]
-            if ident not in known and near:
+            # (`useEfect`, `usestate`, `HTTPExeption`), not context: it stays an error.
+            # The one exemption is the instance-of-a-class convention, lower-camel of a
+            # PascalCase name (`queryClient` for `QueryClient`).
+            near = [k for k in difflib.get_close_matches(ident, known_here, n=3, cutoff=0.85)
+                    if ident != k[:1].lower() + k[1:]]
+            if ident not in known_here and near:
                 continue
             if re.search(r"\b(?:const|let|var|function|class|type|interface|enum)\s+" + re.escape(ident) + r"\b", code):
                 continue
-            if ident in LIBRARY:
-                head.append(f"import {{ {ident} }} from '{LIBRARY[ident]}'")
+            if ident == "React":
+                head.append("import React from 'react'")
+            elif ident in LIBRARY or ident in SKILL_IMPORTS:
+                head.append(f"import {{ {ident} }} from '{LIBRARY.get(ident) or SKILL_IMPORTS[ident]}'")
             else:
                 head.append(f"declare const {ident}: any; type {ident} = any")
+                typed_any.add(ident)
         if head:
             open(path, "w").write("\n".join(head) + "\n" + code)
             md0, line0, off = where[name]
@@ -251,11 +293,13 @@ if keep:
     print(f"kept: {work}")
 else:
     shutil.rmtree(work)
+print(f"\nproject names typed `any` ({len(typed_any)}): {', '.join(sorted(typed_any))}")
 print(f"\nskill examples: {checked} checked, {skipped} fragments skipped, "
       f"{len(errors)} failing block(s)")
 if plant:
     want = {"<planted:zod3-error>", "<planted:zod3-deprecated>", "<planted:zod3-refine-message>",
-            "<planted:typo>"}
+            "<planted:zod3-chained>", "<planted:typo>", "<planted:typo-unimported>",
+            "<planted:typo-case>"}
     caught = {md for md, _ in errors if md.startswith("<planted")}
     for w in sorted(want):
         print(f"plant: {w} " + ("caught" if w in caught else "NOT caught"))

@@ -44,8 +44,9 @@ Also, from the security review of the monorepo and TS-migration features:
 - In a repository with several projects, each project's heartbeat and template-drift issues
   are its own (`heartbeat-<slug>`, `template-drift-<slug>`). They used to share one label,
   so one project's green run closed another's open finding. Existing subdirectory projects
-  get this with the update; an issue still open under the old shared label can be closed by
-  hand.
+  get the heartbeat label with the update. The template-drift label needs `gates_ref`
+  gates-v22 too, which `/wellforge:upgrade` offers. An issue still open under the old shared
+  label can be closed by hand.
 - `repo_path` refuses segments starting with `.` (`.git`, `.github`).
 - `repo_path` accepts only `[a-z0-9._-/]`.
 - The Vite and Vitest configs use `import.meta.dirname`, which silences Vite 8's warning on

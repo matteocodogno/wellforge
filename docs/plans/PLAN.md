@@ -993,8 +993,14 @@ the toolchain is cached. Logs: `audit-logs/B-01/` in the workspace.
   - the low findings of the security reviews are applied: the `repo_path` character set, a
     path-only request log, and two skill examples that leaked internal error text.
 
-  Both features got their QE, security review and eval, and were closed through
-  `/wellforge:done`. TypeScript 7 stays blocked upstream: no typescript-eslint release, the
+  Both features then went through QE, the security review and the eval, and the evals
+  FAILED first: monorepo-subdir 77.3 (shared heartbeat issue labels across projects, a real
+  defect), ts-stack-migration 53 (two zod 3 idioms the replacement missed; a checker that let
+  typos pass as `any`). Fix rounds T14 and T4/T5 followed; see each spec's qe-report.md and
+  eval-report.md for the scores and the evidence. Recorded honestly: the releases of these
+  features (gates-v20/v21, templates v0.18.x to v1.0.0, plugin 2.74 to 2.76) went out before
+  QE and the security review ran, and the run traces were written after the fact. The order
+  is now evidence, then release. TypeScript 7 stays blocked upstream: no typescript-eslint release, the
   canary included, accepts it (peer `<6.1.0`). Move when one does.
 - ☑ v1.0.0 (template series) and the onboarding guide (`docs/ONBOARDING.md`). `skill-examples`
   is a required check on `main` (27 in all).

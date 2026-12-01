@@ -71,7 +71,8 @@ repo_path:
     {% set segs = repo_path.split('/') %}{% if repo_path != '.' and (repo_path != repo_path | lower
     or ' ' in repo_path or '' in segs or '.' in (segs | map('first') | list)
     or (repo_path | reject('in', 'abcdefghijklmnopqrstuvwxyz0123456789._-/') | list)) %}repo_path is "." or a
-    relative path of lowercase segments without "." or "..", e.g. services/orders; got {{ repo_path }}{% endif %}
+    relative path of lowercase segments ([a-z0-9._-], none starting with "."), e.g.
+    services/orders; got {{ repo_path }}{% endif %}
 
 description:
   type: str

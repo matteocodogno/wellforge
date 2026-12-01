@@ -175,7 +175,9 @@ pnpm add -D rollup-plugin-visualizer
 
 ```typescript
 // vite.config.ts
+import react from '@vitejs/plugin-react'
 import { visualizer } from 'rollup-plugin-visualizer'
+import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [

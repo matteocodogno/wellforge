@@ -2,76 +2,149 @@
 spec: 20260920
 evaluated: 2026-12-01
 rubric: default-v4            # gates/configs/eval-rubric.yml (no eval.md overrides)
-score: 53
+score: 72
 verdict: FAIL
 ---
 # Eval report: TypeScript stack migration — bring the Node presets to current majors
 
 Rubric: `gates/configs/eval-rubric.yml`, `version: default-v4`, resolved at step 1 (the repo
-vendors `gates/`). No `specs/20260920-ts-stack-migration/eval.md`. Conditional dimensions:
-`design_fidelity` N/A (no design.md); `ui_craft` N/A (the feature's diff touches no
-tsx/jsx/vue/svelte/astro/html/css/scss file; the only frontend changes are `.ts`/`.js`/`.json`
-configs). The weights of the five applicable dimensions sum to 100.
+vendors `gates/`). There is no `specs/20260920-ts-stack-migration/eval.md`. Two conditional
+dimensions are N/A: `design_fidelity` (no design.md) and `ui_craft` (the diff touches no
+tsx/jsx/vue/svelte/astro/html/css/scss file). The five applicable weights sum to 100.
 
-Evaluated at HEAD `d46f711`. That commit was made by another session during this eval, and
-it adds only docs and QE reports on top of `4a0eb7e`. QE measured at `70382c3`, so I
-re-measured the code that changed after QE (`4a0eb7e`) myself (see "Evidence I ran").
+Evaluated at HEAD `9438454` (branch `spec/ts-stack-migration`, working tree clean). This is a
+re-score after the fix round.
+
+## Previous verdict and what changed
+
+**Previous verdict: FAIL 53** at `d46f711`. AC-2.1 was unmet, which put `ac_satisfaction` at
+2, under its floor. Spec fidelity, test quality and code quality were each 3, and trajectory
+was 3.
+
+What changed since then:
+- `0f8310c` fixed `validation-errors.md:51-53` and `:660`, which are now `z.email({ error })`
+  and `z.uuid({ error })`. It also added the zod 3 lint (`ZOD3`, check-skill-examples.py:108-116)
+  over every block, fragments included, matching across lines. A near-miss of a library or
+  imported name now fails (:221-227), and TS2552 is no longer resolved to `any` (:208).
+  `--plant` now plants 3 blocks, plan.md gained an amendment (item 7), and the migration
+  note was corrected (TEMPLATE-MIGRATIONS.md:72-76).
+- `65a4aaa` changed `.refine(fn, { message })` ×3 to `{ error }` and `z.ZodIssueCode.custom` to
+  `'custom'`, covered both in the lint, and added a 4th plant.
+- `9438454` re-synced tasks.md.
+
+I verified each of these myself (below). Every finding from the previous report is resolved
+at least in part, and AC-2.1 is now met. The feature still fails, this time on the **total**
+(72 < 80). No dimension is under its floor.
 
 | Dimension | Weight | Score (/5) | Floor | Weighted | Evidence |
 |---|---|---|---|---|---|
-| AC satisfaction | 35 | **2** | 4 | 14.0 | **AC-2.1 unmet**: `wellforge-plugin/skills/hono-ts-backend/references/validation-errors.md:660` `z.string().uuid({ message: 'Invalid UUID format' })` is the exact idiom AC-2.1 forbids. `:51-53` `z.string().email('Invalid email format')` is the zod 3 string method that plan.md and the v0.19.0 migration note name. Both are mirrored in `wellforge-codex-plugin/skills/hono-ts-backend/references/validation-errors.md:660`. QE's grep reported "no string-method .uuid()/.email()", which is wrong. Everything else is met: AC-0.1 (my HEAD render: backend `pnpm audit --prod --audit-level high` 1 moderate only, frontend "No known vulnerabilities"); AC-0.2 (CI run 46530969201, `generated-gates (hono-react)` step "dependency audit at the gate level" success, ci.yml:697-705); AC-0.3 (pilots run 46526682240, Backend/Frontend Lint, Type check, Tests+coverage, Dependency audit, Semgrep all success); AC-1.1/1.2/1.4 (my HEAD render: `biome check` "No fixes applied", tsc 0, 10/10 tests 100% lines / 90% branches, frontend 2/2 at 100%); AC-1.3 (ci.yml:680, my run: /health 503, /openapi.json 3.1.0); AC-2.2 (my run: 97 checked, 32 fragments, 0 failing); AC-2.3/3.1 (check-docs.py:640-651; drift test 12/12). AC-3.2 is pending `/wellforge:done` (closing step, not counted) |
-| Spec fidelity / no drift | 20 | **3** | 3 | 12.0 | TS 6 instead of 7 is **not drift**: spec.md:122 allows lagging one major, and plan.md:25,36-39 records the measured reason (typescript-eslint < 6.1). The check-skill-examples resolution **is drift, documented, but not in the plan**: plan.md:81-86 says blocks that reference names defined elsewhere are fenced `fragment` and skipped. The script instead types project names `any` and injects library imports (scripts/check-skill-examples.py:15-24, 147-192; commit 3537afb). This changes what "compiles" means for AC-2.2, and plan.md was never updated. The planned AC-2.1 test, "a grep for the zod 3 idioms" at unit/CI level (plan.md:112), was dropped without a note. The v0.19.0 migration note (docs/TEMPLATE-MIGRATIONS.md:67) says "`pnpm run typecheck` lists every place". That is false for `z.string().email()` and `.uuid()`, which compile under zod 4 (measured), so the Constraint "say … how to find it" is partly wrong. 4a0eb7e's logger change (logs `path`, not `url`, logger.ts:5-17) is a small, documented security change: acceptable. ESLint 10 (70382c3) was out of scope per plan.md:126 and landed as a separate, unlabelled follow-up, so I do not count it against this feature |
-| Test quality | 20 | **3** | 3 | 12.0 | No `mutation.json` in the spec dir, so this score has no mutation evidence behind it. QE's advisory scaffold run (39.8%, no baseline) is not attributable to this feature. Strong parts: the CI steps are real regression catchers for AC-0.x/1.x (ci.yml:680-695 start-up with a 200/503 + `openapi` 3.x assertion; :697-710 audit); check-docs-drift tests both directions (check-docs-drift.test.py:124-130); `--plant` runs in CI (ci.yml:1073). Weak parts, per the rubric note (a regression on AC-named behaviour that the tests would not catch scores 3 or below): (1) AC-2.1 has no persistent check, and the live defect at validation-errors.md:660 proves it. (2) My probe showed the AC-2.2 checker lets real breakage through: a misspelled library call (`useEfect`, TS2552 "did you mean") and an unimported, unlisted library class (`HTTPExeption`) are both rewritten to `declare const X: any` and pass (check-skill-examples.py:173, 187-188). Zod 3 string methods also pass. (3) `--plant` only exercises one breakage shape (member access, `e.errors`). (4) CI renders only `db=postgres`, so `db=none` for AC-0.1/1.3 rests on QE's one-off run |
-| Code quality & conventions | 15 | **3** | 3 | 9.0 | Template changes are clean and idiomatic: pins, no `baseUrl`, Biome 2 migrated config, `vite` dev dependency for Vitest 5, `import.meta.dirname`, and path-only logging, which I confirmed in the server log on a `?token=` request. T5 fixed real skill defects (commit 3537afb). The check script has a correctness gap that looks right: resolving TS2552/TS2304 to `any` (check-skill-examples.py:173-188) swallows typos in the tool meant to make the rule "enforceable instead of aspirational" (plan.md:86-87). The docstring says "strict" (:25), but the config sets `noImplicitAny: False` (:87). Some pins are hard-coded rather than taken from the preset (:76-78). There is no lockfile, so each run resolves the newest versions in range. The migration note's typecheck claim is factually wrong (above) |
-| Trajectory | 10 | **3** | 2 | 6.0 | The run trace `.forge/runs/2026-11-30T23-27-51Z-implement-20260920-ts-stack-migration.json` (wellforge-run/v3) records QE PASS and owasp-reviewer PASS, with no drift events. Gaps: started == finished (23:27:51Z), so it was written after the fact, and it lists no implementing agents. Template v0.19.0 (23:18 +0100), plugin 2.76.0 and template v1.0.0 (00:02) were all **released before** QE and security ran. On a security-sensitive production feature that is out of order. QE measured at 70382c3, then 4a0eb7e changed template code, a skill and the check script 9 s before the trace, and only the author verified it (I re-verified it: green). T1–T5 share one committer timestamp (21:54:26), so per-task ordering cannot be observed. The v0.19.0 tag CI run 46526461947 failed its release guard (rust-axum mutation and go-service scaffold, not hono-react) |
+| AC satisfaction | 35 | **4** | 4 | 28.0 | **AC-2.1 met**, see note 1. **AC-2.2**: 97 checked, 32 fragments, 0 failing (my run at HEAD); `--plant` catches all 4 (my run); CI job "skill TypeScript examples compile against the preset pins" passed at 3865e60 (run 46540120688). **AC-0.x/1.x**: `generated-gates (hono-react)` green at 3865e60 (same run). QE re-rendered db=postgres and db=none at 3865e60 (qe-report.md:58-75). My own render at d46f711 still applies, because no hono-react backend or frontend source has changed since (`git diff 4a0eb7e 9438454 --stat`: only workflow templates and copier.yml). **AC-0.3**: carried from pilot run 46526682240. **AC-2.3/3.1**: `check-docs.py` consistent, `check-docs-drift.test.py` 12/12 (my run). AC-3.2 is the closing step and is not counted. **Why not 5**, see note 2 |
+| Spec fidelity / no drift | 20 | **4** | 3 | 16.0 | The checker's context resolution is now documented. plan.md:81-94 ("Amended in implementation") matches the script's behaviour, which closes last round's undocumented drift. The planned "grep for the zod 3 idioms" (plan.md test-strategy row AC-2.1) now exists as the `ZOD3` lint, wired into CI (ci.yml:1072-1073) and check-all.sh:220. The migration note's overclaim is gone (TEMPLATE-MIGRATIONS.md:73-76). TS 6 instead of 7 is still the documented, allowed lag (spec.md Constraints; plan.md:25,36-39). 65a4aaa goes beyond AC-2.1's wording, but it is US-2's intent and matches what the migration note tells users to search for, so it is not scope creep. **Why not 5**, see note 3 |
+| Test quality | 20 | **3** | 3 | 12.0 | No `mutation.json` in the spec dir, so this score has no mutation evidence behind it. Gains over last round: 4 plants covering three kinds (removed API via tsc, deprecated idiom ×2 via the lint, typo), every plant required (check-skill-examples.py:121-132, 256-263); the lint also covers fragments. CI regression catchers for AC-0.x/1.x are unchanged and real. **My own plants**, see note 4: 20 planted blocks, 11 caught and 9 not, including an AC-2.1-named form. The rubric note puts a regression the tests would not catch on AC-named behaviour at 3 or below |
+| Code quality & conventions | 15 | **4** | 3 | 12.0 | The skill fixes are idiomatic zod 4 (`z.email({ error })`, `z.uuid({ error })`, `code: 'custom'`, `{ error }` on refine/regex/custom; validation-errors.md:51-53, 659-664, 682). The docstring no longer claims a plain "strict" (:25-26), and the TS2552 hole is closed (:208). Template code is unchanged since last round's clean read. **Minor nits** that keep it from 5: (a) the case-only exclusion (:224-225) also exempts a case-variant of an **imported** name. `usestate(0)` with `useState` imported becomes `declare const usestate: any` and passes, which contradicts the docstring's "a typo of one in scope … is a failure" (:27-28). (b) "Library" means the hard-coded `LIBRARY` list (:187-203). A library name off the list that a snippet forgot to import is typed `any` with nothing printed: `HTTPExeption`, `serv`, and in the real blocks `defineConfig` and `react`. (c) Pins are still hard-coded (:84-86) and there is no lockfile |
+| Trajectory | 10 | **2** | 2 | 4.0 | Only one run trace exists: `.forge/runs/2026-11-30T23-27-51Z-implement-20260920-ts-stack-migration.json` (v3). `started == finished`, so it was written after the fact, and it lists only quality-engineer PASS and owasp-reviewer PASS, with no implementing agents. The fix round has no trace. Git shows template v0.19.0, plugin 2.76.0 and template v1.0.0 **released before** QE and the security review ran, on a production-rigor, security-sensitive feature. QE re-ran after the fix round at 3865e60 (qe-report.md:50-104, PASS). `65a4aaa` came **after** that QE run, and neither it nor 9438454 is pushed (no remote branch contains them), so they have no CI run. Only the author verified them, and I re-verified them (green). **Why 2, not 1 or 3**, see note 5 |
 | Design fidelity (UI) | — | N/A | — | — | no design.md |
 | UI craft | — | N/A | — | — | no UI-file diff |
-| **Total** | 100 | | | **53/100** | |
+| **Total** | 100 | | | **72/100** | |
 
-**Verdict: FAIL.** The total is 53, below the pass_score of 80, and `ac_satisfaction` (2) is
-under its floor of 4 because AC-2.1 is unmet.
+**Verdict: FAIL.** The total is 72, below the pass_score of 80. Every applicable dimension is at
+or above its floor. The result does not depend on the borderline calls: scoring test quality
+4 and trajectory 3 still gives 78.
 
-## Evidence I ran (HEAD, 2026-12-01)
+**Notes to the table**
+
+1. **AC-2.1 evidence.** I scanned both skill trees (`wellforge-plugin/skills`,
+   `wellforge-codex-plugin/skills`) with a multi-line scan for any `.email/.uuid/.url/.datetime/
+   .ip/.ipv4/.cuid/.ulid/.nanoid/.base64/.jwt/.cidr(` not called directly on `z`/`z.iso`. The
+   only hit was `z\n  .email(` at validation-errors.md:52, which is `z.email`. A grep for
+   `error.errors`/`err.errors`, `required_error`, `invalid_type_error`, `errorMap`,
+   `nativeEnum`, `ZodIssueCode`, `.merge(`, `.superRefine`, `.flatten()` and `.format()` found
+   0 hits outside react-hook-form's `formState.errors`. The two trees are identical (`diff -r`).
+2. **AC satisfaction, why not 5.** Two ACs have thin evidence. (a) For AC-2.1 the content is
+   clean, but the lint that protects it misses `z.string().trim().uuid({ message })`, which is
+   `.uuid()` as a string method, the form the AC names (note 4). (b) For AC-0.1 and AC-1.3
+   with `db=none`, the only evidence is QE's one-off render. CI renders `db=postgres` only.
+3. **Spec fidelity, why not 5.** (a) The plan amendment says a near-miss of a library or
+   imported name "fails". It does not mention the case-only exception (check-skill-examples.py:225),
+   and it does not say that "library" means a fixed list. Both change what the check proves.
+   (b) 65a4aaa says it removed "the last deprecated zod params", but `z.ZodSchema<T>`
+   (validation-errors.md:523, both trees, a fragment) is deprecated in zod 4.6.7 (`compat.d.ts:40`,
+   "Use `z.ZodType`"). This is outside AC-2.1's wording but inside US-2's intent.
+4. **My own plants.** A scratch copy of the script (symlinked to the real skills and templates,
+   then deleted) with 20 planted blocks.
+   - Caught (11): `z.string().url()`, `z.string().datetime({ offset })`, a fragment-fenced
+     `z.string().uuid()`, `result.error.errors`, `parsed.error?.errors` (tsc), `z.ZodIssueCode`
+     in superRefine, `useMemmo` (not imported), `Efect` (not imported), `HTTPExeption` with
+     `HTTPException` imported, a project-name typo (`userServce`), and `zValidaor`.
+   - **Not caught (9):**
+     - **`z.string().min(1).email()` and `z.string().trim().uuid({ message })`.** `ZOD3`
+       requires the format method to follow `.string()` directly (:109). This chain is the
+       most common zod 3 shape in real code, and `.uuid()` is the form AC-2.1 names.
+     - **`HTTPExeption` with nothing imported.** This is the exact case the previous report
+       named. It is not in `LIBRARY`, so it becomes `any` and passes.
+     - **`usestate` with or without `useState` imported.** The case-only exclusion applies.
+     - `serv` (not imported).
+     - `S.uuid()` on a schema variable.
+     - `.min(2, { message })` and `e.flatten()`: deprecated, outside AC-2.1. The migration
+       note itself tells users to search for `message:` params.
+5. **Trajectory, why 2.** I gave 3 last round on the same facts. That was generous: an
+   after-the-fact trace is not evidence of order, and releasing before verification is a
+   wrong order. It is not 1 because the release-before-QE order is what the approved
+   tasks.md prescribes (T7 depends on T1–T6, and AC-0.3 needs a release), and no verification
+   was skipped: QE ran twice and security once. The eval → fix → QE → re-eval loop of the fix
+   round is the right shape.
+
+## Evidence I ran (HEAD 9438454, 2026-12-01)
 
 - `python3 scripts/check-skill-examples.py`: 97 checked, 32 fragments skipped, 0 failing.
-- Probe (a scratch copy of the script plus three planted blocks, deleted afterwards): `useEfect(...)` with `useEffect` imported, `new HTTPExeption(...)` with nothing imported, and `z.string().uuid({ message })` / `z.string().email('bad')`. Result: **3 checked, 0 failing**. The injected lines were `declare const useEfect: any; type useEfect = any` and `declare const HTTPExeption: any; …`.
-- `check-docs-drift.test.py`: 12 passed. `check-docs.py`: consistent.
-- `copier copy --vcs-ref HEAD … preset=hono-react` (db=postgres), backend: biome clean, tsc 0, vitest 10/10 at 100/90/100/100, audit 1 moderate (exit 0), build 0, `node dist/index.js` with an unreachable DB answered /health 503 and /openapi.json 3.1.0, and the log shows `path: "/openapi.json"` with no query string. Frontend: tsc 0, vitest 2/2 at 100%, eslint `--max-warnings 0` exit 0, audit clean. Scratch render removed.
-- `gh run list -R matteocodogno/wellforge-pilots --workflow quality-storefront.yml`: run 46526682240 ("upgrade to template v0.19.0") success, with every gate step `success`.
+- `python3 scripts/check-skill-examples.py --plant`: 101 checked, 4 failing, all caught:
+  - typo: TS2552 `useEfect`;
+  - zod3-deprecated: lint, split across lines;
+  - zod3-error: TS2339 `errors`;
+  - zod3-refine-message: lint.
+- Probe with my own plants: see note 4.
+- Real blocks run with `--keep`: 44 blocks get `declare const X: any` stubs. Nearly all are
+  project names (`users` ×14, `db` ×10, `User` ×8, `DatabaseError` ×8, `app` ×7). Two are
+  unlisted library names (`defineConfig`, `react`) whose API is therefore unchecked. Scratch
+  dirs removed.
+- zod 4.6.7 `compat.d.ts:40-41`: `ZodSchema` is `@deprecated Use z.ZodType`.
+- `.venv/bin/python wellforge-plugin/scripts/check-docs.py`: consistent. Drift test: 12 passed.
+- `gh run view 46540120688` (3865e60): `generated-gates (hono-react)`, `scaffold hono-react`
+  and "skill TypeScript examples compile…" all succeeded. No CI run exists for 65a4aaa or
+  9438454 (not pushed).
 
 ## Findings
 
-- **AC-2.1 (blocking).** Two examples still teach zod 3 string methods:
-  `references/validation-errors.md:51-53` (`.string().email(...)`) and `:660`
-  (`.string().uuid({ message })`), in both the Claude Code plugin and the Codex package. They
-  survived because zod 4 keeps these methods as deprecated rather than removed, so the
-  compile check cannot see them. The plan's grep (plan.md:112) was never built, and QE's
-  one-off grep missed the multi-line `.email()` and the `.uuid(` with an argument. Agents
-  copy these examples, which is the harm AC-2.1 exists to prevent. To clear the floor: rewrite
-  both as `z.email(...)` / `z.uuid({ error: ... })`, regenerate the Codex package, and add a
-  persistent, multi-line-aware zod 3 idiom check (in check-docs.py or check-skill-examples.py)
-  with a planted failing case.
-- **AC-2.2 checker hole (test/code quality).** Stop resolving TS2552 ("Cannot find name 'X'.
-  Did you mean 'Y'?") to `any`: it is a typo, report it as a failure. Also consider failing
-  closed, or at least printing the count, for injected `any` names that are not imports of
-  project modules, the same way the fragment count is printed. Extend `--plant` with a typo
-  case.
-- **Undocumented drift.** Record the any-typing / library-import resolution in plan.md (it
-  replaces plan.md:81-86). Correct docs/TEMPLATE-MIGRATIONS.md:67: typecheck finds
-  `error.errors` and the zod-openapi changes, but not the deprecated `z.string().email()/.uuid()`
-  style. Say to grep for them.
-- **Verification order.** Re-run QE on the current HEAD (4a0eb7e changed the template, a skill
-  and the check script after QE's measurement), and record the run in a trace that covers the
-  implementation, not only the verdicts. For the next security-sensitive release, run QE and
-  owasp-reviewer before tagging.
-- Minor: the check script's docstring says "strict" while `noImplicitAny` is off; the
-  hard-coded extra pins (check-skill-examples.py:76-78); `db=none` is not in CI for the audit
-  and start-up checks.
+- **The ZOD3 lint misses chained calls (test quality, AC-2.1 evidence).** Allow any number
+  of intermediate calls between `z.string()` and the format method, for example
+  `z\s*\.\s*string\s*\(\s*\)(?:\s*\.\s*\w+\s*\([^()]*(?:\([^()]*\)[^()]*)*\))*\s*\.\s*(email|uuid|…)\s*\(`.
+  Add a planted `z.string().min(1).email()` so the gap cannot come back.
+- **The typo check has two holes (test and code quality).**
+  - Limit the case-only exemption to names that are neither imported in the block nor in
+    `LIBRARY`. That keeps `queryClient` for `QueryClient` and fails `usestate`.
+  - For missing names that are neither a project import nor in `LIBRARY`, either fail or
+    print them with a count, the way the fragment count is printed. Then `HTTPExeption`,
+    `serv`, `defineConfig` and `react` are visible.
+  - Plant one of each.
+- **The plan amendment is imprecise (spec fidelity).** State the case-only exception and that
+  "library" means the `LIBRARY` list. Also change `z.ZodSchema<T>` to `z.ZodType<T>` at
+  validation-errors.md:523 and add `ZodSchema`/`ZodTypeAny` to the lint.
+- **`db=none` has no persistent test (AC evidence).** Add `db=none` to the CI audit and
+  start-up steps, as a matrix entry or a second render.
+- **Trajectory.**
+  - Push the branch so CI runs on 65a4aaa and later.
+  - Record the fix round in a run trace written while it runs, not reconstructed.
+  - For the next security-sensitive release, run QE and owasp-reviewer before tagging.
 
 ## Recommended next step
 
-FAIL. Route back through `/wellforge:implement` to rework **T4** (AC-2.1: fix
-validation-errors.md:51-53 and :660 in both packages, and add the persistent idiom check) and
-**T5** (AC-2.2: stop resolving TS2552 to `any`, extend `--plant`, record the resolution
-approach in plan.md). Correct the T6 migration note line. Then run QE on the new HEAD and
-re-evaluate before `/wellforge:done`.
+FAIL, on the total only. Every dimension meets its floor.
+
+1. Route back through `/wellforge:implement` for **T5**: the chained-form lint, the narrower
+   case-only exemption, and failing or reporting unlisted `any` names, each with a plant.
+2. Rework **T4** for the `z.ZodSchema` alias, and **T3** for the `db=none` CI coverage.
+3. Amend plan.md item 7 to match.
+
+These raise test quality to 4 and AC satisfaction to 5 (35 + 16 + 16 + 12 + 4 = 83), which
+clears 80. Then push, let CI run on the new HEAD, re-run QE, and re-evaluate before
+`/wellforge:done`.

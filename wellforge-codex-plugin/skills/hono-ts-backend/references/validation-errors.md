@@ -520,7 +520,7 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 export const validateWithEffect = <T>(
-  schema: z.ZodSchema<T>,
+  schema: z.ZodType<T>,
   input: unknown
 ): Effect.Effect<T, ValidationError> => {
   return Effect.try({

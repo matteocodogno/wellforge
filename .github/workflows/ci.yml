@@ -690,6 +690,36 @@ jobs:
           curl -sf localhost:3999/openapi.json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["openapi"].startswith("3."), d; print("openapi", d["openapi"], sorted(d["paths"]))'
           pkill -f "node dist/index.js" || true
 
+      # The same for db=none, the variant without a database (TS stack migration, AC-0.1 and
+      # AC-1.3 held only on a one-off render until this step): its own backend — no drizzle,
+      # no postgres client — must test, cover, audit and start too.
+      - name: the db=none backend tests, audits and starts (hono-react)
+        if: matrix.preset == 'hono-react'
+        run: |
+          set -euo pipefail
+          gw="$GITHUB_WORKSPACE/.github/workflows"
+          LINES=$(sed -n 's/^  COVERAGE_LINES: "\([0-9]*\)".*/\1/p' "$gw/quality-node.yml")
+          BRANCHES=$(sed -n 's/^  COVERAGE_BRANCHES: "\([0-9]*\)".*/\1/p' "$gw/quality-node.yml")
+          LEVEL=$(sed -n 's/^  AUDIT_LEVEL: \([a-z]*\).*/\1/p' "$gw/quality-node.yml")
+          uvx copier copy --defaults --trust --vcs-ref HEAD --data preset=hono-react --data db=none \
+            "$GITHUB_WORKSPACE" /tmp/gen-none
+          cd /tmp/gen-none
+          find . -name mise.toml -exec mise trust -q {} \;
+          cd backend
+          mise exec -- pnpm install
+          mise exec -- pnpm run lint
+          mise exec -- pnpm run typecheck
+          mise exec -- pnpm exec vitest run --coverage \
+            --coverage.thresholds.lines="$LINES" --coverage.thresholds.branches="$BRANCHES"
+          mise exec -- pnpm audit --prod --audit-level "$LEVEL"
+          mise exec -- pnpm run build
+          PORT=3998 mise exec -- node dist/index.js > /tmp/server-none.log 2>&1 &
+          for i in $(seq 1 30); do curl -s -o /dev/null localhost:3998/health && break; sleep 1; done
+          code=$(curl -s -o /dev/null -w '%{http_code}' localhost:3998/health)
+          echo "/health → $code"; [ "$code" = 200 ] || { cat /tmp/server-none.log; exit 1; }
+          curl -sf localhost:3998/openapi.json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["openapi"].startswith("3."), d; print("openapi", d["openapi"])'
+          pkill -f "node dist/index.js" || true
+
       # The dependency audit each gate runs (security floor: never ratcheted, never advisory).
       # In the B-01 pilot, spring-kotlin-react was red on it (Spring Boot 4.0.0, 69 known
       # vulnerabilities) and so was hono-react (drizzle-orm SQL injection, zod 3), until the
