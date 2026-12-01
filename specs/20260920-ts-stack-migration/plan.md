@@ -105,7 +105,7 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
        `usestate` fails.
      - Every run lists the project names typed `any`.
      - `--plant` plants seven failure kinds and requires every one caught.
-     *After the second re-QE, the third eval and QE rounds 4–8 (2026-12-01):* the lint reads
+     *After the second re-QE, the third eval and QE rounds 4–9 (2026-12-01):* the lint reads
      each block through a small scanner. The scanner blanks comments (full-line and
      trailing), string contents and regex-literal bodies, keeping quotes, slashes and
      newlines. A bare identifier string (`'message'`) is kept. So a comment inside a chain,
@@ -135,12 +135,13 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
        - as the first argument of a `z.<type>(…)` other than `z.object`, where `message` is
          a field.
 
-     `--plant` plants eighteen broken blocks. It also runs sixteen pieces of legitimate code
+     `--plant` plants eighteen broken blocks. It also runs seventeen pieces of legitimate code
      that look close, and fails if any of them is flagged. They include a notification's
      `{ message }`, a schema field named `message`, `ctx.addIssue({ message })` inside
      `.superRefine`, react-hook-form's `min: { value, message }`, `formState.errors`, a
      `'src/*'` glob, a division, Effect Schema's `Schema.int({ message })`, and zod 4's
-     `{ error: (iss) => iss.message }` (a property read, not a key). The `.d.ts` vocabulary is read in full, in sorted order,
+     `{ error: (iss) => iss.message }` and `{ error: message }` (a property read and a
+     variable, not keys: the key must follow `{` or `,`). The `.d.ts` vocabulary is read in full, in sorted order,
      so it is the same on macOS and CI.
 
      **Accepted limits.** The lint matches text against a list. It does not parse and does
@@ -150,6 +151,9 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
      - `.errors` on a variable whose name does not end in `err`/`error`;
      - an alias other than `z`/`zod`, a chain nested deeper than two parenthesis levels, and
        a type argument nested deeper than three levels;
+     - a destructured parameter in zod 4's error function, `{ error: ({ message }) => … }`,
+       is flagged: that `{ message }` is in key position (zod 4's raw issue has no `message`,
+       so the form does not arise);
      - the receiver test is by name: a zod schema held in a variable named `Schema` or `S`
        (`S.positive({ message })`) is not checked, and an Effect chain whose `.int(` starts a
        new line after a bare `Schema` is flagged;

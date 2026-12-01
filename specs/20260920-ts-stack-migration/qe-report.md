@@ -332,3 +332,29 @@ Defects (none is an AC failure: AC-2.1 and AC-2.2 stay met, the skills contain n
 Not findings (checked): `Sch.int({ message })` under an alias other than `Schema`/`S`, and yup/joi, are flagged exactly as item 7 says; `z.function<…>(a, b, { message })` and `z.record(a, b, { message })` are a third argument, which item 7 lists; four-deep generics are beyond the stated limit. Item 7's counts, pattern list, positions, the two paren levels, template and regex limits all match behaviour.
 
 Required to turn PASS: fix defect 1 (one character in `MSGOBJ`, plus a clean look-alike in `--plant`, which makes it 16 clean) or list it in item 7; add the two wording clauses in 2 and 3 to item 7. Environment faults: none. Blocked: none. owasp-reviewer: not needed. Tests added: none. Nothing committed.
+
+## Round 9 (2026-12-01): narrow re-QE of 9c2222d, scripts/check-skill-examples.py only
+
+## QE verdict: FAIL   (measured at 9c2222d)
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| `check-skill-examples.py` | 0 failing | 97 checked, 32 fragments skipped, 0 failing, exit 0 | ✓ |
+| `--plant` | 18/18 caught, 16/16 clean not flagged, exit 0 | 18/18 caught, 16/16 clean not flagged, exit 0 | ✓ |
+| `check-docs.py` (venv on PATH) | consistent | consistent, version 2.76.0 in sync | ✓ |
+| Round 8 defect 1 (`iss.message` read flagged) | fixed | fixed: `.message` in `{ error: (iss) => iss.message }` (also `?.`, `e => e.message`, `|| 'x'`, `?? 'x'`, newline before `.message`, two positions) not flagged | ✓ |
+| Round 8 defects 2, 3 (item 7 wording) | listed | listed in plan item 7 (receiver by name, `Schema` then `.int(` on a new line, nested parenthesised type); each re-verified against behaviour | ✓ |
+| Round 8 defect 4 (`=:` in output) | fixed | fixed: quoted from the original text; offsets verified equal (lint copy length == original) on arrows, multibyte text, unclosed strings, comments; `z.custom<() => void>(…, { message:` prints as written | ✓ |
+| Regression probes (about 95: spread, quoted/shorthand keys, Hono/Effect/notifications/TanStack look-alikes, the 16 clean forms, Round 7/8 plants) | no realistic FP, no unlisted escape | 1 realistic FP (below); no regression from the `.` lookbehind | ✗ |
+| Plan item 7 vs behaviour | match | counts (18 plants, 16 clean, 97 + 32 = 129) and all listed limits match | ✓ |
+
+Method: `ZOD3` and `lint_text` exec'd from the script into a scratch harness (and the 327947e copy, to date the finding); scratch deleted; nothing committed; only this append written. `git status` clean apart from it.
+
+Does the `.` in the lookbehind hide a real zod 3 form? No. Spread (`{ ...base, message: 'x' }`, `{ path: ['a'], ...rest, message }`), shorthand, quoted `'message'`/`"message"`, `{ abort, message }`, a key after a property read (`{ x: a.b.message, message: 'x' }`), `{ message: a.message }`, `.refine(fn, { path, message })`, and `[k]: 1, message` are all still caught. A key is never preceded by `.`, so no real form is hidden.
+
+Defects (not an AC failure: AC-2.1 and AC-2.2 stay met, the skills contain none of these forms):
+1. Realistic false positive, **missed earlier** (identical at 327947e; not caused by 9c2222d): a variable that happens to be named `message`, used as a VALUE, is read as the zod 3 key by the shorthand branch (`message` then `}` or `,`). Flagged: `z.string().min(1, { error: message })`, `z.string({ error: message })`, `.refine(fn, { error: message })`, `z.enum([…], { error: message })`, `{ error: message, abort: true }`, `{ error: msg ?? message }`, `{ error: cond ? 'a' : message }`, `{ error: () => message }`, `.int({ error: message })`. This is the natural zod 4 helper, `const req = (message: string) => z.string().min(1, { error: message })`, which a skill showing localised or shared messages could contain; it is the same class as Round 8 defect 1 (a read of `message` taken for a key). Not flagged: `{ error: t(message) }`, `{ error: message.trim() }`, `{ error: [message] }`, a template. Root cause: `MSGOBJ` does not require the word to be in key position, only not preceded by a word char, `$` or `.`. Fix: require `[{,]` (plus whitespace and an optional `...` spread excluded) directly before the key, e.g. consume `[{,]\s*` in the pattern in place of the lookbehind; add `{ error: message }` as a 17th clean look-alike.
+2. Minor, **missed earlier**, only list or ignore: a destructured parameter `{ error: ({ message }) => message }` is flagged (the nested `{ message }` reads as shorthand). zod 4's raw issue carries no `message`, so this is not realistic; item 7 says "property read, not a key" and does not cover it. A clause in item 7 is enough.
+
+Not findings: `iss . message` with spaces around the dot is flagged (contrived formatting); `{ ...{ message: 'x' } }` and `['message']: 'x'` computed key are missed (contrived, nested deeper than the limit); `{ error: (iss) => ({ message: … }) }` is correctly not flagged (valid zod 4, return value of the function).
+
+Required to turn PASS: fix defect 1 (and add the look-alike) or list "a variable named `message` used as a value" in item 7, which would make a real zod 4 form a known false positive, so fixing is the better option. Environment faults: none. Blocked: none. owasp-reviewer: not needed. Tests added: none. Nothing committed.
