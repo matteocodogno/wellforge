@@ -36,7 +36,10 @@ ignores `coverage/` now: lint failed after a local coverage run. The `gates_ref`
 moves to `gates-v22`, whose security floor retries its scanner download (a transient from
 GitHub no longer turns the secret scan red), and whose gates pin mise to 2026.11.14:
 2026.11.15 and .16 fail a random tool's install verification on GitHub Actions
-(jdx/mise#16285, #16287), so a project's CI could go red with nothing wrong in it.
+(jdx/mise#16285, #16287), so a project's CI could go red with nothing wrong in it. The
+pin makes it rare, not impossible (2026.11.14 has been seen failing too), so the gates also
+retry `mise install` up to three times. Verification still fails closed: a retry downloads
+the tool again, it never runs an unverified one.
 
 Also, from the security review of the monorepo and TS-migration features:
 - hono-react's request logger logs the path, not the full URL, because query strings can

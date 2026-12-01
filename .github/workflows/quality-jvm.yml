@@ -122,7 +122,8 @@ jobs:
           # ran against a config it would not load — it appeared to succeed while installing
           # nothing, and the failure surfaced later as a missing tool.
           mise trust --yes || true
-          mise install
+          # Retried: mise occasionally fails a tool's verification at random (jdx/mise#16285, #16287).
+          for i in 1 2 3; do mise install && break; [ $i = 3 ] && exit 1; echo "::warning::mise install failed (attempt $i of 3), retrying"; sleep 10; done
 
       - name: Lint (ktlint)
         working-directory: ${{ inputs.working-directory }}

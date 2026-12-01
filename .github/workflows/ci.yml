@@ -553,7 +553,8 @@ jobs:
           # `--all`, not `--yes` (which is not a flag): a generated project has a mise.toml
           # per service, and an untrusted config resolves to nothing rather than failing.
           mise trust --all
-          mise install
+          # Retried: mise occasionally fails a tool's verification at random (jdx/mise#16285, #16287).
+          for i in 1 2 3; do mise install && break; [ $i = 3 ] && exit 1; echo "::warning::mise install failed (attempt $i of 3), retrying"; sleep 10; done
 
       # ── hono-react and pulumi-gcp-ts: the root aggregates cover everything ────────────
       - name: install / lint / test / build
@@ -773,7 +774,8 @@ jobs:
         working-directory: /tmp/mut
         run: |
           mise trust --all
-          mise install
+          # Retried: mise occasionally fails a tool's verification at random (jdx/mise#16285, #16287).
+          for i in 1 2 3; do mise install && break; [ $i = 3 ] && exit 1; echo "::warning::mise install failed (attempt $i of 3), retrying"; sleep 10; done
           git init -q -b main
           git -c user.email=ci@example.invalid -c user.name=ci commit -q --allow-empty -m "chore: empty"
           mise run install
@@ -845,7 +847,8 @@ jobs:
           uvx copier copy --defaults --trust --vcs-ref HEAD . /tmp/jvm --data preset=spring-kotlin-react
           cd /tmp/jvm
           mise trust --all
-          mise install
+          # Retried: mise occasionally fails a tool's verification at random (jdx/mise#16285, #16287).
+          for i in 1 2 3; do mise install && break; [ $i = 3 ] && exit 1; echo "::warning::mise install failed (attempt $i of 3), retrying"; sleep 10; done
           d=backend/src/main/kotlin/com/example/myservice/pricing
           t=backend/src/test/kotlin/com/example/myservice/pricing
           mkdir -p "$d" "$t"
@@ -935,7 +938,8 @@ jobs:
             --data preset=rust-axum
           cd /tmp/rs
           mise trust --all
-          mise install
+          # Retried: mise occasionally fails a tool's verification at random (jdx/mise#16285, #16287).
+          for i in 1 2 3; do mise install && break; [ $i = 3 ] && exit 1; echo "::warning::mise install failed (attempt $i of 3), retrying"; sleep 10; done
           mise run install
           git init -q -b main
           git add -A
@@ -1006,7 +1010,8 @@ jobs:
             --data preset=python-django
           cd /tmp/py
           mise trust --all
-          mise install
+          # Retried: mise occasionally fails a tool's verification at random (jdx/mise#16285, #16287).
+          for i in 1 2 3; do mise install && break; [ $i = 3 ] && exit 1; echo "::warning::mise install failed (attempt $i of 3), retrying"; sleep 10; done
           mise run install
           git init -q -b main
           git add -A
@@ -1155,7 +1160,8 @@ jobs:
             --data preset=go-service
           cd /tmp/go
           mise trust --all
-          mise install
+          # Retried: mise occasionally fails a tool's verification at random (jdx/mise#16285, #16287).
+          for i in 1 2 3; do mise install && break; [ $i = 3 ] && exit 1; echo "::warning::mise install failed (attempt $i of 3), retrying"; sleep 10; done
           mise run install
           git init -q -b main
           git add -A

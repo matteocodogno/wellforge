@@ -117,7 +117,17 @@ jobs:
         with:
           # mise pinned: 2026.11.15+ fails a random tool's install verification in Actions (jdx/mise#16285, #16287). Unpin when both are fixed.
           version: 2026.11.14
+          install: false
           working_directory: ${{ inputs.working-directory }}
+
+      - name: Install the project's tools (retried)
+        working-directory: ${{ inputs.working-directory }}
+        # Even pinned, mise occasionally fails one tool's download verification at random
+        # (jdx/mise#16285, #16287 — seen on 2026.11.14 too); a fresh attempt downloads it again.
+        # Verification still fails closed: a retry never runs an unverified tool.
+        run: |
+          mise trust --yes || true
+          for i in 1 2 3; do mise install && break; [ $i = 3 ] && exit 1; echo "::warning::mise install failed (attempt $i of 3), retrying"; sleep 10; done
 
       - name: Require lockfile (reproducible builds)
         working-directory: ${{ inputs.working-directory }}
