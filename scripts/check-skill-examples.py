@@ -36,7 +36,7 @@ body, after a regex holding `{n}`, as a quoted key after `path`, as a check's se
 argument after a `'src/*'` string, as a no-value check's only argument (`.int({ message })`),
 after a type argument, a function type's included (`z.custom<(a) => T>(fn, { message })`)) and three typos
 (of a hono class nothing imports, a React hook's case, a React hook), and expects every one
-caught; and fifteen pieces of legitimate code that look close (a notification's `{ message }`,
+caught; and sixteen pieces of legitimate code that look close (a notification's `{ message }`,
 a schema field named `message`, `formState.errors`) and expects none flagged: the proof that
 the check checks, both ways. Exit 0 = every non-fragment block compiles.
 """
@@ -115,8 +115,8 @@ ARGS = r"[^()]*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)[^()]*)*"   # a call's argument
 Z = r"(?<![.\w$])(?:z|zod)\s*\.\s*"                         # `z.` / `zod.`, not `foo.z.`
 ERRVAR = r"\b(?:e|\w*[eE]rr|\w*[eE]rror)"                    # `e`, `err`, `zerr`, `parseError`
 # An object literal with a `message` key anywhere in it: `{ message: … }`, `{ path, message }`,
-# `{ 'message': … }`. One level of nested braces / brackets inside it.
-MSGOBJ = r"\{(?:[^{}]|\{[^{}]*\})*?(?<![\w$])['\"]?message['\"]?\s*[:,}]"
+# `{ 'message': … }`, not a property read (`{ error: (iss) => iss.message }`). One level of nested braces / brackets inside it.
+MSGOBJ = r"\{(?:[^{}]|\{[^{}]*\})*?(?<![\w$.])['\"]?message['\"]?\s*[:,}]"
 # A first argument: anything up to its top-level comma, nested () [] {} one or two levels deep.
 _G2 = r"(?:[^<>()]|<[^<>()]*>|\([^()]*\))*"                  # generics, 3 levels, (…) => … types
 TARGS = r"(?:\s*<(?:[^<>()]|<" + _G2 + r">|\([^()]*\))*>)?"      # an optional type argument
@@ -250,7 +250,9 @@ idioms = {}
 for md, line, lang, fragment, code in items:
     for m in ZOD3.finditer(lint_text(code)):
         at = line + code.count("\n", 0, m.start())
-        idioms.setdefault((md, line), []).append(f"line {at}: zod 3 idiom `{' '.join(m.group(0).split())}`")
+        # quoted from the ORIGINAL text (the lint copy has the same offsets, blanked)
+        idioms.setdefault((md, line), []).append(
+            f"line {at}: zod 3 idiom `{' '.join(code[m.start():m.end()].split())[:160]}`")
 for i, (md, line, lang, fragment, code) in enumerate(items):
     if fragment:
         skipped += 1
@@ -435,6 +437,7 @@ if plant:
         "z.string().regex(/^\\+?[1-9]\\d{1,14}$/, { error: 'x' }); const half = a / b / c",
         "z.number().int({ error: 'whole' }).positive(); z.custom<string>(isString, { error: 'x' })",
         "Schema.Number.pipe(Schema.int({ message: () => 'whole' }), Schema.length(3, { message: () => 'x' }))",
+        "z.string().min(1, { error: (iss) => iss.message }); z.string({ error: (iss) => iss.message })",
     ]
     flagged = [c for c in clean if ZOD3.search(lint_text(c))]
     for c in clean:
