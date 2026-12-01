@@ -29,10 +29,11 @@ How:
   - a lint pass over every block, fragments included, fails on zod 3 idioms zod 4 only
     deprecates (they compile, so tsc cannot see them).
 
---plant adds four deliberately broken blocks (a removed zod 3 API, a deprecated zod 3
-idiom split across lines, a deprecated `.refine(fn, { message })`, a typo of a React hook)
-and expects every one of them caught:
-the proof that the check checks. Exit 0 = every non-fragment block compiles.
+--plant adds eleven deliberately broken blocks: removed and deprecated zod 3 APIs (split
+across lines, chained, with nested parentheses and a comment in the chain, under a `zod`
+alias, `.errors` in a catch, `.passthrough()`, `.refine(fn, { message })`) and three typos
+(of a hono class nothing imports, a React hook's case, a React hook), and expects every one
+caught: the proof that the check checks. Exit 0 = every non-fragment block compiles.
 """
 import difflib
 import glob
@@ -105,17 +106,30 @@ open(os.path.join(src, "_local.d.ts"), "w").write(
 # them, and agents would keep copying them. Matched on the raw block text (fragments too —
 # they teach as much as the rest), across line breaks. `.errors` only on an error variable:
 # react-hook-form's `formState.errors` is not zod.
+ARGS = r"[^()]*(?:\([^()]*\)[^()]*)*"
 ZOD3 = re.compile(
-    # `z.string()` then any chain of calls (`.min(1)`, `.regex(/a(b)/)`: one level of nested
-    # parentheses) then a string format
-    r"z\s*\.\s*string\s*\(\s*\)(?:\s*\.\s*\w+\s*\([^()]*(?:\([^()]*\)[^()]*)*\))*\s*\.\s*(email|uuid|url|datetime|cuid2?|ulid|ip|emoji|nanoid|base64)\s*\("
-    r"|\b(?:\w*[eE]rr(?:or)?\w*|parsed\.error|result\.error)\.errors\b|\.passthrough\s*\(\s*\)"
-    r"|\brequired_error\b|\binvalid_type_error\b|\berrorMap\b|z\s*\.\s*nativeEnum\b"
+    # `z.string(...)` (or `zod.string`), then any chain of calls (`.min(1)`, `.regex(/a(b)/)`:
+    # one level of nested parentheses), then a string format zod 4 moved to the top level
+    r"\b(?:z|zod)\s*\.\s*string\s*\(" + ARGS + r"\)(?:\s*\.\s*\w+\s*\(" + ARGS + r"\))*\s*\.\s*"
+    r"(email|uuid|guid|url|datetime|date|time|duration|cuid2?|ulid|ip|ipv4|ipv6|cidr|emoji"
+    r"|nanoid|base64|base64url|jwt|e164)\s*\("
+    # `.errors` on an error-named variable or a bare `e` (catch clauses)
+    r"|\b(?:e|\w*[eE]rr(?:or)?\w*|parsed\.error|result\.error)\.errors\b|\.passthrough\s*\(\s*\)"
+    r"|\brequired_error\b|\binvalid_type_error\b|\berrorMap\b|\b(?:z|zod)\s*\.\s*nativeEnum\b"
     r"|\.merge\s*\(\s*[A-Z]\w*Schema"
     # zod 4 renamed the custom-message param to `error` and the issue-code enum to string
-    # literals: `.refine(fn, { message })` and `z.ZodIssueCode.custom` still work, deprecated.
+    # literals: `.refine(fn, { message })`, `z.string({ message })` and `z.ZodIssueCode.custom`
+    # still work, deprecated. (Not `z.object({ message: … })`: there it is a field name.)
     r"|\.(?:refine|superRefine)\s*\([^;]{0,700}?\{\s*message\s*:"
-    r"|\bZodIssueCode\b|\bz\s*\.\s*ZodSchema\b", re.S)
+    r"|\b(?:z|zod)\s*\.\s*(?!object\b|looseObject\b|strictObject\b)\w+\s*\(\s*\{\s*message\s*:"
+    r"|\bZodIssueCode\b|\bZodSchema\b|\bZodTypeAny\b", re.S)
+
+
+def lint_text(code):
+    """The block with its comments blanked (newlines kept, so line numbers hold): a comment
+    line inside a chain (`z.string()` / `// why` / `.uuid()`) must not break the match."""
+    code = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), code, flags=re.S)
+    return re.sub(r"(?m)^(\s*)//.*$", r"\1", code)
 
 where = {}
 checked = skipped = 0
@@ -131,6 +145,15 @@ if plant:
          "  .refine(d => d.b > d.a, {\n    message: 'b must exceed a',\n  })\n"),
         ("<planted:zod3-chained>", 1, "ts", False,
          "import { z } from 'zod'\nexport const Id = z.string().trim().uuid({ error: 'bad' })\n"),
+        ("<planted:zod3-nested-chain>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const Id = z.string({ message: 'Required' })\n"
+         "  .regex(/^a(b)/)\n  // a comment inside the chain\n  .uuid()\n"),
+        ("<planted:zod3-alias>", 1, "ts", False,
+         "import * as zod from 'zod'\nexport const At = zod.string().date()\n"),
+        ("<planted:zod3-catch-errors>", 1, "ts", False,
+         "export const f = (g: () => void) => { try { g() } catch (e: any) { return e.errors } }\n"),
+        ("<planted:zod3-passthrough>", 1, "ts", False,
+         "import { z } from 'zod'\nexport const Loose = z.object({ a: z.string() }).passthrough()\n"),
         ("<planted:typo-unimported>", 1, "ts", False,
          "export const fail = () => { throw new HTTPExeption(404, { message: 'x' }) }\n"),
         ("<planted:typo-case>", 1, "tsx", False,
@@ -140,7 +163,7 @@ if plant:
     ]
 idioms = {}
 for md, line, lang, fragment, code in items:
-    for m in ZOD3.finditer(code):
+    for m in ZOD3.finditer(lint_text(code)):
         at = line + code.count("\n", 0, m.start())
         idioms.setdefault((md, line), []).append(f"line {at}: zod 3 idiom `{' '.join(m.group(0).split())}`")
 for i, (md, line, lang, fragment, code) in enumerate(items):
@@ -228,7 +251,7 @@ SKILL_IMPORTS = {nm: next(iter(mods)) for nm, mods in _sources.items() if len(mo
 LIB_EXPORTS = set()
 for dep in deps:
     root = os.path.join(work, "node_modules", dep)
-    for dts in glob.glob(os.path.join(root, "**", "*.d.ts"), recursive=True)[:400]:
+    for dts in sorted(glob.glob(os.path.join(root, "**", "*.d.ts"), recursive=True)):
         try:
             LIB_EXPORTS.update(re.findall(
                 r"export\s+(?:declare\s+)?(?:abstract\s+)?(?:class|function|const|interface|type|enum)\s+([A-Za-z_$][\w$]*)",
@@ -300,7 +323,8 @@ print(f"\nskill examples: {checked} checked, {skipped} fragments skipped, "
 if plant:
     want = {"<planted:zod3-error>", "<planted:zod3-deprecated>", "<planted:zod3-refine-message>",
             "<planted:zod3-chained>", "<planted:typo>", "<planted:typo-unimported>",
-            "<planted:typo-case>"}
+            "<planted:typo-case>", "<planted:zod3-nested-chain>", "<planted:zod3-alias>",
+            "<planted:zod3-catch-errors>", "<planted:zod3-passthrough>"}
     caught = {md for md, _ in errors if md.startswith("<planted")}
     for w in sorted(want):
         print(f"plant: {w} " + ("caught" if w in caught else "NOT caught"))

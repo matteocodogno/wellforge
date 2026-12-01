@@ -133,7 +133,7 @@ Got through, and what each means:
 6. `zerr.errors` on an untyped variable: the `.errors` lint only knows a few variable names.
 7. `dbb.select()` (typo of a lower-case project name): typed `any` by design.
 Not gaps (valid or by design): `React.FC` unimported (valid, gets the React import),
-`z.ZodTypeAny` (still current in zod 4), a typo inside a ```ts fragment (fragments are skipped
+`z.ZodTypeAny` (listed here in error: zod 4.6.7's `compat.d.ts:38` marks it deprecated — corrected after the third eval, and now linted), a typo inside a ```ts fragment (fragments are skipped
 by design; the zod lint still covers them).
 
 Judgement. None of the 7 leftover gaps leaves an AC unmet. AC-2.1 and AC-2.2 are statements

@@ -92,8 +92,9 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
      e.g. `useEfect`), which fails. Fragments remain for blocks that cannot compile alone by
      design: several files in one block, placeholders, anti-patterns, and Effect chains over
      services the snippet does not define. Because zod 4 only *deprecates* the zod 3 string
-     formats, which therefore compile, a lint pass fails on zod 3 idioms in every block,
-     fragments included (chained calls too). *Second fix round, 2026-12-01:*
+     formats, which therefore compile, a lint pass over every block, fragments
+     included, fails on a listed set of zod 3 idioms (chained calls too) — a list, not a
+     parser: what it does not match is recorded below as an accepted limit. *Second fix round, 2026-12-01:*
      - A missing name that one skill block imports from a library elsewhere gets that real
        import, unless several modules export it (`defineConfig`), in which case it stays
        `any`.
@@ -104,15 +105,24 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
        `usestate` fails.
      - Every run lists the project names typed `any`.
      - `--plant` plants seven failure kinds and requires every one caught.
-     *After the second re-QE (2026-12-01):* the lint also crosses one level of nested
-     parentheses in a chain (`.regex(/a(b)/).email()`), matches `.errors` on any `*err*`
-     variable, and flags `.passthrough()`. Accepted limits, recorded rather than chased:
-     a typo of a lower-case or short name (`defineConfg`, `Hnoo`) stays `any`, since the
-     near-miss check is PascalCase-only with a 0.85 cutoff; `{ message }` is linted only in
-     `.refine`/`.superRefine` (a schema field named `message` makes the general case
-     ambiguous); `.merge(lowerCase)` and `.flatten()` are not linted (lodash, arrays). The
-     skills themselves contain none of these (re-QE search); the limits are the guard's,
-     not the content's.
+     *After the second re-QE and the third eval (2026-12-01):* the lint matches `z.string(…)`
+     with arguments and under a `zod` alias, crosses one level of nested parentheses and
+     comment lines inside a chain, knows every string format zod 4 moved to the top level
+     (`date`, `time`, `duration`, `jwt`, `base64url`, …), matches `.errors` on any `*err*`
+     variable or a bare `e`, `z.<type>({ message })` (not `z.object`, where `message` is a
+     field), `.passthrough()`, `ZodSchema` and `ZodTypeAny`. `--plant` plants eleven kinds,
+     one per added pattern. The `.d.ts` vocabulary is read in full, in sorted order, so it is
+     the same on macOS and CI.
+
+     **Accepted limits** (the lint reads text; it does not resolve types), recorded rather
+     than chased. The skills contain none of these forms (re-QE and eval searches):
+     - a format method on a schema held in a variable (`S.uuid()` where `S = z.string()`);
+     - `.errors` on a variable whose name does not say it is an error;
+     - an alias other than `z`/`zod`, and chains nested deeper than one parenthesis level;
+     - `.merge(lowerCase)` and `.flatten()` (the names collide with lodash and arrays);
+     - a typo of a lower-case or short name (`defineConfg`, `Hnoo`) stays `any`: near-miss
+       detection is PascalCase-only, with a 0.85 cutoff;
+     - a typo inside a fragment (fragments are not compiled; the lint still reads them).
 8. **`.github/workflows/ci.yml`** — `generated-gates (hono-react)` gains the dependency audit
    (closing the gap the job records, AC-0.2). The frontend test step's coverage keeps
    working unchanged.
