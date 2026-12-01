@@ -247,3 +247,35 @@ Defects (none is an AC failure: AC-2.1 and AC-2.2 stay met, the skills contain n
 2. Escapes 2 and 3. Root cause: `\{\s*message\s*:` anchors on the first key and on a colon. Fix: `\{[^{}]*\bmessage\b\s*[:,}]` in the three `{ message }` patterns, or list them.
 3. Item 7: fix the 126 count and the limits wording (or lint the forms above).
 Environment faults: none. Blocked: none. owasp-reviewer: not needed. Tests added: none (the planted blocks are in the script's `--plant`; adding the three escapes above as plants would turn them into regression guards once fixed). Nothing committed. The worktree was clean at the start of this pass.
+
+## Round 6 (2026-12-01): narrow re-QE of f4dd37c, scripts/check-skill-examples.py only
+
+## QE verdict: FAIL   (measured at f4dd37c)
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| `check-skill-examples.py` | 0 failing | 97 checked, 32 fragments skipped, 0 failing, exit 0 | ✓ |
+| `--plant` | 15/15 caught, 0 clean flagged | 15/15 caught, 13/13 clean not flagged, exit 0 | ✓ |
+| `check-docs.py` (`wellforge-plugin/scripts/`, wellforge venv) | consistent | consistent, version 2.76.0 in sync | ✓ |
+| Round 5 escapes re-run | fixed or listed | 3/3 named escapes fixed (`.regex(/{n}/, {message})`, `{ path, message }`, shorthand and quoted key); the lower-likelihood ones fixed too (`z.coerce.string()`, `z.enum(Object.values(X), {message})`, `z.array`/`z.union` message, quote or backtick in a regex, `xid`/`ksuid`) | ✓ |
+| Round 5 false positives re-run | none | none (refine then `{ message }` in the next statement, `terrain.errors`, `foo.z.`) | ✓ |
+| New realistic false positives (about 85 probes: division, `</div>`, `<span>{a}/{b}</span>`, `<Foo />`, generics `Array<Record<..>>`, `<T,>`, URLs, `'/api/'`, template literals, zod 4 `error:` forms, `z.object({ message })` and 15 other schema shapes, Hono/rhf/axios/Effect/drizzle `{ message }`) | none | none that is realistic (two contrived, below) | ✓ |
+| New escapes outside plan item 7 | none | 2 (below) | ✗ |
+| Plan item 7 text vs behaviour | match | counts match (129 = 97 + 32, 15 plants, 13 clean), pattern list, positions, `z.`/`zod.`/`foo.z.`, template and regex limits verified; one wording gap | ✗ (minor) |
+
+Method: `ZOD3` and `lint_text` exec'd from the script into a scratch harness, about 190 probes, scratch deleted, nothing committed, worktree clean before this append.
+
+Escapes NOT covered by item 7 (each reproduced; the skills contain none of these forms):
+1. `z.custom<T>(fn, { message })` is missed: the generic `z.<type>(first, {…})` pattern needs `(` right after the name, so a type argument (`z.custom<File>(…)`, `z.custom<string>(…)`) ends it. Item 7 says "the second argument of a `z.<type>(…)`", which reads as covered; `z.custom<T>` is the generic call zod users write most. Root cause: `\w+\s*\(` has no `(?:<[^()]*>)?` slot. Fix: add it, or list it.
+2. A no-value check with the params object as its FIRST argument: `.int({ message })`, `.positive({ message: '…' })`, `.nonnegative`, `.nonempty`, `.finite`, `.safe` are missed. These are the zod 3 shapes (`z.number().int({ message })` is in zod 3's docs). Root cause: the check pattern is `\.name\(FIRST,\s*MSGOBJ`, which needs a comma, yet it lists exactly the names (`int`, `positive`, `finite`, `nonnegative`, `nonempty`) that take no value and so can never have a second argument: those entries are dead. Item 7 covers this only through "a position the list does not name", and its text says "second argument of a listed check", so a reader sees `.int` listed and assumes `.int({ message })` is caught. Fix: add `|\.(?:int|positive|…)\s*\(\s*MSGOBJ` or drop the dead names, and name the form in the limits.
+
+Contrived, not findings: `{ error: 'message' }` or `path: ['message', 'x']` (a string value or a non-last array element equal to the bare word `message`) is flagged, because kept identifier strings plus `[:,}]` read it as a key. A contact-form `path: ['message']` (last element) is correctly not flagged. `z.string().cidrv4()` is not matched; it never existed in zod 3, so not an idiom.
+
+Item 7 vs behaviour: verified word for word. The format list, `.errors`/`.format()`/`.flatten()` names, four `message` positions, `z.object` exclusion (and `strictObject`), two paren levels, template blanking, bare-identifier strings kept, division-after-`)` limit, `.merge(lower)` and variable-held schema limits all behave as written. Mismatch: the "second argument of a listed check" bullet and the "second argument of a `z.<type>(…)`" bullet do not say that a type argument (escape 1) or a params-first call (escape 2) is outside them.
+
+Regex-vs-division heuristic: no realistic false positive found. Misreading `}` + `/` (JSX `{done}/{total}`, `<Foo a={x} />`) or `++ /` as a regex start only blanks text, which cannot create a match; the cost is a possible miss on the same line, within item 7's accepted heuristic limit.
+
+Defects (none is an AC failure: AC-2.1 and AC-2.2 stay met):
+1. Escape 1 (`z.custom<T>(fn, { message })`). Fix as above, or list it in item 7.
+2. Escape 2 (params-first checks, dead list entries). Fix as above, or list it in item 7 and drop the dead names.
+3. Item 7: one sentence naming both forms as accepted limits if they are not linted.
+Environment faults: none. Blocked: none. Tests added: none (add both forms as plants once fixed). owasp-reviewer: not needed.

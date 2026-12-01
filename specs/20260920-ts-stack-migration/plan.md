@@ -105,7 +105,7 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
        `usestate` fails.
      - Every run lists the project names typed `any`.
      - `--plant` plants seven failure kinds and requires every one caught.
-     *After the second re-QE, the third eval and QE rounds 4–5 (2026-12-01):* the lint reads
+     *After the second re-QE, the third eval and QE rounds 4–6 (2026-12-01):* the lint reads
      each block through a small scanner. The scanner blanks comments (full-line and
      trailing), string contents and regex-literal bodies, keeping quotes, slashes and
      newlines. A bare identifier string (`'message'`) is kept. So a comment inside a chain,
@@ -124,13 +124,15 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
        `'message'`) in one of four positions:
        - inside a `.refine(…)`/`.superRefine(…)` call (its own parentheses, not the next
          statement's);
-       - as the second argument of a listed check (`.min`, `.max`, `.length`, `.regex`, …);
-       - as the second argument of a `z.<type>(…)` (`z.enum([…], {…})`,
-         `z.array(x, {…})`);
+       - as the second argument of a listed check (`.min`, `.max`, `.length`, `.regex`, …),
+         or the only argument of a check that takes no value (`.int`, `.positive`,
+         `.nonnegative`, `.finite`, `.safe`, `.nonempty`, …);
+       - as the second argument of a `z.<type>(…)`, a type argument allowed
+         (`z.enum([…], {…})`, `z.array(x, {…})`, `z.custom<T>(fn, {…})`);
        - as the first argument of a `z.<type>(…)` other than `z.object`, where `message` is
          a field.
 
-     `--plant` plants fifteen broken blocks. It also runs thirteen pieces of legitimate code
+     `--plant` plants seventeen broken blocks. It also runs fourteen pieces of legitimate code
      that look close, and fails if any of them is flagged. They include a notification's
      `{ message }`, a schema field named `message`, `ctx.addIssue({ message })` inside
      `.superRefine`, react-hook-form's `min: { value, message }`, `formState.errors`, a
@@ -148,7 +150,8 @@ in `templates/hono-react/template/{{ repo_path }}/` unless noted:
      - a regex literal the heuristic reads as a division (after `)` or an identifier, as in
        `x = cond ? a : b /re/`): telling them apart for certain needs a parser;
      - a `{ message }` params object in a position the list does not name (a check outside
-       the list, a custom method), or nested deeper than one brace level inside it;
+       the list, a custom method, a third argument), or nested deeper than one brace level
+       inside it;
      - `.merge(lowerCase)` (the name collides with lodash);
      - a typo of a lower-case or short name (`defineConfg`, `Hnoo`) stays `any`: near-miss
        detection is PascalCase-only, with a 0.85 cutoff;
