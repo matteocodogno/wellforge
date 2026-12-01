@@ -44,7 +44,7 @@ lifecycle that keeps your whole fleet upgradeable.
 - 🤝 **A spec-driven agent team** — idea → spec → plan → design → tasks → code → QE → LM-judge eval.
 - ✅ **Quality gates as law** — coverage, lint, types, SAST, secret-scan, and mutation testing so the tests have to *catch* wrong code, not just run it; enforced in CI, not by vibes. Plus an advisory check for UI that looks generated.
 - 🚀 **Rigor tiers** — `spike` a PoC in minutes, or run full `production` rigor. Your call, per feature.
-- 📦 **Release & lifecycle** — Conventional-Commit releases (release-it), `copier`-based upgrades, fleet view.
+- 📦 **Release & lifecycle** — Conventional-Commit releases (release-it), `copier`-based upgrades (tested from the last release on every commit), fleet view.
 - 🧩 **Brownfield-friendly** — adopt an existing repo incrementally, one layer at a time.
 
 ## Is it for you?

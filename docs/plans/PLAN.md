@@ -1116,9 +1116,18 @@ already lived — this phase adds only what had no home.
   (22 in all), no required review and `enforce_admins` off while there is one maintainer.
   Applied with `gh api …/protection/required_status_checks`; every added job runs on
   `pull_request` with no condition, so none can leave a PR waiting on a check that never comes.
-- ☐ **B-02 — automated upgrade regression**: scaffold each preset at the previous template
-  tag, `copier update` to HEAD, assert zero conflicts and green gates. Today the loop has been
-  run once, by hand, at v0.1.0 → v0.1.1 (Phase 6). Needs a spec (CI minutes per preset).
+- ☑ **B-02 — automated upgrade regression** (2026-12-01): `scripts/tests/upgrade.test.sh`,
+  CI job `upgrade` and `check-all`. Each preset, plus go-service in a subdirectory, is
+  scaffolded at the newest release tag that is not HEAD. A team edit is committed (a README
+  line), then `copier update` runs to the tree under test. Asserted: no conflict markers, no
+  `.rej` files, the answers file records the new version, the edit survives. Every other file
+  must be byte-identical to a fresh render of the tree under test with the same answers.
+  `_skip_if_exists` files are left out: the project owns them.
+  The spec this line asked for was about CI minutes per preset. "Green gates" is proven
+  without them: an upgraded project identical to a fresh render carries the fresh render's
+  verdict, which `generated-gates` already proves. So the job runs no toolchain, only copier.
+  `--plant` makes a render depend on its directory (an update renders in a scratch one) and
+  requires the comparison to fail. `--from v1.0.0` passes too.
 - ☐ **B-04 — prompt-eval freshness**: the suite last passed at `50dcada` (2026-10-06); since
   then the prompt layer changed throughout, the `route-rust` / `route-django` / `route-go`
   cases never ran, and two stack-skill descriptions were shortened (2.71.0). Paid — needs

@@ -214,15 +214,16 @@ fi
 # Both layouts, rendered (specs/20261130-monorepo-subdir): a root render unchanged since the
 # last template tag, several projects in one repository, one real update of one of them.
 if [ "$QUICK" = "1" ]; then
-  skip "root-render / subdir-render / subdir-update" "--quick"
+  skip "root-render / subdir-render / subdir-update / upgrade" "--quick"
 elif have copier || have uvx; then
   run "check-root-render.sh" bash scripts/check-root-render.sh
   run "check-subdir-render.py" pyrun scripts/check-subdir-render.py
   if have mise; then run "check-skill-examples.py" python3 scripts/check-skill-examples.py
   else skip "check-skill-examples.py" "needs mise (node + pnpm)"; fi
   run "subdir-update.test.sh" bash scripts/tests/subdir-update.test.sh
+  run "upgrade.test.sh"       bash scripts/tests/upgrade.test.sh
 else
-  skip "root-render / subdir-render / subdir-update" "needs copier (or uvx)"
+  skip "root-render / subdir-render / subdir-update / upgrade" "needs copier (or uvx)"
 fi
 # A plugin release regenerates the Codex package, which needs pyyaml (python3 or uv).
 if python3 -c "import yaml" >/dev/null 2>&1 || have uv; then

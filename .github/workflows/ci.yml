@@ -1136,6 +1136,22 @@ jobs:
       - run: uv run --with pyyaml --with copier python scripts/check-subdir-render.py
       - run: scripts/tests/subdir-update.test.sh
 
+  # Every preset upgrades cleanly from the last released template (backlog B-02): generated at
+  # the newest vX.Y.Z tag that is not this commit, a team edit committed, `copier update` to this
+  # tree — no conflict, the edit kept, and the result byte-identical to a fresh render of this
+  # tree (whose gates generated-gates proves green). Plus one project in a subdirectory, and
+  # --plant: a render that depends on where it runs must make the comparison fail.
+  upgrade:
+    name: every preset upgrades from the last release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0          # the release tags the test upgrades from
+      - uses: astral-sh/setup-uv@v7
+      - run: scripts/tests/upgrade.test.sh
+      - run: scripts/tests/upgrade.test.sh --plant go-service
+
   # The same proof for Go: gremlins on a go-service scaffold, through the gate's own script —
   # a full run that scores the scaffold and leaves the tree clean, a diff that mutates only
   # the new function, and a test-only change that mutates nothing.
@@ -1753,6 +1769,7 @@ jobs:
       - skill-examples
       - root-render-unchanged
       - subdir-render
+      - upgrade
       - mutation-selftest-rust
       - plugin-evals
       - rendered-gates

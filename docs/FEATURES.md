@@ -428,10 +428,13 @@ Generated projects are not snapshots — they follow the template:
 - **Fleet visibility**: `scripts/fleet-status.sh <org>` prints every generated project
   with its template version vs the latest release.
 
-The loop was verified end to end once, by hand, on 2026-06-05: scaffold at v0.1.0 → template
-evolves → `copier update` → project at v0.1.1 with zero conflicts. No CI job repeats it across
-template releases yet — an automated upgrade regression per preset is on the backlog
-(`docs/plans/PLAN.md`, Phase 49).
+The loop is checked on every commit (`scripts/tests/upgrade.test.sh`, the CI job "every preset
+upgrades from the last release"). Each of the six presets, plus one project in a subdirectory,
+is generated at the last released template, gets a committed team edit, and is brought to the
+tree under test with `copier update`. It must end with no conflict, the edit kept, and every
+other file byte-identical to a fresh render of that tree. `--plant` proves the comparison
+fails when a render depends on where it runs. `--from vX.Y.Z` runs the same check from any
+older release (v1.0.0 passes too).
 
 - **`--dry-run`** on `upgrade`, `promote`, `adopt` and `release`: the plan of record —
   every file that would change, the exact commands, what is **irreversible**, and what the
