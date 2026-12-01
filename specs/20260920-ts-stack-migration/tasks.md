@@ -6,6 +6,8 @@ synced: 2026-12-01
 
 # Tasks: TypeScript stack migration (hono-react)
 
+<!-- Re-synced 2026-12-01 after plan item 7's last wording fix (33acd42): no task changes. -->
+
 - [x] T1: Backend on the target stack — refs: US-0, US-1, AC-0.1, AC-1.1, AC-1.2, AC-1.3, AC-1.4 — deps: none
   - touch: `templates/hono-react/template/{{ repo_path }}/backend/*` (package.json.jinja, tsconfig.json, biome.json, sources and tests for the import order)
   - done when: a fresh render (db=postgres and db=none) passes install, lint (Biome 2, no deprecation output), typecheck, build, unit tests with coverage ≥ 80/70, `pnpm audit --prod --audit-level high`, the integration lane and `drizzle-kit generate`; `node dist/index.js` answers /health and /openapi.json
