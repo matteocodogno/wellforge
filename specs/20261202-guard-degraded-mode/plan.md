@@ -1,6 +1,7 @@
 ---
 spec: 20261202
-status: draft
+status: approved
+approved: 2026-12-02
 ---
 
 # Plan: Guard prerequisites and degraded mode (WF-002)

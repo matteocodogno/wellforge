@@ -1,7 +1,7 @@
 # 20261202 — Guards Ask or Deny When They Cannot Read Their Input
 
 **Date:** 2026-12-02  
-**Status:** Proposed (awaiting approval of specs/20261202-guard-degraded-mode/plan.md; the ask path is gated by the live-session check in Risks)  
+**Status:** Accepted (plan approved 2026-12-02; the ask path is still gated by the live-session check in the plan's Risks)  
 **Deciders:** WellForge plugin maintainers; the defaults (ask per call interactively, no silent `jq`-less allow) were accepted by the owner on 2026-12-02  
 **Project:** wellforge-plugin (pre-bash-guard, pre-file-guard, post-spec-guard, session-start, guard-preflight), adapters/codex
 
