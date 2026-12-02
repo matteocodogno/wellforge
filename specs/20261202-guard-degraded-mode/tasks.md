@@ -14,7 +14,7 @@ synced: 2026-12-02
   - touch: `specs/20261202-guard-degraded-mode/decisions.md`
   - done when: in an interactive Claude Code session (run by the user: a scratch project whose PreToolUse hook sources the T1 library and calls `wf_degraded`), a Bash call shows a permission prompt with the reason text, and approving / refusing it runs / blocks the call; the Claude Code version and the result are recorded in decisions.md. If the prompt does not appear, STOP and propose the spec amendment the plan's Risks names (deny interactively too)
 
-- [ ] T3: pre-bash-guard and pre-file-guard read through the library — refs: AC-1.1, AC-1.2, AC-1.3, AC-2.2, AC-2.5, AC-3.1, AC-3.3, AC-4.1 — deps: T1, T2
+- [x] T3: pre-bash-guard and pre-file-guard read through the library — refs: AC-1.1, AC-1.2, AC-1.3, AC-2.2, AC-2.5, AC-3.1, AC-3.3, AC-4.1 — deps: T1, T2
   - touch: `wellforge-plugin/hooks/scripts/pre-bash-guard.sh`, `wellforge-plugin/hooks/scripts/pre-file-guard.sh`, `wellforge-plugin/hooks/scripts/tests/guard-degraded.test.sh`, `specs/20261202-guard-degraded-mode/decisions.md`
   - done when: the existing `pre-bash-guard.test.sh` and `pre-file-guard.test.sh` pass unchanged, both with jq and re-run through the python parser (no jq on PATH); the new `guard-degraded.test.sh` matrix passes for both guards × {no parser, invalid payload, valid payload without the field} × {interactive, each unattended signal, Codex host, override}, plus recovery (the same call with jq back decided by the normal rules); a guard that cannot source the library degrades instead of allowing; every degraded message names the prerequisite, the install command and "restart"; measured python-path latency per call is recorded in decisions.md
 

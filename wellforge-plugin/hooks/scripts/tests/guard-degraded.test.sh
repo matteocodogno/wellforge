@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Degraded-mode matrix for the two PreToolUse security guards (pre-bash-guard, pre-file-guard).
+#
+# The guards used to read their payload with `jq ... | exit 0 on empty`, so a machine without jq
+# (or a payload that could not be parsed) silently allowed every call. They now read through
+# lib/guard-input.sh and, when they cannot do their job, degrade:
+#   interactive -> "ask" JSON (the user decides, with the reason), exit 0
+#   unattended  -> exit 2 (WELLFORGE_UNATTENDED=1, CI=true) — and Codex host (no ask contract) -> exit 2
+#   WELLFORGE_ALLOW_DEGRADED=1 -> one WARNING line, exit 0 (the operator's explicit say-so)
+# A valid payload that merely lacks the field is NOT degraded: exit 0 as before.
+#
+# What is covered here:
+#   1. both guards x {no parser, invalid payload, valid payload without the field}
+#      x {interactive, each unattended signal, Codex host, override}
+#   2. a guard whose library cannot be sourced degrades instead of allowing
+#   3. recovery: the same call with jq back is decided by the normal rules
+#   4. the existing matrices (pre-bash-guard.test.sh, pre-file-guard.test.sh) re-run UNCHANGED in
+#      their expectations through the python parser, on a PATH with no jq
+#
+# A missing tool is simulated the way a machine without it looks: a directory of symlinks to the
+# tools that remain. Payloads are built with printf, never with jq. Secret-file names are spelled
+# in pieces so this file never carries them as one literal.
+#
+# Run: wellforge-plugin/hooks/scripts/tests/guard-degraded.test.sh
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SCRIPTS="$(cd "$HERE/.." && pwd)"
+BASH_BIN="$(command -v bash)"
+REAL_PY="$(command -v python3)"; [ -n "$REAL_PY" ] || { echo "python3 is needed"; exit 1; }
+[ -n "$(command -v jq)" ] || { echo "jq is needed for the jq path of the recovery cases"; exit 1; }
+for h in pre-bash-guard pre-file-guard; do [ -x "$SCRIPTS/$h.sh" ] || { echo "hook not executable: $h"; exit 1; }; done
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+# ── PATH variants ──────────────────────────────────────────────────────────────
+TOOLS="bash cat sed grep awk tr head printf env sh dirname basename date mktemp rm wc cut sort"
+mkpath() {  # mkpath <name> <extra tools...>  -> prints the directory to use as PATH
+  local name="$1"; shift
+  local d="$TMP/path-$name" t src
+  mkdir -p "$d"
+  for t in $TOOLS "$@"; do
+    src="$(command -v "$t" 2>/dev/null)" || continue
+    [ -n "$src" ] && ln -sf "$src" "$d/$t"
+  done
+  printf '%s' "$d"
+}
+P_JQ="$(mkpath jq jq python3)"
+P_PY="$(mkpath py python3)"
+P_NONE="$(mkpath none)"
+[ ! -e "$P_PY/jq" ] && [ ! -e "$P_NONE/python3" ] && [ ! -e "$P_NONE/jq" ] || { echo "bad PATH fixtures"; exit 1; }
+
+pass=0 fail=0
+ok()  { pass=$((pass + 1)); }
+bad() { fail=$((fail + 1)); printf '  FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '        %s\n' "$2"; }
+check_eq()    { if [ "$2" = "$3" ]; then ok; else bad "$1" "want [$2] got [$3]"; fi; }
+check_has()   { case "$2" in *"$3"*) ok ;; *) bad "$1" "missing [$3] in [$2]" ;; esac; }
+check_empty() { if [ -z "$2" ]; then ok; else bad "$1" "expected nothing, got [$2]"; fi; }
+
+# run_hook <hook-file> <PATH> <payload> [VAR=value ...]  ->  RC, OUT (stdout), ERR (stderr)
+run_hook() {
+  local hook="$1" p="$2" payload="$3"; shift 3
+  printf '%s' "$payload" | env -i PATH="$p" HOME="$TMP" "$@" "$BASH_BIN" "$hook" >"$TMP/out" 2>"$TMP/err"
+  RC=$?
+  OUT="$(cat "$TMP/out")"
+  ERR="$(cat "$TMP/err")"
+}
+
+# The degraded message must name the prerequisite, the install command and "restart".
+check_msg() {  # check_msg <label> <text> <prerequisite word>
+  check_has "$1: names the prerequisite" "$2" "$3"
+  case "$2" in
+    *"brew install jq"* | *"apt-get install jq"* | *"reinstall the WellForge plugin"*) ok ;;
+    *) bad "$1: names the install command" "none of the fixes in [$2]" ;;
+  esac
+  check_has "$1: says restart" "$2" "restart"
+}
+
+ask_json_ok() {  # ask_json_ok <json> -> 0 when it is the PreToolUse ask decision
+  printf '%s' "$1" | "$REAL_PY" -I -c '
+import json, sys
+d = json.load(sys.stdin)["hookSpecificOutput"]
+sys.exit(0 if d["hookEventName"] == "PreToolUse" and d["permissionDecision"] == "ask" and d["permissionDecisionReason"] else 1)'
+}
+
+# ── fixtures ───────────────────────────────────────────────────────────────────
+E="env"
+# per hook: file, a benign payload WITH its field, a valid payload WITHOUT it
+HOOK_NAMES="pre-bash-guard pre-file-guard"
+payload_with()    { case "$1" in
+  pre-bash-guard) printf '{"tool_name":"Bash","tool_input":{"command":"echo hi"}}' ;;
+  pre-file-guard) printf '{"tool_name":"Read","tool_input":{"file_path":"src/main.ts"}}' ;; esac; }
+payload_without() { case "$1" in
+  pre-bash-guard) printf '{"tool_name":"Bash","tool_input":{}}' ;;
+  pre-file-guard) printf '{"tool_name":"Read","tool_input":{}}' ;; esac; }
+# a call the NORMAL rules refuse (for the recovery cases)
+payload_bad()     { case "$1" in
+  pre-bash-guard) printf '{"tool_name":"Bash","tool_input":{"command":"cat backend/.%s"}}' "$E" ;;
+  pre-file-guard) printf '{"tool_name":"Read","tool_input":{"file_path":"backend/.%s"}}' "$E" ;; esac; }
+
+# degraded_matrix <hook> <label> <PATH> <payload> <prerequisite word>
+degraded_matrix() {
+  local h="$1" lab="$2" p="$3" payload="$4" pre="$5" hook="$SCRIPTS/$1.sh" m
+  # interactive: ask JSON on stdout, exit 0
+  run_hook "$hook" "$p" "$payload"
+  check_eq "$h/$lab/interactive: exit 0" 0 "$RC"
+  if ask_json_ok "$OUT"; then ok; else bad "$h/$lab/interactive: valid ask JSON" "$OUT"; fi
+  check_msg "$h/$lab/interactive" "$OUT" "$pre"
+  # a look-alike signal is not an unattended signal: still asks (fail safe)
+  run_hook "$hook" "$p" "$payload" CI=1 WELLFORGE_UNATTENDED=true
+  check_eq "$h/$lab/CI=1 + UNATTENDED=true are not signals: still asks, exit 0" 0 "$RC"
+  # each unattended signal: exit 2 with the reason on stderr
+  for m in WELLFORGE_UNATTENDED=1 CI=true; do
+    run_hook "$hook" "$p" "$payload" "$m"
+    check_eq "$h/$lab/$m: exit 2" 2 "$RC"
+    check_empty "$h/$lab/$m: nothing on stdout" "$OUT"
+    check_has "$h/$lab/$m: says unattended" "$ERR" "unattended"
+    check_msg "$h/$lab/$m" "$ERR" "$pre"
+  done
+  # Codex host: no ask contract, so it refuses even when interactive
+  run_hook "$hook" "$p" "$payload" WELLFORGE_HOST=codex
+  check_eq "$h/$lab/codex: exit 2" 2 "$RC"
+  check_empty "$h/$lab/codex: nothing on stdout" "$OUT"
+  check_has "$h/$lab/codex: says codex" "$ERR" "codex"
+  check_msg "$h/$lab/codex" "$ERR" "$pre"
+  # override: announced, exit 0 — even unattended and on Codex
+  for m in "" WELLFORGE_UNATTENDED=1 WELLFORGE_HOST=codex; do
+    run_hook "$hook" "$p" "$payload" WELLFORGE_ALLOW_DEGRADED=1 ${m:+"$m"}
+    check_eq "$h/$lab/override${m:+ + $m}: exit 0" 0 "$RC"
+    check_empty "$h/$lab/override${m:+ + $m}: nothing on stdout" "$OUT"
+    check_has "$h/$lab/override${m:+ + $m}: announced" "$ERR" "WARNING: WELLFORGE_ALLOW_DEGRADED=1"
+    check_msg "$h/$lab/override${m:+ + $m}" "$ERR" "$pre"
+  done
+}
+
+for h in $HOOK_NAMES; do
+  echo "$h: no parser"
+  degraded_matrix "$h" "no-parser" "$P_NONE" "$(payload_with "$h")" "no JSON parser"
+
+  echo "$h: invalid payload"
+  for pth in "$P_JQ" "$P_PY"; do
+    tag="$([ "$pth" = "$P_JQ" ] && echo jq || echo python)"
+    for inv in '' 'not json' '{"tool_input":' '[1,2]' '"text"' 'null'; do
+      degraded_matrix "$h" "invalid[$tag:$inv]" "$pth" "$inv" "payload"
+    done
+  done
+
+  echo "$h: valid payload without the field is not degraded"
+  for pth in "$P_JQ" "$P_PY"; do
+    tag="$([ "$pth" = "$P_JQ" ] && echo jq || echo python)"
+    for env_sig in "" WELLFORGE_UNATTENDED=1 CI=true WELLFORGE_HOST=codex; do
+      run_hook "$SCRIPTS/$h.sh" "$pth" "$(payload_without "$h")" ${env_sig:+"$env_sig"}
+      check_eq "$h/$tag/field absent${env_sig:+ + $env_sig}: exit 0" 0 "$RC"
+      check_empty "$h/$tag/field absent${env_sig:+ + $env_sig}: no output" "$OUT$ERR"
+    done
+    # an empty object is a valid payload too
+    run_hook "$SCRIPTS/$h.sh" "$pth" '{}'
+    check_eq "$h/$tag/{}: exit 0, no output" "0|" "$RC|$OUT$ERR"
+    # permission_mode is read from the payload; it never turns a readable payload into a degraded call
+    run_hook "$SCRIPTS/$h.sh" "$pth" '{"permission_mode":"dontAsk","tool_input":{}}'
+    check_eq "$h/$tag/dontAsk + field absent: exit 0, no output" "0|" "$RC|$OUT$ERR"
+  done
+
+  echo "$h: valid payload with the field, normal rules, no jq"
+  run_hook "$SCRIPTS/$h.sh" "$P_PY" "$(payload_with "$h")"
+  check_eq "$h/python/benign call: exit 0, no output" "0|" "$RC|$OUT$ERR"
+  run_hook "$SCRIPTS/$h.sh" "$P_PY" "$(payload_bad "$h")"
+  check_eq "$h/python/protected call: exit 2" 2 "$RC"
+  check_has "$h/python/protected call: normal BLOCKED message" "$ERR" "BLOCKED"
+  check_has "$h/python/protected call: not the degraded message" "$ERR" "protected"
+
+  echo "$h: recovery — jq back, same call, normal rules"
+  # The same payload that was degraded without a parser is decided by the rules once jq returns.
+  run_hook "$SCRIPTS/$h.sh" "$P_NONE" "$(payload_bad "$h")"
+  check_eq "$h/recovery: no parser, protected call is not allowed (interactive ask)" 0 "$RC"
+  if ask_json_ok "$OUT"; then ok; else bad "$h/recovery: ask before recovery" "$OUT"; fi
+  run_hook "$SCRIPTS/$h.sh" "$P_NONE" "$(payload_bad "$h")" WELLFORGE_UNATTENDED=1
+  check_eq "$h/recovery: no parser, protected call, unattended: exit 2" 2 "$RC"
+  run_hook "$SCRIPTS/$h.sh" "$P_JQ" "$(payload_bad "$h")" WELLFORGE_UNATTENDED=1
+  check_eq "$h/recovery: jq back, protected call: exit 2 by the rule" 2 "$RC"
+  check_has "$h/recovery: jq back: BLOCKED by the rule" "$ERR" "BLOCKED"
+  case "$ERR" in *degraded*) bad "$h/recovery: jq back must not speak the degraded message" "$ERR" ;; *) ok ;; esac
+  run_hook "$SCRIPTS/$h.sh" "$P_JQ" "$(payload_with "$h")" WELLFORGE_UNATTENDED=1
+  check_eq "$h/recovery: jq back, benign call: exit 0, no output" "0|" "$RC|$OUT$ERR"
+done
+
+# ── a guard that cannot source its library degrades instead of allowing ───────
+for h in $HOOK_NAMES; do
+  echo "$h: library missing"
+  mkdir -p "$TMP/nolib-$h"
+  cp "$SCRIPTS/$h.sh" "$TMP/nolib-$h/$h.sh"
+  hook="$TMP/nolib-$h/$h.sh"
+  # even with jq on PATH and a call the rules would refuse: it must not allow
+  run_hook "$hook" "$P_JQ" "$(payload_bad "$h")"
+  check_eq "$h/nolib/interactive: exit 0" 0 "$RC"
+  if ask_json_ok "$OUT"; then ok; else bad "$h/nolib/interactive: valid ask JSON" "$OUT"; fi
+  check_has "$h/nolib/interactive: names the library" "$OUT" "lib/guard-input.sh"
+  check_has "$h/nolib/interactive: says restart" "$OUT" "restart"
+  check_has "$h/nolib/interactive: names the fix" "$OUT" "reinstall the WellForge plugin"
+  for m in WELLFORGE_UNATTENDED=1 CI=true WELLFORGE_HOST=codex; do
+    run_hook "$hook" "$P_JQ" "$(payload_with "$h")" "$m"
+    check_eq "$h/nolib/$m: exit 2" 2 "$RC"
+    check_empty "$h/nolib/$m: nothing on stdout" "$OUT"
+    check_has "$h/nolib/$m: names the library" "$ERR" "lib/guard-input.sh"
+    check_has "$h/nolib/$m: names the fix" "$ERR" "reinstall the WellForge plugin"
+    check_has "$h/nolib/$m: says restart" "$ERR" "restart"
+  done
+  run_hook "$hook" "$P_JQ" "$(payload_with "$h")" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1
+  check_eq "$h/nolib/override: exit 0" 0 "$RC"
+  check_has "$h/nolib/override: announced" "$ERR" "WARNING: WELLFORGE_ALLOW_DEGRADED=1"
+  check_has "$h/nolib/override: says restart" "$ERR" "restart"
+done
+
+# ── the existing matrices, re-run through the python parser with no jq on PATH ─
+# The expectations are not edited. The only difference is the PAYLOAD BUILDER: pre-bash-guard's
+# matrix encodes each command with `jq -Rs .`, which a jq-less machine does not have, so that one
+# call is swapped for an equivalent python encoder in a throwaway copy. The hooks run on P_PY.
+echo "existing matrices, python parser, no jq"
+cat >"$TMP/jsonenc" <<'PYEOF'
+#!/usr/bin/env python3
+import json, sys
+sys.stdout.write(json.dumps(sys.stdin.read()) + "\n")
+PYEOF
+chmod +x "$TMP/jsonenc"
+for h in pre-bash-guard pre-file-guard; do
+  mkdir -p "$TMP/py-$h/tests"
+  ln -sf "$SCRIPTS/$h.sh" "$TMP/py-$h/$h.sh"
+  ln -sfn "$SCRIPTS/lib" "$TMP/py-$h/lib"
+  # sed only swaps the encoder; the case table is byte-for-byte the original
+  sed "s#jq -Rs \\.#'$TMP/jsonenc'#" "$HERE/$h.test.sh" >"$TMP/py-$h/tests/$h.test.sh"
+  if grep -q 'jq -Rs' "$TMP/py-$h/tests/$h.test.sh"; then
+    bad "$h matrix: the jq payload encoder was not swapped"
+  else ok; fi
+  env -i PATH="$P_PY" HOME="$TMP" "$BASH_BIN" "$TMP/py-$h/tests/$h.test.sh" >"$TMP/m-$h" 2>&1
+  mrc=$?
+  summary="$(grep -E 'passed, [0-9]+ failed' "$TMP/m-$h" | tail -1)"
+  check_eq "$h matrix through python: exit 0" 0 "$mrc"
+  if [ -n "$summary" ]; then ok; else bad "$h matrix through python: no summary line" "$(tail -5 "$TMP/m-$h")"; fi
+  [ "$mrc" -ne 0 ] && sed 's/^/        /' "$TMP/m-$h" | head -20
+  echo "  $h: $summary"
+done
+
+printf '\nguard-degraded: %d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]
