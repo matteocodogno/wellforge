@@ -22,14 +22,51 @@ INPUT=$(cat)
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 
 { [ -d "$PROJECT_DIR/specs" ] || [ -d "$PROJECT_DIR/.forge" ]; } || exit 0
-if ! command -v jq >/dev/null 2>&1; then
-  echo "post-spec-guard: jq unavailable — lifecycle guard skipped (advisory)" >&2
+
+# Payload reader: jq, else python3 (lib/guard-input.sh). A guard that cannot read its payload
+# or cannot run the done gate must not pass quietly when NOBODY can be asked: unattended, it
+# refuses (exit 2) and names the prerequisite and the recovery; interactive, it stays advisory
+# as it always was. This is a PostToolUse hook, so there is no "ask" here (a PreToolUse contract).
+LIB="$(dirname "$0")/lib/guard-input.sh"
+if [ -r "$LIB" ]; then
+  . "$LIB"
+  wf_parse "$INPUT"
+else  # cannot load the shared reader: only the operator's env signals decide
+  WF_PARSER=none; WF_PAYLOAD_OK=0
+  wf_unattended() { [ "${WELLFORGE_UNATTENDED:-}" = 1 ] || [ "${CI:-}" = true ]; }
+  wf_get() { return 0; }
+fi
+
+# degraded <what is missing> <fix> <advisory text>
+degraded() {
+  if [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
+    echo "WARNING: WELLFORGE_ALLOW_DEGRADED=1 — post-spec-guard did not verify this edit ($1). Fix: $2, then restart." >&2
+    exit 0
+  fi
+  if wf_unattended; then
+    echo "BLOCKED by post-spec-guard (degraded, unattended): cannot verify this lifecycle edit: $1." >&2
+    echo "  An unattended session refuses what it cannot check. The edit is already written —" >&2
+    echo "  PostToolUse runs after the tool — so REVERT it, or fix the prerequisite and redo it." >&2
+    echo "  Fix: $2, then restart the session. Override (unsafe): WELLFORGE_ALLOW_DEGRADED=1." >&2
+    exit 2
+  fi
+  echo "post-spec-guard: $3" >&2
   exit 0
+}
+
+if [ "$WF_PARSER" = none ]; then
+  degraded "no JSON parser (jq or python3)" "$(wf_install_hint 2>/dev/null || echo 'install jq or python3')" \
+    "no JSON parser (jq or python3) — lifecycle guard skipped (advisory)"
+fi
+if [ "$WF_PAYLOAD_OK" != 1 ]; then
+  degraded "the hook payload could not be read (not a JSON object)" "$(wf_install_hint 2>/dev/null || echo 'install jq or python3')" \
+    "hook payload unreadable — lifecycle guard skipped (advisory)"
 fi
 
 # NotebookEdit sends `notebook_path`; without it this hook matches the tool and then
 # reads nothing, which is a matcher that only looks like coverage.
-FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty')
+FILE=$(wf_get tool_input.file_path)
+[ -n "$FILE" ] || FILE=$(wf_get tool_input.notebook_path)
 [ -z "$FILE" ] && exit 0
 
 # Only a spec's or a brief's own frontmatter carries these fields — plus tasks.md, whose
@@ -83,7 +120,16 @@ if [ "$(basename "$FILE")" = "tasks.md" ]; then
   if [ -z "$TIER" ]; then   # project default, same precedence as forge-state.py
     for m in manifest.json adoption.json; do
       [ -f "$PROJECT_DIR/.forge/$m" ] || continue
-      TIER=$(jq -r '.rigor // empty' "$PROJECT_DIR/.forge/$m" 2>/dev/null)
+      if command -v jq >/dev/null 2>&1; then
+        TIER=$(jq -r '.rigor // empty' "$PROJECT_DIR/.forge/$m" 2>/dev/null)
+      else
+        TIER=$(python3 -I -c 'import json,sys
+try:
+    r = json.load(open(sys.argv[1])).get("rigor")
+    print(r if isinstance(r, str) else "")
+except Exception:
+    pass' "$PROJECT_DIR/.forge/$m" 2>/dev/null)
+      fi
       [ -n "$TIER" ] && break
     done
   fi
@@ -206,8 +252,9 @@ fi
 if [ "$NEW_STATUS" = "done" ] && [ "$OLD_STATUS" != "done" ]; then
   STATE_SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/forge-state.py"
   if [ ! -f "$STATE_SCRIPT" ]; then
-    echo "post-spec-guard: forge-state.py not found — done gate not verified (advisory)" >&2
-    exit 0
+    degraded "forge-state.py not found, so the done gate cannot run" \
+      "reinstall the WellForge plugin (forge-state.py is missing from $STATE_SCRIPT)" \
+      "forge-state.py not found — done gate not verified (advisory)"
   fi
   # forge-state needs pyyaml to read frontmatter. The system python3 usually lacks it, and
   # a guard that falls open on most machines is not a guard — so fall back to uv, which the
@@ -219,8 +266,9 @@ if [ "$NEW_STATUS" = "done" ] && [ "$OLD_STATUS" != "done" ]; then
     RUNNER="uv run --quiet --with pyyaml python"
   fi
   if [ -z "$RUNNER" ]; then
-    echo "post-spec-guard: no python with pyyaml (and no uv) — done gate not verified (advisory)" >&2
-    exit 0
+    degraded "the done gate needs pyyaml or uv, and neither is available" \
+      "pip install pyyaml (or install uv: brew install uv)" \
+      "no python with pyyaml (and no uv) — done gate not verified (advisory)"
   fi
   # "Could not evaluate" was one branch covering two very different situations, and it
   # failed OPEN for both. One of them is an ENVIRONMENT fact (no parser here) where falling

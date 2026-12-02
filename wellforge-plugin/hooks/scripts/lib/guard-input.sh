@@ -75,6 +75,7 @@ wf_get() {
     tool_input.file_path)    filter='try (.tool_input.file_path | strings) catch empty' ;;
     tool_input.notebook_path) filter='try (.tool_input.notebook_path | strings) catch empty' ;;
     tool_input.path)         filter='try (.tool_input.path | strings) catch empty' ;;
+    cwd)                     filter='try (.cwd | strings) catch empty' ;;
     permission_mode)         filter='try (.permission_mode | strings) catch empty' ;;
     *) return 2 ;;
   esac

@@ -88,11 +88,24 @@ def commands(repo):
     return out
 
 
-def fire(repo, cmd, payload, cwd=None):
+def fire(repo, cmd, payload, cwd=None, env=None, raw=None):
     cwd = cwd or repo
     payload = {"session_id": "s1", "cwd": cwd, "model": "gpt-5.4", **payload}
-    return subprocess.run(["bash", "-c", cmd], input=json.dumps(payload), cwd=cwd,
-                          capture_output=True, text=True, env=ENV)
+    data = raw if raw is not None else json.dumps(payload)
+    return subprocess.run(["/bin/bash", "-c", cmd], input=data, cwd=cwd,
+                          capture_output=True, text=True, env=env or ENV)
+
+
+def path_env(tmp, name, *extra, **vars):
+    """ENV whose PATH holds symlinks to a fixed tool set: no jq, and python3 only if asked."""
+    d = os.path.join(tmp, f"path-{name}")
+    os.makedirs(d, exist_ok=True)
+    for t in ("bash sh git cat sed grep awk tr head cut sort dirname basename env mktemp rm "
+              "date wc uname printf " + " ".join(extra)).split():
+        src = shutil.which(t)
+        if src and not os.path.exists(os.path.join(d, t)):
+            os.symlink(src, os.path.join(d, t))
+    return dict(ENV, PATH=d, **vars)
 
 
 def patch(*lines):
@@ -199,6 +212,76 @@ def main():
                                               "source": "startup"}, cwd=sub)
         case("SessionStart prints the session context, from a subdirectory",
              r.returncode == 0 and "SESSION CONTEXT" in r.stdout, r.stdout + r.stderr)
+
+        # ── degraded mode (WF-002 T6): the runner no longer skips guards without jq ────
+        hooks_dir = os.path.join(repo, ".codex", "wellforge", "hooks")
+        case("generate.py ships hooks/scripts/lib/ next to the scripts (the guards source it)",
+             os.path.isfile(os.path.join(hooks_dir, "scripts", "lib", "guard-input.sh")))
+        py_env = path_env(tmp, "py", "python3")
+        no_env = path_env(tmp, "none")
+        no_env_un = path_env(tmp, "none", WELLFORGE_UNATTENDED="1")
+        has_python = subprocess.run([shutil.which("python3"), "-I", "-c", "import json"],
+                                    capture_output=True).returncode == 0
+
+        probe = os.path.join(tmp, "probe")
+        os.makedirs(os.path.join(probe, "scripts"))
+        shutil.copyfile(os.path.join(ROOT, "adapters", "codex", "hooks", "run-hook.sh"),
+                        os.path.join(probe, "run-hook.sh"))
+        write(probe, "scripts/pre-bash-guard.sh", '#!/bin/bash\necho "host=$WELLFORGE_HOST"\n')
+        for env, label in ((ENV, "with jq"), (py_env, "python only"), (no_env, "no parser")):
+            r = subprocess.run(["/bin/bash", os.path.join(probe, "run-hook.sh"), "pre-bash-guard"],
+                               input=json.dumps(bash("ls")), cwd=probe, capture_output=True,
+                               text=True, env=env)
+            case(f"the runner exports WELLFORGE_HOST=codex to the script ({label})",
+                 "host=codex" in r.stdout, r.stdout + r.stderr)
+
+        if has_python:
+            r = fire(repo, cmd["pre-bash-guard"], bash("rm -rf ~"), env=py_env)
+            case("no jq, python3 present: pre-bash-guard still blocks `rm -rf ~` (exit 2)",
+                 r.returncode == 2, r.stderr)
+            r = fire(repo, cmd["pre-bash-guard"], bash("ls -la src"), env=py_env)
+            case("no jq, python3 present: an ordinary command passes", r.returncode == 0, r.stderr)
+            r = fire(repo, cmd["pre-file-guard"], patch("*** Add File: .env", "+K=v"), env=py_env)
+            case("no jq, python3: a patch adding .env is refused through the runner",
+                 r.returncode == 2 and ".env" in r.stderr, r.stderr)
+            r = fire(repo, cmd["pre-file-guard"],
+                     patch("*** Update File: src/a.ts", "@@", "+x"), env=py_env)
+            case("no jq, python3: an ordinary patch passes", r.returncode == 0, r.stderr)
+            r = fire(repo, cmd["pre-file-guard"], patch("*** Add File: ../.env", "+K=v"),
+                     cwd=sub, env=py_env)
+            case("no jq, python3: the patch path resolves against the payload cwd (subdir ../.env)",
+                 r.returncode == 2, r.stderr)
+            r = fire(repo, cmd["pre-file-guard"], patch("*** Update File: src/a.ts", "@@", "+x"),
+                     env=dict(py_env, WELLFORGE_UNATTENDED="1"))
+            case("no jq, python3, unattended: an ordinary patch still passes",
+                 r.returncode == 0, r.stderr)
+
+        for env, mode in ((no_env, "interactive"), (no_env_un, "unattended")):
+            r = fire(repo, cmd["pre-bash-guard"], bash("ls"), env=env)
+            case(f"no parser, {mode}: a shell call is denied (exit 2), prerequisite named",
+                 r.returncode == 2 and "jq" in r.stderr and "restart" in r.stderr, r.stderr)
+            r = fire(repo, cmd["pre-file-guard"], patch("*** Update File: src/a.ts", "@@", "+x"),
+                     env=env)
+            case(f"no parser, {mode}: an apply_patch is denied, not skipped; "
+                 "message names jq, the install command and restart",
+                 r.returncode == 2 and "jq" in r.stderr and "install" in r.stderr
+                 and "restart" in r.stderr, r.stderr)
+        r = fire(repo, cmd["pre-file-guard"], patch("*** Add File: x", "+1"),
+                 env=dict(no_env, WELLFORGE_ALLOW_DEGRADED="1"))
+        case("no parser + WELLFORGE_ALLOW_DEGRADED=1: the operator override lets the patch "
+             "through, loudly", r.returncode == 0 and "WARNING" in r.stderr, r.stderr)
+        for hook, ev in (("post-lint", "PostToolUse"), ("post-spec-guard", "PostToolUse"),
+                         ("post-test-silencer-guard", "PostToolUse"),
+                         ("session-start", "SessionStart"), ("stop-verify", "Stop")):
+            r = fire(repo, cmd[hook], dict(patch("*** Add File: a", "+1"), hook_event_name=ev),
+                     env=no_env)
+            case(f"no parser: {hook} keeps skipping (exit 0, says so)",
+                 r.returncode == 0 and "skipped" in r.stderr, r.stderr)
+
+        # a payload that is not JSON cannot be read: apply_patch is denied, not skipped
+        r = fire(repo, cmd["pre-file-guard"], {}, raw="not json {", env=ENV)
+        case("unreadable payload (with jq): the apply_patch guard denies (exit 2)",
+             r.returncode == 2, r.stderr)
 
         # ── packaging faults are loud, never a silent pass, never a block ────────────
         os.remove(os.path.join(repo, ".codex", "wellforge", "hooks", "scripts",

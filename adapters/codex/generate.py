@@ -388,6 +388,11 @@ def ship_hook_scripts(plugin, hd):
         dst = os.path.join(hd, "scripts", f"{h}.sh")
         shutil.copyfile(os.path.join(plugin, "hooks", "scripts", f"{h}.sh"), dst)
         os.chmod(dst, 0o755)
+    # The guards source `${0%/*}/lib/guard-input.sh` (payload reader + degraded-mode exit);
+    # without it they would degrade on every call. Sourced, never executed: plain 0644 files.
+    lib_src = os.path.join(plugin, "hooks", "scripts", "lib")
+    if os.path.isdir(lib_src):
+        shutil.copytree(lib_src, os.path.join(hd, "scripts", "lib"))
     runner = os.path.join(hd, "run-hook.sh")
     shutil.copyfile(os.path.join(HERE, "hooks", "run-hook.sh"), runner)
     os.chmod(runner, 0o755)

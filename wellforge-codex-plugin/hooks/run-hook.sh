@@ -36,12 +36,36 @@ if [ ! -f "$SCRIPT" ]; then
   exit 1
 fi
 
-if ! command -v jq >/dev/null 2>&1; then
-  echo "wellforge: jq not found — $HOOK skipped. Install jq; \$wf-doctor checks it." >&2
-  exit 0
-fi
+# Codex has no verified "ask" contract, only "exit 2 + stderr blocks", so the guards' degraded
+# mode (lib/guard-input.sh) must DENY here, in both modes. The guards read this to decide.
+export WELLFORGE_HOST=codex
 
-CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty')
+# Payload reader: the shared library picks jq, else python3, else none (WF_PARSER). A missing
+# jq used to make this runner exit 0 before any guard ran — a silent fail-open. Now only the
+# hooks that cannot work without a parser skip; the two guards degrade (see below).
+LIB="$HERE/scripts/lib/guard-input.sh"
+if [ -r "$LIB" ]; then
+  # shellcheck source=/dev/null
+  . "$LIB"
+  wf_parse "$INPUT"
+else
+  WF_PARSER=none
+  WF_PAYLOAD_OK=0
+fi
+if ! type wf_degraded >/dev/null 2>&1; then
+  # Library missing (a broken install): same outcome, said without it. Never an allow.
+  wf_degraded() {
+    if [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
+      echo "WARNING: WELLFORGE_ALLOW_DEGRADED=1 — $1 did not check this call ($2). Fix: $3, then restart." >&2
+      exit 0
+    fi
+    echo "BLOCKED (degraded, codex): WellForge $1 cannot check this call: $2. Fix: $3, then restart. Override (unsafe): WELLFORGE_ALLOW_DEGRADED=1." >&2
+    exit 2
+  }
+fi
+rget() { type wf_get >/dev/null 2>&1 && wf_get "$1"; }
+
+CWD=$(rget cwd)
 [ -n "$CWD" ] && [ -d "$CWD" ] || CWD=$(pwd)
 # PHYSICAL path: `git rev-parse --show-toplevel` resolves symlinks, the payload's cwd need
 # not (macOS /var → /private/var, any project under a symlinked dir). Mixed, the scripts'
@@ -57,28 +81,52 @@ cd "$ROOT" || exit 0
 # hooks/). A project with both would run every guard twice and record every subagent twice
 # in its traces, so the plugin's copy steps aside when the project wires its own: that one
 # is pinned to the project's release and is what `$wf-setup --hooks` installed on purpose.
-if [ "$(cd "$HERE" && pwd -P)" != "$ROOT/.codex/wellforge/hooks" ]; then
-  if [ -f "$ROOT/.codex/hooks.json" ] &&
-     grep -qF ".codex/wellforge/hooks/run-hook.sh" "$ROOT/.codex/hooks.json"; then
-    exit 0
-  fi
-  if [ "$HOOK" = "session-start" ]; then
-    printf '%s' "$INPUT" | bash "$SCRIPT"
-    rc=$?
-    # Plain stdout here becomes session context: the one place a project that the plugin
-    # update left behind (or that never ran setup) can be told before a command fails on it.
-    want=$(jq -r '.version // empty' "$HERE/../plugin.json" 2>/dev/null)
-    have=$(cat "$ROOT/.codex/wellforge/VERSION" 2>/dev/null)
-    if [ -z "$have" ]; then
-      echo "WellForge: this project is not set up for the Codex plugin yet — run \$wf-setup."
-    elif [ -n "$want" ] && [ "$have" != "$want" ]; then
-      echo "WellForge: project files are from $have, the plugin is $want — run \$wf-setup to refresh them."
-    fi
-    exit $rc
-  fi
+PLUGIN_COPY=0
+[ "$(cd "$HERE" && pwd -P)" != "$ROOT/.codex/wellforge/hooks" ] && PLUGIN_COPY=1
+if [ "$PLUGIN_COPY" = 1 ] && [ -f "$ROOT/.codex/hooks.json" ] &&
+   grep -qF ".codex/wellforge/hooks/run-hook.sh" "$ROOT/.codex/hooks.json"; then
+  exit 0
 fi
 
-TOOL=$(printf '%s' "$INPUT" | jq -r '.tool_name // empty')
+# ── no parser at all (neither jq nor a working python3) ─────────────────────────────────
+# The runner cannot read the payload, so it cannot split an apply_patch into paths.
+#   pre-bash-guard  runs as it is: the script degrades by itself (exit 2 on this host).
+#   pre-file-guard  is wired to apply_patch only: unreadable paths are DENIED, never skipped.
+#   everything else keeps skipping, loudly: they inform or lint, they do not protect.
+if [ "$WF_PARSER" = none ]; then
+  case "$HOOK" in
+    pre-bash-guard) printf '%s' "$INPUT" | bash "$SCRIPT"; exit $? ;;
+    pre-file-guard)
+      wf_degraded pre-file-guard \
+        "no JSON parser (jq or python3), so the files an apply_patch touches cannot be read" \
+        "install jq ($(wf_install_hint 2>/dev/null || echo 'brew install jq'))" ;;
+    *)
+      echo "wellforge: no JSON parser (jq or python3) — $HOOK skipped. Install jq; \$wf-doctor checks it." >&2
+      exit 0 ;;
+  esac
+fi
+
+# ── plugin install vs project install ───────────────────────────────────────────────────
+# The same runner ships in the Codex plugin (hooks/) and in a project (.codex/wellforge/
+# hooks/). A project with both would run every guard twice and record every subagent twice
+# in its traces, so the plugin's copy steps aside when the project wires its own (above):
+# that one is pinned to the project's release and is what `$wf-setup --hooks` installed.
+if [ "$PLUGIN_COPY" = 1 ] && [ "$HOOK" = "session-start" ]; then
+  printf '%s' "$INPUT" | bash "$SCRIPT"
+  rc=$?
+  # Plain stdout here becomes session context: the one place a project that the plugin
+  # update left behind (or that never ran setup) can be told before a command fails on it.
+  want=$(jq -r '.version // empty' "$HERE/../plugin.json" 2>/dev/null)
+  have=$(cat "$ROOT/.codex/wellforge/VERSION" 2>/dev/null)
+  if [ -z "$have" ]; then
+    echo "WellForge: this project is not set up for the Codex plugin yet — run \$wf-setup."
+  elif [ -n "$want" ] && [ "$have" != "$want" ]; then
+    echo "WellForge: project files are from $have, the plugin is $want — run \$wf-setup to refresh them."
+  fi
+  exit $rc
+fi
+
+TOOL=$(rget tool_name)
 if [ "$TOOL" != "apply_patch" ]; then
   printf '%s' "$INPUT" | bash "$SCRIPT"
   exit $?
@@ -89,8 +137,25 @@ fi
 # `*** Move to: p` under an Update. Paths are relative to the session cwd, so they are made
 # absolute against CWD before the script sees them — the scripts resolve relative paths
 # against the project ROOT, which is a different directory when Codex runs in a subfolder.
-PATCH=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty')
+PATCH=$(rget tool_input.command)
 [ -z "$PATCH" ] && exit 0
+
+# One per-path payload: the original payload (permission_mode, session fields) with the tool
+# replaced by Write/Edit and tool_input reduced to the absolute path. jq when there is jq,
+# else python3 (the parser the library chose). The path is passed as DATA (argv), never code.
+mkpayload() {  # mkpayload <Write|Edit> <abs path>
+  if [ "$WF_PARSER" = jq ]; then
+    printf '%s' "$INPUT" | jq -c --arg t "$1" --arg p "$2" \
+      '.tool_name = $t | .tool_input = {file_path: $p}'
+  else
+    printf '%s' "$INPUT" | python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+d["tool_name"] = sys.argv[1]
+d["tool_input"] = {"file_path": sys.argv[2]}
+print(json.dumps(d))' "$1" "$2"
+  fi
+}
 
 RC=0
 ERRS=""
@@ -98,8 +163,9 @@ while IFS=$'\t' read -r kind path; do
   [ -z "$path" ] && continue
   case "$path" in /*) abs="$path" ;; *) abs="$CWD/$path" ;; esac
   case "$kind" in Add) as="Write" ;; *) as="Edit" ;; esac
-  payload=$(printf '%s' "$INPUT" | jq -c --arg t "$as" --arg p "$abs" \
-    '.tool_name = $t | .tool_input = {file_path: $p}')
+  payload=$(mkpayload "$as" "$abs") ||
+    wf_degraded "$HOOK" "the apply_patch payload could not be rewritten per file" \
+      "$(wf_install_hint 2>/dev/null || echo 'brew install jq')"
   err=$(printf '%s' "$payload" | bash "$SCRIPT" 2>&1 >/dev/null)
   rc=$?
   if [ "$rc" -eq 2 ]; then

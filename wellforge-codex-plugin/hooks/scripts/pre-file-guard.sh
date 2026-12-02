@@ -25,8 +25,35 @@
 # inside a protected file. No path check can see that, and the README says so rather than
 # implying the pair is airtight.
 INPUT=$(cat)
-TOOL=$(echo "$INPUT" | jq -r '.tool_name // empty')
-FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // .tool_input.notebook_path // .tool_input.path // empty')
+# Payload reader: jq, else python3 (lib/guard-input.sh). A guard that cannot read its payload
+# must not read "nothing came out" as "nothing to check": it asks (interactive) or refuses
+# (unattended / Codex host) — see wf_degraded. A guard that cannot even load the library
+# degrades through the same contract below, never allows.
+LIB="${0%/*}/lib/guard-input.sh"
+if [ -r "$LIB" ]; then
+  . "$LIB"
+  wf_parse "$INPUT"
+  if [ "$WF_PARSER" = none ] || [ "$WF_PAYLOAD_OK" != 1 ]; then wf_degraded pre-file-guard; fi
+else
+  # Library missing (partial plugin install): same decision order as wf_degraded, with only the
+  # operator's env signals (no payload can be read here) and a static message — no jq, no python.
+  WHAT="its shared payload reader (lib/guard-input.sh) is missing"
+  FIX="reinstall the WellForge plugin"
+  if [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
+    echo "WARNING: WELLFORGE_ALLOW_DEGRADED=1 — pre-file-guard did not check this call ($WHAT). Fix: $FIX, then restart." >&2
+    exit 0
+  fi
+  if [ "${WELLFORGE_HOST:-}" = codex ] || [ "${WELLFORGE_UNATTENDED:-}" = 1 ] || [ "${CI:-}" = true ]; then
+    echo "BLOCKED (degraded): WellForge pre-file-guard cannot check this call: $WHAT. It refuses what it cannot check. Fix: $FIX, then restart. Override (unsafe): WELLFORGE_ALLOW_DEGRADED=1." >&2
+    exit 2
+  fi
+  echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"WellForge pre-file-guard cannot check this call: '"$WHAT"'. Approve only if you know it is safe. Fix: '"$FIX"', then restart the session."}}'
+  exit 0
+fi
+TOOL=$(wf_get tool_name)
+FILE=$(wf_get tool_input.file_path)
+[ -n "$FILE" ] || FILE=$(wf_get tool_input.notebook_path)
+[ -n "$FILE" ] || FILE=$(wf_get tool_input.path)
 [ -z "$FILE" ] && exit 0
 
 BASE=$(basename -- "$FILE")

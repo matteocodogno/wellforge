@@ -97,8 +97,8 @@ The workflow, the agents, the skills, MCP **and** local enforcement. What differ
 
 | Claude Code hook | Codex | Ported |
 |---|---|---|
-| pre-bash-guard | `PreToolUse` `Bash` (also matches unified exec) | ✓ unchanged script |
-| pre-file-guard (secret files) | `PreToolUse` `apply_patch` | ~ the **write** half: the runner extracts every path a patch adds, updates, moves or deletes and runs the guard once per path. Codex has no Read tool — it reads through the shell — so the **read** half is pre-bash-guard's command-text check, as on OpenCode; a read through an MCP tool is not covered |
+| pre-bash-guard | `PreToolUse` `Bash` (also matches unified exec) | ✓ unchanged script; without `jq` it reads the payload with `python3`, and with neither it **denies** (see below) |
+| pre-file-guard (secret files) | `PreToolUse` `apply_patch` | ~ the **write** half: the runner extracts every path a patch adds, updates, moves or deletes and runs the guard once per path. Codex has no Read tool — it reads through the shell — so the **read** half is pre-bash-guard's command-text check, as on OpenCode; a read through an MCP tool is not covered. Without `jq` the runner reads the patch with `python3`; with neither parser it **denies** the patch (see below) |
 | post-lint | `PostToolUse` `apply_patch` | ✓ unchanged script, per patched file |
 | post-spec-guard (lifecycle gates) | `PostToolUse` `apply_patch` | ✓ unchanged — the `status: done` gate and the raise-only `rigor:` rule are **mechanism** here, as on Claude Code (not prompt promises, as on Copilot/OpenCode) |
 | post-test-silencer-guard (no skipped red tests) | `PostToolUse` `apply_patch` | ✓ unchanged script, per patched file — the runner passes only the path, so the script compares the file on disk with `HEAD` |
@@ -108,6 +108,18 @@ The workflow, the agents, the skills, MCP **and** local enforcement. What differ
 | trace-subagent (observability) | `SubagentStop` (`^wf-` agents) | ~ the event, agent type and id are recorded; token usage is best-effort — the script reads the Claude transcript shape and Codex's rollout format is different, so expect empty token fields until that is verified |
 | notify | — | ✗ Codex's own `notify` setting (an external program on turn completion) is user config, not a hook; configure it in `~/.codex/config.toml` if wanted |
 | pre-compact-backup | — | ✗ not wired: it writes under `.claude/`, which means nothing here (lower value) |
+
+**Degraded mode (no `jq`).** The runner used to exit 0 without `jq`, so every guard was
+silently off. It now exports `WELLFORGE_HOST=codex` and keeps the two protecting guards on:
+`pre-bash-guard` and `pre-file-guard` fall back to `python3` for reading the payload (and the
+patch paths), and when neither `jq` nor a working `python3` exists they **deny** the call
+(exit 2, stderr names the missing parser, the install command, e.g. `brew install jq`, and
+"restart"). Codex has no verified "ask" contract, so it denies **in both modes**, interactive
+and unattended; an `apply_patch` whose paths cannot be read is denied, never skipped.
+`WELLFORGE_ALLOW_DEGRADED=1` is the operator's explicit, loud override (a WARNING line, the
+call proceeds unchecked). The other hooks (lint, spec drift, session start, stop, tracing)
+inform rather than protect and keep skipping, with a stderr note. The guards load
+`hooks/scripts/lib/guard-input.sh`, which the generator ships with them.
 
 **Orchestration.** Codex spawns custom agents in parallel and waits for all of them. What it
 does not have is per-agent worktree isolation — subagents share the checkout, and a custom
