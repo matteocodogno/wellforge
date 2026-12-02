@@ -18,7 +18,7 @@ synced: 2026-12-02
   - touch: `wellforge-plugin/hooks/scripts/pre-bash-guard.sh`, `wellforge-plugin/hooks/scripts/pre-file-guard.sh`, `wellforge-plugin/hooks/scripts/tests/guard-degraded.test.sh`, `specs/20261202-guard-degraded-mode/decisions.md`
   - done when: the existing `pre-bash-guard.test.sh` and `pre-file-guard.test.sh` pass unchanged, both with jq and re-run through the python parser (no jq on PATH); the new `guard-degraded.test.sh` matrix passes for both guards × {no parser, invalid payload, valid payload without the field} × {interactive, each unattended signal, Codex host, override}, plus recovery (the same call with jq back decided by the normal rules); a guard that cannot source the library degrades instead of allowing; every degraded message names the prerequisite, the install command and "restart"; measured python-path latency per call is recorded in decisions.md
 
-- [ ] T4: post-spec-guard refuses unverifiable lifecycle edits when unattended — refs: AC-2.3, AC-4.2 — deps: T1
+- [x] T4: post-spec-guard refuses unverifiable lifecycle edits when unattended — refs: AC-2.3, AC-4.2 — deps: T1
   - touch: `wellforge-plugin/hooks/scripts/post-spec-guard.sh`, `wellforge-plugin/hooks/scripts/tests/post-spec-guard.test.sh`
   - done when: `post-spec-guard.test.sh` passes with new cases: unattended + WellForge fixture + no pyyaml and no uv + an edit setting `status: done` → exit 2 naming the prerequisite and recovery; the same interactive → advisory exit 0 as today; unattended + no parser → exit 2; every existing case unchanged
 

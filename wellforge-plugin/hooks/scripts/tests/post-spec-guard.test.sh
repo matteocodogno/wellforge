@@ -350,6 +350,101 @@ run 0 "subdirectory: an EXISTING tasks.md (re-sync) is never gated" "$REPO/specs
 new_sub_project; spec approved production; plan draft; commit_all; tasks 0 2
 run 2 "subdirectory: a new tasks.md on a DRAFT plan is refused" "$REPO/specs/001-x/tasks.md"
 
+# ── degraded mode (WF-002, AC-2.3): a guard that cannot check refuses when nobody can be asked ──
+# PostToolUse cannot "ask" (that is a PreToolUse contract), so the choice is advisory exit 0
+# (interactive, as always) or exit 2 (unattended). Missing tools are simulated as a machine
+# without them looks: a PATH of symlinks to the tools that remain. "No pyyaml" is a real
+# python3 from a venv without it, not a stub.
+DG_TMP=$(mktemp -d); trap 'rm -rf "$DG_TMP"' EXIT
+dg_path() {  # dg_path <name> <extra tools...> -> a PATH directory holding the base tools + extras
+  local d="$DG_TMP/path-$1" t src; shift; mkdir -p "$d"
+  for t in bash cat sed grep awk tr head printf env sh dirname basename date git tail mktemp rm "$@"; do
+    src=$(command -v "$t" 2>/dev/null) && ln -sf "$src" "$d/$t"
+  done; printf '%s' "$d"
+}
+python3 -m venv "$DG_TMP/venv" >/dev/null 2>&1   # a python3 with no pyyaml
+if "$DG_TMP/venv/bin/python3" -c "import yaml" >/dev/null 2>&1; then echo "bad fixture: venv has yaml"; exit 1; fi
+DG_BASE=$(dg_path base)
+P_NOYAML="$(dg_path noyaml jq):$DG_TMP/venv/bin"   # jq + python3 without yaml, no uv
+P_NOPARSER="$(dg_path noparser)"                    # neither jq nor python3
+P_FULL="$(dg_path full jq python3)"                 # jq + python3 with yaml (the homebrew one)
+[ ! -e "$DG_BASE/jq" ] && [ ! -e "$DG_BASE/python3" ] && [ ! -e "$DG_BASE/uv" ] || { echo "bad PATH fixtures"; exit 1; }
+
+drun() {  # drun <want-exit> <desc> <PATH> <payload|-> [VAR=value ...]  -> DG_OUT holds stderr+stdout
+  local want="$1" desc="$2" p="$3" payload="$4" got; shift 4
+  [ "$payload" = - ] && payload=$(printf '{"tool_input":{"file_path":"%s"}}' "$REPO/specs/001-x/spec.md")
+  DG_OUT=$(printf '%s' "$payload" | env -i PATH="$p" HOME="$DG_TMP" CLAUDE_PROJECT_DIR="$REPO" "$@" /bin/bash "$HOOK" 2>&1); got=$?
+  if [ "$got" = "$want" ]; then PASS=$((PASS+1));
+  else FAIL=$((FAIL+1)); echo "  FAIL: $desc (want exit $want, got $got)"; echo "$DG_OUT" | sed 's/^/        /'; fi
+}
+dsay() {  # dsay <desc> <pattern>... : the last drun's output names every pattern
+  local desc="$1" pat; shift
+  for pat in "$@"; do
+    if printf '%s' "$DG_OUT" | grep -qi -- "$pat"; then PASS=$((PASS+1));
+    else FAIL=$((FAIL+1)); echo "  FAIL: $desc — output does not name '$pat'"; echo "$DG_OUT" | sed 's/^/        /'; fi
+  done
+}
+
+# unattended + no pyyaml + no uv + an edit setting status: done → exit 2, naming the prerequisite and the recovery
+new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
+drun 2 "unattended (WELLFORGE_UNATTENDED=1), no pyyaml/uv, status: done → refused" "$P_NOYAML" - WELLFORGE_UNATTENDED=1
+dsay "no-pyyaml refusal" pyyaml uv restart "pip install\|install" "done gate"
+drun 2 "unattended via CI=true, no pyyaml/uv, status: done → refused" "$P_NOYAML" - CI=true
+drun 2 "unattended via permission_mode=bypassPermissions in the payload → refused" "$P_NOYAML" \
+  "$(printf '{"permission_mode":"bypassPermissions","tool_input":{"file_path":"%s"}}' "$REPO/specs/001-x/spec.md")"
+drun 2 "unattended via permission_mode=dontAsk in the payload → refused" "$P_NOYAML" \
+  "$(printf '{"permission_mode":"dontAsk","tool_input":{"file_path":"%s"}}' "$REPO/specs/001-x/spec.md")"
+# the same, interactive → advisory exit 0 exactly as today
+drun 0 "interactive, no pyyaml/uv, status: done → advisory exit 0 (as before)" "$P_NOYAML" -
+dsay "interactive advisory" "not verified (advisory)"
+drun 0 "permission_mode=default in the payload stays interactive → advisory" "$P_NOYAML" \
+  "$(printf '{"permission_mode":"default","tool_input":{"file_path":"%s"}}' "$REPO/specs/001-x/spec.md")"
+# the operator's explicit override lets it through, loudly
+drun 0 "unattended + WELLFORGE_ALLOW_DEGRADED=1 → warning, exit 0" "$P_NOYAML" - WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
+dsay "override warning" WARNING WELLFORGE_ALLOW_DEGRADED
+# recovery: with pyyaml available the same unattended edit is judged by the real gate
+drun 0 "recovery: unattended, pyyaml present, gate met → allowed" "$P_FULL" - WELLFORGE_UNATTENDED=1
+new_project; spec in-progress; tasks 1 3; commit_all; spec "done"
+drun 2 "recovery: unattended, pyyaml present, gate failing → refused by the gate" "$P_FULL" - WELLFORGE_UNATTENDED=1
+# a non-`done` transition needs no gate, so the missing pyyaml does not matter
+new_project; spec draft; tasks 0 0; commit_all; spec approved
+drun 0 "unattended, no pyyaml, draft → approved needs no gate → allowed" "$P_NOYAML" - WELLFORGE_UNATTENDED=1
+
+# forge-state.py missing (a plugin tree without it) → same refusal, naming forge-state
+DG_PLUG="$DG_TMP/plugin"; mkdir -p "$DG_PLUG/hooks/scripts/lib"
+cp "$HOOK" "$DG_PLUG/hooks/scripts/post-spec-guard.sh"; cp "$(dirname "$HOOK")/lib/guard-input.sh" "$DG_PLUG/hooks/scripts/lib/"
+new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
+REAL_HOOK="$HOOK"; HOOK="$DG_PLUG/hooks/scripts/post-spec-guard.sh"
+drun 2 "unattended, forge-state.py missing, status: done → refused" "$P_FULL" - WELLFORGE_UNATTENDED=1
+dsay "forge-state refusal" forge-state restart
+drun 0 "interactive, forge-state.py missing → advisory exit 0 (as before)" "$P_FULL" -
+HOOK="$REAL_HOOK"
+
+# no parser at all: jq and python3 both gone
+new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
+drun 2 "unattended + no parser → refused" "$P_NOPARSER" - WELLFORGE_UNATTENDED=1
+dsay "no-parser refusal" "jq" "python3" restart
+drun 0 "interactive + no parser → advisory exit 0 (as before)" "$P_NOPARSER" -
+dsay "no-parser advisory" advisory
+drun 0 "unattended + no parser + override → warning, exit 0" "$P_NOPARSER" - WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
+# python3 alone reads the payload (jq missing is no longer a skip): the done gate still runs
+new_project; spec in-progress; tasks 1 3; commit_all; spec "done"
+drun 2 "no jq: python fallback reads the payload, a failing gate is still refused (interactive)" "$(dg_path pyonly2 python3)" -
+new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
+drun 0 "no jq: python fallback reads the payload, a met gate is allowed (interactive)" "$(dg_path pyonly3 python3)" -
+# an unreadable payload (not JSON / not an object)
+drun 2 "unattended + payload that is not JSON → refused" "$P_FULL" 'not json {' WELLFORGE_UNATTENDED=1
+dsay "bad-payload refusal" "payload" restart
+drun 2 "unattended + payload that is not an object → refused" "$P_FULL" '[1,2]' WELLFORGE_UNATTENDED=1
+drun 0 "interactive + payload that is not JSON → advisory exit 0" "$P_FULL" 'not json {'
+drun 0 "unattended + unreadable payload + override → warning, exit 0" "$P_FULL" 'not json {' WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
+# not a WellForge project: nothing to guard, so an unreadable payload is not a refusal
+DG_NOWF=$(mktemp -d); OLD_REPO="$REPO"; REPO="$DG_NOWF"
+drun 0 "unattended + no parser outside a WellForge project → nothing to guard" "$P_NOPARSER" 'x' WELLFORGE_UNATTENDED=1
+REPO="$OLD_REPO"
+# a payload with no file path is not an edit of a spec: nothing to check
+drun 0 "unattended, readable payload without a file path → nothing to check" "$P_FULL" '{"tool_input":{}}' WELLFORGE_UNATTENDED=1
+
 echo
 echo "post-spec-guard: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
