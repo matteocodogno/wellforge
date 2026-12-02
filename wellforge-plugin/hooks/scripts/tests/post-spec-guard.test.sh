@@ -359,7 +359,15 @@ DG_TMP=$(mktemp -d); trap 'rm -rf "$DG_TMP"' EXIT
 dg_path() {  # dg_path <name> <extra tools...> -> a PATH directory holding the base tools + extras
   local d="$DG_TMP/path-$1" t src; shift; mkdir -p "$d"
   for t in bash cat sed grep awk tr head printf env sh dirname basename date git tail mktemp rm "$@"; do
-    src=$(command -v "$t" 2>/dev/null) && ln -sf "$src" "$d/$t"
+    src=$(command -v "$t" 2>/dev/null) || continue
+    if [ "$t" = python3 ]; then
+      # A wrapper, not a symlink: a venv's python finds its site-packages from the path it
+      # was started by, so a symlink to it in another directory runs without them (the
+      # "pyyaml present" fixtures then had none whenever python3 was a venv's).
+      printf '#!/bin/sh\nexec "%s" "$@"\n' "$src" > "$d/$t" && chmod +x "$d/$t"
+    else
+      ln -sf "$src" "$d/$t"
+    fi
   done; printf '%s' "$d"
 }
 python3 -m venv "$DG_TMP/venv" >/dev/null 2>&1   # a python3 with no pyyaml
