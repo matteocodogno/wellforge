@@ -6,7 +6,7 @@ synced: 2026-12-02
 
 # Tasks: Guard prerequisites and degraded mode (WF-002)
 
-- [ ] T1: Shared guard-input library — refs: AC-1.3, AC-2.1, AC-3.3 — deps: none
+- [x] T1: Shared guard-input library — refs: AC-1.3, AC-2.1, AC-3.3 — deps: none
   - touch: `wellforge-plugin/hooks/scripts/lib/*`, `wellforge-plugin/hooks/scripts/tests/guard-lib.test.sh`
   - done when: `tests/guard-lib.test.sh` passes: `wf_parse` picks jq, else `python3 -I`, else `none`, and flags invalid / non-object payloads; `wf_get` reads each allow-listed field through both parsers with identical results and refuses a field outside the list; `wf_unattended` is true for each signal (`WELLFORGE_UNATTENDED=1`, `CI=true`, `permission_mode` `dontAsk` / `bypassPermissions`) and false for `default`, `plan`, `acceptEdits`, `auto` and for no parser without env signals; `wf_degraded` prints ask JSON (interactive), exits 2 with the deny message (unattended, and `WELLFORGE_HOST=codex`), exits 0 with the override warning under `WELLFORGE_ALLOW_DEGRADED=1`; the ask JSON is valid (checked with python3) on a PATH without jq
 
