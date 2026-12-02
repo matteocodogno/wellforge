@@ -1,9 +1,10 @@
 ---
 id: 20261202
 slug: guard-degraded-mode
-status: draft
+status: approved
 rigor: production
 created: 2026-12-02
+approved: 2026-12-02
 ---
 
 # Guard prerequisites and degraded mode (WF-002)
@@ -125,7 +126,7 @@ quietly go back to failing open.
 - [ ] Is `permission_mode` in the PreToolUse payload a reliable unattended signal, and which
   values mean "no human will be asked"? To verify against the Claude Code hook reference in the
   plan; if it is not reliable, AC-2.1 keeps only the two environment signals. — owner: architect
-- [ ] Interactive `jq`-less behaviour changes from "allow, warned at start" to "ask per call".
-  That is a user-visible change on machines without `jq`. Accept as the default? — owner: user
-- [ ] Should the decisions/silencer guards (quality, not security) also deny unattended without
-  `jq`, or stay advisory? Proposed: stay advisory, listed in the preflight. — owner: user
+- [x] Interactive `jq`-less behaviour changes from "allow, warned at start" to "ask per call".
+  Accepted as the default by the user, 2026-12-02.
+- [x] The decisions/silencer guards (quality, not security) stay advisory without `jq`, unattended
+  too, and are listed in the preflight. Decided by the user, 2026-12-02.
