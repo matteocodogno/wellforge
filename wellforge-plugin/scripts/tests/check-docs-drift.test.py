@@ -13,7 +13,10 @@ pass), then breaks one thing per case and asserts the rule names it:
   - every *.test.* suite is named on a non-comment line of ci.yml;
   - no workflow file carries a duplicate key (PyYAML keeps the last, GitHub refuses the file);
   - hono-ts-backend's example package.json pins what the hono-react preset pins, and the
-    "a major behind" note does not come back.
+    "a major behind" note does not come back;
+  - degraded-mode docs (WF-002): doctor.md runs the preflight with --unattended and says the
+    verdict line; SECURITY.md, FEATURES.md, doctor.md and PLUGIN-MIGRATIONS.md each name
+    WELLFORGE_UNATTENDED, WELLFORGE_ALLOW_DEGRADED and "restart the session".
 
 Run: uv run --with pyyaml python wellforge-plugin/scripts/tests/check-docs-drift.test.py
 """
@@ -127,6 +130,30 @@ with tempfile.TemporaryDirectory() as tmp:
     expect_failure("the 'a major behind' note coming back fails", base, "says its pins are a major behind",
                    lambda r: edit(r, setup, "## Package.json Scripts",
                                   "> Version pins below are a major behind.\n\n## Package.json Scripts"))
+
+    # Degraded-mode docs (WF-002, AC-3.2 / AC-3.4): each plants one removal.
+    doctor = "wellforge-plugin/commands/doctor.md"
+    expect_failure("doctor.md not running the preflight with --unattended fails", base,
+                   "does not run `guard-preflight.sh --unattended`",
+                   lambda r: edit(r, doctor, 'guard-preflight.sh" --unattended; echo',
+                                  'guard-preflight.sh"; echo'))
+    expect_failure("doctor.md losing the verdict line fails", base,
+                   "no longer says the verdict line",
+                   lambda r: edit(r, doctor, "an unattended launch on this machine\nwould be allowed",
+                                  "a launch would be allowed"))
+    for rel, label in (("SECURITY.md", "SECURITY.md"), ("docs/FEATURES.md", "docs/FEATURES.md"),
+                       (doctor, "wellforge-plugin/commands/doctor.md"),
+                       ("wellforge-plugin/PLUGIN-MIGRATIONS.md",
+                        "wellforge-plugin/PLUGIN-MIGRATIONS.md")):
+        for token in ("WELLFORGE_UNATTENDED", "WELLFORGE_ALLOW_DEGRADED", "restart the session"):
+            def remove(r, rel=rel, token=token):
+                p = os.path.join(r, rel)
+                s = open(p, encoding="utf-8").read()
+                if token not in s:
+                    raise SystemExit(f"fixture drift: {token!r} not in {rel}")
+                open(p, "w", encoding="utf-8").write(s.replace(token, "REDACTED"))
+            expect_failure(f"{label} not naming {token} fails", base,
+                           f"{label} does not name `{token}`", remove)
 
     # Duplicate keys in a workflow file.
     expect_failure("a duplicate key in a workflow fails", base, "duplicate key 'name'",

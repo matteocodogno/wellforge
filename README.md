@@ -117,6 +117,12 @@ In a hurry? **`/wellforge:spike <idea>`** gets a working prototype in minutes.
 /wellforge:doctor       health check: tools, MCP, hooks, guards — and the command index
 ```
 
+The security guards no longer fail open: with no `jq` they read the payload with `python3`,
+and with no parser at all they **ask** you per call (interactive) or **deny** (unattended:
+`WELLFORGE_UNATTENDED=1`, `CI=true`, `dontAsk`/`bypassPermissions`). Launchers run
+`wellforge-plugin/scripts/guard-preflight.sh --unattended` first; `/wellforge:doctor` prints
+the verdict; the fix is to install `jq` and restart. See [SECURITY.md](SECURITY.md).
+
 `/wellforge:grill-me` saves its decisions to a ledger file; pass it on with
 `/wellforge:spec --ledger <path>` or `/wellforge:orchestrate --ledger <path>`.
 `/wellforge:spec --grill` swaps the batched interview for the one-at-a-time one, and

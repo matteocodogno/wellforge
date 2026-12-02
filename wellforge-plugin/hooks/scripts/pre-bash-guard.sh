@@ -6,6 +6,7 @@ INPUT=$(cat)
 # degrades through the same contract below, never allows.
 LIB="${0%/*}/lib/guard-input.sh"
 if [ -r "$LIB" ]; then
+  # shellcheck source=/dev/null
   . "$LIB"
   wf_parse "$INPUT"
   if [ "$WF_PARSER" = none ] || [ "$WF_PAYLOAD_OK" != 1 ]; then wf_degraded pre-bash-guard; fi

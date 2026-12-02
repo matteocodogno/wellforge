@@ -650,6 +650,38 @@ if os.path.exists(_setup) and os.path.exists(_preset_pkg):
                         f"{_skill_pins[_name]} but the hono-react preset pins "
                         f"{_preset_pins[_name]} — move both together")
 
+# ── degraded-mode docs (WF-002, AC-3.2 / AC-3.4) ──────────────────────────────────────
+# The guards ask (interactive) or deny (unattended) when they cannot read their input, and the
+# behaviour is only usable if people can find out how it is decided and how to leave it. The
+# old SECURITY.md text said the opposite for a release and a half; a doc that states the detection
+# rule, the override and the recovery is held to keep stating them.
+#  - /wellforge:doctor runs the preflight with --unattended and prints the verdict line (AC-3.2);
+#  - SECURITY.md, FEATURES.md, doctor.md and PLUGIN-MIGRATIONS.md each name the unattended
+#    signal, the override and the recovery ("restart the session") (AC-3.4).
+_doctor_path = os.path.join(PLUGIN, "commands", "doctor.md")
+if os.path.exists(_doctor_path):
+    _doctor = open(_doctor_path, encoding="utf-8").read()
+    if not re.search(r"guard-preflight\.sh\"? --unattended", _doctor):
+        fail.append("commands/doctor.md does not run `guard-preflight.sh --unattended` — the "
+                    "unattended verdict (AC-3.2) is gone")
+    if "an unattended launch on this machine would be" not in " ".join(_doctor.split()):
+        fail.append("commands/doctor.md no longer says the verdict line 'an unattended launch on "
+                    "this machine would be allowed/refused, because …'")
+for _label, _path in (("SECURITY.md", os.path.join(ROOT, "SECURITY.md")),
+                      ("docs/FEATURES.md", os.path.join(ROOT, "docs", "FEATURES.md")),
+                      ("wellforge-plugin/commands/doctor.md", _doctor_path),
+                      ("wellforge-plugin/PLUGIN-MIGRATIONS.md",
+                       os.path.join(PLUGIN, "PLUGIN-MIGRATIONS.md"))):
+    if not os.path.exists(_path):
+        continue
+    _body = open(_path, encoding="utf-8").read()
+    for _token, _what in (("WELLFORGE_UNATTENDED", "the unattended detection rule"),
+                          ("WELLFORGE_ALLOW_DEGRADED", "the unsafe override"),
+                          ("restart the session", "the recovery (install, then restart the session)")):
+        if _token not in _body:
+            fail.append(f"{_label} does not name `{_token}` ({_what}) — degraded mode "
+                        "(WF-002) must be documented where people look")
+
 if fail:
     print("✗ docs drift:")
     for f in fail:

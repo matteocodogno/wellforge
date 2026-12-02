@@ -1278,6 +1278,14 @@ jobs:
       - uses: actions/checkout@v7
       - run: wellforge-plugin/hooks/scripts/tests/pre-bash-guard.test.sh
       - run: wellforge-plugin/hooks/scripts/tests/pre-file-guard.test.sh
+      # Degraded mode (WF-002): a guard that cannot read its input asks (interactive), denies
+      # (unattended, Codex) or, only with WELLFORGE_ALLOW_DEGRADED=1, lets the call through
+      # loudly. The library's parser and unattended rule, the matrix across both guards x
+      # parser x mode x payload, and the launch preflight. Without these the guards can go
+      # back to failing open and every other matrix stays green.
+      - run: wellforge-plugin/hooks/scripts/tests/guard-lib.test.sh
+      - run: wellforge-plugin/hooks/scripts/tests/guard-degraded.test.sh
+      - run: wellforge-plugin/scripts/tests/guard-preflight.test.sh
       # stop-verify guards what the hook can SEE (merge base, not just unstaged) and what it
       # costs (no `clean`, bounded). Both regressions are invisible in a session: the hook
       # just stops blocking. Ubuntu has coreutils `timeout`, so the budget case runs here

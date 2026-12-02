@@ -29,6 +29,7 @@ PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 # as it always was. This is a PostToolUse hook, so there is no "ask" here (a PreToolUse contract).
 LIB="$(dirname "$0")/lib/guard-input.sh"
 if [ -r "$LIB" ]; then
+  # shellcheck source=/dev/null
   . "$LIB"
   wf_parse "$INPUT"
 else  # cannot load the shared reader: only the operator's env signals decide

@@ -44,21 +44,45 @@ useful complete.
 | Tool | Needed for | On FAIL |
 |---|---|---|
 | `git` | everything | — |
-| `jq` | every hook — **missing = FAIL**: each guard reads its input with jq and allows everything without it, so the secret-file, dangerous-command and lifecycle guards are all off, in every repository | `brew install jq`, then restart the session |
+| `jq` | the guards' JSON parser. **Missing + `python3` = WARN**: the guards read the payload with `python3` and apply the same rules, a little slower per call. **Missing and no working `python3` = FAIL**: no guard can read its input, so every guarded call asks you (interactive) or is denied (unattended) | `brew install jq`, then restart the session |
 | `uv` / `uvx` | `$wf-new`, `$wf-upgrade` (copier) | `brew install uv` or `mise use -g uv` |
 | `mise` | generated projects' tasks | `brew install mise` |
 | `gh` | connections, releases, the `gh issue` heartbeat path | `brew install gh && gh auth login` |
 | `python3` | the gate scripts and run-report | — |
-| `python3` + **pyyaml** | `forge-state.py` parses frontmatter with it; without it every status/rigor/verdict reads as *unknown*, not absent. **Neither pyyaml nor `uv` = FAIL in a WellForge project**: `post-spec-guard` cannot evaluate the done gate and lets `status: done` through as "not verified" | `uv` covers it (the commands fall back to `uv run --with pyyaml python`), else `pip install pyyaml` |
+| `python3` + **pyyaml** | `forge-state.py` parses frontmatter with it; without it every status/rigor/verdict reads as *unknown*, not absent. **Neither pyyaml nor `uv` = FAIL in a WellForge project**: `post-spec-guard` cannot evaluate the done gate — advisory ("not verified") interactively, a refused write when unattended | `uv` covers it (the commands fall back to `uv run --with pyyaml python`), else `pip install pyyaml` |
 | `node`, `pnpm` | Node/TS presets | via mise |
 | `java`, `mvn` | JVM preset | via mise |
 
 `gh` additionally: `gh auth status` — authenticated or not.
 
-These two FAILs are the guards failing **open**, and they are reported twice on purpose: the
-SessionStart hook prints a `WELLFORGE WARNING — guards are off` block at the start of every
-session that has the problem (owner decision, 2026-11-30), and this check says it again with
-the fix. Report them first, in those words — "the guards are off", not "a tool is missing".
+**Guard preflight and the unattended verdict** ⟨plugin⟩ — the two FAILs above are the guards
+unable to do their job. They no longer fail open (WF-002): a guarded call **asks** the user in
+an interactive session and is **denied** in an unattended one (and on Codex, which cannot ask).
+Run the preflight twice, once for the table and once for the verdict a launcher would get, and
+report both outputs verbatim:
+
+```bash
+# report mode: one OK/WARN/FAIL line per prerequisite, never fails the command
+bash "<plugin>/scripts/guard-preflight.sh"
+# the verdict an unattended launch (claude -p, CI, a scheduled agent) would get; exit 1 = refused
+bash "<plugin>/scripts/guard-preflight.sh" --unattended; echo "exit $?"
+```
+
+Then say the verdict in one sentence, in these words: **"an unattended launch on this machine
+would be allowed"** (exit 0, every security prerequisite met) or **"would be refused, because
+<the FAIL lines>"** (exit 1). `WELLFORGE_ALLOW_DEGRADED=1` in the environment turns a refusal
+into `ALLOW (override)` with a warning: report that as a WARN against the machine, never as
+healthy. `<plugin>` is the root from Step 1. If `<plugin>/scripts/guard-preflight.sh` does not exist
+(an adapter install ships only the deterministic layer, not the hooks), say "preflight unavailable here" — never report a verdict you did not run.
+
+What *unattended* means, so the report can say whether the current session counts:
+`WELLFORGE_UNATTENDED=1`, `CI=true`, or a hook payload with `permission_mode` `dontAsk` or
+`bypassPermissions` (`auto` stays interactive). **Recovery is the same for every FAIL: install
+the missing prerequisite, then restart the session.** The only way around a refusal is the
+operator's `WELLFORGE_ALLOW_DEGRADED=1` — unsafe, and printed on every call it lets through; the
+doctor names it but never sets it. The SessionStart hook says the same at the start of every
+affected session (`WELLFORGE WARNING — guards are degraded`); report these first, in those
+words — "the guards are degraded: calls ask or are denied", not "a tool is missing".
 
 **MCP servers** ⟨plugin⟩ — read `.mcp.json` from the plugin root and list what it declares
 (`playwright`, `context-hub`). You cannot introspect live

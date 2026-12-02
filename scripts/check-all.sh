@@ -138,6 +138,21 @@ else
     fi
     run "$(basename "$t")" bash "$t"
   done
+  # The degraded-mode suites (WF-002) are picked up by the glob above; naming them here makes a
+  # deleted or renamed one a failure instead of a quietly smaller sweep. Both honour --quick:
+  # they are fast (no toolchain, no network), so --quick runs them too.
+  for req in guard-lib guard-degraded; do
+    [ -f "wellforge-plugin/hooks/scripts/tests/$req.test.sh" ] \
+      || { skip "$req.test.sh" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+  done
+fi
+# The launch preflight lives under scripts/tests/ (no glob above reaches a .sh there). It builds
+# its own PATHs and needs neither pyyaml nor a toolchain.
+if [ -f wellforge-plugin/scripts/tests/guard-preflight.test.sh ]; then
+  run "guard-preflight.test.sh" bash wellforge-plugin/scripts/tests/guard-preflight.test.sh
+else
+  skip "guard-preflight.test.sh" "missing — did the layout move?"
+  FAILED=$((FAILED + 1))
 fi
 
 # ── 3. python suites (plugin + gates) ───────────────────────────────────────────────

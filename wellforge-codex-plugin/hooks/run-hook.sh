@@ -50,6 +50,7 @@ if [ -r "$LIB" ]; then
   wf_parse "$INPUT"
 else
   WF_PARSER=none
+  # shellcheck disable=SC2034  # read by wf_degraded / wf_unattended in the sourced library
   WF_PAYLOAD_OK=0
 fi
 if ! type wf_degraded >/dev/null 2>&1; then

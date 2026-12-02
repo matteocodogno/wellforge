@@ -52,26 +52,59 @@ contents of your files. `pre-bash-guard.sh` matches on the command string and ne
 what the command would open, which is why its own header calls every rule "an approximation"
 and keeps it tight in both directions.
 
-**They fail OPEN without `jq`, not closed.** Every guard's first act is
-`jq -r '.tool_input.command // empty'`; with no `jq` on `PATH` that yields empty, and the
-next line is `[ -z "$COMMAND" ] && exit 0` — *allow*. Measured, not assumed: with `jq`
-removed from `PATH`, a command the guard blocks outright is waved through with exit 0. So on
-a machine without `jq` the guards are decoration, silently. `/wellforge:doctor` reports this
-("every hook — they exit 0 without it, silently doing nothing") and `jq` is a documented
-prerequisite, but nothing stops a session running without it. If you rely on these guards,
-check `jq --version` first.
+**When a guard cannot read its input, it stops the call — it no longer lets it through.**
+Before plugin 2.78.0 the guards failed open: each began with `jq -r '.tool_input.command // empty'`,
+an empty result meant "nothing to check", and the hook exited 0. With `jq` missing, or a
+payload `jq` could not parse, a command the guard blocks outright was waved through, silently.
+Since 2.78.0 (WF-002) the guards say what they cannot check, and what happens next depends
+on whether a person is there to answer:
 
-**The done gate fails open without pyyaml *and* uv.** `post-spec-guard.sh` evaluates the
-done gate through `forge-state.py`, which needs pyyaml; with no python3 that can import it and
-no `uv` to supply it, the hook prints "done gate not verified (advisory)" and lets the close
-through. So on such a machine a feature can be marked `done` without its tasks, QE or eval
-being checked.
+| Situation | `pre-bash-guard` / `pre-file-guard` |
+|---|---|
+| `jq` present, payload readable | the normal rules, unchanged |
+| `jq` missing, `python3` present | the same rules, with the payload read by `python3` (a little slower per call); nothing is degraded |
+| no `jq` and no working `python3`, or a payload that is not valid JSON — **interactive** | a PreToolUse **ask**: Claude Code shows you the reason ("cannot check this call: no JSON parser (jq or python3) … Fix: brew install jq, then restart the session") and you approve or refuse that one call |
+| the same — **unattended** | **deny** (exit 2, the message on stderr): an unattended session refuses what it cannot check |
+| the same — **Codex** | **deny** in both modes: Codex has no verified "ask" contract |
 
-**What tells you, since plugin 2.73.0:** the SessionStart hook prints a `WELLFORGE WARNING —
-guards are off` block at the start of the session, and asks the model to tell you before
-anything else — for a missing `jq` in every repository (the secret and command guards fire
-everywhere), for pyyaml/uv in WellForge projects. `/wellforge:doctor` reports both as FAIL
-with the fix. Neither makes the guards work: they still fail open, and you are told.
+**Unattended** means nobody is there to answer a prompt: `WELLFORGE_UNATTENDED=1`, or `CI=true`,
+or the hook payload's `permission_mode` is `dontAsk` or `bypassPermissions`. `auto`, `default`,
+`plan` and `acceptEdits` stay interactive (a person watches them). Only those exact values
+count: `CI=1` or `CI=True` do not. The rule lives in one shared helper,
+`hooks/scripts/lib/guard-input.sh`, so every guard decides it the same way. It reads the
+environment and the operator-controlled payload field, and nothing the model writes into a
+tool call can switch it, or the override below, on or off.
+
+**The done gate and the spec lifecycle** follow the same split. `post-spec-guard.sh` evaluates
+the done gate through `forge-state.py`, which needs pyyaml; with no python3 that can import it
+and no `uv`, an interactive session still sees "done gate not verified (advisory)", and an
+**unattended** session is refused: the write that sets `status: done` is not accepted, because
+nobody would read the advisory. The quality hooks (`post-test-silencer-guard`,
+`subagent-decisions-guard`) stay advisory in every mode; they are listed by the preflight and
+never block a launch.
+
+**What tells you, and how to recover.**
+- The SessionStart hook prints a `WELLFORGE WARNING — guards are degraded` block when a
+  prerequisite is missing (no parser in every repository, pyyaml/uv in WellForge projects),
+  says that guarded calls will ask or be denied, and asks the model to tell you first.
+- `/wellforge:doctor` reports `jq` and pyyaml/uv, and prints the **unattended verdict** from
+  `wellforge-plugin/scripts/guard-preflight.sh --unattended`: "an unattended launch on this
+  machine would be allowed/refused, because …".
+- A **launcher** (a script, a scheduled job, a CI step) that starts `claude -p` should run
+  `guard-preflight.sh --unattended` first and stop on a non-zero exit. A SessionStart hook
+  cannot stop a session, so the preflight is the only place an unattended launch is refused
+  before the agent starts. In an interactive session the preflight only reports.
+- **Recovery is always the same: install the missing prerequisite, then restart the session**
+  (`brew install jq`, or `apt-get install jq`; `brew install uv` or `pip install pyyaml` for the
+  done gate). Restart so the session starts from the repaired machine and its warning clears.
+
+**The override is unsafe.** `WELLFORGE_ALLOW_DEGRADED=1` set by the operator, in the environment
+that launches Claude Code, turns every degraded deny and ask back into today's old behaviour:
+the call proceeds unchecked. It is loud on purpose: every guarded call it lets through prints
+`WARNING: WELLFORGE_ALLOW_DEGRADED=1 — <guard> did not check this call (…)` to stderr, and the
+preflight prints its own warning and exits 0. Use it only on a machine you accept running
+without these guards (a throwaway container, say), never as a way to make a red launch green.
+Only the exact value `1` counts.
 
 ### MCP servers are fetched from npm and run as you
 

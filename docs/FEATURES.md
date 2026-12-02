@@ -453,7 +453,21 @@ older release (v1.0.0 passes too).
   plugin's own regression matrices (guards, Stop hook, cost attribution). Read-only by
   rule, and it never reports a check it couldn't make — live MCP connections are shown as
   *declared*, with `/mcp` named as what actually proves them. It closes with the command
-  index, so it doubles as `help`.
+  index, so it doubles as `help`. It also prints the **unattended verdict** from
+  `guard-preflight.sh --unattended`: "an unattended launch on this machine would be
+  allowed/refused, because …".
+- **Guards that degrade instead of failing open** (plugin 2.78.0) — the security guards
+  (`pre-bash-guard`, `pre-file-guard`, and the done gate in `post-spec-guard`) used to let a
+  call through when they could not read their input (no `jq`, a malformed payload, no
+  pyyaml/uv). Now: `jq` missing but `python3` present → the same rules through `python3`;
+  no parser at all → **ask** you per call when interactive, **deny** when unattended (and on
+  Codex, which cannot ask), with a reason that names the missing prerequisite, the install
+  command and "restart". *Unattended* = `WELLFORGE_UNATTENDED=1`, `CI=true`, or a
+  `permission_mode` of `dontAsk` / `bypassPermissions` (`auto` stays interactive). A
+  launcher runs `wellforge-plugin/scripts/guard-preflight.sh --unattended` before `claude -p`
+  and stops on exit 1 (a SessionStart hook cannot refuse a session; it reports). Recovery:
+  install the prerequisite, then restart the session. The operator's override, `WELLFORGE_ALLOW_DEGRADED=1`,
+  is unsafe and announced on every call it lets through ([SECURITY.md](../SECURITY.md)).
 - **Drift guards in CI** — `check-routing.py` (agent models match the routing policy),
   `check-docs.py` (the README lists every command, skill and MCP server; AGENTS.md's quoted
   version matches `plugin.json`; skill descriptions stay under the loader's limit; no

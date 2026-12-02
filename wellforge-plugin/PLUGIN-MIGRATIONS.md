@@ -32,6 +32,36 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.78.0 — the security guards no longer fail open when they cannot check a call
+
+**Behaviour change, no project file to edit.** Until 2.77.x `pre-bash-guard`, `pre-file-guard`
+and the `status: done` gate let a call through silently when they could not read their input
+(no `jq`, a malformed payload, no pyyaml and no `uv`). From 2.78.0:
+
+- **`jq` missing, `python3` present:** the guards read the payload with `python3` and apply the
+  same rules. Nothing to do; `/wellforge:doctor` shows a WARN (a little slower per call).
+- **No `jq` and no working `python3`:** a guarded call **asks** you (interactive) or is
+  **denied** (unattended, and on Codex). The message names the missing prerequisite, the install
+  command and "restart the session". **What to do: install `jq` (`brew install jq`) and restart
+  the session.** The same split applies to the done gate without pyyaml/uv (`brew install uv` or
+  `pip install pyyaml`): advisory interactively, a refused write when unattended.
+- **Unattended** means `WELLFORGE_UNATTENDED=1`, `CI=true`, or a hook payload whose
+  `permission_mode` is `dontAsk` or `bypassPermissions`. `auto` stays interactive. If you run
+  Claude Code in CI or as a scheduled agent, make sure the runner has `jq` (or `python3`) and, in
+  a WellForge project, pyyaml or `uv` (`/wellforge:doctor`, or the preflight, tells you).
+- **Launchers** (a script or job that starts `claude -p`): run
+  `wellforge-plugin/scripts/guard-preflight.sh --unattended` first and stop on a non-zero exit.
+  A SessionStart hook cannot refuse a session, so the preflight is the only place the launch is
+  refused before the agent starts. `/wellforge:doctor` prints the same verdict ("an unattended
+  launch on this machine would be allowed/refused, because …").
+- **Override, unsafe:** `WELLFORGE_ALLOW_DEGRADED=1` in the launching environment keeps the old
+  behaviour (the call proceeds unchecked) and prints a WARNING on every call it lets through. Use
+  it only on a machine where you accept running without these guards.
+
+The OpenCode and Copilot adapters do not depend on `jq` and are unchanged; the Codex package
+denies instead of skipping the guards when it has no parser. The advisory hooks
+(`post-test-silencer-guard`, `subagent-decisions-guard`) stay advisory in every mode.
+
 ## 2.77.2 — mutation tools install with retries; new specs always get a date id
 
 **Action: none.** The product-owner agent and `/wellforge:spec` numbered a new feature `007`
