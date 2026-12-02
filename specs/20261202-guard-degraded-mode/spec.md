@@ -1,7 +1,7 @@
 ---
 id: 20261202
 slug: guard-degraded-mode
-status: approved
+status: in-progress
 rigor: production
 created: 2026-12-02
 approved: 2026-12-02
