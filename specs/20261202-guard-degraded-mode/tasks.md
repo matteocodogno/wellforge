@@ -10,7 +10,7 @@ synced: 2026-12-02
   - touch: `wellforge-plugin/hooks/scripts/lib/*`, `wellforge-plugin/hooks/scripts/tests/guard-lib.test.sh`
   - done when: `tests/guard-lib.test.sh` passes: `wf_parse` picks jq, else `python3 -I`, else `none`, and flags invalid / non-object payloads; `wf_get` reads each allow-listed field through both parsers with identical results and refuses a field outside the list; `wf_unattended` is true for each signal (`WELLFORGE_UNATTENDED=1`, `CI=true`, `permission_mode` `dontAsk` / `bypassPermissions`) and false for `default`, `plan`, `acceptEdits`, `auto` and for no parser without env signals; `wf_degraded` prints ask JSON (interactive), exits 2 with the deny message (unattended, and `WELLFORGE_HOST=codex`), exits 0 with the override warning under `WELLFORGE_ALLOW_DEGRADED=1`; the ask JSON is valid (checked with python3) on a PATH without jq
 
-- [ ] T2: Live check that Claude Code honours the "ask" decision — refs: AC-1.1 — deps: T1
+- [x] T2: Live check that Claude Code honours the "ask" decision — refs: AC-1.1 — deps: T1
   - touch: `specs/20261202-guard-degraded-mode/decisions.md`
   - done when: in an interactive Claude Code session (run by the user: a scratch project whose PreToolUse hook sources the T1 library and calls `wf_degraded`), a Bash call shows a permission prompt with the reason text, and approving / refusing it runs / blocks the call; the Claude Code version and the result are recorded in decisions.md. If the prompt does not appear, STOP and propose the spec amendment the plan's Risks names (deny interactively too)
 

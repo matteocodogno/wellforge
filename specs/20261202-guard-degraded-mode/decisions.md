@@ -30,3 +30,6 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: with the library missing, the preflight falls back to its own `command -v` detection and reports FAIL on hook scripts instead of crashing — why: it must work on a broken install — where: `guard-preflight.sh`
 - default: session-start runs the preflight with `$BASH` (or `/bin/bash`) and never blocks (`|| true`) — why: the test PATH has no `bash`, and the session must proceed — where: `session-start.sh`
 - scope: report mode only; launchers pass `--unattended`; no CI template wired (plan item 4); check-all/ci/doctor wiring is T7 — where: T5
+
+## T2 · live check (user, interactive) · 2026-12-02
+- result: PASS. Claude Code 2.1.334, scratch project `wf002-ask-check` whose PreToolUse Bash hook sources `lib/guard-input.sh` and calls `wf_degraded`. A Bash call (`echo ciao`) showed the permission prompt "Hook PreToolUse:Bash requires confirmation for this command: WellForge wf002-ask-check cannot check this call: TEST — simulated degraded guard (WF-002 T2 live check). Approve only if you know it is safe. Fix: …, then restart the session." with Yes / No. The plan's risk ("ask" not honoured) did not occur; no spec amendment needed.
