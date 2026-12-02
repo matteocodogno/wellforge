@@ -7,11 +7,11 @@ groma:
   parent: wellforge
 ---
 
-Build-time generators that project the Claude Code plugin onto GitHub Copilot and OpenCode, ship the deterministic layer into their output, and smoke-test it. The Claude Code plugin stays the source of truth.
+Build-time generators that project the Claude Code plugin onto GitHub Copilot, OpenCode and OpenAI Codex, ship the deterministic layer into their output, and smoke-test it. The Claude Code plugin stays the source of truth; the committed Codex package is regenerated, never edited by hand.
 
 ## Relationships
 
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
-| [adapter-generators](container.md) | [github-copilot](../../../../externals/github-copilot.md) | Generates files for | File output |
-| [adapter-generators](container.md) | [opencode](../../../../externals/opencode.md) | Generates files for | File output |
+| [Adapter generators](container.md "adapter-generators") | [GitHub Copilot](../../../../externals/github-copilot.md "github-copilot") | Generates files for | File output |
+| [Adapter generators](container.md "adapter-generators") | [OpenCode](../../../../externals/opencode.md "opencode") | Generates files for | File output |

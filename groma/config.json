@@ -2,7 +2,7 @@
   "scanners": [
     {
       "id": "javascript",
-      "source": "@groma/scanner-javascript@0.2.1",
+      "source": "@groma/scanner-javascript@0.2.6",
       "include": [
         "**/*.js",
         "**/*.mjs",
@@ -35,7 +35,7 @@
     },
     {
       "id": "python",
-      "source": "@groma/scanner-python@0.2.1",
+      "source": "@groma/scanner-python@0.2.3",
       "include": [
         "**/*.py",
         "**/pyproject.toml",
@@ -63,7 +63,7 @@
     },
     {
       "id": "typescript",
-      "source": "@groma/scanner-typescript@0.2.2",
+      "source": "@groma/scanner-typescript@0.2.6",
       "include": [
         "**/*.ts",
         "**/*.tsx",
@@ -95,5 +95,10 @@
         "/.forge/"
       ]
     }
+  ],
+  "workSources": [],
+  "exclude": [
+    "/wellforge-codex-plugin/",
+    "/wellforge-plugin/evals/fixtures/"
   ]
 }

@@ -1132,8 +1132,14 @@ already lived — this phase adds only what had no home.
   then the prompt layer changed throughout, the `route-rust` / `route-django` / `route-go`
   cases never ran, and two stack-skill descriptions were shortened (2.71.0). Paid — needs
   approval of the spend.
-- ☐ **B-12 — groma rescan**: the map dates from 2026-11-12 ("three presets", no Codex adapter,
-  no Rust/Python/Go). Needs the `groma` CLI; its files are not edited by hand.
+- ☑ **B-12 — groma rescan** (2026-12-02, groma.md 0.8.0, through its CLI only). The format
+  migrated (`scanners.json` → `config.json`, groups into `groups/`) with every group kept.
+  The eval fixtures and the generated Codex package are excluded from the scanners. Five new
+  plugin scripts went under the curated containers: migrate-ids, mutation-report, otel-sink,
+  slop-check, the Codex generator. The repo's own checks joined "Repo self-checks" (was
+  "Plugin drift guards"). The three backend presets are draft components, Codex is an external
+  system, and the six-preset and subdirectory texts replace "three presets". Two consecutive
+  scans create nothing.
 - Tracked where they already were, not repeated: the pilot and calibration (Phase 7, Phase 8,
   Phase 41), the fail-open guards (carried-over `jq` item, widened above), branch governance
   (Phase 7 *Ownership*, widened above), the Codex live pass (Phase 40), the debugging-rule
