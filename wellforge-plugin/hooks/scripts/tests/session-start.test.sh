@@ -106,19 +106,29 @@ ok "all present: exit 0" "$RC";           check "all present: no warning" not wa
 check "all present: context still printed" grep -q 'SESSION CONTEXT' "$TMPROOT/out"
 
 mkbin "$B" 0 yaml 0;   run_with "$B" "$PROJ"
-ok "no jq: exit 0" "$RC";                 check "no jq: warned" warned
-check "no jq: names jq and the fix" grep -q 'jq is not installed.*brew install jq' "$TMPROOT/out"
-check "no jq: tells the model to tell the user" grep -q 'Tell the user this' "$TMPROOT/out"
-check "no jq: the context still follows" grep -q 'SESSION CONTEXT' "$TMPROOT/out"
+ok "no jq but python3: exit 0" "$RC";     check "no jq but python3: not warned (the guards fall back to python3)" not warned
+check "no jq but python3: the context still follows" grep -q 'SESSION CONTEXT' "$TMPROOT/out"
 
-mkbin "$B" 0 yaml 0;   run_with "$B" "$BARE"
-check "no jq outside a project: still warned (the guards fire everywhere)" warned
+mkbin "$B" 0 none 0;   run_with "$B" "$PROJ"
+ok "no parser: exit 0" "$RC";             check "no parser: warned" warned
+check "no parser: names both tools and the fix" grep -q 'neither jq nor python3.*brew install jq' "$TMPROOT/out"
+check "no parser: says restart" grep -q 'restart' "$TMPROOT/out"
+check "no parser: guarded calls ask in an interactive session" grep -q 'ask for your approval' "$TMPROOT/out"
+check "no parser: denied unattended" grep -q 'denied' "$TMPROOT/out"
+check "no parser: names the unattended signals" grep -q 'WELLFORGE_UNATTENDED=1' "$TMPROOT/out"
+check "no parser: no longer says the guards allow everything" not grep -q 'allows everything' "$TMPROOT/out"
+check "no parser: tells the model to tell the user" grep -q 'Tell the user this' "$TMPROOT/out"
+check "no parser: the context still follows" grep -q 'SESSION CONTEXT' "$TMPROOT/out"
+
+mkbin "$B" 0 none 0;   run_with "$B" "$BARE"
+check "no parser outside a project: still warned (the guards fire everywhere)" warned
 check "…but no WellForge context there" not grep -q 'SESSION CONTEXT' "$TMPROOT/out"
 check "…and nothing written there" not test -e "$BARE/.forge"
 
 mkbin "$B" 1 noyaml 0; run_with "$B" "$PROJ"
 check "python3 without pyyaml, no uv: warned about the done gate" grep -q 'done gate is off' "$TMPROOT/out"
-check "…and not about jq" not grep -q 'jq is not installed' "$TMPROOT/out"
+check "…and not about the parser" not grep -q 'JSON parser' "$TMPROOT/out"
+check "done gate: unattended refusal and the recovery are said" sh -c "grep -q 'unattended' '$TMPROOT/out' && grep -q 'pip install pyyaml' '$TMPROOT/out' && grep -q 'restart' '$TMPROOT/out'"
 
 mkbin "$B" 1 none 0;   run_with "$B" "$PROJ"
 check "no python3 at all, no uv: warned about the done gate" grep -q 'done gate is off' "$TMPROOT/out"
@@ -131,7 +141,7 @@ check "no pyyaml outside a project: silent (no done gate there)" not warned
 check "…and no output at all" not test -s "$TMPROOT/out"
 
 mkbin "$B" 0 none 0;   run_with "$B" "$PROJ"
-check "both missing: both notices" sh -c "grep -q 'jq is not installed' '$TMPROOT/out' && grep -q 'done gate is off' '$TMPROOT/out'"
+check "both missing: both notices" sh -c "grep -q 'neither jq nor python3' '$TMPROOT/out' && grep -q 'done gate is off' '$TMPROOT/out'"
 check "both missing: one warning block" test "$(grep -c 'WELLFORGE WARNING' "$TMPROOT/out")" = 1
 
 # ── a session opened in a subdirectory project (specs/20261130-monorepo-subdir, AC-4.3) ──

@@ -22,7 +22,7 @@ synced: 2026-12-02
   - touch: `wellforge-plugin/hooks/scripts/post-spec-guard.sh`, `wellforge-plugin/hooks/scripts/tests/post-spec-guard.test.sh`
   - done when: `post-spec-guard.test.sh` passes with new cases: unattended + WellForge fixture + no pyyaml and no uv + an edit setting `status: done` → exit 2 naming the prerequisite and recovery; the same interactive → advisory exit 0 as today; unattended + no parser → exit 2; every existing case unchanged
 
-- [ ] T5: guard-preflight and the session-start report — refs: AC-1.4, AC-2.4, AC-3.1, AC-4.2 — deps: T1
+- [x] T5: guard-preflight and the session-start report — refs: AC-1.4, AC-2.4, AC-3.1, AC-4.2 — deps: T1
   - touch: `wellforge-plugin/scripts/guard-preflight.sh`, `wellforge-plugin/scripts/tests/guard-preflight.test.sh`, `wellforge-plugin/hooks/scripts/session-start.sh`, `wellforge-plugin/hooks/scripts/tests/session-start.test.sh`
   - done when: `guard-preflight.test.sh` passes: clean machine → exit 0 and all OK; `--unattended` (and each env signal) + no parser → exit 1 with a FAIL line and the REFUSE verdict; in a WellForge fixture without pyyaml/uv → FAIL unattended, report-only interactive; the advisory guards listed; `WELLFORGE_ALLOW_DEGRADED=1` turns exit 1 into 0 with a warning; `--quiet` prints only the verdict. `session-start.test.sh` passes with the new warning text: ask per call, unattended deny, recovery, still printed in every repository for the parser and only in WellForge projects for pyyaml/uv
 

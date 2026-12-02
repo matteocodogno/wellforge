@@ -3,30 +3,43 @@ PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 IN_PROJECT=0
 { [ -d "$PROJECT_DIR/specs" ] || [ -d "$PROJECT_DIR/.forge" ]; } && IN_PROJECT=1
 
-# ── Fail-open notice (owner decision B-03, 2026-11-30) ────────────────────────────────
-# The guards fail OPEN when what they need is missing, which is right as a fallback and
-# invisible as a state. Said once per session, here, and again by /wellforge:doctor:
-#  - no jq: every guard reads its input with jq and allows everything without it — the
-#    secret-file and dangerous-command guards included, which fire in EVERY repository,
-#    so this one is said everywhere, not only in WellForge projects;
-#  - no python3 with pyyaml and no uv (WellForge projects only): the done gate cannot read
-#    frontmatter, so post-spec-guard lets any `status: done` through as "not verified".
-# Plain checks only — this must work on exactly the machine that lacks jq.
+# ── Degraded-guards notice (owner decision B-03, 2026-11-30; WF-002, 2026-12-02) ─────────
+# The guards cannot do their job when what they need is missing. They no longer fail open:
+# a guarded call asks the user (interactive) or is denied (unattended). The state is still said
+# once per session, here, and again by /wellforge:doctor. The checks live in
+# scripts/guard-preflight.sh (report mode); this hook only words what it finds:
+#  - no JSON parser (neither jq nor python3): said in EVERY repository — the secret-file and
+#    dangerous-command guards fire everywhere. jq missing but python3 present is not degraded
+#    (the guards fall back to python3), so it is not said;
+#  - no python3 with pyyaml and no uv (WellForge projects only): the done gate cannot run.
+# Never blocks and never slows the session: the preflight is builtins plus one python probe, and
+# a failure of it only means no notice.
+PREFLIGHT="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)/scripts/guard-preflight.sh"
 NOTICES=""
-if ! command -v jq >/dev/null 2>&1; then
-  NOTICES="${NOTICES}- jq is not installed, so EVERY WellForge guard is off in this session: secret files, dangerous commands and the spec lifecycle are not checked (each guard allows everything without jq). Fix: brew install jq (or your package manager), then restart the session.
-"
-fi
-if [ "$IN_PROJECT" = 1 ] && ! python3 -c "import yaml" >/dev/null 2>&1 \
-   && ! command -v uv >/dev/null 2>&1; then
-  NOTICES="${NOTICES}- No python3 with pyyaml and no uv, so the done gate is off: a feature can be marked done without its tasks, QE or eval being checked. Fix: install uv (brew install uv), or pip install pyyaml for the python3 on PATH.
-"
+if [ -f "$PREFLIGHT" ]; then
+  REPORT="$(CLAUDE_PROJECT_DIR="$PROJECT_DIR" "${BASH:-/bin/bash}" "$PREFLIGHT" 2>/dev/null)" || true
+  while IFS= read -r line; do
+    case "$line" in
+      *"FAIL  JSON parser"*)
+        NOTICES="${NOTICES}- No JSON parser (neither jq nor python3 on PATH), so the guards cannot read what they are asked to check. Guarded calls (Bash, file reads and edits, the spec lifecycle) will ask for your approval, with the reason, in an interactive session, and are denied in an unattended one (WELLFORGE_UNATTENDED=1, CI=true, permission mode dontAsk or bypassPermissions). Fix: ${line#*fix: }.
+" ;;
+      *"FAIL  pyyaml / uv"*)
+        NOTICES="${NOTICES}- No python3 with pyyaml and no uv, so the done gate is off: interactively a feature can still be marked done without its tasks, QE or eval being checked (reported as not verified); an unattended session is refused. Fix: ${line#*fix: }.
+" ;;
+      *"FAIL  "*)
+        NOTICES="${NOTICES}- ${line#*FAIL  }
+" ;;
+    esac
+  done <<EOF_REPORT
+$REPORT
+EOF_REPORT
 fi
 if [ -n "$NOTICES" ]; then
-  echo "=== WELLFORGE WARNING — guards are off ==="
+  echo "=== WELLFORGE WARNING — guards are degraded ==="
   printf '%s' "$NOTICES"
+  echo "Recovery: install the missing prerequisite, then restart the session (/wellforge:doctor shows the state)."
   echo "Tell the user this at the start of your first reply, before anything else, and do not"
-  echo "describe the session as protected by WellForge's guards while it lasts."
+  echo "describe the session as fully protected by WellForge's guards while it lasts."
   echo "==========================================="
   echo ""
 fi
@@ -34,7 +47,7 @@ fi
 # Scope: only WellForge-managed projects (has specs/ or .forge/), else no-op. Enabled at
 # user scope the plugin's hooks fire in EVERY repo, and a WellForge hook has no business
 # writing files or printing WellForge context into someone's unrelated checkout — the
-# fail-open notice above is the one exception, because the guards it is about fire there too.
+# degraded-guards notice above is the one exception, because the guards it is about fire there too.
 [ "$IN_PROJECT" = 1 ] || exit 0
 
 # Measured cost (skills/observability, "Measured cost"). Only when the developer opted in
