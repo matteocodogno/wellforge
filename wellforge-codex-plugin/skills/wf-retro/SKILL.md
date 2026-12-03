@@ -45,7 +45,7 @@ Load the **observability** skill for the schema, then:
 # run it.
 WF="$(git rev-parse --show-toplevel)/.codex/wellforge"
 wfpy() {
-  if python3 -c "import yaml" 2>/dev/null; then python3 "$@"; else uv run --quiet --with pyyaml python "$@"; fi
+  if (cd / && python3 -c "import yaml") 2>/dev/null; then python3 "$@"; else uv run --quiet --with pyyaml python "$@"; fi
 }
 wfpy "$WF/scripts/run-report.py" --feature <NNN-slug> --json     # per run: verdicts, result, drift_open
 wfpy "$WF/scripts/run-report.py" --rework                        # rework rounds per feature and per agent

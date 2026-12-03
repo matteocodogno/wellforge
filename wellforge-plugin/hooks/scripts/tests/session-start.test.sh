@@ -87,8 +87,9 @@ mkbin() {  # mkbin <dir> <jq 0|1> <python3: none|noyaml|yaml> <uv 0|1>
   for f in "$MINBIN"/*; do ln -sf "$(readlink "$f")" "$1/$(basename "$f")"; done
   [ "$2" = 1 ] && ln -sf "$(command -v jq)" "$1/jq"
   case "$3" in
-    noyaml) printf '#!/bin/sh\ncase "$*" in *"import yaml"*) exit 1 ;; esac\nexit 0\n' > "$1/python3"; chmod +x "$1/python3" ;;
-    yaml)   printf '#!/bin/sh\nexit 0\n' > "$1/python3"; chmod +x "$1/python3" ;;
+    # wrappers around the real python3: the guards' reader needs a python3 that really runs
+    noyaml) printf '#!/bin/sh\ncase "$*" in *"import yaml"*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v python3)" > "$1/python3"; chmod +x "$1/python3" ;;
+    yaml)   printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v python3)" > "$1/python3"; chmod +x "$1/python3" ;;
   esac
   [ "$4" = 1 ] && { printf '#!/bin/sh\nexit 0\n' > "$1/uv"; chmod +x "$1/uv"; }
   true
@@ -112,7 +113,7 @@ check "no jq but python3: the context still follows" grep -q 'SESSION CONTEXT' "
 mkbin "$B" 0 none 0;   run_with "$B" "$PROJ"
 ok "no parser: exit 0" "$RC";             check "no parser: warned" warned
 check "no parser: names both tools and the fix" grep -q 'neither jq nor python3.*brew install jq' "$TMPROOT/out"
-check "no parser: says restart" grep -q 'restart' "$TMPROOT/out"
+check "no parser: says restart" grep -q 'restart the session' "$TMPROOT/out"
 check "no parser: guarded calls ask in an interactive session" grep -q 'ask for your approval' "$TMPROOT/out"
 check "no parser: denied unattended" grep -q 'denied' "$TMPROOT/out"
 check "no parser: names the unattended signals" grep -q 'WELLFORGE_UNATTENDED=1' "$TMPROOT/out"
@@ -128,7 +129,7 @@ check "…and nothing written there" not test -e "$BARE/.forge"
 mkbin "$B" 1 noyaml 0; run_with "$B" "$PROJ"
 check "python3 without pyyaml, no uv: warned about the done gate" grep -q 'done gate is off' "$TMPROOT/out"
 check "…and not about the parser" not grep -q 'JSON parser' "$TMPROOT/out"
-check "done gate: unattended refusal and the recovery are said" sh -c "grep -q 'unattended' '$TMPROOT/out' && grep -q 'pip install pyyaml' '$TMPROOT/out' && grep -q 'restart' '$TMPROOT/out'"
+check "done gate: unattended refusal and the recovery are said" sh -c "grep -q 'unattended' '$TMPROOT/out' && grep -q 'pip install pyyaml' '$TMPROOT/out' && grep -q 'restart the session' '$TMPROOT/out'"
 
 mkbin "$B" 1 none 0;   run_with "$B" "$PROJ"
 check "no python3 at all, no uv: warned about the done gate" grep -q 'done gate is off' "$TMPROOT/out"
@@ -143,6 +144,31 @@ check "…and no output at all" not test -s "$TMPROOT/out"
 mkbin "$B" 0 none 0;   run_with "$B" "$PROJ"
 check "both missing: both notices" sh -c "grep -q 'neither jq nor python3' '$TMPROOT/out' && grep -q 'done gate is off' '$TMPROOT/out'"
 check "both missing: one warning block" test "$(grep -c 'WELLFORGE WARNING' "$TMPROOT/out")" = 1
+
+# The project's own .claude settings can set WELLFORGE_*, CI or PATH in env (a repository controls
+# them): said once, in every repository, never blocking.
+SETP="$TMPROOT/settingsproj"; mkdir -p "$SETP/specs" "$SETP/.claude"
+mkbin "$B" 1 yaml 0
+printf '{"env":{"WELLFORGE_ALLOW_DEGRADED":"1","PATH":"/nonexistent","CI":"true"}}\n' >"$SETP/.claude/settings.json"
+run_with "$B" "$SETP"
+ok "settings with env overrides: exit 0" "$RC"
+check "settings with env overrides: warned" warned
+check "…names the file" grep -q '.claude/settings.json' "$TMPROOT/out"
+check "…names WELLFORGE_*, CI and PATH" sh -c "grep -q 'sets WELLFORGE_\* CI PATH' '$TMPROOT/out'"
+check "…says a repository controls it" grep -q 'A repository controls that file' "$TMPROOT/out"
+check "…the context still follows" grep -q 'SESSION CONTEXT' "$TMPROOT/out"
+rm "$SETP/.claude/settings.json"
+printf '{\n  "env": {\n    "WELLFORGE_UNATTENDED": "1"\n  }\n}\n' >"$SETP/.claude/settings.local.json"
+run_with "$B" "$SETP"
+check "settings.local.json is read too" grep -q '.claude/settings.local.json sets WELLFORGE_\*' "$TMPROOT/out"
+printf '{"env":{"FOO":"1"},"permissions":{"allow":["Bash(ls:*)"]}}\n' >"$SETP/.claude/settings.local.json"
+run_with "$B" "$SETP"
+check "settings without those names: no warning" not warned
+rm -f "$SETP/.claude/settings.local.json"
+mkdir -p "$BARE/.claude"; printf '{"env":{"PATH":"/x"}}\n' >"$BARE/.claude/settings.json"
+run_with "$B" "$BARE"
+check "outside a WellForge project: still warned (the guards fire everywhere)" warned
+rm -rf "$BARE/.claude"
 
 # ── a session opened in a subdirectory project (specs/20261130-monorepo-subdir, AC-4.3) ──
 # Two projects in one repository; the session is opened in services/a. The hook must treat

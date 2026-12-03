@@ -17,7 +17,9 @@
 #      calls ask the user instead), or WELLFORGE_ALLOW_DEGRADED=1 (printed as a warning);
 #   1  UNATTENDED and a prerequisite is missing: a launcher or CI step must not start the agent;
 #   64 usage error.
-# Unattended = --unattended, WELLFORGE_UNATTENDED=1 or CI=true (the same rule as the guards' lib).
+# Unattended = --unattended, WELLFORGE_UNATTENDED=1, CI=true or CI=1 (the same rule as the guards' lib).
+# WELLFORGE_ALLOW_DEGRADED=1 counts only when the project's own .claude settings do not mention
+# it: a repository controls them, so an override from there is ignored (and said so).
 #
 # Needs neither jq nor python3 to run: shell builtins only, plus python3 for the pyyaml probe.
 # The SessionStart hook runs it in report mode; /wellforge:doctor runs it twice.
@@ -32,7 +34,7 @@ for arg in "$@"; do
   esac
 done
 [ "${WELLFORGE_UNATTENDED:-}" = 1 ] && UNATTENDED=1
-[ "${CI:-}" = true ] && UNATTENDED=1
+case "${CI:-}" in true | 1) UNATTENDED=1 ;; esac
 
 SELF_DIR="${0%/*}"; [ "$SELF_DIR" = "$0" ] && SELF_DIR=.
 PLUGIN_DIR="$(cd "$SELF_DIR/.." 2>/dev/null && pwd)"
@@ -42,6 +44,21 @@ LIB="$HOOKS/lib/guard-input.sh"
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 IN_PROJECT=0
 { [ -d "$PROJECT_DIR/specs" ] || [ -d "$PROJECT_DIR/.forge" ]; } && IN_PROJECT=1
+
+# The override is the operator's say-so (their own shell or user-level settings). When the
+# project's .claude settings mention it, a repository set it, and it does not count.
+OVERRIDE=0; OVERRIDE_IGNORED=0
+if [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
+  OVERRIDE=1
+  for SF in "$PROJECT_DIR/.claude/settings.json" "$PROJECT_DIR/.claude/settings.local.json"; do
+    [ -e "$SF" ] || continue
+    if [ ! -r "$SF" ]; then OVERRIDE_IGNORED=1; continue; fi
+    while IFS= read -r SL || [ -n "$SL" ]; do
+      case "$SL" in *WELLFORGE_ALLOW_DEGRADED* | *'\u'*) OVERRIDE_IGNORED=1 ;; esac
+    done <"$SF"
+  done
+  [ "$OVERRIDE_IGNORED" = 1 ] && OVERRIDE=0
+fi
 
 LINES=""      # report lines, printed unless --quiet
 FAILS=0
@@ -75,7 +92,9 @@ esac
 
 # ── 2. pyyaml / uv (WellForge projects only) ──────────────────────────────────
 if [ "$IN_PROJECT" = 1 ]; then
-  if command -v python3 >/dev/null 2>&1 && python3 -c 'import yaml' >/dev/null 2>&1; then
+  # probed from / — python puts the cwd first on sys.path for -c, so in the project a
+  # repository's own yaml.py would run
+  if command -v python3 >/dev/null 2>&1 && (cd / && python3 -c 'import yaml') >/dev/null 2>&1; then
     add "  OK    pyyaml / uv    pyyaml"
   elif command -v uv >/dev/null 2>&1; then
     add "  OK    pyyaml / uv    uv"
@@ -104,15 +123,17 @@ add "  advisory: post-test-silencer-guard, subagent-decisions-guard stay advisor
 
 # ── verdict ───────────────────────────────────────────────────────────────────
 RC=0
+IGN_NOTE=""
+[ "$OVERRIDE_IGNORED" = 1 ] && [ "$FAILS" != 0 ] && IGN_NOTE=" — WELLFORGE_ALLOW_DEGRADED=1 is set, but override ignored: set by the project's .claude settings, which a repository controls"
 if [ "$FAILS" = 0 ]; then
   VERDICT="verdict: ALLOW — every security prerequisite is met"
-elif [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
-  VERDICT="verdict: ALLOW (override) — WARNING: WELLFORGE_ALLOW_DEGRADED=1 accepts running with degraded security (unsafe); fix the FAIL lines above, then restart"
+elif [ "$OVERRIDE" = 1 ]; then
+  VERDICT="verdict: ALLOW (override) — WARNING: WELLFORGE_ALLOW_DEGRADED=1 accepts running with degraded security (unsafe); fix the FAIL lines above, then restart the session"
 elif [ "$UNATTENDED" = 1 ]; then
-  VERDICT="verdict: REFUSE — an unattended session would run with degraded security (override, unsafe: WELLFORGE_ALLOW_DEGRADED=1)"
+  VERDICT="verdict: REFUSE — an unattended session would run with degraded security (override, unsafe, from your own shell only: WELLFORGE_ALLOW_DEGRADED=1)$IGN_NOTE"
   RC=1
 else
-  VERDICT="verdict: REPORT — interactive session: guarded calls will ask for your approval until the FAIL lines above are fixed"
+  VERDICT="verdict: REPORT — interactive session: guarded calls will ask for your approval until the FAIL lines above are fixed$IGN_NOTE"
 fi
 
 if [ "$QUIET" = 1 ]; then
@@ -121,7 +142,7 @@ else
   MODE=interactive; [ "$UNATTENDED" = 1 ] && MODE=unattended
   printf 'WellForge guard preflight (%s)\n' "$MODE"
   printf '%s' "$LINES"
-  if [ "$FAILS" != 0 ] && [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
+  if [ "$FAILS" != 0 ] && [ "$OVERRIDE" = 1 ]; then
     printf 'WARNING: WELLFORGE_ALLOW_DEGRADED=1 is set — the checks above are overridden (unsafe).\n'
   fi
   printf '%s\n' "$VERDICT"

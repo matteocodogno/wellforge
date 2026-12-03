@@ -119,7 +119,7 @@ In a hurry? **`/wellforge:spike <idea>`** gets a working prototype in minutes.
 
 The security guards no longer fail open: with no `jq` they read the payload with `python3`,
 and with no parser at all they **ask** you per call (interactive) or **deny** (unattended:
-`WELLFORGE_UNATTENDED=1`, `CI=true`, `dontAsk`/`bypassPermissions`). Launchers run
+`WELLFORGE_UNATTENDED=1`, `CI=true`/`CI=1`, `dontAsk`/`bypassPermissions`). Launchers run
 `wellforge-plugin/scripts/guard-preflight.sh --unattended` first; `/wellforge:doctor` prints
 the verdict; the fix is to install `jq` and restart. See [SECURITY.md](SECURITY.md).
 

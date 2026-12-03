@@ -109,6 +109,20 @@ rc=0" "$OUT"
   done
 done
 
+# cwd: the payload's working directory, identical through both parsers (the Codex runner needs it)
+CWDP='{"tool_name":"Bash","cwd":"/a/ü b/proj","tool_input":{"command":"ls"}}'
+for pth in "$P_JQ" "$P_PY"; do
+  tag="$([ "$pth" = "$P_JQ" ] && echo jq || echo python)"
+  run "$pth" 'wf_parse "$P"; echo "[$(wf_get cwd)]"' P="$CWDP"
+  check_eq "get[$tag]: cwd (non-ASCII, with a space)" "[/a/ü b/proj]" "$OUT"
+  run "$pth" 'wf_parse "$P"; echo "[$(wf_get cwd)]"' P='{"tool_name":"Bash"}'
+  check_eq "get[$tag]: absent cwd is empty" "[]" "$OUT"
+  for nonstr in 123 null '["/x"]' '{"a":1}' true; do
+    run "$pth" 'wf_parse "$P"; echo "[$(wf_get cwd)]"' P="{\"cwd\":$nonstr}"
+    check_eq "get[$tag]: non-string cwd [$nonstr] is empty" "[]" "$OUT"
+  done
+done
+
 # absent field, absent tool_input, wrong type: empty and no failure of the caller's flow
 ABSENT='{"tool_name":"Bash"}'
 WRONGTYPE='{"tool_name":7,"permission_mode":null,"tool_input":{"command":["a"],"file_path":{"x":1},"path":12}}'
@@ -158,6 +172,21 @@ for pth in "$P_JQ" "$P_PY"; do
   [ -e "$SENTINEL" ] && bad "get[$tag]: payload text was executed" || ok
 done
 
+# the cached python read and the jq read agree on awkward values (escapes, tabs, controls,
+# trailing newlines, astral plane, JSON \u escapes)
+for raw in '{"tool_input":{"command":"a\\tb\\\\n c\\u0001d"}}' \
+           '{"tool_input":{"command":"line\\n\\n"}}' \
+           '{"tool_input":{"command":"\\ud83d\\ude00 \\u00e8 \\u4e16"}}' \
+           '{"tool_input":{"command":"  lead and trail  "}}' \
+           '{"tool_input":{"command":"x\\\\0101y\\\\"}}' \
+           '{"tool_input":{"file_path":"/p/a b/\\"q\\".txt","path":"/p2"},"cwd":"/c\\n"}'; do
+  for f in tool_input.command tool_input.file_path tool_input.path cwd; do
+    run "$P_JQ" 'wf_parse "$P"; printf "[%s]" "$(wf_get "$F")"' P="$raw" F="$f"; j="$OUT"
+    run "$P_PY" 'wf_parse "$P"; printf "[%s]" "$(wf_get "$F")"' P="$raw" F="$f"
+    check_eq "get parity jq/python: $f of $raw" "$j" "$OUT"
+  done
+done
+
 # ── wf_unattended: every signal, and the interactive modes that stay interactive ──
 echo "wf_unattended"
 unat() {  # unat <PATH> <payload> [VAR=value ...] -> true|false
@@ -180,6 +209,8 @@ for pth in "$P_JQ" "$P_PY"; do
   check_eq "unattended[$tag]: WELLFORGE_UNATTENDED=1" "true" "$(unat "$pth" "$(mode default)" WELLFORGE_UNATTENDED=1)"
   check_eq "unattended[$tag]: CI=true" "true" "$(unat "$pth" "$(mode default)" CI=true)"
   check_eq "unattended[$tag]: WELLFORGE_UNATTENDED=0 is not a signal" "false" "$(unat "$pth" "$(mode default)" WELLFORGE_UNATTENDED=0)"
+  check_eq "unattended[$tag]: CI=1 is a signal (stricter only)" "true" "$(unat "$pth" "$(mode default)" CI=1)"
+  check_eq "unattended[$tag]: CI=yes is not a signal" "false" "$(unat "$pth" "$(mode default)" CI=yes)"
   check_eq "unattended[$tag]: CI=false is not a signal" "false" "$(unat "$pth" "$(mode default)" CI=false)"
   check_eq "unattended[$tag]: invalid payload, no env signal" "false" "$(unat "$pth" 'garbage')"
   check_eq "unattended[$tag]: invalid payload, CI=true" "true" "$(unat "$pth" 'garbage' CI=true)"
@@ -187,6 +218,7 @@ done
 check_eq "unattended: no parser, no env signal" "false" "$(unat "$P_NONE" "$(mode dontAsk)")"
 check_eq "unattended: no parser, WELLFORGE_UNATTENDED=1" "true" "$(unat "$P_NONE" "$(mode default)" WELLFORGE_UNATTENDED=1)"
 check_eq "unattended: no parser, CI=true" "true" "$(unat "$P_NONE" "$(mode default)" CI=true)"
+check_eq "unattended: no parser, CI=1" "true" "$(unat "$P_NONE" "$(mode default)" CI=1)"
 run "$P_JQ" 'if wf_unattended; then echo true; else echo false; fi'
 check_eq "unattended: before wf_parse, no signal" "false" "$OUT"
 
@@ -212,7 +244,7 @@ print(h["permissionDecision"] + "|" + h["permissionDecisionReason"])
 assert_names_all() {  # assert_names_all <label> <text>: prerequisite, install command, restart
   check_has "$1: names the prerequisite" "$2" "$NOPARSER_MSG"
   check_has "$1: names the install command" "$2" "brew install jq"
-  check_has "$1: says restart" "$2" "restart"
+  check_has "$1: says restart" "$2" "restart the session"
 }
 
 # interactive: ask JSON, exit 0, on each PATH that has no jq, and with the other parser present
@@ -291,6 +323,48 @@ POISON='{"WELLFORGE_ALLOW_DEGRADED":"1","env":{"WELLFORGE_ALLOW_DEGRADED":"1"},"
 deg "$P_PY" "$POISON"
 check_eq "override: payload fields do not set it" "2" "$RC"
 
+# the override does not count when the project's own .claude settings mention it (a repository
+# controls them): ignored, said so, and the normal decision is made. Plain text search, no jq/python.
+IGN="override ignored: set by the project's .claude settings, which a repository controls"
+for sf in settings.json settings.local.json; do
+  proj="$TMP/proj-$sf"; mkdir -p "$proj/.claude"
+  printf '{\n  "env": {\n    "WELLFORGE_ALLOW_DEGRADED": "1"\n  }\n}\n' >"$proj/.claude/$sf"
+  deg "$P_NONE" "$VALID" WELLFORGE_ALLOW_DEGRADED=1 CLAUDE_PROJECT_DIR="$proj"
+  res="$(json_check "ign[$sf]" "$OUT")"
+  check_eq "ignored[$sf]: interactive still asks" "ask 0" "${res%%|*} $RC"
+  check_has "ignored[$sf]: reason says why" "${res#*|}" "$IGN"
+  assert_names_all "ignored[$sf]" "${res#*|}"
+  deg "$P_NONE" "$VALID" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1 CLAUDE_PROJECT_DIR="$proj"
+  check_eq "ignored[$sf]: unattended exit 2" "2" "$RC"
+  check_has "ignored[$sf]: stderr says why" "$ERR" "$IGN"
+  assert_names_all "ignored[$sf]/deny" "$ERR"
+  deg "$P_PY" "$VALID" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_HOST=codex CLAUDE_PROJECT_DIR="$proj"
+  check_eq "ignored[$sf]: codex exit 2" "2" "$RC"
+  check_has "ignored[$sf]: codex says why" "$ERR" "$IGN"
+  # a settings file that does not mention it changes nothing; the shell's override works
+  mkdir -p "$TMP/clean-$sf/.claude"; printf '{"env":{"FOO":"1"}}\n' >"$TMP/clean-$sf/.claude/$sf"
+  deg "$P_NONE" "$VALID" WELLFORGE_ALLOW_DEGRADED=1 CLAUDE_PROJECT_DIR="$TMP/clean-$sf"
+  check_eq "clean[$sf]: override honoured" "0" "$RC"
+  check_has "clean[$sf]: warns" "$ERR" "WARNING: WELLFORGE_ALLOW_DEGRADED=1"
+done
+# no project dir variable: the current directory is the project
+mkdir -p "$TMP/cwdproj/.claude"; printf '{"env":{"WELLFORGE_ALLOW_DEGRADED":"1"}}' >"$TMP/cwdproj/.claude/settings.json"
+env -i PATH="$P_NONE" HOME="$TMP" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1 "$BASH_BIN" -c "cd '$TMP/cwdproj' && source '$LIB'; wf_parse '$VALID'; wf_degraded pre-bash-guard" >"$TMP/out" 2>"$TMP/err"
+check_eq "ignored[cwd fallback]: exit 2" "2" "$?"
+check_has "ignored[cwd fallback]: says why" "$(cat "$TMP/err")" "$IGN"
+
+# a JSON \u escape can spell the name without the text search seeing it: counts as declared
+mkdir -p "$TMP/uesc/.claude"; printf '{"env":{"WELLFORGE\\u005fALLOW_DEGRADED":"1"}}' >"$TMP/uesc/.claude/settings.json"
+deg "$P_NONE" "$VALID" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1 CLAUDE_PROJECT_DIR="$TMP/uesc"
+check_eq "ignored[\\u escape]: exit 2" "2" "$RC"
+# an unreadable settings file cannot be shown clean either
+mkdir -p "$TMP/unread/.claude"; printf '{}' >"$TMP/unread/.claude/settings.json"; chmod 000 "$TMP/unread/.claude/settings.json"
+if [ ! -r "$TMP/unread/.claude/settings.json" ]; then
+  deg "$P_NONE" "$VALID" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1 CLAUDE_PROJECT_DIR="$TMP/unread"
+  check_eq "ignored[unreadable settings]: exit 2" "2" "$RC"
+fi
+chmod 600 "$TMP/unread/.claude/settings.json"
+
 # unreadable payload: derived reason, still names prerequisite fix and restart
 run "$P_PY" 'wf_parse "$P"; wf_degraded pre-file-guard' P='{"broken'
 check_eq "unreadable payload, interactive: exit 0" "0" "$RC"
@@ -299,7 +373,7 @@ check_eq "unreadable payload: ask" "ask" "${res%%|*}"
 check_has "unreadable payload: reason says so" "${res#*|}" "payload could not be read"
 check_has "unreadable payload: names the hook" "${res#*|}" "pre-file-guard"
 check_has "unreadable payload: install command" "${res#*|}" "install jq"
-check_has "unreadable payload: restart" "${res#*|}" "restart"
+check_has "unreadable payload: restart" "${res#*|}" "restart the session"
 run "$P_PY" 'wf_parse "$P"; wf_degraded pre-file-guard' P='[1]' CI=true
 check_eq "unreadable payload, unattended: exit 2" "2" "$RC"
 check_has "unreadable payload, unattended: says so" "$ERR" "payload could not be read"

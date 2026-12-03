@@ -87,7 +87,7 @@ WF=$(python3 -c "import json,os;p=json.load(open(os.path.expanduser('~/.claude/p
 # uv first because forge-state needs pyyaml to read frontmatter and the system python3
 # usually lacks it; without it every field reads as unknown.
 wfpy() {
-  if python3 -c "import yaml" 2>/dev/null; then python3 "$@"; else uv run --quiet --with pyyaml python "$@"; fi
+  if (cd / && python3 -c "import yaml") 2>/dev/null; then python3 "$@"; else uv run --quiet --with pyyaml python "$@"; fi
 }
 wfpy "$WF/scripts/forge-state.py" --json [--feature <token>]
 ```

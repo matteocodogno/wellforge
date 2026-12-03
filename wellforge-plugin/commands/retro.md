@@ -42,7 +42,7 @@ Load the **observability** skill for the schema, then:
 WF=$(python3 -c "import json,os;p=json.load(open(os.path.expanduser('~/.claude/plugins/installed_plugins.json')))['plugins'];print(next(i['installPath'] for k,v in p.items() if k.startswith('wellforge@') for i in v))" 2>/dev/null)
 [ -n "$WF" ] || WF="$(pwd)/wellforge-plugin"
 wfpy() {
-  if python3 -c "import yaml" 2>/dev/null; then python3 "$@"; else uv run --quiet --with pyyaml python "$@"; fi
+  if (cd / && python3 -c "import yaml") 2>/dev/null; then python3 "$@"; else uv run --quiet --with pyyaml python "$@"; fi
 }
 wfpy "$WF/scripts/run-report.py" --feature <NNN-slug> --json     # per run: verdicts, result, drift_open
 wfpy "$WF/scripts/run-report.py" --rework                        # rework rounds per feature and per agent

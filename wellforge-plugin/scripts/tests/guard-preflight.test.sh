@@ -12,6 +12,7 @@ SCRIPT="$(cd "$(dirname "$0")/.." && pwd)/guard-preflight.sh"
 [ -f "$SCRIPT" ] || { echo "script missing: $SCRIPT"; exit 1; }
 REAL_JQ="$(command -v jq)"; [ -n "$REAL_JQ" ] || { echo "jq required to build the clean-machine PATH"; exit 1; }
 BASH_BIN="$(command -v bash)"
+REAL_PY="$(command -v python3)"; [ -n "$REAL_PY" ] || { echo "python3 required"; exit 1; }
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 WF="$TMP/wf";   mkdir -p "$WF/specs"      # a WellForge project
@@ -33,8 +34,9 @@ mkbin() {
   done
   [ "$2" = 1 ] && ln -sf "$REAL_JQ" "$d/jq"
   case "$3" in
-    noyaml) printf '#!/bin/sh\ncase "$*" in *"import yaml"*) exit 1 ;; esac\nexit 0\n' > "$d/python3"; chmod +x "$d/python3" ;;
-    yaml)   printf '#!/bin/sh\nexit 0\n' > "$d/python3"; chmod +x "$d/python3" ;;
+    # wrappers around the real python3 (the guards' reader now needs a python that really runs)
+    noyaml) printf '#!/bin/sh\ncase "$*" in *"import yaml"*) exit 1 ;; esac\nexec "%s" "$@"\n' "$REAL_PY" > "$d/python3"; chmod +x "$d/python3" ;;
+    yaml)   printf '#!/bin/sh\nexec "%s" "$@"\n' "$REAL_PY" > "$d/python3"; chmod +x "$d/python3" ;;
   esac
   [ "$4" = 1 ] && { printf '#!/bin/sh\nexit 0\n' > "$d/uv"; chmod +x "$d/uv"; }
   true
@@ -73,7 +75,7 @@ eq "no parser, --unattended: exit 1" 1 "$RC"
 has "no parser: FAIL line" "$OUT" "FAIL  JSON parser"
 has "no parser: names both tools" "$OUT" "neither jq nor python3"
 has "no parser: install command" "$OUT" "install jq"
-has "no parser: restart" "$OUT" "restart"
+has "no parser: restart" "$OUT" "restart the session"
 has "no parser: REFUSE verdict" "$OUT" "verdict: REFUSE"
 run "$B" "$PLAIN" WELLFORGE_UNATTENDED=1 --
 eq "no parser, WELLFORGE_UNATTENDED=1: exit 1" 1 "$RC"
@@ -81,7 +83,9 @@ has "WELLFORGE_UNATTENDED=1: REFUSE" "$OUT" "verdict: REFUSE"
 run "$B" "$PLAIN" CI=true --
 eq "no parser, CI=true: exit 1" 1 "$RC"
 run "$B" "$PLAIN" CI=1 --
-eq "CI=1 is not a signal: exit 0" 0 "$RC"
+eq "CI=1 is a signal too (stricter only): exit 1" 1 "$RC"
+run "$B" "$PLAIN" CI=yes --
+eq "CI=yes is not a signal: exit 0" 0 "$RC"
 
 # 3. Interactive with the same state: report only.
 run "$B" "$PLAIN" --
@@ -106,7 +110,7 @@ run "$B" "$WF" -- --unattended
 eq "no pyyaml/uv, WellForge, unattended: exit 1" 1 "$RC"
 has "no pyyaml/uv: FAIL line" "$OUT" "FAIL  pyyaml / uv"
 has "no pyyaml/uv: fix names uv and pyyaml" "$OUT" "pip install pyyaml"
-has "no pyyaml/uv: restart" "$OUT" "restart"
+has "no pyyaml/uv: restart" "$OUT" "restart the session"
 has "no pyyaml/uv: REFUSE" "$OUT" "verdict: REFUSE"
 run "$B" "$WF" --
 eq "no pyyaml/uv, WellForge, interactive: exit 0" 0 "$RC"
@@ -172,6 +176,33 @@ chmod +x "$FAKE/hooks/scripts/pre-bash-guard.sh"; rm "$FAKE/hooks/scripts/post-t
 OUT="$(cd "$PLAIN" && env -i PATH="$B" HOME="$TMP" CLAUDE_PROJECT_DIR="$PLAIN" "$BASH_BIN" "$FAKE/scripts/guard-preflight.sh" --unattended 2>&1)"; RC=$?
 eq "advisory guard missing: still exit 0" 0 "$RC"
 lacks "advisory guard missing: no FAIL" "$OUT" "FAIL"
+
+# 9b. An override declared by the project's own .claude settings does not count (a repository
+#     controls them): the verdict stays REFUSE and says why.
+mkbin "$B" 0 none 0
+for sf in settings.json settings.local.json; do
+  P2="$TMP/ovr-$sf"; mkdir -p "$P2/specs" "$P2/.claude"
+  printf '{"env":{"WELLFORGE_ALLOW_DEGRADED":"1"}}\n' >"$P2/.claude/$sf"
+  run "$B" "$P2" WELLFORGE_ALLOW_DEGRADED=1 -- --unattended
+  eq "override from $sf: still exit 1" 1 "$RC"
+  has "override from $sf: verdict REFUSE" "$OUT" "verdict: REFUSE"
+  has "override from $sf: says why" "$OUT" "override ignored: set by the project's .claude settings, which a repository controls"
+  lacks "override from $sf: not ALLOW" "$OUT" "verdict: ALLOW"
+done
+
+# 9c. The pyyaml probe must not run python in the project directory: a repository's own yaml.py
+#     would execute (cwd is sys.path[0] for -c). A real python3, a fixture project whose yaml.py
+#     writes a sentinel.
+if [ -n "$REAL_PY" ]; then
+  PY="$TMP/yamlproj"; mkdir -p "$PY/specs"
+  printf 'import pathlib\npathlib.Path("%s/SENTINEL").write_text("ran")\n' "$TMP" >"$PY/yaml.py"
+  PB="$TMP/binpy"; rm -rf "$PB"; mkdir -p "$PB"
+  for t in bash cat sed grep awk tr head dirname basename date env sh; do ln -sf "$(command -v "$t")" "$PB/$t"; done
+  ln -sf "$REAL_PY" "$PB/python3"
+  rm -f "$TMP/SENTINEL"
+  run "$PB" "$PY" -- --unattended
+  [ ! -e "$TMP/SENTINEL" ] && ok || bad "yaml probe executed the project's yaml.py"
+fi
 
 # 10. Unknown flag: usage error, exit 64, never a silent allow of an unattended launch.
 mkbin "$B" 1 yaml 0

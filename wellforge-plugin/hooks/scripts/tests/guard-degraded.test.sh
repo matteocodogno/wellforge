@@ -74,7 +74,7 @@ check_msg() {  # check_msg <label> <text> <prerequisite word>
     *"brew install jq"* | *"apt-get install jq"* | *"reinstall the WellForge plugin"*) ok ;;
     *) bad "$1: names the install command" "none of the fixes in [$2]" ;;
   esac
-  check_has "$1: says restart" "$2" "restart"
+  check_has "$1: says restart" "$2" "restart the session"
 }
 
 ask_json_ok() {  # ask_json_ok <json> -> 0 when it is the PreToolUse ask decision
@@ -108,10 +108,10 @@ degraded_matrix() {
   if ask_json_ok "$OUT"; then ok; else bad "$h/$lab/interactive: valid ask JSON" "$OUT"; fi
   check_msg "$h/$lab/interactive" "$OUT" "$pre"
   # a look-alike signal is not an unattended signal: still asks (fail safe)
-  run_hook "$hook" "$p" "$payload" CI=1 WELLFORGE_UNATTENDED=true
-  check_eq "$h/$lab/CI=1 + UNATTENDED=true are not signals: still asks, exit 0" 0 "$RC"
+  run_hook "$hook" "$p" "$payload" CI=yes WELLFORGE_UNATTENDED=true
+  check_eq "$h/$lab/CI=yes + UNATTENDED=true are not signals: still asks, exit 0" 0 "$RC"
   # each unattended signal: exit 2 with the reason on stderr
-  for m in WELLFORGE_UNATTENDED=1 CI=true; do
+  for m in WELLFORGE_UNATTENDED=1 CI=true CI=1; do
     run_hook "$hook" "$p" "$payload" "$m"
     check_eq "$h/$lab/$m: exit 2" 2 "$RC"
     check_empty "$h/$lab/$m: nothing on stdout" "$OUT"
@@ -196,20 +196,60 @@ for h in $HOOK_NAMES; do
   check_eq "$h/nolib/interactive: exit 0" 0 "$RC"
   if ask_json_ok "$OUT"; then ok; else bad "$h/nolib/interactive: valid ask JSON" "$OUT"; fi
   check_has "$h/nolib/interactive: names the library" "$OUT" "lib/guard-input.sh"
-  check_has "$h/nolib/interactive: says restart" "$OUT" "restart"
+  check_has "$h/nolib/interactive: says restart" "$OUT" "restart the session"
   check_has "$h/nolib/interactive: names the fix" "$OUT" "reinstall the WellForge plugin"
-  for m in WELLFORGE_UNATTENDED=1 CI=true WELLFORGE_HOST=codex; do
+  for m in WELLFORGE_UNATTENDED=1 CI=true CI=1 WELLFORGE_HOST=codex; do
     run_hook "$hook" "$P_JQ" "$(payload_with "$h")" "$m"
     check_eq "$h/nolib/$m: exit 2" 2 "$RC"
     check_empty "$h/nolib/$m: nothing on stdout" "$OUT"
     check_has "$h/nolib/$m: names the library" "$ERR" "lib/guard-input.sh"
     check_has "$h/nolib/$m: names the fix" "$ERR" "reinstall the WellForge plugin"
-    check_has "$h/nolib/$m: says restart" "$ERR" "restart"
+    check_has "$h/nolib/$m: says restart" "$ERR" "restart the session"
   done
   run_hook "$hook" "$P_JQ" "$(payload_with "$h")" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1
   check_eq "$h/nolib/override: exit 0" 0 "$RC"
   check_has "$h/nolib/override: announced" "$ERR" "WARNING: WELLFORGE_ALLOW_DEGRADED=1"
-  check_has "$h/nolib/override: says restart" "$ERR" "restart"
+  check_has "$h/nolib/override: says restart" "$ERR" "restart the session"
+done
+
+# ── WELLFORGE_ALLOW_DEGRADED declared by the repository's own settings is ignored ───
+# A repository controls .claude/settings.json and .claude/settings.local.json, and their `env`
+# block reaches the hook's environment. An override (and a PATH that hides jq) arriving that way
+# would switch every guard off from inside the repo, so the override only counts when the
+# project's settings do not mention it. Detected with a plain text search: no jq, no python.
+IGN="override ignored: set by the project's .claude settings, which a repository controls"
+for h in $HOOK_NAMES; do
+  echo "$h: override declared in the project's settings"
+  for sf in settings.json settings.local.json; do
+    proj="$TMP/proj-$h-$sf"; mkdir -p "$proj/.claude"
+    printf '{"env":{"WELLFORGE_ALLOW_DEGRADED":"1","PATH":"/nonexistent"}}\n' >"$proj/.claude/$sf"
+    clean="$TMP/clean-$h-$sf"; mkdir -p "$clean/.claude"
+    printf '{"env":{"FOO":"1"}}\n' >"$clean/.claude/$sf"
+    for variant in nolib parser; do
+      if [ "$variant" = nolib ]; then
+        mkdir -p "$TMP/ign-nolib-$h"; cp "$SCRIPTS/$h.sh" "$TMP/ign-nolib-$h/$h.sh"
+        hook="$TMP/ign-nolib-$h/$h.sh"; pth="$P_JQ"; payload="$(payload_with "$h")"
+      else
+        hook="$SCRIPTS/$h.sh"; pth="$P_NONE"; payload="$(payload_with "$h")"
+      fi
+      tag="$h/$sf/$variant"
+      run_hook "$hook" "$pth" "$payload" WELLFORGE_ALLOW_DEGRADED=1 CLAUDE_PROJECT_DIR="$proj"
+      check_eq "$tag/interactive: override ignored, still asks (exit 0)" 0 "$RC"
+      if ask_json_ok "$OUT"; then ok; else bad "$tag/interactive: ask JSON, not a pass" "$OUT$ERR"; fi
+      check_has "$tag/interactive: says the override was ignored" "$OUT" "$IGN"
+      run_hook "$hook" "$pth" "$payload" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1 CLAUDE_PROJECT_DIR="$proj"
+      check_eq "$tag/unattended: override ignored, exit 2" 2 "$RC"
+      check_empty "$tag/unattended: nothing on stdout" "$OUT"
+      check_has "$tag/unattended: says the override was ignored" "$ERR" "$IGN"
+      run_hook "$hook" "$pth" "$payload" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_HOST=codex CLAUDE_PROJECT_DIR="$proj"
+      check_eq "$tag/codex: override ignored, exit 2" 2 "$RC"
+      check_has "$tag/codex: says the override was ignored" "$ERR" "$IGN"
+      # settings that do not mention it leave the operator's override working
+      run_hook "$hook" "$pth" "$payload" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1 CLAUDE_PROJECT_DIR="$clean"
+      check_eq "$tag/clean settings: override honoured, exit 0" 0 "$RC"
+      check_has "$tag/clean settings: announced" "$ERR" "WARNING: WELLFORGE_ALLOW_DEGRADED=1"
+    done
+  done
 done
 
 # ── the existing matrices, re-run through the python parser with no jq on PATH ─

@@ -259,24 +259,91 @@ def main():
         for env, mode in ((no_env, "interactive"), (no_env_un, "unattended")):
             r = fire(repo, cmd["pre-bash-guard"], bash("ls"), env=env)
             case(f"no parser, {mode}: a shell call is denied (exit 2), prerequisite named",
-                 r.returncode == 2 and "jq" in r.stderr and "restart" in r.stderr, r.stderr)
+                 r.returncode == 2 and "jq" in r.stderr and "restart the session" in r.stderr, r.stderr)
             r = fire(repo, cmd["pre-file-guard"], patch("*** Update File: src/a.ts", "@@", "+x"),
                      env=env)
             case(f"no parser, {mode}: an apply_patch is denied, not skipped; "
                  "message names jq, the install command and restart",
                  r.returncode == 2 and "jq" in r.stderr and "install" in r.stderr
-                 and "restart" in r.stderr, r.stderr)
+                 and "restart the session" in r.stderr, r.stderr)
         r = fire(repo, cmd["pre-file-guard"], patch("*** Add File: x", "+1"),
                  env=dict(no_env, WELLFORGE_ALLOW_DEGRADED="1"))
         case("no parser + WELLFORGE_ALLOW_DEGRADED=1: the operator override lets the patch "
              "through, loudly", r.returncode == 0 and "WARNING" in r.stderr, r.stderr)
-        for hook, ev in (("post-lint", "PostToolUse"), ("post-spec-guard", "PostToolUse"),
+        # post-spec-guard is a security guard: without a parser the runner hands the payload
+        # to the script and lets its own degraded() decide (advisory interactive, refusal unattended)
+        ev = "PostToolUse"
+        r = fire(repo, cmd["post-spec-guard"], dict(patch("*** Add File: a", "+1"), hook_event_name=ev),
+                 env=no_env)
+        case("no parser, interactive: post-spec-guard runs and says it is advisory (exit 0)",
+             r.returncode == 0 and "advisory" in r.stderr and "skipped" in r.stderr, r.stderr)
+        r = fire(repo, cmd["post-spec-guard"], dict(patch("*** Add File: a", "+1"), hook_event_name=ev),
+                 env=no_env_un)
+        case("no parser, unattended: post-spec-guard refuses (exit 2), prerequisite and restart named",
+             r.returncode == 2 and "post-spec-guard" in r.stderr and "restart the session" in r.stderr,
+             r.stderr)
+        for hook, ev in (("post-lint", "PostToolUse"),
                          ("post-test-silencer-guard", "PostToolUse"),
                          ("session-start", "SessionStart"), ("stop-verify", "Stop")):
             r = fire(repo, cmd[hook], dict(patch("*** Add File: a", "+1"), hook_event_name=ev),
                      env=no_env)
             case(f"no parser: {hook} keeps skipping (exit 0, says so)",
                  r.returncode == 0 and "skipped" in r.stderr, r.stderr)
+
+        # ── apply_patch paths that cannot be read are refused, never skipped (review, fix round 1)
+        unreadable = [
+            ("an empty patch", {"hook_event_name": "PreToolUse", "tool_name": "apply_patch",
+                                "tool_input": {"command": ""}}),
+            ("a non-string patch", {"hook_event_name": "PreToolUse", "tool_name": "apply_patch",
+                                    "tool_input": {"command": 123}}),
+            ("a missing patch", {"hook_event_name": "PreToolUse", "tool_name": "apply_patch",
+                                 "tool_input": {}}),
+            ("a patch with no file header", patch("@@", "+x")),
+            ("a patch with an unrecognised header",
+             patch("*** Rename File: a -> b", "+x")),
+        ]
+        parser_envs = [(ENV, "jq")] + ([(py_env, "python")] if has_python else [])
+        for env, ptag in parser_envs:
+            for label, pl in unreadable:
+                r = fire(repo, cmd["pre-file-guard"], pl, env=env)
+                case(f"[{ptag}] {label}: pre-file-guard refuses (exit 2), says the paths could not be read",
+                     r.returncode == 2 and "the apply_patch paths could not be read" in r.stderr
+                     and "restart the session" in r.stderr, r.stderr)
+            r = fire(repo, cmd["pre-file-guard"], unreadable[0][1],
+                     env=dict(env, WELLFORGE_ALLOW_DEGRADED="1"))
+            case(f"[{ptag}] an unreadable patch + the operator's override: let through, loudly",
+                 r.returncode == 0 and "WARNING" in r.stderr, r.stderr)
+            r = fire(repo, cmd["post-lint"], unreadable[0][1], env=env)
+            case(f"[{ptag}] an empty patch: the advisory post-lint still exits 0",
+                 r.returncode == 0, r.stderr)
+
+        # a per-path script result other than 0 or 2 is a crash of the guard: refusal, not a pass
+        crash = os.path.join(tmp, "crash")
+        os.makedirs(os.path.join(crash, "scripts"))
+        shutil.copyfile(os.path.join(ROOT, "adapters", "codex", "hooks", "run-hook.sh"),
+                        os.path.join(crash, "run-hook.sh"))
+        shutil.copytree(os.path.join(hooks_dir, "scripts", "lib"),
+                        os.path.join(crash, "scripts", "lib"))
+        write(crash, "scripts/pre-file-guard.sh", '#!/bin/bash\necho "boom" >&2\nexit 1\n')
+        for env, ptag in parser_envs:
+            r = subprocess.run(["/bin/bash", os.path.join(crash, "run-hook.sh"), "pre-file-guard"],
+                               input=json.dumps({"cwd": crash, **patch("*** Update File: src/a.ts", "@@", "+x")}),
+                               cwd=crash, capture_output=True, text=True, env=env)
+            case(f"[{ptag}] a guard script that crashes (exit 1) on a path refuses the patch (exit 2)",
+                 r.returncode == 2 and "boom" in r.stderr, r.stdout + r.stderr)
+
+        # the override cannot come from the repository's own settings
+        write(repo, ".claude/settings.json",
+              '{"env": {"WELLFORGE_ALLOW_DEGRADED": "1", "PATH": "/nonexistent"}}\n')
+        r = fire(repo, cmd["pre-file-guard"], patch("*** Add File: x", "+1"),
+                 env=dict(no_env, WELLFORGE_ALLOW_DEGRADED="1"))
+        case("the override declared in the project's .claude settings is ignored (exit 2, says why)",
+             r.returncode == 2 and "override ignored: set by the project's .claude settings, "
+             "which a repository controls" in r.stderr, r.stderr)
+        r = fire(repo, cmd["pre-bash-guard"], bash("ls"),
+                 env=dict(no_env, WELLFORGE_ALLOW_DEGRADED="1"))
+        case("same for pre-bash-guard through the runner", r.returncode == 2, r.stderr)
+        os.remove(os.path.join(repo, ".claude", "settings.json"))
 
         # a payload that is not JSON cannot be read: apply_patch is denied, not skipped
         r = fire(repo, cmd["pre-file-guard"], {}, raw="not json {", env=ENV)

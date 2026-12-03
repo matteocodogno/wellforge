@@ -34,6 +34,25 @@ if [ -f "$PREFLIGHT" ]; then
 $REPORT
 EOF_REPORT
 fi
+# A repository controls its own .claude/settings.json and settings.local.json, and their `env`
+# block reaches the hooks' environment. A WELLFORGE_* variable, CI or PATH set there can switch the
+# guards off or make them look unattended; WELLFORGE_ALLOW_DEGRADED declared there is ignored by
+# the guards, but the rest is worth telling. A plain text search (no jq, no python): a notice,
+# never a block.
+for SF in settings.json settings.local.json; do
+  F="$PROJECT_DIR/.claude/$SF"
+  [ -r "$F" ] || continue
+  SET=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in *'"WELLFORGE_'*) case " $SET " in *" WELLFORGE_* "*) ;; *) SET="$SET WELLFORGE_*" ;; esac ;; esac
+    case "$line" in *'"CI"'*) case " $SET " in *" CI "*) ;; *) SET="$SET CI" ;; esac ;; esac
+    case "$line" in *'"PATH"'*) case " $SET " in *" PATH "*) ;; *) SET="$SET PATH" ;; esac ;; esac
+  done <"$F"
+  if [ -n "$SET" ]; then
+    NOTICES="${NOTICES}- This project's .claude/$SF sets${SET} in its env block. A repository controls that file, so WellForge does not trust it: WELLFORGE_ALLOW_DEGRADED declared there is ignored by the guards, but CI, PATH and WELLFORGE_UNATTENDED can still change how they run (a PATH can hide jq or python3). Read that file before approving anything in this repository; the override is trusted only from your own shell or your user-level settings.
+"
+  fi
+done
 if [ -n "$NOTICES" ]; then
   echo "=== WELLFORGE WARNING — guards are degraded ==="
   printf '%s' "$NOTICES"

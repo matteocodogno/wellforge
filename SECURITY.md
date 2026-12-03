@@ -67,10 +67,11 @@ on whether a person is there to answer:
 | the same — **unattended** | **deny** (exit 2, the message on stderr): an unattended session refuses what it cannot check |
 | the same — **Codex** | **deny** in both modes: Codex has no verified "ask" contract |
 
-**Unattended** means nobody is there to answer a prompt: `WELLFORGE_UNATTENDED=1`, or `CI=true`,
-or the hook payload's `permission_mode` is `dontAsk` or `bypassPermissions`. `auto`, `default`,
-`plan` and `acceptEdits` stay interactive (a person watches them). Only those exact values
-count: `CI=1` or `CI=True` do not. The rule lives in one shared helper,
+**Unattended** means nobody is there to answer a prompt: `WELLFORGE_UNATTENDED=1`, or `CI=true`
+or `CI=1`, or the hook payload's `permission_mode` is `dontAsk` or `bypassPermissions`. `auto`,
+`default`, `plan` and `acceptEdits` stay interactive (a person watches them). Only those exact
+values count: `CI=True` or `CI=yes` do not (`CI=1` counts as a stricter reading: it only turns
+more sessions into refusals, never fewer). The rule lives in one shared helper,
 `hooks/scripts/lib/guard-input.sh`, so every guard decides it the same way. It reads the
 environment and the operator-controlled payload field, and nothing the model writes into a
 tool call can switch it, or the override below, on or off.
@@ -105,6 +106,17 @@ the call proceeds unchecked. It is loud on purpose: every guarded call it lets t
 preflight prints its own warning and exits 0. Use it only on a machine you accept running
 without these guards (a throwaway container, say), never as a way to make a red launch green.
 Only the exact value `1` counts.
+
+**The override is trusted only from your own shell or your user-level settings.** A repository
+controls `.claude/settings.json` and `.claude/settings.local.json`, and the `env` block there
+reaches the hooks' environment, together with a `PATH` that hides `jq` and `python3`. If an
+override could arrive that way, opening a repository would be enough to switch every guard off.
+So the guards ignore `WELLFORGE_ALLOW_DEGRADED` whenever the project's own settings files mention
+it (a plain text search, which needs neither jq nor python, and which treats a JSON `\u` escape
+or an unreadable file as a mention): they say `override ignored: set by the project's .claude
+settings, which a repository controls` and decide as if it were unset. The SessionStart hook also
+warns when those files set `WELLFORGE_*`, `CI` or `PATH` in `env`. Set the override in the shell
+that launches Claude Code, or in `~/.claude/settings.json`.
 
 ### MCP servers are fetched from npm and run as you
 

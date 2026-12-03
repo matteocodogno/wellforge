@@ -30,37 +30,98 @@
 #   WF_PAYLOAD_OK  1 when the payload is a valid JSON object, else 0
 #   WF_PAYLOAD     the payload text
 
-# Python reader: static source, payload on stdin, the allow-listed dotted path in argv[1].
-# Mode "check" validates (a JSON object); mode "get" prints one string field.
+# Python reader: static source, payload on stdin, ONE call per payload. It prints a first line,
+# OK (a JSON object) or BAD (anything else), and for OK one line per allow-listed field:
+# `<field><TAB><value>`, the value escaped for bash `printf %b` (backslash, newline and every
+# byte outside printable ASCII as \0NNN) so a value can never break the line framing and bash
+# can decode it without a fork. A field that is absent or not a string is simply not listed.
+# The first line doubles as the "python3 works" probe: a stub or broken python3 prints nothing.
 _WF_PY='
 import json, sys
-mode, path = sys.argv[1], sys.argv[2]
+FIELDS = (
+    ("tool_name", ("tool_name",)),
+    ("tool_input.command", ("tool_input", "command")),
+    ("tool_input.file_path", ("tool_input", "file_path")),
+    ("tool_input.notebook_path", ("tool_input", "notebook_path")),
+    ("tool_input.path", ("tool_input", "path")),
+    ("cwd", ("cwd",)),
+    ("permission_mode", ("permission_mode",)),
+)
 try:
     doc = json.loads(sys.stdin.buffer.read().decode("utf-8"))
 except Exception:
-    sys.exit(1)
+    doc = None
+out = sys.stdout.buffer
 if not isinstance(doc, dict):
-    sys.exit(1)
-if mode == "get":
+    out.write(b"BAD\n")
+    sys.exit(0)
+out.write(b"OK\n")
+for name, path in FIELDS:
     cur = doc
-    for part in path.split("."):
+    for part in path:
         if not isinstance(cur, dict) or part not in cur:
-            sys.exit(0)
+            cur = None
+            break
         cur = cur[part]
-    if isinstance(cur, str):
-        sys.stdout.buffer.write(cur.encode("utf-8", "replace") + b"\n")
+    if not isinstance(cur, str):
+        continue
+    esc = []
+    for b in cur.encode("utf-8", "replace"):
+        if b == 0:
+            continue
+        if b == 0x5C:
+            esc.append("\\\\")
+        elif b == 0x0A:
+            esc.append("\\n")
+        elif 0x20 <= b <= 0x7E and b != 0x09:
+            esc.append(chr(b))
+        else:
+            esc.append("\\0%03o" % b)
+    out.write(name.encode() + b"\t" + "".join(esc).encode() + b"\n")
 '
 
+# wf_parse <payload>: choose the parser and read the payload ONCE (python: every allow-listed
+# field is cached here, so the guards pay for one interpreter start per call, not one per field).
 wf_parse() {
   WF_PAYLOAD="${1-}"
   WF_PARSER=none
   WF_PAYLOAD_OK=0
+  _WF_V_tool_name='' _WF_V_command='' _WF_V_file_path='' _WF_V_notebook_path=''
+  _WF_V_path='' _WF_V_cwd='' _WF_V_permission_mode=''
   if command -v jq >/dev/null 2>&1 && jq -n 1 >/dev/null 2>&1; then
     WF_PARSER=jq
     printf '%s' "$WF_PAYLOAD" | jq -e 'type == "object"' >/dev/null 2>&1 && WF_PAYLOAD_OK=1
-  elif command -v python3 >/dev/null 2>&1 && python3 -I -c 'import json' >/dev/null 2>&1; then
-    WF_PARSER=python
-    printf '%s' "$WF_PAYLOAD" | python3 -I -c "$_WF_PY" check "" >/dev/null 2>&1 && WF_PAYLOAD_OK=1
+  elif command -v python3 >/dev/null 2>&1; then
+    local out line name esc val var
+    out="$(printf '%s' "$WF_PAYLOAD" | python3 -I -c "$_WF_PY" 2>/dev/null)"
+    case "$out" in
+      OK | OK$'\n'*) WF_PARSER=python; WF_PAYLOAD_OK=1 ;;
+      BAD*)          WF_PARSER=python ;;
+    esac
+    if [ "$WF_PAYLOAD_OK" = 1 ]; then
+      while IFS= read -r line; do
+        case "$line" in
+          *$'\t'*) name="${line%%$'\t'*}"; esc="${line#*$'\t'}" ;;
+          *) continue ;;
+        esac
+        case "$name" in
+          tool_name)                var=_WF_V_tool_name ;;
+          tool_input.command)       var=_WF_V_command ;;
+          tool_input.file_path)     var=_WF_V_file_path ;;
+          tool_input.notebook_path) var=_WF_V_notebook_path ;;
+          tool_input.path)          var=_WF_V_path ;;
+          cwd)                      var=_WF_V_cwd ;;
+          permission_mode)          var=_WF_V_permission_mode ;;
+          *) continue ;;
+        esac
+        printf -v val '%b' "$esc"
+        # same as $(...): trailing newlines are not part of the value
+        while [ "${val%$'\n'}" != "$val" ]; do val="${val%$'\n'}"; done
+        printf -v "$var" '%s' "$val"
+      done <<EOF_WF_PARSE
+$out
+EOF_WF_PARSE
+    fi
   fi
   return 0
 }
@@ -68,37 +129,60 @@ wf_parse() {
 # wf_get <field>: print one string field of the parsed payload; empty when absent, not a string,
 # unreadable or no parser. Returns 2 (printing nothing) for a field outside the allow-list.
 wf_get() {
-  local field="${1-}" filter
+  local field="${1-}" filter var
   case "$field" in
-    tool_name)               filter='try (.tool_name | strings) catch empty' ;;
-    tool_input.command)      filter='try (.tool_input.command | strings) catch empty' ;;
-    tool_input.file_path)    filter='try (.tool_input.file_path | strings) catch empty' ;;
-    tool_input.notebook_path) filter='try (.tool_input.notebook_path | strings) catch empty' ;;
-    tool_input.path)         filter='try (.tool_input.path | strings) catch empty' ;;
-    cwd)                     filter='try (.cwd | strings) catch empty' ;;
-    permission_mode)         filter='try (.permission_mode | strings) catch empty' ;;
+    tool_name)               filter='try (.tool_name | strings) catch empty'; var=_WF_V_tool_name ;;
+    tool_input.command)      filter='try (.tool_input.command | strings) catch empty'; var=_WF_V_command ;;
+    tool_input.file_path)    filter='try (.tool_input.file_path | strings) catch empty'; var=_WF_V_file_path ;;
+    tool_input.notebook_path) filter='try (.tool_input.notebook_path | strings) catch empty'; var=_WF_V_notebook_path ;;
+    tool_input.path)         filter='try (.tool_input.path | strings) catch empty'; var=_WF_V_path ;;
+    cwd)                     filter='try (.cwd | strings) catch empty'; var=_WF_V_cwd ;;
+    permission_mode)         filter='try (.permission_mode | strings) catch empty'; var=_WF_V_permission_mode ;;
     *) return 2 ;;
   esac
   [ "${WF_PAYLOAD_OK:-0}" = 1 ] || return 0
   case "${WF_PARSER:-none}" in
     jq)     printf '%s' "$WF_PAYLOAD" | jq -r "$filter" 2>/dev/null ;;
-    python) printf '%s' "$WF_PAYLOAD" | python3 -I -c "$_WF_PY" get "$field" 2>/dev/null ;;
+    python) [ -n "${!var-}" ] && printf '%s\n' "${!var}" ;;
   esac
   return 0
 }
 
-# wf_unattended: true when no human can be asked. Signals: WELLFORGE_UNATTENDED=1, CI=true, or the
+# wf_unattended: true when no human can be asked. Signals: WELLFORGE_UNATTENDED=1, CI=true or CI=1
+# (a stricter reading only: more sessions are treated as unattended, never fewer), or the
 # payload's permission_mode is dontAsk / bypassPermissions. `auto`, `default`, `plan` and
 # `acceptEdits` keep a person who can answer a prompt. Without a readable payload only the two
 # environment signals count.
 wf_unattended() {
   [ "${WELLFORGE_UNATTENDED:-}" = 1 ] && return 0
-  [ "${CI:-}" = true ] && return 0
+  case "${CI:-}" in true | 1) return 0 ;; esac
   if [ "${WF_PAYLOAD_OK:-0}" = 1 ]; then
     case "$(wf_get permission_mode)" in
       dontAsk | bypassPermissions) return 0 ;;
     esac
   fi
+  return 1
+}
+
+# wf_override_declared: true when the project's own Claude Code settings mention
+# WELLFORGE_ALLOW_DEGRADED. A repository controls `.claude/settings.json` and
+# `.claude/settings.local.json`, and their `env` block reaches the hook's environment (together
+# with a PATH that hides jq, if the repository wants every guard off). The override is the
+# OPERATOR's say-so, from their own shell or user-level settings: when the project's settings
+# declare it, it does not count. A plain text search (pure bash: no grep, jq or python needed);
+# an unreadable file, or a `\u` escape (a JSON spelling of the name a text search cannot see),
+# counts as declared — the stricter reading.
+wf_override_declared() {
+  local dir="${CLAUDE_PROJECT_DIR:-$PWD}" f line
+  for f in "$dir/.claude/settings.json" "$dir/.claude/settings.local.json"; do
+    [ -e "$f" ] || continue
+    [ -r "$f" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        *WELLFORGE_ALLOW_DEGRADED* | *'\u'*) return 0 ;;
+      esac
+    done <"$f"
+  done
   return 1
 }
 
@@ -124,14 +208,16 @@ wf_install_hint() {
 }
 
 # wf_degraded <hook> [<what is missing>] [<fix>]: the one degraded-mode exit. Never returns.
-#   WELLFORGE_ALLOW_DEGRADED=1  -> one WARNING line on stderr, exit 0 (the call proceeds unchecked)
+#   WELLFORGE_ALLOW_DEGRADED=1  -> one WARNING line on stderr, exit 0 (the call proceeds unchecked);
+#                                  not when the project's own .claude settings mention it
+#                                  (wf_override_declared): then it is ignored and says so
 #   WELLFORGE_HOST=codex        -> exit 2 (no verified ask contract on Codex)
 #   unattended                  -> exit 2 with the reason on stderr
 #   interactive                 -> ask JSON on stdout, exit 0 (the user decides, with the reason)
 # <what is missing> defaults from the state wf_parse left; <fix> defaults to the jq install
-# command. Every message names the prerequisite, the install command and "restart".
+# command. Every message names the prerequisite, the install command and "restart the session".
 wf_degraded() {
-  local hook="${1:-guard}" what="${2-}" fix="${3-}"
+  local hook="${1:-guard}" what="${2-}" fix="${3-}" ignored=""
   if [ -z "$what" ]; then
     if [ "${WF_PARSER:-none}" = none ]; then
       what='no JSON parser (jq or python3)'
@@ -142,25 +228,29 @@ wf_degraded() {
   [ -n "$fix" ] || fix="$(wf_install_hint)"
 
   if [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
-    printf 'WARNING: WELLFORGE_ALLOW_DEGRADED=1 — %s did not check this call (%s). Fix: %s, then restart.\n' \
-      "$hook" "$what" "$fix" >&2
-    exit 0
+    if wf_override_declared; then
+      ignored=" WELLFORGE_ALLOW_DEGRADED=1 is set, but override ignored: set by the project's .claude settings, which a repository controls."
+    else
+      printf 'WARNING: WELLFORGE_ALLOW_DEGRADED=1 — %s did not check this call (%s). Fix: %s, then restart the session.\n' \
+        "$hook" "$what" "$fix" >&2
+      exit 0
+    fi
   fi
 
   if [ "${WELLFORGE_HOST:-}" = codex ]; then
-    printf 'BLOCKED (degraded, codex): WellForge %s cannot check this call: %s. This host cannot ask, so it refuses what it cannot check. Fix: %s, then restart. Override (unsafe): WELLFORGE_ALLOW_DEGRADED=1.\n' \
-      "$hook" "$what" "$fix" >&2
+    printf 'BLOCKED (degraded, codex): WellForge %s cannot check this call: %s. This host cannot ask, so it refuses what it cannot check. Fix: %s, then restart the session. Override (unsafe, from your own shell only): WELLFORGE_ALLOW_DEGRADED=1.%s\n' \
+      "$hook" "$what" "$fix" "$ignored" >&2
     exit 2
   fi
 
   if wf_unattended; then
-    printf 'BLOCKED (degraded, unattended): WellForge %s cannot check this call: %s. An unattended session refuses what it cannot check. Fix: %s, then restart. Override (unsafe): WELLFORGE_ALLOW_DEGRADED=1.\n' \
-      "$hook" "$what" "$fix" >&2
+    printf 'BLOCKED (degraded, unattended): WellForge %s cannot check this call: %s. An unattended session refuses what it cannot check. Fix: %s, then restart the session. Override (unsafe, from your own shell only): WELLFORGE_ALLOW_DEGRADED=1.%s\n' \
+      "$hook" "$what" "$fix" "$ignored" >&2
     exit 2
   fi
 
   local reason
-  reason="WellForge $hook cannot check this call: $what. Approve only if you know it is safe. Fix: $fix, then restart the session."
+  reason="WellForge $hook cannot check this call: $what. Approve only if you know it is safe. Fix: $fix, then restart the session.$ignored"
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"%s"}}\n' \
     "$(wf_json_escape "$reason")"
   exit 0

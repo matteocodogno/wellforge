@@ -55,12 +55,26 @@ else
 fi
 if ! type wf_degraded >/dev/null 2>&1; then
   # Library missing (a broken install): same outcome, said without it. Never an allow.
+  # The override is the operator's: ignored when the project's own .claude settings name it
+  # (a repository controls them) — an inline copy of lib/guard-input.sh's check.
   wf_degraded() {
+    local ignored="" d="${CLAUDE_PROJECT_DIR:-$PWD}" f l declared=0
     if [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
-      echo "WARNING: WELLFORGE_ALLOW_DEGRADED=1 — $1 did not check this call ($2). Fix: $3, then restart." >&2
-      exit 0
+      for f in "$d/.claude/settings.json" "$d/.claude/settings.local.json"; do
+        [ -e "$f" ] || continue
+        if [ ! -r "$f" ]; then declared=1; continue; fi
+        while IFS= read -r l || [ -n "$l" ]; do
+          case "$l" in *WELLFORGE_ALLOW_DEGRADED* | *'\u'*) declared=1 ;; esac
+        done <"$f"
+      done
+      if [ "$declared" = 1 ]; then
+        ignored=" WELLFORGE_ALLOW_DEGRADED=1 is set, but override ignored: set by the project's .claude settings, which a repository controls."
+      else
+        echo "WARNING: WELLFORGE_ALLOW_DEGRADED=1 — $1 did not check this call ($2). Fix: $3, then restart the session." >&2
+        exit 0
+      fi
     fi
-    echo "BLOCKED (degraded, codex): WellForge $1 cannot check this call: $2. Fix: $3, then restart. Override (unsafe): WELLFORGE_ALLOW_DEGRADED=1." >&2
+    echo "BLOCKED (degraded, codex): WellForge $1 cannot check this call: $2. Fix: $3, then restart the session. Override (unsafe, from your own shell only): WELLFORGE_ALLOW_DEGRADED=1.$ignored" >&2
     exit 2
   }
 fi
@@ -91,12 +105,14 @@ fi
 
 # ── no parser at all (neither jq nor a working python3) ─────────────────────────────────
 # The runner cannot read the payload, so it cannot split an apply_patch into paths.
-#   pre-bash-guard  runs as it is: the script degrades by itself (exit 2 on this host).
-#   pre-file-guard  is wired to apply_patch only: unreadable paths are DENIED, never skipped.
+#   pre-bash-guard   runs as it is: the script degrades by itself (exit 2 on this host).
+#   post-spec-guard  runs as it is too: its own degraded() decides (advisory interactively,
+#                    refusal when unattended) — a security guard is never skipped here.
+#   pre-file-guard   is wired to apply_patch only: unreadable paths are DENIED, never skipped.
 #   everything else keeps skipping, loudly: they inform or lint, they do not protect.
 if [ "$WF_PARSER" = none ]; then
   case "$HOOK" in
-    pre-bash-guard) printf '%s' "$INPUT" | bash "$SCRIPT"; exit $? ;;
+    pre-bash-guard | post-spec-guard) printf '%s' "$INPUT" | bash "$SCRIPT"; exit $? ;;
     pre-file-guard)
       wf_degraded pre-file-guard \
         "no JSON parser (jq or python3), so the files an apply_patch touches cannot be read" \
@@ -139,7 +155,21 @@ fi
 # absolute against CWD before the script sees them — the scripts resolve relative paths
 # against the project ROOT, which is a different directory when Codex runs in a subfolder.
 PATCH=$(rget tool_input.command)
-[ -z "$PATCH" ] && exit 0
+
+# A guard that cannot tell WHICH files a patch touches has checked nothing. For the two hooks
+# that protect (pre-file-guard, post-spec-guard) that is a degraded call, not an allow: an empty
+# or non-string patch, or one from which no path could be extracted, is refused. The advisory
+# hooks (post-lint, post-test-silencer-guard) keep their exit 0.
+GUARD=0
+case "$HOOK" in pre-file-guard | post-spec-guard) GUARD=1 ;; esac
+unreadable_patch() {
+  wf_degraded "$HOOK" "the apply_patch paths could not be read" \
+    "send the patch with *** Add/Update/Delete File headers, or install jq ($(wf_install_hint 2>/dev/null || echo 'brew install jq'))"
+}
+if [ -z "$PATCH" ]; then
+  [ "$GUARD" = 1 ] && unreadable_patch
+  exit 0
+fi
 
 # One per-path payload: the original payload (permission_mode, session fields) with the tool
 # replaced by Write/Edit and tool_input reduced to the absolute path. jq when there is jq,
@@ -160,8 +190,10 @@ print(json.dumps(d))' "$1" "$2"
 
 RC=0
 ERRS=""
+NPATHS=0
 while IFS=$'\t' read -r kind path; do
   [ -z "$path" ] && continue
+  NPATHS=$((NPATHS + 1))
   case "$path" in /*) abs="$path" ;; *) abs="$CWD/$path" ;; esac
   case "$kind" in Add) as="Write" ;; *) as="Edit" ;; esac
   payload=$(mkpayload "$as" "$abs") ||
@@ -172,6 +204,11 @@ while IFS=$'\t' read -r kind path; do
   if [ "$rc" -eq 2 ]; then
     RC=2
     ERRS="${ERRS}${err}"$'\n'
+  elif [ "$rc" -ne 0 ] && [ "$GUARD" = 1 ]; then
+    # Neither "allowed" (0) nor "refused" (2): the guard itself crashed on this path. A guard that
+    # did not run did not check; refuse rather than read a crash as a pass.
+    RC=2
+    ERRS="${ERRS}wellforge: $HOOK crashed (exit $rc) while checking $abs — refused, not passed. ${err}"$'\n'
   elif [ -n "$err" ]; then
     # Advisory output (post-lint's "eslint issues …") is not a refusal; pass it through.
     printf '%s\n' "$err" >&2
@@ -182,6 +219,9 @@ done < <(printf '%s\n' "$PATCH" | awk '
   /^\*\*\* (Add|Update|Delete) File: / { k = $2; sub(/^\*\*\* [A-Za-z]+ File: /, ""); print k "\t" $0; next }
   /^\*\*\* Move to: /                  { sub(/^\*\*\* Move to: /, "");                 print "Move\t" $0 }')
 
+if [ "$NPATHS" -eq 0 ] && [ "$GUARD" = 1 ]; then
+  unreadable_patch
+fi
 if [ "$RC" -eq 2 ]; then
   printf '%s' "$ERRS" >&2
   exit 2

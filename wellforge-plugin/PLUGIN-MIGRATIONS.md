@@ -45,7 +45,7 @@ and the `status: done` gate let a call through silently when they could not read
   command and "restart the session". **What to do: install `jq` (`brew install jq`) and restart
   the session.** The same split applies to the done gate without pyyaml/uv (`brew install uv` or
   `pip install pyyaml`): advisory interactively, a refused write when unattended.
-- **Unattended** means `WELLFORGE_UNATTENDED=1`, `CI=true`, or a hook payload whose
+- **Unattended** means `WELLFORGE_UNATTENDED=1`, `CI=true` (or `CI=1`), or a hook payload whose
   `permission_mode` is `dontAsk` or `bypassPermissions`. `auto` stays interactive. If you run
   Claude Code in CI or as a scheduled agent, make sure the runner has `jq` (or `python3`) and, in
   a WellForge project, pyyaml or `uv` (`/wellforge:doctor`, or the preflight, tells you).

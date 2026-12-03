@@ -73,7 +73,7 @@ healthy. `<plugin>` is the root from Step 1. If `<plugin>/scripts/guard-prefligh
 (an adapter install ships only the deterministic layer, not the hooks), say "preflight unavailable here" — never report a verdict you did not run.
 
 What *unattended* means, so the report can say whether the current session counts:
-`WELLFORGE_UNATTENDED=1`, `CI=true`, or a hook payload with `permission_mode` `dontAsk` or
+`WELLFORGE_UNATTENDED=1`, `CI=true` (or `CI=1`), or a hook payload with `permission_mode` `dontAsk` or
 `bypassPermissions` (`auto` stays interactive). **Recovery is the same for every FAIL: install
 the missing prerequisite, then restart the session.** The only way around a refusal is the
 operator's `WELLFORGE_ALLOW_DEGRADED=1` — unsafe, and printed on every call it lets through; the
@@ -128,7 +128,7 @@ WF=$(python3 -c "import json,os;p=json.load(open(os.path.expanduser('~/.claude/p
 # uv first because forge-state needs pyyaml to read frontmatter and the system python3
 # usually lacks it; without it every field reads as unknown.
 wfpy() {
-  if python3 -c "import yaml" 2>/dev/null; then python3 "$@"; else uv run --quiet --with pyyaml python "$@"; fi
+  if (cd / && python3 -c "import yaml") 2>/dev/null; then python3 "$@"; else uv run --quiet --with pyyaml python "$@"; fi
 }
 wfpy "$WF/scripts/forge-state.py" --explain-gate >/dev/null \
   && echo "OK — forge-state runs ($WF)" \

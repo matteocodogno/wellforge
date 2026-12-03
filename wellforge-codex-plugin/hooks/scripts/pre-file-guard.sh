@@ -40,15 +40,31 @@ else
   # operator's env signals (no payload can be read here) and a static message — no jq, no python.
   WHAT="its shared payload reader (lib/guard-input.sh) is missing"
   FIX="reinstall the WellForge plugin"
+  IGNORED=""
   if [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
-    echo "WARNING: WELLFORGE_ALLOW_DEGRADED=1 — pre-file-guard did not check this call ($WHAT). Fix: $FIX, then restart." >&2
-    exit 0
+    # The override is the operator's: not honoured when the project's own settings declare it
+    # (a repository controls them). Plain text search, as in lib/guard-input.sh.
+    DECLARED=0
+    for SF in "${CLAUDE_PROJECT_DIR:-$PWD}/.claude/settings.json" "${CLAUDE_PROJECT_DIR:-$PWD}/.claude/settings.local.json"; do
+      [ -e "$SF" ] || continue
+      if [ ! -r "$SF" ]; then DECLARED=1; continue; fi
+      while IFS= read -r SL || [ -n "$SL" ]; do
+        case "$SL" in *WELLFORGE_ALLOW_DEGRADED* | *'\u'*) DECLARED=1 ;; esac
+      done <"$SF"
+    done
+    if [ "$DECLARED" = 1 ]; then
+      IGNORED=" WELLFORGE_ALLOW_DEGRADED=1 is set, but override ignored: set by the project's .claude settings, which a repository controls."
+    else
+      echo "WARNING: WELLFORGE_ALLOW_DEGRADED=1 — pre-file-guard did not check this call ($WHAT). Fix: $FIX, then restart the session." >&2
+      exit 0
+    fi
   fi
-  if [ "${WELLFORGE_HOST:-}" = codex ] || [ "${WELLFORGE_UNATTENDED:-}" = 1 ] || [ "${CI:-}" = true ]; then
-    echo "BLOCKED (degraded): WellForge pre-file-guard cannot check this call: $WHAT. It refuses what it cannot check. Fix: $FIX, then restart. Override (unsafe): WELLFORGE_ALLOW_DEGRADED=1." >&2
+  case "${CI:-}" in true | 1) CI_SIGNAL=1 ;; *) CI_SIGNAL=0 ;; esac
+  if [ "${WELLFORGE_HOST:-}" = codex ] || [ "${WELLFORGE_UNATTENDED:-}" = 1 ] || [ "$CI_SIGNAL" = 1 ]; then
+    echo "BLOCKED (degraded): WellForge pre-file-guard cannot check this call: $WHAT. It refuses what it cannot check. Fix: $FIX, then restart the session. Override (unsafe, from your own shell only): WELLFORGE_ALLOW_DEGRADED=1.$IGNORED" >&2
     exit 2
   fi
-  echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"WellForge pre-file-guard cannot check this call: '"$WHAT"'. Approve only if you know it is safe. Fix: '"$FIX"', then restart the session."}}'
+  echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"WellForge pre-file-guard cannot check this call: '"$WHAT"'. Approve only if you know it is safe. Fix: '"$FIX"', then restart the session.'"$IGNORED"'"}}'
   exit 0
 fi
 TOOL=$(wf_get tool_name)

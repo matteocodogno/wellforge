@@ -34,24 +34,42 @@ if [ -r "$LIB" ]; then
   wf_parse "$INPUT"
 else  # cannot load the shared reader: only the operator's env signals decide
   WF_PARSER=none; WF_PAYLOAD_OK=0
-  wf_unattended() { [ "${WELLFORGE_UNATTENDED:-}" = 1 ] || [ "${CI:-}" = true ]; }
+  wf_unattended() { [ "${WELLFORGE_UNATTENDED:-}" = 1 ] || [ "${CI:-}" = true ] || [ "${CI:-}" = 1 ]; }
   wf_get() { return 0; }
+  # inline copy of lib/guard-input.sh's wf_override_declared: the override is the operator's, and
+  # does not count when the project's own .claude settings (which a repository controls) name it
+  wf_override_declared() {
+    local d="${CLAUDE_PROJECT_DIR:-$PWD}" f l
+    for f in "$d/.claude/settings.json" "$d/.claude/settings.local.json"; do
+      [ -e "$f" ] || continue
+      [ -r "$f" ] || return 0
+      while IFS= read -r l || [ -n "$l" ]; do
+        case "$l" in *WELLFORGE_ALLOW_DEGRADED* | *'\u'*) return 0 ;; esac
+      done <"$f"
+    done
+    return 1
+  }
 fi
 
 # degraded <what is missing> <fix> <advisory text>
 degraded() {
+  local ignored=""
   if [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
-    echo "WARNING: WELLFORGE_ALLOW_DEGRADED=1 — post-spec-guard did not verify this edit ($1). Fix: $2, then restart." >&2
-    exit 0
+    if wf_override_declared; then
+      ignored=" WELLFORGE_ALLOW_DEGRADED=1 is set, but override ignored: set by the project's .claude settings, which a repository controls."
+    else
+      echo "WARNING: WELLFORGE_ALLOW_DEGRADED=1 — post-spec-guard did not verify this edit ($1). Fix: $2, then restart the session." >&2
+      exit 0
+    fi
   fi
   if wf_unattended; then
     echo "BLOCKED by post-spec-guard (degraded, unattended): cannot verify this lifecycle edit: $1." >&2
     echo "  An unattended session refuses what it cannot check. The edit is already written —" >&2
     echo "  PostToolUse runs after the tool — so REVERT it, or fix the prerequisite and redo it." >&2
-    echo "  Fix: $2, then restart the session. Override (unsafe): WELLFORGE_ALLOW_DEGRADED=1." >&2
+    echo "  Fix: $2, then restart the session. Override (unsafe, from your own shell only): WELLFORGE_ALLOW_DEGRADED=1.$ignored" >&2
     exit 2
   fi
-  echo "post-spec-guard: $3" >&2
+  echo "post-spec-guard: $3${ignored:+ —$ignored}" >&2
   exit 0
 }
 
@@ -261,7 +279,9 @@ if [ "$NEW_STATUS" = "done" ] && [ "$OLD_STATUS" != "done" ]; then
   # a guard that falls open on most machines is not a guard — so fall back to uv, which the
   # plugin already requires for the copier flow and which caches the env after the first run.
   RUNNER=""
-  if python3 -c "import yaml" >/dev/null 2>&1; then
+  # Probed from a neutral directory: python puts the cwd first on sys.path for -c, so inside the
+  # project a repository's own yaml.py would run (user-site packages still count from /).
+  if (cd / && python3 -c "import yaml") >/dev/null 2>&1; then
     RUNNER="python3"
   elif command -v uv >/dev/null 2>&1; then
     RUNNER="uv run --quiet --with pyyaml python"

@@ -396,7 +396,7 @@ dsay() {  # dsay <desc> <pattern>... : the last drun's output names every patter
 # unattended + no pyyaml + no uv + an edit setting status: done → exit 2, naming the prerequisite and the recovery
 new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
 drun 2 "unattended (WELLFORGE_UNATTENDED=1), no pyyaml/uv, status: done → refused" "$P_NOYAML" - WELLFORGE_UNATTENDED=1
-dsay "no-pyyaml refusal" pyyaml uv restart "pip install\|install" "done gate"
+dsay "no-pyyaml refusal" pyyaml uv "restart the session" "pip install\|install" "done gate"
 drun 2 "unattended via CI=true, no pyyaml/uv, status: done → refused" "$P_NOYAML" - CI=true
 drun 2 "unattended via permission_mode=bypassPermissions in the payload → refused" "$P_NOYAML" \
   "$(printf '{"permission_mode":"bypassPermissions","tool_input":{"file_path":"%s"}}' "$REPO/specs/001-x/spec.md")"
@@ -409,7 +409,7 @@ drun 0 "permission_mode=default in the payload stays interactive → advisory" "
   "$(printf '{"permission_mode":"default","tool_input":{"file_path":"%s"}}' "$REPO/specs/001-x/spec.md")"
 # the operator's explicit override lets it through, loudly
 drun 0 "unattended + WELLFORGE_ALLOW_DEGRADED=1 → warning, exit 0" "$P_NOYAML" - WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
-dsay "override warning" WARNING WELLFORGE_ALLOW_DEGRADED
+dsay "override warning" WARNING WELLFORGE_ALLOW_DEGRADED "restart the session"
 # recovery: with pyyaml available the same unattended edit is judged by the real gate
 drun 0 "recovery: unattended, pyyaml present, gate met → allowed" "$P_FULL" - WELLFORGE_UNATTENDED=1
 new_project; spec in-progress; tasks 1 3; commit_all; spec "done"
@@ -424,14 +424,14 @@ cp "$HOOK" "$DG_PLUG/hooks/scripts/post-spec-guard.sh"; cp "$(dirname "$HOOK")/l
 new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
 REAL_HOOK="$HOOK"; HOOK="$DG_PLUG/hooks/scripts/post-spec-guard.sh"
 drun 2 "unattended, forge-state.py missing, status: done → refused" "$P_FULL" - WELLFORGE_UNATTENDED=1
-dsay "forge-state refusal" forge-state restart
+dsay "forge-state refusal" forge-state "restart the session"
 drun 0 "interactive, forge-state.py missing → advisory exit 0 (as before)" "$P_FULL" -
 HOOK="$REAL_HOOK"
 
 # no parser at all: jq and python3 both gone
 new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
 drun 2 "unattended + no parser → refused" "$P_NOPARSER" - WELLFORGE_UNATTENDED=1
-dsay "no-parser refusal" "jq" "python3" restart
+dsay "no-parser refusal" "jq" "python3" "restart the session"
 drun 0 "interactive + no parser → advisory exit 0 (as before)" "$P_NOPARSER" -
 dsay "no-parser advisory" advisory
 drun 0 "unattended + no parser + override → warning, exit 0" "$P_NOPARSER" - WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
@@ -442,10 +442,45 @@ new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
 drun 0 "no jq: python fallback reads the payload, a met gate is allowed (interactive)" "$(dg_path pyonly3 python3)" -
 # an unreadable payload (not JSON / not an object)
 drun 2 "unattended + payload that is not JSON → refused" "$P_FULL" 'not json {' WELLFORGE_UNATTENDED=1
-dsay "bad-payload refusal" "payload" restart
+dsay "bad-payload refusal" "payload" "restart the session"
 drun 2 "unattended + payload that is not an object → refused" "$P_FULL" '[1,2]' WELLFORGE_UNATTENDED=1
 drun 0 "interactive + payload that is not JSON → advisory exit 0" "$P_FULL" 'not json {'
 drun 0 "unattended + unreadable payload + override → warning, exit 0" "$P_FULL" 'not json {' WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
+# the override does not count when the project's own .claude settings (a repository controls
+# them) name it: ignored, said so, and the unattended refusal stands
+for sf in settings.json settings.local.json; do
+  new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
+  mkdir -p "$REPO/.claude"; printf '{"env":{"WELLFORGE_ALLOW_DEGRADED":"1"}}\n' >"$REPO/.claude/$sf"
+  drun 2 "override declared in $sf: unattended no-pyyaml refusal stands" "$P_NOYAML" - WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
+  dsay "ignored override ($sf)" "override ignored: set by the project's .claude settings, which a repository controls" "restart the session"
+  drun 0 "override declared in $sf, interactive: advisory, says it was ignored" "$P_NOYAML" - WELLFORGE_ALLOW_DEGRADED=1
+  dsay "ignored override, interactive ($sf)" "override ignored"
+  rm -rf "$REPO/.claude"
+  mkdir -p "$REPO/.claude"; printf '{"env":{"OTHER":"1"}}\n' >"$REPO/.claude/$sf"
+  drun 0 "settings that do not mention it: the shell's override still works" "$P_NOYAML" - WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
+done
+# the same through the library-missing path (an inline copy of the check)
+DG_PLUG2="$DG_TMP/plugin2"; mkdir -p "$DG_PLUG2/hooks/scripts"
+cp "$HOOK" "$DG_PLUG2/hooks/scripts/post-spec-guard.sh"
+new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
+mkdir -p "$REPO/.claude"; printf '{"env":{"WELLFORGE_ALLOW_DEGRADED":"1"}}\n' >"$REPO/.claude/settings.json"
+REAL_HOOK="$HOOK"; HOOK="$DG_PLUG2/hooks/scripts/post-spec-guard.sh"
+drun 2 "library missing + override declared in the project's settings: refused" "$P_FULL" - WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
+dsay "no-lib ignored override" "override ignored" "restart the session"
+drun 2 "library missing, CI=1 is an unattended signal: refused" "$P_FULL" - CI=1
+HOOK="$REAL_HOOK"
+# CI=1 is an unattended signal
+new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
+drun 2 "CI=1 counts as unattended: no-pyyaml refusal" "$P_NOYAML" - CI=1
+
+# the pyyaml probe runs from a neutral directory: a repository's own yaml.py must not execute
+new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
+rm -f "$DG_TMP/SENTINEL"
+printf 'import pathlib\npathlib.Path("%s/SENTINEL").write_text("ran")\n' "$DG_TMP" >"$REPO/yaml.py"
+( cd "$REPO" && printf '{"tool_input":{"file_path":"%s"}}' "$REPO/specs/001-x/spec.md" \
+    | env -i PATH="$P_FULL" HOME="$DG_TMP" CLAUDE_PROJECT_DIR="$REPO" WELLFORGE_UNATTENDED=1 /bin/bash "$HOOK" >/dev/null 2>&1 )
+if [ -e "$DG_TMP/SENTINEL" ]; then FAIL=$((FAIL+1)); echo "  FAIL: the pyyaml probe executed the project's yaml.py"; else PASS=$((PASS+1)); fi
+
 # not a WellForge project: nothing to guard, so an unreadable payload is not a refusal
 DG_NOWF=$(mktemp -d); OLD_REPO="$REPO"; REPO="$DG_NOWF"
 drun 0 "unattended + no parser outside a WellForge project → nothing to guard" "$P_NOPARSER" 'x' WELLFORGE_UNATTENDED=1
