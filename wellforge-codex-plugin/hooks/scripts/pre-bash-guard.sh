@@ -47,9 +47,10 @@ fi
 COMMAND=$(wf_get tool_input.command)
 if [ -z "$COMMAND" ]; then
   # A Bash call without its `command` (absent, empty or not a string) has nothing this guard can
-  # check: that is a call it could not read, not a call with nothing to check. Any other tool is
-  # not this guard's to cover.
-  [ "$(wf_get tool_name)" = Bash ] && wf_degraded pre-bash-guard
+  # check: that is a call it could not read, not a call with nothing to check. So is a payload
+  # naming no tool at all: this hook only fires for Bash. A tool named and not Bash is not this
+  # guard's to cover.
+  case "$(wf_get tool_name)" in Bash | "") wf_degraded pre-bash-guard ;; esac
   exit 0
 fi
 # Block deleting /, /*, ~, ~/, ~/*, bare * — NOT legitimate paths like /tmp/foo

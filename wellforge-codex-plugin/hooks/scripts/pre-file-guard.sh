@@ -74,6 +74,8 @@ TOOL=$(wf_get tool_name)
 # cannot read, which degrades (ask / exit 2) rather than allows. Grep's `path` is optional, and a
 # tool not listed here is not covered.
 case "$TOOL" in
+  # No tool named: the guard cannot tell which field this call must carry, so it could not read it.
+  "") wf_degraded pre-file-guard ;;
   Read | Write | Edit | MultiEdit) [ -n "$(wf_get tool_input.file_path)" ] || wf_degraded pre-file-guard ;;
   NotebookEdit) [ -n "$(wf_get tool_input.notebook_path)" ] || wf_degraded pre-file-guard ;;
 esac

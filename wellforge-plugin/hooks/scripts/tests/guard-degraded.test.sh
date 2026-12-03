@@ -100,6 +100,8 @@ payload_without() { case "$1" in
 # MultiEdit -> file_path; NotebookEdit -> notebook_path): absent, empty, or not a string. One per line.
 missing_payloads() { case "$1" in
   pre-bash-guard) cat <<'EOF_P'
+{}
+{"tool_input":{}}
 {"tool_name":"Bash","tool_input":{}}
 {"tool_name":"Bash"}
 {"tool_name":"Bash","tool_input":"ls"}
@@ -112,6 +114,10 @@ EOF_P
   ;;
   pre-file-guard)
     local t
+    # no tool named: the guard cannot tell which field the call must carry
+    printf '{}\n'
+    printf '{"tool_input":{}}\n'
+    printf '{"tool_input":{"file_path":""}}\n'
     for t in Read Write Edit MultiEdit; do
       printf '{"tool_name":"%s","tool_input":{}}\n' "$t"
       printf '{"tool_name":"%s"}\n' "$t"
@@ -137,7 +143,6 @@ uncovered_payloads() { case "$1" in
 {"tool_name":"Write","tool_input":{"file_path":"src/a.ts"}}
 {"tool_name":"Grep","tool_input":{}}
 {"tool_name":"WebFetch","tool_input":{}}
-{"tool_input":{}}
 EOF_P
   ;;
   pre-file-guard) cat <<'EOF_P'
@@ -146,7 +151,6 @@ EOF_P
 {"tool_name":"Grep","tool_input":{"path":""}}
 {"tool_name":"Bash","tool_input":{}}
 {"tool_name":"WebFetch","tool_input":{}}
-{"tool_input":{}}
 EOF_P
   ;; esac; }
 # a call the NORMAL rules refuse (for the recovery cases)
@@ -202,8 +206,9 @@ for h in $HOOK_NAMES; do
   done
 
   echo "$h: valid payload that needs no field is not degraded"
-  # Only a COVERED tool's required field is a must (T9). An object with no tool, a tool this guard
-  # does not cover, and Grep without its optional `path` carry nothing the guard must check.
+  # Only a COVERED tool's required field is a must (T9). A tool this guard does not cover, and
+  # Grep without its optional `path`, carry nothing the guard must check. (No tool at all is a
+  # payload the guard could not read: see missing_payloads.)
   for pth in "$P_JQ" "$P_PY"; do
     tag="$([ "$pth" = "$P_JQ" ] && echo jq || echo python)"
     while IFS= read -r uncovered; do
@@ -215,12 +220,11 @@ for h in $HOOK_NAMES; do
     done <<EOF_UNCOVERED
 $(uncovered_payloads "$h")
 EOF_UNCOVERED
-    # an empty object is a valid payload too
-    run_hook "$SCRIPTS/$h.sh" "$pth" '{}'
-    check_eq "$h/$tag/{}: exit 0, no output" "0|" "$RC|$OUT$ERR"
-    # permission_mode is read from the payload; it never turns a readable payload into a degraded call
+    # A payload naming no tool, sent to a hook that only fires for the tools it covers, is a
+    # call the guard could not read, not one with nothing to check (ADR 20261202): it degrades,
+    # and permission_mode read from that same payload makes the session unattended → exit 2.
     run_hook "$SCRIPTS/$h.sh" "$pth" '{"permission_mode":"dontAsk","tool_input":{}}'
-    check_eq "$h/$tag/dontAsk + no tool: exit 0, no output" "0|" "$RC|$OUT$ERR"
+    check_eq "$h/$tag/dontAsk + no tool: degraded, exit 2" 2 "$RC"
   done
 
   echo "$h: a covered tool whose required field is missing, empty or not a string degrades"
