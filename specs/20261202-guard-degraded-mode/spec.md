@@ -48,19 +48,25 @@ destructive command or a secret-file read through.
 - AC-1.2: Given an interactive session with `jq` present and a payload that is not valid JSON
   (or lacks the field the guard reads, for a tool the guard covers), then the guard returns
   **ask** with a reason saying the payload could not be read; it never treats an unreadable
-  payload as "nothing to check".
+  payload as "nothing to check". *(Clarified 2026-12-03, after the eval:* the field each covered
+  tool must carry is `command` for Bash, `file_path` for Read, Write, Edit and MultiEdit, and
+  `notebook_path` for NotebookEdit; absent, empty or not a string is "lacks". Grep's `path` is
+  optional by Grep's own contract, so a Grep call without one has nothing to check (exit 0).
+  Unattended, the same case is denied (AC-2.2).)
 - AC-1.3: Given `jq` missing, the guards still parse the payload with `python3` when it is
   available and apply their normal rules (a recursive delete of `~/` is still blocked with exit
   2, a read of `.env` still blocked). "Ask" is the answer only when no parser can read it.
 - AC-1.4: The session-start warning (B-03) stays, and now also says that guarded actions will ask
-  for approval, and how to recover.
+  for approval, and how to recover. *(Decided 2026-12-03: with `jq` missing but `python3` present
+  the guards are not degraded, so the notice stays as a shorter `WELLFORGE NOTICE`, in every
+  repository, with the fix and "restart the session".)*
 
 ### US-2: Unattended runs refuse degraded security
 As an operator launching WellForge unattended, I want a run whose guards cannot check to refuse
 protected actions and say why, so that no unattended session ever runs with its guards off.
 
 **Acceptance criteria:**
-- AC-2.1: A session is **unattended** when `WELLFORGE_UNATTENDED=1`, or `CI=true`, or the hook
+- AC-2.1: A session is **unattended** when `WELLFORGE_UNATTENDED=1`, or `CI=true` (or `CI=1`), or the hook
   payload's `permission_mode` is one that does not ask a human (`bypassPermissions`, `dontAsk`).
   The rule lives in one helper the guards share and is documented.
 - AC-2.2: Given an unattended session and a guard that cannot read its input (no `jq` and no
@@ -76,6 +82,10 @@ protected actions and say why, so that no unattended session ever runs with its 
   the agent starts. In an interactive session it only reports.
 - AC-2.5: In an unattended session with everything present, behaviour is unchanged: the same
   commands are blocked and allowed as today (the existing test matrices pass unchanged).
+- AC-2.6 *(added 2026-12-03, from the security review)*: A base tool a guard's rules run
+  (`grep`, `sed`, `awk`, `basename`, `dirname`, `cat`, `git`, per guard) that is missing from PATH
+  degrades the guard exactly as a missing parser does (ask interactively, deny unattended); it
+  never turns every rule false and allows. The preflight reports a missing base tool as FAIL.
 
 ### US-3: A documented recovery path
 As a developer whose guards are degraded, I want one place that tells me what is missing and how
@@ -89,7 +99,14 @@ to get back to normal, so that degraded mode is a state I leave, not one I live 
   FAILs: whether an unattended launch on this machine would be refused, and why.
 - AC-3.3: An explicit, logged override exists for an operator who accepts the risk:
   `WELLFORGE_ALLOW_DEGRADED=1` turns an unattended deny back into today's behaviour, prints that
-  it did so on every guarded call, and is documented in SECURITY.md as unsafe.
+  it did so on every guarded call, and is documented in SECURITY.md as unsafe. *(Amended
+  2026-12-03, from the security review:* the override is trusted only from the operator's own
+  shell or user-level settings; declared in the project's `.claude/settings.json` or
+  `settings.local.json`, which a repository controls, it is ignored and the message says so.)
+- AC-3.5 *(added 2026-12-03, from the security review)*: session-start warns when the project's
+  `.claude` settings set, in their env block, a variable that changes how the guards run
+  (`WELLFORGE_*`, `CI`, `PATH`, `BASH_ENV`, `ENV`, `LD_PRELOAD`, `DYLD_*`, `PYTHON*`,
+  `CLAUDE_PROJECT_DIR`, `HOME`). A notice, never a block.
 - AC-3.4: SECURITY.md, FEATURES.md and the doctor command describe fail-closed unattended,
   ask-interactive, the detection rule, the recovery steps and the override; PLUGIN-MIGRATIONS
   records the behaviour change.
@@ -123,9 +140,9 @@ quietly go back to failing open.
 
 ## Open questions
 
-- [ ] Is `permission_mode` in the PreToolUse payload a reliable unattended signal, and which
-  values mean "no human will be asked"? To verify against the Claude Code hook reference in the
-  plan; if it is not reliable, AC-2.1 keeps only the two environment signals. — owner: architect
+- [x] `permission_mode` is documented in the PreToolUse payload (`default`, `plan`,
+  `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`); `dontAsk` and `bypassPermissions` mean
+  no human is asked, `auto` keeps one. Answered in the plan, 2026-12-02.
 - [x] Interactive `jq`-less behaviour changes from "allow, warned at start" to "ask per call".
   Accepted as the default by the user, 2026-12-02.
 - [x] The decisions/silencer guards (quality, not security) stay advisory without `jq`, unattended

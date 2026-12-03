@@ -69,8 +69,13 @@ approved: 2026-12-02
 2. **`pre-bash-guard.sh` and `pre-file-guard.sh`** source the library instead of calling `jq`
    directly:
    - parser available, payload valid, field present → the existing rules, unchanged;
-   - parser available, payload valid, field absent → today's "nothing to check" (exit 0),
-     because a tool call without a command or path is not a protected action;
+   - parser available, payload valid, the tool's required field absent, empty or not a string
+     (`command` for Bash; `file_path` for Read, Write, Edit, MultiEdit; `notebook_path` for
+     NotebookEdit) → `wf_degraded` with "the hook payload could not be read", because "could not
+     look" must not fold into "nothing here" (ADR 20261202). Grep's `path` is optional, so a Grep
+     call without one, and a tool the guard does not cover, stay exit 0. *(Amended 2026-12-03:
+     this line said "field absent → exit 0", which contradicted AC-1.2 and the plan's own test
+     row; the eval caught it.)*
    - no parser, or payload invalid → `wf_degraded`.
    The `jq` filter-scrubbing logic (`pre-bash-guard.sh:45-61`) operates on the command text and
    is unaffected.

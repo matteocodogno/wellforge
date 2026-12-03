@@ -1,7 +1,7 @@
 # 20261202 — Guards Ask or Deny When They Cannot Read Their Input
 
 **Date:** 2026-12-02  
-**Status:** Accepted (plan approved 2026-12-02; the ask path is still gated by the live-session check in the plan's Risks)  
+**Status:** Accepted (plan approved 2026-12-02; the ask path verified live on Claude Code 2.1.334, 2026-12-02)  
 **Deciders:** WellForge plugin maintainers; the defaults (ask per call interactively, no silent `jq`-less allow) were accepted by the owner on 2026-12-02  
 **Project:** wellforge-plugin (pre-bash-guard, pre-file-guard, post-spec-guard, session-start, guard-preflight), adapters/codex
 
@@ -64,7 +64,7 @@ The parser chain is `jq`, then `python3 -I`; degraded calls ask or deny by sessi
 - An unattended `post-spec-guard` refusal can block a legitimate `status: done` edit when pyyaml and `uv` are both missing. This is intended, and the recovery message names the fix.
 
 **Risks:**
-- **The ask decision is not honoured by a Claude Code version.** The plan checks it in a live interactive session before the rest is built. If it is not honoured, the fallback is exit 2 interactively too, which is a spec amendment, not a silent change.
+- **The ask decision is not honoured by a Claude Code version.** The plan checks it in a live interactive session before the rest is built. If it is not honoured, the fallback is exit 2 interactively too, which is a spec amendment, not a silent change. *Checked 2026-12-02 (task T2): Claude Code 2.1.334 shows the permission prompt with the reason; a later version that stops honouring it would need the same amendment.*
 - **`permission_mode` unreadable and no environment signal.** Without a parser the mode cannot be read, so the session is treated as interactive and gets an ask. In a `-p` run nobody can answer the ask, and Claude denies it and reads the reason; the protection there is Claude's handling, not this hook's. This is the residual case, and it is stated, not hidden.
 - **`CI=true` on a developer machine** makes degraded calls deny. This is the safe side, documented, and the override exists.
 - **Codex has no verified ask contract**, so it denies in both modes; the Codex README table states this.
