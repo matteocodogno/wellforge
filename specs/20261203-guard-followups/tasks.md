@@ -37,6 +37,6 @@ synced: 2026-12-03
   - touch: `.github/workflows/ci.yml`, `scripts/tests/release-guard.test.py`, `docs/VERSIONING.md`
   - done when: `release-guard.test.py` passes with new cases (formula skipped on a plugin tag → pass; cancelled on a cli-v tag → fail; skipped on a cli-v tag → fail; failed anywhere → fail); the formula job carries the `if:` and `timeout-minutes`; VERSIONING.md says why
 
-- [ ] T6: Docs, migration note, all gates green, spec → done — refs: all ACs — deps: T1, T2, T3, T4, T5
+- [x] T6: Docs, migration note, all gates green, spec → done — refs: all ACs — deps: T1, T2, T3, T4, T5
   - touch: `SECURITY.md`, `docs/FEATURES.md`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `specs/20261203-guard-followups/*`, `wellforge-codex-plugin/**`
   - done when: SECURITY/FEATURES reflect T1–T4; PLUGIN-MIGRATIONS has a `2.78.1` entry ("Action: none"); `check-all.sh` (full) green; QE-light PASS and the security review (dispatched on match) PASS; `/wellforge:done` closes the spec
