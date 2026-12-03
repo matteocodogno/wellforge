@@ -47,7 +47,7 @@ prunes only those.
 The same output, installed once instead of generated into every project:
 
 ```bash
-codex plugin marketplace add matteocodogno/wellforge --ref plugin-v2.78.0
+codex plugin marketplace add matteocodogno/wellforge --ref plugin-v2.78.1
 # install WellForge from that marketplace, then in each project:
 $wf-setup            # or: $wf-setup --hooks  (see below)
 ```
