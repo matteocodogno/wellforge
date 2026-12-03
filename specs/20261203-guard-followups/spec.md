@@ -1,10 +1,11 @@
 ---
 id: 20261203
 slug: guard-followups
-status: in-progress
+status: done
 rigor: mvp
 created: 2026-12-03
 approved: 2026-12-03
+done: 2026-12-03
 ---
 
 # Guard follow-ups after WF-002
