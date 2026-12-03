@@ -45,7 +45,13 @@ else
   exit 0
 fi
 COMMAND=$(wf_get tool_input.command)
-[ -z "$COMMAND" ] && exit 0
+if [ -z "$COMMAND" ]; then
+  # A Bash call without its `command` (absent, empty or not a string) has nothing this guard can
+  # check: that is a call it could not read, not a call with nothing to check. Any other tool is
+  # not this guard's to cover.
+  [ "$(wf_get tool_name)" = Bash ] && wf_degraded pre-bash-guard
+  exit 0
+fi
 # Block deleting /, /*, ~, ~/, ~/*, bare * — NOT legitimate paths like /tmp/foo
 # (the original unanchored "rm -rf /" matched every absolute-path deletion).
 if echo "$COMMAND" | grep -qE "rm(\s+-[a-zA-Z-]+)+\s+(/|/\*|~|~/\*?|\*)([[:space:];\"')]|$)"; then

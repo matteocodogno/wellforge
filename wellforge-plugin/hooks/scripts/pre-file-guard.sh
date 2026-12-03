@@ -70,6 +70,14 @@ else
   exit 0
 fi
 TOOL=$(wf_get tool_name)
+# Each covered tool has ONE required field; absent, empty or not a string means a call this guard
+# cannot read, which degrades (ask / exit 2) rather than allows. Grep's `path` is optional, and a
+# tool not listed here is not covered.
+case "$TOOL" in
+  Read | Write | Edit | MultiEdit) [ -n "$(wf_get tool_input.file_path)" ] || wf_degraded pre-file-guard ;;
+  NotebookEdit) [ -n "$(wf_get tool_input.notebook_path)" ] || wf_degraded pre-file-guard ;;
+esac
+# The path to CHECK is the first non-empty of the three, whichever tool carried it.
 FILE=$(wf_get tool_input.file_path)
 [ -n "$FILE" ] || FILE=$(wf_get tool_input.notebook_path)
 [ -n "$FILE" ] || FILE=$(wf_get tool_input.path)

@@ -101,3 +101,11 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 ## User decisions after QE · 2026-12-03
 - N1 / AC-1.4: option (b) — keep a short notice when jq is missing but python3 is present (see the T5 entry).
 - `git` stays a required tool in the preflight (fix round 2's choice), because post-spec-guard reads a spec's previous version from git.
+
+## T9 · backend-dev · 2026-12-03
+- default: the required-field test lives in the two guard scripts, not in `lib/guard-input.sh` — why: the per-tool field table is each guard's own coverage (Bash for pre-bash-guard; the five file tools for pre-file-guard) and the library stays untouched — where: `pre-bash-guard.sh`, `pre-file-guard.sh`
+- default: `pre-bash-guard` degrades only when `tool_name` is exactly `Bash` and `command` is empty; a payload with no `tool_name`, or another tool, still exits 0 — why: "tools a guard does not cover stay exit 0", and `{}` / `{"tool_input":{}}` are asserted valid-and-nothing-to-check — where: `pre-bash-guard.sh`
+- default: `pre-file-guard` keeps reading the path to CHECK as the first non-empty of file_path/notebook_path/path (T3), but the must-have test is per tool: a Read/Write/Edit/MultiEdit with only `path` or only `notebook_path`, and a NotebookEdit with only `file_path`, degrade — why: the user's rule for T9 — where: `pre-file-guard.sh`
+- assumption: the Codex runner needs no code change — why: a shell call is passed to pre-bash-guard unchanged, which now degrades (exit 2 on the Codex host) on a missing command; per-path payloads always carry a non-empty `file_path` (empty paths are skipped earlier, and an apply_patch with no readable path already degrades); covered by new codex-hooks cases through jq and python — where: `adapters/codex/hooks/run-hook.sh` (untouched), `scripts/tests/codex-hooks.test.py`
+- scope: SECURITY.md (new table row) and docs/FEATURES.md (guard paragraph) now state the required-field rule; nothing said "field absent → exit 0" outside the spec/plan files and the old test — where: `SECURITY.md`, `docs/FEATURES.md`
+- scope: the old assertions "valid payload without the field → exit 0" were replaced; the `{}` and `dontAsk` + `tool_input:{}` exit-0 cases stay (no tool, so nothing covered); the project-declared-override block gained a missing-field case — where: `guard-degraded.test.sh`

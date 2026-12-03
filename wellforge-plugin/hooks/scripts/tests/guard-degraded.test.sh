@@ -7,10 +7,12 @@
 #   interactive -> "ask" JSON (the user decides, with the reason), exit 0
 #   unattended  -> exit 2 (WELLFORGE_UNATTENDED=1, CI=true) — and Codex host (no ask contract) -> exit 2
 #   WELLFORGE_ALLOW_DEGRADED=1 -> one WARNING line, exit 0 (the operator's explicit say-so)
-# A valid payload that merely lacks the field is NOT degraded: exit 0 as before.
+# A valid payload whose covered tool lacks its REQUIRED field (Bash: command; Read/Write/Edit/MultiEdit:
+# file_path; NotebookEdit: notebook_path) — absent, empty or not a string — degrades the same way.
+# Grep's `path` is optional and a tool the guard does not cover stays exit 0.
 #
 # What is covered here:
-#   1. both guards x {no parser, invalid payload, valid payload without the field}
+#   1. both guards x {no parser, invalid payload, a covered tool without its required field}
 #      x {interactive, each unattended signal, Codex host, override}
 #   2. a guard whose library cannot be sourced degrades instead of allowing
 #   3. recovery: the same call with jq back is decided by the normal rules
@@ -94,6 +96,59 @@ payload_with()    { case "$1" in
 payload_without() { case "$1" in
   pre-bash-guard) printf '{"tool_name":"Bash","tool_input":{}}' ;;
   pre-file-guard) printf '{"tool_name":"Read","tool_input":{}}' ;; esac; }
+# Valid payloads whose covered tool lacks its required field (Bash -> command; Read, Write, Edit,
+# MultiEdit -> file_path; NotebookEdit -> notebook_path): absent, empty, or not a string. One per line.
+missing_payloads() { case "$1" in
+  pre-bash-guard) cat <<'EOF_P'
+{"tool_name":"Bash","tool_input":{}}
+{"tool_name":"Bash"}
+{"tool_name":"Bash","tool_input":"ls"}
+{"tool_name":"Bash","tool_input":{"command":""}}
+{"tool_name":"Bash","tool_input":{"command":null}}
+{"tool_name":"Bash","tool_input":{"command":123}}
+{"tool_name":"Bash","tool_input":{"command":["ls"]}}
+{"tool_name":"Bash","tool_input":{"cmd":"ls"}}
+EOF_P
+  ;;
+  pre-file-guard)
+    local t
+    for t in Read Write Edit MultiEdit; do
+      printf '{"tool_name":"%s","tool_input":{}}\n' "$t"
+      printf '{"tool_name":"%s"}\n' "$t"
+      printf '{"tool_name":"%s","tool_input":{"file_path":""}}\n' "$t"
+      printf '{"tool_name":"%s","tool_input":{"file_path":null}}\n' "$t"
+      printf '{"tool_name":"%s","tool_input":{"file_path":42}}\n' "$t"
+      printf '{"tool_name":"%s","tool_input":{"file_path":["a.ts"]}}\n' "$t"
+      # the path to CHECK is the first non-empty of the three, but another field is not the required one
+      printf '{"tool_name":"%s","tool_input":{"path":"src/a.ts"}}\n' "$t"
+      printf '{"tool_name":"%s","tool_input":{"notebook_path":"a.ipynb"}}\n' "$t"
+    done
+    printf '{"tool_name":"NotebookEdit","tool_input":{}}\n'
+    printf '{"tool_name":"NotebookEdit","tool_input":{"notebook_path":""}}\n'
+    printf '{"tool_name":"NotebookEdit","tool_input":{"notebook_path":null}}\n'
+    printf '{"tool_name":"NotebookEdit","tool_input":{"notebook_path":7}}\n'
+    printf '{"tool_name":"NotebookEdit","tool_input":{"file_path":"a.ipynb"}}\n'
+    ;; esac; }
+# Valid payloads that carry nothing the guard must check: a tool it does not cover, no tool, Grep
+# without its optional `path`.
+uncovered_payloads() { case "$1" in
+  pre-bash-guard) cat <<'EOF_P'
+{"tool_name":"Read","tool_input":{}}
+{"tool_name":"Write","tool_input":{"file_path":"src/a.ts"}}
+{"tool_name":"Grep","tool_input":{}}
+{"tool_name":"WebFetch","tool_input":{}}
+{"tool_input":{}}
+EOF_P
+  ;;
+  pre-file-guard) cat <<'EOF_P'
+{"tool_name":"Grep","tool_input":{}}
+{"tool_name":"Grep","tool_input":{"pattern":"x"}}
+{"tool_name":"Grep","tool_input":{"path":""}}
+{"tool_name":"Bash","tool_input":{}}
+{"tool_name":"WebFetch","tool_input":{}}
+{"tool_input":{}}
+EOF_P
+  ;; esac; }
 # a call the NORMAL rules refuse (for the recovery cases)
 payload_bad()     { case "$1" in
   pre-bash-guard) printf '{"tool_name":"Bash","tool_input":{"command":"cat backend/.%s"}}' "$E" ;;
@@ -146,20 +201,37 @@ for h in $HOOK_NAMES; do
     done
   done
 
-  echo "$h: valid payload without the field is not degraded"
+  echo "$h: valid payload that needs no field is not degraded"
+  # Only a COVERED tool's required field is a must (T9). An object with no tool, a tool this guard
+  # does not cover, and Grep without its optional `path` carry nothing the guard must check.
   for pth in "$P_JQ" "$P_PY"; do
     tag="$([ "$pth" = "$P_JQ" ] && echo jq || echo python)"
-    for env_sig in "" WELLFORGE_UNATTENDED=1 CI=true WELLFORGE_HOST=codex; do
-      run_hook "$SCRIPTS/$h.sh" "$pth" "$(payload_without "$h")" ${env_sig:+"$env_sig"}
-      check_eq "$h/$tag/field absent${env_sig:+ + $env_sig}: exit 0" 0 "$RC"
-      check_empty "$h/$tag/field absent${env_sig:+ + $env_sig}: no output" "$OUT$ERR"
-    done
+    while IFS= read -r uncovered; do
+      [ -n "$uncovered" ] || continue
+      for env_sig in "" WELLFORGE_UNATTENDED=1 CI=true WELLFORGE_HOST=codex; do
+        run_hook "$SCRIPTS/$h.sh" "$pth" "$uncovered" ${env_sig:+"$env_sig"}
+        check_eq "$h/$tag/not covered $uncovered${env_sig:+ + $env_sig}: exit 0, no output" "0|" "$RC|$OUT$ERR"
+      done
+    done <<EOF_UNCOVERED
+$(uncovered_payloads "$h")
+EOF_UNCOVERED
     # an empty object is a valid payload too
     run_hook "$SCRIPTS/$h.sh" "$pth" '{}'
     check_eq "$h/$tag/{}: exit 0, no output" "0|" "$RC|$OUT$ERR"
     # permission_mode is read from the payload; it never turns a readable payload into a degraded call
     run_hook "$SCRIPTS/$h.sh" "$pth" '{"permission_mode":"dontAsk","tool_input":{}}'
-    check_eq "$h/$tag/dontAsk + field absent: exit 0, no output" "0|" "$RC|$OUT$ERR"
+    check_eq "$h/$tag/dontAsk + no tool: exit 0, no output" "0|" "$RC|$OUT$ERR"
+  done
+
+  echo "$h: a covered tool whose required field is missing, empty or not a string degrades"
+  for pth in "$P_JQ" "$P_PY"; do
+    tag="$([ "$pth" = "$P_JQ" ] && echo jq || echo python)"
+    while IFS= read -r missing; do
+      [ -n "$missing" ] || continue
+      degraded_matrix "$h" "missing[$tag:$missing]" "$pth" "$missing" "payload"
+    done <<EOF_MISSING
+$(missing_payloads "$h")
+EOF_MISSING
   done
 
   echo "$h: valid payload with the field, normal rules, no jq"
@@ -244,6 +316,11 @@ for h in $HOOK_NAMES; do
       run_hook "$hook" "$pth" "$payload" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_HOST=codex CLAUDE_PROJECT_DIR="$proj"
       check_eq "$tag/codex: override ignored, exit 2" 2 "$RC"
       check_has "$tag/codex: says the override was ignored" "$ERR" "$IGN"
+      # a covered tool without its required field degrades the same way: the override is ignored
+      mp="$(missing_payloads "$h" | head -1)"
+      run_hook "$SCRIPTS/$h.sh" "$P_JQ" "$mp" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1 CLAUDE_PROJECT_DIR="$proj"
+      check_eq "$tag/missing required field: override ignored, exit 2" 2 "$RC"
+      check_has "$tag/missing required field: says the override was ignored" "$ERR" "$IGN"
       # settings that do not mention it leave the operator's override working
       run_hook "$hook" "$pth" "$payload" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1 CLAUDE_PROJECT_DIR="$clean"
       check_eq "$tag/clean settings: override honoured, exit 0" 0 "$RC"

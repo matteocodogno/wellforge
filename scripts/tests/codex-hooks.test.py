@@ -317,6 +317,34 @@ def main():
             case(f"[{ptag}] an empty patch: the advisory post-lint still exits 0",
                  r.returncode == 0, r.stderr)
 
+        # ── a shell call whose `command` is missing, empty or not a string is refused (T9) ──────
+        shell_no_command = [
+            ("a shell call with no tool_input", {"hook_event_name": "PreToolUse", "tool_name": "Bash"}),
+            ("a shell call with no command", {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                              "tool_input": {}}),
+            ("a shell call with an empty command", bash("")),
+            ("a shell call with a non-string command", {"hook_event_name": "PreToolUse",
+                                                        "tool_name": "Bash",
+                                                        "tool_input": {"command": 42}}),
+        ]
+        for env, ptag in parser_envs:
+            for label, pl in shell_no_command:
+                r = fire(repo, cmd["pre-bash-guard"], pl, env=env)
+                case(f"[{ptag}] {label}: pre-bash-guard refuses (exit 2), says the payload could not be read",
+                     r.returncode == 2 and "the hook payload could not be read" in r.stderr
+                     and "restart the session" in r.stderr, r.stderr)
+            r = fire(repo, cmd["pre-bash-guard"], shell_no_command[1][1],
+                     env=dict(env, WELLFORGE_ALLOW_DEGRADED="1"))
+            case(f"[{ptag}] a shell call with no command + the operator's override: let through, loudly",
+                 r.returncode == 0 and "WARNING" in r.stderr, r.stderr)
+            # a tool the guard does not cover, and a good command, are untouched
+            r = fire(repo, cmd["pre-bash-guard"],
+                     {"hook_event_name": "PreToolUse", "tool_name": "WebFetch", "tool_input": {}}, env=env)
+            case(f"[{ptag}] a tool pre-bash-guard does not cover without a command: exit 0",
+                 r.returncode == 0, r.stderr)
+            r = fire(repo, cmd["pre-bash-guard"], bash("ls"), env=env)
+            case(f"[{ptag}] a shell call with a command: exit 0", r.returncode == 0, r.stderr)
+
         # a per-path script result other than 0 or 2 is a crash of the guard: refusal, not a pass
         crash = os.path.join(tmp, "crash")
         os.makedirs(os.path.join(crash, "scripts"))

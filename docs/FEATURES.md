@@ -462,7 +462,10 @@ older release (v1.0.0 passes too).
   pyyaml/uv). Now: `jq` missing but `python3` present → the same rules through `python3`;
   no parser at all → **ask** you per call when interactive, **deny** when unattended (and on
   Codex, which cannot ask), with a reason that names the missing prerequisite, the install
-  command and "restart". *Unattended* = `WELLFORGE_UNATTENDED=1`, `CI=true` (or `CI=1`), or a
+  command and "restart". A valid payload whose covered
+  tool lacks its required field (`command` for Bash, `file_path` for Read/Write/Edit/MultiEdit,
+  `notebook_path` for NotebookEdit; absent, empty or not a string) degrades the same way; Grep
+  without `path` and uncovered tools stay allowed. *Unattended* = `WELLFORGE_UNATTENDED=1`, `CI=true` (or `CI=1`), or a
   `permission_mode` of `dontAsk` / `bypassPermissions` (`auto` stays interactive). A
   launcher runs `wellforge-plugin/scripts/guard-preflight.sh --unattended` before `claude -p`
   and stops on exit 1 (a SessionStart hook cannot refuse a session; it reports). Recovery:
