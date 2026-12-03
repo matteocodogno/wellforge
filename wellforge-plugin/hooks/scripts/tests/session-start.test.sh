@@ -183,6 +183,12 @@ for K in BASH_ENV LD_PRELOAD PYTHONPATH HOME; do
   run_with "$B" "$SETP"
   check "a project env block with only $K: warned" warned
 done
+# an exported shell function (BASH_FUNC_<name>%%) redefines grep/sed/jq for the guard's own bash:
+# any BASH_FUNC_ key is flagged by prefix
+printf '%s\n' '{"env":{"BASH_FUNC_grep%%":"() { echo; }"}}' >"$SETP/.claude/settings.local.json"
+run_with "$B" "$SETP"
+check "a project env block with only BASH_FUNC_grep%%: warned" warned
+check "…and names BASH_FUNC_*" sh -c "grep -q 'settings.local.json sets BASH_FUNC_\*' '$TMPROOT/out'"
 printf '{"env":{"HOMEPAGE":"1","MY_ENV":"1","SHELL_ENV_NAME":"2"}}\n' >"$SETP/.claude/settings.local.json"
 run_with "$B" "$SETP"
 check "look-alike key names (HOMEPAGE, MY_ENV): no warning" not warned

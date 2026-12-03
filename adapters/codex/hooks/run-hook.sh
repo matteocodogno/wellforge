@@ -24,9 +24,10 @@
 # Codex has no Read tool — it reads through the shell — so the read half of pre-file-guard
 # is covered by pre-bash-guard's command-text check, exactly as on OpenCode.
 HOOK="$1"
-HERE="$(cd "${0%/*}" && pwd)"
+D=${0%/*}; [ "$D" = "$0" ] && D=.   # bare-name launch: no slash to cut
+HERE="$(cd "$D" && pwd)"
 SCRIPT="$HERE/scripts/$HOOK.sh"
-INPUT=$(cat)
+INPUT=$(</dev/stdin)   # bash builtin: the payload must not depend on `cat` being on PATH
 
 if [ ! -f "$SCRIPT" ]; then
   # Exit 1, not 2: a missing script is an install fault, and Codex reports a non-2 failure
@@ -86,7 +87,7 @@ if ! type wf_require >/dev/null 2>&1; then
     [ -z "$missing" ] && return 0
     missing="${missing# }"
     wf_degraded "$HOOK" "required tool not on PATH: ${missing// /, }" \
-      "install ${missing} (brew install / apt-get install; or remove what hides it from PATH)"
+      "restore the system directories (/usr/bin, /bin) on PATH"
   }
 fi
 rget() { type wf_get >/dev/null 2>&1 && wf_get "$1"; }

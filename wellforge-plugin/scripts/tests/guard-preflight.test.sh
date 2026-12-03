@@ -228,7 +228,7 @@ for tool in grep sed awk; do
   run "$B" "$WF" -- --unattended
   eq "no $tool, --unattended: exit 1" 1 "$RC"
   has "no $tool: FAIL line names it" "$OUT" "FAIL  required tools $tool not on PATH"
-  has "no $tool: install command" "$OUT" "install $tool"
+  has "no $tool: install command" "$OUT" "restore the system directories (/usr/bin, /bin) on PATH"
   has "no $tool: restart" "$OUT" "restart the session"
   has "no $tool: REFUSE verdict" "$OUT" "verdict: REFUSE"
   run "$B" "$WF" --
@@ -246,6 +246,12 @@ has "two tools missing: both named" "$OUT" "grep, sed"
 mkbin "$B" 1 yaml 0
 run "$B" "$WF" -- --bogus
 eq "unknown flag: exit 64" 64 "$RC"
+
+# 11. Started by bare name from its own directory (T2, AC-2.3): it still finds the hook scripts.
+mkbin "$B" 1 yaml 0
+OUT="$(cd "$(dirname "$SCRIPT")" && env -i PATH="$B" HOME="$TMP" CLAUDE_PROJECT_DIR="$WF" "$BASH_BIN" "${SCRIPT##*/}" 2>&1)"; RC=$?
+eq "bare name: exit 0" 0 "$RC"
+case "$OUT" in *"FAIL"*) bad "bare name: no FAIL line" "$OUT" ;; *) ok ;; esac
 
 echo ""
 printf 'guard-preflight: %d passed, %d failed\n' "$pass" "$fail"

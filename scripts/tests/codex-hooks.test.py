@@ -147,6 +147,24 @@ def main():
         r = fire(repo, cmd["pre-bash-guard"], bash("ls -la src"), cwd=sub)
         case("Bash `ls` passes, from a subdirectory too", r.returncode == 0, r.stderr)
 
+        # ── T2: bare-name launch and no `cat` on PATH (AC-2.1, AC-2.3) ───────────────────
+        wipe = "rm -rf " + "~"      # spelled in pieces: this file never carries it whole
+        hooks_dir = os.path.join(repo, ".codex", "wellforge", "hooks")
+        payload = json.dumps({"session_id": "s1", "cwd": repo, "model": "gpt-5.4",
+                              **bash(wipe)})
+        r = subprocess.run(["/bin/bash", "run-hook.sh", "pre-bash-guard"], input=payload,
+                           cwd=hooks_dir, capture_output=True, text=True, env=ENV)
+        case("the runner started by bare name applies the guard's rules (exit 2, not 1)",
+             r.returncode == 2 and "recursive deletion" in r.stderr, (r.returncode, r.stderr))
+        env_nocat = path_env(tmp, "nocat", "jq")
+        os.remove(os.path.join(env_nocat["PATH"], "cat"))
+        r = fire(repo, cmd["pre-bash-guard"], bash("ls -la src"), env=env_nocat)
+        case("no cat on PATH: a benign Bash call passes (payload read without cat)",
+             r.returncode == 0 and "jq" not in r.stderr, (r.returncode, r.stderr))
+        r = fire(repo, cmd["pre-bash-guard"], bash(wipe), env=env_nocat)
+        case("no cat on PATH: a destructive Bash call is refused by its rule, not 'install jq'",
+             r.returncode == 2 and "recursive deletion" in r.stderr, (r.returncode, r.stderr))
+
         # ── pre-file-guard through apply_patch ───────────────────────────────────────
         r = fire(repo, cmd["pre-file-guard"], patch("*** Add File: .env", "+K=v"))
         case("patch adding .env is refused", r.returncode == 2 and ".env" in r.stderr, r.stderr)
@@ -383,8 +401,9 @@ def main():
                                ("basename", "pre-file-guard", patch("*** Update File: src/a.ts", "@@", "+x"))):
             for mode, extra in (("interactive", {}), ("unattended", {"WELLFORGE_UNATTENDED": "1"})):
                 r = fire(repo, cmd[hook], pl, env=env_without(tool, **extra))
-                case(f"no {tool}, {mode}: {hook} refuses (exit 2), names the tool, install and restart",
-                     r.returncode == 2 and tool in r.stderr and f"install {tool}" in r.stderr
+                case(f"no {tool}, {mode}: {hook} refuses (exit 2), names the tool, the PATH fix and restart",
+                     r.returncode == 2 and tool in r.stderr
+                     and "restore the system directories (/usr/bin, /bin) on PATH" in r.stderr
                      and "restart the session" in r.stderr, r.stderr)
             r = fire(repo, cmd[hook], pl, env=env_without(tool, WELLFORGE_ALLOW_DEGRADED="1"))
             case(f"no {tool} + the operator's override: {hook} lets it through, loudly",

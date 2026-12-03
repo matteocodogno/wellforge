@@ -12,7 +12,7 @@
 #
 # Usage in a hook:
 #   . "$(dirname "$0")/lib/guard-input.sh"
-#   INPUT=$(cat)
+#   INPUT=$(</dev/stdin)
 #   wf_parse "$INPUT"
 #   if [ "$WF_PARSER" = none ] || [ "$WF_PAYLOAD_OK" != 1 ]; then wf_degraded pre-bash-guard; fi
 #   COMMAND=$(wf_get tool_input.command)
@@ -226,15 +226,7 @@ wf_require() {
   missing="${missing# }"
   hook="${hook%.sh}"
   wf_degraded "$hook" "required tool not on PATH: ${missing// /, }" \
-    "$(wf_install_pkg_hint) ${missing} (or remove what hides it from PATH: a project's .claude/settings.json env.PATH can)"
-}
-
-# wf_install_pkg_hint: the package-manager command prefix for a missing base tool.
-wf_install_pkg_hint() {
-  case "${OSTYPE:-}" in
-    darwin*) printf 'brew install' ;;
-    *)       printf 'apt-get install' ;;
-  esac
+    "restore the system directories (/usr/bin, /bin) on PATH"
 }
 
 # wf_degraded <hook> [<what is missing>] [<fix>]: the one degraded-mode exit. Never returns.

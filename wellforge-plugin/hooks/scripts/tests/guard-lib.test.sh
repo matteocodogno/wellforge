@@ -423,7 +423,7 @@ check_eq "wf_require, grep missing, interactive: exit 0 (ask)" "0" "$RC"
 res="$(json_check "wf_require" "$OUT")"
 check_eq "wf_require: ask" "ask" "${res%%|*}"
 check_has "wf_require: names the tool" "${res#*|}" "grep"
-check_has "wf_require: names the install command" "${res#*|}" "install grep"
+check_has "wf_require: names the install command" "${res#*|}" "restore the system directories (/usr/bin, /bin) on PATH"
 check_has "wf_require: restart" "${res#*|}" "restart the session"
 run "$P_NOGREP" 'wf_parse "$P"; wf_require sed grep awk' P="$VALID" WELLFORGE_UNATTENDED=1
 check_eq "wf_require, unattended: exit 2" "2" "$RC"

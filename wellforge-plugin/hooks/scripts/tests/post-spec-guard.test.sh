@@ -482,9 +482,9 @@ for tool in awk git; do
   new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
   PT="$(dg_path "no-$tool" jq python3)"; rm -f "$PT/$tool"
   drun 2 "no $tool, unattended, status: done → refused" "$PT" - WELLFORGE_UNATTENDED=1
-  dsay "no-$tool refusal" "required tool not on PATH" "$tool" "install $tool" "restart the session"
+  dsay "no-$tool refusal" "required tool not on PATH" "$tool" "restore the system directories (/usr/bin, /bin) on PATH" "restart the session"
   drun 0 "no $tool, interactive → advisory exit 0" "$PT" -
-  dsay "no-$tool advisory" "required tool not on PATH" "$tool" "(advisory)" "Fix: install $tool" "then restart the session."
+  dsay "no-$tool advisory" "required tool not on PATH" "$tool" "(advisory)" "Fix: restore the system directories (/usr/bin, /bin) on PATH" "then restart the session."
   drun 0 "no $tool, unattended + override → warning, exit 0" "$PT" - WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
   dsay "no-$tool override" "WARNING" "$tool"
 done

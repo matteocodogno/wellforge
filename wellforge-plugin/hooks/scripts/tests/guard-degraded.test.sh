@@ -357,14 +357,14 @@ missing_tools_case() {  # missing_tools_case <hook> <tool> <payload>
   check_eq "$lab/interactive: exit 0" 0 "$RC"
   if ask_json_ok "$OUT"; then ok; else bad "$lab/interactive: valid ask JSON, not an allow" "$OUT$ERR"; fi
   check_has "$lab/interactive: names the tool" "$OUT" "$tool"
-  check_has "$lab/interactive: install command" "$OUT" "install $tool"
+  check_has "$lab/interactive: install command" "$OUT" "restore the system directories (/usr/bin, /bin) on PATH"
   check_has "$lab/interactive: says restart" "$OUT" "restart the session"
   for m in WELLFORGE_UNATTENDED=1 CI=true WELLFORGE_HOST=codex; do
     run_hook "$hook" "$p" "$payload" "$m"
     check_eq "$lab/$m: exit 2" 2 "$RC"
     check_empty "$lab/$m: nothing on stdout" "$OUT"
     check_has "$lab/$m: names the tool" "$ERR" "$tool"
-    check_has "$lab/$m: install command" "$ERR" "install $tool"
+    check_has "$lab/$m: install command" "$ERR" "restore the system directories (/usr/bin, /bin) on PATH"
     check_has "$lab/$m: says restart" "$ERR" "restart the session"
   done
   run_hook "$hook" "$p" "$payload" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1
@@ -458,6 +458,48 @@ for h in pre-bash-guard pre-file-guard; do
   [ "$mrc" -ne 0 ] && sed 's/^/        /' "$TMP/m-$h" | head -20
   echo "  $h: $summary"
 done
+
+# ── T2: no `cat` on PATH, and bare-name launches ──────────────────────────────────────────────
+# AC-2.1: the guards read their payload with bash's own `$(</dev/stdin)`. With `cat` off PATH a valid
+# payload is decided by the normal rules; it is not read as "no parser" (which said "install jq").
+SECRET_PATH="backend/.en""v"   # spelled in pieces so this file never carries the name whole
+PNC="$(mkpath_skip no-cat cat)"
+[ ! -e "$PNC/cat" ] && [ -e "$PNC/jq" ] || bad "no-cat PATH fixture"
+for m in NOMODE=1 WELLFORGE_UNATTENDED=1; do
+  run_hook "$SCRIPTS/pre-bash-guard.sh" "$PNC" '{"tool_name":"Bash","tool_input":{"command":"echo hi"}}' $m
+  check_eq "no cat, pre-bash-guard benign ($m): exit 0" 0 "$RC"
+  check_empty "no cat, pre-bash-guard benign ($m): no ask, nothing said" "$OUT$ERR"
+  run_hook "$SCRIPTS/pre-bash-guard.sh" "$PNC" "$(payload_root_delete)" $m
+  check_eq "no cat, pre-bash-guard destructive ($m): exit 2" 2 "$RC"
+  check_has "no cat, pre-bash-guard destructive ($m): the rule speaks" "$ERR" "BLOCKED: recursive deletion"
+  run_hook "$SCRIPTS/pre-file-guard.sh" "$PNC" '{"tool_name":"Read","tool_input":{"file_path":"src/main.ts"}}' $m
+  check_eq "no cat, pre-file-guard benign ($m): exit 0" 0 "$RC"
+  check_empty "no cat, pre-file-guard benign ($m): no ask, nothing said" "$OUT$ERR"
+  run_hook "$SCRIPTS/pre-file-guard.sh" "$PNC" "{\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"$SECRET_PATH\"}}" $m
+  check_eq "no cat, pre-file-guard secret ($m): exit 2" 2 "$RC"
+  check_has "no cat, pre-file-guard secret ($m): the rule speaks" "$ERR" "protected secret file"
+done
+# AC-2.3: a guard started by bare name from its own directory still finds its library.
+bare_run() {  # bare_run <script> <payload> [env...] -> RC/OUT/ERR, cwd = the scripts directory
+  local s="$1" payload="$2"; shift 2
+  OUT="$(cd "$SCRIPTS" && printf '%s' "$payload" | env -i PATH="$P_JQ" HOME="$TMP" "$@" "$BASH_BIN" "$s" 2>"$TMP/err")"
+  RC=$?; ERR="$(cat "$TMP/err")"
+}
+bare_run pre-bash-guard.sh "$(payload_root_delete)" WELLFORGE_UNATTENDED=1
+check_eq "bare name, pre-bash-guard destructive: exit 2" 2 "$RC"
+check_has "bare name, pre-bash-guard destructive: its rule applied, not the missing-library text" "$ERR" "BLOCKED: recursive deletion"
+bare_run pre-bash-guard.sh '{"tool_name":"Bash","tool_input":{"command":"echo hi"}}' WELLFORGE_UNATTENDED=1
+check_eq "bare name, pre-bash-guard benign: exit 0" 0 "$RC"
+bare_run pre-file-guard.sh "{\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"$SECRET_PATH\"}}" WELLFORGE_UNATTENDED=1
+check_eq "bare name, pre-file-guard secret: exit 2" 2 "$RC"
+check_has "bare name, pre-file-guard secret: its rule applied" "$ERR" "protected secret file"
+bare_run pre-file-guard.sh '{"tool_name":"Read","tool_input":{"file_path":"src/main.ts"}}' WELLFORGE_UNATTENDED=1
+check_eq "bare name, pre-file-guard benign: exit 0" 0 "$RC"
+# post-spec-guard: in a WellForge project a readable payload for an unrelated file passes; with its
+# library unfound it would be degraded (exit 2 unattended).
+BP="$TMP/bare-proj"; mkdir -p "$BP/specs"
+bare_run post-spec-guard.sh '{"tool_name":"Write","tool_input":{"file_path":"src/a.ts"}}' WELLFORGE_UNATTENDED=1 CLAUDE_PROJECT_DIR="$BP"
+check_eq "bare name, post-spec-guard unrelated file: exit 0" 0 "$RC"
 
 # T1 (AC-1.2): pre-bash-guard is registered for Bash ONLY (a wider matcher would hand it tools it
 # treats as unreadable). hooks.json and the Codex generator, read as text so no jq is needed.

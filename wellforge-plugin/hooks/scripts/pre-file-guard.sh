@@ -24,12 +24,13 @@
 # here. What is NOT coverable: a grep at a DIRECTORY whose pattern happens to match a line
 # inside a protected file. No path check can see that, and the README says so rather than
 # implying the pair is airtight.
-INPUT=$(cat)
+INPUT=$(</dev/stdin)   # bash builtin: the payload must not depend on `cat` being on PATH
 # Payload reader: jq, else python3 (lib/guard-input.sh). A guard that cannot read its payload
 # must not read "nothing came out" as "nothing to check": it asks (interactive) or refuses
 # (unattended / Codex host) — see wf_degraded. A guard that cannot even load the library
 # degrades through the same contract below, never allows.
-LIB="${0%/*}/lib/guard-input.sh"
+D=${0%/*}; [ "$D" = "$0" ] && D=.   # bare-name launch (`bash x.sh`): no slash to cut
+LIB="$D/lib/guard-input.sh"
 if [ -r "$LIB" ]; then
   # shellcheck source=/dev/null
   . "$LIB"

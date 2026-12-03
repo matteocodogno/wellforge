@@ -18,7 +18,7 @@
 # Exit 2 + stderr everywhere, like the other four hooks. JSON `decision: block` output would
 # render marginally nicer for the multi-line gate list, but a hook that speaks two failure
 # protocols is one more thing to get wrong, and uniformity is worth more than prettiness.
-INPUT=$(cat)
+INPUT=$(</dev/stdin)   # bash builtin: no dependence on `cat`
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 
 { [ -d "$PROJECT_DIR/specs" ] || [ -d "$PROJECT_DIR/.forge" ]; } || exit 0
@@ -27,7 +27,8 @@ PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 # or cannot run the done gate must not pass quietly when NOBODY can be asked: unattended, it
 # refuses (exit 2) and names the prerequisite and the recovery; interactive, it stays advisory
 # as it always was. This is a PostToolUse hook, so there is no "ask" here (a PreToolUse contract).
-LIB="${0%/*}/lib/guard-input.sh"
+D=${0%/*}; [ "$D" = "$0" ] && D=.   # bare-name launch (`bash x.sh`): no slash to cut
+LIB="$D/lib/guard-input.sh"
 if [ -r "$LIB" ]; then
   # shellcheck source=/dev/null
   . "$LIB"
@@ -107,7 +108,7 @@ done
 if [ -n "$MISSING_TOOLS" ]; then
   MISSING_TOOLS="${MISSING_TOOLS# }"
   degraded "required tool not on PATH: ${MISSING_TOOLS// /, }" \
-    "install ${MISSING_TOOLS} (brew install / apt-get install; or remove what hides it from PATH)" \
+    "restore the system directories (/usr/bin, /bin) on PATH" \
     "required tool not on PATH (${MISSING_TOOLS// /, }) — lifecycle guard skipped (advisory)"
 fi
 
@@ -283,7 +284,7 @@ if [ "$NEW_STATUS" = "done" ] && [ -z "$BEFORE" ]; then
   exit 0
 fi
 if [ "$NEW_STATUS" = "done" ] && [ "$OLD_STATUS" != "done" ]; then
-  STATE_SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/forge-state.py"
+  STATE_SCRIPT="$(cd "$D/../.." && pwd)/scripts/forge-state.py"
   if [ ! -f "$STATE_SCRIPT" ]; then
     degraded "forge-state.py not found, so the done gate cannot run" \
       "reinstall the WellForge plugin (forge-state.py is missing from $STATE_SCRIPT)" \

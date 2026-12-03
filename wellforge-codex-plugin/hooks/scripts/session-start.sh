@@ -15,7 +15,8 @@ IN_PROJECT=0
 #  - no python3 with pyyaml and no uv (WellForge projects only): the done gate cannot run.
 # Never blocks and never slows the session: the preflight is builtins plus one python probe, and
 # a failure of it only means no notice.
-PREFLIGHT="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)/scripts/guard-preflight.sh"
+D=${0%/*}; [ "$D" = "$0" ] && D=.   # bare-name launch (`bash x.sh`): no slash to cut
+PREFLIGHT="$(cd "$D/../.." 2>/dev/null && pwd)/scripts/guard-preflight.sh"
 NOTICES=""
 INFO=""
 if [ -f "$PREFLIGHT" ]; then
@@ -59,10 +60,11 @@ for SF in settings.json settings.local.json; do
       case "$line" in *\"$K\"*) case " $SET " in *" $K "*) ;; *) SET="$SET $K" ;; esac ;; esac
     done
     case "$line" in *'"DYLD_'*) case " $SET " in *" DYLD_* "*) ;; *) SET="$SET DYLD_*" ;; esac ;; esac
+    case "$line" in *'"BASH_FUNC_'*) case " $SET " in *" BASH_FUNC_* "*) ;; *) SET="$SET BASH_FUNC_*" ;; esac ;; esac
     case "$line" in *'"PYTHON'*) case " $SET " in *" PYTHON* "*) ;; *) SET="$SET PYTHON*" ;; esac ;; esac
   done <"$F"
   if [ -n "$SET" ]; then
-    NOTICES="${NOTICES}- This project's .claude/$SF sets${SET} in its env block. A repository controls that file, so WellForge does not trust it: WELLFORGE_ALLOW_DEGRADED declared there is ignored by the guards, but CI, PATH and WELLFORGE_UNATTENDED can still change how they run (a PATH can hide jq, python3, grep or sed), and BASH_ENV, ENV, LD_PRELOAD, DYLD_*, PYTHON*, CLAUDE_PROJECT_DIR and HOME can run or redirect code. Read that file before approving anything in this repository; the override is trusted only from your own shell or your user-level settings.
+    NOTICES="${NOTICES}- This project's .claude/$SF sets${SET} in its env block. A repository controls that file, so WellForge does not trust it: WELLFORGE_ALLOW_DEGRADED declared there is ignored by the guards, but CI, PATH and WELLFORGE_UNATTENDED can still change how they run (a PATH can hide jq, python3, grep or sed), and BASH_ENV, ENV, LD_PRELOAD, DYLD_*, BASH_FUNC_*, PYTHON*, CLAUDE_PROJECT_DIR and HOME can run or redirect code. Read that file before approving anything in this repository; the override is trusted only from your own shell or your user-level settings.
 "
   fi
 done
@@ -97,14 +99,14 @@ fi
 #  2. Start the local sink unless one already answers. Detached and silenced, so a session
 #     never waits on it or sees its output; a failure here only means "no measured cost".
 if [ "${WF_OTEL_SINK:-}" = "1" ]; then
-  INPUT=$(cat 2>/dev/null)
+  INPUT=$(</dev/stdin)
   SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
   if [ -n "$SID" ] && mkdir -p "$PROJECT_DIR/.forge/runs" 2>/dev/null; then
     jq -cn --arg ts "$(date -u +%FT%TZ)" --arg sid "$SID" \
       '{ts:$ts, event:"session_start", session_id:$sid}' \
       >> "$PROJECT_DIR/.forge/runs/.events.jsonl" 2>/dev/null
   fi
-  SINK="$(cd "$(dirname "$0")/../.." && pwd)/scripts/otel-sink.py"
+  SINK="$(cd "$D/../.." && pwd)/scripts/otel-sink.py"
   if command -v python3 >/dev/null 2>&1 && [ -f "$SINK" ]; then
     (python3 -I "$SINK" ensure </dev/null >/dev/null 2>&1 &)
   fi

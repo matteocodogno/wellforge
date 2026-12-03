@@ -115,7 +115,7 @@ for T in grep sed awk basename dirname cat git; do
 done
 if [ -n "$MISSING_TOOLS" ]; then
   MISSING_TOOLS="${MISSING_TOOLS# }"
-  add "  FAIL  required tools ${MISSING_TOOLS// /, } not on PATH — the guards cannot apply their rules   fix: install ${MISSING_TOOLS} (brew install / apt-get install) or remove what hides it from PATH, then restart the session"
+  add "  FAIL  required tools ${MISSING_TOOLS// /, } not on PATH — the guards cannot apply their rules   fix: restore the system directories (/usr/bin, /bin) on PATH, then restart the session"
   FAILS=$((FAILS + 1))
 else
   add "  OK    required tools grep, sed, awk, basename, dirname, cat, git"
