@@ -1,10 +1,11 @@
 ---
 id: 20261202
 slug: guard-degraded-mode
-status: in-progress
+status: done
 rigor: production
 created: 2026-12-02
 approved: 2026-12-02
+done: 2026-12-03
 ---
 
 # Guard prerequisites and degraded mode (WF-002)
