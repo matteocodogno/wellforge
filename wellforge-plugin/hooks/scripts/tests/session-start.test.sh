@@ -112,7 +112,7 @@ ok "no jq but python3: exit 0" "$RC";     check "no jq but python3: not the degr
 # guards still check, through python3, so it is a notice, not a degraded-guards warning.
 check "no jq but python3: a jq notice is printed" grep -q 'WELLFORGE NOTICE' "$TMPROOT/out"
 check "no jq but python3: the notice says the guards still check via python3" grep -q 'jq is not installed.*python3.*still' "$TMPROOT/out"
-check "no jq but python3: the notice names the fix and restart the session" grep -q 'brew install jq.*restart the session' "$TMPROOT/out"
+check "no jq but python3: the notice names the fix and restart the session" grep -Eq '(brew install jq|apt-get install jq).*restart the session' "$TMPROOT/out"
 check "no jq but python3: the context still follows" grep -q 'SESSION CONTEXT' "$TMPROOT/out"
 mkbin "$B" 1 yaml 0;   run_with "$B" "$PROJ"
 check "all present: no jq notice" not grep -q 'WELLFORGE NOTICE' "$TMPROOT/out"
@@ -121,7 +121,7 @@ check "no jq but python3, outside a WellForge project: the notice is still print
 
 mkbin "$B" 0 none 0;   run_with "$B" "$PROJ"
 ok "no parser: exit 0" "$RC";             check "no parser: warned" warned
-check "no parser: names both tools and the fix" grep -q 'neither jq nor python3.*brew install jq' "$TMPROOT/out"
+check "no parser: names both tools and the fix" grep -Eq 'neither jq nor python3.*(brew install jq|apt-get install jq)' "$TMPROOT/out"
 check "no parser: says restart" grep -q 'restart the session' "$TMPROOT/out"
 check "no parser: guarded calls ask in an interactive session" grep -q 'ask for your approval' "$TMPROOT/out"
 check "no parser: denied unattended" grep -q 'denied' "$TMPROOT/out"
