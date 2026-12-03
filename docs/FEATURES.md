@@ -465,7 +465,7 @@ older release (v1.0.0 passes too).
   command and "restart". A valid payload whose covered
   tool lacks its required field (`command` for Bash, `file_path` for Read/Write/Edit/MultiEdit,
   `notebook_path` for NotebookEdit; absent, empty or not a string) degrades the same way; Grep
-  without `path` and uncovered tools stay allowed. *Unattended* = `WELLFORGE_UNATTENDED=1`, `CI=true` (or `CI=1`), or a
+  without `path` and uncovered tools stay allowed. Each tool is checked on its own field, never on another one the payload carries. *Unattended* = `WELLFORGE_UNATTENDED=1`, `CI=true` (or `CI=1`), or a
   `permission_mode` of `dontAsk` / `bypassPermissions` (`auto` stays interactive). A
   launcher runs `wellforge-plugin/scripts/guard-preflight.sh --unattended` before `claude -p`
   and stops on exit 1 (a SessionStart hook cannot refuse a session; it reports). Recovery:

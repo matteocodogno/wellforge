@@ -32,6 +32,22 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.78.1 — guard follow-ups: exact fields, truthful messages, adapter doctors
+
+**Action: none.** Follow-ups from WF-002's reviews (specs/20261203-guard-followups):
+- `pre-file-guard` checks each tool's own field — a NotebookEdit on `notebook_path`, a Grep on
+  `path` — never another field the payload carries; `pre-bash-guard` matches the tool name
+  `Bash` in any case.
+- The guards read their payload without `cat`; a missing base tool now says "restore the system
+  directories (/usr/bin, /bin) on PATH, then restart the session" instead of naming a Homebrew
+  formula; scripts started by bare name from their own directory still find their library;
+  session-start also flags `BASH_FUNC_*` in a project's `.claude` settings.
+- A test proves the six copies of the project-declared-override check agree.
+- Codex: the doctor runs the guard preflight on a project with `$wf-setup --hooks` and prints
+  the unattended verdict; OpenCode and Copilot doctors say it does not apply.
+- Repo CI only: the Homebrew formula job runs on pull requests, main and `cli-v*` tags, so a
+  missing macOS runner no longer blocks a plugin, template or gates release.
+
 ## 2.78.0 — the security guards no longer fail open when they cannot check a call
 
 **Behaviour change, no project file to edit.** Until 2.77.x `pre-bash-guard`, `pre-file-guard`

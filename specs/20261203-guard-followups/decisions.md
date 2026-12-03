@@ -18,3 +18,16 @@ It is drift: amend the spec and re-sync tasks — do not quietly edit the code.
 - reinterpretation: "the copies" are six (library, pre-bash fallback, pre-file fallback, post-spec inline, Codex runner, preflight), as T3's done-when lists, not the "five" in the spec's Problem text — where: `override-copies.test.sh`
 - default: a built-in mutation self-check (strip each copy's `\u` rule, require a disagreement) and a `WF_COPIES_ROOT` override make "changing one copy fails the test" reproducible — where: `override-copies.test.sh`
 - scope: `override-copies` is also named in `check-all.sh`'s required suites, so a deleted file fails the run — where: `scripts/check-all.sh`
+
+## T4 · backend-dev · 2026-12-03
+- reinterpretation: the preflight is shipped as a byte copy into `.codex/wellforge/scripts/`, where `scripts/../hooks/scripts` is the Codex hook dir; no `--hooks-dir` option — why: least invasive, the script and its tests unchanged — where: `adapters/deterministic.py`, `adapters/codex/generate.py`
+- scope: the Codex preflight is meaningful only with project hooks (`$wf-setup --hooks`); in a plugin-only install the doctor is told to explain that the hooks come from the plugin, not to report a broken guard (that path is untested) — where: `adapt_doctor` in `adapters/deterministic.py`
+- default: the doctor text is rewritten per adapter at generation time (`deterministic.adapt_doctor`, a regex on the preflight section; each generator raises SystemExit if the section is not found) — why: the Claude doctor must not change — where: `adapters/deterministic.py`
+- default: the not-applicable adapters get the exact line from the task and drop the "what unattended means" paragraph — where: `adapt_doctor`
+- scope: one line in each adapter README — where: `adapters/*/README.md`
+
+## T5 · devops · 2026-12-03
+- assumption: a `workflow_dispatch` simulation of the guard counts as a non-cli tag, so formula SKIPPED passes there — why: the simulation has no tag name and only adds a check run — where: release-guard script in `ci.yml`
+- default: the cli tag is detected with `cli-v[0-9]*`, like the guard's existing series regex — where: `ci.yml`
+- scope: `formula` is not in OPTIONAL_JOBS; it has its own inline rule (SKIPPED allowed only off cli-v tags) — why: OPTIONAL_JOBS has no per-tag condition — where: `ci.yml`
+- scope: the guard's stale comment ("no job carries an `if:`") was left by T5 and corrected in T6 by the main loop — where: `ci.yml`
