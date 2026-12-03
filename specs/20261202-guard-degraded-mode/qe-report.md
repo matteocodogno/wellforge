@@ -239,3 +239,76 @@ Interactive = ask JSON (guards) / stderr advisory exit 0 (post-spec); unattended
 
 ### owasp-reviewer
 Still recommended (guards, fail-closed paths, override trust boundary, settings-file scan, the new non-regular-file settings handling). Not run by QE.
+
+---
+
+## Round 4 · 2026-12-03 · QE verdict: PASS (production tier, full mode)        (measured at 06c3d9a, tree clean except this file)
+
+Scope: 30509ad (AC-1.4 notice), the 2026-12-03 spec/plan amendments (AC-1.2 required field per tool, AC-2.1 CI=1, AC-2.6, AC-3.3, AC-3.5), T9 (3ee3f35, 06c3d9a). Blocked: none. Environment faults: none. No tests added (none needed); all probes are scratch files under /tmp/qe4 (outside the repo).
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| guard-lib | 0 failed | 334 pass | ✓ |
+| guard-degraded | 0 failed | 6433 pass | ✓ |
+| pre-bash-guard | 0 failed | 119 pass | ✓ |
+| pre-file-guard | 0 failed | 55 pass | ✓ |
+| post-spec-guard | 0 failed | 151 pass | ✓ |
+| session-start | 0 failed | 69 pass | ✓ |
+| guard-preflight | 0 failed | 108 pass | ✓ |
+| codex-hooks / codex-plugin / release-guard / adapters-drift / adapter smokes | ok | ok in both --quick runs | ✓ |
+| check-docs, check-docs-drift, check-docs-formula | consistent | ok (inside --quick) | ✓ |
+| check-all --quick, venv PATH | exit 0 | rc 0, 3 skips (render/update/upgrade, evals, generated-gates; by design under --quick) | ✓ |
+| check-all --quick, system PATH | exit 0 | rc 0, 6 skips (the 3 above plus copier/uvx-dependent subdir-changes, subdir-release, subdir-isolation) | ✓ |
+| shellcheck (via mise) | clean | ok in both runs | ✓ |
+| AC-1.2 own probe matrix | every cell as specified | 1152 cells, 1136 as expected, 16 judged correct (below), 0 defects | ✓ |
+
+### AC-1.2 probe (the eval's gap), executed
+Harness /tmp/qe4/probe.py: hooks run with `env -i` and a scratch PATH of symlinks (jq variant and python3-only variant), payloads built per case. tool_name in {Bash, Read, Write, Edit, MultiEdit, NotebookEdit, Grep, WebFetch (uncovered), none} x field shape {valid, absent, empty, null, number, array, object, wrong field} x {interactive, unattended} x {jq, python} x {pre-bash-guard, pre-file-guard} x {direct, through the Codex runner wellforge-codex-plugin/hooks/run-hook.sh}.
+- Covered tool with its required field (command / file_path / notebook_path) absent, empty, null, number, array, object, or only a wrong field: interactive direct = ask JSON, unattended direct = exit 2, Codex runner = exit 2 in both modes. All 4 parser/mode combos, both guards where the guard covers the tool. 0 deviations.
+- Valid field, harmless path: allowed. Uncovered tool (WebFetch) and Grep without `path`: exit 0, as the spec says. The other guard on a tool it does not cover: exit 0 (e.g. pre-file-guard on Bash).
+- No tool_name (absent, null, number): pre-file-guard degrades always; pre-bash-guard degrades when it also has no `command`, and applies its normal rules when a `command` is present (a destructive command with no tool_name is denied, exit 2, interactive and unattended). These are the 16 non-matching cells (my harness expected degrade for "no tool, valid echo command"); applying the rules is the safe reading, not a fail-open.
+- Payload shapes beyond fields (second matrix /tmp/qe4/matrix2.txt, 128 cells): `[1,2]`, `"x"`, empty stdin, truncated JSON, missing `tool_input`, `tool_input` null or a string: ask / deny as appropriate; a Read of a dotenv file is denied by pre-file-guard (exit 2) and a Grep at it too, under both parsers and both modes.
+- Codex `apply_patch` (matrix3, /tmp/qe4/matrix3.txt, 72 cells): command absent, empty, number, null, array, text with no file headers, `tool_input` a string: pre-file-guard exit 2 "BLOCKED (degraded, codex)" in all parser/mode combos; a patch adding a dotenv file exit 2 (normal rule); a harmless add exit 0.
+- Mutation check: not done on repo code (QE does not edit production code); coverage of the new rows is the 6433-case guard-degraded suite plus the probe above, both observed green against the T9 code.
+
+AC-1.2 verdict: met, now including the missing-field clause the eval found.
+
+### AC-1.4 notice, executed
+- jq absent, python3 present: `=== WELLFORGE NOTICE ===` with "jq is not installed: the WellForge guards read their input through python3 instead ... Fix: brew install jq, then restart the session." Printed in a WellForge project (specs/ present) and in a plain directory. With jq present: nothing printed (both directories). ✓
+- Neither parser: the WARNING "guards are degraded" banner with Recovery "install the missing prerequisite, then restart the session". ✓
+
+### Other amended ACs, spot-executed beyond the suites
+- AC-2.1: CI=1 rc 2 and CI=true rc 2 (unattended deny on an unreadable payload), CI=0 / CI=yes interactive; permission_mode default, plan, acceptEdits, auto = ask, dontAsk and bypassPermissions = rc 2. ✓
+- AC-3.3: operator-shell `WELLFORGE_ALLOW_DEGRADED=1` + unattended: exit 0 with a WARNING line per call; the same variable declared in the project's `.claude/settings.json`: rc 2, message says the override was ignored because the project's settings declare it. ✓
+- AC-3.5: a project settings env block with WELLFORGE_UNATTENDED, PATH, BASH_ENV: session-start prints "This project's .claude/settings.json sets WELLFORGE_* PATH BASH_ENV ... does not trust it". A notice; session continues. ✓
+- AC-2.6: guard-lib / guard-degraded / preflight suites green; the round-3 removal matrix (grep, sed, awk, basename, dirname, git) was not re-run by hand: no change to that code since 0f0e07e except T9 in the two guards.
+- AC-2.4: preflight `--unattended` with no parser: 3 FAIL lines, verdict REFUSE, rc 1; interactive: REPORT, rc 0; plain (non-WellForge) project with CI=1 and parser present: rc 0. A clean WellForge project on a stripped PATH here refuses because this machine's system python has no pyyaml and uv is not on that PATH; that is the correct verdict, not a defect.
+
+### AC -> evidence (all 18 at 06c3d9a)
+
+| AC | Evidence | Result |
+|---|---|---|
+| 1.1 | guard-degraded 6433; ask rows in matrix2 / probe.py (both guards, jq-less) | ✓ |
+| 1.2 | probe.py 1152 cells, matrix2, matrix3 (Codex apply_patch), guard-degraded T9 rows | ✓ |
+| 1.3 | guard-degraded re-runs both matrices through python; python-parser cells of probe.py; pre-bash 119 / pre-file 55 | ✓ |
+| 1.4 | session-start 69; own run with and without jq, in and out of a project, and no-parser banner | ✓ |
+| 2.1 | guard-lib 334; CI / permission_mode probes above | ✓ |
+| 2.2 | probe.py unattended cells rc 2 with no ask output | ✓ |
+| 2.3 | post-spec-guard 151 (round-3 no-pyyaml unattended probe stands; file unchanged since) | ✓ |
+| 2.4 | guard-preflight 108; probes above | ✓ |
+| 2.5 | healthy matrices unchanged and green (119 / 55 / 151) | ✓ |
+| 2.6 | guard-degraded + guard-preflight suites; round-3 removal matrix (not re-run by hand) | ✓ |
+| 3.1 | every message variant seen this round carries prerequisite, fix, "restart the session" | ✓ |
+| 3.2 | check-docs rule + drift test | ✓ |
+| 3.3 | override probe above + suites | ✓ |
+| 3.4 | check-docs.py "docs consistent" (string presence only) | ✓ |
+| 3.5 | session-start suite + settings-env probe above | ✓ |
+| 4.1 / 4.2 / 4.3 | all suites and both --quick runs green | ✓ |
+
+### Notes (not defects)
+- N6 (low, informational hook): `session-start.sh` line 18 calls `dirname` before anything else, so with `dirname` off PATH it prints `dirname: command not found` and no degraded banner at all. session-start cannot block, and the guards themselves do not need dirname (library uses `${0%/*}`), so no guarded action is allowed that was not before; but the user then gets no notice that tools are missing. A `${0%/*}` there would close it.
+- N1 from round 3 is closed by 30509ad (user decision, option b). N2, N3, N4, N5 stand unchanged.
+- N2 reminder: skips are not passes; the skipped checks are scaffold-render ones this feature does not touch.
+
+### owasp-reviewer
+Still recommended (guards, fail-closed paths, override trust boundary, settings-file scan). Not run by QE.
