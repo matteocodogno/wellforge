@@ -24,7 +24,7 @@
 # here. What is NOT coverable: a grep at a DIRECTORY whose pattern happens to match a line
 # inside a protected file. No path check can see that, and the README says so rather than
 # implying the pair is airtight.
-INPUT=$(</dev/stdin)   # bash builtin: the payload must not depend on `cat` being on PATH
+IFS= read -r -d '' INPUT || true   # builtin read from fd 0: no `cat`, and no re-open of /dev/stdin (fails on a socket on Linux, which is how Node hands hooks their stdin)
 # Payload reader: jq, else python3 (lib/guard-input.sh). A guard that cannot read its payload
 # must not read "nothing came out" as "nothing to check": it asks (interactive) or refuses
 # (unattended / Codex host) — see wf_degraded. A guard that cannot even load the library

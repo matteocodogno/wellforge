@@ -99,7 +99,7 @@ fi
 #  2. Start the local sink unless one already answers. Detached and silenced, so a session
 #     never waits on it or sees its output; a failure here only means "no measured cost".
 if [ "${WF_OTEL_SINK:-}" = "1" ]; then
-  INPUT=$(</dev/stdin)
+  IFS= read -r -d '' INPUT || true   # builtin read from fd 0: no `cat`, and no re-open of /dev/stdin (fails on a socket on Linux, which is how Node hands hooks their stdin)
   SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
   if [ -n "$SID" ] && mkdir -p "$PROJECT_DIR/.forge/runs" 2>/dev/null; then
     jq -cn --arg ts "$(date -u +%FT%TZ)" --arg sid "$SID" \

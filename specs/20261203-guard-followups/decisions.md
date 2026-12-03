@@ -31,3 +31,7 @@ It is drift: amend the spec and re-sync tasks — do not quietly edit the code.
 - default: the cli tag is detected with `cli-v[0-9]*`, like the guard's existing series regex — where: `ci.yml`
 - scope: `formula` is not in OPTIONAL_JOBS; it has its own inline rule (SKIPPED allowed only off cli-v tags) — why: OPTIONAL_JOBS has no per-tag condition — where: `ci.yml`
 - scope: the guard's stale comment ("no job carries an `if:`") was left by T5 and corrected in T6 by the main loop — where: `ci.yml`
+
+## Security fix · main loop · 2026-12-03
+- fix: the payload is read with the builtin `IFS= read -r -d '' INPUT || true` (fd 0) instead of `INPUT=$(</dev/stdin)` (T2), which re-opens /dev/stdin by path and fails with ENXIO on Linux when fd 0 is a socket — how Node (libuv) hands a child its piped stdin — so every guarded call would have degraded on a Linux host (security review, MEDIUM, availability) — where: pre-bash-guard, pre-file-guard, post-spec-guard, session-start, the Codex runner, the lib's comment. New `tests/stdin-socket.test.sh` feeds each guard over a real socketpair; it can only fail on Linux, so it runs in the CI hook-fixtures job (ubuntu). Every hook suite passes with and without CI=true on macOS.
+- open (pre-existing, LOW, unverified): whether a FAILED `continue-on-error` formula job reaches the release guard as `failure` or `success`; no failed formula run exists in the last 60 CI runs to check against. Recorded for a follow-up.

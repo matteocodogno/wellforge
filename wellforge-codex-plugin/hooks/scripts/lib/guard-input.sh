@@ -12,7 +12,7 @@
 #
 # Usage in a hook:
 #   . "$(dirname "$0")/lib/guard-input.sh"
-#   INPUT=$(</dev/stdin)
+#   IFS= read -r -d '' INPUT || true   # fd 0, no /dev/stdin re-open (Linux sockets)
 #   wf_parse "$INPUT"
 #   if [ "$WF_PARSER" = none ] || [ "$WF_PAYLOAD_OK" != 1 ]; then wf_degraded pre-bash-guard; fi
 #   COMMAND=$(wf_get tool_input.command)

@@ -18,7 +18,7 @@
 # Exit 2 + stderr everywhere, like the other four hooks. JSON `decision: block` output would
 # render marginally nicer for the multi-line gate list, but a hook that speaks two failure
 # protocols is one more thing to get wrong, and uniformity is worth more than prettiness.
-INPUT=$(</dev/stdin)   # bash builtin: no dependence on `cat`
+IFS= read -r -d '' INPUT || true   # builtin read from fd 0: no `cat`, and no re-open of /dev/stdin (fails on a socket on Linux, which is how Node hands hooks their stdin)
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 
 { [ -d "$PROJECT_DIR/specs" ] || [ -d "$PROJECT_DIR/.forge" ]; } || exit 0

@@ -1287,6 +1287,9 @@ jobs:
       - run: wellforge-plugin/hooks/scripts/tests/guard-degraded.test.sh
       # The project-declared-override check has six inline copies; this proves they agree.
       - run: wellforge-plugin/hooks/scripts/tests/override-copies.test.sh
+      # The guards read fd 0 however the host connected it: Node hands hooks a SOCKET, which on
+      # Linux (this runner) cannot be re-opened through /dev/stdin. Only Linux can show it.
+      - run: wellforge-plugin/hooks/scripts/tests/stdin-socket.test.sh
       - run: wellforge-plugin/scripts/tests/guard-preflight.test.sh
       # stop-verify guards what the hook can SEE (merge base, not just unstaged) and what it
       # costs (no `clean`, bounded). Both regressions are invisible in a session: the hook

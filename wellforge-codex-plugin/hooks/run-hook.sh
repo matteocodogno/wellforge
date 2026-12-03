@@ -27,7 +27,7 @@ HOOK="$1"
 D=${0%/*}; [ "$D" = "$0" ] && D=.   # bare-name launch: no slash to cut
 HERE="$(cd "$D" && pwd)"
 SCRIPT="$HERE/scripts/$HOOK.sh"
-INPUT=$(</dev/stdin)   # bash builtin: the payload must not depend on `cat` being on PATH
+IFS= read -r -d '' INPUT || true   # builtin read from fd 0: no `cat`, and no re-open of /dev/stdin (fails on a socket on Linux, which is how Node hands hooks their stdin)
 
 if [ ! -f "$SCRIPT" ]; then
   # Exit 1, not 2: a missing script is an install fault, and Codex reports a non-2 failure
