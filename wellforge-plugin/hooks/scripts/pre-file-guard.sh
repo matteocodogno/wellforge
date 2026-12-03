@@ -79,10 +79,19 @@ case "$TOOL" in
   Read | Write | Edit | MultiEdit) [ -n "$(wf_get tool_input.file_path)" ] || wf_degraded pre-file-guard ;;
   NotebookEdit) [ -n "$(wf_get tool_input.notebook_path)" ] || wf_degraded pre-file-guard ;;
 esac
-# The path to CHECK is the first non-empty of the three, whichever tool carried it.
-FILE=$(wf_get tool_input.file_path)
-[ -n "$FILE" ] || FILE=$(wf_get tool_input.notebook_path)
-[ -n "$FILE" ] || FILE=$(wf_get tool_input.path)
+# The path to CHECK is the field the tool itself acts on — not the first non-empty of three, which
+# let a harmless file_path hide a secret notebook_path. A tool not listed keeps the old
+# first-non-empty fallback (stricter, never looser).
+case "$TOOL" in
+  Read | Write | Edit | MultiEdit) FILE=$(wf_get tool_input.file_path) ;;
+  NotebookEdit) FILE=$(wf_get tool_input.notebook_path) ;;
+  Grep) FILE=$(wf_get tool_input.path) ;;
+  *)
+    FILE=$(wf_get tool_input.file_path)
+    [ -n "$FILE" ] || FILE=$(wf_get tool_input.notebook_path)
+    [ -n "$FILE" ] || FILE=$(wf_get tool_input.path)
+    ;;
+esac
 [ -z "$FILE" ] && exit 0
 
 BASE=$(basename -- "$FILE")

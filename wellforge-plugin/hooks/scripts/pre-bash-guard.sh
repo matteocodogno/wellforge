@@ -50,7 +50,11 @@ if [ -z "$COMMAND" ]; then
   # check: that is a call it could not read, not a call with nothing to check. So is a payload
   # naming no tool at all: this hook only fires for Bash. A tool named and not Bash is not this
   # guard's to cover.
-  case "$(wf_get tool_name)" in Bash | "") wf_degraded pre-bash-guard ;; esac
+  # The name is compared case-insensitively (`bash`, `BASH`): a spelling must not turn an
+  # unreadable Bash call into "not ours".
+  TN=$(wf_get tool_name)
+  # (bracket patterns, not tr / ${,,}: no external tool and bash 3.2 compatible)
+  case "$TN" in "" | [Bb][Aa][Ss][Hh]) wf_degraded pre-bash-guard ;; esac
   exit 0
 fi
 # Block deleting /, /*, ~, ~/, ~/*, bare * — NOT legitimate paths like /tmp/foo

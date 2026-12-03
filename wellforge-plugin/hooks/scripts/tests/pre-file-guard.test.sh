@@ -11,7 +11,9 @@ PASS=0; FAIL=0
 
 check() { # check <want-exit> <tool> <path>
   local want="$1" tool="$2" path="$3" got out
-  out=$(printf '{"tool_name":"%s","tool_input":{"file_path":"%s"}}' "$tool" "$path" | bash "$HOOK" 2>&1)
+  local key=file_path
+  case "$tool" in Grep) key=path ;; NotebookEdit) key=notebook_path ;; esac
+  out=$(printf '{"tool_name":"%s","tool_input":{"%s":"%s"}}' "$tool" "$key" "$path" | bash "$HOOK" 2>&1)
   got=$?
   if [ "$got" = "$want" ]; then PASS=$((PASS+1));
   else FAIL=$((FAIL+1)); echo "  FAIL: $tool $path (want $want, got $got)"; echo "$out" | sed 's/^/        /'; fi
@@ -69,6 +71,17 @@ printf '{"tool_name":"Read","tool_input":{}}' | env -u WELLFORGE_ALLOW_DEGRADED 
 # NotebookEdit passes its path under a different key
 out=$(printf '{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"secret.%s"}}' "$PEM" | bash "$HOOK" 2>&1); rc=$?
 [ "$rc" = 2 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  FAIL: notebook_path should be read (got $rc)"; }
+
+# T1 (AC-1.1): each tool is checked on ITS OWN field. A secret notebook_path next to a harmless
+# file_path used to pass because file_path won the first-non-empty race.
+for pair in 'NotebookEdit|notebook_path|file_path' 'Grep|path|file_path' 'Read|file_path|notebook_path'; do
+  IFS='|' read -r T OWN OTHER <<<"$pair"
+  printf '{"tool_name":"%s","tool_input":{"%s":"backend/.%s","%s":"src/ok.txt"}}' "$T" "$OWN" "$E" "$OTHER" | bash "$HOOK" >/dev/null 2>&1; rc=$?
+  [ "$rc" = 2 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  FAIL: $T secret $OWN + harmless $OTHER should be blocked (got $rc)"; }
+  # the other way round: the tool's own field is harmless, a stray secret in a foreign field is not its path
+  printf '{"tool_name":"%s","tool_input":{"%s":"src/ok.txt","%s":"backend/.%s"}}' "$T" "$OWN" "$OTHER" "$E" | bash "$HOOK" >/dev/null 2>&1; rc=$?
+  [ "$rc" = 0 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  FAIL: $T harmless $OWN + foreign secret $OTHER should pass (got $rc)"; }
+done
 
 echo
 echo "pre-file-guard: $PASS passed, $FAIL failed"

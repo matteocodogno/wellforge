@@ -459,5 +459,13 @@ for h in pre-bash-guard pre-file-guard; do
   echo "  $h: $summary"
 done
 
+# T1 (AC-1.2): pre-bash-guard is registered for Bash ONLY (a wider matcher would hand it tools it
+# treats as unreadable). hooks.json and the Codex generator, read as text so no jq is needed.
+REPO="$(cd "$SCRIPTS/../.." && cd .. && pwd)"
+hm=$(grep -F 'pre-bash-guard.sh' "$REPO/wellforge-plugin/hooks/hooks.json" | sed -E 's/.*"matcher": *"([^"]*)".*/\1/')
+check_eq "hooks.json pre-bash-guard matcher is exactly Bash" "Bash" "$hm"
+cm=$(grep -F 'h("pre-bash-guard")' "$REPO/adapters/codex/generate.py" | sed -E 's/.*"matcher": *"([^"]*)".*/\1/')
+check_eq "Codex generator pre-bash-guard matcher is exactly ^Bash\$" '^Bash$' "$cm"
+
 printf '\nguard-degraded: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -184,6 +184,16 @@ run_case ALLOW 'ls -la .env'
 run_case BLOCK 'cat .env'
 run_case BLOCK 'cp .env /tmp/x'
 
+# T1 (AC-1.2): the tool name is compared case-insensitively. A Bash call without a command is
+# unreadable, whatever the spelling; any other tool without one is not this guard's to cover.
+for name in Bash bash BASH; do
+  printf '{"tool_name":"%s","tool_input":{}}' "$name" | env -u WELLFORGE_ALLOW_DEGRADED WELLFORGE_UNATTENDED=1 bash "$HOOK" >/dev/null 2>&1; rc=$?
+  [ "$rc" = 2 ] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "  FAIL  tool_name $name without command should degrade (got $rc)"; }
+  printf '{"tool_name":"%s","tool_input":{"command":"rm -rf /"}}' "$name" | bash "$HOOK" >/dev/null 2>&1; rc=$?
+  [ "$rc" = 2 ] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "  FAIL  tool_name $name destructive command should block (got $rc)"; }
+done
+printf '{"tool_name":"Read","tool_input":{}}' | env -u WELLFORGE_ALLOW_DEGRADED WELLFORGE_UNATTENDED=1 bash "$HOOK" >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && pass=$((pass + 1)) || { fail=$((fail + 1)); echo "  FAIL  other tool without command should exit 0 (got $rc)"; }
 
 printf '\npre-bash-guard: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

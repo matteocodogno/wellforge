@@ -17,7 +17,7 @@ synced: 2026-12-03
 - Data model: none.
 - Deferred: absolute tool paths / PATH shadowing (non-goal); a preflight for OpenCode/Copilot (non-goal).
 
-- [ ] T1: Guards check exactly the field their tool uses; Bash matched case-insensitively and the matcher pinned — refs: AC-1.1, AC-1.2, AC-1.3 — deps: none
+- [x] T1: Guards check exactly the field their tool uses; Bash matched case-insensitively and the matcher pinned — refs: AC-1.1, AC-1.2, AC-1.3 — deps: none
   - touch: `wellforge-plugin/hooks/scripts/pre-file-guard.sh`, `wellforge-plugin/hooks/scripts/pre-bash-guard.sh`, `wellforge-plugin/hooks/scripts/tests/guard-degraded.test.sh`, `wellforge-plugin/hooks/scripts/tests/pre-file-guard.test.sh`, `wellforge-plugin/hooks/scripts/tests/pre-bash-guard.test.sh`, `wellforge-codex-plugin/**`
   - done when: red-first cases pass — NotebookEdit {secret notebook_path, harmless file_path} → exit 2; `bash`/`BASH` destructive command → exit 2; a test fails if the pre-bash-guard matcher in `wellforge-plugin/hooks/hooks.json` or the Codex generator stops being Bash only; every existing suite passes (guard-degraded, pre-bash-guard, pre-file-guard, codex-hooks)
 
