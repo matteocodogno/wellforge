@@ -153,5 +153,40 @@ else:
     # …and a job that is NOT optional must not benefit from the optional path.
     run("a non-optional job skipped still fails", needs(cli="skipped"), want_fail=True)
 
+# ── formula: runs only where the formula changes (T5) ─────────────────────────
+# GitHub could not always assign a macOS runner (capacity), which cancelled `formula` on
+# tags that never touch the formula. It now has an `if:`: PRs, main, cli-v* tags. So it is
+# SKIPPED on other tags — accepted there, and only there. FAILED fails everywhere.
+_f = wf["jobs"]["formula"]
+_if = str(_f.get("if", ""))
+if all(t in _if for t in ("pull_request", "refs/heads/main", "refs/tags/cli-v")):
+    _ok("formula runs on PRs, main and cli-v* tags (if:)")
+else:
+    _bad("formula runs on PRs, main and cli-v* tags (if:)", f"if: is {_if!r}")
+if _f.get("timeout-minutes") == 30:
+    _ok("formula carries timeout-minutes: 30")
+else:
+    _bad("formula carries timeout-minutes: 30", f"got {_f.get('timeout-minutes')!r}")
+run("formula SKIPPED on a plugin tag passes", needs(formula="skipped"), want_fail=False,
+    ref_name="plugin-v9.9.9")
+run("formula SKIPPED on a gates tag passes", needs(formula="skipped"), want_fail=False,
+    ref_name="gates-v9.9.9")
+run("formula SKIPPED on a template tag passes", needs(formula="skipped"), want_fail=False,
+    ref_name="v9.9.9")
+run("formula SKIPPED on a cli-v tag fails", needs(formula="skipped"), want_fail=True,
+    ref_name="cli-v9.9.9")
+run("formula CANCELLED on a cli-v tag fails", needs(formula="cancelled"), want_fail=True,
+    ref_name="cli-v9.9.9")
+run("formula FAILED on a cli-v tag fails", needs(formula="failure"), want_fail=True,
+    ref_name="cli-v9.9.9")
+run("formula FAILED on a plugin tag fails", needs(formula="failure"), want_fail=True,
+    ref_name="plugin-v9.9.9")
+run("formula CANCELLED on a plugin tag fails", needs(formula="cancelled"), want_fail=True,
+    ref_name="plugin-v9.9.9")
+run("formula SUCCESS on a cli-v tag passes", needs(formula="success"), want_fail=False,
+    ref_name="cli-v9.9.9")
+run("another job SKIPPED on a plugin tag still fails", needs(cli="skipped"), want_fail=True,
+    ref_name="plugin-v9.9.9")
+
 print(f"\nrelease-guard: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

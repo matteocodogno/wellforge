@@ -33,7 +33,7 @@ synced: 2026-12-03
   - touch: `adapters/codex/generate.py`, `adapters/deterministic.py`, `adapters/smoke-test.py`, `adapters/*/README.md`, `adapters/opencode/generate.py`, `adapters/copilot/generate.py`, `wellforge-plugin/commands/doctor.md`, `wellforge-plugin/scripts/guard-preflight.sh`, `scripts/tests/codex-plugin.test.py`, `wellforge-codex-plugin/**`, `.agents/plugins/marketplace.json`
   - done when: in a Codex project install the doctor's preflight finds the Codex hooks and prints the verdict (tested via the generated layout); the OpenCode and Copilot doctors print the "not applicable" line; adapter smoke tests (copilot, opencode, codex), codex-plugin and codex-hooks pass
 
-- [ ] T5: Releases are not blocked by a missing macOS runner — refs: AC-5.1, AC-5.2 — deps: T3
+- [x] T5: Releases are not blocked by a missing macOS runner — refs: AC-5.1, AC-5.2 — deps: T3
   - touch: `.github/workflows/ci.yml`, `scripts/tests/release-guard.test.py`, `docs/VERSIONING.md`
   - done when: `release-guard.test.py` passes with new cases (formula skipped on a plugin tag → pass; cancelled on a cli-v tag → fail; skipped on a cli-v tag → fail; failed anywhere → fail); the formula job carries the `if:` and `timeout-minutes`; VERSIONING.md says why
 

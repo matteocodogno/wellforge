@@ -37,6 +37,14 @@ first four are all bypassable by one flag:
 `needs:` alone would be satisfied by a FAILED formula. Advisory on a branch, blocking on a
 tag.
 
+The `formula` job runs only where the formula can change — pull requests, pushes to `main`
+and `cli-v*` tags (`if:`), with `timeout-minutes: 30`. Reason: GitHub did not always assign a
+macOS arm64 runner (capacity constraints), and the job was CANCELLED on `plugin-v2.78.0`,
+blocking a release that never touches the formula; the formula only changes on CLI releases.
+So the guard accepts `formula` SKIPPED on a `template`, `plugin-v*` or `gates-v*` tag, and
+nowhere else: on a `cli-v*` tag SKIPPED, CANCELLED and FAILED all fail it, and FAILED fails
+it on every tag. A simulated (`workflow_dispatch`) run is treated as a non-CLI tag.
+
 ### A tag whose CI is red is deleted and re-cut — never left
 
 A tag is what other people install. Leaving a red one in place and "fixing it forward"

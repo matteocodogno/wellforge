@@ -1519,6 +1519,15 @@ jobs:
   # package still shows up on the commit that broke it. Read it before you tag.
   formula:
     name: Homebrew formula (advisory)
+    # Only where the formula can change: PRs, main, and CLI release tags. GitHub could not
+    # always assign a macOS arm64 runner ("The job was not acquired by Runner of type hosted"),
+    # which CANCELLED this job on plugin-v2.78.0 and held up a release that never touches the
+    # formula. On other tags it is SKIPPED, and release-guard accepts that only there.
+    if: >-
+      github.event_name == 'pull_request'
+      || github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/tags/cli-v')
+    timeout-minutes: 30
     runs-on: macos-latest
     continue-on-error: true
     steps:
@@ -1817,10 +1826,17 @@ jobs:
         run: |
           set -euo pipefail
 
+          # `formula` has an `if:` (PRs, main, cli-v* tags): on any other tag it is SKIPPED,
+          # and that is accepted — but only there. On a cli-v* tag it must have run and
+          # succeeded (SKIPPED/CANCELLED/FAILED all fail), and FAILED fails everywhere.
+          # A simulated run is not a cli-v tag, so it is treated like a non-CLI tag.
+          cli_tag=false
+
           if [ "$SIMULATED" = "true" ]; then
             echo "::notice::simulated release tag (workflow_dispatch) — proving the guard"
           else
             tag="${{ github.ref_name }}"
+            case "$tag" in cli-v[0-9]*) cli_tag=true ;; esac
             echo "$tag" | grep -qE '^(v|plugin-v|gates-v|cli-v)[0-9]' || {
               echo "::error::$tag does not match any documented series (docs/VERSIONING.md)"
               exit 1
@@ -1841,6 +1857,10 @@ jobs:
           # would be discarded, leaving the guard green with failures printed above it.
           while read -r job result; do
             [ -n "$job" ] || continue
+            if [ "$job" = "formula" ] && [ "$result" = "skipped" ] && [ "$cli_tag" = "false" ]; then
+              printf '  %-22s %-9s (not run on this tag series)\n' "$job" "$result"
+              continue
+            fi
             # An optional job may be SKIPPED — that is what optional means here. It may not
             # FAIL: a job that ran and reported a real failure is a real failure, and
             # "optional" must not become a place where red results go to be ignored.
