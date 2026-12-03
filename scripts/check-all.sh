@@ -139,9 +139,10 @@ else
     run "$(basename "$t")" bash "$t"
   done
   # The degraded-mode suites (WF-002) are picked up by the glob above; naming them here makes a
-  # deleted or renamed one a failure instead of a quietly smaller sweep. Both honour --quick:
+  # deleted or renamed one a failure instead of a quietly smaller sweep (override-copies proves the
+  # six inline copies of the project-declared-override check agree). All honour --quick:
   # they are fast (no toolchain, no network), so --quick runs them too.
-  for req in guard-lib guard-degraded; do
+  for req in guard-lib guard-degraded override-copies; do
     [ -f "wellforge-plugin/hooks/scripts/tests/$req.test.sh" ] \
       || { skip "$req.test.sh" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
   done

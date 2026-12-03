@@ -25,7 +25,7 @@ synced: 2026-12-03
   - touch: `wellforge-plugin/hooks/scripts/lib/guard-input.sh`, `wellforge-plugin/hooks/scripts/pre-bash-guard.sh`, `wellforge-plugin/hooks/scripts/pre-file-guard.sh`, `wellforge-plugin/hooks/scripts/post-spec-guard.sh`, `wellforge-plugin/hooks/scripts/session-start.sh`, `wellforge-plugin/scripts/guard-preflight.sh`, `adapters/codex/hooks/run-hook.sh`, `wellforge-plugin/hooks/scripts/tests/*`, `wellforge-plugin/scripts/tests/guard-preflight.test.sh`, `scripts/tests/codex-hooks.test.py`, `wellforge-codex-plugin/**`
   - done when: red-first cases pass — with `cat` removed from PATH a valid payload is decided by the normal rules (no "install jq"); a missing grep/sed/awk/basename message says "not on PATH … restore the system directories (/usr/bin, /bin) on PATH, then restart the session"; each guard, session-start, the preflight and the runner started by bare name from their own directory work (guards apply rules, runner does not exit 1); session-start flags a `BASH_FUNC_grep%%` key; all suites green
 
-- [ ] T3: One trust check, proven identical across its copies — refs: AC-3.1 — deps: T2
+- [x] T3: One trust check, proven identical across its copies — refs: AC-3.1 — deps: T2
   - touch: `wellforge-plugin/hooks/scripts/tests/override-copies.test.sh`, `scripts/check-all.sh`, `.github/workflows/ci.yml`
   - done when: `override-copies.test.sh` runs the probe set against all six copies and passes; deliberately changing one copy (in a scratch copy) makes it fail; it runs in `check-all.sh` and the CI hook-fixtures job
 
