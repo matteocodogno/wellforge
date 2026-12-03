@@ -112,3 +112,9 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 
 ## T9 follow-up · main loop · 2026-12-03
 - fix: a payload that names no tool (`{}`, `{"tool_input":{}}`, `{"tool_input":{"file_path":""}}`) now degrades in both guards instead of exiting 0 — why: each hook fires only for the tools it covers, so no tool named is a call the guard could not read, the fold ADR 20261202 forbids; T9 had kept it as exit 0 (its decision line above) — where: `pre-bash-guard.sh` (`tool_name` Bash or empty), `pre-file-guard.sh` (`tool_name` empty). Tests moved from the uncovered list to missing_payloads, red first (156 failed), then green: guard-degraded 6433/0, pre-bash-guard 119, pre-file-guard 55, codex-hooks 101, codex-plugin 23.
+
+## Security reviews (owasp-reviewer) · record
+- at f7f8975: REVIEW REQUIRED — 2 medium (repo `yaml.py` executed by the preflight's pyyaml probe; override settable from the repo's `.claude` settings), 4 low → fix round 1.
+- at 67648c5: REVIEW REQUIRED — 1 medium (a missing base tool such as grep made every rule false → allow), 1 low, 1 note → fix round 2.
+- at 0f0e07e: PASS WITH NOTES — 2 low (bare-name launch and `${0%/*}`; `BASH_FUNC_*` not flagged by session-start).
+- at 06c3d9a (after T9 and 30509ad): PASS WITH NOTES — 2 low (NotebookEdit carrying both paths is checked on `file_path`; pre-bash-guard covers the tool name `Bash` exactly, safe while the hooks.json matcher is Bash only). Open as follow-ups, with QE N4 (missing `cat` names jq in the reason), N5 (Homebrew formula names) and N6 (session-start uses `dirname`).

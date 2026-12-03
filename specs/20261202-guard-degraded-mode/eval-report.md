@@ -2,77 +2,71 @@
 spec: 20261202
 evaluated: 2026-12-03
 rubric: default-v4
-score: 62.0
-verdict: FAIL
+score: 80.0
+verdict: PASS
 ---
 # Eval report: Guard prerequisites and degraded mode (WF-002)
 
 Rubric: `gates/configs/eval-rubric.yml` (`version: default-v4`, pass_score 80). There is no
 `eval.md` override in the spec dir. Conditional dimensions: `design_fidelity` is N/A (no
-design.md, no UI). `ui_craft` is N/A (the only UI-set file in the diff is `site/index.html`,
-one sentence of copy in an existing layer card with no styling). The weights of the five
-dimensions that apply sum to 100.
+design.md, no UI). `ui_craft` is N/A (the only UI-set file in the feature diff is
+`site/index.html`, one sentence of copy in an existing layer card; unchanged since round 1).
+The weights of the five dimensions that apply sum to 100.
 
-Evaluated at HEAD `30509ad` (base `8b1d806`) in the feat/wf-002-guard-prereqs worktree.
+Evaluated at HEAD `36e06c0` (code at `06c3d9a`; base `8b1d806`), feat/wf-002-guard-prereqs
+worktree, tree clean.
+
+## History
+- Round 1 · 2026-12-03 · **FAIL 62.0** at `30509ad`: ac_satisfaction 2 (< floor 4) for AC-1.2's
+  missing-field clause; 30509ad unverified by QE/security. Must-fix M1 (AC-1.2) and M2 (re-verify).
+- Round 2 · 2026-12-03 · **PASS 80.0** at `36e06c0` (this report).
 
 | Dimension | Weight | Score (/5) | Floor | Weighted | Evidence |
 |---|---|---|---|---|---|
-| AC satisfaction | 35 | 2 | 4 | 14.0 | 17 of 18 ACs are met, each with a test and observed behaviour. **AC-1.2 is only partly met.** Its "lacks the field the guard reads, for a tool the guard covers → ask" clause is not implemented. I ran the probes at HEAD: `{"tool_name":"Bash"}`, `{"tool_name":"Bash","tool_input":{}}`, `{"tool_name":"Read","tool_input":{}}` and `{"tool_name":"Write","tool_input":{"file_path":7}}` all exit 0 with no output, and `WELLFORGE_UNATTENDED=1` gives the same result. `guard-degraded.test.sh:149-162` asserts that exit 0. |
-| Spec fidelity | 20 | 3 | 3 | 12.0 | The design follows the plan and ADR (lib/guard-input.sh, ask/deny/override order, preflight, Codex deny). There is drift. The AC-1.2 narrowing is recorded as a T3 "default" in decisions.md, but spec.md was never amended. Fix rounds added scope: `wf_require` base-tool checks, the project-settings override is ignored (this narrows the AC-3.3 contract), session-start scans settings for env keys, the `import yaml` probe moved to `/` in 8 command files, and `CI=1` became a signal. All of it is security-motivated and logged in decisions.md, and none of it is in the spec. |
-| Test quality | 20 | 4 | 3 | 16.0 | I re-ran every suite: guard-lib 334, guard-degraded 1581, pre-bash 119, pre-file 55, post-spec 151, session-start 69, preflight 108, codex-hooks 87, all 0 failed. Both parsers are covered, plus each env signal, override, override-ignored, library-missing fallback and recovery. QE round 2 saw a wording mutation go red (1452 → 104 failed). Against that: there is no mutation.json (the code is shell). The field-absent cases pin behaviour that contradicts AC-1.2. AC-3.2 and AC-3.4 are string-presence checks only. Nothing covers a missing `cat` (QE N4). |
-| Code quality | 15 | 4 | 3 | 12.0 | `lib/guard-input.sh` is careful work: a fixed field allow-list, the payload passed only on stdin, one python call with `%b`-safe framing, Bash 3.2 compatible, shellcheck clean. Nits: the override-declared check is copied inline 5 times and the degraded-decision fallback twice (`pre-bash-guard.sh:17-46`, `pre-file-guard.sh:42-71`), all security-critical. `INPUT=$(cat)` runs before `wf_require`, so a missing `cat` gives a misleading "payload could not be read … install jq" message (QE N4). The `brew install grep/sed/awk/basename` hints name no real formulae (QE N5). Security left 2 LOW notes. |
-| Trajectory | 10 | 4 | 2 | 8.0 | The run trace `.forge/runs/2026-12-02T22-14-12Z-implement-…json` shows T1 → T2 (user live check) → T4/T5 → T3 → T6 → T7 in dependency order. owasp and QE each ran three rounds, ending security PASS (2 LOW) and QE PASS at 0f0e07e. Fix rounds hit the cap (2/2). There are no drift events. Commit 30509ad changes code after the final QE. It was not re-run through QE or security and is not in the trace. |
-| **Total** | | | | **62.0/100** | |
+| AC satisfaction | 35 | 4 | 4 | 28.0 | All 18 ACs met. **AC-1.2 (M1) is now met.** `pre-bash-guard.sh:47-55` and `pre-file-guard.sh:72-81` degrade on a covered tool's missing/empty/non-string required field and on a payload naming no tool. My own matrix (`/tmp/eval-wf002/probe.py`): 2 guards × 13 tool names × 9 field shapes × {jq, python-only} × 5 modes (interactive, `WELLFORGE_UNATTENDED`, `CI=1`, `permission_mode: bypassPermissions`, Codex host), plus the Codex runner: **2376 cells, 0 mismatches**. Every degraded cell carries "could not be read" and "restart the session". The normal rules still fire (Read/Grep/NotebookEdit at a dotenv file → exit 2; a recursive delete of home with no tool_name → exit 2). Thin: AC-3.2 (doctor is a prompt; only the check-docs rule plus the preflight it calls are evidenced) and AC-3.1 in one exotic case (no `cat` on PATH: the guard fails closed but its reason says "install jq"; the preflight names `cat` correctly). |
+| Spec fidelity | 20 | 4 | 3 | 16.0 | The round-1 drift is resolved. AC-1.2 is clarified per tool, plan item 2 and its test row are amended, and AC-2.1 (`CI=1`), AC-2.6, AC-3.3 (project-settings override ignored) and AC-3.5 record the fix-round scope (`3f49068`, `1239e18`). The trace logs this as a drift event with its resolution. What remains is small and documented. The no-tool-name degrade (`06c3d9a`) goes beyond AC-1.2's literal text but follows the ADR's "could not look ≠ nothing here" and is in SECURITY.md and decisions.md. The `(cd / && python3 -c "import yaml")` probe change in 8 command files is unspecced (decisions.md:80). |
+| Test quality | 20 | 4 | 3 | 16.0 | Re-ran: guard-lib 334, **guard-degraded 6433**, pre-bash 119, pre-file 55, post-spec 151, session-start 69, preflight 108, codex-hooks 101; all 0 failed. The field-absent assertions that contradicted AC-1.2 were replaced by `missing_payloads` / `uncovered_payloads` (`guard-degraded.test.sh:99-155, 208-239`). No mutation.json exists (the code is shell). I ran my own mutation check on copies outside the repo, and all 4 mutants of the T9 lines were killed: drop the no-tool case in pre-bash (154 failures), drop the NotebookEdit line (360), drop the file_path check (2304), drop the no-tool case in pre-file (226). Gaps: no test for the NotebookEdit dual-field case, a lower-case tool name, or a missing `cat`; AC-3.2/3.4 are string-presence checks. |
+| Code quality | 15 | 4 | 3 | 12.0 | The T9 change is minimal and idiomatic: a `case` on `tool_name` in each guard, with the library untouched (decision recorded). `wf_degraded` never returns, so `\|\| wf_degraded` is safe. The library is still careful work (fixed field allow-list, payload only on stdin). Unchanged nits: the override-declared check is copied inline 5 times; QE N4 (`INPUT=$(cat)` runs before `wf_require`, so the reason names jq; reproduced); QE N5 (brew hints with non-existent formulae); QE N6 (session-start's `dirname`). New security LOWs, reproduced: a NotebookEdit carrying a harmless `file_path` plus a secret `notebook_path` is checked on `file_path` and allowed (`pre-file-guard.sh:82-84`, behaviour inherited from base `8b1d806`); `pre-bash-guard` covers `Bash` exactly, so lower-case `bash` exits 0 (safe while the matcher is `Bash`). |
+| Trajectory | 10 | 4 | 2 | 8.0 | The run trace `.forge/runs/2026-12-02T22-14-12Z-implement-…json` shows T1 → T2 (user live check) → T4/T5 → T3 → T6 → T7 → owasp/QE ×3 → eval FAIL → T9 (backend-dev) → main-loop follow-up 06c3d9a → owasp PASS WITH NOTES → QE round 4 PASS at 06c3d9a. M2 is closed: QE round 4 covers 30509ad and T9 with a 1152-cell AC-1.2 matrix. The drift event is recorded and resolved. Fix rounds 3/2 over the cap, user-approved on 2026-12-03 and logged. Gaps: the main loop, not a dev agent, wrote production code in 06c3d9a (verified afterwards). The post-T9 security review exists only in the gitignored trace; qe-report.md's owasp section still says "not run by QE". |
+| **Total** | | | | **80.0/100** | |
 
-**Verdict: FAIL.** 62.0 is below pass_score 80, and `ac_satisfaction` (2) is below its floor of 4 because of AC-1.2's field-absent clause.
+**Verdict: PASS.** 80.0 meets pass_score 80 exactly, and every applicable dimension is at or
+above its floor (ac_satisfaction 4/4, spec_fidelity 4/3, test_quality 4/3, code_quality 4/3,
+trajectory 4/2). This is a pass with no margin: any one dimension a point lower would fail it.
 
 ## Findings
 
-### Must fix (ac_satisfaction, spec_fidelity)
+### Must fix
+None. M1 and M2 from round 1 are closed (evidence in the table).
 
-**M1: AC-1.2, the field-absent clause is unmet.**
+### Follow-ups (not floor-relevant; each keeps a dimension below 5)
+- **ac_satisfaction / code_quality: QE N4 (missing `cat`).** I reproduced it with `/tmp/eval-wf002/probe3.py`: interactive ask and unattended exit 2, both with "the hook payload could not be read … Fix: brew install jq". The call still fails closed, but AC-3.1's "names the missing prerequisite" is not true here. Read stdin with `$(</dev/stdin)`, or check `cat` before reading.
+- **code_quality: security LOW, NotebookEdit dual field.** `{"tool_name":"NotebookEdit","tool_input":{"file_path":"<harmless>","notebook_path":"<secret file>"}}` exits 0. For NotebookEdit, check `notebook_path`, i.e. check the tool's own required field first. Add the case to `guard-degraded.test.sh` or `pre-file-guard.test.sh`.
+- **code_quality: security LOW, tool-name case.** `pre-bash-guard` degrades only for `Bash` or an empty name. This is safe while `hooks.json` matches `Bash` only. Note it next to the matcher so the two stay in sync.
+- **code_quality: QE N5 and N6, and the five inline `wf_override_declared` copies.** These are unchanged from round 1. A drift test that compares the copies would be enough.
+- **trajectory: record the post-T9 owasp verdict in a committed artifact** (qe-report.md's owasp section or decisions.md). Today it exists only in the gitignored run trace.
+- **ac_satisfaction: AC-3.2.** Nothing executed shows the doctor's verdict line. A transcript of one `/wellforge:doctor` run on a machine without a parser would make this evidence observed, not static.
 
-The spec says: "a payload that is not valid JSON (or lacks the field the guard reads, for a tool the guard covers), then the guard returns ask … it never treats an unreadable payload as 'nothing to check'."
-
-The plan contradicts itself on this point:
-- Architecture item 2 says "payload valid, field absent → exit 0".
-- Its own AC-1.2 test row says "missing `tool_input` for a covered tool → ask".
-
-The implementation follows item 2 even for a payload with no `tool_input` at all, so it breaks the plan's test row as well as the spec. decisions.md (T3) records the choice and cites "plan AC-1.3 / the task text", but spec.md was never amended. QE marked AC-1.2 as met in all three rounds without probing this case.
-
-The effect: if the payload schema ever changes (a renamed field, a missing `tool_input`), `pre-bash-guard` and `pre-file-guard` exit 0 silently, unattended included. That is the fold that the ADR's own "Failure shape" section names: "nothing here" and "could not look" give the same result.
-
-Two ways to fix it:
-- **(a) Implement the clause tool-aware.** A missing or non-string required field asks when interactive and denies when unattended. The required fields are `command` for Bash, `file_path` for Read/Write/Edit/MultiEdit and `notebook_path` for NotebookEdit. Grep's `path` is optional in Claude Code, so a missing `path` stays exit 0. Flip the field-absent cases in `guard-degraded.test.sh:149-162` and the Codex equivalents.
-- **(b) Get the user to approve narrowing AC-1.2 in spec.md** to the plan's item 2.
-
-After either, AC-1.2 rises to 4–5 and the total to about 83 with no floor missed. With (a), the plan inconsistency goes too, and spec_fidelity can reach 4.
-
-**M2: re-verify the post-QE code.**
-
-30509ad (the session-start `WELLFORGE NOTICE`, AC-1.4 option b) is small and was written test-first. I re-ran it: session-start 69/69, `check-all --quick` green on the venv PATH, and the notice prints with no jq and python3 present. It still changed shipped hook code after the final QE and security pass. The M1 fix will change the guards again. Route both through QE, and through owasp for M1, before T8.
-
-### Should fix (not floor-relevant)
-- **ADR status is stale.** `docs/adr/20261202-guard-degraded-mode.md` still says "the ask path is still gated by the live-session check" and lists the ask contract as unverified under Cons. T2 passed on Claude Code 2.1.334.
-- **spec.md has an open question that was already answered.** The `permission_mode` question is still unchecked `[ ]`, although the plan answered it from the hooks reference.
-- **QE N4: missing `cat` gives a misleading hint.** Read stdin with `$(</dev/stdin)`, or put `cat` in the early check, so the hint names the right tool.
-- **QE N5: the base-tool hints name formulae Homebrew does not have.** Name the real formulae (coreutils/gawk/gnu-sed) or drop the brew hint.
-- **Five inline copies of `wf_override_declared`.** Consider a single small `lib/override.sh` that the fallbacks can still source, or a drift test that compares the copies.
-- **The spec does not record the security-driven additions.** These are the override ignored when a project declares it, `wf_require`, and the settings env-key scan. A one-line amendment per item would turn this documented-but-unspecced scope into spec.
-
-### Dimension notes
-- **ac_satisfaction.** Everything else is well evidenced. AC-1.1 has the T2 live prompt plus the matrix. AC-1.3 re-runs the full matrices through python. AC-2.x are covered by the suites and QE probes. AC-3.1 was tightened to "restart the session" in fix rounds 1 and 2. AC-1.4 is now implemented as the user chose. AC-3.2 and AC-3.4 have only static evidence: doctor is a prompt, and check-docs checks string presence.
-- **test_quality.** This score has no mutation evidence behind it (shell code, no mutation.json). It rests on reading the tests plus QE's one recorded mutation probe.
-- **trajectory.** Not 5, because verification was skipped for 30509ad. Not lower, because the change is a user-decided, notice-only edit to a non-blocking hook. It came with tests, and I reproduced the green result independently.
-
-## Verification I ran (HEAD 30509ad)
-- Hook suites: guard-lib 334/0, guard-degraded 1581/0, pre-bash-guard 119/0, pre-file-guard 55/0, post-spec-guard 151/0, session-start 69/0.
-- `guard-preflight.test.sh` 108/0.
-- `codex-hooks.test.py` (venv python) 87/0.
-- `PATH=<venv>/bin:$PATH bash scripts/check-all.sh --quick`: rc 0, "all run checks passed, 3 skipped" (the skips are the --quick render checks, evals and generated-gates).
-- Field-absent probes for M1, results as in the table.
-- session-start with no jq on PATH: prints the `WELLFORGE NOTICE` with the fix and "restart the session".
+## Verification I ran (HEAD 36e06c0, code 06c3d9a)
+- Hook suites (venv PATH): guard-lib 334/0, guard-degraded 6433/0, pre-bash-guard 119/0,
+  pre-file-guard 55/0, post-spec-guard 151/0, session-start 69/0; guard-preflight 108/0;
+  codex-hooks 101/0.
+- `PATH=<wellforge-ts-migration venv>/bin:$PATH bash scripts/check-all.sh --quick`: rc 0, "all run
+  checks passed, 3 skipped" (render/update/upgrade, prompt evals, generated-gates: by design
+  under --quick). codex-plugin, adapter smokes, check-docs and shellcheck ok.
+- AC-1.2 probe `/tmp/eval-wf002/probe.py`: 2376 cells, 0 mismatches. The expected values were fixed before
+  the run: a covered tool with its required field absent, empty, null, a number, an array, an object, a lone newline
+  or only a wrong field → ask (interactive) / exit 2 (unattended by env, CI=1 or
+  permission_mode, and Codex); Grep without `path`, WebFetch, the other guard's tools and
+  lower-case names → exit 0; no or non-string tool_name → degrade (pre-file) / degrade when no
+  command (pre-bash). Both jq and python-only PATHs. Codex runner: missing command → exit 2 both modes.
+- Spot probes `/tmp/eval-wf002/probe2.py`: normal rules intact; the NotebookEdit dual-field LOW reproduced.
+- Missing-`cat` probe `/tmp/eval-wf002/probe3.py`: the guards fail closed with a jq hint, and the preflight
+  FAILs on `cat` with verdict REFUSE (rc 1).
+- Mutation check on copies under `/tmp/eval-wf002/mut/` (the repo was not touched): 4/4 mutants of
+  the T9 lines killed by guard-degraded.
 
 ## Recommended next step
-- **FAIL.** Do not move the spec to `done`. Fix M1 through `/wellforge:implement`, either option (a) as a T3 follow-up in `pre-bash-guard.sh`, `pre-file-guard.sh`, `guard-degraded.test.sh` and `adapters/codex/hooks/run-hook.sh` followed by a codex package regeneration, or option (b) as a spec amendment the user approves.
-- Then re-run QE and owasp-reviewer over 30509ad plus the fix, and re-run the eval.
+- **PASS.** The spec may move to `done` through T8 (`/wellforge:done`) after the remaining
+  T8 gate (`check-all.sh` without `--quick`) is green. Push and release stay with the user.
+- Put the follow-ups above in the backlog. The NotebookEdit dual-field LOW and QE N4 are the two worth taking first.
