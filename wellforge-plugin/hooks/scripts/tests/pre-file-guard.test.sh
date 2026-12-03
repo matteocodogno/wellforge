@@ -58,9 +58,13 @@ check 0 Grep "backend/.env.example"      # manifests stay greppable
 check 0 Grep "src/"                      # a directory grep is not coverable — see README
 check 0 Grep "package.json"
 
-# No path in the payload → nothing to judge
-out=$(printf '{"tool_name":"Read","tool_input":{}}' | bash "$HOOK" 2>&1); rc=$?
-[ "$rc" = 0 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  FAIL: empty payload should pass (got $rc)"; }
+# A Read without its file_path is a call the guard could not read (AC-1.2, T9), not one with
+# nothing to judge: it asks interactively and is denied unattended. The mode is set explicitly —
+# CI=true on a CI runner makes every session unattended.
+out=$(printf '{"tool_name":"Read","tool_input":{}}' | env -u CI -u WELLFORGE_UNATTENDED -u WELLFORGE_HOST bash "$HOOK" 2>/dev/null); rc=$?
+{ [ "$rc" = 0 ] && case "$out" in *'"permissionDecision":"ask"'*) true ;; *) false ;; esac; } && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  FAIL: Read without file_path, interactive, should ask (got $rc: $out)"; }
+printf '{"tool_name":"Read","tool_input":{}}' | env -u WELLFORGE_ALLOW_DEGRADED WELLFORGE_UNATTENDED=1 bash "$HOOK" >/dev/null 2>&1; rc=$?
+[ "$rc" = 2 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "  FAIL: Read without file_path, unattended, should be denied (got $rc)"; }
 
 # NotebookEdit passes its path under a different key
 out=$(printf '{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"secret.%s"}}' "$PEM" | bash "$HOOK" 2>&1); rc=$?

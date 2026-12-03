@@ -31,6 +31,10 @@ GENERATOR = os.path.join(ROOT, "adapters", "codex", "generate.py")
 
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
 ENV.pop("CLAUDE_PROJECT_DIR", None)     # Codex does not set it; the runner must
+# Every case states its own mode. A CI runner exports CI=true, which makes every session
+# unattended, so an "interactive" case would silently test the unattended path there.
+for _k in ("CI", "WELLFORGE_UNATTENDED", "WELLFORGE_HOST", "WELLFORGE_ALLOW_DEGRADED"):
+    ENV.pop(_k, None)
 passed = failed = 0
 
 SPEC = "---\nid: 001\ntitle: X\nstatus: in-progress\nrigor: production\n---\n# Spec\n- AC-1: a thing\n"
