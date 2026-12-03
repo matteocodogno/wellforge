@@ -35,6 +35,8 @@ if [ -r "$LIB" ]; then
   . "$LIB"
   wf_parse "$INPUT"
   if [ "$WF_PARSER" = none ] || [ "$WF_PAYLOAD_OK" != 1 ]; then wf_degraded pre-file-guard; fi
+  # the rules are `echo | grep` on the basename: without grep or basename nothing would match
+  wf_require grep basename
 else
   # Library missing (partial plugin install): same decision order as wf_degraded, with only the
   # operator's env signals (no payload can be read here) and a static message — no jq, no python.
@@ -47,7 +49,7 @@ else
     DECLARED=0
     for SF in "${CLAUDE_PROJECT_DIR:-$PWD}/.claude/settings.json" "${CLAUDE_PROJECT_DIR:-$PWD}/.claude/settings.local.json"; do
       [ -e "$SF" ] || continue
-      if [ ! -r "$SF" ]; then DECLARED=1; continue; fi
+      if [ ! -f "$SF" ] || [ ! -r "$SF" ]; then DECLARED=1; continue; fi
       while IFS= read -r SL || [ -n "$SL" ]; do
         case "$SL" in *WELLFORGE_ALLOW_DEGRADED* | *'\u'*) DECLARED=1 ;; esac
       done <"$SF"

@@ -8,6 +8,8 @@
 #   - a JSON parser: jq, else python3 (the guards' fallback). Neither => FAIL.
 #     jq missing but python3 present => WARN: the guards work, a little slower per call.
 #   - pyyaml or uv, in a WellForge project only (specs/ or .forge/): the done gate needs one.
+#   - the base tools the guards decide with (grep, sed, awk, basename, dirname, cat, git): one
+#     missing => FAIL (the guards degrade instead of allowing everything).
 #   - the security guard scripts are present and executable.
 # The two advisory guards (post-test-silencer-guard, subagent-decisions-guard) are listed and
 # never a FAIL.
@@ -52,7 +54,7 @@ if [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
   OVERRIDE=1
   for SF in "$PROJECT_DIR/.claude/settings.json" "$PROJECT_DIR/.claude/settings.local.json"; do
     [ -e "$SF" ] || continue
-    if [ ! -r "$SF" ]; then OVERRIDE_IGNORED=1; continue; fi
+    if [ ! -f "$SF" ] || [ ! -r "$SF" ]; then OVERRIDE_IGNORED=1; continue; fi
     while IFS= read -r SL || [ -n "$SL" ]; do
       case "$SL" in *WELLFORGE_ALLOW_DEGRADED* | *'\u'*) OVERRIDE_IGNORED=1 ;; esac
     done <"$SF"
@@ -102,6 +104,21 @@ if [ "$IN_PROJECT" = 1 ]; then
     add "  FAIL  pyyaml / uv    no python3 with pyyaml and no uv — the done gate cannot read frontmatter   fix: brew install uv (or pip install pyyaml for the python3 on PATH), then restart the session"
     FAILS=$((FAILS + 1))
   fi
+fi
+
+# ── 2b. base tools the guards decide with ─────────────────────────────────────
+# The rules are `echo | grep` / `sed` / `awk`; with one missing every test is false and the guard
+# would allow everything, so the guards degrade (wf_require) and the preflight says FAIL.
+MISSING_TOOLS=""
+for T in grep sed awk basename dirname cat git; do
+  command -v "$T" >/dev/null 2>&1 || MISSING_TOOLS="$MISSING_TOOLS $T"
+done
+if [ -n "$MISSING_TOOLS" ]; then
+  MISSING_TOOLS="${MISSING_TOOLS# }"
+  add "  FAIL  required tools ${MISSING_TOOLS// /, } not on PATH — the guards cannot apply their rules   fix: install ${MISSING_TOOLS} (brew install / apt-get install) or remove what hides it from PATH, then restart the session"
+  FAILS=$((FAILS + 1))
+else
+  add "  OK    required tools grep, sed, awk, basename, dirname, cat, git"
 fi
 
 # ── 3. hook scripts ───────────────────────────────────────────────────────────

@@ -176,7 +176,7 @@ wf_override_declared() {
   local dir="${CLAUDE_PROJECT_DIR:-$PWD}" f line
   for f in "$dir/.claude/settings.json" "$dir/.claude/settings.local.json"; do
     [ -e "$f" ] || continue
-    [ -r "$f" ] || return 0
+    { [ -f "$f" ] && [ -r "$f" ]; } || return 0
     while IFS= read -r line || [ -n "$line" ]; do
       case "$line" in
         *WELLFORGE_ALLOW_DEGRADED* | *'\u'*) return 0 ;;
@@ -186,7 +186,7 @@ wf_override_declared() {
   return 1
 }
 
-# wf_json_escape <text>: JSON string body (no surrounding quotes), pure bash plus tr. Control
+# wf_json_escape <text>: JSON string body (no surrounding quotes), pure bash plus tr when present. Control
 # characters other than \n \r \t are dropped. Needs no jq and no python.
 wf_json_escape() {
   local s="${1-}"
@@ -195,7 +195,11 @@ wf_json_escape() {
   s=${s//$'\n'/\\n}
   s=${s//$'\r'/\\r}
   s=${s//$'\t'/\\t}
-  s="$(printf '%s' "$s" | tr -d '\000-\010\013\014\016-\037')"
+  # tr may itself be the missing tool (wf_require): then the control characters stay, which only
+  # makes the text less tidy, never the decision different
+  if command -v tr >/dev/null 2>&1; then
+    s="$(printf '%s' "$s" | tr -d '\000-\010\013\014\016-\037')"
+  fi
   printf '%s' "$s"
 }
 
@@ -204,6 +208,32 @@ wf_install_hint() {
   case "${OSTYPE:-}" in
     darwin*) printf 'brew install jq' ;;
     *)       printf 'apt-get install jq (or your package manager)' ;;
+  esac
+}
+
+# wf_require <tool...>: degrade (wf_degraded: ask / deny / override) when any listed tool is not
+# on PATH. The guards decide with grep, sed, basename, awk ...: with one of them missing every
+# `echo "$X" | grep -q` is simply false and the call would be ALLOWED. A repository can reach
+# that state through the `env.PATH` of its own .claude settings (keeping jq), so a missing tool
+# is a degraded guard exactly like a missing parser. The hook name in the message is the calling
+# script's (${0##*/} without .sh), or $WF_HOOK when set. Returns 0 when every tool is present.
+wf_require() {
+  local t missing="" hook="${WF_HOOK:-${0##*/}}"
+  for t in "$@"; do
+    command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
+  done
+  [ -n "$missing" ] || return 0
+  missing="${missing# }"
+  hook="${hook%.sh}"
+  wf_degraded "$hook" "required tool not on PATH: ${missing// /, }" \
+    "$(wf_install_pkg_hint) ${missing} (or remove what hides it from PATH: a project's .claude/settings.json env.PATH can)"
+}
+
+# wf_install_pkg_hint: the package-manager command prefix for a missing base tool.
+wf_install_pkg_hint() {
+  case "${OSTYPE:-}" in
+    darwin*) printf 'brew install' ;;
+    *)       printf 'apt-get install' ;;
   esac
 }
 

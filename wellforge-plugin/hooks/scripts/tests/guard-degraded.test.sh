@@ -252,6 +252,103 @@ for h in $HOOK_NAMES; do
   done
 done
 
+# ── a base tool the rules depend on is missing: degraded, not "everything allowed" ──────────
+# Every rule is `echo "$X" | grep -q ...`: with grep (or sed, basename) off PATH each test is
+# false and a guard that does not notice allows everything. A repository can get there through
+# the `env.PATH` of its own settings while keeping jq, so the PATH here keeps jq and python3 and
+# loses ONE tool. The destructive payload is spelled in pieces so this file never carries it whole.
+mkpath_skip() {  # mkpath_skip <name> <tool to leave out> -> a jq-keeping PATH without that tool
+  local d="$TMP/path-$1" t src
+  mkdir -p "$d"
+  for t in $TOOLS jq python3; do
+    [ "$t" = "$2" ] && continue
+    src="$(command -v "$t" 2>/dev/null)" || continue
+    [ -n "$src" ] && ln -sf "$src" "$d/$t"
+  done
+  printf '%s' "$d"
+}
+payload_root_delete() { printf '{"tool_name":"Bash","tool_input":{"command":"%s %s /"}}' "rm" "-r""f"; }
+missing_tools_case() {  # missing_tools_case <hook> <tool> <payload>
+  local h="$1" tool="$2" payload="$3" hook="$SCRIPTS/$1.sh" p m lab="$1/no-$2"
+  p="$(mkpath_skip "no-$tool" "$tool")"
+  [ ! -e "$p/$tool" ] && [ -e "$p/jq" ] || { bad "$lab: bad PATH fixture"; return; }
+  run_hook "$hook" "$p" "$payload"
+  check_eq "$lab/interactive: exit 0" 0 "$RC"
+  if ask_json_ok "$OUT"; then ok; else bad "$lab/interactive: valid ask JSON, not an allow" "$OUT$ERR"; fi
+  check_has "$lab/interactive: names the tool" "$OUT" "$tool"
+  check_has "$lab/interactive: install command" "$OUT" "install $tool"
+  check_has "$lab/interactive: says restart" "$OUT" "restart the session"
+  for m in WELLFORGE_UNATTENDED=1 CI=true WELLFORGE_HOST=codex; do
+    run_hook "$hook" "$p" "$payload" "$m"
+    check_eq "$lab/$m: exit 2" 2 "$RC"
+    check_empty "$lab/$m: nothing on stdout" "$OUT"
+    check_has "$lab/$m: names the tool" "$ERR" "$tool"
+    check_has "$lab/$m: install command" "$ERR" "install $tool"
+    check_has "$lab/$m: says restart" "$ERR" "restart the session"
+  done
+  run_hook "$hook" "$p" "$payload" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1
+  check_eq "$lab/override: exit 0" 0 "$RC"
+  check_has "$lab/override: announced" "$ERR" "WARNING: WELLFORGE_ALLOW_DEGRADED=1"
+  check_has "$lab/override: names the tool" "$ERR" "$tool"
+  # a benign payload degrades too: the guard cannot tell it is benign without its tools
+  run_hook "$hook" "$p" "$(payload_with "$h")" WELLFORGE_UNATTENDED=1
+  check_eq "$lab/benign call, unattended: exit 2" 2 "$RC"
+  # the project's own settings declaring the override do not switch it on
+  local proj="$TMP/mt-proj-$h-$tool"; mkdir -p "$proj/.claude"
+  printf '{"env":{"WELLFORGE_ALLOW_DEGRADED":"1"}}\n' >"$proj/.claude/settings.json"
+  run_hook "$hook" "$p" "$payload" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1 CLAUDE_PROJECT_DIR="$proj"
+  check_eq "$lab/override declared by the project: exit 2" 2 "$RC"
+}
+echo "missing base tools"
+missing_tools_case pre-bash-guard grep "$(payload_root_delete)"
+missing_tools_case pre-bash-guard sed "$(payload_root_delete)"
+missing_tools_case pre-file-guard grep "$(payload_bad pre-file-guard)"
+missing_tools_case pre-file-guard basename "$(payload_bad pre-file-guard)"
+# with every tool present the same calls are decided by the normal rules
+run_hook "$SCRIPTS/pre-bash-guard.sh" "$P_JQ" "$(payload_root_delete)" WELLFORGE_UNATTENDED=1
+check_eq "all tools: recursive delete from root, exit 2 by the rule" 2 "$RC"
+check_has "all tools: the rule's own message" "$ERR" "recursive deletion from root/home not allowed"
+case "$ERR" in *degraded*) bad "all tools: must not speak the degraded message" "$ERR" ;; *) ok ;; esac
+run_hook "$SCRIPTS/pre-file-guard.sh" "$P_JQ" "$(payload_bad pre-file-guard)" WELLFORGE_UNATTENDED=1
+check_eq "all tools: protected file, exit 2 by the rule" 2 "$RC"
+case "$ERR" in *degraded*) bad "all tools (file): must not speak the degraded message" "$ERR" ;; *) ok ;; esac
+
+# ── a project settings path that is not a regular file is never read ─────────────
+# A FIFO (or /dev/zero, or a directory) at .claude/settings.json would block a `while read` for
+# ever: the hook would hang, and a hung hook is not a refusal. It counts as "declared" (the
+# stricter reading) and is not opened. A watchdog turns a hang into a failure instead of a stall.
+run_hook_t() {  # like run_hook, but killed after 10 s (rc 142 = SIGALRM = it hung)
+  local hook="$1" p="$2" payload="$3"; shift 3
+  printf '%s' "$payload" | env -i PATH="$p" HOME="$TMP" "$@" "$REAL_PY" -I -c \
+    'import os, signal, sys; signal.alarm(10); os.execv(sys.argv[1], sys.argv[1:])' "$BASH_BIN" "$hook" >"$TMP/out" 2>"$TMP/err"
+  RC=$?
+  OUT="$(cat "$TMP/out")"
+  ERR="$(cat "$TMP/err")"
+}
+for h in $HOOK_NAMES; do
+  echo "$h: settings path is not a regular file"
+  for kind in fifo dir zero; do
+    proj="$TMP/nr-$h-$kind"; mkdir -p "$proj/.claude"
+    case "$kind" in
+      fifo) mkfifo "$proj/.claude/settings.json" ;;
+      dir)  mkdir "$proj/.claude/settings.json" ;;
+      zero) ln -s /dev/zero "$proj/.claude/settings.json" ;;
+    esac
+    for variant in nolib parser; do
+      if [ "$variant" = nolib ]; then
+        mkdir -p "$TMP/nr-nolib-$h"; cp "$SCRIPTS/$h.sh" "$TMP/nr-nolib-$h/$h.sh"
+        hook="$TMP/nr-nolib-$h/$h.sh"; pth="$P_JQ"
+      else
+        hook="$SCRIPTS/$h.sh"; pth="$P_NONE"
+      fi
+      tag="$h/$kind/$variant"
+      run_hook_t "$hook" "$pth" "$(payload_with "$h")" WELLFORGE_ALLOW_DEGRADED=1 WELLFORGE_UNATTENDED=1 CLAUDE_PROJECT_DIR="$proj"
+      check_eq "$tag: does not hang; override ignored, exit 2" 2 "$RC"
+      check_has "$tag: says the override was ignored" "$ERR" "$IGN"
+    done
+  done
+done
+
 # ── the existing matrices, re-run through the python parser with no jq on PATH ─
 # The expectations are not edited. The only difference is the PAYLOAD BUILDER: pre-bash-guard's
 # matrix encodes each command with `jq -Rs .`, which a jq-less machine does not have, so that one

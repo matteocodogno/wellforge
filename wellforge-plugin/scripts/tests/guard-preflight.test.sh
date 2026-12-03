@@ -29,7 +29,7 @@ lacks() { case "$2" in *"$3"*) bad "$1" "unexpected [$3] in [$2]" ;; *) ok ;; es
 mkbin() {
   local d="$1" t
   rm -rf "$d"; mkdir -p "$d"
-  for t in bash cat sed grep awk tr head dirname basename date env sh; do
+  for t in bash cat sed grep awk tr head dirname basename date env sh git; do
     ln -sf "$(command -v "$t")" "$d/$t" 2>/dev/null
   done
   [ "$2" = 1 ] && ln -sf "$REAL_JQ" "$d/jq"
@@ -197,12 +197,50 @@ if [ -n "$REAL_PY" ]; then
   PY="$TMP/yamlproj"; mkdir -p "$PY/specs"
   printf 'import pathlib\npathlib.Path("%s/SENTINEL").write_text("ran")\n' "$TMP" >"$PY/yaml.py"
   PB="$TMP/binpy"; rm -rf "$PB"; mkdir -p "$PB"
-  for t in bash cat sed grep awk tr head dirname basename date env sh; do ln -sf "$(command -v "$t")" "$PB/$t"; done
+  for t in bash cat sed grep awk tr head dirname basename date env sh git; do ln -sf "$(command -v "$t")" "$PB/$t"; done
   ln -sf "$REAL_PY" "$PB/python3"
   rm -f "$TMP/SENTINEL"
   run "$PB" "$PY" -- --unattended
   [ ! -e "$TMP/SENTINEL" ] && ok || bad "yaml probe executed the project's yaml.py"
 fi
+
+# 9d. A settings path that is not a regular file (FIFO, directory, /dev/zero link) is declared,
+#     never opened: reading a FIFO would hang. A watchdog (SIGALRM after 10 s) fails it instead.
+for kind in fifo dir zero; do
+  NR="$TMP/nr-$kind"; mkdir -p "$NR/specs" "$NR/.claude"
+  case "$kind" in
+    fifo) mkfifo "$NR/.claude/settings.json" ;;
+    dir)  mkdir "$NR/.claude/settings.json" ;;
+    zero) ln -s /dev/zero "$NR/.claude/settings.json" ;;
+  esac
+  mkbin "$B" 0 none 0
+  OUT="$(cd "$NR" && env -i PATH="$B" HOME="$TMP" CLAUDE_PROJECT_DIR="$NR" WELLFORGE_ALLOW_DEGRADED=1 \
+    "$REAL_PY" -I -c 'import os, signal, sys; signal.alarm(10); os.execv(sys.argv[1], sys.argv[1:])' "$BASH_BIN" "$SCRIPT" --unattended 2>&1)"
+  RC=$?
+  eq "settings is a $kind: no hang, override ignored, exit 1" 1 "$RC"
+  has "settings is a $kind: says why" "$OUT" "override ignored"
+done
+
+# 9e. A base tool the guards decide with is missing (grep, sed, awk, basename, dirname, cat, git):
+#     FAIL, named, with the fix; unattended refuses the launch; the override accepts it, loudly.
+for tool in grep sed awk; do
+  mkbin "$B" 1 yaml 0; rm -f "$B/$tool"
+  run "$B" "$WF" -- --unattended
+  eq "no $tool, --unattended: exit 1" 1 "$RC"
+  has "no $tool: FAIL line names it" "$OUT" "FAIL  required tools $tool not on PATH"
+  has "no $tool: install command" "$OUT" "install $tool"
+  has "no $tool: restart" "$OUT" "restart the session"
+  has "no $tool: REFUSE verdict" "$OUT" "verdict: REFUSE"
+  run "$B" "$WF" --
+  eq "no $tool, interactive: exit 0 (report)" 0 "$RC"
+  has "no $tool, interactive: REPORT verdict" "$OUT" "verdict: REPORT"
+  run "$B" "$WF" WELLFORGE_ALLOW_DEGRADED=1 -- --unattended
+  eq "no $tool + override: exit 0" 0 "$RC"
+  has "no $tool + override: warning" "$OUT" "WARNING: WELLFORGE_ALLOW_DEGRADED=1"
+done
+mkbin "$B" 1 yaml 0; rm -f "$B/grep" "$B/sed"
+run "$B" "$PLAIN" -- --unattended
+has "two tools missing: both named" "$OUT" "grep, sed"
 
 # 10. Unknown flag: usage error, exit 64, never a silent allow of an unattended launch.
 mkbin "$B" 1 yaml 0

@@ -24,7 +24,7 @@
 # Codex has no Read tool — it reads through the shell — so the read half of pre-file-guard
 # is covered by pre-bash-guard's command-text check, exactly as on OpenCode.
 HOOK="$1"
-HERE="$(cd "$(dirname "$0")" && pwd)"
+HERE="$(cd "${0%/*}" && pwd)"
 SCRIPT="$HERE/scripts/$HOOK.sh"
 INPUT=$(cat)
 
@@ -62,7 +62,7 @@ if ! type wf_degraded >/dev/null 2>&1; then
     if [ "${WELLFORGE_ALLOW_DEGRADED:-}" = 1 ]; then
       for f in "$d/.claude/settings.json" "$d/.claude/settings.local.json"; do
         [ -e "$f" ] || continue
-        if [ ! -r "$f" ]; then declared=1; continue; fi
+        if [ ! -f "$f" ] || [ ! -r "$f" ]; then declared=1; continue; fi
         while IFS= read -r l || [ -n "$l" ]; do
           case "$l" in *WELLFORGE_ALLOW_DEGRADED* | *'\u'*) declared=1 ;; esac
         done <"$f"
@@ -76,6 +76,17 @@ if ! type wf_degraded >/dev/null 2>&1; then
     fi
     echo "BLOCKED (degraded, codex): WellForge $1 cannot check this call: $2. Fix: $3, then restart the session. Override (unsafe, from your own shell only): WELLFORGE_ALLOW_DEGRADED=1.$ignored" >&2
     exit 2
+  }
+fi
+if ! type wf_require >/dev/null 2>&1; then
+  # Library missing: the same check without it (wf_degraded above is the fallback one).
+  wf_require() {
+    local t missing=""
+    for t in "$@"; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
+    [ -z "$missing" ] && return 0
+    missing="${missing# }"
+    wf_degraded "$HOOK" "required tool not on PATH: ${missing// /, }" \
+      "install ${missing} (brew install / apt-get install; or remove what hides it from PATH)"
   }
 fi
 rget() { type wf_get >/dev/null 2>&1 && wf_get "$1"; }
@@ -112,7 +123,7 @@ fi
 #   everything else keeps skipping, loudly: they inform or lint, they do not protect.
 if [ "$WF_PARSER" = none ]; then
   case "$HOOK" in
-    pre-bash-guard | post-spec-guard) printf '%s' "$INPUT" | bash "$SCRIPT"; exit $? ;;
+    pre-bash-guard | post-spec-guard) printf '%s' "$INPUT" | "${BASH:-/bin/bash}" "$SCRIPT"; exit $? ;;
     pre-file-guard)
       wf_degraded pre-file-guard \
         "no JSON parser (jq or python3), so the files an apply_patch touches cannot be read" \
@@ -129,7 +140,7 @@ fi
 # in its traces, so the plugin's copy steps aside when the project wires its own (above):
 # that one is pinned to the project's release and is what `$wf-setup --hooks` installed.
 if [ "$PLUGIN_COPY" = 1 ] && [ "$HOOK" = "session-start" ]; then
-  printf '%s' "$INPUT" | bash "$SCRIPT"
+  printf '%s' "$INPUT" | "${BASH:-/bin/bash}" "$SCRIPT"
   rc=$?
   # Plain stdout here becomes session context: the one place a project that the plugin
   # update left behind (or that never ran setup) can be told before a command fails on it.
@@ -145,7 +156,7 @@ fi
 
 TOOL=$(rget tool_name)
 if [ "$TOOL" != "apply_patch" ]; then
-  printf '%s' "$INPUT" | bash "$SCRIPT"
+  printf '%s' "$INPUT" | "${BASH:-/bin/bash}" "$SCRIPT"
   exit $?
 fi
 
@@ -162,6 +173,8 @@ PATCH=$(rget tool_input.command)
 # hooks (post-lint, post-test-silencer-guard) keep their exit 0.
 GUARD=0
 case "$HOOK" in pre-file-guard | post-spec-guard) GUARD=1 ;; esac
+# awk splits the patch into paths below; without it the loop sees no path and checks nothing.
+[ "$GUARD" = 1 ] && WF_HOOK="$HOOK" wf_require awk
 unreadable_patch() {
   wf_degraded "$HOOK" "the apply_patch paths could not be read" \
     "send the patch with *** Add/Update/Delete File headers, or install jq ($(wf_install_hint 2>/dev/null || echo 'brew install jq'))"
@@ -199,7 +212,7 @@ while IFS=$'\t' read -r kind path; do
   payload=$(mkpayload "$as" "$abs") ||
     wf_degraded "$HOOK" "the apply_patch payload could not be rewritten per file" \
       "$(wf_install_hint 2>/dev/null || echo 'brew install jq')"
-  err=$(printf '%s' "$payload" | bash "$SCRIPT" 2>&1 >/dev/null)
+  err=$(printf '%s' "$payload" | "${BASH:-/bin/bash}" "$SCRIPT" 2>&1 >/dev/null)
   rc=$?
   if [ "$rc" -eq 2 ]; then
     RC=2

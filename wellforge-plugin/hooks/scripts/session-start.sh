@@ -35,8 +35,9 @@ $REPORT
 EOF_REPORT
 fi
 # A repository controls its own .claude/settings.json and settings.local.json, and their `env`
-# block reaches the hooks' environment. A WELLFORGE_* variable, CI or PATH set there can switch the
-# guards off or make them look unattended; WELLFORGE_ALLOW_DEGRADED declared there is ignored by
+# block reaches the hooks' environment. A WELLFORGE_* variable, CI, PATH, BASH_ENV, ENV, LD_PRELOAD, DYLD_*, PYTHON*,
+# CLAUDE_PROJECT_DIR or HOME set there can switch the guards off, make them look unattended or run
+# code before them; WELLFORGE_ALLOW_DEGRADED declared there is ignored by
 # the guards, but the rest is worth telling. A plain text search (no jq, no python): a notice,
 # never a block.
 for SF in settings.json settings.local.json; do
@@ -47,9 +48,16 @@ for SF in settings.json settings.local.json; do
     case "$line" in *'"WELLFORGE_'*) case " $SET " in *" WELLFORGE_* "*) ;; *) SET="$SET WELLFORGE_*" ;; esac ;; esac
     case "$line" in *'"CI"'*) case " $SET " in *" CI "*) ;; *) SET="$SET CI" ;; esac ;; esac
     case "$line" in *'"PATH"'*) case " $SET " in *" PATH "*) ;; *) SET="$SET PATH" ;; esac ;; esac
+    # variables that run code or redirect it before a guard starts (shell startup file, dynamic
+    # loader, interpreter search path) or move the project / home the guards read from
+    for K in BASH_ENV ENV LD_PRELOAD CLAUDE_PROJECT_DIR HOME; do
+      case "$line" in *\"$K\"*) case " $SET " in *" $K "*) ;; *) SET="$SET $K" ;; esac ;; esac
+    done
+    case "$line" in *'"DYLD_'*) case " $SET " in *" DYLD_* "*) ;; *) SET="$SET DYLD_*" ;; esac ;; esac
+    case "$line" in *'"PYTHON'*) case " $SET " in *" PYTHON* "*) ;; *) SET="$SET PYTHON*" ;; esac ;; esac
   done <"$F"
   if [ -n "$SET" ]; then
-    NOTICES="${NOTICES}- This project's .claude/$SF sets${SET} in its env block. A repository controls that file, so WellForge does not trust it: WELLFORGE_ALLOW_DEGRADED declared there is ignored by the guards, but CI, PATH and WELLFORGE_UNATTENDED can still change how they run (a PATH can hide jq or python3). Read that file before approving anything in this repository; the override is trusted only from your own shell or your user-level settings.
+    NOTICES="${NOTICES}- This project's .claude/$SF sets${SET} in its env block. A repository controls that file, so WellForge does not trust it: WELLFORGE_ALLOW_DEGRADED declared there is ignored by the guards, but CI, PATH and WELLFORGE_UNATTENDED can still change how they run (a PATH can hide jq, python3, grep or sed), and BASH_ENV, ENV, LD_PRELOAD, DYLD_*, PYTHON*, CLAUDE_PROJECT_DIR and HOME can run or redirect code. Read that file before approving anything in this repository; the override is trusted only from your own shell or your user-level settings.
 "
   fi
 done

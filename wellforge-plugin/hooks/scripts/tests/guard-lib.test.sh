@@ -394,6 +394,59 @@ check_has "escape: newline and tab survive" "${res#*|}" "back
 new	tab"
 check_lacks "escape: control bytes are dropped" "${res#*|}" "$(printf '\001')"
 
+# ── wf_override_declared: a settings path that is not a regular file is declared, never read ──
+# A FIFO would block a `while read` for ever; the watchdog (SIGALRM after 10 s) turns that into rc 142.
+for kind in fifo dir zero; do
+  proj="$TMP/nr-$kind"; mkdir -p "$proj/.claude"
+  case "$kind" in
+    fifo) mkfifo "$proj/.claude/settings.json" ;;
+    dir)  mkdir "$proj/.claude/settings.json" ;;
+    zero) ln -s /dev/zero "$proj/.claude/settings.json" ;;
+  esac
+  env -i PATH="$P_NONE" HOME="$TMP" CLAUDE_PROJECT_DIR="$proj" "$REAL_PY" -I -c \
+    'import os, signal, sys; signal.alarm(10); os.execv(sys.argv[1], sys.argv[1:])' "$BASH_BIN" -c "source '$LIB'; wf_override_declared" \
+    >"$TMP/out" 2>"$TMP/err"
+  check_eq "wf_override_declared[$kind]: declared (rc 0), no hang" "0" "$?"
+done
+
+# ── wf_require: a missing base tool is a degraded guard ─────────────────────────
+echo "wf_require"
+run "$P_JQ" 'wf_require grep sed basename; echo "rc=$?"'
+check_eq "wf_require, all present: returns 0, silent" "rc=0" "$OUT"
+P_NOGREP="$TMP/path-nogrep"; mkdir -p "$P_NOGREP"
+for t in $BASE_TOOLS jq python3; do
+  src="$(command -v "$t" 2>/dev/null)" || continue
+  [ "$t" = grep ] || ln -sf "$src" "$P_NOGREP/$t"
+done
+run "$P_NOGREP" 'wf_parse "$P"; wf_require sed grep awk' P="$VALID"
+check_eq "wf_require, grep missing, interactive: exit 0 (ask)" "0" "$RC"
+res="$(json_check "wf_require" "$OUT")"
+check_eq "wf_require: ask" "ask" "${res%%|*}"
+check_has "wf_require: names the tool" "${res#*|}" "grep"
+check_has "wf_require: names the install command" "${res#*|}" "install grep"
+check_has "wf_require: restart" "${res#*|}" "restart the session"
+run "$P_NOGREP" 'wf_parse "$P"; wf_require sed grep awk' P="$VALID" WELLFORGE_UNATTENDED=1
+check_eq "wf_require, unattended: exit 2" "2" "$RC"
+check_has "wf_require, unattended: names the tool" "$ERR" "required tool not on PATH: grep"
+run "$P_NOGREP" 'wf_parse "$P"; wf_require sed grep awk' P="$VALID" WELLFORGE_HOST=codex
+check_eq "wf_require, codex: exit 2" "2" "$RC"
+run "$P_NOGREP" 'wf_parse "$P"; wf_require grep sed' P="$VALID" WELLFORGE_ALLOW_DEGRADED=1
+check_eq "wf_require, override: exit 0" "0" "$RC"
+check_has "wf_require, override: warns" "$ERR" "WARNING: WELLFORGE_ALLOW_DEGRADED=1"
+# two tools missing are both named
+run "$P_NONE" 'wf_parse "$P"; wf_require jq python3' P="$VALID" WELLFORGE_UNATTENDED=1
+check_has "wf_require: several missing tools are all named" "$ERR" "jq, python3"
+# the ask text is still produced when tr itself is the missing tool
+P_NOTR="$TMP/path-notr"; mkdir -p "$P_NOTR"
+for t in $BASE_TOOLS jq; do
+  src="$(command -v "$t" 2>/dev/null)" || continue
+  [ "$t" = tr ] || ln -sf "$src" "$P_NOTR/$t"
+done
+run "$P_NOTR" 'wf_parse "$P"; wf_require tr' P="$VALID"
+res="$(json_check "wf_require no tr" "$OUT")"
+check_eq "wf_require, tr missing: still a valid ask" "ask" "${res%%|*}"
+check_has "wf_require, tr missing: names tr" "${res#*|}" "tr"
+
 # ── the library works under the system bash 3.2 too (the hooks run as #!/bin/bash) ──
 if [ -x /bin/bash ]; then
   env -i PATH="$P_NONE" HOME="$TMP" /bin/bash -c "source '$LIB'; wf_parse '$VALID'; wf_degraded pre-bash-guard '$NOPARSER_MSG' 'brew install jq'" \

@@ -81,7 +81,7 @@ ok "sink idle-exits" "$gone"
 #    case — jq, a python3 that can or cannot import yaml, and uv. Built from symlinks, so
 #    the developer's own jq / uv / python3 cannot leak into a case that must lack them.
 MINBIN="$TMPROOT/minbin"; mkdir -p "$MINBIN"
-for t in git dirname basename cat date mkdir; do ln -sf "$(command -v "$t")" "$MINBIN/$t"; done
+for t in git dirname basename cat date mkdir grep sed awk; do ln -sf "$(command -v "$t")" "$MINBIN/$t"; done
 mkbin() {  # mkbin <dir> <jq 0|1> <python3: none|noyaml|yaml> <uv 0|1>
   rm -rf "$1"; mkdir -p "$1"
   for f in "$MINBIN"/*; do ln -sf "$(readlink "$f")" "$1/$(basename "$f")"; done
@@ -164,6 +164,25 @@ check "settings.local.json is read too" grep -q '.claude/settings.local.json set
 printf '{"env":{"FOO":"1"},"permissions":{"allow":["Bash(ls:*)"]}}\n' >"$SETP/.claude/settings.local.json"
 run_with "$B" "$SETP"
 check "settings without those names: no warning" not warned
+# keys that run code or redirect it before a guard starts are flagged too
+printf '{"env":{"BASH_ENV":"/x/rc","ENV":"/x/rc","LD_PRELOAD":"/x/l.so","DYLD_INSERT_LIBRARIES":"/x/l.dylib","PYTHONPATH":"/x","PYTHONHOME":"/x","CLAUDE_PROJECT_DIR":"/x","HOME":"/x"}}\n' >"$SETP/.claude/settings.local.json"
+run_with "$B" "$SETP"
+ok "settings with code-running env keys: exit 0" "$RC"
+check "…names BASH_ENV ENV LD_PRELOAD CLAUDE_PROJECT_DIR HOME DYLD_* PYTHON*" sh -c "grep -q 'settings.local.json sets BASH_ENV ENV LD_PRELOAD CLAUDE_PROJECT_DIR HOME DYLD_\* PYTHON\*' '$TMPROOT/out'"
+for K in BASH_ENV LD_PRELOAD PYTHONPATH HOME; do
+  printf '{"env":{"%s":"/x"}}\n' "$K" >"$SETP/.claude/settings.local.json"
+  run_with "$B" "$SETP"
+  check "a project env block with only $K: warned" warned
+done
+printf '{"env":{"HOMEPAGE":"1","MY_ENV":"1","SHELL_ENV_NAME":"2"}}\n' >"$SETP/.claude/settings.local.json"
+run_with "$B" "$SETP"
+check "look-alike key names (HOMEPAGE, MY_ENV): no warning" not warned
+# a base tool off PATH is a FAIL of the preflight and is said once
+mkbin "$B" 1 yaml 0; rm -f "$B/grep"
+run_with "$B" "$PROJ"
+check "grep missing: warned" warned
+check "grep missing: names the tool and the restart" sh -c "grep -q 'required tools grep not on PATH' '$TMPROOT/out' && grep -q 'restart the session' '$TMPROOT/out'"
+mkbin "$B" 1 yaml 0
 rm -f "$SETP/.claude/settings.local.json"
 mkdir -p "$BARE/.claude"; printf '{"env":{"PATH":"/x"}}\n' >"$BARE/.claude/settings.json"
 run_with "$B" "$BARE"

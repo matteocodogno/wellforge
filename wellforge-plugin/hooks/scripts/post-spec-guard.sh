@@ -27,7 +27,7 @@ PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 # or cannot run the done gate must not pass quietly when NOBODY can be asked: unattended, it
 # refuses (exit 2) and names the prerequisite and the recovery; interactive, it stays advisory
 # as it always was. This is a PostToolUse hook, so there is no "ask" here (a PreToolUse contract).
-LIB="$(dirname "$0")/lib/guard-input.sh"
+LIB="${0%/*}/lib/guard-input.sh"
 if [ -r "$LIB" ]; then
   # shellcheck source=/dev/null
   . "$LIB"
@@ -42,7 +42,7 @@ else  # cannot load the shared reader: only the operator's env signals decide
     local d="${CLAUDE_PROJECT_DIR:-$PWD}" f l
     for f in "$d/.claude/settings.json" "$d/.claude/settings.local.json"; do
       [ -e "$f" ] || continue
-      [ -r "$f" ] || return 0
+      { [ -f "$f" ] && [ -r "$f" ]; } || return 0
       while IFS= read -r l || [ -n "$l" ]; do
         case "$l" in *WELLFORGE_ALLOW_DEGRADED* | *'\u'*) return 0 ;; esac
       done <"$f"
@@ -69,7 +69,7 @@ degraded() {
     echo "  Fix: $2, then restart the session. Override (unsafe, from your own shell only): WELLFORGE_ALLOW_DEGRADED=1.$ignored" >&2
     exit 2
   fi
-  echo "post-spec-guard: $3${ignored:+ —$ignored}" >&2
+  echo "post-spec-guard: $3. Fix: $2, then restart the session.${ignored:+ —$ignored}" >&2
   exit 0
 }
 
@@ -96,6 +96,20 @@ case "$FILE" in
   *) exit 0 ;;
 esac
 [ -f "$FILE" ] || exit 0
+
+# The rules below read frontmatter with awk/sed and compare against HEAD with git: a PATH that
+# hides one of them (a project's .claude/settings.json env.PATH can) would read every field as
+# empty and wave the edit through. A missing tool is a degraded guard, like a missing parser.
+MISSING_TOOLS=""
+for T in awk cat sed basename dirname git; do
+  command -v "$T" >/dev/null 2>&1 || MISSING_TOOLS="$MISSING_TOOLS $T"
+done
+if [ -n "$MISSING_TOOLS" ]; then
+  MISSING_TOOLS="${MISSING_TOOLS# }"
+  degraded "required tool not on PATH: ${MISSING_TOOLS// /, }" \
+    "install ${MISSING_TOOLS} (brew install / apt-get install; or remove what hides it from PATH)" \
+    "required tool not on PATH (${MISSING_TOOLS// /, }) — lifecycle guard skipped (advisory)"
+fi
 
 REL="${FILE#"$PROJECT_DIR"/}"
 SLUG=$(basename "$(dirname "$FILE")")

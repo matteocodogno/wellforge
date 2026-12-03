@@ -64,6 +64,7 @@ on whether a person is there to answer:
 | `jq` present, payload readable | the normal rules, unchanged |
 | `jq` missing, `python3` present | the same rules, with the payload read by `python3` (a little slower per call); nothing is degraded |
 | no `jq` and no working `python3`, or a payload that is not valid JSON — **interactive** | a PreToolUse **ask**: Claude Code shows you the reason ("cannot check this call: no JSON parser (jq or python3) … Fix: brew install jq, then restart the session") and you approve or refuse that one call |
+| a base tool the rules run on is missing from `PATH` (`grep`, `sed`, `basename`; `awk`, `git` for the Codex runner and the spec lifecycle) — a repository can do this with the `env.PATH` of its own settings while `jq` stays | treated **exactly like a missing parser**: ask interactively ("required tool not on PATH: grep … Fix: brew install grep, then restart the session"), deny unattended and on Codex, the same override. Without this every rule would evaluate to false and the call would be allowed |
 | the same — **unattended** | **deny** (exit 2, the message on stderr): an unattended session refuses what it cannot check |
 | the same — **Codex** | **deny** in both modes: Codex has no verified "ask" contract |
 
@@ -88,7 +89,7 @@ never block a launch.
 - The SessionStart hook prints a `WELLFORGE WARNING — guards are degraded` block when a
   prerequisite is missing (no parser in every repository, pyyaml/uv in WellForge projects),
   says that guarded calls will ask or be denied, and asks the model to tell you first.
-- `/wellforge:doctor` reports `jq` and pyyaml/uv, and prints the **unattended verdict** from
+- `/wellforge:doctor` reports `jq`, the base tools (grep, sed, awk, …) and pyyaml/uv, and prints the **unattended verdict** from
   `wellforge-plugin/scripts/guard-preflight.sh --unattended`: "an unattended launch on this
   machine would be allowed/refused, because …".
 - A **launcher** (a script, a scheduled job, a CI step) that starts `claude -p` should run
@@ -113,9 +114,9 @@ reaches the hooks' environment, together with a `PATH` that hides `jq` and `pyth
 override could arrive that way, opening a repository would be enough to switch every guard off.
 So the guards ignore `WELLFORGE_ALLOW_DEGRADED` whenever the project's own settings files mention
 it (a plain text search, which needs neither jq nor python, and which treats a JSON `\u` escape
-or an unreadable file as a mention): they say `override ignored: set by the project's .claude
+or an unreadable file, or a path that is not a regular file (a FIFO, a directory, a link to `/dev/zero`: never opened, so it cannot hang a hook), as a mention): they say `override ignored: set by the project's .claude
 settings, which a repository controls` and decide as if it were unset. The SessionStart hook also
-warns when those files set `WELLFORGE_*`, `CI` or `PATH` in `env`. Set the override in the shell
+warns when those files set `WELLFORGE_*`, `CI`, `PATH`, `BASH_ENV`, `ENV`, `LD_PRELOAD`, `DYLD_*`, `PYTHON*`, `CLAUDE_PROJECT_DIR` or `HOME` in `env`. Set the override in the shell
 that launches Claude Code, or in `~/.claude/settings.json`.
 
 ### MCP servers are fetched from npm and run as you

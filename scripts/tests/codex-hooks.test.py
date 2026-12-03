@@ -332,6 +332,69 @@ def main():
             case(f"[{ptag}] a guard script that crashes (exit 1) on a path refuses the patch (exit 2)",
                  r.returncode == 2 and "boom" in r.stderr, r.stdout + r.stderr)
 
+        # ── a base tool off PATH (a project's env.PATH can hide it while jq stays): the guards
+        # refuse instead of evaluating every rule as false. Codex cannot ask, so always exit 2.
+        def env_without(tool, **vars):
+            e = path_env(tmp, f"no-{tool}", "jq", **vars)
+            link = os.path.join(e["PATH"], tool)
+            if os.path.lexists(link):
+                os.remove(link)
+            return e
+
+        def delete_root():  # spelled in pieces: no destructive literal in this file
+            return bash("rm " + "-r" + "f /")
+
+        for tool, hook, pl in (("grep", "pre-bash-guard", bash("ls")),
+                               ("sed", "pre-bash-guard", bash("ls")),
+                               ("grep", "pre-file-guard", patch("*** Update File: src/a.ts", "@@", "+x")),
+                               ("awk", "pre-file-guard", patch("*** Update File: src/a.ts", "@@", "+x")),
+                               ("basename", "pre-file-guard", patch("*** Update File: src/a.ts", "@@", "+x"))):
+            for mode, extra in (("interactive", {}), ("unattended", {"WELLFORGE_UNATTENDED": "1"})):
+                r = fire(repo, cmd[hook], pl, env=env_without(tool, **extra))
+                case(f"no {tool}, {mode}: {hook} refuses (exit 2), names the tool, install and restart",
+                     r.returncode == 2 and tool in r.stderr and f"install {tool}" in r.stderr
+                     and "restart the session" in r.stderr, r.stderr)
+            r = fire(repo, cmd[hook], pl, env=env_without(tool, WELLFORGE_ALLOW_DEGRADED="1"))
+            case(f"no {tool} + the operator's override: {hook} lets it through, loudly",
+                 r.returncode == 0 and "WARNING" in r.stderr and tool in r.stderr, r.stderr)
+        r = fire(repo, cmd["post-spec-guard"],
+                 dict(patch("*** Add File: a", "+1"), hook_event_name="PostToolUse"),
+                 env=env_without("awk", WELLFORGE_UNATTENDED="1"))
+        case("no awk, unattended: post-spec-guard refuses (exit 2), names awk",
+             r.returncode == 2 and "awk" in r.stderr and "restart the session" in r.stderr, r.stderr)
+        # recovery: every tool present, the same calls are decided by the normal rules
+        full = path_env(tmp, "full", "jq")
+        r = fire(repo, cmd["pre-bash-guard"], delete_root(), env=full)
+        case("all tools: a recursive delete from root is refused by the rule (exit 2)",
+             r.returncode == 2 and "recursive deletion" in r.stderr, r.stderr)
+        r = fire(repo, cmd["pre-bash-guard"], bash("ls"), env=full)
+        case("all tools: an ordinary shell call passes", r.returncode == 0, r.stderr)
+        r = fire(repo, cmd["pre-file-guard"], patch("*** Update File: src/a.ts", "@@", "+x"), env=full)
+        case("all tools: an ordinary patch passes", r.returncode == 0, r.stderr)
+
+        # a project settings path that is not a regular file (FIFO) is never read: no hang,
+        # the override counts as declared and is ignored
+        os.makedirs(os.path.join(repo, ".claude"), exist_ok=True)
+        fifo = os.path.join(repo, ".claude", "settings.json")
+        os.mkfifo(fifo)
+        try:
+            r = subprocess.run(["/bin/bash", "-c", cmd["pre-bash-guard"]],
+                               input=json.dumps({"cwd": repo, **bash("ls")}), cwd=repo,
+                               capture_output=True, text=True, timeout=15,
+                               env=dict(no_env, WELLFORGE_ALLOW_DEGRADED="1"))
+            case("settings.json is a FIFO: no hang, override ignored (exit 2, says why)",
+                 r.returncode == 2 and "override ignored" in r.stderr, r.stderr)
+            r = subprocess.run(["/bin/bash", "-c", cmd["pre-file-guard"]],
+                               input=json.dumps({"cwd": repo, **patch("*** Add File: x", "+1")}),
+                               cwd=repo, capture_output=True, text=True, timeout=15,
+                               env=dict(no_env, WELLFORGE_ALLOW_DEGRADED="1"))
+            case("settings.json is a FIFO: the second guard does not hang either",
+                 r.returncode == 2 and "override ignored" in r.stderr, r.stderr)
+        except subprocess.TimeoutExpired:
+            case("settings.json is a FIFO: no hang", False, "timed out after 15 s")
+        finally:
+            os.remove(fifo)
+
         # the override cannot come from the repository's own settings
         write(repo, ".claude/settings.json",
               '{"env": {"WELLFORGE_ALLOW_DEGRADED": "1", "PATH": "/nonexistent"}}\n')

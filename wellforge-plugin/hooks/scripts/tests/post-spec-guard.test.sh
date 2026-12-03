@@ -404,7 +404,7 @@ drun 2 "unattended via permission_mode=dontAsk in the payload → refused" "$P_N
   "$(printf '{"permission_mode":"dontAsk","tool_input":{"file_path":"%s"}}' "$REPO/specs/001-x/spec.md")"
 # the same, interactive → advisory exit 0 exactly as today
 drun 0 "interactive, no pyyaml/uv, status: done → advisory exit 0 (as before)" "$P_NOYAML" -
-dsay "interactive advisory" "not verified (advisory)"
+dsay "interactive advisory" "not verified (advisory)" "Fix: pip install pyyaml" "then restart the session."
 drun 0 "permission_mode=default in the payload stays interactive → advisory" "$P_NOYAML" \
   "$(printf '{"permission_mode":"default","tool_input":{"file_path":"%s"}}' "$REPO/specs/001-x/spec.md")"
 # the operator's explicit override lets it through, loudly
@@ -426,6 +426,7 @@ REAL_HOOK="$HOOK"; HOOK="$DG_PLUG/hooks/scripts/post-spec-guard.sh"
 drun 2 "unattended, forge-state.py missing, status: done → refused" "$P_FULL" - WELLFORGE_UNATTENDED=1
 dsay "forge-state refusal" forge-state "restart the session"
 drun 0 "interactive, forge-state.py missing → advisory exit 0 (as before)" "$P_FULL" -
+dsay "forge-state advisory" "forge-state.py not found" "(advisory)" "Fix: reinstall the WellForge plugin" "then restart the session."
 HOOK="$REAL_HOOK"
 
 # no parser at all: jq and python3 both gone
@@ -433,7 +434,7 @@ new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
 drun 2 "unattended + no parser → refused" "$P_NOPARSER" - WELLFORGE_UNATTENDED=1
 dsay "no-parser refusal" "jq" "python3" "restart the session"
 drun 0 "interactive + no parser → advisory exit 0 (as before)" "$P_NOPARSER" -
-dsay "no-parser advisory" advisory
+dsay "no-parser advisory" advisory "Fix: brew install jq\|Fix: apt-get install jq" "then restart the session."
 drun 0 "unattended + no parser + override → warning, exit 0" "$P_NOPARSER" - WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
 # python3 alone reads the payload (jq missing is no longer a skip): the done gate still runs
 new_project; spec in-progress; tasks 1 3; commit_all; spec "done"
@@ -445,6 +446,7 @@ drun 2 "unattended + payload that is not JSON → refused" "$P_FULL" 'not json {
 dsay "bad-payload refusal" "payload" "restart the session"
 drun 2 "unattended + payload that is not an object → refused" "$P_FULL" '[1,2]' WELLFORGE_UNATTENDED=1
 drun 0 "interactive + payload that is not JSON → advisory exit 0" "$P_FULL" 'not json {'
+dsay "unreadable-payload advisory" "payload unreadable" "(advisory)" "Fix: brew install jq\|Fix: apt-get install jq" "then restart the session."
 drun 0 "unattended + unreadable payload + override → warning, exit 0" "$P_FULL" 'not json {' WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
 # the override does not count when the project's own .claude settings (a repository controls
 # them) name it: ignored, said so, and the unattended refusal stands
@@ -458,6 +460,33 @@ for sf in settings.json settings.local.json; do
   rm -rf "$REPO/.claude"
   mkdir -p "$REPO/.claude"; printf '{"env":{"OTHER":"1"}}\n' >"$REPO/.claude/$sf"
   drun 0 "settings that do not mention it: the shell's override still works" "$P_NOYAML" - WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
+done
+# a settings path that is not a regular file (a FIFO would hang a `read`) is declared, never opened;
+# the watchdog kills a hang after 10 s (exit 142) so it fails instead of stalling
+for kind in fifo dir; do
+  new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
+  mkdir -p "$REPO/.claude"
+  if [ "$kind" = fifo ]; then mkfifo "$REPO/.claude/settings.json"; else mkdir "$REPO/.claude/settings.json"; fi
+  DG_WD="$DG_TMP/watchdog.py"
+  printf 'import os, signal, sys\nsignal.alarm(10)\nos.execv(sys.argv[1], sys.argv[1:])\n' >"$DG_WD"
+  DG_OUT=$(printf '%s' "$(printf '{"tool_input":{"file_path":"%s"}}' "$REPO/specs/001-x/spec.md")" |
+    env -i PATH="$P_NOYAML" HOME="$DG_TMP" CLAUDE_PROJECT_DIR="$REPO" WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1 \
+    "$(command -v python3)" -I "$DG_WD" /bin/bash "$HOOK" 2>&1); got=$?
+  if [ "$got" = 2 ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "  FAIL: settings.json is a $kind: want exit 2 (override ignored, no hang), got $got"; fi
+  dsay "settings.json is a $kind" "override ignored"
+  rm -rf "$REPO/.claude"
+done
+# a base tool the rules read with (awk, sed, git ...) is off PATH: the lifecycle edit is not waved
+# through. Unattended it is refused, interactive it is advisory with the fix; override lets it by.
+for tool in awk git; do
+  new_project; spec in-progress; tasks 2 2; qe_pass; commit_all; spec "done"
+  PT="$(dg_path "no-$tool" jq python3)"; rm -f "$PT/$tool"
+  drun 2 "no $tool, unattended, status: done → refused" "$PT" - WELLFORGE_UNATTENDED=1
+  dsay "no-$tool refusal" "required tool not on PATH" "$tool" "install $tool" "restart the session"
+  drun 0 "no $tool, interactive → advisory exit 0" "$PT" -
+  dsay "no-$tool advisory" "required tool not on PATH" "$tool" "(advisory)" "Fix: install $tool" "then restart the session."
+  drun 0 "no $tool, unattended + override → warning, exit 0" "$PT" - WELLFORGE_UNATTENDED=1 WELLFORGE_ALLOW_DEGRADED=1
+  dsay "no-$tool override" "WARNING" "$tool"
 done
 # the same through the library-missing path (an inline copy of the check)
 DG_PLUG2="$DG_TMP/plugin2"; mkdir -p "$DG_PLUG2/hooks/scripts"
