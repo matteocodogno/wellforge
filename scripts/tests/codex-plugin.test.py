@@ -249,6 +249,17 @@ def main():
         r = fire(pcmd["pre-bash-guard"], bash("cat .env"), repo, plugin_root=PKG)
         case("plugin hook steps aside when project hooks are wired",
              r.returncode == 0 and not r.stderr.strip(), r.stderr)
+        # the doctor's preflight, from the installed layout: finds the project's Codex hooks
+        pf = os.path.join(wf, "scripts", "guard-preflight.sh")
+        r = subprocess.run(["bash", pf], capture_output=True, text=True, cwd=repo, env=ENV)
+        case("doctor preflight (report): finds the Codex hooks, prints the verdict",
+             r.returncode == 0 and "4/4 security guards present and executable" in r.stdout
+             and "verdict:" in r.stdout, r.stdout + r.stderr)
+        r = subprocess.run(["bash", pf, "--unattended"], capture_output=True, text=True,
+                           cwd=repo, env=ENV)
+        case("doctor preflight (--unattended): same hooks, a verdict line",
+             "4/4 security guards present" in r.stdout and "verdict:" in r.stdout,
+             r.stdout + r.stderr)
         os.remove(os.path.join(wf, "hooks", "scripts", "pre-bash-guard.sh"))
         r = install(repo)
         stop = json.load(open(os.path.join(repo, ".codex", "hooks.json")))["hooks"]["Stop"]

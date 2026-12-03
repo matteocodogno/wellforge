@@ -58,22 +58,28 @@ useful complete.
 **Guard preflight and the unattended verdict** ⟨plugin⟩ — the two FAILs above are the guards
 unable to do their job. They no longer fail open (WF-002): a guarded call **asks** the user in
 an interactive session and is **denied** in an unattended one (and on Codex, which cannot ask).
-Run the preflight twice, once for the table and once for the verdict a launcher would get, and
-report both outputs verbatim:
+Run the preflight twice, once for the table and once for the verdict a launcher would
+get, and report both outputs verbatim:
 
 ```bash
+WF="$(git rev-parse --show-toplevel)/.codex/wellforge"
 # report mode: one OK/WARN/FAIL line per prerequisite, never fails the command
-bash "<plugin>/scripts/guard-preflight.sh"
-# the verdict an unattended launch (claude -p, CI, a scheduled agent) would get; exit 1 = refused
-bash "<plugin>/scripts/guard-preflight.sh" --unattended; echo "exit $?"
+bash "$WF/scripts/guard-preflight.sh"
+# the verdict an unattended launch (codex exec, CI) would get; exit 1 = refused
+bash "$WF/scripts/guard-preflight.sh" --unattended; echo "exit $?"
 ```
 
-Then say the verdict in one sentence, in these words: **"an unattended launch on this machine
-would be allowed"** (exit 0, every security prerequisite met) or **"would be refused, because
-<the FAIL lines>"** (exit 1). `WELLFORGE_ALLOW_DEGRADED=1` in the environment turns a refusal
-into `ALLOW (override)` with a warning: report that as a WARN against the machine, never as
-healthy. `<plugin>` is the root from Step 1. If `<plugin>/scripts/guard-preflight.sh` does not exist
-(an adapter install ships only the deterministic layer, not the hooks), say "preflight unavailable here" — never report a verdict you did not run.
+It reads the hook scripts in `$WF/hooks/scripts`, which exist when the hooks are
+installed in this project (`$wf-setup --hooks`). If the `hook scripts` line FAILs only
+because that directory is absent and the hooks come from the plugin, say so; do not
+call it a broken guard.
+
+Then say the verdict in one sentence, in these words: **"an unattended launch on this
+machine would be allowed"** (exit 0, every security prerequisite met) or **"would be
+refused, because <the FAIL lines>"** (exit 1). `WELLFORGE_ALLOW_DEGRADED=1` in the
+environment turns a refusal into `ALLOW (override)` with a warning: report that as a
+WARN against the machine, never as healthy. If `$WF/scripts/guard-preflight.sh` does
+not exist, say "preflight unavailable here" — never report a verdict you did not run.
 
 What *unattended* means, so the report can say whether the current session counts:
 `WELLFORGE_UNATTENDED=1`, `CI=true` (or `CI=1`), or a hook payload with `permission_mode` `dontAsk` or

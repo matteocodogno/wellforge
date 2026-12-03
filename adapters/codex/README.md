@@ -34,6 +34,7 @@ Writes into `<project-dir>`:
 | `.codex/config.toml` | `.mcp.json` | `[mcp_servers.*]` inside a `# >>> wellforge` block; your own servers win on a name clash |
 | `.codex/hooks.json` + `.codex/wellforge/hooks/` | `hooks/scripts/` | the plugin's scripts behind [`hooks/run-hook.sh`](hooks/run-hook.sh); only entries that run that runner are replaced, yours are kept |
 | `.codex/wellforge/{scripts,config}/`, `eval-rubric.yml` | `scripts/`, `config/` | the deterministic layer (`forge-state.py` & co., via [`deterministic.py`](../deterministic.py)) and the evaluator's rubric |
+| `.codex/wellforge/scripts/guard-preflight.sh` | `scripts/guard-preflight.sh` | byte copy, Codex only: from there `../hooks/scripts` is the Codex hook dir, so `$wf-doctor` runs it (report and `--unattended`) and prints the verdict. Reads the project's hooks (`$wf-setup --hooks`) |
 | `AGENTS.md` | (generated) | a short `<!-- wellforge-codex -->` block: workflow, how to invoke, the agents, what the hooks enforce. Appended; the rest of the file is yours |
 
 Refs are translated: `/wellforge:x` → `$wf-x`, `wellforge:<agent>` → `wf-<agent>`.

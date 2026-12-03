@@ -168,6 +168,11 @@ def gen_prompts(plugin, out):
         # Claude's plugin-root lookup (~/.claude/plugins/installed_plugins.json), which in a
         # Copilot checkout resolves to nothing and falls back to a directory that is not
         # there — so every forge-state/run-report call in the prompt failed silently.
+        if name == "doctor":
+            body, k = deterministic.adapt_doctor(body, "Copilot")
+            if not k:
+                raise SystemExit("wf-doctor: the guard-preflight section was not found to "
+                                 "rewrite — fix adapt_doctor in adapters/deterministic.py")
         if deterministic.needs_repoint(body):
             body, k = deterministic.repoint(
                 body, '"$(git rev-parse --show-toplevel)/.github/wf-skills"', "Copilot")

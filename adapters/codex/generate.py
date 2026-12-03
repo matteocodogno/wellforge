@@ -162,6 +162,12 @@ def gen_command_skills(plugin, skills_dir):
         # `$ARGUMENTS` is Claude Code's substitution; Codex hands a skill the whole message
         # instead. Name the thing once, then refer to it by that name.
         body = body.replace("$ARGUMENTS", "ARGUMENTS")
+        if cmd == "doctor":
+            body, k = deterministic.adapt_doctor(
+                body, "Codex", f'"$(git rev-parse --show-toplevel)/{ROOT_REL}"')
+            if not k:
+                raise SystemExit("wf-doctor: the guard-preflight section was not found to "
+                                 "rewrite — fix adapt_doctor in adapters/deterministic.py")
         if deterministic.needs_repoint(body):
             body, k = deterministic.repoint(
                 body, f'"$(git rev-parse --show-toplevel)/{ROOT_REL}"', "Codex")
@@ -569,7 +575,7 @@ def gen_package(plugin, pkg, models, effort, meta):
     os.chmod(os.path.join(setup, "scripts", "install.sh"), 0o755)
     payload = os.path.join(setup, "project")
     a = gen_agents(plugin, payload, models, effort)
-    deterministic.ship(plugin, payload, ROOT_REL)
+    deterministic.ship(plugin, payload, ROOT_REL, (deterministic.PREFLIGHT,))
     gen_rubric(plugin, payload)
     write_version(payload, meta["version"])
     # `$wf-setup --hooks` only: the hooks.json entries for a project that cannot run the
@@ -679,7 +685,7 @@ def main():
         return 0
 
     gen_rubric(args.plugin, args.out)
-    deterministic.ship(args.plugin, args.out, ROOT_REL)
+    deterministic.ship(args.plugin, args.out, ROOT_REL, (deterministic.PREFLIGHT,))
     write_version(args.out, meta["version"])
     a = gen_agents(args.plugin, args.out, models, effort)
     skills_dir = os.path.join(args.out, SKILLS_REL)

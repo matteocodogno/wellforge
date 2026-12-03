@@ -83,3 +83,7 @@ had drifted on both commands and skills before the check existed.
 Next: `wellforge setup/migrate` wiring (tool + provider choice) to lay this down
 automatically, and the manual OpenCode pass in [`SMOKE-TEST.md`](SMOKE-TEST.md) for what a
 script cannot see — whether OpenCode loads and honours these files.
+
+## Doctor
+
+`wf-doctor` prints "guard preflight: not applicable — this adapter's guards are not shell hooks reading JSON with jq"; `guard-preflight.sh` is not shipped here (it is Codex-only).

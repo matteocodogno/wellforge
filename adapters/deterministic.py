@@ -75,10 +75,59 @@ def needs_repoint(text):
     return "$WF/" in text or "wfpy " in text
 
 
-def ship(plugin, out, root_rel):
+# Shipped ONLY where the guards are shell hooks reading JSON with jq (Codex). It finds the hook
+# scripts at `<its dir>/../hooks/scripts`, which is `.codex/wellforge/hooks/scripts` once it
+# sits in `.codex/wellforge/scripts/` — no option, no edit, a byte copy like the rest.
+PREFLIGHT = "guard-preflight.sh"
+
+NOT_APPLICABLE = ("guard preflight: not applicable — this adapter's guards are not shell "
+                  "hooks reading JSON with jq")
+
+# The doctor's preflight section as the Claude plugin writes it: a lead-in, the two commands,
+# the verdict wording and the "unavailable" fallback; then the paragraph on what unattended means.
+_PF_RUN = re.compile(
+    r"Run the preflight twice, once for.*?never report a verdict you did not run\.\n", re.S)
+_PF_ALL = re.compile(
+    r"\*\*Guard preflight and the unattended verdict\*\* ⟨plugin⟩.*?not \"a tool is missing\"\.\n",
+    re.S)
+
+
+def adapt_doctor(body, tool, root_expr=None):
+    """Rewrite the doctor's guard-preflight section for an adapter. Returns (body, n).
+
+    Codex: run the shipped preflight from $WF (report mode, then --unattended) and print the
+    verdict. Everything else: say it does not apply, instead of 'preflight unavailable'."""
+    if tool == "Codex":
+        text = (
+            "Run the preflight twice, once for the table and once for the verdict a launcher would\n"
+            "get, and report both outputs verbatim:\n\n"
+            "```bash\n"
+            f"WF={root_expr}\n"
+            "# report mode: one OK/WARN/FAIL line per prerequisite, never fails the command\n"
+            'bash "$WF/scripts/guard-preflight.sh"\n'
+            "# the verdict an unattended launch (codex exec, CI) would get; exit 1 = refused\n"
+            'bash "$WF/scripts/guard-preflight.sh" --unattended; echo "exit $?"\n'
+            "```\n\n"
+            "It reads the hook scripts in `$WF/hooks/scripts`, which exist when the hooks are\n"
+            "installed in this project (`$wf-setup --hooks`). If the `hook scripts` line FAILs only\n"
+            "because that directory is absent and the hooks come from the plugin, say so; do not\n"
+            "call it a broken guard.\n\n"
+            "Then say the verdict in one sentence, in these words: **\"an unattended launch on this\n"
+            "machine would be allowed\"** (exit 0, every security prerequisite met) or **\"would be\n"
+            "refused, because <the FAIL lines>\"** (exit 1). `WELLFORGE_ALLOW_DEGRADED=1` in the\n"
+            "environment turns a refusal into `ALLOW (override)` with a warning: report that as a\n"
+            "WARN against the machine, never as healthy. If `$WF/scripts/guard-preflight.sh` does\n"
+            "not exist, say \"preflight unavailable here\" — never report a verdict you did not run.\n")
+        return _PF_RUN.subn(lambda _m: text, body)
+    text = ("**Guard preflight** — " + NOT_APPLICABLE + ". Print that line verbatim\n"
+            "and do not run a preflight.\n")
+    return _PF_ALL.subn(lambda _m: text, body)
+
+
+def ship(plugin, out, root_rel, extra_scripts=()):
     """Copy scripts/ and config/ into <out>/<root_rel>/. Returns the list of written paths."""
     written = []
-    for kind, names in (("scripts", SCRIPTS), ("config", CONFIGS)):
+    for kind, names in (("scripts", SCRIPTS + tuple(extra_scripts)), ("config", CONFIGS)):
         src_dir = os.path.join(plugin, kind)
         dst_dir = os.path.join(out, root_rel, kind)
         os.makedirs(dst_dir, exist_ok=True)

@@ -101,3 +101,7 @@ that coverage is complete, and that its model names match `config/model-tiers.ym
 Next: `wellforge install --tool copilot` wiring to lay this down automatically. The manual
 VS Code pass ([`SMOKE-TEST.md`](SMOKE-TEST.md)) stays the check for what no script can see —
 whether Copilot actually loads and honours these files.
+
+## Doctor
+
+`wf-doctor` prints "guard preflight: not applicable — this adapter's guards are not shell hooks reading JSON with jq"; `guard-preflight.sh` is not shipped here (it is Codex-only).

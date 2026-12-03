@@ -131,6 +131,11 @@ def gen_commands(plugin, out):
         fmt = yaml.safe_dump({"description": desc}, sort_keys=False, default_flow_style=False).strip()
         body = translate(body)
         # See the Copilot adapter: the Claude plugin-root lookup cannot work here.
+        if name == "doctor":
+            body, k = deterministic.adapt_doctor(body, "OpenCode")
+            if not k:
+                raise SystemExit("wf-doctor: the guard-preflight section was not found to "
+                                 "rewrite — fix adapt_doctor in adapters/deterministic.py")
         if deterministic.needs_repoint(body):
             body, k = deterministic.repoint(
                 body, '"$(git rev-parse --show-toplevel)/.opencode/wellforge"', "OpenCode")

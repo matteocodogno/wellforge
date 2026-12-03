@@ -16,6 +16,7 @@ this directory.
 | `wellforge/scripts/slop-check.py` | generated prompts and skills |
 | `wellforge/scripts/mutation-report.py` | generated prompts and skills |
 | `wellforge/scripts/run-mutation.sh` | generated prompts and skills |
+| `wellforge/scripts/guard-preflight.sh` | generated prompts and skills |
 | `wellforge/config/security-triggers.yml` | generated prompts and skills |
 | `wellforge/config/rigor-budgets.yml` | generated prompts and skills |
 | `wellforge/config/model-pricing.yml` | generated prompts and skills |

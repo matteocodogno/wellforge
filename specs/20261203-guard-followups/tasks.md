@@ -29,7 +29,7 @@ synced: 2026-12-03
   - touch: `wellforge-plugin/hooks/scripts/tests/override-copies.test.sh`, `scripts/check-all.sh`, `.github/workflows/ci.yml`
   - done when: `override-copies.test.sh` runs the probe set against all six copies and passes; deliberately changing one copy (in a scratch copy) makes it fail; it runs in `check-all.sh` and the CI hook-fixtures job
 
-- [ ] T4: The doctor works in every adapter — refs: AC-4.1, AC-4.2, AC-4.3 — deps: T2
+- [x] T4: The doctor works in every adapter — refs: AC-4.1, AC-4.2, AC-4.3 — deps: T2
   - touch: `adapters/codex/generate.py`, `adapters/deterministic.py`, `adapters/smoke-test.py`, `adapters/*/README.md`, `adapters/opencode/generate.py`, `adapters/copilot/generate.py`, `wellforge-plugin/commands/doctor.md`, `wellforge-plugin/scripts/guard-preflight.sh`, `scripts/tests/codex-plugin.test.py`, `wellforge-codex-plugin/**`, `.agents/plugins/marketplace.json`
   - done when: in a Codex project install the doctor's preflight finds the Codex hooks and prints the verdict (tested via the generated layout); the OpenCode and Copilot doctors print the "not applicable" line; adapter smoke tests (copilot, opencode, codex), codex-plugin and codex-hooks pass
 

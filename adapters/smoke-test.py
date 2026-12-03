@@ -276,6 +276,28 @@ def e_references(out, adapter):
                             f"installed_plugins.json — that file belongs to a Claude Code "
                             f"install and is absent or unrelated here")
 
+    # The doctor's guard preflight is honest in every adapter: Codex runs the shipped script
+    # (guards are shell hooks), OpenCode and Copilot say it does not apply — never "unavailable".
+    doctors = [os.path.join(dp, fn) for dp, _d, fns in os.walk(out) for fn in fns
+               if fn.endswith(".md") and (fn.startswith("wf-doctor.")
+                                          or (fn == "SKILL.md" and dp.endswith("wf-doctor")))]
+    if not doctors:
+        problems.append("no generated wf-doctor found — the preflight contract cannot be checked")
+    for fp in doctors:
+        body = open(fp, encoding="utf-8", errors="replace").read()
+        rel = os.path.relpath(fp, out)
+        if adapter == "codex":
+            if "$WF/scripts/guard-preflight.sh" not in body or "--unattended" not in body:
+                problems.append(f"{rel} does not run guard-preflight.sh (report and --unattended)")
+        else:
+            if "guard preflight: not applicable" not in body:
+                problems.append(f"{rel} does not say the guard preflight is not applicable")
+            if "guard-preflight" in body:
+                problems.append(f"{rel} still references guard-preflight, which is not shipped here")
+    if adapter != "codex" and os.path.exists(os.path.join(root, "scripts", "guard-preflight.sh")):
+        problems.append(f"{root_rel}/scripts/guard-preflight.sh is shipped, but this adapter's "
+                        f"guards are not shell hooks")
+
     # Not a failure, but worth saying every run: sections that diagnose the CLAUDE install
     # are meaningless in this tool and were never rewritten for it. Listing them keeps a
     # known gap visible instead of letting a green run imply there is none.
