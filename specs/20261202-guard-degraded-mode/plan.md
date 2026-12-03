@@ -182,7 +182,7 @@ spec. Payload cases are built with `printf`, not with `jq`.
 | AC | Test | Level |
 |---|---|---|
 | AC-1.1 | no jq, no python3, interactive: Bash and each file tool → exit 0 + `permissionDecision: ask`, reason names the missing parser and the fix | integration (hook) |
-| AC-1.2 | jq present, invalid JSON / non-object / missing `tool_input` for a covered tool → ask with "payload could not be read"; a valid call without a command → exit 0 as today | integration |
+| AC-1.2 | jq present, invalid JSON / non-object / missing `tool_input` / the covered tool's required field missing, empty or non-string → ask with "payload could not be read" (exit 2 unattended); Grep without `path` and uncovered tools → exit 0 *(amended 2026-12-03)* | integration |
 | AC-1.3 | no jq, python3 present: the full existing BLOCK/ALLOW matrices re-run through the python parser (same results) | integration |
 | AC-1.4 | session-start with no parser: warning names ask-per-call, unattended deny and the recovery | integration |
 | AC-2.1 | `wf_unattended` with each signal on/off (`WELLFORGE_UNATTENDED`, `CI`, each `permission_mode` value, no parser) | unit (sourced lib) |
@@ -190,10 +190,12 @@ spec. Payload cases are built with `printf`, not with `jq`.
 | AC-2.3 | unattended, WellForge fixture, no pyyaml and no uv, edit sets `status: done` → exit 2; interactive → advisory as today | integration |
 | AC-2.4 | preflight: clean machine exit 0; unattended + missing parser exit 1 with FAIL line; interactive report exit 0; `--quiet` | integration (script) |
 | AC-2.5 | existing matrices for pre-bash, pre-file, post-spec guards run unattended with all tools → identical results | integration |
+| AC-2.6 *(added 2026-12-03)* | each guard with one base tool it runs removed from a PATH that keeps jq: ask interactive, exit 2 unattended/Codex; preflight FAIL line (guard-degraded, guard-lib, post-spec-guard, guard-preflight, codex-hooks) | integration |
 | AC-3.1 | every degraded message (ask, deny, override, warning, preflight) contains the prerequisite, the install command and "restart" — asserted in each case above | integration |
 | AC-3.2 | doctor: `check-docs.py` rule that doctor.md runs the preflight with `--unattended` and documents the verdict line | static (drift check) |
 | AC-3.3 | override: unattended + no parser + `WELLFORGE_ALLOW_DEGRADED=1` → exit 0 and the warning line; without it → exit 2 | integration |
 | AC-3.4 | `check-docs.py` rule: SECURITY.md, FEATURES.md, doctor.md and PLUGIN-MIGRATIONS name the detection rule, the override and the recovery | static |
+| AC-3.5 *(added 2026-12-03)* | session-start with a project `.claude/settings.json` env setting each listed key → notice; look-alike keys (HOMEPAGE, MY_ENV) → none (session-start suite) | integration |
 | AC-4.1 | the cases above, plus recovery: the same call with `jq` back on PATH decided by the normal rules | integration |
 | AC-4.2 | unattended detection, preflight and post-spec cases above | unit + integration |
 | AC-4.3 | `mise run check -- --quick`; `scripts/tests/codex-hooks.test.py` extended: no jq → `pre-bash-guard` still blocks via python, no parser → deny; codex-plugin package regenerated and its drift test green | integration (adapter) |
