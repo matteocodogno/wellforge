@@ -88,7 +88,10 @@ never block a launch.
 **What tells you, and how to recover.**
 - The SessionStart hook prints a `WELLFORGE WARNING — guards are degraded` block when a
   prerequisite is missing (no parser in every repository, pyyaml/uv in WellForge projects),
-  says that guarded calls will ask or be denied, and asks the model to tell you first.
+  says that guarded calls will ask or be denied, and asks the model to tell you first. With
+  `jq` missing but `python3` present the guards are not degraded (they read the payload with
+  `python3` and block as usual), so it prints a shorter `WELLFORGE NOTICE` instead, in every
+  repository, with the same fix: install `jq`, then restart the session.
 - `/wellforge:doctor` reports `jq`, the base tools (grep, sed, awk, …) and pyyaml/uv, and prints the **unattended verdict** from
   `wellforge-plugin/scripts/guard-preflight.sh --unattended`: "an unattended launch on this
   machine would be allowed/refused, because …".

@@ -10,18 +10,23 @@ IN_PROJECT=0
 # scripts/guard-preflight.sh (report mode); this hook only words what it finds:
 #  - no JSON parser (neither jq nor python3): said in EVERY repository — the secret-file and
 #    dangerous-command guards fire everywhere. jq missing but python3 present is not degraded
-#    (the guards fall back to python3), so it is not said;
+#    (the guards fall back to python3), so it is said as a NOTICE, not a degraded-guards warning
+#    (AC-1.4, user decision 2026-12-03: the B-03 notice stays, reworded), also in every repository;
 #  - no python3 with pyyaml and no uv (WellForge projects only): the done gate cannot run.
 # Never blocks and never slows the session: the preflight is builtins plus one python probe, and
 # a failure of it only means no notice.
 PREFLIGHT="$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)/scripts/guard-preflight.sh"
 NOTICES=""
+INFO=""
 if [ -f "$PREFLIGHT" ]; then
   REPORT="$(CLAUDE_PROJECT_DIR="$PROJECT_DIR" "${BASH:-/bin/bash}" "$PREFLIGHT" 2>/dev/null)" || true
   while IFS= read -r line; do
     case "$line" in
       *"FAIL  JSON parser"*)
         NOTICES="${NOTICES}- No JSON parser (neither jq nor python3 on PATH), so the guards cannot read what they are asked to check. Guarded calls (Bash, file reads and edits, the spec lifecycle) will ask for your approval, with the reason, in an interactive session, and are denied in an unattended one (WELLFORGE_UNATTENDED=1, CI=true, permission mode dontAsk or bypassPermissions). Fix: ${line#*fix: }.
+" ;;
+      *"WARN  JSON parser"*)
+        INFO="${INFO}- jq is not installed: the WellForge guards read their input through python3 instead, so they still check and block as usual, a little slower per call. Fix: ${line#*fix: }.
 " ;;
       *"FAIL  pyyaml / uv"*)
         NOTICES="${NOTICES}- No python3 with pyyaml and no uv, so the done gate is off: interactively a feature can still be marked done without its tasks, QE or eval being checked (reported as not verified); an unattended session is refused. Fix: ${line#*fix: }.
@@ -61,6 +66,13 @@ for SF in settings.json settings.local.json; do
 "
   fi
 done
+if [ -n "$INFO" ]; then
+  echo "=== WELLFORGE NOTICE ==="
+  printf '%s' "$INFO"
+  echo "Mention this to the user once, briefly; the guards are working."
+  echo "========================"
+  echo ""
+fi
 if [ -n "$NOTICES" ]; then
   echo "=== WELLFORGE WARNING — guards are degraded ==="
   printf '%s' "$NOTICES"
