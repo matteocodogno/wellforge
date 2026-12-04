@@ -26,11 +26,11 @@ because both edit the three generators.
   - touch: `adapters/runtime/wellforge_harness/interface.py`, `adapters/runtime/wellforge_harness/errors.py`, `adapters/contract/CONTRACT.md`, `adapters/contract/runtime.schema.json`, `scripts/tests/harness-runtime.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `harness-runtime.test.py` interface cases pass (seven methods, transition table, closed error codes incl. `invalid_state`/`execution_not_found`/`protocol_violation`, `RETRYABLE_DEFAULT`, `Result` has `process_succeeded` and no task verdict, stdlib only) and the `contract_md_*` cases pass; suites green
 
-- [ ] T4: Deterministic fake runtime adapter with the 17 scenarios — refs: AC-3.1, AC-3.2, AC-3.3, AC-2.2 — deps: T3
+- [x] T4: Deterministic fake runtime adapter with the 17 scenarios — refs: AC-3.1, AC-3.2, AC-3.3, AC-2.2 — deps: T3
   - touch: `adapters/runtime/wellforge_harness/fake/*`, `adapters/runtime/wellforge_harness/fake/scenarios/*`, `adapters/contract/declarations/fake.runtime.json`, `scripts/tests/harness-runtime.test.py`
   - done when: every scenario-table row and every operations-per-state cell is a passing test; cancel semantics (twice, terminal, pending → raised retryable `invalid_state`, race); first terminal wins, duplicates/after-terminal → `protocol_violation`; interrupted with `source: adapter` and reason; missing usage is `None`, never 0; deterministic, offline, launch counter shows no retry; fake declared `test_double` and never offered to users
 
-- [ ] T5: Reusable runtime conformance suite with `not_exercised` outcomes — refs: AC-4.1, AC-4.2, AC-4.4, AC-4.5 — deps: T4
+- [x] T5: Reusable runtime conformance suite with `not_exercised` outcomes — refs: AC-4.1, AC-4.2, AC-4.4, AC-4.5 — deps: T4
   - touch: `adapters/runtime/wellforge_harness/conformance/*`, `adapters/runtime/wellforge_harness/fake/fixture.py`, `scripts/tests/harness-conformance.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: the suite passes on the fake (full and reduced); the twelve meta fakes and two lying fakes each make it fail; `not_exercised_never_passes` and `representability_implies_nothing` pass; a second toy adapter runs through the unchanged suite; network blocked during runs; suites green
 

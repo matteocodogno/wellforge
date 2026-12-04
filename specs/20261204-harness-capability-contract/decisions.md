@@ -31,3 +31,28 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - reinterpretation: the `guards-fail-closed` guarantee says a guard that cannot read its input asks or denies (ADR 20261202), not "blocks" — where: `CONTRACT.md`
 - default: the stdlib-only import scan bans network modules and allows `subprocess` only in `conformance/prompt_suite.py`; `can_transition()` and `terminal_events()` are exported helpers, not operations — where: `harness-runtime.test.py`, `interface.py`
 - follow-up: `scripts/README.md` needs a `harness-contract.py` entry (T9); declaration line references shift when T6–T8 edit READMEs/generators — `harness-contract.py refs --fix`; the OpenCode generator docstring ("Hooks are NOT generated here") contradicts its README (T6/T7)
+
+## T4 · backend-dev · 2026-12-04
+- scope: `fake.runtime.json` declares every capability `declared`, not `verified` (the contract test forbids `verified` without dated evidence); the behaviour is covered by `harness-runtime.test.py` — where: `fake.runtime.json`
+- default: the full fake declares 11 operation-backed capabilities `native` (`provided_by: harness` — the fake plays the harness), `isolation` and the 11 capabilities without an operation `unsupported`; nothing `unknown` — where: `fake.runtime.json`
+- assumption: probes pick a scenario through `StartRequest.metadata["scenario"]` (default `success`; unknown → `invalid_request`) — where: `fake/adapter.py`
+- assumption: the stream is read lazily; `settle(eid)` lets a harness finish unobserved; `launches()`/`launch_log` count every launch attempt — where: `fake/adapter.py`
+- assumption: a cancel lands at the scenario's `cancel_at` or at the reached instant; a natural terminal at that instant stands (never relabelled); cancel beats a same-instant deadline, an earlier deadline beats a later cancel — where: `fake/adapter.py`
+- assumption: `Result.error` is set only for failed/timed_out/interrupted (last error event excluding non-fatal `malformed_event`); artifacts only when the harness sent the terminal — where: `fake/adapter.py`
+- assumption: an invalid first line raises `interrupted` with the raw cause; an unparseable final line with no terminal → `error{malformed_result}` + `interrupted/malformed_terminal`; elsewhere a non-fatal `error{malformed_event}`; `protocol_violation` takes the terminal's timestamp — where: `fake/adapter.py`
+- assumption: usage is made session-cumulative by the adapter; resume continues from the last cumulative value; unreported fields stay None — where: `fake/adapter.py`
+- assumption: capability → operation mapping pinned to the catalogue's `x-exercised-in` (`events` stands for structured_output and errors; `result` for artifacts; timeout/isolation/tool_permissions checked only when requested) — where: `fake/adapter.py`
+- default: scenario `session_id` used only if free, else `sess-<scenario>-NNNN`; `harness_version` "none: scripted scenarios replayed in memory" — where: scenarios, declaration
+- evidence: 22 one-line mutants of `adapter.py` killed (one survivor fixed by a new tie test)
+
+## T5 · backend-dev · 2026-12-04
+- reinterpretation: the network blocker imports `socket` dynamically because the stdlib scan bans a static `socket` import in the package — where: `conformance/runtime_suite.py`
+- assumption: a behaviour case for a capability declared `unsupported` is not reported (its U case speaks); a case needing an unsupported capability is `not_exercised` naming it; `unknown` fails its K case — where: `runtime_suite.py`
+- assumption: T-cases run per probe present; each missing probe is its own `not_exercised` case; T5 split into T5a/T5b — where: `runtime_suite.py`
+- assumption: "no fabrication" checks harness-sourced events are a prefix of the transcript (equality only when a harness terminal ended the run) — where: `runtime_suite.py`
+- assumption: R3 is `not_exercised` when no error was observed; R5 needs a `timeout` probe; R9 uses `basic` with `isolation="worktree"` — where: `runtime_suite.py`
+- default: reduced fake = full fake with cancel, resume and usage unsupported; `fixture(overrides, only_probes)` for others — where: `fake/fixture.py`
+- scope: meta-fake expectations are exact failing-case sets (target plus documented knock-ons) — where: `harness-conformance.test.py`
+- default: `format_report` never lists a not-exercised case as passed and ends an ok verdict with "not a claim of verification" — where: `conformance/report.py`
+- result: full fake 35 pass / 0 fail / 11 not_exercised; reduced 28 / 0 / 11; 12 meta fakes and 2 lying fakes each fail; EchoAdapter passes the unchanged suite
+- follow-up (ADR candidate): "not_exercised is a third outcome; ok means no failures, never verified"
