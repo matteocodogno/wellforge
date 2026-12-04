@@ -77,3 +77,19 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: `declared_absent` injected from smoke-test.py so the package stays stdlib-only; the conformance CI line becomes `uv run --with pyyaml python` — where: `prompt_suite.py`, ci.yml
 - residual: free prose in translated commands is not checked ("claims no more" is partial); to be stated in CONTRACT.md (T8/T9)
 - follow-up: `prompt_suite.py` leaks its temp dir if an exception escapes mid-run
+
+## T8 · devops · 2026-12-04
+- reinterpretation: the plan's AC-5.2 example ("OpenCode post-spec-guard set to ✓") cannot fail under the plan's own rule (✓ only forbids unsupported/unknown, and OpenCode `hooks.block` is partial); the rule is implemented as written and tested with cases that do fail (native over ✗, ✓ over unsupported) — where: `scripts/harness-contract.py` `row_problems`, `harness-matrix.test.py`
+- default: a `~` README row requires `partial` or `emulated` — where: `row_problems`
+- default: README blocks omit the summary for native rows (a quoted summary duplicated the README line and made `refs --fix` refuse) — where: `render_block`
+- assumption: per-hook tables get a bold caption instead of renaming `## Support tier (honest)`, which declaration references quote — where: adapter READMEs
+- default: `sync` renders, then `refs --fix`, until a round changes nothing (max 3), then validates — where: `cmd_sync`
+- scope: the CONTRACT.md residual ("What the prompt checks do not cover": free prose in translated commands is not checked) and a Files-table row were added; declaration `lines` moved via sync (both outside T8's touch list) — where: `CONTRACT.md`, declarations
+- assumption: the matrix test copies every cited file into its temp tree — where: `harness-matrix.test.py`
+
+## T9 · devops · 2026-12-04
+- scope: files beyond T9's touch list: `docs/adr/20261204-conformance-not-exercised-outcome.md` (requested), `scripts/README.md` (requested), `harness-matrix.test.py` extended with the cross-doc link check — where: those files
+- default: the matrix links `adapters/runtime/` as a directory; the site links the matrix on GitHub `main` — where: `render_matrix`, `site/index.html`
+- default: the Boundaries table appears in both CONTRACT.md and the runtime README; no test ties the two — where: both files
+- follow-up: `contract_states_prose_residual` matches a hard-wrapped sentence (brittle); README per-hook rows for hooks outside `HOOK_CAPABILITIES` are not checked; renderer negatives proven by negative cases only, no separate mutation pass
+- note: the OpenCode generator docstring was already corrected in T6 (the agent's follow-up about it is stale)

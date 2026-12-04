@@ -42,11 +42,11 @@ because both edit the three generators.
   - touch: `adapters/runtime/wellforge_harness/contract.py`, `adapters/runtime/wellforge_harness/conformance/prompt_suite.py`, `adapters/codex/generate.py`, `adapters/copilot/generate.py`, `adapters/opencode/generate.py`, `adapters/contract/declarations/*.prompt.json`, `wellforge-codex-plugin/**`, `scripts/tests/harness-conformance.test.py`
   - done when: the "NOT ported" lines are replaced by the declaration-derived report on stdout; every `partial`/`unsupported` capability has a matching notice in generated output or report; the P cases pass; the three smoke tests and `codex-plugin.test.py` green
 
-- [ ] T8: Capability matrix — `matrix --write|--check`, `sync`, `docs/HARNESS-CAPABILITIES.md`, README blocks — refs: AC-5.1, AC-5.2, AC-5.3 — deps: T7
+- [x] T8: Capability matrix — `matrix --write|--check`, `sync`, `docs/HARNESS-CAPABILITIES.md`, README blocks — refs: AC-5.1, AC-5.2, AC-5.3 — deps: T7
   - touch: `scripts/harness-contract.py`, `docs/HARNESS-CAPABILITIES.md`, `adapters/codex/README.md`, `adapters/opencode/README.md`, `adapters/copilot/README.md`, `scripts/tests/harness-matrix.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `scripts/harness-contract.py matrix --check` passes on the committed file and fails on an edited copy; generation is deterministic; README blocks generated and drift-checked; the fake is not in the user-facing matrix; links resolve
 
-- [ ] T9: Docs and backlog — adapters READMEs, boundaries table, INSTALLATION/README/site/FEATURES/CONTRIBUTING/AGENTS, PLAN.md Phase 53 with WF-005B/WF-005C — refs: AC-5.1, AC-6.3, all (documentation) — deps: T8
+- [x] T9: Docs and backlog — adapters READMEs, boundaries table, INSTALLATION/README/site/FEATURES/CONTRIBUTING/AGENTS, PLAN.md Phase 53 with WF-005B/WF-005C — refs: AC-5.1, AC-6.3, all (documentation) — deps: T8
   - touch: `adapters/README.md`, `adapters/runtime/README.md`, `docs/INSTALLATION.md`, `README.md`, `site/index.html`, `docs/FEATURES.md`, `CONTRIBUTING.md`, `AGENTS.md`, `docs/plans/PLAN.md`, `docs/plans/MULTI-TOOL-SUPPORT.md`
   - done when: the matrix is linked from INSTALLATION and the adapter READMEs; the runtime README has the boundaries table; PLAN.md Phase 53 lists ☐ WF-005B, ☐ WF-005C, ☐ "contract 1.0 after both pass" and the Groma findings; `check-docs.py` green
 
