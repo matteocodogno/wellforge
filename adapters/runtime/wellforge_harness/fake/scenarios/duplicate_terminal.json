@@ -1,0 +1,42 @@
+{
+  "scenario": "duplicate_terminal",
+  "description": "The harness writes two terminal events; the first one wins.",
+  "steps": [
+    {
+      "at": 0.0,
+      "wire": {
+        "type": "session_started"
+      }
+    },
+    {
+      "at": 0.1,
+      "wire": {
+        "type": "message",
+        "data": {
+          "role": "assistant",
+          "text": "Done."
+        }
+      }
+    },
+    {
+      "at": 0.2,
+      "wire": {
+        "type": "session_ended",
+        "data": {
+          "state": "succeeded",
+          "exit_status": 0
+        }
+      }
+    },
+    {
+      "at": 0.3,
+      "wire": {
+        "type": "session_ended",
+        "data": {
+          "state": "failed",
+          "exit_status": 1
+        }
+      }
+    }
+  ]
+}

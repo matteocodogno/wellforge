@@ -1,0 +1,9 @@
+{
+  "scenario": "start_failure",
+  "description": "The launch fails before any session exists.",
+  "launch": {
+    "error": "harness_unavailable"
+  },
+  "stderr": "harness binary not found on PATH",
+  "steps": []
+}

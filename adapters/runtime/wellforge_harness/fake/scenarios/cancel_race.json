@@ -1,0 +1,22 @@
+{
+  "scenario": "cancel_race",
+  "description": "The harness ends naturally at the very instant the test's cancel() lands.",
+  "cancel_at": 0.5,
+  "steps": [
+    {
+      "at": 0.0,
+      "wire": {
+        "type": "session_started"
+      }
+    },
+    {
+      "at": 0.5,
+      "wire": {
+        "type": "session_ended",
+        "data": {
+          "state": "succeeded"
+        }
+      }
+    }
+  ]
+}

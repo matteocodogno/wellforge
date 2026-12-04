@@ -1,0 +1,27 @@
+{
+  "scenario": "interrupted",
+  "description": "The stream closes in the middle of a session, with no terminal event.",
+  "stderr": "harness: killed by signal 9",
+  "steps": [
+    {
+      "at": 0.0,
+      "wire": {
+        "type": "session_started"
+      }
+    },
+    {
+      "at": 0.1,
+      "wire": {
+        "type": "message",
+        "data": {
+          "role": "assistant",
+          "text": "Halfway."
+        }
+      }
+    },
+    {
+      "at": 0.3,
+      "eof": true
+    }
+  ]
+}

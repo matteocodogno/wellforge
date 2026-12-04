@@ -1,0 +1,31 @@
+{
+  "scenario": "slow_start",
+  "description": "Session creation takes five virtual seconds.",
+  "steps": [
+    {
+      "at": 5.0,
+      "wire": {
+        "type": "session_started"
+      }
+    },
+    {
+      "at": 5.1,
+      "wire": {
+        "type": "message",
+        "data": {
+          "role": "assistant",
+          "text": "Started late."
+        }
+      }
+    },
+    {
+      "at": 5.2,
+      "wire": {
+        "type": "session_ended",
+        "data": {
+          "state": "succeeded"
+        }
+      }
+    }
+  ]
+}

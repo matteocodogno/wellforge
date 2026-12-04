@@ -1,0 +1,366 @@
+{
+  "contract_version": "0.1.0",
+  "harness": "fake",
+  "display_name": "Fake runtime (test double)",
+  "kind": "runtime",
+  "test_double": true,
+  "harness_version": "none: scripted scenarios replayed in memory; no real harness",
+  "implementation": {
+    "kind": "module",
+    "path": "adapters/runtime/wellforge_harness/fake/adapter.py"
+  },
+  "capabilities": {
+    "start": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Starts a scripted session: PENDING, launch, RUNNING once session_started is observed.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "285",
+          "quote": "def start(self, request: StartRequest) -> Execution:"
+        }
+      ]
+    },
+    "structured_output": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Every line is read through the strict reader and becomes a typed event or a malformed_event error.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "481",
+          "quote": "etype, data = _parse(line.text)"
+        }
+      ]
+    },
+    "cancel": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Idempotent: requested, already_requested, already_terminal; a natural terminal is never relabelled.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "304",
+          "quote": "def cancel(self, execution_id: str) -> CancelOutcome:"
+        }
+      ]
+    },
+    "timeout": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "A deadline on the virtual clock ends the execution timed_out with reason deadline.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "460",
+          "quote": "deadline = ex.deadline is not None and t > ex.deadline"
+        }
+      ]
+    },
+    "resume": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Continues a session by id with its history and its usage.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "319",
+          "quote": "def resume(self, session_id: str, prompt: str, *, permissions: PermissionProfile | None = None,"
+        }
+      ]
+    },
+    "checkpoint": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The fake does not implement checkpoint.",
+      "limitation": "A test double with no checkpoint; the 0.1 interface has no operation that exercises it.",
+      "fallback": "None: a test double. A real adapter declares its own level.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "50",
+          "quote": "OPERATION_CAPABILITIES: Mapping[str, tuple[str, ...]] = {"
+        }
+      ]
+    },
+    "events": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "An ordered stream with provenance on every event, exactly one terminal, last.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "293",
+          "quote": "def events(self, execution_id: str) -> Iterator[Event]:"
+        }
+      ]
+    },
+    "errors": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Structured errors: a closed code, retryable, the raw cause.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "453",
+          "quote": "def _emit_error(self, ex: _Execution, info: ErrorInfo, at: float) -> None:"
+        }
+      ]
+    },
+    "isolation": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The full fake runs no workspace, so it declares isolation unsupported and exercises the Unsupported path.",
+      "limitation": "A request with isolation other than none raises Unsupported(isolation) before anything is launched.",
+      "fallback": "None: a test double. A real adapter declares its own isolation.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "60",
+          "quote": "\"timeout_s\": \"timeout\", \"isolation\": \"isolation\", \"permissions\": \"tool_permissions\"}"
+        }
+      ]
+    },
+    "tool_permissions": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "A tool outside the permission profile ends in a denied permission_decision enforced by the (scripted) harness.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "162",
+          "quote": "allowed = ctx.permissions is None or data.get(\"tool\") in ctx.permissions.allowed_tools"
+        }
+      ]
+    },
+    "hooks.block": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The fake does not implement hooks.block.",
+      "limitation": "A test double with no hooks.block; the 0.1 interface has no operation that exercises it.",
+      "fallback": "None: a test double. A real adapter declares its own level.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "50",
+          "quote": "OPERATION_CAPABILITIES: Mapping[str, tuple[str, ...]] = {"
+        }
+      ]
+    },
+    "hooks.ask": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The fake does not implement hooks.ask.",
+      "limitation": "A test double with no hooks.ask; the 0.1 interface has no operation that exercises it.",
+      "fallback": "None: a test double. A real adapter declares its own level.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "50",
+          "quote": "OPERATION_CAPABILITIES: Mapping[str, tuple[str, ...]] = {"
+        }
+      ]
+    },
+    "approval_modes": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The fake does not implement approval_modes.",
+      "limitation": "A test double with no approval_modes; the 0.1 interface has no operation that exercises it.",
+      "fallback": "None: a test double. A real adapter declares its own level.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "50",
+          "quote": "OPERATION_CAPABILITIES: Mapping[str, tuple[str, ...]] = {"
+        }
+      ]
+    },
+    "credentials": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The fake does not implement credentials.",
+      "limitation": "A test double with no credentials; the 0.1 interface has no operation that exercises it.",
+      "fallback": "None: a test double. A real adapter declares its own level.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "50",
+          "quote": "OPERATION_CAPABILITIES: Mapping[str, tuple[str, ...]] = {"
+        }
+      ]
+    },
+    "usage": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Session-cumulative; increments are converted; an unreported field stays None.",
+      "guarantees": [
+        "usage-cumulative"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "497",
+          "quote": "def _cumulative(self, ex: _Execution, reported: Usage) -> Usage:"
+        }
+      ]
+    },
+    "budget": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The fake does not implement budget.",
+      "limitation": "A test double with no budget; the 0.1 interface has no operation that exercises it.",
+      "fallback": "None: a test double. A real adapter declares its own level.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "50",
+          "quote": "OPERATION_CAPABILITIES: Mapping[str, tuple[str, ...]] = {"
+        }
+      ]
+    },
+    "context_injection": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The fake does not implement context_injection.",
+      "limitation": "A test double with no context_injection; the 0.1 interface has no operation that exercises it.",
+      "fallback": "None: a test double. A real adapter declares its own level.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "50",
+          "quote": "OPERATION_CAPABILITIES: Mapping[str, tuple[str, ...]] = {"
+        }
+      ]
+    },
+    "skills": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The fake does not implement skills.",
+      "limitation": "A test double with no skills; the 0.1 interface has no operation that exercises it.",
+      "fallback": "None: a test double. A real adapter declares its own level.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "50",
+          "quote": "OPERATION_CAPABILITIES: Mapping[str, tuple[str, ...]] = {"
+        }
+      ]
+    },
+    "mcp": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The fake does not implement mcp.",
+      "limitation": "A test double with no mcp; the 0.1 interface has no operation that exercises it.",
+      "fallback": "None: a test double. A real adapter declares its own level.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "50",
+          "quote": "OPERATION_CAPABILITIES: Mapping[str, tuple[str, ...]] = {"
+        }
+      ]
+    },
+    "subagents.parallel": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The fake does not implement subagents.parallel.",
+      "limitation": "A test double with no subagents.parallel; the 0.1 interface has no operation that exercises it.",
+      "fallback": "None: a test double. A real adapter declares its own level.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "50",
+          "quote": "OPERATION_CAPABILITIES: Mapping[str, tuple[str, ...]] = {"
+        }
+      ]
+    },
+    "artifacts": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The result lists the artifacts the harness reported.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "566",
+          "quote": "artifacts=ex.scenario.artifacts if harness_reported else ()"
+        }
+      ]
+    },
+    "result": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Execution outcome only: process_succeeded, never a task verdict.",
+      "guarantees": [
+        "process-not-task-success"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "339",
+          "quote": "def result(self, execution_id: str) -> Result:"
+        }
+      ]
+    },
+    "evaluation_evidence": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The fake does not implement evaluation_evidence.",
+      "limitation": "A test double with no evaluation_evidence; the 0.1 interface has no operation that exercises it.",
+      "fallback": "None: a test double. A real adapter declares its own level.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
+          "lines": "50",
+          "quote": "OPERATION_CAPABILITIES: Mapping[str, tuple[str, ...]] = {"
+        }
+      ]
+    }
+  }
+}

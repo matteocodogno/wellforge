@@ -1,0 +1,35 @@
+{
+  "scenario": "malformed_event",
+  "description": "One line in the middle is not valid JSON; the session still ends normally.",
+  "steps": [
+    {
+      "at": 0.0,
+      "wire": {
+        "type": "session_started"
+      }
+    },
+    {
+      "at": 0.2,
+      "raw": "{not json"
+    },
+    {
+      "at": 0.3,
+      "wire": {
+        "type": "message",
+        "data": {
+          "role": "assistant",
+          "text": "After the bad line."
+        }
+      }
+    },
+    {
+      "at": 0.4,
+      "wire": {
+        "type": "session_ended",
+        "data": {
+          "state": "succeeded"
+        }
+      }
+    }
+  ]
+}

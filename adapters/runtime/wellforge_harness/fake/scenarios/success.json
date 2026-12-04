@@ -1,0 +1,72 @@
+{
+  "scenario": "success",
+  "description": "A session that reads a file, reports usage and ends normally.",
+  "artifacts": [
+    {
+      "path": "plan.md",
+      "kind": "file"
+    }
+  ],
+  "steps": [
+    {
+      "at": 0.0,
+      "wire": {
+        "type": "session_started"
+      }
+    },
+    {
+      "at": 0.1,
+      "wire": {
+        "type": "message",
+        "data": {
+          "role": "assistant",
+          "text": "Reading the spec."
+        }
+      }
+    },
+    {
+      "at": 0.2,
+      "wire": {
+        "type": "tool_call",
+        "data": {
+          "call_id": "c1",
+          "tool": "Read",
+          "input": {
+            "path": "spec.md"
+          }
+        }
+      }
+    },
+    {
+      "at": 0.3,
+      "wire": {
+        "type": "tool_result",
+        "data": {
+          "call_id": "c1",
+          "ok": true
+        }
+      }
+    },
+    {
+      "at": 0.4,
+      "wire": {
+        "type": "usage",
+        "data": {
+          "input_tokens": 120,
+          "output_tokens": 40,
+          "cost_usd": 0.01
+        }
+      }
+    },
+    {
+      "at": 0.5,
+      "wire": {
+        "type": "session_ended",
+        "data": {
+          "state": "succeeded",
+          "exit_status": 0
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wellforge.dev/schemas/fake-scenario.schema.json",
+  "title": "A scripted scenario for the fake runtime adapter",
+  "description": "Test-double data. The fake replays the steps as the lines a harness would write, then parses them back with the same strict reader a real adapter would use. Nothing here is part of the contract.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["scenario", "description", "steps"],
+  "properties": {
+    "scenario": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "description": { "type": "string", "minLength": 1 },
+    "session_id": { "type": "string", "minLength": 1, "description": "The session id the scripted harness names; when it is taken the fake numbers a fresh one." },
+    "usage_mode": { "enum": ["cumulative", "increment"], "description": "increment: the scripted usage values are increments and the adapter converts them to session-cumulative (docs/adr/20261203-headless-session-cost-accounting.md)." },
+    "stderr": { "type": "string", "description": "Raw harness text kept as the cause of an error the adapter infers from the stream." },
+    "launch": {
+      "type": "object", "additionalProperties": false, "required": ["error"],
+      "properties": { "error": { "enum": ["harness_unavailable", "invalid_request", "interrupted", "timeout"] } },
+      "description": "The launch fails before any session exists."
+    },
+    "cancel_at": { "type": "number", "minimum": 0, "description": "Where a test's cancel() lands on the virtual clock." },
+    "artifacts": { "type": "array", "items": { "$ref": "#/$defs/artifact" } },
+    "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } }
+  },
+  "$defs": {
+    "artifact": {
+      "type": "object", "additionalProperties": false, "required": ["path", "kind"],
+      "properties": { "path": { "type": "string", "minLength": 1 }, "kind": { "enum": ["file", "log"] } }
+    },
+    "step": {
+      "type": "object", "additionalProperties": false, "required": ["at"],
+      "properties": {
+        "at": { "type": "number", "minimum": 0, "description": "Virtual seconds since launch. Never decreases from one step to the next." },
+        "wire": {
+          "type": "object", "additionalProperties": false, "required": ["type"],
+          "properties": {
+            "type": { "enum": ["session_started", "message", "tool_call", "tool_result", "permission_decision", "usage", "error", "session_ended"] },
+            "data": { "type": "object" }
+          }
+        },
+        "raw": { "type": "string", "description": "One line written verbatim: the malformed case." },
+        "eof": { "const": true, "description": "The stream closes here." }
+      },
+      "description": "Exactly one of wire, raw, eof (checked by the loader: the schema subset has no oneOf)."
+    }
+  }
+}

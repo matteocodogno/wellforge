@@ -1,0 +1,31 @@
+{
+  "scenario": "missing_usage",
+  "description": "A session that ends normally and reports no usage and no cost: they stay absent, never zero.",
+  "steps": [
+    {
+      "at": 0.0,
+      "wire": {
+        "type": "session_started"
+      }
+    },
+    {
+      "at": 0.1,
+      "wire": {
+        "type": "message",
+        "data": {
+          "role": "assistant",
+          "text": "No usage is reported."
+        }
+      }
+    },
+    {
+      "at": 0.2,
+      "wire": {
+        "type": "session_ended",
+        "data": {
+          "state": "succeeded"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "scenario": "closed_before_session",
+  "description": "The stream closes before the harness named a session.",
+  "stderr": "harness: connection reset before session creation",
+  "steps": [
+    {
+      "at": 0.2,
+      "eof": true
+    }
+  ]
+}

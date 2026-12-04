@@ -1,0 +1,44 @@
+{
+  "scenario": "failure",
+  "description": "The harness reports an error and ends failed.",
+  "steps": [
+    {
+      "at": 0.0,
+      "wire": {
+        "type": "session_started"
+      }
+    },
+    {
+      "at": 0.1,
+      "wire": {
+        "type": "message",
+        "data": {
+          "role": "assistant",
+          "text": "Trying."
+        }
+      }
+    },
+    {
+      "at": 0.2,
+      "wire": {
+        "type": "error",
+        "data": {
+          "error": {
+            "code": "harness_failed",
+            "message": "the task could not be completed"
+          }
+        }
+      }
+    },
+    {
+      "at": 0.3,
+      "wire": {
+        "type": "session_ended",
+        "data": {
+          "state": "failed",
+          "exit_status": 1
+        }
+      }
+    }
+  ]
+}

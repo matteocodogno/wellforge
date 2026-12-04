@@ -1,0 +1,42 @@
+{
+  "scenario": "resume_continue",
+  "description": "What resume() replays: same session id, history from the seed, usage that continues.",
+  "steps": [
+    {
+      "at": 0.0,
+      "wire": {
+        "type": "session_started"
+      }
+    },
+    {
+      "at": 0.1,
+      "wire": {
+        "type": "message",
+        "data": {
+          "role": "assistant",
+          "text": "history: {turns} turns"
+        }
+      }
+    },
+    {
+      "at": 0.2,
+      "wire": {
+        "type": "usage",
+        "data": {
+          "input_tokens": 30,
+          "output_tokens": 5,
+          "cost_usd": 0.005
+        }
+      }
+    },
+    {
+      "at": 0.3,
+      "wire": {
+        "type": "session_ended",
+        "data": {
+          "state": "succeeded"
+        }
+      }
+    }
+  ]
+}
