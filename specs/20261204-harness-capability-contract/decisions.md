@@ -93,3 +93,14 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: the Boundaries table appears in both CONTRACT.md and the runtime README; no test ties the two — where: both files
 - follow-up: `contract_states_prose_residual` matches a hard-wrapped sentence (brittle); README per-hook rows for hooks outside `HOOK_CAPABILITIES` are not checked; renderer negatives proven by negative cases only, no separate mutation pass
 - note: the OpenCode generator docstring was already corrected in T6 (the agent's follow-up about it is stale)
+
+## T10 security fix round (round 1 of 2) · backend-dev · 2026-12-04
+First owasp review: PASS WITH NOTES with 2 medium (treated as defects) — M1 overclaimed `guards-fail-closed` on Claude Code `hooks.block`; M2 conformance R8 did not check `enforced_by` provenance — and 5 low.
+- result: M1 scoped to the PreToolUse guards (pre-bash-guard, pre-file-guard — confirmed by grep: the only `wf_degraded` callers) with the `WELLFORGE_ALLOW_DEGRADED=1` override, the post-/Stop/SubagentStop guards and command-text approximation as limitations; same scoping applied to codex `hooks.block`/`hooks.ask`; CONTRACT.md guarantee text scoped — where: declarations, `CONTRACT.md`
+- reinterpretation: R8 maps `provided_by: harness` → `enforced_by: harness`, anything else → `wellforge`; two provenance meta fakes are separate cases (META stays 12) — where: `runtime_suite.py`, `harness-conformance.test.py`
+- default: reader line limit 1,048,576 characters (a reader requirement in CONTRACT.md "Errors"); RecursionError is malformed — where: `fake/adapter.py`, `CONTRACT.md`
+- default: `CaseResult.detail` capped at 500 characters — where: `conformance/report.py`
+- scope: network blocker also patches `connect_ex`, `sendto`, `getaddrinfo` and fails a case on any blocked attempt even if swallowed; subprocess/other-process egress stated as not covered — where: `runtime_suite.py`
+- reinterpretation: P0 containment rejects generator paths outside the root; three tests moved to relative stub paths rather than relaxing the rule; scratch dir always cleaned up — where: `prompt_suite.py`, tests
+- reinterpretation: codex `approval_modes` native → partial, fallback "The person chooses the policy when starting the session; the CI gates apply under any policy" (agent wording) — where: `codex.prompt.json`
+- default: claude-code `tool_permissions` and `approval_modes` stay native with "Enforcement is the host's; not tested here." — where: `claude-code.prompt.json`
