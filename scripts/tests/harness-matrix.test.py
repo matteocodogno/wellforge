@@ -423,7 +423,10 @@ def fake_not_offered():
 @case
 def contract_states_prose_residual():
     text = (ROOT / "adapters" / "contract" / "CONTRACT.md").read_text()
-    assert "Free prose in a translated command or skill is\nnot checked" in text
+    flat = " ".join(text.split())
+    assert "Free prose in a translated command, skill or guide is not checked" in flat
+    assert "checks exactly two things" in flat and "no generated file other than the report" in flat
+    assert "no generated tree claims more" not in flat, "the old overclaim is back"
     assert "HARNESS-CAPABILITIES.md" in text
 
 

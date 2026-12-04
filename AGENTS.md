@@ -96,7 +96,7 @@ move it into `post-spec-guard.sh`, `stop-verify.sh` or `scripts/check-all.sh`.
 ## Open work
 
 - Codex adapter live-session pass (`adapters/codex/SMOKE-TEST.md`).
-- WF-005B: Claude Code runtime adapter (`adapters/runtime/`), tested by recorded-session replay against the runtime conformance suite, plus an optional, budget-limited live smoke test. WF-005C: Codex runtime adapter. Both must pass the same suite; the harness contract stays `0.x` and is declared `1.0` only after both do (`adapters/contract/CONTRACT.md`, `docs/plans/PLAN.md` Phase 53). Named, not built: scheduler, persistence, recovery, policy engine (`adapters/runtime/README.md`, Boundaries).
+- WF-005B: Claude Code runtime adapter (`adapters/runtime/`), tested by recorded-session replay against the runtime conformance suite, plus an optional, budget-limited live smoke test. WF-005C: Codex runtime adapter. Both must pass the same suite and reach `complete: true` (not only `ok`: every supported capability needs a passing behaviour case); the harness contract stays `0.x` and is declared `1.0` only after both do (`adapters/contract/CONTRACT.md`, `docs/plans/PLAN.md` Phase 53). Named, not built: scheduler, persistence, recovery, policy engine (`adapters/runtime/README.md`, Boundaries).
 - WF-003 follow-ups, not yet filed: template findings F1–F2 and F4–F5, plugin finding F3, gate findings F6–F7 (`docs/pilot/EVIDENCE.md`, "Findings and follow-ups").
 
 ## Architecture decisions

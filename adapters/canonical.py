@@ -16,7 +16,8 @@ def _stems(plugin, kind):
 
 
 def _frontmatter_name(path):
-    text = open(path, encoding="utf-8").read()
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
     if not text.startswith("---\n"):
         return None
     end = text.find("\n---", 4)

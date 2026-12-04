@@ -139,6 +139,24 @@ def canonical_lists_eleven_agents_and_the_commands():
 
 
 @case
+def canonical_closes_the_frontmatter_file():
+    c = canonical_module()
+    opened = []
+
+    def tracking(*a, **kw):
+        fh = open(*a, **kw)
+        opened.append(fh)
+        return fh
+
+    c.open = tracking  # shadows the builtin inside the module only
+    try:
+        c._frontmatter_name(str(PLUGIN / "agents" / "architect.md"))
+    finally:
+        del c.open
+    assert opened and all(fh.closed for fh in opened), "the file handle was left open"
+
+
+@case
 def canonical_rejects_a_name_that_differs_from_the_file():
     c = canonical_module()
     d = plugin_copy("plain")

@@ -109,15 +109,29 @@ Four things are kept apart:
 Nothing is inferred from representability. There are no default levels: every capability must
 be stated in every declaration, so a silent cell is a schema failure.
 
+### Completeness: `ok` is not `complete`
+
+`SuiteReport.ok` means no case failed. It is silent about a capability nobody exercised, so a
+runtime adapter whose fixture supplies only the `basic` probe is `ok` while `cancel`, `timeout`,
+`resume` and `tool_permissions` were never run. The report therefore carries a separate
+`complete` flag and the `lacking_coverage` list. `complete` is true exactly when every capability
+the declaration puts at `native`, `emulated` or `partial` **and** that has an operation in this
+contract version has a passing behaviour case (an `R`, `T` or `L` case; the per-capability `U`,
+`S`, `N` and `K` cases check the declaration only and cover nothing) and no failing one. Cancel
+after the terminal (`L2`) does not count as covering `cancel`. `complete` is never a pass, never
+changes a declaration, and is not assessed for a prompt adapter (`None`). A real runtime adapter
+(WF-005B, WF-005C) must reach `complete: true`; `ok` alone does not qualify it.
+
 ## What the prompt checks do not cover
 
-A prompt adapter's conformance (the `P` cases) checks that the generator prints a report at
-exactly the declared levels, that every declared notice is in the generated output, and that no
-generated tree claims more than the declaration. **Free prose in a translated command or skill is
-not checked**: a sentence in a command body that promises behaviour the host lacks passes these
-cases. So "claims no more than the declaration" is only partly enforced for prose, and the
-declaration, the report and the matrix are the record to trust over a sentence in a generated
-file. This is a known residual, not a decision that prose is acceptable.
+A prompt adapter's conformance (the `P` cases) checks exactly two things about what a
+generator emits: that the **report** it prints states every capability at exactly the declared
+level (and no more), and that every `notice` a declaration lists is present in the generated
+output. It does not check the rest of the generated tree. **Free prose in a translated command,
+skill or guide is not checked**: a sentence in a command body that promises behaviour the host
+lacks passes these cases. So no generated file other than the report and the declared notices is
+proved to claim no more than the declaration, and the declaration, the report and the matrix are
+the record to trust over a sentence in a generated file. This is a known residual, not a decision that prose is acceptable.
 
 ## Capability categories
 

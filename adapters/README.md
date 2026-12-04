@@ -20,8 +20,9 @@ That is recorded once, as data, in the [harness capability contract](contract/CO
 one declaration per harness in [`contract/declarations/`](contract/declarations/), each value
 with a quote-checked reference to the file it came from. The human-readable result is the
 generated [capability matrix](../docs/HARNESS-CAPABILITIES.md), and each adapter README opens
-its support section with a generated block from the same declaration. Nothing in a README
-claims more than its declaration; where nobody has established a capability it says `unknown`.
+its support section with a generated block from the same declaration. That block and the
+per-hook table in each README are checked against the declaration; prose elsewhere in a README or in a generated file is not, so trust the declaration
+and the matrix over a sentence. Where nobody has established a capability it says `unknown`.
 
 Two distinctions the matrix keeps:
 

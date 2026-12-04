@@ -987,9 +987,12 @@ boundaries are [`adapters/runtime/README.md`](../../adapters/runtime/README.md).
 - ☐ **WF-005B: Claude Code runtime adapter.** Behind the unchanged conformance suite, tested by
   replaying recorded `claude -p` sessions, plus an optional live smoke test with a hard budget
   limit. It would settle the Claude Code `unknown` capabilities (cancel, timeout, events,
-  errors, artifacts) by evidence rather than by declaration.
+  errors, artifacts) by evidence rather than by declaration. It must reach `complete: true`
+  on the suite report, not only `ok` (every supported capability with an operation has a
+  passing behaviour case).
 - ☐ **WF-005C: Codex runtime adapter.** Same suite; settles the Codex `unknown`
   capabilities (start, structured output, cancel, timeout, resume, events, errors and others).
+  It must reach `complete: true` too, not only `ok`.
 - ☐ **Contract 1.0 after both pass.** Until then it is `0.x` and any change may be incompatible
   (`versions.json`; a test refuses 1.0 without a real runtime declaration for each).
 - ☐ **Named, not built:** a scheduler (task ids, queues, retry, task cancellation), persistence
