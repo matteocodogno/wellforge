@@ -7,6 +7,9 @@ authority on versioning; this one is the authority on the steps.
 `scripts/release-cli.sh` performs all of this and prints each step as it goes, so the
 script and this file cannot drift far: if they disagree, the script is what ran.
 
+**The checklist: [`RELEASING.md`](RELEASING.md)** — what every release candidate, this series
+included, must satisfy before its tag; this page holds the CLI's steps.
+
 ```bash
 scripts/release-cli.sh patch            # plan only — prints every step, changes nothing
 scripts/release-cli.sh patch --execute  # do it

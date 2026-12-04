@@ -5,6 +5,9 @@ interleaved series. This page is the authoritative
 explanation; the enforcement rules live in
 [`templates/_shared/CONTRACT.md`](../templates/_shared/CONTRACT.md).
 
+**The checklist: [`RELEASING.md`](RELEASING.md)** (all four series): the list a release candidate
+satisfies before its tag; this page is the reasons.
+
 | Version | What it versions | Who reads it | Format | Where it lives |
 |---|---|---|---|---|
 | `vX.Y.Z` | the **template** file tree (`copier.yml` + `templates/`) | Copier, when scaffolding and upgrading | semver, PEP440-parseable | git tag |
@@ -32,10 +35,28 @@ first four are all bypassable by one flag:
 | `/wellforge:release` | the procedure's first step | it is a prompt |
 | **`release-guard` in ci.yml** | requires **every** other job green, on tag pushes only | **none** |
 
-`release-guard` also reads `needs.formula.result` explicitly: the `formula` job is
+`release-guard` also reads the `formula` job explicitly: the `formula` job is
 `continue-on-error` so that a 10x macOS runner never blocks an ordinary push, which means
 `needs:` alone would be satisfied by a FAILED formula. Advisory on a branch, blocking on a
 tag.
+
+**`needs.formula.result` is not enough, and this was observed rather than assumed.** A
+deliberately failing formula stand-in (an ubuntu job with the same `continue-on-error`, first
+step `exit 1`) was dispatched on a throwaway branch with `simulate_release_tag`: run
+[47167993493](https://github.com/matteocodogno/wellforge/actions/runs/47167993493). The jobs
+API reported the formula job as `failure`, and the guard's own log printed
+`formula                success`. The guard was blind to a failed `continue-on-error` job
+(record: `docs/pilot/data/guard-observation.json`). It is fixed by making completion
+observable through `needs` without the API: `formula` declares `outputs.completed`, written by
+its last step (default `if: success()`, so only when every earlier step succeeded or was
+skipped), and the guard fails `formula` = `success` unless `completed == true`, on every tag
+and on a simulated run. The change is stricter only
+(`docs/adr/20261203-guard-reads-formula-completion-output.md`). Observed with the fix, too
+(H1b): the same stand-in on a branch carrying the fix, run
+[47175310794](https://github.com/matteocodogno/wellforge/actions/runs/47175310794). The jobs
+API reported the formula job `failure`, `needs.formula.result` was still `success`, and the
+guard printed `formula                success   <== NOT GREEN (success without its completion
+output)` and failed (record: `docs/pilot/data/guard-observation-fix.json`).
 
 The `formula` job runs only where the formula can change — pull requests, pushes to `main`
 and `cli-v*` tags (`if:`), with `timeout-minutes: 30`. Reason: GitHub did not always assign a
@@ -165,7 +186,8 @@ check run: a simulated run still fails on a red job.
 
 `scripts/tests/release-guard.test.py` keeps it honest from then on. It extracts the step
 script from `ci.yml` rather than restating it, and asserts that a failed, skipped or
-cancelled job fails the guard, that a failed `continue-on-error` job does too, that an empty
+cancelled job fails the guard, that a failed `continue-on-error` job does too (and that
+`formula` = `success` without its `completed` output fails), that an empty
 or truncated `needs` context fails rather than reading as a clean sweep, and that the job
 still carries `always()` and still lists every other job under `needs:`.
 
@@ -179,7 +201,9 @@ jobs do **not** need to be required separately:
 - It treats `skipped` and `cancelled` as failures, not just `failure`, so a job that never
   ran cannot pass for one that passed.
 - It fails if the `needs` context arrives empty or short, so it cannot quietly check nothing.
-- It reads `continue-on-error` jobs' real results, which `needs:` alone reports as satisfied.
+- It reads `continue-on-error` jobs' real outcome (`formula`: the `completed` output, since
+  its `needs` result reads `success` even when it failed), which `needs:` alone reports as
+  satisfied.
 
 Requiring the individual jobs as well is not harmful, but it is a second list to keep in
 sync with `needs:` — and a list that must be remembered is the thing this document exists to
@@ -367,7 +391,8 @@ scripts/release-cli.sh patch            # plan only — prints every step, chang
 scripts/release-cli.sh patch --execute  # bump, commit, tag, push, sha256, formula, push
 ```
 
-**The full checklist is [`RELEASING-CLI.md`](RELEASING-CLI.md)** — the steps live there and
+The CLI's own steps are in
+**[`RELEASING-CLI.md`](RELEASING-CLI.md)** — the steps live there and
 only there, and `release-cli.sh` prints them as it runs, so the three cannot drift far.
 The one rule worth repeating here because it constrains the *shape* of a release: it takes
 **two commits**, because the Formula pins the sha256 of GitHub's generated tarball, which
