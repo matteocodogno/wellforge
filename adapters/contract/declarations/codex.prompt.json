@@ -1,0 +1,403 @@
+{
+  "contract_version": "0.1.0",
+  "harness": "codex",
+  "display_name": "Codex",
+  "kind": "prompt",
+  "test_double": false,
+  "harness_version": "as documented 2026-10 in the adapter README; no live pass recorded",
+  "implementation": {
+    "kind": "generator",
+    "path": "adapters/codex/generate.py"
+  },
+  "capabilities": {
+    "start": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter writes files Codex reads and a person starts skills by name (`$wf-spec`); no repo file starts a headless Codex session.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "31",
+          "quote": "each command is a skill invoked **by name**"
+        }
+      ]
+    },
+    "structured_output": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "No repo file records Codex's headless output format.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "15",
+          "quote": "## Generate"
+        }
+      ]
+    },
+    "cancel": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on stopping a session.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "95",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "timeout": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on a session time limit.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "95",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "resume": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on resuming a session.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "95",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "checkpoint": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on checkpoints.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "95",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "events": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on an event stream.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "95",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "errors": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on structured errors.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "95",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "isolation": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "Codex subagents share the checkout; a custom agent cannot override the sandbox.",
+      "limitation": "No per-agent worktree or sandbox: two implementation agents would edit one tree.",
+      "fallback": "The worktree-isolation Fallback: a batch of two or more implementation agents runs sequentially; read-only stages may fan out.",
+      "guarantees": [
+        "sequential-dispatch-fallback"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "126",
+          "quote": "does not have is per-agent worktree isolation"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/codex/generate.py",
+          "lines": "137",
+          "quote": "the worktree-isolation **Fallback** applies to every batch"
+        }
+      ]
+    },
+    "tool_permissions": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "A Codex custom agent inherits the session's sandbox and approval policy, so a tool allowlist cannot be expressed.",
+      "limitation": "The Claude `tools:` list is not enforced; it becomes a 'Tool scope' paragraph in the agent's instructions, which is a promise.",
+      "fallback": "The hooks and the CI gates are the enforcement; the paragraph tells read-only agents to use the shell only to read.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "131",
+          "quote": "**Tool allowlists** are not representable"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/codex/generate.py",
+          "lines": "287",
+          "quote": "not representable"
+        }
+      ]
+    },
+    "hooks.block": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "PreToolUse and PostToolUse hooks run the plugin's own guard scripts unchanged and block with exit 2.",
+      "limitation": "pre-file-guard covers only the write half (apply_patch): Codex reads through the shell, so a read through an MCP tool is not covered. Hooks run only once the person has trusted them with /hooks.",
+      "fallback": "pre-bash-guard's command-text check covers a shell read; the CI gates are the durable half.",
+      "guarantees": [
+        "guards-fail-closed",
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "102",
+          "quote": "the runner extracts every path a patch adds, updates, moves or deletes"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "101",
+          "quote": "| pre-bash-guard | `PreToolUse` `Bash`"
+        }
+      ]
+    },
+    "hooks.ask": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "Codex has no verified ask contract, so the guards deny in both interactive and unattended mode.",
+      "limitation": "A call the guard cannot check is denied, never put to the person.",
+      "fallback": "Deny, with WELLFORGE_ALLOW_DEGRADED=1 as the operator's explicit, loud override.",
+      "guarantees": [
+        "guards-fail-closed"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "118",
+          "quote": "Codex has no verified \"ask\" contract"
+        }
+      ]
+    },
+    "approval_modes": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "A Codex session has an approval policy that a custom agent inherits.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "131-132",
+          "quote": "inherits the session's sandbox and approval policy"
+        }
+      ]
+    },
+    "credentials": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on credentials.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "95",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "usage": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "wellforge",
+      "summary": "The SubagentStop trace records the event, agent type and id; token usage is best-effort.",
+      "limitation": "The trace script reads the Claude transcript shape and Codex's rollout format is different, so token fields can be empty.",
+      "fallback": "Cost is not derived from this trace; the CI gates do not depend on it.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "109",
+          "quote": "expect empty token fields until that is verified"
+        }
+      ]
+    },
+    "budget": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on a spend ceiling.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "95",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "context_injection": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The adapter appends a WellForge block to AGENTS.md, which Codex reads; SessionStart output also becomes developer context.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "38",
+          "quote": "Appended; the rest of the file is yours"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "107",
+          "quote": "plain stdout becomes developer context, as on Claude Code"
+        }
+      ]
+    },
+    "skills": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Codex reads Agent Skills; WellForge skills are copied to `.agents/skills/`.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "32",
+          "quote": "SKILL.md is the shared format"
+        }
+      ]
+    },
+    "mcp": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "MCP servers are written to `.codex/config.toml` under `[mcp_servers.*]`.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "34",
+          "quote": "`[mcp_servers.*]` inside a `# >>> wellforge` block"
+        }
+      ]
+    },
+    "subagents.parallel": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Codex spawns custom agents in parallel and waits for all of them.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "125",
+          "quote": "Codex spawns custom agents in parallel and waits for all of them"
+        }
+      ]
+    },
+    "artifacts": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on how a session reports its artifacts.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "95",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "result": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on an execution result.",
+      "settle": "WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "95",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "evaluation_evidence": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "wellforge",
+      "summary": "The SubagentStop trace records which agents ran; QE and the eval read the repository and the CI gates.",
+      "limitation": "The trace is partial on Codex: tokens are best-effort and the decisions guard fails open without the final message.",
+      "fallback": "The CI quality gates produce the test, lint and coverage output independently of any trace.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "109",
+          "quote": "the event, agent type and id are recorded"
+        }
+      ]
+    }
+  }
+}

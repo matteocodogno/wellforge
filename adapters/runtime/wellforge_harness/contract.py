@@ -217,3 +217,142 @@ def check_stability(version, declarations):
         return [f"contract {version} is declared stable without a real runtime adapter for: "
                 + ", ".join(missing)]
     return []
+
+
+# ── references and evidence ───────────────────────────────────────────────────────────
+# A reference a reader cannot resolve is a fault, not a style issue. `file` references name a
+# path, a line range and a quote; the quote (whitespace-normalised) must occur inside those
+# lines. `doc` references cannot be resolved offline and are only checked by the schema.
+def _norm(text):
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _inside(root, rel):
+    """The absolute path of `rel` under `root`, or None when it would escape it."""
+    full = os.path.realpath(os.path.join(root, rel))
+    base = os.path.realpath(root)
+    return full if full == base or full.startswith(base + os.sep) else None
+
+
+def _read_lines(root, rel):
+    full = _inside(root, rel)
+    if full is None:
+        return None, f"{rel!r} is outside the repository"
+    if not os.path.isfile(full):
+        return None, f"{rel!r} does not exist"
+    with open(full, encoding="utf-8", errors="replace") as fh:
+        return fh.read().splitlines(), None
+
+
+def _span(spec):
+    a, _, b = spec.partition("-")
+    return int(a), int(b or a)
+
+
+def locate_quote(lines, quote, max_span=3):
+    """Every (first, last) line range, smallest span first, in which `quote` occurs and which
+    starts on the line where it begins. Used to relocate a reference whose lines have moved."""
+    q = _norm(quote)
+    single = [(i + 1, i + 1) for i, line in enumerate(lines) if q in _norm(line)]
+    if single:
+        return single
+    found = []
+    for i in range(len(lines)):
+        for span in range(2, max_span + 1):
+            chunk = lines[i:i + span]
+            if len(chunk) < span:
+                break
+            if q in _norm(" ".join(chunk)) and q not in _norm(" ".join(chunk[1:])):
+                found.append((i + 1, i + span))
+                break
+    return found
+
+
+def _each_reference(data):
+    for cap, entry in data.get("capabilities", {}).items():
+        for i, ref in enumerate(entry.get("references", [])):
+            yield cap, i, ref
+
+
+def check_references(data, root=ROOT):
+    """Problems for every `file` reference that does not resolve (empty = all resolve)."""
+    problems = []
+    for cap, i, ref in _each_reference(data):
+        if ref.get("kind") != "file":
+            continue
+        where = f"{cap}: references[{i}] ({ref.get('path')}:{ref.get('lines')})"
+        lines, err = _read_lines(root, ref["path"])
+        if err:
+            problems.append(f"{where}: {err}")
+            continue
+        a, b = _span(ref["lines"])
+        if a < 1 or b < a or b > len(lines):
+            problems.append(f"{where}: lines are outside the file ({len(lines)} lines)")
+            continue
+        if _norm(ref["quote"]) not in _norm(" ".join(lines[a - 1:b])):
+            problems.append(f"{where}: the quote {ref['quote']!r} is not in those lines")
+    return problems
+
+
+def check_evidence(data, root=ROOT):
+    """Problems for every `test` or `recorded_session` evidence whose path does not exist."""
+    problems = []
+    for cap, entry in data.get("capabilities", {}).items():
+        for i, ev in enumerate(entry.get("evidence", [])):
+            if ev.get("kind") in ("test", "recorded_session"):
+                full = _inside(root, ev["path"])
+                if full is None or not os.path.exists(full):
+                    problems.append(f"{cap}: evidence[{i}]: {ev['path']!r} does not exist")
+    return problems
+
+
+def fix_references(data, root=ROOT):
+    """Relocate references whose lines moved. Returns (data, problems, changed).
+
+    A reference that already resolves is left alone, so a second run changes nothing. One that
+    does not is relocated only when its quote occurs exactly once in the file; otherwise it is a
+    problem to fix by hand.
+    """
+    fixed = json.loads(json.dumps(data))
+    problems, changed = [], 0
+    for cap, i, ref in _each_reference(fixed):
+        if ref.get("kind") != "file":
+            continue
+        if not check_references({"capabilities": {cap: {"references": [ref]}}}, root):
+            continue
+        lines, err = _read_lines(root, ref["path"])
+        if err:
+            problems.append(f"{cap}: references[{i}]: {err}")
+            continue
+        hits = locate_quote(lines, ref["quote"])
+        if len(hits) != 1:
+            problems.append(f"{cap}: references[{i}] ({ref['path']}): the quote {ref['quote']!r} "
+                            f"occurs {len(hits)} times; fix it by hand")
+            continue
+        a, b = hits[0]
+        ref["lines"] = str(a) if a == b else f"{a}-{b}"
+        changed += 1
+    return fixed, problems, changed
+
+
+def dump_declaration(data):
+    """The canonical on-disk form: stable, so a fix run that changes nothing writes nothing."""
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def check_all(root=ROOT):
+    """Validate every declaration under `root`: schema, file name, references, evidence.
+    Returns {path: [problems]} with an entry for every declaration (an empty list = valid)."""
+    contract_dir = os.path.join(root, "adapters", "contract")
+    out = {}
+    for path in declaration_paths(contract_dir):
+        try:
+            data = _load_json(path)
+        except ValueError as exc:
+            out[path] = [f"not valid JSON: {exc}"]
+            continue
+        problems = validate_declaration(data, source=path, contract_dir=contract_dir)
+        if not problems:
+            problems += check_references(data, root) + check_evidence(data, root)
+        out[path] = problems
+    return out

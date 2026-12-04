@@ -1,0 +1,389 @@
+{
+  "contract_version": "0.1.0",
+  "harness": "claude-code",
+  "display_name": "Claude Code",
+  "kind": "prompt",
+  "test_double": false,
+  "harness_version": "plugin 2.78.1; the Claude Code CLI version is not recorded in the repository",
+  "implementation": {
+    "kind": "plugin",
+    "path": "wellforge-plugin"
+  },
+  "capabilities": {
+    "start": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Headless `claude -p` runs a session from a prompt; the pilots drove WellForge this way.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/pilot/EVIDENCE.md",
+          "lines": "405",
+          "quote": "The claude flags are: `-p <prompt>`"
+        },
+        {
+          "kind": "file",
+          "path": "docs/adr/20261203-headless-session-cost-accounting.md",
+          "lines": "12",
+          "quote": "Pilot features are built by headless `claude -p` invocations"
+        }
+      ]
+    },
+    "structured_output": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "`--output-format json` returns one structured record per invocation, with session id and cost.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/pilot/EVIDENCE.md",
+          "lines": "409",
+          "quote": "and `--output-format json`"
+        }
+      ]
+    },
+    "cancel": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The pilot driver records the flags it passed; none of them stops a running session, and no repo file describes a stop.",
+      "settle": "WF-005B: a recorded claude -p session replayed against the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/pilot/EVIDENCE.md",
+          "lines": "397",
+          "quote": "## Measurement harness"
+        }
+      ]
+    },
+    "timeout": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The pilot driver bounded spend with a budget flag, not time; the repo records no wall-clock limit on a session.",
+      "settle": "WF-005B: a recorded claude -p session replayed against the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/pilot/EVIDENCE.md",
+          "lines": "397",
+          "quote": "## Measurement harness"
+        }
+      ]
+    },
+    "resume": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "`--resume <session>` continues a session by id; the pilots chained invocations this way.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/pilot/EVIDENCE.md",
+          "lines": "405",
+          "quote": "`--resume <session>` on resumed invocations only"
+        },
+        {
+          "kind": "file",
+          "path": "docs/adr/20261203-headless-session-cost-accounting.md",
+          "lines": "12",
+          "quote": "a feature's work can be continued with `--resume`"
+        }
+      ]
+    },
+    "checkpoint": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "WellForge backs up specs before a compaction, which is not a session checkpoint; no repo file describes restoring a session state.",
+      "settle": "A documented Claude Code checkpoint or rewind surface, then a recorded session that restores one",
+      "references": [
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/hooks/hooks.json",
+          "lines": "29",
+          "quote": "\"PreCompact\""
+        }
+      ]
+    },
+    "events": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The pilot records one JSON result per invocation and OTel telemetry to a local sink; no repo file records an ordered event stream.",
+      "settle": "WF-005B: a recorded claude -p session replayed against the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/pilot/EVIDENCE.md",
+          "lines": "409",
+          "quote": "OTel telemetry is exported to a local sink"
+        }
+      ]
+    },
+    "errors": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The pilot driver reads a result record; the repo documents no structured error taxonomy for `claude -p`.",
+      "settle": "WF-005B: a recorded claude -p session replayed against the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/pilot/EVIDENCE.md",
+          "lines": "397",
+          "quote": "## Measurement harness"
+        }
+      ]
+    },
+    "isolation": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Agents can be spawned with `isolation: \"worktree\"`, which gives each a fresh worktree and branch.",
+      "limitation": "It isolates the checkout only: a database name, a port, a compose project or a cache path resolve identically from two worktrees.",
+      "fallback": "The worktree-isolation preflight classifies the shared resources first; a batch it cannot make safe runs sequentially.",
+      "guarantees": [
+        "sequential-dispatch-fallback"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/skills/worktree-isolation/SKILL.md",
+          "lines": "217",
+          "quote": "Spawn each agent with `isolation: \"worktree\"`"
+        },
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/skills/worktree-isolation/SKILL.md",
+          "lines": "28",
+          "quote": "isolates exactly one thing"
+        }
+      ]
+    },
+    "tool_permissions": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "An agent's frontmatter `tools:` list restricts the tools of that agent.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/agents/architect.md",
+          "lines": "9",
+          "quote": "tools:"
+        }
+      ]
+    },
+    "hooks.block": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "PreToolUse hooks run the guard scripts and block a call; a guard that cannot check a call asks or denies, never passes it.",
+      "guarantees": [
+        "guards-fail-closed"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/hooks/hooks.json",
+          "lines": "7",
+          "quote": "pre-bash-guard.sh"
+        },
+        {
+          "kind": "file",
+          "path": "docs/adr/20261202-guard-degraded-mode.md",
+          "lines": "1",
+          "quote": "Guards Ask or Deny When They Cannot Read Their Input"
+        }
+      ]
+    },
+    "hooks.ask": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "pre-bash-guard returns `permissionDecision: ask` when it cannot check a call, so the person decides.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/hooks/scripts/pre-bash-guard.sh",
+          "lines": "45",
+          "quote": "\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"WellForge pre-bash-guard cannot check this call"
+        }
+      ]
+    },
+    "approval_modes": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "`--permission-mode` selects how tool use is approved; the pilots ran with `acceptEdits`.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/pilot/EVIDENCE.md",
+          "lines": "407",
+          "quote": "`--permission-mode acceptEdits`"
+        }
+      ]
+    },
+    "credentials": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The pilot driver passes an allowed-tools list and a settings override; the repo does not describe how Claude Code stores or scopes credentials.",
+      "settle": "The Claude Code documentation on credential storage, read and dated, and a session that shows the agent cannot reach them",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/pilot/EVIDENCE.md",
+          "lines": "408",
+          "quote": "`--max-budget-usd`, `--allowedTools <list>`"
+        }
+      ]
+    },
+    "usage": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Each invocation's JSON output carries `total_cost_usd` and `modelUsage`, cumulative for the session.",
+      "guarantees": [
+        "usage-cumulative"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/adr/20261203-headless-session-cost-accounting.md",
+          "lines": "12",
+          "quote": "`total_cost_usd` and `modelUsage` are cumulative for the whole session"
+        }
+      ]
+    },
+    "budget": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "`--max-budget-usd` caps the spend of an invocation.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/pilot/EVIDENCE.md",
+          "lines": "415",
+          "quote": "**`--max-budget-usd \"$WF_BUDGET_USD\"`** is added, per invocation"
+        }
+      ]
+    },
+    "context_injection": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "A SessionStart hook's stdout becomes context for the session.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/codex/README.md",
+          "lines": "107",
+          "quote": "plain stdout becomes developer context, as on Claude Code"
+        },
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/hooks/hooks.json",
+          "lines": "4",
+          "quote": "session-start.sh"
+        }
+      ]
+    },
+    "skills": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The plugin ships `skills/` in the SKILL.md layout, loaded on demand.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/skills/worktree-isolation/SKILL.md",
+          "lines": "2",
+          "quote": "name: worktree-isolation"
+        }
+      ]
+    },
+    "mcp": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The plugin ships `.mcp.json` and Claude Code loads the servers it lists.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/.mcp.json",
+          "lines": "2",
+          "quote": "\"mcpServers\""
+        }
+      ]
+    },
+    "subagents.parallel": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The implement and orchestrate commands dispatch independent agents as a parallel batch.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/commands/implement.md",
+          "lines": "65",
+          "quote": "between them are **parallelizable**"
+        }
+      ]
+    },
+    "artifacts": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "A session's artifacts are files in the working tree; no repo file describes the host reporting them.",
+      "settle": "WF-005B: a recorded claude -p session replayed against the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/pilot/EVIDENCE.md",
+          "lines": "397",
+          "quote": "## Measurement harness"
+        }
+      ]
+    },
+    "result": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Each invocation's JSON output is its result: session id, cost, duration and turns.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "docs/adr/20261203-headless-session-cost-accounting.md",
+          "lines": "12",
+          "quote": "In each invocation's JSON output"
+        }
+      ]
+    },
+    "evaluation_evidence": {
+      "level": "emulated",
+      "verification": "declared",
+      "provided_by": "wellforge",
+      "summary": "WellForge records a run trace per feature, which QE and the eval read as evidence; the host does not provide one.",
+      "limitation": "The trace is written by WellForge hooks and agents, so it exists only where those run.",
+      "fallback": "The CI quality gates produce the test, lint and coverage output independently of any trace.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/skills/observability/SKILL.md",
+          "lines": "12",
+          "quote": "# Observability"
+        }
+      ]
+    }
+  }
+}

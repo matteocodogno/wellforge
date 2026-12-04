@@ -1,0 +1,406 @@
+{
+  "contract_version": "0.1.0",
+  "harness": "copilot",
+  "display_name": "GitHub Copilot",
+  "kind": "prompt",
+  "test_double": false,
+  "harness_version": "VS Code with Copilot Chat; the versions are not recorded in the repository",
+  "implementation": {
+    "kind": "generator",
+    "path": "adapters/copilot/generate.py"
+  },
+  "capabilities": {
+    "start": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter writes prompt files and chat modes a person starts from the VS Code picker; no repo file starts a headless Copilot session.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "structured_output": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on structured output.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "cancel": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on stopping a session.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "timeout": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on a session time limit.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "resume": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on resuming a session.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "checkpoint": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on checkpoints.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "events": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on an event stream.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "errors": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on structured errors.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "isolation": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on isolating an agent.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "tool_permissions": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Each chat mode gets a `tools` allowlist mapped from the Claude `tools:` and `disallowedTools:`.",
+      "limitation": "A tool shared with another allowed tool cannot be denied alone.",
+      "fallback": "The generator prints a note and the chat-mode prompt carries the restriction; the CI gates are the durable half.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "24",
+          "quote": "`tools` allowlist mapped from the Claude `tools:`/`disallowedTools:`"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/copilot/generate.py",
+          "lines": "217",
+          "quote": "Copilot can't deny"
+        }
+      ]
+    },
+    "hooks.block": {
+      "level": "emulated",
+      "verification": "declared",
+      "provided_by": "wellforge",
+      "summary": "Copilot has no hook runtime; the guards run as git hooks (lefthook) at commit and push time.",
+      "limitation": "Checks run at commit and push, not per tool call: the destructive-shell blocks have no commit-time analog, Copilot can still read a secret file into the chat, and post-spec-guard has no analog.",
+      "fallback": "lefthook locally and the CI quality gates as the durable enforcement.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "48",
+          "quote": "**1. No hook runtime.**"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "54",
+          "quote": "| pre-bash-guard | `lefthook` pre-commit secret-scan"
+        }
+      ]
+    },
+    "hooks.ask": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "Copilot has no PreToolUse equivalent, so a guard cannot put a call to the person.",
+      "limitation": "No hook event exists to ask on.",
+      "fallback": "The commit-time git hooks and the CI gates decide without asking.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "48",
+          "quote": "Copilot has no PreToolUse/PostToolUse/Stop equivalent"
+        }
+      ]
+    },
+    "approval_modes": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on approval modes.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "credentials": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on credentials.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "usage": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "Copilot has no event that reports subagent token usage.",
+      "limitation": "No token or cost trace per subagent.",
+      "fallback": "Covered by the CI gates, which do not depend on token usage.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "61",
+          "quote": "| trace-subagent (token observability) | — | ✗ no Copilot event"
+        }
+      ]
+    },
+    "budget": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on a spend ceiling.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "context_injection": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The adapter writes `.github/copilot-instructions.md`, a repo-wide guide, and `applyTo`-scoped instruction files.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "27",
+          "quote": "thin repo-wide guide"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "25",
+          "quote": "`applyTo`-scoped pointer"
+        }
+      ]
+    },
+    "skills": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "wellforge",
+      "summary": "Skills are copied under `.github/wf-skills/` and read on demand; only path-mappable ones also get a scoped instruction file.",
+      "limitation": "The skills are a knowledge base the agent is pointed at, never auto-loaded by Copilot.",
+      "fallback": "The scoped instruction files load for matching files; the repo-wide guide names the skills.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "26",
+          "quote": "the FULL skills (SKILL.md + `references/`)"
+        }
+      ]
+    },
+    "mcp": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The plugin's MCP servers are merged into `.vscode/mcp.json`.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "28",
+          "quote": "`mcpServers` → VS Code's `servers`"
+        }
+      ]
+    },
+    "subagents.parallel": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "Copilot runs one chat mode at a time and cannot spawn or parallelise subagents.",
+      "limitation": "No parallel dispatch; the orchestrate and implement commands degrade to a single-session flow.",
+      "fallback": "The sequential 'wear each hat' flow: the person switches chat modes as the pipeline progresses.",
+      "guarantees": [
+        "sequential-dispatch-fallback"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "64",
+          "quote": "Copilot runs ONE chat mode at a time"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/copilot/generate.py",
+          "lines": "230",
+          "quote": "Copilot cannot"
+        }
+      ]
+    },
+    "artifacts": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on how a session reports its artifacts.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "result": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on an execution result.",
+      "settle": "A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "43",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "evaluation_evidence": {
+      "level": "emulated",
+      "verification": "declared",
+      "provided_by": "wellforge",
+      "summary": "With no subagent trace, the CI quality gates are the evidence QE and the eval read.",
+      "limitation": "There is no per-subagent trace on Copilot.",
+      "fallback": "The CI quality gates produce the test, lint and coverage output independently of any trace.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "61",
+          "quote": "covered by **CI gates**"
+        }
+      ]
+    }
+  }
+}

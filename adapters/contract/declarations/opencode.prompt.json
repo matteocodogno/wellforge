@@ -1,0 +1,385 @@
+{
+  "contract_version": "0.1.0",
+  "harness": "opencode",
+  "display_name": "OpenCode",
+  "kind": "prompt",
+  "test_double": false,
+  "harness_version": "version not recorded in the repository",
+  "implementation": {
+    "kind": "generator",
+    "path": "adapters/opencode/generate.py"
+  },
+  "capabilities": {
+    "start": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter writes files OpenCode reads; no repo file starts a headless OpenCode session.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "8",
+          "quote": "## Generate"
+        }
+      ]
+    },
+    "structured_output": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "No repo file records OpenCode's headless output format.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "8",
+          "quote": "## Generate"
+        }
+      ]
+    },
+    "cancel": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on stopping a session.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "timeout": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on a session time limit.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "resume": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on resuming a session.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "checkpoint": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on checkpoints.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "events": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on an event stream.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "errors": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on structured errors.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "isolation": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on isolating an agent.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "tool_permissions": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The Claude `tools:` list becomes a `permission` block on each agent.",
+      "limitation": "A tool whose permission key is shared with another allowed tool cannot be denied alone.",
+      "fallback": "The generator prints a note and the agent prompt carries the restriction; the CI gates are the durable half.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "19",
+          "quote": "`permission` block from the Claude `tools:` list"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/opencode/generate.py",
+          "lines": "93",
+          "quote": "OpenCode can't deny"
+        }
+      ]
+    },
+    "hooks.block": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The enforcement plugin denies a Bash call on tool.execute.before; the lifecycle-gate hook has no equivalent.",
+      "limitation": "post-spec-guard has no event that can refuse, so the done gate and the raise-only rigor rule are prompt promises; pre-file-guard sees Bash text only, so a direct Read of a secret file is not blocked.",
+      "fallback": "The CI gates remain the durable half.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "39",
+          "quote": "| pre-bash-guard | `tool.execute.before` (throw = deny)"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "42",
+          "quote": "OpenCode has no post-edit event that can refuse"
+        }
+      ]
+    },
+    "hooks.ask": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README does not say whether the plugin can put a call to the person.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "approval_modes": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on approval modes.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "credentials": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on credentials.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "usage": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "OpenCode has no subagent-usage event, so the token trace is not recorded.",
+      "limitation": "No token or cost trace per subagent.",
+      "fallback": "Covered by the CI gates, which do not depend on token usage.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "45",
+          "quote": "| trace-subagent (token observability) | — | ✗ no OpenCode subagent-usage event |"
+        }
+      ]
+    },
+    "budget": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on a spend ceiling.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "context_injection": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README does not say how project instructions reach an OpenCode session.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "skills": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "WellForge skills are copied to `.opencode/skills/` in the shared SKILL.md format.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "21",
+          "quote": "SKILL.md is cross-tool"
+        }
+      ]
+    },
+    "mcp": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The plugin's MCP servers are translated into `opencode.json` under `mcp`.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "22",
+          "quote": "translated to OpenCode's `mcp` schema"
+        }
+      ]
+    },
+    "subagents.parallel": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter uses OpenCode subagents, and the README says parallel-dispatch fidelity depends on OpenCode's runtime.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "50",
+          "quote": "parallel-dispatch fidelity"
+        }
+      ]
+    },
+    "artifacts": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on how a session reports its artifacts.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "result": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "summary": "The adapter README is silent on an execution result.",
+      "settle": "A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "32",
+          "quote": "## Support tier (honest)"
+        }
+      ]
+    },
+    "evaluation_evidence": {
+      "level": "emulated",
+      "verification": "declared",
+      "provided_by": "wellforge",
+      "summary": "With no subagent trace, the CI quality gates are the evidence QE and the eval read.",
+      "limitation": "There is no per-subagent trace on OpenCode.",
+      "fallback": "The CI quality gates produce the test, lint and coverage output independently of any trace.",
+      "guarantees": [
+        "ci-gates-backstop"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/opencode/README.md",
+          "lines": "49",
+          "quote": "covered by **CI gates**"
+        }
+      ]
+    }
+  }
+}

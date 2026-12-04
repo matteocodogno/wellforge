@@ -1367,6 +1367,9 @@ jobs:
       # fail on a keyword it does not implement, all 23 capabilities must be stated, and a value
       # cannot be native/emulated/verified without its reference or evidence (stdlib only).
       - run: python3 scripts/tests/harness-contract.test.py
+      # WF-005: every capability declaration validates and every reference in it still resolves to a
+      # quote in the file and lines it cites (an edit above a README row moves the line; `refs --fix`).
+      - run: python3 scripts/harness-contract.py validate
       # The drift rule exists in FOUR places — forge-state.py, the Stop hook, the Copilot
       # lefthook and the OpenCode plugin — and three of them were wrong about a lifecycle
       # edit at one time or another. This drives the two adapters' real artifacts (the

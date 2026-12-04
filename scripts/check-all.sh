@@ -175,6 +175,8 @@ py_tests=(wellforge-plugin/scripts/tests/*.test.py gates/scripts/tests/*.test.py
 # adapters/contract/ mean something, so a deleted or renamed one must not shrink the sweep quietly.
 [ -f scripts/tests/harness-contract.test.py ] \
   || { skip "harness-contract.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+[ -f scripts/harness-contract.py ] \
+  || { skip "harness-contract.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 if [ ${#py_tests[@]} -eq 0 ]; then
   skip "python suites" "none found — did the layout move?"
   FAILED=$((FAILED + 1))
@@ -208,6 +210,11 @@ if [ -f adapters/smoke-test.py ]; then
 else
   skip "adapter smoke" "adapters/smoke-test.py not found — did the layout move?"
   FAILED=$((FAILED + 1))
+fi
+
+# The capability declarations (WF-005): schema, file name, and every reference resolving to a quote.
+if [ -f scripts/harness-contract.py ]; then
+  run "harness declarations" python3 scripts/harness-contract.py validate
 fi
 
 # ── 3c. the eval-rubric mirror ──────────────────────────────────────────────────────

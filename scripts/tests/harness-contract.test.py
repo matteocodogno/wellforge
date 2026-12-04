@@ -624,6 +624,199 @@ def declaration_schema_covers_every_ac14_category_with_a_capability():
     assert sum(len(v) for v in got.values()) == 23
 
 
+# ── the prompt declarations (T2): the four hosts, their references ──────────────────────
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+
+CLI = ROOT / "scripts" / "harness-contract.py"
+PROMPT_HARNESSES = ["claude-code", "codex", "copilot", "opencode"]
+
+
+def decl_files():
+    return sorted((CONTRACT / "declarations").glob("*.json"))
+
+
+def load_all():
+    return {p.name: json.loads(p.read_text(encoding="utf-8")) for p in decl_files()}
+
+
+def temp_root():
+    """A scratch repository root: the contract, the declarations and every file they cite."""
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="harness-contract-test-"))
+    shutil.copytree(CONTRACT, tmp / "adapters" / "contract")
+    cited = {r["path"] for d in load_all().values() for _, _, r in C._each_reference(d)
+             if r["kind"] == "file"}
+    for rel in cited:
+        dst = tmp / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / rel, dst)
+    return tmp
+
+
+def cli(root, *args):
+    r = subprocess.run([sys.executable, str(CLI), "--root", str(root), *args],
+                       capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+@case
+def declaration_set():
+    """AC-2.1: one declaration per harness and kind: the four prompt adapters (the fake runtime
+    declaration arrives with the fake adapter)."""
+    names = [p.name for p in decl_files()]
+    prompt = sorted(n for n in names if n.endswith(".prompt.json"))
+    assert prompt == [f"{h}.prompt.json" for h in PROMPT_HARNESSES], prompt
+    others = sorted(set(names) - set(prompt))
+    assert others in ([], ["fake.runtime.json"]), others
+    for name, d in load_all().items():
+        if name.endswith(".prompt.json"):
+            assert d["kind"] == "prompt" and d["test_double"] is False, name
+            assert (ROOT / d["implementation"]["path"]).exists(), (name, d["implementation"])
+
+
+@case
+def filename_matches():
+    for p in decl_files():
+        d = json.loads(p.read_text(encoding="utf-8"))
+        assert p.name == f"{d['harness']}.{d['kind']}.json", p.name
+        assert C.validate_declaration(d, source=str(p)) == [], p.name
+
+
+@case
+def declarations_validate_and_state_every_capability():
+    for p in decl_files():
+        decl = C.load_declaration(str(p))
+        assert list(decl.capabilities) == C.capability_ids(), p.name
+
+
+@case
+def references_resolve():
+    """AC-5.3: every file reference's quote occurs inside its cited lines."""
+    results = C.check_all(str(ROOT))
+    assert len(results) >= 4
+    bad = {pathlib.Path(k).name: v for k, v in results.items() if v}
+    assert not bad, bad
+    n = sum(1 for d in load_all().values() for _ in C._each_reference(d))
+    assert n >= 4 * 23, f"only {n} references for 4 declarations of 23 capabilities"
+
+
+@case
+def references_fail_when_they_do_not_resolve():
+    tmp = temp_root()
+    try:
+        path = tmp / "adapters" / "contract" / "declarations" / "codex.prompt.json"
+        d = json.loads(path.read_text(encoding="utf-8"))
+        ref = d["capabilities"]["isolation"]["references"][0]
+        for mutate, needle in (
+            (lambda r: r.update(quote="a sentence that is nowhere in that file"), "is not in those lines"),
+            (lambda r: r.update(lines="9999"), "outside the file"),
+            (lambda r: r.update(path="adapters/codex/NOPE.md"), "does not exist"),
+            (lambda r: r.update(path="../../etc/hosts"), "outside the repository"),
+        ):
+            copy = json.loads(json.dumps(d))
+            mutate(copy["capabilities"]["isolation"]["references"][0])
+            got = C.check_references(copy, str(tmp))
+            assert got and any(needle in p for p in got), (needle, got)
+        assert ref["quote"] and C.check_references(d, str(tmp)) == []
+        ev = json.loads(json.dumps(d))
+        ev["capabilities"]["start"].update(verification="verified",
+                                           evidence=[{"kind": "test", "path": "scripts/tests/nope.py"}])
+        got = C.check_evidence(ev, str(tmp))
+        assert got and "does not exist" in got[0], got
+        ev["capabilities"]["start"]["evidence"] = [{"kind": "test", "path": "adapters/contract/versions.json"}]
+        assert C.check_evidence(ev, str(tmp)) == []
+    finally:
+        shutil.rmtree(tmp)
+
+
+@case
+def refs_fix_is_idempotent():
+    tmp = temp_root()
+    try:
+        readme = tmp / "adapters" / "codex" / "README.md"
+        readme.write_text("one\ntwo\nthree\nfour\nfive\n" + readme.read_text(encoding="utf-8"))
+        code, out = cli(tmp, "refs")
+        assert code == 1 and "refs --fix" in out, (code, out)
+        code, out = cli(tmp, "refs", "--fix")
+        assert code == 0 and "relocated" in out, (code, out)
+        assert C.check_all(str(tmp)) == {k.replace(str(ROOT), str(tmp)): [] for k in C.check_all(str(ROOT))}
+        before = {p.name: p.read_bytes() for p in (tmp / "adapters/contract/declarations").glob("*.json")}
+        code, out = cli(tmp, "refs", "--fix")
+        assert code == 0 and "relocated" not in out, (code, out)
+        after = {p.name: p.read_bytes() for p in (tmp / "adapters/contract/declarations").glob("*.json")}
+        assert before == after, "a second --fix changed a file"
+        assert cli(tmp, "validate")[0] == 0
+    finally:
+        shutil.rmtree(tmp)
+
+
+@case
+def refs_fix_refuses_an_ambiguous_quote():
+    tmp = temp_root()
+    try:
+        readme = tmp / "adapters" / "codex" / "README.md"
+        text = readme.read_text(encoding="utf-8")
+        line = next(l for l in text.splitlines() if "does not have is per-agent worktree isolation" in l)
+        readme.write_text("# shifted\n" + line + "\n" + text)
+        code, out = cli(tmp, "refs", "--fix")
+        assert code == 1 and "occurs 2 times" in out, (code, out)
+    finally:
+        shutil.rmtree(tmp)
+
+
+@case
+def cli_exit_codes():
+    tmp = temp_root()
+    try:
+        assert cli(tmp, "validate")[0] == 0
+        path = tmp / "adapters" / "contract" / "declarations" / "opencode.prompt.json"
+        d = json.loads(path.read_text(encoding="utf-8"))
+        d["capabilities"]["start"]["level"] = "native"  # no provided_by change: invalid
+        path.write_text(json.dumps(d))
+        code, out = cli(tmp, "validate")
+        assert code == 1 and "provided_by" in out, (code, out)
+        assert cli(tmp)[0] == 2 and cli(tmp, "bogus")[0] == 2
+    finally:
+        shutil.rmtree(tmp)
+    assert subprocess.run([sys.executable, str(CLI), "validate"], capture_output=True).returncode == 0
+
+
+@case
+def prompt_values_declared_today():
+    """F-1: nothing is `verified` yet. When a live pass with a date and a version lands, this case
+    changes to 'verified implies live_pass evidence'; until then it stops a value being flipped
+    without evidence."""
+    for name, d in load_all().items():
+        for cap, entry in d["capabilities"].items():
+            assert entry["verification"] == "declared", f"{name}: {cap} is verified without evidence"
+            assert not entry.get("evidence"), f"{name}: {cap} carries evidence but is declared"
+
+
+@case
+def every_level_is_backed_by_a_reference_and_unknowns_say_how_to_settle():
+    for name, d in load_all().items():
+        for cap, entry in d["capabilities"].items():
+            assert entry["references"], (name, cap)
+            if entry["level"] == "unknown":
+                assert entry["settle"].strip(), (name, cap)
+            if entry["level"] in ("partial", "emulated", "unsupported"):
+                assert entry["limitation"].strip() and entry["fallback"].strip(), (name, cap)
+
+
+@case
+def no_declaration_overclaims_hooks_or_tool_permissions():
+    """Security surface (plan): where WellForge only promises in a prompt, nothing is `native`."""
+    d = load_all()
+    for h in ("codex", "copilot", "opencode"):
+        caps = d[f"{h}.prompt.json"]["capabilities"]
+        assert caps["tool_permissions"]["level"] != "native", h
+    assert d["codex.prompt.json"]["capabilities"]["tool_permissions"]["level"] == "unsupported"
+    assert d["copilot.prompt.json"]["capabilities"]["hooks.block"]["level"] == "emulated"
+    assert d["opencode.prompt.json"]["capabilities"]["hooks.block"]["level"] != "native"
+    assert d["codex.prompt.json"]["capabilities"]["hooks.ask"]["level"] == "unsupported"
+
+
 if __name__ == "__main__":
     wanted = sys.argv[1:]
     todo = [c for c in CASES if not wanted or c.__name__ in wanted]
