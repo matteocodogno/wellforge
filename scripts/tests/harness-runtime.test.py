@@ -800,6 +800,46 @@ def scenario_unknown_scenario_is_invalid_request():
 
 
 @case
+def reader_refuses_an_oversized_line_before_parsing_and_survives_deep_nesting():
+    """CONTRACT.md "Errors": a reader limits a line's length; a line it cannot read is a
+    malformed_event, never a crash, however it is malformed."""
+    from wellforge_harness.fake import adapter as FA
+    from wellforge_harness.fake import scenario as S
+    parsed = []
+    real = FA.json.loads
+    big = '{"type": "message", "data": {"role": "a", "text": "' + "x" * FA.MAX_LINE_CHARS + '"}}'
+    deep = "[" * 100000 + "]" * 100000
+
+    def spy(text, *a, **kw):
+        parsed.append(len(text))
+        return real(text, *a, **kw)
+
+    msgs = {}
+    for name, raw in (("oversized", big), ("deep", deep)):
+        sc = S.parse({"scenario": name, "description": "d", "steps": [
+            {"at": 0.0, "wire": {"type": "session_started"}},
+            {"at": 0.1, "raw": raw},
+            {"at": 0.2, "wire": {"type": "session_ended", "data": {"state": "succeeded"}}}]})
+        a = fake_mod().FakeAdapter(scenarios={name: sc})
+        FA.json.loads = spy
+        try:
+            ev = drain(a, a.start(req(name)).execution_id)
+        finally:
+            FA.json.loads = real
+        assert shape(ev) == [("session_started", H), ("error", A), ("session_ended", H)], name
+        assert err(ev)["code"] == "malformed_event", name
+        msgs[name] = err(ev)["message"]
+    assert "limit" in msgs["oversized"] and "deeply" in msgs["deep"], msgs
+    assert max(parsed) <= FA.MAX_LINE_CHARS, "the oversized line reached the parser"
+
+
+@case
+def contract_states_the_reader_line_limit():
+    from wellforge_harness.fake import adapter as FA
+    assert "1,048,576" in md_section("Errors") and FA.MAX_LINE_CHARS == 1_048_576
+
+
+@case
 def scenario_wire_goes_through_the_strict_reader():
     """A scripted wire event the schema rejects is malformed input, not a crash and not a pass."""
     from wellforge_harness.fake import scenario as S

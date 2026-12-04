@@ -19,7 +19,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "285",
+          "lines": "297",
           "quote": "def start(self, request: StartRequest) -> Execution:"
         }
       ]
@@ -33,7 +33,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "481",
+          "lines": "493",
           "quote": "etype, data = _parse(line.text)"
         }
       ]
@@ -47,7 +47,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "304",
+          "lines": "316",
           "quote": "def cancel(self, execution_id: str) -> CancelOutcome:"
         }
       ]
@@ -61,7 +61,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "460",
+          "lines": "472",
           "quote": "deadline = ex.deadline is not None and t > ex.deadline"
         }
       ]
@@ -75,7 +75,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "319",
+          "lines": "331",
           "quote": "def resume(self, session_id: str, prompt: str, *, permissions: PermissionProfile | None = None,"
         }
       ]
@@ -105,7 +105,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "293",
+          "lines": "305",
           "quote": "def events(self, execution_id: str) -> Iterator[Event]:"
         }
       ]
@@ -119,7 +119,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "453",
+          "lines": "465",
           "quote": "def _emit_error(self, ex: _Execution, info: ErrorInfo, at: float) -> None:"
         }
       ]
@@ -144,12 +144,13 @@
       "level": "native",
       "verification": "declared",
       "provided_by": "harness",
-      "summary": "A tool outside the permission profile ends in a denied permission_decision enforced by the (scripted) harness.",
+      "summary": "A tool outside the permission profile ends in a denied permission_decision stamped enforced_by harness.",
+      "limitation": "Test-double behaviour, not harness enforcement: the scenario scripts the denial and the fake stamps it `harness` so the suite can check the stamp. No real harness refused anything.",
       "references": [
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "162",
+          "lines": "174",
           "quote": "allowed = ctx.permissions is None or data.get(\"tool\") in ctx.permissions.allowed_tools"
         }
       ]
@@ -230,7 +231,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "497",
+          "lines": "509",
           "quote": "def _cumulative(self, ex: _Execution, reported: Usage) -> Usage:"
         }
       ]
@@ -324,7 +325,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "566",
+          "lines": "578",
           "quote": "artifacts=ex.scenario.artifacts if harness_reported else ()"
         }
       ]
@@ -341,7 +342,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "339",
+          "lines": "351",
           "quote": "def result(self, execution_id: str) -> Result:"
         }
       ]

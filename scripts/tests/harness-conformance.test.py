@@ -425,6 +425,54 @@ def meta_fakes_each_make_their_case_fail():
         assert rep.passed > baseline.passed - 12, name
 
 
+# ── R8 provenance: who enforced a denial must be stated and must match the declaration ──
+class StampedWellforge(Mutant):
+    """A harness-provided denial reported as WellForge's."""
+
+    def mutate(self, eid, ev):
+        return [dataclasses.replace(e, data=dict(e.data, enforced_by="wellforge"))
+                if e.type is I.EventType.PERMISSION_DECISION else e for e in ev]
+
+
+@case
+def meta_a_harness_denial_stamped_wellforge_fails_r8():
+    rep = run_runtime_suite(fixture_for(StampedWellforge))
+    assert failed_ids(rep) == ["R8"], format_report(rep)
+    assert "enforced_by" in by_id(rep, "R8").detail
+
+
+@case
+def meta_a_wellforge_denial_stamped_harness_fails_r8():
+    """tool_permissions declared emulated (provided_by wellforge) but the denial says `harness`:
+    a WellForge enforcement passed off as the harness's."""
+    cls, decl = declaring("tool_permissions", "emulated")
+    rep = run_runtime_suite(fixture_for(cls, decl))
+    assert failed_ids(rep) == ["R8"], format_report(rep)
+    assert "'wellforge'" in by_id(rep, "R8").detail and "harness" in by_id(rep, "R8").detail
+
+
+@case
+def r8_passes_when_the_stamp_matches_the_declaration():
+    cls, decl = declaring("tool_permissions", "emulated")
+
+    class Honest(cls):
+        def events(self, eid):
+            return iter([dataclasses.replace(e, data=dict(e.data, enforced_by="wellforge"))
+                         if e.type is I.EventType.PERMISSION_DECISION else e
+                         for e in super().events(eid)])
+
+    rep = run_runtime_suite(fixture_for(Honest, decl))
+    assert outcome(rep, "R8") == "pass", format_report(rep)
+    assert "enforced_by wellforge" in by_id(rep, "R8").detail
+    assert outcome(run_runtime_suite(full_fixture()), "R8") == "pass"
+
+
+@case
+def the_fake_declaration_says_its_denial_is_scripted_not_enforcement():
+    cap = FakeAdapter().declaration().data["capabilities"]["tool_permissions"]
+    assert "not harness enforcement" in cap["limitation"]
+
+
 class DeclaredNativeButRaises(FakeAdapter):
     """Declares cancel (native) and raises Unsupported(cancel) anyway."""
 
@@ -526,6 +574,70 @@ def network_attempt_fails_case():
     assert (socket.socket.connect, socket.create_connection) == before, "the block was not lifted"
     assert not rep.ok and outcome(rep, "R1") == "fail" and "network" in by_id(rep, "R1").detail
     assert "attempted a network connection" in by_id(rep, "R1").detail
+
+
+class Swallowing(FakeAdapter):
+    """Dials, catches whatever it raises, and carries on: the exception is gone, the attempt is not."""
+
+    def start(self, request):
+        try:
+            socket.create_connection(("127.0.0.1", 9), timeout=0.2)
+        except Exception:  # noqa: BLE001 - the defect under test
+            pass
+        return super().start(request)
+
+
+@case
+def a_swallowed_network_attempt_still_fails_the_case():
+    rep = run_runtime_suite(fixture_for(Swallowing))
+    assert not rep.ok and outcome(rep, "R1") == "fail", format_report(rep)
+    assert "caught inside the adapter" in by_id(rep, "R1").detail
+
+
+class Resolving(FakeAdapter):
+    def start(self, request):
+        try:
+            socket.getaddrinfo("example.invalid", 80)
+        except OSError:
+            pass
+        return super().start(request)
+
+
+@case
+def name_resolution_and_other_socket_calls_are_blocked_and_restored():
+    originals = {n: socket.socket.__dict__.get(n) for n in ("connect", "connect_ex", "sendto")}
+    gai = socket.getaddrinfo
+    rep = run_runtime_suite(fixture_for(Resolving))
+    assert outcome(rep, "R1") == "fail", format_report(rep)
+    assert socket.getaddrinfo is gai
+    assert {n: socket.socket.__dict__.get(n) for n in originals} == originals, "block not lifted"
+    seen = []
+
+    class Probing(FakeAdapter):
+        def start(self, request):
+            for call in (lambda: socket.socket().connect_ex(("127.0.0.1", 9)),
+                         lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("127.0.0.1", 9)),
+                         lambda: socket.getaddrinfo("localhost", 80)):
+                try:
+                    call()
+                except E.AdapterError:
+                    raise
+                except AssertionError as exc:
+                    seen.append(type(exc).__name__)
+            return super().start(request)
+
+    run_runtime_suite(fixture_for(Probing))
+    assert seen and set(seen) == {"NetworkBlocked"} and len(seen) >= 3, seen
+
+
+# ── the report keeps a case detail short ────────────────────────────────────────────────
+@case
+def a_case_detail_is_capped_in_the_report():
+    long = "x" * 5000
+    r = CaseResult("R1 x", "start", "fail", long)
+    assert len(r.detail) <= 500 and r.detail.endswith("…")
+    assert CaseResult("R1 x", "start", "pass", "short").detail == "short"
+    assert len(format_report(make_report([r]))) < 800
 
 
 @case
@@ -784,6 +896,16 @@ def temp_declaration(harness, edit):
     return path
 
 
+def run_stub(stub, harness="copilot"):
+    """Run the prompt suite on `harness`'s declaration with the stub as its generator: the stub's
+    directory is the root and its file name the (relative) implementation path, which is what the
+    containment rule requires."""
+    def edit(data):
+        data["implementation"]["path"] = os.path.basename(stub)
+    return run_prompt_suite(temp_declaration(harness, edit), os.path.dirname(stub),
+                            declared_absent=declared_absent)
+
+
 def stub_generator(body):
     d = tempfile.mkdtemp(prefix="wf-prompt-stub-")
     path = os.path.join(d, "generate.py")
@@ -920,9 +1042,7 @@ def prompt_suite_catches_missing_summary():
     """A generator that prints no capability report fails P2, for the header and for every gap."""
     stub = stub_generator("print('done')\n")
 
-    def edit(data):
-        data["implementation"]["path"] = stub
-    rep = run_prompt_suite(temp_declaration("copilot", edit), str(ROOT), declared_absent=declared_absent)
+    rep = run_stub(stub)
     assert not rep.ok
     decl = C.load_declaration(str(DECLS / "copilot.prompt.json"))
     gaps = [c for c in C.capability_ids() if decl.level_of(c) in ("emulated", "partial", "unsupported")]
@@ -942,9 +1062,7 @@ def prompt_suite_fails_a_report_that_claims_a_different_level():
         "print('  capabilities (contract 0.1.0 · copilot.prompt.json):')\n"
         "print('    unsupported  hooks.block  nothing')\n")
 
-    def stubbed(data):
-        data["implementation"]["path"] = stub
-    rep = run_prompt_suite(temp_declaration("copilot", stubbed), str(ROOT), declared_absent=declared_absent)
+    rep = run_stub(stub)
     assert "P2:hooks.block" in failed_ids(rep), "a report with the wrong level for a capability must fail"
 
 
@@ -952,9 +1070,7 @@ def prompt_suite_fails_a_report_that_claims_a_different_level():
 def prompt_suite_fails_when_the_generator_fails():
     stub = stub_generator("sys.stderr.write('boom'); sys.exit(3)\n")
 
-    def edit(data):
-        data["implementation"]["path"] = stub
-    rep = run_prompt_suite(temp_declaration("copilot", edit), str(ROOT), declared_absent=declared_absent)
+    rep = run_stub(stub)
     assert not rep.ok and outcome(rep, "P1") == "fail" and "boom" in by_id(rep, "P1").detail
     assert outcome(rep, "P2") == "not_exercised", "no report to check is not a pass"
 
@@ -980,6 +1096,36 @@ def p4_forbids_native_skills_when_the_readme_declares_skills_absent():
     assert outcome(rep, "P4") == "not_exercised" and rep.ok, "no reader supplied is not a pass"
     rep = run_prompt_suite(path, str(ROOT), declared_absent=lambda h: None)
     assert outcome(rep, "P4") == "not_exercised"
+
+
+@case
+def p0_rejects_an_implementation_path_outside_the_root():
+    rep = run_prompt_suite(temp_declaration("codex", lambda d: d["implementation"].update(path="../../../../bin/ls")),
+                           str(ROOT))
+    assert not rep.ok and outcome(rep, "P0") == "fail", format_report(rep)
+    assert "outside the repository root" in by_id(rep, "P0").detail
+    assert len(rep.results) == 1, "nothing ran after a failed P0"
+
+
+@case
+def the_scratch_directory_is_removed_even_when_a_reader_raises():
+    made = []
+    real = tempfile.TemporaryDirectory
+
+    class Recording(real):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            made.append(self.name)
+
+    def boom(harness):
+        raise RuntimeError("reader blew up")
+
+    tempfile.TemporaryDirectory = Recording
+    try:
+        raises(RuntimeError, run_prompt_suite, str(DECLS / "codex.prompt.json"), str(ROOT), declared_absent=boom)
+    finally:
+        tempfile.TemporaryDirectory = real
+    assert made and not any(os.path.exists(m) for m in made), made
 
 
 if __name__ == "__main__":

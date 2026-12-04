@@ -74,13 +74,22 @@ class _WireError(Exception):
     """A harness line the adapter cannot accept."""
 
 
+MAX_LINE_CHARS = 1_048_576  # CONTRACT.md "Errors": a reader refuses a longer line before parsing it
+
+
 def _parse(text: str) -> tuple[EventType, dict]:
     """One harness line -> (type, data), or _WireError. The harness never names `source`: that
-    is the adapter's to decide, and a line that tries is malformed."""
+    is the adapter's to decide, and a line that tries is malformed. A line over MAX_LINE_CHARS is
+    refused before it is parsed, and a line nested deeper than the parser can follow is malformed
+    too (RecursionError), never a crash."""
+    if len(text) > MAX_LINE_CHARS:
+        raise _WireError(f"line is {len(text)} characters, over the {MAX_LINE_CHARS} limit")
     try:
         obj = json.loads(text)
     except ValueError as exc:
         raise _WireError(f"not valid JSON: {exc}") from None
+    except RecursionError:
+        raise _WireError("nested too deeply to read") from None
     if not isinstance(obj, dict) or set(obj) != {"type", "data"}:
         raise _WireError("a harness line is an object with exactly the keys type and data")
     try:
@@ -89,7 +98,10 @@ def _parse(text: str) -> tuple[EventType, dict]:
         raise _WireError(f"unknown event type {obj['type']!r}") from None
     probe = {"seq": 0, "type": etype.value, "execution_id": "x", "session_id": None,
              "at": _ts(0), "source": "harness", "data": obj["data"]}
-    problems = _contract.validate_wire("event", probe)
+    try:
+        problems = _contract.validate_wire("event", probe)
+    except RecursionError:
+        raise _WireError("nested too deeply to validate") from None
     if problems:
         raise _WireError("; ".join(problems))
     return etype, obj["data"]

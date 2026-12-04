@@ -64,26 +64,55 @@ class NetworkBlocked(AssertionError):
     """A conformance run attempted a network call."""
 
 
+class _Blocked:
+    """Whether the network block fired during a case. The exception an adapter's own code may
+    swallow; this flag it cannot."""
+    attempted: str | None = None
+
+
 @contextlib.contextmanager
 def _network_blocked(block: bool):
-    """Make a connect attempt fail the case. `socket` is imported dynamically on purpose: this
+    """Make a network attempt fail the case. `socket` is imported dynamically on purpose: this
     package imports no network module (a static test pins that), and here the module is only used
-    to FORBID a connection."""
+    to FORBID a connection.
+
+    Patched: socket.socket.connect / connect_ex / sendto, socket.create_connection and
+    socket.getaddrinfo (name resolution is egress too). Every blocked attempt sets a flag, and the
+    case fails after it returns even when the adapter swallowed the exception.
+
+    NOT covered, by design of an in-process guard: egress from a subprocess or any other process the
+    adapter spawns, and a call through a reference to the original function that was taken before
+    the block (`from socket import getaddrinfo`). The block catches the in-process attempt a test
+    double or a thin adapter makes; keeping a live harness off the network is the harness's job,
+    and a live adapter is run with `allow_network=True` precisely because it must reach it."""
+    state = _Blocked()
     if not block:
-        yield
+        yield state
         return
     sock = importlib.import_module("socket")
 
     def refuse(*args, **kwargs):
+        state.attempted = state.attempted or "a network call"
         raise NetworkBlocked("a conformance case attempted a network connection; the suite makes "
                              "no network call and no paid call")
 
-    real_connect, real_create = sock.socket.connect, sock.create_connection
-    sock.socket.connect, sock.create_connection = refuse, refuse
+    cls_names = ("connect", "connect_ex", "sendto")
+    saved_cls = {n: (n in vars(sock.socket), getattr(sock.socket, n)) for n in cls_names}
+    saved_mod = {n: getattr(sock, n) for n in ("create_connection", "getaddrinfo")}
+    for n in cls_names:
+        setattr(sock.socket, n, refuse)
+    for n in saved_mod:
+        setattr(sock, n, refuse)
     try:
-        yield
+        yield state
     finally:
-        sock.socket.connect, sock.create_connection = real_connect, real_create
+        for n, (own, orig) in saved_cls.items():
+            if own:
+                setattr(sock.socket, n, orig)
+            else:
+                delattr(sock.socket, n)
+        for n, orig in saved_mod.items():
+            setattr(sock, n, orig)
 
 
 # ── case plumbing ────────────────────────────────────────────────────────────────────────
@@ -327,7 +356,16 @@ def _r8(c: _Ctx) -> str:
     _expect(bool(denials) and all(d.data["decision"] == "deny" for d in denials),
             f"a call to {c.fx.denied_tool} outside the profile was not denied")
     _expect(all(d.data["call_id"] in calls for d in denials), "a denial names another call")
-    return f"{c.fx.denied_tool} denied"
+    # provenance: who enforced it must be stated, and must agree with the declaration
+    by = {d.data.get("enforced_by") for d in denials}
+    _expect(by <= {"harness", "wellforge"}, f"a denial's enforced_by is {sorted(map(str, by))}, "
+            "not harness or wellforge")
+    provided = c.decl.data["capabilities"]["tool_permissions"]["provided_by"]
+    want = "harness" if provided == "harness" else "wellforge"
+    _expect(by == {want}, f"tool_permissions is provided_by {provided!r}, so a denial is "
+            f"enforced_by {want!r}, but the adapter reported {sorted(by)}: a WellForge denial "
+            "must not be passed off as the harness's, nor the reverse")
+    return f"{c.fx.denied_tool} denied, enforced_by {want}"
 
 
 @_case("R9", "a request with isolation runs and ends", "isolation", ("start", "events"))
@@ -695,8 +733,11 @@ def run_runtime_suite(fx: RuntimeFixture, *, allow_network: bool = False) -> Sui
                                       f"needs {', '.join(missing)}, which is not supported"))
             continue
         try:
-            with _network_blocked(not allow_network):
+            with _network_blocked(not allow_network) as net:
                 detail = case.fn(c)
+            if net.attempted:  # the adapter swallowed the exception: the attempt still counts
+                raise NetworkBlocked("a conformance case attempted a network connection (the "
+                                     "error was caught inside the adapter)")
             outcome = "pass"
         except NotExercised as exc:
             outcome, detail = "not_exercised", str(exc)

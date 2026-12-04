@@ -15,6 +15,7 @@ from typing import Literal
 # (declared | verified) and from its `level`.
 Outcome = Literal["pass", "fail", "not_exercised"]
 OUTCOMES = ("pass", "fail", "not_exercised")
+MAX_DETAIL = 500  # chars: a detail can quote adapter output (paths, tokens); the report stays short
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,8 @@ class CaseResult:
     def __post_init__(self) -> None:
         if self.outcome not in OUTCOMES:
             raise ValueError(f"outcome must be one of {OUTCOMES}, got {self.outcome!r}")
+        if len(self.detail) > MAX_DETAIL:
+            object.__setattr__(self, "detail", self.detail[:MAX_DETAIL - 1] + "…")
 
 
 @dataclass(frozen=True)

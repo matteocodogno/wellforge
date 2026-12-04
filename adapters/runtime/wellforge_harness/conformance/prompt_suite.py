@@ -50,8 +50,14 @@ def run_prompt_suite(declaration_path: str, root: str = _contract.ROOT, *,
                      python: str | None = None) -> SuiteReport:
     """Run P0-P4 against one prompt declaration. `root` is the repository (the implementation path
     is relative to it). `declared_absent(harness)` returns the README's `intentionally_absent`
-    sets or None (P4 is not_exercised without it)."""
-    python = python or sys.executable
+    sets or None (P4 is not_exercised without it). The scratch directory the generator writes to
+    is removed on every exit path, an exception included."""
+    with tempfile.TemporaryDirectory(prefix="wf-prompt-suite-") as workdir:
+        return _run_prompt_suite(declaration_path, root, declared_absent,
+                                 python or sys.executable, workdir)
+
+
+def _run_prompt_suite(declaration_path, root, declared_absent, python, workdir) -> SuiteReport:
     results: list[CaseResult] = []
     add = results.append
 
@@ -62,11 +68,15 @@ def run_prompt_suite(declaration_path: str, root: str = _contract.ROOT, *,
         add(_result("P0 declaration valid", None, "fail", str(exc)))
         return make_report(results)
     impl = decl.data["implementation"]
-    impl_path = os.path.join(root, impl["path"])
+    # contract._inside resolves symlinks: an implementation path that escapes the repository is
+    # never run or read (the generator would execute it)
+    impl_path = _contract._inside(root, impl["path"])
     problems = []
     if decl.kind != "prompt":
         problems.append(f"kind is {decl.kind!r}, not 'prompt'")
-    if not os.path.exists(impl_path):
+    if impl_path is None:
+        problems.append(f"implementation path {impl['path']!r} is outside the repository root")
+    elif not os.path.exists(impl_path):
         problems.append(f"implementation path {impl['path']!r} does not exist")
     add(_result("P0 declaration valid, implementation exists", None,
                 "fail" if problems else "pass", "; ".join(problems) or impl["path"]))
@@ -79,10 +89,8 @@ def run_prompt_suite(declaration_path: str, root: str = _contract.ROOT, *,
     # P1 ------------------------------------------------------------------------------------
     report_text = None
     out_root = None
-    tmp = None
     if impl["kind"] == "generator":
-        tmp = tempfile.TemporaryDirectory(prefix="wf-prompt-suite-")
-        out_root = os.path.join(tmp.name, "out")
+        out_root = os.path.join(workdir, "out")
         try:
             proc = subprocess.run([python, impl_path, "--out", out_root], capture_output=True,
                                   text=True, timeout=GENERATOR_TIMEOUT, cwd=root)
@@ -96,7 +104,7 @@ def run_prompt_suite(declaration_path: str, root: str = _contract.ROOT, *,
                 add(_result("P1 generator runs", None, "pass", f"{impl['path']} exited 0"))
                 report_text = proc.stdout
     else:  # a plugin is the reference implementation: it is read, not run
-        out_root = os.path.join(root, impl["path"])
+        out_root = impl_path
         manifest = os.path.join(out_root, ".claude-plugin", "plugin.json")
         try:
             with open(manifest, encoding="utf-8") as fh:
@@ -178,8 +186,6 @@ def run_prompt_suite(declaration_path: str, root: str = _contract.ROOT, *,
                         f"skills are intentionally absent ({', '.join(skills_absent)}) "
                         f"but `skills` is declared native" if bad
                         else f"intentionally_absent.skills = {skills_absent or 'none'}"))
-    if tmp is not None:
-        tmp.cleanup()
     return make_report(results)
 
 
