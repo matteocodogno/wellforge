@@ -76,6 +76,24 @@ Exit codes: 0 determined and as expected, 1 determined and not as expected (the 
 still complete), 2 could not be determined (a failed `gh`, no runs, a missing field). Tests:
 `python3 scripts/tests/pilot-evidence.test.py` (a fake `gh` first on `PATH`; no network).
 
+## `harness-contract.py` — the harness capability declarations
+
+Stdlib-only Python over `adapters/contract/` (the [harness capability
+contract](../adapters/contract/CONTRACT.md)): one declaration per harness says, per capability,
+what the tool does, and where that was read.
+
+| Subcommand | What |
+|---|---|
+| `validate` | every declaration against the schema and its file name; every `file` reference (its quote must occur in the cited lines) and every evidence path |
+| `refs [--fix]` | only the references; `--fix` relocates one whose lines moved when its quote occurs exactly once, and a second run changes nothing |
+| `matrix --write\|--check` | renders `docs/HARNESS-CAPABILITIES.md` and the capability block in each adapter README; `--check` fails on any difference and on a README per-hook row that contradicts its declaration |
+| `sync` | `matrix --write` then `refs --fix` until a round changes nothing (at most 3), then `validate`: the one command to run after editing a declaration or a README line it quotes |
+
+All accept `--root DIR` before the subcommand. Exit 0 ok, 1 invalid or drift, 2 usage. Tests:
+`python3 scripts/tests/harness-contract.test.py` and
+`uv run --with pyyaml python scripts/tests/harness-matrix.test.py`; both run in CI and
+`check-all.sh`.
+
 ## Org-ops scripts
 
 Fleet-level tooling — run from a checkout of this repo (they read its `vX.Y.Z` tags to know the

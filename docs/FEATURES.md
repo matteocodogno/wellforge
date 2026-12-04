@@ -498,5 +498,6 @@ older release (v1.0.0 passes too).
 - [Quick start](QUICKSTART.md) — greenfield project in ~30 minutes
 - [PLAN.md](plans/PLAN.md) — build phases, status, honest deviations
 - [Multi-tool support](plans/MULTI-TOOL-SUPPORT.md) — run WellForge on Codex, OpenCode or GitHub Copilot (VS Code) via generated [adapters](../adapters/); on Codex also as a native plugin (`wellforge-codex-plugin/`, then `$wf-setup` per project — [install](INSTALLATION.md#6-other-ai-tools))
+- [Harness capability matrix](HARNESS-CAPABILITIES.md) — what each tool does natively, what WellForge adds, what is partial, unsupported or unknown, declared or verified; generated from the [harness contract](../adapters/contract/CONTRACT.md) and checked in CI
 - [Release checklist](RELEASING.md) · [Pilot evidence](pilot/EVIDENCE.md) — what the pilot proved (feature flows, negative gate cases, upgrades) and what it did not
 - [Template contract](../templates/_shared/CONTRACT.md) · [Gates policy](../gates/README.md)

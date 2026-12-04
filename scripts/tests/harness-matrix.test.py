@@ -371,9 +371,15 @@ def links_resolve():
 
 
 @case
-def linked_from_adapter_readmes():
+def linked_from_adapter_readmes_and_docs():
     for h, path in READMES.items():
         assert "../../docs/HARNESS-CAPABILITIES.md" in path.read_text(), h
+    assert "(HARNESS-CAPABILITIES.md)" in (ROOT / "docs" / "INSTALLATION.md").read_text()
+    for rel, needle in (("README.md", "docs/HARNESS-CAPABILITIES.md"),
+                        ("docs/FEATURES.md", "HARNESS-CAPABILITIES.md"),
+                        ("docs/plans/MULTI-TOOL-SUPPORT.md", "../HARNESS-CAPABILITIES.md"),
+                        ("site/index.html", "docs/HARNESS-CAPABILITIES.md")):
+        assert needle in (ROOT / rel).read_text(), rel
 
 
 @case

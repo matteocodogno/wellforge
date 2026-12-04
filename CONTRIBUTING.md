@@ -53,6 +53,23 @@ strict: an unresolved relative link in a skill fails them, which is how a link a
 `quality-gates` for the plugin — where the repo root sits above it — was caught before it
 shipped broken to both adapters.
 
+### Changing what a harness is claimed to support
+
+What each harness can do is data, not prose: one declaration per harness in
+`adapters/contract/declarations/` (`<harness>.prompt.json`), defined by
+[`adapters/contract/CONTRACT.md`](adapters/contract/CONTRACT.md). A level other than `unknown`
+needs a reference to the file, line and quote it comes from, and `verified` needs dated
+evidence. Edit the declaration, then:
+
+```sh
+python3 scripts/harness-contract.py sync     # relocate moved references, re-render the matrix
+python3 scripts/harness-contract.py matrix --check
+```
+
+`docs/HARNESS-CAPABILITIES.md` and the capability block at the top of each adapter README are
+generated; never edit them by hand. CI fails on any difference. After editing a README line a
+declaration quotes, run `sync` too (`refs --fix` alone does not re-render).
+
 ## Versioning
 
 Four independent series — template `vX.Y.Z`, `gates-vN`, `plugin-vX.Y.Z`, `cli-vX.Y.Z` — and

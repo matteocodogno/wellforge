@@ -8,6 +8,12 @@
 > [`adapters/codex/`](../../adapters/codex/README.md)), which are regenerated with the
 > code and cannot drift from it the way this document did. Kept for the reasoning that led
 > to the design, the same way `GAP-ANALYSIS-google-sdlc.md` is kept.
+>
+> **The capability tables below are the 2026 proposal, not the record.** What each tool can and
+> cannot do today, per capability and with its source, is the generated
+> [capability matrix](../HARNESS-CAPABILITIES.md) (rendered from the
+> [harness contract](../../adapters/contract/CONTRACT.md) declarations); where the two disagree,
+> the matrix is right.
 
 
 WellForge is Claude Code-native today. Colleagues use OpenCode, Codex CLI, and Copilot

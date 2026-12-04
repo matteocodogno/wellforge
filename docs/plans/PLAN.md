@@ -945,6 +945,70 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 53 — WF-005: the harness capability contract (added 2026-12-04)
+
+Spec `specs/20261204-harness-capability-contract/`. What each harness (Claude Code, Codex,
+OpenCode, Copilot) can do was prose in four places that disagreed, and nothing checked a row
+against anything. It is now data: a contract, one declaration per harness with a quote-checked
+reference behind every value, and a runtime interface with a conformance suite that future real
+adapters must pass. The human-readable result is the generated
+[capability matrix](../HARNESS-CAPABILITIES.md); the definitions are
+[`adapters/contract/CONTRACT.md`](../../adapters/contract/CONTRACT.md); the runtime and its
+boundaries are [`adapters/runtime/README.md`](../../adapters/runtime/README.md). The contract is
+**0.x, not stable**.
+
+- ☑ **The contract as data.** JSON Schema + JSON declarations + `CONTRACT.md`, 23 capabilities in
+  9 categories, five support levels (native, emulated by WellForge, partial, unsupported,
+  unknown), `declared` against `verified`, 6 WellForge guarantees kept apart from harness
+  capabilities, a version ledger, and an in-house schema validator whose keyword set a test pins.
+  ADRs: `20261204-harness-capability-contract`, `-capability-claims-need-evidence`,
+  `-contract-schema-subset-validator`.
+- ☑ **Four prompt declarations** (claude-code, codex, copilot, opencode). Every value is
+  `declared`: no repo file records a host version and date, so nothing can be `verified` yet
+  (finding F-1). What no file establishes is `unknown`, with what would settle it.
+- ☑ **The runtime interface**: seven operations, a lifecycle and transition table, a closed set
+  of error codes, `retryable` as "may succeed after a state transition", session cancellation
+  kept apart from task cancellation, process success kept apart from task success. ADRs:
+  `-runtime-reports-process-not-task-success`, `-adapter-observed-terminal-events`,
+  `-runtime-interface-synchronous-iterator`, `-retryable-means-after-a-state-transition`.
+- ☑ **A deterministic fake runtime adapter** with 17 scenarios, declared a test double and never
+  offered to users.
+- ☑ **A reusable conformance suite** with a third outcome, `not_exercised`, never counted as a
+  pass (ADR `-conformance-not-exercised-outcome`): it fails on twelve adapters with one defect
+  each and on two that lie, and runs an unrelated second adapter unchanged. Its prompt half
+  checks each generator against its declaration.
+- ☑ **The generator report is derived**, not hand-written: every partial, emulated and
+  unsupported capability is printed at its declared level.
+- ☑ **The matrix and the README blocks are generated and drift-checked**
+  (`scripts/harness-contract.py sync`, `matrix --check` in CI and `check-all.sh`).
+- ☑ **One list of agents** (`adapters/canonical.py`): Copilot roles derived, the curated Codex
+  command list checked against `commands/*.md`, the SMOKE-TEST counts fixed, the Codex package
+  regenerated.
+- ☐ **WF-005B: Claude Code runtime adapter.** Behind the unchanged conformance suite, tested by
+  replaying recorded `claude -p` sessions, plus an optional live smoke test with a hard budget
+  limit. It would settle the Claude Code `unknown` capabilities (cancel, timeout, events,
+  errors, artifacts) by evidence rather than by declaration.
+- ☐ **WF-005C: Codex runtime adapter.** Same suite; settles the Codex `unknown`
+  capabilities (start, structured output, cancel, timeout, resume, events, errors and others).
+- ☐ **Contract 1.0 after both pass.** Until then it is `0.x` and any change may be incompatible
+  (`versions.json`; a test refuses 1.0 without a real runtime declaration for each).
+- ☐ **Named, not built:** a scheduler (task ids, queues, retry, task cancellation), persistence
+  of the event log, recovery of orphaned executions, a policy engine, and evaluation fed from the
+  runtime's artifacts. Where each attaches is the Boundaries table in
+  `adapters/runtime/README.md`.
+- ☐ **Residual:** free prose in a translated command or skill is not checked against a
+  declaration (`CONTRACT.md`, "What the prompt checks do not cover").
+
+**Findings for the Groma owner** (`groma/` was not edited; its descriptive copies are Groma-owned):
+
+- `groma/groups/agent-plugin-content-agents.md` lists 10 agents and lacks `scout`; there is no
+  `agent-scout` component under
+  `groma/systems/wellforge/containers/agent-plugin-content/components/`. The plugin has 11.
+- The contract and the runtime are not mapped: `adapter-generators` does not know
+  `adapters/contract/`, `adapters/runtime/` or `adapters/canonical.py`, and `repo-release-and-ci`
+  does not know the new CI steps (`harness-contract.py validate` and `matrix --check`, and the
+  harness test suites).
+
 ## Phase 52 — WF-003: Phase 7 closed with evidence, and a release checklist (added 2026-12-04)
 
 Spec `specs/20261203-pilot-release-readiness/`. B-01 had left the representative stack

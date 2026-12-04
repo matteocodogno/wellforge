@@ -19,6 +19,10 @@ CI quality gates (`.github/workflows/` + `gates/`). What it does and why:
 - **After any change under `wellforge-plugin/`:** regenerate the Codex package —
   `uv run --with pyyaml python adapters/codex/generate.py --package wellforge-codex-plugin
   --marketplace .agents/plugins/marketplace.json`. CI diffs it against a fresh run.
+- **After editing a harness capability declaration** (`adapters/contract/declarations/`), or a
+  README line one quotes: `python3 scripts/harness-contract.py sync` (relocates references,
+  re-renders `docs/HARNESS-CAPABILITIES.md` and the README capability blocks); `matrix --check`
+  and `validate` are the CI forms.
 - **Release:** `mise run release:<plugin|template|cli> -- <patch|minor|major>` or
   `mise run release:gates` (the next N) — plan; add `--execute`, then `--push`. Never by hand.
 - **Once per clone:** `mise trust && mise install && mise run setup` (pinned Python + pyyaml in
@@ -92,6 +96,7 @@ move it into `post-spec-guard.sh`, `stop-verify.sh` or `scripts/check-all.sh`.
 ## Open work
 
 - Codex adapter live-session pass (`adapters/codex/SMOKE-TEST.md`).
+- WF-005B: Claude Code runtime adapter (`adapters/runtime/`), tested by recorded-session replay against the runtime conformance suite, plus an optional, budget-limited live smoke test. WF-005C: Codex runtime adapter. Both must pass the same suite; the harness contract stays `0.x` and is declared `1.0` only after both do (`adapters/contract/CONTRACT.md`, `docs/plans/PLAN.md` Phase 53). Named, not built: scheduler, persistence, recovery, policy engine (`adapters/runtime/README.md`, Boundaries).
 - WF-003 follow-ups, not yet filed: template findings F1–F2 and F4–F5, plugin finding F3, gate findings F6–F7 (`docs/pilot/EVIDENCE.md`, "Findings and follow-ups").
 
 ## Architecture decisions
@@ -111,6 +116,7 @@ move it into `post-spec-guard.sh`, `stop-verify.sh` or `scripts/check-all.sh`.
 - [20261204] A checker that skips a keyword it does not know reports "valid" for what it did not check — the contract's in-house schema validator pins its keyword set with a test; a new schema keyword means a `SUPPORTED_KEYWORDS` entry with positive and negative cases (see docs/adr/20261204-contract-schema-subset-validator.md)
 - [20261204] An operation that returns a handle must not return before the state it names exists — the 0.x runtime is synchronous: `start()`/`resume()` return after session creation, one event iterator per execution, cancel between iterations; no asyncio or callbacks in 0.x (see docs/adr/20261204-runtime-interface-synchronous-iterator.md)
 - [20261204] A flag that names a remedy is read as an instruction — `retryable` means the same call may succeed after a state transition, adapters never retry, and runtime `cancel()` acts only on an existing execution while queued-task cancellation belongs to a scheduler (see docs/adr/20261204-retryable-means-after-a-state-transition.md)
+- [20261204] A summary with only good and bad forces the unchecked into one of them — conformance has a third outcome, `not_exercised`, never counted or printed as a pass; `ok` means no case failed and is never "verified", which only a human edit carrying evidence changes (see docs/adr/20261204-conformance-not-exercised-outcome.md)
 
 <!-- groma:start -->
 ## Groma

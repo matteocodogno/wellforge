@@ -197,7 +197,12 @@ matteocodogno/wellforge`, then `$wf-setup` in each project), [OpenCode](adapters
 + MCP, invoked as `/wf-*`). Codex is the closest to Claude Code: parallel subagents and the
 plugin's own hook scripts, unchanged — but no worktree isolation, so implementation batches
 run sequentially. Copilot reaches the workflow + agents + skills + MCP and leans on CI gates +
-a generated `lefthook.yml` instead of local hooks. See [multi-tool support](docs/plans/MULTI-TOOL-SUPPORT.md).
+a generated `lefthook.yml` instead of local hooks. What each tool can and cannot do — per
+capability: native, emulated by WellForge, partial, unsupported or still unknown, and whether
+that is declared or verified — is the generated [capability matrix](docs/HARNESS-CAPABILITIES.md),
+rendered from one declaration per tool (the [harness contract](adapters/contract/CONTRACT.md)).
+These adapters generate files and never run a session; a runtime adapter that drives one is
+planned for Claude Code and Codex. See [multi-tool support](docs/plans/MULTI-TOOL-SUPPORT.md).
 
 ## Status
 

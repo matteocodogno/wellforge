@@ -131,6 +131,12 @@ generated from it — never edited by hand:
   [OpenCode](../adapters/opencode/README.md), [Copilot](../adapters/copilot/README.md))
   says what is covered and what is not.
 
+What each tool can and cannot do is one generated page, the
+[capability matrix](HARNESS-CAPABILITIES.md): per capability a support level (native,
+emulated by WellForge, partial, unsupported or unknown), whether it is declared or verified, the
+fallback where there is a gap, and the file it came from. Read it before relying on a guard or on
+parallel agents in a tool other than Claude Code.
+
 ## Updating
 
 Two levels, two commands, in this order:
