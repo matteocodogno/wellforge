@@ -1,0 +1,12 @@
+{
+  "schema": "wf-pilot-guard/v1",
+  "run_id": 47167993493,
+  "url": "https://github.com/matteocodogno/wellforge/actions/runs/47167993493",
+  "branch": "wf003-guard-observe",
+  "branch_sha": "f1a5fbc1ed8d52aa810ee566f34a2fd5a5e8237d",
+  "formula_job_conclusion_api": "failure",
+  "formula_result_in_needs": "success",
+  "guard_line": "formula                success",
+  "guard_conclusion": "success",
+  "decision": "success: needs reports success for a job the API shows as failure; the guard is blind"
+}

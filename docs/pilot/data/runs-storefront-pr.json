@@ -1,0 +1,85 @@
+{
+  "schema": "wf-pilot-runs/v1",
+  "repo": "matteocodogno/wellforge-pilots",
+  "sha": "47c7d42688413fb4f3b0d1de5bf07827eff88519",
+  "collected_at": "2026-12-04T07:00:48Z",
+  "all_green": false,
+  "runs": [
+    {
+      "workflow": "Quality · storefront",
+      "run_id": 47285388888,
+      "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/47285388888",
+      "event": "pull_request",
+      "attempt": 1,
+      "conclusion": "failure",
+      "duration_s": 142,
+      "jobs": [
+        {
+          "name": "changes in services/storefront",
+          "conclusion": "success",
+          "duration_s": 4,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "security floor (secrets) · storefront / secret scan (betterleaks)",
+          "conclusion": "success",
+          "duration_s": 8,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "linear history (no merge commits) · storefront / linear history (no merge commits)",
+          "conclusion": "success",
+          "duration_s": 8,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "commit messages (Conventional Commits) · storefront / commit-lint",
+          "conclusion": "success",
+          "duration_s": 10,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "frontend mutation testing · storefront / mutation",
+          "conclusion": "success",
+          "duration_s": 80,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "backend mutation testing · storefront / mutation",
+          "conclusion": "failure",
+          "duration_s": 134,
+          "failed_steps": [
+            "Report, and the threshold at production"
+          ],
+          "noop": null
+        },
+        {
+          "name": "UI slop check (advisory) · storefront / ui-slop",
+          "conclusion": "success",
+          "duration_s": 10,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "Backend quality · storefront / quality",
+          "conclusion": "success",
+          "duration_s": 55,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "Frontend quality · storefront / quality",
+          "conclusion": "success",
+          "duration_s": 33,
+          "failed_steps": [],
+          "noop": null
+        }
+      ]
+    }
+  ]
+}

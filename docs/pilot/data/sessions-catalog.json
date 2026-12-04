@@ -1,0 +1,80 @@
+{
+  "schema": "wf-pilot-sessions/v1",
+  "label": "catalog-production",
+  "plugin_version": "2.78.1",
+  "pilot_base_sha": "d00ae5c",
+  "invocations": [
+    {
+      "name": "catalog-1",
+      "chain": "S1",
+      "total_cost_usd_reported": 0.8693,
+      "duration_ms": 180636,
+      "num_turns": 18,
+      "is_error": false,
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "catalog-3",
+      "chain": "S1",
+      "total_cost_usd_reported": 6.9914,
+      "duration_ms": 1002910,
+      "num_turns": 6,
+      "is_error": false,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "catalog-4",
+      "chain": "S1",
+      "total_cost_usd_reported": 13.51,
+      "duration_ms": 1998160,
+      "num_turns": 18,
+      "is_error": false,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "catalog-5",
+      "chain": "S1",
+      "total_cost_usd_reported": 18.7184,
+      "duration_ms": 252088,
+      "num_turns": 8,
+      "is_error": false,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "catalog-6",
+      "chain": "S1",
+      "total_cost_usd_reported": 24.8385,
+      "duration_ms": 1068559,
+      "num_turns": 73,
+      "is_error": false,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    }
+  ],
+  "totals": {
+    "cost_usd": 24.84,
+    "duration_ms": 4502353,
+    "num_turns": 123,
+    "chains": 1,
+    "invocations": 5,
+    "cost_rule": "sum of each chain's final total_cost_usd"
+  }
+}

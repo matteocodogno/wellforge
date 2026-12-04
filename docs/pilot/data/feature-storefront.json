@@ -1,0 +1,12 @@
+{
+  "schema": "wf-pilot-feature/v1",
+  "feature": "20261204-cart-item-count-badge",
+  "tier": "mvp",
+  "status": "done",
+  "qe": "PASS",
+  "security": null,
+  "eval_score": null,
+  "eval_verdict": null,
+  "ok": true,
+  "problems": []
+}

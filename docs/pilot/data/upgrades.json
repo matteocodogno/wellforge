@@ -1,0 +1,458 @@
+{
+  "schema": "wf-pilot-upgrades/v1",
+  "repo": "matteocodogno/wellforge-pilots",
+  "upgrades": [
+    {
+      "commit": "f134597",
+      "title": "chore(catalog): update to template v1.1.1, gates-v22",
+      "project": "catalog",
+      "version": "v1.1.1",
+      "following_sha": "4076f6903ae75a4ddde451c731d3267c3868cac9",
+      "following_runs": [
+        {
+          "workflow": "quality · notes",
+          "run_id": 46608802113,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802113",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · pricing",
+          "run_id": 46608802129,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802129",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · storefront",
+          "run_id": 46608802158,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802158",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · platform",
+          "run_id": 46608802218,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802218",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · shipping",
+          "run_id": 46608802308,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802308",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · inventory",
+          "run_id": 46608802454,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802454",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "quality · catalog",
+          "run_id": 46608802521,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802521",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · catalog",
+          "run_id": 46610431565,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610431565",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        },
+        {
+          "workflow": "heartbeat · inventory",
+          "run_id": 46610438168,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610438168",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        },
+        {
+          "workflow": "heartbeat · pricing",
+          "run_id": 46610444452,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610444452",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        },
+        {
+          "workflow": "heartbeat · shipping",
+          "run_id": 46610450832,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610450832",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        },
+        {
+          "workflow": "heartbeat · storefront",
+          "run_id": 46610456105,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610456105",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        },
+        {
+          "workflow": "heartbeat · platform",
+          "run_id": 46610462173,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610462173",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        }
+      ]
+    },
+    {
+      "commit": "7eb51f7",
+      "title": "chore(storefront): update to template v1.1.1, gates-v22",
+      "project": "storefront",
+      "version": "v1.1.1",
+      "following_sha": "4076f6903ae75a4ddde451c731d3267c3868cac9",
+      "following_runs": [
+        {
+          "workflow": "quality · notes",
+          "run_id": 46608802113,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802113",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · pricing",
+          "run_id": 46608802129,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802129",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · storefront",
+          "run_id": 46608802158,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802158",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · platform",
+          "run_id": 46608802218,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802218",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · shipping",
+          "run_id": 46608802308,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802308",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · inventory",
+          "run_id": 46608802454,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802454",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "quality · catalog",
+          "run_id": 46608802521,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46608802521",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · catalog",
+          "run_id": 46610431565,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610431565",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        },
+        {
+          "workflow": "heartbeat · inventory",
+          "run_id": 46610438168,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610438168",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        },
+        {
+          "workflow": "heartbeat · pricing",
+          "run_id": 46610444452,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610444452",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        },
+        {
+          "workflow": "heartbeat · shipping",
+          "run_id": 46610450832,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610450832",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        },
+        {
+          "workflow": "heartbeat · storefront",
+          "run_id": 46610456105,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610456105",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        },
+        {
+          "workflow": "heartbeat · platform",
+          "run_id": 46610462173,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46610462173",
+          "attempt": 1,
+          "conclusion": "startup_failure"
+        }
+      ]
+    },
+    {
+      "commit": "2189a61",
+      "title": "chore(catalog): update to template v1.1.2, gates-v23",
+      "project": "catalog",
+      "version": "v1.1.2",
+      "following_sha": "d00ae5cbf1e6bf87ca5284f43e212f3f9b4690ee",
+      "following_runs": [
+        {
+          "workflow": "quality · notes",
+          "run_id": 46627418401,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418401",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · shipping",
+          "run_id": 46627418566,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418566",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · storefront",
+          "run_id": 46627418593,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418593",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · platform",
+          "run_id": 46627418625,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418625",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "quality · catalog",
+          "run_id": 46627418668,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418668",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · inventory",
+          "run_id": 46627418699,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418699",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · pricing",
+          "run_id": 46627418848,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418848",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · catalog",
+          "run_id": 46628393760,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628393760",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · inventory",
+          "run_id": 46628399784,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628399784",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · pricing",
+          "run_id": 46628404361,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628404361",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · shipping",
+          "run_id": 46628410149,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628410149",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · storefront",
+          "run_id": 46628416156,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628416156",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · platform",
+          "run_id": 46628422009,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628422009",
+          "attempt": 1,
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "commit": "5fdd760",
+      "title": "chore(storefront): update to template v1.1.2, gates-v23",
+      "project": "storefront",
+      "version": "v1.1.2",
+      "following_sha": "d00ae5cbf1e6bf87ca5284f43e212f3f9b4690ee",
+      "following_runs": [
+        {
+          "workflow": "quality · notes",
+          "run_id": 46627418401,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418401",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · shipping",
+          "run_id": 46627418566,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418566",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · storefront",
+          "run_id": 46627418593,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418593",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · platform",
+          "run_id": 46627418625,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418625",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "quality · catalog",
+          "run_id": 46627418668,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418668",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · inventory",
+          "run_id": 46627418699,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418699",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "Quality · pricing",
+          "run_id": 46627418848,
+          "event": "push",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46627418848",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · catalog",
+          "run_id": 46628393760,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628393760",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · inventory",
+          "run_id": 46628399784,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628399784",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · pricing",
+          "run_id": 46628404361,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628404361",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · shipping",
+          "run_id": 46628410149,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628410149",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · storefront",
+          "run_id": 46628416156,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628416156",
+          "attempt": 1,
+          "conclusion": "success"
+        },
+        {
+          "workflow": "heartbeat · platform",
+          "run_id": 46628422009,
+          "event": "workflow_dispatch",
+          "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/46628422009",
+          "attempt": 1,
+          "conclusion": "success"
+        }
+      ]
+    }
+  ]
+}

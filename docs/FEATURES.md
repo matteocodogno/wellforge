@@ -424,7 +424,9 @@ Generated projects are not snapshots — they follow the template:
   template upgrades. WellForge cuts each of its four series with
   `mise run release:<plugin|template|gates|cli>`: it bumps every place a version lives,
   refuses a release with no migration note (or, for gates, with nothing a project pins
-  changed), proves the bumped tree, and tags one series per commit.
+  changed), proves the bumped tree, and tags one series per commit. What a release candidate
+  must show before its tag is the [release checklist](RELEASING.md), pinned to the code by
+  `scripts/tests/releasing-doc.test.py`.
 - **Fleet visibility**: `scripts/fleet-status.sh <org>` prints every generated project
   with its template version vs the latest release.
 
@@ -496,4 +498,5 @@ older release (v1.0.0 passes too).
 - [Quick start](QUICKSTART.md) — greenfield project in ~30 minutes
 - [PLAN.md](plans/PLAN.md) — build phases, status, honest deviations
 - [Multi-tool support](plans/MULTI-TOOL-SUPPORT.md) — run WellForge on Codex, OpenCode or GitHub Copilot (VS Code) via generated [adapters](../adapters/); on Codex also as a native plugin (`wellforge-codex-plugin/`, then `$wf-setup` per project — [install](INSTALLATION.md#6-other-ai-tools))
+- [Release checklist](RELEASING.md) · [Pilot evidence](pilot/EVIDENCE.md) — what the pilot proved (feature flows, negative gate cases, upgrades) and what it did not
 - [Template contract](../templates/_shared/CONTRACT.md) · [Gates policy](../gates/README.md)

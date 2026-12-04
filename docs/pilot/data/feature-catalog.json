@@ -1,0 +1,12 @@
+{
+  "schema": "wf-pilot-feature/v1",
+  "feature": "20261203-product-name-prefix-search",
+  "tier": "production",
+  "status": "done",
+  "qe": "PASS",
+  "security": "PASS",
+  "eval_score": 81.6,
+  "eval_verdict": "PASS",
+  "ok": true,
+  "problems": []
+}

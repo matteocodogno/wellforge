@@ -1,0 +1,83 @@
+{
+  "schema": "wf-pilot-runs/v1",
+  "repo": "matteocodogno/wellforge-pilots",
+  "sha": "8757558c2e9e7661bc2b6f6b892b2d10a249ac11",
+  "collected_at": "2026-12-03T23:11:15Z",
+  "all_green": true,
+  "runs": [
+    {
+      "workflow": "quality · catalog",
+      "run_id": 47218318348,
+      "url": "https://github.com/matteocodogno/wellforge-pilots/actions/runs/47218318348",
+      "event": "pull_request",
+      "attempt": 1,
+      "conclusion": "success",
+      "duration_s": 696,
+      "jobs": [
+        {
+          "name": "changes in services/catalog",
+          "conclusion": "success",
+          "duration_s": 6,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "linear history (no merge commits) · catalog / linear history (no merge commits)",
+          "conclusion": "success",
+          "duration_s": 6,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "security floor (secrets) · catalog / secret scan (betterleaks)",
+          "conclusion": "success",
+          "duration_s": 7,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "commit messages (Conventional Commits) · catalog / commit-lint",
+          "conclusion": "success",
+          "duration_s": 7,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "backend (JVM) · catalog / quality",
+          "conclusion": "success",
+          "duration_s": 226,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "backend mutation testing · catalog / mutation",
+          "conclusion": "success",
+          "duration_s": 72,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "UI slop check (advisory) · catalog / ui-slop",
+          "conclusion": "success",
+          "duration_s": 8,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "frontend (Node) · catalog / quality",
+          "conclusion": "success",
+          "duration_s": 54,
+          "failed_steps": [],
+          "noop": null
+        },
+        {
+          "name": "frontend mutation testing · catalog / mutation",
+          "conclusion": "success",
+          "duration_s": 688,
+          "failed_steps": [],
+          "noop": null
+        }
+      ]
+    }
+  ]
+}

@@ -91,15 +91,19 @@ move it into `post-spec-guard.sh`, `stop-verify.sh` or `scripts/check-all.sh`.
 
 ## Open work
 
-- Phase 7 pilot: a generated project pushed to GitHub with its `quality-*.yml` gates green in
-  that project's own CI; threshold calibration; the v1.0.0 cut.
 - Codex adapter live-session pass (`adapters/codex/SMOKE-TEST.md`).
+- WF-003 follow-ups, not yet filed: template findings F1–F2 and F4–F5, plugin finding F3, gate findings F6–F7 (`docs/pilot/EVIDENCE.md`, "Findings and follow-ups").
 
 ## Architecture decisions
 
 - [20260920] Keep full, trigger-phrase-rich descriptions on the five stack skills — shrinking a description to a one-liner deletes exactly the text routing depends on, because the body isn't read until after selection; mis-routing is now measured by the `route-*` prompt evals (run them before shortening one): hono-ts-backend, kotlin-springboot, react-ts-vite, pulumi-gcp-ts, mise keep their full trigger phrases + disambiguation clauses, ratcheted by `wellforge-plugin/config/budget.yml` (see docs/adr/20260920-keep-full-stack-skill-descriptions.md)
 - [20260920] Per-worktree database isolation, derived from checkout path — two actors deriving the same name for what each believes is a private resource (a shared convention, not a unique identity) collide silently until the resource itself disagrees with one of them: every preset with a database (spring-kotlin-react, hono-react, rust-axum, python-django, go-service) derives `WF_DB_NAME`/port/compose project from `sha256(checkout path)`, never a basename or timestamp, primary tree exempted, backed by a `mise run db:guard` task (see docs/adr/20260920-per-worktree-databases.md)
 - [20261202] Guard that cannot read its input must not report "nothing to check" — "could not read" and "nothing to check" are distinct outcomes, decided by session mode: interactive → ask, unattended or Codex → deny, never a silent allow; the same fold recurs on write-side reads, wrappers that skip before the guard runs, and done gates whose verifier is absent: parser chain jq → python3 -I, override only via WELLFORGE_ALLOW_DEGRADED=1 (see docs/adr/20261202-guard-degraded-mode.md)
+- [20261203] Evidence a claim relies on must survive its source — a record that outlives its source is either a whole copy (personal data, paths and all) or a pointer to something that expires; copy only the allowlisted fields into docs/pilot/, keep raw logs in audit-logs/ and never commit them (see docs/adr/20261203-pilot-evidence-in-repo.md)
+- [20261203] A reference that a document cannot resolve is a fault waiting for release day — any path, command, flag, job or anchor named in a checklist or skill must be resolved by a check, not by a reader; `scripts/tests/releasing-doc.test.py` pins docs/RELEASING.md to the code (see docs/adr/20261203-release-checklist-pinned-by-test.md)
+- [20261203] A running total is not an increment — a cumulative field (`total_cost_usd` on `--resume`) is read as the session's final value and never summed across invocations; per-invocation fields (`duration_ms`, `num_turns`) are summed (see docs/adr/20261203-headless-session-cost-accounting.md)
+- [20261203] A "cannot happen" claim needs the enforcement in the repo it describes — a red check that no required-status rule reads blocks nothing, so the pilot's `main` carries the connections-skill branch policy and its required check names must equal produced job names (see docs/adr/20261203-pilot-branch-policy.md)
+- [20261203] A check that reads a status a setting has already rewritten sees the rewritten value — `continue-on-error` made a failed `formula` job reach `release-guard` as `success` (run 47167993493), so the guard now reads the job's own `completed` output (see docs/adr/20261203-guard-reads-formula-completion-output.md)
 
 <!-- groma:start -->
 ## Groma

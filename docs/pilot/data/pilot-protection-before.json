@@ -1,0 +1,12 @@
+{
+  "schema": "wf-pilot-protection/v1",
+  "repo": "matteocodogno/wellforge-pilots",
+  "observed": "2026-12-03 and 2026-12-04 (before H6)",
+  "merge_settings": {
+    "allow_merge_commit": true,
+    "allow_squash_merge": true,
+    "allow_rebase_merge": true
+  },
+  "classic_protection": null,
+  "note": "GET branches/main/protection -> 404 Branch not protected; GET rulesets -> []"
+}

@@ -243,7 +243,9 @@ three times over.** Running the outstanding pilot item instead of reasoning abou
   plugin was already past 1.0 (2.x) and the gates use `gates-vN`, so 1.0 is the template
   series: its contract is now a versioning promise (VERSIONING.md).
 - ☑ Onboarding doc for the team: [`docs/ONBOARDING.md`](../ONBOARDING.md).
-- ☐ Ownership: PRs to `templates/` and `gates/` require review; changelog per release.
+- ☑ Ownership (closed by B-08, 2026-11-30): decided, not done as first written. No required review
+  for PRs to `templates/` and `gates/` while there is one maintainer (a required review would
+  block their own PRs; revisit with a second maintainer); changelog per release.
   WF-001 measured where it stands: no required review, `enforce_admins` off, and the required
   checks name only three of the six scaffolds and none of `generated-gates` or the mutation
   self-tests — add those whatever the review decision is.
@@ -942,6 +944,42 @@ Pricing was also re-verified against the **live** page rather than the `claude-a
 cached table (a cache checking a cache): every base rate matched, six older/retired models
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
+
+## Phase 52 — WF-003: Phase 7 closed with evidence, and a release checklist (added 2026-12-04)
+
+Spec `specs/20261203-pilot-release-readiness/`. B-01 had left the representative stack
+untested in a feature flow, no gate ever made red on purpose, and no checklist outside the CLI.
+The record is [`docs/pilot/EVIDENCE.md`](pilot/EVIDENCE.md); the checklist is
+[`docs/RELEASING.md`](RELEASING.md). Evidence is collected by `scripts/pilot-evidence.py`
+into `docs/pilot/data/` (allowlisted JSON, linted); raw logs stay in `audit-logs/`.
+
+- ☑ **Two feature flows, headless and measured.** catalog (spring-kotlin-react, production):
+  done, QE PASS, security PASS, eval 81.6, $24.84, 75 min, 123 turns. storefront (hono-react,
+  mvp): done, QE PASS, $8.10, 27 min, 145 turns. Cost is each chain's final cumulative
+  `total_cost_usd` (SA-2), not a sum over `--resume`. The budget was raised by the maintainer
+  from $15 to $35; actual $32.94. CI was **not** green first time: catalog run
+  47225091072 attempt 1 (deps.dev outage, osv-scanner exit 127, green on re-run); storefront
+  runs 47285388888 (mutation 43.3% against 60%: project rigor enforced on an mvp feature)
+  and 47287161694 (a `NODE_ENV`-dependent test). One invocation (`catalog-2`) was killed and
+  its duration is lost.
+- ☑ **Negative gate tests in real CI.** 9 draft PRs, 10 records: coverage, secret scan,
+  dependency audit (Maven and pnpm), lint, commit-lint and linear history each went red at the
+  expected step and as a required check. Pilot `main` first got the connections-skill branch
+  policy (SA-1, ruleset `main-policy`, 16 required checks); it was unprotected before. Nothing
+  was merged, no gate configuration changed.
+- ☑ **Upgrades proven.** Scratch v1.1.0 to v1.1.2 on both presets: 0 conflicts, every local
+  gate rc 0. The four pilot upgrade commits are listed with the run that followed each;
+  six heartbeat dispatches after v1.1.1 were `startup_failure`.
+- ☑ **`docs/RELEASING.md`**, pinned by `scripts/tests/releasing-doc.test.py`.
+- ☑ **The formula doubt, observed:** `continue-on-error` made a failed `formula` job reach
+  `release-guard` as `success` (run 47167993493), so a `cli-v*` tag would have passed. The
+  guard now reads the job's own `completed` output (run 47175310794 shows it red).
+- ☑ Bookkeeping: Phase 7's last item ticked (B-08), AGENTS.md "Open work" no longer lists it.
+- ☐ **Follow-ups, none filed yet** (EVIDENCE.md, "Findings and follow-ups"): the
+  spring-kotlin-react template never compiles `package-info.java` and pins `mockk` as a
+  Maven stub; project rigor applies to mvp features in CI; per-project required checks need
+  an always-running aggregate job; osv-scanner fails closed on deps.dev outages; the mutation
+  gate cannot see DB-backed tests; a session renamed a dated spec directory.
 
 ## Phase 51 — B-01: the pilot, and what it calibrated (added 2026-11-30)
 

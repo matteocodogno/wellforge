@@ -1,0 +1,12 @@
+{
+  "schema": "wf-pilot-guard/v1",
+  "run_id": 47175310794,
+  "url": "https://github.com/matteocodogno/wellforge/actions/runs/47175310794",
+  "branch": "wf003-guard-fix-observe",
+  "branch_sha": "530664c8e05d0b0a3b19ec44bf9f922edf6accf8",
+  "formula_job_conclusion_api": "failure",
+  "formula_result_in_needs": "success",
+  "guard_line": "formula                success   <== NOT GREEN (success without its completion output)",
+  "guard_conclusion": "failure",
+  "decision": "success: needs reports success for a job the API shows as failure; the guard catches it through the completion output (fixed guard)"
+}

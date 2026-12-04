@@ -1,0 +1,121 @@
+{
+  "schema": "wf-pilot-upgrade-scratch/v1",
+  "scratches": [
+    {
+      "preset": "spring-kotlin-react",
+      "copier_version": "copier 9.19.1",
+      "commands": [
+        "copier copy --defaults --trust --vcs-ref v1.1.0 --data preset=spring-kotlin-react --data repo_path=services/catalog --data project_slug=catalog --data rigor=production --answers-file services/catalog/.copier-answers.yml <tmp>/spring-kotlin-react-ag33nwl2/tpl <tmp>/spring-kotlin-react-ag33nwl2/work",
+        "copier update --defaults --trust --skip-answered --vcs-ref v1.1.2 --answers-file services/catalog/.copier-answers.yml"
+      ],
+      "answers_before": {
+        "_commit": "v1.1.0",
+        "gates_ref": "gates-v22"
+      },
+      "answers_after": {
+        "_commit": "v1.1.2",
+        "gates_ref": "gates-v22"
+      },
+      "files_changed": [
+        " M services/catalog/.copier-answers.yml",
+        " M services/catalog/.forge/manifest.json",
+        " M services/catalog/.gitignore",
+        " M services/catalog/.wellforge/worktree-id.sh",
+        " M services/catalog/README.md",
+        " M services/catalog/mise.toml"
+      ],
+      "conflict_markers": 0,
+      "rej_files": 0,
+      "gates": [
+        {
+          "task": "frontend:install",
+          "rc": 0,
+          "duration_s": 8
+        },
+        {
+          "task": "frontend:lint",
+          "rc": 0,
+          "duration_s": 4
+        },
+        {
+          "task": "frontend:test",
+          "rc": 0,
+          "duration_s": 4
+        },
+        {
+          "task": "frontend:build",
+          "rc": 0,
+          "duration_s": 4
+        },
+        {
+          "task": "backend:install",
+          "rc": 0,
+          "duration_s": 3
+        },
+        {
+          "task": "backend:lint",
+          "rc": 0,
+          "duration_s": 2
+        },
+        {
+          "task": "backend:test",
+          "rc": 0,
+          "duration_s": 11
+        },
+        {
+          "task": "backend:build",
+          "rc": 0,
+          "duration_s": 0
+        }
+      ]
+    },
+    {
+      "preset": "hono-react",
+      "copier_version": "copier 9.19.1",
+      "commands": [
+        "copier copy --defaults --trust --vcs-ref v1.1.0 --data preset=hono-react --data repo_path=services/storefront --data project_slug=storefront --data rigor=production --answers-file services/storefront/.copier-answers.yml <tmp>/hono-react-9qmxa9wv/tpl <tmp>/hono-react-9qmxa9wv/work",
+        "copier update --defaults --trust --skip-answered --vcs-ref v1.1.2 --answers-file services/storefront/.copier-answers.yml"
+      ],
+      "answers_before": {
+        "_commit": "v1.1.0",
+        "gates_ref": "gates-v22"
+      },
+      "answers_after": {
+        "_commit": "v1.1.2",
+        "gates_ref": "gates-v22"
+      },
+      "files_changed": [
+        " M services/storefront/.copier-answers.yml",
+        " M services/storefront/.forge/manifest.json",
+        " M services/storefront/.gitignore",
+        " M services/storefront/.wellforge/worktree-id.sh",
+        " M services/storefront/README.md",
+        " M services/storefront/mise.toml"
+      ],
+      "conflict_markers": 0,
+      "rej_files": 0,
+      "gates": [
+        {
+          "task": "install",
+          "rc": 0,
+          "duration_s": 8
+        },
+        {
+          "task": "lint",
+          "rc": 0,
+          "duration_s": 3
+        },
+        {
+          "task": "test",
+          "rc": 0,
+          "duration_s": 3
+        },
+        {
+          "task": "build",
+          "rc": 0,
+          "duration_s": 3
+        }
+      ]
+    }
+  ]
+}

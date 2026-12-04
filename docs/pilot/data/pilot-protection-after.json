@@ -1,0 +1,50 @@
+{
+  "schema": "wf-pilot-protection/v1",
+  "repo": "matteocodogno/wellforge-pilots",
+  "observed": "2026-12-04",
+  "ruleset": {
+    "name": "main-policy",
+    "enforcement": "active",
+    "target": "branch",
+    "include": [
+      "~DEFAULT_BRANCH"
+    ],
+    "bypass": [
+      {
+        "actor_type": "RepositoryRole",
+        "actor_id": 5,
+        "bypass_mode": "always"
+      }
+    ],
+    "rules": [
+      "deletion",
+      "non_fast_forward",
+      "required_linear_history",
+      "required_status_checks"
+    ],
+    "required_status_checks": [
+      "changes in services/catalog",
+      "security floor (secrets) · catalog / secret scan (betterleaks)",
+      "commit messages (Conventional Commits) · catalog / commit-lint",
+      "linear history (no merge commits) · catalog / linear history (no merge commits)",
+      "frontend (Node) · catalog / quality",
+      "backend (JVM) · catalog / quality",
+      "backend mutation testing · catalog / mutation",
+      "frontend mutation testing · catalog / mutation",
+      "changes in services/storefront",
+      "security floor (secrets) · storefront / secret scan (betterleaks)",
+      "commit messages (Conventional Commits) · storefront / commit-lint",
+      "Backend quality · storefront / quality",
+      "Frontend quality · storefront / quality",
+      "linear history (no merge commits) · storefront / linear history (no merge commits)",
+      "backend mutation testing · storefront / mutation",
+      "frontend mutation testing · storefront / mutation"
+    ]
+  },
+  "merge_settings": {
+    "allow_merge_commit": false,
+    "allow_rebase_merge": true,
+    "allow_squash_merge": true
+  },
+  "classic_protection": null
+}

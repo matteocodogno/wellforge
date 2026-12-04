@@ -134,7 +134,7 @@ fail before the code exists.
 Coverage only says a line *ran* under a test. **Mutation testing** changes the line — `>=`
 into `>`, a value into `""` — and asks whether any test noticed. CI runs it on what a PR
 changed (Stryker for TypeScript, PIT for Kotlin/Java, cargo-mutants for Rust, mutmut for Python, gremlins for Go); at `production` the lines the PR added
-or modified must score at least 60% (provisional, until the pilot calibrates it). In-session,
+or modified must score at least 60% (calibrated by the B-01 pilot, which kept it; see [PLAN.md](docs/plans/PLAN.md) Phase 51). In-session,
 QE writes the missing test for every surviving mutant an acceptance criterion covers, and the
 evaluator reads the result as evidence for test quality.
 
@@ -172,7 +172,9 @@ audit) blocks in **every** tier: fast never means leaky.
 | **[Installation](docs/INSTALLATION.md)** | machine setup — brew fast path or manual |
 | **[Quick start](docs/QUICKSTART.md)** | idea → running project in ~30 minutes |
 | **[Team onboarding](docs/ONBOARDING.md)** | rolling WellForge out to a team: what the lead sets up, day one, one feature end to end, what to do when something is red |
-| **[Versioning](docs/VERSIONING.md)** | why there are two tag series (`vX.Y.Z` templates, `gates-vN` gates) and how each reaches a project |
+| **[Versioning](docs/VERSIONING.md)** | why there are four tag series (`vX.Y.Z` templates, `gates-vN` gates, `plugin-vX.Y.Z`, `cli-vX.Y.Z`) and how each reaches a project |
+| **[Releasing](docs/RELEASING.md)** | the release-candidate checklist for each of the four series: the commands to run and the evidence to keep, pinned to the code by a test |
+| **[Pilot evidence](docs/pilot/EVIDENCE.md)** | what the pilot proved: two measured feature flows, six blocking gate categories shown red in real CI (9 negative cases on draft PRs), with the gates not exercised listed, upgrade runs, the findings and the known limitations |
 | [PLAN.md](docs/plans/PLAN.md) · [rigor tiers](docs/plans/PLAN-rigor-tiers.md) | build roadmap, per-phase status, honest deviations |
 
 ## Under the hood
@@ -200,10 +202,13 @@ a generated `lefthook.yml` instead of local hooks. See [multi-tool support](docs
 ## Status
 
 All 6 pillars built and E2E-tested, plus rigor tiers and release management. Works with
-**Claude Code, Codex, OpenCode, and GitHub Copilot** (VS Code) — the last three via adapter. Latest: template
-four independent series that move
-independently, see [versioning](docs/VERSIONING.md).
-Before `v1.0.0`: the Phase 7 pilot on a real project — see [PLAN.md](docs/plans/PLAN.md).
+**Claude Code, Codex, OpenCode, and GitHub Copilot** (VS Code) — the last three via adapter. There are
+four independent series that move independently (template, gates, plugin, CLI), see
+[versioning](docs/VERSIONING.md); a release candidate follows the [checklist](docs/RELEASING.md).
+The Phase 7 pilot is closed: seven projects green in CI, a feature flow measured on the two
+application presets, six blocking gate categories shown red in real CI (coverage, secret scan, dependency
+audit, lint, commit-lint, linear history), and the upgrades proven — including what went wrong
+along the way and the blocking gates that were not exercised. See [pilot evidence](docs/pilot/EVIDENCE.md).
 
 Built for any team. **[MIT licensed](LICENSE).**
 

@@ -1,0 +1,125 @@
+{
+  "schema": "wf-pilot-sessions/v1",
+  "label": "b01",
+  "plugin_version": "2.74.1",
+  "invocations": [
+    {
+      "name": "spike",
+      "chain": "S1",
+      "total_cost_usd_reported": 0.5398,
+      "duration_ms": 71830,
+      "num_turns": 18,
+      "is_error": false,
+      "models": [
+        "claude-opus-5-5"
+      ]
+    },
+    {
+      "name": "mvp-1",
+      "chain": "S2",
+      "total_cost_usd_reported": 0.6783,
+      "duration_ms": 69940,
+      "num_turns": 11,
+      "is_error": false,
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "mvp-2",
+      "chain": "S2",
+      "total_cost_usd_reported": 2.2684,
+      "duration_ms": 53824,
+      "num_turns": 12,
+      "is_error": false,
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "mvp-3",
+      "chain": "S2",
+      "total_cost_usd_reported": 2.8588,
+      "duration_ms": 106662,
+      "num_turns": 9,
+      "is_error": false,
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "mvp-4",
+      "chain": "S2",
+      "total_cost_usd_reported": 3.4194,
+      "duration_ms": 99831,
+      "num_turns": 10,
+      "is_error": false,
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "prod-1",
+      "chain": "S3",
+      "total_cost_usd_reported": 0.9115,
+      "duration_ms": 155476,
+      "num_turns": 15,
+      "is_error": false,
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "prod-2",
+      "chain": "S3",
+      "total_cost_usd_reported": 2.2079,
+      "duration_ms": 455105,
+      "num_turns": 8,
+      "is_error": false,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "prod-3",
+      "chain": "S3",
+      "total_cost_usd_reported": 4.3738,
+      "duration_ms": 113347,
+      "num_turns": 9,
+      "is_error": false,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "prod-4",
+      "chain": "S3",
+      "total_cost_usd_reported": 6.2292,
+      "duration_ms": 400145,
+      "num_turns": 15,
+      "is_error": false,
+      "models": [
+        "claude-haiku-5-5",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    }
+  ],
+  "totals": {
+    "cost_usd": 10.19,
+    "duration_ms": 1526160,
+    "num_turns": 107,
+    "chains": 3,
+    "invocations": 9,
+    "cost_rule": "sum of each chain's final total_cost_usd"
+  }
+}

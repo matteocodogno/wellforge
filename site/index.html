@@ -752,9 +752,9 @@
   <section id="status">
     <div class="wrap">
       <div class="sec-head">
-        <span class="kicker">Status · pre-1.0</span>
+        <span class="kicker">Status</span>
         <h2>Where it stands</h2>
-        <p>Pre-1.0 means the version number, not the confidence. Here's what's already proven.</p>
+        <p>Here's what's already proven, and what the pilot found along the way.</p>
       </div>
       <div class="status">
         <div class="status-col proven">
@@ -764,6 +764,7 @@
             <li><b>Brownfield repos adopted</b> with <span class="mono">/wellforge:adopt</span>, running the same workflow and gates.</li>
             <li><b>Scaffolding a new project takes minutes</b>, from interview to a verified build.</li>
             <li><b>Gate thresholds verified</b> against real projects, not just the presets.</li>
+            <li><b>The pilot is closed, with its failures on record:</b> a feature built end to end on the two application presets, six blocking gate categories shown red in real CI for the defect each claims to catch (coverage, secret scan, dependency audit, lint, commit-lint, linear history; the others are listed as not exercised), and the upgrade path proven. <a href="https://github.com/matteocodogno/wellforge/blob/main/docs/pilot/EVIDENCE.md">Read the evidence</a>; releases follow a <a href="https://github.com/matteocodogno/wellforge/blob/main/docs/RELEASING.md">checklist</a> pinned to the code by a test.</li>
           </ul>
         </div>
         <div class="status-col proven">
@@ -776,7 +777,7 @@
           </ul>
         </div>
       </div>
-      <p class="status-foot"><b style="color:var(--heat)">Still open:</b> cutting <span class="mono">v1.0.0</span>.
+      <p class="status-foot"><b style="color:var(--heat)">Still open:</b> the follow-ups the pilot found, listed in the <a href="https://github.com/matteocodogno/wellforge/blob/main/docs/pilot/EVIDENCE.md#findings-and-follow-ups">evidence</a>.
       Starting now is safe: every project records the template version it came from, and
       <span class="mono">/wellforge:upgrade</span> brings it forward.</p>
     </div>
@@ -851,6 +852,8 @@ $wf-adopt</pre>
           <li><a href="https://github.com/matteocodogno/wellforge/blob/main/docs/INSTALLATION.md">Installation</a></li>
           <li><a href="https://github.com/matteocodogno/wellforge/blob/main/docs/FEATURES.md">Features</a></li>
           <li><a href="https://github.com/matteocodogno/wellforge/blob/main/docs/VERSIONING.md">Versioning</a></li>
+          <li><a href="https://github.com/matteocodogno/wellforge/blob/main/docs/RELEASING.md">Release checklist</a></li>
+          <li><a href="https://github.com/matteocodogno/wellforge/blob/main/docs/pilot/EVIDENCE.md">Pilot evidence</a></li>
         </ul>
       </div>
       <div>

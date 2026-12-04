@@ -1,0 +1,52 @@
+{
+  "schema": "wf-pilot-sessions/v1",
+  "label": "storefront-mvp",
+  "plugin_version": "2.78.1",
+  "pilot_base_sha": "f0685da",
+  "invocations": [
+    {
+      "name": "storefront-1",
+      "chain": "S1",
+      "total_cost_usd_reported": 0.9932,
+      "duration_ms": 136606,
+      "num_turns": 21,
+      "is_error": false,
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "storefront-2",
+      "chain": "S1",
+      "total_cost_usd_reported": 6.0504,
+      "duration_ms": 936421,
+      "num_turns": 89,
+      "is_error": false,
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "name": "storefront-3",
+      "chain": "S1",
+      "total_cost_usd_reported": 8.0959,
+      "duration_ms": 532727,
+      "num_turns": 35,
+      "is_error": false,
+      "models": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    }
+  ],
+  "totals": {
+    "cost_usd": 8.1,
+    "duration_ms": 1605754,
+    "num_turns": 145,
+    "chains": 1,
+    "invocations": 3,
+    "cost_rule": "sum of each chain's final total_cost_usd"
+  }
+}
