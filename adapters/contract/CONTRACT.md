@@ -23,7 +23,7 @@ prose. This contract defines:
 - the wire shapes (events, errors, usage, result) and the lifecycle of a **runtime adapter**.
 
 It does not define a scheduler, persistence, a recovery mechanism or a policy engine. Those are
-future components that attach to this contract (see the runtime README, "Boundaries").
+future components that attach to this contract (see Boundaries below).
 
 ## Files
 
@@ -299,8 +299,9 @@ property. The ids are a closed set in the schema.
 
 ### `guards-fail-closed`
 
-A guard hook that cannot run (a missing interpreter, a missing module) blocks the action instead
-of letting it through. Source: `docs/adr/20261202-guard-degraded-mode.md`.
+A guard hook that cannot read its input (a missing parser, a missing module) asks the person, or
+denies when unattended, instead of letting the call through. Source:
+`docs/adr/20261202-guard-degraded-mode.md`.
 
 ### `usage-cumulative`
 
@@ -358,6 +359,159 @@ reports its cumulative cost, and summing such reports counts the same spend seve
 harness that sends increments is converted by the adapter (the `usage-cumulative` guarantee).
 
 A figure the harness did not report is absent (`null`), never `0`.
+
+## Runtime adapter interface
+
+A runtime adapter implements exactly seven operations and nothing else: `declaration`, `start`,
+`events`, `cancel`, `resume`, `usage` and `result`. It contains no scheduler, no persistence, no
+recovery and no policy (see Boundaries). A capability the adapter does not support raises
+`Unsupported(<capability>)`, an error that names it. It never silently does nothing and never
+fakes an event it did not observe.
+
+Identifiers are explicit: an **execution id** (one `start` or `resume`) and, where the harness
+has sessions, a **session id** (the harness's conversation, which `resume` continues). One
+session can have many executions, one at a time.
+
+## Lifecycle
+
+An execution is in exactly one state: `pending`, `running`, or one terminal state of
+`succeeded`, `failed`, `cancelled`, `timed_out` or `interrupted`. These are **execution
+outcomes**. They are not evaluation outcomes: see "Process success and task success".
+
+`start` and `resume` return only after the adapter has **observed session creation**. A failure
+before that point raises a structured error, and no execution survives: later calls on its id
+answer `execution_not_found`.
+
+### Transitions
+
+| From | To | Trigger | Event emitted | Source |
+|---|---|---|---|---|
+| none | `pending` | `start` or `resume` accepted the request | none | none |
+| `pending` | `running` | the adapter observed session creation (before `start` returns) | `session_started` (event 0) | harness |
+| `pending` | discarded | a failure before session creation (launch error, EOF, deadline) | none: `start` raises | none |
+| `running` | `succeeded`, `failed` | the harness's own terminal | `session_ended` | harness |
+| `running` | `cancelled` | the stream ended after a `cancel` and no harness terminal was read first | `session_ended` with reason `cancel_requested` (or the harness's own cancelled end) | adapter, or harness |
+| `running` | `timed_out` | the deadline passed | `error` (`timeout`), then `session_ended` with reason `deadline` | adapter |
+| `running` | `interrupted` | the stream closed without a terminal event | `error` (`interrupted`), then `session_ended` with reason `stream_closed` | adapter |
+| `running` | `interrupted` | the final event was unparseable or invalid | `error` (`malformed_result`), then `session_ended` with reason `malformed_terminal` | adapter |
+| any terminal | none | nothing: a terminal state is final and is never rewritten | none | none |
+
+### Terminal events
+
+- **First terminal wins.** The adapter reads the harness stream to its close before it yields the
+  terminal event.
+- Anything read after the first harness terminal is never yielded: a second `session_ended` or
+  any other event. It is reported as **one** `error` event with code `protocol_violation`
+  (`source: adapter`, the first such line as its cause), placed immediately before the terminal.
+  So exactly one terminal is yielded, nothing follows it, and nothing is dropped silently.
+- **Interrupted is never success.** `interrupted` has `process_succeeded: false`. No adapter maps
+  an end of stream, a malformed terminal or a crash to `succeeded`.
+- An adapter reports what it **observed**. It observes four things: the end of the stream before a
+  terminal event, an unparseable final event, a deadline, and its own cancel request.
+- Every event carries `source`. Only `error` and `session_ended` may be adapter-sourced, and an
+  adapter-sourced `session_ended` always carries a `reason`.
+
+### Operations per state
+
+| Operation | `pending` | `running` | terminal | unknown id |
+|---|---|---|---|---|
+| `cancel` | raises `invalid_state`, retryable: it becomes valid once the execution is running | first call: `requested`; later calls: `already_requested` (idempotent, one stop) | `already_terminal`: the state and the result are unchanged | raises `execution_not_found` |
+| `events` | raises `invalid_state`, retryable | first call: the iterator; second call: raises `invalid_state`, not retryable | first call: the full buffered stream; second call: raises `invalid_state`, not retryable | raises `execution_not_found` |
+| `result` | raises `invalid_state`, retryable | raises `invalid_state`, retryable | the result, stable across calls | raises `execution_not_found` |
+| `usage` | none (nothing reported yet) | cumulative so far | final cumulative | raises `execution_not_found` |
+| `resume` (by session) | not applicable | raises `invalid_state`, retryable: one running execution per session | a new execution on the same session | raises `session_not_found` |
+
+`pending` is reachable only while `start` or `resume` is in progress (a test double exposes it
+through a hook), so a `pending` column describes a concurrent caller.
+
+### Cancellation
+
+- **Cancel twice:** one stop and one terminal state. The second call returns `already_requested`.
+- **Cancel on a terminal execution:** `already_terminal`. It is never an error and never changes
+  the state.
+- **Cancel racing a natural end:** `cancel` returns `requested`. If the harness's own terminal was
+  read before the stream ended, that terminal stands (for example `succeeded`) and the result has
+  `cancel_requested: true`. It is never relabelled `cancelled`.
+- **Cancel on a pending execution:** raises `invalid_state` with `retryable: true`, because the
+  same call is valid after the transition to running. It is raised, like every other error of the
+  interface, and not returned as a value.
+
+There are two kinds of cancellation, and they never share an operation:
+
+- **Runtime session cancellation** is `cancel(execution_id)`. It acts only on an execution that
+  exists; the earliest point is `pending`, where it is not yet valid.
+- **Task cancellation** is done by a future scheduler or factory on queued work that has no
+  execution yet. It never calls the runtime.
+
+### Crash limitation
+
+If the adapter process itself dies, no terminal event may ever be delivered. A consumer must treat
+a `session_started` with no `session_ended` as **unresolved**, never as any terminal state.
+Detecting and reconciling such orphaned executions is the job of a future control plane. The
+runtime never invents a terminal state it did not observe, and it has no recovery of its own.
+
+## Errors
+
+Every failure is a structured error: a `code` from the closed set below, a `message`, `retryable`,
+the `capability` it concerns (for `unsupported`) and the raw `cause` where there is one. The
+`cause` is truncated to 4096 characters, can hold paths or tokens, and is never copied into
+committed evidence.
+
+**`retryable` means: the same call may succeed after a relevant state transition**: of the
+execution (pending to running), of the harness (installed, authenticated) or of time (a rate
+window, a new launch). It never means "retry immediately" or "retry indefinitely". **No adapter
+retries on its own**: a retryable error ends the call or the stream, and the caller decides
+whether and when to retry.
+
+| Code | Retryable | Meaning |
+|---|---|---|
+| `unsupported` | no | the capability is not supported; `capability` names it |
+| `invalid_request` | no | the request is malformed |
+| `invalid_state` | per case | the call is not valid in the current state; retryable only where a transition of this execution or session can make it valid |
+| `execution_not_found` | no | no such execution, or it did not survive a failure before session creation |
+| `session_not_found` | no | no such session |
+| `harness_unavailable` | yes | the harness could not be launched |
+| `harness_failed` | no | the harness reported a failure |
+| `timeout` | yes | the deadline passed |
+| `cancelled` | no | the execution was cancelled |
+| `interrupted` | yes | the stream ended without a terminal event |
+| `malformed_event` | no | an event could not be parsed; reported as an event, never dropped |
+| `malformed_result` | no | the final event could not be parsed |
+| `protocol_violation` | no | a duplicate terminal event, or events after the terminal |
+| `permission_denied` | no | the harness refused on permissions |
+| `rate_limited` | yes | the harness is rate limited |
+| `internal` | no | a defect in the adapter |
+
+## Process success and task success
+
+The result of an execution reports **process success**: the harness session ended normally
+(`process_succeeded` is true only for the state `succeeded`). It never reports **task success**:
+whether the engineering work is correct. Task success is decided by independent verification:
+QE, the quality gates and the eval. The result schema has no verdict field and rejects any
+property it does not define, so an adapter cannot report one.
+
+The result also carries `cancel_requested`, the exit status where there is one, the timings, the
+cumulative usage (absent when the harness reported none) and the artifacts produced.
+
+## Permissions in a runtime adapter
+
+A start request may carry a permission profile (the only tools the agent may call). A call to a
+tool outside it ends in a `permission_decision` event with `decision: deny`. The event says who
+decided in `enforced_by`: `harness` when the harness refused, `wellforge` when WellForge's own
+layer did. A denial WellForge enforced is never reported as the harness's. This is a capability
+declaration, not an enforcement policy.
+
+## Boundaries
+
+This contract ships none of the following. It only fixes where they attach to it:
+
+| Future component | Consumes | Owns |
+|---|---|---|
+| Scheduler or factory | the start request, `start`, `resume`, `cancel`, the execution id, the cancel outcome, `retryable` | task ids, queues, concurrency limits, retry policy, and cancelling queued tasks before any session exists |
+| Persistence or event log | events keyed by (execution id, `seq`), results, the session id | durable append-only storage and retention; it never rewrites `source` or a terminal |
+| Control plane or recovery | the persisted log: a `session_started` with no `session_ended` is unresolved | detecting orphaned executions after an adapter crash and reconciling them |
+| Policy engine | the declaration, the permission profile, `permission_decision` | deciding profiles and approval modes, and enforcing WellForge-side denials |
+| Evaluation (QE, gates, eval) | the artifacts, the event stream as evidence, the state as an execution fact | task success, which is never written into a result |
 
 ## Versioning and stability
 
