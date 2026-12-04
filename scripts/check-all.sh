@@ -171,6 +171,10 @@ py_tests=(wellforge-plugin/scripts/tests/*.test.py gates/scripts/tests/*.test.py
 # Same for the release-checklist pin (docs/RELEASING.md against the repo, AC-5.4).
 [ -f scripts/tests/releasing-doc.test.py ] \
   || { skip "releasing-doc.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+# Same for the harness capability contract (WF-005): its suite is what makes the declarations in
+# adapters/contract/ mean something, so a deleted or renamed one must not shrink the sweep quietly.
+[ -f scripts/tests/harness-contract.test.py ] \
+  || { skip "harness-contract.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 if [ ${#py_tests[@]} -eq 0 ]; then
   skip "python suites" "none found — did the layout move?"
   FAILED=$((FAILED + 1))

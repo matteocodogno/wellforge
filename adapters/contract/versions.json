@@ -1,0 +1,34 @@
+{
+  "versions": [
+    {
+      "version": "0.1.0",
+      "date": "2026-12-04",
+      "capabilities": [
+        "start",
+        "structured_output",
+        "cancel",
+        "timeout",
+        "resume",
+        "checkpoint",
+        "events",
+        "errors",
+        "isolation",
+        "tool_permissions",
+        "hooks.block",
+        "hooks.ask",
+        "approval_modes",
+        "credentials",
+        "usage",
+        "budget",
+        "context_injection",
+        "skills",
+        "mcp",
+        "subagents.parallel",
+        "artifacts",
+        "result",
+        "evaluation_evidence"
+      ],
+      "notes": "First version. 23 capabilities, the runtime wire shapes and the lifecycle. Unstable (0.x) until two real runtime adapters pass the conformance suite."
+    }
+  ]
+}

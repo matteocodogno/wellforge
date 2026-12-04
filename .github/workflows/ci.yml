@@ -1363,6 +1363,10 @@ jobs:
       - run: python3 scripts/tests/pilot-evidence.test.py
       # WF-003: docs/RELEASING.md pinned against the repo (six mutated copies must fail).
       - run: python3 scripts/tests/releasing-doc.test.py
+      # WF-005: the harness capability contract (adapters/contract/). The schema validator must
+      # fail on a keyword it does not implement, all 23 capabilities must be stated, and a value
+      # cannot be native/emulated/verified without its reference or evidence (stdlib only).
+      - run: python3 scripts/tests/harness-contract.test.py
       # The drift rule exists in FOUR places — forge-state.py, the Stop hook, the Copilot
       # lefthook and the OpenCode plugin — and three of them were wrong about a lifecycle
       # edit at one time or another. This drives the two adapters' real artifacts (the

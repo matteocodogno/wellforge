@@ -1,0 +1,682 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wellforge.dev/schemas/runtime.schema.json",
+  "title": "WellForge runtime adapter wire shapes",
+  "description": "The records a runtime adapter exchanges with its caller: events, errors, usage, artifacts and the result of an execution. An execution outcome is not an evaluation outcome: the result carries no task verdict.",
+  "x-contract-version": "0.1.0",
+  "$defs": {
+    "state": {
+      "enum": [
+        "pending",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "timed_out",
+        "interrupted"
+      ]
+    },
+    "terminal_state": {
+      "enum": [
+        "succeeded",
+        "failed",
+        "cancelled",
+        "timed_out",
+        "interrupted"
+      ]
+    },
+    "error_code": {
+      "enum": [
+        "unsupported",
+        "invalid_request",
+        "invalid_state",
+        "execution_not_found",
+        "session_not_found",
+        "harness_unavailable",
+        "harness_failed",
+        "timeout",
+        "cancelled",
+        "interrupted",
+        "malformed_event",
+        "malformed_result",
+        "protocol_violation",
+        "permission_denied",
+        "rate_limited",
+        "internal"
+      ]
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "retryable",
+        "capability",
+        "cause"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/error_code"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retryable": {
+          "type": "boolean",
+          "description": "The same call may succeed after a relevant state transition. It never means retry immediately or retry indefinitely, and an adapter never retries on its own."
+        },
+        "capability": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cause": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096,
+          "description": "Raw text from the harness, truncated. Never copied into committed evidence."
+        }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "cost_usd",
+        "cost_source"
+      ],
+      "description": "Cumulative for the session. A field the harness did not report is null, never 0.",
+      "properties": {
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_read_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_write_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cost_source": {
+          "enum": [
+            "reported",
+            "estimated",
+            null
+          ]
+        }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "kind"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "file",
+            "log"
+          ]
+        }
+      }
+    },
+    "end_reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "detail"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "stream_closed",
+            "malformed_terminal",
+            "cancel_requested",
+            "deadline"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "type",
+        "execution_id",
+        "session_id",
+        "at",
+        "source",
+        "data"
+      ],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "type": {
+          "enum": [
+            "session_started",
+            "message",
+            "tool_call",
+            "tool_result",
+            "permission_decision",
+            "usage",
+            "error",
+            "session_ended"
+          ]
+        },
+        "execution_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+        },
+        "source": {
+          "enum": [
+            "harness",
+            "adapter"
+          ],
+          "description": "Who observed or produced the event. Only error and session_ended may be sourced by the adapter; an adapter never fabricates a harness event."
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "adapter"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "error",
+                  "session_ended"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "session_started"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "session_id",
+                  "resumed"
+                ],
+                "properties": {
+                  "session_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "resumed": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "message"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "role",
+                  "text"
+                ],
+                "properties": {
+                  "role": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "tool_call"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "call_id",
+                  "tool",
+                  "input"
+                ],
+                "properties": {
+                  "call_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "tool": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "input": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "tool_result"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "call_id",
+                  "ok"
+                ],
+                "properties": {
+                  "call_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "permission_decision"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "call_id",
+                  "tool",
+                  "decision",
+                  "enforced_by"
+                ],
+                "properties": {
+                  "call_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "tool": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "decision": {
+                    "enum": [
+                      "allow",
+                      "deny",
+                      "ask"
+                    ]
+                  },
+                  "enforced_by": {
+                    "enum": [
+                      "harness",
+                      "wellforge"
+                    ],
+                    "description": "Who made the decision. A denial enforced by WellForge is never reported as the harness's."
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "usage"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "usage"
+                ],
+                "properties": {
+                  "usage": {
+                    "$ref": "#/$defs/usage"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "error"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "error"
+                ],
+                "properties": {
+                  "error": {
+                    "$ref": "#/$defs/error"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "session_ended"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "state",
+                  "exit_status",
+                  "reason"
+                ],
+                "properties": {
+                  "state": {
+                    "$ref": "#/$defs/terminal_state"
+                  },
+                  "exit_status": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "adapter"
+              },
+              "type": {
+                "const": "session_ended"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "$ref": "#/$defs/end_reason"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "session_ended"
+              },
+              "data": {
+                "properties": {
+                  "state": {
+                    "const": "interrupted"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "$ref": "#/$defs/end_reason"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "execution_id",
+        "session_id",
+        "state",
+        "exit_status",
+        "process_succeeded",
+        "cancel_requested",
+        "started_at",
+        "ended_at",
+        "duration_s",
+        "usage",
+        "artifacts",
+        "error"
+      ],
+      "description": "The outcome of one execution as a process. It carries no verdict on the work: whether the task succeeded is decided by independent verification (QE, the gates, the eval).",
+      "properties": {
+        "execution_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/terminal_state"
+        },
+        "exit_status": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "process_succeeded": {
+          "type": "boolean",
+          "description": "True only when the state is succeeded. Says nothing about the work."
+        },
+        "cancel_requested": {
+          "type": "boolean",
+          "description": "True when cancel was requested, even if a natural terminal state won the race."
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "usage": {
+          "description": "Null when the harness reported none.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artifact"
+          }
+        },
+        "error": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "usage": {
+                "type": "object"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "usage": {
+                "$ref": "#/$defs/usage"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "error": {
+                "type": "object"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

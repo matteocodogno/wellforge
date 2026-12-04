@@ -1,0 +1,697 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wellforge.dev/schemas/harness-declaration.schema.json",
+  "title": "WellForge harness capability declaration",
+  "description": "What one harness, reached through one kind of adapter, can and cannot do. Every capability must be stated.",
+  "x-contract-version": "0.1.0",
+  "x-categories": {
+    "headless-execution": "Headless execution and structured output",
+    "lifecycle": "Execution lifecycle, cancellation and timeouts",
+    "session": "Session identity, checkpointing and resume",
+    "streaming-errors": "Streaming events and structured errors",
+    "isolation": "Workspace and execution isolation",
+    "permissions": "Permissions, credentials and approval modes",
+    "usage-cost": "Token usage, cost reporting and budget enforcement",
+    "context-extensions": "Context injection, skills, MCP and artifacts",
+    "results-evidence": "Execution results and evaluation evidence"
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract_version",
+    "harness",
+    "display_name",
+    "kind",
+    "test_double",
+    "harness_version",
+    "implementation",
+    "capabilities"
+  ],
+  "properties": {
+    "contract_version": {
+      "enum": [
+        "0.1.0"
+      ]
+    },
+    "harness": {
+      "$ref": "#/$defs/slug"
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "enum": [
+        "prompt",
+        "runtime"
+      ]
+    },
+    "test_double": {
+      "type": "boolean",
+      "description": "True for an adapter that exists only to test the contract. It is never offered to users."
+    },
+    "harness_version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The host version described, for example 'as documented 2026-10'."
+    },
+    "implementation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "path"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "plugin",
+            "generator",
+            "module"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "structured_output",
+        "cancel",
+        "timeout",
+        "resume",
+        "checkpoint",
+        "events",
+        "errors",
+        "isolation",
+        "tool_permissions",
+        "hooks.block",
+        "hooks.ask",
+        "approval_modes",
+        "credentials",
+        "usage",
+        "budget",
+        "context_injection",
+        "skills",
+        "mcp",
+        "subagents.parallel",
+        "artifacts",
+        "result",
+        "evaluation_evidence"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/capability",
+          "x-category": "headless-execution",
+          "x-exercised-in": "start",
+          "description": "Open a session for an agent or a command, given a prompt, a working directory and a permission profile, and return once the harness has created the session."
+        },
+        "structured_output": {
+          "$ref": "#/$defs/capability",
+          "x-category": "headless-execution",
+          "x-exercised-in": "events",
+          "description": "The harness can emit its output as typed, machine-readable records instead of free text only, so an adapter maps it to events without parsing prose."
+        },
+        "cancel": {
+          "$ref": "#/$defs/capability",
+          "x-category": "lifecycle",
+          "x-exercised-in": "cancel",
+          "description": "Stop a running session. The execution reaches the terminal state `cancelled`, unless the harness's own terminal event was already read (see Lifecycle)."
+        },
+        "timeout": {
+          "$ref": "#/$defs/capability",
+          "x-category": "lifecycle",
+          "x-exercised-in": "start",
+          "description": "Bound the duration of an execution, session creation included. On expiry the execution ends `timed_out`."
+        },
+        "resume": {
+          "$ref": "#/$defs/capability",
+          "x-category": "session",
+          "x-exercised-in": "resume",
+          "description": "Continue a previous session by its id, with its history. The session id stays the same."
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/capability",
+          "x-category": "session",
+          "x-exercised-in": null,
+          "description": "Capture and later restore the state of a session or its workspace at a chosen point, beyond resuming the conversation."
+        },
+        "events": {
+          "$ref": "#/$defs/capability",
+          "x-category": "streaming-errors",
+          "x-exercised-in": "events",
+          "description": "An ordered stream of typed events: session started, message, tool call, tool result, permission decision, usage, error, session ended."
+        },
+        "errors": {
+          "$ref": "#/$defs/capability",
+          "x-category": "streaming-errors",
+          "x-exercised-in": "events",
+          "description": "Failures reported as structured errors: a code from a closed set, a message, whether the call is retryable, and the raw cause where available."
+        },
+        "isolation": {
+          "$ref": "#/$defs/capability",
+          "x-category": "isolation",
+          "x-exercised-in": "start",
+          "description": "Run an agent in its own worktree or sandbox, so that concurrent agents do not edit one tree."
+        },
+        "tool_permissions": {
+          "$ref": "#/$defs/capability",
+          "x-category": "permissions",
+          "x-exercised-in": "start",
+          "description": "Restrict the tools of a single agent (an allow-list or a deny-list per agent). A capability declaration, not an enforcement policy."
+        },
+        "hooks.block": {
+          "$ref": "#/$defs/capability",
+          "x-category": "permissions",
+          "x-exercised-in": null,
+          "description": "A hook can block a tool call before it runs, so that a guard refuses an action instead of only reporting it."
+        },
+        "hooks.ask": {
+          "$ref": "#/$defs/capability",
+          "x-category": "permissions",
+          "x-exercised-in": null,
+          "description": "A hook can pause a tool call and ask the person to confirm it before it runs."
+        },
+        "approval_modes": {
+          "$ref": "#/$defs/capability",
+          "x-category": "permissions",
+          "x-exercised-in": null,
+          "description": "The harness offers modes in which tool use needs, or does not need, human approval (for example plan, ask, auto)."
+        },
+        "credentials": {
+          "$ref": "#/$defs/capability",
+          "x-category": "permissions",
+          "x-exercised-in": null,
+          "description": "How the harness obtains and scopes credentials (login, API key, token), and whether it keeps them out of the agent's reach."
+        },
+        "usage": {
+          "$ref": "#/$defs/capability",
+          "x-category": "usage-cost",
+          "x-exercised-in": "usage",
+          "description": "Report tokens and cost for a session. Cumulative for the session, per the cost ADR 20261203."
+        },
+        "budget": {
+          "$ref": "#/$defs/capability",
+          "x-category": "usage-cost",
+          "x-exercised-in": null,
+          "description": "Enforce a token or cost ceiling that stops a session before it exceeds the ceiling."
+        },
+        "context_injection": {
+          "$ref": "#/$defs/capability",
+          "x-category": "context-extensions",
+          "x-exercised-in": null,
+          "description": "Place project instructions and context (AGENTS.md, CLAUDE.md, rules files) into a session automatically."
+        },
+        "skills": {
+          "$ref": "#/$defs/capability",
+          "x-category": "context-extensions",
+          "x-exercised-in": null,
+          "description": "Load WellForge skills: instruction bundles that are disclosed to the agent on demand."
+        },
+        "mcp": {
+          "$ref": "#/$defs/capability",
+          "x-category": "context-extensions",
+          "x-exercised-in": null,
+          "description": "Connect MCP servers and their tools to a session."
+        },
+        "subagents.parallel": {
+          "$ref": "#/$defs/capability",
+          "x-category": "context-extensions",
+          "x-exercised-in": null,
+          "description": "Run several subagents at the same time within one session."
+        },
+        "artifacts": {
+          "$ref": "#/$defs/capability",
+          "x-category": "context-extensions",
+          "x-exercised-in": "result",
+          "description": "Report the files or logs that a session produced."
+        },
+        "result": {
+          "$ref": "#/$defs/capability",
+          "x-category": "results-evidence",
+          "x-exercised-in": "result",
+          "description": "Report the outcome of an execution: terminal state, exit status, timings, usage, artifacts and error. Process success only, never task success."
+        },
+        "evaluation_evidence": {
+          "$ref": "#/$defs/capability",
+          "x-category": "results-evidence",
+          "x-exercised-in": null,
+          "description": "Provide material an independent verifier can use (the event stream, produced artifacts, test output), kept apart from any verdict."
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "prompt"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "implementation": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "plugin",
+                  "generator"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "runtime"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "implementation": {
+            "properties": {
+              "kind": {
+                "const": "module"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "level": {
+      "enum": [
+        "native",
+        "emulated",
+        "partial",
+        "unsupported",
+        "unknown"
+      ]
+    },
+    "verification": {
+      "enum": [
+        "declared",
+        "verified"
+      ]
+    },
+    "provided_by": {
+      "enum": [
+        "harness",
+        "wellforge",
+        "none"
+      ]
+    },
+    "guarantee": {
+      "enum": [
+        "guards-fail-closed",
+        "usage-cumulative",
+        "sequential-dispatch-fallback",
+        "lifecycle-gates",
+        "ci-gates-backstop",
+        "process-not-task-success"
+      ]
+    },
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "file",
+            "doc"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lines": {
+          "type": "string",
+          "pattern": "^[0-9]+(-[0-9]+)?$"
+        },
+        "quote": {
+          "type": "string",
+          "minLength": 3
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "as_of": {
+          "$ref": "#/$defs/date"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "file"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "path",
+              "lines",
+              "quote"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "doc"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "url",
+              "as_of"
+            ]
+          }
+        }
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "test",
+            "recorded_session",
+            "live_pass"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "date": {
+          "$ref": "#/$defs/date"
+        },
+        "harness_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "test",
+                  "recorded_session"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "live_pass"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "date",
+              "harness_version"
+            ]
+          }
+        }
+      ]
+    },
+    "notice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "in",
+        "text"
+      ],
+      "properties": {
+        "in": {
+          "enum": [
+            "report",
+            "output"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 3
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "in": {
+                "const": "output"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ]
+    },
+    "capability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "verification",
+        "provided_by",
+        "references"
+      ],
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/level"
+        },
+        "verification": {
+          "$ref": "#/$defs/verification"
+        },
+        "provided_by": {
+          "$ref": "#/$defs/provided_by"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "limitation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fallback": {
+          "type": "string",
+          "minLength": 1
+        },
+        "settle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "guarantees": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/guarantee"
+          }
+        },
+        "references": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence"
+          }
+        },
+        "notices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/notice"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "level": {
+                "enum": [
+                  "partial",
+                  "emulated",
+                  "unsupported"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "limitation",
+              "fallback"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "level": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "settle"
+            ],
+            "properties": {
+              "verification": {
+                "const": "declared"
+              },
+              "provided_by": {
+                "const": "none"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "level": {
+                "const": "native"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "provided_by": {
+                "const": "harness"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "level": {
+                "const": "emulated"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "provided_by": {
+                "const": "wellforge"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "level": {
+                "const": "unsupported"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "provided_by": {
+                "const": "none"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "level": {
+                "const": "partial"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "provided_by": {
+                "enum": [
+                  "harness",
+                  "wellforge"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "verification": {
+                "const": "verified"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "evidence"
+            ],
+            "properties": {
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
