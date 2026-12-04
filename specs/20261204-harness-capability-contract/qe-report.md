@@ -1,5 +1,37 @@
 # QE report: Harness capability contract (WF-005)
 
+## QE verdict (re-verification after the security fix round): PASS (full mode, rigor production; targeted suites)        (measured at 7cb3da1)
+
+Scope: commits 293fbea and 52fef36 (M1, M2, L1-L5). The full `scripts/check-all.sh` was not run, by instruction. No test code added: the fix round already added the cases (conformance 37 -> 46, runtime 88 -> 90).
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| harness-contract.test.py | all pass | 49/0 | ok |
+| harness-runtime.test.py | all pass | 90/0 | ok |
+| harness-conformance.test.py | all pass | 46/0 | ok |
+| harness-matrix.test.py | all pass | 18/0 | ok |
+| adapter-agents.test.py | all pass | 14/0 | ok |
+| codex-plugin.test.py | all pass | 25/0 | ok |
+| codex-hooks.test.py | all pass | 104/0 | ok |
+| adapters-drift.test.py | all pass | 18/0 | ok |
+| smoke copilot / opencode / codex | all assertions | 6/6, 6/6, 7/7 | ok |
+| harness-contract.py validate | 0 invalid | 5 valid, 0 invalid | ok |
+| harness-contract.py matrix --check | exit 0 | exit 0 (3 READMEs + HARNESS-CAPABILITIES.md) | ok |
+| check-docs.py | consistent | consistent (23 commands, 27 skills, 2 MCP, 2.78.1 in sync) | ok |
+| No value `verified` | 0 | all 115 `verification` fields in the 5 declarations are `declared` | ok |
+| M1 wording vs hooks | matches code | claude-code `hooks.block` is scoped to "the PreToolUse guards (pre-bash-guard, pre-file-guard)"; in `wellforge-plugin/hooks/scripts` only `pre-bash-guard.sh` and `pre-file-guard.sh` call `wf_degraded` (plus the lib definition, and the Codex adapter's own `run-hook.sh`) | ok |
+| R8 mutation (drop the `enforced_by` check) | a test fails | `_expect(by == {want})` neutered: 2 cases fail (`meta_a_harness_denial_stamped_wellforge_fails_r8`, `meta_a_wellforge_denial_stamped_harness_fails_r8`); file restored, suite back to 46/0, tree clean | ok |
+| groma/, wellforge-codex-plugin/, gates/, scripts/wellforge vs origin/main | empty | empty | ok |
+| /Users/ paths in the diff | none | none in code or docs; the one match is the previous report's own description of this check | ok |
+
+Defects: none. Environment faults: none.
+Blocked: none.
+Security: the re-review already passed; no further owasp-reviewer pass recommended for this round.
+
+---
+
+# Earlier pass
+
 ## QE verdict: PASS (full mode, rigor production; targeted suites)        (measured at 4a352e9)
 
 Scope note: the full `scripts/check-all.sh` was run by the main loop in parallel and is NOT part of
