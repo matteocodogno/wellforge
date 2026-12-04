@@ -179,6 +179,8 @@ py_tests=(wellforge-plugin/scripts/tests/*.test.py gates/scripts/tests/*.test.py
   || { skip "harness-contract.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f scripts/tests/harness-runtime.test.py ] \
   || { skip "harness-runtime.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+[ -f scripts/tests/harness-conformance.test.py ] \
+  || { skip "harness-conformance.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 if [ ${#py_tests[@]} -eq 0 ]; then
   skip "python suites" "none found — did the layout move?"
   FAILED=$((FAILED + 1))

@@ -1,0 +1,71 @@
+"""The result of a conformance run.
+
+Three outcomes, counted separately and never merged: a case that could not be exercised is
+`not_exercised`, which is NOT a pass. `SuiteReport.ok` says "no case failed", which means the
+adapter conforms where it was exercised: it does not say verified, and `format_report` never
+prints a not-exercised case as passed (CONTRACT.md, "Representability, level, verification,
+outcome").
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+# The per-case VERIFICATION OUTCOME: distinct from a declaration's `verification`
+# (declared | verified) and from its `level`.
+Outcome = Literal["pass", "fail", "not_exercised"]
+OUTCOMES = ("pass", "fail", "not_exercised")
+
+
+@dataclass(frozen=True)
+class CaseResult:
+    case: str
+    capability: str | None
+    outcome: Outcome
+    detail: str
+
+    def __post_init__(self) -> None:
+        if self.outcome not in OUTCOMES:
+            raise ValueError(f"outcome must be one of {OUTCOMES}, got {self.outcome!r}")
+
+
+@dataclass(frozen=True)
+class SuiteReport:
+    results: tuple[CaseResult, ...]
+    passed: int
+    failed: int
+    not_exercised: int  # never merged into `passed`
+    ok: bool  # failed == 0: "conforms where exercised", never "verified"
+
+    def __post_init__(self) -> None:
+        counts = {o: sum(1 for r in self.results if r.outcome == o) for o in OUTCOMES}
+        if (self.passed, self.failed, self.not_exercised) != (
+                counts["pass"], counts["fail"], counts["not_exercised"]):
+            raise ValueError("the counts of a SuiteReport must equal its results")
+        if self.ok != (self.failed == 0):
+            raise ValueError("ok is exactly failed == 0")
+
+
+def make_report(results) -> SuiteReport:
+    results = tuple(results)
+    n = {o: sum(1 for r in results if r.outcome == o) for o in OUTCOMES}
+    return SuiteReport(results, n["pass"], n["fail"], n["not_exercised"], n["fail"] == 0)
+
+
+def format_report(report: SuiteReport) -> str:
+    """The three counts on their own, then every failure and every not-exercised case by name."""
+    lines = [f"passed: {report.passed}   failed: {report.failed}   "
+             f"not exercised: {report.not_exercised}"]
+    verdict = ("conforms where exercised (this is not a claim of verification)" if report.ok
+               else "DOES NOT CONFORM")
+    lines.append(verdict)
+    for r in report.results:
+        if r.outcome == "fail":
+            lines.append(f"  FAIL           {r.case}: {r.detail}")
+    for r in report.results:
+        if r.outcome == "not_exercised":
+            lines.append(f"  NOT EXERCISED  {r.case}: {r.detail}")
+    passes = [r.case.split(" ")[0] for r in report.results if r.outcome == "pass"]
+    if passes:
+        lines.append("  passed cases: " + ", ".join(passes))
+    return "\n".join(lines)

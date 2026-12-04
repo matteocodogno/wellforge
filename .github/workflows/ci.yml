@@ -1374,6 +1374,10 @@ jobs:
       # operations tables, the closed error codes and what `retryable` means, a result with no
       # task verdict, and a package that imports nothing outside the standard library.
       - run: python3 scripts/tests/harness-runtime.test.py
+      # WF-005: the runtime conformance suite. It must fail on twelve adapters with one defect each
+      # and on two that lie about a capability, never count a capability it could not exercise as
+      # passed, import no adapter, and run an unrelated second adapter unchanged (stdlib, no network).
+      - run: python3 scripts/tests/harness-conformance.test.py
       # The drift rule exists in FOUR places — forge-state.py, the Stop hook, the Copilot
       # lefthook and the OpenCode plugin — and three of them were wrong about a lifecycle
       # edit at one time or another. This drives the two adapters' real artifacts (the
