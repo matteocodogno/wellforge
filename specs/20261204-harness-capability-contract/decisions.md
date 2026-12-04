@@ -104,3 +104,15 @@ First owasp review: PASS WITH NOTES with 2 medium (treated as defects) — M1 ov
 - reinterpretation: P0 containment rejects generator paths outside the root; three tests moved to relative stub paths rather than relaxing the rule; scratch dir always cleaned up — where: `prompt_suite.py`, tests
 - reinterpretation: codex `approval_modes` native → partial, fallback "The person chooses the policy when starting the session; the CI gates apply under any policy" (agent wording) — where: `codex.prompt.json`
 - default: claude-code `tool_permissions` and `approval_modes` stay native with "Enforcement is the host's; not tested here." — where: `claude-code.prompt.json`
+
+## T10 eval fix round (round 2 of 2) · backend-dev · 2026-12-04
+First eval: PASS 81.8 (report kept in audit-logs/WF-005/eval/), with an overclaim (Copilot `hooks.block` emulated) and a suite that could say ok without exercising declared capabilities; fixed before closing, maintainer-approved.
+- default: Copilot `hooks.block` → `unsupported` (no tool-call hook runtime; fallback commit-time lefthook + CI); README per-hook rows re-marked ✗ — where: `copilot.prompt.json`, `adapters/copilot/README.md`
+- reinterpretation: Codex `usage` → `partial`, provided_by harness, no guarantee (a best-effort trace is not a guarantee) — where: `codex.prompt.json`
+- scope: Copilot and OpenCode `evaluation_evidence` `emulated` → `partial` (CI output is not a trace) — where: declarations
+- assumption: Claude Code `subagents.parallel` → `unknown` (no repo text states the host runs subagents concurrently; settle in WF-005B) — where: `claude-code.prompt.json`
+- default: Claude Code `skills`, `tool_permissions`, `context_injection`, `evaluation_evidence` keep their level on stronger quotes with summaries reworded to what the quotes support — where: `claude-code.prompt.json`
+- scope: `SuiteReport.complete` + `lacking_coverage`, separate from `ok`; R2 also covers structured_output, R10 artifacts; L2 and U/S/N/K cover nothing; a failing case uncovers its capability; `complete` is None for the prompt suite — where: `conformance/report.py`, `runtime_suite.py`; ADR addendum in `docs/adr/20261204-conformance-not-exercised-outcome.md` (main loop)
+- scope: CONTRACT.md, adapters/README.md and the site sentence scoped to what is checked/guaranteed; WF-005B/C in PLAN.md and AGENTS.md require `complete: true` — where: those files
+- default: `contract.inside` public, `_inside` kept as alias; `canonical._frontmatter_name` uses a with-block — where: `contract.py`, `canonical.py`
+- open (from eval, not fixed): the README per-hook rule lets ✓ over `partial` (T8)

@@ -64,6 +64,21 @@ The shape is symmetric. **Reading a pass as a verification** is the consumer's h
 - **A consumer reads `ok` as "verified" anyway.** Mitigation: `format_report` ends an ok verdict with "this is not a claim of verification" and never lists a not-exercised case among the passed ones; `harness-conformance.test.py` pins both (`not_exercised_never_passes`, `representability_implies_nothing`).
 - **An adapter drops a probe to make a case disappear.** Mitigation: a missing probe makes its case `not_exercised` by name, so the removal is visible in the report rather than hidden in the pass count.
 
+## Addendum (2026-12-04): completeness is a third axis
+
+A suite can be `ok` (no failures) while a declared capability was never exercised, because its
+probe was missing. That is honest — nothing unexercised is counted as passed — but it lets a
+real runtime adapter look finished without exercising what it declares. The report therefore
+carries a separate `complete` flag and a `lacking_coverage` list: `complete` is true only when
+every capability declared `native`, `emulated` or `partial` that has an operation in contract
+0.1 has a passing behaviour case and no failing one. Declaration-only cases (U, S, N, K) and a
+cancel after the terminal (L2) cover nothing; a failing behaviour case uncovers its capability.
+`ok` keeps its meaning. WF-005B and WF-005C must reach `complete: true`.
+
+**Rejected:** turning a missing probe into a failure (it would change the approved `ok`
+semantics and conflate "defective" with "untested"); leaving completeness to a human reading
+the not-exercised list (it is mechanical and should not depend on attention).
+
 ---
 
 *This ADR was generated during a WellForge spec-driven session. Review and amend before committing.*
