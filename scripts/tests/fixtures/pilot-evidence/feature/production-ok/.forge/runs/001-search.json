@@ -1,0 +1,13 @@
+{
+  "schema": "wellforge-run/v3",
+  "feature": "001-search",
+  "rigor_recorded": "production",
+  "agents": [
+    {"agent": "backend-dev", "tasks": ["T1"], "outcome": "completed", "commits": ["aaaaaaa"]},
+    {"agent": "owasp-reviewer", "outcome": "REVIEW REQUIRED"},
+    {"agent": "quality-engineer", "outcome": "BLOCKED"},
+    {"agent": "owasp-reviewer", "outcome": "PASS WITH NOTES"},
+    {"agent": "quality-engineer", "outcome": "PASS"},
+    {"agent": "evaluator", "outcome": "PASS", "score": 86}
+  ]
+}

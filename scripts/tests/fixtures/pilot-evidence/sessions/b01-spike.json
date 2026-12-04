@@ -1,0 +1,13 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "num_turns": 18,
+  "duration_ms": 71830,
+  "total_cost_usd": 0.5398394000000001,
+  "session_id": "00000000-0000-4000-8000-000000000003",
+  "modelUsage": {
+    "claude-opus-5-5": {}
+  },
+  "result": "(omitted)"
+}

@@ -1,0 +1,5 @@
+2026-12-03T22:32:01.0000001Z ##[group]Run base="$BASE"
+2026-12-03T22:32:01.0000002Z [36;1m[ -z "$base" ] && { echo "not a PR — skipping"; exit 0; }[0m
+2026-12-03T22:32:01.0000003Z [36;1mecho "nothing under $PROJECT changed — the project's gates are skipped"[0m
+2026-12-03T22:32:01.0000004Z ##[endgroup]
+2026-12-03T22:32:02.0000001Z no merge commits in 3 commit(s)

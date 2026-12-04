@@ -1,0 +1,17 @@
+[
+  {"schema": "wf-pilot-case/v1", "case": "1a", "repo": "example-org/pilots", "pr": 42,
+   "branch": "wf003-neg-coverage-catalog", "head_sha": "abc1234abc1234abc1234abc1234abc1234abcd",
+   "mutation": "delete a test", "run_id": 4712,
+   "url": "https://github.com/example-org/pilots/actions/runs/4712",
+   "job": "backend (JVM) · catalog / quality", "job_conclusion": "failure",
+   "expected_step": "Enforce coverage", "failed_step": "Enforce coverage",
+   "log_line": "::error::line coverage 61.2% is below the WellForge gate (80%)",
+   "required_check": true, "pr_state": "closed", "merged": false, "verdict": "RED", "follow_up": null},
+  {"schema": "wf-pilot-case/v1", "case": "3b", "repo": "example-org/pilots", "pr": 43,
+   "branch": "wf003-neg-lint", "head_sha": "def1234abc1234abc1234abc1234abc1234abcde",
+   "mutation": "x", "run_id": 4713,
+   "url": "https://github.com/example-org/pilots/actions/runs/4713",
+   "job": "j", "job_conclusion": "success", "expected_step": "Lint", "failed_step": null,
+   "log_line": "NO MATCH", "required_check": null, "pr_state": "closed", "merged": false,
+   "verdict": "FINDING: not red", "follow_up": "https://example.org/issues/7"}
+]

@@ -55,6 +55,27 @@ repo's CI (`cli` job in `.github/workflows/ci.yml`), alongside
 Logic regressions are caught; BSD-vs-GNU behaviour differences (`readlink -f`, `sed -i`) are
 not. Run it locally on a Mac before a release — it is the same one command.
 
+## `pilot-evidence.py` — the pilot's evidence collector
+
+Stdlib-only Python that turns the pilot's raw material into the allowlisted JSON in
+[`docs/pilot/data/`](../docs/pilot/data/) and checks the record
+[`docs/pilot/EVIDENCE.md`](../docs/pilot/EVIDENCE.md) against it. Everything that reaches
+GitHub goes through `gh api` with list arguments; the script never sees a token.
+
+| Subcommand | What |
+|---|---|
+| `runs --repo R --sha S [--workflow REGEX] [--noop-markers]` | every workflow run on a SHA, every attempt its own row; a skipped job counts as green only with the "nothing changed" marker; exit 1 when anything is not green |
+| `case --repo R --pr N --case ID --job REGEX --step NAME --log REGEX --mutation TEXT` | a negative gate case: run, job, failing step, the log line that names the defect, whether the check is required; a case that did not go red is a FINDING (needs `--follow-up`) |
+| `sessions FILE... --label L` | headless session cost, time and turns; cost is each chain's final cumulative value, never a sum over `--resume` |
+| `feature --spec-dir D --tier production\|mvp` | whether a pilot feature is `done` with QE, security and eval meeting the tier |
+| `upgrades --repo R --git-dir D --commit C...` | each upgrade commit with the earliest run that followed it |
+| `guard --repo R --run ID` | how a `continue-on-error` job reached `release-guard` |
+| `lint FILE [--data-dir D]` | EVIDENCE.md has sections US-1 to US-5, the comparison and Known limitations, full run URLs, routed FINDING rows, no placeholders or local paths, and no dollar figure the data files do not hold |
+
+Exit codes: 0 determined and as expected, 1 determined and not as expected (the output is
+still complete), 2 could not be determined (a failed `gh`, no runs, a missing field). Tests:
+`python3 scripts/tests/pilot-evidence.test.py` (a fake `gh` first on `PATH`; no network).
+
 ## Org-ops scripts
 
 Fleet-level tooling — run from a checkout of this repo (they read its `vX.Y.Z` tags to know the

@@ -1,0 +1,14 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "num_turns": 11,
+  "duration_ms": 69940,
+  "total_cost_usd": 0.6783014,
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "modelUsage": {
+    "claude-opus-5-5": {},
+    "claude-sonnet-5-5": {}
+  },
+  "result": "(omitted)"
+}

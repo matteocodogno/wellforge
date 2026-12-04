@@ -1,0 +1,2 @@
+2026-12-03T09:00:01.0000001Z Run git diff --name-only
+2026-12-03T09:00:02.0000002Z nothing under services/catalog changed — the project's gates are skipped

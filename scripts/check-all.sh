@@ -163,6 +163,14 @@ printf '\n%spython suites%s\n' "$BOLD" "$RST"
 # out of the glob would have been the same gap as the adapter smoke tests below.
 py_tests=(wellforge-plugin/scripts/tests/*.test.py gates/scripts/tests/*.test.py
           scripts/tests/*.test.py)
+# The glob above picks every suite up; naming the WF-003 evidence collector's suite here makes a
+# deleted or renamed one a failure instead of a quietly smaller sweep (its docs/pilot record
+# is only as good as the script that collected it).
+[ -f scripts/tests/pilot-evidence.test.py ] \
+  || { skip "pilot-evidence.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+# Same for the release-checklist pin (docs/RELEASING.md against the repo, AC-5.4).
+[ -f scripts/tests/releasing-doc.test.py ] \
+  || { skip "releasing-doc.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 if [ ${#py_tests[@]} -eq 0 ]; then
   skip "python suites" "none found — did the layout move?"
   FAILED=$((FAILED + 1))

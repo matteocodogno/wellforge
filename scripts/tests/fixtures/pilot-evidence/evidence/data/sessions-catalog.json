@@ -1,0 +1,14 @@
+{
+  "schema": "wf-pilot-sessions/v1",
+  "label": "catalog-production",
+  "invocations": [
+    {"name": "mvp-1", "chain": "S1", "total_cost_usd_reported": 0.6783, "duration_ms": 69940,
+     "num_turns": 11, "is_error": false, "models": ["claude-opus-5-5"]},
+    {"name": "mvp-4", "chain": "S1", "total_cost_usd_reported": 3.4194, "duration_ms": 99831,
+     "num_turns": 10, "is_error": false, "models": ["claude-opus-5-5"]},
+    {"name": "spike", "chain": "S2", "total_cost_usd_reported": 0.5398, "duration_ms": 71830,
+     "num_turns": 18, "is_error": false, "models": ["claude-opus-5-5"]}
+  ],
+  "totals": {"cost_usd": 3.96, "duration_ms": 241601, "num_turns": 39, "chains": 2,
+             "invocations": 3, "cost_rule": "sum of each chain's final total_cost_usd"}
+}

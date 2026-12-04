@@ -1,0 +1,253 @@
+﻿2026-12-03T10:27:49.1503336Z Current runner version: '2.338.2'
+2026-12-03T10:27:49.1530786Z ##[group]Runner Image Provisioner
+2026-12-03T10:27:49.1531653Z Hosted Compute Agent
+2026-12-03T10:27:49.1532398Z Version: 20261111.635
+2026-12-03T10:27:49.1533048Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-03T10:27:49.1533778Z Build Date: 2026-11-11T01:49:01Z
+2026-12-03T10:27:49.1534510Z Worker ID: {dc7858cb-425e-4f81-b0bc-694911fbd403}
+2026-12-03T10:27:49.1535204Z Region: centralus
+2026-12-03T10:27:49.1535916Z Cloud: Azure
+2026-12-03T10:27:49.1536577Z ##[endgroup]
+2026-12-03T10:27:49.1538089Z ##[group]Operating System
+2026-12-03T10:27:49.1538817Z Ubuntu
+2026-12-03T10:27:49.1539341Z 26.04.1
+2026-12-03T10:27:49.1539866Z LTS
+2026-12-03T10:27:49.1540428Z ##[endgroup]
+2026-12-03T10:27:49.1540966Z ##[group]Runner Image
+2026-12-03T10:27:49.1541953Z Image: ubuntu-26.04
+2026-12-03T10:27:49.1542571Z Version: 20261122.9.1
+2026-12-03T10:27:49.1543905Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261122.9/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-03T10:27:49.1545461Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261122.9
+2026-12-03T10:27:49.1546891Z ##[endgroup]
+2026-12-03T10:27:49.1548075Z ##[group]GITHUB_TOKEN Permissions
+2026-12-03T10:27:49.1550296Z Contents: read
+2026-12-03T10:27:49.1550926Z Metadata: read
+2026-12-03T10:27:49.1551498Z ##[endgroup]
+2026-12-03T10:27:49.1554254Z Secret source: Actions
+2026-12-03T10:27:49.1555324Z Cache mode: write
+2026-12-03T10:27:49.1556772Z Prepare workflow directory
+2026-12-03T10:27:49.1911148Z Prepare all required actions
+2026-12-03T10:27:49.2042020Z Complete job name: release guard (every job green on a release tag)
+2026-12-03T10:27:49.3219152Z ##[group]Run set -euo pipefail
+2026-12-03T10:27:49.3220106Z [36;1mset -euo pipefail[0m
+2026-12-03T10:27:49.3220775Z [36;1m[0m
+2026-12-03T10:27:49.3221568Z [36;1mif [ "$SIMULATED" = "true" ]; then[0m
+2026-12-03T10:27:49.3222575Z [36;1m  echo "::notice::simulated release tag (workflow_dispatch) — proving the guard"[0m
+2026-12-03T10:27:49.3223573Z [36;1melse[0m
+2026-12-03T10:27:49.3224190Z [36;1m  tag="plugin-v2.78.0"[0m
+2026-12-03T10:27:49.3225010Z [36;1m  echo "$tag" | grep -qE '^(v|plugin-v|gates-v|cli-v)[0-9]' || {[0m
+2026-12-03T10:27:49.3226448Z [36;1m    echo "::error::$tag does not match any documented series (docs/VERSIONING.md)"[0m
+2026-12-03T10:27:49.3227487Z [36;1m    exit 1[0m
+2026-12-03T10:27:49.3228084Z [36;1m  }[0m
+2026-12-03T10:27:49.3228648Z [36;1mfi[0m
+2026-12-03T10:27:49.3229211Z [36;1m[0m
+2026-12-03T10:27:49.3229959Z [36;1m# A guard that silently checks nothing is worse than no guard: an empty or[0m
+2026-12-03T10:27:49.3231154Z [36;1m# truncated needs context is a failure, not a clean sweep.[0m
+2026-12-03T10:27:49.3232033Z [36;1mcount=$(printf '%s' "$NEEDS" | jq -r 'length')[0m
+2026-12-03T10:27:49.3232891Z [36;1mif [ "${count:-0}" -lt 18 ]; then[0m
+2026-12-03T10:27:49.3233806Z [36;1m  echo "::error::the needs context held ${count:-0} jobs, expected at least 18 —"[0m
+2026-12-03T10:27:49.3234986Z [36;1m  echo "::error::release-guard cannot confirm a tag it cannot see the jobs for"[0m
+2026-12-03T10:27:49.3236191Z [36;1m  exit 1[0m
+2026-12-03T10:27:49.3236755Z [36;1mfi[0m
+2026-12-03T10:27:49.3237391Z [36;1m[0m
+2026-12-03T10:27:49.3237902Z [36;1mbad=0[0m
+2026-12-03T10:27:49.3238743Z [36;1m# Process substitution, not a pipe: a pipe runs the loop in a subshell and `bad`[0m
+2026-12-03T10:27:49.3239917Z [36;1m# would be discarded, leaving the guard green with failures printed above it.[0m
+2026-12-03T10:27:49.3240830Z [36;1mwhile read -r job result; do[0m
+2026-12-03T10:27:49.3241580Z [36;1m  [ -n "$job" ] || continue[0m
+2026-12-03T10:27:49.3242479Z [36;1m  # An optional job may be SKIPPED — that is what optional means here. It may not[0m
+2026-12-03T10:27:49.3243659Z [36;1m  # FAIL: a job that ran and reported a real failure is a real failure, and[0m
+2026-12-03T10:27:49.3244735Z [36;1m  # "optional" must not become a place where red results go to be ignored.[0m
+2026-12-03T10:27:49.3246023Z [36;1m  case " $OPTIONAL_JOBS " in[0m
+2026-12-03T10:27:49.3246795Z [36;1m    *" $job "*)[0m
+2026-12-03T10:27:49.3247530Z [36;1m      if [ "$result" = "skipped" ] || [ "$result" = "success" ]; then[0m
+2026-12-03T10:27:49.3328914Z [36;1m        printf '  %-22s %-9s (optional)\n' "$job" "$result"[0m
+2026-12-03T10:27:49.3329882Z [36;1m        continue[0m
+2026-12-03T10:27:49.3330392Z [36;1m      fi[0m
+2026-12-03T10:27:49.3331100Z [36;1m      printf '  %-22s %s  <== optional, but it RAN and did not pass\n' "$job" "$result"[0m
+2026-12-03T10:27:49.3332170Z [36;1m      echo "::error::optional job '$job' is '$result' — optional means it may be"[0m
+2026-12-03T10:27:49.3333128Z [36;1m      echo "::error::skipped, not that a failure is acceptable"[0m
+2026-12-03T10:27:49.3333820Z [36;1m      bad=1[0m
+2026-12-03T10:27:49.3334291Z [36;1m      continue[0m
+2026-12-03T10:27:49.3334775Z [36;1m      ;;[0m
+2026-12-03T10:27:49.3335213Z [36;1m  esac[0m
+2026-12-03T10:27:49.3335715Z [36;1m  if [ "$result" = "success" ]; then[0m
+2026-12-03T10:27:49.3336491Z [36;1m    printf '  %-22s %s\n' "$job" "$result"[0m
+2026-12-03T10:27:49.3337075Z [36;1m  else[0m
+2026-12-03T10:27:49.3337639Z [36;1m    printf '  %-22s %s  <== NOT GREEN\n' "$job" "$result"[0m
+2026-12-03T10:27:49.3338519Z [36;1m    echo "::error::job '$job' is '$result' — a release tag requires every job green"[0m
+2026-12-03T10:27:49.3339306Z [36;1m    bad=1[0m
+2026-12-03T10:27:49.3339752Z [36;1m  fi[0m
+2026-12-03T10:27:49.3340419Z [36;1mdone < <(printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key) \(.value.result)"')[0m
+2026-12-03T10:27:49.3341193Z [36;1m[0m
+2026-12-03T10:27:49.3341850Z [36;1m[ "$bad" -eq 0 ] || {[0m
+2026-12-03T10:27:49.3342645Z [36;1m  echo "::error::this ref is NOT safe to tag. docs/VERSIONING.md: delete the remote"[0m
+2026-12-03T10:27:49.3343577Z [36;1m  echo "::error::tag, then the local one, fix, and re-cut it."[0m
+2026-12-03T10:27:49.3344258Z [36;1m  exit 1[0m
+2026-12-03T10:27:49.3344699Z [36;1m}[0m
+2026-12-03T10:27:49.3345372Z [36;1mecho "::notice::all $count jobs green — this ref is safe to tag and install from"[0m
+2026-12-03T10:27:49.3688704Z shell: /usr/bin/bash -e {0}
+2026-12-03T10:27:49.3689572Z env:
+2026-12-03T10:27:49.3699150Z   NEEDS: {
+  "adapter-smoke": {
+    "result": "success",
+    "outputs": {}
+  },
+  "cli": {
+    "result": "success",
+    "outputs": {}
+  },
+  "evals-preflight": {
+    "result": "success",
+    "outputs": {
+      "reason": "ANTHROPIC_API_KEY is not set (optional job, skipping)",
+      "should_run": "false"
+    }
+  },
+  "commits": {
+    "result": "success",
+    "outputs": {}
+  },
+  "formula": {
+    "result": "abandoned",
+    "outputs": {}
+  },
+  "gate-callable": {
+    "result": "success",
+    "outputs": {}
+  },
+  "generated-gates": {
+    "result": "success",
+    "outputs": {}
+  },
+  "hook-fixtures": {
+    "result": "success",
+    "outputs": {}
+  },
+  "linear": {
+    "result": "success",
+    "outputs": {}
+  },
+  "mutation-selftest": {
+    "result": "success",
+    "outputs": {}
+  },
+  "mutation-selftest-jvm": {
+    "result": "success",
+    "outputs": {}
+  },
+  "mutation-selftest-python": {
+    "result": "success",
+    "outputs": {}
+  },
+  "mutation-selftest-go": {
+    "result": "success",
+    "outputs": {}
+  },
+  "subdir-release": {
+    "result": "success",
+    "outputs": {}
+  },
+  "subdir-isolation": {
+    "result": "success",
+    "outputs": {}
+  },
+  "skill-examples": {
+    "result": "success",
+    "outputs": {}
+  },
+  "root-render-unchanged": {
+    "result": "success",
+    "outputs": {}
+  },
+  "subdir-render": {
+    "result": "success",
+    "outputs": {}
+  },
+  "upgrade": {
+    "result": "success",
+    "outputs": {}
+  },
+  "mutation-selftest-rust": {
+    "result": "success",
+    "outputs": {}
+  },
+  "plugin-evals": {
+    "result": "skipped",
+    "outputs": {}
+  },
+  "rendered-gates": {
+    "result": "success",
+    "outputs": {}
+  },
+  "routing": {
+    "result": "success",
+    "outputs": {}
+  },
+  "rubric-sync": {
+    "result": "success",
+    "outputs": {}
+  },
+  "sast-selftest": {
+    "result": "success",
+    "outputs": {}
+  },
+  "scaffold": {
+    "result": "success",
+    "outputs": {}
+  },
+  "services-selftest": {
+    "result": "success",
+    "outputs": {}
+  },
+  "terse-mode-fixtures": {
+    "result": "success",
+    "outputs": {}
+  },
+  "ui-slop-callable": {
+    "result": "success",
+    "outputs": {}
+  },
+  "worktree-isolation": {
+    "result": "success",
+    "outputs": {}
+  }
+}
+2026-12-03T10:27:49.3709107Z   OPTIONAL_JOBS: plugin-evals
+2026-12-03T10:27:49.3709632Z   SIMULATED: false
+2026-12-03T10:27:49.3710077Z ##[endgroup]
+2026-12-03T10:27:49.3990283Z   adapter-smoke          success
+2026-12-03T10:27:49.3990933Z   cli                    success
+2026-12-03T10:27:49.3991481Z   evals-preflight        success
+2026-12-03T10:27:49.3992011Z   commits                success
+2026-12-03T10:27:49.3992586Z   formula                abandoned  <== NOT GREEN
+2026-12-03T10:27:49.4111542Z ##[error]job 'formula' is 'abandoned' — a release tag requires every job green
+2026-12-03T10:27:49.4118800Z   gate-callable          success
+2026-12-03T10:27:49.4119396Z   generated-gates        success
+2026-12-03T10:27:49.4119941Z   hook-fixtures          success
+2026-12-03T10:27:49.4120461Z   linear                 success
+2026-12-03T10:27:49.4120975Z   mutation-selftest      success
+2026-12-03T10:27:49.4121505Z   mutation-selftest-jvm  success
+2026-12-03T10:27:49.4122049Z   mutation-selftest-python success
+2026-12-03T10:27:49.4122625Z   mutation-selftest-go   success
+2026-12-03T10:27:49.4123163Z   subdir-release         success
+2026-12-03T10:27:49.4123686Z   subdir-isolation       success
+2026-12-03T10:27:49.4124204Z   skill-examples         success
+2026-12-03T10:27:49.4125096Z   root-render-unchanged  success
+2026-12-03T10:27:49.4125642Z   subdir-render          success
+2026-12-03T10:27:49.4126411Z   upgrade                success
+2026-12-03T10:27:49.4126931Z   mutation-selftest-rust success
+2026-12-03T10:27:49.4127481Z   plugin-evals           skipped   (optional)
+2026-12-03T10:27:49.4128083Z   rendered-gates         success
+2026-12-03T10:27:49.4128588Z   routing                success
+2026-12-03T10:27:49.4129087Z   rubric-sync            success
+2026-12-03T10:27:49.4129590Z   sast-selftest          success
+2026-12-03T10:27:49.4130097Z   scaffold               success
+2026-12-03T10:27:49.4130604Z   services-selftest      success
+2026-12-03T10:27:49.4131124Z   terse-mode-fixtures    success
+2026-12-03T10:27:49.4131656Z   ui-slop-callable       success
+2026-12-03T10:27:49.4132172Z   worktree-isolation     success
+2026-12-03T10:27:49.4133935Z ##[error]this ref is NOT safe to tag. docs/VERSIONING.md: delete the remote
+2026-12-03T10:27:49.4136510Z ##[error]tag, then the local one, fix, and re-cut it.
+2026-12-03T10:27:49.4147825Z ##[error]Process completed with exit code 1.
+2026-12-03T10:27:49.4303711Z Cleaning up orphan processes

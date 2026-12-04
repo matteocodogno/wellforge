@@ -1,0 +1,5 @@
+2026-12-03T09:00:01.0000001Z [36;1mmise run coverage[0m
+2026-12-03T09:00:02.0000002Z Running 14 tests
+2026-12-03T09:00:03.0000003Z [31;1m::error::line coverage 61.2% is below the WellForge gate (80%)[0m
+2026-12-03T09:00:03.0000004Z ::error::line coverage 59.0% is below the second hit
+2026-12-03T09:00:04.0000005Z ##[error]Process completed with exit code 1.

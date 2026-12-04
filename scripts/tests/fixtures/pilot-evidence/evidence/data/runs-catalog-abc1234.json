@@ -1,0 +1,14 @@
+{
+  "schema": "wf-pilot-runs/v1",
+  "repo": "example-org/pilots",
+  "sha": "abc1234abc1234abc1234abc1234abc1234abcd",
+  "collected_at": "2026-12-03T10:00:00Z",
+  "all_green": true,
+  "runs": [
+    {"workflow": "quality · catalog", "run_id": 4711,
+     "url": "https://github.com/example-org/pilots/actions/runs/4711", "event": "push",
+     "attempt": 1, "conclusion": "success", "duration_s": 812,
+     "jobs": [{"name": "backend (JVM) · catalog / quality", "conclusion": "success",
+               "duration_s": 401, "failed_steps": [], "noop": null}]}
+  ]
+}
