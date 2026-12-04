@@ -52,13 +52,21 @@ def _ok(name):
     print(f"  ok    {name}")
 
 
-def needs(**overrides):
-    """Every job green, then apply overrides (underscores become hyphens)."""
+def needs(formula_completed=True, **overrides):
+    """Every job green, then apply overrides (underscores become hyphens).
+
+    `formula` is a continue-on-error job: `needs` reports `success` for it even when a step
+    failed (run 47167993493), so a genuinely green formula also carries outputs.completed
+    ("true"), written by its last step. `formula_completed=False` models a success WITHOUT
+    it — which is what a failed formula looks like to the guard.
+    """
     n = {j: {"result": "success"} for j in NEEDS_LIST}
     for k, v in overrides.items():
         key = k.replace("_", "-")
         assert key in n, f"{key} is not in release-guard's needs:"
         n[key] = {"result": v}
+    if n["formula"]["result"] == "success":
+        n["formula"]["outputs"] = {"completed": "true"} if formula_completed else {}
     return json.dumps(n)
 
 
@@ -185,6 +193,35 @@ run("formula CANCELLED on a plugin tag fails", needs(formula="cancelled"), want_
     ref_name="plugin-v9.9.9")
 run("formula SUCCESS on a cli-v tag passes", needs(formula="success"), want_fail=False,
     ref_name="cli-v9.9.9")
+# ── formula: `success` is not proof (AC-5.3, run 47167993493) ─────────────────
+# Observed: a formula job whose step FAILED reached the guard as `success`, because
+# continue-on-error makes needs.<job>.result read success. The guard therefore also needs
+# the job's `completed` output, written by its last step (docs/adr/
+# 20261203-guard-reads-formula-completion-output.md). Stricter only: nothing that failed
+# before passes now.
+run("formula success WITHOUT completed on a cli-v tag fails",
+    needs(formula_completed=False), want_fail=True, ref_name="cli-v9.9.9")
+run("formula success WITH completed on a cli-v tag passes", needs(), want_fail=False,
+    ref_name="cli-v9.9.9")
+run("formula success WITHOUT completed on a plugin tag fails",
+    needs(formula_completed=False), want_fail=True, ref_name="plugin-v9.9.9")
+run("formula SKIPPED on a plugin tag passes (no completed needed)", needs(formula="skipped"),
+    want_fail=False, ref_name="plugin-v9.9.9")
+run("formula success WITHOUT completed fails a simulated run too",
+    needs(formula_completed=False), want_fail=True, ref_name="guard-proof", simulated="true")
+# The output must be wired where the guard reads it, or the cases above prove a script
+# nothing feeds: `formula` declares outputs.completed from the step with id `completed`,
+# and that step is the LAST one (a step after it would not be covered).
+_outs = _f.get("outputs", {}) or {}
+if "steps.completed.outputs" in str(_outs.get("completed", "")):
+    _ok("formula declares outputs.completed from steps.completed")
+else:
+    _bad("formula declares outputs.completed from steps.completed", f"outputs: {_outs!r}")
+if _f["steps"][-1].get("id") == "completed" and not _f["steps"][-1].get("if"):
+    _ok("formula's last step is `completed`, with the default if: success()")
+else:
+    _bad("formula's last step is `completed`, with the default if: success()",
+         f"last step: {_f['steps'][-1]!r}")
 run("another job SKIPPED on a plugin tag still fails", needs(cli="skipped"), want_fail=True,
     ref_name="plugin-v9.9.9")
 

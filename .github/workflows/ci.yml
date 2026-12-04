@@ -1359,6 +1359,10 @@ jobs:
       # step script from ci.yml and runs it against synthetic `needs` payloads, so the guard
       # is proven on every push rather than by cutting a tag and hoping.
       - run: uv run --with pyyaml python scripts/tests/release-guard.test.py
+      # WF-003: the pilot evidence collector (fake gh on PATH, fixtures, no network).
+      - run: python3 scripts/tests/pilot-evidence.test.py
+      # WF-003: docs/RELEASING.md pinned against the repo (six mutated copies must fail).
+      - run: python3 scripts/tests/releasing-doc.test.py
       # The drift rule exists in FOUR places — forge-state.py, the Stop hook, the Copilot
       # lefthook and the OpenCode plugin — and three of them were wrong about a lifecycle
       # edit at one time or another. This drives the two adapters' real artifacts (the
@@ -1533,6 +1537,16 @@ jobs:
     timeout-minutes: 30
     runs-on: macos-latest
     continue-on-error: true
+    # WHY AN OUTPUT. `continue-on-error: true` makes `needs.formula.result` read `success`
+    # even when a step FAILED — observed on run 47167993493 (docs/pilot/data/
+    # guard-observation.json: API conclusion `failure`, needs result `success`). So the
+    # result alone cannot tell release-guard whether the formula really passed. The last
+    # step below writes this output only when every earlier step succeeded or was skipped
+    # (its default `if: success()`); a failed step leaves it unset, and release-guard
+    # treats `success` without `completed == true` as FAILED.
+    # (docs/adr/20261203-guard-reads-formula-completion-output.md)
+    outputs:
+      completed: ${{ steps.completed.outputs.ok }}
     steps:
       - uses: actions/checkout@v7
 
@@ -1598,6 +1612,12 @@ jobs:
       - name: brew audit --strict --online
         if: steps.sha.outputs.placeholder != 'true'
         run: brew audit --strict --online matteocodogno/wellforge/wellforge
+
+      # MUST stay the LAST step: it runs only if every step above succeeded or was skipped,
+      # and release-guard reads its output. A step added after it is not covered.
+      - name: Mark the formula job complete (read by release-guard)
+        id: completed
+        run: echo "ok=true" >> "$GITHUB_OUTPUT"
 
   # terse-mode (specs/20260716-terse-mode) fixture regression tests: were previously reproducible
   # only by hand, referenced by no runner/CI. run-all.sh wires t8/t11/t12 into one exit code.
@@ -1815,8 +1835,9 @@ jobs:
           # tag but cli-v*, accepted by its own rule in the script, not here). Any other skipped
           # job means a dependency chain broke — a failure, not a pass. `formula` is
           # NOT optional: it is continue-on-error so a 10x macOS runner cannot hold up an
-          # ordinary push, which is exactly why `needs:` reports it as satisfied when it
-          # failed. Read as data below, its real result is what counts.
+          # ordinary push — and for that reason `needs.formula.result` reads `success` even
+          # when a step FAILED (observed, run 47167993493). The result alone is therefore not
+          # trusted: it must come with the job's `completed` output (see the loop below).
           # Jobs that may be SKIPPED without blocking a release tag. This is NOT a licence
           # to fail: a skipped optional job is accepted, a FAILED one is not — see the loop.
           #
@@ -1833,6 +1854,9 @@ jobs:
           # `formula` has an `if:` (PRs, main, cli-v* tags): on any other tag it is SKIPPED,
           # and that is accepted — but only there. On a cli-v* tag it must have run and
           # succeeded (SKIPPED/CANCELLED/FAILED all fail), and FAILED fails everywhere.
+          # `success` alone is NOT enough: continue-on-error reports a failed job as
+          # `success` in `needs` (run 47167993493), so `success` must come with the job's
+          # `completed` output, written by its last step — on every ref, simulated or not.
           # A simulated run is not a cli-v tag, so it is treated like a non-CLI tag.
           cli_tag=false
 
@@ -1859,8 +1883,15 @@ jobs:
           bad=0
           # Process substitution, not a pipe: a pipe runs the loop in a subshell and `bad`
           # would be discarded, leaving the guard green with failures printed above it.
-          while read -r job result; do
+          while read -r job result completed; do
             [ -n "$job" ] || continue
+            if [ "$job" = "formula" ] && [ "$result" = "success" ] && [ "$completed" != "true" ]; then
+              printf '  %-22s %-9s <== NOT GREEN (success without its completion output)\n' "$job" "$result"
+              echo "::error::job 'formula' reads 'success' but did not report completion — a"
+              echo "::error::continue-on-error job that FAILED reads 'success' in needs"
+              bad=1
+              continue
+            fi
             if [ "$job" = "formula" ] && [ "$result" = "skipped" ] && [ "$cli_tag" = "false" ]; then
               printf '  %-22s %-9s (not run on this tag series)\n' "$job" "$result"
               continue
@@ -1888,7 +1919,7 @@ jobs:
               echo "::error::job '$job' is '$result' — a release tag requires every job green"
               bad=1
             fi
-          done < <(printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key) \(.value.result)"')
+          done < <(printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key) \(.value.result) \(.value.outputs.completed // "-")"')
 
           [ "$bad" -eq 0 ] || {
             echo "::error::this ref is NOT safe to tag. docs/VERSIONING.md: delete the remote"
