@@ -165,7 +165,7 @@
         {
           "kind": "file",
           "path": "adapters/opencode/generate.py",
-          "lines": "96",
+          "lines": "98",
           "quote": "OpenCode can't deny"
         }
       ]
@@ -256,6 +256,13 @@
           "path": "adapters/opencode/README.md",
           "lines": "45",
           "quote": "| trace-subagent (token observability) | — | ✗ no OpenCode subagent-usage event |"
+        }
+      ],
+      "notices": [
+        {
+          "in": "output",
+          "path": ".opencode/plugins/wellforge.js",
+          "text": "OpenCode exposes no subagent-usage event"
         }
       ]
     },

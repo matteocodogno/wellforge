@@ -46,6 +46,8 @@ import textwrap
 import tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runtime"))
+from wellforge_harness import contract as harness_contract  # noqa: E402  — the capability declarations
 import canonical  # noqa: E402  — adapters/canonical.py, the one list of agents and commands
 import deterministic  # noqa: E402  — adapters/deterministic.py, shared with the other adapters
 
@@ -696,6 +698,10 @@ def main():
     args = ap.parse_args()
 
     check_curated(canonical.commands(args.plugin))      # before anything is written
+    try:   # likewise: an invalid declaration is a failure, not a report that quietly says less
+        report = harness_contract.report_for("codex")
+    except harness_contract.DeclarationError as exc:
+        sys.exit(f"adapters/contract/declarations/codex.prompt.json is invalid: {exc}")
 
     cfg = os.path.join(args.plugin, "config")
     routing = yaml.safe_load(open(os.path.join(cfg, "model-routing.yml")))
@@ -719,6 +725,7 @@ def main():
         print(f"✓ Codex plugin package {meta['version']} ({args.provider}) → {args.package}")
         print(f"  {len(cmds)} command skills + {SETUP} · {len(skills)} skills · "
               f"{len(HOOK_SCRIPTS)} hooks · {a} agents (installed per project by ${SETUP})")
+        print("\n".join(report))
         return 0
 
     gen_rubric(args.plugin, args.out)
@@ -740,6 +747,7 @@ def main():
     print(f"  {a} agents · {len(cmds)} command skills · {len(skills)} skills · "
           f"{m} MCP servers · {h} hooks (Claude scripts, unchanged)")
     print("  next, in Codex: trust the project, then review + trust the hooks with /hooks.")
+    print("\n".join(report))
     return 0
 
 

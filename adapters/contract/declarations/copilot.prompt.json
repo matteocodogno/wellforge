@@ -165,7 +165,7 @@
         {
           "kind": "file",
           "path": "adapters/copilot/generate.py",
-          "lines": "219",
+          "lines": "221",
           "quote": "Copilot can't deny"
         }
       ]
@@ -192,6 +192,13 @@
           "path": "adapters/copilot/README.md",
           "lines": "54",
           "quote": "| pre-bash-guard | `lefthook` pre-commit secret-scan"
+        }
+      ],
+      "notices": [
+        {
+          "in": "output",
+          "path": "lefthook.yml",
+          "text": "have no commit-time analog"
         }
       ]
     },
@@ -312,6 +319,13 @@
           "lines": "26",
           "quote": "the FULL skills (SKILL.md + `references/`)"
         }
+      ],
+      "notices": [
+        {
+          "in": "output",
+          "path": ".github/copilot-instructions.md",
+          "text": "open the relevant `SKILL.md` before non-trivial work"
+        }
       ]
     },
     "mcp": {
@@ -348,8 +362,15 @@
         {
           "kind": "file",
           "path": "adapters/copilot/generate.py",
-          "lines": "232",
+          "lines": "234",
           "quote": "Copilot cannot"
+        }
+      ],
+      "notices": [
+        {
+          "in": "output",
+          "path": ".github/copilot-instructions.md",
+          "text": "it cannot spawn parallel subagents"
         }
       ]
     },

@@ -162,6 +162,13 @@
           "lines": "28",
           "quote": "isolates exactly one thing"
         }
+      ],
+      "notices": [
+        {
+          "in": "output",
+          "path": "skills/worktree-isolation/SKILL.md",
+          "text": "a database name, a port number, a compose project, a cache path"
+        }
       ]
     },
     "tool_permissions": {
@@ -382,6 +389,13 @@
           "path": "wellforge-plugin/skills/observability/SKILL.md",
           "lines": "12",
           "quote": "# Observability"
+        }
+      ],
+      "notices": [
+        {
+          "in": "output",
+          "path": "skills/observability/SKILL.md",
+          "text": "written by the command that ran the agents"
         }
       ]
     }

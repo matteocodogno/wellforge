@@ -150,8 +150,20 @@
         {
           "kind": "file",
           "path": "adapters/codex/generate.py",
-          "lines": "139",
+          "lines": "141",
           "quote": "the worktree-isolation **Fallback** applies to every batch"
+        }
+      ],
+      "notices": [
+        {
+          "in": "output",
+          "path": ".agents/skills/wf-implement/SKILL.md",
+          "text": "worktree-isolation **Fallback**"
+        },
+        {
+          "in": "output",
+          "path": ".agents/skills/wf-orchestrate/SKILL.md",
+          "text": "worktree-isolation **Fallback**"
         }
       ]
     },
@@ -175,8 +187,15 @@
         {
           "kind": "file",
           "path": "adapters/codex/generate.py",
-          "lines": "288",
+          "lines": "290",
           "quote": "not representable"
+        }
+      ],
+      "notices": [
+        {
+          "in": "output",
+          "path": ".codex/agents/wf-scout.toml",
+          "text": "Codex cannot restrict tools per agent"
         }
       ]
     },

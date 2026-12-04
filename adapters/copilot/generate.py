@@ -29,6 +29,8 @@ import shutil
 import sys
 import textwrap
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runtime"))
+from wellforge_harness import contract as harness_contract  # noqa: E402  — the capability declarations
 import canonical  # noqa: E402  — adapters/canonical.py, the one list of agents and commands
 import deterministic  # noqa: E402  — adapters/deterministic.py, shared with the other adapter
 import sys
@@ -504,6 +506,11 @@ def main():
     ap.add_argument("--provider", default="anthropic")
     args = ap.parse_args()
 
+    try:   # fail before writing anything when the declaration the report derives from is invalid
+        report = harness_contract.report_for("copilot")
+    except harness_contract.DeclarationError as exc:
+        sys.exit(f"adapters/contract/declarations/copilot.prompt.json is invalid: {exc}")
+
     cfg = os.path.join(args.plugin, "config")
     routing = yaml.safe_load(open(os.path.join(cfg, "model-routing.yml")))
     tiers_all = yaml.safe_load(open(os.path.join(cfg, "model-tiers.yml")))["tools"]["copilot"]
@@ -531,9 +538,7 @@ def main():
     assert_nonempty(os.path.join(args.out, ".github"), "copilot adapter")
     print(f"✓ Copilot adapter ({args.provider}) → {args.out}/.github/")
     print(f"  {p} prompts · {cm} chat modes · {i} instruction files · {m} MCP servers · {g} githook config")
-    print("  NOT ported: token-trace observability (no Copilot event) and parallel subagent")
-    print("  dispatch — covered by the CI quality gates; orchestration degrades to a single")
-    print("  'wear each hat' chat mode. See adapters/copilot/README.md.")
+    print("\n".join(report))
     return 0
 
 

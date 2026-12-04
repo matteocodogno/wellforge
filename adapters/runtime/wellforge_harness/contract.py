@@ -356,3 +356,52 @@ def check_all(root=ROOT):
             problems += check_references(data, root) + check_evidence(data, root)
         out[path] = problems
     return out
+
+
+# ── the generator report (AC-2.3) ─────────────────────────────────────────────────────
+# What a prompt generator prints about its own gaps, DERIVED from the harness's declaration so it
+# cannot drift from it (it replaces hand-written "NOT ported" prose). `unknown` is counted, not
+# described: the declaration says only that nobody has settled it.
+REPORTED_LEVELS = ("emulated", "partial", "unsupported")
+
+_REPORT_LINE = re.compile(r"^ {4}(emulated|partial|unsupported) +(\S+)  ")
+
+
+def prompt_declaration_path(harness, contract_dir=None):
+    return os.path.join(contract_dir or CONTRACT_DIR, "declarations", f"{harness}.prompt.json")
+
+
+def report_lines(declaration, source=None):
+    """The report for one declaration: every emulated, partial or unsupported capability in
+    catalogue order, then the count of unknown ones. `source` is the declaration's path."""
+    where = os.path.relpath(source, ROOT) if source else \
+        f"{declaration.harness}.{declaration.kind}.json"
+    ids = capability_ids()
+    listed = [c for c in ids if declaration.level_of(c) in REPORTED_LEVELS]
+    unknown = [c for c in ids if declaration.level_of(c) == "unknown"]
+    width = max((len(c) for c in listed), default=0)
+    lines = [f"  capabilities (contract {declaration.data['contract_version']} · {where}):"]
+    for cap in listed:
+        entry = declaration.capabilities[cap]
+        lines.append(f"    {entry['level']:<11}  {cap:<{width}}  {entry['limitation']} "
+                     f"— fallback: {entry['fallback']}")
+    if unknown:
+        lines.append(f"    + {len(unknown)} unknown ({', '.join(unknown)}) "
+                     "— see docs/HARNESS-CAPABILITIES.md")
+    return lines
+
+
+def report_for(harness, contract_dir=None):
+    """The report lines for `<harness>.prompt.json`. Raises DeclarationError when it is invalid."""
+    path = prompt_declaration_path(harness, contract_dir)
+    return report_lines(load_declaration(path), path)
+
+
+def parse_report(text):
+    """capability id -> level, for every capability line a report lists."""
+    out = {}
+    for line in text.splitlines():
+        m = _REPORT_LINE.match(line)
+        if m:
+            out[m.group(2)] = m.group(1)
+    return out

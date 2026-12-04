@@ -8,7 +8,10 @@ It also pins the rule that makes the result honest: a capability no operation ca
 `not_exercised`, which is never counted, printed or read as a pass; and that the suite is reusable
 unchanged (it imports no adapter, and a second, unrelated adapter runs through it).
 
-Run: python3 scripts/tests/harness-conformance.test.py [case ...]      (stdlib only, no network)
+The prompt half (P0-P4) runs the real generators against their capability declarations and the
+derived report they print; it needs pyyaml, as the generators do.
+
+Run: uv run --with pyyaml python scripts/tests/harness-conformance.test.py [case ...]   (no network)
 """
 import ast
 import copy
@@ -727,6 +730,256 @@ def the_fixture_is_the_only_adapter_specific_code():
         assert private not in text, f"the suite names a detail of the fake: {private}"
     fx = fixture(only_probes=["basic"])
     assert set(fx.probes) == {"basic"} and fx.declaration.kind == "runtime"
+
+
+# ── the prompt suite and the derived generator report (AC-2.3, AC-4.3) ────────────────────
+# These run the real generators (they need pyyaml, which every generator needs) and never touch
+# the network. A negative case works on a temp copy of a declaration, never on the tree.
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import tempfile  # noqa: E402
+
+from wellforge_harness.conformance import run_prompt_suite  # noqa: E402
+
+DECLS = ROOT / "adapters" / "contract" / "declarations"
+PROMPTS = ["claude-code", "codex", "copilot", "opencode"]
+GENERATORS = {h: ROOT / "adapters" / h / "generate.py" for h in ("codex", "copilot", "opencode")}
+
+
+def _load_smoke():
+    spec = importlib.util.spec_from_file_location("smoke_for_prompt_suite", ROOT / "adapters" / "smoke-test.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_SMOKE = []
+_RUNS = {}
+
+
+def declared_absent(harness):
+    if not _SMOKE:
+        _SMOKE.append(_load_smoke())
+    return _SMOKE[0].declared_absent(harness)
+
+
+def prompt_run(harness):
+    """The suite on the committed declaration, once per harness (a run launches the generator)."""
+    if harness not in _RUNS:
+        _RUNS[harness] = run_prompt_suite(str(DECLS / f"{harness}.prompt.json"), str(ROOT),
+                                          declared_absent=declared_absent)
+    return _RUNS[harness]
+
+
+def temp_declaration(harness, edit):
+    """A temp copy of a declaration, edited by `edit(data)`; returns its path (named as the
+    file-name rule wants, so it still validates)."""
+    data = json.loads((DECLS / f"{harness}.prompt.json").read_text(encoding="utf-8"))
+    edit(data)
+    d = tempfile.mkdtemp(prefix="wf-prompt-decl-")
+    path = os.path.join(d, f"{harness}.prompt.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    return path
+
+
+def stub_generator(body):
+    d = tempfile.mkdtemp(prefix="wf-prompt-stub-")
+    path = os.path.join(d, "generate.py")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("import argparse, os, sys\n"
+                 "ap = argparse.ArgumentParser(); ap.add_argument('--out'); a = ap.parse_args()\n"
+                 "os.makedirs(a.out, exist_ok=True)\n" + body)
+    return path
+
+
+@case
+def report_is_derived_from_the_declaration():
+    """Every emulated, partial and unsupported capability, in catalogue order, at its declared
+    level; unknown ones are counted; nothing else is listed."""
+    order = C.capability_ids()
+    for h in PROMPTS:
+        path = DECLS / f"{h}.prompt.json"
+        decl = C.load_declaration(str(path))
+        lines = C.report_for(h)
+        want = [c for c in order if decl.level_of(c) in ("emulated", "partial", "unsupported")]
+        got = C.parse_report("\n".join(lines))
+        assert list(got) == want, (h, list(got), want)
+        assert all(got[c] == decl.level_of(c) for c in want), h
+        assert lines[0].startswith(f"  capabilities (contract {decl.data['contract_version']} · "
+                                   f"adapters/contract/declarations/{h}.prompt.json):"), lines[0]
+        unknown = [c for c in order if decl.level_of(c) == "unknown"]
+        tail = [ln for ln in lines if ln.lstrip().startswith("+ ")]
+        if unknown:
+            assert len(tail) == 1 and f"+ {len(unknown)} unknown" in tail[0], tail
+            assert all(c in tail[0] for c in unknown)
+        else:
+            assert not tail
+        for c in want:
+            line = next(ln for ln in lines if f" {c} " in ln)
+            e = decl.capabilities[c]
+            assert e["limitation"] in line and e["fallback"] in line, c
+        assert C.report_for(h) == lines, "the report is not deterministic"
+
+
+@case
+def report_follows_an_edited_declaration():
+    """The summary is computed, not typed: edit the declaration and the report changes."""
+    data = json.loads((DECLS / "copilot.prompt.json").read_text(encoding="utf-8"))
+    before = C.parse_report("\n".join(C.report_lines(C.from_data(data))))
+    assert before["usage"] == "unsupported"
+    data["capabilities"]["usage"].update(level="partial", provided_by="wellforge")
+    after = C.parse_report("\n".join(C.report_lines(C.from_data(data))))
+    assert after["usage"] == "partial" and {**before, "usage": "partial"} == after
+
+
+@case
+def generators_print_the_derived_report_not_prose():
+    for h, path in GENERATORS.items():
+        src = path.read_text(encoding="utf-8")
+        assert "NOT ported" not in src, f"{h}/generate.py still prints a hand-written gap summary"
+        assert f'report_for("{h}")' in src, f"{h}/generate.py does not print the derived report"
+
+
+@case
+def prompt_suite_passes_on_the_four_declarations():
+    for h in PROMPTS:
+        rep = prompt_run(h)
+        assert rep.ok, f"{h}:\n{format_report(rep)}"
+        assert outcome(rep, "P0") == "pass", h
+        assert outcome(rep, "P1") == "pass", h
+    for h in GENERATORS:
+        rep = prompt_run(h)
+        assert outcome(rep, "P2") == "pass", h
+        assert outcome(rep, "P4") == "pass", h
+        assert rep.not_exercised == 0, (h, format_report(rep))
+    assert prompt_run("codex").passed > 8 and prompt_run("copilot").passed > 8
+
+
+@case
+def every_gap_has_a_matching_notice_in_the_report_or_the_output():
+    """AC-2.3: a partial, emulated or unsupported capability is stated by the generator (its
+    report line is checked per capability) and the declared output notices exist in the files."""
+    for h in GENERATORS:
+        decl = C.load_declaration(str(DECLS / f"{h}.prompt.json"))
+        rep = prompt_run(h)
+        gaps = [c for c in C.capability_ids() if decl.level_of(c) in ("emulated", "partial", "unsupported")]
+        assert gaps, h
+        for cap in gaps:
+            r = [x for x in rep.results if x.case.startswith(f"P2:{cap} ")]
+            assert len(r) == 1 and r[0].outcome == "pass", (h, cap, r)
+        notices = [(c, i) for c in C.capability_ids()
+                   for i, _ in enumerate(decl.capabilities[c].get("notices", []))]
+        assert notices, f"{h} declares no output notice"
+        for cap, i in notices:
+            assert outcome(rep, f"P3:{cap}[{i}]") == "pass", (h, cap, i)
+    for h in ("codex", "copilot", "opencode"):
+        assert any(r.case.startswith("P3:") and r.outcome == "pass" for r in prompt_run(h).results), h
+
+
+@case
+def claude_code_has_no_report_and_that_is_not_a_pass():
+    rep = prompt_run("claude-code")
+    assert outcome(rep, "P2") == "not_exercised", format_report(rep)
+    assert outcome(rep, "P4") is None or outcome(rep, "P4") == "not_exercised"
+    assert rep.not_exercised >= 2 and rep.passed + rep.not_exercised + rep.failed == len(rep.results)
+    text = format_report(rep)
+    assert "NOT EXERCISED  P2" in text and "P2" not in text.split("passed cases:")[-1]
+
+
+@case
+def prompt_suite_catches_missing_notice():
+    """A declaration that promises a sentence in a generated file the generator does not write."""
+    def edit(data):
+        data["capabilities"]["usage"]["notices"] = [
+            {"in": "output", "path": ".opencode/agents/wf-architect.md",
+             "text": "this sentence is in no generated file"}]
+    rep = run_prompt_suite(temp_declaration("opencode", edit), str(ROOT), declared_absent=declared_absent)
+    assert not rep.ok and failed_ids(rep) == ["P3:usage[0]"], format_report(rep)
+
+    def missing_file(data):
+        data["capabilities"]["usage"]["notices"] = [
+            {"in": "output", "path": ".opencode/agents/wf-nobody.md", "text": "anything at all"}]
+    rep = run_prompt_suite(temp_declaration("opencode", missing_file), str(ROOT), declared_absent=declared_absent)
+    assert failed_ids(rep) == ["P3:usage[0]"], format_report(rep)
+
+    def report_notice(data):
+        data["capabilities"]["usage"]["notices"] = [{"in": "report", "text": "a line the report never prints"}]
+    rep = run_prompt_suite(temp_declaration("opencode", report_notice), str(ROOT), declared_absent=declared_absent)
+    assert failed_ids(rep) == ["P3:usage[0]"], format_report(rep)
+
+    def escapes(data):
+        data["capabilities"]["usage"]["notices"] = [{"in": "output", "path": "../../etc/hosts", "text": "localhost"}]
+    rep = run_prompt_suite(temp_declaration("opencode", escapes), str(ROOT), declared_absent=declared_absent)
+    assert failed_ids(rep) == ["P3:usage[0]"], format_report(rep)
+
+
+@case
+def prompt_suite_catches_missing_summary():
+    """A generator that prints no capability report fails P2, for the header and for every gap."""
+    stub = stub_generator("print('done')\n")
+
+    def edit(data):
+        data["implementation"]["path"] = stub
+    rep = run_prompt_suite(temp_declaration("copilot", edit), str(ROOT), declared_absent=declared_absent)
+    assert not rep.ok
+    decl = C.load_declaration(str(DECLS / "copilot.prompt.json"))
+    gaps = [c for c in C.capability_ids() if decl.level_of(c) in ("emulated", "partial", "unsupported")]
+    assert failed_ids(rep)[0] == "P2" and set(failed_ids(rep)) >= {"P2"} | {f"P2:{c}" for c in gaps}, \
+        format_report(rep)
+
+
+@case
+def prompt_suite_fails_a_report_that_claims_a_different_level():
+    """The generator prints what the committed declaration says; a copy that says more fails."""
+    def edit(data):
+        data["capabilities"]["hooks.block"].update(level="partial", provided_by="wellforge")
+    rep = run_prompt_suite(temp_declaration("copilot", edit), str(ROOT), declared_absent=declared_absent)
+    assert failed_ids(rep) == ["P2:hooks.block"], format_report(rep)
+
+    stub = stub_generator(
+        "print('  capabilities (contract 0.1.0 · copilot.prompt.json):')\n"
+        "print('    unsupported  hooks.block  nothing')\n")
+
+    def stubbed(data):
+        data["implementation"]["path"] = stub
+    rep = run_prompt_suite(temp_declaration("copilot", stubbed), str(ROOT), declared_absent=declared_absent)
+    assert "P2:hooks.block" in failed_ids(rep), "a report with the wrong level for a capability must fail"
+
+
+@case
+def prompt_suite_fails_when_the_generator_fails():
+    stub = stub_generator("sys.stderr.write('boom'); sys.exit(3)\n")
+
+    def edit(data):
+        data["implementation"]["path"] = stub
+    rep = run_prompt_suite(temp_declaration("copilot", edit), str(ROOT), declared_absent=declared_absent)
+    assert not rep.ok and outcome(rep, "P1") == "fail" and "boom" in by_id(rep, "P1").detail
+    assert outcome(rep, "P2") == "not_exercised", "no report to check is not a pass"
+
+
+@case
+def prompt_suite_p0_rejects_an_invalid_or_missing_implementation():
+    rep = run_prompt_suite(temp_declaration("codex", lambda d: d.update(kind="runtime")), str(ROOT))
+    assert not rep.ok and outcome(rep, "P0") == "fail"
+    rep = run_prompt_suite(temp_declaration("codex", lambda d: d["implementation"].update(path="adapters/codex/nope.py")),
+                           str(ROOT))
+    assert not rep.ok and outcome(rep, "P0") == "fail" and "nope.py" in by_id(rep, "P0").detail
+
+
+@case
+def p4_forbids_native_skills_when_the_readme_declares_skills_absent():
+    path = str(DECLS / "codex.prompt.json")
+    assert C.load_declaration(path).level_of("skills") == "native"
+    rep = run_prompt_suite(path, str(ROOT), declared_absent=lambda h: {"skills": {"systematic-debugging"}})
+    assert failed_ids(rep) == ["P4"], format_report(rep)
+    rep = run_prompt_suite(path, str(ROOT), declared_absent=lambda h: {"skills": set()})
+    assert outcome(rep, "P4") == "pass"
+    rep = run_prompt_suite(path, str(ROOT))
+    assert outcome(rep, "P4") == "not_exercised" and rep.ok, "no reader supplied is not a pass"
+    rep = run_prompt_suite(path, str(ROOT), declared_absent=lambda h: None)
+    assert outcome(rep, "P4") == "not_exercised"
 
 
 if __name__ == "__main__":

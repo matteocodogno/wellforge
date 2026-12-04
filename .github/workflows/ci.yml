@@ -1376,8 +1376,11 @@ jobs:
       - run: python3 scripts/tests/harness-runtime.test.py
       # WF-005: the runtime conformance suite. It must fail on twelve adapters with one defect each
       # and on two that lie about a capability, never count a capability it could not exercise as
-      # passed, import no adapter, and run an unrelated second adapter unchanged (stdlib, no network).
-      - run: python3 scripts/tests/harness-conformance.test.py
+      # passed, import no adapter, and run an unrelated second adapter unchanged (no network). Its
+      # prompt half runs the three generators against their declarations (hence pyyaml): the report
+      # a generator prints must list every gap at the declared level, and every declared notice
+      # must be in the generated files.
+      - run: uv run --with pyyaml python scripts/tests/harness-conformance.test.py
       # WF-005: one list of agents. A probe agent added to a temp copy of the plugin must reach every
       # adapter and both Codex guides; the curated Codex command list is checked against
       # commands/*.md before anything is written; no SMOKE-TEST.md keeps a hand-typed agent count.
