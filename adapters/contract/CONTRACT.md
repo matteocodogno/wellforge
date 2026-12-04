@@ -33,6 +33,7 @@ future components that attach to this contract (see Boundaries below).
 | `runtime.schema.json` | Wire shapes: event, error, usage, artifact, end reason, result. |
 | `versions.json` | The version ledger: each version and the capability ids it defines. |
 | `declarations/<harness>.<kind>.json` | One declaration per harness and kind. |
+| `../../docs/HARNESS-CAPABILITIES.md` | The capability matrix, generated from the declarations by `scripts/harness-contract.py sync` and checked for drift (`matrix --check`). The capability block in each adapter README is generated the same way. |
 
 ## Two kinds of adapter
 
@@ -107,6 +108,16 @@ Four things are kept apart:
 
 Nothing is inferred from representability. There are no default levels: every capability must
 be stated in every declaration, so a silent cell is a schema failure.
+
+## What the prompt checks do not cover
+
+A prompt adapter's conformance (the `P` cases) checks that the generator prints a report at
+exactly the declared levels, that every declared notice is in the generated output, and that no
+generated tree claims more than the declaration. **Free prose in a translated command or skill is
+not checked**: a sentence in a command body that promises behaviour the host lacks passes these
+cases. So "claims no more than the declaration" is only partly enforced for prose, and the
+declaration, the report and the matrix are the record to trust over a sentence in a generated
+file. This is a known residual, not a decision that prose is acceptable.
 
 ## Capability categories
 

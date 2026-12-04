@@ -184,13 +184,13 @@
         {
           "kind": "file",
           "path": "adapters/opencode/README.md",
-          "lines": "39",
+          "lines": "75",
           "quote": "| pre-bash-guard | `tool.execute.before` (throw = deny)"
         },
         {
           "kind": "file",
           "path": "adapters/opencode/README.md",
-          "lines": "42",
+          "lines": "78",
           "quote": "OpenCode has no post-edit event that can refuse"
         }
       ]
@@ -254,7 +254,7 @@
         {
           "kind": "file",
           "path": "adapters/opencode/README.md",
-          "lines": "45",
+          "lines": "81",
           "quote": "| trace-subagent (token observability) | — | ✗ no OpenCode subagent-usage event |"
         }
       ],
@@ -334,7 +334,7 @@
         {
           "kind": "file",
           "path": "adapters/opencode/README.md",
-          "lines": "50",
+          "lines": "86",
           "quote": "parallel-dispatch fidelity"
         }
       ]
@@ -383,7 +383,7 @@
         {
           "kind": "file",
           "path": "adapters/opencode/README.md",
-          "lines": "49",
+          "lines": "85",
           "quote": "covered by **CI gates**"
         }
       ]

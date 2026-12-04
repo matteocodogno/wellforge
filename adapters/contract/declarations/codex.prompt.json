@@ -144,7 +144,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "126",
+          "lines": "162",
           "quote": "does not have is per-agent worktree isolation"
         },
         {
@@ -181,7 +181,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "131",
+          "lines": "167",
           "quote": "**Tool allowlists** are not representable"
         },
         {
@@ -214,13 +214,13 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "102",
+          "lines": "138",
           "quote": "the runner extracts every path a patch adds, updates, moves or deletes"
         },
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "101",
+          "lines": "137",
           "quote": "| pre-bash-guard | `PreToolUse` `Bash`"
         }
       ]
@@ -239,7 +239,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "118",
+          "lines": "154",
           "quote": "Codex has no verified \"ask\" contract"
         }
       ]
@@ -253,7 +253,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "131-132",
+          "lines": "167-168",
           "quote": "inherits the session's sandbox and approval policy"
         }
       ]
@@ -287,7 +287,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "109",
+          "lines": "145",
           "quote": "expect empty token fields until that is verified"
         }
       ]
@@ -322,7 +322,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "107",
+          "lines": "143",
           "quote": "plain stdout becomes developer context, as on Claude Code"
         }
       ]
@@ -364,7 +364,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "125",
+          "lines": "161",
           "quote": "Codex spawns custom agents in parallel and waits for all of them"
         }
       ]
@@ -413,7 +413,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "109",
+          "lines": "145",
           "quote": "the event, agent type and id are recorded"
         }
       ]

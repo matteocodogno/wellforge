@@ -1385,6 +1385,13 @@ jobs:
       # adapter and both Codex guides; the curated Codex command list is checked against
       # commands/*.md before anything is written; no SMOKE-TEST.md keeps a hand-typed agent count.
       - run: uv run --with pyyaml python scripts/tests/adapter-agents.test.py
+      # WF-005: the capability matrix and the capability block in each adapter README are RENDERED
+      # from the declarations. The committed files must equal the render (a hand edit, or a
+      # declaration changed without `python3 scripts/harness-contract.py sync`, fails), the render must
+      # be deterministic, a README per-hook row must not contradict its declaration, every link must
+      # resolve and the test double must not be offered anywhere a user reads.
+      - run: python3 scripts/harness-contract.py matrix --check
+      - run: uv run --with pyyaml python scripts/tests/harness-matrix.test.py
       # The drift rule exists in FOUR places — forge-state.py, the Stop hook, the Copilot
       # lefthook and the OpenCode plugin — and three of them were wrong about a lifecycle
       # edit at one time or another. This drives the two adapters' real artifacts (the

@@ -184,13 +184,13 @@
         {
           "kind": "file",
           "path": "adapters/copilot/README.md",
-          "lines": "48",
+          "lines": "82",
           "quote": "**1. No hook runtime.**"
         },
         {
           "kind": "file",
           "path": "adapters/copilot/README.md",
-          "lines": "54",
+          "lines": "90",
           "quote": "| pre-bash-guard | `lefthook` pre-commit secret-scan"
         }
       ],
@@ -216,7 +216,7 @@
         {
           "kind": "file",
           "path": "adapters/copilot/README.md",
-          "lines": "48",
+          "lines": "82",
           "quote": "Copilot has no PreToolUse/PostToolUse/Stop equivalent"
         }
       ]
@@ -265,7 +265,7 @@
         {
           "kind": "file",
           "path": "adapters/copilot/README.md",
-          "lines": "61",
+          "lines": "97",
           "quote": "| trace-subagent (token observability) | — | ✗ no Copilot event"
         }
       ]
@@ -356,7 +356,7 @@
         {
           "kind": "file",
           "path": "adapters/copilot/README.md",
-          "lines": "64",
+          "lines": "100",
           "quote": "Copilot runs ONE chat mode at a time"
         },
         {
@@ -418,7 +418,7 @@
         {
           "kind": "file",
           "path": "adapters/copilot/README.md",
-          "lines": "61",
+          "lines": "97",
           "quote": "covered by **CI gates**"
         }
       ]

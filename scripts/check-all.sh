@@ -185,6 +185,10 @@ py_tests=(wellforge-plugin/scripts/tests/*.test.py gates/scripts/tests/*.test.py
   || { skip "prompt_suite.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f scripts/tests/adapter-agents.test.py ] \
   || { skip "adapter-agents.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+[ -f scripts/tests/harness-matrix.test.py ] \
+  || { skip "harness-matrix.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+[ -f docs/HARNESS-CAPABILITIES.md ] \
+  || { skip "HARNESS-CAPABILITIES.md" "missing — run scripts/harness-contract.py sync"; FAILED=$((FAILED + 1)); }
 [ -f adapters/canonical.py ] \
   || { skip "adapters/canonical.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 if [ ${#py_tests[@]} -eq 0 ]; then
@@ -225,6 +229,8 @@ fi
 # The capability declarations (WF-005): schema, file name, and every reference resolving to a quote.
 if [ -f scripts/harness-contract.py ]; then
   run "harness declarations" python3 scripts/harness-contract.py validate
+  # The matrix and the README capability blocks are rendered from them; drift fails here, as in CI.
+  run "harness capability matrix" python3 scripts/harness-contract.py matrix --check
 fi
 
 # ── 3c. the eval-rubric mirror ──────────────────────────────────────────────────────
