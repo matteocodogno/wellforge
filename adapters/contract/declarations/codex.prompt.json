@@ -204,7 +204,7 @@
       "verification": "declared",
       "provided_by": "harness",
       "summary": "PreToolUse and PostToolUse hooks run the plugin's own guard scripts unchanged and block with exit 2.",
-      "limitation": "pre-file-guard covers only the write half (apply_patch): Codex reads through the shell, so a read through an MCP tool is not covered. Hooks run only once the person has trusted them with /hooks.",
+      "limitation": "pre-file-guard covers only the write half (apply_patch): Codex reads through the shell, so a read through an MCP tool is not covered. Hooks run only once the person has trusted them with /hooks. The operator can turn a degraded deny or ask back into a pass with WELLFORGE_ALLOW_DEGRADED=1 (SECURITY.md). Only pre-bash-guard and pre-file-guard use the degraded-mode contract: the post-spec-guard, post-test-silencer-guard and subagent-decisions-guard hooks (PostToolUse, Stop, SubagentStop) do not. The guard rules are approximations of the command text, not proof that a call is safe.",
       "fallback": "pre-bash-guard's command-text check covers a shell read; the CI gates are the durable half.",
       "guarantees": [
         "guards-fail-closed",
@@ -230,7 +230,7 @@
       "verification": "declared",
       "provided_by": "none",
       "summary": "Codex has no verified ask contract, so the guards deny in both interactive and unattended mode.",
-      "limitation": "A call the guard cannot check is denied, never put to the person.",
+      "limitation": "A call the guard cannot check is denied, never put to the person, unless the operator sets WELLFORGE_ALLOW_DEGRADED=1. This holds for the PreToolUse guards (pre-bash-guard, pre-file-guard) only, and their rules are approximations of the command text.",
       "fallback": "Deny, with WELLFORGE_ALLOW_DEGRADED=1 as the operator's explicit, loud override.",
       "guarantees": [
         "guards-fail-closed"
@@ -245,10 +245,12 @@
       ]
     },
     "approval_modes": {
-      "level": "native",
+      "level": "partial",
       "verification": "declared",
       "provided_by": "harness",
       "summary": "A Codex session has an approval policy that a custom agent inherits.",
+      "limitation": "The custom agent inherits the session's approval policy; an agent cannot select it.",
+      "fallback": "The person chooses the policy when starting the session; the CI gates apply under any policy.",
       "references": [
         {
           "kind": "file",

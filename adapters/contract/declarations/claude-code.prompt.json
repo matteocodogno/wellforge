@@ -176,6 +176,7 @@
       "verification": "declared",
       "provided_by": "harness",
       "summary": "An agent's frontmatter `tools:` list restricts the tools of that agent.",
+      "limitation": "Enforcement is the host's; not tested here.",
       "references": [
         {
           "kind": "file",
@@ -189,7 +190,8 @@
       "level": "native",
       "verification": "declared",
       "provided_by": "harness",
-      "summary": "PreToolUse hooks run the guard scripts and block a call; a guard that cannot check a call asks or denies, never passes it.",
+      "summary": "PreToolUse hooks run the guard scripts and block a call; the PreToolUse guards (pre-bash-guard, pre-file-guard) ask, or deny when unattended, when they cannot read their payload.",
+      "limitation": "The operator can turn a degraded deny or ask back into a pass with WELLFORGE_ALLOW_DEGRADED=1 (SECURITY.md). Only pre-bash-guard and pre-file-guard use the degraded-mode contract: the post-spec-guard, post-test-silencer-guard and subagent-decisions-guard hooks (PostToolUse, Stop, SubagentStop) do not. The guard rules are approximations of the command text, not proof that a call is safe.",
       "guarantees": [
         "guards-fail-closed"
       ],
@@ -205,6 +207,18 @@
           "path": "docs/adr/20261202-guard-degraded-mode.md",
           "lines": "1",
           "quote": "Guards Ask or Deny When They Cannot Read Their Input"
+        },
+        {
+          "kind": "file",
+          "path": "SECURITY.md",
+          "lines": "107",
+          "quote": "The override is unsafe."
+        },
+        {
+          "kind": "file",
+          "path": "SECURITY.md",
+          "lines": "52",
+          "quote": "an approximation"
         }
       ]
     },
@@ -227,6 +241,7 @@
       "verification": "declared",
       "provided_by": "harness",
       "summary": "`--permission-mode` selects how tool use is approved; the pilots ran with `acceptEdits`.",
+      "limitation": "Enforcement is the host's; not tested here.",
       "references": [
         {
           "kind": "file",

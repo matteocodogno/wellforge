@@ -310,9 +310,12 @@ property. The ids are a closed set in the schema.
 
 ### `guards-fail-closed`
 
-A guard hook that cannot read its input (a missing parser, a missing module) asks the person, or
-denies when unattended, instead of letting the call through. Source:
-`docs/adr/20261202-guard-degraded-mode.md`.
+The PreToolUse guards (`pre-bash-guard`, `pre-file-guard`) ask the person, or deny when
+unattended, instead of letting the call through when they cannot read their input (a missing
+parser, a missing module). Scope: the operator can turn that deny or ask back into a pass with
+`WELLFORGE_ALLOW_DEGRADED=1` (`SECURITY.md`); the post-tool, `Stop` and `SubagentStop` guards do
+not use the degraded-mode contract; and the guard rules are command-text approximations, not a
+proof that a call is safe. Source: `docs/adr/20261202-guard-degraded-mode.md`.
 
 ### `usage-cumulative`
 
@@ -473,6 +476,11 @@ execution (pending to running), of the harness (installed, authenticated) or of 
 window, a new launch). It never means "retry immediately" or "retry indefinitely". **No adapter
 retries on its own**: a retryable error ends the call or the stream, and the caller decides
 whether and when to retry.
+
+**A reader limits the size of what it reads.** An adapter that reads harness output line by line
+refuses a line longer than 1,048,576 characters before it parses it, and treats a line that nests
+too deeply to parse as unreadable. Both are a `malformed_event` (or `malformed_result` for the
+final line), never a crash and never silently dropped. The fake enforces exactly this limit.
 
 | Code | Retryable | Meaning |
 |---|---|---|
