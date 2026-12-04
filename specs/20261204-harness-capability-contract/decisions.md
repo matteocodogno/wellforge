@@ -56,3 +56,24 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: `format_report` never lists a not-exercised case as passed and ends an ok verdict with "not a claim of verification" — where: `conformance/report.py`
 - result: full fake 35 pass / 0 fail / 11 not_exercised; reduced 28 / 0 / 11; 12 meta fakes and 2 lying fakes each fail; EchoAdapter passes the unchanged suite
 - follow-up (ADR candidate): "not_exercised is a third outcome; ok means no failures, never verified"
+
+## T6 · backend-dev · 2026-12-04
+- reinterpretation: `CURATED_COMMANDS` is rendered with textwrap (30-column first line, width 91) so the guide stays byte-identical in both Codex modes — where: `adapters/codex/generate.py`
+- scope: `check_curated()` runs first in `main()` for `--out` and `--package`, so a missing curated command writes nothing — where: `adapters/codex/generate.py`
+- default: Copilot roles are names only, ending "Each mode's description in the picker says what it is for." — where: `adapters/copilot/generate.py`
+- default: the SMOKE-TEST checklists say "one per `wellforge-plugin/agents/*.md`; smoke-test.py prints the count"; the ticked Copilot record keeps its `[x]` — where: `adapters/*/SMOKE-TEST.md`
+- scope: also fixed "parallel 10-agent orchestration" at `MULTI-TOOL-SUPPORT.md:76` — where: `docs/plans/MULTI-TOOL-SUPPORT.md`
+- assumption: `no_literal_agent_lists` flags string literals equal to an agent name or containing `wf-<name>`; docstrings, comments and prose are allowed — where: `adapter-agents.test.py`
+- default: generators keep their own body parsing and take only the id list from `canonical` (byte-identical output) — where: the three generators
+- result: Codex package regenerated with no diff; Codex `--out` and OpenCode output byte-identical; Copilot differs only in the roles paragraph; red-first (13 of 14 cases failed before the code)
+
+## T7 · backend-dev · 2026-12-04
+- default: report lines show `level  id  limitation — fallback: …`, header with the contract version and declaration path, tail `+ N unknown (ids) — see docs/HARNESS-CAPABILITIES.md` — where: `contract.report_lines`
+- scope: Codex prints the report too (both modes); every generator loads and validates its declaration before writing and exits if invalid — where: the three generators
+- reinterpretation: P2 (report lines at the declared level, nothing more) is the "matching notice" check; `notices[]` are extra output notices checked by P3 — where: `prompt_suite.py`
+- assumption: for the Claude Code plugin, P1 reads plugin.json; P2 and P4 are `not_exercised` (no generator, no coverage block) — where: `prompt_suite.py`
+- assumption: P2 also fails when the report lists a capability declared native/unknown or at another level ("claims more") — where: `prompt_suite.py`
+- assumption: P3 notice texts are exact substrings of today's generated output (brittle by intent) — where: the four declarations
+- default: `declared_absent` injected from smoke-test.py so the package stays stdlib-only; the conformance CI line becomes `uv run --with pyyaml python` — where: `prompt_suite.py`, ci.yml
+- residual: free prose in translated commands is not checked ("claims no more" is partial); to be stated in CONTRACT.md (T8/T9)
+- follow-up: `prompt_suite.py` leaks its temp dir if an exception escapes mid-run
