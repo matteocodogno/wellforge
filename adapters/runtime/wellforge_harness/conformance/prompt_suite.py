@@ -68,9 +68,9 @@ def _run_prompt_suite(declaration_path, root, declared_absent, python, workdir) 
         add(_result("P0 declaration valid", None, "fail", str(exc)))
         return make_report(results)
     impl = decl.data["implementation"]
-    # contract._inside resolves symlinks: an implementation path that escapes the repository is
+    # contract.inside resolves symlinks: an implementation path that escapes the repository is
     # never run or read (the generator would execute it)
-    impl_path = _contract._inside(root, impl["path"])
+    impl_path = _contract.inside(root, impl["path"])
     problems = []
     if decl.kind != "prompt":
         problems.append(f"kind is {decl.kind!r}, not 'prompt'")

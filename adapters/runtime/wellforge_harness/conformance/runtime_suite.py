@@ -124,6 +124,8 @@ class _Case:
     fn: Callable[["_Ctx"], str]
     needs: tuple[str, ...] = ()  # other capabilities that must be supported, else not_exercised
     generated: bool = False  # a per-capability case (U, S, N, K): it speaks for its capability
+    counts: bool = True  # False: a corner case that does not show the capability works (L2)
+    also: tuple[str, ...] = ()  # further capabilities this behaviour case exercises (completeness)
 
 
 class _Ctx:
@@ -163,9 +165,10 @@ PROBE_KEYS = ("basic", "long_running", "denied_tool", "resume_seed", "timeout", 
 _CASES: list[_Case] = []
 
 
-def _case(id: str, title: str, cap: str | None, needs: tuple[str, ...] = ()):
+def _case(id: str, title: str, cap: str | None, needs: tuple[str, ...] = (),
+          also: tuple[str, ...] = (), counts: bool = True):
     def deco(fn):
-        _CASES.append(_Case(id, title, cap, fn, needs))
+        _CASES.append(_Case(id, title, cap, fn, needs, counts=counts, also=also))
         return fn
     return deco
 
@@ -217,7 +220,7 @@ def _r1(c: _Ctx) -> str:
 
 
 @_case("R2", "events are ordered, valid and the lifecycle moves along TRANSITIONS", "events",
-       ("start", "result"))
+       ("start", "result"), also=("structured_output",))
 def _r2(c: _Ctx) -> str:
     a, ex, ev = c.run_probe("basic")
     _expect([e.seq for e in ev] == list(range(len(ev))), f"seq is {[e.seq for e in ev]}")
@@ -379,7 +382,7 @@ def _r9(c: _Ctx) -> str:
 
 
 @_case("R10", "the result agrees with the terminal event and carries no task verdict", "result",
-       ("start", "events"))
+       ("start", "events"), also=("artifacts",))
 def _r10(c: _Ctx) -> str:
     a, ex, ev = c.run_probe("basic")
     r = a.result(ex.execution_id)
@@ -536,7 +539,7 @@ def _l1(c: _Ctx) -> str:
 
 
 @_case("L2", "cancel after the terminal is already_terminal and changes nothing", "cancel",
-       ("start", "events", "result"))
+       ("start", "events", "result"), counts=False)  # cancel after the end proves no cancel works
 def _l2(c: _Ctx) -> str:
     a, ex, ev = c.run_probe("basic")
     before = a.result(ex.execution_id)
@@ -749,5 +752,15 @@ def run_runtime_suite(fx: RuntimeFixture, *, allow_network: bool = False) -> Sui
             outcome, detail = "fail", f"unexpected {exc.info.code.value}: {exc.info.message}"
         except Exception as exc:  # noqa: BLE001 - an adapter bug is a failed case, not a crash
             outcome, detail = "fail", f"{type(exc).__name__}: {exc}"
-        results.append(CaseResult(name, case.capability, outcome, detail))
-    return make_report(results)
+        covers = (() if case.generated or case.capability is None or not case.counts
+                  else (case.capability, *case.also))
+        results.append(CaseResult(name, case.capability, outcome, detail, covers))
+    return make_report(results, _expected_coverage(c))
+
+
+def _expected_coverage(c: _Ctx) -> tuple[str, ...]:
+    """Capabilities declared supported that have an operation in this contract version: each needs
+    a passing behaviour case before the report can say `complete`."""
+    return tuple(cap for cap in _contract.capability_ids()
+                 if _contract.exercised_in(cap) is not None
+                 and cap in c.decl.capabilities and c.supported(cap))

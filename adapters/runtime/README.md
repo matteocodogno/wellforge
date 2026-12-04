@@ -48,6 +48,7 @@ from wellforge_harness.conformance import format_report, run_runtime_suite
 report = run_runtime_suite(my_fixture())      # no network; a connect attempt fails the case
 print(format_report(report))
 assert report.ok                              # no case failed
+assert report.complete, report.lacking_coverage   # every supported capability was exercised
 ```
 
 Three outcomes, never merged: `pass`, `fail` and `not_exercised`. A case that could not run
@@ -57,12 +58,21 @@ counted as a pass. `report.ok` means no case failed. It does **not** mean the de
 verified: `declared` becomes `verified` only by a human edit that carries evidence (see
 [the ADR](../../docs/adr/20261204-conformance-not-exercised-outcome.md)).
 
+`report.complete` is separate: it is true only when every capability the declaration supports
+(`native`, `emulated` or `partial`) and that has an operation in this contract version has a
+passing behaviour case, and `report.lacking_coverage` lists the rest. `ok` with `complete: false`
+means "nothing failed, but not everything ran" (for example only the `basic` probe was supplied);
+`format_report` prints that on its own line and never as a pass. **A real runtime adapter
+(WF-005B, WF-005C) must reach `complete: true`**, so its fixture must supply every probe the
+suite needs (`long_running`, `timeout`, `resume_seed`, `denied_tool` and the others).
+
 For a future adapter (WF-005B, WF-005C):
 
 1. write `<harness>.runtime.json` in `adapters/contract/declarations/` (every capability stated,
    each with a reference), `test_double: false`;
 2. write the adapter and a fixture for it, and run the unchanged suite over it;
-3. make the suite pass with the cases it cannot exercise listed, not hidden;
+3. make the suite pass with the cases it cannot exercise listed, not hidden, and reach
+   `complete: true` (no supported capability without a passing behaviour case);
 4. run `python3 scripts/harness-contract.py sync`, which adds the adapter to the matrix.
 
 The prompt half of the suite (`prompt_suite.py`) checks a generator against its own declaration:

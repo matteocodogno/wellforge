@@ -408,6 +408,18 @@ def meta_a_race_relabelled_as_cancelled_fails_l3():
 
 
 @case
+def meta_a_failing_behaviour_leaves_the_capability_uncovered():
+    """Each defect that fails a capability's behaviour case leaves that capability uncovered:
+    a defective adapter is never `complete`."""
+    for cls, cap in ((CancelEndsSucceeded, "cancel"), (ResumeWithNewId, "resume"),
+                     (UsageDecreases, "usage"), (DeniedToolAllowed, "tool_permissions")):
+        rep = run_runtime_suite(fixture_for(cls))
+        assert not rep.ok and rep.complete is False, cls.__name__
+        assert cap in rep.lacking_coverage, (cls.__name__, rep.lacking_coverage)
+        assert "start" not in rep.lacking_coverage
+
+
+@case
 def there_are_twelve_meta_fakes_and_two_lying_fakes():
     assert len(META) == 12
 
@@ -1060,7 +1072,7 @@ def prompt_suite_fails_a_report_that_claims_a_different_level():
 
     stub = stub_generator(
         "print('  capabilities (contract 0.1.0 · copilot.prompt.json):')\n"
-        "print('    unsupported  hooks.block  nothing')\n")
+        "print('    native       hooks.block  nothing')\n")
 
     rep = run_stub(stub)
     assert "P2:hooks.block" in failed_ids(rep), "a report with the wrong level for a capability must fail"
@@ -1126,6 +1138,62 @@ def the_scratch_directory_is_removed_even_when_a_reader_raises():
     finally:
         tempfile.TemporaryDirectory = real
     assert made and not any(os.path.exists(m) for m in made), made
+
+
+# ── completeness: a separate flag, never a pass (WF-005 eval round 2) ────────────────────
+@case
+def full_fake_is_complete():
+    rep = run_runtime_suite(full_fixture())
+    assert rep.ok and rep.complete is True and rep.lacking_coverage == (), rep.lacking_coverage
+    assert "coverage: complete" in format_report(rep)
+    red = run_runtime_suite(reduced_fixture())
+    assert red.complete is True, "a capability declared unsupported needs no behaviour case"
+
+
+@case
+def basic_probe_only_is_ok_but_not_complete():
+    fx = full_fixture()
+    only_basic = dataclasses.replace(fx, probes={"basic": fx.probes["basic"]},
+                                     harness_transcript=None, factory_with_pending_hook=None)
+    rep = run_runtime_suite(only_basic)
+    assert rep.ok, format_report(rep)  # ok keeps meaning "no failures"
+    assert rep.complete is False
+    for cap in ("cancel", "timeout", "resume", "tool_permissions"):
+        assert cap in rep.lacking_coverage, (cap, rep.lacking_coverage)
+    for cap in ("start", "events", "result"):
+        assert cap not in rep.lacking_coverage, cap
+    text = format_report(rep)
+    assert "conforms where exercised" in text and "coverage: INCOMPLETE" in text
+    assert "cancel" in text.split("coverage: INCOMPLETE")[1].splitlines()[0]
+    assert "coverage: complete" not in text
+
+
+@case
+def the_declaration_cases_alone_never_make_a_capability_covered():
+    """U/S/N/K speak for the declaration; only a passing behaviour case covers a capability."""
+    covered = {c for r in run_runtime_suite(full_fixture()).results if r.outcome == "pass"
+               for c in r.covers}
+    assert all(r.covers == () for r in run_runtime_suite(full_fixture()).results
+               if r.case.split(" ")[0][:2] in ("S:", "U:", "N:", "K:"))
+    assert {"cancel", "timeout", "resume", "usage", "tool_permissions", "start", "events",
+            "errors", "result", "structured_output", "artifacts"} <= covered
+
+
+@case
+def a_failing_behaviour_case_does_not_cover_its_capability():
+    rep = make_report([CaseResult("R4 cancel", "cancel", "fail", "x", ("cancel",)),
+                       CaseResult("R1 start", "start", "pass", "x", ("start",)),
+                       CaseResult("R5 timeout", "timeout", "not_exercised", "x", ("timeout",))],
+                      ("start", "cancel", "timeout"))
+    assert rep.complete is False and rep.lacking_coverage == ("cancel", "timeout")
+    assert not rep.ok
+
+
+@case
+def completeness_is_not_assessed_by_the_prompt_suite():
+    rep = run_prompt_suite(str(DECLS / "codex.prompt.json"), str(ROOT))
+    assert rep.complete is None and "coverage:" not in format_report(rep)
+
 
 
 if __name__ == "__main__":

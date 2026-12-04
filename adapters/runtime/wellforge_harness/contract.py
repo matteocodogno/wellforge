@@ -227,15 +227,18 @@ def _norm(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _inside(root, rel):
+def inside(root, rel):
     """The absolute path of `rel` under `root`, or None when it would escape it."""
     full = os.path.realpath(os.path.join(root, rel))
     base = os.path.realpath(root)
     return full if full == base or full.startswith(base + os.sep) else None
 
 
+_inside = inside  # the old private name, kept for callers that still use it
+
+
 def _read_lines(root, rel):
-    full = _inside(root, rel)
+    full = inside(root, rel)
     if full is None:
         return None, f"{rel!r} is outside the repository"
     if not os.path.isfile(full):
@@ -300,7 +303,7 @@ def check_evidence(data, root=ROOT):
     for cap, entry in data.get("capabilities", {}).items():
         for i, ev in enumerate(entry.get("evidence", [])):
             if ev.get("kind") in ("test", "recorded_session"):
-                full = _inside(root, ev["path"])
+                full = inside(root, ev["path"])
                 if full is None or not os.path.exists(full):
                     problems.append(f"{cap}: evidence[{i}]: {ev['path']!r} does not exist")
     return problems
