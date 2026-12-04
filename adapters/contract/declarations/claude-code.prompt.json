@@ -175,14 +175,20 @@
       "level": "native",
       "verification": "declared",
       "provided_by": "harness",
-      "summary": "An agent's frontmatter `tools:` list restricts the tools of that agent.",
+      "summary": "An agent's frontmatter `tools:` and `disallowedTools:` restrict the tools of that agent; a deny narrows the surface, it does not seal it.",
       "limitation": "Enforcement is the host's; not tested here.",
       "references": [
         {
           "kind": "file",
-          "path": "wellforge-plugin/agents/architect.md",
-          "lines": "9",
-          "quote": "tools:"
+          "path": "wellforge-plugin/agents/designer.md",
+          "lines": "14",
+          "quote": "Denying Edit therefore narrows the surface"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/copilot/README.md",
+          "lines": "24",
+          "quote": "`tools` allowlist mapped from the Claude `tools:`/`disallowedTools:`"
         }
       ]
     },
@@ -301,13 +307,13 @@
       "level": "native",
       "verification": "declared",
       "provided_by": "harness",
-      "summary": "A SessionStart hook's stdout becomes context for the session.",
+      "summary": "A SessionStart hook's output is injected into the session: the session-start hook injects the project glossary.",
       "references": [
         {
           "kind": "file",
-          "path": "adapters/codex/README.md",
-          "lines": "143",
-          "quote": "plain stdout becomes developer context, as on Claude Code"
+          "path": "docs/INSTALLATION.md",
+          "lines": "107",
+          "quote": "session-start hook injects it automatically"
         },
         {
           "kind": "file",
@@ -321,13 +327,13 @@
       "level": "native",
       "verification": "declared",
       "provided_by": "harness",
-      "summary": "The plugin ships `skills/` in the SKILL.md layout, loaded on demand.",
+      "summary": "The plugin ships `skills/` in the SKILL.md layout; Claude Code's loader reads each skill's description (limit 1024 characters).",
       "references": [
         {
           "kind": "file",
-          "path": "wellforge-plugin/skills/worktree-isolation/SKILL.md",
-          "lines": "2",
-          "quote": "name: worktree-isolation"
+          "path": "wellforge-plugin/scripts/check-docs.py",
+          "lines": "15",
+          "quote": "every skill description is within the 1024-char limit the loader enforces"
         }
       ]
     },
@@ -346,10 +352,11 @@
       ]
     },
     "subagents.parallel": {
-      "level": "native",
+      "level": "unknown",
       "verification": "declared",
-      "provided_by": "harness",
-      "summary": "The implement and orchestrate commands dispatch independent agents as a parallel batch.",
+      "provided_by": "none",
+      "summary": "No repository text states that Claude Code runs several subagents at once; WellForge's own commands assume it.",
+      "settle": "WF-005B: a recorded Claude Code session in which two subagents run concurrently",
       "references": [
         {
           "kind": "file",
@@ -402,8 +409,14 @@
         {
           "kind": "file",
           "path": "wellforge-plugin/skills/observability/SKILL.md",
-          "lines": "12",
-          "quote": "# Observability"
+          "lines": "14",
+          "quote": "Every multi-agent run leaves an auditable trace."
+        },
+        {
+          "kind": "file",
+          "path": "wellforge-plugin/agents/evaluator.md",
+          "lines": "96",
+          "quote": "read the feature's run traces in `.forge/runs/*.json`"
         }
       ],
       "notices": [

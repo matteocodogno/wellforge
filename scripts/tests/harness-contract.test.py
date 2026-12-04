@@ -812,9 +812,31 @@ def no_declaration_overclaims_hooks_or_tool_permissions():
         caps = d[f"{h}.prompt.json"]["capabilities"]
         assert caps["tool_permissions"]["level"] != "native", h
     assert d["codex.prompt.json"]["capabilities"]["tool_permissions"]["level"] == "unsupported"
-    assert d["copilot.prompt.json"]["capabilities"]["hooks.block"]["level"] == "emulated"
+    # Copilot has no tool-call hook runtime: lefthook at commit time blocks no tool call, so
+    # hooks.block (a hook blocking a call BEFORE it runs) is unsupported, not emulated.
+    hb = d["copilot.prompt.json"]["capabilities"]["hooks.block"]
+    assert hb["level"] == "unsupported" and hb["provided_by"] == "none", hb
+    assert hb["limitation"] == "no tool-call hook runtime"
+    assert hb["fallback"] == "commit-time lefthook checks and the CI gates"
+    # a best-effort trace is not a WellForge guarantee
+    usage = d["codex.prompt.json"]["capabilities"]["usage"]
+    assert usage["provided_by"] != "wellforge" and "guarantees" not in usage, usage
+    # the CI gates are test output, not a trace: no emulated evaluation_evidence without a trace
+    for h in ("copilot", "opencode"):
+        assert d[f"{h}.prompt.json"]["capabilities"]["evaluation_evidence"]["level"] != "emulated", h
     assert d["opencode.prompt.json"]["capabilities"]["hooks.block"]["level"] != "native"
     assert d["codex.prompt.json"]["capabilities"]["hooks.ask"]["level"] == "unsupported"
+
+
+@case
+def inside_is_public_and_contains_paths():
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        os.makedirs(os.path.join(td, "a"))
+        assert C.inside(td, "a") == os.path.realpath(os.path.join(td, "a"))
+        assert C.inside(td, "../x") is None and C.inside(td, "/etc/passwd") is None
+        os.symlink("/", os.path.join(td, "link"))
+        assert C.inside(td, "link/etc") is None, "a symlink out of the root escapes it"
 
 
 if __name__ == "__main__":

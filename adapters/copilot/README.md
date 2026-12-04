@@ -57,7 +57,7 @@ What GitHub Copilot can do as reached through this adapter, from [`copilot.promp
 | `errors` | unknown, declared | - | Not established. What would settle it: A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions |
 | `isolation` | unknown, declared | - | Not established. What would settle it: A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions |
 | `tool_permissions` | partial, declared | harness capability | A tool shared with another allowed tool cannot be denied alone. Fallback: The generator prints a note and the chat-mode prompt carries the restriction; the CI gates are the durable half. |
-| `hooks.block` | emulated (by WellForge), declared | WellForge guarantee | Checks run at commit and push, not per tool call: the destructive-shell blocks have no commit-time analog, Copilot can still read a secret file into the chat, and post-spec-guard has no analog. Fallback: lefthook locally and the CI quality gates as the durable enforcement. |
+| `hooks.block` | unsupported, declared | - | no tool-call hook runtime Fallback: commit-time lefthook checks and the CI gates |
 | `hooks.ask` | unsupported, declared | - | No hook event exists to ask on. Fallback: The commit-time git hooks and the CI gates decide without asking. |
 | `approval_modes` | unknown, declared | - | Not established. What would settle it: A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions |
 | `credentials` | unknown, declared | - | Not established. What would settle it: A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions |
@@ -69,7 +69,7 @@ What GitHub Copilot can do as reached through this adapter, from [`copilot.promp
 | `subagents.parallel` | unsupported, declared | - | No parallel dispatch; the orchestrate and implement commands degrade to a single-session flow. Fallback: The sequential 'wear each hat' flow: the person switches chat modes as the pipeline progresses. |
 | `artifacts` | unknown, declared | - | Not established. What would settle it: A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions |
 | `result` | unknown, declared | - | Not established. What would settle it: A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions |
-| `evaluation_evidence` | emulated (by WellForge), declared | WellForge guarantee | There is no per-subagent trace on Copilot. Fallback: The CI quality gates produce the test, lint and coverage output independently of any trace. |
+| `evaluation_evidence` | partial, declared | WellForge guarantee | There is no per-subagent trace on Copilot. Fallback: The CI quality gates produce the test, lint and coverage output independently of any trace. |
 
 References, evidence and the other harnesses: [docs/HARNESS-CAPABILITIES.md](../../docs/HARNESS-CAPABILITIES.md).
 <!-- wellforge-capabilities:end -->
@@ -87,12 +87,12 @@ quality gates (`.github/workflows/`).
 
 | Claude Code hook | Copilot port | Ported |
 |---|---|---|
-| pre-bash-guard | `lefthook` pre-commit secret-scan (`.env`/`.pem`/`.key`/`secrets.yml`) | ✓ (the security floor; the destructive-shell-command blocks have no commit-time analog) |
+| pre-bash-guard | `lefthook` pre-commit secret-scan (`.env`/`.pem`/`.key`/`secrets.yml`) | ✗ blocks no tool call (no hook runtime). The commit-time secret scan is the security floor; the destructive-shell-command blocks have no commit-time analog |
 | post-lint | `lefthook` pre-commit lint-ts / lint-kotlin (prettier/eslint/ktlint, `stage_fixed`) | ✓ |
-| stop-verify (spec-drift) | `lefthook` pre-commit spec-drift | ✓ blocks on drift; a lifecycle-only edit (`status`, `done`, `rigor`, …) is not drift, same rule and field list as `forge-state.py` |
-| stop-verify (compile) | `lefthook` pre-push typecheck-ts / compile-kotlin | ✓ |
+| stop-verify (spec-drift) | `lefthook` pre-commit spec-drift | ✗ blocks no tool call; the commit-time check blocks the commit on drift; a lifecycle-only edit (`status`, `done`, `rigor`, …) is not drift, same rule and field list as `forge-state.py` |
+| stop-verify (compile) | `lefthook` pre-push typecheck-ts / compile-kotlin | ✗ blocks no tool call; the pre-push check blocks the push |
 | post-spec-guard (lifecycle gates) | — | ✗ no PostToolUse event. The `status: done` gate and the raise-only `rigor:` rule are **prompt promises here**, not mechanism: `/wf-done` still evaluates the gate, but nothing stops a hand-edit of the frontmatter. The CI gates remain the durable half |
-| pre-file-guard (secret files) | `lefthook` pre-commit secret-scan | ~ partial. The commit-time scan catches a secret file being COMMITTED; it cannot stop Copilot READING one into the chat transcript, which is the half with no analog |
+| pre-file-guard (secret files) | `lefthook` pre-commit secret-scan | ✗ blocks no tool call. The commit-time scan catches a secret file being COMMITTED; it cannot stop Copilot READING one into the chat transcript, which is the half with no analog |
 | notify | — | ✗ no event, and nothing to notify — Copilot has no long-running background session to be told about |
 | trace-subagent (token observability) | — | ✗ no Copilot event — covered by **CI gates** |
 | session-start / pre-compact | — | ✗ (lower value) |

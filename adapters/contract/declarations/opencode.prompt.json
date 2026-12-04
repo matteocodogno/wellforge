@@ -370,10 +370,10 @@
       ]
     },
     "evaluation_evidence": {
-      "level": "emulated",
+      "level": "partial",
       "verification": "declared",
       "provided_by": "wellforge",
-      "summary": "With no subagent trace, the CI quality gates are the evidence QE and the eval read.",
+      "summary": "The CI quality gates give the test, lint and coverage output QE and the eval read; there is no per-subagent trace.",
       "limitation": "There is no per-subagent trace on OpenCode.",
       "fallback": "The CI quality gates produce the test, lint and coverage output independently of any trace.",
       "guarantees": [

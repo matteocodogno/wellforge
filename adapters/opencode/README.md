@@ -58,7 +58,7 @@ What OpenCode can do as reached through this adapter, from [`opencode.prompt.jso
 | `subagents.parallel` | unknown, declared | - | Not established. What would settle it: A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite |
 | `artifacts` | unknown, declared | - | Not established. What would settle it: A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite |
 | `result` | unknown, declared | - | Not established. What would settle it: A dated live OpenCode session, or a runtime adapter for OpenCode passing the runtime conformance suite |
-| `evaluation_evidence` | emulated (by WellForge), declared | WellForge guarantee | There is no per-subagent trace on OpenCode. Fallback: The CI quality gates produce the test, lint and coverage output independently of any trace. |
+| `evaluation_evidence` | partial, declared | WellForge guarantee | There is no per-subagent trace on OpenCode. Fallback: The CI quality gates produce the test, lint and coverage output independently of any trace. |
 
 References, evidence and the other harnesses: [docs/HARNESS-CAPABILITIES.md](../../docs/HARNESS-CAPABILITIES.md).
 <!-- wellforge-capabilities:end -->

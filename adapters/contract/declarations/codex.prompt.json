@@ -278,13 +278,10 @@
     "usage": {
       "level": "partial",
       "verification": "declared",
-      "provided_by": "wellforge",
-      "summary": "The SubagentStop trace records the event, agent type and id; token usage is best-effort.",
-      "limitation": "The trace script reads the Claude transcript shape and Codex's rollout format is different, so token fields can be empty.",
-      "fallback": "Cost is not derived from this trace; the CI gates do not depend on it.",
-      "guarantees": [
-        "ci-gates-backstop"
-      ],
+      "provided_by": "harness",
+      "summary": "Codex records its own session rollout, but WellForge reads no token usage from it: the SubagentStop trace records the event, agent type and id, and token fields are best-effort.",
+      "limitation": "The trace script reads the Claude transcript shape and Codex's rollout format is different, so token fields can be empty. This is a best-effort trace, not a guarantee.",
+      "fallback": "The SubagentStop trace is the only record; cost is not derived from it and the CI gates do not depend on it.",
       "references": [
         {
           "kind": "file",

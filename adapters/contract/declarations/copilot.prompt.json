@@ -171,12 +171,12 @@
       ]
     },
     "hooks.block": {
-      "level": "emulated",
+      "level": "unsupported",
       "verification": "declared",
-      "provided_by": "wellforge",
-      "summary": "Copilot has no hook runtime; the guards run as git hooks (lefthook) at commit and push time.",
-      "limitation": "Checks run at commit and push, not per tool call: the destructive-shell blocks have no commit-time analog, Copilot can still read a secret file into the chat, and post-spec-guard has no analog.",
-      "fallback": "lefthook locally and the CI quality gates as the durable enforcement.",
+      "provided_by": "none",
+      "summary": "Copilot has no tool-call hook runtime: nothing can block a tool call before it runs. lefthook runs at commit and push time only.",
+      "limitation": "no tool-call hook runtime",
+      "fallback": "commit-time lefthook checks and the CI gates",
       "guarantees": [
         "ci-gates-backstop"
       ],
@@ -405,10 +405,10 @@
       ]
     },
     "evaluation_evidence": {
-      "level": "emulated",
+      "level": "partial",
       "verification": "declared",
       "provided_by": "wellforge",
-      "summary": "With no subagent trace, the CI quality gates are the evidence QE and the eval read.",
+      "summary": "The CI quality gates give the test, lint and coverage output QE and the eval read; there is no per-subagent trace.",
       "limitation": "There is no per-subagent trace on Copilot.",
       "fallback": "The CI quality gates produce the test, lint and coverage output independently of any trace.",
       "guarantees": [
