@@ -14,15 +14,15 @@ therefore touches `.github/workflows/ci.yml` and `scripts/check-all.sh`: the tas
 sequentially. Agent de-duplication (plan task 8) is moved before the generator-report task
 because both edit the three generators.
 
-- [ ] T1: Contract skeleton — CONTRACT.md, the two schemas, versions.json, the stdlib schema validator and contract loader — refs: AC-1.1, AC-1.2, AC-1.3, AC-1.4, AC-1.5 — deps: none
+- [x] T1: Contract skeleton — CONTRACT.md, the two schemas, versions.json, the stdlib schema validator and contract loader — refs: AC-1.1, AC-1.2, AC-1.3, AC-1.4, AC-1.5 — deps: none
   - touch: `adapters/contract/CONTRACT.md`, `adapters/contract/harness-declaration.schema.json`, `adapters/contract/runtime.schema.json`, `adapters/contract/versions.json`, `adapters/runtime/wellforge_harness/__init__.py`, `adapters/runtime/wellforge_harness/schema.py`, `adapters/runtime/wellforge_harness/contract.py`, `scripts/tests/harness-contract.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `python3 scripts/tests/harness-contract.test.py` passes the plan's T1 cases (schema subset pinned, 23-capability catalogue covering every AC-1.4 category, five support levels, declared/verified status, `native`/`emulated` rejected without a reference, unknown contract version rejected, guarantees vs harness capability); wired in ci.yml and check-all.sh; `check-docs.py` and `check-all.sh --quick` green
 
-- [ ] T2: Prompt declarations for claude-code, codex, opencode, copilot with quote-checked references; `scripts/harness-contract.py validate|refs` — refs: AC-2.1, AC-2.3, AC-5.3 — deps: T1
+- [x] T2: Prompt declarations for claude-code, codex, opencode, copilot with quote-checked references; `scripts/harness-contract.py validate|refs` — refs: AC-2.1, AC-2.3, AC-5.3 — deps: T1
   - touch: `adapters/contract/declarations/*.prompt.json`, `scripts/harness-contract.py`, `scripts/tests/harness-contract.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: the four declarations validate; every reference resolves to a file and line whose quote matches; no value is `verified` without dated evidence (F-1); `references_resolve`, `refs_fix_is_idempotent`, `declaration_set`, `prompt_values_declared_today` pass; suites green
 
-- [ ] T3: Runtime interface and lifecycle — interface.py, errors.py, the transition and operations tables, retryable semantics, session vs task cancellation, crash limitation in CONTRACT.md — refs: AC-2.2, AC-2.2b, AC-1.5 — deps: T1
+- [x] T3: Runtime interface and lifecycle — interface.py, errors.py, the transition and operations tables, retryable semantics, session vs task cancellation, crash limitation in CONTRACT.md — refs: AC-2.2, AC-2.2b, AC-1.5 — deps: T1
   - touch: `adapters/runtime/wellforge_harness/interface.py`, `adapters/runtime/wellforge_harness/errors.py`, `adapters/contract/CONTRACT.md`, `adapters/contract/runtime.schema.json`, `scripts/tests/harness-runtime.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `harness-runtime.test.py` interface cases pass (seven methods, transition table, closed error codes incl. `invalid_state`/`execution_not_found`/`protocol_violation`, `RETRYABLE_DEFAULT`, `Result` has `process_succeeded` and no task verdict, stdlib only) and the `contract_md_*` cases pass; suites green
 
