@@ -1160,19 +1160,19 @@ Each entry is one decision, with the alternative it rejected. At `production` th
    - Rejected: a Python-typed contract (Protocol classes).
    - Rejected: YAML declarations.
    - Rejected: declaring 1.0 now.
-   - `docs/adr/20261204-harness-capability-contract.md`
+   - ADR written: `docs/adr/20261204-harness-capability-contract.md`
 2. **A capability claim needs a quote-checked reference, and "verified" needs dated, versioned
    evidence. No reference means `unknown`.** This applies to every level, including `unknown`
    (where it is recorded where we looked).
    - Rejected: a boolean `supported` flag.
    - Rejected: references only for native/emulated.
    - Rejected: host docs as verification.
-   - `docs/adr/20261204-capability-claims-need-evidence.md`
+   - ADR written: `docs/adr/20261204-capability-claims-need-evidence.md`
 3. **The runtime reports process success only. Task success belongs to independent
    verification.** `Result` has no verdict field, enforced by `additionalProperties: false`.
    - Rejected: a `success` boolean or a pass/fail on `Result`, which would conflate an exited
      session with correct work.
-   - `docs/adr/20261204-runtime-reports-process-not-task-success.md`
+   - ADR written: `docs/adr/20261204-runtime-reports-process-not-task-success.md`
 4. **Terminal events: the adapter reports what it observed, exactly once, and the first
    terminal wins.**
    - An adapter reports a terminal it observed as a `source: adapter` `session_ended` with a
@@ -1188,19 +1188,19 @@ Each entry is one decision, with the alternative it rejected. At `production` th
    - Rejected: last terminal wins, or yielding duplicates.
    - Rejected: mapping EOF to `failed` or `succeeded`.
    - Rejected: adapter-side crash recovery.
-   - `docs/adr/20261204-adapter-observed-terminal-events.md`
+   - ADR written: `docs/adr/20261204-adapter-observed-terminal-events.md`
 5. **The contract schemas are validated by an in-house JSON-Schema subset whose keyword set is
    pinned by a test.** This follows the `forge-state.py:80` precedent.
    - Rejected: adding `jsonschema` (a new dependency, forbidden).
    - Rejected: Python-coded rules without a schema.
-   - `docs/adr/20261204-contract-schema-subset-validator.md`
+   - ADR written: `docs/adr/20261204-contract-schema-subset-validator.md`
 6. **The 0.x runtime interface is synchronous: id-based methods plus a single-consumer event
    iterator.** `start()`/`resume()` return only after session creation, so the lifecycle is
    strict. Cancel happens between iterations.
    - Rejected: asyncio.
    - Rejected: callback or observer APIs.
    - Rejected: `start()` returning at launch with a `pending → terminal` edge.
-   - `docs/adr/20261204-runtime-interface-synchronous-iterator.md`
+   - ADR written: `docs/adr/20261204-runtime-interface-synchronous-iterator.md`
 7. **`retryable` means "may succeed after a relevant state transition", adapters never retry,
    and runtime session cancellation is separate from scheduler task cancellation.**
    - Retry policy, and cancelling queued work before any session exists, belong to a future
@@ -1212,7 +1212,7 @@ Each entry is one decision, with the alternative it rejected. At `production` th
      session).
    - Rejected: one cancel API for tasks and sessions (it would force either a session to exist
      before a queued task can be cancelled, or the runtime to own a queue).
-   - `docs/adr/20261204-retryable-means-after-a-state-transition.md`
+   - ADR written: `docs/adr/20261204-retryable-means-after-a-state-transition.md`
 
 ## Glossary candidates
 
