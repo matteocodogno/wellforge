@@ -1,5 +1,38 @@
 # QE report: Harness capability contract (WF-005)
 
+## QE verdict (re-verification after the eval fix round): PASS (full mode, rigor production; targeted suites)        (measured at 6cb98ef)
+
+Scope: commits 858bb9c, e1aed83, 4719256 and the ADR addendum 6cb98ef. Full `scripts/check-all.sh` not run, by instruction. No test code added (the fix round added the cases: contract 49 -> 50, conformance 46 -> 52, adapter-agents 14 -> 15). The uncommitted eval-report.md was left alone.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| harness-contract.test.py | all pass | 50/0 | ok |
+| harness-runtime.test.py | all pass | 90/0 | ok |
+| harness-conformance.test.py | all pass | 52/0 | ok |
+| harness-matrix.test.py | all pass | 18/0 | ok |
+| adapter-agents.test.py | all pass | 15/0 | ok |
+| codex-plugin.test.py | all pass | 25/0 | ok |
+| codex-hooks.test.py | all pass | 104/0 | ok |
+| adapters-drift.test.py | all pass | 18/0 | ok |
+| smoke copilot / opencode / codex | all assertions | 6/6, 6/6, 7/7 | ok |
+| harness-contract.py validate / refs / matrix --check | 0 invalid / exit 0 | 5 valid 0 invalid / exit 0 / exit 0 | ok |
+| check-docs.py (wellforge-plugin/scripts) | consistent | consistent (23 commands, 27 skills, 2 MCP, 2.78.1 in sync) | ok |
+| No value `verified` | 0 | all 115 `verification` fields are `declared` | ok |
+| Level vs quote: Copilot hooks.block | matches | unsupported / provided_by none; quotes "No hook runtime" and the lefthook pre-commit row; refs pass | ok |
+| Level vs quote: Codex usage | matches | partial / harness, no guarantees listed; quote "expect empty token fields until that is verified" | ok |
+| Level vs quote: Claude Code subagents.parallel | matches | unknown, with a `settle` condition; quote only says parallelizable | ok |
+| Level vs quote: Claude Code skills, tool_permissions | matches | native; quotes (1024-char loader limit; "Denying Edit therefore narrows the surface") support the reworded summaries, `tool_permissions` carries "not tested here" | ok |
+| `complete` basic-only probe / full fake | false / true | false, lacking includes cancel, timeout, resume, tool_permissions (ok stays true); true with `lacking_coverage == ()` | ok |
+| Mutation: `complete = True` always (report.py:73) | a test fails | 10+ conformance cases fail (the dependency invariant raises, plus the completeness cases); file restored, suite 52/0, tree clean | ok |
+| `ok` semantics | unchanged | `ok` logic not touched in the diff; basic-only probe asserts `ok` true | ok |
+| groma/, wellforge-codex-plugin/, gates/, scripts/wellforge vs origin/main | empty | empty | ok |
+| /Users/ paths in the diff | none | none in code or docs; the 2 matches are earlier qe-report text describing this check | ok |
+
+Defects: none. Environment faults: none. Blocked: none.
+Notes (not defects): the eval's open item (README per-hook rule lets a check mark over `partial`) is recorded in decisions.md, not changed here. owasp-reviewer: no new pass needed (no auth, input or dependency change; honesty/wording and a report flag).
+
+---
+
 ## QE verdict (re-verification after the security fix round): PASS (full mode, rigor production; targeted suites)        (measured at 7cb3da1)
 
 Scope: commits 293fbea and 52fef36 (M1, M2, L1-L5). The full `scripts/check-all.sh` was not run, by instruction. No test code added: the fix round already added the cases (conformance 37 -> 46, runtime 88 -> 90).
