@@ -1,7 +1,9 @@
 ---
 id: 20261204
 slug: harness-capability-contract
-status: draft
+status: approved
+approved: 2026-12-04
+approved_by: maintainer
 rigor: production
 created: 2026-12-04
 ---
@@ -55,12 +57,29 @@ capabilities a harness may provide, so that "supported" means the same thing eve
   (run an agent in its own worktree or sandbox), and `usage` (report tokens and cost; the
   cumulative-versus-increment rule of the cost ADR applies). The existing guard and dispatch
   surfaces are covered too: `hooks.block`, `hooks.ask`, `subagents.parallel`, `mcp`.
-- AC-1.2: Each capability takes exactly one of `supported`, `partial`, `unsupported`,
-  `unverified`; `partial` and `unsupported` require a one-line limitation and the fallback
-  WellForge applies (for example "sequential dispatch", "deny in both modes", "estimate only");
-  `unverified` requires what would verify it.
-- AC-1.3: A contract change that removes or redefines a capability bumps the major version;
-  adding one bumps the minor; the schema rejects a declaration with a version it does not know.
+- AC-1.2: Each capability is declared with exactly one support level — `native` (the
+  harness provides it), `emulated` (WellForge provides it on top of the harness, for example a
+  guard hook or sequential dispatch), `partial`, `unsupported`, or `unknown` — and, separately,
+  a verification status: `verified` (with evidence: a test, a recorded session, or a live pass
+  with date and version) or `declared` (from documentation or code reading only). `partial`,
+  `emulated` and `unsupported` require a limitation and the fallback WellForge applies;
+  `unknown` requires what would settle it. No level other than `unknown` may be inferred
+  without evidence, and the schema rejects `native` or `emulated` without a reference.
+- AC-1.3: The contract is language-agnostic: the schema and declarations are plain
+  machine-readable files (JSON or YAML with a JSON Schema), and nothing in them depends on the
+  Python implementation. It carries an explicit semver version; it starts at `0.x` and is not
+  declared stable (`1.0`) until two real runtime adapters (WF-005B, WF-005C) pass the same
+  conformance suite. After `1.0`, removing or redefining a capability bumps the major version
+  and adding one the minor; the schema rejects a declaration of an unknown version.
+- AC-1.4: The contract can represent, without this feature implementing them, these capability
+  categories: headless execution and structured output; execution lifecycle, cancellation and
+  timeouts; session identity, checkpointing and resume; streaming events and structured errors;
+  workspace and execution isolation; permissions, credentials and approval modes; token usage,
+  cost reporting and budget enforcement; context injection, skills, MCP and artifacts;
+  execution results and evaluation evidence.
+- AC-1.5: The contract distinguishes a **harness capability** (what the harness itself does)
+  from a **WellForge guarantee** (what WellForge's own runtime or hooks enforce on top, for
+  example the guards or the cost accounting rule). A declaration says which one applies.
 
 ### US-2: Prompt adapters and runtime adapters are distinct
 As a reader, I want the two kinds of adapter named and separated, so that nobody mistakes a
@@ -72,10 +91,19 @@ file generator for something that runs a session.
   drives a host session). One declaration exists per harness and kind: Claude Code (native
   plugin), Codex, OpenCode, Copilot as prompt adapters; the fake adapter (US-3) as the first
   runtime adapter.
-- AC-2.2: A runtime adapter implements one programmatic interface (start, events, cancel,
-  resume, usage, plus its declaration). A capability it does not support raises an explicit
-  `Unsupported(<capability>)` error naming the capability; it never silently does nothing,
-  and it never fakes an event it cannot observe.
+- AC-2.2: A runtime adapter implements one minimal programmatic interface (start, events,
+  cancel, resume, usage, result, plus its declaration). Executions have explicit identifiers
+  (an execution id, and a session id where the harness has sessions), a defined lifecycle
+  (`pending → running → one terminal state of succeeded | failed | cancelled | timed_out |
+  interrupted`), structured errors (a code from a closed set, a message, whether it is
+  retryable, the raw cause where available), and result metadata (exit status, terminal
+  state, timings, usage if reported, artifacts produced). A capability the adapter does not
+  support raises an explicit `Unsupported(<capability>)` naming it; it never silently does
+  nothing and never fakes an event it did not observe.
+- AC-2.2b: The result distinguishes **process success** (the harness session ended normally)
+  from **task success** (the engineering work is correct). The runtime reports only the
+  former; the result carries no task-success verdict, and the contract states that task
+  success is decided by independent verification (QE, the gates, the eval).
 - AC-2.3: A prompt adapter's declaration is checked against its generator's behaviour: every
   capability declared `unsupported` or `partial` has a matching notice in the generated output
   or the generator's report (the existing stderr messages and README rows become derived from,
@@ -87,9 +115,12 @@ suite and anything built on the contract can be tested without a real harness, a
 money.
 
 **Acceptance criteria:**
-- AC-3.1: The fake adapter implements the full interface from scripted scenarios (a sequence
-  of events with usage values), runs offline, and is deterministic (same scenario, same event
-  sequence and ids).
+- AC-3.1: The fake adapter implements the full interface from scripted, deterministic
+  scenarios (same scenario, same event sequence and ids), offline, covering at least:
+  successful execution; execution failure; timeout; cancellation; unsupported capabilities;
+  malformed responses (an event or result the adapter cannot parse becomes a structured error,
+  never a crash or a silent drop); interrupted execution (the stream ends without a terminal
+  event); and missing usage or cost information (usage reported as absent, never as zero).
 - AC-3.2: It can be configured to declare any capability `unsupported`, and then raises
   `Unsupported` for it, so the suite's negative paths are exercised.
 - AC-3.3: It ships with the tests and is never offered as a harness to users.
@@ -112,20 +143,25 @@ so that conformance is a test result, not a claim.
   smoke checks still pass.
 - AC-4.4: The suite passes on the fake adapter in its full and reduced configurations, runs in
   `check-all.sh` and CI, and makes no network call and no paid call.
+- AC-4.5: The suite is reusable unchanged by future real adapters: it takes an adapter factory
+  and its declaration, and its assertions depend on the declared levels (a capability declared
+  `unsupported` is checked for the explicit error, one declared `native`/`emulated` for its
+  behaviour); adapter-specific setup lives with the adapter, not in the suite.
 
 ### US-5: A capability matrix
 As someone choosing a harness, I want one matrix of what each harness supports, so that I do
 not have to read four READMEs.
 
 **Acceptance criteria:**
-- AC-5.1: A generated matrix (harness × capability, with the value and the limitation or
-  fallback) is rendered from the declarations into the docs, with the contract version; a test
-  fails if the committed matrix differs from what the declarations produce.
+- AC-5.1: `docs/HARNESS-CAPABILITIES.md` is generated (harness × capability: support level,
+  declared or verified, limitation or fallback, evidence) from the declarations by one
+  deterministic command, with the contract version; a CI check fails if the committed file
+  differs from what the declarations produce. INSTALLATION and the adapter READMEs link it.
 - AC-5.2: The adapter READMEs' support tables are replaced by, or checked against, the same
   data, so a README cannot claim a capability its declaration does not.
 - AC-5.3: Every value is backed by a reference (file and line, or the doc it came from); values
-  that rest only on a host's documentation, not on a live session, are `unverified`, not
-  `supported` (the Codex live pass, `PLAN.md:1710`, is still open).
+  that rest only on a host's documentation, not on a live session, are `declared`, never
+  `verified` (the Codex live pass, `PLAN.md:1710`, is still open).
 
 ### US-6: No duplicate agent definitions
 As a maintainer, I want the agents defined once, so that a new agent cannot be missing from an
@@ -143,8 +179,9 @@ adapter.
   directly; any mismatch is recorded as a finding for the Groma owner.
 
 ## Non-goals
-- A real runtime adapter for Claude Code, Codex, OpenCode or Copilot that drives live sessions
-  (see the open question); and any paid or live session.
+- A real runtime adapter for any harness, and any paid or live session (follow-ups below).
+- Speculative scheduler, persistence, policy or evaluation logic in the runtime; external
+  orchestration frameworks or new dependencies.
 - Changing what the generators emit beyond deriving agent lists from the canonical source and
   stating unsupported capabilities explicitly.
 - New harness support, CLI changes (`wellforge install --tool` stays future work), gate
@@ -152,14 +189,19 @@ adapter.
 - The trust-boundary work of WF-004 (on hold); `tool_permissions` here is a capability
   declaration, not a new enforcement policy.
 
+## Follow-ups (backlog, created by this feature)
+- **WF-005B: Claude Code runtime adapter** — drives `claude -p` with structured output;
+  recorded-session replay tests; an optional, budget-limited live smoke test (needs approval).
+  Must pass the same conformance suite.
+- **WF-005C: Codex runtime adapter** — validates that the contract is portable across
+  independent harnesses; same conformance suite. The contract can be declared `1.0` only after
+  WF-005B and WF-005C pass it.
+
 ## Open questions
-- [ ] Location and language: proposed `adapters/contract/` (schema, contract doc, declarations)
-  and `adapters/runtime/` (interface, fake adapter), Python stdlib like the rest of
-  `scripts/` and `adapters/`. Owner: architect.
-- [ ] A first real runtime adapter for Claude Code (driving `claude -p --output-format
-  stream-json`) in this feature, tested only by replaying recorded transcripts (no live or paid
-  call) — in or out? Proposed: out; the contract and the fake adapter come first. Owner:
-  maintainer.
-- [ ] Matrix location: a new `docs/HARNESS-CAPABILITIES.md` linked from INSTALLATION and the
-  adapter READMEs, with the README tables replaced by a link plus the adapter's generated row.
-  Owner: maintainer.
+- [x] Location and language: `adapters/contract/` (language-agnostic schema, contract doc,
+  declarations) and `adapters/runtime/` (Python stdlib interface, fake adapter, conformance
+  suite) — decided by the maintainer, 2026-12-04, with declarations, interfaces and
+  implementations kept separate.
+- [x] A real Claude Code runtime adapter: out of this feature (WF-005B).
+- [x] Matrix: `docs/HARNESS-CAPABILITIES.md`, generated, CI drift check, linked from
+  INSTALLATION and the adapter READMEs.
