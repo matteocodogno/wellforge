@@ -165,7 +165,7 @@
         {
           "kind": "file",
           "path": "adapters/copilot/generate.py",
-          "lines": "217",
+          "lines": "219",
           "quote": "Copilot can't deny"
         }
       ]
@@ -348,7 +348,7 @@
         {
           "kind": "file",
           "path": "adapters/copilot/generate.py",
-          "lines": "230",
+          "lines": "232",
           "quote": "Copilot cannot"
         }
       ]

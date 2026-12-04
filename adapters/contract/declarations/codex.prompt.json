@@ -150,7 +150,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/generate.py",
-          "lines": "137",
+          "lines": "139",
           "quote": "the worktree-isolation **Fallback** applies to every batch"
         }
       ]
@@ -175,7 +175,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/generate.py",
-          "lines": "287",
+          "lines": "288",
           "quote": "not representable"
         }
       ]

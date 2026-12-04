@@ -82,7 +82,7 @@ In a **fresh** throwaway repo (no per-project adapter in it — the two modes ar
       names** — if Codex namespaces plugin skills (e.g. `wellforge:wf-spec`), every
       `$wf-x` reference in the generated text is wrong; record the real form.
 - [ ] The onboarding skill runs after install (or run `$wf-setup`): `.codex/agents/` gets
-      10 `wf-*.toml`, `.codex/wellforge/VERSION` the plugin's version, `AGENTS.md` a block.
+      one `wf-*.toml` per `wellforge-plugin/agents/*.md`, `.codex/wellforge/VERSION` the plugin's version, `AGENTS.md` a block.
 - [ ] `/mcp` lists the four servers from the plugin's `mcp.json`.
 - [ ] `/hooks` lists the plugin's hooks — trust them, then repeat the secret-file patch
       from §2: refused. **If `/hooks` does not list them** (CLI install), run

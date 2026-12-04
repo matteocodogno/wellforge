@@ -5,8 +5,10 @@
 
 Reads the plugin's agents/commands/skills + config/model-{routing,tiers}.yml and emits
 OpenCode-native files for the chosen provider. Option (b): the Claude Code plugin stays the
-source of truth; this projects it onto OpenCode. Hooks are NOT generated here — OpenCode
-hooks are TS plugins (a separate follow-up); enforcement on OpenCode leans on CI gates.
+source of truth; this projects it onto OpenCode. Enforcement is a generated TypeScript plugin
+(`.opencode/plugins/wellforge.js`: bash guard, post-lint, spec-drift on session.idle), not the
+Claude hook scripts; what it cannot do is in adapters/opencode/README.md, and the CI gates are the
+durable half.
 
 Run via: uv run --with pyyaml python adapters/opencode/generate.py ...
 """
@@ -17,6 +19,7 @@ import re
 import shutil
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import canonical  # noqa: E402  — adapters/canonical.py, the one list of agents and commands
 import deterministic  # noqa: E402  — adapters/deterministic.py, shared with the other adapter
 import sys
 
@@ -101,9 +104,8 @@ def gen_agents(plugin, out, models):
     d = os.path.join(out, ".opencode", "agents")
     os.makedirs(d, exist_ok=True)
     n = 0
-    for fp in sorted(__import__("glob").glob(os.path.join(plugin, "agents", "*.md"))):
-        fm, body = split_frontmatter(open(fp).read())
-        name = fm.get("name") or os.path.splitext(os.path.basename(fp))[0]
+    for name in canonical.agents(plugin):
+        fm, body = split_frontmatter(open(os.path.join(plugin, "agents", f"{name}.md")).read())
         desc = translate(" ".join((fm.get("description") or "").split()))
         fmt = {"description": desc, "mode": "subagent",
                "model": models.get(name, models["_default"]),
@@ -269,8 +271,7 @@ def main():
     models["_default"] = tiers["mid"]   # unlisted agents (e.g. designer) → mid
 
     # agent ids (== filenames) → drive the wf- ref translation in bodies/commands
-    _AGENT_NAMES[:] = [os.path.splitext(os.path.basename(f))[0]
-                       for f in __import__("glob").glob(os.path.join(args.plugin, "agents", "*.md"))]
+    _AGENT_NAMES[:] = canonical.agents(args.plugin)
 
     gen_rubric(args.plugin, args.out, os.path.join(".opencode", "eval-rubric.yml"))
     det = gen_deterministic(args.plugin, args.out)

@@ -27,7 +27,9 @@ import os
 import re
 import shutil
 import sys
+import textwrap
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import canonical  # noqa: E402  — adapters/canonical.py, the one list of agents and commands
 import deterministic  # noqa: E402  — adapters/deterministic.py, shared with the other adapter
 import sys
 
@@ -234,9 +236,8 @@ def gen_chatmodes(plugin, out, models):
     d = os.path.join(out, ".github", "chatmodes")
     os.makedirs(d, exist_ok=True)
     n = 0
-    for fp in sorted(glob.glob(os.path.join(plugin, "agents", "*.md"))):
-        fm, body = split_frontmatter(open(fp).read())
-        name = fm.get("name") or os.path.splitext(os.path.basename(fp))[0]
+    for name in canonical.agents(plugin):
+        fm, body = split_frontmatter(open(os.path.join(plugin, "agents", f"{name}.md")).read())
         desc = translate(" ".join((fm.get("description") or "").split()))
         mode_fm = {"description": desc,
                    "model": models.get(name, models["_default"]),
@@ -248,7 +249,7 @@ def gen_chatmodes(plugin, out, models):
     return n
 
 
-_ROOT_INSTRUCTIONS = """\
+_ROOT_INSTRUCTIONS_TEMPLATE = """\
 # WellForge — repository AI guide (GitHub Copilot)
 
 This repo uses the **WellForge** spec-driven workflow. Copilot is set up with matching
@@ -260,10 +261,7 @@ verify with QE and `/wf-done`. `/wf-orchestrate` runs the whole flow; `/wf-spike
 lane for throwaway prototypes. All commands live in `.github/prompts/` (invoke as `/wf-*`).
 
 ## Roles (chat modes)
-Switch the chat-mode picker to a `wf-*` role for focused work: `wf-product-owner` (spec),
-`wf-architect` (plan), `wf-designer` (UX), `wf-frontend-dev` / `wf-backend-dev` (build),
-`wf-devops` (CI/infra), `wf-quality-engineer` (verify), `wf-evaluator` (LM-judge),
-`wf-owasp-reviewer` (security), `wf-adr-writer` (decision records), `wf-scout` (code map).
+{roles}
 NOTE: Copilot runs ONE chat mode at a time — it cannot spawn parallel subagents, so
 orchestration is sequential (switch modes yourself as the flow progresses).
 
@@ -321,6 +319,17 @@ human IS the next reviewer. One pass, never a loop. It fixes content only: it ne
 anything approved, verified or done, and it never replaces the CI gates. Checklists:
 `.github/wf-skills/self-critique/SKILL.md`.
 """
+
+
+def root_instructions(agents):
+    """The repo-wide guide. The roles are derived from agents/*.md (names only: each mode's own
+    description in the picker says what it is for), so a new agent needs no edit here."""
+    roles = textwrap.fill(
+        "Switch the chat-mode picker to a `wf-*` role for focused work: "
+        + ", ".join(f"`wf-{a}`" for a in agents)
+        + ". Each mode's description in the picker says what it is for.",
+        width=92, break_long_words=False, break_on_hyphens=False)
+    return _ROOT_INSTRUCTIONS_TEMPLATE.format(roles=roles)
 
 
 def _essence(body):
@@ -390,7 +399,7 @@ def gen_instructions(plugin, out):
 
     # 3. thin repo-wide guide
     with open(os.path.join(out, ".github", "copilot-instructions.md"), "w") as f:
-        f.write(_ROOT_INSTRUCTIONS)
+        f.write(root_instructions(canonical.agents(plugin)))
 
     print(f"  instructions: {n_inst} scoped + copilot-instructions.md; "
           f"library: {n_lib} skill md files in .github/wf-skills/", file=sys.stderr)
@@ -505,8 +514,7 @@ def main():
     models["_default"] = tiers["mid"]   # unlisted agents (e.g. designer) → mid
 
     # agent ids (== filenames) → drive the wf- ref translation in bodies/prompts
-    _AGENT_NAMES[:] = [os.path.splitext(os.path.basename(f))[0]
-                       for f in __import__("glob").glob(os.path.join(args.plugin, "agents", "*.md"))]
+    _AGENT_NAMES[:] = canonical.agents(args.plugin)
     _SKILL_NAMES[:] = sorted(
         os.path.basename(os.path.dirname(f))
         for f in glob.glob(os.path.join(args.plugin, "skills", "*", "SKILL.md")))

@@ -165,7 +165,7 @@
         {
           "kind": "file",
           "path": "adapters/opencode/generate.py",
-          "lines": "93",
+          "lines": "96",
           "quote": "OpenCode can't deny"
         }
       ]

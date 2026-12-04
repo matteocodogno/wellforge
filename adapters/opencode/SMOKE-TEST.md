@@ -52,7 +52,7 @@ Everything below is the part that needs a human and a running tool. Run the scri
       prefix exists precisely because OpenCode commands are unnamespaced.
 
 ## 3. Agents (`wf-*`)
-- [ ] Confirm the subagents are listed (10) and that `wf-architect` resolves to a real model
+- [ ] Confirm the subagents are listed (one per `wellforge-plugin/agents/*.md`; `smoke-test.py` prints the count) and that `wf-architect` resolves to a real model
       for your provider — a wrong-but-valid model name passes assertion (d) and fails here.
 - [ ] Dispatch one (`@wf-architect` or the task tool) on a trivial question — confirm it
       answers **in role** rather than as the default assistant.

@@ -42,9 +42,11 @@ import os
 import re
 import shutil
 import sys
+import textwrap
 import tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import canonical  # noqa: E402  — adapters/canonical.py, the one list of agents and commands
 import deterministic  # noqa: E402  — adapters/deterministic.py, shared with the other adapters
 
 try:
@@ -278,9 +280,8 @@ def gen_agents(plugin, out, models, efforts):
     for old in glob.glob(os.path.join(d, "wf-*.toml")):
         os.remove(old)                      # wf- is ours; anything else in agents/ is not
     n = 0
-    for fp in sorted(glob.glob(os.path.join(plugin, "agents", "*.md"))):
-        fm, body = split_frontmatter(open(fp).read())
-        agent = fm.get("name") or os.path.splitext(os.path.basename(fp))[0]
+    for agent in canonical.agents(plugin):
+        fm, body = split_frontmatter(open(os.path.join(plugin, "agents", f"{agent}.md")).read())
         tier = models.get(agent, models["_default"])
         desc = translate(" ".join((fm.get("description") or "").split()))
         if fm.get("disallowedTools"):
@@ -443,6 +444,43 @@ GUIDE_END = "<!-- wellforge-codex:end -->"
 _GUIDE = re.compile(re.escape(GUIDE_START) + r".*?" + re.escape(GUIDE_END) + r"\n?", re.S)
 
 
+# The key commands the guide names, as guidance for the person reading it. This is NOT a registry:
+# the guide's "N in all" counts `commands/*.md`, so adding a command needs no edit here. The
+# list is only checked (check_curated), so a command that is renamed or removed fails generation
+# instead of leaving the guide pointing at a skill that does not exist (WF-005, SI-1).
+CURATED_COMMANDS = (
+    ("status", "where every feature stands"),
+    ("spec", None),
+    ("plan", None),
+    ("tasks", None),
+    ("implement", None),
+    ("orchestrate", None),
+    ("done", None),
+    ("doctor", None),
+)
+
+
+def check_curated(registry):
+    """Exit before any file is written when a curated command is not in `commands/*.md`."""
+    missing = [name for name, _gloss in CURATED_COMMANDS if name not in registry]
+    if missing:
+        sys.exit(f"curated command(s) {', '.join(missing)} not in commands/*.md — "
+                 f"fix CURATED_COMMANDS in adapters/codex/generate.py")
+
+
+def _curated_sentence():
+    """`$wf-status` (where every feature stands), `$wf-spec`, … wrapped to the guide's width. The
+    first row shares its line with the bullet's lead-in, so it gets a short budget."""
+    items = ", ".join(f"`$wf-{name}`" + (f" ({gloss})" if gloss else "")
+                      for name, gloss in CURATED_COMMANDS)
+    first = 30
+    lines = textwrap.wrap(items, width=91, initial_indent=" " * (91 - first),
+                          subsequent_indent="  ", break_long_words=False,
+                          break_on_hyphens=False)
+    lines[0] = lines[0].lstrip()
+    return "\n".join(lines)
+
+
 def guide_text(commands, agents, mode):
     """The always-loaded part. Kept small on purpose: every line here is paid for in every
     Codex session, and the skills already load on demand. `mode` is where the skills and
@@ -469,9 +507,7 @@ This project uses the WellForge spec-driven workflow: **spec → plan → tasks 
 QE → eval**, under `specs/NNN-slug/`. The `spec-driven` and `rigor-tiers` skills are the
 authority; load them before touching a spec or a task list.
 
-- **Commands are skills {source}, invoked by name only:** `$wf-status` (where every
-  feature stands), `$wf-spec`, `$wf-plan`, `$wf-tasks`, `$wf-implement`, `$wf-orchestrate`,
-  `$wf-done`, `$wf-doctor` — {len(commands)} in all, `/skills` lists them. A WellForge text
+- **Commands are skills {source}, invoked by name only:** {_curated_sentence()} — {len(commands)} in all, `/skills` lists them. A WellForge text
   that says `/wellforge:x` means `$wf-x`.
 - **Agents** are Codex custom agents {agents_from}: {agent_list}. To dispatch one, spawn the
   custom agent of that name. Subagents share this checkout, so a batch of ≥2 implementation
@@ -659,6 +695,8 @@ def main():
     ap.add_argument("--provider", default="openai")
     args = ap.parse_args()
 
+    check_curated(canonical.commands(args.plugin))      # before anything is written
+
     cfg = os.path.join(args.plugin, "config")
     routing = yaml.safe_load(open(os.path.join(cfg, "model-routing.yml")))
     tiers_doc = yaml.safe_load(open(os.path.join(cfg, "model-tiers.yml")))
@@ -672,8 +710,7 @@ def main():
     models["_default"] = resolve("mid")
     meta = json.load(open(os.path.join(args.plugin, ".claude-plugin", "plugin.json")))
 
-    _AGENT_NAMES[:] = sorted(os.path.splitext(os.path.basename(f))[0]
-                             for f in glob.glob(os.path.join(args.plugin, "agents", "*.md")))
+    _AGENT_NAMES[:] = canonical.agents(args.plugin)
 
     if args.package:
         a, cmds, skills = gen_package(args.plugin, args.package, models, effort, meta)

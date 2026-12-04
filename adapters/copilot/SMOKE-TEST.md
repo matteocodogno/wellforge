@@ -39,7 +39,7 @@ A green script means the artifacts are well-formed, not that the tool accepts th
   ```bash
   uv run --with pyyaml python adapters/copilot/generate.py --out /tmp/wf-copilot-test
   ```
-- [x] Confirm the summary: `17 prompts · 10 chat modes · 9 instruction files · 3 MCP servers · 1 githook config`.
+- [x] Confirm the summary: `<P> prompts · <N> chat modes · <I> instruction files · 3 MCP servers · 1 githook config` (one chat mode per `wellforge-plugin/agents/*.md`; `smoke-test.py` prints the count).
 - [x] `open -a "Visual Studio Code" /tmp/wf-copilot-test` — open the **generated** folder as the
       workspace root (Copilot resolves `.github/` from the workspace root).
 
@@ -58,7 +58,7 @@ A green script means the artifacts are well-formed, not that the tool accepts th
 
 ## 4. Custom chat modes (`wf-*`)
 - [x] Open the chat **mode dropdown** (where Ask/Edit/Agent live) — confirm the `wf-*` modes
-      appear (`wf-architect`, `wf-backend-dev`, … 10 total).
+      appear (`wf-architect`, `wf-backend-dev`, … one per agent).
 - [x] Select `wf-architect` — confirm the **model** resolves to a real picker entry
       (`Claude Opus 4.1` by default; if your plan lacks it, note the fallback — expected,
       picker names are plan-dependent).
