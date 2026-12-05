@@ -231,7 +231,7 @@ def plan_rule_tests():
     more = load_fixtures("invalid-more")
     check_true("the extra cases cover policy-vs-done-gate and tier-drops",
                {n.split("--")[0] for n in more} == {"policy-vs-done-gate", "tier-drops"}, sorted(more))
-    check("five extra cases exist", len(more), 5)
+    check("nine extra cases exist", len(more), 9)
     for name in sorted(more):
         fx = more[name]
         rule = name.split("--")[0]

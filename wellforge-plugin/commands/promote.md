@@ -152,7 +152,9 @@ raising rigor, so agents work at the destination tier's effort, not the source's
 4. **Eval** — after QE PASS and the security review's return (its findings routed first):
    run the `/wellforge:eval` procedure (LM-judge) on the final `REV` and record `revisions.eval`. **A PASS is the
    gate into `done`** — QE alone is not enough. FAIL → route failing dimensions to the dev
-   agents (the same per-feature fix-round count), re-eval.
+   agents (the same per-feature fix-round count), re-eval. An eval fix round that changed code
+   is a fix round like any other: re-take `REV`, re-run QE and the security review on the new
+   revision first, then re-evaluate, and record the final revision in `revisions.*`.
 5. **Close** — only on PASS. First **write the run trace** (Close §3 below): the production
    gate reads `verdicts.qe` and `verdicts.security` *from the trace*, so a close that
    precedes the trace is judged against a feature that appears to have no QE and no security

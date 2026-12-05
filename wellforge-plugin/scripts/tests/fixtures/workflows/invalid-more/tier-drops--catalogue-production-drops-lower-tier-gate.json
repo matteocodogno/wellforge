@@ -1,0 +1,20 @@
+{
+  "rule": "tier-drops",
+  "target": "catalogue",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/tier_human_gates/production",
+      "value": [
+        {
+          "id": "plan-approval",
+          "artifact": "plan.md"
+        }
+      ]
+    }
+  ],
+  "expect": [
+    "catalogue.json: tier-drops at $.tier_human_gates.production: drops human gate 'spec-approval' that mvp has (expected every human gate of mvp \u2014 rigor is raise-only)",
+    "catalogue.json: tier-drops at $.tier_human_gates.production: tier 'production' lists no human gate 'spec-approval' (spec.md) (expected at least spec-approval on spec.md, plan-approval on plan.md)"
+  ]
+}

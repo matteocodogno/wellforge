@@ -281,6 +281,12 @@ def pin_k4(R):
                 out.append(f"{label}: the fix-round re-verification rule lacks {need_!r}")
         if "security review whenever the fix touched its scope" not in body:
             out.append(f"{label}: the re-run of the security review on a fix touching its scope is missing")
+    # -- an eval fix round that changed code re-runs QE and the security review before the re-eval
+    #    (orchestrate step 10 says it; promote step 4 and the rigor-tiers routing must too)
+    eval_step = f[f.find("**Eval**"):f.find("5. **Close**")] if "5. **Close**" in f else ""
+    if "An eval fix round that changed code" not in eval_step or "re-run QE and the security review on the new" not in eval_step:
+        out.append("promote -> production step 4: an eval fix round that changed code does not re-run QE and the security review")
+    out += need(R, P + "skills/rigor-tiers/SKILL.md", "re-verify-after-a-fix-round rule")
     # -- the definitions state it too (declared, not executed)
     for tier in ("mvp", "production"):
         dec = [d["text"] for d in json.loads(R(P + f"config/workflows/{tier}.json"))["decisions"] if d["id"] == "K4"]
@@ -444,6 +450,10 @@ CASES = [
      mutate(P + "commands/orchestrate.md", "a verdict on an older revision is\n   stale and is not the one recorded.", "a verdict on an older revision is\n   fine.")),
     ("K4", pin_k4, "implement Step 4: the security review is not re-run on a fix that touched its scope",
      mutate(P + "commands/implement.md", "plus the security review\n  whenever the fix touched its scope", "plus nothing else")),
+    ("K4", pin_k4, "promote step 4: an eval fix round no longer re-runs QE and the security review",
+     mutate(P + "commands/promote.md", "re-run QE and the security review on the new\n   revision first", "re-evaluate on the new\n   revision first")),
+    ("K4", pin_k4, "rigor-tiers Routing a QE FAIL no longer points at the re-verify rule",
+     mutate(P + "skills/rigor-tiers/SKILL.md", "re-verify-after-a-fix-round rule", "fix-round rule")),
     ("K4", pin_k4, "promote: the final REV is no longer the recorded one",
      mutate(P + "commands/promote.md", "hold the FINAL `REV`.\n4. **Eval**", "hold the first `REV`.\n4. **Eval**")),
     ("K4", pin_k4, "the production definition's K4 drops the re-run on a fix round",

@@ -1,0 +1,14 @@
+{
+  "rule": "tier-drops",
+  "target": "catalogue",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/tier_human_gates/mvp",
+      "value": []
+    }
+  ],
+  "expect": [
+    "catalogue.json: tier-drops at $.tier_human_gates.mvp: tier 'mvp' lists no human gate 'spec-approval' (spec.md) (expected at least spec-approval on spec.md)"
+  ]
+}

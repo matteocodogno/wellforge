@@ -1,0 +1,13 @@
+{
+  "rule": "tier-drops",
+  "target": "catalogue",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/tier_human_gates/production[id=plan-approval]"
+    }
+  ],
+  "expect": [
+    "catalogue.json: tier-drops at $.tier_human_gates.production: tier 'production' lists no human gate 'plan-approval' (plan.md) (expected at least spec-approval on spec.md, plan-approval on plan.md)"
+  ]
+}

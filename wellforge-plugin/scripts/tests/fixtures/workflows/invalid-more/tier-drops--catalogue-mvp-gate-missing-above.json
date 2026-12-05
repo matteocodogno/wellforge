@@ -1,0 +1,18 @@
+{
+  "rule": "tier-drops",
+  "target": "catalogue",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/tier_human_gates/mvp/-",
+      "value": {
+        "id": "design-approval",
+        "artifact": "design.md"
+      }
+    }
+  ],
+  "expect": [
+    "catalogue.json: tier-drops at $.tier_human_gates.production: drops human gate 'design-approval' that mvp has (expected every human gate of mvp \u2014 rigor is raise-only)",
+    "mvp.json: tier-drops at $.human_gates: tier 'mvp' omits human gate 'design-approval' (design.md) that catalogue.json tier_human_gates requires (expected 2 human gate(s): spec-approval, design-approval)"
+  ]
+}

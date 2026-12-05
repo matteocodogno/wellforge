@@ -987,6 +987,13 @@ def definition_problems(fname, d, cat, src, tier_index):
     return out
 
 
+# the rigor rule's human gates, as data: mvp approves the spec, production the spec and the plan
+HUMAN_GATE_FLOOR = {
+    "mvp": (("spec-approval", "spec.md"),),
+    "production": (("spec-approval", "spec.md"), ("plan-approval", "plan.md")),
+}
+
+
 def catalogue_problems(fname, c, src, tier_index):
     """Plan rules that apply to the catalogue itself."""
     out = []
@@ -1005,6 +1012,28 @@ def catalogue_problems(fname, c, src, tier_index):
         if tier_index is not None and bf is not None and bf not in tier_index:
             add("unknown-tier", f"$.checks[{i}].blocking_from", f"'{bf}' is not a rigor tier",
                 f"one of: {', '.join(src.tiers)} — spec-frontmatter.schema.json $defs.rigor")
+    # tier-drops, the catalogue's own human gates: an emptied or reduced list would switch off the direct
+    # check in definition_problems, so the canon is held to the rigor rule itself and to raise-only.
+    thg = c["tier_human_gates"]
+    for tier, floor in HUMAN_GATE_FLOOR.items():
+        have = {g["id"]: g["artifact"] for g in thg.get(tier, [])}
+        for gid, artifact in floor:
+            if gid not in have:
+                add("tier-drops", f"$.tier_human_gates.{tier}",
+                    f"tier '{tier}' lists no human gate '{gid}' ({artifact})",
+                    f"at least {', '.join(f'{g} on {a}' for g, a in floor)}")
+            elif have[gid] != artifact:
+                add("tier-drops", f"$.tier_human_gates.{tier}",
+                    f"human gate '{gid}' gates '{have[gid]}'", f"'{gid}' on {artifact}")
+    if tier_index is not None:
+        ranked = sorted((t for t in thg if t in tier_index), key=lambda t: tier_index[t])
+        for low, high in zip(ranked, ranked[1:]):
+            have_ids = {g["id"] for g in thg[high]}
+            for g in thg[low]:
+                if g["id"] not in have_ids:
+                    add("tier-drops", f"$.tier_human_gates.{high}",
+                        f"drops human gate '{g['id']}' that {low} has",
+                        f"every human gate of {low} — rigor is raise-only")
     for i, gt in enumerate(c["goal_types"]):
         for j, g in enumerate(gt["extra_human_gates"]):
             if g["recorded_by"] != c["main_loop"]:

@@ -236,6 +236,8 @@ everything to a dev:
 | Wrong contract / architecture / data model | `wf-architect` | Drift: amend the plan, re-sync tasks. (At `mvp` there is no architect — route to the PO.) |
 | Missing designed state or a11y requirement | `wf-designer` | Only when a `design.md` exists. |
 
+A fix round moves HEAD, so what re-runs after it follows the re-verify-after-a-fix-round rule in `$wf-implement`, `$wf-orchestrate` and `$wf-promote`: QE (and the security review when the fix touched its scope) re-run on the new revision before the eval, and the final revision is the one recorded.
+
 Then re-run QE. **Maximum 2 fix rounds**, then stop and escalate with the verdict table.
 
 ### What a round is, and what does not reset it
