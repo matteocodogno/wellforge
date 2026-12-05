@@ -216,3 +216,50 @@ Observations (not defects): `workflow.py render` on an incomplete environment pu
 Tests added: none. owasp-reviewer: recommended, light touch. The change adds no auth, upload or
 network surface, but it adds a new script that reads and writes files (`workflow.py`, `--out`) and
 modifies security-review ordering (K4).
+
+
+---
+
+## QE re-verification, 2026-12-05: CI correction 6b7fcaf (test-only)
+
+## QE verdict: FAIL        (measured at 6b7fcaf)
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| Diff since e0cc1e1 outside specs/.forge | only the test file | only `wellforge-plugin/scripts/tests/workflow.test.py` (+23/-3) | ✓ |
+| workflow.test.py (macOS, Python 3.13) | 0 failed | 993 passed, 0 failed | ✓ |
+| forge-state.test.py | 0 failed | 303 passed, 0 failed | ✓ |
+| scripts/tests/workflow-compat.test.py | 0 failed | 164 passed, 0 failed | ✓ |
+| scripts/tests/workflow-prose.test.py | 0 failed | 92 passed, 0 failed | ✓ |
+| `mise run check` | rc 0 | log /tmp/wf006-check2.log: rc=0 rev=6b7fcaf, 2 skipped (not re-run, as instructed) | ✓ |
+| Mutation: drop `except RecursionError` in `_read_json` | test fails | 990 passed, 3 failed (no traceback on deep file, compile case, "forced RecursionError: did not escape the loader"); file restored | ✓ |
+| CI path: 50-deep `[[...]]` mvp.json, CLI | refused, no traceback, compile stdout empty | validate rc=1, no traceback; compile rc=1, no traceback, but **stdout = 292 bytes (rejection report)** | ✗ |
+| Test body on the CI path (same test with the deep file = 50-deep list, via exec, nothing written) | 0 failed | 992 passed, **1 failed**: "compile on deeply nested JSON: refused, nothing on stdout, no traceback" | ✗ |
+
+Defects:
+1. The compile assertion in 6b7fcaf still fails on the ubuntu path. Root cause: `check_true(... code in (1, 2) and o == "" ...)` requires empty stdout, but when the nested list parses and validation rejects it, `cmd_compile` (workflow.py, `except Invalid`) prints the rejection report and "refusing to compile: N rejection(s) (exit 1) — nothing written" to **stdout**. That is the intended behaviour, and line 536 of the same test asserts it. "Nothing on stdout" only holds on the loader-error path (exit 2, message on stderr). It passed here only because macOS takes the RecursionError path. Fix (owned by a dev agent, test-only): on exit 1 assert that stdout contains "refusing to compile" and no plan, and keep `o == ""` only for exit 2. Or assert that stdout holds no plan JSON. The two other CLI assertions (`validate`: exit in (1,2), no traceback) are correct on the CI path.
+   Status: missed in the earlier fix. It was not visible on macOS.
+
+Judgment on the weakened assertions: the exit 1-or-2 assertion loses no AC coverage. The refusal is still checked (non-zero, no traceback), and exit 2 for a deep-nesting loader error is pinned exactly by the forced-RecursionError spy case (LoadError with "nested too deeply"), which I mutation-checked. AC-6.4 (refuse invalid input) and the no-traceback robustness are covered on both builds. Exit 1 for the parsed-but-invalid case is covered by line 536. The remaining gap is only the stdout assertion above.
+
+Blocked: none. Environment faults: none. Tests added: none. The tree was left as found (`git status`: only decisions.md modified, as before; workflow.py mutation restored, verified with `git diff --quiet`). I did not run the check on an ubuntu or C-decoder build. The CI path was simulated by feeding the same test a parseable 50-deep list. owasp-reviewer: not needed for this change.
+
+
+---
+
+## QE re-verification, 2026-12-05: CI correction 03148ad (test-only)
+
+## QE verdict: PASS        (measured at 03148ad)
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| Diff e0cc1e1..03148ad outside specs/.forge | only the test file | only `wellforge-plugin/scripts/tests/workflow.test.py` (+26/-3) | ✓ |
+| workflow.test.py (macOS, Python 3.13) | 0 failed | 993 passed, 0 failed | ✓ |
+| forge-state.test.py | 0 failed | 303 passed, 0 failed | ✓ |
+| scripts/tests/workflow-compat.test.py | 0 failed | 164 passed, 0 failed | ✓ |
+| scripts/tests/workflow-prose.test.py | 0 failed | 92 passed, 0 failed | ✓ |
+| CI-path simulation (same test, deep file = parseable 50-deep list, via exec, nothing written) | 0 failed | 993 passed, 0 failed (6b7fcaf: 992/1) | ✓ |
+| Mutation: drop `except RecursionError` in `_read_json` | test fails | 990 passed, 3 failed (no traceback; compile refused; forced RecursionError did not escape); file restored, `git diff --quiet` clean | ✓ |
+| `mise run check` | rc 0 | /tmp/wf006-check3.log: rc=0 rev=03148ad, 2 skipped (not re-run, as instructed) | ✓ |
+
+Defects: none. The 6b7fcaf defect (compile stdout must be empty on exit 1) is fixed: exit 2 requires empty stdout, and exit 1 requires "refusing to compile" and no `"plan_sha256"` in stdout.
+Blocked: none. Environment faults: none. Tests added: none. Not run by me on Linux or a C-decoder build. The coordinator's Linux run (python:3.14-slim) reports 993/0, and my simulation agrees.
+Tree: only decisions.md and this file are modified. The workflow.py mutation is restored.
