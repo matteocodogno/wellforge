@@ -1,11 +1,12 @@
 ---
 id: 20261205
 slug: workflow-as-code
-status: in-progress
+status: done
 approved: 2026-12-05
 approved_by: maintainer
 rigor: production
 created: 2026-12-05
+done: 2026-12-05
 ---
 
 # Workflow as Code (WF-006)
