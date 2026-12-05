@@ -143,8 +143,14 @@ raising rigor, so agents work at the destination tier's effort, not the source's
    with `security.notes[]`, `REVIEW REQUIRED` → `"FAIL"` (agents/owasp-reviewer.md) — and
    `revisions.security` / `revisions.qe` = `REV`. A non-zero exit means the script could not
    read the diff; it dispatches anyway and says why — do not treat that as a skip.
+
+   **Re-verify after a fix round.** A fix round triggered by a QE or security finding moves
+   HEAD. After it, re-take `REV=$(git rev-parse HEAD)` and re-run QE on the new `REV`, plus
+   the security review whenever the fix touched its scope (always at production), before the
+   eval. A verdict on an older revision is stale and is not the one recorded:
+   `revisions.qe` / `revisions.security` hold the FINAL `REV`.
 4. **Eval** — after QE PASS and the security review's return (its findings routed first):
-   run the `/wellforge:eval` procedure (LM-judge) and record `revisions.eval`. **A PASS is the
+   run the `/wellforge:eval` procedure (LM-judge) on the final `REV` and record `revisions.eval`. **A PASS is the
    gate into `done`** — QE alone is not enough. FAIL → route failing dimensions to the dev
    agents (the same per-feature fix-round count), re-eval.
 5. **Close** — only on PASS. First **write the run trace** (Close §3 below): the production

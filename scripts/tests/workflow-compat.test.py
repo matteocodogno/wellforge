@@ -657,6 +657,8 @@ def block_tests():
     unm = {t: set(re.findall(r"`([^`]+)`", c)) for t, c in zip(TIERS, table_cells(tier_block, "Unmodelled checks"))}
     check("an unmodelled check is never printed as advisory", [t for t in TIERS if adv[t] & unm[t]], [])
     gates = [c.split(":")[0].strip() for c in table_cells(tier_block, "Human gates")]
+    check("tier table human gate counts are the catalogue's tier_human_gates counts",
+          [g[0] for g in gates], [str(len(catalogue["tier_human_gates"][t])) for t in TIERS])
     check("tier table human gate counts are 0, 1, 2", [g[0] for g in gates], ["0", "1", "2"])
     check_true("production still blocks on the eval in the tier table", "eval" in table_cells(tier_block, "Eval (LM-judge)")[2])
     check_true("the levers table no longer carries the rows that moved into the generated table",
@@ -1036,14 +1038,19 @@ def gate_count_problems(defs, catalogue, texts):
     """The human gate counts against the prose that states them. `texts` maps a repo-relative path to text."""
     probs = []
     by_tier = {d["tier"]: d for d in defs.values()}
+    canon = catalogue["tier_human_gates"]   # the canonical per-tier gates; workflow.py rejects a tier that omits one
+    for tier, d in by_tier.items():
+        have = [{"id": g["id"], "artifact": g["artifact"]} for g in d["human_gates"]]
+        if have != canon.get(tier):
+            probs.append(f"the {tier} definition has human gates {have}, catalogue.json tier_human_gates says {canon.get(tier)}")
 
     def section(text, heading):
         m = re.search(rf"^## {re.escape(heading)}\b.*?(?=^## |\Z)", text, re.M | re.S)
         return m.group(0) if m else None
 
     orch = texts["wellforge-plugin/commands/orchestrate.md"]
-    for heading, tier_gates in (("Pipeline: feature", len(by_tier["production"]["human_gates"])),
-                                ("Pipeline: mvp", len(by_tier["mvp"]["human_gates"]))):
+    for heading, tier_gates in (("Pipeline: feature", len(canon["production"])),
+                                ("Pipeline: mvp", len(canon["mvp"]))):
         sec = section(orch, heading)
         if sec is None:
             probs.append(f"orchestrate.md has no '## {heading}' section")
@@ -1063,13 +1070,13 @@ def gate_count_problems(defs, catalogue, texts):
         n = len(re.findall(r"\*\*HUMAN GATE", sec))
         if n != want:
             probs.append(f"orchestrate.md 'Pipeline: {gt['id']}' has {n} HUMAN GATE markers, the catalogue records {want} extra gate(s)")
-    spike_gates = len(by_tier["spike"]["human_gates"])
+    spike_gates = len(canon["spike"])
     spike = texts["wellforge-plugin/commands/spike.md"]
     if spike_gates == 0 and "No human approval gate" not in spike:
         probs.append("the spike definition has no human gate, but spike.md does not say 'No human approval gate'")
     if spike_gates != 0:
         probs.append(f"the spike definition has {spike_gates} human gate(s); spike.md says it has none")
-    prod = len(by_tier["production"]["human_gates"])
+    prod = len(canon["production"])
     words = {1: "one", 2: "two", 3: "three"}
     if f"{prod} approval gates" not in texts["wellforge-plugin/skills/rigor-tiers/SKILL.md"]:
         probs.append(f"rigor-tiers does not say '{prod} approval gates' (the production definition has {prod})")
@@ -1302,7 +1309,15 @@ def compat_tests():
           "2 approval gates")
     mutated = copy.deepcopy(defs_by_tier)
     mutated["mvp"]["human_gates"].append(dict(mutated["production"]["human_gates"][1]))
-    fails("a second mvp human gate in the definition is reported", gate_count_problems(mutated, catalogue, texts), "'Pipeline: mvp'")
+    fails("a second mvp human gate in the definition is reported", gate_count_problems(mutated, catalogue, texts), "catalogue.json tier_human_gates says")
+    cat_mut = copy.deepcopy(catalogue)
+    cat_mut["tier_human_gates"]["mvp"] = []
+    fails("a catalogue giving mvp no human gate is reported (prose and definition disagree with it)",
+          gate_count_problems(defs_by_tier, cat_mut, texts), "the mvp definition has human gates")
+    cat_mut = copy.deepcopy(catalogue)
+    cat_mut["tier_human_gates"]["production"] = cat_mut["tier_human_gates"]["production"][:1]
+    fails("a catalogue counting one production gate is reported against the prose",
+          gate_count_problems(defs_by_tier, cat_mut, texts), "rigor-tiers does not say '1 approval gates'")
 
     # ── the limits ──
     rigor = texts["wellforge-plugin/skills/rigor-tiers/SKILL.md"]

@@ -391,7 +391,7 @@
     },
     {
       "id": "K4",
-      "text": "The security review runs in parallel with QE, after implementation and before any eval, and both verdicts name the same immutable revision."
+      "text": "The security review runs in parallel with QE, after implementation and before any eval, and both verdicts name the same immutable revision. A fix round that changes the revision invalidates those verdicts: the verifications it invalidates are re-run on the new revision before the eval, and the verdict recorded is the one on the final revision (declared, not executed)."
     },
     {
       "id": "K7",

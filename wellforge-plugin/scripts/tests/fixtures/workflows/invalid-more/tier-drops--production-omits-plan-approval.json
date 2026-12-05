@@ -1,0 +1,28 @@
+{
+  "rule": "tier-drops",
+  "target": "production",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/human_gates[id=plan-approval]"
+    },
+    {
+      "op": "replace",
+      "path": "/stages[id=adr]/needs/0",
+      "value": "plan"
+    },
+    {
+      "op": "replace",
+      "path": "/stages[id=design]/needs/0",
+      "value": "plan"
+    },
+    {
+      "op": "replace",
+      "path": "/stages[id=tasks]/needs/0",
+      "value": "plan"
+    }
+  ],
+  "expect": [
+    "production.json: tier-drops at $.human_gates: tier 'production' omits human gate 'plan-approval' (plan.md) that catalogue.json tier_human_gates requires (expected 2 human gate(s): spec-approval, plan-approval)"
+  ]
+}

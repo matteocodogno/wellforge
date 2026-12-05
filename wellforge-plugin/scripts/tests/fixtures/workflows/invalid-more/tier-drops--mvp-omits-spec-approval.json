@@ -1,0 +1,18 @@
+{
+  "rule": "tier-drops",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/human_gates[id=spec-approval]"
+    },
+    {
+      "op": "replace",
+      "path": "/stages[id=tasks]/needs/0",
+      "value": "specify"
+    }
+  ],
+  "expect": [
+    "mvp.json: tier-drops at $.human_gates: tier 'mvp' omits human gate 'spec-approval' (spec.md) that catalogue.json tier_human_gates requires (expected 1 human gate(s): spec-approval)"
+  ]
+}

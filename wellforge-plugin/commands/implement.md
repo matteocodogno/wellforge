@@ -213,6 +213,12 @@ the cost of being wrong in that direction; an unreviewed auth change is the cost
 - QE may still recommend a security pass beyond what Step 3b matched (it reads the code, the
   triggers read paths) — spawn `wellforge:owasp-reviewer` for it and treat findings ≥ medium
   as defects, same loop. That is now the *exception* path; Step 3b is the rule.
+- **Re-verify after a fix round.** A fix round triggered by a QE or security finding moves
+  HEAD, so the verdicts on the old `REV` no longer describe the code. After it, re-take
+  `REV=$(git rev-parse HEAD)` and re-run QE on the new `REV`, plus the security review
+  whenever the fix touched its scope (always at `production`), before the eval. A verdict on
+  an older revision is stale and is not the one recorded: `revisions.qe` /
+  `revisions.security` hold the FINAL `REV`, and the verdict beside each is the one given on it.
 
 ## Step 5 — Report
 

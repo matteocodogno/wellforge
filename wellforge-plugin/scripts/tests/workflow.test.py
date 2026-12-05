@@ -227,6 +227,46 @@ def plan_rule_tests():
         check(f"{name}: no rejection lines", [l for l in lines if MESSAGE.match(l)], [])
         check_true(f"{name}: complete", "INCOMPLETE" not in text and "ok:" in text, text)
 
+    print("plan rules: extra rejection cases (invalid-more/<rule>--<case>.json): the done-gate verdicts and the human gates")
+    more = load_fixtures("invalid-more")
+    check_true("the extra cases cover policy-vs-done-gate and tier-drops",
+               {n.split("--")[0] for n in more} == {"policy-vs-done-gate", "tier-drops"}, sorted(more))
+    check("five extra cases exist", len(more), 5)
+    for name in sorted(more):
+        fx = more[name]
+        rule = name.split("--")[0]
+        check(f"{name}: names its own rule", fx.get("rule"), rule)
+        code, lines, text = validate_fixture(fx)
+        check(f"{name}: exit 1", code, 1)
+        check(f"{name}: exact rejection lines", lines, fx["expect"])
+        check_true(f"{name}: own rule among the rejections", any(f": {rule} at " in l for l in lines), lines)
+
+    print("plan rules: the catalogue's human gates are the definitions' (the canonical source of the gate count)")
+    docs = real_documents()
+    for tier in ("spike", "mvp", "production"):
+        check(f"{tier}: definition human gates == catalogue tier_human_gates",
+              [{"id": g["id"], "artifact": g["artifact"]} for g in docs[tier]["human_gates"]],
+              docs["catalogue"]["tier_human_gates"][tier])
+
+    print("load: a definition file that cannot be read is a clean LoadError (exit 2), never a traceback")
+    with tempfile.TemporaryDirectory() as tmp:
+        deep = os.path.join(tmp, "deep")
+        write_set(deep, real_documents())
+        with open(os.path.join(deep, "mvp.json"), "w", encoding="utf-8") as fh:
+            fh.write("[" * 100000 + "]" * 100000)
+        code, o, e = run_cli("validate", "--definitions", deep)
+        check("deeply nested JSON: exit 2", code, 2)
+        check_true("deeply nested JSON: says so, no traceback", "nested too deeply" in o + e and "Traceback" not in o + e, o + e)
+        big = os.path.join(tmp, "big")
+        write_set(big, real_documents())
+        with open(os.path.join(big, "mvp.json"), "w", encoding="utf-8") as fh:
+            fh.write('{"x": "' + "a" * (W.MAX_JSON_BYTES + 1) + '"}')
+        code, o, e = run_cli("validate", "--definitions", big)
+        check("an oversized file: exit 2", code, 2)
+        check_true("an oversized file: says so, no traceback", "not read" in o + e and "Traceback" not in o + e, o + e)
+        code, o, e = run_cli("compile", "mvp", "--definitions", deep)
+        check("compile on deeply nested JSON: exit 2, nothing on stdout", (code, o), (2, ""))
+
 
 # ══ compile (AC-6.1 .. AC-6.6) ═══════════════════════════════════════════════════════════════
 PLAN_SCHEMA = os.path.join(DEFS, "plan-0.1.schema.json")

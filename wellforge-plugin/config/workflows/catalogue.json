@@ -6,6 +6,14 @@
     "rounds_per_extension_max": 1,
     "debug_attempt_limit_max": 3
   },
+  "tier_human_gates": {
+    "spike": [],
+    "mvp": [{ "id": "spec-approval", "artifact": "spec.md" }],
+    "production": [
+      { "id": "spec-approval", "artifact": "spec.md" },
+      { "id": "plan-approval", "artifact": "plan.md" }
+    ]
+  },
   "checks": [
     {
       "id": "secret-scan",

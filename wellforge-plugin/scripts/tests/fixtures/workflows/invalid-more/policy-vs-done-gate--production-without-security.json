@@ -1,0 +1,17 @@
+{
+  "rule": "policy-vs-done-gate",
+  "target": "production",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/verifications[id=security]"
+    },
+    {
+      "op": "remove",
+      "path": "/policy/security"
+    }
+  ],
+  "expect": [
+    "production.json: policy-vs-done-gate at $.verifications: forge-state.py applies 'verdicts.security == PASS' at production but no verification has that done_condition (expected a verdict verification with done_condition 'verdicts.security == PASS')"
+  ]
+}

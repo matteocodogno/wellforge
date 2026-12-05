@@ -221,6 +221,7 @@ def pin_k4(R):
     #    the eval step comes after it and waits for the review to return.
     feat = numbered_steps(section(orch, r"^## Pipeline: feature", r"^## Pipeline: "))
     sec = [n for n, b in feat.items() if "owasp-reviewer" in b]
+    sec_feat = sec[0] if len(sec) == 1 else None
     if len(sec) != 1:
         out.append(f"orchestrate feature: the reviewer is dispatched in {len(sec)} steps, want 1")
     else:
@@ -268,6 +269,23 @@ def pin_k4(R):
             out.append(f"promote -> production: missing {need_!r}")
     if "4b" in up or "after the eval" in flat(prom).lower():
         out.append("promote: still orders the security review after the eval (4b / 'after the eval')")
+    # -- a fix round moves HEAD: QE (and the review, when the fix touched its scope) re-run on the new
+    #    REV, a verdict on an older revision is stale, and the FINAL REV is the one recorded.
+    reverify = ("Re-verify after a fix round", "re-take", "stale", "FINAL `REV`")
+    for label, body in (("orchestrate feature step 9", flat(feat[sec_feat])) if sec_feat else ("orchestrate feature", ""),
+                        ("orchestrate mvp step 5", flat(mvp.get("5", ""))),
+                        ("implement Step 4", s4),
+                        ("promote -> production", f)):
+        for need_ in reverify:
+            if need_ not in body:
+                out.append(f"{label}: the fix-round re-verification rule lacks {need_!r}")
+        if "security review whenever the fix touched its scope" not in body:
+            out.append(f"{label}: the re-run of the security review on a fix touching its scope is missing")
+    # -- the definitions state it too (declared, not executed)
+    for tier in ("mvp", "production"):
+        dec = [d["text"] for d in json.loads(R(P + f"config/workflows/{tier}.json"))["decisions"] if d["id"] == "K4"]
+        if not dec or "re-run on the new revision" not in dec[0] or "final revision" not in dec[0]:
+            out.append(f"{tier}.json: the K4 decision does not say a fix round re-runs the invalidated verifications")
     # -- the lines that described the old order
     out += forbid(R, P + "skills/quality-gates/SKILL.md", "before QE")
     out += need(R, P + "skills/quality-gates/SKILL.md", "in parallel with QE and before the eval, both on one revision")
@@ -335,6 +353,8 @@ def pin_migration(R):
         return ["PLUGIN-MIGRATIONS.md: no 'workflow as code' entry"]
     if not versions or not t.startswith("## " + versions[0]):
         out.append("PLUGIN-MIGRATIONS.md: the workflow-as-code entry is not the top entry")
+    if "re-runs on the new revision" not in t or "stale" not in t:
+        out.append("migration entry: the K4 bullet does not say a fix round re-runs QE on the new revision")
     for k in ("K4", "K6"):
         bullet = re.search(rf"- \*\*[^*]*\({k}\)\.\*\*(.*?)(?=- \*\*|$)", t)
         if not bullet:
@@ -417,6 +437,19 @@ CASES = [
     ("K4", pin_k4, "promote orders the security review after the eval",
      mutate(P + "commands/promote.md", "**Security review** — in parallel with step 3's QE, on the same `REV`",
             "**Security review** — after the eval, before the close")),
+    ("K4", pin_k4, "orchestrate feature: the fix-round re-verification rule is dropped",
+     mutate(P + "commands/orchestrate.md", "**Re-verify after a fix round.** A fix round triggered by a QE or security finding moves\n   HEAD, so the verdicts",
+            "A fix round triggered by a QE or security finding moves\n   HEAD, so the verdicts")),
+    ("K4", pin_k4, "orchestrate mvp: a stale verdict is no longer discarded",
+     mutate(P + "commands/orchestrate.md", "a verdict on an older revision is\n   stale and is not the one recorded.", "a verdict on an older revision is\n   fine.")),
+    ("K4", pin_k4, "implement Step 4: the security review is not re-run on a fix that touched its scope",
+     mutate(P + "commands/implement.md", "plus the security review\n  whenever the fix touched its scope", "plus nothing else")),
+    ("K4", pin_k4, "promote: the final REV is no longer the recorded one",
+     mutate(P + "commands/promote.md", "hold the FINAL `REV`.\n4. **Eval**", "hold the first `REV`.\n4. **Eval**")),
+    ("K4", pin_k4, "the production definition's K4 drops the re-run on a fix round",
+     {P + "config/workflows/production.json": Repo()(P + "config/workflows/production.json").replace("re-run on the new revision", "kept", 1)}),
+    ("MIG", pin_migration, "the K4 migration bullet drops the fix-round re-run",
+     mutate(P + "PLUGIN-MIGRATIONS.md", "re-runs on the new revision", "stays as it was")),
     ("K4", pin_k4, "quality-gates says before QE again",
      mutate(P + "skills/quality-gates/SKILL.md", "in parallel with QE and before the eval, both on one revision", "and before QE")),
     ("K4", pin_k4, "observability drops the revisions field",

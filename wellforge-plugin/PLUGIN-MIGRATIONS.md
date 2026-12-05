@@ -41,8 +41,11 @@ blocks.
 - **Security review order (K4).** `/wellforge:promote … --to production` ran the security review
   after the eval, and implement and orchestrate's mvp pipeline ran it before or after QE. Every
   command now dispatches it in parallel with QE, both on one recorded revision (`revisions` in
-  the run trace, additive), before the eval. Why: one rule, and verdicts that name the code
-  they judged. **To keep the old behaviour:** run the steps by hand in the old order — QE, then
+  the run trace, additive), before the eval. A fix round triggered by a QE or security finding
+  changes that revision, so QE (and the security review, when the fix touched its scope, always
+  at production) re-runs on the new revision before the eval, and the recorded revision is the
+  final one; a verdict on an older revision is stale. Why: one rule, and verdicts that name the
+  code they judged. **To keep the old behaviour:** run the steps by hand in the old order — QE, then
   `/wellforge:eval`, then the security review as `/wellforge:implement`'s Step 3b — and record
   the trace yourself; the done gate reads the same verdicts either way.
 - **`/wellforge:eval` precondition (K6).** The official eval — the report `/wellforge:done`

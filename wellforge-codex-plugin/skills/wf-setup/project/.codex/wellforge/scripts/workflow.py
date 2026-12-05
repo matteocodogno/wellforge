@@ -127,7 +127,7 @@ DESCRIPTIONS = {
     "harness-specific": "no string names a harness, provider, model or runtime API",
     "policy-missing": "every verification and every catalogue check has a policy",
     "policy-kind": "a policy mode is allowed for the kind (ignored: verdicts; unmodelled: checks)",
-    "policy-vs-done-gate": "a verdict's policy agrees with where forge-state.py applies its condition",
+    "policy-vs-done-gate": "a verdict's policy agrees with where forge-state.py applies its condition, and a tier carries a verdict verification for each verdict condition it applies",
     "revision-mismatch": "verdicts of parallel stages name the same revision",
     "revision-anchor": "the revision named by evidence is a stage that writes code",
     "role-cannot-write": "a stage that writes is run only by roles that can write",
@@ -136,7 +136,7 @@ DESCRIPTIONS = {
     "self-review": "a review or evaluation stage is not run by the role whose work it reviews",
     "excluded-model-tier": "no role is routed to a model tier the definition excludes",
     "floor-missing": "every tier has the security floor as a blocking check",
-    "tier-drops": "a higher tier keeps every stage, gate and blocking check of the tier below",
+    "tier-drops": "a higher tier keeps every stage, gate and blocking check of the tier below, and every tier carries the catalogue's human gates",
     "mode-below-rule": "no check is weaker than the catalogue's blocking_from tier allows",
     "fix-round-cap": "the fix-round cap and rounds per grant stay within the catalogue limits",
     "debug-attempt-limit": "the debugging attempt limit stays within the catalogue limit",
@@ -153,6 +153,11 @@ TOOL_CAPS = {
 }
 ALL_CAPS = ("read", "search", "write", "execute", "web")
 RUNTIME_API_TOKENS = ("AskUserQuestion", "subagent_type", "CLAUDE_PLUGIN_ROOT", "installed_plugins.json")
+
+# forge-state.py done_gate() reads no verdict at spike (a spike closes on prose, not on a machine-read
+# gate), so a spike definition owes the done gate no verdict verification.
+DONE_GATE_EXEMPT_TIERS = ("spike",)
+VERDICT_CONDITION = re.compile(r"\bverdicts?\b")
 
 CHECK_MODES = ("advisory", "blocking", "unmodelled")
 VERDICT_MODES = ("advisory", "blocking", "ignored")
@@ -406,12 +411,19 @@ class LoadError(Exception):
     """An unreadable or non-JSON file, or a schema this validator cannot use: exit 2."""
 
 
+MAX_JSON_BYTES = 4 * 1024 * 1024   # the real files are tens of KB; anything larger is not a definition
+
+
 def _read_json(path):
     try:
+        if os.path.getsize(path) > MAX_JSON_BYTES:
+            raise LoadError(f"{path}: larger than {MAX_JSON_BYTES} bytes, not read")
         with open(path, encoding="utf-8") as fh:
             return json.load(fh)
     except OSError as exc:
         raise LoadError(f"{path}: cannot read ({exc.strerror or exc})")
+    except RecursionError:
+        raise LoadError(f"{path}: not valid JSON (nested too deeply)")
     except ValueError as exc:
         raise LoadError(f"{path}: not valid JSON ({exc})")
 
@@ -824,6 +836,31 @@ def definition_problems(fname, d, cat, src, tier_index):
                 add("policy-vs-done-gate", f"$.policy.{v['id']}",
                     f"policy '{d['policy'][v['id']]}' for '{v['id']}' but forge-state.py applies "
                     f"'{cond}' at {applies}", f"'{want}'")
+        # the other direction: a verdict condition the gate applies at this tier must be carried by a
+        # verification, so a tier cannot drop (or leave unlinked) the verdict the gate reads.
+        if tier not in DONE_GATE_EXEMPT_TIERS:
+            carried = {v.get("done_condition") for v in verifs}
+            for cond, applies, _ in src.gate_conditions:
+                if VERDICT_CONDITION.search(cond) and applies in ("every tier", tier) and cond not in carried:
+                    add("policy-vs-done-gate", "$.verifications",
+                        f"forge-state.py applies '{cond}' at {applies} but no verification has that done_condition",
+                        f"a verdict verification with done_condition '{cond}'")
+
+    # tier-drops, against the canonical per-tier human gates: a tier that omits a gate is rejected
+    # directly, not only by comparison with the tier below.
+    canon = (cat.get("tier_human_gates") or {}).get(tier) if isinstance(cat, dict) else None
+    if canon is not None:
+        have = {g["id"]: g["artifact"] for g in gates}
+        for want_g in canon:
+            if want_g["id"] not in have:
+                add("tier-drops", "$.human_gates",
+                    f"tier '{tier}' omits human gate '{want_g['id']}' ({want_g['artifact']}) that catalogue.json "
+                    f"tier_human_gates requires",
+                    f"{len(canon)} human gate(s): {', '.join(x['id'] for x in canon)}")
+            elif have[want_g["id"]] != want_g["artifact"]:
+                add("tier-drops", "$.human_gates",
+                    f"human gate '{want_g['id']}' gates '{have[want_g['id']]}' but catalogue.json "
+                    f"tier_human_gates says '{want_g['artifact']}'", f"artifact '{want_g['artifact']}'")
 
     # revision-mismatch / revision-anchor
     produced = {v["id"]: v for v in verifs if v["kind"] == "verdict" and v.get("evidence")}

@@ -35,7 +35,7 @@
   "definition": {
     "path": "config/workflows/mvp.json",
     "schema": "workflow/0.1",
-    "sha256": "6dd0ddff79515780369e36bb8abcc38fd7de395c458dee90fb3b984e8eab74d5"
+    "sha256": "b680cd9bcd848535d17e85708d3702aac8a7068205c00961babda6c766170229"
   },
   "done_gate": {
     "conditions": [
@@ -396,7 +396,7 @@
     ]
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "0456f99a306a2efe82d3f87b1bb670d695ce8f195de69ae2de34ccc417d7ca97",
+  "plan_sha256": "311a3cf24acc7c74fd8c72e9736d60b225bee005218a093b0c20d45e687b5be2",
   "sources": [
     {
       "id": "agent:backend-dev",
@@ -437,7 +437,7 @@
     {
       "id": "catalogue",
       "path": "config/workflows/catalogue.json",
-      "sha256": "2ab70954b1dd15a9de241a50bca51a8b8930259f69efead23a5783b12916448d"
+      "sha256": "30e9b157cebae78b3063f9f3663c80e76e687e8434cba130d77e1d1525ff5f27"
     },
     {
       "id": "frontmatter-schema",

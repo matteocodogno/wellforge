@@ -296,12 +296,12 @@
     "shared_by": []
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "49a904bb2a160b3291883e77960b7b9b79ada3fb14935c8f54464766972b4e6f",
+  "plan_sha256": "fe1de1a1512dd1e6f3728101703ce2f779ea2b4863c35bf14e0a934a4f26f2a6",
   "sources": [
     {
       "id": "catalogue",
       "path": "config/workflows/catalogue.json",
-      "sha256": "2ab70954b1dd15a9de241a50bca51a8b8930259f69efead23a5783b12916448d"
+      "sha256": "30e9b157cebae78b3063f9f3663c80e76e687e8434cba130d77e1d1525ff5f27"
     },
     {
       "id": "frontmatter-schema",

@@ -45,7 +45,7 @@
   "definition": {
     "path": "config/workflows/production.json",
     "schema": "workflow/0.1",
-    "sha256": "ab726aad4ecd7ce301e6bda2b5acdd51d36970ace8e94b4821f4959a982f47cc"
+    "sha256": "74d76b664c2b814d0624e9fadf6495230621ce92359785cca8fcc6e8f7005d7f"
   },
   "done_gate": {
     "conditions": [
@@ -442,7 +442,7 @@
     ]
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "b1ee8b607a9cc56cf761156ebfa2b5b44e530e230676873e102738571a4fe94a",
+  "plan_sha256": "bdeca07c524e3390452f668d82ade6eb8df5b81d0f4cdf76c8a36b176fd2554e",
   "sources": [
     {
       "id": "agent:adr-writer",
@@ -513,7 +513,7 @@
     {
       "id": "catalogue",
       "path": "config/workflows/catalogue.json",
-      "sha256": "2ab70954b1dd15a9de241a50bca51a8b8930259f69efead23a5783b12916448d"
+      "sha256": "30e9b157cebae78b3063f9f3663c80e76e687e8434cba130d77e1d1525ff5f27"
     },
     {
       "id": "frontmatter-schema",

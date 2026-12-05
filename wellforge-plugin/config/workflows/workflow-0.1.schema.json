@@ -145,7 +145,7 @@
         "revision": { "$ref": "#/$defs/id", "description": "The stage whose output (code) the verdict was produced against." },
         "invalidated_by": {
           "type": "array", "minItems": 1, "items": { "enum": ["revision-change"] },
-          "description": "Declared, not executed: WF-006 has no invalidation engine."
+          "description": "Declared, not executed: WF-006 has no invalidation engine. A fix round that changes the revision invalidates the verdict, so the verification is re-run on the new revision and the one recorded is the one on the final revision."
         }
       },
       "additionalProperties": false
@@ -223,7 +223,7 @@
     "catalogue": {
       "type": "object",
       "description": "The canonical policy the definitions are bounded by: the check catalogue (with the lowest tier at which each check blocks), the retry limits, the lifecycle exits, the goal-type human gates.",
-      "required": ["catalogue", "main_loop", "limits", "checks", "lifecycle_exits", "goal_types", "decisions"],
+      "required": ["catalogue", "main_loop", "limits", "tier_human_gates", "checks", "lifecycle_exits", "goal_types", "decisions"],
       "properties": {
         "catalogue": { "const": "workflow-catalogue/0.1", "x-stability": "0.x - not stable" },
         "main_loop": { "const": "main-loop" },
@@ -236,6 +236,19 @@
             "debug_attempt_limit_max": { "type": "integer", "minimum": 1 }
           },
           "additionalProperties": false
+        },
+        "tier_human_gates": {
+          "type": "object",
+          "description": "The canonical human approval gates per rigor tier (id and the artifact each gates), in order. A tier's definition carries exactly these; workflow.py rejects a tier that omits one. The rigor-tiers and spec-driven prose is checked against it by the compat test.",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "artifact"],
+              "properties": { "id": { "$ref": "#/$defs/id" }, "artifact": { "$ref": "#/$defs/artifact" } },
+              "additionalProperties": false
+            }
+          }
         },
         "checks": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/catalogueCheck" } },
         "lifecycle_exits": {

@@ -1,4 +1,4 @@
-validation: complete — execution-ready plan: compiled/mvp.plan.json sha256:0456f99a306a2efe82d3f87b1bb670d695ce8f195de69ae2de34ccc417d7ca97
+validation: complete — execution-ready plan: compiled/mvp.plan.json sha256:311a3cf24acc7c74fd8c72e9736d60b225bee005218a093b0c20d45e687b5be2
 
 # mvp pipeline (workflow/0.1)
 
@@ -67,5 +67,5 @@ specify → ◆ spec-approval → tasks → implement → (security-review ∥ v
 ## Decisions
 
 - K1: At mvp the dependency CVE audit blocks through an explicit quality-engineer rule and the stack gate. It is a workflow security check, not part of the global floor, and its policy cannot be relaxed here.
-- K4: The security review runs in parallel with QE, after implementation and before any eval, and both verdicts name the same immutable revision.
+- K4: The security review runs in parallel with QE, after implementation and before any eval, and both verdicts name the same immutable revision. A fix round that changes the revision invalidates those verdicts: the verifications it invalidates are re-run on the new revision before the eval, and the verdict recorded is the one on the final revision (declared, not executed).
 - K7: The mvp close does not read the security verdict, even a recorded fail; a fail is still routed as a defect in the fix loop. Stricter mvp enforcement is a WF-010 policy edit together with the done gate.

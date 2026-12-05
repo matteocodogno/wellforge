@@ -202,10 +202,19 @@ WF="$(git rev-parse --show-toplevel)/.codex/wellforge"
    `$wf-promote` alike.
    On **BLOCKED** (a required check could not run), same section: no fix round, no dev
    agent, **no eval** — fix the environment row it names and re-run QE for the blocked rows.
+
+   **Re-verify after a fix round.** A fix round triggered by a QE or security finding moves
+   HEAD, so the verdicts on the old `REV` no longer describe the code. After it, re-take
+   `REV=$(git rev-parse HEAD)` and re-run QE on the new `REV`, plus the security review
+   whenever the fix touched its scope (always at production), before the eval. A verdict on
+   an older revision is stale and is not the one recorded: `revisions.qe` /
+   `revisions.security` hold the FINAL `REV`.
 10. **Eval — only on a QE PASS, and once the security review has returned** (its findings
     ≥ medium routed and fixed first). A FAIL or BLOCKED QE verdict means the evaluator is not
     dispatched: it would fail on evidence known to be missing. Record `revisions.eval` (the
-    `git rev-parse HEAD` the evaluator judged). Spawn `wf-evaluator` with the spec dir (LM-judge against the central
+    final `git rev-parse HEAD` the evaluator judged — after an eval fix round that changed
+    code, QE and the security review are re-run on the new revision first, as in step 9, and
+    the eval is re-run on it). Spawn `wf-evaluator` with the spec dir (LM-judge against the central
     rubric, which the agent resolves itself — a scaffolded project has no `gates/`, so it
     falls back to the plugin's bundled copy). This is the non-deterministic verification half QE
     can't cover — set the bar at the eval, not the QE demo. FAIL → **triage each failing
@@ -290,6 +299,12 @@ contract and disk-based artifacts, fewer stages. **Never spawn the frontier agen
    `revisions.qe` = `REV`, and `security.matched_rules[]`. At mvp an absent security verdict
    is legitimate (nothing matched) — record `security.dispatched: false` so that reads as a
    decision rather than an omission.
+
+   **Re-verify after a fix round.** A fix round triggered by a QE or security finding moves
+   HEAD. After it, re-take `REV=$(git rev-parse HEAD)` and re-run QE on the new `REV`, plus
+   the security review whenever the fix touched its scope; a verdict on an older revision is
+   stale and is not the one recorded. `revisions.qe` / `revisions.security` hold the FINAL
+   `REV`.
 6. **Record the run** → trace as below with `command: orchestrate`, `rigor: mvp`. Before
    the close, not after: the gate reads `verdicts.qe` from the trace, so closing first
    refuses with "QE verdict is absent" on a feature whose only run is this one.

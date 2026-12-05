@@ -1,0 +1,14 @@
+{
+  "rule": "tier-drops",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/human_gates[id=spec-approval]/artifact",
+      "value": "plan.md"
+    }
+  ],
+  "expect": [
+    "mvp.json: tier-drops at $.human_gates: human gate 'spec-approval' gates 'plan.md' but catalogue.json tier_human_gates says 'spec.md' (expected artifact 'spec.md')"
+  ]
+}
