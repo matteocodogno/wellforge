@@ -1397,6 +1397,11 @@ jobs:
       # message, and every valid fixture must pass; the compiled plans' determinism, hash and
       # refusal on invalid or incompletely validated input.
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/workflow.test.py
+      # WF-006: the definitions against what actually behaves. Every encoded check mode (blocking,
+      # advisory, unmodelled) is backed by evidence from CI step structure, the template CI or an
+      # exact quote, or by a gap id recorded in PLAN.md's WF-010 item; absence from a blocking list
+      # is never encoded as advisory. Each assertion is seen to fail on a mutated copy.
+      - run: uv run --with pyyaml python scripts/tests/workflow-compat.test.py
       # The drift rule exists in FOUR places — forge-state.py, the Stop hook, the Copilot
       # lefthook and the OpenCode plugin — and three of them were wrong about a lifecycle
       # edit at one time or another. This drives the two adapters' real artifacts (the

@@ -1,0 +1,733 @@
+{
+  "evidence": "workflow-mode-evidence/0.1",
+  "gaps": [
+    {
+      "id": "G1",
+      "title": "Spike: SAST, coverage and mutation are not run",
+      "why": "The spike CI branch and spike.md run none of them; they have no mode at spike.",
+      "evidence": [
+        {
+          "kind": "template-absent",
+          "branch": "spike",
+          "patterns": [
+            "semgrep",
+            "/.github/workflows/quality-"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "G2",
+      "title": "Build at mvp",
+      "why": "No source states a mode; no quality workflow has a build step.",
+      "evidence": [
+        {
+          "kind": "absent-step",
+          "sources": ".github/workflows/quality-*.yml",
+          "step_regex": "^Build\\b"
+        }
+      ]
+    },
+    {
+      "id": "G3",
+      "title": "SAST of all severities at mvp",
+      "why": "rigor-tiers states a permission ('may make advisory'), not a mode; the CI Semgrep step runs severity ERROR only, at every tier, so all-severity SAST is not exercised anywhere.",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Semgrep SAST",
+          "rigor_conditional": false,
+          "mentions": [
+            "--severity ERROR"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "G4",
+      "title": "No test-pass check",
+      "why": "No source states a tier mode for a test-pass check, so none is in the catalogue.",
+      "evidence": [
+        {
+          "kind": "catalogue-lacks",
+          "ids": [
+            "test-pass",
+            "tests"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "G5",
+      "title": "No smoke-test check (K2)",
+      "why": "rigor-tiers L45 names smoke tests as blocking at mvp; every explicit mvp blocking list omits them. K2 settles the wording; the check stays unmodelled.",
+      "evidence": [
+        {
+          "kind": "catalogue-lacks",
+          "ids": [
+            "smoke-test",
+            "smoke-tests"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "G6",
+      "title": "Spike to mvp promotion has no security step",
+      "why": "promote.md's mvp section runs QE only; a security review exists only in the production section (step 4b).",
+      "evidence": [
+        {
+          "kind": "absent-text",
+          "source": "wellforge-plugin/commands/promote.md",
+          "section_start": "### → mvp",
+          "section_end": "### → production",
+          "patterns": [
+            "security review",
+            "owasp-reviewer",
+            "security-triggers"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "G7",
+      "title": "Build at production",
+      "why": "rigor-tiers says production blocks everything, but no CI step exercises a build, so a blocking build is not evidenced.",
+      "evidence": [
+        {
+          "kind": "absent-step",
+          "sources": ".github/workflows/quality-*.yml",
+          "step_regex": "^Build\\b"
+        }
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "check": "secret-scan",
+      "tier": "spike",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "template",
+          "branch": "shared",
+          "quote": "security-floor.yml@"
+        },
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/security-floor.yml",
+          "step": "Secret scan (betterleaks)",
+          "rigor_conditional": false
+        }
+      ]
+    },
+    {
+      "check": "secret-scan",
+      "tier": "mvp",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "template",
+          "branch": "shared",
+          "quote": "security-floor.yml@"
+        },
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/security-floor.yml",
+          "step": "Secret scan (betterleaks)",
+          "rigor_conditional": false
+        }
+      ]
+    },
+    {
+      "check": "secret-scan",
+      "tier": "production",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "template",
+          "branch": "shared",
+          "quote": "security-floor.yml@"
+        },
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/security-floor.yml",
+          "step": "Secret scan (betterleaks)",
+          "rigor_conditional": false
+        }
+      ]
+    },
+    {
+      "check": "cve-audit",
+      "tier": "spike",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/commands/spike.md",
+          "line": 38,
+          "quote": "critical-CVE dependency audit"
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/commands/spike.md",
+          "line": 81,
+          "quote": "trips, STOP and fix"
+        }
+      ]
+    },
+    {
+      "check": "cve-audit",
+      "tier": "mvp",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Dependency audit",
+          "rigor_conditional": false
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/agents/quality-engineer.md",
+          "line": 178,
+          "quote": "critical-CVE audit"
+        }
+      ]
+    },
+    {
+      "check": "cve-audit",
+      "tier": "production",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Dependency audit",
+          "rigor_conditional": false
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/agents/quality-engineer.md",
+          "line": 188,
+          "quote": "If the invocation does not say advisory, every row blocks."
+        }
+      ]
+    },
+    {
+      "check": "linear-history",
+      "tier": "spike",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "template",
+          "branch": "shared",
+          "quote": "linear-history.yml@"
+        },
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/linear-history.yml",
+          "step": "Assert no merge commits in the PR range",
+          "rigor_conditional": false
+        }
+      ]
+    },
+    {
+      "check": "linear-history",
+      "tier": "mvp",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "template",
+          "branch": "shared",
+          "quote": "linear-history.yml@"
+        },
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/linear-history.yml",
+          "step": "Assert no merge commits in the PR range",
+          "rigor_conditional": false
+        }
+      ]
+    },
+    {
+      "check": "linear-history",
+      "tier": "production",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "template",
+          "branch": "shared",
+          "quote": "linear-history.yml@"
+        },
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/linear-history.yml",
+          "step": "Assert no merge commits in the PR range",
+          "rigor_conditional": false
+        }
+      ]
+    },
+    {
+      "check": "commit-lint",
+      "tier": "spike",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "template",
+          "branch": "shared",
+          "quote": "commit-lint.yml@"
+        },
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/commit-lint.yml",
+          "step": "Lint commit messages in the PR",
+          "rigor_conditional": false
+        }
+      ]
+    },
+    {
+      "check": "commit-lint",
+      "tier": "mvp",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "template",
+          "branch": "shared",
+          "quote": "commit-lint.yml@"
+        },
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/commit-lint.yml",
+          "step": "Lint commit messages in the PR",
+          "rigor_conditional": false
+        }
+      ]
+    },
+    {
+      "check": "commit-lint",
+      "tier": "production",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "template",
+          "branch": "shared",
+          "quote": "commit-lint.yml@"
+        },
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/commit-lint.yml",
+          "step": "Lint commit messages in the PR",
+          "rigor_conditional": false
+        }
+      ]
+    },
+    {
+      "check": "lint",
+      "tier": "spike",
+      "mode": "advisory",
+      "evidence": [
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/commands/spike.md",
+          "line": 36,
+          "quote": "**Advisory gates** (lint/typecheck/build)"
+        }
+      ]
+    },
+    {
+      "check": "lint",
+      "tier": "mvp",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Lint",
+          "rigor_conditional": false
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/agents/quality-engineer.md",
+          "line": 177,
+          "quote": "SAST-high, lint, typecheck"
+        }
+      ]
+    },
+    {
+      "check": "lint",
+      "tier": "production",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Lint",
+          "rigor_conditional": false
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
+          "line": 399,
+          "quote": "`production`: everything blocks"
+        }
+      ]
+    },
+    {
+      "check": "typecheck",
+      "tier": "spike",
+      "mode": "advisory",
+      "evidence": [
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/commands/spike.md",
+          "line": 36,
+          "quote": "**Advisory gates** (lint/typecheck/build)"
+        }
+      ]
+    },
+    {
+      "check": "typecheck",
+      "tier": "mvp",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Type check",
+          "rigor_conditional": false
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/agents/quality-engineer.md",
+          "line": 177,
+          "quote": "SAST-high, lint, typecheck"
+        }
+      ]
+    },
+    {
+      "check": "typecheck",
+      "tier": "production",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Type check",
+          "rigor_conditional": false
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
+          "line": 399,
+          "quote": "`production`: everything blocks"
+        }
+      ]
+    },
+    {
+      "check": "build",
+      "tier": "spike",
+      "mode": "advisory",
+      "evidence": [
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/commands/spike.md",
+          "line": 36,
+          "quote": "**Advisory gates** (lint/typecheck/build)"
+        },
+        {
+          "kind": "template",
+          "branch": "spike",
+          "quote": "continue-on-error: true"
+        }
+      ]
+    },
+    {
+      "check": "build",
+      "tier": "mvp",
+      "mode": "unmodelled",
+      "gap": "G2",
+      "why": "No source states a mode for build at mvp, and no quality workflow has a build step. Absence from every blocking list is not advisory.",
+      "evidence": [
+        {
+          "kind": "absent-step",
+          "sources": ".github/workflows/quality-*.yml",
+          "step_regex": "^Build\\b"
+        }
+      ]
+    },
+    {
+      "check": "build",
+      "tier": "production",
+      "mode": "unmodelled",
+      "gap": "G7",
+      "why": "rigor-tiers says production blocks everything, but no quality workflow runs a build step, so nothing exercises a blocking build at production. Classified by evidence, not by that sentence.",
+      "evidence": [
+        {
+          "kind": "absent-step",
+          "sources": ".github/workflows/quality-*.yml",
+          "step_regex": "^Build\\b"
+        }
+      ]
+    },
+    {
+      "check": "sast-high",
+      "tier": "spike",
+      "mode": "unmodelled",
+      "gap": "G1",
+      "why": "The spike CI branch builds only; spike.md runs none of SAST, coverage or mutation. A check a tier never runs has no mode there.",
+      "evidence": [
+        {
+          "kind": "template-absent",
+          "branch": "spike",
+          "patterns": [
+            "semgrep",
+            "/.github/workflows/quality-"
+          ]
+        }
+      ]
+    },
+    {
+      "check": "sast-high",
+      "tier": "mvp",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Semgrep SAST",
+          "rigor_conditional": false,
+          "mentions": [
+            "--severity ERROR"
+          ]
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
+          "line": 397,
+          "quote": "SAST-high blocks;"
+        }
+      ]
+    },
+    {
+      "check": "sast-high",
+      "tier": "production",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Semgrep SAST",
+          "rigor_conditional": false,
+          "mentions": [
+            "--severity ERROR"
+          ]
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
+          "line": 399,
+          "quote": "`production`: everything blocks"
+        }
+      ]
+    },
+    {
+      "check": "sast",
+      "tier": "spike",
+      "mode": "unmodelled",
+      "gap": "G1",
+      "why": "The spike CI branch builds only; spike.md runs none of SAST, coverage or mutation. A check a tier never runs has no mode there.",
+      "evidence": [
+        {
+          "kind": "template-absent",
+          "branch": "spike",
+          "patterns": [
+            "semgrep",
+            "/.github/workflows/quality-"
+          ]
+        }
+      ]
+    },
+    {
+      "check": "sast",
+      "tier": "mvp",
+      "mode": "unmodelled",
+      "gap": "G3",
+      "why": "The only mvp statement about all-severity SAST is a permission ('may make advisory'), not a mode. The CI step runs severity ERROR only, at every tier.",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Semgrep SAST",
+          "rigor_conditional": false,
+          "mentions": [
+            "--severity ERROR"
+          ]
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
+          "line": 368,
+          "quote": "A tier may make coverage/lint/SAST-medium advisory"
+        }
+      ]
+    },
+    {
+      "check": "sast",
+      "tier": "production",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Semgrep SAST",
+          "rigor_conditional": false,
+          "mentions": [
+            "--severity ERROR"
+          ]
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
+          "line": 399,
+          "quote": "`production`: everything blocks"
+        }
+      ]
+    },
+    {
+      "check": "coverage",
+      "tier": "spike",
+      "mode": "unmodelled",
+      "gap": "G1",
+      "why": "The spike CI branch builds only; spike.md runs none of SAST, coverage or mutation. A check a tier never runs has no mode there.",
+      "evidence": [
+        {
+          "kind": "template-absent",
+          "branch": "spike",
+          "patterns": [
+            "semgrep",
+            "/.github/workflows/quality-"
+          ]
+        }
+      ]
+    },
+    {
+      "check": "coverage",
+      "tier": "mvp",
+      "mode": "advisory",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Tests + coverage",
+          "rigor_conditional": true,
+          "advisory_at": [
+            "mvp"
+          ],
+          "mentions": [
+            "mvp"
+          ]
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
+          "line": 397,
+          "quote": "coverage is advisory (reported with gap-to-80%)"
+        }
+      ]
+    },
+    {
+      "check": "coverage",
+      "tier": "production",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-node.yml",
+          "step": "Tests + coverage",
+          "rigor_conditional": true,
+          "advisory_at": [
+            "mvp"
+          ],
+          "mentions": [
+            "mvp"
+          ]
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
+          "line": 399,
+          "quote": "`production`: everything blocks"
+        }
+      ]
+    },
+    {
+      "check": "mutation",
+      "tier": "spike",
+      "mode": "unmodelled",
+      "gap": "G1",
+      "why": "The spike CI branch builds only; spike.md runs none of SAST, coverage or mutation. A check a tier never runs has no mode there.",
+      "evidence": [
+        {
+          "kind": "template-absent",
+          "branch": "spike",
+          "patterns": [
+            "semgrep",
+            "/.github/workflows/quality-"
+          ]
+        }
+      ]
+    },
+    {
+      "check": "mutation",
+      "tier": "mvp",
+      "mode": "advisory",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-mutation.yml",
+          "step": "Report, and the threshold at production",
+          "rigor_conditional": true,
+          "advisory_at": [
+            "mvp"
+          ],
+          "mentions": [
+            "production"
+          ]
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/agents/quality-engineer.md",
+          "line": 84,
+          "quote": "At **`mvp`** the row is `ADVISORY`"
+        }
+      ]
+    },
+    {
+      "check": "mutation",
+      "tier": "production",
+      "mode": "blocking",
+      "evidence": [
+        {
+          "kind": "ci-step",
+          "source": ".github/workflows/quality-mutation.yml",
+          "step": "Report, and the threshold at production",
+          "rigor_conditional": true,
+          "advisory_at": [
+            "mvp"
+          ],
+          "mentions": [
+            "production"
+          ]
+        },
+        {
+          "kind": "quote",
+          "source": "wellforge-plugin/agents/quality-engineer.md",
+          "line": 81,
+          "quote": "At **`production`** the score there must reach the gate's threshold"
+        }
+      ]
+    }
+  ]
+}

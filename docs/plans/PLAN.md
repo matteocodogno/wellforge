@@ -945,6 +945,31 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 54 — WF-006: workflow as code (added 2026-12-05)
+
+Spec `specs/20261205-workflow-as-code/`. The tier pipelines (stages, roles, human gates, check
+modes, retry policy, done gate) become versioned data under `wellforge-plugin/config/workflows/`
+(`workflow/0.1`, not stable), validated by `workflow.py`, pinned by goldens, and compiled into
+hashed execution plans (`workflow-plan/0.1`). Commands keep running from their prose. This phase
+is a stub: the tasks tick as they land (T1-T5 shipped; T6 adds the mode evidence below).
+
+- ☐ **WF-009: scheduler.** Consumes the compiled execution plans; WF-006 builds no scheduling,
+  persistence or execution.
+- ☐ **WF-010: stricter security enforcement and the unmodelled modes.** Mode evidence
+  (`scripts/tests/fixtures/workflows/mode-evidence.json`) validates every encoded mode against
+  behaviour; what no source or CI step establishes stays `unmodelled`, never advisory. Open gaps:
+  G1 spike runs no SAST, coverage or mutation; G2 build at mvp (no source, no CI step); G3 SAST of
+  all severities at mvp (a permission, not a mode; CI runs severity ERROR only, at every tier);
+  G4 no test-pass check; G5 no smoke-test check (K2); G6 spike to mvp promotion has no security
+  step; G7 build at production (no CI step exercises it). Also: a recorded security FAIL blocking
+  the mvp done gate (K7 option B), and any relaxation of a workflow security check such as the CVE
+  audit (K1).
+- ☐ **WF-011: diagnostic evaluations** that run before every task is checked and are never read by
+  the done gate (K6 keeps the official eval at "every task checked").
+- ☐ **Evidence invalidation** when the code revision changes (the schema can express it; no engine).
+- ☐ **Full goal-type pipelines** for bugfix, refactor, redesign and infra (their extra human gates
+  are recorded as data today, K9).
+
 ## Phase 53 — WF-005: the harness capability contract (added 2026-12-04)
 
 Spec `specs/20261204-harness-capability-contract/`. What each harness (Claude Code, Codex,
