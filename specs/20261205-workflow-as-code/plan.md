@@ -910,7 +910,16 @@ Surfaces for the `owasp-reviewer` pass (mid tier), in parallel with QE:
 
 ## ADR candidates
 
-Predicted paths are `docs/adr/20261205-<slug>.md`, referenced from Architecture.
+Written (2026-12-05), one per candidate below in order:
+
+1. `docs/adr/20261205-workflow-definitions-as-data.md`
+2. `docs/adr/20261205-compiled-execution-plan.md`
+3. `docs/adr/20261205-generated-schema-subset-copy.md`
+4. `docs/adr/20261205-verification-outcome-vs-policy.md`
+5. `docs/adr/20261205-evidence-names-its-revision.md`
+6. `docs/adr/20261205-check-catalogue-floor-vs-workflow-checks.md`
+7. `docs/adr/20261205-official-eval-precondition.md`
+8. `docs/adr/20261205-workflow-capability-vocabulary.md`
 
 1. **Workflow pipelines are versioned JSON data with named plan rules**
    (`workflow-definitions-as-data`). Rejected: YAML definitions (pyyaml for structure; implicit
