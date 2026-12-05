@@ -2,11 +2,18 @@
 """Validate the tier workflow definitions (workflow/0.1) and list the plan rules.
 
     workflow.py validate [--plugin DIR] [--definitions DIR] [--json]
+    workflow.py compile  (<tier> | --all) [--plugin DIR] [--definitions DIR] [--out DIR]
     workflow.py rules
 
 validate  checks the definition set (config/workflows/{spike,mvp,production}.json) and its
           catalogue (catalogue.json) against the schema, then runs the 35 named plan rules.
           Every rejection reads `<file>: <rule> at <location>: <what is wrong> (expected <value>)`.
+compile   turns a FULLY validated definition into its execution plan (workflow-plan/0.1, see
+          config/workflows/plan-0.1.schema.json): a canonical, deterministic JSON document with
+          plan_sha256. It refuses an invalid set (exit 1) and an incompletely validated one
+          (exit 3) and writes nothing in either case. It reads no Markdown beyond agent
+          frontmatter and it executes, schedules and persists nothing: the only thing it ever
+          writes is <tier>.plan.json under --out (or stdout).
 rules     lists the plan rules, one per line.
 
 The plan rules read DATA only: the definitions, the catalogue, the spec-frontmatter schema,
@@ -30,6 +37,7 @@ The schema validator is schema_subset.py, a generated copy of the WF-005 stdlib 
 import argparse
 import collections
 import glob
+import hashlib
 import importlib.util
 import json
 import os
@@ -232,6 +240,11 @@ class Sources:
         self.trigger_globs = ()
         self.trigger_words = ()
         self.agents = None           # agent -> frozenset of capabilities
+        self.raw = {}                # source id -> {"path", "content", optional "symbol"/"part"}: what compile hashes
+        self.budget_values = {}      # "tiers.mvp" -> {...}
+        self.budgets_advisory = None
+        self.always_at_tier = ()
+        self.agent_models = {}       # agent -> model tier (model-routing.yml)
         self._load()
 
     def _gone(self, key, what):
@@ -280,6 +293,7 @@ class Sources:
                 else:
                     statuses[name] = frozenset()
             self.artifact_status = statuses
+            self.raw["frontmatter-schema"] = {"path": "config/spec-frontmatter.schema.json", "content": fm}
         except (OSError, ValueError, KeyError, TypeError):
             self.tiers = None
             self._gone("tiers", "config/spec-frontmatter.schema.json")
@@ -291,6 +305,8 @@ class Sources:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             self.gate_conditions = [tuple(row) for row in module.GATE_CONDITIONS]
+            self.raw["gate-conditions"] = {"path": "scripts/forge-state.py", "symbol": "GATE_CONDITIONS",
+                                           "content": [list(row) for row in self.gate_conditions]}
         except Exception:  # noqa: BLE001 - any failure to load the source means "not checked"
             self.gate_conditions = None
             self._gone("gate-conditions", "scripts/forge-state.py GATE_CONDITIONS")
@@ -304,6 +320,9 @@ class Sources:
             self._gone("budgets", "config/rigor-budgets.yml")
             return
         self.budget_keys = {f"tiers.{name}" for name in tiers}
+        self.budget_values = {f"tiers.{name}": v for name, v in tiers.items() if isinstance(v, dict)}
+        self.budgets_advisory = data.get("advisory_only")
+        self.raw["rigor-budgets"] = {"path": "config/rigor-budgets.yml", "content": data}
         self.wallclock_ceilings = tuple(sorted({
             v["wallclock_per_batch_minutes"] for v in tiers.values()
             if isinstance(v, dict) and isinstance(v.get("wallclock_per_batch_minutes"), (int, float))}))
@@ -317,6 +336,7 @@ class Sources:
             self._gone("routing", "config/model-routing.yml")
             return
         self.routing = {name: v.get("tier") for name, v in agents.items() if isinstance(v, dict)}
+        self.raw["model-routing"] = {"path": "config/model-routing.yml", "content": data}
         self.model_tier_names = sorted({t for t in self.routing.values() if t})
 
     def _load_model_tiers(self, cfg):
@@ -345,6 +365,8 @@ class Sources:
             return
         self.trigger_globs = tuple(str(p) for p in data.get("patterns") or [])
         self.trigger_words = tuple(str(p) for p in data.get("path_contains") or [])
+        self.always_at_tier = tuple(str(t) for t in data.get("always_at_tier") or [])
+        self.raw["security-triggers"] = {"path": "config/security-triggers.yml", "content": data}
 
     def _load_agents(self):
         folder = os.path.join(self.plugin, "agents")
@@ -358,7 +380,11 @@ class Sources:
                 fm = _frontmatter(path)
                 if fm is None:
                     raise ValueError(path)
-                agents[os.path.splitext(os.path.basename(path))[0]] = agent_capabilities(fm)
+                name = os.path.splitext(os.path.basename(path))[0]
+                agents[name] = agent_capabilities(fm)
+                self.raw[f"agent:{name}"] = {
+                    "path": f"agents/{name}.md", "part": "frontmatter.tools,disallowedTools",
+                    "content": {"tools": fm.get("tools"), "disallowedTools": fm.get("disallowedTools")}}
         except Exception:  # noqa: BLE001
             self._gone("agents", "agents/*.md frontmatter")
             return
@@ -1022,6 +1048,244 @@ def validate_set(defs, catalogue, sources, schema):
     return problems, not_checked
 
 
+# ── compile: a fully validated definition -> its execution plan (workflow-plan/0.1) ─────────────
+PLAN_SCHEMA_FILE = "plan-0.1.schema.json"
+PLAN_VERSION = "workflow-plan/0.1"
+DEFINITION_DIR = "config/workflows"
+DONE_STEP_KIND = "close"
+
+
+class Incomplete(Exception):
+    """Validation could not check every rule: no plan is produced (exit 3)."""
+
+    def __init__(self, not_checked):
+        super().__init__("refusing to compile: validation incomplete (not checked: "
+                         + ", ".join(i["rule"] for i in not_checked)
+                         + ") — an execution plan is never produced from a partial check")
+        self.not_checked = not_checked
+
+
+class Invalid(Exception):
+    """The set has rejections: no plan is produced (exit 1)."""
+
+    def __init__(self, problems):
+        super().__init__(f"{len(problems)} rejection(s)")
+        self.problems = problems
+
+
+def canonical_bytes(obj):
+    """The canonical form every hash is taken over: sorted keys, compact separators, UTF-8."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def content_hash(obj):
+    return hashlib.sha256(canonical_bytes(obj)).hexdigest()
+
+
+def plan_hash(plan_without_hash):
+    return content_hash(plan_without_hash)
+
+
+def plan_bytes(plan):
+    """The written form: pretty JSON, sorted keys, two-space indent, LF, one trailing newline."""
+    return (json.dumps(plan, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _dag(d):
+    """(order, parallel_groups) of stages and human gates: Kahn with declaration order as the
+    tie-break; groups are the steps at one dependency depth (no path between them)."""
+    order, deps = _nodes(d)
+    ids = [n for n, _ in order]
+    placed, out = set(), []
+    while len(out) < len(ids):
+        ready = [n for n in ids if n not in placed and all(x in placed for x in deps[n])]
+        if not ready:  # a cycle: validation rejects it before this is ever reached
+            raise Invalid([])
+        out.append(ready[0])
+        placed.add(ready[0])
+    depth = {}
+    for n in out:
+        depth[n] = 1 + max((depth[x] for x in deps[n]), default=-1)
+    groups = []
+    for level in sorted(set(depth.values())):
+        members = [n for n in out if depth[n] == level]
+        if len(members) > 1:
+            groups.append(members)
+    return out, groups
+
+
+def _caps(role, src, main_loop):
+    if role == main_loop:
+        return list(ALL_CAPS)
+    return [c for c in ALL_CAPS if c in src.agents[role]]
+
+
+def compile_tier(tier, defs, catalogue, sources, schema):
+    """The plan (a dict) for `tier`. Raises Invalid / Incomplete when the set is not fully valid:
+    a plan is never produced from a rejected or partially checked set."""
+    problems, not_checked = validate_set(defs, catalogue, sources, schema)
+    if problems:
+        raise Invalid(problems)
+    if not_checked:
+        raise Incomplete(not_checked)
+    match = [(fname, d) for fname, d in sorted(defs.items()) if d["tier"] == tier]
+    if len(match) != 1:
+        raise LoadError(f"no single definition for tier '{tier}'")
+    fname, d = match[0]
+    main_loop = catalogue["main_loop"]
+    cat_by_id = {c["id"]: c for c in catalogue["checks"]}
+    order, groups = _dag(d)
+    stages = {s["id"]: s for s in d["stages"]}
+    gates = {g["id"]: g for g in d["human_gates"]}
+    used = {"catalogue": None, "frontmatter-schema": None, "gate-conditions": None, "rigor-budgets": None}
+    rows = {c: applies for c, applies, _ in sources.gate_conditions}
+
+    steps = []
+    for sid in order:
+        if sid in gates:
+            g = gates[sid]
+            steps.append({"id": sid, "type": "human-gate", "after": [g["after"]], "artifact": g["artifact"],
+                          "sets": dict(g["sets"]), "approver": g["asks"], "recorded_by": g["recorded_by"]})
+            continue
+        s = stages[sid]
+        roles = []
+        for r in s["roles"]:
+            entry = {"role": r, "capabilities": _caps(r, sources, main_loop)}
+            if r != main_loop:
+                entry["model_tier"] = sources.routing[r]
+                used[f"agent:{r}"] = None
+                used["model-routing"] = None
+            roles.append(entry)
+        need = set(s.get("capabilities", ()))
+        if s["writes"]:
+            need.add("write")
+        if s["reads"]:
+            need.add("read")
+        step = {"id": sid, "type": "stage", "kind": s["kind"], "after": list(s["needs"]), "when": s["when"],
+                "roles": roles, "requires_capabilities": [c for c in ALL_CAPS if c in need],
+                "reads": list(s["reads"]), "writes": list(s["writes"]),
+                "procedure": {"command": s["command"]}}
+        if "reviews" in s:
+            step["reviews"] = list(s["reviews"])
+        if "sets" in s:
+            step["sets"] = dict(s["sets"])
+        if s["when"] == "trigger-match":
+            always = tier in sources.always_at_tier
+            step["dispatch"] = {"rule": "every-batch" if always else "on-match",
+                                "always_at_tier": always, "source": "security-triggers"}
+            used["security-triggers"] = None
+        if "preconditions" in s:
+            step["preconditions"] = [{"condition": p["condition"], "applies_at": rows[p["condition"]],
+                                      "for": p["for"]} for p in s["preconditions"]]
+        steps.append(step)
+
+    close = [s["id"] for s in d["stages"] if s["kind"] == DONE_STEP_KIND]
+    done_step = close[0] if close else order[-1]
+    retry = d["retry"]
+    shared = list(retry.get("shared_by", []))
+    stage_of = {v["id"]: v for v in d["verifications"]}
+
+    def parallel(a, b):
+        sa, sb = stage_of[a]["produced_by"], stage_of[b]["produced_by"]
+        if sa == sb or sa not in stages or sb not in stages:
+            return False
+        _, deps = _nodes(d)
+        return sa not in _reach(deps, sb) and sb not in _reach(deps, sa)
+
+    out_gates = []
+    for v in d["verifications"]:
+        mode = d["policy"][v["id"]]
+        by_ci = v["produced_by"] == "ci"
+        effect = {"blocks": [], "fails": None, "fix_loop": False, "pass_only": False}
+        if mode == "blocking":
+            effect["pass_only"] = v["kind"] == "verdict"
+            if v["kind"] == "verdict":
+                effect["blocks"] = [done_step]
+            else:
+                effect["fails"] = v["produced_by"]
+        if mode in ("blocking", "ignored") and not by_ci and v["produced_by"] in shared:
+            effect["fix_loop"] = True
+        if mode == "unmodelled":
+            effect["assume"] = "nothing"
+        gate = {"id": v["id"], "kind": v["kind"], "produced_by": v["produced_by"],
+                "outcomes": list(v["outcomes"]), "enforcement": mode, "effect": effect}
+        if v["kind"] == "check":
+            c = cat_by_id[v["id"]]
+            gate["rule"] = {"floor": c["floor"], "security": c["security"], "blocking_from": c["blocking_from"]}
+        if "done_condition" in v:
+            gate["done_condition"] = {"condition": v["done_condition"], "applies_at": rows[v["done_condition"]]}
+        if "evidence" in v:
+            ev = v["evidence"]
+            gate["evidence"] = {
+                "revision_from": ev["revision"],
+                "same_revision_as": [o["id"] for o in d["verifications"]
+                                     if o["id"] != v["id"] and o.get("evidence")
+                                     and o["evidence"]["revision"] == ev["revision"] and parallel(v["id"], o["id"])],
+                "invalidated_by": list(ev["invalidated_by"])}
+        out_gates.append(gate)
+
+    machine = d["done_gate"]["machine_checked"]
+    applicable = [c for c, applies, _ in sources.gate_conditions if applies in ("every tier", tier)]
+    done_gate = {"step": done_step, "machine_checked": machine,
+                 "conditions": ([{"condition": c, "applies_at": rows[c]} for c, _, _ in sources.gate_conditions
+                                 if c in applicable] if machine else []),
+                 "not_read": [c for c, _, _ in sources.gate_conditions if not machine or c not in applicable]}
+    if "closes_on" in d["done_gate"]:
+        done_gate["closes_on"] = d["done_gate"]["closes_on"]
+
+    limits = {"fix_round_cap": retry["fix_round_cap"], "scope": retry["scope"], "shared_by": shared,
+              "debug_attempt_limit": retry["debug_attempt_limit"]}
+    for key in ("extension", "escalation_exits"):
+        if key in retry:
+            limits[key] = copy_json(retry[key])
+
+    values = sources.budget_values[d["budget"]]
+    try:
+        budget = {"key": d["budget"], "source": "rigor-budgets", "advisory_only": bool(sources.budgets_advisory),
+                  "values": {"cost_per_feature_usd": f"{float(values['cost_per_feature_usd']):.2f}",
+                             "cost_per_run_usd": f"{float(values['cost_per_run_usd']):.2f}",
+                             "wallclock_per_batch_minutes": int(values["wallclock_per_batch_minutes"])}}
+    except (KeyError, TypeError, ValueError) as exc:
+        raise LoadError(f"rigor-budgets.yml {d['budget']}: cannot resolve the budget values ({exc})")
+
+    grad = d["graduation"]
+    plan_sources = [{"id": "catalogue", "path": f"{DEFINITION_DIR}/{CATALOGUE_FILE}", "sha256": content_hash(catalogue)}]
+    for sid in sorted(used):
+        if sid == "catalogue":
+            continue
+        raw = sources.raw[sid]
+        entry = {"id": sid, "path": raw["path"], "sha256": content_hash(raw["content"])}
+        for key in ("symbol", "part"):
+            if key in raw:
+                entry[key] = raw[key]
+        plan_sources.append(entry)
+    plan_sources.sort(key=lambda e: e["id"])
+
+    plan = {
+        "plan": PLAN_VERSION,
+        "tier": tier,
+        "definition": {"schema": DEFINITION_VERSION, "path": f"{DEFINITION_DIR}/{fname}",
+                       "sha256": content_hash(d)},
+        "validation": {"complete": True, "rules": len(RULES), "validator": "workflow.py"},
+        "sources": plan_sources,
+        "steps": steps,
+        "dag": {"order": order, "parallel_groups": groups},
+        "gates": out_gates,
+        "done_gate": done_gate,
+        "limits": limits,
+        "budget": budget,
+        "excluded_model_tiers": list(d.get("excluded_model_tiers", [])),
+        "graduation": ({"to": grad["to"], "procedure": {"command": grad["command"]}} if grad else None),
+        "decisions": [x["id"] for x in d["decisions"]],
+    }
+    plan["plan_sha256"] = plan_hash(plan)
+    return plan
+
+
+def copy_json(value):
+    return json.loads(json.dumps(value))
+
+
 # ── CLI ────────────────────────────────────────────────────────────────────────────────────────
 def cmd_rules(_args):
     width = max(len(r) for r in RULE_IDS)
@@ -1062,6 +1326,57 @@ def cmd_validate(args):
     return code
 
 
+def cmd_compile(args):
+    plugin = os.path.abspath(args.plugin)
+    definitions = os.path.abspath(args.definitions or os.path.join(plugin, "config", "workflows"))
+    if args.all == bool(args.tier):
+        print("workflow.py: compile needs exactly one of <tier> or --all", file=sys.stderr)
+        return PARSE["usage"]
+    if args.all and not args.out:
+        print("workflow.py: compile --all needs --out DIR (one file per tier)", file=sys.stderr)
+        return PARSE["usage"]
+    try:
+        schema, catalogue, defs = load_set(definitions)
+        sources = load_sources(plugin)
+        plan_schema = _read_json(os.path.join(definitions, PLAN_SCHEMA_FILE))
+        bad = S.unknown_keywords(plan_schema)
+        if bad:
+            raise LoadError(f"{PLAN_SCHEMA_FILE}: keyword(s) not supported by the validator: {', '.join(sorted(bad))}")
+        tiers = sorted(d["tier"] for d in defs.values() if isinstance(d, dict) and isinstance(d.get("tier"), str))
+        wanted = tiers if args.all else [args.tier]
+        # Everything is compiled and checked BEFORE anything is written: a refusal writes nothing.
+        results = []
+        for tier in wanted:
+            plan = compile_tier(tier, defs, catalogue, sources, schema)
+            own = S.validate(plan, plan_schema)
+            if own:
+                raise LoadError(f"internal error: the {tier} plan does not validate against "
+                                f"{PLAN_SCHEMA_FILE}: {own[0]}")
+            results.append((tier, plan_bytes(plan)))
+    except Invalid as exc:
+        for p in exc.problems:
+            print(format_problem(p))
+        print(f"\nrefusing to compile: {len(exc.problems)} rejection(s) (exit 1) — nothing written")
+        return PARSE["rejected"]
+    except Incomplete as exc:
+        print(str(exc))
+        for item in exc.not_checked:
+            print(f"  not checked: {item['rule']} (missing: {item['missing']})")
+        return PARSE["incomplete"]
+    except (LoadError, S.SchemaError, KeyError) as exc:
+        print(f"workflow.py: {exc}", file=sys.stderr)
+        return PARSE["usage"]
+    if args.out:
+        os.makedirs(args.out, exist_ok=True)
+        for tier, data in results:
+            with open(os.path.join(args.out, f"{tier}.plan.json"), "wb") as fh:
+                fh.write(data)
+            print(f"wrote {os.path.join(args.out, tier + '.plan.json')}", file=sys.stderr)
+    else:
+        sys.stdout.write(results[0][1].decode("utf-8"))
+    return PARSE["ok"]
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="workflow.py", description="Validate the tier workflow definitions (workflow/0.1).")
@@ -1071,6 +1386,13 @@ def build_parser():
     v.add_argument("--definitions", help="definitions directory (default: <plugin>/config/workflows)")
     v.add_argument("--json", action="store_true", help="machine-readable result (workflow-validate/v1)")
     v.set_defaults(func=cmd_validate)
+    c = sub.add_parser("compile", help="compile a fully validated definition into its execution plan")
+    c.add_argument("tier", nargs="?", help="a tier to compile (prints the plan, or writes it under --out)")
+    c.add_argument("--all", action="store_true", help="compile every tier (needs --out)")
+    c.add_argument("--plugin", default=DEFAULT_PLUGIN, help="plugin directory (default: this plugin)")
+    c.add_argument("--definitions", help="definitions directory (default: <plugin>/config/workflows)")
+    c.add_argument("--out", help="write <tier>.plan.json files here instead of stdout")
+    c.set_defaults(func=cmd_compile)
     r = sub.add_parser("rules", help="list the plan rules")
     r.set_defaults(func=cmd_rules)
     return parser

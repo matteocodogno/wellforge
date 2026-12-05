@@ -19,12 +19,15 @@ Ops are add ("-" appends), replace and remove. A path segment is a key, an index
 
 Run: wellforge-plugin/scripts/tests/workflow.test.py   (needs pyyaml; stdlib otherwise)
 """
+import ast
 import copy
 import glob
+import hashlib
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -128,10 +131,8 @@ def real_documents():
 def write_set(dest, docs):
     """Write a definitions directory: the real schema plus these documents."""
     os.makedirs(dest, exist_ok=True)
-    with open(os.path.join(DEFS, W.SCHEMA_FILE), "rb") as fh:
-        schema = fh.read()
-    with open(os.path.join(dest, W.SCHEMA_FILE), "wb") as fh:
-        fh.write(schema)
+    for name in (W.SCHEMA_FILE, "plan-0.1.schema.json"):
+        shutil.copy(os.path.join(DEFS, name), os.path.join(dest, name))
     for name, doc in docs.items():
         if doc is None:
             continue
@@ -227,8 +228,412 @@ def plan_rule_tests():
         check_true(f"{name}: complete", "INCOMPLETE" not in text and "ok:" in text, text)
 
 
+# ══ compile (AC-6.1 .. AC-6.6) ═══════════════════════════════════════════════════════════════
+PLAN_SCHEMA = os.path.join(DEFS, "plan-0.1.schema.json")
+COMPILED = os.path.join(DEFS, "compiled")
+TIERS = ("spike", "mvp", "production")
+
+
+def read_bytes(path):
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def make_plugin(dest, with_prose=False, empty_agent_bodies=False):
+    """A temp copy of the plugin holding only the DATA sources (and, on request, the prose)."""
+    os.makedirs(os.path.join(dest, "scripts"))
+    shutil.copytree(os.path.join(PLUGIN, "config"), os.path.join(dest, "config"),
+                    ignore=shutil.ignore_patterns("compiled"))
+    for name in ("forge-state.py", "run-report.py"):
+        shutil.copy(os.path.join(PLUGIN, "scripts", name), os.path.join(dest, "scripts", name))
+    shutil.copytree(os.path.join(PLUGIN, "agents"), os.path.join(dest, "agents"))
+    if with_prose:
+        for sub in ("commands", "skills"):
+            shutil.copytree(os.path.join(PLUGIN, sub), os.path.join(dest, sub))
+    if empty_agent_bodies:
+        for path in glob.glob(os.path.join(dest, "agents", "*.md")):
+            text = open(path, encoding="utf-8").read()
+            end = text.index("\n---", 4) + len("\n---\n")
+            open(path, "w", encoding="utf-8").write(text[:end])
+    return dest
+
+
+def compile_cli(plugin, *args):
+    return run_cli("compile", "--plugin", plugin, *args)
+
+
+def compile_all(plugin, out):
+    code, o, e = compile_cli(plugin, "--all", "--out", out)
+    return code, o + e
+
+
+def tree(path):
+    found = []
+    for root, _, files in os.walk(path):
+        found += [os.path.relpath(os.path.join(root, f), path) for f in files]
+    return sorted(found)
+
+
+def canon(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def sha(obj):
+    return hashlib.sha256(canon(obj)).hexdigest()
+
+
+def plan_of(tier, base=COMPILED):
+    return json.load(open(os.path.join(base, f"{tier}.plan.json"), encoding="utf-8"))
+
+
+def fresh_source_hash(entry, plugin=PLUGIN):
+    """Re-derive a sources[] hash from its path, independently of workflow.py's own code."""
+    path = os.path.join(plugin, entry["path"])
+    if entry["path"].endswith(".json"):
+        return sha(json.load(open(path, encoding="utf-8")))
+    if entry["path"].endswith(".yml"):
+        return sha(yaml.safe_load(open(path, encoding="utf-8")))
+    if entry["path"].endswith("forge-state.py"):
+        sp = importlib.util.spec_from_file_location("fs_probe", path)
+        mod = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(mod)
+        return sha([list(r) for r in mod.GATE_CONDITIONS])
+    text = open(path, encoding="utf-8").read()
+    fm = yaml.safe_load(text[4:text.index("\n---", 4)]) or {}
+    return sha({"tools": fm.get("tools"), "disallowedTools": fm.get("disallowedTools")})
+
+
+def toposorted(order, after):
+    seen = set()
+    for step in order:
+        if not set(after[step]) <= seen:
+            return False
+        seen.add(step)
+    return True
+
+
+def compile_tests():
+    S = W.S
+    plan_schema = json.load(open(PLAN_SCHEMA, encoding="utf-8"))
+    def_schema = json.load(open(os.path.join(DEFS, W.SCHEMA_FILE), encoding="utf-8"))
+    defs = {t: json.load(open(os.path.join(DEFS, f"{t}.json"), encoding="utf-8")) for t in TIERS}
+    plans = {t: plan_of(t) for t in TIERS}
+
+    print("compile: the committed plans (AC-6.1)")
+    check("the plan schema has its own version", plan_schema["properties"]["plan"]["const"], "workflow-plan/0.1")
+    check_true("the plan schema id differs from the definition schema id", plan_schema["$id"] != def_schema["$id"])
+    check("the schema keywords are all supported by the validator", sorted(S.unknown_keywords(plan_schema)), [])
+    check_true("the plan schema has no external $ref",
+               not [r for r in re.findall(r'"\$ref":\s*"([^"]*)"', json.dumps(plan_schema)) if not r.startswith("#")])
+    check("validation.complete is const true", plan_schema["properties"]["validation"]["properties"]["complete"],
+          {"const": True})
+    for t in TIERS:
+        plan = plans[t]
+        check(f"{t}: validates against plan-0.1.schema.json", S.validate(plan, plan_schema), [])
+        check(f"{t}: plan version", plan["plan"], "workflow-plan/0.1")
+        check(f"{t}: complete validation recorded", plan["validation"]["complete"], True)
+        bad = copy.deepcopy(plan)
+        bad["plan"] = "workflow/0.1"
+        check_true(f"{t}: a plan claiming the definition version is rejected", S.validate(bad, plan_schema))
+        bad = copy.deepcopy(plan)
+        bad["validation"]["complete"] = False
+        check_true(f"{t}: a plan from an incomplete check is rejected", S.validate(bad, plan_schema))
+        bad = copy.deepcopy(plan)
+        bad["surprise"] = 1
+        check_true(f"{t}: the plan schema is closed", S.validate(bad, plan_schema))
+
+    print("compile: determinism, hash, committed equals regenerated (AC-6.3)")
+    with tempfile.TemporaryDirectory() as tmp:
+        a, b = os.path.join(tmp, "a"), os.path.join(tmp, "b")
+        code, text = compile_all(PLUGIN, a)
+        check(f"compile --all exits 0 {text}", code, 0)
+        check("one plan per tier", tree(a), [f"{t}.plan.json" for t in sorted(TIERS)])
+        compile_all(PLUGIN, b)
+        for t in TIERS:
+            check(f"{t}: byte-identical recompilation", read_bytes(os.path.join(a, f"{t}.plan.json")),
+                  read_bytes(os.path.join(b, f"{t}.plan.json")))
+            check(f"{t}: the committed plan equals the compile", read_bytes(os.path.join(COMPILED, f"{t}.plan.json")),
+                  read_bytes(os.path.join(a, f"{t}.plan.json")))
+        code, out, err = compile_cli(PLUGIN, "mvp")
+        check("compile <tier> prints the plan on stdout (exit 0)", (code, out.encode()),
+              (0, read_bytes(os.path.join(COMPILED, "mvp.plan.json"))))
+    for t in TIERS:
+        plan = copy.deepcopy(plans[t])
+        want = plan.pop("plan_sha256")
+        check(f"{t}: plan_sha256 recomputes from the canonical form", sha(plan), want)
+        check(f"{t}: the written form is pretty, sorted, LF, one trailing newline",
+              read_bytes(os.path.join(COMPILED, f"{t}.plan.json")),
+              (json.dumps(plans[t], indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode())
+    check("the helper hash is workflow.py's own", W.plan_hash({k: v for k, v in plans["mvp"].items()
+                                                              if k != "plan_sha256"}), plans["mvp"]["plan_sha256"])
+
+    print("compile: source references are identified by path + hash of parsed content (AC-6.2)")
+    for t in TIERS:
+        plan = plans[t]
+        ids = [s["id"] for s in plan["sources"]]
+        check(f"{t}: sources sorted by id, unique", ids, sorted(set(ids)))
+        for src in plan["sources"]:
+            check(f"{t}: source {src['id']} hash equals a fresh canonical hash", src["sha256"], fresh_source_hash(src))
+        check(f"{t}: definition hash", plan["definition"]["sha256"], sha(defs[t]))
+        check(f"{t}: definition path", plan["definition"]["path"], f"config/workflows/{t}.json")
+        check_true(f"{t}: catalogue and gate conditions are sources", {"catalogue", "gate-conditions"} <= set(ids))
+    check_true("an agent source hashes frontmatter only",
+               {"agent:owasp-reviewer"} <= {s["id"] for s in plans["mvp"]["sources"]}
+               and all(s["part"] == "frontmatter.tools,disallowedTools" for s in plans["mvp"]["sources"]
+                       if s["id"].startswith("agent:")))
+    check_true("spike runs no agent: no agent source", not [s for s in plans["spike"]["sources"] if s["id"].startswith("agent:")])
+
+    print("compile: the validated DAG (AC-6.2)")
+    for t in TIERS:
+        plan, d = plans[t], defs[t]
+        steps = {s["id"]: s for s in plan["steps"]}
+        want_after = {s["id"]: list(s["needs"]) for s in d["stages"]}
+        want_after.update({g["id"]: [g["after"]] for g in d["human_gates"]})
+        check(f"{t}: steps[].after equals the definition graph", {k: v["after"] for k, v in steps.items()}, want_after)
+        check(f"{t}: dag.order lists every step once", sorted(plan["dag"]["order"]), sorted(want_after))
+        check(f"{t}: steps are in dag.order", [s["id"] for s in plan["steps"]], plan["dag"]["order"])
+        check_true(f"{t}: dag.order is a topological order", toposorted(plan["dag"]["order"], want_after))
+        for group in plan["dag"]["parallel_groups"]:
+            check_true(f"{t}: {group} has more than one step and no path inside", len(group) > 1)
+    check("mvp: security review runs in parallel with QE (K4)", plans["mvp"]["dag"]["parallel_groups"],
+          [["security-review", "verify"]])
+    check("production parallel groups", plans["production"]["dag"]["parallel_groups"],
+          [["adr", "design"], ["security-review", "verify"]])
+    check("spike has nothing in parallel", plans["spike"]["dag"]["parallel_groups"], [])
+    for t in ("mvp", "production"):
+        steps = {s["id"]: s for s in plans[t]["steps"]}
+        check(f"{t}: security-review and verify both need only implement (K4)",
+              (steps["security-review"]["after"], steps["verify"]["after"]), (["implement"], ["implement"]))
+    steps = {s["id"]: s for s in plans["production"]["steps"]}
+    check("production: the eval needs both (K4)", steps["evaluate"]["after"], ["verify", "security-review"])
+
+    print("compile: roles, capabilities, dispatch, preconditions (AC-6.2, K6)")
+    for t in TIERS:
+        for step in plans[t]["steps"]:
+            if step["type"] != "stage":
+                continue
+            needs = set(step["requires_capabilities"])
+            if step["writes"]:
+                check_true(f"{t}/{step['id']}: writing requires write", "write" in needs)
+            if step["reads"]:
+                check_true(f"{t}/{step['id']}: reading requires read", "read" in needs)
+            for role in step["roles"]:
+                check_true(f"{t}/{step['id']}/{role['role']}: requires within granted",
+                           needs <= set(role["capabilities"]), (needs, role))
+                if role["role"] != "main-loop":
+                    check_true(f"{t}/{role['role']}: carries a resolved model tier", role.get("model_tier"))
+    steps = {s["id"]: s for s in plans["production"]["steps"]}
+    check("scout is granted read and search only", steps["scout"]["roles"],
+          [{"role": "scout", "model_tier": "cheap", "capabilities": ["read", "search"]}])
+    check("designer keeps write (Edit denied, Write kept)",
+          "write" in steps["design"]["roles"][0]["capabilities"], True)
+    check("production dispatches the security review on every batch",
+          steps["security-review"]["dispatch"], {"rule": "every-batch", "always_at_tier": True, "source": "security-triggers"})
+    mvp_steps = {s["id"]: s for s in plans["mvp"]["steps"]}
+    check("mvp dispatches it on a trigger match",
+          mvp_steps["security-review"]["dispatch"], {"rule": "on-match", "always_at_tier": False, "source": "security-triggers"})
+    check("K6: the official eval requires every task checked and more than zero tasks",
+          [(p["condition"], p["for"]) for p in steps["evaluate"]["preconditions"]],
+          [("every task checked", "official"), ("tasks.md has >0 tasks", "official")])
+    check_true("K6: preconditions are resolved against GATE_CONDITIONS",
+               all(p["applies_at"] == "every tier" for p in steps["evaluate"]["preconditions"]))
+    check("human gates are recorded by the main loop and ask the user",
+          [(s["approver"], s["recorded_by"]) for s in plans["production"]["steps"] if s["type"] == "human-gate"],
+          [("user", "main-loop")] * 2)
+    check("mvp excludes the frontier model tier", plans["mvp"]["excluded_model_tiers"], ["frontier"])
+
+    print("compile: gates, enforcement and effect (AC-6.2, AC-3.4, K4, K7)")
+    for t in TIERS:
+        gates = {g["id"]: g for g in plans[t]["gates"]}
+        check(f"{t}: every verification has a gate", sorted(gates), sorted(v["id"] for v in defs[t]["verifications"]))
+        for gid, g in gates.items():
+            check(f"{t}/{gid}: enforcement is the policy", g["enforcement"], defs[t]["policy"][gid])
+            check_true(f"{t}/{gid}: effect is an object, not a sentence", isinstance(g["effect"], dict))
+    mg = {g["id"]: g for g in plans["mvp"]["gates"]}
+    check("K7 A: the mvp security verdict is ignored", mg["security"]["enforcement"], "ignored")
+    check("K7 A: ...so it blocks nothing but still routes into the fix loop",
+          (mg["security"]["effect"]["blocks"], mg["security"]["effect"]["fix_loop"]), ([], True))
+    check("K7: the done gate does not read it",
+          "verdicts.security == PASS" in plans["mvp"]["done_gate"]["not_read"], True)
+    check("QE blocks the close and only a pass satisfies it",
+          (mg["qe"]["effect"]["blocks"], mg["qe"]["effect"]["pass_only"]), (["close"], True))
+    check("K4: QE and the security verdict name one revision",
+          (mg["qe"]["evidence"], mg["security"]["evidence"]),
+          ({"revision_from": "implement", "same_revision_as": ["security"], "invalidated_by": ["revision-change"]},
+           {"revision_from": "implement", "same_revision_as": ["qe"], "invalidated_by": ["revision-change"]}))
+    check("unmodelled build assumes nothing and is never advisory",
+          (mg["build"]["enforcement"], mg["build"]["effect"]["assume"]), ("unmodelled", "nothing"))
+    check("a blocking security check is not weakened by compile (cve-audit)", mg["cve-audit"]["enforcement"], "blocking")
+    check("production: the security verdict blocks the close", plans["production"]["gates"][-2]["effect"]["blocks"], ["close"])
+    check("production done gate reads the official eval",
+          [c["condition"] for c in plans["production"]["done_gate"]["conditions"] if c["condition"].startswith("eval")],
+          ["eval-report.md exists", "eval-report.md verdict PASS", "eval is not stale"])
+    check("spike is not machine checked and says what it closes on",
+          (plans["spike"]["done_gate"]["machine_checked"], plans["spike"]["done_gate"]["closes_on"]),
+          (False, "brief.md ## Findings"))
+    for t in TIERS:
+        r = defs[t]["retry"]
+        check(f"{t}: limits equal the definition", (plans[t]["limits"]["fix_round_cap"], plans[t]["limits"]["debug_attempt_limit"],
+                                                    plans[t]["limits"]["shared_by"]),
+              (r["fix_round_cap"], r["debug_attempt_limit"], r.get("shared_by", [])))
+        check(f"{t}: the budget is resolved from rigor-budgets.yml", plans[t]["budget"]["key"], defs[t]["budget"])
+    check("mvp budget values", plans["mvp"]["budget"]["values"],
+          {"cost_per_feature_usd": "10.00", "cost_per_run_usd": "4.00", "wallclock_per_batch_minutes": 60})
+    check("graduation", (plans["spike"]["graduation"], plans["production"]["graduation"]),
+          ({"to": "mvp", "procedure": {"command": "promote"}}, None))
+
+    print("compile: no harness, provider or model names (AC-1.6)")
+    sources = W.load_sources(PLUGIN)
+    for t in TIERS:
+        found = sorted({tok for _, text in W._walk_strings(plans[t]) for tok in W.harness_tokens_in(text, sources)})
+        check(f"{t}: no harness token in the plan", found, [])
+    check("no harness token in the plan schema",
+          sorted({tok for _, text in W._walk_strings(plan_schema) for tok in W.harness_tokens_in(text, sources)}), [])
+
+    print("compile: hash is insensitive to comments and whitespace, sensitive to meaning (AC-6.3)")
+    with tempfile.TemporaryDirectory() as tmp:
+        base = make_plugin(os.path.join(tmp, "base"))
+        code, text = compile_all(base, os.path.join(tmp, "base-out"))
+        check(f"baseline compiles {text}", code, 0)
+        want = {t: read_bytes(os.path.join(tmp, "base-out", f"{t}.plan.json")) for t in TIERS}
+
+        def variant(name, edit):
+            plugin = make_plugin(os.path.join(tmp, name))
+            edit(plugin)
+            code, text = compile_all(plugin, os.path.join(tmp, name + "-out"))
+            return code, text, {t: read_bytes(os.path.join(tmp, name + "-out", f"{t}.plan.json")) for t in TIERS} \
+                if code == 0 else None
+
+        def budgets_comment(plugin):
+            p = os.path.join(plugin, "config", "rigor-budgets.yml")
+            text = open(p, encoding="utf-8").read()
+            open(p, "w", encoding="utf-8").write("# an added comment\n" + text.replace("tiers:\n", "tiers:\n  # another\n", 1)
+                                                  + "\n\n# trailing\n")
+
+        def reindent_defs(plugin):
+            for t in TIERS:
+                p = os.path.join(plugin, "config", "workflows", f"{t}.json")
+                doc = json.load(open(p, encoding="utf-8"))
+                doc = {k: doc[k] for k in reversed(list(doc))}  # shuffled key order
+                json.dump(doc, open(p, "w", encoding="utf-8"), indent=7)
+
+        def triggers_comment(plugin):
+            p = os.path.join(plugin, "config", "security-triggers.yml")
+            open(p, "a", encoding="utf-8").write("\n# a comment only\n")
+
+        def agent_body(plugin):
+            p = os.path.join(plugin, "agents", "owasp-reviewer.md")
+            open(p, "a", encoding="utf-8").write("\nA new paragraph of instructions.\n")
+
+        for name, edit in (("budgets-comment", budgets_comment), ("reindent-and-shuffle", reindent_defs),
+                           ("triggers-comment", triggers_comment), ("agent-body", agent_body)):
+            code, text, got = variant(name, edit)
+            check(f"{name}: compiles {text}", code, 0)
+            check(f"{name}: plans byte-identical", got, want)
+
+        def cap_one(plugin):
+            p = os.path.join(plugin, "config", "workflows", "mvp.json")
+            doc = json.load(open(p, encoding="utf-8"))
+            doc["retry"]["fix_round_cap"] = 1
+            json.dump(doc, open(p, "w", encoding="utf-8"), indent=2)
+
+        def trigger_added(plugin):
+            p = os.path.join(plugin, "config", "security-triggers.yml")
+            text = open(p, encoding="utf-8").read().replace("patterns:\n", 'patterns:\n  - "**/payments/**"\n', 1)
+            open(p, "w", encoding="utf-8").write(text)
+
+        def agent_tools(plugin):
+            p = os.path.join(plugin, "agents", "owasp-reviewer.md")
+            text = open(p, encoding="utf-8").read()
+            open(p, "w", encoding="utf-8").write(text.replace("tools:\n", "tools:\n  - WebSearch\n", 1))
+
+        def budget_value(plugin):
+            p = os.path.join(plugin, "config", "rigor-budgets.yml")
+            text = open(p, encoding="utf-8").read().replace("cost_per_feature_usd: 10.00", "cost_per_feature_usd: 11.00")
+            open(p, "w", encoding="utf-8").write(text)
+
+        for name, edit, tier in (("cap-one", cap_one, "mvp"), ("trigger-added", trigger_added, "mvp"),
+                                 ("agent-tools", agent_tools, "mvp"), ("budget-value", budget_value, "mvp")):
+            code, text, got = variant(name, edit)
+            check(f"{name}: compiles (exit {code}) {text[:200]}", code, 0)
+            if got:
+                changed = json.loads(got[tier])["plan_sha256"] != json.loads(want[tier])["plan_sha256"]
+                check(f"{name}: plan_sha256 of {tier} changes", changed, True)
+                if name in ("trigger-added", "agent-tools"):
+                    check(f"{name}: a tier that does not use the source is unchanged", got["spike"], want["spike"])
+
+    print("compile: refusal (AC-6.4)")
+    invalid = load_fixtures("invalid")
+    for name, fx in sorted(invalid.items()):
+        with tempfile.TemporaryDirectory() as tmp:
+            defs_dir, out = os.path.join(tmp, "defs"), os.path.join(tmp, "out")
+            write_set(defs_dir, apply_fixture(fx))
+            code, o, e = run_cli("compile", "--all", "--definitions", defs_dir, "--out", out)
+            check(f"{name}: compile exits 1", code, 1)
+            check(f"{name}: nothing written", os.path.exists(out), False)
+            check(f"{name}: no plan on stdout", "workflow-plan/0.1" in o, False)
+            check_true(f"{name}: the rejection is printed", f": {name} at " in o, o)
+    with tempfile.TemporaryDirectory() as tmp:
+        write_set(os.path.join(tmp, "defs"), apply_fixture(invalid["cycle"]))
+        code, o, e = run_cli("compile", "mvp", "--definitions", os.path.join(tmp, "defs"))
+        check("an invalid set prints no plan to stdout either", (code, "workflow-plan/0.1" in o), (1, False))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, hide in (("no-agents", "agents"), ("no-routing", "config/model-routing.yml")):
+            plugin = make_plugin(os.path.join(tmp, name))
+            target = os.path.join(plugin, hide)
+            shutil.rmtree(target) if os.path.isdir(target) else os.remove(target)
+            vcode, _, _ = run_cli("validate", "--plugin", plugin)
+            check(f"{name}: validate is incomplete (exit 3)", vcode, 3)
+            out = os.path.join(tmp, name + "-out")
+            code, o, e = compile_cli(plugin, "--all", "--out", out)
+            check(f"{name}: compile refuses with exit 3", code, 3)
+            check_true(f"{name}: the refusal says why", "refusing to compile: validation incomplete (not checked:" in o + e, o + e)
+            check(f"{name}: nothing written", os.path.exists(out), False)
+            code, o, e = compile_cli(plugin, "mvp")
+            check(f"{name}: no plan on stdout", (code, "workflow-plan/0.1" in o), (3, False))
+        code, o, e = compile_cli(os.path.join(tmp, "no-agents"), "--all")
+        check("--all without --out is a usage error (exit 2)", code, 2)
+
+    print("compile: no Markdown is read, nothing executes (AC-6.5, AC-6.6)")
+    with tempfile.TemporaryDirectory() as tmp:
+        plugin = make_plugin(os.path.join(tmp, "bare"), with_prose=False, empty_agent_bodies=True)
+        check("no commands/ and no skills/ in the copy", [os.path.isdir(os.path.join(plugin, d)) for d in ("commands", "skills")],
+              [False, False])
+        code, text = compile_all(plugin, os.path.join(tmp, "bare-out"))
+        check(f"compiles without commands/ and skills/ and with empty agent bodies {text}", code, 0)
+        for t in TIERS:
+            check(f"{t}: plan identical to the committed one", read_bytes(os.path.join(tmp, "bare-out", f"{t}.plan.json")),
+                  read_bytes(os.path.join(COMPILED, f"{t}.plan.json")))
+        out = os.path.join(tmp, "only-out")
+        compile_all(PLUGIN, out)
+        check("compile writes only the plans under --out", tree(out), [f"{t}.plan.json" for t in sorted(TIERS)])
+    for t in TIERS:
+        text = json.dumps(plans[t])
+        check_true(f"{t}: no skills/ or commands/ path in the plan", "skills/" not in text and "commands/" not in text)
+        paths = [s["path"] for s in plans[t]["sources"]]
+        check_true(f"{t}: every Markdown source is an agent file read for frontmatter only",
+                   all(p.startswith("agents/") for p in paths if p.endswith(".md")))
+    tree_ast = ast.parse(open(SCRIPT, encoding="utf-8").read())
+    imported = set()
+    for node in ast.walk(tree_ast):
+        if isinstance(node, ast.Import):
+            imported |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imported.add((node.module or "").split(".")[0])
+    check("workflow.py imports no subprocess, threading, socket or multiprocessing",
+          sorted(imported & {"subprocess", "threading", "socket", "multiprocessing", "sched", "asyncio"}), [])
+    write_calls = [n for n in ast.walk(tree_ast) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "open"
+                   and len(n.args) > 1 and isinstance(n.args[1], ast.Constant) and "w" in str(n.args[1].value)]
+    check("workflow.py opens a file for writing in exactly one place (the plan under --out)", len(write_calls), 1)
+    with tempfile.TemporaryDirectory() as tmp:
+        p = subprocess.run([sys.executable, SCRIPT, "compile", "mvp"], capture_output=True, text=True, cwd=tmp)
+        check("compile to stdout leaves the working directory empty", (p.returncode, tree(tmp)), (0, []))
+
+
 def main():
     plan_rule_tests()
+    compile_tests()
     print(f"\n{passed} passed, {failed} failed")
     return 1 if failed else 0
 

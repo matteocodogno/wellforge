@@ -18,8 +18,13 @@ Derived artifacts, in the order sync writes them:
               directory. One canonical source, one deterministic copy, a drift check - never a
               second implementation (docs/adr/20261205-generated-schema-subset-copy.md).
 
-Later WF-006 tasks add their own targets (compiled plans, rendered goldens, prose blocks) to
-TARGETS; each is a function from the repository root to the bytes the file must hold.
+  compiled    wellforge-plugin/config/workflows/compiled/<tier>.plan.json  <-  `workflow.py compile`
+              The execution-ready plan of each tier (workflow-plan/0.1), compiled from the
+              validated definitions. A set that does not validate completely (exit 1 or 3) has no
+              plan: sync and check stop with exit 2 and name the rejection.
+
+Later WF-006 tasks add their own targets (rendered goldens, prose blocks) to TARGETS; each is a
+function from the repository root to the bytes the file must hold.
 
 Exit 0 = in sync (or synced), 1 = drift (check), 2 = bad usage or an unreadable source.
 Stdlib only.
@@ -27,6 +32,7 @@ Stdlib only.
 import argparse
 import difflib
 import hashlib
+import importlib.util
 import os
 import sys
 
@@ -67,10 +73,58 @@ def validator_copy(root):
     return header.encode("utf-8") + source
 
 
+PLUGIN_REL = "wellforge-plugin"
+COMPILED_DIR = os.path.join(PLUGIN_REL, "config", "workflows", "compiled")
+TIERS = ("spike", "mvp", "production")
+_COMPILED_CACHE = {}
+
+
+def _compiled(root):
+    """{tier: bytes} for every tier, compiled once per root with the plugin's own workflow.py."""
+    if root in _COMPILED_CACHE:
+        return _COMPILED_CACHE[root]
+    plugin = os.path.join(root, PLUGIN_REL)
+    path = os.path.join(plugin, "scripts", "workflow.py")
+    if not os.path.isfile(path):
+        raise SourceError(f"{os.path.relpath(path, root)}: cannot read the canonical source")
+    sys.path.insert(0, os.path.dirname(path))
+    try:
+        spec = importlib.util.spec_from_file_location(f"workflow_{abs(hash(root))}", path)
+        wf = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(wf)
+    finally:
+        sys.path.pop(0)
+    definitions = os.path.join(plugin, "config", "workflows")
+    try:
+        schema, catalogue, defs = wf.load_set(definitions)
+        plan_schema = wf._read_json(os.path.join(definitions, wf.PLAN_SCHEMA_FILE))
+        sources = wf.load_sources(plugin)
+        out = {}
+        for tier in TIERS:
+            plan = wf.compile_tier(tier, defs, catalogue, sources, schema)
+            problems = wf.S.validate(plan, plan_schema)
+            if problems:
+                raise SourceError(f"{tier} plan does not validate against {wf.PLAN_SCHEMA_FILE}: {problems[0]}")
+            out[tier] = wf.plan_bytes(plan)
+    except wf.Invalid as exc:
+        lines = "\n  ".join(wf.format_problem(p) for p in exc.problems[:5])
+        raise SourceError(f"cannot compile the plans: the definitions are rejected (run workflow.py validate):\n  {lines}")
+    except wf.Incomplete as exc:
+        raise SourceError(str(exc))
+    except (wf.LoadError, wf.S.SchemaError) as exc:
+        raise SourceError(f"cannot compile the plans: {exc}")
+    _COMPILED_CACHE[root] = out
+    return out
+
+
+def compiled_plan(tier):
+    return lambda root: _compiled(root)[tier]
+
+
 # (name, repo-relative path, function(root) -> bytes), in the order sync writes them.
 TARGETS = [
     ("validator", VALIDATOR_COPY, validator_copy),
-]
+] + [(f"compiled-{t}", os.path.join(COMPILED_DIR, f"{t}.plan.json"), compiled_plan(t)) for t in TIERS]
 
 
 def _wanted(root):
