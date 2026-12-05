@@ -137,10 +137,14 @@ definitions encode a single truth.
 - Per-project custom workflows (a project overriding the tiers).
 
 ## Open questions (decisions for the maintainer; a recommendation is given for each)
-- [ ] **K1 security floor.** Recommended: the floor is the secret scan only (the rigor-tiers
-  skill and the CI security-floor gate agree); the "critical-CVE audit" lines in orchestrate,
-  implement and spike are corrected to say the dependency audit runs as a quality gate where
-  the tier blocks it. Wording only, if the CI gate already matches — to be verified in the plan.
+- [ ] **K1 security floor.** Recommended: the floor is the secret scan only. Verified: the CI
+  gate `.github/workflows/security-floor.yml` runs betterleaks only, and its header (lines
+  10-28) says the "dependency audit on CRITICAL CVEs" promise was never run there; CVE audits
+  live in `quality-node.yml` / `quality-jvm.yml` at mvp and production, so a spike has no CVE
+  gate in CI. Correct the "critical-CVE audit" lines in orchestrate, implement and spike to
+  match. One sub-decision: `/wellforge:spike` today also tells the main loop to run a local
+  critical-CVE audit as "the one thing a spike cannot skip" — recommended to keep it as a local
+  advisory check, not part of the floor (wording change, no CI change).
 - [ ] **K2 smoke tests at mvp.** Recommended: not blocking (every explicit list agrees); fix the
   one rigor-tiers row. Wording only.
 - [ ] **K3 spike security review.** Recommended: `/wellforge:spike` does not dispatch a reviewer
