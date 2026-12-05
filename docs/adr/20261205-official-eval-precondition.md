@@ -1,7 +1,7 @@
 # 20261205 — The Official Eval Requires Every Engineering Task Checked, Excluding the Canonical Closing Task
 
 **Date:** 2026-12-05  
-**Status:** Accepted (WF-006 spec approved 2026-12-05; K6 decided, amended 2026-12-05 after eval 1 to option A; intentional behaviour change in plugin 2.79.0)  
+**Status:** Accepted (WF-006 spec approved 2026-12-05; K6 decided, amended 2026-12-05 after eval 1 to option A; amended 2026-12-05 (round 5) with the canonical closing-task format; intentional behaviour change in plugin 2.79.0)  
 **Deciders:** WellForge maintainers (WF-006 owner; the maintainer approved the spec and plan on 2026-12-05)  
 **Project:** wellforge (`wellforge-plugin/commands/eval.md`, `wellforge-plugin/config/workflows/production.json`, `forge-state.py`)
 
@@ -74,6 +74,25 @@ The symmetric cases: **producer and consumer**, where the command that writes a 
 - A user runs the eval early and reads the report as final. Mitigation: the command refuses until every engineering task is checked, so the report it writes is always the official one.
 - A feature with two tasks that look like the closing task exempts none of them. Mitigation: `closing_status` says `duplicate` or `malformed`, with a reason, in `forge-state.py`.
 - A future diagnostic evaluation reuses the official file name. Mitigation: WF-011 must write a separate artifact; this ADR is cited when it is designed.
+
+---
+
+## Amendment
+
+**Amended 2026-12-05 (round 5).** The decision above stands (option A, chosen after eval 1 FAIL 72.7 and shipped, eval 2 PASS 84.5). This records the producer side of it, which the ADR left implicit.
+
+**The gap.** `forge-state.py` recognised the closing task by three conditions (the title phrase, `refs: all ACs`, every `touch:` path inside the feature's spec directory), but `/wellforge:tasks`, the command that writes that task, stated only the phrase. WellForge could therefore generate a closing task that its own official eval rejected, and the real `specs/20261202-guard-degraded-mode` T8 (which also touches `.forge/runs/*`) is classed `malformed`. This is the failure shape above (producer and consumer stating different conditions) on the one item both sides name.
+
+**The canonical closing task**, now stated in `commands/tasks.md` with a literal example and in the spec-driven skill's tasks.md block:
+
+- title: the phrase `all gates green` … `→ done` (case-insensitive, `->` also parses);
+- `refs: all ACs`, exactly;
+- `deps:` on the other tasks;
+- `touch:` confined to the feature's own spec directory: `` `specs/<id>-<slug>/*` ``, nothing else. A task that must also touch another path is an engineering task, not the closing task.
+
+**What did not change.** The rule is not weakened and the exemption is not broadened: a wrong shape is still `malformed`, exempts nothing, and the official eval refuses until every task is checked. The guard-degraded-mode T8 stays `malformed` (fail closed), and a test pins that. Only the explanation changed: `closing_reason` now names the task, the offending field or path and the canonical format.
+
+**Guarding the contract.** A test extracts the closing-task example from `commands/tasks.md` and from the spec-driven skill and runs it through `forge-state.py`, so a documented format that drifts from the parser fails; the same task rewritten to the canonical format is `single`. `PLUGIN-MIGRATIONS.md` (2.79.0) tells a user whose existing closing task does not match how to bring it to the canonical format before the official eval. The Option A "Cons" entry about a hand-written closing task is thereby answered: the safe direction remains, and the way out is documented and its reason actionable.
 
 ---
 

@@ -962,6 +962,12 @@ hashed execution plans (`workflow-plan/0.1`). Commands keep running from their p
 - ☑ **T9-T11 — the settled prose conflicts.** K1, K2, K3, K5, K7, K8, K9 wording; K4 (security
   review beside QE on one revision, before the eval) and K6 (the official eval needs every task
   checked) as the only behaviour changes; PLUGIN-MIGRATIONS 2.79.0.
+  *Amended 2026-12-05 (round 5): K6 shipped as option A, "every **engineering** task checked,
+  excluding the single canonical closing task" (identified structurally by `forge-state.py`;
+  the done gate still needs every task), after eval 1 FAIL 72.7 found the original wording
+  deadlocked the standard flow; eval 2 PASS 84.5. Fix rounds 3-5 added the structural closing
+  task and its hardening, the trusted security invariant in `workflow.py` (T19), and the
+  canonical closing-task format stated in `/wellforge:tasks` with a contract test (T20).*
 - ☑ **T12 — shipped to the adapters.** `deterministic.py` ships `workflow.py`, `schema_subset.py`
   and `config/workflows/**` including the compiled plans; the shipped `validate` exits 3 (no
   `agents/`), never success; membership is asserted in `workflow-compat.test.py`; the Codex package
@@ -986,6 +992,7 @@ hashed execution plans (`workflow-plan/0.1`). Commands keep running from their p
   audit (K1).
 - ☐ **WF-011: diagnostic evaluations** that run before every task is checked and are never read by
   the done gate (K6 keeps the official eval at "every task checked").
+  *Amended 2026-12-05 (round 5): "every engineering task checked", the closing task excepted.*
 - ☐ **Evidence invalidation** when the code revision changes (the schema can express it; no engine).
 - ☐ **Full goal-type pipelines** for bugfix, refactor, redesign and infra (their extra human gates
   are recorded as data today, K9).

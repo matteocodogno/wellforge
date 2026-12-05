@@ -1,7 +1,7 @@
 # 20261205 — The Security Floor Is Only the Secret Scan; Other Security Checks Are Workflow Checks Recorded Per Tier
 
 **Date:** 2026-12-05  
-**Status:** Accepted (WF-006 spec approved 2026-12-05; K1 revised 2026-12-05 after verifying `security-floor.yml`)  
+**Status:** Accepted (WF-006 spec approved 2026-12-05; K1 revised 2026-12-05 after verifying `security-floor.yml`; amended 2026-12-05 (round 5): the validator carries a trusted invariant, see Amendment)  
 **Deciders:** WellForge maintainers (WF-006 owner; the maintainer approved the spec and plan on 2026-12-05)  
 **Project:** wellforge (`wellforge-plugin/config/workflows/catalogue.json`, `wellforge-plugin/scripts/workflow.py`)
 
@@ -70,6 +70,17 @@ The symmetric cases: **relaxation and tightening** — making a check advisory a
 **Risks:**
 - A check that a tier does not run is recorded as `unmodelled`, which means a gap, not a pass. Mitigation: each gap has a WF-010 id, checked against the plan.
 - A tier's blocking CI step is removed without the catalogue being updated. Mitigation: the mode-evidence test checks each blocking entry against its CI step or quote.
+
+---
+
+## Amendment
+
+**Amended 2026-12-05 (round 5).** The original decision above is kept as written. Two statements in it no longer hold as written.
+
+- **Option D ("rules hard-coded in the validator") was rejected, and the validator is now generic except for one trusted invariant.** Eval 1 showed that `mode-below-rule` only compares a definition with the catalogue it is given, so a coordinated edit of the catalogue and the definitions relaxed the CVE audit or the secret scan without any rule firing. Fix round 3 (T19) added `security_invariant_problems` to `workflow.py`: `secret-scan` must exist, be `floor: true` and block from spike (reported as `floor-missing`), and `cve-audit` must exist and block from spike (reported as `mode-below-rule`), for every catalogue entry carrying those ids. The invariant is a minimum, not a closed list: raising another check into the floor, or putting the CVE audit in the floor, still validates. No plan-rule id changed (35 rules). The rest of the validator still reads tiers and rules from the catalogue.
+- **"Relaxing the secret scan or the CVE audit needs only a catalogue edit" is no longer true.** It needs the catalogue edit, the definitions edit, **and** a change to the validator's invariant and its tests, which is a code change reviewed as one, besides the WF-010 decision.
+
+The negative trade-off therefore reads: any future relaxation of the CVE audit, or of the secret scan, requires a catalogue edit, a change to the invariant in `workflow.py`, and a WF-010 decision. A coordinated edit of another check's tier rule in the catalogue and the definitions still passes the shipped validator; the compat suite catches it.
 
 ---
 

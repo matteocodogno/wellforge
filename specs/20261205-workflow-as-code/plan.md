@@ -190,6 +190,8 @@ stage (required: id, kind, roles, command, needs, when, reads, writes)
   reviews       [stage id]       required when kind is review|evaluate (allOf if/then)
   dispatch_by   const "config/security-triggers.yml"   required when when == trigger-match
   preconditions [{condition: string, for: enum [official]}]   (K6; a later schema version may add values)
+                (Amended 2026-12-05 (round 5): each entry also takes the optional `except: "closing-task"`,
+                 added in fix round 3; see the K6 amendment below)
   sets          {artifact, status}                      (optional)
   note          string                                  (optional)
 
@@ -302,6 +304,14 @@ WF-010 becomes a policy edit plus the matching `done_gate()` change. Rule
   `security: true`, `floor: false`, `blocking_from: spike`. `mode-below-rule` therefore rejects
   any relaxation of it at any tier. That is the mechanical form of "no existing security
   enforcement is weakened". A relaxation needs a catalogue edit, which is a WF-010 decision.
+  > **Amended 2026-12-05 (round 5):** a catalogue edit alone is no longer enough, and the
+  > validator is no longer purely generic. Fix round 3 (T19) added a trusted invariant in
+  > `workflow.py` (`security_invariant_problems`): `secret-scan` must exist, be `floor: true` and
+  > block from spike (reported as `floor-missing`), and `cve-audit` must exist and block from
+  > spike (reported as `mode-below-rule`), checked for every entry with those ids. Without it, a
+  > coordinated edit of the catalogue and the definitions passed `mode-below-rule`, which only
+  > compares a definition with the catalogue it was given (eval 1). The invariant is a minimum:
+  > raising another check into the floor still validates. The 35 plan-rule ids are unchanged.
 - **Absence from a blocking list is never advisory.** Build at mvp is named by no source, and
   `quality-node.yml` has no build step, so it is `unmodelled`. The same holds for SAST of all
   severities at mvp ("A tier *may* make … SAST-medium advisory" — rigor-tiers L368 — states a
@@ -467,6 +477,15 @@ its golden.
 
 `mise.toml` `[tasks.groma]` runs `npx -y groma.md@0.6.6`; AGENTS.md says to run
 `agent-instructions` first and never edit Groma-owned files. T14 does this:
+
+> **Amended 2026-12-05 (round 5):** the pin is now **groma.md 0.8.0**, not 0.6.6 (fix round 3,
+> T14). 0.6.6 reads only `scanners.json`, while the committed map was curated with 0.8.0 (config
+> file `groma/config.json`), so under 0.6.6 `scan` matched nothing. The move was made after a
+> breaking-change review: `scanner add` became `plugin add`, and the map needed no migration.
+> T14 was first reported blocked (the fallback below), then ran through the tool at 0.8.0; the
+> outcome, including the relations 0.8.0 cannot store (a code relation to a draft component is
+> refused, so seven links live in component overviews), is in `docs/plans/PLAN.md` Phase 54,
+> "Groma — T14 outcome". The steps and component list below are the original plan.
 
 1. `mise run groma -- agent-instructions` — read the guide it names for "change files for a
    Backlog task" and for curation.
@@ -729,6 +748,25 @@ There is **no** `--diagnostic` flag, no `eval-diagnostic.md` and no evaluator di
 The schema leaves room through `preconditions[].for: "official"`; a later version may add a
 value.
 
+> **Amended 2026-12-05 (round 5) — K6 is option A (maintainer decision after eval 1 FAIL 72.7;
+> eval 2 PASS 84.5).** The text above, "have **every** task checked", deadlocked the standard
+> flow: `/wellforge:tasks` always appends a closing task ("all gates green, spec status → done")
+> that can only be ticked after the eval passes. The shipped rule: the official eval requires
+> every **engineering** task checked, excluding the single canonical closing task, which
+> `forge-state.py` identifies by structure and reports as `tasks.closing`, `closing_status`,
+> `closing_reason`, `engineering_unchecked` and `official_eval_ready`. The production
+> definition carries it as `except: "closing-task"` on the "every task checked" precondition.
+> The done gate is unchanged: it needs every task, the closing one included.
+>
+> **The closing task's canonical format** (stated in `commands/tasks.md` and the spec-driven
+> skill's tasks.md block, and pinned by a producer-consumer contract test): the title phrase
+> `all gates green` … `→ done`, `refs: all ACs` exactly, `deps:` on the other tasks, and a
+> `touch:` confined to the feature's own spec directory (`specs/<id>-<slug>/*`). Any other shape,
+> or zero or several carriers, is `none`, `malformed` or `duplicate`, exempts nothing, and
+> `closing_reason` names the offending field or path and the canonical format. Fail-closed is
+> deliberate: `specs/20261202-guard-degraded-mode` T8 touches `.forge/runs/*` and stays
+> `malformed`. The eval 1 / eval 2 history is preserved in `decisions.md` and the two eval reports.
+
 ### K7 — mvp ignores the security verdict at close (wording; option A)
 
 | Site | Change |
@@ -770,6 +808,14 @@ behaviours change (WF-006, specs/20261205-workflow-as-code):
   To keep the old behaviour: stay on plugin 2.78.x. An early diagnostic eval that no gate reads
   is planned as WF-011.
 ```
+
+> **Amended 2026-12-05 (round 5):** the entry above is the plan-time text and its K6 reason is
+> wrong (ticking a box under `specs/` does not stale an eval: `last_code_change()` ignores
+> `specs/` and `.forge/`). The shipped 2.79.0 entry says "every engineering task", names the
+> single canonical closing task and the done gate's unchanged rule, gives the corrected reason
+> (an official report must not be written while engineering work is open), and tells a user
+> whose existing closing task does not match how to bring it to the canonical format. See
+> `PLUGIN-MIGRATIONS.md`.
 
 The version is the next plugin minor. The release step re-heads the entry if it ships under
 another number, as happened with 2.78.1.
@@ -867,6 +913,9 @@ All are deterministic, with no network and no paid evals.
 | **AC-6.6** | unit (W) + compat (C) | AST check: `workflow.py` imports no `subprocess`, `threading`, `socket` or `multiprocessing`, and writes only under `--out`. C: nothing under `commands/`, `agents/`, `hooks/`, `skills/` or `scripts/` (except the sync script and tests) opens `compiled/`. |
 | **K4 regression** | prose (P) + unit (W) | orchestrate feature: the step dispatching the reviewer also dispatches QE, says "in parallel" and `git rev-parse HEAD`, and precedes the eval step, which requires the security review to have returned. orchestrate mvp: no security step numbered after QE-light. implement: 3b says "alongside", not "before QE", and Step 4 names `REV`. promote → production: the security step precedes Eval and has "in parallel" + `REV`; no "after the eval". quality-gates has no "before QE"; observability documents `revisions`. Each of three mutated copies fails. W: `k4_graph`, `revision-mismatch`. |
 | **K6 regression** | prose (P) + unit (W, F) | eval.md requires every task checked for the official eval, names WF-011, and contains no "nearly all", no `--diagnostic`, no `eval-diagnostic.md`. evaluator.md names no diagnostic mode and no `eval-diagnostic.md`. W: production `evaluate.preconditions` reference real gate conditions with `for: official`. F: an early `eval-report.md` PASS with unchecked tasks still fails the production gate on "tasks unchecked" (pins that the done gate reads the official report under the same precondition). Mutated eval.md copies ("all or nearly all"; a `--diagnostic` flag) fail. |
+
+> **Amended 2026-12-05 (round 5):** the K6 regression set grew beyond the plan: the closing-task lifecycle, 11 malformed shapes, the hardened exemption (all `touch:` lines, un-backticked paths, anchored `refs:`, symlinks) and, in round 5, a producer-consumer contract test that runs the closing-task examples documented in `commands/tasks.md` and the spec-driven skill through `forge-state.py`, the real guard-degraded-mode T8 (malformed with an actionable reason) and its canonical rewrite (single).
+
 | K7 pin (no change) | unit (F) | mvp, `verdicts.security: "FAIL"`, QE PASS, tasks checked → `passes: true`; production on the same inputs fails on security. |
 
 The AC→test mapping is **total**: every AC from AC-1.1 to AC-6.6 has at least one row, and both
@@ -959,6 +1008,10 @@ Written (2026-12-05), one per candidate below in order:
    later artifact** (`official-eval-precondition`). Rejected: "all or nearly all" (an official
    report the done gate can never accept), a diagnostic flag inside `eval-report.md` (the done
    gate would have to learn it — deferred to WF-011).
+   > **Amended 2026-12-05 (round 5):** as shipped (K6 option A), the precondition is every
+   > **engineering** task checked, excluding the structurally identified canonical closing task;
+   > "every task, closing included" joins the rejected options (it deadlocks the standard flow;
+   > eval 1 FAIL). The ADR's amendment records the canonical closing-task format.
 8. **Stage privileges use a harness-neutral capability vocabulary derived from agent frontmatter**
    (`workflow-capability-vocabulary`). Rejected: harness tool names in the schema (AC-1.6), no
    privilege data (AC-2.3 uncheckable).
