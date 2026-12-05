@@ -96,3 +96,13 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - scope: `harness-contract.py sync` relocated one reference in `claude-code.prompt.json` and one line in `docs/HARNESS-CAPABILITIES.md` after the plugin README rows shifted a quoted line (outside T15's touch list) — where: those files
 - default: the site's spike Coverage cell reads "Not run" (gap G1) — where: `site/index.html`
 - default: "7 agents" recorded as a finding, not fixed — where: PLAN.md
+
+## T16 security fix round (round 1 of 2) · backend-dev · 2026-12-05
+First owasp review: PASS WITH NOTES, 1 medium (defect: after K4, a fix round could leave a QE PASS on an older revision) and 3 low.
+- result: commands implement/orchestrate/promote state "re-verify after a fix round": re-take REV, re-run QE (and the security review when the fix touched its scope, always at production) before the eval; the FINAL REV is recorded; older verdicts are stale. Mirrored in the K4 decision text and the `invalidated_by` schema description (declared, not executed). PLUGIN-MIGRATIONS 2.79.0 K4 bullet updated — where: those files
+- scope: orchestrate's eval step also says an eval fix round that changed code re-runs QE and security first — where: `commands/orchestrate.md`
+- scope: "verdict condition" = GATE_CONDITIONS rows matching `verdicts?` (qe, security, eval); each applicable one needs a verification with that `done_condition`; spike exempt (`done_gate` reads no verdict there) — where: `workflow.py`
+- reinterpretation: an omitted human gate is reported under `tier-drops`; per-tier human gates are canonical in `catalogue.json` `tier_human_gates`, aligned with prose by the compat test — where: `workflow.py`, `catalogue.json`, schema
+- default: extra rejection cases live in `fixtures/workflows/invalid-more/` so `invalid/` keeps exactly one fixture per rule; the `unknown-gate-condition` fixture keeps a real cascade — where: fixtures
+- default: JSON over 4 MiB or too deeply nested → `LoadError`, exit 2 — where: `workflow.py`
+- follow-up: rigor-tiers "Routing a QE FAIL" does not yet point at the re-verify rule
