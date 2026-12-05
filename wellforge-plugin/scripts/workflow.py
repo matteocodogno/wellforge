@@ -994,12 +994,47 @@ HUMAN_GATE_FLOOR = {
 }
 
 
+# The two security protections a catalogue edit must not be able to remove, held here (like
+# HUMAN_GATE_FLOOR) rather than only in catalogue.json: with them only in the data, a coordinated
+# edit of the catalogue and the definitions passes every other rule.
+#   * the global floor is the secret scan, and only the secret scan: it must be in the catalogue, flagged
+#     `floor`, and blocking from the first tier. `floor-missing` then makes every definition keep it blocking.
+#   * the critical-CVE audit is a workflow check, NOT a floor check, blocking from the first tier (spike's
+#     local audit, mvp's explicit QE rule, production's gate). `mode-below-rule` then holds every definition to it.
+SECURITY_FLOOR_CHECK = "secret-scan"
+CVE_AUDIT_CHECK = "cve-audit"
+SECURITY_BLOCKING_FROM = "spike"
+
+
+def security_invariant_problems(c):
+    """[(rule, location, message, expected)] where the catalogue weakens the secret scan or the CVE audit."""
+    out = []
+    checks = list(enumerate(c["checks"]))
+    for cid, rule, want_floor in ((SECURITY_FLOOR_CHECK, "floor-missing", True), (CVE_AUDIT_CHECK, "mode-below-rule", None)):
+        mine = [(i, chk) for i, chk in checks if chk["id"] == cid]
+        if not mine:
+            out.append((rule, "$.checks", f"catalogue.json has no check '{cid}'",
+                        f"a check '{cid}' blocking from '{SECURITY_BLOCKING_FROM}'"))
+        for i, chk in mine:
+            if want_floor and not chk["floor"]:
+                out.append((rule, f"$.checks[{i}].floor", f"'{cid}' is not in the security floor",
+                            "true — the secret scan is the global floor"))
+            if chk["blocking_from"] != SECURITY_BLOCKING_FROM:
+                out.append((rule, f"$.checks[{i}].blocking_from",
+                            f"'{cid}' blocking_from is {chk['blocking_from']!r}, not '{SECURITY_BLOCKING_FROM}'",
+                            f"'{SECURITY_BLOCKING_FROM}' — {cid} is not relaxed at any tier"))
+    return out
+
+
 def catalogue_problems(fname, c, src, tier_index):
     """Plan rules that apply to the catalogue itself."""
     out = []
 
     def add(rule, loc, msg, exp):
         out.append(Problem(fname, rule, loc, msg, exp))
+
+    for rule, loc, msg, exp in security_invariant_problems(c):
+        add(rule, loc, msg, exp)
 
     seen = {}
     for i, chk in enumerate(c["checks"]):

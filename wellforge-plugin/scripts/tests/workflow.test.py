@@ -236,7 +236,11 @@ def plan_rule_tests():
                {n.split("--")[0] for n in more} == {"policy-vs-done-gate", "tier-drops", "agent-passes-human-gate", "self-review",
                                                     "mode-below-rule", "restated-value", "fix-round-cap", "floor-missing",
                                                     "unknown-gate-condition", "rigor-lowering"}, sorted(more))
-    check("twenty-two extra cases exist", len(more), 22)
+    check_true("two extra cases modify the catalogue itself (the security invariants)",
+               sorted(n for n in more if more[n]["target"] == "catalogue" and ("secret-scan" in n or "cve-audit" in n))
+               == ["floor-missing--catalogue-secret-scan-not-in-the-floor",
+                   "mode-below-rule--catalogue-cve-audit-blocks-only-from-production"], sorted(more))
+    check("twenty-four extra cases exist", len(more), 24)
     for name in sorted(more):
         fx = more[name]
         rule = name.split("--")[0]
@@ -295,6 +299,146 @@ def plan_rule_tests():
         check_true("an oversized file: says so, no traceback", "not read" in o + e and "Traceback" not in o + e, o + e)
         code, o, e = run_cli("compile", "mvp", "--definitions", deep)
         check("compile on deeply nested JSON: exit 2, nothing on stdout", (code, o), (2, ""))
+
+
+# ══ security invariants (T19): a catalogue edit cannot drop the secret scan or relax the CVE audit ════════
+def _drop_check(docs, cid):
+    docs["catalogue"]["checks"] = [c for c in docs["catalogue"]["checks"] if c["id"] != cid]
+    for tier in ("spike", "mvp", "production"):
+        docs[tier]["policy"].pop(cid, None)
+        docs[tier]["verifications"] = [v for v in docs[tier]["verifications"] if v["id"] != cid]
+
+
+def _check(docs, cid):
+    return next(c for c in docs["catalogue"]["checks"] if c["id"] == cid)
+
+
+def _run_docs(docs, *args):
+    with tempfile.TemporaryDirectory() as tmp:
+        write_set(tmp, docs)
+        code, out, err = run_cli(*args, "--definitions", tmp)
+    return code, [l for l in out.splitlines() if l.strip() and MESSAGE.match(l)], out + err
+
+
+def security_invariant_tests():
+    print("security invariants: the catalogue and the definitions edited TOGETHER (a coordinated edit passes every other rule)")
+    FLOOR = "'secret-scan' is not in the security floor (expected true \u2014 the secret scan is the global floor)"
+    def secret_gone(d):
+        _drop_check(d, "secret-scan")
+
+    def secret_not_floor_from_production(d):
+        _check(d, "secret-scan").update(floor=False, blocking_from="production")
+        d["spike"]["policy"]["secret-scan"] = "advisory"
+        d["mvp"]["policy"]["secret-scan"] = "advisory"
+
+    def secret_not_floor(d):
+        _check(d, "secret-scan")["floor"] = False
+
+    def secret_from_mvp(d):
+        _check(d, "secret-scan")["blocking_from"] = "mvp"
+
+    def secret_from_null(d):
+        _check(d, "secret-scan")["blocking_from"] = None
+
+    def cve_gone(d):
+        _drop_check(d, "cve-audit")
+
+    def cve_from_production(d):
+        _check(d, "cve-audit")["blocking_from"] = "production"
+        d["spike"]["policy"]["cve-audit"] = "advisory"
+        d["mvp"]["policy"]["cve-audit"] = "advisory"
+
+    def cve_from_mvp(d):
+        _check(d, "cve-audit")["blocking_from"] = "mvp"
+        d["spike"]["policy"]["cve-audit"] = "advisory"
+
+    def cve_never(d):
+        _check(d, "cve-audit")["blocking_from"] = None
+        for tier in ("spike", "mvp", "production"):
+            d[tier]["policy"]["cve-audit"] = "unmodelled"
+
+    cases = (
+        ("the secret scan removed from the catalogue and every definition", secret_gone,
+         ["catalogue.json: floor-missing at $.checks: catalogue.json has no check 'secret-scan' (expected a check 'secret-scan' blocking from 'spike')"]),
+        ("the secret scan taken out of the floor, blocking only from production, advisory at spike and mvp", secret_not_floor_from_production,
+         [f"catalogue.json: floor-missing at $.checks[0].blocking_from: 'secret-scan' blocking_from is 'production', not 'spike' (expected 'spike' \u2014 secret-scan is not relaxed at any tier)",
+          f"catalogue.json: floor-missing at $.checks[0].floor: {FLOOR}"]),
+        ("the secret scan taken out of the floor (still blocking everywhere)", secret_not_floor,
+         [f"catalogue.json: floor-missing at $.checks[0].floor: {FLOOR}"]),
+        ("the secret scan blocking from mvp only (definitions untouched)", secret_from_mvp,
+         ["catalogue.json: floor-missing at $.checks[0].blocking_from: 'secret-scan' blocking_from is 'mvp', not 'spike' (expected 'spike' \u2014 secret-scan is not relaxed at any tier)"]),
+        ("the secret scan that never blocks", secret_from_null,
+         ["catalogue.json: floor-missing at $.checks[0].blocking_from: 'secret-scan' blocking_from is None, not 'spike' (expected 'spike' \u2014 secret-scan is not relaxed at any tier)"]),
+        ("the CVE audit removed from the catalogue and every definition", cve_gone,
+         ["catalogue.json: mode-below-rule at $.checks: catalogue.json has no check 'cve-audit' (expected a check 'cve-audit' blocking from 'spike')"]),
+        ("the CVE audit blocking only from production, advisory at spike and mvp", cve_from_production,
+         ["catalogue.json: mode-below-rule at $.checks[1].blocking_from: 'cve-audit' blocking_from is 'production', not 'spike' (expected 'spike' \u2014 cve-audit is not relaxed at any tier)"]),
+        ("the CVE audit blocking from mvp, advisory at spike", cve_from_mvp,
+         ["catalogue.json: mode-below-rule at $.checks[1].blocking_from: 'cve-audit' blocking_from is 'mvp', not 'spike' (expected 'spike' \u2014 cve-audit is not relaxed at any tier)"]),
+        ("the CVE audit that never blocks, unmodelled everywhere", cve_never,
+         ["catalogue.json: mode-below-rule at $.checks[1].blocking_from: 'cve-audit' blocking_from is None, not 'spike' (expected 'spike' \u2014 cve-audit is not relaxed at any tier)"]),
+    )
+    for what, edit, want in cases:
+        docs = real_documents()
+        edit(docs)
+        code, lines, text = _run_docs(docs, "validate")
+        check(f"{what}: validate exits 1", code, 1)
+        check(f"{what}: exact rejection lines", lines, want)
+        check_true(f"{what}: never reported as ok", "ok:" not in text, text)
+        check(f"{what}: compile refuses too", _run_docs(docs, "compile", "mvp")[0], 1)
+
+    docs = real_documents()
+    weak = dict(_check(docs, "secret-scan"), floor=False, blocking_from="production")
+    docs["catalogue"]["checks"].append(weak)
+    code, lines, text = _run_docs(docs, "validate")
+    n = len(docs["catalogue"]["checks"]) - 1
+    check("a second, weaker 'secret-scan' entry is held to the invariant too (not only the first)",
+          [l for l in lines if f"$.checks[{n}].floor" in l or f"$.checks[{n}].blocking_from" in l],
+          [f"catalogue.json: floor-missing at $.checks[{n}].blocking_from: 'secret-scan' blocking_from is 'production', not 'spike' (expected 'spike' \u2014 secret-scan is not relaxed at any tier)",
+           f"catalogue.json: floor-missing at $.checks[{n}].floor: {FLOOR}"])
+    print("security invariants: nothing else is rejected, and the CVE audit is not made a universal requirement")
+    docs = real_documents()
+    check("the real catalogue: the floor is the secret scan, and only the secret scan",
+          [c["id"] for c in docs["catalogue"]["checks"] if c["floor"]], ["secret-scan"])
+    check("the real catalogue: the CVE audit is a workflow check blocking from spike, not a floor check",
+          (_check(docs, "cve-audit")["floor"], _check(docs, "cve-audit")["blocking_from"]), (False, "spike"))
+    check("the real catalogue validates", run_cli("validate")[0], 0)
+    docs = real_documents()
+    _check(docs, "linear-history")["floor"] = True
+    check("raising another check into the floor is allowed (the invariant is a minimum)", _run_docs(docs, "validate")[0], 0)
+    docs = real_documents()
+    _check(docs, "cve-audit")["floor"] = True
+    check("the invariant does not forbid or require the CVE audit in the floor (its wording is pinned elsewhere)", _run_docs(docs, "validate")[0], 0)
+    docs = real_documents()
+    _check(docs, "lint")["blocking_from"] = "production"
+    docs["mvp"]["policy"]["lint"] = "advisory"
+    check("another check may still move to a later blocking tier (no universal requirement beyond secret scan and CVE audit)",
+          _run_docs(docs, "validate")[0], 0)
+    docs = real_documents()
+    _check(docs, "sast")["blocking_from"] = None
+    for tier in ("spike", "mvp", "production"):
+        docs[tier]["policy"]["sast"] = "advisory"
+    check("another security check may be advisory everywhere", _run_docs(docs, "validate")[0], 0)
+
+    print("security invariants: a definition edit is still caught by the definitions' own rules")
+    for tier, cid, mode, rule in (("mvp", "secret-scan", "advisory", "floor-missing"), ("spike", "secret-scan", "unmodelled", "floor-missing"),
+                                  ("production", "secret-scan", "advisory", "floor-missing"), ("spike", "cve-audit", "advisory", "mode-below-rule"),
+                                  ("mvp", "cve-audit", "advisory", "mode-below-rule"), ("production", "cve-audit", "unmodelled", "mode-below-rule")):
+        docs = real_documents()
+        docs[tier]["policy"][cid] = mode
+        code, lines, _ = _run_docs(docs, "validate")
+        check_true(f"{tier}: {cid} {mode} is rejected by {rule}", code == 1 and any(f": {rule} at $.policy.{cid}:" in l for l in lines), lines)
+    for tier in ("spike", "mvp", "production"):
+        for cid, rule in (("secret-scan", "floor-missing"), ("cve-audit", "policy-missing")):
+            docs = real_documents()
+            docs[tier]["policy"].pop(cid)
+            code, lines, _ = _run_docs(docs, "validate")
+            check_true(f"{tier}: {cid} without a policy is rejected", code == 1 and lines, lines)
+            docs = real_documents()
+            docs[tier]["policy"].pop(cid)
+            docs[tier]["verifications"] = [v for v in docs[tier]["verifications"] if v["id"] != cid]
+            code, lines, _ = _run_docs(docs, "validate")
+            check_true(f"{tier}: {cid} removed from the definition is rejected", code == 1 and lines, lines)
 
 
 # ══ capability derivation (AC-2.3: the one mapping from an agent file to capabilities) ═════════════════
@@ -780,6 +924,7 @@ def compile_tests():
 
 def main():
     plan_rule_tests()
+    security_invariant_tests()
     capability_tests()
     compile_tests()
     print(f"\n{passed} passed, {failed} failed")
