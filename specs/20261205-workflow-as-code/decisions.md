@@ -62,3 +62,20 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: 8 stale line pointers in `mode-evidence.json` refreshed after T7 — where: `mode-evidence.json`
 - follow-up: rigor-tiers still says "7 agents" (11 exist); pinned by the suite at 11, prose unchanged (out of scope)
 - env-fault: in a temporary verification worktree `session-start.test.sh` and `guard-preflight.test.sh` failed (PATH / nested mise); both pass directly and the full quick check is green on T7/T8 trees
+
+## T9 · backend-dev · 2026-12-05
+- reinterpretation: K7/K9 command prose says "the mvp workflow definition" / "the workflow catalogue" instead of `config/workflows/*.json` paths (AC-6.5 guard); plan amended — where: `commands/done.md`, `commands/orchestrate.md`
+- default: the rigor-tiers tier bullets became one pointer sentence keeping the cited quotes plus "Smoke tests are not a modelled check at any tier." — where: `skills/rigor-tiers/SKILL.md`
+- default: mode-evidence quotes for cve-audit at spike/mvp cite the new workflow-check wording — where: `mode-evidence.json`
+- result: K1, K2, K3, K5, K7, K9 wording only; no blocking check became advisory; spike keeps its local CVE STOP; mvp QE and the four mvp lists name the CVE audit as a workflow check
+
+## T10 · backend-dev · 2026-12-05
+- default: orchestrate mvp steps 5 and 5b merged into one step 5 (no renumbering) — where: `commands/orchestrate.md`
+- default: `revisions.eval` is the `git rev-parse HEAD` the evaluator judged; a verdict that did not run omits its key — where: eval/orchestrate/promote, observability skill
+- assumption: K4 "to keep the old behaviour" = run the steps by hand in the old order and record the trace; migration heading 2.79.0 — where: `PLUGIN-MIGRATIONS.md`
+- scope: no FEATURES/site K4 edits (FEATURES already says "in parallel with QE"; site belongs to T15)
+
+## T11 · backend-dev · 2026-12-05
+- scope: the K6/K7 behaviour pins live in `forge-state.test.py` (3 cases): an early eval PASS with an unchecked task fails the production gate; mvp with a security FAIL passes while production refuses — where: `forge-state.test.py`
+- default: K6 "to keep the old behaviour" = stay on plugin 2.78.x — where: `PLUGIN-MIGRATIONS.md`
+- result: behaviour changes are only K4 and K6; no `--diagnostic`, no `eval-diagnostic.md`, no evaluator change

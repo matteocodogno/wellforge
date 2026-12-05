@@ -44,15 +44,15 @@ wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared f
   - touch: `scripts/tests/workflow-compat.test.py`
   - done when: the compat suite passes and each assertion fails on a mutated copy of its source
 
-- [ ] T9: Wording — K1 (floor vs workflow CVE check, no enforcement removed), K2, K3, K5, K7, K8, K9 — and the prose pins, wired — refs: AC-5.1 — deps: T8
+- [x] T9: Wording — K1 (floor vs workflow CVE check, no enforcement removed), K2, K3, K5, K7, K8, K9 — and the prose pins, wired — refs: AC-5.1 — deps: T8
   - touch: K1/K2/K3/K5/K7/K8/K9 sites listed in plan.md, `scripts/tests/workflow-prose.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`, `scripts/tests/fixtures/workflows/mode-evidence.json`, `wellforge-codex-plugin/**`
   - done when: every pin passes and fails on its mutated copy; no blocking check became advisory
 
-- [ ] T10: K4 behaviour — security review in parallel with QE on one immutable revision, before the eval; observability `revisions`; migration entry; pins — refs: AC-1.5, AC-5.1, AC-5.2 — deps: T9
+- [x] T10: K4 behaviour — security review in parallel with QE on one immutable revision, before the eval; observability `revisions`; migration entry; pins — refs: AC-1.5, AC-5.1, AC-5.2 — deps: T9
   - touch: K4 sites listed in plan.md, `wellforge-plugin/skills/observability/SKILL.md`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `scripts/tests/workflow-prose.test.py`, `scripts/tests/fixtures/workflows/mode-evidence.json`, `wellforge-codex-plugin/**`
   - done when: focused K4 regression tests pass; the migration entry states the change and how to keep the old behaviour
 
-- [ ] T11: K6 behaviour — the official eval requires every task checked (eval.md only); forge-state case; migration entry; pins — refs: AC-5.1, AC-5.2 — deps: T10
+- [x] T11: K6 behaviour — the official eval requires every task checked (eval.md only); forge-state case; migration entry; pins — refs: AC-5.1, AC-5.2 — deps: T10
   - touch: `wellforge-plugin/commands/eval.md`, `wellforge-plugin/scripts/tests/forge-state.test.py`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `scripts/tests/workflow-prose.test.py`, `scripts/tests/fixtures/workflows/mode-evidence.json`, `wellforge-codex-plugin/**`
   - done when: focused K6 regression tests pass; K7 test shows mvp still ignores the security verdict; no `--diagnostic` exists
 

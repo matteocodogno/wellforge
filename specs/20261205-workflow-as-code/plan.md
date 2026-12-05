@@ -733,7 +733,7 @@ value.
 
 | Site | Change |
 |---|---|
-| `commands/done.md:155-156` | "**`mvp`** applies the 'every tier' rows only — no security verdict, no eval. A security review that ran at mvp still routes its findings ≥ medium as defects in the fix loop, but this gate does **not** read `verdicts.security`: a recorded FAIL does not block an mvp close (WF-006 K7, option A). Stricter mvp enforcement is WF-010: a policy edit in `config/workflows/mvp.json` together with `done_gate()`." |
+| `commands/done.md:155-156` | "**`mvp`** applies the 'every tier' rows only — no security verdict, no eval. A security review that ran at mvp still routes its findings ≥ medium as defects in the fix loop, but this gate does **not** read `verdicts.security`: a recorded FAIL does not block an mvp close (WF-006 K7, option A). Stricter mvp enforcement is WF-010: a policy edit in the mvp workflow definition together with `done_gate()`." |
 | `skills/rigor-tiers/SKILL.md:386-388` | After "`mvp` has neither": "— a recorded security FAIL at mvp is fixed in the loop but does not block the close (K7; WF-010 tracks a stricter policy)". |
 | `skills/spec-driven/SKILL.md:115` | "(no eval, no security verdict)" → "(no eval; the security verdict is not read at mvp, even a FAIL — WF-006 K7)". |
 
@@ -910,6 +910,10 @@ Surfaces for the `owasp-reviewer` pass (mid tier), in parallel with QE:
 - the `cve-audit`/`secret-scan` catalogue entries and the `floor-missing`, `mode-below-rule` and
   `policy-vs-done-gate` rules;
 - the compiled plans' `gates` for security, and `deterministic.ship()`.
+
+> **Amended during T9 (2026-12-05):** command, agent and hook prose names "the mvp workflow
+> definition" / "the workflow catalogue", never a `config/workflows/*.json` path, because the
+> AC-6.5 compat guard forbids commands, agents and hooks from naming the definitions.
 
 ## ADR candidates
 
