@@ -58,7 +58,14 @@ blocks.
   every task, the closing one included. Why: "nearly all" let an official report be written
   while engineering work was still open, and the report the done gate reads should describe
   finished work; ticking the closing task afterwards does not stale the report, because the
-  done gate ignores changes under `specs/`. **To keep the old behaviour:** stay on plugin
+  done gate ignores changes under `specs/`. **If your existing closing task does not match**
+  (its `touch:` also lists a path outside its own spec directory, such as `.forge/runs/*` or
+  code, or its `refs:` is a list of ACs), `forge-state.py` reports `closing_status: malformed`
+  with the offending field or path in `closing_reason`, exempts nothing, and the official eval
+  refuses until that task is ticked. Before the eval, bring it to the canonical format shown in
+  `/wellforge:tasks`: `refs: all ACs`, `touch:` `specs/<id>-<slug>/*` and nothing else (move
+  any other path to an engineering task), the title phrase unchanged. **To keep the old
+  behaviour:** stay on plugin
   2.78.x. An early diagnostic eval that no gate reads is planned as WF-011.
 
 ## 2.78.1 — guard follow-ups: exact fields, truthful messages, adapter doctors

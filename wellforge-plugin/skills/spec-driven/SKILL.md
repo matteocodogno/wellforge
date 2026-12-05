@@ -201,7 +201,17 @@ synced: 2026-06-11        # last re-sync against the spec (see the drift rule)
   - touch: `backend/src/.../ReportExporter.kt`, `backend/src/db/migrations/*`
   - done when: <objective check, e.g. "integration test X passes">
 - [ ] T2: ... — deps: T1
+- [ ] T3: All gates green, spec status → done — refs: all ACs — deps: T1, T2
+  - touch: `specs/002-csv-export/*`
+  - done when: <the relevant full checks pass; QE PASS; eval PASS; `/wellforge:done` closes the spec>
 ```
+
+The last task is the **closing task**, and its shape is fixed: the title phrase
+`all gates green … → done`, `refs: all ACs` (exactly), and a `touch:` confined to the feature's
+own `specs/<id>-<slug>/` directory. `forge-state.py` identifies it by that structure and the
+official eval (`/wellforge:eval`) exempts it, and only it, from "every task checked"; any other
+shape (other `refs:`, a `touch:` outside the spec directory such as `.forge/runs/*`) exempts
+nothing and is reported as `closing_status: malformed`.
 
 At **rigor `mvp`** the file additionally opens with the folded-away plan — the architect
 never ran, so the contracts have to live somewhere a dev agent will read:

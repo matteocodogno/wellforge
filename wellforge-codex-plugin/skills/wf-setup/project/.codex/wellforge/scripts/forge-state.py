@@ -232,12 +232,20 @@ def closing_task(tasks, feature_dir_rel, root=None):
     if len(carriers) > 1:
         return None, "duplicate", f"{len(carriers)} tasks carry the closing phrase; none is exempt"
     t = carriers[0]
+    tid = t["id"] or "the closing task"
+    fix = (f"canonical closing task: `refs: all ACs`, `touch:` `{feature_dir_rel.rstrip('/')}/*`"
+           " (see /wellforge:tasks)")
     if not _ALL_ACS.match(t["refs"]):
-        return None, "malformed", "the closing task's refs are not exactly `all ACs`; none is exempt"
+        return None, "malformed", (f"{tid}: `refs:` is {t['refs']!r}, not exactly `all ACs`; none is exempt. "
+                                   f"Fix to the {fix}")
     paths = _touch_paths(t["touch"])
     spec_dir = feature_dir_rel.rstrip("/")
-    if not paths or not all(_confined(p, spec_dir, root) for p in paths):
-        return None, "malformed", f"the closing task's touch is not confined to {spec_dir}/; none is exempt"
+    if not paths:
+        return None, "malformed", (f"{tid}: it has no `touch:` path; none is exempt. Fix to the {fix}")
+    bad = [p for p in paths if not _confined(p, spec_dir, root)]
+    if bad:
+        return None, "malformed", (f"{tid}: `touch:` path {', '.join(repr(p) for p in bad)} is not confined to "
+                                   f"{spec_dir}/; none is exempt. Fix to the {fix}")
     return t, "single", None
 
 

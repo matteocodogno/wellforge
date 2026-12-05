@@ -469,6 +469,120 @@ check("K6: a paraphrase without the canonical phrase is not the closing task",
       tasks_of(r, slug)["closing_status"], "none")
 shutil.rmtree(r, ignore_errors=True)
 
+# WF-006 round 5: the producer-consumer contract. The closing task that /wellforge:tasks and the
+# spec-driven skill DOCUMENT must be the closing task forge-state ACCEPTS: the examples are extracted
+# from the docs themselves, so a documented format that drifts from the parser fails here.
+import re
+import textwrap
+
+REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+DOC_SOURCES = {"commands/tasks.md": os.path.join(HERE, "..", "..", "commands", "tasks.md"),
+               "skills/spec-driven/SKILL.md": os.path.join(HERE, "..", "..", "skills", "spec-driven", "SKILL.md")}
+
+
+def documented_closing(path):
+    """Every fenced ```markdown block of the doc that holds the closing task → its dedented lines
+    (the closing task line plus its indented fields), surrounding blocks and prose ignored."""
+    text = open(path, encoding="utf-8").read()
+    found = []
+    for blk in re.findall(r"^[ \t]*```markdown[^\n]*\n(.*?)^[ \t]*```", text, re.S | re.M):
+        lines = textwrap.dedent(blk).splitlines()
+        for i, ln in enumerate(lines):
+            if re.match(r"- \[[ xX]\] T\d+: .*all gates green", ln, re.I):
+                j = i + 1
+                while j < len(lines) and lines[j].startswith((" ", "\t")):
+                    j += 1
+                found.append(lines[i:j])
+    return found
+
+
+def closing_status_of(lines, dirname):
+    rr = repo()
+    feature(rr, dirname, {"id": dirname.split("-")[0], "slug": dirname.split("-", 1)[1],
+                          "status": "in-progress", "rigor": "production"})
+    tasks_md(rr, dirname, eng_line(1, True) + eng_line(2, True) + lines)
+    t = tasks_of(rr, dirname)
+    shutil.rmtree(rr, ignore_errors=True)
+    return t
+
+
+for rel, path in DOC_SOURCES.items():
+    ex = documented_closing(path)
+    check(f"closing-task contract: {rel} documents exactly one closing-task example", len(ex), 1)
+    if len(ex) != 1:
+        continue
+    lines = [ln.replace("<id>-<slug>", "011-contract") for ln in ex[0]]
+    _m = re.search(r"touch: `specs/([^/`]+)/\*`", "\n".join(lines))
+    check(f"closing-task contract: {rel} example touches its own spec-dir glob", bool(_m), True)
+    if not _m:
+        continue
+    dirname = _m.group(1)
+    t = closing_status_of(lines, dirname)
+    check(f"closing-task contract: the {rel} example is classed single by forge-state",
+          (t["closing_status"], (t["closing"] or {}).get("id")),
+          ("single", re.match(r"- \[.\] (T\d+):", lines[0]).group(1)))
+    check(f"closing-task contract: {rel} example: official eval ready when engineering tasks are done",
+          t["official_eval_ready"], True)
+    check(f"closing-task contract: {rel} example: refs exactly `all ACs`", "refs: all ACs" in lines[0], True)
+    # edge: the ASCII arrow variant, a ticked box and the un-ticked/ticked spelling all still identify it
+    check(f"closing-task contract: {rel} example with `->` still single",
+          closing_status_of([lines[0].replace("→", "->")] + lines[1:], dirname)["closing_status"], "single")
+    check(f"closing-task contract: {rel} example ticked is still single and flagged checked",
+          (closing_status_of([lines[0].replace("[ ]", "[x]")] + lines[1:], dirname)["closing"] or {}).get("checked"), True)
+    # edge: the example pasted with surrounding markdown (heading, prose, a following fence) is unchanged
+    wrapped = ["", "Some prose with `refs: AC-9` in it.", ""] + lines + ["", "## Not a task", "- a bullet"]
+    check(f"closing-task contract: {rel} example inside surrounding markdown still single",
+          closing_status_of(wrapped, dirname)["closing_status"], "single")
+    # mutation guards: if the docs ever documented these shapes the contract would break, so the parser
+    # must reject them (a documented drift to any of them fails the checks above)
+    check(f"closing-task contract: {rel} example with other refs is malformed",
+          closing_status_of([lines[0].replace("refs: all ACs", "refs: AC-1, AC-2")] + lines[1:], dirname)["closing_status"],
+          "malformed")
+    check(f"closing-task contract: {rel} example with a .forge/runs touch is malformed",
+          closing_status_of([lines[0], "  - touch: `.forge/runs/*`"] + lines[2:], dirname)["closing_status"], "malformed")
+    check(f"closing-task contract: {rel} example with spec dir plus .forge/runs touch is malformed",
+          closing_status_of([lines[0], lines[1] + ", `.forge/runs/*`"] + lines[2:], dirname)["closing_status"], "malformed")
+
+# the actionable reason: names the task, the offending field or path, and the canonical format
+_rs = fs.closing_task([{"id": "T8", "title": "All gates green, spec status → done", "checked": False,
+                        "refs": "all ACs", "touch": "`specs/f-x/*`, `.forge/runs/*`"}], "specs/f-x")
+check("closing reason: out-of-spec touch is malformed", _rs[1], "malformed")
+for needle in ("T8", "'.forge/runs/*'", "not confined to specs/f-x/", "`refs: all ACs`", "/wellforge:tasks"):
+    check(f"closing reason (touch) names {needle}", needle in _rs[2], True)
+check("closing reason (touch) does not blame the confined path", "'specs/f-x/*'" in _rs[2], False)
+_rs = fs.closing_task([{"id": "T3", "title": "All gates green → done", "checked": False,
+                        "refs": "AC-1", "touch": "`specs/f-x/*`"}], "specs/f-x")
+for needle in ("T3", "'AC-1'", "all ACs", "specs/f-x/*"):
+    check(f"closing reason (refs) names {needle}", needle in _rs[2], True)
+_rs = fs.closing_task([{"id": "T3", "title": "All gates green → done", "checked": False,
+                        "refs": "all ACs", "touch": None}], "specs/f-x")
+check("closing reason (no touch) says so", ("no `touch:` path" in _rs[2], "specs/f-x/*" in _rs[2]), (True, True))
+check("closing reason: a closing task without an id is still named", "the closing task" in fs.closing_task(
+    [{"id": None, "title": "All gates green → done", "checked": False, "refs": "x", "touch": None}],
+    "specs/f-x")[2], True)
+
+# the real guard-degraded-mode T8 touches `.forge/runs/*` outside its spec dir: it stays malformed
+# (fail closed, documented), and the same task in the canonical format is single
+_gd = "20261202-guard-degraded-mode"
+_gd_tasks = os.path.join(REPO_ROOT, "specs", _gd, "tasks.md")
+if os.path.exists(_gd_tasks):
+    _body = open(_gd_tasks, encoding="utf-8").read()
+    _gr = repo()
+    os.makedirs(os.path.join(_gr, "specs", _gd))
+    open(os.path.join(_gr, "specs", _gd, "tasks.md"), "w").write(_body)
+    _c, _st, _why = fs.closing_task(fs.parse_tasks(os.path.join(_gr, "specs", _gd, "tasks.md")), f"specs/{_gd}", _gr)
+    check("guard-degraded-mode T8 (touches .forge/runs/*) is classed malformed, exempting nothing", (_st, _c), ("malformed", None))
+    check("guard-degraded-mode T8: the reason names the task and the out-of-spec path",
+          ("T8" in _why, "'.forge/runs/*'" in _why, f"specs/{_gd}/" in _why), (True, True, True))
+    _canon = _body.replace(f"`specs/{_gd}/*`, `.forge/runs/*`", f"`specs/{_gd}/*`")
+    check("guard-degraded-mode T8 fixture: the rewrite changed the touch line", _canon != _body, True)
+    open(os.path.join(_gr, "specs", _gd, "tasks.md"), "w").write(_canon)
+    _c, _st, _why = fs.closing_task(fs.parse_tasks(os.path.join(_gr, "specs", _gd, "tasks.md")), f"specs/{_gd}", _gr)
+    check("guard-degraded-mode T8 rewritten to the canonical format is single", (_st, (_c or {}).get("id")), ("single", "T8"))
+    shutil.rmtree(_gr, ignore_errors=True)
+else:
+    check("guard-degraded-mode spec exists for the T8 coverage", False, True)
+
 # the done gate itself is unchanged: every task, the closing task included, at every tier
 r = repo()
 slug = "013-gate"

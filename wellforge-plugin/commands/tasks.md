@@ -53,7 +53,29 @@ Target spec: $ARGUMENTS
      ≥1 AC (a task serving none is scope creep — flag it).
    - Order: dependency-first; parallelizable means **no edge on the effective graph**
      (`deps:` ∪ `touch:` overlap), not merely no declared dep.
-   - Include the closing task: "all gates green, spec status → done".
+   - **Include the closing task, in exactly this shape** — it is the one task the official
+     eval (`/wellforge:eval`, Step 2) exempts from "every task checked", and `forge-state.py`
+     recognises it by structure, not by position, so any other shape exempts nothing and the
+     eval then refuses until the closing task is ticked, which it can only be after the eval:
+     - the title carries the phrase `all gates green` … `→ done` (case-insensitive; `->` also
+       parses);
+     - `refs:` is exactly `all ACs`, never a list of ACs and never "all ACs except …";
+     - `deps:` names the other tasks;
+     - `touch:` is confined to **this feature's own** spec directory: `` `specs/<id>-<slug>/*` ``.
+       Nothing outside it: no `.forge/runs/*`, no code, no other feature's directory, no `..`.
+       A task that must also touch something else is an engineering task, not the closing task.
+
+     ```markdown
+     - [ ] T9: All gates green, spec status → done — refs: all ACs — deps: T1, T2, T3
+       - touch: `specs/<id>-<slug>/*`
+       - done when: the relevant full checks pass; QE verdict PASS; eval PASS ≥ 80; `/wellforge:done` passes its gate and sets `status: done`
+     ```
+
+     Why so strict: `forge-state.py` fails closed. A closing task with the wrong `refs:` or a
+     `touch:` outside the spec directory is reported `closing_status: malformed` (the reason
+     names the field or path), exempts nothing, and the official eval is refused until every
+     task, that one included, is checked. Check the generated line against this block before
+     presenting the list.
    - **At `mvp`, also write the `## Architecture notes` section** (spec-driven skill) at the
      top of tasks.md — this is where the folded-away plan lives, and `/wellforge:orchestrate`'s
      mvp pipeline assumes it exists. Keep it to what a dev agent cannot derive from the spec:

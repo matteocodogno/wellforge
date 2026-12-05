@@ -349,6 +349,17 @@ def pin_k6(R):
                 "The done gate is unchanged: it needs every task checked, the closing task included")
     out += need(R, P + "PLUGIN-MIGRATIONS.md", "single canonical closing task", "never by position",
                 "exempts nothing", "the done gate ignores changes under `specs/`")
+    # round 5: the canonical closing-task format is stated where /wellforge:tasks derives it, and the
+    # migration says how to bring an existing closing task to it
+    out += need(R, P + "commands/tasks.md", "Include the closing task, in exactly this shape", "`refs:` is exactly `all ACs`",
+                "confined to **this feature's own** spec directory", "`specs/<id>-<slug>/*`", "no `.forge/runs/*`",
+                "refs: all ACs \u2014 deps: T1, T2, T3", "`closing_status: malformed`", "fails closed")
+    out += forbid(R, P + "commands/tasks.md", 'Include the closing task: "all gates green')
+    out += need(R, P + "skills/spec-driven/SKILL.md", "The last task is the **closing task**", "`refs: all ACs` (exactly)",
+                "confined to the feature's own", "`.forge/runs/*`", "`closing_status: malformed`")
+    out += need(R, P + "PLUGIN-MIGRATIONS.md", "If your existing closing task does not match", "`closing_reason`",
+                "bring it to the canonical format", "`touch:` `specs/<id>-<slug>/*` and nothing else")
+    out += need(R, P + "scripts/forge-state.py", "Fix to the", "`refs: all ACs`", "(see /wellforge:tasks)")
     # the definition says the same: production's evaluate stage has the two official preconditions, the
     # first one exempting only the closing task, and each names a real done-gate condition.
     prod = json.loads(R(P + "config/workflows/production.json"))
@@ -555,6 +566,20 @@ CASES = [
      {P + "agents/evaluator.md": Repo()(P + "agents/evaluator.md") + "\nIn diagnostic mode, score without the task precondition.\n"}),
     ("K6", pin_k6, "the production definition drops a precondition",
      {P + "config/workflows/production.json": Repo()(P + "config/workflows/production.json").replace('"condition": "tasks.md has >0 tasks"', '"condition": "tasks.md exists"', 1)}),
+    ("K6", pin_k6, "tasks.md states only the phrase again",
+     mutate(P + "commands/tasks.md", "Include the closing task, in exactly this shape", "Include the closing task")),
+    ("K6", pin_k6, "tasks.md drops the refs rule",
+     mutate(P + "commands/tasks.md", "`refs:` is exactly `all ACs`", "`refs:` names the ACs")),
+    ("K6", pin_k6, "tasks.md drops the spec-dir confinement",
+     mutate(P + "commands/tasks.md", "confined to **this feature's own** spec directory", "wherever the task works")),
+    ("K6", pin_k6, "tasks.md drops the fail-closed explanation",
+     mutate(P + "commands/tasks.md", "`closing_status: malformed`", "an error")),
+    ("K6", pin_k6, "the spec-driven format block loses the closing task rule",
+     mutate(P + "skills/spec-driven/SKILL.md", "The last task is the **closing task**", "The last task")),
+    ("K6", pin_k6, "the migration entry drops the how-to-fix guidance",
+     mutate(P + "PLUGIN-MIGRATIONS.md", "If your existing closing task does not match", "If you like")),
+    ("K6", pin_k6, "forge-state's closing_reason stops pointing at the format",
+     {P + "scripts/forge-state.py": Repo()(P + "scripts/forge-state.py").replace("(see /wellforge:tasks)", "")}),
     ("K6", pin_k6, "the WF-011 pointer is dropped",
      mutate(P + "commands/eval.md", "(WF-011)", "(someday)")),
     ("MIG", pin_migration, "the entry loses K6",
