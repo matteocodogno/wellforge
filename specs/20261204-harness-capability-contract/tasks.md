@@ -50,6 +50,6 @@ because both edit the three generators.
   - touch: `adapters/README.md`, `adapters/runtime/README.md`, `docs/INSTALLATION.md`, `README.md`, `site/index.html`, `docs/FEATURES.md`, `CONTRIBUTING.md`, `AGENTS.md`, `docs/plans/PLAN.md`, `docs/plans/MULTI-TOOL-SUPPORT.md`
   - done when: the matrix is linked from INSTALLATION and the adapter READMEs; the runtime README has the boundaries table; PLAN.md Phase 53 lists ☐ WF-005B, ☐ WF-005C, ☐ "contract 1.0 after both pass" and the Groma findings; `check-docs.py` green
 
-- [ ] T10: All gates green, spec → done — refs: all ACs — deps: T1, T2, T3, T4, T5, T6, T7, T8, T9
+- [x] T10: All gates green, spec → done — refs: all ACs — deps: T1, T2, T3, T4, T5, T6, T7, T8, T9
   - touch: `specs/20261204-harness-capability-contract/*`
   - done when: `check-all.sh --quick` and the relevant full checks are green; QE PASS; security review PASS; eval ≥ 80; `/wellforge:done` closes the spec

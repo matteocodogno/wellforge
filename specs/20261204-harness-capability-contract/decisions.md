@@ -127,3 +127,15 @@ Second eval: PASS 81.8 (kept in audit-logs/WF-005/eval/), but `complete` credite
 - scope: placeholder quotes replaced (Claude Code mcp, hooks.block, context_injection, checkpoint); a test fails any non-unknown reference whose quote is a single token or a heading; headings on `unknown` entries left — where: declarations, `harness-contract.test.py`
 - reinterpretation: the 1.0 gate uses a top-level `conformance` record per real runtime declaration with `complete: true`, not a per-capability evidence entry — where: schema, `contract.check_stability`
 - limitation: R9 trusts the adapter's own isolation report; a conformance record is a record of a run, not proof — stated in CONTRACT.md
+
+## T10 close · main loop · 2026-12-05
+- result: third eval PASS 81.8 (all three eval reports kept in audit-logs/WF-005/eval/); QE PASS after each round; security PASS after round 1 (no re-review after rounds 2–3, which changed no auth or dependencies; round 3 added an optional `isolation` wire field and a `conformance` declaration record). Fix rounds: 3, the third approved by the maintainer beyond the cap.
+- follow-ups for WF-005B (not fixed, open):
+  - surviving eval mutants: R9 checking only `worktree` (not `sandbox`) and R11 comparing only the artifact count pass the suite; no test for a README `~` over `native` or for an invalid `isolation` enum value — add the doubles/cases
+  - the Claude Code prompt declaration marks start/structured_output/resume/usage/budget/result/approval_modes `native` from headless `claude -p` evidence, while CONTRACT.md defines a prompt-adapter row as not the headless capability; move those to the WF-005B runtime declaration or amend the definition
+  - expected artifacts and resume history are supplied by the adapter's own fixture; `fake/fixture.py` hard-codes the expected artifact (read it from the scenario); the fake's isolation comment overstates what it applies
+  - the README per-hook rule still lets ✓ over `partial`; `~` over `unknown` was allowed in round 3
+  - PLAN.md Phase 53 summary line does not mention `complete: true` (the WF-005B/C items do)
+  - the Copilot roles paragraph lost its per-role descriptions (T6 decision)
+  - contract 0.1.0 gained two optional fields in place (ADR addendum)
+- note: the third evaluator copied the tree to /tmp (outside the workspace) for mutants without asking; the copy was deleted
