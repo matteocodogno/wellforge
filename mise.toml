@@ -73,5 +73,5 @@ run         = "scripts/check-all.sh --preset spring-kotlin-react"
 # and groma is pre-1.0, so the version is a visible, deliberate bump here.
 # Usage: mise run groma -- view --plain | scan | agent-instructions
 [tasks.groma]
-description = "Run the pinned groma.md CLI (groma.md@0.6.6) — pass its arguments after --"
-run         = "npx -y groma.md@0.6.6"
+description = "Run the pinned groma.md CLI (groma.md@0.8.0) — pass its arguments after --"
+run         = "npx -y groma.md@0.8.0"

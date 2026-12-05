@@ -968,8 +968,9 @@ hashed execution plans (`workflow-plan/0.1`). Commands keep running from their p
   was regenerated with the generator.
 - ☑ **T13 — wiring.** `workflow.py validate` and `workflow-sync.py check` run in the `hook-fixtures`
   job of `ci.yml` and in `scripts/check-all.sh`.
-- ☐ **T14 — Groma map: blocked by the environment** (the pinned groma.md 0.6.6 cannot read the
-  0.8.0 map; see "Groma — pending, for the owner" below). `groma/` untouched.
+- ☑ **T14 — Groma map.** The pin moved from groma.md 0.6.6 to 0.8.0 (the version that wrote the
+  map) after a breaking-change review; WF-006's components are mapped through the tool; see "Groma
+  — T14 outcome" below.
 - ☑ **T15 — docs.** README, site, FEATURES, plugin README, AGENTS.md and this phase.
 
 - ☐ **WF-009: scheduler.** Consumes the compiled execution plans; WF-006 builds no scheduling,
@@ -989,41 +990,43 @@ hashed execution plans (`workflow-plan/0.1`). Commands keep running from their p
 - ☐ **Full goal-type pipelines** for bugfix, refactor, redesign and infra (their extra human gates
   are recorded as data today, K9).
 
-### Groma — pending, for the owner (T14: blocked by the environment)
+### Groma — T14 outcome (pin 0.6.6 to 0.8.0, 2026-12-05)
 
-`groma/` was left untouched: it is edited only through the Groma CLI, and the pinned CLI cannot
-read this repository's map.
-
-- **Tool.** `mise run groma -- <args>` runs `npx -y groma.md@0.6.6` (`mise.toml`, `[tasks.groma]`).
-  The map was last curated (B-12, commit `8b1d806`) with **groma.md 0.8.0**, which
-  renamed `groma/scanners.json` to `groma/config.json`. The 0.6.6 pin only looks for
-  `scanners.json`, so it sees no scanner configuration at all.
-- **Exact commands and output** (the agent guides `agent-instructions` print normally):
-  - `mise run groma -- scan` printed `ok` and `created 0, refreshed 0, matched 0`, writing nothing.
-  - `mise run groma -- scanner install` printed `ok` and `0 installed`; `scanner list` and
-    `scanner check` print nothing.
-  - `mise run groma -- view wellforge-plugin/scripts/workflow.py` (likewise `schema_subset.py`,
-    `scripts/workflow-sync.py`, `wellforge-plugin/config/workflows/mvp.json`) exited non-zero with
-    `no owner: <file>; no enabled scanner reads it`.
-  - `npm view groma.md version` reports `0.8.0` as the latest release.
-- **Not tried.** Running `npx -y groma.md@0.8.0` directly was not attempted: the sandbox's policy
-  refuses to run an unpinned version in place of the pinned task. The right fix is the owner's: bump
-  the `mise.toml` pin (and its description) to the version that wrote the map, then run the steps below.
-- **Intended mapping** (run `agent-instructions` first, then `scan`, curate through the tool, and
-  finish with `view --plain`):
-  - Components: `workflow-definitions` (the three tier definitions and the catalogue under
-    `wellforge-plugin/config/workflows/`), `workflow-compiled-plans` (`compiled/<tier>.plan.json`),
-    `workflow-validator` (`wellforge-plugin/scripts/workflow.py`, in `plugin-runtime-scripts`),
-    `schema-subset-copy` (`wellforge-plugin/scripts/schema_subset.py`, generated from the WF-005
-    runtime validator), and `workflow-sync` (`scripts/workflow-sync.py`, with the repo's drift
-    guards).
-  - Relationships: `workflow-validator` to `forge-state` (reads `GATE_CONDITIONS`) and to
-    `schema-subset-copy`, and it reads `workflow-definitions`, `spec-frontmatter-schema`,
-    `rigor-budgets`, `security-triggers-config` and `model-routing-and-tiers`; `workflow-sync` to
-    `skill-rigor-tiers`, `skill-quality-gates` and `wellforge-done`; `deterministic` ships
-    `workflow-validator`, `workflow-definitions` and `workflow-compiled-plans`.
-  - Relationship endpoints must be exact source files (the guide), so the JSON files are declared
-    through the component that owns them once a scanner reads them.
+- **Breaking-change review** (registry metadata and the two published packages, 0.6.6 and 0.8.0,
+  unpacked and diffed; the package has no changelog). 0.8.0 is the latest release and the version
+  that curated this map (B-12). The package differences: Node engine floor lowered (>=20.19 to
+  >=16.20.2), a standalone executable offered, 13 more experimental scanner languages, and CLI
+  renames: `scanner add` is now `plugin add`, `plugin list` lists scanners, themes and plugins,
+  and the config file is `groma/config.json` (0.6.6 only reads `scanners.json`, which is why it saw
+  nothing). Relationships are documented as stored in each element's document. The map already
+  uses the 0.8.0 layout, so no migration is needed. The first rescan changed no existing record.
+- **Change.** `mise.toml` `[tasks.groma]`: the pin and its description only.
+- **Scan.** `scan` created components for files added since B-12 (WF-006's three scripts plus
+  `adapters/runtime/wellforge_harness/*`, `harness-contract.py` and `pilot-evidence.py`, none of
+  them curated yet); a second `scan` created nothing and changed no tracked record except the
+  intended `deterministic` relations.
+- **Curated through the tool** (`edit --parent`, `edit --id`, `add component`, `add relation`,
+  `edit --title/--description/--overview`, `remove`): `workflow-validator` (`workflow.py`) and
+  `schema-subset-copy` (`schema_subset.py`) in `plugin-runtime-scripts`; `workflow-sync`
+  (`workflow-sync.py`) in `plugin-drift-guards`; virtual components `workflow-definitions` and
+  `workflow-compiled-plans` in `agent-plugin-content`. Relations: `workflow-validator` to
+  `forge-state`, `schema-subset-copy`, `workflow-definitions`, `workflow-compiled-plans`;
+  `workflow-sync` to `workflow-validator`, `schema-subset-copy`, `workflow-compiled-plans`,
+  `workflow-definitions` and the canonical `schema.py`; `deterministic` ships `workflow-validator`,
+  `schema-subset-copy`, `workflow-definitions` and `workflow-compiled-plans`.
+- **Not mappable with the 0.8.0 tool.** A relation cannot target a draft component: `add relation`
+  and `draft relation` both refuse with `code relationships require source-file endpoints`. So
+  `workflow-validator` to `spec-frontmatter-schema`, `rigor-budgets`, `security-triggers-config`
+  and `model-routing-and-tiers`, and `workflow-sync` to `skill-rigor-tiers`, `skill-quality-gates`
+  and `wellforge-done`, are written into the two components' overviews instead. Promoting those
+  draft components (or a scanner for Markdown and YAML) is the owner's call.
+- **Uncurated, pre-existing.** The scan-created components for `adapters/runtime/wellforge_harness/*`
+  (adapter, canonical, contract, errors, fixture, interface, schema, ...) sit unplaced under the
+  `wellforge` system, and `harness-contract.py` and `pilot-evidence.py` each have a container of
+  their own. They predate WF-006 and were not curated here.
+- **Verification.** `mise run groma -- view --plain`, `view <id> --plain` for each new component,
+  and `view <file>` for `workflow.py`, `schema_subset.py`, `workflow-sync.py`, `forge-state.py` and
+  `adapters/codex/generate.py` all resolve to their owners.
 
 ### Finding — rigor-tiers still says "7 agents" (pre-existing, not WF-006's)
 
@@ -1034,7 +1037,8 @@ left unchanged (out of scope for WF-006). Fix the sentence when that skill is ne
 ### Groma — `agent-scout` has no component (pre-existing, not WF-006's)
 
 `wellforge-plugin/agents/` has 11 agents; the `agent-plugin-content-agents` group lists 10 and there
-is no `agent-scout` component. It predates WF-006 and was not fixed here.
+is no `agent-scout` component. It predates WF-006; the 0.8.0 scan did not add it (agents are
+Markdown, which no scanner reads), so it was not fixed here.
 
 ## Phase 53 — WF-005: the harness capability contract (added 2026-12-04)
 
