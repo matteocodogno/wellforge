@@ -24,11 +24,11 @@ wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared f
   - touch: `wellforge-plugin/scripts/workflow.py`
   - done when: the three definitions exit 0; an incomplete environment exits 3 and never prints success; no rule reads a Markdown body
 
-- [ ] T4: Valid/invalid fixtures (one per rule) and the plan-rule half of `workflow.test.py`, wired in CI — refs: AC-3.2, AC-2.1–AC-2.5 — deps: T3
+- [x] T4: Valid/invalid fixtures (one per rule) and the plan-rule half of `workflow.test.py`, wired in CI — refs: AC-3.2, AC-2.1–AC-2.5 — deps: T3
   - touch: `wellforge-plugin/scripts/tests/workflow.test.py`, `wellforge-plugin/scripts/tests/fixtures/workflows/**`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: every rule has exactly one invalid fixture rejected with its message (the suite checks the fixture set against `rules`); valid fixtures pass; wired; `check-docs.py` green
 
-- [ ] T5: `compile` — plan schema `workflow-plan/0.1`, compiled plans per tier with `plan_sha256`, refusal on exit 1/3 — refs: AC-6.1, AC-6.2, AC-6.3, AC-6.4, AC-6.5, AC-6.6 — deps: T4
+- [x] T5: `compile` — plan schema `workflow-plan/0.1`, compiled plans per tier with `plan_sha256`, refusal on exit 1/3 — refs: AC-6.1, AC-6.2, AC-6.3, AC-6.4, AC-6.5, AC-6.6 — deps: T4
   - touch: `wellforge-plugin/scripts/workflow.py`, `wellforge-plugin/config/workflows/plan-0.1.schema.json`, `wellforge-plugin/config/workflows/compiled/*`, `wellforge-plugin/scripts/tests/workflow.test.py`
   - done when: byte-identical recompilation; hash unchanged by a comment/whitespace edit of a source and changed by a meaningful one; invalid or exit-3 input refused with nothing written; compiles with `commands/` and `skills/` removed; nothing executes the plans
 

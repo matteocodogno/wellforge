@@ -26,3 +26,18 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: `duplicate-id` covers verification and catalogue check ids; `policy-missing` fires for a catalogue check that is not a verification; `floor-missing` is never "not checked"; `unknown-artifact`/`unknown-status` check `sets.artifact` and the human-gate artifact — where: `workflow.py`
 - default: `rules` prints id/AC/description; `validate --json` follows `workflow-validate/v1`, `ok` true only on exit 0 — where: `workflow.py`
 - follow-up: `workflow.py` calls `S._type_name`, a private helper of the generated validator copy
+
+## T4 · backend-dev · 2026-12-05
+- reinterpretation: the valid fixture for raising build is `production-build-raised-to-blocking` (raising it at mvp alone makes production drop a blocking check) — where: `fixtures/workflows/valid/`
+- default: fixtures are patches applied to the real definitions and exercised through the `workflow.py validate` CLI on a temp directory; two fixtures keep a real cascade (`floor-missing` also trips `tier-drops`; `revision-anchor` reports qe and security) — where: `workflow.test.py`, fixtures
+
+## T5 · backend-dev · 2026-12-05
+- default: `plan_sha256` and source hashes use canonical JSON (sorted keys, compact, UTF-8) over parsed content; each source hashed whole, so a semantic edit to `rigor-budgets.yml` changes every tier's plan — where: `workflow.py`
+- default: agent sources hash `frontmatter.tools,disallowedTools` — where: `workflow.py`
+- default: plan steps omit free text and keep `procedure.command` as an informational label; the definition is identified by its hash — where: `workflow.py`
+- assumption: `parallel_groups` are steps at the same dependency depth with no path between them — where: `workflow.py`
+- assumption: gate `effect` keys `blocks`, `fails`, `fix_loop`, `pass_only`, and `assume: nothing` for unmodelled modes; K7-A mvp security verdict `ignored` still feeds the fix loop and is listed in `done_gate.not_read` — where: `workflow.py`, `plan-0.1.schema.json`
+- assumption: the done-gate step is the `close` stage; spike's gate is not machine-checked, so every GATE_CONDITIONS row is `not_read` — where: `workflow.py`
+- default: `compile --all` requires `--out`; `compile` loads `plan-0.1.schema.json` from the definitions directory — where: `workflow.py`
+- scope: `Sources` keeps raw parsed content, budget values, `always_at_tier` and agent tool lists (extends T3's loader); `workflow-sync.py` imports `workflow.py` to compile and exits 2 on an invalid/incomplete set — where: `workflow.py`, `scripts/workflow-sync.py`
+- follow-up: artifact names like `spec.md` appear in `reads`/`writes`; the test asserts no `skills/` or `commands/` path appears and every Markdown source is an agent file
