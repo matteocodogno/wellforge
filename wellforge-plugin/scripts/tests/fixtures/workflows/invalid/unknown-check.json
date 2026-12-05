@@ -1,0 +1,27 @@
+{
+  "rule": "unknown-check",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/verifications/-",
+      "value": {
+        "id": "fuzz",
+        "kind": "check",
+        "produced_by": "verify",
+        "outcomes": [
+          "pass",
+          "fail"
+        ]
+      }
+    },
+    {
+      "op": "add",
+      "path": "/policy/fuzz",
+      "value": "advisory"
+    }
+  ],
+  "expect": [
+    "mvp.json: unknown-check at $.verifications[13].id: 'fuzz' is a check verification with no catalogue entry (expected one of: secret-scan, cve-audit, linear-history, commit-lint, lint, typecheck, build, sast-high, sast, coverage, mutation)"
+  ]
+}

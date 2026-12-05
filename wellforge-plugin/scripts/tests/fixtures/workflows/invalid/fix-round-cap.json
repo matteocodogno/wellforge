@@ -1,0 +1,14 @@
+{
+  "rule": "fix-round-cap",
+  "target": "production",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/retry/fix_round_cap",
+      "value": 3
+    }
+  ],
+  "expect": [
+    "production.json: fix-round-cap at $.retry.fix_round_cap: fix_round_cap 3 is above the rule (expected at most 2 — catalogue.json limits.fix_round_cap_max)"
+  ]
+}

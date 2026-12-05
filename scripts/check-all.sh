@@ -189,6 +189,12 @@ py_tests=(wellforge-plugin/scripts/tests/*.test.py gates/scripts/tests/*.test.py
   || { skip "harness-matrix.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f docs/HARNESS-CAPABILITIES.md ] \
   || { skip "HARNESS-CAPABILITIES.md" "missing — run scripts/harness-contract.py sync"; FAILED=$((FAILED + 1)); }
+# Same for the workflow-as-code suite (WF-006): its fixture set must equal `workflow.py rules`, so a
+# deleted suite or script must not shrink the sweep quietly.
+[ -f wellforge-plugin/scripts/tests/workflow.test.py ] \
+  || { skip "workflow.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+[ -f wellforge-plugin/scripts/workflow.py ] \
+  || { skip "workflow.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f adapters/canonical.py ] \
   || { skip "adapters/canonical.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 if [ ${#py_tests[@]} -eq 0 ]; then

@@ -1,0 +1,15 @@
+{
+  "rule": "floor-missing",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/policy/secret-scan",
+      "value": "advisory"
+    }
+  ],
+  "expect": [
+    "mvp.json: floor-missing at $.policy.secret-scan: tier 'mvp' has no blocking security-floor check 'secret-scan' (expected verification 'secret-scan' with policy 'blocking')",
+    "mvp.json: tier-drops at $.policy.secret-scan: drops blocking check 'secret-scan' that spike has (expected every stage, gate and blocking check of spike)"
+  ]
+}

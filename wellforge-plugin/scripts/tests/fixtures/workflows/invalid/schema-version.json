@@ -1,0 +1,14 @@
+{
+  "rule": "schema-version",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/workflow",
+      "value": "workflow/0.2"
+    }
+  ],
+  "expect": [
+    "mvp.json: schema-version at $.workflow: unknown schema version 'workflow/0.2' (expected 'workflow/0.1')"
+  ]
+}

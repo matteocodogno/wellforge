@@ -1,0 +1,14 @@
+{
+  "rule": "unknown-artifact",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/stages[id=specify]/sets/artifact",
+      "value": "notes.md"
+    }
+  ],
+  "expect": [
+    "mvp.json: unknown-artifact at $.stages[0].sets.artifact: 'notes.md' has no frontmatter in spec-frontmatter.schema.json (expected one of: brief.md, design.md, eval-report.md, plan.md, spec.md, tasks.md)"
+  ]
+}

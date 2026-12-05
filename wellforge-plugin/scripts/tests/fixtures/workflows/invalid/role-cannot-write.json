@@ -1,0 +1,14 @@
+{
+  "rule": "role-cannot-write",
+  "target": "production",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/stages[id=scout]/writes/-",
+      "value": "plan.md"
+    }
+  ],
+  "expect": [
+    "production.json: role-cannot-write at $.stages[1].writes: stage 'scout' writes [plan.md] but role 'scout' cannot write (capabilities: read, search) (expected a role with the write capability)"
+  ]
+}

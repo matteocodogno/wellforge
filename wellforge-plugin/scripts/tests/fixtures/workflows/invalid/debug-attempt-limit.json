@@ -1,0 +1,14 @@
+{
+  "rule": "debug-attempt-limit",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/retry/debug_attempt_limit",
+      "value": 4
+    }
+  ],
+  "expect": [
+    "mvp.json: debug-attempt-limit at $.retry.debug_attempt_limit: debug_attempt_limit 4 is above the rule (expected at most 3 — catalogue.json limits.debug_attempt_limit_max)"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "rule": "malformed-value",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/retry/fix_round_cap",
+      "value": "two"
+    }
+  ],
+  "expect": [
+    "mvp.json: malformed-value at $.retry.fix_round_cap: expected integer, got string (expected a value valid under workflow/0.1)"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "rule": "revision-anchor",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/stages[id=implement]/writes/0"
+    }
+  ],
+  "expect": [
+    "mvp.json: revision-anchor at $.verifications[11].evidence.revision: evidence revision 'implement' is a stage that does not write code (expected a stage whose writes include 'code')",
+    "mvp.json: revision-anchor at $.verifications[12].evidence.revision: evidence revision 'implement' is a stage that does not write code (expected a stage whose writes include 'code')"
+  ]
+}

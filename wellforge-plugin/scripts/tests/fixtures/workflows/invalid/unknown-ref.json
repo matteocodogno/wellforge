@@ -1,0 +1,14 @@
+{
+  "rule": "unknown-ref",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/stages[id=security-review]/reviews/0",
+      "value": "ghost"
+    }
+  ],
+  "expect": [
+    "mvp.json: unknown-ref at $.stages[3].reviews[0]: 'ghost' is not a stage id (expected one of: close, implement, record, security-review, specify, tasks, verify)"
+  ]
+}

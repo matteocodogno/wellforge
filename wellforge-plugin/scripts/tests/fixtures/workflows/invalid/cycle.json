@@ -1,0 +1,14 @@
+{
+  "rule": "cycle",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/stages[id=tasks]/needs/-",
+      "value": "verify"
+    }
+  ],
+  "expect": [
+    "mvp.json: cycle at $.stages[1].needs: stage dependencies form a cycle tasks -> verify -> implement -> tasks (expected an acyclic stage graph)"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "rule": "unknown-budget-key",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/budget",
+      "value": "tiers.platinum"
+    }
+  ],
+  "expect": [
+    "mvp.json: unknown-budget-key at $.budget: 'tiers.platinum' is not a key in rigor-budgets.yml (expected one of: tiers.mvp, tiers.production, tiers.spike)"
+  ]
+}

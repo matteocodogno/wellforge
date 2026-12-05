@@ -1,0 +1,14 @@
+{
+  "rule": "harness-specific",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/summary",
+      "value": "Ask with AskUserQuestion at the spec gate."
+    }
+  ],
+  "expect": [
+    "mvp.json: harness-specific at $.summary: 'AskUserQuestion' names a harness, provider, model or runtime API (expected harness-neutral roles, stages, artifacts, gates and policies)"
+  ]
+}

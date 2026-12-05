@@ -1,0 +1,14 @@
+{
+  "rule": "missing-dependency",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/stages[id=record]/needs/0",
+      "value": "ghost"
+    }
+  ],
+  "expect": [
+    "mvp.json: missing-dependency at $.stages[5].needs[0]: 'ghost' is not a stage or human gate in this definition (expected one of: close, implement, record, security-review, spec-approval, specify, tasks, verify)"
+  ]
+}

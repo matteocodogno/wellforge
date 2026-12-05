@@ -1,0 +1,14 @@
+{
+  "rule": "policy-vs-done-gate",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/policy/qe",
+      "value": "advisory"
+    }
+  ],
+  "expect": [
+    "mvp.json: policy-vs-done-gate at $.policy.qe: policy 'advisory' for 'qe' but forge-state.py applies 'verdicts.qe == PASS' at every tier (expected 'blocking')"
+  ]
+}

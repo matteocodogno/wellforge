@@ -1,0 +1,14 @@
+{
+  "rule": "policy-kind",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/policy/lint",
+      "value": "ignored"
+    }
+  ],
+  "expect": [
+    "mvp.json: policy-kind at $.policy.lint: 'ignored' is not a mode for a check (expected one of: advisory, blocking, unmodelled)"
+  ]
+}

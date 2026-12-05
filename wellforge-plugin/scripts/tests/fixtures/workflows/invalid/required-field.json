@@ -1,0 +1,13 @@
+{
+  "rule": "required-field",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/summary"
+    }
+  ],
+  "expect": [
+    "mvp.json: required-field at $: missing required key 'summary' (expected it present)"
+  ]
+}

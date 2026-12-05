@@ -1,0 +1,14 @@
+{
+  "rule": "unknown-model-tier",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/excluded_model_tiers/0",
+      "value": "premium"
+    }
+  ],
+  "expect": [
+    "mvp.json: unknown-model-tier at $.excluded_model_tiers[0]: 'premium' is not a model tier in model-routing.yml (expected one of: cheap, frontier, mid)"
+  ]
+}

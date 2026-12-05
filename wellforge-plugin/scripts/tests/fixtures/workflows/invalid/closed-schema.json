@@ -1,0 +1,14 @@
+{
+  "rule": "closed-schema",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/bogus",
+      "value": "x"
+    }
+  ],
+  "expect": [
+    "mvp.json: closed-schema at $.bogus: unknown key 'bogus' (expected one of: budget, decisions, done_gate, entry_commands, excluded_model_tiers, graduation, human_gates, policy, retry, stages, summary, tier, verifications, workflow)"
+  ]
+}

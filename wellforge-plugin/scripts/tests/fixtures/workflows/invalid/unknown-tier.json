@@ -1,0 +1,14 @@
+{
+  "rule": "unknown-tier",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/graduation/to",
+      "value": "platinum"
+    }
+  ],
+  "expect": [
+    "mvp.json: unknown-tier at $.graduation.to: 'platinum' is not a rigor tier (expected one of: spike, mvp, production — spec-frontmatter.schema.json $defs.rigor)"
+  ]
+}

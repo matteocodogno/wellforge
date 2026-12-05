@@ -1,0 +1,19 @@
+{
+  "rule": "revision-mismatch",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/stages[id=verify]/writes/-",
+      "value": "code"
+    },
+    {
+      "op": "replace",
+      "path": "/verifications[id=security]/evidence/revision",
+      "value": "verify"
+    }
+  ],
+  "expect": [
+    "mvp.json: revision-mismatch at $.verifications[12].evidence.revision: 'qe' and 'security' run in parallel on different revisions 'implement' and 'verify' (expected one revision)"
+  ]
+}

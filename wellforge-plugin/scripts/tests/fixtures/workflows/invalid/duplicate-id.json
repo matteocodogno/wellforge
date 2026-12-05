@@ -1,0 +1,14 @@
+{
+  "rule": "duplicate-id",
+  "target": "spike",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/stages[id=close]/id",
+      "value": "record"
+    }
+  ],
+  "expect": [
+    "spike.json: duplicate-id at $.stages[4].id: id 'record' is already used at $.stages[3].id (expected unique stage and gate ids)"
+  ]
+}

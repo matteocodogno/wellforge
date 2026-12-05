@@ -1,0 +1,14 @@
+{
+  "rule": "restated-value",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/summary",
+      "value": "Spec to done under a budget of $10.00 per feature."
+    }
+  ],
+  "expect": [
+    "mvp.json: restated-value at $.summary: '$10.00' restates rigor-budgets.yml (expected a reference to rigor-budgets.yml, not its value)"
+  ]
+}

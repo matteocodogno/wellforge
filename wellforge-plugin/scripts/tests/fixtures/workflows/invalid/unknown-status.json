@@ -1,0 +1,14 @@
+{
+  "rule": "unknown-status",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/stages[id=specify]/sets/status",
+      "value": "frozen"
+    }
+  ],
+  "expect": [
+    "mvp.json: unknown-status at $.stages[0].sets.status: 'frozen' is not a status of spec.md (expected one of: approved, archived, done, draft, in-progress, superseded)"
+  ]
+}

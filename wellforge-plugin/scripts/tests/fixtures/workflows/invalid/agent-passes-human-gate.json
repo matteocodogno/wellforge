@@ -1,0 +1,14 @@
+{
+  "rule": "agent-passes-human-gate",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/human_gates[id=spec-approval]/recorded_by",
+      "value": "architect"
+    }
+  ],
+  "expect": [
+    "mvp.json: agent-passes-human-gate at $.human_gates[0].recorded_by: human gate 'spec-approval' is recorded by agent 'architect' (expected 'main-loop' — approval is the main loop asking the person)"
+  ]
+}

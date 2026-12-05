@@ -1,0 +1,10 @@
+{
+  "target": "spike",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/stages[id=verify]/note"
+    }
+  ],
+  "expect": []
+}

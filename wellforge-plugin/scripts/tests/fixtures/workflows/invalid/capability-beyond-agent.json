@@ -1,0 +1,14 @@
+{
+  "rule": "capability-beyond-agent",
+  "target": "production",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/stages[id=scout]/capabilities/-",
+      "value": "execute"
+    }
+  ],
+  "expect": [
+    "production.json: capability-beyond-agent at $.stages[1].capabilities: stage 'scout' gives role 'scout' capability 'execute' that agents/scout.md does not grant (expected a subset of: read, search)"
+  ]
+}

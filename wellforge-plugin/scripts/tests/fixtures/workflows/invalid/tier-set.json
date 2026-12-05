@@ -1,0 +1,13 @@
+{
+  "rule": "tier-set",
+  "target": "spike",
+  "patch": [
+    {
+      "op": "remove",
+      "path": ""
+    }
+  ],
+  "expect": [
+    "definitions: tier-set at $: definitions cover mvp, production (expected exactly the rigor tiers: spike, mvp, production)"
+  ]
+}

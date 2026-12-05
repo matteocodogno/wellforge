@@ -1,0 +1,14 @@
+{
+  "rule": "tier-drops",
+  "target": "spike",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/policy/build",
+      "value": "blocking"
+    }
+  ],
+  "expect": [
+    "mvp.json: tier-drops at $.policy.build: drops blocking check 'build' that spike has (expected every stage, gate and blocking check of spike)"
+  ]
+}

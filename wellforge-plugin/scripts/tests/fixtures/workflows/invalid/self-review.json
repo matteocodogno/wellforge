@@ -1,0 +1,14 @@
+{
+  "rule": "self-review",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/stages[id=security-review]/roles/0",
+      "value": "backend-dev"
+    }
+  ],
+  "expect": [
+    "mvp.json: self-review at $.stages[3].roles: review stage 'security-review' is run by 'backend-dev', which authored reviewed stage 'implement' (expected a role not in: frontend-dev, backend-dev, devops)"
+  ]
+}

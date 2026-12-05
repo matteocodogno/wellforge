@@ -1,0 +1,14 @@
+{
+  "rule": "mode-below-rule",
+  "target": "production",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/policy/sast",
+      "value": "advisory"
+    }
+  ],
+  "expect": [
+    "production.json: mode-below-rule at $.policy.sast: 'sast' is advisory at production but catalogue.json blocks it from production (expected 'blocking')"
+  ]
+}

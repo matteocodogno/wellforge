@@ -1,0 +1,14 @@
+{
+  "rule": "excluded-model-tier",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/stages[id=verify]/roles/0",
+      "value": "architect"
+    }
+  ],
+  "expect": [
+    "mvp.json: excluded-model-tier at $.stages[4].roles[0]: role 'architect' is routed 'frontier' in model-routing.yml and mvp excludes it (expected a role not routed: frontier)"
+  ]
+}

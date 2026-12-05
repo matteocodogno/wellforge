@@ -1,0 +1,13 @@
+{
+  "rule": "policy-missing",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "remove",
+      "path": "/policy/lint"
+    }
+  ],
+  "expect": [
+    "mvp.json: policy-missing at $.verifications[4]: verification 'lint' has no policy (expected policy.lint)"
+  ]
+}

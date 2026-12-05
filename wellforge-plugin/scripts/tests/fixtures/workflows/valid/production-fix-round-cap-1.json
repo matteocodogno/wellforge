@@ -1,0 +1,11 @@
+{
+  "target": "production",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/retry/fix_round_cap",
+      "value": 1
+    }
+  ],
+  "expect": []
+}

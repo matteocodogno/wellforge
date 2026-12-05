@@ -1,0 +1,14 @@
+{
+  "rule": "unknown-role",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/stages[id=verify]/roles/0",
+      "value": "ghost-agent"
+    }
+  ],
+  "expect": [
+    "mvp.json: unknown-role at $.stages[4].roles[0]: 'ghost-agent' is not an agent in agents/ or 'main-loop' (expected one of: adr-writer, architect, backend-dev, designer, devops, evaluator, frontend-dev, main-loop, owasp-reviewer, product-owner, quality-engineer, scout)"
+  ]
+}

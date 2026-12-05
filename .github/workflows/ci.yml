@@ -1392,6 +1392,11 @@ jobs:
       # resolve and the test double must not be offered anywhere a user reads.
       - run: python3 scripts/harness-contract.py matrix --check
       - run: uv run --with pyyaml python scripts/tests/harness-matrix.test.py
+      # WF-006: the tier pipelines as data. Plan rules: every rule has exactly one invalid fixture
+      # (the suite compares the fixture set with `workflow.py rules`) rejected with its exact
+      # message, and every valid fixture must pass; the compiled plans' determinism, hash and
+      # refusal on invalid or incompletely validated input.
+      - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/workflow.test.py
       # The drift rule exists in FOUR places — forge-state.py, the Stop hook, the Copilot
       # lefthook and the OpenCode plugin — and three of them were wrong about a lifecycle
       # edit at one time or another. This drives the two adapters' real artifacts (the

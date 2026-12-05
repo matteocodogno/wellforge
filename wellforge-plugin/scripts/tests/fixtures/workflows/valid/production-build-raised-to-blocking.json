@@ -1,0 +1,11 @@
+{
+  "target": "production",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/policy/build",
+      "value": "blocking"
+    }
+  ],
+  "expect": []
+}
