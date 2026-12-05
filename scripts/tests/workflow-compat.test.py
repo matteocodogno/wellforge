@@ -24,10 +24,21 @@ naming the file, on a hand edit inside a generated block, on an edited golden, o
 GATE_CONDITIONS row and on a changed definition; the generated tables say what the definitions
 encode (an unmodelled check is never printed as advisory).
 
+Part 3 - the definitions against the commands and machine sources (AC-1.4, AC-2.4, AC-4.1, AC-4.2,
+AC-6.5, AC-6.6): post-spec-guard.sh per tier (the task-creation gate and raise-only rigor, driven
+through the real hook), forge-state's done_gate() per tier against every verdict policy and every
+GATE_CONDITIONS row, the tier and status sets against the frontmatter schema, every role and
+command against adapters/canonical.py, the human gate counts and limits against the prose that
+states them, and that nothing in the plugin reads a definition or a compiled plan at run time.
+NOT here, owned by T12: that adapters/deterministic.py lists the shipped files (SCRIPTS/CONFIGS) -
+this suite only checks that the files it must ship exist.
+
 Run: python3 scripts/tests/workflow-compat.test.py     (needs pyyaml; no network)
 """
+import ast
 import copy
 import fnmatch
+import importlib.util
 import glob
 import json
 import os
@@ -36,6 +47,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 
 try:
     import yaml
@@ -192,10 +204,10 @@ def check_item(repo, entry, item):
         hits = [i for i, text in enumerate(lines, 1) if quote in text]
         if not hits:
             probs.append(f"{where}: the quote {quote!r} is not in {src}")
-        elif line is not None and line not in hits:
-            # The text is what is enforced; the line is a pointer for readers. A moved quote is
-            # reported so the pointer is refreshed, but it is still the same evidence.
-            pass
+        elif line is not None and min(abs(line - h) for h in hits) > LINE_SLACK:
+            # The text is the evidence; the line is a pointer for the reader. Prose edits move
+            # lines a little, so the pointer may be off by LINE_SLACK; further than that it is stale.
+            probs.append(f"{where}: the quote {quote!r} is at line {hits[0]} of {src}, not {line}: refresh the line")
         if line is None:
             probs.append(f"{where}: a quote needs the line it was read from ({src})")
         return probs
@@ -281,6 +293,7 @@ def check_item(repo, entry, item):
 
 
 POSITIVE = {"quote", "ci-step", "template"}
+LINE_SLACK = 40
 
 
 def plan_wf010_item(plan_text):
@@ -414,6 +427,8 @@ def mode_evidence_tests():
           evidence_problems(repo, mutate(lambda ev: entry(ev, "lint", "mvp")["evidence"][1].update(quote="SAST-high, lint, typecheck, build"))), "is not in")
     fails("a quote without its line is rejected",
           evidence_problems(repo, mutate(lambda ev: entry(ev, "lint", "mvp")["evidence"][1].pop("line"))), "needs the line")
+    fails("a quote whose line pointer went stale is rejected",
+          evidence_problems(repo, mutate(lambda ev: entry(ev, "lint", "mvp")["evidence"][1].update(line=900))), "refresh the line")
     fails("a CI step that does not exist is rejected",
           evidence_problems(repo, mutate(lambda ev: entry(ev, "lint", "mvp")["evidence"][0].update(step="Lint everything"))), "no step named")
     fails("an unknown evidence kind is rejected",
@@ -714,10 +729,614 @@ def block_tests():
 
 
 
+# ── part 3: the definitions against the hooks, the done gate, the schema, the registry, the prose ──
+
+HOOKS = os.path.join(PLUGIN, "hooks", "scripts")
+FORGE_STATE = os.path.join(PLUGIN, "scripts", "forge-state.py")
+SCHEMA = os.path.join(PLUGIN, "config", "spec-frontmatter.schema.json")
+MAIN_LOOP = "main-loop"
+
+
+def module_from_text(text, path, name):
+    mod = types.ModuleType(name)
+    mod.__file__ = path
+    sys.modules[name] = mod
+    exec(compile(text, path, "exec"), mod.__dict__)
+    return mod
+
+
+def forge_state(text=None):
+    with open(FORGE_STATE, encoding="utf-8") as fh:
+        src = text if text is not None else fh.read()
+    return module_from_text(src, FORGE_STATE, "forge_state_under_test")
+
+
+def tiers_in_order(schema):
+    return list(schema["$defs"]["rigor"]["enum"])
+
+
+# -- the done gate: done_gate() per tier, against every policy -------------------------------------
+def gate_inputs():
+    return dict(tasks={"present": True, "checked": 3, "total": 3},
+                verdicts={"qe": {"verdict": "PASS"}, "security": {"verdict": "PASS"}},
+                has_eval_report=True, eval_fm={"verdict": "PASS"},
+                drift={"drifted": False},
+                eval_stale={"stale": False, "eval_at": "2026-01-02", "code_at": "2026-01-01"})
+
+
+def _qe_fail(i):
+    i["verdicts"]["qe"] = {"verdict": "FAIL"}
+
+
+def _security_absent(i):
+    i["verdicts"]["security"] = {"verdict": None}
+
+
+def _tasks_missing(i):
+    i["tasks"] = {"present": False, "checked": 0, "total": 0}
+
+
+def _tasks_empty(i):
+    i["tasks"] = {"present": True, "checked": 0, "total": 0}
+
+
+def _eval_missing(i):
+    i.update(has_eval_report=False, eval_fm=None, eval_stale=None)
+
+
+def _eval_fail(i):
+    i["eval_fm"] = {"verdict": "FAIL"}
+
+
+def _eval_stale(i):
+    i["eval_stale"] = {"stale": True, "eval_at": "2026-01-01", "code_at": "2026-01-02"}
+
+
+def _drift(i):
+    i["drift"] = {"drifted": True, "reason": "spec.md is newer than tasks.md"}
+
+
+# One input that violates exactly one GATE_CONDITIONS row.
+VIOLATIONS = {
+    "tasks.md exists": _tasks_missing,
+    "every task checked": lambda i: i["tasks"].update(checked=1),
+    "tasks.md has >0 tasks": _tasks_empty,
+    "verdicts.qe == PASS": _qe_fail,
+    "verdicts.security == PASS": _security_absent,
+    "eval-report.md exists": _eval_missing,
+    "eval-report.md verdict PASS": _eval_fail,
+    "eval is not stale": _eval_stale,
+    "no drift": _drift,
+}
+
+
+def gate_problems(fs, defs, catalogue, plans):
+    """Where the definitions, the compiled plans and forge-state's done_gate() disagree."""
+    probs = []
+    conds = {c: applies for c, applies, _why in fs.GATE_CONDITIONS}
+    for missing in sorted(set(conds) - set(VIOLATIONS)):
+        probs.append(f"GATE_CONDITIONS row {missing!r} has no violation in this suite: add one")
+    for tier, d in defs.items():
+        machine = d["done_gate"]["machine_checked"]
+        kind = "spike" if tier == "spike" else "feature"
+        ok = fs.done_gate(kind, tier, **gate_inputs())
+        if not machine:
+            if ok["passes"] is not None:
+                probs.append(f"{tier}: the definition says the gate is not machine-checked but done_gate() returns passes={ok['passes']!r}")
+            continue
+        if ok["passes"] is not True:
+            probs.append(f"{tier}: done_gate() fails an all-PASS feature: {ok['failing']}")
+        failing_conditions = set()
+        for cond, apply in VIOLATIONS.items():
+            if cond not in conds:
+                continue
+            i = gate_inputs()
+            apply(i)
+            got = fs.done_gate(kind, tier, **i)["passes"] is False
+            want = conds[cond] in ("every tier", tier)
+            if got != want:
+                probs.append(f"{tier}: violating {cond!r} makes done_gate() {'fail' if got else 'pass'} but GATE_CONDITIONS says it applies at {conds[cond]!r}")
+            if got:
+                failing_conditions.add(cond)
+        plan = plans[tier]["done_gate"]
+        if sorted(c["condition"] for c in plan["conditions"]) != sorted(failing_conditions):
+            probs.append(f"{tier}: the compiled plan's done-gate conditions {sorted(c['condition'] for c in plan['conditions'])} "
+                         f"differ from what done_gate() enforces {sorted(failing_conditions)}")
+        # Each verdict's policy against behaviour: blocking <=> a non-PASS fails the gate; ignored <=> it passes.
+        for v in d["verifications"]:
+            if v["kind"] != "verdict":
+                continue
+            mode = d["policy"][v["id"]]
+            cond = v["done_condition"]
+            enforced = cond in failing_conditions
+            if mode == "blocking" and not enforced:
+                probs.append(f"{tier}: verdict {v['id']} is blocking but done_gate() does not fail on {cond!r}")
+            if mode == "ignored" and enforced:
+                probs.append(f"{tier}: verdict {v['id']} is ignored but done_gate() fails on {cond!r}")
+            if mode == "advisory" and enforced:
+                probs.append(f"{tier}: verdict {v['id']} is advisory but done_gate() fails on {cond!r}")
+        # A condition done_gate() enforces for a verdict the definition does not model is an unmodelled block.
+        modelled = {v["done_condition"] for v in d["verifications"] if v["kind"] == "verdict"}
+        for cond in ("verdicts.qe == PASS", "verdicts.security == PASS", "eval-report.md verdict PASS"):
+            if cond in failing_conditions and cond not in modelled:
+                probs.append(f"{tier}: done_gate() enforces {cond!r} but the definition has no verdict for it")
+        for v in d["verifications"]:
+            if v["kind"] == "verdict" and v["done_condition"] not in conds:
+                probs.append(f"{tier}: verdict {v['id']} names the done condition {v['done_condition']!r}, which GATE_CONDITIONS does not have")
+    return probs
+
+
+# -- post-spec-guard: the task-creation gate and raise-only rigor ---------------------------------
+def guard_project():
+    """A throwaway git project with an empty specs/001-x; returns its path."""
+    repo = tempfile.mkdtemp(prefix="wf-guard-")
+    for cmd in (["git", "init", "-q", "-b", "main"], ["git", "config", "user.email", "t@t"],
+                ["git", "config", "user.name", "T"], ["git", "config", "commit.gpgsign", "false"]):
+        subprocess.run(cmd, cwd=repo, capture_output=True, check=True)
+    os.makedirs(os.path.join(repo, "specs", "001-x"))
+    os.makedirs(os.path.join(repo, ".forge"))
+    return repo
+
+
+def write_artifact(repo, name, status, rigor=None):
+    lines = ["---", "id: 001", "slug: x", f"status: {status}"] + ([f"rigor: {rigor}"] if rigor else []) + ["---", "", "# X", ""]
+    with open(os.path.join(repo, "specs", "001-x", name), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+
+
+def run_guard(hook_dir, repo, rel):
+    payload = json.dumps({"tool_input": {"file_path": os.path.join(repo, rel)}})
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=repo)
+    for k in ("CI", "WELLFORGE_UNATTENDED", "WELLFORGE_ALLOW_DEGRADED"):
+        env.pop(k, None)
+    return subprocess.run(["bash", os.path.join(hook_dir, "post-spec-guard.sh")], input=payload, capture_output=True,
+                          text=True, env=env, cwd=repo).returncode
+
+
+def tasks_gate(d):
+    """(artifact, status the gate sets) the `tasks` stage waits behind, or None when it has no tasks stage."""
+    tasks = next((s for s in d["stages"] if s["id"] == "tasks"), None)
+    if tasks is None:
+        return None
+    gates = {g["id"]: g for g in d["human_gates"]}
+    behind = [gates[n] for n in tasks["needs"] if n in gates]
+    if not behind:
+        return None
+    return behind[-1]["artifact"], behind[-1]["sets"]["status"]
+
+
+def guard_problems(hook_dir, defs, schema):
+    probs = []
+    order = tiers_in_order(schema)
+    for tier, d in defs.items():
+        gate = tasks_gate(d)
+        cases = []   # (spec status, plan status, expected exit, label)
+        if tier == "spike":
+            cases = [(None, None, 2, "a spike refuses a new tasks.md")]
+            if gate is not None:
+                probs.append("spike: the definition has a tasks stage behind a human gate, but post-spec-guard refuses tasks.md at spike")
+        elif gate is None:
+            probs.append(f"{tier}: no tasks stage behind a human gate; post-spec-guard gates tasks.md creation on an approved upstream")
+            continue
+        else:
+            artifact, status = gate
+            if artifact == "spec.md":
+                cases = [("draft", None, 2, "spec draft refuses"), (status, None, 0, f"spec {status} allows")]
+            elif artifact == "plan.md":
+                cases = [("approved", "draft", 2, "plan draft (spec approved) refuses"), ("approved", status, 0, f"plan {status} allows")]
+            else:
+                probs.append(f"{tier}: the gate before tasks approves {artifact}, which post-spec-guard does not read")
+                continue
+        for spec_status, plan_status, want, label in cases:
+            repo = guard_project()
+            try:
+                write_artifact(repo, "spec.md", spec_status or "draft", tier)
+                if plan_status:
+                    write_artifact(repo, "plan.md", plan_status)
+                with open(os.path.join(repo, "specs", "001-x", "tasks.md"), "w", encoding="utf-8") as fh:
+                    fh.write("---\nspec: 001\n---\n\n- [ ] T1: x\n")
+                got = run_guard(hook_dir, repo, "specs/001-x/tasks.md")
+                if got != want:
+                    probs.append(f"{tier}: {label}: post-spec-guard exited {got}, the definition implies {want}")
+            finally:
+                shutil.rmtree(repo, ignore_errors=True)
+    # Raise-only rigor: for each pair a < b in enum order, b -> a is refused and a -> b allowed.
+    for ia, a in enumerate(order):
+        for b in order[ia + 1:]:
+            for old, new, want in ((b, a, 2), (a, b, 0)):
+                repo = guard_project()
+                try:
+                    write_artifact(repo, "spec.md", "approved", old)
+                    subprocess.run(["git", "add", "-A"], cwd=repo, capture_output=True)
+                    subprocess.run(["git", "commit", "-qm", "fixture"], cwd=repo, capture_output=True)
+                    write_artifact(repo, "spec.md", "approved", new)
+                    got = run_guard(hook_dir, repo, "specs/001-x/spec.md")
+                    if got != want:
+                        probs.append(f"rigor {old} -> {new}: post-spec-guard exited {got}; raise-only wants {want}")
+                finally:
+                    shutil.rmtree(repo, ignore_errors=True)
+    # The definitions' own graduation chain is the guard's order.
+    for tier, d in defs.items():
+        i = order.index(tier)
+        grad = d["graduation"]["to"] if d.get("graduation") else None
+        want = order[i + 1] if i + 1 < len(order) else None
+        if grad != want:
+            probs.append(f"{tier}: graduates to {grad!r}, the tier order says {want!r}")
+    return probs
+
+
+def hook_copy(mutate):
+    """A copy of hooks/scripts with post-spec-guard.sh edited by `mutate` (it sources lib/ beside it)."""
+    tmp = tempfile.mkdtemp(prefix="wf-hook-")
+    dst = os.path.join(tmp, "scripts")
+    shutil.copytree(HOOKS, dst, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    path = os.path.join(dst, "post-spec-guard.sh")
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    new = mutate(text)
+    assert new != text, "the hook mutation changed nothing"
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(new)
+    return tmp, dst
+
+
+# -- schema enums, the registry, the human gate counts, the limits --------------------------------
+def enum_problems(defs, catalogue, schema):
+    probs = []
+    order = tiers_in_order(schema)
+    if sorted(d["tier"] for d in defs.values()) != sorted(order):
+        probs.append(f"the definitions' tiers {sorted(d['tier'] for d in defs.values())} differ from the schema's rigor enum {order}")
+    statuses = set(schema["$defs"]["status"]["enum"])
+    used = set()
+    for d in defs.values():
+        for s in d["stages"]:
+            if "sets" in s:
+                used.add(s["sets"]["status"])
+        for g in d["human_gates"]:
+            used.add(g["sets"]["status"])
+    exits = {e["status"] for e in catalogue["lifecycle_exits"]}
+    if used - statuses:
+        probs.append(f"the definitions set statuses {sorted(used - statuses)} the schema does not define")
+    if (used | exits) != statuses:
+        probs.append(f"statuses set by the definitions plus lifecycle exits {sorted(used | exits)} differ from the schema's status enum {sorted(statuses)}")
+    return probs
+
+
+def commands_of(defs, catalogue):
+    out = set()
+    for d in defs.values():
+        out |= set(d["entry_commands"])
+        out |= {s["command"] for s in d["stages"]}
+        out.add(d["done_gate"]["command"])
+        if d.get("graduation"):
+            out.add(d["graduation"]["command"])
+    out |= {e["command"] for e in catalogue["lifecycle_exits"]}
+    return out
+
+
+def roles_of(defs):
+    return {r for d in defs.values() for s in d["stages"] for r in s["roles"]}
+
+
+def registry_problems(defs, catalogue, agents, commands, validator_agents):
+    probs = []
+    for c in sorted(commands_of(defs, catalogue) - set(commands)):
+        probs.append(f"a definition names the command {c!r}, which canonical.commands() does not list")
+    for r in sorted(roles_of(defs) - set(agents) - {MAIN_LOOP}):
+        probs.append(f"a definition names the role {r!r}, which canonical.agents() does not list")
+    prod = next(d for d in defs.values() if d["tier"] == "production")
+    for a in sorted(set(agents) - {r for s in prod["stages"] for r in s["roles"]}):
+        probs.append(f"the agent {a!r} is in canonical.agents() but the production pipeline (the full team) never uses it")
+    if sorted(validator_agents) != sorted(agents):
+        probs.append(f"the validator's agent list {sorted(validator_agents)} differs from canonical.agents() {sorted(agents)}")
+    return probs
+
+
+def gate_count_problems(defs, catalogue, texts):
+    """The human gate counts against the prose that states them. `texts` maps a repo-relative path to text."""
+    probs = []
+    by_tier = {d["tier"]: d for d in defs.values()}
+
+    def section(text, heading):
+        m = re.search(rf"^## {re.escape(heading)}\b.*?(?=^## |\Z)", text, re.M | re.S)
+        return m.group(0) if m else None
+
+    orch = texts["wellforge-plugin/commands/orchestrate.md"]
+    for heading, tier_gates in (("Pipeline: feature", len(by_tier["production"]["human_gates"])),
+                                ("Pipeline: mvp", len(by_tier["mvp"]["human_gates"]))):
+        sec = section(orch, heading)
+        if sec is None:
+            probs.append(f"orchestrate.md has no '## {heading}' section")
+            continue
+        n = len(re.findall(r"\*\*HUMAN GATE", sec))
+        if n != tier_gates:
+            probs.append(f"orchestrate.md '{heading}' has {n} HUMAN GATE markers, the definition has {tier_gates}")
+    for gt in catalogue["goal_types"]:
+        if gt["id"] == "feature":
+            continue   # the base pipeline: its two gates are the production tier's, counted above
+        want = len(gt["extra_human_gates"])
+        sec = section(orch, f"Pipeline: {gt['id']}")
+        if sec is None:
+            if want:
+                probs.append(f"orchestrate.md has no '## Pipeline: {gt['id']}' section, but the catalogue gives it {want} extra human gate(s)")
+            continue
+        n = len(re.findall(r"\*\*HUMAN GATE", sec))
+        if n != want:
+            probs.append(f"orchestrate.md 'Pipeline: {gt['id']}' has {n} HUMAN GATE markers, the catalogue records {want} extra gate(s)")
+    spike_gates = len(by_tier["spike"]["human_gates"])
+    spike = texts["wellforge-plugin/commands/spike.md"]
+    if spike_gates == 0 and "No human approval gate" not in spike:
+        probs.append("the spike definition has no human gate, but spike.md does not say 'No human approval gate'")
+    if spike_gates != 0:
+        probs.append(f"the spike definition has {spike_gates} human gate(s); spike.md says it has none")
+    prod = len(by_tier["production"]["human_gates"])
+    words = {1: "one", 2: "two", 3: "three"}
+    if f"{prod} approval gates" not in texts["wellforge-plugin/skills/rigor-tiers/SKILL.md"]:
+        probs.append(f"rigor-tiers does not say '{prod} approval gates' (the production definition has {prod})")
+    if f"{words.get(prod)} human approval gates" not in texts["wellforge-plugin/skills/spec-driven/SKILL.md"]:
+        probs.append(f"spec-driven does not say '{words.get(prod)} human approval gates' (the production definition has {prod})")
+    return probs
+
+
+def limit_problems(defs, catalogue, rigor_text):
+    probs = []
+    lim = catalogue["limits"]
+    m = re.search(r"\*\*Maximum (\d+) fix rounds\*\*", rigor_text)
+    if not m or int(m.group(1)) != lim["fix_round_cap_max"]:
+        probs.append(f"rigor-tiers says 'Maximum {m.group(1) if m else '?'} fix rounds'; the catalogue's fix_round_cap_max is {lim['fix_round_cap_max']}")
+    m = re.search(r"(\d+)-attempts-on-one-symptom", rigor_text)
+    if not m or int(m.group(1)) != lim["debug_attempt_limit_max"]:
+        probs.append(f"rigor-tiers says '{m.group(1) if m else '?'}-attempts-on-one-symptom'; the catalogue's debug_attempt_limit_max is {lim['debug_attempt_limit_max']}")
+    one = {1: "**one** further round"}
+    if one.get(lim["rounds_per_extension_max"], "?") not in re.sub(r"\s+", " ", rigor_text):
+        probs.append(f"rigor-tiers does not say a grant is '**one** further round' (rounds_per_extension_max {lim['rounds_per_extension_max']})")
+    for d in defs.values():
+        r = d["retry"]
+        if r["debug_attempt_limit"] != lim["debug_attempt_limit_max"]:
+            probs.append(f"{d['tier']}: debug_attempt_limit {r['debug_attempt_limit']} differs from the prose's {lim['debug_attempt_limit_max']}")
+        if d["tier"] != "spike" and r["fix_round_cap"] != lim["fix_round_cap_max"]:
+            probs.append(f"{d['tier']}: fix_round_cap {r['fix_round_cap']} differs from the prose's {lim['fix_round_cap_max']}")
+        if r.get("extension") and r["extension"]["rounds_per_grant"] != lim["rounds_per_extension_max"]:
+            probs.append(f"{d['tier']}: an extension grants {r['extension']['rounds_per_grant']} round(s), the prose says {lim['rounds_per_extension_max']}")
+    return probs
+
+
+def run_time_problems(plugin_texts):
+    """AC-4.1 and AC-6.6: no command, agent, hook or skill reads the definitions or a compiled plan.
+    `plugin_texts` maps a plugin-relative path to its text."""
+    probs = []
+    for rel, text in sorted(plugin_texts.items()):
+        top = rel.split("/")[0]
+        if top in ("commands", "agents", "hooks") and re.search(r"\bworkflow\.py\b|compiled/|\.plan\.json|config/workflows", text):
+            probs.append(f"{rel}: a {top[:-1] if top.endswith('s') else top} refers to workflow.py, the definitions or a compiled plan; commands keep running from their prose")
+        if top == "skills" and re.search(r"compiled/|\.plan\.json", text):
+            probs.append(f"{rel}: a skill refers to a compiled plan; nothing in prose may depend on one")
+        if top == "scripts" and not rel.startswith("scripts/tests/") and rel != "scripts/workflow.py" and re.search(r"compiled/|\.plan\.json", text):
+            probs.append(f"{rel}: a plugin script refers to a compiled plan; only workflow.py writes one")
+    return probs
+
+
+def plugin_texts(overlay=None):
+    out = {}
+    for top in ("commands", "agents", "hooks", "skills", "scripts"):
+        for d, _dirs, files in os.walk(os.path.join(PLUGIN, top)):
+            for f in files:
+                if f.endswith((".md", ".py", ".sh", ".json", ".yml", ".js")):
+                    path = os.path.join(d, f)
+                    rel = os.path.relpath(path, PLUGIN)
+                    try:
+                        with open(path, encoding="utf-8") as fh:
+                            out[rel] = fh.read()
+                    except UnicodeDecodeError:
+                        continue
+    out.update(overlay or {})
+    return out
+
+
+def shipping_problems(repo, defs):
+    """What the adapters must ship exists in the plugin. Membership in deterministic.SCRIPTS/CONFIGS is T12's."""
+    probs = []
+    must = ["wellforge-plugin/scripts/workflow.py", "wellforge-plugin/scripts/schema_subset.py",
+            "wellforge-plugin/config/workflows/catalogue.json",
+            "wellforge-plugin/config/workflows/workflow-0.1.schema.json",
+            "wellforge-plugin/config/workflows/plan-0.1.schema.json"]
+    for d in defs.values():
+        must.append(f"wellforge-plugin/config/workflows/{d['tier']}.json")
+        must.append(f"wellforge-plugin/config/workflows/compiled/{d['tier']}.plan.json")
+    for rel in must:
+        if not repo.exists(rel):
+            probs.append(f"{rel}: the adapters must ship this file (T12) and it does not exist")
+    return probs
+
+
+def harness_independence_problems(workflow_text, schemas):
+    probs = []
+    tree = ast.parse(workflow_text)
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or ""]
+        for n in names:
+            if n.split(".")[0] in ("adapters", "wellforge_harness"):
+                probs.append(f"workflow.py imports {n}: the workflow schema is independent of any harness")
+    if re.search(r"adapters/contract|adapters/runtime", workflow_text):
+        probs.append("workflow.py refers to adapters/contract or adapters/runtime")
+    for name, doc in schemas.items():
+        for ref in re.findall(r'"\$ref"\s*:\s*"([^"]*)"', json.dumps(doc)):
+            if not ref.startswith("#"):
+                probs.append(f"{name}: an external $ref {ref!r}")
+    return probs
+
+
+def compat_tests():
+    repo = Repo()
+    defs_by_tier, catalogue = load_definitions(repo)
+    plans = {t: load_json(os.path.join(DEFS, "compiled", f"{t}.plan.json")) for t in TIERS}
+    schema = load_json(SCHEMA)
+    fs = forge_state()
+
+    # ── the done gate ──
+    check("the definitions, the compiled plans and done_gate() agree on every tier and verdict policy",
+          gate_problems(fs, defs_by_tier, catalogue, plans), [])
+    check_true("every tier is machine-checked except spike",
+               {t: d["done_gate"]["machine_checked"] for t, d in defs_by_tier.items()} == {"spike": False, "mvp": True, "production": True})
+    check_true("spike's done_gate() returns passes=None (never a false PASS)",
+               fs.done_gate("spike", "spike", **gate_inputs())["passes"] is None)
+    check("mvp: a FAIL security verdict does not fail the gate (K7 option A), a FAIL qe verdict does",
+          (fs.done_gate("feature", "mvp", **{**gate_inputs(), "verdicts": {"qe": {"verdict": "PASS"}, "security": {"verdict": "FAIL"}}})["passes"],
+           fs.done_gate("feature", "mvp", **{**gate_inputs(), "verdicts": {"qe": {"verdict": "FAIL"}, "security": {"verdict": "PASS"}}})["passes"]),
+          (True, False))
+    # mutated copies of each source
+    with open(FORGE_STATE, encoding="utf-8") as fh:
+        fs_text = fh.read()
+    fails("done_gate() also gating mvp on the security verdict is reported",
+          gate_problems(forge_state(fs_text.replace('if tier == "production":\n        # Every production batch', 'if tier in ("production", "mvp"):\n        # Every production batch', 1)),
+                        defs_by_tier, catalogue, plans), "mvp")
+    fails("a GATE_CONDITIONS row moved to another tier is reported",
+          gate_problems(forge_state(fs_text.replace('("verdicts.qe == PASS",        "every tier"', '("verdicts.qe == PASS",        "production"', 1)),
+                        defs_by_tier, catalogue, plans), "verdicts.qe == PASS")
+    mutated = copy.deepcopy(defs_by_tier)
+    mutated["mvp"]["policy"]["security"] = "blocking"
+    fails("mvp security made blocking in a definition is reported",
+          gate_problems(fs, mutated, catalogue, plans), "security is blocking but done_gate() does not fail")
+    mutated = copy.deepcopy(defs_by_tier)
+    mutated["production"]["policy"]["security"] = "ignored"
+    fails("production security made ignored in a definition is reported",
+          gate_problems(fs, mutated, catalogue, plans), "security is ignored but done_gate() fails")
+    mutated = copy.deepcopy(defs_by_tier)
+    mutated["mvp"]["done_gate"]["machine_checked"] = False
+    fails("mvp declared not machine-checked is reported", gate_problems(fs, mutated, catalogue, plans), "not machine-checked")
+    mutated = copy.deepcopy(plans)
+    mutated["mvp"]["done_gate"]["conditions"].pop()
+    fails("a compiled plan that drops a condition the gate enforces is reported", gate_problems(fs, defs_by_tier, catalogue, mutated), "compiled plan")
+    fails("a GATE_CONDITIONS row this suite has no violation for is reported",
+          gate_problems(forge_state(fs_text.replace('    ("no drift",', '    ("brand new condition", "every tier", "x"),\n    ("no drift",', 1)),
+                        defs_by_tier, catalogue, plans), "brand new condition")
+
+    # ── post-spec-guard ──
+    check("post-spec-guard agrees on the task-creation gate of every tier and on raise-only rigor",
+          guard_problems(HOOKS, defs_by_tier, schema), [])
+    tmp, hook = hook_copy(lambda t: t.replace('upstream_ok "$ST" ||', 'true ||', 1))
+    try:
+        fails("a guard that lets mvp create tasks.md on a draft spec is reported",
+              guard_problems(hook, defs_by_tier, schema), "mvp: spec draft refuses")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    tmp, hook = hook_copy(lambda t: t.replace('spike) echo 1 ;; mvp) echo 2 ;;', 'spike) echo 2 ;; mvp) echo 1 ;;', 1))
+    try:
+        fails("a guard whose tier ranks are swapped is reported by the raise-only pairs",
+              guard_problems(hook, defs_by_tier, schema), "post-spec-guard exited")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    mutated = copy.deepcopy(defs_by_tier)
+    mutated["mvp"]["stages"][next(i for i, s in enumerate(mutated["mvp"]["stages"]) if s["id"] == "tasks")]["needs"] = []
+    fails("an mvp tasks stage with no human gate before it is reported",
+          guard_problems(HOOKS, mutated, schema), "no tasks stage behind a human gate")
+    mutated = copy.deepcopy(defs_by_tier)
+    mutated["production"]["graduation"] = {"to": "spike", "command": "promote"}
+    fails("a graduation that lowers rigor is reported", guard_problems(HOOKS, mutated, schema), "graduates to")
+
+    # ── the schema enums ──
+    check("the tier set and status set agree with the frontmatter schema", enum_problems(defs_by_tier, catalogue, schema), [])
+    mutated = copy.deepcopy(schema)
+    mutated["$defs"]["rigor"]["enum"].append("hardened")
+    fails("a tier added to the schema's rigor enum is reported", enum_problems(defs_by_tier, catalogue, mutated), "rigor enum")
+    mutated = copy.deepcopy(schema)
+    mutated["$defs"]["status"]["enum"].append("paused")
+    fails("a status added to the schema is reported", enum_problems(defs_by_tier, catalogue, mutated), "status enum")
+    mutated = copy.deepcopy(catalogue)
+    mutated["lifecycle_exits"] = mutated["lifecycle_exits"][:1]
+    fails("a lifecycle exit dropped from the catalogue is reported", enum_problems(defs_by_tier, mutated, schema), "status enum")
+
+    # ── the registry ──
+    sys.path.insert(0, ROOT)
+    try:
+        from adapters import canonical
+    finally:
+        sys.path.pop(0)
+    agents, commands = canonical.agents(PLUGIN), canonical.commands(PLUGIN)
+    spec = importlib.util.spec_from_file_location("workflow_for_compat", os.path.join(PLUGIN, "scripts", "workflow.py"))
+    wf = importlib.util.module_from_spec(spec)
+    sys.modules["workflow_for_compat"] = wf
+    spec.loader.exec_module(wf)
+    validator_agents = list(wf.load_sources(PLUGIN).agents)
+    check("the definitions' roles and commands are in canonical.agents()/commands() and production uses the whole team",
+          registry_problems(defs_by_tier, catalogue, agents, commands, validator_agents), [])
+    check("the plugin has 11 agents (rigor-tiers' '7 agents' is a recorded, out-of-scope finding)", len(agents), 11)
+    fails("a command that does not exist is reported",
+          registry_problems(defs_by_tier, catalogue, agents, [c for c in commands if c != "promote"], validator_agents), "'promote'")
+    fails("a role that is not an agent is reported",
+          registry_problems(defs_by_tier, catalogue, [a for a in agents if a != "scout"], commands, validator_agents), "'scout'")
+    fails("an agent the production pipeline never uses is reported",
+          registry_problems(defs_by_tier, catalogue, agents + ["probe-agent"], commands, validator_agents + ["probe-agent"]), "probe-agent")
+    fails("a validator agent list that differs from canonical.agents() is reported",
+          registry_problems(defs_by_tier, catalogue, agents, commands, validator_agents[:-1]), "validator's agent list")
+    missing = [c["source"] for c in catalogue["checks"] if not repo.exists(c["source"])]
+    check("every catalogue source exists", missing, [])
+
+    # ── the human gate counts ──
+    texts = {rel: repo.text(rel) for rel in ("wellforge-plugin/commands/orchestrate.md", "wellforge-plugin/commands/spike.md",
+                                              "wellforge-plugin/skills/rigor-tiers/SKILL.md", "wellforge-plugin/skills/spec-driven/SKILL.md")}
+    check("the human gate counts agree with orchestrate, spike, rigor-tiers and spec-driven; goal types add one each",
+          gate_count_problems(defs_by_tier, catalogue, texts), [])
+    orch = "wellforge-plugin/commands/orchestrate.md"
+    fails("a HUMAN GATE added to orchestrate's mvp pipeline is reported",
+          gate_count_problems(defs_by_tier, catalogue, {**texts, orch: texts[orch].replace("**HUMAN GATE (the only one)**", "**HUMAN GATE (the only one)** **HUMAN GATE**", 1)}),
+          "'Pipeline: mvp' has 2")
+    fails("a HUMAN GATE removed from orchestrate's production pipeline is reported",
+          gate_count_problems(defs_by_tier, catalogue, {**texts, orch: texts[orch].replace("**HUMAN GATE 2**", "gate 2", 1)}), "'Pipeline: feature' has 1")
+    fails("a refactor pipeline with no HUMAN GATE is reported",
+          gate_count_problems(defs_by_tier, catalogue, {**texts, orch: texts[orch].replace("**HUMAN GATE** on it", "on it", 1)}), "'Pipeline: refactor' has 0")
+    fails("spike.md losing its 'No human approval gate' is reported",
+          gate_count_problems(defs_by_tier, catalogue, {**texts, "wellforge-plugin/commands/spike.md": texts["wellforge-plugin/commands/spike.md"].replace("No human approval gate", "A human approval gate")}),
+          "No human approval gate")
+    fails("rigor-tiers saying 3 approval gates is reported",
+          gate_count_problems(defs_by_tier, catalogue, {**texts, "wellforge-plugin/skills/rigor-tiers/SKILL.md": texts["wellforge-plugin/skills/rigor-tiers/SKILL.md"].replace("2 approval gates", "3 approval gates")}),
+          "2 approval gates")
+    mutated = copy.deepcopy(defs_by_tier)
+    mutated["mvp"]["human_gates"].append(dict(mutated["production"]["human_gates"][1]))
+    fails("a second mvp human gate in the definition is reported", gate_count_problems(mutated, catalogue, texts), "'Pipeline: mvp'")
+
+    # ── the limits ──
+    rigor = texts["wellforge-plugin/skills/rigor-tiers/SKILL.md"]
+    check("the fix-round cap, the extension and the debugging limit equal the prose", limit_problems(defs_by_tier, catalogue, rigor), [])
+    fails("prose saying 3 fix rounds is reported", limit_problems(defs_by_tier, catalogue, rigor.replace("**Maximum 2 fix rounds**", "**Maximum 3 fix rounds**")), "Maximum 3")
+    fails("a production cap of 3 in a definition is reported",
+          limit_problems({**{k: v for k, v in defs_by_tier.items()}, "production": {**defs_by_tier["production"], "retry": {**defs_by_tier["production"]["retry"], "fix_round_cap": 3}}}, catalogue, rigor),
+          "fix_round_cap 3")
+
+    # ── no run-time dependency, no harness ──
+    check("no command, agent, hook or skill reads the definitions or a compiled plan", run_time_problems(plugin_texts()), [])
+    fails("a command that invokes workflow.py is reported",
+          run_time_problems(plugin_texts({"commands/done.md": "run python3 scripts/workflow.py validate"})), "commands/done.md")
+    fails("a hook that reads a compiled plan is reported",
+          run_time_problems(plugin_texts({"hooks/scripts/x.sh": "cat config/workflows/compiled/mvp.plan.json"})), "hooks/scripts/x.sh")
+    fails("a plugin script that reads a compiled plan is reported",
+          run_time_problems(plugin_texts({"scripts/other.py": "open('compiled/mvp.plan.json')"})), "scripts/other.py")
+    with open(os.path.join(PLUGIN, "scripts", "workflow.py"), encoding="utf-8") as fh:
+        wf_text = fh.read()
+    schemas = {n: load_json(os.path.join(DEFS, n)) for n in ("workflow-0.1.schema.json", "plan-0.1.schema.json")}
+    check("workflow.py and the schemas are independent of any harness", harness_independence_problems(wf_text, schemas), [])
+    fails("workflow.py importing the harness runtime is reported",
+          harness_independence_problems("import wellforge_harness.contract\n" + wf_text, schemas), "wellforge_harness")
+    fails("an external $ref in a schema is reported",
+          harness_independence_problems(wf_text, {"x.json": {"$ref": "https://example.com/s.json"}}), "external $ref")
+
+    # ── shipping (T12 owns the adapter lists; what they must ship has to exist now) ──
+    check("every file the adapters must ship exists", shipping_problems(repo, defs_by_tier), [])
+    with tempfile.TemporaryDirectory() as empty:
+        fails("a plugin without the files the adapters must ship is reported",
+              shipping_problems(Repo(root=empty), defs_by_tier), "compiled/mvp.plan.json")
+
+
+
 def main():
     mode_evidence_tests()
     render_tests()
     block_tests()
+    compat_tests()
     print(f"\n{passed} passed, {failed} failed")
     return 1 if failed else 0
 

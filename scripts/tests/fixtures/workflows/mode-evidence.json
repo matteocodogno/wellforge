@@ -369,7 +369,7 @@
         {
           "kind": "quote",
           "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
-          "line": 399,
+          "line": 419,
           "quote": "`production`: everything blocks"
         }
       ]
@@ -420,7 +420,7 @@
         {
           "kind": "quote",
           "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
-          "line": 399,
+          "line": 419,
           "quote": "`production`: everything blocks"
         }
       ]
@@ -505,7 +505,7 @@
         {
           "kind": "quote",
           "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
-          "line": 397,
+          "line": 417,
           "quote": "SAST-high blocks;"
         }
       ]
@@ -527,7 +527,7 @@
         {
           "kind": "quote",
           "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
-          "line": 399,
+          "line": 419,
           "quote": "`production`: everything blocks"
         }
       ]
@@ -568,7 +568,7 @@
         {
           "kind": "quote",
           "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
-          "line": 368,
+          "line": 388,
           "quote": "A tier may make coverage/lint/SAST-medium advisory"
         }
       ]
@@ -590,7 +590,7 @@
         {
           "kind": "quote",
           "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
-          "line": 399,
+          "line": 419,
           "quote": "`production`: everything blocks"
         }
       ]
@@ -632,7 +632,7 @@
         {
           "kind": "quote",
           "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
-          "line": 397,
+          "line": 417,
           "quote": "coverage is advisory (reported with gap-to-80%)"
         }
       ]
@@ -657,7 +657,7 @@
         {
           "kind": "quote",
           "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
-          "line": 399,
+          "line": 419,
           "quote": "`production`: everything blocks"
         }
       ]
