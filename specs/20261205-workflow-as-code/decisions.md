@@ -41,3 +41,24 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: `compile --all` requires `--out`; `compile` loads `plan-0.1.schema.json` from the definitions directory — where: `workflow.py`
 - scope: `Sources` keeps raw parsed content, budget values, `always_at_tier` and agent tool lists (extends T3's loader); `workflow-sync.py` imports `workflow.py` to compile and exits 2 on an invalid/incomplete set — where: `workflow.py`, `scripts/workflow-sync.py`
 - follow-up: artifact names like `spec.md` appear in `reads`/`writes`; the test asserts no `skills/` or `commands/` path appears and every Markdown source is an agent file
+
+## T6 · backend-dev · 2026-12-05
+- default: mode evidence covers the 11 catalogue checks × 3 tiers (33 entries); verdict policies are covered by the `done_gate()` agreement in T8 — where: `mode-evidence.json`
+- assumption: sast and sast-high at production stay blocking (unconditional Semgrep step, "everything blocks", QE full mode); G3 records that the CI step is severity ERROR only at every tier — where: `mode-evidence.json`, PLAN.md
+- default: a CI step is rigor-conditional only if it reads `inputs.rigor`; quote evidence is enforced by text with a 40-line pointer slack — where: `workflow-compat.test.py`
+- result: gaps G1–G7 recorded under WF-010 in PLAN.md Phase 54 (spike runs no SAST/coverage/mutation; build at mvp; SAST all-severity at mvp; no test-pass check; no smoke check; spike→mvp promote without a security step; build at production)
+
+## T7 · backend-dev · 2026-12-05
+- scope: render/golden/drift tests live in `workflow-compat.test.py` (T7's touch list named neither suite) — where: tests
+- reinterpretation: the rigor-tiers rows Pipeline depth, Human gates, Spec ceremony, Quality gates and Eval move into the generated "The pipeline per tier" block, with a hand-written note on thresholds and `unmodelled` — where: `skills/rigor-tiers/SKILL.md`
+- default: the quality-gates tier table gains Unmodelled and Verdicts columns with check ids, the floor marked — where: `render_check_table`
+- default: the done.md gate block is the `|` lines of `forge-state.py --explain-gate`; its "paste this table again" note now points at `workflow-sync.py sync` (K8) — where: `commands/done.md`, `scripts/workflow-sync.py`
+- default: a block missing its marker pair is a source error (exit 2), never placed by sync; `render --all` separates tiers with `---`; render on an incomplete set exits 0 and says NOT execution-ready while compile exits 3 — where: `workflow.py`, `workflow-sync.py`
+- scope: the Codex package was regenerated with the generator after the prose edits — where: `wellforge-codex-plugin/`
+
+## T8 · backend-dev · 2026-12-05
+- assumption: the done-gate check derives "applies at" from GATE_CONDITIONS and requires definitions' verdict policies and compiled plans' conditions to agree with real `done_gate()` behaviour — where: `workflow-compat.test.py`
+- scope: shipping expectations checked as file existence only; adapter SCRIPTS/CONFIGS membership left to T12 — where: `workflow-compat.test.py`
+- default: 8 stale line pointers in `mode-evidence.json` refreshed after T7 — where: `mode-evidence.json`
+- follow-up: rigor-tiers still says "7 agents" (11 exist); pinned by the suite at 11, prose unchanged (out of scope)
+- env-fault: in a temporary verification worktree `session-start.test.sh` and `guard-preflight.test.sh` failed (PATH / nested mise); both pass directly and the full quick check is green on T7/T8 trees

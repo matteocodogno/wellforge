@@ -32,28 +32,28 @@ wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared f
   - touch: `wellforge-plugin/scripts/workflow.py`, `wellforge-plugin/config/workflows/plan-0.1.schema.json`, `wellforge-plugin/config/workflows/compiled/*`, `wellforge-plugin/scripts/tests/workflow.test.py`
   - done when: byte-identical recompilation; hash unchanged by a comment/whitespace edit of a source and changed by a meaningful one; invalid or exit-3 input refused with nothing written; compiles with `commands/` and `skills/` removed; nothing executes the plans
 
-- [ ] T6: Mode evidence — `mode-evidence.json`, gap ids G1–G7, build@production classified by evidence; compat test (AC-3.4 half) wired; PLAN.md Phase 54 stub with the WF-010 gaps — refs: AC-3.4 — deps: T5
+- [x] T6: Mode evidence — `mode-evidence.json`, gap ids G1–G7, build@production classified by evidence; compat test (AC-3.4 half) wired; PLAN.md Phase 54 stub with the WF-010 gaps — refs: AC-3.4 — deps: T5
   - touch: `scripts/tests/fixtures/workflows/mode-evidence.json`, `scripts/tests/workflow-compat.test.py`, `docs/plans/PLAN.md`, `wellforge-plugin/config/workflows/*.json`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: every (check, tier) mode is backed by evidence or a gap id; absence from a blocking list is never encoded as advisory; the gap ids appear in PLAN.md's WF-010 item (tested)
 
-- [ ] T7: `render` (first line "NOT execution-ready" when incompletely validated), Markdown goldens, the three generated prose blocks (rigor-tiers tier table, quality-gates table, done.md gate table from `--explain-gate`), sync targets — refs: AC-3.1, AC-3.3, AC-6.4 — deps: T6
+- [x] T7: `render` (first line "NOT execution-ready" when incompletely validated), Markdown goldens, the three generated prose blocks (rigor-tiers tier table, quality-gates table, done.md gate table from `--explain-gate`), sync targets — refs: AC-3.1, AC-3.3, AC-6.4 — deps: T6
   - touch: `wellforge-plugin/scripts/workflow.py`, `wellforge-plugin/scripts/tests/fixtures/workflows/golden/*`, `scripts/workflow-sync.py`, `wellforge-plugin/skills/rigor-tiers/SKILL.md`, `wellforge-plugin/skills/quality-gates/SKILL.md`, `wellforge-plugin/commands/done.md`
   - done when: `workflow-sync.py check` passes and fails on an edited block or golden; render is deterministic
 
-- [ ] T8: Compatibility test complete — post-spec-guard per tier, `done_gate()` per tier and policy, frontmatter enums, `canonical.agents()/commands()`, human-gate counts, shipping lists — refs: AC-4.1, AC-4.2, AC-6.5, AC-6.6 — deps: T7
+- [x] T8: Compatibility test complete — post-spec-guard per tier, `done_gate()` per tier and policy, frontmatter enums, `canonical.agents()/commands()`, human-gate counts, shipping lists — refs: AC-4.1, AC-4.2, AC-6.5, AC-6.6 — deps: T7
   - touch: `scripts/tests/workflow-compat.test.py`
   - done when: the compat suite passes and each assertion fails on a mutated copy of its source
 
 - [ ] T9: Wording — K1 (floor vs workflow CVE check, no enforcement removed), K2, K3, K5, K7, K8, K9 — and the prose pins, wired — refs: AC-5.1 — deps: T8
-  - touch: K1/K2/K3/K5/K7/K8/K9 sites listed in plan.md, `scripts/tests/workflow-prose.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
+  - touch: K1/K2/K3/K5/K7/K8/K9 sites listed in plan.md, `scripts/tests/workflow-prose.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`, `scripts/tests/fixtures/workflows/mode-evidence.json`, `wellforge-codex-plugin/**`
   - done when: every pin passes and fails on its mutated copy; no blocking check became advisory
 
 - [ ] T10: K4 behaviour — security review in parallel with QE on one immutable revision, before the eval; observability `revisions`; migration entry; pins — refs: AC-1.5, AC-5.1, AC-5.2 — deps: T9
-  - touch: K4 sites listed in plan.md, `wellforge-plugin/skills/observability/SKILL.md`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `scripts/tests/workflow-prose.test.py`
+  - touch: K4 sites listed in plan.md, `wellforge-plugin/skills/observability/SKILL.md`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `scripts/tests/workflow-prose.test.py`, `scripts/tests/fixtures/workflows/mode-evidence.json`, `wellforge-codex-plugin/**`
   - done when: focused K4 regression tests pass; the migration entry states the change and how to keep the old behaviour
 
 - [ ] T11: K6 behaviour — the official eval requires every task checked (eval.md only); forge-state case; migration entry; pins — refs: AC-5.1, AC-5.2 — deps: T10
-  - touch: `wellforge-plugin/commands/eval.md`, `wellforge-plugin/scripts/tests/forge-state.test.py`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `scripts/tests/workflow-prose.test.py`
+  - touch: `wellforge-plugin/commands/eval.md`, `wellforge-plugin/scripts/tests/forge-state.test.py`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `scripts/tests/workflow-prose.test.py`, `scripts/tests/fixtures/workflows/mode-evidence.json`, `wellforge-codex-plugin/**`
   - done when: focused K6 regression tests pass; K7 test shows mvp still ignores the security verdict; no `--diagnostic` exists
 
 - [ ] T12: Ship to adapters — `deterministic.py` ships `workflow.py`, `schema_subset.py`, `config/workflows/**`; regenerate the Codex package with the generator — refs: AC-4.3 — deps: T11
