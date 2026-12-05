@@ -64,7 +64,7 @@ wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared f
   - touch: `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `check-docs.py` and `mise run check -- --quick` green, with the sync check running
 
-- [ ] T14: Groma map for WF-006's components through the Groma tooling — the pin moves 0.6.6 → 0.8.0 after a breaking-change review (approved 2026-12-05); stop and report if the upgrade needs substantial unrelated changes — refs: spec "Validator distribution and Groma" — deps: T13
+- [x] T14: Groma map for WF-006's components through the Groma tooling — the pin moves 0.6.6 → 0.8.0 after a breaking-change review (approved 2026-12-05); stop and report if the upgrade needs substantial unrelated changes — refs: spec "Validator distribution and Groma" — deps: T13
   - touch: `mise.toml`, `groma/**` (via the tool only), `docs/plans/PLAN.md`, `AGENTS.md`
   - done when: the pin is 0.8.0 with the breaking changes reviewed; the map is regenerated through the tool; `view --plain` shows the new WF-006 components and relations; existing integrations still resolve
 
