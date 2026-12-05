@@ -91,8 +91,8 @@ So CVE audits live where a stack can judge them, at `mvp` and `production`:
 | `quality-node.yml` | `pnpm audit --prod --audit-level high` | mvp, production |
 | `quality-jvm.yml` | `osv-scanner scan source -r .` | mvp, production |
 
-**A `spike` therefore has no CVE gate in CI.** `/wellforge:spike` checks critical advisories
-locally, and local is not a gate. That is the honest shape of the floor: state the hole, do
+**A `spike` therefore has no CVE gate in CI.** `/wellforge:spike` runs a blocking local
+critical-CVE audit as a workflow check — it stops the spike, but it is not a CI gate. That is the honest shape of the floor: state the hole, do
 not paper it over with a line in a table.
 
 A second consequence, worth knowing when reading old runs: the floor resolved its config

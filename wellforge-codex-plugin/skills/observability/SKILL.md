@@ -130,8 +130,8 @@ keep them committed unless the team chooses otherwise. `.events.jsonl` is gitign
   row in `env_faults` (`class`: what was missing — `browser`, `app start`, `test identity`).
   Written through as `"BLOCKED"` it would be a third value in a two-value field, and
   `forge-state.py` reports that as a malformed trace.
-- **`fix_rounds`** (additive, schema id unchanged) is the QE fix-loop count **for the
-  feature**, carried across runs: `used` = the highest `used` in this feature's earlier
+- **`fix_rounds`** (additive, schema id unchanged) is the fix-loop count **for the
+  feature** — QE, security and eval remediation rounds share it, carried across runs: `used` = the highest `used` in this feature's earlier
   traces plus the rounds this run spent; `cap` = 2; `extensions[]` = one entry per round
   granted past the cap, `{ "round": 3, "granted": "<date>", "defects": ["…"] }`. A BLOCKED
   re-run adds nothing. Omit the field on runs that had no QE FAIL. It exists because the

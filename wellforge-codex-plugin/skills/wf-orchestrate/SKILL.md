@@ -27,7 +27,10 @@ cue itself. Then pick the pipeline:
 
 bugfix / refactor / infra / redesign flows below are tier-independent (always
 production-shaped) — a spike doesn't need orchestration, and infra/refactor/redesign carry
-their own gate by nature.
+their own gate by nature. Their extra human gates — refactor +1 (the mini-plan), redesign +1
+(the audit), infra +1 only for production-like infrastructure or external services; bugfix
+none — are recorded as data per goal type in the workflow catalogue and are not counted in a
+tier's gate count.
 
 ## Your role
 
@@ -201,7 +204,7 @@ WF="$(git rev-parse --show-toplevel)/.codex/wellforge"
     falls back to the plugin's bundled copy). This is the non-deterministic verification half QE
     can't cover — set the bar at the eval, not the QE demo. FAIL → **triage each failing
     dimension to its owner** (as in step 9: code → dev, spec → PO, plan → architect, design →
-    designer), same bounded 2-round loop, re-eval.
+    designer), the same per-feature fix-round count, re-eval.
     **Every invocation is a run, gates included.** Take `started` (`date -u +%FT%TZ`) at
     the start of THIS invocation, before step 1 or before resuming after a gate. When the
     pipeline stops at a human gate and the session ends there (a headless run, or an answer
@@ -256,8 +259,8 @@ contract and disk-based artifacts, fewer stages. **Never spawn the frontier agen
    allows (`deps:` ∪ `touch:` overlap), under worktree isolation (handoff contract) for any
    batch of ≥2 independent agents.
 5. **QE (light)** → spawn `wf-quality-engineer` scoped to the work, in **advisory** mode:
-   it runs the gates and reports numbers, but only **SAST-high, lint, typecheck, and the
-   security floor BLOCK** (rigor-tiers). Coverage is reported as gap-to-80%, not enforced.
+   it runs the gates and reports numbers, but only **SAST-high, lint, typecheck, the
+   dependency CVE audit (a workflow check) and the security floor BLOCK** (rigor-tiers). Coverage is reported as gap-to-80%, not enforced.
    Triage blocking defects to their owner (code → dev; a wrong/untestable AC → the PO for a
    spec amendment — mvp has no architect/designer to route to). Same bounded 2-round loop.
 5b. **Security review** → run the same trigger check the production pipeline runs. It was
@@ -359,8 +362,10 @@ audit format live there). Artifacts go in `docs/design/redesign-<slug>/`: `audit
 
 ## Hard rules
 
-- The **security floor** (secret scan, no hardcoded creds, critical-CVE audit) blocks in
-  EVERY tier — `mvp` may make coverage advisory but never waives the floor (rigor-tiers).
+- The **security floor** (the secret scan over the full history — also the
+  no-hardcoded-credentials check) blocks in EVERY tier — `mvp` may make coverage advisory but
+  never waives the floor (rigor-tiers). The dependency CVE audit is a **workflow check**, not
+  the floor: it blocks at `mvp` and `production` (QE and the stack's quality gate).
 - A lower tier is never silently promoted: `mvp`/`spike` reach `production` only via
   `$wf-promote`. State the resolved tier; print the visibility reminder for non-production.
 - Exactly the gates listed — never auto-approve, never add approval theater elsewhere.

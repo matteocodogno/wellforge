@@ -156,8 +156,11 @@ Notes the table cannot carry:
   refused the transition it had just performed. Do not re-run `$wf-tasks` after a
   status change.
 
-- **`mvp`** applies the "every tier" rows only — no security verdict, no eval. mvp's bar is
-  QE, not the LM-judge.
+- **`mvp`** applies the "every tier" rows only — no security verdict, no eval. A security
+  review that ran at mvp still routes its findings ≥ medium as defects in the fix loop, but
+  this gate does **not** read `verdicts.security`: a recorded FAIL does not block an mvp
+  close (WF-006 K7, option A). Stricter mvp enforcement is WF-010: a policy edit in
+  the mvp workflow definition together with `done_gate()`. mvp's bar is QE, not the LM-judge.
 - **A missing verdict is not a pass.** `verdicts.security == null` at `production` means the
   review never ran (`config/security-triggers.yml` sets `always_at_tier: [production]`), so
   the gate treats absent exactly like FAIL. Absent → `$wf-implement` (its Step 3b

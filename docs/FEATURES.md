@@ -132,8 +132,9 @@ selects how much pipeline runs:
 
 The principle is **defer, don't lower**: a lower tier is a *declared, recorded* debt (the
 `rigor:` frontmatter), promoted to full rigor only via `/wellforge:promote` — never silently.
-A **non-negotiable security floor** (secret scan, no hardcoded creds, critical-CVE audit)
-blocks in *every* tier; "fast" never means "leaks credentials." Canonical reference: the
+A **non-negotiable security floor** (a secret scan over the full git history — also the
+no-hardcoded-credentials check) blocks in *every* tier, and the dependency CVE audit blocks
+as a workflow check in every tier's workflow (it is not part of the floor); "fast" never means "leaks credentials." Canonical reference: the
 `rigor-tiers` skill.
 
 ## 2. Multi-agent team

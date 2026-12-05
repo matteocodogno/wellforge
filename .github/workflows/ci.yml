@@ -1402,6 +1402,10 @@ jobs:
       # exact quote, or by a gap id recorded in PLAN.md's WF-010 item; absence from a blocking list
       # is never encoded as advisory. Each assertion is seen to fail on a mutated copy.
       - run: uv run --with pyyaml python scripts/tests/workflow-compat.test.py
+      # WF-006: the settled prose conflicts stay settled — one pin per maintainer decision (K1 the
+      # floor is the secret scan and the CVE audit stays a blocking workflow check, K2, K3, K5, K7,
+      # K9; K4 and K6 with their behaviour changes). Each pin is shown to fail on a mutated copy.
+      - run: python3 scripts/tests/workflow-prose.test.py
       # The drift rule exists in FOUR places — forge-state.py, the Stop hook, the Copilot
       # lefthook and the OpenCode plugin — and three of them were wrong about a lifecycle
       # edit at one time or another. This drives the two adapters' real artifacts (the

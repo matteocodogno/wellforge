@@ -197,6 +197,8 @@ py_tests=(wellforge-plugin/scripts/tests/*.test.py gates/scripts/tests/*.test.py
   || { skip "workflow.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f scripts/tests/workflow-compat.test.py ] \
   || { skip "workflow-compat.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+[ -f scripts/tests/workflow-prose.test.py ] \
+  || { skip "workflow-prose.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f scripts/tests/fixtures/workflows/mode-evidence.json ] \
   || { skip "mode-evidence.json" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f scripts/workflow-sync.py ] \

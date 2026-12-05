@@ -37,8 +37,10 @@ terse state up front, next to the tier line above.
   below — when Step 0 resolved terse OFF (`--no-terse`), report and narrate normally instead.
 - **No human approval gate.** You build, then the human reviews the result.
 - **Advisory gates** (lint/typecheck/build): run them, report failures, do NOT stop on them.
-- **The security floor still blocks** (see rigor-tiers): secret scan, no hardcoded creds,
-  critical-CVE dependency audit. Fast never means "leaks credentials."
+- **The security floor still blocks** (see rigor-tiers): the secret scan over the full
+  history, also the no-hardcoded-credentials check. Fast never means "leaks credentials."
+  This workflow **also blocks** on a local critical-CVE audit — a spike workflow check, not
+  part of the floor (a spike has no CVE gate in CI).
 
 ## Procedure
 
@@ -80,8 +82,8 @@ window, and its whole cost lands outside every run (B-01 pilot, the first measur
    `## Findings`. Advisory means *don't stop the spike*, NOT "make it green quickly": if you
    do choose to fix something, the `systematic-debugging` iron law still applies (root cause
    before the fix, no timeout/retry/skip to silence it) — the tier lowers ceremony, never
-   honesty about why something broke. THEN run the **security floor** (secret scan + critical-CVE audit): if it
-   trips, STOP and fix — the floor is the one thing a spike cannot skip.
+   honesty about why something broke. THEN run the **security floor** (secret scan) and this workflow's
+   **critical-CVE audit**: if either trips, STOP and fix — a spike cannot skip either.
 
 5. **Fill `## Findings`** in brief.md: did the spike answer its question? What was learned?
    Then **run the `$wf-done` procedure** (spike branch) to close it — don't set
@@ -113,4 +115,5 @@ End with:
   `$wf-orchestrate --mode mvp`).
 - Never present spike output as production-ready, and never silently raise its rigor —
   graduation is `$wf-promote` only.
-- The security floor is non-negotiable; everything else is advisory.
+- The security floor and this workflow's critical-CVE audit are non-negotiable; everything
+  else is advisory.

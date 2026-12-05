@@ -107,7 +107,7 @@ raising rigor, so agents work at the destination tier's effort, not the source's
    satisfied by the spike code as done (verify each `done when:` actually holds — don't
    check boxes on faith).
 3. **QE (light)** — spawn `wellforge:quality-engineer` in advisory mode (SAST-high, lint,
-   typecheck and the **security floor** block; coverage reported as a gap). On FAIL, route
+   typecheck, the dependency CVE audit (a workflow check) and the **security floor** block; coverage reported as a gap). On FAIL, route
    per the **rigor-tiers** skill's *"Routing a QE FAIL"* section — blocking rows only.
 
 ### → production  (from mvp)
@@ -121,7 +121,7 @@ raising rigor, so agents work at the destination tier's effort, not the source's
    **rigor-tiers** skill's *"Routing a QE FAIL"* section (owner table, 2-round cap).
 4. **Eval** — run the `/wellforge:eval` procedure (LM-judge). **A PASS is the gate into
    `done`** — QE alone is not enough. FAIL → route failing dimensions to the dev agents
-   (same bounded loop), re-eval.
+   (the same per-feature fix-round count), re-eval.
 4b. **Security review** — before the close, at the TARGET tier. `promote` never ran this,
    and then invoked a production gate that requires `verdicts.security == PASS`: an
    `mvp → production` promotion could only pass if some earlier `/wellforge:implement`
@@ -202,7 +202,8 @@ uvx copier update --trust --skip-answered --conflict inline \
 - Production is never reached without an eval **PASS** — no auto-approve, no "pass with
   remarks". The eval is the gate, same as the normal flow.
 - The security floor was always on; promotion ADDS the deferred gates, never removes a check.
-- Bounded loops only (QE/eval fix loop max 2 rounds, then escalate). Dirty tree → no
+- Bounded loops only (one per-feature cap of 2 fix rounds, shared by QE, security and eval
+  remediation, then escalate). Dirty tree → no
   promotion; fully done or fully reverted.
 
   **To revert, do not reach for the destructive reset this line used to prescribe.** The

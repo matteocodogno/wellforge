@@ -167,8 +167,8 @@ wfpy "$WF/scripts/security-triggers.py" \
 It reads `config/security-triggers.yml` and matches the **union** of the batch's declared
 `touch:` globs and the actual `git diff --name-only` against the base. Both halves matter:
 `touch:` catches the intent before the code exists, the diff catches the file nobody
-declared. `production` reviews every batch; `mvp` and `spike` review on a match — that tier
-difference is deliberate.
+declared. `production` reviews every batch; `mvp` reviews on a match (a spike feature runs here as
+`mvp`) — that tier difference is deliberate.
 
 - `dispatch: false` → say so in one line and go to QE.
 - `dispatch: true` → spawn **`wf-owasp-reviewer`** scoped to `scope[]` (the matched
@@ -196,7 +196,7 @@ the cost of being wrong in that direction; an unreviewed auth change is the cost
 - Spawn `wf-quality-engineer` scoped to the tasks just implemented: it runs the gates and
   checks the ACs those tasks serve, and returns a verdict table.
 - **`production`** — every gate blocks. **`mvp`** — QE runs in advisory mode: only SAST-high,
-  lint, typecheck and the security floor block, coverage is reported as a gap.
+  lint, typecheck, the dependency CVE audit (a workflow check) and the security floor block, coverage is reported as a gap.
 - On FAIL, follow the **rigor-tiers** skill's *"Routing a QE FAIL — triage before you loop"*
   section: the owner-per-defect table (an environment fault owns nobody), the **2-round cap**,
   and how it composes with `systematic-debugging`'s 3-attempt stop. Do not restate it here —
@@ -206,8 +206,9 @@ the cost of being wrong in that direction; an unreviewed auth change is the cost
 - On **BLOCKED** (same section): a required check could not run. No fix round, no dev agent,
   and do not suggest `$wf-eval` — name the environment row to fix and re-run QE for
   the blocked rows.
-- The **security floor** (secret scan, no hardcoded creds, critical-CVE audit) blocks in BOTH
-  tiers — never waived.
+- The **security floor** (the secret scan over the full history — also the
+  no-hardcoded-credentials check) blocks in BOTH tiers — never waived — and so does the
+  dependency CVE audit, as a workflow check (it is not part of the floor).
 - QE may still recommend a security pass beyond what Step 3b matched (it reads the code, the
   triggers read paths) — spawn `wf-owasp-reviewer` for it and treat findings ≥ medium
   as defects, same loop. That is now the *exception* path; Step 3b is the rule.

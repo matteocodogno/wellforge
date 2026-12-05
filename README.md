@@ -155,12 +155,13 @@ spec took the work over.
 ## Rigor tiers — as fast or as careful as the work deserves
 
 Match ceremony to stakes. A lower tier is *tracked debt*, raised only via `/wellforge:promote`
-— never lowered silently. A **security floor** (secret scan, no hardcoded creds, critical-CVE
-audit) blocks in **every** tier: fast never means leaky.
+— never lowered silently. A **security floor** (a secret scan over the full git history — also the
+no-hardcoded-credentials check) blocks in **every** tier: fast never means leaky. The
+dependency CVE audit is a workflow check that blocks in every tier's workflow, not part of the floor.
 
 | Tier | Pipeline | Gates | For |
 |---|---|---|---|
-| `spike` | main loop, no agents, no approval | build + secret-scan floor (advisory) | PoC / feasibility / experiments |
+| `spike` | main loop, no agents, no approval | lint/typecheck/build advisory; secret-scan floor and local CVE audit block | PoC / feasibility / experiments |
 | `mvp` | collapsed team, 1 gate | SAST blocks, coverage + mutation advisory | first release to validate with users |
 | `production` | full agent team, 2 gates | full 80% + 60% on changed lines (mutation) + SAST + eval | long-lived products |
 

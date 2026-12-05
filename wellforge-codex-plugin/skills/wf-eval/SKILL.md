@@ -51,6 +51,9 @@ every dimension ≥ floor).
   remediation: name the specific ACs/tasks to revisit and suggest
   `$wf-implement <feature> <those tasks>`. Do NOT fix anything here — the evaluator
   judges, fixes go through the dev agents. After remediation, re-run `$wf-eval`.
+  Remediation rounds count against the feature's fix-round cap (rigor-tiers, *Routing a QE
+  FAIL*) — the same per-feature count QE and security findings use, never a fresh one; past
+  it, escalate with the three exits.
 - Bounded: the evaluator is a judge, not a loop. One scored verdict per run; you don't
   silently re-evaluate until it passes.
 

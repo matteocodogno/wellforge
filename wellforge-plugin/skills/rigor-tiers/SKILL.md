@@ -249,6 +249,8 @@ from the run traces (`fix_rounds.used`, [`observability`](../observability/SKILL
   **one** further round, for the defects named in the escalation, and is recorded as an
   extension (`fix_rounds.extensions[]`). The next FAIL escalates again. A cap that an
   ordinary reply clears is not a cap; five rounds reached two at a time is this rule absent.
+- **Security findings and eval remediation spend the same count** — one per-feature cap of
+  2, however many kinds of verdict feed it.
 - **A new defect does not reset it either** — see the next section, because it is the more
   important signal.
 - The escalation is one question with real exits, not a status report: **one more round**
@@ -310,7 +312,7 @@ architecture signal: route it to the architect, don't spend the second round re-
 the same fix.
 
 At `mvp`, QE runs in **advisory** mode (quality-engineer agent): only SAST-high, lint,
-typecheck and the security floor block; coverage is reported as a gap, never as a ✗. The
+typecheck, the dependency CVE audit (a workflow check) and the security floor block; coverage is reported as a gap, never as a ✗. The
 triage above applies to the blocking rows only.
 
 ## Self-critique — cheap at every tier that runs an agent
@@ -383,7 +385,8 @@ dependencies (measured on 2.6.0 — no flag, no group in its JSON), so blocking 
 contradict `quality-node.yml`'s own `--prod` policy and red-light every fresh scaffold.
 CVE audits therefore run in `quality-node.yml` / `quality-jvm.yml`, at `mvp` and
 `production` only — see the `quality-gates` skill. **A `spike` has no CVE gate in CI**;
-`/wellforge:spike` checks critical advisories locally, and local is not a gate.
+`/wellforge:spike` runs a blocking local critical-CVE audit as a workflow check — it
+stops the spike, but it is not a CI gate.
 
 A tier may make coverage/lint/SAST-medium advisory; it may NEVER waive the floor.
 
@@ -404,7 +407,8 @@ with the gate is worse than one that points at it. See
 [`/wellforge:done`](../../commands/done.md) for the generated table.
 
 What belongs *here* is the tier shape: `production` adds the security verdict and the eval
-(including its staleness check) on top of the every-tier conditions; `mvp` has neither;
+(including its staleness check) on top of the every-tier conditions; `mvp` has neither — a recorded security FAIL at mvp is fixed in the loop but does not block
+the close (K7; WF-010 tracks a stricter policy);
 `spike` is not machine-checkable at all.
 
 ## Advisory vs. blocking gates
@@ -413,10 +417,12 @@ Outside the security floor, lower tiers **run** the gates but report results as 
 the same mechanism as the brownfield ratchet baseline: measure, show the gap-to-target, do not
 block. The numbers are still visible (so the debt is honest); they just don't fail the run.
 
-- `spike`: lint/typecheck/build advisory. Report failures; don't stop on them.
-- `mvp`: SAST-high blocks; coverage is advisory (reported with gap-to-80%), and so is the
-  mutation score on changed lines; lint/typecheck block.
-- `production`: everything blocks (today's behavior).
+Which checks block, run advisory or are not modelled at each tier is the generated table
+above (the Blocking, Advisory and Unmodelled rows), not a list kept here. In short: `spike`
+reports lint/typecheck/build and does not stop on them; `mvp`: SAST-high blocks; coverage is
+advisory (reported with gap-to-80%), and so is the mutation score on changed lines;
+lint/typecheck and the CVE audit block; `production`: everything blocks (today's behavior).
+Smoke tests are not a modelled check at any tier.
 
 ## `rigor:` frontmatter & precedence
 

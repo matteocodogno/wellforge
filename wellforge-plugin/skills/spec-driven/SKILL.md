@@ -112,7 +112,7 @@ carries a recorded reason, and only `superseded` carries a pointer that triage c
   the status themselves; "same gate, re-implemented" is how the copies drift apart. The **done gate is tier-aware**: `production` needs every task
   checked + QE PASS + **a security review PASS** + a fresh passing `eval-report.md` (the
   LM-judge — QE alone isn't enough, "set the bar at the eval, not the demo") + **no drift**;
-  `mvp` needs tasks checked + QE-light PASS (no eval, no security verdict); `spike` closes
+  `mvp` needs tasks checked + QE-light PASS (no eval; the security verdict is not read at mvp, even a FAIL — WF-006 K7); `spike` closes
   via its `brief.md` findings. `/wellforge:done` refuses to close a feature whose gate isn't
   met.
 

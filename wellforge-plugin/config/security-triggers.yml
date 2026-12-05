@@ -65,8 +65,10 @@ path_contains:
 
 # Tiers where the review runs for EVERY batch, matched or not. production only: at that tier
 # the eval is the bar and an unreviewed security surface is the gap the eval cannot see.
-# `mvp` and `spike` review only on a pattern match — that is the tier difference, and it is
-# the deliberate one.
+# `mvp` reviews only on a pattern match — that is the tier difference, and it is the
+# deliberate one. `spike` is never reviewed from here: `/wellforge:spike` spawns no
+# subagents, and a spike feature run through `/wellforge:implement` is treated as `mvp` and
+# reviewed on a match.
 always_at_tier:
   - production
 

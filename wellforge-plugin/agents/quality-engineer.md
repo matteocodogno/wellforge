@@ -174,8 +174,9 @@ when the behavior is broken — a wait that returns immediately asserts nothing.
 advisory mode" at the `mvp` tier. It is a real mode, not a softer attitude, and it changes
 exactly one thing: **which rows can fail the verdict.**
 
-- **Blocking rows** (`rigor-tiers`): SAST-high, lint, typecheck, and every check in the
-  **security floor** (secret scan, no hardcoded credentials, critical-CVE audit). Among
+- **Blocking rows** (`rigor-tiers`): SAST-high, lint, typecheck, the **dependency CVE audit**
+  (a workflow check — an explicit mvp rule, not part of the floor), and the **security floor**
+  (the secret scan, also the hardcoded-credentials check). Among
   these the rule above is unchanged — a single ✗ is FAIL.
 - **Advisory rows**: coverage above all. Run them, report the real number and the gap to the
   production threshold (e.g. "coverage 62% — 18 points under the 80% production floor"),
