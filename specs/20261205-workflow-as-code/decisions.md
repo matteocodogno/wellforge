@@ -124,3 +124,18 @@ Security re-review: PASS WITH NOTES (2 low): promote step 4 lacked the re-verify
 - scope: the rescan also created 16 uncurated components for files added since B-12 that are unrelated to WF-006 (the WF-005 harness runtime, harness-contract.py, pilot-evidence.py); committed as raw tool output (a rescan recreates them), not curated — flagged to the maintainer
 - scope: `wellforge-plugin/skills/connections/references/groma.md` (the setup guide for generated projects) still pins groma.md@0.6.6 with the 0.6.6 command names; it is internally consistent and changing what generated projects install is outside WF-006 — recorded as a follow-up
 - note: the pre-existing missing `agent-scout` component is still absent (agents are Markdown no scanner reads)
+
+## T17 (fix round 3) · backend-dev · 2026-12-05
+- reinterpretation: the closing task = exactly one task whose TITLE matches "all gates green … →/-> done" (case-insensitive, whole words), with `refs:` containing "all ACs" and every `touch:` path inside `specs/<feature>/`; position plays no part; zero, duplicate or malformed matches exempt nothing (`closing_status`) — where: `forge-state.py` `closing_task()`
+- default: a task list holding only the closing task is not `official_eval_ready` — where: `forge-state.py`
+- scope: the production definition carries the exemption as `except: "closing-task"` on the "every task checked" precondition (optional field in both schemas and the compiled plan) — where: schemas, `production.json`, `workflow.py`
+- result: ADR and migration rationale rewritten (the deadlock; ticking the closing task does not stale the eval because the done gate's staleness ignores `specs/`); AGENTS.md index line updated by the main loop; regression tests cover the lifecycle, an open engineering task, an open closing task, the done gate, 11 malformed shapes and promote
+
+## T18 (fix round 3) · backend-dev · 2026-12-05
+- result: 32 hand mutants on `workflow.py` (11 eval-1 survivors, 1 reconstructed, 20 new): 31 killed, 1 survivor N4 — equivalent: removing `bf is None` from a skip condition cannot change behaviour because `None` is never in `tier_index`, so `bf not in tier_index` already skips it. The evaluator's other 18 mutants were not recoverable from its report. No defect found in `workflow.py`.
+- scope: extra fixtures in `invalid-more/` (13) and `valid/` (3); `invalid/` unchanged; capability_derivation pins incl. a synthetic agent whose disallowedTools removes write
+
+## T19 (fix round 3) · backend-dev · 2026-12-05
+- default: the trusted invariant (`security_invariant_problems`): `secret-scan` exists, `floor: true`, blocking from spike (reported as `floor-missing`); `cve-audit` exists, blocking from spike (reported as `mode-below-rule`); every entry with those ids is checked; existing rule ids kept (35 rules) — where: `workflow.py`
+- default: the invariant is a minimum: raising another check into the floor, or putting the CVE audit in the floor, still validates; only removal or relaxation is rejected — where: `workflow.py`, tests
+- result: 9 coordinated catalogue+definition edits and 2 catalogue-only fixtures rejected with compile refusal; 10 effective mutants all killed
