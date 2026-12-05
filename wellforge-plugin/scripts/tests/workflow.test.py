@@ -302,8 +302,11 @@ def plan_rule_tests():
         check("an oversized file: exit 2", code, 2)
         check_true("an oversized file: says so, no traceback", "not read" in o + e and "Traceback" not in o + e, o + e)
         code, o, e = run_cli("compile", "mvp", "--definitions", deep)
-        check_true("compile on deeply nested JSON: refused, nothing on stdout, no traceback",
-                   code in (1, 2) and o == "" and "Traceback" not in e, (code, o, e))
+        # exit 2 (loader refused it): the message is on stderr, stdout stays empty.
+        # exit 1 (parsed, then rejected): the rejection report is on stdout by design, no plan.
+        refused = (code == 2 and o == "") or (code == 1 and "refusing to compile" in o and '"plan_sha256"' not in o)
+        check_true("compile on deeply nested JSON: refused, no plan written, no traceback",
+                   refused and "Traceback" not in o + e, (code, o, e))
 
         def deep_raises(*a, **kw):
             raise RecursionError("maximum recursion depth exceeded")
