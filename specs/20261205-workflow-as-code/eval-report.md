@@ -2,136 +2,186 @@
 spec: 20261205
 evaluated: 2026-12-05
 rubric: default-v4
-score: 72.7
-verdict: FAIL
+revision: 8bde3c20309b9fedb74e64064cc2342c52f65a3b
+code_revision: 244eaf372a8310cba418b3388a97c15b7706d5c7
+score: 84.5
+verdict: PASS
 ---
-# Eval report: Workflow as Code (WF-006)
+# Eval report: Workflow as Code (WF-006). Official evaluation, attempt 2
 
-Rubric: `gates/configs/eval-rubric.yml`, `version: default-v4` (no `eval.md` override in the spec dir).
-Change set: `git diff origin/main..HEAD` at `9ffd559` (branch `wf006-workflow-as-code`).
-Conditional dimensions: `design_fidelity` is N/A because there is no `design.md`. `ui_craft` applies
-because `site/index.html` is in the diff. The total is normalised over 110 applicable weight points.
+**Rubric.** `gates/configs/eval-rubric.yml`, `version: default-v4`. The spec dir has no `eval.md` override.
 
-**Status of this eval.** T16 is still unchecked in tasks.md. Under the K6 rule this feature adds
-(`commands/eval.md` Step 2: the official eval needs every task checked), this run is therefore not
-an "official" eval. That is not a lapse by the caller. The rule cannot be met here, because the
-closing task needs the eval to pass first (see Findings, spec fidelity).
+**Revision.** HEAD `8bde3c2`. `git diff 244eaf3 8bde3c2` touches only `specs/`, so the code judged
+is `244eaf3`, the same revision QE and the security review judged (`revisions.qe` and
+`revisions.security` in the trace).
 
-Evidence I ran (read-only; the scratch copy under the worktree has been deleted):
+**Precondition.** `forge-state.py --json --feature 20261205-workflow-as-code` reports:
+- `closing_status: single`, closing task `T16`;
+- `engineering 18/18`;
+- `official_eval_ready: true`.
 
-- `workflow.test.py`: 801 passed.
-- `workflow-compat.test.py`: 161 passed.
-- `workflow-prose.test.py`: 66 passed.
-- `forge-state.test.py`: 143 passed.
-- `workflow.py validate`: exit 0.
-- `workflow-sync.py check`: all 10 artifacts ok.
-- `slop-check --diff-base origin/main`: no signs.
-- 30 hand-written mutants of `workflow.py` (no `mutation.json` exists): 15 killed, 3 equivalent, 12 survived both the unit suite and the compat suite.
-- 20 adversarial definition edits run through `validate`.
+So this is the official eval under K6 option A.
+
+**Conditional dimensions.**
+- `design_fidelity` is N/A: there is no `design.md`.
+- `ui_craft` applies: `site/index.html` is in the diff.
+- The total is normalised over 110 weight points.
+
+**Evidence I ran myself.** Everything was read-only. The scratch copies were temp dirs inside the worktree and have been deleted; `git status` is clean apart from this file.
+- `workflow.test.py`: 992 passed, 0 failed.
+- `workflow-compat.test.py`: 164 passed.
+- `workflow-prose.test.py`: 85 passed.
+- `forge-state.test.py`: 264 passed.
+- `codex-plugin.test.py`: 25 passed.
+- `harness-runtime.test.py`: 90 passed. `harness-contract.test.py`: 51 passed.
+- `check-docs.py`: consistent.
+- `workflow.py validate`: exit 0, 35 rules.
+- `workflow-sync.py check`: all ok.
+- `slop-check --diff-base origin/main`: "no signs in 1 file(s)".
+- `compile --all`, run twice: byte-identical to each other and to the committed `compiled/`.
+- A plugin copy without `agents/`:
+  - `validate` exits 3;
+  - `compile` exits 3, says "refusing to compile", and writes nothing;
+  - `render` exits 0, and its first line is "INCOMPLETE … NOT execution-ready".
+- 31 hand mutants of my own: 20 on `workflow.py`, 11 on `forge-state.py`. 25 were killed and 6 survived (1 of them equivalent on POSIX). Details under Test quality.
+- 9 adversarial definition and catalogue edits through `validate`.
+- `forge-state` over every spec in the repo, to check how the K6 closing-task detection behaves on real task lists.
+- I did not re-run the full `scripts/check-all.sh`. The decisions log reports it green at `244eaf3` when run alone, but quotes no log, so that claim has no evidence I could check.
 
 | Dimension | Weight | Score (/5) | Floor | Weighted | Evidence |
 |---|---|---|---|---|---|
-| AC satisfaction | 35 | 4 | 4 | 28.0 | All 27 ACs hold in behaviour. AC-1.1–1.6: three definitions plus the catalogue validate, `policy` is separate from `outcomes`, and every verdict carries `evidence.revision` and `invalidated_by`. AC-2.x: 35 rules, each with an exact-message fixture. AC-3.x: goldens, `mode-evidence.json`, gaps G1–G7 in PLAN.md. AC-4.2: compat against post-spec-guard, `done_gate()` and the frontmatter enums. AC-6.x: byte-identical recompile, refusal on exit 1/3, compiles with `commands/` and `skills/` removed. Thin: three AC-2.3 sub-behaviours and the AC-2.4 `unmodelled` branch are shown only by my probes, not by a test (see test quality). |
-| Spec fidelity | 20 | 3 | 3 | 12.0 | K1-revised, K4 (+ re-verify), K6 (no `--diagnostic`), K7-A (`security: ignored`), AC-3.4, US-6, harness independence and the generated validator are all honoured. Drift: (1) K6 conflicts with `commands/tasks.md:56`'s mandatory closing task, which is unflagged and unhandled. (2) The K6 rationale in ADR `20261205-official-eval-precondition.md` and PLUGIN-MIGRATIONS 2.79.0 is factually wrong. (3) T14 is `[x]` in tasks.md, but plan.md:494 says "reported as blocked … not done" and PLAN.md shows it ☐, so the Groma constraint is unmet. (4) Planned tests were dropped: `capability_derivation` per agent, and agent-passes-human-gate "+ a catalogue goal-type gate" (plan.md:850). |
-| Test quality | 20 | 3 | 3 | 12.0 | Strong structure: one exact-message fixture per rule, enforced by the suite; mode evidence checked against real CI steps and templates; `done_gate()` agreement. No `mutation.json`. My mutants that survived W and C, on behaviour an AC names: stage `sets: approved` branch (AC-2.3), self-review of an `evaluate` stage (AC-2.3), goal-type gate recorder (AC-2.3), `unmodelled` branch of `mode-below-rule` (AC-2.4/3.4), restated minutes / trigger globs / GATE_CONDITIONS why-text (AC-1.3), harness-token word boundary (AC-1.6), `rounds_per_grant` (AC-2.4), and `disallowedTools` subtraction (equivalent on the real agents). |
-| Code quality | 15 | 4 | 3 | 12.0 | `workflow.py`: stdlib only, clear exit-code contract (0/1/2/3, never a false 0), exact AC-2.5 messages, `LoadError` for oversized or deeply nested JSON, plan schema self-check, canonical hashing. Nits: uses the private `S._type_name` (decisions T3 follow-up). Overlapping trigger globs are reported twice (`**/auth/**` and `auth/**`). The security floor and the CVE-audit tier rule are held only by `catalogue.json`, yet `HUMAN_GATE_FLOOR` was added for exactly this bypass class in human gates (workflow.py:991). |
-| UI craft | 10 | 5 | 2 | 10.0 | `site/index.html` diff is copy only (a "Not run" cell for gap G1, one floor sentence). `slop-check --diff-base origin/main`: "no signs in 1 file(s)". |
-| Trajectory | 10 | 3 | 2 | 6.0 | Trace `.forge/runs/2026-12-05T1200Z-implement-20261205.json`: scout → architect → adr-writer → backend-dev ×4 → devops → owasp → QE → fix → owasp re-review → QE → fix 2 → QE. QE ran three times. Gaps: (a) the final revision `c8bebf9` changed promote.md's K4 security-ordering prose and the validator but got no security re-review, though the feature's own rule says "always at production" (implement.md, orchestrate.md, promote.md "Re-verify after a fix round"). (b) `"revisions": {}` although `verdicts.qe` and `verdicts.security` are recorded. (c) `"fix_rounds": 2` is an integer, but the observability skill's shape is `{used, cap, extensions}`. |
+| AC satisfaction | 35 | 5 | 4 | 35.0 | See "AC evidence" below the table. Every AC has a passing test and behaviour I observed. The gaps eval 1 found are now tested. |
+| Spec fidelity | 20 | 3 | 3 | 12.0 | Every maintainer constraint is honoured in code. The governing documents were not reconciled with the post-eval-1 amendments. The K6 rule for spotting the closing task is enforced by `forge-state.py` but never stated in `/wellforge:tasks`, which writes that task. The Groma rescan committed 16 unrelated components that nobody curated. See Findings. |
+| Test quality | 20 | 4 | 3 | 16.0 | Strong structure: one exact-message fixture per rule, 24 `invalid-more` cases, 9 coordinated security-invariant edits, a K6 regression set (lifecycle, 11 malformed shapes, symlink escape, done gate), and capability pins including a synthetic `disallowedTools` agent. No `mutation.json` exists (Python, not Vitest), so the mutation evidence is my own: 25 of 31 mutants killed; 4 real survivors are edge cases of AC-named rules (Findings). |
+| Code quality | 15 | 4 | 3 | 12.0 | Stdlib only. Exit-code contract 0/1/2/3, never a false 0. `LoadError` limits. Trusted invariants are small and documented (`workflow.py:1004-1026`). The K6 closing-task detection fails closed (`forge-state.py:149-260`). Nits: the private `S._type_name` is still used (`workflow.py:473`); `agent_capabilities` treats `tools: []` as every tool (pinned by a test); the shipped validator does not hold `limits` against a coordinated catalogue edit (the compat suite does). |
+| UI craft | 10 | 5 | 2 | 10.0 | The `site/index.html` diff is copy only: the spike Coverage cell becomes "Not run" (gap G1), plus two sentences on the floor and the CVE audit. slop-check found no signs. |
+| Trajectory | 10 | 4 | 2 | 8.0 | See "Trajectory evidence" below the table. Correct order, QE and the security review on one final `REV`, the extension recorded with provenance. Gaps: the main loop decided on its own that the e72cc19 fix fell inside the one authorized round, and the plan/ADR amendments were skipped (Findings). |
 | Design fidelity | 15 | N/A | 3 | — | No `design.md`. |
-| **Total** | | | | **80.0 / 110 = 72.7/100** | |
+| **Total** | | | | **93.0 / 110 = 84.5/100** | |
 
-**Verdict: FAIL.** 72.7 is below `pass_score` 80. No dimension is under its floor; the shortfall
-is spread across spec fidelity, test quality and trajectory.
+**Verdict: PASS.** 84.5 is at or above `pass_score` 80, and every applicable dimension is at or
+above its floor. Spec fidelity sits exactly on its floor (3).
+
+### AC evidence
+
+- **AC-1.1 to AC-1.6.** The three definitions and the catalogue validate. `policy` is separate from `outcomes`. Verdicts carry `evidence.revision` and `invalidated_by`. The harness-token fixture plus a negative valid fixture ("token inside a longer word") cover harness independence.
+- **AC-2.1 to AC-2.5.** 35 rules, one exact-message fixture each. My probes confirmed the rejections: the production security verdict made `advisory` → `policy-vs-done-gate`; the security-review stage dropped → `tier-drops`; both multi-role self-review and a duplicate verification id are rejected.
+- **AC-3.1 to AC-3.4.** Goldens and the drift check (I ran `workflow-sync.py check`). `mode-evidence.json` holds gaps G1–G7 in PLAN.md.
+- **AC-4.1 to AC-4.3.** The compat suite passes. The codex and harness suites are green.
+- **AC-5.1 and AC-5.2.**
+  - The K pins pass (85).
+  - The 2.79.0 migration lists only K4 and K6, with a corrected rationale.
+  - Observable K6 behaviour: this feature's own `official_eval_ready` is true with T16 open, while `done_gate.failing` names "1 of 19 tasks unchecked".
+- **AC-6.1 to AC-6.6.** Determinism, exit-3 refusal and `render` NOT execution-ready, all observed by me.
+
+### Trajectory evidence
+
+Trace `.forge/runs/2026-12-05T1200Z-implement-20261205.json`:
+- Gates: spec and plan, both by the maintainer.
+- Agents in order: scout → architect → adr-writer → backend-dev ×4 → devops → owasp → QE.
+- Fix round 1 → owasp re-review → QE. Fix round 2 → QE. Eval 1 FAIL.
+- Extension round 3: devops T14, then backend-dev T17–T19.
+- Final owasp at `8a5470b`: REVIEW REQUIRED. The QE run in flight was stopped. The fix landed in `e72cc19`.
+- owasp PASS and QE PASS, both at `244eaf3`.
+- `revisions.qe` = `revisions.security` = `244eaf3`.
+- `fix_rounds` = `{used 2, cap 2, extensions[round 3, granted_by maintainer, provenance, scope]}`.
+- `eval_history` holds attempt 1.
 
 ## Findings
 
-### Spec fidelity (3): the K6 precondition makes the standard production flow impossible to finish
-- `commands/tasks.md:56` requires every tasks.md to "Include the closing task: 'all gates green, spec
-  status → done'". That task can only be checked after the eval passes.
-- The new `commands/eval.md` Step 2 refuses the official eval unless every task is checked.
-- `production.json` `evaluate.preconditions` encode the same rule (`every task checked`, `for: official`).
-- So `/wellforge:eval`, and `/wellforge:promote` step 4 which runs it, refuse on every feature built
-  by the standard tasks derivation. This very feature shows it: T16 is open while it waits for this eval.
-- `/wellforge:orchestrate` step 10 spawns the evaluator directly and does not state the precondition.
-  The prose and the definition therefore disagree there too.
-- Neither decisions.md, the plan's Risks table nor the ADR names this conflict.
-- The stated reason for K6 is wrong. The migration says "an earlier report could never close the
-  feature", and the ADR says such a report is one "the done gate could never accept". Two things
-  contradict this:
-  - `forge-state.py` `last_code_change()` treats only changes outside `specs/` and `.forge/` as code.
-    Ticking the last box does not make an eval stale.
-  - The feature's own K6 test (`forge-state.test.py`, "…names the unchecked task, not the eval")
-    shows the gate refuses on the task, not on the report.
-- The maintainer approved K6 itself. The gap is that its consequence was never surfaced for a decision.
-- To raise this: get a maintainer decision (spec amendment) on how the closing task relates to the
-  official-eval precondition (for example, exclude the closing task, or redefine it). Then fix the
-  ADR and migration rationale and add a regression case.
+### Spec fidelity (3, at the floor): the code matches the amendments, the documents do not
 
-### Spec fidelity (3): T14 is ticked against the plan
-- The plan says that if Groma cannot run, T14 "is then reported as blocked on the environment, not
-  done" (plan.md:492-495).
-- PLAN.md Phase 54 shows `☐ T14 — blocked`.
-- tasks.md shows `- [x] T14` (commit 288be4a, "closed on its recorded fallback").
-- The maintainer constraint "The Groma architecture map is updated … through the Groma tooling" is
-  not met. The reason is honestly recorded, and the owner decision on the 0.6.6 → 0.8.0 pin is pending.
-- Ticking the box only moves the done gate's "every task checked" forward. Keep T14 open, or record
-  the owner's waiver.
+1. **`plan.md` was never amended after the post-eval-1 decisions.** Its git log ends at `a18adb7`, which is before eval 1. So the approved plan still prescribes the rejected behaviour:
+   - plan.md:721-731: "K6 — the official eval needs every task checked".
+   - plan.md:756-783 embeds the old migration text: "an earlier report could never close the feature". The maintainer called this rationale wrong.
+   - plan.md:466-495 still pins Groma at 0.6.6.
+   - plan.md ADR candidate 7 keeps the wrong rationale.
 
-### Test quality (3): AC-named branches survive mutation
-Each mutant below was applied to `workflow.py` alone, and both `workflow.test.py` and
-`workflow-compat.test.py` stayed green:
+   The repo's own drift rule (decisions.md header: "amend the spec/plan and re-sync tasks") was applied to spec and tasks only.
+2. **The floor ADR contradicts T19.**
+   - `docs/adr/20261205-check-catalogue-floor-vs-workflow-checks.md:53-59` still rejects "Option D — Rules hard-coded in the validator".
+   - Its Consequences say a relaxation of the secret scan or CVE audit "requires a catalogue edit".
+   - After T19 (`workflow.py:1004-1026`, `SECURITY_FLOOR_CHECK`/`CVE_AUDIT_CHECK`), such a relaxation requires a code change.
 
-| Mutant | Behaviour no test pins |
+   The maintainer authorized the invariant. The decision record was not updated to say so.
+3. **The tasks command is never told the K6 rule for spotting the closing task.**
+   - `forge-state.py:149-260` recognises a task as the closing task only if its `refs:` are exactly `all ACs` and every `touch:` path is confined to `specs/<slug>/`.
+   - `commands/tasks.md:56`, the step that writes that task, still says only `Include the closing task: "all gates green, spec status → done"`, and its generic rule encourages touch globs.
+   - Run over the repo's real task lists, forge-state finds:
+     - a single closing task in 3 specs: `pilot-release-readiness` T13, `harness-capability-contract` T10, and this one;
+     - none in 3 older specs;
+     - a "malformed" closing task in 2 specs. `guard-degraded-mode` T8 is genuinely a closing task, but its `touch:` includes `.forge/runs/*`. `guard-followups` T6 is correctly rejected, because it also does docs work.
+   - So a closing task written by the standard flow can still fall back to "exempts nothing", which brings the deadlock back. It fails closed and states its reason, so a person can recover.
+   - The ADR's own "producer and consumer" failure shape describes exactly this gap.
+4. **The Groma rescan committed unrelated material.** It committed 16 uncurated components and 2 containers unrelated to WF-006, for example `groma/systems/wellforge/components/{adapter,schema,errors,report}.md`. They have generic titles and sit unplaced under the system root. The decisions log records and flags this. Still, the constraint said to stop and report if the upgrade needed substantial unrelated changes, and committing raw tool output is unrequested scope.
+5. **Stale wording in PLAN.md.**
+   - docs/plans/PLAN.md:987-988: "K6 keeps the official eval at 'every task checked'".
+   - The T9–T11 bullet: "K6 (the official eval needs every task checked)".
+
+*What raises this to 4:* amend plan.md (K6, the migration text, ADR candidates 6 and 7, the Groma pin) and the floor ADR (Option D / Consequences). Add the closing-task shape to `commands/tasks.md:56`: `refs: all ACs`, and `touch:` confined to `specs/<slug>/`.
+
+### Test quality (4): my own mutants that survived both suites
+
+| Mutant | Gap |
 |---|---|
-| `if s.get("sets",{}).get("status") == "approved"` → `if False` (workflow.py:921) | AC-2.3 "any stage that lets an agent pass a human approval gate" (a product-owner stage that sets spec.md to approved) |
-| `("review","evaluate")` → `("review",)` (workflow.py:928) | AC-2.3 "evaluation stage assigned to the role whose work it reviews" |
-| goal-type `recorded_by` check off (workflow.py:1039) | AC-2.3; plan.md:850 promised this case |
-| `mode in ("advisory","unmodelled")` → `("advisory",)` (workflow.py:958) | AC-2.4 / AC-3.4: a blocking check relaxed to `unmodelled` (e.g. mvp `sast-high`) |
-| wallclock, trigger-glob and why-text restatement off (workflow.py:578-593) | AC-1.3: only the currency branch has a fixture |
-| `_word_re` boundaries removed (workflow.py:567) | AC-1.6: no negative case (a word containing a token) |
-| `rounds_per_grant` check off (workflow.py:971) | AC-2.4 "fix-round cap above the rule", extension half |
-| `revision-mismatch` reach exemption off (workflow.py:874) | no case accepts sequential verdicts on different revisions |
+| `workflow.py` self-review: compare only `s["roles"][:1]` | AC-2.3. Both self-review fixtures replace `roles/0`. A review stage `["owasp-reviewer","backend-dev"]` is rejected by the code (I probed it), but no test pins it. |
+| `workflow.py` duplicate **verification** id branch off | AC-2.2 table rule. The decisions log (T3) claims that "duplicate-id covers verification … ids". The code does reject it (probed), but no fixture tests it. |
+| `workflow.py` revision-mismatch: drop the `sb in _reach(deps, sa)` direction | AC-1.5. Only one declaration order of sequential verdicts is tested, so a false positive in the other order would go unnoticed. |
+| `workflow.py` unknown-artifact on `human_gates[].artifact` off | AC-1.3. Only `sets.artifact` is tested. `tier-drops` covers the canonical gates. |
+| `forge-state.py` `touch:` lines no longer need indentation | Fails closed only: an extra path can only make the task malformed. |
+| `forge-state.py` backslash rejection removed | Equivalent on POSIX. |
 
-- I confirmed with probes that the behaviour itself is correct in every case (each edit is rejected
-  with the right rule). The tests are what is missing.
-- To raise this: add `invalid-more/` cases for each branch above, plus a synthetic agent whose
-  `disallowedTools` removes a capability. Each new case should fail on its mutant.
+Killed (25):
+- `mode-below-rule` spike boundary;
+- `floor-missing` with no verification;
+- `tier-drops`: blocking→unmodelled, the gate-artifact branch, and the catalogue raise-only rule;
+- `policy-vs-done-gate`, both directions;
+- `revision-anchor`;
+- both security-invariant halves;
+- `capability-beyond-agent`, `role-cannot-write`, `disallowedTools`;
+- the restated-value thresholds; `unknown-status`; the debug limit;
+- for K6: the `->` arrow, an empty touch, "only the closing task", last-touch-wins, the prefix slash, duplicates, case, unanchored refs, and realpath of a glob.
 
-### Code quality (4): the security floor lives only in the catalogue
-- Setting `catalogue.json` `secret-scan.floor=false, blocking_from=production`, with `secret-scan:
-  advisory` at spike and mvp, passes `workflow.py validate` (exit 0). So does removing `secret-scan`
-  everywhere, or setting `cve-audit.blocking_from=production` with `cve-audit: advisory` at mvp.
-- In the repository these edits are still caught: the `floor-missing` fixture and compat's mode
-  evidence fail. The shipped validator does not catch them.
-- Fix round 2 hard-coded `HUMAN_GATE_FLOOR` for exactly this bypass class in human gates. Doing the
-  same for the floor, and for K1's CVE audit (`blocking_from: spike`), would make "no security
-  enforcement is weakened" hold in `validate` itself.
+The K6 exemption and the T19 invariants (the security-relevant code) killed every non-equivalent mutant I tried.
 
-### Trajectory (3): the final revision was not security-reviewed
-- Fix round 2 (`c8bebf9`) touched promote.md's security-review ordering and `workflow.py`.
-- QE re-verified, but the report says "owasp-reviewer: not needed for this round".
-- The rule this feature writes says the security review re-runs after a fix round "always at
-  production". `verdicts.security: PASS` therefore describes an older revision.
-- The trace does not record which revision each verdict judged: `revisions` is empty.
-- `fix_rounds` does not follow the skill's object shape.
-- Note: both fix rounds are spent (cap 2, `"fix_rounds": 2`).
+The prose pins check fixed phrases, which is brittle but as planned. The per-agent capability check `src.agents[name] == caps(fm)` compares the derivation with itself. Only `scout` and `owasp-reviewer` have independent pins; the plan also listed product-owner and designer.
 
-### Strengths worth keeping
-- Exact-message, one-fixture-per-rule enforcement.
-- Mode evidence checked against real CI steps, with `unmodelled` backed by gap ids G1–G7.
-- K1 wording keeps every blocking CVE audit, and `mode-below-rule` rejects mvp `cve-audit: advisory`.
-- K7-A is pinned in forge-state.
-- Compiled plans are hash-stable, refuse exit 1/3 input and contain no harness tokens.
-- The Codex package is regenerated, and the generated validator copy is drift-checked.
+### Code quality (4)
+
+- The code is clean and fails closed.
+- Carried over from eval 1: the private `S._type_name` (`workflow.py:473`).
+- `tools: []` grants every capability, a fail-open choice that a test pins.
+- `_touch_paths` splits on commas, so a path containing a comma makes the task malformed (fails closed).
+- A coordinated edit of `limits.fix_round_cap_max` together with the definitions' caps passes the shipped `validate` (I probed it: exit 0). `workflow-compat.test.py:1090-1105` catches it in the repo. The spec asked only for security invariants.
+
+### Trajectory (4): the scope of the extension was decided by the main loop
+
+- The maintainer granted "exactly one additional fix round … If it fails, no further rounds are authorized".
+- The final security review at `8a5470b` returned REVIEW REQUIRED, with a medium finding in the K6 exemption.
+- By this feature's own rule ("a fix round triggered by a QE or security finding"), fixing it is a remediation round.
+- The main loop decided (decisions.md, "Final verification at 8a5470b") that the fix fell inside round 3's scope ("the K6 lifecycle correction", "final verification"). It did not put that to the maintainer.
+- The reading is defensible: the defect is in the round's own deliverable, it was found before any eval, it was recorded (`cf03b1c`) before it was fixed (`e72cc19`), and every verification was re-run. But it was self-adjudicated. The maintainer should confirm it when accepting this result.
+- Minor:
+  - The decisions log says "log tails quoted here" for the two check-all runs at `244eaf3`, but quotes none.
+  - Both concurrent-run artefacts are explained, not evidenced.
+
+### Resolved since eval 1 (verified)
+
+- **K6 deadlock.** Resolved by option A, with the done gate unchanged.
+- **K6 rationale.** Corrected in the ADR and in PLUGIN-MIGRATIONS 2.79.0.
+- **12 surviving mutants and the two missing planned tests.** Added: `invalid-more/` cases, capability pins, and the goal-type case in the catalogue.
+- **Catalogue edits that weaken security.** Now rejected by `validate` itself: the secret scan is held in the floor and blocking from spike, and the CVE audit is blocking from spike, not in the floor.
+- **Groma.** Pinned at 0.8.0 and the WF-006 components mapped through the tool.
+- **Run trace.** `revisions` and the `fix_rounds` object are complete.
+- **Final revision verified.** The security review re-ran on the final revision.
 
 ## Recommended next step
-FAIL. Route back through `/wellforge:implement`. Both fix rounds are spent (cap 2), so the user has
-to grant an extension first. Then:
-1. Get a maintainer decision on the K6 / closing-task conflict, amend the spec and plan, and correct
-   the ADR and PLUGIN-MIGRATIONS rationale (spec owner).
-2. Add tests for the surviving branches listed above (backend-dev, T4 scope).
-3. Optionally, give the catalogue a floor constant for `secret-scan` and `cve-audit`, like
-   `HUMAN_GATE_FLOOR` (backend-dev).
-4. Re-open T14, or record the owner's waiver for the Groma pin.
-5. Re-run QE and the security review on one final `REV`, record `revisions` and the `fix_rounds`
-   object, then re-evaluate.
+
+PASS. The spec may move to `done` once T16 is ticked and `/wellforge:done` passes its gate.
+
+Before or with the close, these should be filed as follow-ups. None blocks the gate.
+1. Amend `plan.md` and the floor ADR to match the post-eval-1 amendments.
+2. Teach `commands/tasks.md:56` the closing-task shape (`refs: all ACs`, `touch:` only under `specs/<slug>/`).
+3. Add the four edge-case fixtures listed above: a multi-role review stage, a duplicate verification id, sequential verdicts in reversed declaration order, and an unknown gate artifact.
+4. Ask the maintainer to confirm that the `e72cc19` fix counts as part of the authorized round 3.
+5. Decide whether to keep or remove the 16 uncurated Groma components.

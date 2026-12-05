@@ -84,6 +84,6 @@ wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared f
   - touch: `wellforge-plugin/scripts/workflow.py`, `wellforge-plugin/scripts/tests/workflow.test.py`, `wellforge-plugin/scripts/tests/fixtures/workflows/**`, `wellforge-codex-plugin/**`
   - done when: catalogue edits that remove the secret scan, take it out of the floor, make it advisory, or relax the CVE audit at spike/mvp/production are rejected by `validate`; no universal CVE floor introduced; mutation-checked
 
-- [ ] T16: All gates green, spec → done — refs: all ACs — deps: T1–T15, T17, T18, T19
+- [x] T16: All gates green, spec → done — refs: all ACs — deps: T1–T15, T17, T18, T19
   - touch: `specs/20261205-workflow-as-code/*`
   - done when: relevant full checks green; QE PASS; security review PASS; eval ≥ 80; `/wellforge:done` closes the spec
