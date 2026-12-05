@@ -1,0 +1,77 @@
+---
+spec: 20261205
+generated: 2026-12-05
+synced: 2026-12-05
+---
+
+# Tasks: Workflow as Code (WF-006)
+
+Derived from plan.md "Order of work" (T1–T15) plus the close-out task. One change from the
+plan's order: each task that adds a test suite also wires it (a `run:` line in ci.yml
+`hook-fixtures` and the `check-all.sh` guard), because `check-docs.py` fails while a suite is not
+run by CI and every task must end green on `mise run check -- --quick`; T13 keeps the remaining
+wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared files).
+
+- [ ] T1: Generated validator copy — `scripts/workflow-sync.py` (validator target) writes `wellforge-plugin/scripts/schema_subset.py` from the WF-005 canonical source with a provenance header and sha256; `check` mode — refs: AC-1.6 — deps: none
+  - touch: `scripts/workflow-sync.py`, `wellforge-plugin/scripts/schema_subset.py`
+  - done when: `workflow-sync.py sync` is deterministic (second run no diff); `check` exits 1 on an edited copy and 0 on the synced one; the WF-005 `schema.py` is unchanged
+
+- [ ] T2: Definition schema, catalogue and the three tier definitions — refs: AC-1.1, AC-1.2, AC-1.3, AC-1.4, AC-1.5, AC-1.6, AC-3.4 — deps: T1
+  - touch: `wellforge-plugin/config/workflows/workflow-0.1.schema.json`, `wellforge-plugin/config/workflows/catalogue.json`, `wellforge-plugin/config/workflows/spike.json`, `wellforge-plugin/config/workflows/mvp.json`, `wellforge-plugin/config/workflows/production.json`
+  - done when: all three definitions validate against the schema with `schema_subset.py`; the catalogue encodes the floor (secret scan) and the workflow CVE check (blocking from spike), outcome vs policy (`blocking|advisory|ignored|unmodelled`), evidence `revision` + `invalidated_by`, and no harness/provider names
+
+- [ ] T3: `workflow.py validate` and `rules` — loaders of the canonical sources, the 35 data-only rules, exit codes 0/1/2/3 — refs: AC-2.1, AC-2.2, AC-2.3, AC-2.4, AC-2.5, AC-1.3, AC-6.5 — deps: T2
+  - touch: `wellforge-plugin/scripts/workflow.py`
+  - done when: the three definitions exit 0; an incomplete environment exits 3 and never prints success; no rule reads a Markdown body
+
+- [ ] T4: Valid/invalid fixtures (one per rule) and the plan-rule half of `workflow.test.py`, wired in CI — refs: AC-3.2, AC-2.1–AC-2.5 — deps: T3
+  - touch: `wellforge-plugin/scripts/tests/workflow.test.py`, `wellforge-plugin/scripts/tests/fixtures/workflows/**`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
+  - done when: every rule has exactly one invalid fixture rejected with its message (the suite checks the fixture set against `rules`); valid fixtures pass; wired; `check-docs.py` green
+
+- [ ] T5: `compile` — plan schema `workflow-plan/0.1`, compiled plans per tier with `plan_sha256`, refusal on exit 1/3 — refs: AC-6.1, AC-6.2, AC-6.3, AC-6.4, AC-6.5, AC-6.6 — deps: T4
+  - touch: `wellforge-plugin/scripts/workflow.py`, `wellforge-plugin/config/workflows/plan-0.1.schema.json`, `wellforge-plugin/config/workflows/compiled/*`, `wellforge-plugin/scripts/tests/workflow.test.py`
+  - done when: byte-identical recompilation; hash unchanged by a comment/whitespace edit of a source and changed by a meaningful one; invalid or exit-3 input refused with nothing written; compiles with `commands/` and `skills/` removed; nothing executes the plans
+
+- [ ] T6: Mode evidence — `mode-evidence.json`, gap ids G1–G7, build@production classified by evidence; compat test (AC-3.4 half) wired; PLAN.md Phase 54 stub with the WF-010 gaps — refs: AC-3.4 — deps: T5
+  - touch: `scripts/tests/fixtures/workflows/mode-evidence.json`, `scripts/tests/workflow-compat.test.py`, `docs/plans/PLAN.md`, `wellforge-plugin/config/workflows/*.json`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
+  - done when: every (check, tier) mode is backed by evidence or a gap id; absence from a blocking list is never encoded as advisory; the gap ids appear in PLAN.md's WF-010 item (tested)
+
+- [ ] T7: `render` (first line "NOT execution-ready" when incompletely validated), Markdown goldens, the three generated prose blocks (rigor-tiers tier table, quality-gates table, done.md gate table from `--explain-gate`), sync targets — refs: AC-3.1, AC-3.3, AC-6.4 — deps: T6
+  - touch: `wellforge-plugin/scripts/workflow.py`, `wellforge-plugin/scripts/tests/fixtures/workflows/golden/*`, `scripts/workflow-sync.py`, `wellforge-plugin/skills/rigor-tiers/SKILL.md`, `wellforge-plugin/skills/quality-gates/SKILL.md`, `wellforge-plugin/commands/done.md`
+  - done when: `workflow-sync.py check` passes and fails on an edited block or golden; render is deterministic
+
+- [ ] T8: Compatibility test complete — post-spec-guard per tier, `done_gate()` per tier and policy, frontmatter enums, `canonical.agents()/commands()`, human-gate counts, shipping lists — refs: AC-4.1, AC-4.2, AC-6.5, AC-6.6 — deps: T7
+  - touch: `scripts/tests/workflow-compat.test.py`
+  - done when: the compat suite passes and each assertion fails on a mutated copy of its source
+
+- [ ] T9: Wording — K1 (floor vs workflow CVE check, no enforcement removed), K2, K3, K5, K7, K8, K9 — and the prose pins, wired — refs: AC-5.1 — deps: T8
+  - touch: K1/K2/K3/K5/K7/K8/K9 sites listed in plan.md, `scripts/tests/workflow-prose.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
+  - done when: every pin passes and fails on its mutated copy; no blocking check became advisory
+
+- [ ] T10: K4 behaviour — security review in parallel with QE on one immutable revision, before the eval; observability `revisions`; migration entry; pins — refs: AC-1.5, AC-5.1, AC-5.2 — deps: T9
+  - touch: K4 sites listed in plan.md, `wellforge-plugin/skills/observability/SKILL.md`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `scripts/tests/workflow-prose.test.py`
+  - done when: focused K4 regression tests pass; the migration entry states the change and how to keep the old behaviour
+
+- [ ] T11: K6 behaviour — the official eval requires every task checked (eval.md only); forge-state case; migration entry; pins — refs: AC-5.1, AC-5.2 — deps: T10
+  - touch: `wellforge-plugin/commands/eval.md`, `wellforge-plugin/scripts/tests/forge-state.test.py`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `scripts/tests/workflow-prose.test.py`
+  - done when: focused K6 regression tests pass; K7 test shows mvp still ignores the security verdict; no `--diagnostic` exists
+
+- [ ] T12: Ship to adapters — `deterministic.py` ships `workflow.py`, `schema_subset.py`, `config/workflows/**`; regenerate the Codex package with the generator — refs: AC-4.3 — deps: T11
+  - touch: `adapters/deterministic.py`, `wellforge-codex-plugin/**`, `.agents/plugins/marketplace.json`
+  - done when: the three adapter smoke tests and `codex-plugin.test.py` are green; the shipped `validate` exits 3 (never success) and the compiled plans ship
+
+- [ ] T13: Remaining wiring — `workflow-sync.py check` in ci.yml and check-all.sh — refs: AC-3.1, AC-3.3 — deps: T12
+  - touch: `.github/workflows/ci.yml`, `scripts/check-all.sh`
+  - done when: `check-docs.py` and `mise run check -- --quick` green, with the sync check running
+
+- [ ] T14: Groma map for WF-006's components through the Groma tooling (`mise run groma`), or the recorded fallback if the tool cannot run here — refs: spec "Validator distribution and Groma" — deps: T13
+  - touch: `groma/**` (via the tool only), `docs/plans/PLAN.md`
+  - done when: the new components and relations are mapped and `view --plain` shows them, or the exact tool error and the intended changes are recorded in PLAN.md and the task is reported as blocked by the environment
+
+- [ ] T15: Docs house rule and backlog — README, site, FEATURES, plugin README, AGENTS.md, PLAN.md Phase 54 (WF-009/010/011, gaps, "7 agents", agent-scout, Groma outcome); final sync, Codex regeneration, quick check — refs: all (documentation) — deps: T14
+  - touch: `README.md`, `site/index.html`, `docs/FEATURES.md`, `wellforge-plugin/README.md`, `AGENTS.md`, `docs/plans/PLAN.md`, `wellforge-codex-plugin/**`
+  - done when: `check-docs.py`, `workflow-sync.py check` and `mise run check -- --quick` green
+
+- [ ] T16: All gates green, spec → done — refs: all ACs — deps: T1–T15
+  - touch: `specs/20261205-workflow-as-code/*`
+  - done when: relevant full checks green; QE PASS; security review PASS; eval ≥ 80; `/wellforge:done` closes the spec
