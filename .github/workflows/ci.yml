@@ -1397,6 +1397,11 @@ jobs:
       # message, and every valid fixture must pass; the compiled plans' determinism, hash and
       # refusal on invalid or incompletely validated input.
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/workflow.test.py
+      # WF-006: the shipped definitions pass every plan rule (exit 0 only when fully validated).
+      - run: uv run --with pyyaml python wellforge-plugin/scripts/workflow.py validate
+      # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
+      # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
+      - run: uv run --with pyyaml python scripts/workflow-sync.py check
       # WF-006: the definitions against what actually behaves. Every encoded check mode (blocking,
       # advisory, unmodelled) is backed by evidence from CI step structure, the template CI or an
       # exact quote, or by a gap id recorded in PLAN.md's WF-010 item; absence from a blocking list

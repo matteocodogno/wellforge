@@ -247,6 +247,18 @@ if [ -f scripts/harness-contract.py ]; then
   run "harness capability matrix" python3 scripts/harness-contract.py matrix --check
 fi
 
+# The tier pipelines as data (WF-006): the definitions pass every plan rule, and every derived
+# artifact (validator copy, compiled plans, goldens, prose blocks) equals its regeneration. CI runs
+# both in the hook-fixtures job. Repair a drift with `python3 scripts/workflow-sync.py sync`.
+if [ -f wellforge-plugin/scripts/workflow.py ] && [ -f scripts/workflow-sync.py ]; then
+  if python3 -c "import yaml" >/dev/null 2>&1 || have uv; then
+    run "workflow definitions" pyrun wellforge-plugin/scripts/workflow.py validate
+    run "workflow derived artifacts" pyrun scripts/workflow-sync.py check
+  else
+    skip "workflow validate + sync check (2)" "no python3+pyyaml and no uv"
+  fi
+fi
+
 # ── 3c. the eval-rubric mirror ──────────────────────────────────────────────────────
 # Two byte-identical copies by design (a scaffold has no gates/ on disk, so the plugin
 # ships a mirror). CI has a job for it; it costs one `cmp` here, and drift means two
