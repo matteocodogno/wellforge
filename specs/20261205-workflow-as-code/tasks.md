@@ -56,11 +56,11 @@ wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared f
   - touch: `wellforge-plugin/commands/eval.md`, `wellforge-plugin/scripts/tests/forge-state.test.py`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `scripts/tests/workflow-prose.test.py`, `scripts/tests/fixtures/workflows/mode-evidence.json`, `wellforge-codex-plugin/**`
   - done when: focused K6 regression tests pass; K7 test shows mvp still ignores the security verdict; no `--diagnostic` exists
 
-- [ ] T12: Ship to adapters — `deterministic.py` ships `workflow.py`, `schema_subset.py`, `config/workflows/**`; regenerate the Codex package with the generator — refs: AC-4.3 — deps: T11
+- [x] T12: Ship to adapters — `deterministic.py` ships `workflow.py`, `schema_subset.py`, `config/workflows/**`; regenerate the Codex package with the generator — refs: AC-4.3 — deps: T11
   - touch: `adapters/deterministic.py`, `wellforge-codex-plugin/**`, `.agents/plugins/marketplace.json`
   - done when: the three adapter smoke tests and `codex-plugin.test.py` are green; the shipped `validate` exits 3 (never success) and the compiled plans ship
 
-- [ ] T13: Remaining wiring — `workflow-sync.py check` in ci.yml and check-all.sh — refs: AC-3.1, AC-3.3 — deps: T12
+- [x] T13: Remaining wiring — `workflow-sync.py check` in ci.yml and check-all.sh — refs: AC-3.1, AC-3.3 — deps: T12
   - touch: `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `check-docs.py` and `mise run check -- --quick` green, with the sync check running
 
@@ -68,7 +68,7 @@ wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared f
   - touch: `groma/**` (via the tool only), `docs/plans/PLAN.md`
   - done when: the new components and relations are mapped and `view --plain` shows them, or the exact tool error and the intended changes are recorded in PLAN.md and the task is reported as blocked by the environment
 
-- [ ] T15: Docs house rule and backlog — README, site, FEATURES, plugin README, AGENTS.md, PLAN.md Phase 54 (WF-009/010/011, gaps, "7 agents", agent-scout, Groma outcome); final sync, Codex regeneration, quick check — refs: all (documentation) — deps: T14
+- [x] T15: Docs house rule and backlog — README, site, FEATURES, plugin README, AGENTS.md, PLAN.md Phase 54 (WF-009/010/011, gaps, "7 agents", agent-scout, Groma outcome); final sync, Codex regeneration, quick check — refs: all (documentation) — deps: T14
   - touch: `README.md`, `site/index.html`, `docs/FEATURES.md`, `wellforge-plugin/README.md`, `AGENTS.md`, `docs/plans/PLAN.md`, `wellforge-codex-plugin/**`
   - done when: `check-docs.py`, `workflow-sync.py check` and `mise run check -- --quick` green
 
