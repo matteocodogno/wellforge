@@ -34,14 +34,25 @@ SCRIPTS = ("forge-state.py", "run-report.py", "security-triggers.py",
            "otel-sink.py",
            "slop-check.py",  # the designer's audit and frontend-dev's re-check (ui-slop gate)
            "mutation-report.py",  # surviving mutants → QE and the evaluator (mutation gate)
-           "run-mutation.sh")     # QE runs Stryker in-session with it
+           "run-mutation.sh",     # QE runs Stryker in-session with it
+           # WF-006: the workflow validator/compiler. It loads schema_subset.py and forge-state.py
+           # from its own directory. `validate` exits 3 (incomplete) in an adapter layout because
+           # agents/ is not shipped, so it never reports success there.
+           "workflow.py", "schema_subset.py")
 
 # Plugin-root files the prompts cite as $WF/<name>.
 ROOT_FILES = ("PLUGIN-MIGRATIONS.md",)
 
 # Configs the prompts and skills cite by path.
 CONFIGS = ("security-triggers.yml", "rigor-budgets.yml", "model-pricing.yml",
-           "spec-frontmatter.schema.json", "slop-signs.yml")
+           "spec-frontmatter.schema.json", "slop-signs.yml",
+           # WF-006: the tier pipelines as data and their compiled, hashed execution plans.
+           # Subdirectory entries are allowed: ship() creates the parent directory.
+           "workflows/workflow-0.1.schema.json", "workflows/plan-0.1.schema.json",
+           "workflows/catalogue.json", "workflows/spike.json", "workflows/mvp.json",
+           "workflows/production.json",
+           "workflows/compiled/spike.plan.json", "workflows/compiled/mvp.plan.json",
+           "workflows/compiled/production.plan.json")
 
 # The Claude-only preamble, as commands/*.md carry it. Matched loosely (the comment wording
 # changes more often than the code) but anchored on both assignments, so a partial match
@@ -136,6 +147,7 @@ def ship(plugin, out, root_rel, extra_scripts=()):
             if not os.path.exists(src):
                 continue
             dst = os.path.join(dst_dir, name)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copyfile(src, dst)
             if name.endswith((".py", ".sh")):
                 os.chmod(dst, 0o755)
@@ -170,6 +182,10 @@ this directory.
 
 `forge-state.py` loads `run-report.py` from this same directory at runtime — they are one
 unit, so do not prune either.
+
+`workflow.py` loads `schema_subset.py` and `forge-state.py` from here. Its `validate` exits 3
+(incomplete) here, because `agents/` is not shipped, so it never compiles; the compiled plans under
+`config/workflows/compiled/` are the execution-ready artifacts.
 
 Requires `python3` with `pyyaml`, or `uv` (the prompts fall back to
 `uv run --with pyyaml python`). `/wf-doctor` checks this.

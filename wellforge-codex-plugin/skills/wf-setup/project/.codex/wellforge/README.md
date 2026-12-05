@@ -16,16 +16,31 @@ this directory.
 | `wellforge/scripts/slop-check.py` | generated prompts and skills |
 | `wellforge/scripts/mutation-report.py` | generated prompts and skills |
 | `wellforge/scripts/run-mutation.sh` | generated prompts and skills |
+| `wellforge/scripts/workflow.py` | generated prompts and skills |
+| `wellforge/scripts/schema_subset.py` | generated prompts and skills |
 | `wellforge/scripts/guard-preflight.sh` | generated prompts and skills |
 | `wellforge/config/security-triggers.yml` | generated prompts and skills |
 | `wellforge/config/rigor-budgets.yml` | generated prompts and skills |
 | `wellforge/config/model-pricing.yml` | generated prompts and skills |
 | `wellforge/config/spec-frontmatter.schema.json` | generated prompts and skills |
 | `wellforge/config/slop-signs.yml` | generated prompts and skills |
+| `wellforge/config/workflows/workflow-0.1.schema.json` | generated prompts and skills |
+| `wellforge/config/workflows/plan-0.1.schema.json` | generated prompts and skills |
+| `wellforge/config/workflows/catalogue.json` | generated prompts and skills |
+| `wellforge/config/workflows/spike.json` | generated prompts and skills |
+| `wellforge/config/workflows/mvp.json` | generated prompts and skills |
+| `wellforge/config/workflows/production.json` | generated prompts and skills |
+| `wellforge/config/workflows/compiled/spike.plan.json` | generated prompts and skills |
+| `wellforge/config/workflows/compiled/mvp.plan.json` | generated prompts and skills |
+| `wellforge/config/workflows/compiled/production.plan.json` | generated prompts and skills |
 | `wellforge/PLUGIN-MIGRATIONS.md` | generated prompts and skills |
 
 `forge-state.py` loads `run-report.py` from this same directory at runtime — they are one
 unit, so do not prune either.
+
+`workflow.py` loads `schema_subset.py` and `forge-state.py` from here. Its `validate` exits 3
+(incomplete) here, because `agents/` is not shipped, so it never compiles; the compiled plans under
+`config/workflows/compiled/` are the execution-ready artifacts.
 
 Requires `python3` with `pyyaml`, or `uv` (the prompts fall back to
 `uv run --with pyyaml python`). `/wf-doctor` checks this.

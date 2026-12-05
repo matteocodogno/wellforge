@@ -1,0 +1,401 @@
+{
+  "workflow": "workflow/0.1",
+  "tier": "mvp",
+  "summary": "One human gate (the spec), mid-tier agents only: a product owner writes the spec, the main loop derives tasks with architecture notes, dev agents implement, QE verifies in light mode and a security review runs on a trigger match.",
+  "entry_commands": [
+    "orchestrate",
+    "implement"
+  ],
+  "budget": "tiers.mvp",
+  "excluded_model_tiers": [
+    "frontier"
+  ],
+  "stages": [
+    {
+      "id": "specify",
+      "kind": "author",
+      "roles": [
+        "product-owner"
+      ],
+      "command": "spec",
+      "needs": [],
+      "when": "always",
+      "reads": [],
+      "writes": [
+        "spec.md"
+      ],
+      "capabilities": [
+        "read",
+        "search",
+        "write"
+      ],
+      "sets": {
+        "artifact": "spec.md",
+        "status": "draft"
+      }
+    },
+    {
+      "id": "tasks",
+      "kind": "author",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "tasks",
+      "needs": [
+        "spec-approval"
+      ],
+      "when": "always",
+      "reads": [
+        "spec.md"
+      ],
+      "writes": [
+        "tasks.md"
+      ],
+      "capabilities": [
+        "read",
+        "search",
+        "write"
+      ],
+      "sets": {
+        "artifact": "spec.md",
+        "status": "in-progress"
+      },
+      "note": "tasks.md carries an Architecture notes section in place of a plan."
+    },
+    {
+      "id": "implement",
+      "kind": "author",
+      "roles": [
+        "frontend-dev",
+        "backend-dev",
+        "devops"
+      ],
+      "command": "implement",
+      "needs": [
+        "tasks"
+      ],
+      "when": "always",
+      "reads": [
+        "spec.md",
+        "tasks.md"
+      ],
+      "writes": [
+        "code",
+        "tests",
+        "tasks.md"
+      ],
+      "capabilities": [
+        "read",
+        "search",
+        "write",
+        "execute"
+      ]
+    },
+    {
+      "id": "security-review",
+      "kind": "review",
+      "roles": [
+        "owasp-reviewer"
+      ],
+      "command": "implement",
+      "needs": [
+        "implement"
+      ],
+      "when": "trigger-match",
+      "reads": [
+        "code"
+      ],
+      "writes": [],
+      "capabilities": [
+        "read",
+        "search",
+        "execute"
+      ],
+      "reviews": [
+        "implement"
+      ],
+      "dispatch_by": "config/security-triggers.yml",
+      "note": "Runs in parallel with verify, on the revision implement produced (K4)."
+    },
+    {
+      "id": "verify",
+      "kind": "check",
+      "roles": [
+        "quality-engineer"
+      ],
+      "command": "implement",
+      "needs": [
+        "implement"
+      ],
+      "when": "always",
+      "reads": [
+        "spec.md",
+        "tasks.md",
+        "code",
+        "tests"
+      ],
+      "writes": [
+        "tests"
+      ],
+      "capabilities": [
+        "read",
+        "search",
+        "write",
+        "execute"
+      ],
+      "note": "Runs in parallel with security-review, on the same revision (K4)."
+    },
+    {
+      "id": "record",
+      "kind": "author",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "implement",
+      "needs": [
+        "verify",
+        "security-review"
+      ],
+      "when": "always",
+      "reads": [],
+      "writes": [
+        "run-trace"
+      ],
+      "capabilities": [
+        "write"
+      ]
+    },
+    {
+      "id": "close",
+      "kind": "close",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "done",
+      "needs": [
+        "record"
+      ],
+      "when": "always",
+      "reads": [
+        "spec.md",
+        "tasks.md"
+      ],
+      "writes": [
+        "spec.md"
+      ],
+      "capabilities": [
+        "read",
+        "write"
+      ],
+      "sets": {
+        "artifact": "spec.md",
+        "status": "done"
+      }
+    }
+  ],
+  "human_gates": [
+    {
+      "id": "spec-approval",
+      "after": "specify",
+      "artifact": "spec.md",
+      "sets": {
+        "artifact": "spec.md",
+        "status": "approved"
+      },
+      "recorded_by": "main-loop",
+      "asks": "user"
+    }
+  ],
+  "verifications": [
+    {
+      "id": "secret-scan",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "cve-audit",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "linear-history",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "commit-lint",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "lint",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "typecheck",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "build",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "sast-high",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "sast",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "coverage",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "mutation",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "qe",
+      "kind": "verdict",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail",
+        "blocked",
+        "absent"
+      ],
+      "done_condition": "verdicts.qe == PASS",
+      "evidence": {
+        "revision": "implement",
+        "invalidated_by": [
+          "revision-change"
+        ]
+      }
+    },
+    {
+      "id": "security",
+      "kind": "verdict",
+      "produced_by": "security-review",
+      "outcomes": [
+        "pass",
+        "fail",
+        "absent"
+      ],
+      "done_condition": "verdicts.security == PASS",
+      "evidence": {
+        "revision": "implement",
+        "invalidated_by": [
+          "revision-change"
+        ]
+      }
+    }
+  ],
+  "policy": {
+    "secret-scan": "blocking",
+    "cve-audit": "blocking",
+    "linear-history": "blocking",
+    "commit-lint": "blocking",
+    "lint": "blocking",
+    "typecheck": "blocking",
+    "build": "unmodelled",
+    "sast-high": "blocking",
+    "sast": "unmodelled",
+    "coverage": "advisory",
+    "mutation": "advisory",
+    "qe": "blocking",
+    "security": "ignored"
+  },
+  "retry": {
+    "fix_round_cap": 2,
+    "scope": "feature",
+    "debug_attempt_limit": 3,
+    "extension": {
+      "granted_by": "user",
+      "rounds_per_grant": 1,
+      "recorded_in": "fix_rounds.extensions[]"
+    },
+    "escalation_exits": [
+      "one-more-round",
+      "split",
+      "stop"
+    ],
+    "shared_by": [
+      "verify",
+      "security-review"
+    ]
+  },
+  "done_gate": {
+    "command": "done",
+    "machine_checked": true
+  },
+  "graduation": {
+    "to": "production",
+    "command": "promote"
+  },
+  "decisions": [
+    {
+      "id": "K1",
+      "text": "At mvp the dependency CVE audit blocks through an explicit quality-engineer rule and the stack gate. It is a workflow security check, not part of the global floor, and its policy cannot be relaxed here."
+    },
+    {
+      "id": "K4",
+      "text": "The security review runs in parallel with QE, after implementation and before any eval, and both verdicts name the same immutable revision."
+    },
+    {
+      "id": "K7",
+      "text": "The mvp close does not read the security verdict, even a recorded fail; a fail is still routed as a defect in the fix loop. Stricter mvp enforcement is a WF-010 policy edit together with the done gate."
+    }
+  ]
+}

@@ -1,0 +1,506 @@
+{
+  "budget": {
+    "advisory_only": true,
+    "key": "tiers.spike",
+    "source": "rigor-budgets",
+    "values": {
+      "cost_per_feature_usd": "2.00",
+      "cost_per_run_usd": "1.50",
+      "wallclock_per_batch_minutes": 30
+    }
+  },
+  "dag": {
+    "order": [
+      "specify",
+      "implement",
+      "verify",
+      "record",
+      "close"
+    ],
+    "parallel_groups": []
+  },
+  "decisions": [
+    "K1",
+    "K3"
+  ],
+  "definition": {
+    "path": "config/workflows/spike.json",
+    "schema": "workflow/0.1",
+    "sha256": "ec288128ab50239c2990786d68cba6c3c69ab54de07d3c80017abbbf646d63a4"
+  },
+  "done_gate": {
+    "closes_on": "brief.md ## Findings",
+    "conditions": [],
+    "machine_checked": false,
+    "not_read": [
+      "tasks.md exists",
+      "every task checked",
+      "tasks.md has >0 tasks",
+      "verdicts.qe == PASS",
+      "verdicts.security == PASS",
+      "eval-report.md exists",
+      "eval-report.md verdict PASS",
+      "eval is not stale",
+      "no drift"
+    ],
+    "step": "close"
+  },
+  "excluded_model_tiers": [],
+  "gates": [
+    {
+      "effect": {
+        "blocks": [],
+        "fails": "verify",
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "blocking",
+      "id": "secret-scan",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "verify",
+      "rule": {
+        "blocking_from": "spike",
+        "floor": true,
+        "security": true
+      }
+    },
+    {
+      "effect": {
+        "blocks": [],
+        "fails": "verify",
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "blocking",
+      "id": "cve-audit",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "verify",
+      "rule": {
+        "blocking_from": "spike",
+        "floor": false,
+        "security": true
+      }
+    },
+    {
+      "effect": {
+        "blocks": [],
+        "fails": "ci",
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "blocking",
+      "id": "linear-history",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "ci",
+      "rule": {
+        "blocking_from": "spike",
+        "floor": false,
+        "security": false
+      }
+    },
+    {
+      "effect": {
+        "blocks": [],
+        "fails": "ci",
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "blocking",
+      "id": "commit-lint",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "ci",
+      "rule": {
+        "blocking_from": "spike",
+        "floor": false,
+        "security": false
+      }
+    },
+    {
+      "effect": {
+        "blocks": [],
+        "fails": null,
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "advisory",
+      "id": "lint",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "verify",
+      "rule": {
+        "blocking_from": "mvp",
+        "floor": false,
+        "security": false
+      }
+    },
+    {
+      "effect": {
+        "blocks": [],
+        "fails": null,
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "advisory",
+      "id": "typecheck",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "verify",
+      "rule": {
+        "blocking_from": "mvp",
+        "floor": false,
+        "security": false
+      }
+    },
+    {
+      "effect": {
+        "blocks": [],
+        "fails": null,
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "advisory",
+      "id": "build",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "verify",
+      "rule": {
+        "blocking_from": null,
+        "floor": false,
+        "security": false
+      }
+    },
+    {
+      "effect": {
+        "assume": "nothing",
+        "blocks": [],
+        "fails": null,
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "unmodelled",
+      "id": "sast-high",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "ci",
+      "rule": {
+        "blocking_from": "mvp",
+        "floor": false,
+        "security": true
+      }
+    },
+    {
+      "effect": {
+        "assume": "nothing",
+        "blocks": [],
+        "fails": null,
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "unmodelled",
+      "id": "sast",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "ci",
+      "rule": {
+        "blocking_from": "production",
+        "floor": false,
+        "security": true
+      }
+    },
+    {
+      "effect": {
+        "assume": "nothing",
+        "blocks": [],
+        "fails": null,
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "unmodelled",
+      "id": "coverage",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "ci",
+      "rule": {
+        "blocking_from": "production",
+        "floor": false,
+        "security": false
+      }
+    },
+    {
+      "effect": {
+        "assume": "nothing",
+        "blocks": [],
+        "fails": null,
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "unmodelled",
+      "id": "mutation",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "ci",
+      "rule": {
+        "blocking_from": "production",
+        "floor": false,
+        "security": false
+      }
+    }
+  ],
+  "graduation": {
+    "procedure": {
+      "command": "promote"
+    },
+    "to": "mvp"
+  },
+  "limits": {
+    "debug_attempt_limit": 3,
+    "fix_round_cap": 0,
+    "scope": "feature",
+    "shared_by": []
+  },
+  "plan": "workflow-plan/0.1",
+  "plan_sha256": "49a904bb2a160b3291883e77960b7b9b79ada3fb14935c8f54464766972b4e6f",
+  "sources": [
+    {
+      "id": "catalogue",
+      "path": "config/workflows/catalogue.json",
+      "sha256": "2ab70954b1dd15a9de241a50bca51a8b8930259f69efead23a5783b12916448d"
+    },
+    {
+      "id": "frontmatter-schema",
+      "path": "config/spec-frontmatter.schema.json",
+      "sha256": "57fa66ef8f5aeb7f0869d2195e0ab9e892ca0e3042c172d03b09d40ad4131dd2"
+    },
+    {
+      "id": "gate-conditions",
+      "path": "scripts/forge-state.py",
+      "sha256": "e05c2a0c65e1928741ed95a194e92f4004f50eb6742d92a8d9bca78871f4b3fa",
+      "symbol": "GATE_CONDITIONS"
+    },
+    {
+      "id": "rigor-budgets",
+      "path": "config/rigor-budgets.yml",
+      "sha256": "2898f0a787d16ef73284a884b225609094f52247181c1eeda45f78ae4e7eb0bd"
+    }
+  ],
+  "steps": [
+    {
+      "after": [],
+      "id": "specify",
+      "kind": "author",
+      "procedure": {
+        "command": "spike"
+      },
+      "reads": [],
+      "requires_capabilities": [
+        "read",
+        "search",
+        "write"
+      ],
+      "roles": [
+        {
+          "capabilities": [
+            "read",
+            "search",
+            "write",
+            "execute",
+            "web"
+          ],
+          "role": "main-loop"
+        }
+      ],
+      "sets": {
+        "artifact": "brief.md",
+        "status": "in-progress"
+      },
+      "type": "stage",
+      "when": "always",
+      "writes": [
+        "brief.md"
+      ]
+    },
+    {
+      "after": [
+        "specify"
+      ],
+      "id": "implement",
+      "kind": "author",
+      "procedure": {
+        "command": "spike"
+      },
+      "reads": [
+        "brief.md"
+      ],
+      "requires_capabilities": [
+        "read",
+        "search",
+        "write",
+        "execute"
+      ],
+      "roles": [
+        {
+          "capabilities": [
+            "read",
+            "search",
+            "write",
+            "execute",
+            "web"
+          ],
+          "role": "main-loop"
+        }
+      ],
+      "type": "stage",
+      "when": "always",
+      "writes": [
+        "code",
+        "tests"
+      ]
+    },
+    {
+      "after": [
+        "implement"
+      ],
+      "id": "verify",
+      "kind": "check",
+      "procedure": {
+        "command": "spike"
+      },
+      "reads": [
+        "code",
+        "tests"
+      ],
+      "requires_capabilities": [
+        "read",
+        "search",
+        "execute"
+      ],
+      "roles": [
+        {
+          "capabilities": [
+            "read",
+            "search",
+            "write",
+            "execute",
+            "web"
+          ],
+          "role": "main-loop"
+        }
+      ],
+      "type": "stage",
+      "when": "always",
+      "writes": []
+    },
+    {
+      "after": [
+        "verify"
+      ],
+      "id": "record",
+      "kind": "author",
+      "procedure": {
+        "command": "spike"
+      },
+      "reads": [],
+      "requires_capabilities": [
+        "write"
+      ],
+      "roles": [
+        {
+          "capabilities": [
+            "read",
+            "search",
+            "write",
+            "execute",
+            "web"
+          ],
+          "role": "main-loop"
+        }
+      ],
+      "type": "stage",
+      "when": "always",
+      "writes": [
+        "run-trace"
+      ]
+    },
+    {
+      "after": [
+        "record"
+      ],
+      "id": "close",
+      "kind": "close",
+      "procedure": {
+        "command": "done"
+      },
+      "reads": [
+        "brief.md"
+      ],
+      "requires_capabilities": [
+        "read",
+        "write"
+      ],
+      "roles": [
+        {
+          "capabilities": [
+            "read",
+            "search",
+            "write",
+            "execute",
+            "web"
+          ],
+          "role": "main-loop"
+        }
+      ],
+      "sets": {
+        "artifact": "brief.md",
+        "status": "done"
+      },
+      "type": "stage",
+      "when": "always",
+      "writes": [
+        "brief.md"
+      ]
+    }
+  ],
+  "tier": "spike",
+  "validation": {
+    "complete": true,
+    "rules": 35,
+    "validator": "workflow.py"
+  }
+}

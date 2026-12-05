@@ -30,8 +30,8 @@ through the real hook), forge-state's done_gate() per tier against every verdict
 GATE_CONDITIONS row, the tier and status sets against the frontmatter schema, every role and
 command against adapters/canonical.py, the human gate counts and limits against the prose that
 states them, and that nothing in the plugin reads a definition or a compiled plan at run time.
-NOT here, owned by T12: that adapters/deterministic.py lists the shipped files (SCRIPTS/CONFIGS) -
-this suite only checks that the files it must ship exist.
+Shipping: the files the adapters must ship exist, and adapters/deterministic.py lists each of them
+in SCRIPTS/CONFIGS (membership, T12).
 
 Run: python3 scripts/tests/workflow-compat.test.py     (needs pyyaml; no network)
 """
@@ -1133,8 +1133,8 @@ def plugin_texts(overlay=None):
     return out
 
 
-def shipping_problems(repo, defs):
-    """What the adapters must ship exists in the plugin. Membership in deterministic.SCRIPTS/CONFIGS is T12's."""
+def shipping_problems(repo, defs, scripts=None, configs=None):
+    """What the adapters must ship exists in the plugin and, when the lists are given, is in them."""
     probs = []
     must = ["wellforge-plugin/scripts/workflow.py", "wellforge-plugin/scripts/schema_subset.py",
             "wellforge-plugin/config/workflows/catalogue.json",
@@ -1146,6 +1146,11 @@ def shipping_problems(repo, defs):
     for rel in must:
         if not repo.exists(rel):
             probs.append(f"{rel}: the adapters must ship this file (T12) and it does not exist")
+        pre, _, name = rel.partition("wellforge-plugin/")[2].partition("/")
+        if scripts is not None and pre == "scripts" and name not in scripts:
+            probs.append(f"{rel}: adapters/deterministic.py SCRIPTS does not list '{name}'")
+        if configs is not None and pre == "config" and name not in configs:
+            probs.append(f"{rel}: adapters/deterministic.py CONFIGS does not list '{name}'")
     return probs
 
 
@@ -1325,7 +1330,17 @@ def compat_tests():
           harness_independence_problems(wf_text, {"x.json": {"$ref": "https://example.com/s.json"}}), "external $ref")
 
     # ── shipping (T12 owns the adapter lists; what they must ship has to exist now) ──
-    check("every file the adapters must ship exists", shipping_problems(repo, defs_by_tier), [])
+    spec_d = importlib.util.spec_from_file_location("deterministic_for_compat", os.path.join(ROOT, "adapters", "deterministic.py"))
+    det = importlib.util.module_from_spec(spec_d)
+    spec_d.loader.exec_module(det)
+    check("every file the adapters must ship exists and is listed in deterministic.SCRIPTS/CONFIGS",
+          shipping_problems(repo, defs_by_tier, det.SCRIPTS, det.CONFIGS), [])
+    fails("a shipped file missing from deterministic.CONFIGS is reported",
+          shipping_problems(repo, defs_by_tier, det.SCRIPTS, tuple(c for c in det.CONFIGS if "compiled/mvp" not in c)),
+          "CONFIGS does not list 'workflows/compiled/mvp.plan.json'")
+    fails("a shipped script missing from deterministic.SCRIPTS is reported",
+          shipping_problems(repo, defs_by_tier, tuple(s for s in det.SCRIPTS if s != "workflow.py"), det.CONFIGS),
+          "SCRIPTS does not list 'workflow.py'")
     with tempfile.TemporaryDirectory() as empty:
         fails("a plugin without the files the adapters must ship is reported",
               shipping_problems(Repo(root=empty), defs_by_tier), "compiled/mvp.plan.json")

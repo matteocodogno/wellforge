@@ -1,0 +1,144 @@
+{
+  "catalogue": "workflow-catalogue/0.1",
+  "main_loop": "main-loop",
+  "limits": {
+    "fix_round_cap_max": 2,
+    "rounds_per_extension_max": 1,
+    "debug_attempt_limit_max": 3
+  },
+  "checks": [
+    {
+      "id": "secret-scan",
+      "label": "Secret scan over the full history; also the no-hardcoded-credentials check. The global security floor",
+      "floor": true,
+      "security": true,
+      "blocking_from": "spike",
+      "source": ".github/workflows/security-floor.yml"
+    },
+    {
+      "id": "cve-audit",
+      "label": "Dependency critical-CVE audit. A workflow security check, not part of the floor: local and blocking in a spike, an explicit rule of quality-engineer at mvp, a gate in production",
+      "floor": false,
+      "security": true,
+      "blocking_from": "spike",
+      "source": "wellforge-plugin/commands/spike.md"
+    },
+    {
+      "id": "linear-history",
+      "label": "Linear history: no merge commits",
+      "floor": false,
+      "security": false,
+      "blocking_from": "spike",
+      "source": ".github/workflows/linear-history.yml"
+    },
+    {
+      "id": "commit-lint",
+      "label": "Conventional Commits",
+      "floor": false,
+      "security": false,
+      "blocking_from": "spike",
+      "source": ".github/workflows/commit-lint.yml"
+    },
+    {
+      "id": "lint",
+      "label": "Linter",
+      "floor": false,
+      "security": false,
+      "blocking_from": "mvp",
+      "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md"
+    },
+    {
+      "id": "typecheck",
+      "label": "Type check",
+      "floor": false,
+      "security": false,
+      "blocking_from": "mvp",
+      "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md"
+    },
+    {
+      "id": "build",
+      "label": "Build. No source states a blocking tier",
+      "floor": false,
+      "security": false,
+      "blocking_from": null,
+      "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md"
+    },
+    {
+      "id": "sast-high",
+      "label": "Static analysis, high severity findings",
+      "floor": false,
+      "security": true,
+      "blocking_from": "mvp",
+      "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md"
+    },
+    {
+      "id": "sast",
+      "label": "Static analysis, all severities",
+      "floor": false,
+      "security": true,
+      "blocking_from": "production",
+      "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md"
+    },
+    {
+      "id": "coverage",
+      "label": "Line coverage against the central threshold",
+      "floor": false,
+      "security": false,
+      "blocking_from": "production",
+      "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md"
+    },
+    {
+      "id": "mutation",
+      "label": "Mutation score on changed lines against the central threshold",
+      "floor": false,
+      "security": false,
+      "blocking_from": "production",
+      "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md"
+    }
+  ],
+  "lifecycle_exits": [
+    { "status": "superseded", "command": "done" },
+    { "status": "archived", "command": "done" }
+  ],
+  "goal_types": [
+    { "id": "feature", "extra_human_gates": [] },
+    { "id": "bugfix", "extra_human_gates": [] },
+    {
+      "id": "refactor",
+      "extra_human_gates": [
+        { "id": "mini-plan-approval", "recorded_by": "main-loop", "asks": "user" }
+      ]
+    },
+    {
+      "id": "redesign",
+      "extra_human_gates": [
+        { "id": "audit-approval", "recorded_by": "main-loop", "asks": "user" }
+      ]
+    },
+    {
+      "id": "infra",
+      "extra_human_gates": [
+        {
+          "id": "plan-of-record-approval",
+          "recorded_by": "main-loop",
+          "asks": "user",
+          "when": "production-like infrastructure or external services"
+        }
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "id": "K1",
+      "text": "The global security floor is the secret scan only. The dependency CVE audit is a workflow security check that stays blocking where a workflow blocks on it; relaxing any security check is a later WF-010 policy decision, never an edit here."
+    },
+    {
+      "id": "K2",
+      "text": "No smoke-test or test-pass check is modelled: no source states a tier mode for either, so they are recorded as gaps for WF-010 rather than encoded as advisory."
+    },
+    {
+      "id": "K9",
+      "text": "The extra human gates of the refactor, redesign and infra goal types are recorded here as data and are not counted in a tier's gate count."
+    }
+  ]
+}
