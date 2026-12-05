@@ -1,3 +1,46 @@
+## QE final verdict: PASS        (measured at 244eaf3; clean tree, nothing committed or changed except this report)
+
+Production tier, full mode, targeted suites only (the full `check-all.sh` was the caller's). Earlier sections follow unchanged below.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| workflow.test.py | 0 failed | 992 passed | pass |
+| workflow-compat.test.py | 0 failed | 164 passed | pass |
+| workflow-prose.test.py | 0 failed | 85 passed | pass |
+| forge-state.test.py | 0 failed | 264 passed | pass |
+| codex-plugin.test.py | 0 failed | 25 passed | pass |
+| harness-runtime.test.py / harness-contract.test.py | 0 failed | 90 / 51 passed | pass |
+| Adapter smoke codex / copilot / opencode | all | 7/7, 6/6, 6/6 | pass |
+| post-spec-guard / stop-verify hook suites | 0 failed | 151 / 66 passed | pass |
+| workflow.py validate | exit 0 | 3 definitions + catalogue satisfy 35 rules | pass |
+| workflow-sync.py check | exit 0 | all blocks, goldens, plans, validator copy ok | pass |
+| check-docs.py (wellforge-plugin/scripts) | exit 0 | consistent, version 2.78.1 in sync | pass |
+| Groma (`mise run groma -- view --plain`, pin 0.8.0) | WF-006 components present | workflow-validator, schema-subset-copy, workflow-sync, workflow-definitions, workflow-compiled-plans present with parents; forge-state still resolves | pass |
+| forge-state --json for this feature | closing T16 single, official_eval_ready true | closing T16 "single", engineering 18/18, official_eval_ready true | pass |
+| Codex package vs fresh generator (temp dir in worktree, diff -r, deleted) | identical | package and marketplace.json identical | pass |
+| gates/, scripts/wellforge vs origin/main | empty | empty diff | pass |
+| /Users/ paths in the diff vs origin/main | none | only prior rows of this report file | pass |
+| Behaviour changes (PLUGIN-MIGRATIONS 2.79.0) | only K4 (refined), K6 | two bullets: K4, K6 | pass |
+| No weakened enforcement | none | hooks diff empty; done_gate()/GATE_CONDITIONS untouched (forge-state diff removes one line, a tasks-block literal); prose edits only reword the CVE audit from "floor" to "workflow check" while keeping it blocking (spike STOP, mvp QE) | pass |
+
+Per-AC (each covered by an executed suite above): AC-1.1..1.6 (schema, definitions, canonical-source references, outcome/policy split, revision evidence, harness-independence: workflow.test + compat) pass; AC-2.1..2.5 (35 rules, one fixture each, plus invalid-more and the T19 catalogue-edit negatives) pass; AC-3.1..3.4 (goldens, drift checks, mode evidence) pass; AC-4.1..4.3 (compat, adapters regenerated, adapter/codex/hook suites green) pass; AC-5.1/5.2 (K1-K7, K9 pins; migrations only K4 and K6) pass; AC-6.1..6.6 (compile determinism, refusal on exit 1/3, no Markdown read, nothing executes) pass.
+
+K6 regression set (forge-state.test.py 264): standard lifecycle without cycle, open engineering task blocks the official eval, open closing task allows it, done gate rejects an open closing task, malformed/duplicate/ambiguous closing tasks exempt nothing (including the e72cc19 cases: un-backticked and multi-line touch, anchored refs, symlink escape), promote flow: all passing at 244eaf3.
+
+My own mutations (restored with git checkout; tree verified clean, HEAD 244eaf3 afterwards):
+- forge-state `_touch_paths` ignores un-backticked paths: killed (10 failures)
+- forge-state symlink/realpath confinement off: killed (3)
+- forge-state duplicate closing tasks exempt: killed (6)
+- forge-state `refs` regex trailing anchor removed: killed (4); swapping `match` for `search` survived, but the regex starts with `^`, so that mutant is equivalent
+- workflow.py secret-scan-in-floor invariant off: killed (9); blocking_from invariant off (secret scan and CVE audit relaxation): killed (25); invariant call removed entirely: killed (43)
+These confirm the decisions.md claims for the e72cc19 guards and the T19 invariants. I did not independently re-run the 32 T18 workflow.py mutants (only the three invariant ones above).
+
+Defects: none. Environment faults: none. Blocked: none. Not run by me, by instruction: the full `scripts/check-all.sh`, which the caller owns. The recommendation to run an owasp-reviewer pass again is not needed (the e72cc19 hardening was reviewed in the main loop; no new input-handling code since).
+
+Observations (not defects): the spec status is still `approved` and the eval-report.md on disk is the FAIL 72.7 one (done gate failing: 1 task unchecked, eval FAIL and stale), as expected before the closing task; a fresh official eval is the remaining step.
+
+---
+
 ## QE re-verification verdict: PASS        (measured at 288be4a; fix round 2 c8bebf9; the report commit adds only this file)
 
 Production tier, full mode, quick re-verification after fix round 2. No test or production file changed by this pass. Earlier verdicts follow unchanged below.
