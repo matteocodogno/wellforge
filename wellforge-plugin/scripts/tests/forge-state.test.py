@@ -249,6 +249,34 @@ env = state(r)
 check("a FAIL security verdict blocks too",
       any("security review is FAIL" in f for f in one(env, "006-secfail")["done_gate"]["failing"]), True)
 
+# WF-006 K7 (option A, no behaviour change): mvp does not read the security verdict, even a FAIL;
+# production on the same inputs refuses (006-secfail above). Stricter mvp enforcement is WF-010.
+feature(r, "007-mvpsecfail", {"id": "007", "slug": "mvpsecfail", "status": "in-progress", "rigor": "mvp"},
+        tasks=[True])
+trace(r, "007-mvpsecfail", run_id="r-mvpsecfail", verdicts={"qe": "PASS", "security": "FAIL"})
+feature(r, "008-prodsecfail", {"id": "008", "slug": "prodsecfail", "status": "in-progress", "rigor": "production"},
+        tasks=[True], eval_fm={"spec": "008", "verdict": "PASS"})
+trace(r, "008-prodsecfail", run_id="r-prodsecfail", verdicts={"qe": "PASS", "security": "FAIL", "eval": "PASS"})
+commit(r, "chore: add K7 fixtures")
+env = state(r)
+check("K7: mvp with a security FAIL, QE PASS and every task checked still passes the gate",
+      one(env, "007-mvpsecfail")["done_gate"]["passes"], True)
+check("K7: production on the same verdicts refuses on the security review",
+      any("security review is FAIL" in f for f in one(env, "008-prodsecfail")["done_gate"]["failing"]), True)
+
+# WF-006 K6: the done gate reads the OFFICIAL eval under one precondition - every task checked. An
+# early eval-report.md PASS with an unchecked task does not close the feature, which is why
+# /wellforge:eval itself now refuses until every task is checked (no diagnostic eval exists yet).
+feature(r, "009-earlyeval", {"id": "009", "slug": "earlyeval", "status": "in-progress", "rigor": "production"},
+        tasks=[True, False], eval_fm={"spec": "009", "verdict": "PASS", "score": 92})
+trace(r, "009-earlyeval", run_id="r-earlyeval", verdicts={"qe": "PASS", "security": "PASS", "eval": "PASS"})
+commit(r, "chore: add K6 fixture")
+env = state(r)
+_g = one(env, "009-earlyeval")["done_gate"]
+check("K6: an early eval PASS with an unchecked task does not pass the production gate", _g["passes"], False)
+check("K6: ...and the gate names the unchecked task, not the eval",
+      any("1 of 2 tasks unchecked" in f for f in _g["failing"]) and not any("eval" in f for f in _g["failing"]), True)
+
 # production with QE PASS but no eval → blocked on the eval specifically
 feature(r, "004-noeval", {"id": "004", "slug": "noeval", "status": "in-progress", "rigor": "production"},
         tasks=[True])

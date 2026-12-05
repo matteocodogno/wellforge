@@ -20,9 +20,11 @@ resolved. Read spec.md, plan.md, tasks.md.
 
 ## Step 2 — Gate check
 
-- `tasks.md` must exist and the implementation be substantially done (all or nearly all
-  tasks checked). Evaluating an unbuilt feature is meaningless — if most tasks are open,
-  STOP and point at `/wellforge:implement`.
+- This command runs the **official evaluation** — the `eval-report.md` that
+  `/wellforge:done` reads. `tasks.md` must exist, have at least one task, and have **every**
+  task checked (the done gate's "every task checked" and "tasks.md has >0 tasks"). Otherwise
+  STOP and point at `/wellforge:implement`. An early, diagnostic evaluation that the done gate
+  never reads is not offered yet (WF-011).
 - Ensure fresh test/coverage output exists; if not, run the project's test+coverage task
   so the evaluator has real evidence (not stale or assumed results).
 

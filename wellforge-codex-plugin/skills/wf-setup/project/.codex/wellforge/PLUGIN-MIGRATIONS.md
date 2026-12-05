@@ -32,7 +32,7 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
-## 2.79.0 — workflow as code: security review beside QE
+## 2.79.0 — workflow as code: security review beside QE, official eval after the last task
 
 **Behaviour change, no project file to edit.** The tier pipelines are now data
 (`config/workflows/`, `workflow/0.1`, not stable) with a compiled plan per tier. Behaviours
@@ -45,6 +45,11 @@ blocks.
   they judged. **To keep the old behaviour:** run the steps by hand in the old order — QE, then
   `/wellforge:eval`, then the security review as `/wellforge:implement`'s Step 3b — and record
   the trace yourself; the done gate reads the same verdicts either way.
+- **`/wellforge:eval` precondition (K6).** The official eval — the report `/wellforge:done`
+  reads — now refuses unless every task is checked; it used to accept "all or nearly all".
+  Why: the done gate needs all of them, so an earlier report could never close the feature.
+  **To keep the old behaviour:** stay on plugin 2.78.x. An early diagnostic eval that no gate
+  reads is planned as WF-011.
 
 ## 2.78.1 — guard follow-ups: exact fields, truthful messages, adapter doctors
 

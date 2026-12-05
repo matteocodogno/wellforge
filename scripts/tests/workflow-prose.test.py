@@ -3,7 +3,8 @@
 
 The maintainer decided each prose conflict once (specs/20261205-workflow-as-code, "Open
 questions"). The definitions encode the answer; this suite keeps the PROSE from drifting back,
-one pin per decision (K1, K2, K3, K4, K5, K7, K9, the migration entry; K6 follows).
+one pin per decision (K1, K2, K3, K4, K5, K6, K7, K9, plus the migration entry). K7's gate
+behaviour (mvp ignores the security verdict) is pinned in forge-state.test.py.
 
 How a pin is built, and how it is proven:
   * a pin is a function of a reader `R(path) -> str` that returns a list of problems (empty = ok);
@@ -283,6 +284,37 @@ def pin_k4(R):
 
 
 # ---------------------------------------------------------------------------------------------
+# K6 - the OFFICIAL eval needs every task checked (BEHAVIOUR). No diagnostic evaluation exists.
+# ---------------------------------------------------------------------------------------------
+PLUGIN_PROSE_DIRS = ("commands", "agents", "skills", "hooks", "scripts", "config")
+
+
+def pin_k6(R):
+    out = need(R, P + "commands/eval.md", "the **official evaluation**", "`eval-report.md` that `/wellforge:done` reads",
+               "have **every** task checked", "at least one task", "STOP and point at `/wellforge:implement`",
+               "is not offered yet (WF-011)")
+    out += forbid(R, P + "commands/eval.md", "nearly all", "substantially done", "--diagnostic", "eval-diagnostic.md")
+    # no diagnostic mode anywhere an agent could pick it up
+    out += forbid(R, P + "agents/evaluator.md", "diagnostic", "eval-diagnostic.md")
+    for rel in ("commands/eval.md", "commands/done.md", "commands/implement.md", "commands/orchestrate.md",
+                "commands/promote.md", "skills/rigor-tiers/SKILL.md", "skills/spec-driven/SKILL.md"):
+        out += forbid(R, P + rel, "--diagnostic", "eval-diagnostic.md")
+    # the definition says the same: production's evaluate stage has exactly the two official preconditions,
+    # and each names a real done-gate condition.
+    prod = json.loads(R(P + "config/workflows/production.json"))
+    ev = [st for st in prod["stages"] if st.get("id") == "evaluate"]
+    pre = ev[0].get("preconditions") if ev else None
+    want = [{"condition": "every task checked", "for": "official"}, {"condition": "tasks.md has >0 tasks", "for": "official"}]
+    if pre != want:
+        out.append(f"production.json: evaluate.preconditions is {pre!r}, want {want!r}")
+    gate = R(P + "scripts/forge-state.py")
+    for c in want:
+        if f'"{c["condition"]}"' not in gate:
+            out.append(f"forge-state.py: no GATE_CONDITIONS row {c['condition']!r}")
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
 # AC-5.2 - the migration entry lists the behaviour changes (K4, K6) and nothing else.
 # ---------------------------------------------------------------------------------------------
 def top_migration(R):
@@ -303,8 +335,12 @@ def pin_migration(R):
         return ["PLUGIN-MIGRATIONS.md: no 'workflow as code' entry"]
     if not versions or not t.startswith("## " + versions[0]):
         out.append("PLUGIN-MIGRATIONS.md: the workflow-as-code entry is not the top entry")
-    if "(K4)" not in t or "To keep the old behaviour" not in t:
-        out.append("migration entry: K4 needs a reason and 'To keep the old behaviour'")
+    for k in ("K4", "K6"):
+        bullet = re.search(rf"- \*\*[^*]*\({k}\)\.\*\*(.*?)(?=- \*\*|$)", t)
+        if not bullet:
+            out.append(f"migration entry: no bullet for {k}")
+        elif "To keep the old behaviour" not in bullet.group(1) or "Why:" not in bullet.group(1):
+            out.append(f"migration entry: {k} needs a reason (Why:) and 'To keep the old behaviour'")
     for k in ("K1", "K2", "K3", "K5", "K7", "K8", "K9"):
         if re.search(rf"\b{k}\b", t):
             out.append(f"migration entry: lists {k}, which is not a behaviour change")
@@ -385,6 +421,20 @@ CASES = [
      mutate(P + "skills/quality-gates/SKILL.md", "in parallel with QE and before the eval, both on one revision", "and before QE")),
     ("K4", pin_k4, "observability drops the revisions field",
      mutate(P + "skills/observability/SKILL.md", '  "revisions": { "qe": "9f2c1ab", "security": "9f2c1ab", "eval": "9f2c1ab" },\n', "")),
+    ("K6", pin_k6, "eval.md accepts nearly all tasks again",
+     mutate(P + "commands/eval.md", "**every**\n  task checked", "all or nearly all\n  tasks checked")),
+    ("K6", pin_k6, "eval.md grows a --diagnostic flag",
+     mutate(P + "commands/eval.md", "is not offered yet (WF-011).", "is offered with `--diagnostic` (WF-011).")),
+    ("K6", pin_k6, "eval.md writes an eval-diagnostic.md",
+     mutate(P + "commands/eval.md", "never reads is not offered yet", "never reads goes to eval-diagnostic.md; it is not offered yet")),
+    ("K6", pin_k6, "the evaluator gains a diagnostic mode",
+     {P + "agents/evaluator.md": Repo()(P + "agents/evaluator.md") + "\nIn diagnostic mode, score without the task precondition.\n"}),
+    ("K6", pin_k6, "the production definition drops a precondition",
+     {P + "config/workflows/production.json": Repo()(P + "config/workflows/production.json").replace('"condition": "tasks.md has >0 tasks"', '"condition": "tasks.md exists"', 1)}),
+    ("K6", pin_k6, "the WF-011 pointer is dropped",
+     mutate(P + "commands/eval.md", "(WF-011)", "(someday)")),
+    ("MIG", pin_migration, "the entry loses K6",
+     mutate(P + "PLUGIN-MIGRATIONS.md", "- **`/wellforge:eval` precondition (K6).**", "- **`/wellforge:eval` precondition.**")),
     ("MIG", pin_migration, "the entry loses the way to keep the old behaviour",
      mutate(P + "PLUGIN-MIGRATIONS.md", "**To keep the old behaviour:**", "**Why not:**")),
     ("MIG", pin_migration, "the entry lists a wording-only decision (K5)",
@@ -399,7 +449,7 @@ CASES = [
           "goal_types": [{"id": "refactor", "extra_human_gates": []}]})}),
 ]
 
-PINS = {"K1": pin_k1, "K2": pin_k2, "K3": pin_k3, "K4": pin_k4, "K5": pin_k5, "K7": pin_k7, "K9": pin_k9,
+PINS = {"K1": pin_k1, "K2": pin_k2, "K3": pin_k3, "K4": pin_k4, "K5": pin_k5, "K6": pin_k6, "K7": pin_k7, "K9": pin_k9,
         "MIG": pin_migration}
 
 
