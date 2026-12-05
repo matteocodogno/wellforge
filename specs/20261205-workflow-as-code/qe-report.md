@@ -1,3 +1,39 @@
+## QE re-verification verdict: PASS        (measured at f17b5a5; security fix round cf892e9; the report commit adds only this file)
+
+Production tier, full mode, quick re-verification after the security fix round. No test or production file changed by this pass. The earlier verdict (616f50d) follows unchanged below.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| workflow.test.py | 0 failed | 785 passed (was 753) | ✓ |
+| workflow-compat.test.py | 0 failed | 161 passed (was 158) | ✓ |
+| workflow-prose.test.py | 0 failed | 64 passed (was 58) | ✓ |
+| forge-state.test.py | 0 failed | 143 passed | ✓ |
+| codex-plugin.test.py | 0 failed | 25 passed | ✓ |
+| harness-runtime.test.py | 0 failed | 90 passed | ✓ |
+| Adapter smoke (codex, copilot, opencode) | all assertions | 7/7, 6/6, 6/6 | ✓ |
+| Hook suites post-spec-guard / stop-verify | 0 failed | 151 / 66 passed | ✓ |
+| workflow.py validate | exit 0 | 3 definitions + catalogue satisfy 35 rules | ✓ |
+| workflow-sync.py check | exit 0 | rc 0 | ✓ |
+| check-docs.py | exit 0 | consistent, version 2.78.1 in sync | ✓ |
+| invalid/ fixtures | exactly one per rule | 35 rules, 35 fixtures; the extra cases live in invalid-more/ (5) | ✓ |
+| Re-verify-after-fix-round rule | in implement, orchestrate, promote, pinned | present in all three commands; pinned by the K4 prose test | ✓ |
+| tier_human_gates enforced | per-tier gates canonical | catalogue.json canon read by workflow.py (tier-drops) and compared with prose in compat; 4 new tier-drops fixtures | ✓ |
+| Behaviour changes | only K4 (refined) and K6 | PLUGIN-MIGRATIONS 2.79.0 lists K4 and K6 only; K4 bullet carries the re-verify rule; Codex copy identical | ✓ |
+| gates/, scripts/wellforge, groma/ vs origin/main | empty | 0 lines | ✓ |
+| Codex package vs fresh generator | identical | `generate.py --package` into temp dir, diff -r empty | ✓ |
+| Privacy (/Users/ paths in the diff since 616f50d) | none | none (only the earlier report's own table row) | ✓ |
+| Full check-all | not run (caller's) | not run | n/a |
+
+Mutations (restored with git checkout; tree clean afterwards):
+- promote.md "Re-verify after a fix round" renamed: workflow-prose fails "K4: the repository passes its pin" (63 passed, 1 failed).
+- catalogue `tier_human_gates.mvp` emptied: workflow.py validate still exits 0 (the check is skipped when the canon is an empty list), but workflow-compat fails (goldens and the tier-table gate counts). Caught by the compat layer, not by validate alone.
+
+Defects: none.
+Observation (not a defect): an emptied tier_human_gates list disables the direct tier-drops check in `validate`; the compat suite is the backstop. The follow-up noted in decisions.md (rigor-tiers "Routing a QE FAIL" not yet pointing at the re-verify rule) is unchanged.
+Environment faults: none. Blocked: none. owasp-reviewer: already run on this round; no new surface.
+
+---
+
 ## QE verdict: PASS        (measured at 616f50d; the report commit adds only this file)
 
 Production tier, full mode. No test or production file was changed by this pass.
