@@ -68,6 +68,19 @@ data, so that the tier semantics have one machine-checkable source.
   reference `model-routing.yml`; security dispatch references `security-triggers.yml`;
   statuses and tiers reference `spec-frontmatter.schema.json`. A test fails if a definition
   names a role, tier, status, gate condition or budget key those sources do not define.
+- AC-1.4: Verification outcomes are separate from enforcement decisions. A verification
+  gate records an outcome (pass, fail, blocked, absent); whether that outcome blocks, is
+  advisory, or is ignored at a tier is a separate per-tier policy field. Changing advisory
+  versus blocking later is a policy edit, not a schema redesign. (Maintainer constraint, K7.)
+- AC-1.5: Evidence carries provenance: every verification outcome a definition consumes (QE,
+  security, eval) names the code revision it was produced against, and stages that run in
+  parallel (QE and the security review, K4) must reference the same immutable revision. The
+  schema can express that evidence is invalidated when the revision changes; WF-006 does not
+  implement an invalidation engine. (Maintainer constraint, K4.)
+- AC-1.6: The workflow schema is independent of any concrete harness: it names roles, stages,
+  artifacts, gates and policies, never a harness, adapter, model provider or runtime API. It may
+  reuse the WF-005 validation infrastructure (the stdlib schema-subset validator) without
+  depending on the harness contract's schemas.
 
 ### US-2: Invalid definitions are rejected
 As a maintainer, I want a definition that breaks the rules to fail validation, so that a
@@ -130,8 +143,22 @@ definitions encode a single truth.
   listed in `PLUGIN-MIGRATIONS.md` with the reason and how to keep the old behaviour, and it is
   not applied without the maintainer's approval at the spec gate.
 
+## Note on the conflict identifiers
+K8 (the done.md gate table claimed as generated) has a single correct answer and is closed by
+AC-3.3, so it is not an open decision. The read-only map also listed K10 (security verdict
+"absent, not null" — found consistent, no conflict) and K11 (a historical design document,
+superseded by the current skill); neither needs a decision. The gaps in numbering are
+intentional.
+
+## Follow-ups (backlog, created by this feature)
+- **WF-010: stricter security enforcement** — e.g. a recorded security FAIL blocking the mvp done
+  gate, expressed as a policy change on top of AC-1.4.
+- Evidence invalidation when the code revision changes (AC-1.5 makes it expressible; the
+  engine is future work).
+
 ## Non-goals
-- A workflow engine, scheduler or runner; commands keep running from their prose.
+- A workflow engine, scheduler, runner or evidence-invalidation engine; commands keep running
+  from their prose.
 - Changing gate thresholds, the security floor's CI implementation, the CLI or generated
   projects.
 - Workflow definitions for the bugfix / refactor / redesign / infra goal types beyond recording
@@ -154,15 +181,20 @@ definitions encode a single truth.
   Fix `security-triggers.yml`'s comment. Wording only.
 - [x] **K4 security review order.** Recommended: one rule — after implementation, in parallel
   with QE, before the eval, at every tier where it runs; promote's "after the eval" aligned to
-  it. Changes promote's order (behaviour, small).
+  it. Changes promote's order (behaviour, small). Decided, with the constraint that QE and the
+  security review run against the same immutable revision (AC-1.5). Intentional behaviour
+  change, documented and covered by focused regression tests.
 - [x] **K5 eval remediation cap.** Recommended: eval remediation shares the per-feature 2-round
   cap (as orchestrate and promote say); eval.md states it. Wording plus consistency.
-- [x] **K6 eval precondition.** Recommended: every task checked (as the done gate requires).
-  Behaviour change for `/wellforge:eval` invoked early (it would refuse instead of scoring).
+- [x] **K6 eval precondition.** Decided: every task checked — for the **official** evaluation, the
+  one the done gate reads. Diagnostic or intermediate evaluations are not constrained by it
+  (they may run earlier and are never read by the done gate). Intentional behaviour change,
+  documented and covered by focused regression tests.
 - [x] **K7 mvp security verdict.** Option A (recommended): keep today's gate (mvp ignores the
   security verdict) and say so plainly in the definition and the prose — no behaviour change.
   Option B: a recorded security FAIL also blocks mvp's done gate (absent stays fine) — a gate
-  behaviour change, needing a migration entry.
+  behaviour change, needing a migration entry. Decided: **A**; stricter mvp security
+  enforcement is a follow-up for **WF-010**, made possible by AC-1.4.
 - [x] **K9 goal-type gates.** Recommended: recorded as data on the goal types (refactor and
   redesign: +1 human gate; infra: +1 for production-like infra only), not counted in the tier.
 - [x] **Location.** Recommended: definitions and schema under `wellforge-plugin/config/workflows/`
