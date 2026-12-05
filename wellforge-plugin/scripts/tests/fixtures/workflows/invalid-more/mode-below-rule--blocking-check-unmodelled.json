@@ -1,0 +1,14 @@
+{
+  "rule": "mode-below-rule",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/policy/sast-high",
+      "value": "unmodelled"
+    }
+  ],
+  "expect": [
+    "mvp.json: mode-below-rule at $.policy.sast-high: 'sast-high' is unmodelled at mvp but catalogue.json blocks it from mvp (expected 'blocking')"
+  ]
+}

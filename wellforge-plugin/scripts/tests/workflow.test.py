@@ -202,6 +202,9 @@ def plan_rule_tests():
     check_true("at least the three planned valid fixtures exist",
                {"production-build-raised-to-blocking", "production-fix-round-cap-1", "spike-without-notes"} <= set(valid),
                sorted(valid))
+    check_true("the negative cases exist: sequential verdicts on different revisions, a token inside a longer word, a value inside a longer number",
+               {"sequential-verdicts-on-different-revisions", "harness-token-inside-a-longer-word",
+                "numbers-and-words-that-only-contain-a-canonical-value"} <= set(valid), sorted(valid))
 
     print("plan rules: every invalid fixture is rejected with its exact message")
     for name in sorted(invalid):
@@ -229,9 +232,11 @@ def plan_rule_tests():
 
     print("plan rules: extra rejection cases (invalid-more/<rule>--<case>.json): the done-gate verdicts and the human gates")
     more = load_fixtures("invalid-more")
-    check_true("the extra cases cover policy-vs-done-gate and tier-drops",
-               {n.split("--")[0] for n in more} == {"policy-vs-done-gate", "tier-drops"}, sorted(more))
-    check("nine extra cases exist", len(more), 9)
+    check_true("the extra cases cover the branches of these rules that the one-per-rule fixture does not reach",
+               {n.split("--")[0] for n in more} == {"policy-vs-done-gate", "tier-drops", "agent-passes-human-gate", "self-review",
+                                                    "mode-below-rule", "restated-value", "fix-round-cap", "floor-missing",
+                                                    "unknown-gate-condition", "rigor-lowering"}, sorted(more))
+    check("twenty-two extra cases exist", len(more), 22)
     for name in sorted(more):
         fx = more[name]
         rule = name.split("--")[0]
@@ -240,6 +245,30 @@ def plan_rule_tests():
         check(f"{name}: exit 1", code, 1)
         check(f"{name}: exact rejection lines", lines, fx["expect"])
         check_true(f"{name}: own rule among the rejections", any(f": {rule} at " in l for l in lines), lines)
+
+    # The stage `sets` branch, evaluate-stage self-review, the goal-type gate recorder, the unmodelled branch of
+    # mode-below-rule, rounds_per_grant: each is one rule branch the one-per-rule fixture does not take.
+    print("plan rules: AC-2.3 / AC-2.4 branches (the second reading of each rule)")
+    for name, rule_text in (("agent-passes-human-gate--stage-sets-approved", "stage 'specify' sets 'spec.md' to approved"),
+                            ("agent-passes-human-gate--goal-type-gate-recorded-by-agent", "human gate 'mini-plan-approval' is recorded by agent 'architect'"),
+                            ("self-review--evaluate-stage-run-by-the-implementer", "evaluate stage 'evaluate' is run by 'backend-dev'"),
+                            ("mode-below-rule--blocking-check-unmodelled", "'sast-high' is unmodelled at mvp"),
+                            ("fix-round-cap--rounds-per-grant", "rounds_per_grant 2 is above the rule"),
+                            ("rigor-lowering--graduation-to-the-same-tier", "graduation to 'mvp' is not above 'mvp'"),
+                            ("unknown-gate-condition--precondition", "'every task finished' is not a done-gate condition"),
+                            ("floor-missing--blocking-policy-without-a-verification", "has no blocking security-floor check 'secret-scan'")):
+        check_true(f"{name}: the rejection says which branch it took", any(rule_text in l for l in more[name]["expect"]), more[name]["expect"])
+    check("the stage-sets case is the only rejection (a stage that sets approved is not also a gate error)",
+          len(more["agent-passes-human-gate--stage-sets-approved"]["expect"]), 1)
+    check_true("a catalogue goal-type gate case modifies the catalogue itself",
+               more["agent-passes-human-gate--goal-type-gate-recorded-by-agent"]["target"] == "catalogue")
+    print("plan rules: restated values - minutes, trigger globs, trigger words, gate-condition reasons (AC-1.3)")
+    for name, frag in (("restated-value--wallclock-minutes", "'30 minutes' restates rigor-budgets.yml"),
+                       ("restated-value--trigger-glob", "'**/security/**' restates security-triggers.yml"),
+                       ("restated-value--gate-condition-reason", "restates forge-state.py GATE_CONDITIONS"),
+                       ("restated-value--trigger-words-listed", "'token, session, password' restates security-triggers.yml"),
+                       ("restated-value--quoted-trigger-word", "'payment' restates security-triggers.yml")):
+        check_true(f"{name}: names what was restated", any(frag in l for l in more[name]["expect"]), more[name]["expect"])
 
     print("plan rules: the catalogue's human gates are the definitions' (the canonical source of the gate count)")
     docs = real_documents()
@@ -266,6 +295,84 @@ def plan_rule_tests():
         check_true("an oversized file: says so, no traceback", "not read" in o + e and "Traceback" not in o + e, o + e)
         code, o, e = run_cli("compile", "mvp", "--definitions", deep)
         check("compile on deeply nested JSON: exit 2, nothing on stdout", (code, o), (2, ""))
+
+
+# ══ capability derivation (AC-2.3: the one mapping from an agent file to capabilities) ═════════════════
+def capability_tests():
+    print("capability derivation: agent_capabilities() and the tool map")
+    caps = W.agent_capabilities
+    check("TOOL_CAPS maps each tool to exactly one capability",
+          {t: W.TOOL_CAPS[t] for t in sorted(W.TOOL_CAPS)},
+          {"Bash": "execute", "Edit": "write", "Glob": "search", "Grep": "search", "MultiEdit": "write", "NotebookEdit": "write",
+           "Read": "read", "WebFetch": "web", "WebSearch": "web", "Write": "write"})
+    check("ALL_CAPS is the five capabilities", W.ALL_CAPS, ("read", "search", "write", "execute", "web"))
+    check("no `tools` key inherits every capability", caps({}), frozenset(W.ALL_CAPS))
+    check("an empty `tools` list also inherits every capability", caps({"tools": []}), frozenset(W.ALL_CAPS))
+    check("an explicit list grants only what it names", caps({"tools": ["Read", "Grep"]}), frozenset({"read", "search"}))
+    check("Grep and Glob both grant search; one of them is enough", (caps({"tools": ["Glob"]}), caps({"tools": ["Grep"]})),
+          (frozenset({"search"}), frozenset({"search"})))
+    check("a tool the map does not know grants nothing", caps({"tools": ["Read", "TodoWrite", "Task"]}), frozenset({"read"}))
+    check("every write tool grants write", [caps({"tools": [t]}) for t in ("Write", "Edit", "MultiEdit", "NotebookEdit")],
+          [frozenset({"write"})] * 4)
+    check("disallowedTools removes a capability from the inherited set",
+          caps({"disallowedTools": ["Write", "Edit", "MultiEdit", "NotebookEdit"]}), frozenset({"read", "search", "execute", "web"}))
+    check("disallowedTools removes a capability from an explicit list",
+          caps({"tools": ["Read", "Write", "Bash"], "disallowedTools": ["Write"]}), frozenset({"read", "execute"}))
+    check("removing one of two tools of a capability keeps the capability",
+          caps({"tools": ["Grep", "Glob"], "disallowedTools": ["Grep"]}), frozenset({"search"}))
+    check("a null disallowedTools removes nothing", caps({"tools": ["Read"], "disallowedTools": None}), frozenset({"read"}))
+    check("a disallowed tool that was never granted changes nothing",
+          caps({"tools": ["Read"], "disallowedTools": ["Bash"]}), frozenset({"read"}))
+    print("capability derivation: the real agents, derived from their own files")
+    src = W.load_sources(PLUGIN)
+    for path in sorted(glob.glob(os.path.join(PLUGIN, "agents", "*.md"))):
+        name = os.path.splitext(os.path.basename(path))[0]
+        fm = W._frontmatter(path)
+        check(f"{name}: sources derive the capabilities its frontmatter grants", src.agents[name], caps(fm))
+    check("scout is read-only (read, search)", src.agents["scout"], frozenset({"read", "search"}))
+    check("owasp-reviewer cannot write", "write" in src.agents["owasp-reviewer"], False)
+    check("every agent file is a role", sorted(src.agents), sorted(os.path.splitext(os.path.basename(p))[0]
+                                                                    for p in glob.glob(os.path.join(PLUGIN, "agents", "*.md"))))
+    print("harness tokens: names of fewer than three characters are not tokens (a 2-letter tool name would flag ordinary words)")
+    with tempfile.TemporaryDirectory() as tmp:
+        plug = make_plugin(os.path.join(tmp, "plugin"))
+        mt = os.path.join(plug, "config", "model-tiers.yml")
+        text = open(mt, encoding="utf-8").read()
+        check_true("the model-tiers file has a tools: mapping to extend", "\ntools:\n" in text, text[:200])
+        open(mt, "w", encoding="utf-8").write(text.replace("\ntools:\n", "\ntools:\n  ai:\n    go:\n      cheap: ab\n      mid: abcdef\n", 1))
+        toks = W.load_sources(plug).harness_tokens
+        check_true("a 2-character tool, provider and model name are not tokens", not {"ai", "go", "ab"} & set(toks), toks)
+        check_true("a 6-character model name is a token", "abcdef" in toks, toks)
+        check_true("the real tokens are still there", {"claude", "codex", "AskUserQuestion"} <= set(toks), toks)
+
+    print("capability derivation: a synthetic agent whose disallowedTools removes a capability")
+    with tempfile.TemporaryDirectory() as tmp:
+        plug = make_plugin(os.path.join(tmp, "plugin"))
+        agent = os.path.join(plug, "agents", "backend-dev.md")
+        text = open(agent, encoding="utf-8").read()
+        check_true("the real backend-dev inherits every tool (no `tools` key)", "\ntools:" not in text.split("\n---", 1)[0], text[:200])
+        before = run_cli("validate", "--plugin", plug)
+        check("unchanged copy: validates", before[0], 0)
+        stripped = text.replace("\n---\n", "\ndisallowedTools: [Write, Edit, MultiEdit, NotebookEdit]\n---\n", 1)
+        check_true("the synthetic edit applied", stripped != text)
+        open(agent, "w", encoding="utf-8").write(stripped)
+        code, out, err = run_cli("validate", "--plugin", plug)
+        check("the stage that writes code is rejected: exit 1", code, 1)
+        lines = [l for l in out.splitlines() if l.strip()]
+        check_true("role-cannot-write names the role and what it still can do",
+                   any("role-cannot-write at $.stages[" in l and "role 'backend-dev' cannot write (capabilities: execute, read, search, web)" in l
+                       for l in lines), lines)
+        check_true("every stage that gives backend-dev a write capability is also rejected (capability-beyond-agent)",
+                   any("capability-beyond-agent" in l and "gives role 'backend-dev' capability 'write' that agents/backend-dev.md does not grant" in l
+                       for l in lines), lines)
+        check_true("nothing else is rejected", all(("role-cannot-write" in l or "capability-beyond-agent" in l) for l in lines
+                                                   if re.match(r"^[a-z]+\.json: ", l)), lines)
+        # the compiled plan reads the same derivation: the role's capabilities lose `write`
+        code, out, err = compile_cli(plug, "mvp")
+        check_true("compile refuses the same input (exit 1) and says so", code == 1 and "refusing to compile" in out and "role-cannot-write" in out, out)
+        # an agent that disallows a tool no stage needs is still accepted
+        open(agent, "w", encoding="utf-8").write(text.replace("\n---\n", "\ndisallowedTools: [WebFetch, WebSearch]\n---\n", 1))
+        check("an agent that loses only `web` still validates", run_cli("validate", "--plugin", plug)[0], 0)
 
 
 # ══ compile (AC-6.1 .. AC-6.6) ═══════════════════════════════════════════════════════════════
@@ -673,6 +780,7 @@ def compile_tests():
 
 def main():
     plan_rule_tests()
+    capability_tests()
     compile_tests()
     print(f"\n{passed} passed, {failed} failed")
     return 1 if failed else 0

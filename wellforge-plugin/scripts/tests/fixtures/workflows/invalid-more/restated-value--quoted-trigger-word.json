@@ -1,0 +1,14 @@
+{
+  "rule": "restated-value",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/summary",
+      "value": "Spec to done; a path containing \"payment\" gets a review."
+    }
+  ],
+  "expect": [
+    "mvp.json: restated-value at $.summary: 'payment' restates security-triggers.yml (expected a reference to security-triggers.yml, not its value)"
+  ]
+}

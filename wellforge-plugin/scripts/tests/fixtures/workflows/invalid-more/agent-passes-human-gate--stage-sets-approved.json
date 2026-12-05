@@ -1,0 +1,14 @@
+{
+  "rule": "agent-passes-human-gate",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/stages[id=specify]/sets/status",
+      "value": "approved"
+    }
+  ],
+  "expect": [
+    "mvp.json: agent-passes-human-gate at $.stages[0].sets: stage 'specify' sets 'spec.md' to approved (expected 'main-loop' — approval is the main loop asking the person)"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "rule": "restated-value",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/summary",
+      "value": "Spec to done: unchecked tasks are unfinished work, not optimism."
+    }
+  ],
+  "expect": [
+    "mvp.json: restated-value at $.summary: 'unchecked tasks are unfinished work, not optimism' restates forge-state.py GATE_CONDITIONS (expected a reference to forge-state.py GATE_CONDITIONS, not its value)"
+  ]
+}

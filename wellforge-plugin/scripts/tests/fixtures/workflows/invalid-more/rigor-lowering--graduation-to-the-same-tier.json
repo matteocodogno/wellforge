@@ -1,0 +1,14 @@
+{
+  "rule": "rigor-lowering",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/graduation/to",
+      "value": "mvp"
+    }
+  ],
+  "expect": [
+    "mvp.json: rigor-lowering at $.graduation.to: graduation to 'mvp' is not above 'mvp' (expected a higher tier — rigor is raise-only)"
+  ]
+}

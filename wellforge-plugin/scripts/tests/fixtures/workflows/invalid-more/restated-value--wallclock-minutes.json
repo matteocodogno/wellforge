@@ -1,0 +1,14 @@
+{
+  "rule": "restated-value",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/summary",
+      "value": "Spec to done within 30 minutes per batch."
+    }
+  ],
+  "expect": [
+    "mvp.json: restated-value at $.summary: '30 minutes' restates rigor-budgets.yml (expected a reference to rigor-budgets.yml, not its value)"
+  ]
+}

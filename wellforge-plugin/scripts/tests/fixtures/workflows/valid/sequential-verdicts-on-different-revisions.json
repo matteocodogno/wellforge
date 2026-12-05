@@ -1,0 +1,16 @@
+{
+  "target": "production",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/stages[id=verify]/writes/-",
+      "value": "code"
+    },
+    {
+      "op": "replace",
+      "path": "/verifications[id=eval]/evidence/revision",
+      "value": "verify"
+    }
+  ],
+  "expect": []
+}

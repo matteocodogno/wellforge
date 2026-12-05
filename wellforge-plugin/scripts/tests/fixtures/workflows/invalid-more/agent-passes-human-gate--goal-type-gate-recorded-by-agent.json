@@ -1,0 +1,14 @@
+{
+  "rule": "agent-passes-human-gate",
+  "target": "catalogue",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/goal_types[id=refactor]/extra_human_gates/0/recorded_by",
+      "value": "architect"
+    }
+  ],
+  "expect": [
+    "catalogue.json: agent-passes-human-gate at $.goal_types[2].extra_human_gates[0].recorded_by: human gate 'mini-plan-approval' is recorded by agent 'architect' (expected 'main-loop' — approval is the main loop asking the person)"
+  ]
+}

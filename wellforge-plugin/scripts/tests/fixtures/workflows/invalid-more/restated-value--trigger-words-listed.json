@@ -1,0 +1,14 @@
+{
+  "rule": "restated-value",
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/summary",
+      "value": "Spec to done, with extra care for token, session and password handling."
+    }
+  ],
+  "expect": [
+    "mvp.json: restated-value at $.summary: 'token, session, password' restates security-triggers.yml (expected a reference to security-triggers.yml, not its value)"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "rule": "self-review",
+  "target": "production",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/stages[id=evaluate]/roles/0",
+      "value": "backend-dev"
+    }
+  ],
+  "expect": [
+    "production.json: self-review at $.stages[9].roles: evaluate stage 'evaluate' is run by 'backend-dev', which authored reviewed stage 'implement' (expected a role not in: frontend-dev, backend-dev, devops)"
+  ]
+}

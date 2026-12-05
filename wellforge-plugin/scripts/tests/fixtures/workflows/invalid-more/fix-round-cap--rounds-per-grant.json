@@ -1,0 +1,14 @@
+{
+  "rule": "fix-round-cap",
+  "target": "production",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/retry/extension/rounds_per_grant",
+      "value": 2
+    }
+  ],
+  "expect": [
+    "production.json: fix-round-cap at $.retry.extension.rounds_per_grant: rounds_per_grant 2 is above the rule (expected at most 1 — catalogue.json limits.rounds_per_extension_max)"
+  ]
+}

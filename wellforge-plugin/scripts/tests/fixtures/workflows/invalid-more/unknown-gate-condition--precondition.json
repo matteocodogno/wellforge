@@ -1,0 +1,14 @@
+{
+  "rule": "unknown-gate-condition",
+  "target": "production",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/stages[id=evaluate]/preconditions/0/condition",
+      "value": "every task finished"
+    }
+  ],
+  "expect": [
+    "production.json: unknown-gate-condition at $.stages[9].preconditions[0].condition: 'every task finished' is not a done-gate condition (expected one of: tasks.md exists, every task checked, tasks.md has >0 tasks, verdicts.qe == PASS, verdicts.security == PASS, eval-report.md exists, eval-report.md verdict PASS, eval is not stale, no drift)"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/summary",
+      "value": "Philanthropic work: Claudette, the codexes and opuses of the team."
+    }
+  ],
+  "expect": []
+}

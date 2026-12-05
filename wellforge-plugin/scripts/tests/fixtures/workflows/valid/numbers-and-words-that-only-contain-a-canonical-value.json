@@ -1,0 +1,11 @@
+{
+  "target": "mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/summary",
+      "value": "Spec to done in 1300 minutes, passwords and tokens and sessions aside, under authority/ paths."
+    }
+  ],
+  "expect": []
+}
