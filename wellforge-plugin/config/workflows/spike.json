@@ -1,0 +1,266 @@
+{
+  "workflow": "workflow/0.1",
+  "tier": "spike",
+  "summary": "The fastest path: the main loop alone builds from a one-paragraph brief, with no agents and no human gate. Checks other than the security floor and the local CVE audit report without stopping the run.",
+  "entry_commands": [
+    "spike"
+  ],
+  "budget": "tiers.spike",
+  "stages": [
+    {
+      "id": "specify",
+      "kind": "author",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "spike",
+      "needs": [],
+      "when": "always",
+      "reads": [],
+      "writes": [
+        "brief.md"
+      ],
+      "capabilities": [
+        "read",
+        "search",
+        "write"
+      ],
+      "sets": {
+        "artifact": "brief.md",
+        "status": "in-progress"
+      }
+    },
+    {
+      "id": "implement",
+      "kind": "author",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "spike",
+      "needs": [
+        "specify"
+      ],
+      "when": "always",
+      "reads": [
+        "brief.md"
+      ],
+      "writes": [
+        "code",
+        "tests"
+      ],
+      "capabilities": [
+        "read",
+        "search",
+        "write",
+        "execute"
+      ]
+    },
+    {
+      "id": "verify",
+      "kind": "check",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "spike",
+      "needs": [
+        "implement"
+      ],
+      "when": "always",
+      "reads": [
+        "code",
+        "tests"
+      ],
+      "writes": [],
+      "capabilities": [
+        "read",
+        "search",
+        "execute"
+      ],
+      "note": "Runs the security floor and the local critical-CVE audit; either one tripping stops the spike."
+    },
+    {
+      "id": "record",
+      "kind": "author",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "spike",
+      "needs": [
+        "verify"
+      ],
+      "when": "always",
+      "reads": [],
+      "writes": [
+        "run-trace"
+      ],
+      "capabilities": [
+        "write"
+      ]
+    },
+    {
+      "id": "close",
+      "kind": "close",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "done",
+      "needs": [
+        "record"
+      ],
+      "when": "always",
+      "reads": [
+        "brief.md"
+      ],
+      "writes": [
+        "brief.md"
+      ],
+      "capabilities": [
+        "read",
+        "write"
+      ],
+      "sets": {
+        "artifact": "brief.md",
+        "status": "done"
+      }
+    }
+  ],
+  "human_gates": [],
+  "verifications": [
+    {
+      "id": "secret-scan",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "cve-audit",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "linear-history",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "commit-lint",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "lint",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "typecheck",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "build",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "sast-high",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "sast",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "coverage",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "mutation",
+      "kind": "check",
+      "produced_by": "ci",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    }
+  ],
+  "policy": {
+    "secret-scan": "blocking",
+    "cve-audit": "blocking",
+    "linear-history": "blocking",
+    "commit-lint": "blocking",
+    "lint": "advisory",
+    "typecheck": "advisory",
+    "build": "advisory",
+    "sast-high": "unmodelled",
+    "sast": "unmodelled",
+    "coverage": "unmodelled",
+    "mutation": "unmodelled"
+  },
+  "retry": {
+    "fix_round_cap": 0,
+    "scope": "feature",
+    "debug_attempt_limit": 3
+  },
+  "done_gate": {
+    "command": "done",
+    "machine_checked": false,
+    "closes_on": "brief.md ## Findings"
+  },
+  "graduation": {
+    "to": "mvp",
+    "command": "promote"
+  },
+  "decisions": [
+    {
+      "id": "K1",
+      "text": "A spike keeps its blocking local critical-CVE audit next to the secret scan: the audit is a spike workflow check, not part of the global floor, and no enforcement is removed."
+    },
+    {
+      "id": "K3",
+      "text": "The spike dispatches no security reviewer: it spawns no agents. A spike feature run through implement is treated as mvp and reviewed on a trigger match."
+    }
+  ]
+}

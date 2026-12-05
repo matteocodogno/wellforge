@@ -1,0 +1,299 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wellforge.dev/schemas/workflow-0.1.schema.json",
+  "title": "WellForge workflow definition (workflow/0.1) and its policy catalogue",
+  "description": "One definition per rigor tier: the stages in order, the role that runs each, what each reads and writes, the human gates, the verifications with a separate per-tier enforcement policy, the retry policy and the closing step. The root schema is a definition; the catalogue (canonical check and limit policy) is $defs/catalogue. Every object is closed. The schema names roles, stages, artifacts, gates and policies, never a harness, an adapter, a model provider or a runtime API. It restates no value that has a canonical source: tiers, statuses, roles, gate conditions, budgets, model tiers and security triggers are referenced by name and checked by workflow.py against those sources.",
+  "x-stability": "0.x - not stable until a later approved migration",
+  "type": "object",
+  "required": [
+    "workflow", "tier", "summary", "entry_commands", "budget", "stages", "human_gates",
+    "verifications", "policy", "retry", "done_gate", "graduation", "decisions"
+  ],
+  "properties": {
+    "workflow": { "const": "workflow/0.1", "x-stability": "0.x - not stable" },
+    "tier": { "$ref": "#/$defs/name", "description": "A rigor tier; the set and its order come from spec-frontmatter.schema.json $defs.rigor." },
+    "summary": { "$ref": "#/$defs/text" },
+    "entry_commands": {
+      "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/name" },
+      "description": "Procedure labels: the commands that run this pipeline today. Informative; nothing is derived from a command body."
+    },
+    "budget": {
+      "type": "string", "pattern": "^tiers\\.[a-z][a-z0-9_-]*$",
+      "description": "A key in rigor-budgets.yml. The values live there, never here."
+    },
+    "excluded_model_tiers": {
+      "type": "array", "items": { "$ref": "#/$defs/name" },
+      "description": "Model tiers (model-routing.yml) no role of this pipeline may be routed to."
+    },
+    "stages": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/stage" } },
+    "human_gates": { "type": "array", "items": { "$ref": "#/$defs/humanGate" } },
+    "verifications": { "type": "array", "items": { "$ref": "#/$defs/verification" } },
+    "policy": {
+      "type": "object",
+      "description": "Enforcement, per verification id: what the tier does with an outcome. Separate from the outcome itself.",
+      "additionalProperties": { "$ref": "#/$defs/mode" }
+    },
+    "retry": { "$ref": "#/$defs/retry" },
+    "done_gate": { "$ref": "#/$defs/doneGate" },
+    "graduation": {
+      "type": ["object", "null"],
+      "required": ["to", "command"],
+      "properties": {
+        "to": { "$ref": "#/$defs/name" },
+        "command": { "$ref": "#/$defs/name" }
+      },
+      "additionalProperties": false
+    },
+    "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" } }
+  },
+  "additionalProperties": false,
+
+  "$defs": {
+    "name": { "type": "string", "minLength": 1 },
+    "text": { "type": "string", "minLength": 1 },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "capability": { "enum": ["read", "search", "write", "execute", "web"] },
+    "outcome": { "enum": ["pass", "fail", "blocked", "absent"] },
+    "mode": {
+      "enum": ["blocking", "advisory", "ignored", "unmodelled"],
+      "description": "blocking and advisory apply to checks and verdicts; ignored to verdicts only; unmodelled to checks only (no source states the mode, the check is absent, or nothing exercises it). unmodelled is never a synonym for advisory."
+    },
+    "artifact": {
+      "type": "string",
+      "pattern": "^(code|tests|adr|run-trace|[a-z][a-z0-9-]*\\.(md|json))$"
+    },
+    "statusSet": {
+      "type": "object",
+      "required": ["artifact", "status"],
+      "properties": {
+        "artifact": { "$ref": "#/$defs/name" },
+        "status": { "$ref": "#/$defs/name" }
+      },
+      "additionalProperties": false
+    },
+    "decision": {
+      "type": "object",
+      "required": ["id", "text"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^K[0-9]+$" },
+        "text": { "$ref": "#/$defs/text" }
+      },
+      "additionalProperties": false
+    },
+
+    "stage": {
+      "type": "object",
+      "required": ["id", "kind", "roles", "command", "needs", "when", "reads", "writes"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["author", "check", "review", "evaluate", "close"] },
+        "roles": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/name" } },
+        "command": { "$ref": "#/$defs/name" },
+        "needs": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+        "when": { "enum": ["always", "ui-feature", "existing-code", "trigger-match", "adr-candidates"] },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/artifact" } },
+        "writes": { "type": "array", "items": { "$ref": "#/$defs/artifact" } },
+        "capabilities": { "type": "array", "items": { "$ref": "#/$defs/capability" } },
+        "reviews": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id" } },
+        "dispatch_by": { "const": "config/security-triggers.yml" },
+        "preconditions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["condition", "for"],
+            "properties": {
+              "condition": { "$ref": "#/$defs/name" },
+              "for": { "enum": ["official"] }
+            },
+            "additionalProperties": false
+          }
+        },
+        "sets": { "$ref": "#/$defs/statusSet" },
+        "note": { "$ref": "#/$defs/text" }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "enum": ["review", "evaluate"] } }, "required": ["kind"] },
+          "then": { "required": ["reviews"] }
+        },
+        {
+          "if": { "properties": { "when": { "const": "trigger-match" } }, "required": ["when"] },
+          "then": { "required": ["dispatch_by"] }
+        }
+      ]
+    },
+
+    "humanGate": {
+      "type": "object",
+      "required": ["id", "after", "artifact", "sets", "recorded_by", "asks"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "after": { "$ref": "#/$defs/id" },
+        "artifact": { "$ref": "#/$defs/artifact" },
+        "sets": { "$ref": "#/$defs/statusSet" },
+        "recorded_by": { "$ref": "#/$defs/name" },
+        "asks": { "const": "user" }
+      },
+      "additionalProperties": false
+    },
+
+    "evidence": {
+      "type": "object",
+      "required": ["revision", "invalidated_by"],
+      "properties": {
+        "revision": { "$ref": "#/$defs/id", "description": "The stage whose output (code) the verdict was produced against." },
+        "invalidated_by": {
+          "type": "array", "minItems": 1, "items": { "enum": ["revision-change"] },
+          "description": "Declared, not executed: WF-006 has no invalidation engine."
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "verification": {
+      "type": "object",
+      "required": ["id", "kind", "produced_by", "outcomes"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["check", "verdict"] },
+        "produced_by": { "$ref": "#/$defs/id", "description": "A stage id, or 'ci'." },
+        "outcomes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/outcome" } },
+        "done_condition": { "$ref": "#/$defs/name", "description": "A condition of forge-state.py GATE_CONDITIONS." },
+        "evidence": { "$ref": "#/$defs/evidence" }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "verdict" } }, "required": ["kind"] },
+          "then": { "required": ["evidence"] }
+        }
+      ]
+    },
+
+    "retry": {
+      "type": "object",
+      "required": ["fix_round_cap", "scope", "debug_attempt_limit"],
+      "properties": {
+        "fix_round_cap": { "type": "integer", "minimum": 0 },
+        "scope": { "const": "feature" },
+        "debug_attempt_limit": { "type": "integer", "minimum": 1 },
+        "shared_by": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+        "extension": {
+          "type": "object",
+          "required": ["granted_by", "rounds_per_grant", "recorded_in"],
+          "properties": {
+            "granted_by": { "const": "user" },
+            "rounds_per_grant": { "type": "integer", "minimum": 1 },
+            "recorded_in": { "const": "fix_rounds.extensions[]" }
+          },
+          "additionalProperties": false
+        },
+        "escalation_exits": {
+          "type": "array", "minItems": 1,
+          "items": { "enum": ["one-more-round", "split", "stop"] }
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "fix_round_cap": { "minimum": 1 } }, "required": ["fix_round_cap"] },
+          "then": { "required": ["shared_by", "extension", "escalation_exits"] }
+        }
+      ]
+    },
+
+    "doneGate": {
+      "type": "object",
+      "required": ["command", "machine_checked"],
+      "properties": {
+        "command": { "$ref": "#/$defs/name" },
+        "machine_checked": { "type": "boolean" },
+        "closes_on": { "$ref": "#/$defs/text" }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "machine_checked": { "const": false } }, "required": ["machine_checked"] },
+          "then": { "required": ["closes_on"] }
+        }
+      ]
+    },
+
+    "catalogue": {
+      "type": "object",
+      "description": "The canonical policy the definitions are bounded by: the check catalogue (with the lowest tier at which each check blocks), the retry limits, the lifecycle exits, the goal-type human gates.",
+      "required": ["catalogue", "main_loop", "limits", "checks", "lifecycle_exits", "goal_types", "decisions"],
+      "properties": {
+        "catalogue": { "const": "workflow-catalogue/0.1", "x-stability": "0.x - not stable" },
+        "main_loop": { "const": "main-loop" },
+        "limits": {
+          "type": "object",
+          "required": ["fix_round_cap_max", "rounds_per_extension_max", "debug_attempt_limit_max"],
+          "properties": {
+            "fix_round_cap_max": { "type": "integer", "minimum": 0 },
+            "rounds_per_extension_max": { "type": "integer", "minimum": 1 },
+            "debug_attempt_limit_max": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": false
+        },
+        "checks": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/catalogueCheck" } },
+        "lifecycle_exits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["status", "command"],
+            "properties": {
+              "status": { "$ref": "#/$defs/name" },
+              "command": { "$ref": "#/$defs/name" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "goal_types": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "extra_human_gates"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "extra_human_gates": { "type": "array", "items": { "$ref": "#/$defs/goalGate" } }
+            },
+            "additionalProperties": false
+          }
+        },
+        "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" } }
+      },
+      "additionalProperties": false
+    },
+
+    "catalogueCheck": {
+      "type": "object",
+      "required": ["id", "label", "floor", "security", "blocking_from", "source"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "label": { "$ref": "#/$defs/text" },
+        "floor": { "type": "boolean", "description": "True only for the global security floor (the secret scan)." },
+        "security": { "type": "boolean", "description": "A security check: its relaxation is a WF-010 decision, so workflow.py rejects any tier that makes it weaker than blocking_from." },
+        "blocking_from": {
+          "type": ["string", "null"], "minLength": 1,
+          "description": "A rigor tier (checked against spec-frontmatter.schema.json by workflow.py): the lowest tier at which the check must block; null when no source states a blocking tier."
+        },
+        "source": { "$ref": "#/$defs/name", "description": "Repository-relative path of the file that states the rule." }
+      },
+      "additionalProperties": false
+    },
+
+    "goalGate": {
+      "type": "object",
+      "required": ["id", "recorded_by", "asks"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "recorded_by": { "$ref": "#/$defs/name" },
+        "asks": { "const": "user" },
+        "when": { "$ref": "#/$defs/text" }
+      },
+      "additionalProperties": false
+    }
+  }
+}
