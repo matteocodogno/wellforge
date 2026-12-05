@@ -130,6 +130,9 @@ enforces its gate whoever writes `status: done`.
 | `config/slop-signs.yml` | The UI-slop catalogue — 20 signs (off-grid spacing, hue gradients, glows, emoji icons, hype copy, heavy weights, idle motion), each with its fix, grouped by the pass that fixes it |
 | `scripts/mutation-report.py` | Reads a Stryker (mutation-testing-elements) JSON, PIT `mutations.xml` or cargo-mutants `outcomes.json` report (Kotlin's compiler-inserted null checks counted apart): score, covered score, every undetected mutant by file and line; text / `--json` / GitHub annotations (ten worst files) / markdown. Advisory unless `--min-score`; exit 2 on an unreadable report. Used by the `quality-mutation.yml` gate |
 | `scripts/slop-check.py` | Scans UI files (or a saved HTML snapshot) against that catalogue; text / `--json` / GitHub annotations / markdown. Advisory: exit 0 on findings (`--strict` for a hard stop), 2 when it cannot run. Also the `ui-slop.yml` gate |
+| `scripts/workflow.py` | **The tier pipelines as code.** `validate` (plan rules; exit 0 only when fully validated, 3 when a source is missing), `rules`, `render`, `compile` (hashed `workflow-plan/0.1`; refuses invalid or incomplete input), stdlib + pyyaml. Nothing reads its output at run time |
+| `scripts/schema_subset.py` | **Generated** copy of the runtime's JSON Schema subset validator, with its source hash in the header; never edit it — `python3 scripts/workflow-sync.py sync` regenerates it |
+| `config/workflows/` | `spike.json`, `mvp.json`, `production.json` (`workflow/0.1`), `catalogue.json` (checks and goal types), both schemas, and `compiled/<tier>.plan.json` (generated, hashed execution plans). Edit a definition, then `python3 scripts/workflow-sync.py sync` |
 | `PLUGIN-MIGRATIONS.md` | Project-side changes per plugin minor — ships with the plugin; read by `/wellforge:upgrade`, reported by `/wellforge:doctor` |
 | `config/model-pricing.yml` | Per-model price table for run-report cost estimates |
 

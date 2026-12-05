@@ -950,8 +950,27 @@ not-modelled multipliers are now named with their sizes.
 Spec `specs/20261205-workflow-as-code/`. The tier pipelines (stages, roles, human gates, check
 modes, retry policy, done gate) become versioned data under `wellforge-plugin/config/workflows/`
 (`workflow/0.1`, not stable), validated by `workflow.py`, pinned by goldens, and compiled into
-hashed execution plans (`workflow-plan/0.1`). Commands keep running from their prose. This phase
-is a stub: the tasks tick as they land (T1-T5 shipped; T6 adds the mode evidence below).
+hashed execution plans (`workflow-plan/0.1`). Commands keep running from their prose.
+
+- ☑ **T1-T5 — the data and its validator.** Generated `schema_subset.py` (`workflow-sync.py`), the
+  `workflow/0.1` schema, catalogue and three definitions, `workflow.py validate`/`rules` (35 plan
+  rules, one invalid fixture each) and `compile` (`plan_sha256`, refusal on exit 1/3).
+- ☑ **T6-T8 — evidence and generated prose.** Mode evidence for every check at every tier (gaps
+  G1-G7 below), `render`, goldens, the generated tier tables in the rigor-tiers and quality-gates
+  skills and the done-gate block, and the compatibility test against hooks, `done_gate()`, CI and the
+  canonical command/agent lists.
+- ☑ **T9-T11 — the settled prose conflicts.** K1, K2, K3, K5, K7, K8, K9 wording; K4 (security
+  review beside QE on one revision, before the eval) and K6 (the official eval needs every task
+  checked) as the only behaviour changes; PLUGIN-MIGRATIONS 2.79.0.
+- ☑ **T12 — shipped to the adapters.** `deterministic.py` ships `workflow.py`, `schema_subset.py`
+  and `config/workflows/**` including the compiled plans; the shipped `validate` exits 3 (no
+  `agents/`), never success; membership is asserted in `workflow-compat.test.py`; the Codex package
+  was regenerated with the generator.
+- ☑ **T13 — wiring.** `workflow.py validate` and `workflow-sync.py check` run in the `hook-fixtures`
+  job of `ci.yml` and in `scripts/check-all.sh`.
+- ☐ **T14 — Groma map: blocked by the environment** (the pinned groma.md 0.6.6 cannot read the
+  0.8.0 map; see "Groma — pending, for the owner" below). `groma/` untouched.
+- ☑ **T15 — docs.** README, site, FEATURES, plugin README, AGENTS.md and this phase.
 
 - ☐ **WF-009: scheduler.** Consumes the compiled execution plans; WF-006 builds no scheduling,
   persistence or execution.
@@ -976,7 +995,7 @@ is a stub: the tasks tick as they land (T1-T5 shipped; T6 adds the mode evidence
 read this repository's map.
 
 - **Tool.** `mise run groma -- <args>` runs `npx -y groma.md@0.6.6` (`mise.toml`, `[tasks.groma]`).
-  The map was last curated (B-12, `8b1d806`, Phase 53's predecessor) with **groma.md 0.8.0**, which
+  The map was last curated (B-12, commit `8b1d806`) with **groma.md 0.8.0**, which
   renamed `groma/scanners.json` to `groma/config.json`. The 0.6.6 pin only looks for
   `scanners.json`, so it sees no scanner configuration at all.
 - **Exact commands and output** (the agent guides `agent-instructions` print normally):
@@ -1005,6 +1024,12 @@ read this repository's map.
     `workflow-validator`, `workflow-definitions` and `workflow-compiled-plans`.
   - Relationship endpoints must be exact source files (the guide), so the JSON files are declared
     through the component that owns them once a scanner reads them.
+
+### Finding — rigor-tiers still says "7 agents" (pre-existing, not WF-006's)
+
+`wellforge-plugin/skills/rigor-tiers/SKILL.md` (line 14) says "Full WellForge rigor (7 agents, ...)";
+`wellforge-plugin/agents/` has 11. `workflow-compat.test.py` pins the count at 11 and the prose was
+left unchanged (out of scope for WF-006). Fix the sentence when that skill is next edited.
 
 ### Groma — `agent-scout` has no component (pre-existing, not WF-006's)
 

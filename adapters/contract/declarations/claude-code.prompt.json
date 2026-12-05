@@ -223,7 +223,7 @@
         {
           "kind": "file",
           "path": "wellforge-plugin/README.md",
-          "lines": "159",
+          "lines": "162",
           "quote": "can only match the **text of a command**"
         }
       ]

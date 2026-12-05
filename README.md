@@ -165,6 +165,14 @@ dependency CVE audit is a workflow check that blocks in every tier's workflow, n
 | `mvp` | collapsed team, 1 gate | SAST blocks, coverage + mutation advisory | first release to validate with users |
 | `production` | full agent team, 2 gates | full 80% + 60% on changed lines (mutation) + SAST + eval | long-lived products |
 
+The pipelines themselves are data: one closed JSON definition per tier (stages, roles, human
+gates, check modes, the done gate) in `wellforge-plugin/config/workflows/` (`workflow/0.1`, not
+yet stable). `workflow.py validate` enforces the plan rules, golden renders pin the output, the
+tier table is generated from the definitions (`python3 scripts/workflow-sync.py sync`), and
+`workflow.py compile` turns a fully validated definition into a hashed execution plan
+(`config/workflows/compiled/<tier>.plan.json`, `workflow-plan/0.1`). The commands still run from
+their prose: nothing reads a definition or a plan at run time yet.
+
 ## Documentation
 
 | Doc | For |

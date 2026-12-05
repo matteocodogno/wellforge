@@ -137,6 +137,21 @@ no-hardcoded-credentials check) blocks in *every* tier, and the dependency CVE a
 as a workflow check in every tier's workflow (it is not part of the floor); "fast" never means "leaks credentials." Canonical reference: the
 `rigor-tiers` skill.
 
+**Workflow as code.** The three tier pipelines are closed JSON data under
+`wellforge-plugin/config/workflows/` (`workflow/0.1`, not stable): stages, roles, human gates,
+verification checks with a mode per tier, retry policy and the done gate. Every value points at its
+canonical source (agent frontmatter, `rigor-budgets.yml`, `security-triggers.yml`, `forge-state.py`'s
+`GATE_CONDITIONS`) instead of restating it. `workflow.py validate` applies the plan rules, each with
+one invalid fixture and an exact message; the rendered tier tables are goldens and the generated
+blocks in the rigor-tiers and quality-gates skills; `workflow.py compile` writes a hashed
+execution plan (`workflow-plan/0.1`) only from a fully validated set (exit 3 refuses, never a
+partial plan). A check's outcome (pass, fail) is kept apart from its policy (blocking, advisory), and
+a mode no source or CI step establishes is `unmodelled`, never advisory. Provenance (source hashes) is
+recorded in each plan. Nothing in the plugin reads a definition or plan at run time: the commands
+still run from prose, and a scheduler (WF-009) is the first intended consumer. The validator, the
+schemas and the compiled plans ship to the Copilot, OpenCode and Codex layers, where `validate` exits 3
+(no `agents/`) and the compiled plans are the execution-ready artifacts.
+
 ## 2. Multi-agent team
 
 Eleven agents with crisp role boundaries — each has explicit inputs, one artifact, and a

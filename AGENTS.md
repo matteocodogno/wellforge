@@ -23,6 +23,9 @@ CI quality gates (`.github/workflows/` + `gates/`). What it does and why:
   README line one quotes: `python3 scripts/harness-contract.py sync` (relocates references,
   re-renders `docs/HARNESS-CAPABILITIES.md` and the README capability blocks); `matrix --check`
   and `validate` are the CI forms.
+- **After editing a workflow definition, the catalogue, `GATE_CONDITIONS`, or
+  `adapters/runtime/wellforge_harness/schema.py`:** `python3 scripts/workflow-sync.py sync`
+  (regenerates `schema_subset.py`, the compiled plans, goldens and prose blocks); `check` is the CI form.
 - **Release:** `mise run release:<plugin|template|cli> -- <patch|minor|major>` or
   `mise run release:gates` (the next N) — plan; add `--execute`, then `--push`. Never by hand.
 - **Once per clone:** `mise trust && mise install && mise run setup` (pinned Python + pyyaml in
@@ -51,6 +54,8 @@ CI quality gates (`.github/workflows/` + `gates/`). What it does and why:
 - Reusable gate workflows must stay in `.github/workflows/`: GitHub resolves `workflow_call`
   from nowhere else.
 - `wellforge-codex-plugin/` is generated — never edit it by hand.
+- `wellforge-plugin/scripts/schema_subset.py` and `wellforge-plugin/config/workflows/compiled/` are
+  generated — never edit them by hand (`python3 scripts/workflow-sync.py sync`).
 - No copy-time-injected answers (dates, ports) in templates: copier does not persist
   `when: false` answers, so every later `copier update` would conflict.
 - Quality thresholds live in the gate workflows' `env` blocks and change only by PR to
@@ -89,6 +94,7 @@ it; change the rule there, never restate it elsewhere:
 | gate catalogue and thresholds | `quality-gates` skill |
 | template contract | `templates/_shared/CONTRACT.md` |
 | done gate conditions | `forge-state.py --explain-gate` |
+| tier pipelines | `wellforge-plugin/config/workflows/` (`workflow/0.1`); execution-ready form `compiled/<tier>.plan.json` (`workflow-plan/0.1`) |
 
 Mechanical rules belong in a hook or a check, not in prose: if a line here keeps being missed,
 move it into `post-spec-guard.sh`, `stop-verify.sh` or `scripts/check-all.sh`.
@@ -97,6 +103,9 @@ move it into `post-spec-guard.sh`, `stop-verify.sh` or `scripts/check-all.sh`.
 
 - Codex adapter live-session pass (`adapters/codex/SMOKE-TEST.md`).
 - WF-005B: Claude Code runtime adapter (`adapters/runtime/`), tested by recorded-session replay against the runtime conformance suite, plus an optional, budget-limited live smoke test. WF-005C: Codex runtime adapter. Both must pass the same suite and reach `complete: true` (not only `ok`: every supported capability needs a passing behaviour case); the harness contract stays `0.x` and is declared `1.0` only after both do (`adapters/contract/CONTRACT.md`, `docs/plans/PLAN.md` Phase 53). Named, not built: scheduler, persistence, recovery, policy engine (`adapters/runtime/README.md`, Boundaries).
+- WF-009: the scheduler that consumes the compiled plans (`wellforge-plugin/config/workflows/compiled/`); WF-006 builds no scheduling, persistence or execution.
+- WF-010: stricter security enforcement and the unmodelled check modes — gaps G1–G7 (spike runs no SAST/coverage/mutation; build at mvp; SAST of all severities at mvp; no test-pass check; no smoke-test check; spike→mvp promote has no security step; build at production), the spike→mvp promote security gap, a recorded security FAIL blocking the mvp done gate (K7 option B), and any relaxation of a workflow security check such as the CVE audit (`docs/plans/PLAN.md` Phase 54).
+- WF-011: diagnostic evaluations that run before every task is checked and never feed the done gate; evidence invalidation when the code revision changes (the schema can express it, no engine exists).
 - WF-003 follow-ups, not yet filed: template findings F1–F2 and F4–F5, plugin finding F3, gate findings F6–F7 (`docs/pilot/EVIDENCE.md`, "Findings and follow-ups").
 
 ## Architecture decisions
