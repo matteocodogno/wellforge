@@ -378,6 +378,23 @@ cases = {
     "two closing tasks": (_eng + closing_line(slug, tid="T8") + closing_line(slug, tid="T9"), "duplicate"),
     "two closing tasks, one of them malformed":
         (_eng + closing_line(slug, tid="T8", refs="AC-1") + closing_line(slug, tid="T9"), "duplicate"),
+    "a mixed backticked + un-backticked touch with an outside path":
+        (_eng + closing_line(slug, touch=f"`specs/{slug}/*`, src/evil.py"), "malformed"),
+    "an un-backticked outside path after a backticked one, no comma-space":
+        (_eng + closing_line(slug, touch=f"`specs/{slug}/*` src/evil.py"), "malformed"),
+    "two touch lines, the FIRST one outside":
+        (_eng + [closing_line(slug)[0], "  - touch: `src/evil.py`", closing_line(slug)[1], "  - done when: x"],
+         "malformed"),
+    "two touch lines, the LAST one outside":
+        (_eng + [closing_line(slug)[0], closing_line(slug)[1], "  - touch: `src/evil.py`", "  - done when: x"],
+         "malformed"),
+    "a refs field that negates: 'AC-3, not all ACs'": (_eng + closing_line(slug, refs="AC-3, not all ACs"), "malformed"),
+    "a refs field that adds ACs: 'AC-1, all ACs'": (_eng + closing_line(slug, refs="AC-1, all ACs"), "malformed"),
+    "a refs field that trails text: 'all ACs except AC-2'":
+        (_eng + closing_line(slug, refs="all ACs except AC-2"), "malformed"),
+    "an absolute touch path": (_eng + closing_line(slug, touch=f"`/repo/specs/{slug}/x.md`"), "malformed"),
+    "a touch path that normalises out of the spec dir":
+        (_eng + closing_line(slug, touch=f"`specs/{slug}/a/../../x.md`"), "malformed"),
     "a task that only mentions the phrase in its body, not its title":
         (_eng + eng_line(3, False, ", then keep all gates green and move the spec to done")
          + ["  - done when: all gates green -> done"], "none"),
@@ -389,6 +406,44 @@ for what, (lines, want_status) in cases.items():
     check(f"K6: {what}: exempts nothing (closing is null)", _t["closing"], None)
     check(f"K6: {what}: every task still counts as engineering", _t["engineering_total"], _t["total"])
     check(f"K6: {what}: the reason is stated", bool(_t["closing_reason"]), True)
+# the lexical guards on their own (no repo root -> no realpath safety net behind them)
+_c = lambda touch, refs="all ACs": fs.closing_task(
+    [{"id": "T9", "title": "All gates green, spec status \u2192 done", "checked": False, "refs": refs, "touch": touch}],
+    f"specs/{slug}")[1]
+check("K6 lexical: a path in another feature's dir is not confined", _c("`specs/999-other/x.md`"), "malformed")
+check("K6 lexical: a code path is not confined", _c("`src/x.py`"), "malformed")
+check("K6 lexical: a path that normalises out of the spec dir is not confined", _c(f"`specs/{slug}/a/../../x.md`"), "malformed")
+check("K6 lexical: an absolute path is not confined", _c(f"`/abs/specs/{slug}/x.md`"), "malformed")
+check("K6 lexical: a ~ path is not confined", _c(f"`~/specs/{slug}/x.md`"), "malformed")
+check("K6 lexical: a sibling dir sharing the prefix is not confined", _c(f"`specs/{slug}-evil/x.md`"), "malformed")
+check("K6 lexical: the canonical touch is confined", _c(f"`specs/{slug}/*`"), "single")
+check("K6 lexical: './' segments normalise and stay confined", _c(f"`specs/{slug}/./x.md`"), "single")
+check("K6 lexical: refs 'not all ACs' is rejected", _c(f"`specs/{slug}/*`", "AC-3, not all ACs"), "malformed")
+# a symlink inside specs/<slug>/ that points outside the spec dir (the lexical check alone passes it)
+_out = tempfile.mkdtemp()
+os.symlink(_out, os.path.join(r, "specs", slug, "escape"))
+tasks_md(r, slug, _eng + closing_line(slug, touch=f"`specs/{slug}/escape/x.md`"))
+_t = tasks_of(r, slug)
+check("K6: a touch path through a symlink that leaves the spec dir: malformed, exempts nothing",
+      (_t["closing_status"], _t["closing"]), ("malformed", None))
+tasks_md(r, slug, _eng + closing_line(slug, touch=f"`specs/{slug}/escape/*`"))
+check("K6: ...also as a glob through the symlink", tasks_of(r, slug)["closing_status"], "malformed")
+tasks_md(r, slug, _eng + closing_line(slug))
+check("K6: the canonical `specs/<slug>/*` glob matching an escaping symlink is malformed",
+      tasks_of(r, slug)["closing_status"], "malformed")
+os.unlink(os.path.join(r, "specs", slug, "escape"))
+open(os.path.join(r, "specs", slug, "real.md"), "w").write("x")
+os.symlink(os.path.join(r, "specs", slug, "real.md"), os.path.join(r, "specs", slug, "inside"))
+tasks_md(r, slug, _eng + closing_line(slug, touch=f"`specs/{slug}/inside`, `specs/{slug}/*`"))
+check("K6: a symlink that stays inside the spec dir is fine", tasks_of(r, slug)["closing_status"], "single")
+# surrounding whitespace / canonical separators around `all ACs` still qualify; two clean touch lines too
+tasks_md(r, slug, _eng + closing_line(slug, refs="  All ACs  "))
+check("K6: refs 'All ACs' with surrounding whitespace still qualifies", tasks_of(r, slug)["closing_status"], "single")
+tasks_md(r, slug, _eng + [closing_line(slug)[0], f"  - touch: `specs/{slug}/tasks.md`",
+                          f"  - touch: `specs/{slug}/decisions.md`", "  - done when: x"])
+check("K6: several touch lines, all inside the spec dir, still qualify", tasks_of(r, slug)["closing_status"], "single")
+tasks_md(r, slug, _eng + closing_line(slug, touch=f"specs/{slug}/*"))
+check("K6: an un-backticked touch inside the spec dir still qualifies", tasks_of(r, slug)["closing_status"], "single")
 # ...and with the closing candidate unchecked, an unidentified closing task blocks the official eval
 tasks_md(r, slug, _eng + closing_line(slug, refs="AC-1"))
 check("K6: a malformed closing task left open blocks the official eval (nothing exempt)",

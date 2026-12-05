@@ -26,6 +26,7 @@ import glob
 import importlib.util
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -151,8 +152,9 @@ def count_tasks(path):
 # checked") excludes THAT task and no other. It is identified by structure, never by position:
 #   1. the task TITLE (the text before ` — refs:`) carries the canonical phrase
 #      `all gates green` ... `→ done` (or `-> done`), case-insensitive;
-#   2. its `refs:` field says `all ACs`;
-#   3. every path of its `touch:` list lies inside the feature's own spec directory
+#   2. its `refs:` field is exactly `all ACs` (anchored: "AC-3, not all ACs" does not qualify);
+#   3. every path of ALL its `touch:` lines (backticked or not) is normalised, relative, `..`-free,
+#      symlink-safe and lies inside the feature's own spec directory
 #      (`specs/<slug>/...`), at least one path.
 # EXACTLY ONE task may carry the phrase, and it must meet 2 and 3. Zero, two or more phrase
 # carriers, or one that fails 2/3, exempt NOTHING: every task must then be checked, as for the
@@ -183,43 +185,68 @@ def parse_tasks(path):
             continue
         fm = _FIELD.match(line) if tasks and line[:1] in (" ", "\t") else None
         if fm and fm.group(1).lower() == "touch":
-            tasks[-1]["touch"] = fm.group(2)
+            # every `touch:` line counts, never just the last one
+            prev = tasks[-1]["touch"]
+            tasks[-1]["touch"] = fm.group(2) if prev is None else f"{prev}, {fm.group(2)}"
     return tasks
 
 
 def _touch_paths(touch):
+    """Every path of a `touch:` value: the backticked spans PLUS whatever un-backticked text is left
+    (split on commas). Nothing is ignored, so nothing can hide outside the confinement check."""
     if touch is None:
         return []
-    ticked = re.findall(r"`([^`]+)`", touch)
-    return ticked if ticked else [t.strip() for t in touch.split(",") if t.strip()]
+    ticked = [t.strip() for t in re.findall(r"`([^`]*)`", touch)]
+    rest = re.sub(r"`[^`]*`", ",", touch)
+    return [p for p in ticked + [t.strip() for t in rest.split(",")] if p]
 
 
-def closing_task(tasks, feature_dir_rel):
+def _confined(path, spec_dir, root):
+    """True when `path` is a relative, `..`-free path inside `spec_dir` (a repo-relative POSIX dir),
+    and, with a repo root, no symlink under it leads out of that directory."""
+    if "\\" in path or "\x00" in path or path.startswith(("/", "~")) or ".." in path.split("/"):
+        return False
+    norm = posixpath.normpath(path)
+    if not norm.startswith(spec_dir + "/"):
+        return False
+    if root:
+        base = os.path.realpath(os.path.join(root, spec_dir))
+        for cand in (glob.glob(os.path.join(root, norm)) or [os.path.join(root, norm)]):
+            real = os.path.realpath(cand)
+            if real != base and not real.startswith(base + os.sep):
+                return False
+    return True
+
+
+_ALL_ACS = re.compile(r"^[\s,;.—-]*all\s+ACs[\s,;.—-]*$", re.I)
+
+
+def closing_task(tasks, feature_dir_rel, root=None):
     """Identify the canonical closing task. → (closing task | None, status, reason).
 
     status: "single" (identified, exempt), "none", "duplicate", "malformed". Only "single"
-    exempts anything."""
+    exempts anything. `root` (the repo root) enables the symlink-escape check."""
     carriers = [t for t in tasks if CLOSING_PHRASE.search(t["title"])]
     if not carriers:
         return None, "none", "no task carries the closing phrase 'all gates green … → done'"
     if len(carriers) > 1:
         return None, "duplicate", f"{len(carriers)} tasks carry the closing phrase; none is exempt"
     t = carriers[0]
-    if not re.search(r"\ball\s+ACs\b", t["refs"], re.I):
-        return None, "malformed", "the closing task does not reference `all ACs`; none is exempt"
+    if not _ALL_ACS.match(t["refs"]):
+        return None, "malformed", "the closing task's refs are not exactly `all ACs`; none is exempt"
     paths = _touch_paths(t["touch"])
-    prefix = feature_dir_rel.rstrip("/") + "/"
-    if not paths or not all(p.startswith(prefix) and ".." not in p.split("/") for p in paths):
-        return None, "malformed", f"the closing task's touch is not confined to {prefix}; none is exempt"
+    spec_dir = feature_dir_rel.rstrip("/")
+    if not paths or not all(_confined(p, spec_dir, root) for p in paths):
+        return None, "malformed", f"the closing task's touch is not confined to {spec_dir}/; none is exempt"
     return t, "single", None
 
 
-def official_eval_state(tasks, total, checked, feature_dir_rel):
+def official_eval_state(tasks, total, checked, feature_dir_rel, root=None):
     """The official eval's task precondition (eval.md Step 2): every ENGINEERING task checked.
 
     Adds to the tasks block: `closing`, `closing_status`, `closing_reason`, `engineering_total`,
     `engineering_checked`, `engineering_unchecked`, `official_eval_ready`."""
-    closing, status, reason = closing_task(tasks, feature_dir_rel)
+    closing, status, reason = closing_task(tasks, feature_dir_rel, root)
     ex_total = total - (1 if closing else 0)
     ex_checked = checked - (1 if closing and closing["checked"] else 0)
     return {
@@ -903,7 +930,7 @@ def build(specs_dir, runs_dir, feature_filter, root):
             },
             "tasks": {"total": tasks["total"], "checked": tasks["checked"],
                       **official_eval_state(parse_tasks(os.path.join(d, "tasks.md")), tasks["total"],
-                                            tasks["checked"], _rel(d, root) or "")},
+                                            tasks["checked"], _rel(d, root) or "", root)},
             "drift": drift,
             "verdicts": verdicts,
             "done_gate": done_gate(kind, tier, tasks, verdicts, eval_fm is not None, eval_fm, drift,
