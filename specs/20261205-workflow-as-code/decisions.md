@@ -169,3 +169,12 @@ Security re-review: PASS WITH NOTES (2 low): promote step 4 lacked the re-verify
 - code nits (eval 2, Code quality): `workflow.py` uses the private `S._type_name`; `tools: []` grants every capability; a coordinated edit of the catalogue fix-round cap and the definitions' caps passes the shipped validator (only the compat suite catches it)
 - WF-010: stronger trusted enforcement of remediation caps (the counter and extensions are recorded in traces but enforced by prose)
 - WF-008: the codex-plugin drift test's dependence on the live working tree (above)
+
+## T20 (round 5) · backend-dev · 2026-12-05
+- result (364f769): `commands/tasks.md` and the spec-driven tasks.md format block state the canonical closing task (title phrase, `refs: all ACs`, `deps:` on the other tasks, `touch:` only `specs/<id>-<slug>/*`, forbidden paths named); forge-state `closing_reason` text only (names task, offending path/field, canonical form, `/wellforge:tasks`) — no rule, status or exemption change; guard-degraded-mode T8 stays malformed (fail closed) with an actionable reason; rewritten to the canonical form it is `single`; PLUGIN-MIGRATIONS 2.79.0 K6 bullet explains how to bring an existing closing task to the canonical format
+- default: the producer-consumer contract test extracts exactly one fenced example per doc and runs it through forge-state in a temp repo (`single`, `official_eval_ready`); doc drift (other refs, a `.forge/runs/*` touch, a code path) fails it — where: `forge-state.test.py`
+- default: the spec-driven format block's closing task uses its own example feature `002-csv-export` — where: `skills/spec-driven/SKILL.md`
+- note: PLUGIN-MIGRATIONS keeps the 2.79.0 heading (plugin version is 2.78.1 until a release)
+
+## T21 (round 5) · backend-dev · 2026-12-05
+- result (3a7b6da): plan.md, the floor ADR, the official-eval ADR, PLAN.md Phase 54 and two AGENTS.md index lines amended to the final implementation as dated "Amended 2026-12-05 (round 5)" sections beside the original text; eval 1 FAIL / eval 2 PASS history kept
