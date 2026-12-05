@@ -72,7 +72,7 @@ NO_OPERATION = [c for c in C.capability_ids() if C.exercised_in(c) is None]
 def fake_full_passes():
     rep = run_runtime_suite(full_fixture())
     assert rep.ok and rep.failed == 0, format_report(rep)
-    assert (rep.passed, rep.not_exercised) == (35, 11), (rep.passed, rep.not_exercised)
+    assert (rep.passed, rep.not_exercised) == (36, 11), (rep.passed, rep.not_exercised)
     for cid in ["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R10", "T1", "T2", "T3",
                 "T4", "T5a", "T5b", "T6", "T7", "L1", "L2", "L3", "L4", "L5"]:
         assert outcome(rep, cid) == "pass", (cid, by_id(rep, cid))
@@ -567,9 +567,51 @@ def r9_isolation_runs_when_declared_and_fails_when_it_does_not():
     cls, decl = isolating(refuses=False)
     rep = run_runtime_suite(fixture_for(cls, decl))
     assert outcome(rep, "R9") == "pass" and outcome(rep, "S:isolation") == "pass", format_report(rep)
+    assert rep.complete is True and "isolation" not in rep.lacking_coverage, format_report(rep)
     cls, decl = isolating(refuses=True)
     rep = run_runtime_suite(fixture_for(cls, decl))
     assert outcome(rep, "R9") == "fail", format_report(rep)
+
+
+@case
+def r9_an_adapter_that_ignores_isolation_fails_and_is_not_covered():
+    """Mutant: declares isolation native, accepts the request, silently runs with none."""
+    cls, decl = declaring("isolation", "native")
+
+    class Ignoring(cls):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self._unsupported.discard("isolation")
+
+        def start(self, request):
+            return super().start(dataclasses.replace(request, isolation="none"))
+
+    rep = run_runtime_suite(fixture_for(Ignoring, decl))
+    assert outcome(rep, "R9") == "fail" and "reports 'none'" in by_id(rep, "R9").detail, format_report(rep)
+    assert not rep.ok and rep.complete is False and "isolation" in rep.lacking_coverage
+
+
+@case
+def r9_the_adapter_must_report_the_isolation_it_applied():
+    """Mutant: runs isolated but session_started says nothing about it."""
+    cls, decl = isolating(refuses=False)
+
+    class Silent(cls):
+        def events(self, execution_id):
+            for e in super().events(execution_id):
+                if e.type is I.EventType.SESSION_STARTED:
+                    e = dataclasses.replace(e, data={k: v for k, v in e.data.items() if k != "isolation"})
+                yield e
+
+    rep = run_runtime_suite(fixture_for(Silent, decl))
+    assert outcome(rep, "R9") == "fail" and "None" in by_id(rep, "R9").detail, format_report(rep)
+
+
+@case
+def the_fake_reports_the_isolation_it_applied():
+    a = FakeAdapter()
+    ex = a.start(I.StartRequest(prompt="p", cwd="/tmp"))
+    assert next(iter(a.events(ex.execution_id))).data["isolation"] == "none"
 
 
 # ── the network is blocked; fresh adapters; no retries ──────────────────────────────────
@@ -819,7 +861,10 @@ def second_adapter_unchanged_suite():
     # what the fixture cannot show is not_exercised, never a pass
     for cid in ("T4", "T5a", "T5b", "T7"):
         assert outcome(rep, cid) == "not_exercised", cid
-    assert rep.not_exercised == 4 + len(NO_OPERATION)
+    # R11 too: Echo declares artifacts but its fixture names no expected artifact
+    assert outcome(rep, "R11") == "not_exercised", by_id(rep, "R11")
+    assert rep.not_exercised == 5 + len(NO_OPERATION)
+    assert rep.complete is False and "artifacts" in rep.lacking_coverage, rep.lacking_coverage
 
 
 @case
@@ -1177,6 +1222,29 @@ def the_declaration_cases_alone_never_make_a_capability_covered():
                if r.case.split(" ")[0][:2] in ("S:", "U:", "N:", "K:"))
     assert {"cancel", "timeout", "resume", "usage", "tool_permissions", "start", "events",
             "errors", "result", "structured_output", "artifacts"} <= covered
+
+
+@case
+def artifacts_are_covered_only_by_a_check_of_the_artifacts():
+    full = run_runtime_suite(full_fixture())
+    assert by_id(full, "R10").covers == ("result",), "R10 never inspects artifacts"
+    assert by_id(full, "R11").covers == ("artifacts",) and outcome(full, "R11") == "pass"
+    # no probe declares expected artifacts: nothing checks them, so they are lacking
+    for none in (None, ()):
+        rep = run_runtime_suite(dataclasses.replace(full_fixture(), expected_artifacts=none))
+        assert outcome(rep, "R11") == "not_exercised" and rep.ok, format_report(rep)
+        assert rep.complete is False and rep.lacking_coverage == ("artifacts",), rep.lacking_coverage
+
+
+@case
+def mutant_an_adapter_that_drops_its_artifacts_is_caught():
+    class Dropping(FakeAdapter):
+        def result(self, execution_id):
+            return dataclasses.replace(super().result(execution_id), artifacts=())
+
+    rep = run_runtime_suite(fixture_for(Dropping))
+    assert outcome(rep, "R11") == "fail" and "plan.md" in by_id(rep, "R11").detail, format_report(rep)
+    assert not rep.ok and rep.complete is False and "artifacts" in rep.lacking_coverage
 
 
 @case

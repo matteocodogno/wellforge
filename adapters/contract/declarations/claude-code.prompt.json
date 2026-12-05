@@ -103,9 +103,9 @@
       "references": [
         {
           "kind": "file",
-          "path": "wellforge-plugin/hooks/hooks.json",
-          "lines": "29",
-          "quote": "\"PreCompact\""
+          "path": "wellforge-plugin/README.md",
+          "lines": "118",
+          "quote": "Snapshots session state before compaction"
         }
       ]
     },
@@ -204,9 +204,9 @@
       "references": [
         {
           "kind": "file",
-          "path": "wellforge-plugin/hooks/hooks.json",
-          "lines": "7",
-          "quote": "pre-bash-guard.sh"
+          "path": "wellforge-plugin/README.md",
+          "lines": "111",
+          "quote": "Blocks recursive deletion from root/home, SQL nukes, pipe-to-shell"
         },
         {
           "kind": "file",
@@ -222,9 +222,9 @@
         },
         {
           "kind": "file",
-          "path": "SECURITY.md",
-          "lines": "52",
-          "quote": "an approximation"
+          "path": "wellforge-plugin/README.md",
+          "lines": "159",
+          "quote": "can only match the **text of a command**"
         }
       ]
     },
@@ -317,9 +317,9 @@
         },
         {
           "kind": "file",
-          "path": "wellforge-plugin/hooks/hooks.json",
-          "lines": "4",
-          "quote": "session-start.sh"
+          "path": "wellforge-plugin/README.md",
+          "lines": "110",
+          "quote": "Injects git state + domain glossary at session start"
         }
       ]
     },
@@ -341,13 +341,19 @@
       "level": "native",
       "verification": "declared",
       "provided_by": "harness",
-      "summary": "The plugin ships `.mcp.json` and Claude Code loads the servers it lists.",
+      "summary": "The plugin ships `.mcp.json` (playwright, context-hub) and the install check expects `/mcp` to list both as connected.",
       "references": [
         {
           "kind": "file",
-          "path": "wellforge-plugin/.mcp.json",
-          "lines": "2",
-          "quote": "\"mcpServers\""
+          "path": "wellforge-plugin/README.md",
+          "lines": "74",
+          "quote": "| `.mcp.json` | playwright, context-hub MCP servers |"
+        },
+        {
+          "kind": "file",
+          "path": "docs/INSTALLATION.md",
+          "lines": "78",
+          "quote": "`playwright`, `context-hub` connected"
         }
       ]
     },

@@ -101,6 +101,15 @@ LEVEL_LABEL = {
     "unknown": "unknown",
 }
 PROVIDED_LABEL = {"harness": "harness capability", "wellforge": "WellForge guarantee", "none": "-"}
+# `provided_by: wellforge` is only a guarantee when the entry names the guarantees it relies on;
+# otherwise WellForge supplies a fallback it does not enforce (copying skills into a folder).
+NO_GUARANTEE_LABEL = "WellForge fallback (no guarantee)"
+
+
+def _provided(entry):
+    if entry["provided_by"] == "wellforge" and not entry.get("guarantees"):
+        return NO_GUARANTEE_LABEL
+    return PROVIDED_LABEL[entry["provided_by"]]
 
 # README per-hook row -> the capability it is evidence for (AC-5.2).
 HOOK_CAPABILITY = {
@@ -219,7 +228,9 @@ def render_matrix(model, decls=None):
         "- **Harness capability or WellForge guarantee.** A *harness capability* is what the host "
         "tool does itself. A *WellForge guarantee* is what WellForge enforces on top of it "
         "(a guard hook, sequential dispatch, the CI gates). The column *Provided by* says which, "
-        "and the *Guarantees* column names the guarantees a row relies on.",
+        "and the *Guarantees* column names the guarantees a row relies on. A row WellForge "
+        "provides with no guarantee listed is labelled *WellForge fallback (no guarantee)*: "
+        "WellForge supplies it but enforces nothing.",
         "- **Prompt or runtime adapter.** A *prompt adapter* generates the files a host tool "
         "reads and never runs a session: its row describes the host *as reached through those "
         "files*, not what the host could do if driven headlessly. A *runtime adapter* drives a "
@@ -292,7 +303,7 @@ def _section(model, d):
         e = d.capabilities[cap]
         out.append("| " + " | ".join([
             f"`{cap}`", LEVEL_LABEL[e["level"]], e["verification"],
-            PROVIDED_LABEL[e["provided_by"]], _guarantees(e), _cell(_note(e)), _evidence(e),
+            _provided(e), _guarantees(e), _cell(_note(e)), _evidence(e),
         ]) + " |")
     return out
 
@@ -315,7 +326,7 @@ def render_block(model, d, readme_dir):
     for cap in model.ids:
         e = d.capabilities[cap]
         out.append(f"| `{cap}` | {LEVEL_LABEL[e['level']]}, {e['verification']} | "
-                   f"{PROVIDED_LABEL[e['provided_by']]} | "
+                   f"{_provided(e)} | "
                    f"{_cell(_note(e)) if e['level'] != 'native' else '-'} |")
     out += ["", f"References, evidence and the other harnesses: "
             f"[docs/HARNESS-CAPABILITIES.md]({up}/docs/HARNESS-CAPABILITIES.md).", BLOCK_END]
@@ -372,7 +383,9 @@ def row_problems(decl, text, name):
         elif mark == "✗" and level == "native":
             problems.append(f"{name}: {hook} is marked not ported (✗) but {decl.harness} declares "
                             f"{cap} native")
-        elif mark == "~" and level not in ("partial", "emulated"):
+        elif mark == "~" and level not in ("partial", "emulated", "unknown"):
+            # `unknown` is allowed: the hook is ported and runs, and the capability it feeds is
+            # not established (Codex trace-subagent: events are recorded, token usage is unknown)
             problems.append(f"{name}: {hook} is marked partial (~) but {decl.harness} declares "
                             f"{cap} {level}")
     return problems

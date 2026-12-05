@@ -76,6 +76,34 @@
         }
       }
     },
+    "conformance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "suite",
+        "complete",
+        "date",
+        "path"
+      ],
+      "description": "The latest recorded run of the runtime conformance suite against this adapter. Optional; a real runtime declaration must carry one with complete true before the contract can be declared 1.0 (CONTRACT.md, Versioning and stability).",
+      "properties": {
+        "suite": {
+          "const": "runtime"
+        },
+        "complete": {
+          "type": "boolean",
+          "description": "SuiteReport.complete of that run. True only when every supported capability had a passing behaviour case."
+        },
+        "date": {
+          "$ref": "#/$defs/date"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Where the run is recorded (a test or a recorded report)."
+        }
+      }
+    },
     "capabilities": {
       "type": "object",
       "additionalProperties": false,

@@ -225,6 +225,7 @@ class _Execution:
     usage_base: Usage | None = None
     usage: Usage | None = None
     result: Result | None = None
+    isolation: str = "none"  # the isolation applied, reported in session_started
 
 
 class FakeAdapter(RuntimeAdapter):
@@ -300,7 +301,8 @@ class FakeAdapter(RuntimeAdapter):
                       permissions=request.permissions is not None)
         sc = self._scenario(request.metadata.get("scenario", self._default))
         self._counter += 1
-        return self._launch(sc, request.cwd, request.permissions, request.timeout_s, None)
+        return self._launch(sc, request.cwd, request.permissions, request.timeout_s, None,
+                            request.isolation)
 
     def events(self, execution_id: str) -> Iterator[Event]:
         self._require("events")
@@ -387,7 +389,8 @@ class FakeAdapter(RuntimeAdapter):
         return sc
 
     # ── launch ───────────────────────────────────────────────────────────────────────────
-    def _launch(self, sc: Scenario, cwd: str, permissions, timeout_s, session: _Session | None):
+    def _launch(self, sc: Scenario, cwd: str, permissions, timeout_s, session: _Session | None,
+                isolation: str = "none"):
         eid = f"exec-{self._counter:04d}"
         if session is not None:
             sid = session.id
@@ -397,7 +400,8 @@ class FakeAdapter(RuntimeAdapter):
             sid = f"sess-{sc.name}-{self._counter:04d}"
         turns = session.turns if session is not None else 0
         ctx = _Context(sid, session is not None, turns, permissions)
-        ex = _Execution(eid, sc, sid, session is not None, _expand(sc, ctx), timeout_s)
+        ex = _Execution(eid, sc, sid, session is not None, _expand(sc, ctx), timeout_s,
+                        isolation=isolation)
         self._executions[eid] = ex  # PENDING
         try:
             if self._on_pending is not None:
@@ -439,7 +443,9 @@ class FakeAdapter(RuntimeAdapter):
         sess.active = ex.id
         ex.state = State.RUNNING
         ex.pos, ex.clock, ex.started_at = 1, first.at, first.at
-        self._emit(ex, EventType.SESSION_STARTED, "harness", data, first.at)
+        # the isolation actually applied, reported honestly (the full fake can only run "none")
+        self._emit(ex, EventType.SESSION_STARTED, "harness", {**data, "isolation": ex.isolation},
+                   first.at)
 
     # ── the stream ───────────────────────────────────────────────────────────────────────
     def _iterate(self, ex: _Execution) -> Iterator[Event]:

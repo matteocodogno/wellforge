@@ -507,18 +507,34 @@ def ledger_bump_rules():
 
 @case
 def stability_gate():
-    def d(harness, kind, double):
+    def d(harness, kind, double, complete=None):
         data = minimal(harness=harness, kind=kind, test_double=double,
                        implementation={"kind": "module" if kind == "runtime" else "generator", "path": "p"})
+        if complete is not None:
+            data["conformance"] = {"suite": "runtime", "complete": complete, "date": "2026-12-05",
+                                   "path": "scripts/tests/harness-conformance.test.py"}
         return C.from_data(data)
-    real_cc = d("claude-code", "runtime", False)
-    real_cx = d("codex", "runtime", False)
+    real_cc = d("claude-code", "runtime", False, True)
+    real_cx = d("codex", "runtime", False, True)
     fake = d("fake", "runtime", True)
     prompt_cx = d("codex", "prompt", False)
     assert C.check_stability("0.1.0", []) == [], "a 0.x contract has no gate"
     for have in ([], [fake], [real_cc], [real_cc, prompt_cx], [real_cx, fake]):
         assert C.check_stability("1.0.0", have), have
     assert C.check_stability("1.0.0", [real_cc, real_cx, fake]) == []
+    # ok is not enough: a real runtime declaration must record a COMPLETE conformance run
+    for bad_cx in (d("codex", "runtime", False), d("codex", "runtime", False, False)):
+        got = C.check_stability("1.0.0", [real_cc, bad_cx])
+        assert len(got) == 1 and "codex" in got[0] and "complete: true" in got[0], got
+    got = C.check_stability("1.0.0", [d("claude-code", "runtime", False, False), d("codex", "runtime", False)])
+    assert len(got) == 2, got
+    # a test double's record never stands in for a real adapter's
+    assert C.check_stability("1.0.0", [d("claude-code", "runtime", True, True), real_cx])
+    # the record has a closed shape: complete is a boolean, nothing else is invented
+    data = dict(real_cc.data)
+    assert C.validate_declaration({**data, "conformance": {"suite": "runtime", "complete": "yes",
+                                                           "date": "2026-12-05", "path": "p"}})
+    assert C.validate_declaration({**data, "conformance": {"suite": "runtime", "complete": True}})
     # and the committed tree is 0.x, so it needs neither
     decls = [C.load_declaration(p) for p in C.declaration_paths()]
     assert C.check_stability(CONTRACT_VERSION, decls) == []
@@ -818,14 +834,33 @@ def no_declaration_overclaims_hooks_or_tool_permissions():
     assert hb["level"] == "unsupported" and hb["provided_by"] == "none", hb
     assert hb["limitation"] == "no tool-call hook runtime"
     assert hb["fallback"] == "commit-time lefthook checks and the CI gates"
-    # a best-effort trace is not a WellForge guarantee
+    # Codex usage: the only repository text is about WellForge's own trace script, nothing shows
+    # that Codex reports usage to a caller, so it is unknown and settled by a recorded session
     usage = d["codex.prompt.json"]["capabilities"]["usage"]
-    assert usage["provided_by"] != "wellforge" and "guarantees" not in usage, usage
+    assert usage["level"] == "unknown" and usage["provided_by"] == "none", usage
+    assert "guarantees" not in usage and usage["settle"] and "best-effort" in usage["summary"], usage
     # the CI gates are test output, not a trace: no emulated evaluation_evidence without a trace
     for h in ("copilot", "opencode"):
         assert d[f"{h}.prompt.json"]["capabilities"]["evaluation_evidence"]["level"] != "emulated", h
     assert d["opencode.prompt.json"]["capabilities"]["hooks.block"]["level"] != "native"
     assert d["codex.prompt.json"]["capabilities"]["hooks.ask"]["level"] == "unsupported"
+
+
+@case
+def a_stated_level_is_not_backed_by_a_bare_key_or_file_name():
+    """A reference whose quote is one token (a JSON key, a script name) shows a thing exists, not
+    what is claimed about it. Only an `unknown` value, which claims nothing, may cite a heading."""
+    d = load_all()
+    bad = []
+    for name, decl in d.items():
+        for cap, e in decl["capabilities"].items():
+            if e["level"] == "unknown":
+                continue
+            for r in e["references"]:
+                q = r.get("quote", "").strip().strip('"`*')
+                if r["kind"] == "file" and (len(q.split()) < 2 or q.startswith("#")):
+                    bad.append((name, cap, r["path"], r["quote"]))
+    assert not bad, bad
 
 
 @case

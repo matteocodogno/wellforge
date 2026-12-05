@@ -212,7 +212,7 @@ def rows_match_declarations():
             e = d.capabilities[cap]
             r = got[cap]
             assert r[1] == label[e["level"]] and r[2] == e["verification"], (d.harness, cap)
-            assert r[3] == cli.PROVIDED_LABEL[e["provided_by"]], (d.harness, cap)
+            assert r[3] == cli._provided(e), (d.harness, cap)
             assert r[6], f"{d.harness} {cap}: a value without evidence column"
             for ref in e["references"]:
                 if ref["kind"] == "file":
@@ -237,8 +237,9 @@ def provided_by_column():
     for d in m.offered("prompt"):
         for r in rows(section(text, d.data["display_name"])):
             e = d.capabilities[r[0].strip("`")]
-            if e["level"] == "emulated":
-                assert r[3] == "WellForge guarantee"
+            if e["provided_by"] == "wellforge":
+                want = "WellForge guarantee" if e.get("guarantees") else "WellForge fallback (no guarantee)"
+                assert r[3] == want, (d.harness, r[0], r[3])
             if e["level"] == "native":
                 assert r[3] == "harness capability"
             if e["level"] in ("unknown", "unsupported"):
@@ -248,6 +249,24 @@ def provided_by_column():
     guarantees = section(text, "WellForge guarantees")
     for g in C.guarantee_ids(m.schema):
         assert f"`{g}`" in guarantees
+
+
+@case
+def a_wellforge_row_without_guarantees_is_never_labelled_a_guarantee():
+    """Copilot `skills` is provided by WellForge with no guarantee: the matrix and the adapter
+    README must not call it one, while a row that names guarantees still does."""
+    m = model()
+    d = next(x for x in m.offered("prompt") if x.harness == "copilot")
+    e = d.capabilities["skills"]
+    assert e["provided_by"] == "wellforge" and not e.get("guarantees"), "premise of this test"
+    table = rows(section(MATRIX.read_text(), d.data["display_name"]))
+    skills = next(r for r in table if r[0] == "`skills`")
+    assert skills[3] == "WellForge fallback (no guarantee)", skills[3]
+    readme = (ROOT / "adapters" / "copilot" / "README.md").read_text()
+    line = next(l for l in readme.splitlines() if l.startswith("| `skills` |"))
+    assert "WellForge fallback (no guarantee)" in line and "| WellForge guarantee |" not in line, line
+    ev = next(r for r in table if r[0] == "`evaluation_evidence`")
+    assert ev[3] == "WellForge guarantee", "a row that lists guarantees keeps the label"
 
 
 @case

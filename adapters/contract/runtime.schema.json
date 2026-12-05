@@ -277,6 +277,14 @@
                   },
                   "resumed": {
                     "type": "boolean"
+                  },
+                  "isolation": {
+                    "enum": [
+                      "none",
+                      "worktree",
+                      "sandbox"
+                    ],
+                    "description": "The isolation the adapter actually applied. Optional on the wire; the conformance case for isolation requires it, so an adapter declaring isolation reports what it did, not what was asked."
                   }
                 }
               }

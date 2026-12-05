@@ -208,15 +208,23 @@ def check_ledger(ledger):
 
 def check_stability(version, declarations):
     """A version >= 1.0 needs two real (non-test-double) runtime declarations, one for
-    claude-code and one for codex, which is what the conformance suite was run against."""
+    claude-code and one for codex, and each must record a conformance run with `complete: true`
+    (the `conformance` block): `ok` alone never qualifies an adapter. The declaration can only
+    RECORD that run; whether the record is true is for the suite and a reviewer."""
     if parse_semver(version) < (1, 0, 0):
         return []
-    real = {d.harness for d in declarations if d.kind == "runtime" and not d.test_double}
-    missing = sorted({"claude-code", "codex"} - real)
+    real = {d.harness: d for d in declarations if d.kind == "runtime" and not d.test_double}
+    problems = []
+    missing = sorted({"claude-code", "codex"} - set(real))
     if missing:
-        return [f"contract {version} is declared stable without a real runtime adapter for: "
-                + ", ".join(missing)]
-    return []
+        problems.append(f"contract {version} is declared stable without a real runtime adapter for: "
+                        + ", ".join(missing))
+    for name in sorted({"claude-code", "codex"} & set(real)):
+        rec = real[name].data.get("conformance")
+        if not isinstance(rec, dict) or rec.get("complete") is not True:
+            problems.append(f"contract {version} is declared stable but the {name} runtime "
+                            "declaration records no conformance run with complete: true")
+    return problems
 
 
 # ── references and evidence ───────────────────────────────────────────────────────────

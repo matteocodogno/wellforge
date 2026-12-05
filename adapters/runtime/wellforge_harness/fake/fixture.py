@@ -10,7 +10,7 @@ import re
 from typing import Callable, Iterable, Mapping, Sequence
 
 from ..conformance.runtime_suite import RuntimeFixture
-from ..interface import Event, EventType, PermissionProfile, RuntimeAdapter, StartRequest
+from ..interface import Artifact, Event, EventType, PermissionProfile, RuntimeAdapter, StartRequest
 from . import scenario as _scenario
 from .adapter import FakeAdapter
 
@@ -71,7 +71,8 @@ def fixture(overrides: Mapping[str, str] | None = None,
     return RuntimeFixture(
         factory=factory, declaration=FakeAdapter(overrides=overrides).declaration(), probes=p,
         resume_prompt="continue", resume_kept_history=resume_kept_history, denied_tool="Bash",
-        harness_transcript=harness_transcript, factory_with_pending_hook=with_hook)
+        harness_transcript=harness_transcript, factory_with_pending_hook=with_hook,
+        expected_artifacts=(Artifact("plan.md", "file"),))  # what scenarios/success.json lists
 
 
 def full_fixture() -> RuntimeFixture:

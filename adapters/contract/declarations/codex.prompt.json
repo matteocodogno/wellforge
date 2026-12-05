@@ -276,12 +276,11 @@
       ]
     },
     "usage": {
-      "level": "partial",
+      "level": "unknown",
       "verification": "declared",
-      "provided_by": "harness",
-      "summary": "Codex records its own session rollout, but WellForge reads no token usage from it: the SubagentStop trace records the event, agent type and id, and token fields are best-effort.",
-      "limitation": "The trace script reads the Claude transcript shape and Codex's rollout format is different, so token fields can be empty. This is a best-effort trace, not a guarantee.",
-      "fallback": "The SubagentStop trace is the only record; cost is not derived from it and the CI gates do not depend on it.",
+      "provided_by": "none",
+      "summary": "Nothing in this repository shows that Codex hands a caller token usage. WellForge's own SubagentStop trace records the event, agent type and id, with token fields best-effort.",
+      "settle": "A recorded Codex session whose rollout or output is shown to carry token usage, and the trace script reading it",
       "references": [
         {
           "kind": "file",

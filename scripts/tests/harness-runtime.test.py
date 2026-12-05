@@ -545,7 +545,7 @@ def scenario_success():
     assert shape(ev) == [("session_started", H), ("message", H), ("tool_call", H),
                          ("tool_result", H), ("usage", H), ("session_ended", H)]
     assert [e.seq for e in ev] == list(range(6))
-    assert ev[0].data == {"session_id": "sess-success-0001", "resumed": False}
+    assert ev[0].data == {"session_id": "sess-success-0001", "resumed": False, "isolation": "none"}
     assert ev[-1].data == {"state": "succeeded", "exit_status": 0, "reason": None}
     r = a.result(ex.execution_id)
     assert r.state is I.State.SUCCEEDED and r.exit_status == 0 and r.process_succeeded is True
@@ -776,7 +776,7 @@ def scenario_resume_continues_the_session():
     assert ex2.execution_id == "exec-0002" and ex2.session_id == "sess-seed"
     assert ex2.state is I.State.RUNNING
     ev2 = drain(a, ex2.execution_id)
-    assert ev2[0].data == {"session_id": "sess-seed", "resumed": True}
+    assert ev2[0].data == {"session_id": "sess-seed", "resumed": True, "isolation": "none"}
     assert ev2[0].session_id == "sess-seed"
     assert ev2[1].data["text"] == "history: 1 turns"
     u2 = [e.data["usage"] for e in ev2 if e.type is I.EventType.USAGE][-1]

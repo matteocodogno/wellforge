@@ -19,7 +19,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "297",
+          "lines": "298",
           "quote": "def start(self, request: StartRequest) -> Execution:"
         }
       ]
@@ -33,7 +33,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "493",
+          "lines": "499",
           "quote": "etype, data = _parse(line.text)"
         }
       ]
@@ -47,7 +47,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "316",
+          "lines": "318",
           "quote": "def cancel(self, execution_id: str) -> CancelOutcome:"
         }
       ]
@@ -61,7 +61,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "472",
+          "lines": "478",
           "quote": "deadline = ex.deadline is not None and t > ex.deadline"
         }
       ]
@@ -75,7 +75,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "331",
+          "lines": "333",
           "quote": "def resume(self, session_id: str, prompt: str, *, permissions: PermissionProfile | None = None,"
         }
       ]
@@ -105,7 +105,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "305",
+          "lines": "307",
           "quote": "def events(self, execution_id: str) -> Iterator[Event]:"
         }
       ]
@@ -119,7 +119,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "465",
+          "lines": "471",
           "quote": "def _emit_error(self, ex: _Execution, info: ErrorInfo, at: float) -> None:"
         }
       ]
@@ -231,7 +231,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "509",
+          "lines": "515",
           "quote": "def _cumulative(self, ex: _Execution, reported: Usage) -> Usage:"
         }
       ]
@@ -325,7 +325,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "578",
+          "lines": "584",
           "quote": "artifacts=ex.scenario.artifacts if harness_reported else ()"
         }
       ]
@@ -342,7 +342,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/fake/adapter.py",
-          "lines": "351",
+          "lines": "353",
           "quote": "def result(self, execution_id: str) -> Result:"
         }
       ]

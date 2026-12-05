@@ -48,8 +48,15 @@ from wellforge_harness.conformance import format_report, run_runtime_suite
 report = run_runtime_suite(my_fixture())      # no network; a connect attempt fails the case
 print(format_report(report))
 assert report.ok                              # no case failed
-assert report.complete, report.lacking_coverage   # every supported capability was exercised
+assert report.complete, report.lacking_coverage   # every supported capability has a passing behaviour case
 ```
+
+`complete` means exactly this: every capability the declaration puts at `native`, `emulated` or
+`partial` that has an operation in this contract version has a passing behaviour case that checks
+that capability, and none has a failing one. It does not mean the adapter is correct beyond those
+cases, and it never makes a declaration `verified`. `artifacts` is credited only when the fixture
+declares the expected artifacts (`expected_artifacts`) and `result()` matches them; `isolation`
+only when `session_started` reports the isolation that was requested.
 
 Three outcomes, never merged: `pass`, `fail` and `not_exercised`. A case that could not run
 (no operation in this contract version exercises the capability, a probe is missing, a capability

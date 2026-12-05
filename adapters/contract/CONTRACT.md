@@ -122,6 +122,14 @@ after the terminal (`L2`) does not count as covering `cancel`. `complete` is nev
 changes a declaration, and is not assessed for a prompt adapter (`None`). A real runtime adapter
 (WF-005B, WF-005C) must reach `complete: true`; `ok` alone does not qualify it.
 
+A capability is credited only for what a case checks. `artifacts` is covered by `R11`, which
+compares `result().artifacts` with the artifacts the fixture declares for its `basic` probe
+(`expected_artifacts`); with none declared `R11` is not exercised and `artifacts` stays in
+`lacking_coverage`. `isolation` is covered by `R9`, which requests `worktree` and `sandbox` and
+requires `session_started` to report the isolation actually applied; an adapter that accepts the
+request and runs with `none` fails it. What the suite cannot see is the isolation itself: it
+trusts the adapter's report, which a reviewer of the adapter checks against the code.
+
 ## What the prompt checks do not cover
 
 A prompt adapter's conformance (the `P` cases) checks exactly two things about what a
@@ -362,7 +370,7 @@ and their `data` keys are defined in `runtime.schema.json`:
 
 | Type | Data |
 |---|---|
-| `session_started` | `session_id`, `resumed` |
+| `session_started` | `session_id`, `resumed`, `isolation` (optional on the wire: `none`, `worktree` or `sandbox`, the isolation actually applied; the isolation case requires it) |
 | `message` | `role`, `text` |
 | `tool_call` | `call_id`, `tool`, `input` |
 | `tool_result` | `call_id`, `ok` |
@@ -553,5 +561,9 @@ each version is recorded in `versions.json` with the capability ids it defines. 
 rejects a declaration of a version it does not know.
 
 `1.0` is declared only when two non-test-double `kind: runtime` declarations (`claude-code` and
-`codex`) pass the same runtime conformance suite. From `1.0` on, removing or redefining a
+`codex`) pass the same runtime conformance suite with `complete: true`. `check_stability`
+enforces what a declaration can record: each of the two must carry a `conformance` block
+(`suite: runtime`, `complete`, `date`, `path`) whose `complete` is `true`. The block is a record
+of a run, not a proof of it; the run itself is the suite, and the reviewer checks the record
+against it. From `1.0` on, removing or redefining a
 capability bumps the major version and adding one bumps the minor version.

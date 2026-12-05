@@ -64,7 +64,7 @@ What GitHub Copilot can do as reached through this adapter, from [`copilot.promp
 | `usage` | unsupported, declared | - | No token or cost trace per subagent. Fallback: Covered by the CI gates, which do not depend on token usage. |
 | `budget` | unknown, declared | - | Not established. What would settle it: A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions |
 | `context_injection` | native, declared | harness capability | - |
-| `skills` | partial, declared | WellForge guarantee | The skills are a knowledge base the agent is pointed at, never auto-loaded by Copilot. Fallback: The scoped instruction files load for matching files; the repo-wide guide names the skills. |
+| `skills` | partial, declared | WellForge fallback (no guarantee) | The skills are a knowledge base the agent is pointed at, never auto-loaded by Copilot. Fallback: The scoped instruction files load for matching files; the repo-wide guide names the skills. |
 | `mcp` | native, declared | harness capability | - |
 | `subagents.parallel` | unsupported, declared | - | No parallel dispatch; the orchestrate and implement commands degrade to a single-session flow. Fallback: The sequential 'wear each hat' flow: the person switches chat modes as the pipeline progresses. |
 | `artifacts` | unknown, declared | - | Not established. What would settle it: A dated live Copilot session recorded in adapters/copilot/SMOKE-TEST.md, with the VS Code and Copilot versions |

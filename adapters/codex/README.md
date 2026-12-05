@@ -113,7 +113,7 @@ What Codex can do as reached through this adapter, from [`codex.prompt.json`](..
 | `hooks.ask` | unsupported, declared | - | A call the guard cannot check is denied, never put to the person, unless the operator sets WELLFORGE_ALLOW_DEGRADED=1. This holds for the PreToolUse guards (pre-bash-guard, pre-file-guard) only, and their rules are approximations of the command text. Fallback: Deny, with WELLFORGE_ALLOW_DEGRADED=1 as the operator's explicit, loud override. |
 | `approval_modes` | partial, declared | harness capability | The custom agent inherits the session's approval policy; an agent cannot select it. Fallback: The person chooses the policy when starting the session; the CI gates apply under any policy. |
 | `credentials` | unknown, declared | - | Not established. What would settle it: WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session |
-| `usage` | partial, declared | harness capability | The trace script reads the Claude transcript shape and Codex's rollout format is different, so token fields can be empty. This is a best-effort trace, not a guarantee. Fallback: The SubagentStop trace is the only record; cost is not derived from it and the CI gates do not depend on it. |
+| `usage` | unknown, declared | - | Not established. What would settle it: A recorded Codex session whose rollout or output is shown to carry token usage, and the trace script reading it |
 | `budget` | unknown, declared | - | Not established. What would settle it: WF-005C: a Codex runtime adapter passing the runtime conformance suite, or a dated live Codex session |
 | `context_injection` | native, declared | harness capability | - |
 | `skills` | native, declared | harness capability | - |

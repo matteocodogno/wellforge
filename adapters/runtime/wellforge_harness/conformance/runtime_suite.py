@@ -25,7 +25,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .. import contract as _contract
 from ..errors import RETRYABLE_DEFAULT, AdapterError, ErrorCode, Unsupported
-from ..interface import (TERMINAL, ADAPTER_SOURCED_TYPES, CancelOutcome, EventType, Event,
+from ..interface import (TERMINAL, Artifact, ADAPTER_SOURCED_TYPES, CancelOutcome, EventType, Event,
                          PermissionProfile, RuntimeAdapter, StartRequest, State, can_transition)
 from .report import CaseResult, SuiteReport, make_report
 
@@ -54,6 +54,10 @@ class RuntimeFixture:
     factory_with_pending_hook: Callable[[Callable[[RuntimeAdapter, str], None]],
                                         RuntimeAdapter] | None = None
     # None -> the cancel-while-pending case is not_exercised
+    expected_artifacts: Sequence[Artifact] | None = None
+    # the artifacts the "basic" probe's run must put in result().artifacts, as the scripted or
+    # recorded harness produced them; None or empty -> no probe declares any, so `artifacts` is
+    # never covered (it stays in lacking_coverage): an empty result proves nothing.
 
 
 class NotExercised(Exception):
@@ -371,18 +375,22 @@ def _r8(c: _Ctx) -> str:
     return f"{c.fx.denied_tool} denied, enforced_by {want}"
 
 
-@_case("R9", "a request with isolation runs and ends", "isolation", ("start", "events"))
+@_case("R9", "the isolation applied is the isolation requested", "isolation", ("start", "events"))
 def _r9(c: _Ctx) -> str:
     base = c.probe("basic")
-    a = c.adapter()
-    ex, ev = c.run(a, dataclasses.replace(base, isolation="worktree"))
-    _expect(ex.state is State.RUNNING and bool(ev) and ev[-1].type is EventType.SESSION_ENDED,
-            "an isolated request did not run to a terminal event")
-    return "runs under isolation (behaviour only)"
+    for want in ("worktree", "sandbox"):
+        a = c.adapter()
+        ex, ev = c.run(a, dataclasses.replace(base, isolation=want))
+        _expect(ex.state is State.RUNNING and bool(ev) and ev[-1].type is EventType.SESSION_ENDED,
+                f"a request with isolation {want} did not run to a terminal event")
+        got = ev[0].data.get("isolation") if ev and ev[0].type is EventType.SESSION_STARTED else None
+        _expect(got == want, f"isolation {want} was requested but session_started reports "
+                f"{got!r}: an adapter declaring isolation reports the isolation it applied")
+    return "session_started reports the requested isolation (worktree, sandbox)"
 
 
 @_case("R10", "the result agrees with the terminal event and carries no task verdict", "result",
-       ("start", "events"), also=("artifacts",))
+       ("start", "events"))
 def _r10(c: _Ctx) -> str:
     a, ex, ev = c.run_probe("basic")
     r = a.result(ex.execution_id)
@@ -392,6 +400,20 @@ def _r10(c: _Ctx) -> str:
     wire = r.to_json()  # validates against runtime.schema.json
     _expect(not (VERDICT_KEYS & set(wire)), f"the result carries a verdict key: {VERDICT_KEYS & set(wire)}")
     return "consistent, process-only"
+
+
+@_case("R11", "result().artifacts is what the probe's harness produced", "artifacts", ("start", "events"))
+def _r11(c: _Ctx) -> str:
+    want = c.fx.expected_artifacts
+    if not want:
+        raise NotExercised("no probe declares expected artifacts (fixture.expected_artifacts): "
+                           "an empty result proves nothing about artifacts")
+    a, ex, ev = c.run_probe("basic")
+    got = a.result(ex.execution_id).artifacts
+    _expect(tuple(got) == tuple(want),
+            f"result().artifacts is {[(x.path, x.kind) for x in got]}, the probe declares "
+            f"{[(x.path, x.kind) for x in want]}")
+    return f"{len(got)} artifact(s) match the declared ones"
 
 
 # ── T: invariants over every probe run ───────────────────────────────────────────────────
