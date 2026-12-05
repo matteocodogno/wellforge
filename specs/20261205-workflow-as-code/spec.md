@@ -1,7 +1,7 @@
 ---
 id: 20261205
 slug: workflow-as-code
-status: approved
+status: in-progress
 approved: 2026-12-05
 approved_by: maintainer
 rigor: production
@@ -253,6 +253,14 @@ intentional.
   the K6 lifecycle correction, tests for the surviving mutants and the two missing planned tests,
   the security invariants, the run-trace completion, the Groma upgrade and mapping, and final
   verification and evaluation. If it fails, no further rounds are authorized.
+- [x] **Closing-task contract (2026-12-05, after official eval 2).** Release-blocking: WellForge
+  must not generate a closing task its own official evaluation rejects. `commands/tasks.md`
+  states the canonical closing-task format forge-state enforces (title phrase, `refs: all ACs`,
+  `touch:` confined to the feature's own `specs/<feature>/`), unambiguously; a producer-consumer
+  contract test pins the two together; the existing guard-degraded-mode T8 example is covered.
+  The fail-closed behaviour and the exemption's narrowness are not weakened to accommodate
+  malformed tasks. plan.md and the floor ADR are brought in line with the final implementation,
+  history preserved.
 - [x] **Validator distribution and Groma (2026-12-05).** The plugin's copy of the WF-005
   validator is a generated distribution artifact: one canonical source, a deterministic sync
   command, and a CI drift check. Orchestration (the definitions and plan), canonical skills and
