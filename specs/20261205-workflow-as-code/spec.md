@@ -1,10 +1,9 @@
 ---
 id: 20261205
 slug: workflow-as-code
-status: done
+status: approved
 approved: 2026-12-05
 approved_by: maintainer
-done: 2026-12-05
 rigor: production
 created: 2026-12-05
 ---
