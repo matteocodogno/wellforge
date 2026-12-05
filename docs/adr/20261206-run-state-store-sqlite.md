@@ -1,0 +1,195 @@
+# 20261206 — Run State Lives in One Local SQLite Store Under the Git Common Directory; Git-Versioned Files Are Derived Exports
+
+**Date:** 2026-12-06  
+**Status:** Proposed (WF-007 spec approved 2026-12-06; plan in review)  
+**Deciders:** WellForge maintainers (WF-007 owner; the spec was approved by the maintainer on 2026-12-06, decisions D1–D8 and the store-location and SQLite open questions recorded there)  
+**Project:** wellforge (`wellforge-plugin/scripts/forgerun/`, `wellforge-plugin/scripts/forge-run.py`)
+
+---
+
+## Context
+
+Run state does not survive the process that produced it. A run trace (`.forge/runs/<run_id>.json`, `wellforge-run/v3`) is written once, at the end of a run, with no atomic write and no lock, and `.forge/runs/.events.jsonl` is appended with a bare `>>` (`specs/20261206-durable-run-state/spec.md:15-23`). WF-005 fixed where durable persistence and reconciliation attach, keyed by (`execution_id`, `seq`), and built neither (`adapters/runtime/README.md:97-112`). The scheduler (WF-009) cannot be built safely until a crash between "dispatched" and "recorded" can be reconstructed, two processes cannot both own a task, and a retried step cannot repeat a recorded effect.
+
+## Decision
+
+We will use the standard-library `sqlite3` database as the sole canonical operational store for run state, located at `<git-common-dir>/wellforge/runstate.sqlite3`, shared by every worktree of one repository. Git-versioned or otherwise committed files (JSONL journal, v3 traces) are deterministic exports derived from that store; the store never reads them back as state.
+
+### Repository and worktree identity
+
+- **Repository identity:** a random `repository_id` (uuid4) written into the `meta` table when the store is created, together with the resolved common-directory path. Two clones have two common directories and therefore two stores. A moved repository keeps its id, because the store moves with `.git` (`specs/20261206-durable-run-state/plan.md:76-78`).
+- **Worktree identity:** the realpath of `git rev-parse --show-toplevel` for the caller is recorded on every run and every lease (`worktree` column), so provenance survives in a shared store (`plan.md:79-80`).
+
+### Location
+
+- Resolve with `git -C <start> rev-parse --path-format=absolute --git-common-dir`, then `os.path.realpath`. `<start>` is an explicit argument (default: current directory); the result is the same from any subdirectory or worktree of the repository (`plan.md:66-70`; AC-2.5 at `spec.md:99-104`; AC-10.8 at `spec.md:320-321`).
+- Git 2.13 or newer is required for `--path-format`; an older git is `store_inaccessible` with the reason.
+- The per-worktree `--git-path` used by `stop-verify.sh` (`wellforge-plugin/hooks/scripts/stop-verify.sh:169`) is **not** used for the store, because it resolves per worktree. The store uses the common directory so that worktrees share it.
+- **Fallback:** `<project>/.forge/state/runstate.sqlite3` is used only when git itself answers "not a git repository". Git missing, a permission error, or any other failure is `store_inaccessible`, never a fallback, because the caller then cannot know it is outside a repository (AC-2.5, AC-2.6).
+- The fallback directory writes `.forge/state/.gitignore` containing `*` when it creates the directory, so it excludes itself. This is a **proposed** amendment to AC-2.8, which as approved says "excluded by `.gitignore` … in what the template ships" (`spec.md:111-113`; `plan.md:89-92`); it needs maintainer approval.
+
+### Isolation between repositories
+
+Stores are never shared across repositories: the store path is derived from the repository's own common directory, and the store refuses a resolved path that is not inside the resolved common directory (`plan.md:437-438`). Two separate repositories never share a store (AC-10.8).
+
+### No silent fallback
+
+Three distinct errors, each raised before any write, with no other database opened or created (AC-2.6, `spec.md:106-108`):
+
+- `store_inaccessible` — the directory or file cannot be created or opened;
+- `store_corrupted` — the file is not a database, or `PRAGMA quick_check` does not return `ok` on open;
+- `schema_unsupported` — the stored `user_version` is newer than the client's.
+
+### Permissions
+
+The store directory is created `0700`; the database file is created `0600` with `O_CREAT|O_EXCL` before SQLite opens it, because SQLite creates `-wal` and `-shm` with the main file's mode. A directory or file that already has group or other bits is reported (in `doctor` and in the `open()` result as `permissions_loose`) and is **not** changed (AC-2.7, `plan.md:81-85`).
+
+### Connection settings and local concurrency
+
+Applied on every connection, then read back; any mismatch raises `settings_unverified` and the connection is not used (AC-2.9, `spec.md:114-117`; `plan.md:96-102`):
+
+- `journal_mode=WAL`, set before the first transaction;
+- `synchronous=FULL`;
+- `foreign_keys=ON`;
+- `busy_timeout` default 5000 ms, bounded 100–60000 ms, configurable;
+- on macOS (`sys.platform == "darwin"`): `fullfsync=ON` and `checkpoint_fullfsync=ON` (see Durability);
+- `isolation_level=None`; transactions are explicit.
+
+Writes use `BEGIN IMMEDIATE`, which takes the write lock up front, so busy handling happens at `BEGIN` and never mid-transaction. Reads use `BEGIN` for a WAL snapshot. Busy-timeout exhaustion is `busy` and is retryable by the caller.
+
+Transactions are short. No write transaction is held across a git operation, a harness call, a subprocess or an external effect (AC-2.10, `spec.md:118-121`). The only subprocess (`git rev-parse`) runs before the connection opens. An effect is performed by the caller between `record_effect_intent()` and `confirm_effect()`, each its own transaction (`plan.md:123-126`).
+
+### Filesystem assumptions
+
+- Local disk only, on one host. Network filesystems are unsupported: SQLite locking on them is unreliable (`spec.md:354-357`).
+- WAL needs shared memory (`-shm`) on the same filesystem. If the `journal_mode` read-back does not return `wal`, the connection fails with `settings_unverified`; it never silently runs in rollback-journal mode (`plan.md:421`).
+- Clocks: one host, one wall clock (AC-4.5); no distributed clock coordination.
+
+### Schema versions and concurrent plugin versions
+
+- The schema version is `PRAGMA user_version`. The current schema is version 1 (`plan.md:136-199`).
+- Migrations are forward-only and ordered. `open()` runs `BEGIN IMMEDIATE`, reads `user_version`, and then: greater than the client's version → rollback and `schema_unsupported` (no write); smaller → apply each step's DDL and set `user_version` in the same transaction, then `COMMIT`. A crash mid-migration rolls back entirely, and the next open migrates again. Two processes opening an old store serialize on the write lock; the second sees the new version and does nothing (AC-2.4, `spec.md:92-98`; `plan.md:207-211`).
+- There is no automatic downgrade. An older plugin in another worktree that meets a newer store refuses it.
+- Minimum versions: Python 3.9 and SQLite 3.31 (`plan.md:47-49`). The engine check runs on open. No `STRICT` tables (3.37), no `RETURNING` (3.35), no `match` statement. Column typing is therefore not enforced by the engine, and the `CHECK` constraints and application code carry it.
+
+### Durability
+
+Process crash and power loss are different failures, and the chosen settings are judged against each (`plan.md:113-121`).
+
+| Settings (platform) | Process crash | Power loss |
+|---|---|---|
+| WAL + `synchronous=NORMAL` (any) | committed transactions survive | last committed transactions may be lost (rejected) |
+| WAL + `synchronous=FULL`, no fullfsync (macOS) | committed transactions survive | **not guaranteed**: macOS `fsync()` does not flush the drive cache |
+| WAL + `synchronous=FULL` + `fullfsync=ON` (macOS, **chosen**) | committed transactions survive | committed transactions survive on local disks that honour flush |
+| WAL + `synchronous=FULL` (Linux, **chosen**) | committed transactions survive | committed transactions survive on local disks that honour flush (`fsync` reaches stable storage) |
+
+**Measured cost** (macOS, APFS, Python 3.13.18, SQLite 3.54.1; 500 write transactions, each updating one state row and appending one journal row):
+
+| Settings | median | p95 | p99 |
+|---|---|---|---|
+| WAL + `synchronous=FULL` + `fullfsync=ON` (chosen, macOS) | 4.10 ms | 5.07 ms | 5.14 ms |
+| WAL + `synchronous=FULL` (fsync only) | 0.068 ms | 0.080 ms | 0.098 ms |
+| WAL + `synchronous=NORMAL` | 0.022 ms | 0.023 ms | 0.029 ms |
+| WAL + `synchronous=FULL` (Linux) | not yet measured — the implementation task adds the numbers here | | |
+
+`synchronous=FULL` without `fullfsync` on macOS does not deliver on macOS the guarantee it delivers on Linux, so `fullfsync` is required for the same meaning. The measurements are on the versions above, not on the minimum versions (Python 3.9, SQLite 3.31).
+
+### Backup and restore
+
+No backup service is implemented (AC-2.11, `spec.md:122-126`). The documented procedures are:
+
+- **While the store is in use:** `sqlite3.Connection.backup()` (or `sqlite3 <db> ".backup <file>"`). This is a consistent copy.
+- **With no writer:** stop all writers, run `PRAGMA wal_checkpoint(TRUNCATE)`, then copy the main file.
+- **Never** copy the main database file alone while a `-wal` file exists; the copy is missing committed transactions.
+- **Restore:** replace the three files (`runstate.sqlite3`, `-wal`, `-shm`) while no process has the store open, then run `forge-run.py doctor`.
+
+### Trust boundary
+
+Append-only triggers on the journal, plans and runtime events, together with the database constraints, protect against invalid operations through the supported subsystem and against accidental modification. They are **not** tamper-proof audit storage: anyone with filesystem or direct database access can change the file. WF-007 provides no authenticated human approvals, no cryptographic audit integrity and no security isolation. Preventing unauthorized direct database access and isolating workers is WF-008; verifiable authorization and policy enforcement is WF-010 (`spec.md:358-363`).
+
+## Failure shape
+
+**What class of mistake does this prevent, stated so it is recognisable somewhere we have not been yet:** durable state is located by where the caller stands (working directory, worktree, plugin version, a missing tool) rather than by what the state belongs to, and when the intended place cannot be reached the caller quietly uses a different, empty one. The same history then exists in two places, or a reader sees "no state" and acts as if nothing was ever in flight. No one sees an error, because the empty store is a valid store. The defect is in treating "the store I can reach" as "the store".
+
+The symmetric cases are where this recurs:
+
+- **Create versus open:** creating a fresh store after an `open` failed (permissions, corruption, a newer schema) turns an inaccessible history into an empty one. Recognise it as any "if it cannot be loaded, initialise it" path.
+- **Read versus write:** a lookup that returns "nothing found" when the source could not be read is indistinguishable from a true absence. A recovery pass that reads an empty store and classifies "no work in flight" is the read-side form.
+- **Location from position:** a path for shared state computed from the working directory, a subdirectory, or a per-worktree resolver gives each caller its own state. Recognise it wherever a durable path is built from `cwd`, from an environment default, or from a per-worktree git path.
+- **Copy and restore:** copying one file of a multi-file state (the main database without its WAL) and restoring it as if it were whole; or treating an exported view as the state it was exported from. Both produce a second, drifting source of truth. Recognise it in any backup, restore, sync or "import back" step.
+- **Version direction:** an older client writing into a newer store "to be helpful" is the write-side form of the same fallback. The newer store must be refused, not adapted.
+
+Test any proposal against this shape by asking: when the intended store is unreachable, unreadable or from another version, does the code produce an error, or does it produce a plausible empty answer?
+
+## Options considered
+
+### Option A — One local SQLite store under the git common directory, exports derived (chosen)
+
+**Pros:**
+- Each state change and its journal event commit together (AC-2.1).
+- Uniqueness and foreign keys are enforced by the database (AC-2.3).
+- Worktrees of one repository share one store; the store cannot be committed (AC-2.8).
+- Standard library only; no server, daemon or network component (AC-2.1, AC-9.2).
+
+**Cons:**
+- Binary database; diffs and manual inspection need the CLI.
+- Local disk only; network filesystems are excluded.
+- Per-commit cost of about 4 ms on macOS with `fullfsync` (measured).
+
+### Option B — Append-only JSONL with file locks as the source of truth (rejected)
+
+**Pros:** human-readable; no schema; no binary file.
+
+**Cons:** the repository has no `flock` or temp-and-rename today, and the telemetry file is appended with a bare `>>` (`spec.md:15-23`). Transactions, constraints and uniqueness would be application checks over lock discipline.
+
+**Rejected** (D2, `spec.md:341`) because transactions, constraints and uniqueness belong in the database. JSONL is kept as a deterministic export (AC-7.2, AC-7.4).
+
+### Option C — A store per worktree (rejected)
+
+**Pros:** each worktree is isolated; no shared-writer contention.
+
+**Cons:** a run started in one worktree is invisible from another; the same feature in two worktrees has two histories.
+
+**Rejected** because two worktrees of one repository must share one store (AC-2.5, AC-10.8). The plan explicitly does not use the per-worktree `--git-path` resolver (`plan.md:62`).
+
+### Option D — A user-level store keyed by repository (rejected)
+
+**Pros:** one place for all repositories; state is outside any repository directory.
+
+**Cons:** needs a mapping from repository identity to a path outside the repository, which the plan does not define; the store is separated from the `.git` directory it describes, so it does not move with the repository.
+
+**Rejected** because AC-2.5 places the store under the repository's common directory. The approved record gives no separate reason; the reasons here are inferred from AC-2.5 and the identity rules in `plan.md:76-80`.
+
+### Option E — A database server (rejected)
+
+**Pros:** multi-client concurrency; no local file-locking concerns.
+
+**Cons:** a daemon to install, start and supervise; a network component; out of scope for one local host.
+
+**Rejected:** AC-2.1 requires no server, daemon or network component, and the database server is a non-goal (`spec.md:376-379`).
+
+## Consequences
+
+**Positive:**
+- A crash cannot leave state and its journal disagreeing (AC-2.1, AC-10.4).
+- Every worktree of a repository reads the same runs, leases and effects (AC-2.5).
+- Corrupt, inaccessible and too-new stores fail loudly, with distinct codes (AC-2.6).
+- Exports are deterministic and derived, so committed audit artifacts cannot become a second source of truth (AC-7.2, AC-7.4).
+
+**Negative / trade-offs:**
+- Each commit on macOS costs about 4 ms; a run performs tens of transitions per task, so the cost is accepted.
+- Backup and restore are procedures, not a feature; a copy taken the wrong way is silently incomplete (see Backup and restore).
+- Without `STRICT` tables, column types are enforced by `CHECK` constraints and application code.
+- Network filesystems are unsupported. The settings check refuses a connection whose WAL read-back fails, but a network filesystem that accepts WAL is still outside the supported configuration.
+
+**Risks:**
+- **Linux durability is unmeasured.** Mitigation: the implementation task records the Linux numbers in this ADR before the store ships.
+- **Concurrent plugin versions across worktrees.** An older plugin meets a newer schema. Mitigation: `schema_unsupported` with no write and no downgrade; migrations forward-only and transactional (AC-2.4, AC-10.9).
+- **Fallback exclusion is an unapproved amendment to AC-2.8.** Mitigation: the `.gitignore` written into the fallback directory is tested; the spec amendment needs maintainer approval.
+- **Clock steps change lease expiry** on the single host (AC-4.5). Leases and fencing are decided in a separate ADR.
+- **Journal growth with no retention.** Mitigation: size reported by `info`; retention is follow-up work.
+- **Fencing protects store operations only.** A stale worker can still write files or commits; that is WF-008 (AC-4.6). Recorded in the leases ADR.
+
+---
+
+*This ADR was generated during a WellForge spec-driven session. Review and amend before committing.*

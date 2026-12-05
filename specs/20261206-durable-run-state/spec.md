@@ -1,7 +1,9 @@
 ---
 id: 20261206
 slug: durable-run-state
-status: draft
+status: approved
+approved: 2026-12-06
+approved_by: maintainer
 rigor: production
 created: 2026-12-06
 ---
@@ -56,13 +58,17 @@ that recovery can never continue a run under a different pipeline.
 
 **Acceptance criteria:**
 - AC-1.1: Creating a native run requires a compiled plan (`workflow-plan/0.1`,
-  `config/workflows/compiled/<tier>.plan.json`); the store records its `plan_sha256`, tier and
-  definition provenance, and refuses a plan that fails `workflow.py` validation or whose
-  recorded hash does not match its content.
-- AC-1.2: The plan binding is immutable: no operation changes a run's plan or hash. Recovery
-  of a run whose plan file now hashes differently (or is missing) reports
-  `plan_mismatch` and moves the run to `recovery_required`; it never silently adopts the new
-  plan.
+  `config/workflows/compiled/<tier>.plan.json`); the store persists the plan's exact bytes
+  together with its `plan_sha256`, tier and definition provenance, and refuses a plan that fails
+  validation or whose recorded hash does not match its content.
+- AC-1.2: The plan binding is immutable: no operation changes a run's stored plan or hash.
+  Recovery always uses the run's own stored plan, re-verified against its hash. A change to the
+  current workflow definitions or compiled plans on disk after the run started does not, by
+  itself, block recovery while the stored plan is present, intact and of a supported plan
+  schema. A stored plan that is missing, corrupted (hash mismatch) or of an unsupported plan
+  schema, and any request to continue a run under a different plan, move the run to
+  `recovery_required` with a distinct reason (`plan_missing`, `plan_corrupted`,
+  `plan_unsupported`, `plan_mismatch`); recovery never adopts a different plan.
 - AC-1.3: A task whose reference is a plan step id must name a step that exists in the bound
   plan; an unknown step is refused.
 - AC-1.4: Run ids keep today's `<UTC ts>-<command>-<feature>` shape so existing readers and
@@ -83,21 +89,41 @@ disagreeing.
 - AC-2.3: Uniqueness and integrity are database constraints, not application checks only:
   run id, attempt id, (`task`, attempt sequence), (`execution_id`, `seq`), `request_id`,
   `effect_id`, and foreign keys between run → task → attempt → execution.
-- AC-2.4: The database carries a schema version; opening a store with an older version runs
-  ordered, idempotent migrations in a transaction; a newer version than the code knows is
-  refused with a clear error and no write.
-- AC-2.5: Location and identity (decided in the plan's ADR, see "Decisions"): the ADR states
-  repository identity, workspace (worktree) identity, where the store lives, how git worktrees
-  of one repository share or separate it, how two repositories are isolated, local concurrency
-  (several processes on one host), and the filesystem assumptions (local disk; behaviour on
-  network filesystems). Tests prove the chosen worktree behaviour and cross-repository
-  isolation.
-- AC-2.6: The database and its temporary files (`-wal`, `-shm`, `-journal`) are never committed:
-  they are outside the work tree or excluded by `.gitignore`, in this repo and in what the
-  template ships; a test asserts it.
-- AC-2.7: The ADR documents durability (synchronous mode and what survives power loss vs process
-  crash), concurrency (what is serialized, timeouts), backup (a consistent copy while in use)
-  and recovery guarantees, and their limitations.
+- AC-2.4: The database carries a schema version. Opening an older store runs ordered,
+  idempotent migrations inside one write transaction, safe against a second process migrating
+  concurrently (one migrates, the other waits and then sees the new version) and against
+  interruption (a crash mid-migration leaves the previous version intact and the next open
+  migrates again). A store at a newer version than the client knows — e.g. an older plugin in
+  another worktree — is refused with `schema_unsupported` and no write; there is no automatic
+  downgrade.
+- AC-2.5: Location (decided 2026-12-06): one repository-scoped store under the canonical git
+  common directory (`<git-common-dir>/wellforge/`), resolved as an absolute, symlink-resolved
+  path independent of the current working directory (any subdirectory or worktree of one
+  repository resolves the same file), shared by all worktrees. Runs and leases record the
+  repository identity and the worktree they came from. The gitignored `.forge/state/` fallback
+  applies only when genuinely outside a git repository.
+- AC-2.6: No silent fallback: when the canonical store is inaccessible (permissions, missing
+  directory that cannot be created), incompatible (`schema_unsupported`) or corrupted
+  (`integrity_check` fails or the file is not a database), every operation fails with a
+  distinct error and no other database is opened or created.
+- AC-2.7: The store directory is created `0700` and the database files `0600` (owner only);
+  existing looser permissions are reported, not silently changed.
+- AC-2.8: The database and its temporary files (`-wal`, `-shm`, `-journal`) are never committed:
+  under the git common directory they are outside every work tree; the `.forge/state/` fallback
+  is excluded by `.gitignore` in this repo and in what the template ships; a test asserts both.
+- AC-2.9: Every connection applies and then reads back the same settings — WAL journal mode,
+  `synchronous=FULL` (and full-fsync where the platform needs it for the same guarantee),
+  foreign keys on, a bounded configurable busy timeout — and refuses to proceed if one does not
+  hold.
+- AC-2.10: No write transaction is held open across an external process, harness call, git
+  operation or external effect; the API's shape enforces it (callbacks that perform effects
+  run outside transactions) and a test asserts the store is writable by another process while
+  a caller performs an effect.
+- AC-2.11: The ADR documents repository and worktree identity, location, local concurrency,
+  filesystem assumptions (local disk; network filesystems unsupported), durability (what
+  survives a process crash vs power loss, per platform), the measured cost of the chosen
+  settings, and safe backup and restore with WAL (SQLite backup API or a checkpointed copy
+  with no writer; never copying the main file alone). No backup service is implemented.
 
 ### US-3: Separate, validated lifecycles
 As a maintainer, I want feature, run, task and attempt states kept apart and every transition
@@ -134,16 +160,20 @@ replaced it.
 - AC-4.1: Claiming a task grants a lease: holder identity, UTC acquisition and expiry
   timestamps, and a fencing token strictly greater than every token previously issued for that
   task. Default duration 15 minutes, configurable per claim; renewal (heartbeat) extends expiry
-  and keeps the token.
-- AC-4.2: Every mutation by a holder carries its token; the store checks holder and token in the
-  same transaction as the mutation and refuses a stale or wrong token with `stale_lease` and no
-  change.
+  and keeps the token. The recommended heartbeat interval is one third of the duration; the
+  future runner owns heartbeat scheduling, the store does not schedule anything.
+- AC-4.2: Every mutation by a holder, renewal included, carries its token; the store checks
+  holder, token and expiry in the same transaction as the mutation and refuses a stale or wrong
+  token with `stale_lease`, and a renewal of an already expired lease with `lease_expired` —
+  an expired lease is never silently renewed, even by its previous owner — with no change.
 - AC-4.3: Expiry does **not** authorize a new attempt. An expired lease moves the task to
   `recovery_required` (reason `lease_expired`); only reconciliation (US-6) can make it `ready`.
 - AC-4.4: A worker whose lease expired while it was still alive is refused on its next
   mutation (heartbeat, completion, effect confirmation) once ownership has changed; tested with
   two live processes.
-- AC-4.5: Time comes from an injectable clock; tests do not sleep.
+- AC-4.5: Time comes from an injectable clock; tests do not sleep. Leases use the local wall
+  clock in UTC; the ADR states the assumption (one host, one clock; a clock step changes expiry)
+  and adds no distributed clock coordination.
 - AC-4.6: The ADR states that fencing protects store operations only — not filesystem writes,
   commits or other external effects a stale worker may still perform — and that stronger worker
   isolation is WF-008.
@@ -205,18 +235,26 @@ of truth.
   (compared field by field); a test corrupts the materialized tables, replays, and gets the
   original back.
 - AC-7.2: `export` writes a deterministic JSONL journal for a run (stable key order, stable
-  event order, no wall-clock or host data not already in the events): exporting twice gives
-  identical bytes.
+  event order, no wall-clock or host data not already in the events), read from one consistent
+  database snapshot (a single read transaction), so concurrent writes never produce a torn
+  export: exporting the same state twice gives identical bytes.
 - AC-7.3: `export --trace` writes a `wellforge-run/v3` trace that today's `run-report.py`
   accepts and `forge-state.py` reads with unchanged behaviour (same verdicts, same done gate)
-  — tested by feeding the export to both.
+  — tested by feeding the export to both. A run that is not closed is refused for v3 export
+  (`run_open`): an incomplete native run is never presented as a finished trace, and no field
+  the v3 format expects is fabricated to fill a gap (absent stays absent).
 - AC-7.4: Exports are derived: the store never reads them back as state; editing an export
-  changes nothing; the export header names the store schema version and the run.
+  changes nothing; the export header names the store schema version and the run. Exports are
+  published atomically (temporary file in the target directory, fsync, rename); an interrupted
+  export leaves either the previous file or none, never a partial one, never touches
+  operational state, and is regenerated by running the export again.
 - AC-7.5: The v3 export preserves failed-evaluation history and human-authorized fix-round
   extensions (who, when, scope) without collapsing them into the latest verdict — the WF-006
   history (5 rounds against a cap of 2, eval attempts FAIL 72.7 → PASS 84.5 → PASS 88.2 →
-  PASS 86.4, a reopen by revert) is a regression fixture. The store records rounds and
-  extensions; it does not enforce the cap (WF-010).
+  PASS 86.4, a reopen by revert) is a regression fixture, imported and exported without being
+  normalized or rewritten. The store records rounds and extensions as data; it does not enforce
+  the cap (WF-010) and does not authenticate who authorized them (an authorization is a recorded
+  claim, not a verified approval).
 
 ### US-8: Historical traces are imported, never reinvented
 As a maintainer, I want existing v1/v2/v3 traces brought into the store as clearly historical,
@@ -275,10 +313,24 @@ guarantees are measured, not asserted.
 - AC-10.6: Duplicate runtime-event ingestion, request-id reuse with a conflicting payload, a
   stale holder completing after ownership changed, and lease expiry with the original worker
   alive — each has a test with the outcomes in US-4/US-5.
-- AC-10.7: Recovery of a run whose plan changed on disk reports `plan_mismatch` (US-1).
-- AC-10.8: Two git worktrees of one repository, and two separate repositories, behave as the
-  ADR states (US-2).
-- AC-10.9: The crash tests are deterministic: crash points are injected by name, not by
+- AC-10.7: Plan identity during recovery (US-1): after the workflow definitions and compiled
+  plans on disk change, a run recovers using its stored original plan; a stored plan that is
+  removed, corrupted or of an unsupported schema yields the matching `recovery_required`
+  reason; a request to switch plans yields `plan_mismatch`.
+- AC-10.8: Two git worktrees of one repository share one store, resolved from any
+  subdirectory; two separate repositories never share one (US-2).
+- AC-10.9: Schema and storage failures (US-2): an older client opening a newer store gets
+  `schema_unsupported` and writes nothing; a process killed mid-migration leaves the old version
+  intact and the next open completes it; two processes opening an old store concurrently
+  migrate it once; an inaccessible or corrupted canonical store fails every operation and no
+  fallback database is created.
+- AC-10.10: Export failures (US-7): a process killed mid-export leaves no partial file and
+  operational state unchanged, and re-running the export reproduces the expected bytes; an
+  export taken while another process writes is internally consistent (matches replay of the
+  journal prefix it contains).
+- AC-10.11: An expired lease's renewal by its previous owner is refused (`lease_expired`) and
+  leaves the task in `recovery_required` (US-4).
+- AC-10.12: The crash tests are deterministic: crash points are injected by name, not by
   timing, and the suite passes repeatedly (run 20 times in the QE pass).
 
 ## Decisions (maintainer, 2026-12-06)
@@ -301,8 +353,14 @@ guarantees are measured, not asserted.
   harmless; recovery never invents a terminal, never creates an attempt and never retries.
 - **Not guaranteed:** exactly-once external effects (only recorded intents with verification);
   protection of filesystem writes or commits by a stale worker (WF-008); multi-host or network
-  filesystem use (SQLite locking on network filesystems is unreliable — the ADR states what is
-  refused or warned); durability beyond what the chosen SQLite synchronous mode provides.
+  filesystem use (SQLite locking on network filesystems is unreliable — unsupported, stated in
+  the ADR); durability beyond what the chosen SQLite settings provide on the platform.
+- **Trust boundary:** append-only enforcement and constraints protect against invalid
+  operations through the supported subsystem and against accidental modification. They are not
+  tamper-proof audit storage: anyone with filesystem or direct database access can change the
+  file. WF-007 claims no authenticated human approvals, no cryptographic audit integrity and no
+  security isolation; preventing unauthorized direct database access and isolating workers is
+  WF-008, verifiable authorization and policy enforcement are WF-010.
 
 ## Follow-ups (backlog, created by this feature)
 
@@ -321,15 +379,13 @@ guarantees are measured, not asserted.
 - A database server, multi-host or distributed execution.
 - Changing spec status, the done gate, gate thresholds or what existing commands write.
 
-## Open questions
+## Open questions — decided by the maintainer on 2026-12-06 (all three recommendations approved, with clarifications incorporated above)
 
-- [ ] Store location — owner: maintainer. Recommendation for the ADR: one store per
-  repository in the git common directory (`$(git rev-parse --git-common-dir)/wellforge/`),
-  shared by all worktrees (parallel batches already use worktrees and must see one state),
-  each lease and run recording the worktree it came from; a non-git project falls back to a
-  gitignored `.forge/state/`. Alternatives for the ADR: per-worktree store; user-level store
-  keyed by repository identity.
-- [ ] Heartbeat cadence vs the 15-minute default (recommendation: holders renew at a third of
-  the duration; documented, not enforced by the store) — owner: maintainer.
-- [ ] SQLite synchronous mode (recommendation: WAL + `synchronous=FULL` for the store; the cost
-  is measured in the plan) — owner: architect.
+- [x] Store location: one repository-scoped store under the canonical git common directory,
+  shared by all worktrees; `.forge/state/` only outside git; no silent fallback (AC-2.5–2.8).
+  Concurrent plugin versions across worktrees: older clients refuse newer schemas (AC-2.4).
+- [x] Heartbeat: one third of the lease duration, 15-minute default, runner-owned; renewal
+  validated atomically; expired leases not renewable (AC-4.1, AC-4.2).
+- [x] SQLite: WAL + `synchronous=FULL`, foreign keys, bounded busy timeout, settings verified
+  per connection, no write transaction across external work; trade-offs measured in the plan;
+  backup/restore documented, no backup service (AC-2.9–2.11).
