@@ -58,7 +58,7 @@ graph: path globs (`**/auth/**`, `**/routes/**`, `**/migrations/**`, `**/*Contro
 `scripts/security-triggers.py` evaluates it against the **union** of the batch's declared
 `touch:` globs and the real `git diff --name-only` — intent and reality, because a file
 nobody declared is exactly the one worth reviewing. `$wf-implement` (Step 3b) and
-`$wf-orchestrate` call it after integration and before QE; the outcome is recorded as
+`$wf-orchestrate` call it after integration, in parallel with QE and before the eval, both on one revision; the outcome is recorded as
 `verdicts.security` in the run trace, and at `production` a missing verdict is a failing
 done-gate condition (absent ≠ passed).
 

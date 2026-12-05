@@ -137,9 +137,10 @@ own box. State which mode you used and, if the preflight forced it, which class.
 
 ## Step 3b — Security review, dispatched from the task graph
 
-After integration, **before** QE. The security floor is non-negotiable (rigor-tiers), but
-the specialist that reviews the code behind it used to run only when someone thought of it.
-This step removes the remembering:
+After integration, **alongside** QE (Step 4): take `REV=$(git rev-parse HEAD)` once, run the
+trigger check, and dispatch the reviewer in the same message as Step 4's QE, both on `REV`.
+The security floor is non-negotiable (rigor-tiers), but the specialist that reviews the code
+behind it used to run only when someone thought of it. This step removes the remembering:
 
 ```bash
 # Resolve the plugin root ONCE per session, then reuse $WF. ${CLAUDE_PLUGIN_ROOT} is
@@ -167,10 +168,11 @@ It reads `config/security-triggers.yml` and matches the **union** of the batch's
 declared. `production` reviews every batch; `mvp` reviews on a match (a spike feature runs here as
 `mvp`) — that tier difference is deliberate.
 
-- `dispatch: false` → say so in one line and go to QE.
+- `dispatch: false` → say so in one line; Step 4's QE runs alone.
 - `dispatch: true` → spawn **`wellforge:owasp-reviewer`** scoped to `scope[]` (the matched
-  paths, or the whole changed set when the tier forced it). Give it the paths and nothing
-  else; it reads the code itself.
+  paths, or the whole changed set when the tier forced it), **in parallel with Step 4's QE**
+  and handed the same `REV`. Give it the paths and `REV` and nothing else; it reads the code
+  itself.
 - **Findings ≥ medium are defects** and route exactly like QE failures — the owner table and
   the **2-round cap** in the rigor-tiers skill's *"Routing a QE FAIL"* section, shared so the
   two loops cannot drift apart. A security finding that is really a wrong AC goes to the PO,
@@ -190,8 +192,10 @@ the cost of being wrong in that direction; an unreviewed auth change is the cost
 
 ## Step 4 — Verify
 
-- Spawn `wellforge:quality-engineer` scoped to the tasks just implemented: it runs the gates and
-  checks the ACs those tasks serve, and returns a verdict table.
+- Spawn `wellforge:quality-engineer` scoped to the tasks just implemented, handed `REV` (the
+  revision from Step 3b) in the same message as Step 3b's reviewer: it runs the gates and
+  checks the ACs those tasks serve, and returns a verdict table. QE and the reviewer judge one
+  immutable revision; neither waits on the other.
 - **`production`** — every gate blocks. **`mvp`** — QE runs in advisory mode: only SAST-high,
   lint, typecheck, the dependency CVE audit (a workflow check) and the security floor block, coverage is reported as a gap.
 - On FAIL, follow the **rigor-tiers** skill's *"Routing a QE FAIL — triage before you loop"*
@@ -229,7 +233,8 @@ the cost of being wrong in that direction; an unreviewed auth change is the cost
 Write a run trace per the **observability** skill (load it): capture `started` at the
 start of this run and, now, write `.forge/runs/<run_id>.json` (schema `wellforge-run/v3`)
 with every dispatched agent + outcome, any drift events (resolved or not), the QE verdict,
-and `result` (completed / escalated / partial). Record the isolation mode used, any
+`revisions` (the sha QE and the security review both judged — `REV`), and `result`
+(completed / escalated / partial). Record the isolation mode used, any
 collision events, and any environment faults (per the observability skill's `worktree` /
 `collision_events` / `env_faults` fields) — including, when a batch fell back to sequential,
 the preflight class that forced it.

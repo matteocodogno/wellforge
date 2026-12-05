@@ -126,7 +126,7 @@ enforces its gate whoever writes `status: done`.
 | `config/budget.yml` | The session-injection ceiling, and why it moves only by decision |
 | `config/security-triggers.yml` | Path globs + substrings whose presence in a batch dispatches the owasp-reviewer; `always_at_tier: [production]` |
 | `config/rigor-budgets.yml` | Advisory per-tier cost/wall-clock ceilings + the rework thresholds — surfaced by triage, never blocking |
-| `scripts/security-triggers.py` | Evaluates those triggers against `touch:` ∪ `git diff` — what implement/orchestrate call before QE |
+| `scripts/security-triggers.py` | Evaluates those triggers against `touch:` ∪ `git diff` — what implement, orchestrate and promote call after integration, alongside QE |
 | `config/slop-signs.yml` | The UI-slop catalogue — 20 signs (off-grid spacing, hue gradients, glows, emoji icons, hype copy, heavy weights, idle motion), each with its fix, grouped by the pass that fixes it |
 | `scripts/mutation-report.py` | Reads a Stryker (mutation-testing-elements) JSON, PIT `mutations.xml` or cargo-mutants `outcomes.json` report (Kotlin's compiler-inserted null checks counted apart): score, covered score, every undetected mutant by file and line; text / `--json` / GitHub annotations (ten worst files) / markdown. Advisory unless `--min-score`; exit 2 on an unreadable report. Used by the `quality-mutation.yml` gate |
 | `scripts/slop-check.py` | Scans UI files (or a saved HTML snapshot) against that catalogue; text / `--json` / GitHub annotations / markdown. Advisory: exit 0 on findings (`--strict` for a hard stop), 2 when it cannot run. Also the `ui-slop.yml` gate |

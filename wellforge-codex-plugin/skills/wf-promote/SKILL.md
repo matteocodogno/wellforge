@@ -116,19 +116,20 @@ raising rigor, so agents work at the destination tier's effort, not the source's
    contracts, test strategy, risks), `status: approved` only on the user's gate. If UI,
    spawn `wf-designer` for `design.md`.
 2. **Re-sync tasks** to the plan (`$wf-tasks` re-sync — preserves checked tasks).
-3. **QE (full)** — backfill tests to the **enforced** floors: 80% line coverage, SAST,
+3. **QE (full) ∥ 3b. Security review — in parallel, on one revision.** Take
+   `REV=$(git rev-parse HEAD)` once and hand it to both, in the same message.
+
+   **QE (full)** — backfill tests to the **enforced** floors: 80% line coverage, SAST,
    dependency audit, lint, typecheck — all **blocking** now. On FAIL, route per the
    **rigor-tiers** skill's *"Routing a QE FAIL"* section (owner table, 2-round cap).
-4. **Eval** — run the `$wf-eval` procedure (LM-judge). **A PASS is the gate into
-   `done`** — QE alone is not enough. FAIL → route failing dimensions to the dev agents
-   (the same per-feature fix-round count), re-eval.
-4b. **Security review** — before the close, at the TARGET tier. `promote` never ran this,
-   and then invoked a production gate that requires `verdicts.security == PASS`: an
-   `mvp → production` promotion could only pass if some earlier `$wf-implement`
-   happened to have reviewed the code, and otherwise refused with "security review is
-   absent" and no way to satisfy it from inside promote. The tier being promoted TO is the
-   one that decides, and `production` is in `always_at_tier`, so this always dispatches on
-   a `→ production` promotion.
+
+   **Security review** — in parallel with step 3's QE, on the same `REV`, at the TARGET tier.
+   `promote` never ran this, and then invoked a production gate that requires
+   `verdicts.security == PASS`: an `mvp → production` promotion could only pass if some
+   earlier `$wf-implement` happened to have reviewed the code, and otherwise refused
+   with "security review is absent" and no way to satisfy it from inside promote. The tier
+   being promoted TO is the one that decides, and `production` is in `always_at_tier`, so
+   this always dispatches on a `→ production` promotion.
 
    ```bash
    # $WF / wfpy as resolved in the block above.
@@ -139,10 +140,13 @@ raising rigor, so agents work at the destination tier's effort, not the source's
    `dispatch: true` → spawn **`wf-owasp-reviewer`** over `scope[]`. Findings ≥ medium
    are defects and route exactly like a QE FAIL (rigor-tiers, *"Routing a QE FAIL"*, 2-round
    cap). Record `verdicts.security` in the trace **mapped** — `PASS WITH NOTES` → `"PASS"`
-   with `security.notes[]`, `REVIEW REQUIRED` → `"FAIL"` (agents/owasp-reviewer.md).
-   A non-zero exit means the script could not read the diff; it dispatches anyway and says
-   why — do not treat that as a skip.
-
+   with `security.notes[]`, `REVIEW REQUIRED` → `"FAIL"` (agents/owasp-reviewer.md) — and
+   `revisions.security` / `revisions.qe` = `REV`. A non-zero exit means the script could not
+   read the diff; it dispatches anyway and says why — do not treat that as a skip.
+4. **Eval** — after QE PASS and the security review's return (its findings routed first):
+   run the `$wf-eval` procedure (LM-judge) and record `revisions.eval`. **A PASS is the
+   gate into `done`** — QE alone is not enough. FAIL → route failing dimensions to the dev
+   agents (the same per-feature fix-round count), re-eval.
 5. **Close** — only on PASS. First **write the run trace** (Close §3 below): the production
    gate reads `verdicts.qe` and `verdicts.security` *from the trace*, so a close that
    precedes the trace is judged against a feature that appears to have no QE and no security

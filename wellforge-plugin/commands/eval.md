@@ -58,7 +58,8 @@ every dimension ≥ floor).
 
 Write `.forge/runs/<run_id>.json` per the **observability** skill: the `wellforge:evaluator` agent,
 its outcome + `score`, and `verdicts.eval`. Short trace, same audit trail as implement/
-orchestrate.
+orchestrate. Record `revisions.eval` — the `git rev-parse HEAD` the evaluator judged — so the
+eval, QE and the security review name the code each one saw.
 
 ## Hard rules
 

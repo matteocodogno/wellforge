@@ -32,6 +32,20 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.79.0 — workflow as code: security review beside QE
+
+**Behaviour change, no project file to edit.** The tier pipelines are now data
+(`config/workflows/`, `workflow/0.1`, not stable) with a compiled plan per tier. Behaviours
+change only where listed (WF-006, specs/20261205-workflow-as-code); every blocking check still
+blocks.
+- **Security review order (K4).** `/wellforge:promote … --to production` ran the security review
+  after the eval, and implement and orchestrate's mvp pipeline ran it before or after QE. Every
+  command now dispatches it in parallel with QE, both on one recorded revision (`revisions` in
+  the run trace, additive), before the eval. Why: one rule, and verdicts that name the code
+  they judged. **To keep the old behaviour:** run the steps by hand in the old order — QE, then
+  `/wellforge:eval`, then the security review as `/wellforge:implement`'s Step 3b — and record
+  the trace yourself; the done gate reads the same verdicts either way.
+
 ## 2.78.1 — guard follow-ups: exact fields, truthful messages, adapter doctors
 
 **Action: none.** Follow-ups from WF-002's reviews (specs/20261203-guard-followups):

@@ -3,7 +3,7 @@
 
 The maintainer decided each prose conflict once (specs/20261205-workflow-as-code, "Open
 questions"). The definitions encode the answer; this suite keeps the PROSE from drifting back,
-one pin per decision (K1, K2, K3, K5, K7, K9; K4 and K6 follow with their behaviour changes).
+one pin per decision (K1, K2, K3, K4, K5, K7, K9, the migration entry; K6 follows).
 
 How a pin is built, and how it is proven:
   * a pin is a function of a reader `R(path) -> str` that returns a list of problems (empty = ok);
@@ -195,6 +195,125 @@ def pin_k9(R):
 
 
 # ---------------------------------------------------------------------------------------------
+# K4 - security review in parallel with QE, on ONE immutable revision, before the eval (BEHAVIOUR).
+# ---------------------------------------------------------------------------------------------
+def section(text, start_re, end_re=r"^## |^### "):
+    """The text from the line matching start_re to the next heading (or the end)."""
+    m = re.search(start_re, text, re.M)
+    if not m:
+        return ""
+    rest = text[m.end():]
+    e = re.search(end_re, rest, re.M)
+    return text[m.start():m.end() + (e.start() if e else len(rest))]
+
+
+def numbered_steps(text):
+    """{'9': body, '5b': body, ...} for lines like `9. **...` (top-level steps of a pipeline)."""
+    parts = re.split(r"^(\d+b?)\. \*\*", text, flags=re.M)
+    return {parts[i]: parts[i + 1] for i in range(1, len(parts) - 1, 2)}
+
+
+def pin_k4(R):
+    out = []
+    orch = R(P + "commands/orchestrate.md")
+    # -- orchestrate, feature pipeline: ONE step dispatches the reviewer and QE, in parallel, on REV;
+    #    the eval step comes after it and waits for the review to return.
+    feat = numbered_steps(section(orch, r"^## Pipeline: feature", r"^## Pipeline: "))
+    sec = [n for n, b in feat.items() if "owasp-reviewer" in b]
+    if len(sec) != 1:
+        out.append(f"orchestrate feature: the reviewer is dispatched in {len(sec)} steps, want 1")
+    else:
+        b = flat(feat[sec[0]])
+        for need_ in ("wellforge:quality-engineer", "in parallel", "git rev-parse HEAD", "revisions.security"):
+            if need_ not in b:
+                out.append(f"orchestrate feature step {sec[0]}: missing {need_!r}")
+        ev = [n for n, body in feat.items() if flat(body).startswith("Eval")]
+        if len(ev) != 1 or int(re.sub(r"\D", "", ev[0])) <= int(re.sub(r"\D", "", sec[0])):
+            out.append("orchestrate feature: the eval step does not follow the security/QE step")
+        elif "once the security review has returned" not in flat(feat[ev[0]]):
+            out.append("orchestrate feature: the eval step does not wait for the security review")
+        elif "revisions.eval" not in flat(feat[ev[0]]):
+            out.append("orchestrate feature: the eval step does not record revisions.eval")
+    # -- orchestrate, mvp: no security step after QE; reviewer and QE-light are one step on REV.
+    mvp = numbered_steps(section(orch, r"^## Pipeline: mvp", r"^## Pipeline: "))
+    sec = [n for n, b in mvp.items() if "owasp-reviewer" in b]
+    if sec != ["5"] or "5b" in mvp:
+        out.append(f"orchestrate mvp: the reviewer is dispatched in steps {sec} (want only 5, no 5b)")
+    else:
+        b = flat(mvp["5"])
+        for need_ in ("wellforge:quality-engineer", "in parallel", "git rev-parse HEAD", "There is no security step after QE"):
+            if need_ not in b:
+                out.append(f"orchestrate mvp step 5: missing {need_!r}")
+    # -- implement: 3b alongside QE, Step 4 hands REV, the trace lists revisions.
+    imp = R(P + "commands/implement.md")
+    s3b, s4, s6 = (flat(section(imp, r"^## Step " + n)) for n in ("3b", "4", "6"))
+    if "**alongside** QE" not in s3b or "REV=$(git rev-parse HEAD)" not in s3b:
+        out.append("implement Step 3b: not 'alongside QE' on `REV=$(git rev-parse HEAD)`")
+    if "before** QE" in s3b or "before QE" in s3b:
+        out.append("implement Step 3b: still says before QE")
+    if "REV" not in s4 or "in the same message as Step 3b's reviewer" not in s4:
+        out.append("implement Step 4: QE is not handed REV in the same message as the reviewer")
+    if "`revisions`" not in s6:
+        out.append("implement Step 6: the trace does not list revisions")
+    # -- promote -> production: QE and the security review in parallel on REV, then the eval.
+    prom = R(P + "commands/promote.md")
+    up = section(prom, r"^### → production", r"^## ")
+    f = flat(up)
+    i_sec, i_eval = f.find("Security review** — in parallel"), f.find("**Eval**")
+    if i_sec < 0 or i_eval < 0 or i_sec > i_eval:
+        out.append("promote -> production: the security review does not precede the eval")
+    for need_ in ("in parallel", "`REV=$(git rev-parse HEAD)`", "revisions.security", "revisions.eval"):
+        if need_ not in f:
+            out.append(f"promote -> production: missing {need_!r}")
+    if "4b" in up or "after the eval" in flat(prom).lower():
+        out.append("promote: still orders the security review after the eval (4b / 'after the eval')")
+    # -- the lines that described the old order
+    out += forbid(R, P + "skills/quality-gates/SKILL.md", "before QE")
+    out += need(R, P + "skills/quality-gates/SKILL.md", "in parallel with QE and before the eval, both on one revision")
+    out += forbid(R, P + "README.md", "call before QE")
+    out += need(R, P + "README.md", "call after integration, alongside QE")
+    out += need(R, P + "commands/eval.md", "`revisions.eval`")
+    # -- observability documents the additive field, in the example and in a bullet
+    obs = R(P + "skills/observability/SKILL.md")
+    if not re.search(r'"revisions":\s*\{[^}]*"qe"[^}]*"security"[^}]*"eval"', obs):
+        out.append("observability: the trace example has no `revisions` object")
+    out += need(R, P + "skills/observability/SKILL.md", "**`revisions`** (additive, schema id unchanged)",
+                "name the **same** sha")
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# AC-5.2 - the migration entry lists the behaviour changes (K4, K6) and nothing else.
+# ---------------------------------------------------------------------------------------------
+def top_migration(R):
+    text = R(P + "PLUGIN-MIGRATIONS.md")
+    m = re.search(r"^## (\d+\.\d+\.\d+) — workflow as code", text, re.M)
+    if not m:
+        return None
+    rest = text[m.end():]
+    e = re.search(r"^## ", rest, re.M)
+    return flat(text[m.start():m.end() + (e.start() if e else len(rest))])
+
+
+def pin_migration(R):
+    out = []
+    t = top_migration(R)
+    versions = re.findall(r"^## (\d+\.\d+\.\d+)", R(P + "PLUGIN-MIGRATIONS.md"), re.M)
+    if t is None:
+        return ["PLUGIN-MIGRATIONS.md: no 'workflow as code' entry"]
+    if not versions or not t.startswith("## " + versions[0]):
+        out.append("PLUGIN-MIGRATIONS.md: the workflow-as-code entry is not the top entry")
+    if "(K4)" not in t or "To keep the old behaviour" not in t:
+        out.append("migration entry: K4 needs a reason and 'To keep the old behaviour'")
+    for k in ("K1", "K2", "K3", "K5", "K7", "K8", "K9"):
+        if re.search(rf"\b{k}\b", t):
+            out.append(f"migration entry: lists {k}, which is not a behaviour change")
+    if re.search(r"\bCVE\b|\bspike\b|\brelax", t, re.I):
+        out.append("migration entry: mentions a CVE, spike or relaxation — no enforcement was weakened")
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
 # Mutations: each is (path, old, new). `old` must occur, so a mutation cannot be a no-op.
 # ---------------------------------------------------------------------------------------------
 def mutate(path, old, new):
@@ -247,6 +366,31 @@ CASES = [
      mutate(P + "skills/spec-driven/SKILL.md", "(no eval; the security verdict is not read at mvp, even a FAIL — WF-006 K7)", "(no eval, no security verdict)")),
     ("K7", pin_k7, "rigor-tiers drops the WF-010 pointer",
      mutate(P + "skills/rigor-tiers/SKILL.md", "WF-010 tracks a stricter policy", "no follow-up")),
+    ("K4", pin_k4, "orchestrate feature: QE is spawned in a later step than the reviewer",
+     mutate(P + "commands/orchestrate.md", "`wellforge:owasp-reviewer` scoped to `scope[]` **and**\n   `wellforge:quality-engineer` with the spec dir in the same message",
+            "`wellforge:owasp-reviewer` scoped to `scope[]`, then\n   `wellforge:qe-later` with the spec dir afterwards")),
+    ("K4", pin_k4, "orchestrate feature: the eval no longer waits for the review",
+     mutate(P + "commands/orchestrate.md", "and once the security review has returned", "")),
+    ("K4", pin_k4, "orchestrate mvp: a security step reappears after QE",
+     mutate(P + "commands/orchestrate.md", "6. **Record the run** → trace as below with `command: orchestrate`, `rigor: mvp`.",
+            "5b. **Security review** → spawn `wellforge:owasp-reviewer` after QE.\n6. **Record the run** → trace as below with `command: orchestrate`, `rigor: mvp`.")),
+    ("K4", pin_k4, "implement Step 3b is 'before QE' again",
+     mutate(P + "commands/implement.md", "After integration, **alongside** QE (Step 4)", "After integration, **before** QE (Step 4)")),
+    ("K4", pin_k4, "implement Step 4 does not hand REV to QE",
+     mutate(P + "commands/implement.md", "handed `REV` (the\n  revision from Step 3b) in the same message as Step 3b's reviewer", "(after Step 3b)")),
+    ("K4", pin_k4, "promote orders the security review after the eval",
+     mutate(P + "commands/promote.md", "**Security review** — in parallel with step 3's QE, on the same `REV`",
+            "**Security review** — after the eval, before the close")),
+    ("K4", pin_k4, "quality-gates says before QE again",
+     mutate(P + "skills/quality-gates/SKILL.md", "in parallel with QE and before the eval, both on one revision", "and before QE")),
+    ("K4", pin_k4, "observability drops the revisions field",
+     mutate(P + "skills/observability/SKILL.md", '  "revisions": { "qe": "9f2c1ab", "security": "9f2c1ab", "eval": "9f2c1ab" },\n', "")),
+    ("MIG", pin_migration, "the entry loses the way to keep the old behaviour",
+     mutate(P + "PLUGIN-MIGRATIONS.md", "**To keep the old behaviour:**", "**Why not:**")),
+    ("MIG", pin_migration, "the entry lists a wording-only decision (K5)",
+     mutate(P + "PLUGIN-MIGRATIONS.md", "- **Security review order (K4).**", "- **Eval cap (K5).** Wording.\n- **Security review order (K4).**")),
+    ("MIG", pin_migration, "the entry claims a CVE relaxation",
+     mutate(P + "PLUGIN-MIGRATIONS.md", "every blocking check still\nblocks.", "the CVE audit is advisory now.")),
     ("K9", pin_k9, "orchestrate drops the goal-type gates",
      mutate(P + "commands/orchestrate.md", "refactor +1 (the mini-plan)", "refactor +0")),
     ("K9", pin_k9, "the catalogue drops the refactor gate",
@@ -255,7 +399,8 @@ CASES = [
           "goal_types": [{"id": "refactor", "extra_human_gates": []}]})}),
 ]
 
-PINS = {"K1": pin_k1, "K2": pin_k2, "K3": pin_k3, "K5": pin_k5, "K7": pin_k7, "K9": pin_k9}
+PINS = {"K1": pin_k1, "K2": pin_k2, "K3": pin_k3, "K4": pin_k4, "K5": pin_k5, "K7": pin_k7, "K9": pin_k9,
+        "MIG": pin_migration}
 
 
 def main():

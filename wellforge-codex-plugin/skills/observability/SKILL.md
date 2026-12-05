@@ -68,6 +68,7 @@ keep them committed unless the team chooses otherwise. `.events.jsonl` is gitign
   ],
   "verdicts": { "qe": "PASS", "security": "PASS", "eval": "PASS" },
   "fix_rounds": { "used": 1, "cap": 2, "extensions": [] },
+  "revisions": { "qe": "9f2c1ab", "security": "9f2c1ab", "eval": "9f2c1ab" },
   "security": { "matched_rules": ["**/auth/**", "token"], "dispatched": true, "notes": [] },
   "result": "completed | escalated | partial",
   "tokens": null,
@@ -137,6 +138,11 @@ keep them committed unless the team chooses otherwise. `.events.jsonl` is gitign
   re-run adds nothing. Omit the field on runs that had no QE FAIL. It exists because the
   cap was a sentence nobody could count against: a run reached five rounds by being
   re-authorised two at a time, and no artifact said so until a human added them up.
+- **`revisions`** (additive, schema id unchanged) names the git sha each verdict judged. QE
+  and the security review of one batch run in parallel and name the **same** sha (`REV=$(git
+  rev-parse HEAD)`, taken once after integration); `eval` names the sha the evaluator saw.
+  Omit a key whose verdict did not run. Nothing invalidates a verdict automatically when the
+  sha moves on yet — that is a follow-up; the field only makes the mismatch visible.
 - **Every earlier schema stays readable.** v2 added `plugin_version`, v3 added
   `verdicts.security`; no field ever changed meaning. Consumers accept v1, v2 and v3 and
   treat a missing field as unknown — never as an error, never as a reason to skip a run.

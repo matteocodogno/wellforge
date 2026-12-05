@@ -154,8 +154,9 @@ otherwise report by stopping, one dispatch at a time.
    - If an agent surfaces an **ADR candidate** (a decision it had to make that constrains
      future work and the plan didn't cover), collect it; after implementation, offer to spawn
      `wellforge:adr-writer` for it — same as the architect's ADR candidates at gate 2.
-9. **Security review, then QE.** Before QE, run the trigger check — the dispatch comes from
-   the task graph, not from anyone remembering:
+9. **Security review and QE — in parallel, on one revision.** After integration, take the
+   batch revision once: `REV=$(git rev-parse HEAD)`. Then run the trigger check — the
+   dispatch comes from the task graph, not from anyone remembering:
 
    ```bash
    # Resolve the plugin root ONCE per session, then reuse $WF. ${CLAUDE_PLUGIN_ROOT} is
@@ -179,14 +180,17 @@ otherwise report by stopping, one dispatch at a time.
 
    It matches the union of declared `touch:` globs and the real `git diff --name-only`
    against `config/security-triggers.yml`; `production` reviews every batch. On
-   `dispatch: true`, spawn `wellforge:owasp-reviewer` scoped to `scope[]` — **in parallel
-   with QE**, since neither waits on the other. The plan's `## Security` YES still forces a
+   `dispatch: true`, spawn `wellforge:owasp-reviewer` scoped to `scope[]` **and**
+   `wellforge:quality-engineer` with the spec dir in the same message, both handed `REV` and
+   told to verify that revision; neither waits on the other. On `dispatch: false`, say so in
+   one line and spawn QE alone, handed `REV`. The plan's `## Security` YES still forces a
    pass, and so does a QE recommendation; the trigger check means none of the three is the
    only thing standing between an auth change and a review. Findings ≥ medium are defects.
-   Record `verdicts.security` in the run trace with the matched rules.
+   Record `verdicts.security` and `verdicts.qe` in the run trace, each with its revision
+   (`revisions.security` / `revisions.qe` = `REV`) and the matched rules.
 
-   Then spawn `wellforge:quality-engineer` with the spec dir. Its verdict is also on disk
-   at `specs/NNN-slug/qe-report.md` — that path, not your summary, is what later agents get.
+   QE's verdict is also on disk at `specs/NNN-slug/qe-report.md` — that path, not your
+   summary, is what later agents get.
    On any FAIL, follow the **rigor-tiers** skill's *"Routing a QE FAIL — triage before you
    loop"* section: the owner-per-defect table, the **2-round cap** (per feature — a user
    instruction grants one round, it does not reset the count), what to do when a re-run
@@ -195,8 +199,10 @@ otherwise report by stopping, one dispatch at a time.
    `/wellforge:promote` alike.
    On **BLOCKED** (a required check could not run), same section: no fix round, no dev
    agent, **no eval** — fix the environment row it names and re-run QE for the blocked rows.
-10. **Eval — only on a QE PASS.** A FAIL or BLOCKED QE verdict means the evaluator is not
-    dispatched: it would fail on evidence known to be missing. Spawn `wellforge:evaluator` with the spec dir (LM-judge against the central
+10. **Eval — only on a QE PASS, and once the security review has returned** (its findings
+    ≥ medium routed and fixed first). A FAIL or BLOCKED QE verdict means the evaluator is not
+    dispatched: it would fail on evidence known to be missing. Record `revisions.eval` (the
+    `git rev-parse HEAD` the evaluator judged). Spawn `wellforge:evaluator` with the spec dir (LM-judge against the central
     rubric, which the agent resolves itself — a scaffolded project has no `gates/`, so it
     falls back to the plugin's bundled copy). This is the non-deterministic verification half QE
     can't cover — set the bar at the eval, not the QE demo. FAIL → **triage each failing
@@ -255,16 +261,9 @@ contract and disk-based artifacts, fewer stages. **Never spawn the frontier agen
    `wellforge:devops`) exactly as in the feature flow — parallel where the effective graph
    allows (`deps:` ∪ `touch:` overlap), under worktree isolation (handoff contract) for any
    batch of ≥2 independent agents.
-5. **QE (light)** → spawn `wellforge:quality-engineer` scoped to the work, in **advisory** mode:
-   it runs the gates and reports numbers, but only **SAST-high, lint, typecheck, the
-   dependency CVE audit (a workflow check) and the security floor BLOCK** (rigor-tiers). Coverage is reported as gap-to-80%, not enforced.
-   Triage blocking defects to their owner (code → dev; a wrong/untestable AC → the PO for a
-   spec amendment — mvp has no architect/designer to route to). Same bounded 2-round loop.
-5b. **Security review** → run the same trigger check the production pipeline runs. It was
-   missing here, and the omission was not a tier decision:
-   `config/security-triggers.yml` reviews `mvp` **on a match**, `implement.md` runs the
-   check at every tier, and only `orchestrate`'s mvp pipeline skipped it — so the same
-   batch was reviewed under `/wellforge:implement` and not under `/wellforge:orchestrate`.
+5. **Security review ∥ QE (light) — one revision.** After implementation take
+   `REV=$(git rev-parse HEAD)`, then run the same trigger check the production pipeline runs
+   (`config/security-triggers.yml` reviews `mvp` on a match):
 
    ```bash
    # $WF / wfpy as resolved earlier in this command.
@@ -273,11 +272,21 @@ contract and disk-based artifacts, fewer stages. **Never spawn the frontier agen
      --touch '<each touch: glob in this batch>' --json
    ```
 
-   `dispatch: false` → one line saying so, then QE. `dispatch: true` → spawn
-   **`wellforge:owasp-reviewer`** over `scope[]`; findings ≥ medium route like a QE FAIL.
-   Record `verdicts.security` mapped per `agents/owasp-reviewer.md`, and
-   `security.matched_rules[]`. At mvp an absent verdict is legitimate (nothing matched) —
-   record `security.dispatched: false` so that reads as a decision rather than an omission.
+   `dispatch: false` → one line saying so, then **`wellforge:quality-engineer`** alone on
+   `REV`. `dispatch: true` → spawn **`wellforge:owasp-reviewer`** over `scope[]` and
+   **`wellforge:quality-engineer`** in the same message, in parallel, both handed `REV` and
+   told to verify that revision. There is no security step after QE.
+
+   QE runs in **advisory** mode (light): it runs the gates and reports numbers, but only
+   **SAST-high, lint, typecheck, the dependency CVE audit (a workflow check) and the security
+   floor BLOCK** (rigor-tiers). Coverage is reported as gap-to-80%, not enforced. Triage
+   blocking defects to their owner (code → dev; a wrong/untestable AC → the PO for a spec
+   amendment — mvp has no architect/designer to route to). Same bounded 2-round loop; the
+   reviewer's findings ≥ medium route like a QE FAIL. Record `verdicts.security` mapped per
+   `agents/owasp-reviewer.md` and `verdicts.qe`, with `revisions.security` /
+   `revisions.qe` = `REV`, and `security.matched_rules[]`. At mvp an absent security verdict
+   is legitimate (nothing matched) — record `security.dispatched: false` so that reads as a
+   decision rather than an omission.
 6. **Record the run** → trace as below with `command: orchestrate`, `rigor: mvp`. Before
    the close, not after: the gate reads `verdicts.qe` from the trace, so closing first
    refuses with "QE verdict is absent" on a feature whose only run is this one.
