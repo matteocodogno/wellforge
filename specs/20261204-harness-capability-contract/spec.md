@@ -1,9 +1,10 @@
 ---
 id: 20261204
 slug: harness-capability-contract
-status: approved
+status: done
 approved: 2026-12-04
 approved_by: maintainer
+done: 2026-12-05
 rigor: production
 created: 2026-12-04
 ---
