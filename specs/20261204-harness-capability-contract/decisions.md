@@ -116,3 +116,14 @@ First eval: PASS 81.8 (report kept in audit-logs/WF-005/eval/), with an overclai
 - scope: CONTRACT.md, adapters/README.md and the site sentence scoped to what is checked/guaranteed; WF-005B/C in PLAN.md and AGENTS.md require `complete: true` — where: those files
 - default: `contract.inside` public, `_inside` kept as alias; `canonical._frontmatter_name` uses a with-block — where: `contract.py`, `canonical.py`
 - open (from eval, not fixed): the README per-hook rule lets ✓ over `partial` (T8)
+
+## T10 fix round 3 (beyond the 2-round cap, approved by the maintainer 2026-12-05) · backend-dev
+Second eval: PASS 81.8 (kept in audit-logs/WF-005/eval/), but `complete` credited artifacts and isolation without checking them and the renderer labelled every WellForge-provided value a guarantee.
+- scope: R10 no longer credits artifacts; new R11 compares `result().artifacts` with the fixture's `expected_artifacts` (none declared → not_exercised, artifacts lacking) — where: `runtime_suite.py`, `fake/fixture.py`
+- scope: `session_started.data.isolation` added (optional on the wire, required by R9); R9 requests worktree and sandbox and requires the reported isolation to equal the request; the fake reports what it applied — where: `runtime.schema.json`, CONTRACT.md, `fake/adapter.py` (ADR addendum: `docs/adr/20261204-harness-capability-contract.md`)
+- default: `provided_by: wellforge` without guarantee ids renders "WellForge fallback (no guarantee)" — where: `scripts/harness-contract.py`
+- reinterpretation: README per-hook `~` is allowed over `unknown` (trace-subagent ported; tokens unknown); ✓ over unknown and ✗ over native stay errors — where: `row_problems`
+- default: Codex `usage` → `unknown`, provided_by none, with a settle — where: `codex.prompt.json`
+- scope: placeholder quotes replaced (Claude Code mcp, hooks.block, context_injection, checkpoint); a test fails any non-unknown reference whose quote is a single token or a heading; headings on `unknown` entries left — where: declarations, `harness-contract.test.py`
+- reinterpretation: the 1.0 gate uses a top-level `conformance` record per real runtime declaration with `complete: true`, not a per-capability evidence entry — where: schema, `contract.check_stability`
+- limitation: R9 trusts the adapter's own isolation report; a conformance record is a record of a run, not proof — stated in CONTRACT.md

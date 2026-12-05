@@ -84,6 +84,23 @@ Schemas in `contract/` give the wire shapes; declarations are JSON; `CONTRACT.md
 - **The 0.x interface changes under a real adapter.** Mitigation: 0.x is explicitly unstable; the stability gate is a test, and a change between 0.x versions is recorded in `versions.json`.
 - **Declarations overclaim** because they are authored from prose. Mitigation: every value is referenced and quote-checked, and only evidence can make a value `verified` (see the capability-claims ADR).
 
+## Addendum (2026-12-05): two additions to contract 0.1 that bind WF-005B/C
+
+- `session_started.data.isolation` (`none` | `worktree` | `sandbox`) is part of the wire
+  contract: an adapter reports the isolation it actually applied, and the conformance case for
+  isolation compares it with the request. It is optional on the wire so existing streams stay
+  valid; the conformance suite requires it. Limitation: the check trusts the adapter's own
+  report — an adapter that reports the requested isolation without applying it is not
+  detectable by this suite (stated in CONTRACT.md).
+- A declaration may carry a top-level `conformance` record (`suite`, `complete`, `date`,
+  `path`). Contract 1.0 requires the real runtime declarations (Claude Code, Codex) to carry one
+  with `complete: true`; it records a run, it does not prove one, and it never makes a value
+  `verified`.
+
+**Rejected:** a per-capability `evidence` entry of kind conformance (evidence kinds belong to
+`verified` values, and the 1.0 gate is per adapter); making `isolation` required on the wire in
+0.1 (it would invalidate every existing scenario without a version bump).
+
 ---
 
 *This ADR was generated during a WellForge spec-driven session. Review and amend before committing.*
