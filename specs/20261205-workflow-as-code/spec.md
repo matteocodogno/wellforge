@@ -1,0 +1,165 @@
+---
+id: 20261205
+slug: workflow-as-code
+status: draft
+rigor: production
+created: 2026-12-05
+---
+
+# Workflow as Code (WF-006)
+
+## Problem
+
+The WellForge pipeline — which stages run at each rigor tier, which role runs each stage,
+what each stage needs and produces, where the human gates are, which gates block, how many fix
+rounds are allowed — exists only as prose, at `06e2dc7`:
+
+- **The authority is spread over ten documents.** `skills/rigor-tiers/SKILL.md` declares the
+  tier semantics, `skills/spec-driven/SKILL.md` the lifecycle and artifacts, and
+  `commands/{orchestrate,implement,spike,promote,done,spec,plan,tasks,design,eval}.md` each
+  restate the part they run. Parts are machine-read (`forge-state.py`'s `GATE_CONDITIONS`,
+  `spec-frontmatter.schema.json`, `rigor-budgets.yml`, `model-routing.yml`,
+  `security-triggers.yml`, `post-spec-guard.sh`), but no file says "this is the mvp pipeline".
+- **The prose contradicts itself.** A read-only map of the checkout found these conflicts
+  (cited in the plan):
+  - K1: the security floor is "secret scan only; CVEs are not in the floor" in rigor-tiers,
+    but "secret scan + critical-CVE audit" in orchestrate, implement and spike.
+  - K2: smoke tests are "blocking at mvp" in one rigor-tiers row and absent from every explicit
+    mvp blocking list.
+  - K3: `security-triggers.yml` says spike reviews on a match; `/wellforge:spike` spawns no
+    subagents and has no trigger step.
+  - K4: the security review runs before QE, in parallel with QE, after QE (mvp) or after the
+    eval (promote), depending on the command.
+  - K5: eval remediation is "the same bounded 2-round loop" in orchestrate and promote, and
+    uncapped in eval.md.
+  - K6: `/wellforge:eval` accepts "all or nearly all tasks checked"; the done gate needs all.
+  - K7: an mvp security review is dispatched and its FAIL routed as a defect, but the done gate
+    ignores the security verdict below production.
+  - K8: done.md says its gate table is generated from `forge-state.py --explain-gate`; nothing
+    generates or checks it.
+  - K9: refactor, redesign and infra add human gates the tier table does not count.
+- **Nothing validates a pipeline.** No script checks that stage dependencies are acyclic,
+  that a stage's role exists and holds the tools the stage needs, that a tier keeps the
+  security floor, or that a definition cannot lower rigor or let an agent approve its own gate.
+
+## User stories
+
+### US-1: One versioned workflow definition per tier
+As a maintainer, I want the spike, mvp and production pipelines written once, as versioned
+data, so that the tier semantics have one machine-checkable source.
+
+**Acceptance criteria:**
+- AC-1.1: A minimal, versioned workflow schema (`workflow/0.1`, not stable until a later
+  approved migration) and one definition per tier describe: the stages in order with their
+  dependencies; the role that runs each stage; the artifacts each stage reads and writes; the
+  gates — human approval gates, and verification gates with their blocking or advisory mode
+  per tier; the retry policy (the per-feature fix-round cap, the debugging attempt limit, and
+  how an extension is granted); and the closing step (the done gate).
+- AC-1.2: The definitions reproduce today's tier semantics as the rigor-tiers skill states
+  them, once the conflicts in US-5 are settled: spike = main loop only, 0 human gates,
+  advisory checks plus the security floor; mvp = product owner, one gate (spec), tasks with
+  architecture notes, dev agents, QE-light, security on match; production = the full team, two
+  gates (spec, plan), design for UI, QE, security on every batch, eval, done.
+- AC-1.3: Nothing in a definition restates a value that already has a canonical source: roles
+  reference `wellforge-plugin/agents/*.md` by name; the done gate references
+  `forge-state.py`'s gate conditions; budgets reference `rigor-budgets.yml`; model tiers
+  reference `model-routing.yml`; security dispatch references `security-triggers.yml`;
+  statuses and tiers reference `spec-frontmatter.schema.json`. A test fails if a definition
+  names a role, tier, status, gate condition or budget key those sources do not define.
+
+### US-2: Invalid definitions are rejected
+As a maintainer, I want a definition that breaks the rules to fail validation, so that a
+workflow change cannot weaken the pipeline by accident.
+
+**Acceptance criteria:**
+- AC-2.1: Unknown keys anywhere are rejected (closed schema), as are an unknown schema version,
+  a missing required field, and a malformed value.
+- AC-2.2: Dependency cycles between stages are rejected, naming the cycle; so is a dependency
+  on a stage that does not exist.
+- AC-2.3: Illegal privilege changes are rejected: a stage that writes artifacts or code
+  assigned to a role whose agent file cannot write (for example `scout`); a stage that grants a
+  role tools beyond its agent file; any stage that lets an agent pass a human approval gate
+  (approval is always the main loop asking the person); a review or evaluation stage assigned
+  to the role whose work it reviews.
+- AC-2.4: Illegal rigor changes are rejected: a tier without the security floor; a higher tier
+  that drops a gate, stage or blocking check a lower tier has; a blocking gate made advisory
+  below its tier rule; a fix-round cap above the rule; a definition that would let a feature's
+  recorded rigor go down (rigor is raise-only, as `post-spec-guard.sh` enforces today).
+- AC-2.5: Each rejection names the rule, the location in the definition and the expected value.
+
+### US-3: Golden fixtures for the three tiers
+As a reviewer, I want golden fixtures that pin each tier's pipeline, so that a change to a tier
+is a visible diff, not a silent drift.
+
+**Acceptance criteria:**
+- AC-3.1: The committed spike, mvp and production definitions are golden: a deterministic
+  rendering of each (the stage graph, roles, gates and their modes, artifacts, retry policy)
+  is committed, and a test fails when a definition changes without its golden.
+- AC-3.2: A set of invalid fixtures, one per rule in US-2, each rejected with the expected
+  message; a fixture that should be valid but is rejected also fails the suite.
+- AC-3.3: The canonical prose is generated from, or checked against, the definitions: the tier
+  table in the rigor-tiers skill becomes a generated block with a drift check, and the done.md
+  gate table is generated from `forge-state.py --explain-gate` with a drift check (closing K8).
+
+### US-4: Compatibility with existing commands
+As a user, I want my existing commands to behave as before, so that adopting workflow-as-code
+changes nothing I depend on.
+
+**Acceptance criteria:**
+- AC-4.1: Every command keeps its current behaviour; no command is rewritten to read the
+  definitions at run time in this feature.
+- AC-4.2: A compatibility test checks the definitions against the commands and the machine
+  sources: every command a definition names exists (`adapters/canonical.py`); the gate tiers
+  agree with `post-spec-guard.sh`'s task-creation gate and `forge-state.py`'s done gate; the
+  tier set and status set agree with the frontmatter schema; the human gate count per tier
+  agrees with the rigor-tiers skill.
+- AC-4.3: Any command or skill prose changed to settle a conflict (US-5) is regenerated into
+  the adapters with the generators (Codex package never edited by hand), and the existing
+  adapter, codex-plugin, forge-state and hook suites stay green.
+
+### US-5: The conflicts are settled, once
+As a maintainer, I want each prose conflict decided and written in one place, so that the
+definitions encode a single truth.
+
+**Acceptance criteria:**
+- AC-5.1: For each of K1–K7 and K9 the definitions encode one answer (see Open questions), the
+  prose that disagreed is corrected or derived, and the decision is recorded.
+- AC-5.2: Any answer that changes behaviour (not only wording) is an approved migration: it is
+  listed in `PLUGIN-MIGRATIONS.md` with the reason and how to keep the old behaviour, and it is
+  not applied without the maintainer's approval at the spec gate.
+
+## Non-goals
+- A workflow engine, scheduler or runner; commands keep running from their prose.
+- Changing gate thresholds, the security floor's CI implementation, the CLI or generated
+  projects.
+- Workflow definitions for the bugfix / refactor / redesign / infra goal types beyond recording
+  their extra human gates (K9) as data; their full pipelines can follow.
+- Per-project custom workflows (a project overriding the tiers).
+
+## Open questions (decisions for the maintainer; a recommendation is given for each)
+- [ ] **K1 security floor.** Recommended: the floor is the secret scan only (the rigor-tiers
+  skill and the CI security-floor gate agree); the "critical-CVE audit" lines in orchestrate,
+  implement and spike are corrected to say the dependency audit runs as a quality gate where
+  the tier blocks it. Wording only, if the CI gate already matches — to be verified in the plan.
+- [ ] **K2 smoke tests at mvp.** Recommended: not blocking (every explicit list agrees); fix the
+  one rigor-tiers row. Wording only.
+- [ ] **K3 spike security review.** Recommended: `/wellforge:spike` does not dispatch a reviewer
+  (no subagents); `/wellforge:implement` on a spike feature runs it as mvp and reviews on match.
+  Fix `security-triggers.yml`'s comment. Wording only.
+- [ ] **K4 security review order.** Recommended: one rule — after implementation, in parallel
+  with QE, before the eval, at every tier where it runs; promote's "after the eval" aligned to
+  it. Changes promote's order (behaviour, small).
+- [ ] **K5 eval remediation cap.** Recommended: eval remediation shares the per-feature 2-round
+  cap (as orchestrate and promote say); eval.md states it. Wording plus consistency.
+- [ ] **K6 eval precondition.** Recommended: every task checked (as the done gate requires).
+  Behaviour change for `/wellforge:eval` invoked early (it would refuse instead of scoring).
+- [ ] **K7 mvp security verdict.** Option A (recommended): keep today's gate (mvp ignores the
+  security verdict) and say so plainly in the definition and the prose — no behaviour change.
+  Option B: a recorded security FAIL also blocks mvp's done gate (absent stays fine) — a gate
+  behaviour change, needing a migration entry.
+- [ ] **K9 goal-type gates.** Recommended: recorded as data on the goal types (refactor and
+  redesign: +1 human gate; infra: +1 for production-like infra only), not counted in the tier.
+- [ ] **Location.** Recommended: definitions and schema under `wellforge-plugin/config/workflows/`
+  (they ship with the plugin, like the other configs), validator as a plugin script that the
+  adapters ship through `deterministic.py`; reuse the WF-005 stdlib schema-subset validator
+  rather than writing a second one (the plan decides how it is shared).
