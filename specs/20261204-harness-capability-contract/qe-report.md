@@ -1,5 +1,33 @@
 # QE report: Harness capability contract (WF-005)
 
+## QE verdict (re-verification after fix round 3): PASS (full mode, rigor production; targeted suites)        (measured at 8407e13)
+
+Scope: commit 48a4936 and the ADR/decisions commit 8407e13. Full `scripts/check-all.sh` not run, by instruction. No test code added (the fix round added the cases: contract 50 -> 51, conformance 52 -> 57, matrix 18 -> 19). eval-report.md, tasks.md, decisions.md left alone.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| harness-contract / runtime / conformance / matrix tests | all pass | 51/0, 90/0, 57/0, 19/0 | ok |
+| adapter-agents, codex-plugin, codex-hooks, adapters-drift | all pass | 15/0, 25/0, 104/0, 18/0 | ok |
+| smoke copilot / opencode / codex (`adapters/smoke-test.py --adapter`) | all assertions | 6/6, 6/6, 7/7 | ok |
+| harness-contract.py validate / refs / matrix --check | exit 0 | 5 valid 0 invalid / exit 0 / exit 0 | ok |
+| check-docs.py | consistent | consistent (23 commands, 27 skills, 2 MCP, 2.78.1) | ok |
+| artifacts=() with artifacts native | fails or uncovered | R11 raises NotExercised without declared expected artifacts, fails on mismatch; suite test `an_adapter_that_drops_its_artifacts_is_caught` passes | ok |
+| fake ignoring isolation | fails R9 | `r9_an_adapter_that_ignores_isolation_fails_and_is_not_covered` passes | ok |
+| Copilot `skills` not a guarantee | no guarantee label | docs/HARNESS-CAPABILITIES.md:150 and adapters/copilot/README.md:67 read "partial, declared ... WellForge fallback (no guarantee)" | ok |
+| Codex usage | unknown | `unknown / declared`, "Not established", with a settle condition (docs line 113) | ok |
+| No `verified` value | 0 | 115 `declared`, 0 `"verification": "verified"` (copilot README: "0 of 23 values verified") | ok |
+| check_stability conformance record | missing/false rejected | contract.py:222-227 requires `complete is True`; test stability_gate covers missing, false, bad shape; passes | ok |
+| `ok` semantics | unchanged | `ok = failed == 0`, guarded by an invariant in report.py; basic-only probe still ok | ok |
+| Mutation 1: R11 comparison replaced by `True` | a test fails | `mutant_an_adapter_that_drops_its_artifacts_is_caught` fails (56/1); restored | ok |
+| Mutation 2: R9 comparison replaced by `True` | a test fails | `r9_an_adapter_that_ignores_isolation_fails_and_is_not_covered` and `r9_the_adapter_must_report_the_isolation_it_applied` fail; restored, suite 57/0, tree clean | ok |
+| groma/, wellforge-codex-plugin/, gates/, scripts/wellforge vs origin/main | empty | empty | ok |
+| /Users/ paths in the diff | none | none outside this report's own text describing the check | ok |
+
+Defects: none. Environment faults: none. Blocked: none.
+Notes: the task's smoke path is a single `adapters/smoke-test.py --adapter {copilot,opencode,codex}`, not per-adapter files. owasp-reviewer: no new pass needed.
+
+---
+
 ## QE verdict (re-verification after the eval fix round): PASS (full mode, rigor production; targeted suites)        (measured at 6cb98ef)
 
 Scope: commits 858bb9c, e1aed83, 4719256 and the ADR addendum 6cb98ef. Full `scripts/check-all.sh` not run, by instruction. No test code added (the fix round added the cases: contract 49 -> 50, conformance 46 -> 52, adapter-agents 14 -> 15). The uncommitted eval-report.md was left alone.
