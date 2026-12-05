@@ -3,6 +3,7 @@
 
     workflow.py validate [--plugin DIR] [--definitions DIR] [--json]
     workflow.py compile  (<tier> | --all) [--plugin DIR] [--definitions DIR] [--out DIR]
+    workflow.py render   (<tier> | --all) [--plugin DIR] [--definitions DIR]
     workflow.py rules
 
 validate  checks the definition set (config/workflows/{spike,mvp,production}.json) and its
@@ -14,6 +15,11 @@ compile   turns a FULLY validated definition into its execution plan (workflow-p
           (exit 3) and writes nothing in either case. It reads no Markdown beyond agent
           frontmatter and it executes, schedules and persists nothing: the only thing it ever
           writes is <tier>.plan.json under --out (or stdout).
+render    prints deterministic Markdown of a tier's pipeline for people (stage graph, roles, gates,
+          check modes, retry policy, done gate). Its first line states readiness: a completely
+          validated set names its execution-ready plan and hash; an incompletely validated one
+          (exit 3 from validate) says "NOT execution-ready". It refuses an invalid set (exit 1).
+          It is documentation, never an execution plan.
 rules     lists the plan rules, one per line.
 
 The plan rules read DATA only: the definitions, the catalogue, the spec-frontmatter schema,
@@ -1286,6 +1292,227 @@ def copy_json(value):
     return json.loads(json.dumps(value))
 
 
+# ── rendering: Markdown for people (never an execution plan) ───────────────────────────────────
+# `render` is deterministic: no clock, no environment; stages in dependency order (Kahn, declaration
+# order as the tie-break), parallel stages joined with the parallel sign. It states its readiness
+# on the first line: only a completely validated set has an execution-ready plan (AC-6.4).
+PAR = "\u2225"   # parallel
+GATE = "\u25c6"  # human gate
+ARROW = "\u2192"
+
+
+def _cell(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _code(items):
+    return ", ".join(f"`{i}`" for i in items) if items else "none"
+
+
+def _md_table(header, rows):
+    out = ["| " + " | ".join(header) + " |", "|" + "|".join("---" for _ in header) + "|"]
+    out += ["| " + " | ".join(_cell(c) for c in row) + " |" for row in rows]
+    return out
+
+
+def _ordered(d):
+    """Dependency order with the parallel groups folded: ['a', ['b', 'c'], 'd']."""
+    order, groups = _dag(d)
+    first = {}
+    for g in groups:
+        first[g[0]] = g
+    skip = {m for g in groups for m in g[1:]}
+    out = []
+    for n in order:
+        if n in skip:
+            continue
+        out.append(first.get(n, n))
+    return out
+
+
+def _graph_line(d):
+    gates = {g["id"] for g in d["human_gates"]}
+
+    def name(n):
+        return f"{GATE} {n}" if n in gates else n
+
+    parts = []
+    for n in _ordered(d):
+        parts.append(f"({f' {PAR} '.join(name(m) for m in n)})" if isinstance(n, list) else name(n))
+    return f" {ARROW} ".join(parts)
+
+
+def _check_label(catalogue, cid):
+    c = next(x for x in catalogue["checks"] if x["id"] == cid)
+    return f"{cid} (floor)" if c["floor"] else cid
+
+
+def modes_at(d, catalogue):
+    """{mode: [check ids]} for the catalogue checks of one definition, in catalogue order."""
+    out = {m: [] for m in CHECK_MODES}
+    for c in catalogue["checks"]:
+        out[d["policy"][c["id"]]].append(c["id"])
+    return out
+
+
+def verdict_modes(d):
+    return [(v["id"], d["policy"][v["id"]]) for v in d["verifications"] if v["kind"] == "verdict"]
+
+
+def render_tier(tier, defs, catalogue, sources, not_checked, plan_sha=None):
+    """The Markdown pipeline of `tier`. `not_checked` is validate_set's list; `plan_sha` is the
+    compiled plan's hash when validation was complete."""
+    d = next(x for _f, x in sorted(defs.items()) if x["tier"] == tier)
+    if not_checked:
+        first = ("validation: INCOMPLETE (not checked: " + ", ".join(i["rule"] for i in not_checked)
+                 + ") \u2014 NOT execution-ready")
+    else:
+        first = (f"validation: complete \u2014 execution-ready plan: compiled/{tier}.plan.json "
+                 f"sha256:{plan_sha}")
+    lines = [first, "", f"# {tier} pipeline ({d['workflow']})", "", d["summary"], ""]
+    lines.append(f"- Entry commands: {_code(d['entry_commands'])}")
+    lines.append(f"- Budget key: `{d['budget']}` (rigor-budgets.yml"
+                 + ("; advisory only)" if sources.budgets_advisory else ")"))
+    if d.get("excluded_model_tiers"):
+        lines.append(f"- Excluded model tiers: {_code(d['excluded_model_tiers'])}")
+    lines += ["", "## Stage graph", "", f"{_graph_line(d)}", "", f"`{GATE}` is a human gate; `{PAR}` joins stages that run in parallel.", ""]
+    stages = {s["id"]: s for s in d["stages"]}
+    gates = {g["id"]: g for g in d["human_gates"]}
+    order, _groups = _dag(d)
+    rows = []
+    for n in order:
+        if n in gates:
+            g = gates[n]
+            rows.append([f"{GATE} {n}", "human-gate", f"{g['recorded_by']} asks {g['asks']}", f"`{g['after']}`",
+                         "always", "", f"`{g['artifact']}` -> {g['sets'].get('status', '')}"])
+            continue
+        s = stages[n]
+        rows.append([n, s["kind"], _code(s["roles"]), _code(s["needs"]), s["when"], _code(s["reads"]), _code(s["writes"])])
+    lines += _md_table(["Step", "Kind", "Role", "Needs", "When", "Reads", "Writes"], rows)
+    lines += ["", "## Human gates", ""]
+    if d["human_gates"]:
+        lines += [f"- {GATE} `{g['id']}` after `{g['after']}`: `{g['artifact']}` becomes `{g['sets'].get('status', '')}`; "
+                  f"asked by {g['recorded_by']} of the {g['asks']}" for g in d["human_gates"]]
+    else:
+        lines.append("None: the human reviews the result.")
+    lines += ["", "## Checks", ""]
+    cat = {c["id"]: c for c in catalogue["checks"]}
+    rows = []
+    for c in catalogue["checks"]:
+        mode = d["policy"][c["id"]]
+        rows.append([c["id"], mode, "yes" if c["floor"] else "no", "yes" if c["security"] else "no",
+                     c["blocking_from"] or "none", "assumes nothing" if mode == "unmodelled" else ""])
+    lines += _md_table(["Check", "Mode", "Floor", "Security", "Blocking from", "Note"], rows)
+    lines += ["", "## Verdicts", ""]
+    vrows = []
+    for v in d["verifications"]:
+        if v["kind"] != "verdict":
+            continue
+        ev = v.get("evidence", {})
+        vrows.append([v["id"], d["policy"][v["id"]], f"`{v['produced_by']}`", v.get("done_condition", ""),
+                      f"revision of `{ev['revision']}`" if ev else ""])
+    lines += _md_table(["Verdict", "Enforcement", "Produced by", "Done condition", "Evidence"], vrows) if vrows else ["None."]
+    r = d["retry"]
+    lines += ["", "## Retry policy", "",
+              f"- Fix-round cap: {r['fix_round_cap']} per {r['scope']}"
+              + (f", shared by {_code(r['shared_by'])}" if r.get("shared_by") else ""),
+              f"- Debugging attempt limit: {r['debug_attempt_limit']}"]
+    if "extension" in r:
+        e = r["extension"]
+        lines.append(f"- Extension: granted by {e['granted_by']}, {e['rounds_per_grant']} round per grant, "
+                     f"recorded in `{e['recorded_in']}`")
+    if "escalation_exits" in r:
+        lines.append(f"- Escalation exits: {_code(r['escalation_exits'])}")
+    g = d["done_gate"]
+    lines += ["", "## Done gate", "",
+              f"- Command: `{g['command']}`; " + ("machine-checked by forge-state.py" if g["machine_checked"]
+                                                  else "not machine-checked"
+                                                  + (f"; closes on {g['closes_on']}" if g.get("closes_on") else ""))]
+    if d["graduation"]:
+        lines.append(f"- Graduates to `{d['graduation']['to']}` with `{d['graduation']['command']}`")
+    lines += ["", "## Decisions", ""] + [f"- {x['id']}: {x['text']}" for x in d["decisions"]]
+    return "\n".join(lines) + "\n"
+
+
+def _stage_roles(d):
+    out = []
+    for s in d["stages"]:
+        for r in s["roles"]:
+            if r not in out:
+                out.append(r)
+    return out
+
+
+def render_tier_table(defs, catalogue, sources):
+    """The tier table of the rigor-tiers skill (Markdown lines), generated from the definitions."""
+    ds = {d["tier"]: d for d in defs.values()}
+    tiers = [t for t in ("spike", "mvp", "production") if t in ds]
+    rows = []
+    rows.append(["Pipeline"] + [f" {ARROW} ".join(
+        (f"({f' {PAR} '.join(n)})" if isinstance(n, list) else n) for n in _ordered(ds[t])) for t in tiers])
+    rows.append(["Roles"] + [_code(_stage_roles(ds[t])) for t in tiers])
+    rows.append(["Human gates"] + [
+        (f"{len(ds[t]['human_gates'])}" + (": " + ", ".join(g['id'] for g in ds[t]["human_gates"]) if ds[t]["human_gates"] else " (the human reviews the result)"))
+        for t in tiers])
+    arts = []
+    for t in tiers:
+        names = []
+        for s in ds[t]["stages"]:
+            for w in s["writes"]:
+                if w.endswith(".md") and w not in names:
+                    names.append(w)
+        arts.append(_code(names))
+    rows.append(["Artifacts"] + arts)
+    for label, mode in (("Blocking checks", "blocking"), ("Advisory checks", "advisory"), ("Unmodelled checks", "unmodelled")):
+        rows.append([label] + [_code(modes_at(ds[t], catalogue)[mode]) for t in tiers])
+
+    def security(t):
+        d = ds[t]
+        st = next((s for s in d["stages"] if s["id"] == "security-review"), None)
+        if st is None:
+            return "none"
+        always = t in sources.always_at_tier
+        v = dict(verdict_modes(d)).get("security")
+        base = "every batch" if always else "on a trigger match"
+        return base + {"blocking": "; the verdict blocks the done gate",
+                       "ignored": "; the done gate ignores the verdict (WF-010)"}.get(v, "")
+
+    rows.append(["Security review"] + [security(t) for t in tiers])
+    rows.append(["Eval (LM-judge)"] + [
+        ("official eval; the verdict blocks the done gate" if dict(verdict_modes(ds[t])).get("eval") == "blocking" else "off")
+        for t in tiers])
+    rows.append(["Fix rounds"] + [
+        (f"{ds[t]['retry']['fix_round_cap']} per {ds[t]['retry']['scope']}, debugging limit {ds[t]['retry']['debug_attempt_limit']}"
+         if ds[t]["retry"]["fix_round_cap"] else f"none, debugging limit {ds[t]['retry']['debug_attempt_limit']}") for t in tiers])
+    rows.append(["Done gate"] + [
+        ("machine-checked (`forge-state.py`)" if ds[t]["done_gate"]["machine_checked"]
+         else f"prose: closes on {ds[t]['done_gate'].get('closes_on', 'the brief')}") for t in tiers])
+    rows.append(["Budget key"] + [f"`{ds[t]['budget']}`" for t in tiers])
+    out = _md_table(["", *[f"`{t}`" for t in tiers]], rows)
+    extra = [(g["id"], [x["id"] for x in g["extra_human_gates"]]) for g in catalogue["goal_types"] if g["extra_human_gates"]]
+    out += ["", "Goal types add human gates the tier does not count: "
+            + "; ".join(f"`{gid}` +{len(ids)} (`{ids[0]}`)" for gid, ids in extra) + "."]
+    return "\n".join(out)
+
+
+def render_check_table(defs, catalogue, sources):
+    """The 'Tier behaviour' table of the quality-gates skill (Markdown lines)."""
+    ds = {d["tier"]: d for d in defs.values()}
+    rows = []
+    for t in [x for x in ("spike", "mvp", "production") if x in ds]:
+        d = ds[t]
+        m = modes_at(d, catalogue)
+        vm = verdict_modes(d)
+        fmt = lambda ids: ", ".join(_check_label(catalogue, i) for i in ids) or "\u2014"
+        verdicts = ", ".join(f"{i} ({mode})" for i, mode in vm if mode != "advisory") or "\u2014"
+        rows.append([f"`{t}`", fmt(m["blocking"]), fmt(m["advisory"]), fmt(m["unmodelled"]), verdicts])
+    out = _md_table(["Tier", "Blocking", "Advisory", "Unmodelled", "Verdicts"], rows)
+    out += ["", "`unmodelled` means no source states a mode, or the check is not run at that tier; it is never "
+            "read as advisory. The open gaps are recorded for WF-010 in `docs/plans/PLAN.md`."]
+    return "\n".join(out)
+
+
+
 # ── CLI ────────────────────────────────────────────────────────────────────────────────────────
 def cmd_rules(_args):
     width = max(len(r) for r in RULE_IDS)
@@ -1377,6 +1604,37 @@ def cmd_compile(args):
     return PARSE["ok"]
 
 
+def cmd_render(args):
+    plugin = os.path.abspath(args.plugin)
+    definitions = os.path.abspath(args.definitions or os.path.join(plugin, "config", "workflows"))
+    if args.all == bool(args.tier):
+        print("workflow.py: render needs exactly one of <tier> or --all", file=sys.stderr)
+        return PARSE["usage"]
+    try:
+        schema, catalogue, defs = load_set(definitions)
+        sources = load_sources(plugin)
+        problems, not_checked = validate_set(defs, catalogue, sources, schema)
+        if problems:
+            for p in problems:
+                print(format_problem(p))
+            print(f"\nrefusing to render: {len(problems)} rejection(s) (exit 1)")
+            return PARSE["rejected"]
+        tiers = sorted(d["tier"] for d in defs.values())
+        wanted = tiers if args.all else [args.tier]
+        if any(t not in tiers for t in wanted):
+            print(f"workflow.py: no definition for tier '{args.tier}'", file=sys.stderr)
+            return PARSE["usage"]
+        out = []
+        for tier in wanted:
+            sha = None if not_checked else compile_tier(tier, defs, catalogue, sources, schema)["plan_sha256"]
+            out.append(render_tier(tier, defs, catalogue, sources, not_checked, sha))
+    except (LoadError, S.SchemaError) as exc:
+        print(f"workflow.py: {exc}", file=sys.stderr)
+        return PARSE["usage"]
+    sys.stdout.write("\n---\n\n".join(out))
+    return PARSE["ok"]
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="workflow.py", description="Validate the tier workflow definitions (workflow/0.1).")
@@ -1393,6 +1651,12 @@ def build_parser():
     c.add_argument("--definitions", help="definitions directory (default: <plugin>/config/workflows)")
     c.add_argument("--out", help="write <tier>.plan.json files here instead of stdout")
     c.set_defaults(func=cmd_compile)
+    n = sub.add_parser("render", help="deterministic Markdown of a tier's pipeline (not an execution plan)")
+    n.add_argument("tier", nargs="?", help="a tier to render")
+    n.add_argument("--all", action="store_true", help="render every tier")
+    n.add_argument("--plugin", default=DEFAULT_PLUGIN, help="plugin directory (default: this plugin)")
+    n.add_argument("--definitions", help="definitions directory (default: <plugin>/config/workflows)")
+    n.set_defaults(func=cmd_render)
     r = sub.add_parser("rules", help="list the plan rules")
     r.set_defaults(func=cmd_rules)
     return parser

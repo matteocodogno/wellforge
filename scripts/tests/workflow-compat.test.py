@@ -18,6 +18,12 @@ Part 1 - AC-3.4, the mode evidence (`fixtures/workflows/mode-evidence.json`):
   * an unmodelled mode carries a gap id, and every gap id appears in the WF-010 item of
     docs/plans/PLAN.md.
 
+Part 2 - rendering and the generated prose (AC-3.1, AC-3.3, AC-6.4): `workflow.py render` is
+deterministic and equals its golden; `workflow-sync.py check` passes on the repository and fails,
+naming the file, on a hand edit inside a generated block, on an edited golden, on a changed
+GATE_CONDITIONS row and on a changed definition; the generated tables say what the definitions
+encode (an unmodelled check is never printed as advisory).
+
 Run: python3 scripts/tests/workflow-compat.test.py     (needs pyyaml; no network)
 """
 import copy
@@ -26,7 +32,10 @@ import glob
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 try:
     import yaml
@@ -480,9 +489,235 @@ def mode_evidence_tests():
 
 
 
+# ── part 2: render, goldens, generated blocks ────────────────────────────────────────────────
+WORKFLOW = os.path.join(PLUGIN, "scripts", "workflow.py")
+SYNC = os.path.join(ROOT, "scripts", "workflow-sync.py")
+GOLDEN_DIR = os.path.join(PLUGIN, "scripts", "tests", "fixtures", "workflows", "golden")
+BLOCK_FILES = {
+    "tier-table": "wellforge-plugin/skills/rigor-tiers/SKILL.md",
+    "check-table": "wellforge-plugin/skills/quality-gates/SKILL.md",
+    "done-gate": "wellforge-plugin/commands/done.md",
+}
+
+
+def run(*cmd, cwd=None):
+    return subprocess.run(list(cmd), capture_output=True, text=True, cwd=cwd)
+
+
+def render(tier, plugin=PLUGIN, definitions=None):
+    args = [sys.executable, WORKFLOW, "render", tier, "--plugin", plugin]
+    if definitions:
+        args += ["--definitions", definitions]
+    return run(*args)
+
+
+def shuffled(value):
+    """The same JSON with every object's keys in reverse order (list order is meaning)."""
+    if isinstance(value, dict):
+        return {k: shuffled(value[k]) for k in reversed(list(value))}
+    if isinstance(value, list):
+        return [shuffled(v) for v in value]
+    return value
+
+
+def work_tree():
+    """A throwaway repository holding what `workflow-sync.py` reads: the plugin and the validator source."""
+    tmp = tempfile.mkdtemp(prefix="wf-compat-")
+    shutil.copytree(PLUGIN, os.path.join(tmp, "wellforge-plugin"), ignore=shutil.ignore_patterns("__pycache__"))
+    src = os.path.join("adapters", "runtime", "wellforge_harness", "schema.py")
+    os.makedirs(os.path.dirname(os.path.join(tmp, src)))
+    shutil.copy(os.path.join(ROOT, src), os.path.join(tmp, src))
+    return tmp
+
+
+def sync_check(tree):
+    return run(sys.executable, SYNC, "check", "--root", tree)
+
+
+def edit(tree, rel, fn):
+    path = os.path.join(tree, rel)
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    new = fn(text)
+    assert new != text, f"edit of {rel} changed nothing"
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(new)
+
+
+def render_tests():
+    for tier in TIERS:
+        p = render(tier)
+        golden = os.path.join(GOLDEN_DIR, f"{tier}.md")
+        check(f"render {tier} exits 0", p.returncode, 0)
+        check_true(f"the {tier} golden exists", os.path.isfile(golden))
+        with open(golden, encoding="utf-8") as fh:
+            check(f"render {tier} equals its golden", p.stdout, fh.read())
+        plan = load_json(os.path.join(DEFS, "compiled", f"{tier}.plan.json"))
+        first = p.stdout.split("\n")[0]
+        check(f"the {tier} render names its execution-ready plan and hash",
+              first, f"validation: complete \u2014 execution-ready plan: compiled/{tier}.plan.json sha256:{plan['plan_sha256']}")
+        check(f"render {tier} twice is byte-identical", render(tier).stdout, p.stdout)
+    all_out = run(sys.executable, WORKFLOW, "render", "--all", "--plugin", PLUGIN).stdout
+    check_true("render --all is the three tiers in order", all(f"# {t} pipeline" in all_out for t in TIERS)
+               and all_out.index("# mvp pipeline") < all_out.index("# production pipeline"))
+    check("render with neither a tier nor --all is a usage error", run(sys.executable, WORKFLOW, "render").returncode, 2)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        defs = os.path.join(tmp, "defs")
+        shutil.copytree(DEFS, defs)
+        for f in os.listdir(defs):
+            if f.endswith(".json") and f != "plan-0.1.schema.json" and f != "workflow-0.1.schema.json":
+                path = os.path.join(defs, f)
+                with open(path, encoding="utf-8") as fh:
+                    doc = json.load(fh)
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump(shuffled(doc), fh, indent=4)
+        for tier in TIERS:
+            check(f"render {tier} from shuffled key order and another indent is byte-identical",
+                  render(tier, definitions=defs).stdout, render(tier).stdout)
+
+        # A changed definition no longer equals its golden.
+        mvp = os.path.join(defs, "mvp.json")
+        with open(mvp, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        doc["retry"]["debug_attempt_limit"] = 2
+        with open(mvp, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+        mutated = render("mvp", definitions=defs)
+        with open(os.path.join(GOLDEN_DIR, "mvp.md"), encoding="utf-8") as fh:
+            check_true("a mutated mvp definition renders differently from its golden (the golden pins the change)",
+                       mutated.returncode == 0 and mutated.stdout != fh.read())
+        # An invalid definition is refused, not rendered.
+        doc["retry"]["fix_round_cap"] = 9
+        with open(mvp, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+        bad = render("mvp", definitions=defs)
+        check("render refuses an invalid set (exit 1)", bad.returncode, 1)
+        check_true("a refused render prints no pipeline", "# mvp pipeline" not in bad.stdout)
+
+    # An incompletely validated set (no agents/) still renders, and says it is not execution-ready.
+    with tempfile.TemporaryDirectory() as tmp:
+        plug = os.path.join(tmp, "plugin")
+        shutil.copytree(PLUGIN, plug, ignore=shutil.ignore_patterns("__pycache__", "agents"))
+        p = render("mvp", plugin=plug)
+        check("render on an incompletely validated set exits 0", p.returncode, 0)
+        first = p.stdout.split("\n")[0]
+        check_true("its first line says NOT execution-ready", "NOT execution-ready" in first and first.startswith("validation: INCOMPLETE"), first)
+        check_true("it names no compiled plan or hash", "sha256" not in first and "compiled/" not in first)
+        check_true("the rest of the document is still the pipeline", "# mvp pipeline" in p.stdout)
+        refused = run(sys.executable, WORKFLOW, "compile", "mvp", "--plugin", plug)
+        check("compile refuses the same set (exit 3), so render is not a way round it", refused.returncode, 3)
+
+
+def table_cells(block, row_label):
+    """The cells of the Markdown row whose first cell is `row_label` inside a generated block."""
+    for line in block.split("\n"):
+        cells = [c.strip() for c in line.strip().strip("|").split(" | ")]
+        if cells and cells[0] == row_label:
+            return cells[1:]
+    return None
+
+
+def read_block(text, name):
+    m = re.search(rf"<!-- wellforge-workflow:{name}:start[^>]*-->\n(.*?)\n<!-- wellforge-workflow:{name}:end -->", text, re.S)
+    return m.group(1) if m else None
+
+
+def block_tests():
+    repo = Repo()
+    defs, catalogue = load_definitions(repo)
+    p = run(sys.executable, SYNC, "check")
+    check("workflow-sync.py check passes on the repository", (p.returncode, p.stdout.count("DRIFT")), (0, 0))
+
+    # The generated tables say what the definitions encode.
+    tier_block = read_block(repo.text(BLOCK_FILES["tier-table"]), "tier-table")
+    check_true("the tier table block exists", tier_block is not None)
+    for mode, label in (("blocking", "Blocking checks"), ("advisory", "Advisory checks"), ("unmodelled", "Unmodelled checks")):
+        cells = table_cells(tier_block, label)
+        for tier, cell in zip(TIERS, cells):
+            want = [c["id"] for c in catalogue["checks"] if defs[tier]["policy"][c["id"]] == mode]
+            got = re.findall(r"`([^`]+)`", cell)
+            check(f"tier table: {label} at {tier} are the definition's {mode} checks", got, want)
+    adv = {t: set(re.findall(r"`([^`]+)`", c)) for t, c in zip(TIERS, table_cells(tier_block, "Advisory checks"))}
+    unm = {t: set(re.findall(r"`([^`]+)`", c)) for t, c in zip(TIERS, table_cells(tier_block, "Unmodelled checks"))}
+    check("an unmodelled check is never printed as advisory", [t for t in TIERS if adv[t] & unm[t]], [])
+    gates = [c.split(":")[0].strip() for c in table_cells(tier_block, "Human gates")]
+    check("tier table human gate counts are 0, 1, 2", [g[0] for g in gates], ["0", "1", "2"])
+    check_true("production still blocks on the eval in the tier table", "eval" in table_cells(tier_block, "Eval (LM-judge)")[2])
+    check_true("the levers table no longer carries the rows that moved into the generated table",
+               not re.search(r"^\| (Pipeline depth|Spec ceremony|Quality gates|Eval \(LM-judge\)) \|",
+                             repo.text(BLOCK_FILES["tier-table"]).replace(tier_block, ""), re.M))
+
+    done_block = read_block(repo.text(BLOCK_FILES["done-gate"]), "done-gate")
+    explain = run(sys.executable, os.path.join(PLUGIN, "scripts", "forge-state.py"), "--explain-gate").stdout
+    check("the done.md gate table is the `|` lines of forge-state.py --explain-gate",
+          done_block, "\n".join(l for l in explain.splitlines() if l.startswith("|")))
+
+    # ── drift: each case on a throwaway copy ──
+    tree = work_tree()
+    try:
+        check("the copy starts in sync", sync_check(tree).returncode, 0)
+        for name, rel in BLOCK_FILES.items():
+            fresh = work_tree()
+            try:
+                body = read_block(open(os.path.join(fresh, rel), encoding="utf-8").read(), name)
+                edit(fresh, rel, lambda t, body=body: t.replace(body, body + "\n| hand-edited row | x |"))
+                r = sync_check(fresh)
+                check(f"an edit inside the {name} block fails check (exit 1)", r.returncode, 1)
+                check_true(f"... and names {rel}", f"DRIFT {rel}" in r.stdout, r.stdout[:200])
+                outside = work_tree()
+                try:
+                    edit(outside, rel, lambda t: t + "\nA line added outside every generated block.\n")
+                    check(f"an edit outside the {name} block is not drift", sync_check(outside).returncode, 0)
+                    edit(outside, rel, lambda t: t.replace(f"<!-- wellforge-workflow:{name}:end -->", ""))
+                    check(f"a missing end marker in {rel} is a source error (exit 2), not a silent pass",
+                          sync_check(outside).returncode, 2)
+                finally:
+                    shutil.rmtree(outside, ignore_errors=True)
+                fix = run(sys.executable, SYNC, "sync", "--root", fresh)
+                check(f"sync repairs the {name} block", (fix.returncode, sync_check(fresh).returncode), (0, 0))
+                again = run(sys.executable, SYNC, "sync", "--root", fresh)
+                check_true("a second sync changes nothing", "0 written" in again.stdout, again.stdout[-80:])
+            finally:
+                shutil.rmtree(fresh, ignore_errors=True)
+
+        golden_rel = "wellforge-plugin/scripts/tests/fixtures/workflows/golden/mvp.md"
+        edit(tree, golden_rel, lambda t: t.replace("# mvp pipeline", "# mvp pipeline (edited)"))
+        r = sync_check(tree)
+        check_true("an edited golden fails check and is named", r.returncode == 1 and f"DRIFT {golden_rel}" in r.stdout, r.stdout[:200])
+        run(sys.executable, SYNC, "sync", "--root", tree)
+
+        edit(tree, "wellforge-plugin/scripts/forge-state.py",
+             lambda t: t.replace("every tier", "any tier", 1))
+        r = sync_check(tree)
+        check_true("a changed GATE_CONDITIONS row fails check on done.md",
+                   r.returncode == 1 and "DRIFT wellforge-plugin/commands/done.md" in r.stdout, r.stdout[:300])
+        shutil.copy(os.path.join(PLUGIN, "scripts", "forge-state.py"), os.path.join(tree, "wellforge-plugin", "scripts", "forge-state.py"))
+        check("restoring forge-state.py puts it back in sync", sync_check(tree).returncode, 0)
+
+        edit(tree, "wellforge-plugin/config/workflows/mvp.json",
+             lambda t: t.replace("One human gate (the spec)", "One human gate (the specification)", 1))
+        r = sync_check(tree)
+        check_true("a changed definition fails check on its compiled plan and its golden",
+                   r.returncode == 1 and "DRIFT wellforge-plugin/config/workflows/compiled/mvp.plan.json" in r.stdout
+                   and f"DRIFT {golden_rel}" in r.stdout, r.stdout[:300])
+        check("sync repairs it", (run(sys.executable, SYNC, "sync", "--root", tree).returncode, sync_check(tree).returncode), (0, 0))
+
+        edit(tree, "wellforge-plugin/config/workflows/mvp.json",
+             lambda t: t.replace('"coverage": "advisory"', '"coverage": "blocking"', 1))
+        r = sync_check(tree)
+        named = [f for f in ("compiled/mvp.plan.json", "golden/mvp.md", "rigor-tiers/SKILL.md", "quality-gates/SKILL.md")
+                 if f"DRIFT " in r.stdout and any(f in line for line in r.stdout.splitlines() if line.startswith("DRIFT"))]
+        check("a definition mode change (mvp coverage to blocking) drifts the plan, the golden and both tables", (r.returncode, len(named)), (1, 4))
+    finally:
+        shutil.rmtree(tree, ignore_errors=True)
+
+
 
 def main():
     mode_evidence_tests()
+    render_tests()
+    block_tests()
     print(f"\n{passed} passed, {failed} failed")
     return 1 if failed else 0
 
