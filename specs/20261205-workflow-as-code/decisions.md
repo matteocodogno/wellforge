@@ -106,3 +106,9 @@ First owasp review: PASS WITH NOTES, 1 medium (defect: after K4, a fix round cou
 - default: extra rejection cases live in `fixtures/workflows/invalid-more/` so `invalid/` keeps exactly one fixture per rule; the `unknown-gate-condition` fixture keeps a real cascade — where: fixtures
 - default: JSON over 4 MiB or too deeply nested → `LoadError`, exit 2 — where: `workflow.py`
 - follow-up: rigor-tiers "Routing a QE FAIL" does not yet point at the re-verify rule
+
+## T16 fix round 2 (round 2 of 2) · backend-dev · 2026-12-05
+Security re-review: PASS WITH NOTES (2 low): promote step 4 lacked the re-verify rule after an eval fix round; the re-verify rule is prose-only (by design, no engine). QE re-check: PASS; observation that an emptied `tier_human_gates` list disabled the direct check.
+- result: promote step 4 re-takes REV and re-runs QE and security before re-evaluating, recording the final revision; `catalogue_problems` holds the catalogue's per-tier human gates to a floor (mvp spec-approval/spec.md; production + plan-approval/plan.md) and raise-only across tiers, reported under `tier-drops`; rigor-tiers "Routing a QE FAIL" points at the re-verify rule (closes the earlier follow-up)
+- default: the rigor floor is the constant `HUMAN_GATE_FLOOR` in `workflow.py` (no schema change); the catalogue remains canonical above the floor — where: `workflow.py`
+- default: promote step 4 says "final revision" (lowercase) so the step-3 pin stays mutation-proof — where: `commands/promote.md`
