@@ -64,7 +64,7 @@ wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared f
   - touch: `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `check-docs.py` and `mise run check -- --quick` green, with the sync check running
 
-- [x] T14: Groma map for WF-006's components through the Groma tooling (`mise run groma`), or the recorded fallback if the tool cannot run here — refs: spec "Validator distribution and Groma" — deps: T13
+- [ ] T14: Groma map for WF-006's components through the Groma tooling (`mise run groma`), or the recorded fallback if the tool cannot run here — refs: spec "Validator distribution and Groma" — deps: T13
   - touch: `groma/**` (via the tool only), `docs/plans/PLAN.md`
   - done when: the new components and relations are mapped and `view --plain` shows them, or the exact tool error and the intended changes are recorded in PLAN.md and the task is reported as blocked by the environment
 

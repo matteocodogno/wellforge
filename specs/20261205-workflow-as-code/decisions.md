@@ -112,3 +112,8 @@ Security re-review: PASS WITH NOTES (2 low): promote step 4 lacked the re-verify
 - result: promote step 4 re-takes REV and re-runs QE and security before re-evaluating, recording the final revision; `catalogue_problems` holds the catalogue's per-tier human gates to a floor (mvp spec-approval/spec.md; production + plan-approval/plan.md) and raise-only across tiers, reported under `tier-drops`; rigor-tiers "Routing a QE FAIL" points at the re-verify rule (closes the earlier follow-up)
 - default: the rigor floor is the constant `HUMAN_GATE_FLOOR` in `workflow.py` (no schema change); the catalogue remains canonical above the floor — where: `workflow.py`
 - default: promote step 4 says "final revision" (lowercase) so the step-3 pin stays mutation-proof — where: `commands/promote.md`
+
+## Eval 1 · 2026-12-05 — FAIL 72.7 (report kept in audit-logs/WF-006/eval/)
+- correction (main loop): T14 was ticked on its fallback, but plan.md says a blocked Groma run is "reported as blocked … not done"; T14 is unticked again pending the maintainer's decision on the groma pin.
+- correction (main loop): after fix round 2 the security review was not re-run on the final revision, against the feature's own re-verify rule ("always at production"); the run trace also left `revisions` empty and recorded `fix_rounds` as an integer instead of the observability object.
+- finding: K6 as written deadlocks the standard flow — every tasks.md ends with a closing task ("all gates green, spec status → done") that can only be ticked after the eval, while the official eval now requires every task checked; and the ADR/migration reason ("an early report could never close the feature") is wrong, since `last_code_change()` ignores specs/. Needs a maintainer decision.
