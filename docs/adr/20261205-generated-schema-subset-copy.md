@@ -82,3 +82,8 @@ The symmetric cases: **edit side and source side** — a fix made to the copy is
 ---
 
 *This ADR was generated during a WellForge spec-driven session. Review and amend before committing.*
+
+**Note (2026-12-05, T1):** the generated copy's header names its source by glob
+(`adapters/runtime/*/schema.py`) plus the source sha256, because an existing runtime test forbids
+the runtime package name in any shipped plugin file; `scripts/workflow-sync.py` names the exact
+path.

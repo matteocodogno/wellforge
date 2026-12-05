@@ -12,15 +12,15 @@ plan's order: each task that adds a test suite also wires it (a `run:` line in c
 run by CI and every task must end green on `mise run check -- --quick`; T13 keeps the remaining
 wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared files).
 
-- [ ] T1: Generated validator copy — `scripts/workflow-sync.py` (validator target) writes `wellforge-plugin/scripts/schema_subset.py` from the WF-005 canonical source with a provenance header and sha256; `check` mode — refs: AC-1.6 — deps: none
+- [x] T1: Generated validator copy — `scripts/workflow-sync.py` (validator target) writes `wellforge-plugin/scripts/schema_subset.py` from the WF-005 canonical source with a provenance header and sha256; `check` mode — refs: AC-1.6 — deps: none
   - touch: `scripts/workflow-sync.py`, `wellforge-plugin/scripts/schema_subset.py`
   - done when: `workflow-sync.py sync` is deterministic (second run no diff); `check` exits 1 on an edited copy and 0 on the synced one; the WF-005 `schema.py` is unchanged
 
-- [ ] T2: Definition schema, catalogue and the three tier definitions — refs: AC-1.1, AC-1.2, AC-1.3, AC-1.4, AC-1.5, AC-1.6, AC-3.4 — deps: T1
+- [x] T2: Definition schema, catalogue and the three tier definitions — refs: AC-1.1, AC-1.2, AC-1.3, AC-1.4, AC-1.5, AC-1.6, AC-3.4 — deps: T1
   - touch: `wellforge-plugin/config/workflows/workflow-0.1.schema.json`, `wellforge-plugin/config/workflows/catalogue.json`, `wellforge-plugin/config/workflows/spike.json`, `wellforge-plugin/config/workflows/mvp.json`, `wellforge-plugin/config/workflows/production.json`
   - done when: all three definitions validate against the schema with `schema_subset.py`; the catalogue encodes the floor (secret scan) and the workflow CVE check (blocking from spike), outcome vs policy (`blocking|advisory|ignored|unmodelled`), evidence `revision` + `invalidated_by`, and no harness/provider names
 
-- [ ] T3: `workflow.py validate` and `rules` — loaders of the canonical sources, the 35 data-only rules, exit codes 0/1/2/3 — refs: AC-2.1, AC-2.2, AC-2.3, AC-2.4, AC-2.5, AC-1.3, AC-6.5 — deps: T2
+- [x] T3: `workflow.py validate` and `rules` — loaders of the canonical sources, the 35 data-only rules, exit codes 0/1/2/3 — refs: AC-2.1, AC-2.2, AC-2.3, AC-2.4, AC-2.5, AC-1.3, AC-6.5 — deps: T2
   - touch: `wellforge-plugin/scripts/workflow.py`
   - done when: the three definitions exit 0; an incomplete environment exits 3 and never prints success; no rule reads a Markdown body
 
