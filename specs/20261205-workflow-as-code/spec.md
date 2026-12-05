@@ -222,11 +222,16 @@ intentional.
   change, documented and covered by focused regression tests.
 - [x] **K5 eval remediation cap.** Recommended: eval remediation shares the per-feature 2-round
   cap (as orchestrate and promote say); eval.md states it. Wording plus consistency.
-- [x] **K6 eval precondition.** Decided: every task checked — for the **official** evaluation, the
-  one the done gate reads. The schema does not prevent future diagnostic or intermediate
-  evaluations, but WF-006 does not implement one (no `--diagnostic` command); diagnostic
-  evaluation is a follow-up for WF-011. Intentional behaviour change, documented and covered by
-  focused regression tests.
+- [x] **K6 eval precondition.** Decided (amended 2026-12-05 after eval 1, option A): the
+  **official** evaluation — the one the done gate reads — requires every engineering task
+  checked, **excluding the single canonical closing task** that moves the feature to done (the
+  task `/wellforge:tasks` always appends: "all gates green, spec status → done"). The closing
+  task is identified structurally, never by position alone; a missing, duplicate or ambiguous
+  closing task exempts nothing. The done gate still requires every task checked, the closing
+  task included. Diagnostic evaluations are not implemented (WF-011). Intentional behaviour
+  change, documented and covered by focused regression tests. The earlier rationale ("an early
+  report could never close the feature") was wrong — the done gate ignores changes under
+  `specs/` when judging eval staleness — and is corrected in the ADR and the migration entry.
 - [x] **K7 mvp security verdict.** Option A (recommended): keep today's gate (mvp ignores the
   security verdict) and say so plainly in the definition and the prose — no behaviour change.
   Option B: a recorded security FAIL also blocks mvp's done gate (absent stays fine) — a gate
@@ -234,6 +239,20 @@ intentional.
   enforcement is a follow-up for **WF-010**, made possible by AC-1.4.
 - [x] **K9 goal-type gates.** Recommended: recorded as data on the goal types (refactor and
   redesign: +1 human gate; infra: +1 for production-like infra only), not counted in the tier.
+- [x] **Groma pin (2026-12-05, after eval 1).** The pinned `groma.md` moves from 0.6.6 to 0.8.0
+  (the version the map was curated with), after a review of its breaking changes; the map is
+  regenerated through the tool and WF-006's components are mapped. If the upgrade needs
+  substantial unrelated changes, it stops and reports the blocker.
+- [x] **Security invariants (2026-12-05, after eval 1).** Editing `catalogue.json` cannot silently
+  remove mandatory protections: the validator holds a minimal trusted invariant — the secret
+  scan is in the global floor and blocking at every tier; the critical-CVE audit stays blocking
+  where it is required today (spike's local audit, mvp and production QE) — without making the
+  CVE audit part of the floor and without duplicating the catalogue.
+- [x] **Fix-round extension (2026-12-05).** The maintainer authorized exactly one additional fix
+  round for WF-006 (a feature-specific exception; the global two-round policy is unchanged). Scope:
+  the K6 lifecycle correction, tests for the surviving mutants and the two missing planned tests,
+  the security invariants, the run-trace completion, the Groma upgrade and mapping, and final
+  verification and evaluation. If it fails, no further rounds are authorized.
 - [x] **Validator distribution and Groma (2026-12-05).** The plugin's copy of the WF-005
   validator is a generated distribution artifact: one canonical source, a deterministic sync
   command, and a CI drift check. Orchestration (the definitions and plan), canonical skills and

@@ -64,14 +64,26 @@ wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared f
   - touch: `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `check-docs.py` and `mise run check -- --quick` green, with the sync check running
 
-- [ ] T14: Groma map for WF-006's components through the Groma tooling (`mise run groma`), or the recorded fallback if the tool cannot run here — refs: spec "Validator distribution and Groma" — deps: T13
-  - touch: `groma/**` (via the tool only), `docs/plans/PLAN.md`
-  - done when: the new components and relations are mapped and `view --plain` shows them, or the exact tool error and the intended changes are recorded in PLAN.md and the task is reported as blocked by the environment
+- [ ] T14: Groma map for WF-006's components through the Groma tooling — the pin moves 0.6.6 → 0.8.0 after a breaking-change review (approved 2026-12-05); stop and report if the upgrade needs substantial unrelated changes — refs: spec "Validator distribution and Groma" — deps: T13
+  - touch: `mise.toml`, `groma/**` (via the tool only), `docs/plans/PLAN.md`, `AGENTS.md`
+  - done when: the pin is 0.8.0 with the breaking changes reviewed; the map is regenerated through the tool; `view --plain` shows the new WF-006 components and relations; existing integrations still resolve
 
 - [x] T15: Docs house rule and backlog — README, site, FEATURES, plugin README, AGENTS.md, PLAN.md Phase 54 (WF-009/010/011, gaps, "7 agents", agent-scout, Groma outcome); final sync, Codex regeneration, quick check — refs: all (documentation) — deps: T14
   - touch: `README.md`, `site/index.html`, `docs/FEATURES.md`, `wellforge-plugin/README.md`, `AGENTS.md`, `docs/plans/PLAN.md`, `wellforge-codex-plugin/**`
   - done when: `check-docs.py`, `workflow-sync.py check` and `mise run check -- --quick` green
 
-- [ ] T16: All gates green, spec → done — refs: all ACs — deps: T1–T15
+- [ ] T17: K6 option A — official eval excludes only the single canonical closing task, identified structurally (forge-state reports it; missing/duplicate/ambiguous exempts nothing); done gate unchanged; eval.md, promote.md, orchestrate.md, production.json preconditions, ADR and migration rationale corrected — refs: AC-5.1, AC-5.2 (K6) — deps: T15 — fix round 3
+  - touch: `wellforge-plugin/scripts/forge-state.py`, `wellforge-plugin/scripts/tests/forge-state.test.py`, `wellforge-plugin/commands/eval.md`, `wellforge-plugin/commands/promote.md`, `wellforge-plugin/commands/orchestrate.md`, `wellforge-plugin/config/workflows/*.json`, `wellforge-plugin/config/workflows/compiled/*`, `docs/adr/20261205-official-eval-precondition.md`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `scripts/tests/workflow-prose.test.py`, `scripts/tests/workflow-compat.test.py`, `wellforge-plugin/scripts/tests/fixtures/workflows/golden/*`, `wellforge-codex-plugin/**`
+  - done when: regression tests pass for the standard lifecycle without a cycle, an unfinished engineering task blocking the official eval, an unfinished closing task allowing it, the done gate rejecting an unfinished closing task, malformed/duplicate/ambiguous closing tasks, and the promote flow; the incorrect `specs/` staleness claim is gone
+
+- [ ] T18: Tests for the 12 surviving mutants and the two missing planned tests (capability_derivation pins incl. a synthetic agent whose disallowedTools removes a capability; a catalogue goal-type gate case) — refs: AC-1.3, AC-1.6, AC-2.3, AC-2.4, AC-3.4 — deps: T17 — fix round 3
+  - touch: `wellforge-plugin/scripts/tests/workflow.test.py`, `wellforge-plugin/scripts/tests/fixtures/workflows/**`, `wellforge-plugin/scripts/workflow.py` (only if a test exposes a real defect)
+  - done when: each previously surviving mutant is killed by a behavioural assertion or justified as equivalent; final mutation score, survivors and equivalents reported
+
+- [ ] T19: Security invariants — a minimal trusted invariant in the validator so a catalogue edit cannot drop the secret scan from the floor or relax the critical-CVE audit where it is required; negative tests that modify the catalogue itself — refs: AC-2.4, AC-1.4 — deps: T18 — fix round 3
+  - touch: `wellforge-plugin/scripts/workflow.py`, `wellforge-plugin/scripts/tests/workflow.test.py`, `wellforge-plugin/scripts/tests/fixtures/workflows/**`, `wellforge-codex-plugin/**`
+  - done when: catalogue edits that remove the secret scan, take it out of the floor, make it advisory, or relax the CVE audit at spike/mvp/production are rejected by `validate`; no universal CVE floor introduced; mutation-checked
+
+- [ ] T16: All gates green, spec → done — refs: all ACs — deps: T1–T15, T17, T18, T19
   - touch: `specs/20261205-workflow-as-code/*`
   - done when: relevant full checks green; QE PASS; security review PASS; eval ≥ 80; `/wellforge:done` closes the spec
