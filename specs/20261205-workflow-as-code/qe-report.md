@@ -1,3 +1,36 @@
+## QE re-verification verdict: PASS        (measured at 288be4a; fix round 2 c8bebf9; the report commit adds only this file)
+
+Production tier, full mode, quick re-verification after fix round 2. No test or production file changed by this pass. Earlier verdicts follow unchanged below.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| workflow.test.py | 0 failed | 801 passed (was 785) | pass |
+| workflow-compat.test.py | 0 failed | 161 passed | pass |
+| workflow-prose.test.py | 0 failed | 66 passed (was 64) | pass |
+| forge-state.test.py | 0 failed | 143 passed | pass |
+| codex-plugin.test.py | 0 failed | 25 passed | pass |
+| harness-runtime.test.py | 0 failed | 90 passed | pass |
+| Adapter smoke (codex, copilot, opencode) | all assertions | 7/7, 6/6, 6/6 | pass |
+| Hook suites post-spec-guard / stop-verify | 0 failed | 151 / 66 passed | pass |
+| workflow.py validate | exit 0 | 3 definitions + catalogue satisfy 35 rules | pass |
+| workflow-sync.py check | exit 0 | rc 0 | pass |
+| check-docs.py | exit 0 | consistent, version 2.78.1 in sync | pass |
+| Emptied catalogue tier_human_gates rejected by validate | rejected | mvp emptied: tier-drops, 1 rejection (previously exit 0) | pass |
+| invalid/ fixtures | one per rule | 35 files for 35 rules; variants in invalid-more/ (9, incl. 4 new catalogue tier-drops) | pass |
+| Behaviour changes | only K4 (refined), K6 | migrations list K4 and K6 only; K4 carries re-verify rule; promote.md has the Re-verify section | pass |
+| Codex package vs fresh generator | identical | generate.py --package to temp dir, diff -r empty | pass |
+| gates/, scripts/wellforge, groma/ vs origin/main | empty | 0 lines | pass |
+| /Users/ paths in diff since 616f50d (excluding this report) | none | 0 | pass |
+| Full check-all | not run (caller's) | not run | n/a |
+
+Own mutations (restored; tree clean afterwards):
+- catalogue tier_human_gates.mvp emptied: validate rejects (tier-drops, spec-approval missing). Closes the gap noted last pass.
+- catalogue tier_human_gates.production minus plan-approval: validate rejects (tier-drops, plan-approval missing).
+
+Defects: none. Environment faults: none. owasp-reviewer: not needed for this round (no input handling change).
+
+---
+
 ## QE re-verification verdict: PASS        (measured at f17b5a5; security fix round cf892e9; the report commit adds only this file)
 
 Production tier, full mode, quick re-verification after the security fix round. No test or production file changed by this pass. The earlier verdict (616f50d) follows unchanged below.
