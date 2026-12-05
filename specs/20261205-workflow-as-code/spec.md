@@ -112,6 +112,10 @@ is a visible diff, not a silent drift.
   is committed, and a test fails when a definition changes without its golden.
 - AC-3.2: A set of invalid fixtures, one per rule in US-2, each rejected with the expected
   message; a fixture that should be valid but is rejected also fails the suite.
+- AC-3.4: A check's mode distinguishes `blocking`, `advisory`, and `unmodelled` (not stated by
+  any source, absent, or not exercised). Absence from a blocking list is never encoded as
+  advisory; each encoded mode is validated against actual behaviour by the compatibility tests,
+  and every unresolved gap is recorded for WF-010.
 - AC-3.3: The canonical prose is generated from, or checked against, the definitions: the tier
   table in the rigor-tiers skill becomes a generated block with a drift check, and the done.md
   gate table is generated from `forge-state.py --explain-gate` with a drift check (closing K8).
@@ -143,6 +147,32 @@ definitions encode a single truth.
   listed in `PLUGIN-MIGRATIONS.md` with the reason and how to keep the old behaviour, and it is
   not applied without the maintainer's approval at the spec gate.
 
+### US-6: A compiled, immutable execution plan
+As the future WF-009 scheduler, I want a validated workflow compiled into a deterministic,
+immutable, machine-readable execution plan, so that orchestration semantics never have to be
+reinterpreted from prose by a model.
+
+**Acceptance criteria:**
+- AC-6.1: A compile operation turns a definition into an execution plan with its own explicit
+  schema version, distinct from the definition schema.
+- AC-6.2: The plan represents the steps and their dependencies as a validated DAG; it resolves,
+  or immutably identifies (by path and content hash), every canonical reference it relies on;
+  it lists the abstract harness capabilities each step requires; and it carries the applicable
+  gate references, their enforcement semantics and the execution limits (fix-round cap,
+  attempt limit, extensions).
+- AC-6.3: Output is canonical and deterministic (same inputs, byte-identical plan) and carries
+  a content hash over that canonical form.
+- AC-6.4: Compilation refuses a definition that is invalid or only incompletely validated
+  (validation exit 3): an execution-ready plan is never produced from a partial check.
+  Rendering for documentation may still work on an incompletely validated definition, and
+  says it is not execution-ready.
+- AC-6.5: The plan is consumable without Markdown interpretation: nothing in it requires
+  reading a command or skill body. The semantic rules that compare definitions with prose are
+  migration and consistency safeguards in the repository's tests, not a runtime dependency of
+  the plan or of a future control plane.
+- AC-6.6: WF-006 implements no scheduling, persistence, execution or runtime policy
+  enforcement.
+
 ## Note on the conflict identifiers
 K8 (the done.md gate table claimed as generated) has a single correct answer and is closed by
 AC-3.3, so it is not an open decision. The read-only map also listed K10 (security verdict
@@ -155,6 +185,13 @@ intentional.
   gate, expressed as a policy change on top of AC-1.4.
 - Evidence invalidation when the code revision changes (AC-1.5 makes it expressible; the
   engine is future work).
+- **WF-011: diagnostic evaluations** that run before every task is checked and are never read
+  by the done gate.
+- WF-010 also receives: unmodelled check modes (AC-3.4), the missing security step in
+  spike→mvp promotion, and any proposed relaxation of a workflow-specific security check.
+- **WF-009: scheduler** consumes the compiled execution plan (US-6).
+- Recorded separately, out of scope: rigor-tiers says "7 agents" (there are 11); Groma has no
+  `agent-scout` component (pre-existing).
 
 ## Non-goals
 - A workflow engine, scheduler, runner or evidence-invalidation engine; commands keep running
@@ -166,14 +203,13 @@ intentional.
 - Per-project custom workflows (a project overriding the tiers).
 
 ## Open questions — decided by the maintainer on 2026-12-05 ("approvo con i consigli": every recommendation accepted; K7 option A)
-- [x] **K1 security floor.** Recommended: the floor is the secret scan only. Verified: the CI
-  gate `.github/workflows/security-floor.yml` runs betterleaks only, and its header (lines
-  10-28) says the "dependency audit on CRITICAL CVEs" promise was never run there; CVE audits
-  live in `quality-node.yml` / `quality-jvm.yml` at mvp and production, so a spike has no CVE
-  gate in CI. Correct the "critical-CVE audit" lines in orchestrate, implement and spike to
-  match. One sub-decision: `/wellforge:spike` today also tells the main loop to run a local
-  critical-CVE audit as "the one thing a spike cannot skip" — recommended to keep it as a local
-  advisory check, not part of the floor (wording change, no CI change).
+- [x] **K1 security floor.** Decided (revised 2026-12-05): the global security floor is the
+  secret scan only (verified: `.github/workflows/security-floor.yml` runs betterleaks only and
+  says the CVE promise was never run there). Workflow-specific security checks are distinct from
+  the floor and may still block in a given workflow: `/wellforge:spike` keeps its blocking local
+  critical-CVE audit, and mvp QE keeps blocking on the CVE audit through an explicit rule. No
+  existing security enforcement is weakened; any relaxation is a future WF-010 policy decision.
+  Prose that calls the CVE audit part of the floor is corrected to call it a workflow check.
 - [x] **K2 smoke tests at mvp.** Recommended: not blocking (every explicit list agrees); fix the
   one rigor-tiers row. Wording only.
 - [x] **K3 spike security review.** Recommended: `/wellforge:spike` does not dispatch a reviewer
@@ -187,9 +223,10 @@ intentional.
 - [x] **K5 eval remediation cap.** Recommended: eval remediation shares the per-feature 2-round
   cap (as orchestrate and promote say); eval.md states it. Wording plus consistency.
 - [x] **K6 eval precondition.** Decided: every task checked — for the **official** evaluation, the
-  one the done gate reads. Diagnostic or intermediate evaluations are not constrained by it
-  (they may run earlier and are never read by the done gate). Intentional behaviour change,
-  documented and covered by focused regression tests.
+  one the done gate reads. The schema does not prevent future diagnostic or intermediate
+  evaluations, but WF-006 does not implement one (no `--diagnostic` command); diagnostic
+  evaluation is a follow-up for WF-011. Intentional behaviour change, documented and covered by
+  focused regression tests.
 - [x] **K7 mvp security verdict.** Option A (recommended): keep today's gate (mvp ignores the
   security verdict) and say so plainly in the definition and the prose — no behaviour change.
   Option B: a recorded security FAIL also blocks mvp's done gate (absent stays fine) — a gate
@@ -197,6 +234,11 @@ intentional.
   enforcement is a follow-up for **WF-010**, made possible by AC-1.4.
 - [x] **K9 goal-type gates.** Recommended: recorded as data on the goal types (refactor and
   redesign: +1 human gate; infra: +1 for production-like infra only), not counted in the tier.
+- [x] **Validator distribution and Groma (2026-12-05).** The plugin's copy of the WF-005
+  validator is a generated distribution artifact: one canonical source, a deterministic sync
+  command, and a CI drift check. Orchestration (the definitions and plan), canonical skills and
+  canonical policies stay distinct. The Groma architecture map is updated for the components
+  WF-006 introduces, through the Groma tooling.
 - [x] **Location.** Recommended: definitions and schema under `wellforge-plugin/config/workflows/`
   (they ship with the plugin, like the other configs), validator as a plugin script that the
   adapters ship through `deterministic.py`; reuse the WF-005 stdlib schema-subset validator
