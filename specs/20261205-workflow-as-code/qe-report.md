@@ -1,3 +1,47 @@
+## QE round-5 verdict: PASS        (measured at e0cc1e1; tree clean, nothing committed, only this file written)
+
+Production tier, full mode. Scope: the round-5 closing-task contract (T20, T21) plus the targeted suites. The full `check-all.sh` (rc=0 at e0cc1e1) was the caller's and was not re-run. Earlier sections follow unchanged below. Every check below executed here; no blocked rows.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| forge-state.test.py | 0 failed | 303 passed (was 264 at 244eaf3) | pass |
+| workflow-prose.test.py | 0 failed | 92 passed (was 85) | pass |
+| workflow-compat.test.py | 0 failed | 164 passed | pass |
+| workflow.test.py | 0 failed | 992 passed | pass |
+| codex-plugin.test.py | 0 failed | 25 passed | pass |
+| harness-runtime / harness-contract | 0 failed | 90 / 51 passed | pass |
+| Adapter smoke codex / copilot / opencode | all | 7/7, 6/6, 6/6 | pass |
+| post-spec-guard / stop-verify hook suites | 0 failed | 151 / 66 passed (stop-verify: 1 SKIP, no timeout/gtimeout on this host, as before) | pass |
+| workflow.py validate | exit 0 | 3 definitions + catalogue satisfy all 35 rules | pass |
+| workflow-sync.py check | exit 0 | all 10 targets ok | pass |
+| check-docs.py | exit 0 | consistent, version 2.78.1 in sync | pass |
+| Closing-task format documented unambiguously (commands/tasks.md, skills/spec-driven/SKILL.md) | one canonical shape, accepted by forge-state | one fenced example each (title phrase, `refs: all ACs`, `deps:`, `touch: specs/<id>-<slug>/*`), forbidden paths named, fail-closed reason explained; both examples classed `single`, `official_eval_ready` true | pass |
+| Producer-consumer contract test present | extracts docs, runs forge-state | present in forge-state.test.py; extracts exactly one example per doc, plus `->`, ticked, wrapped-in-markdown and 3 negative variants | pass |
+| Contract test mutation sensitivity (my own mutations, files restored byte-identical, tree clean) | killed | (a) commands/tasks.md example `refs: all ACs` -> `AC-1, AC-2`: 6 failures; (b) spec-driven SKILL.md example `touch` widened with `.forge/runs/*`: 5 failures | pass |
+| guard-degraded-mode T8 | malformed with actionable reason; canonical rewrite accepted | real `specs/20261202-guard-degraded-mode` T8 (touches `.forge/runs/*`): `malformed`, reason names T8, `'.forge/runs/*'`, `specs/<dir>/`, canonical form, `/wellforge:tasks`; rewritten to canonical: `single` | pass |
+| Fail-closed not weakened, exemption not broadened | forge-state diff 244eaf3..e0cc1e1 is reason text only | diff read: only `closing_reason` strings changed; conditions (`_ALL_ACS`, empty paths, `_confined`) identical (`all()` split into a `bad` list, same truth table); same `(None, "malformed", ...)` returns; no status/exemption change | pass |
+| plan.md and the two ADRs reflect final implementation, history preserved | dated amendments, no deletions | plan.md: additions only (0 removed lines); ADRs: only the `Status:` line changed (extended with "amended ... round 5"), body added as dated "Amendment" sections; K6 option A, Groma 0.8.0, T19 invariant, corrected K6 rationale all present; both eval reports and decisions history intact | pass |
+| PLUGIN-MIGRATIONS 2.79.0 behaviour bullets | only K4 and K6 | exactly two bullets (K4, K6); round 5 only extended the K6 bullet with the how-to-fix text | pass |
+| Deferred follow-ups not implemented | none | diff 244eaf3..e0cc1e1 touches no `workflow.py`, `mise.toml`, `groma/`, hooks, gates/ (hooks/gates/scripts/wellforge diff = 0 lines); nothing on mutation gaps, Groma curation, code nits, WF-010, WF-008 | pass |
+| forge-state on this feature | closing T16 single, official_eval_ready true | closing T16 "single", engineering 20/20, total 20/21, `official_eval_ready: true`, no drift, no problems | pass |
+| Codex package vs fresh generator (temp dir inside worktree, outside the package, `diff -r`, deleted) | identical | package and `.agents/plugins/marketplace.json` identical | pass |
+| Spec ACs | 27/27 | AC-1.1..1.6, 2.1..2.5, 3.1..3.4, 4.1..4.3, 5.1, 5.2, 6.1..6.6 each covered by an executed suite (below) | pass |
+
+Per-AC: AC-1.1..1.6 and AC-2.1..2.5 (schema, definitions, outcome/policy, evidence, harness independence, the 35 rules with one fixture each, the T19 catalogue-edit negatives): workflow.test (992) + workflow-compat (164) + `validate`, pass. AC-3.1/3.3 (generated blocks, goldens): `workflow-sync.py check`, pass. AC-3.2 (fixtures per rule): workflow.test, pass. AC-3.4 (mode evidence and gaps): workflow-compat, pass. AC-4.1/4.2 (post-spec-guard per tier, done_gate, enums, shipping lists): workflow-compat + hook suites, pass. AC-4.3 (adapters ship the validator and plans): codex-plugin, three smoke tests, generator-diff, pass. AC-5.1/5.2 (K1..K9 settled with pins; migration entry, K4 and K6 only): workflow-prose (92) + forge-state (303), pass; the round-5 K6 pins and contract are the new part. AC-6.1..6.6 (compile, plan hash, refusal, no Markdown read, nothing executes): workflow.test, pass.
+
+Defects: none (new since the fix: none; missed earlier: none).
+Environment faults: none. The codex-plugin drift test was run with no writes under `wellforge-codex-plugin/`; `PYTHONDONTWRITEBYTECODE=1` throughout; `git status` clean at the end.
+Blocked: none.
+
+Observations for the caller (not defects, no code owner):
+1. The done gate does not pass yet, and that is expected: `forge-state` reports `1 of 21 tasks unchecked` (T16, the closing task) and `eval is stale: eval-report.md (16:09:39Z) predates the last code change (17:19:57Z)`. Round 5 changed `forge-state.py`, `commands/tasks.md` and the skill, so the on-disk PASS 84.5 report (measured at code 244eaf3) is stale by the gate's own rule. Owner: main loop. It needs a fresh official `/wellforge:eval` at the commit you hand over (`official_eval_ready` is true, so it will be accepted), then `/wellforge:done`. Recorded QE/security verdicts in the run trace should also be refreshed for the final revision, since this verdict covers e0cc1e1.
+2. owasp-reviewer: not recommended. Round 5 changed documentation, tests and error-message strings only (the reason text interpolates a path read from the user's own tasks.md into a local diagnostic, no new input handling or dependency).
+3. The T20 migration note keeps the 2.79.0 heading while the plugin is 2.78.1 (as decided in decisions.md); consistent with check-docs.
+
+Tests added by me: none (the round-5 coverage was already complete and mutation-sensitive). Mutations were applied to working-tree copies and reverted byte-for-byte (cmp verified), tree clean at e0cc1e1.
+
+---
+
 ## QE final verdict: PASS        (measured at 244eaf3; clean tree, nothing committed or changed except this report)
 
 Production tier, full mode, targeted suites only (the full `check-all.sh` was the caller's). Earlier sections follow unchanged below.

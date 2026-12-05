@@ -178,3 +178,6 @@ Security re-review: PASS WITH NOTES (2 low): promote step 4 lacked the re-verify
 
 ## T21 (round 5) · backend-dev · 2026-12-05
 - result (3a7b6da): plan.md, the floor ADR, the official-eval ADR, PLAN.md Phase 54 and two AGENTS.md index lines amended to the final implementation as dated "Amended 2026-12-05 (round 5)" sections beside the original text; eval 1 FAIL / eval 2 PASS history kept
+
+## Final verification at e0cc1e1 (round 5) · main loop · 2026-12-05
+- result: full `scripts/check-all.sh` run alone on e0cc1e1: rc=0, tree clean; "all run checks passed, 2 skipped" (generated-gates without --preset; paid prompt evals). Security review PASS (0 findings). QE PASS (all 27 ACs; contract test mutation-sensitive; T8 stays malformed with an actionable reason; forge-state diff 244eaf3..e0cc1e1 is reason text only; deferred follow-ups not implemented). No concurrent writers during the full check (WF-008 isolation note).
