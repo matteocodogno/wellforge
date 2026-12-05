@@ -829,8 +829,31 @@ def reader_refuses_an_oversized_line_before_parsing_and_survives_deep_nesting():
         assert shape(ev) == [("session_started", H), ("error", A), ("session_ended", H)], name
         assert err(ev)["code"] == "malformed_event", name
         msgs[name] = err(ev)["message"]
-    assert "limit" in msgs["oversized"] and "deeply" in msgs["deep"], msgs
+    # Whether a 100k-deep array raises RecursionError depends on the Python build (the C
+    # decoder on CI parses it, then the shape check rejects it); either way it is a
+    # malformed_event, asserted above. The RecursionError path itself is forced below.
+    assert "limit" in msgs["oversized"], msgs
     assert max(parsed) <= FA.MAX_LINE_CHARS, "the oversized line reached the parser"
+
+    def deep_raises(text, *a, **kw):
+        if text == "[[1]]":
+            raise RecursionError("maximum recursion depth exceeded")
+        return real(text, *a, **kw)
+
+    sc = S.parse({"scenario": "rec", "description": "d", "steps": [
+        {"at": 0.0, "wire": {"type": "session_started"}},
+        {"at": 0.1, "raw": "[[1]]"},
+        {"at": 0.2, "wire": {"type": "session_ended", "data": {"state": "succeeded"}}}]})
+    a = fake_mod().FakeAdapter(scenarios={"rec": sc})
+    FA.json.loads = deep_raises
+    try:
+        ev = drain(a, a.start(req("rec")).execution_id)
+    except RecursionError:
+        raise AssertionError("RecursionError escaped the reader")
+    finally:
+        FA.json.loads = real
+    assert err(ev)["code"] == "malformed_event", ev
+    assert "deeply" in err(ev)["message"], err(ev)["message"]
 
 
 @case
