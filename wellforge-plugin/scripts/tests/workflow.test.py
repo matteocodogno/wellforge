@@ -287,9 +287,13 @@ def plan_rule_tests():
         write_set(deep, real_documents())
         with open(os.path.join(deep, "mvp.json"), "w", encoding="utf-8") as fh:
             fh.write("[" * 100000 + "]" * 100000)
+        # Whether a 100k-deep array raises RecursionError depends on the Python build: the C
+        # decoder on CI (ubuntu) parses it, and the set is then rejected as a non-definition
+        # (exit 1); macOS recurses and the loader refuses it (exit 2). Either way: refused,
+        # never a traceback. The RecursionError path itself is forced below, on every build.
         code, o, e = run_cli("validate", "--definitions", deep)
-        check("deeply nested JSON: exit 2", code, 2)
-        check_true("deeply nested JSON: says so, no traceback", "nested too deeply" in o + e and "Traceback" not in o + e, o + e)
+        check_true("deeply nested JSON: refused (exit 1 or 2)", code in (1, 2), (code, o + e))
+        check_true("deeply nested JSON: no traceback", "Traceback" not in o + e, o + e)
         big = os.path.join(tmp, "big")
         write_set(big, real_documents())
         with open(os.path.join(big, "mvp.json"), "w", encoding="utf-8") as fh:
@@ -298,7 +302,23 @@ def plan_rule_tests():
         check("an oversized file: exit 2", code, 2)
         check_true("an oversized file: says so, no traceback", "not read" in o + e and "Traceback" not in o + e, o + e)
         code, o, e = run_cli("compile", "mvp", "--definitions", deep)
-        check("compile on deeply nested JSON: exit 2, nothing on stdout", (code, o), (2, ""))
+        check_true("compile on deeply nested JSON: refused, nothing on stdout, no traceback",
+                   code in (1, 2) and o == "" and "Traceback" not in e, (code, o, e))
+
+        def deep_raises(*a, **kw):
+            raise RecursionError("maximum recursion depth exceeded")
+
+        real_load = W.json.load
+        W.json.load = deep_raises
+        try:
+            W._read_json(os.path.join(deep, "catalogue.json"))
+            check_true("forced RecursionError: a LoadError", False, "no exception")
+        except RecursionError:
+            check_true("forced RecursionError: did not escape the loader", False, "RecursionError escaped")
+        except W.LoadError as exc:
+            check_true("forced RecursionError: LoadError says nested too deeply", "nested too deeply" in str(exc), str(exc))
+        finally:
+            W.json.load = real_load
 
 
 # ══ security invariants (T19): a catalogue edit cannot drop the secret scan or relax the CVE audit ════════
