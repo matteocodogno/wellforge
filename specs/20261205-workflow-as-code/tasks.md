@@ -92,6 +92,6 @@ wiring (the `workflow-sync.py check` step). The tasks run sequentially (shared f
   - touch: `specs/20261205-workflow-as-code/plan.md`, `docs/adr/20261205-check-catalogue-floor-vs-workflow-checks.md`, `docs/adr/20261205-official-eval-precondition.md`, `docs/plans/PLAN.md`, `AGENTS.md`
   - done when: no stale K6/Groma/floor statement remains in plan.md, the two ADRs or PLAN.md Phase 54; each amendment marked as such with its date; check-docs green
 
-- [ ] T16: All gates green, spec → done — refs: all ACs — deps: T1–T15, T17–T21
+- [x] T16: All gates green, spec → done — refs: all ACs — deps: T1–T15, T17–T21
   - touch: `specs/20261205-workflow-as-code/*`
   - done when: relevant full checks green; QE PASS; security review PASS; eval ≥ 80; `/wellforge:done` closes the spec
