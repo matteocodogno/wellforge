@@ -214,7 +214,11 @@ WF="$(git rev-parse --show-toplevel)/.codex/wellforge"
     dispatched: it would fail on evidence known to be missing. Record `revisions.eval` (the
     final `git rev-parse HEAD` the evaluator judged — after an eval fix round that changed
     code, QE and the security review are re-run on the new revision first, as in step 9, and
-    the eval is re-run on it). Spawn `wf-evaluator` with the spec dir (LM-judge against the central
+    the eval is re-run on it). This is the **official** evaluation, so `$wf-eval`'s
+    Step 2 precondition holds first: every engineering task checked — every task except the
+    single canonical closing task (`forge-state.py`: `tasks.closing`,
+    `tasks.official_eval_ready`), which step 12's close ticks after the PASS; a missing,
+    duplicate or ambiguous closing task exempts nothing. Spawn `wf-evaluator` with the spec dir (LM-judge against the central
     rubric, which the agent resolves itself — a scaffolded project has no `gates/`, so it
     falls back to the plugin's bundled copy). This is the non-deterministic verification half QE
     can't cover — set the bar at the eval, not the QE demo. FAIL → **triage each failing

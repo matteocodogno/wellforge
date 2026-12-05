@@ -145,6 +145,94 @@ def count_tasks(path):
     return {"total": total, "checked": checked, "present": True}
 
 
+# ── the canonical closing task (WF-006 K6, option A) ─────────────────────────────
+# `/wellforge:tasks` always appends one task: "all gates green, spec status → done". It can only be
+# ticked after the official eval passes, so the official eval's precondition ("every task
+# checked") excludes THAT task and no other. It is identified by structure, never by position:
+#   1. the task TITLE (the text before ` — refs:`) carries the canonical phrase
+#      `all gates green` ... `→ done` (or `-> done`), case-insensitive;
+#   2. its `refs:` field says `all ACs`;
+#   3. every path of its `touch:` list lies inside the feature's own spec directory
+#      (`specs/<slug>/...`), at least one path.
+# EXACTLY ONE task may carry the phrase, and it must meet 2 and 3. Zero, two or more phrase
+# carriers, or one that fails 2/3, exempt NOTHING: every task must then be checked, as for the
+# done gate. The done gate itself never reads this: it always needs every task, closing included.
+CLOSING_PHRASE = re.compile(r"\ball gates green\b.*?(?:→|->)\s*done\b", re.I)
+_TASK_ID = re.compile(r"^\*{0,2}(T?\d+[a-z]?)\*{0,2}\s*[:.]", re.I)
+_FIELD = re.compile(r"^\s*(?:-\s*)?(touch|refs|deps|done when)\s*:\s*(.*)$", re.I)
+
+
+def parse_tasks(path):
+    """tasks.md → [{id, title, checked, refs, touch}] in file order; [] when absent."""
+    if not os.path.exists(path):
+        return []
+    body = open(path, encoding="utf-8", errors="replace").read()
+    if body.startswith("---"):
+        body = body.split("---", 2)[-1]
+    tasks = []
+    for line in body.splitlines():
+        m = TASK_LINE.match(line)
+        if m:
+            text = line[m.end():].strip()
+            head, sep, tail = text.partition(" — refs:")
+            ref_text = tail.split(" — deps:")[0].strip() if sep else ""
+            idm = _TASK_ID.match(head)
+            tasks.append({"id": idm.group(1) if idm else None,
+                          "title": head[idm.end():].strip() if idm else head.strip(),
+                          "checked": m.group(1).lower() == "x", "refs": ref_text, "touch": None})
+            continue
+        fm = _FIELD.match(line) if tasks and line[:1] in (" ", "\t") else None
+        if fm and fm.group(1).lower() == "touch":
+            tasks[-1]["touch"] = fm.group(2)
+    return tasks
+
+
+def _touch_paths(touch):
+    if touch is None:
+        return []
+    ticked = re.findall(r"`([^`]+)`", touch)
+    return ticked if ticked else [t.strip() for t in touch.split(",") if t.strip()]
+
+
+def closing_task(tasks, feature_dir_rel):
+    """Identify the canonical closing task. → (closing task | None, status, reason).
+
+    status: "single" (identified, exempt), "none", "duplicate", "malformed". Only "single"
+    exempts anything."""
+    carriers = [t for t in tasks if CLOSING_PHRASE.search(t["title"])]
+    if not carriers:
+        return None, "none", "no task carries the closing phrase 'all gates green … → done'"
+    if len(carriers) > 1:
+        return None, "duplicate", f"{len(carriers)} tasks carry the closing phrase; none is exempt"
+    t = carriers[0]
+    if not re.search(r"\ball\s+ACs\b", t["refs"], re.I):
+        return None, "malformed", "the closing task does not reference `all ACs`; none is exempt"
+    paths = _touch_paths(t["touch"])
+    prefix = feature_dir_rel.rstrip("/") + "/"
+    if not paths or not all(p.startswith(prefix) and ".." not in p.split("/") for p in paths):
+        return None, "malformed", f"the closing task's touch is not confined to {prefix}; none is exempt"
+    return t, "single", None
+
+
+def official_eval_state(tasks, total, checked, feature_dir_rel):
+    """The official eval's task precondition (eval.md Step 2): every ENGINEERING task checked.
+
+    Adds to the tasks block: `closing`, `closing_status`, `closing_reason`, `engineering_total`,
+    `engineering_checked`, `engineering_unchecked`, `official_eval_ready`."""
+    closing, status, reason = closing_task(tasks, feature_dir_rel)
+    ex_total = total - (1 if closing else 0)
+    ex_checked = checked - (1 if closing and closing["checked"] else 0)
+    return {
+        "closing": ({"id": closing["id"], "title": closing["title"], "checked": closing["checked"]}
+                    if closing else None),
+        "closing_status": status, "closing_reason": reason,
+        "engineering_total": ex_total, "engineering_checked": ex_checked,
+        "engineering_unchecked": ex_total - ex_checked,
+        # at least one engineering task: a list that holds only the closing task has built nothing
+        "official_eval_ready": ex_total > 0 and ex_total == ex_checked,
+    }
+
+
 # ── drift ────────────────────────────────────────────────────────────────────────
 def _utc(dt):
     """A timezone-aware datetime → `YYYY-MM-DDTHH:MM:SSZ`. One format, one zone.
@@ -813,7 +901,9 @@ def build(specs_dir, runs_dir, feature_filter, root):
                 "design": design_fm is not None, "tasks": tasks["present"],
                 "eval_report": eval_fm is not None,
             },
-            "tasks": {"total": tasks["total"], "checked": tasks["checked"]},
+            "tasks": {"total": tasks["total"], "checked": tasks["checked"],
+                      **official_eval_state(parse_tasks(os.path.join(d, "tasks.md")), tasks["total"],
+                                            tasks["checked"], _rel(d, root) or "")},
             "drift": drift,
             "verdicts": verdicts,
             "done_gate": done_gate(kind, tier, tasks, verdicts, eval_fm is not None, eval_fm, drift,

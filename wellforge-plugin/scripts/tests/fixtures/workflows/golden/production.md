@@ -1,4 +1,4 @@
-validation: complete — execution-ready plan: compiled/production.plan.json sha256:bdeca07c524e3390452f668d82ade6eb8df5b81d0f4cdf76c8a36b176fd2554e
+validation: complete — execution-ready plan: compiled/production.plan.json sha256:0d9e12da743711464b060b46c2602037f1420657447b5ffb0ffdb7ffcdc67593
 
 # production pipeline (workflow/0.1)
 
@@ -74,4 +74,4 @@ specify → ◆ spec-approval → scout → plan → ◆ plan-approval → (adr 
 
 - K4: The security review runs in parallel with QE, after implementation and before the eval, and both verdicts name the same immutable revision. A fix round that changes the revision invalidates those verdicts: the verifications it invalidates are re-run on the new revision before the eval, and the verdict recorded is the one on the final revision (declared, not executed).
 - K5: Eval remediation rounds spend the same per-feature fix-round count as QE and security findings, never a fresh one.
-- K6: The official eval, the one the done gate reads, requires every task checked and at least one task. A diagnostic evaluation the done gate never reads is not modelled (WF-011).
+- K6: The official eval, the one the done gate reads, requires every engineering task checked, excluding the single canonical closing task that moves the feature to done, and at least one task. The closing task is identified structurally (forge-state.py), never by position alone; a missing, duplicate or ambiguous closing task exempts nothing. The done gate still requires every task, the closing task included. A diagnostic evaluation the done gate never reads is not modelled (WF-011).

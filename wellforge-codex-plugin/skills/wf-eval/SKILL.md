@@ -24,10 +24,19 @@ resolved. Read spec.md, plan.md, tasks.md.
 ## Step 2 — Gate check
 
 - This command runs the **official evaluation** — the `eval-report.md` that
-  `$wf-done` reads. `tasks.md` must exist, have at least one task, and have **every**
-  task checked (the done gate's "every task checked" and "tasks.md has >0 tasks"). Otherwise
-  STOP and point at `$wf-implement`. An early, diagnostic evaluation that the done gate
-  never reads is not offered yet (WF-011).
+  `$wf-done` reads. `tasks.md` must exist, and **every engineering task must be
+  checked**: every task except the single canonical closing task that `$wf-tasks`
+  always appends ("all gates green, spec status → done"), which can only be ticked after this
+  eval passes. The done gate itself still needs every task checked, the closing task included.
+  Read the exemption from `forge-state.py --json` (`tasks.closing`, `tasks.closing_status`,
+  `tasks.engineering_unchecked`, `tasks.official_eval_ready`), not by eye: the closing task is
+  identified structurally (the canonical phrase in its title, `refs: all ACs`, a `touch:`
+  confined to the feature's own `specs/` directory), never by position alone. **A missing,
+  duplicate or ambiguous closing task exempts nothing**: every task must then be checked. At
+  least one engineering task must exist. Otherwise STOP and point at `$wf-implement`.
+  Ticking the closing task afterwards does not stale this report: the done gate ignores changes
+  under `specs/`. An early, diagnostic evaluation that the done gate never reads is not offered
+  yet (WF-011).
 - Ensure fresh test/coverage output exists; if not, run the project's test+coverage task
   so the evaluator has real evidence (not stale or assumed results).
 

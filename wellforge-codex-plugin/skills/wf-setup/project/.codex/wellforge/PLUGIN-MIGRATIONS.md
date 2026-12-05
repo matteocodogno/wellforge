@@ -49,10 +49,17 @@ blocks.
   `/wellforge:eval`, then the security review as `/wellforge:implement`'s Step 3b — and record
   the trace yourself; the done gate reads the same verdicts either way.
 - **`/wellforge:eval` precondition (K6).** The official eval — the report `/wellforge:done`
-  reads — now refuses unless every task is checked; it used to accept "all or nearly all".
-  Why: the done gate needs all of them, so an earlier report could never close the feature.
-  **To keep the old behaviour:** stay on plugin 2.78.x. An early diagnostic eval that no gate
-  reads is planned as WF-011.
+  reads — now refuses unless every engineering task is checked; it used to accept "all or
+  nearly all". The one exempt task is the single canonical closing task `/wellforge:tasks`
+  always appends ("all gates green, spec status → done"), which can only be ticked after the
+  eval passes. `forge-state.py` identifies it structurally (the phrase in its title, `refs:
+  all ACs`, a `touch:` inside the feature's own `specs/` directory), never by position; a
+  missing, duplicate or ambiguous closing task exempts nothing, and the done gate still needs
+  every task, the closing one included. Why: "nearly all" let an official report be written
+  while engineering work was still open, and the report the done gate reads should describe
+  finished work; ticking the closing task afterwards does not stale the report, because the
+  done gate ignores changes under `specs/`. **To keep the old behaviour:** stay on plugin
+  2.78.x. An early diagnostic eval that no gate reads is planned as WF-011.
 
 ## 2.78.1 — guard follow-ups: exact fields, truthful messages, adapter doctors
 

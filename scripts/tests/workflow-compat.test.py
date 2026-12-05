@@ -1200,6 +1200,22 @@ def compat_tests():
           (fs.done_gate("feature", "mvp", **{**gate_inputs(), "verdicts": {"qe": {"verdict": "PASS"}, "security": {"verdict": "FAIL"}}})["passes"],
            fs.done_gate("feature", "mvp", **{**gate_inputs(), "verdicts": {"qe": {"verdict": "FAIL"}, "security": {"verdict": "PASS"}}})["passes"]),
           (True, False))
+    # K6, option A: the official eval's task precondition exempts only the identified closing task; the
+    # done gate (this function, per tier) exempts nothing. The definition and its compiled plan say so.
+    _eng = [{"id": f"T{n}", "title": f"build {n}", "checked": True, "refs": "AC-1", "touch": "`src/a.py`"} for n in (1, 2)]
+    _close = {"id": "T3", "title": "All gates green, spec status \u2192 done", "checked": False, "refs": "all ACs",
+              "touch": "`specs/001-x/*`"}
+    _st = fs.official_eval_state(_eng + [_close], 3, 2, "specs/001-x")
+    check("K6: every engineering task done + the closing task open -> the official eval may run, the done gate refuses (every tier it checks)",
+          (_st["official_eval_ready"], _st["closing_status"],
+           [fs.done_gate("feature", t, **{**gate_inputs(), "tasks": {"present": True, "checked": 2, "total": 3}})["passes"]
+            for t in ("mvp", "production")]),
+          (True, "single", [False, False]))
+    check("K6: the same list with the closing task off its spec dir exempts nothing",
+          fs.official_eval_state(_eng + [{**_close, "touch": "`src/x.py`"}], 3, 2, "specs/001-x")["official_eval_ready"], False)
+    pre = {p["condition"]: p for p in next(s for s in plans["production"]["steps"] if s["id"] == "evaluate")["preconditions"]}
+    check("K6: the compiled production plan exempts the closing task from 'every task checked' only",
+          (pre["every task checked"].get("except"), "except" in pre["tasks.md has >0 tasks"]), ("closing-task", False))
     # mutated copies of each source
     with open(FORGE_STATE, encoding="utf-8") as fh:
         fs_text = fh.read()

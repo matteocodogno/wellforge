@@ -45,7 +45,7 @@
   "definition": {
     "path": "config/workflows/production.json",
     "schema": "workflow/0.1",
-    "sha256": "74d76b664c2b814d0624e9fadf6495230621ce92359785cca8fcc6e8f7005d7f"
+    "sha256": "46f058cf435eced97b886960dd4cade2025f56d98998dbca5751f6e5b9e566c5"
   },
   "done_gate": {
     "conditions": [
@@ -442,7 +442,7 @@
     ]
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "bdeca07c524e3390452f668d82ade6eb8df5b81d0f4cdf76c8a36b176fd2554e",
+  "plan_sha256": "0d9e12da743711464b060b46c2602037f1420657447b5ffb0ffdb7ffcdc67593",
   "sources": [
     {
       "id": "agent:adr-writer",
@@ -947,6 +947,7 @@
         {
           "applies_at": "every tier",
           "condition": "every task checked",
+          "except": "closing-task",
           "for": "official"
         },
         {

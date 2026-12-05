@@ -315,26 +315,65 @@ PLUGIN_PROSE_DIRS = ("commands", "agents", "skills", "hooks", "scripts", "config
 
 def pin_k6(R):
     out = need(R, P + "commands/eval.md", "the **official evaluation**", "`eval-report.md` that `/wellforge:done` reads",
-               "have **every** task checked", "at least one task", "STOP and point at `/wellforge:implement`",
+               "**every engineering task must be checked**", "except the single canonical closing task",
+               "all gates green, spec status \u2192 done", "which can only be ticked after this eval passes",
+               "The done gate itself still needs every task checked, the closing task included",
+               "`tasks.official_eval_ready`", "`tasks.engineering_unchecked`", "`tasks.closing_status`",
+               "never by position alone", "A missing, duplicate or ambiguous closing task exempts nothing",
+               "At least one engineering task must exist", "STOP and point at `/wellforge:implement`",
+               "Ticking the closing task afterwards does not stale this report",
                "is not offered yet (WF-011)")
-    out += forbid(R, P + "commands/eval.md", "nearly all", "substantially done", "--diagnostic", "eval-diagnostic.md")
+    out += forbid(R, P + "commands/eval.md", "nearly all", "substantially done", "--diagnostic", "eval-diagnostic.md",
+                  "have **every** task checked", "could never close")
+    # promote and orchestrate run the same official eval, so they state the same precondition
+    for rel, anchor in (("commands/promote.md", "runs under `/wellforge:eval`'s Step 2 precondition"),
+                        ("commands/orchestrate.md", "`/wellforge:eval`'s Step 2 precondition holds first")):
+        out += need(R, P + rel, "**official** evaluation", anchor, "every engineering task checked",
+                    "single canonical closing task", "`tasks.official_eval_ready`",
+                    "a missing, duplicate or ambiguous closing task exempts nothing" if "orchestrate" in rel
+                    else "A missing, duplicate or ambiguous closing task exempts nothing")
     # no diagnostic mode anywhere an agent could pick it up
     out += forbid(R, P + "agents/evaluator.md", "diagnostic", "eval-diagnostic.md")
     for rel in ("commands/eval.md", "commands/done.md", "commands/implement.md", "commands/orchestrate.md",
                 "commands/promote.md", "skills/rigor-tiers/SKILL.md", "skills/spec-driven/SKILL.md"):
         out += forbid(R, P + rel, "--diagnostic", "eval-diagnostic.md")
-    # the definition says the same: production's evaluate stage has exactly the two official preconditions,
-    # and each names a real done-gate condition.
+    # the incorrect rationale is gone everywhere it was written: an early report CAN close the feature,
+    # because forge-state's last_code_change ignores specs/ and .forge/
+    for rel in ("PLUGIN-MIGRATIONS.md", "config/workflows/production.json"):
+        out += forbid(R, P + rel, "could never close", "could never accept")
+    out += forbid(R, "docs/adr/20261205-official-eval-precondition.md", "can never accept what this step makes",
+                  "could therefore produce a report that the done gate could never accept",
+                  "the report the done gate can never accept is still written")
+    out += need(R, "docs/adr/20261205-official-eval-precondition.md", "`last_code_change()` ignores changes under `specs/`",
+                "`except: \"closing-task\"`", "deadlocked the standard flow", "A missing, duplicate or ambiguous closing task, or one that fails those checks, exempts nothing",
+                "The done gate is unchanged: it needs every task checked, the closing task included")
+    out += need(R, P + "PLUGIN-MIGRATIONS.md", "single canonical closing task", "never by position",
+                "exempts nothing", "the done gate ignores changes under `specs/`")
+    # the definition says the same: production's evaluate stage has the two official preconditions, the
+    # first one exempting only the closing task, and each names a real done-gate condition.
     prod = json.loads(R(P + "config/workflows/production.json"))
     ev = [st for st in prod["stages"] if st.get("id") == "evaluate"]
     pre = ev[0].get("preconditions") if ev else None
-    want = [{"condition": "every task checked", "for": "official"}, {"condition": "tasks.md has >0 tasks", "for": "official"}]
+    want = [{"condition": "every task checked", "for": "official", "except": "closing-task"},
+            {"condition": "tasks.md has >0 tasks", "for": "official"}]
     if pre != want:
         out.append(f"production.json: evaluate.preconditions is {pre!r}, want {want!r}")
+    note = (ev[0].get("note") if ev else "") or ""
+    if "single canonical closing task" not in note or "The done gate itself exempts nothing" not in note:
+        out.append("production.json: the evaluate note does not state the closing-task exemption")
+    k6 = [d for d in prod.get("decisions", []) if d.get("id") == "K6"]
+    k6text = k6[0]["text"] if k6 else ""
+    for phrase in ("every engineering task checked", "single canonical closing task", "exempts nothing",
+                   "closing task included"):
+        if phrase not in k6text:
+            out.append(f"production.json: the K6 decision lacks {phrase!r}")
     gate = R(P + "scripts/forge-state.py")
     for c in want:
         if f'"{c["condition"]}"' not in gate:
             out.append(f"forge-state.py: no GATE_CONDITIONS row {c['condition']!r}")
+    for field in ("closing", "closing_status", "engineering_unchecked", "official_eval_ready"):
+        if f'"{field}"' not in gate:
+            out.append(f"forge-state.py: does not expose tasks.{field}")
     return out
 
 
@@ -381,7 +420,11 @@ def pin_migration(R):
 def mutate(path, old, new):
     text = Repo()(path)
     if old not in text:
-        raise SystemExit(f"mutation does not apply to {path}: {old[:60]!r} not found")
+        # the prose wraps where it likes: match the phrase across any run of whitespace
+        rx = re.compile(r"\s+".join(re.escape(w) for w in old.split()))
+        if not rx.search(text):
+            raise SystemExit(f"mutation does not apply to {path}: {old[:60]!r} not found")
+        return {path: rx.sub(lambda _m: new, text, count=1)}
     return {path: text.replace(old, new, 1)}
 
 
@@ -465,7 +508,45 @@ CASES = [
     ("K4", pin_k4, "observability drops the revisions field",
      mutate(P + "skills/observability/SKILL.md", '  "revisions": { "qe": "9f2c1ab", "security": "9f2c1ab", "eval": "9f2c1ab" },\n', "")),
     ("K6", pin_k6, "eval.md accepts nearly all tasks again",
-     mutate(P + "commands/eval.md", "**every**\n  task checked", "all or nearly all\n  tasks checked")),
+     mutate(P + "commands/eval.md", "**every engineering task must be checked**", "all or nearly all tasks checked")),
+    ("K6", pin_k6, "eval.md drops the closing-task exemption",
+     mutate(P + "commands/eval.md", "except the single canonical closing task", "including every task")),
+    ("K6", pin_k6, "eval.md lets a duplicate closing task exempt something",
+     mutate(P + "commands/eval.md", "A missing, duplicate or ambiguous closing task exempts nothing", "A duplicate closing task exempts the first one")),
+    ("K6", pin_k6, "eval.md identifies the closing task by position",
+     mutate(P + "commands/eval.md", "never by position alone", "as the last task")),
+    ("K6", pin_k6, "eval.md says the done gate exempts the closing task",
+     mutate(P + "commands/eval.md", "The done gate itself still needs every task checked, the closing task included", "The done gate exempts it too")),
+    ("K6", pin_k6, "eval.md stops pointing at forge-state's field",
+     mutate(P + "commands/eval.md", "`tasks.official_eval_ready`", "the task list")),
+    ("K6", pin_k6, "eval.md drops the at-least-one-engineering-task rule",
+     mutate(P + "commands/eval.md", "At least one engineering task must exist.", "")),
+    ("K6", pin_k6, "eval.md claims specs/ changes stale the report",
+     mutate(P + "commands/eval.md", "Ticking the closing task afterwards does not stale this report", "Ticking the closing task afterwards stales this report")),
+    ("K6", pin_k6, "promote's eval step drops the precondition",
+     mutate(P + "commands/promote.md", "runs under `/wellforge:eval`'s Step 2 precondition", "runs")),
+    ("K6", pin_k6, "promote's eval step lets an ambiguous closing task exempt",
+     mutate(P + "commands/promote.md", "A missing, duplicate or ambiguous closing task exempts nothing", "")),
+    ("K6", pin_k6, "orchestrate's eval step does not state the precondition",
+     mutate(P + "commands/orchestrate.md", "`/wellforge:eval`'s\n    Step 2 precondition holds first", "`/wellforge:eval`")),
+    ("K6", pin_k6, "orchestrate's eval step lets an ambiguous closing task exempt",
+     mutate(P + "commands/orchestrate.md", "a missing,\n    duplicate or ambiguous closing task exempts nothing", "")),
+    ("K6", pin_k6, "the production definition loses the closing-task exception",
+     {P + "config/workflows/production.json": Repo()(P + "config/workflows/production.json").replace('"except": "closing-task"', '"for": "official"', 1)}),
+    ("K6", pin_k6, "the production definition's K6 text drops the exemption",
+     {P + "config/workflows/production.json": Repo()(P + "config/workflows/production.json").replace("excluding the single canonical closing task", "excluding nothing", 1)}),
+    ("K6", pin_k6, "the production evaluate note drops the exemption",
+     {P + "config/workflows/production.json": Repo()(P + "config/workflows/production.json").replace("The done gate itself exempts nothing.", "", 1)}),
+    ("K6", pin_k6, "the ADR keeps the wrong rationale",
+     mutate("docs/adr/20261205-official-eval-precondition.md", "That reason was wrong:", "That reason could never accept what this step makes, because the report the done gate can never accept is still written. That reason was wrong:")),
+    ("K6", pin_k6, "the ADR drops the specs/ staleness correction",
+     mutate("docs/adr/20261205-official-eval-precondition.md", "`last_code_change()` ignores changes under `specs/`", "`last_code_change()` sees every change")),
+    ("K6", pin_k6, "the migration entry keeps the wrong rationale",
+     mutate(P + "PLUGIN-MIGRATIONS.md", "Why: \"nearly all\" let an official report be written", "Why: an earlier report could never close the feature, and \"nearly all\" let an official report be written")),
+    ("K6", pin_k6, "the migration entry drops the specs/ correction",
+     mutate(P + "PLUGIN-MIGRATIONS.md", "the\n  done gate ignores changes under `specs/`", "the\n  done gate sees them")),
+    ("K6", pin_k6, "forge-state stops exposing the closing task",
+     {P + "scripts/forge-state.py": Repo()(P + "scripts/forge-state.py").replace('"official_eval_ready"', '"ready"')}),
     ("K6", pin_k6, "eval.md grows a --diagnostic flag",
      mutate(P + "commands/eval.md", "is not offered yet (WF-011).", "is offered with `--diagnostic` (WF-011).")),
     ("K6", pin_k6, "eval.md writes an eval-diagnostic.md",

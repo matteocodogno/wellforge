@@ -112,7 +112,7 @@ check("terminal flag: in-progress is not", one(env, "003-inprog")["terminal"], F
 check("superseded_by surfaced", one(env, "005-superseded")["superseded_by"], "004-done")
 check("archive_reason surfaced", one(env, "006-archived")["archive_reason"], "approach rejected")
 check("no false problems on valid fixtures", sum(len(f["problems"]) for f in env["features"]), 0)
-check("task counts", one(env, "003-inprog")["tasks"], {"total": 2, "checked": 1})
+check("task counts", {k: one(env, "003-inprog")["tasks"][k] for k in ("total", "checked")}, {"total": 2, "checked": 1})
 
 # ── every tier, and the precedence ──────────────────────────────────────────────
 r = repo()
@@ -276,6 +276,155 @@ _g = one(env, "009-earlyeval")["done_gate"]
 check("K6: an early eval PASS with an unchecked task does not pass the production gate", _g["passes"], False)
 check("K6: ...and the gate names the unchecked task, not the eval",
       any("1 of 2 tasks unchecked" in f for f in _g["failing"]) and not any("eval" in f for f in _g["failing"]), True)
+
+# WF-006 K6, option A: the official eval needs every ENGINEERING task checked, excluding the single
+# canonical closing task `/wellforge:tasks` always appends ("all gates green, spec status -> done"). It is
+# identified by structure (phrase in the title, `all ACs`, touch confined to the feature's spec dir),
+# never by position. forge-state exposes it; the done gate is unchanged (every task, closing included).
+def tasks_md(root, slug, lines):
+    p = os.path.join(root, "specs", slug, "tasks.md")
+    open(p, "w").write("---\nspec: \"001\"\n---\n\n# tasks\n\n" + "\n".join(lines) + "\n")
+
+
+def closing_line(slug, ticked=False, title="All gates green, spec status \u2192 done", refs="all ACs",
+                 touch=None, tid="T9"):
+    touch = f"`specs/{slug}/*`" if touch is None else touch
+    out = [f"- [{'x' if ticked else ' '}] {tid}: {title} \u2014 refs: {refs} \u2014 deps: T1"]
+    if touch:
+        out.append(f"  - touch: {touch}")
+    out.append("  - done when: the gate passes")
+    return out
+
+
+def eng_line(n, ticked, extra=""):
+    return [f"- [{'x' if ticked else ' '}] T{n}: build {n}{extra} \u2014 refs: AC-1 \u2014 deps: none",
+            f"  - touch: `src/m{n}.py`", "  - done when: tests pass"]
+
+
+def tasks_of(root, slug):
+    return one(state(root), slug)["tasks"]
+
+
+_r_outer = r
+
+
+r = repo()
+slug = "010-lifecycle"
+feature(r, slug, {"id": "010", "slug": "lifecycle", "status": "in-progress", "rigor": "production"},
+        eval_fm={"spec": "010", "verdict": "PASS", "score": 92})
+tasks_md(r, slug, eng_line(1, True) + eng_line(2, True) + closing_line(slug))
+trace(r, slug, run_id="r-lifecycle", verdicts={"qe": "PASS", "security": "PASS", "eval": "PASS"})
+os.makedirs(os.path.join(r, "src"), exist_ok=True)
+open(os.path.join(r, "src", "m1.py"), "w").write("x = 1\n")
+commit(r, "chore: lifecycle fixture, closing task still open")
+_t = tasks_of(r, slug)
+check("K6 lifecycle: the closing task is identified (id, checked flag)",
+      (_t["closing"] or {}).get("id"), "T9")
+check("K6 lifecycle: ...it is open", (_t["closing"] or {}).get("checked"), False)
+check("K6 lifecycle: closing_status is single", _t["closing_status"], "single")
+check("K6 lifecycle: engineering counts exclude the closing task",
+      (_t["engineering_total"], _t["engineering_checked"], _t["engineering_unchecked"], _t["total"], _t["checked"]),
+      (2, 2, 0, 3, 2))
+check("K6 lifecycle: every engineering task done + closing open -> the official eval is allowed",
+      _t["official_eval_ready"], True)
+_g = one(state(r), slug)["done_gate"]
+check("K6 lifecycle: ...but the done gate still refuses on the open closing task", _g["passes"], False)
+check("K6 lifecycle: ...naming the task, not the eval", _g["failing"], ["1 of 3 tasks unchecked"])
+tasks_md(r, slug, eng_line(1, True) + eng_line(2, True) + closing_line(slug, ticked=True))
+commit(r, "docs: tick the closing task after the eval PASS")
+_f = one(state(r), slug)
+check("K6 lifecycle: ticking the closing task after the PASS leaves the eval fresh (specs/ is not code)",
+      _f["done_gate"]["failing"], [])
+check("K6 lifecycle: ...and the done gate passes", _f["done_gate"]["passes"], True)
+check("K6 lifecycle: a ticked closing task is reported as ticked", _f["tasks"]["closing"]["checked"], True)
+shutil.rmtree(r, ignore_errors=True)
+
+r = repo()
+slug = "011-engopen"
+feature(r, slug, {"id": "011", "slug": "engopen", "status": "in-progress", "rigor": "production"})
+tasks_md(r, slug, eng_line(1, True) + eng_line(2, False) + closing_line(slug))
+commit(r)
+_t = tasks_of(r, slug)
+check("K6: an unfinished engineering task blocks the official eval", _t["official_eval_ready"], False)
+check("K6: ...and is counted", (_t["engineering_unchecked"], _t["engineering_total"]), (1, 2))
+tasks_md(r, slug, eng_line(1, True) + eng_line(2, True) + closing_line(slug, ticked=True))
+check("K6: a ticked closing task with every engineering task done is also ready",
+      tasks_of(r, slug)["official_eval_ready"], True)
+tasks_md(r, slug, eng_line(1, False) + eng_line(2, True) + closing_line(slug, ticked=True))
+check("K6: a ticked closing task does not hide an unfinished engineering task",
+      (tasks_of(r, slug)["official_eval_ready"], tasks_of(r, slug)["engineering_unchecked"]), (False, 1))
+tasks_md(r, slug, closing_line(slug))
+_t = tasks_of(r, slug)
+check("K6: a list holding only the closing task has built nothing: the official eval is not ready",
+      (_t["engineering_total"], _t["official_eval_ready"]), (0, False))
+shutil.rmtree(r, ignore_errors=True)
+
+# malformed / duplicate / ambiguous closing identification exempts NOTHING
+r = repo()
+slug = "012-nomatch"
+feature(r, slug, {"id": "012", "slug": "nomatch", "status": "in-progress", "rigor": "production"})
+_eng = eng_line(1, True) + eng_line(2, True)
+cases = {
+    "no closing task at all": (_eng, "none"),
+    "a closing task that has no `all ACs` refs": (_eng + closing_line(slug, refs="AC-1"), "malformed"),
+    "a closing task with no touch line": (_eng + closing_line(slug, touch=""), "malformed"),
+    "a closing task that touches code": (_eng + closing_line(slug, touch="`src/x.py`"), "malformed"),
+    "a closing task that touches code as well as its spec dir":
+        (_eng + closing_line(slug, touch=f"`specs/{slug}/*`, `src/x.py`"), "malformed"),
+    "a closing task whose touch escapes with ..":
+        (_eng + closing_line(slug, touch=f"`specs/{slug}/../other/x.md`"), "malformed"),
+    "a closing task in ANOTHER feature's spec dir": (_eng + closing_line(slug, touch="`specs/999-other/*`"), "malformed"),
+    "a closing task whose touch is unknown": (_eng + closing_line(slug, touch="unknown \u2014 why"), "malformed"),
+    "two closing tasks": (_eng + closing_line(slug, tid="T8") + closing_line(slug, tid="T9"), "duplicate"),
+    "two closing tasks, one of them malformed":
+        (_eng + closing_line(slug, tid="T8", refs="AC-1") + closing_line(slug, tid="T9"), "duplicate"),
+    "a task that only mentions the phrase in its body, not its title":
+        (_eng + eng_line(3, False, ", then keep all gates green and move the spec to done")
+         + ["  - done when: all gates green -> done"], "none"),
+}
+for what, (lines, want_status) in cases.items():
+    tasks_md(r, slug, lines)
+    _t = tasks_of(r, slug)
+    check(f"K6: {what}: status {want_status}", _t["closing_status"], want_status)
+    check(f"K6: {what}: exempts nothing (closing is null)", _t["closing"], None)
+    check(f"K6: {what}: every task still counts as engineering", _t["engineering_total"], _t["total"])
+    check(f"K6: {what}: the reason is stated", bool(_t["closing_reason"]), True)
+# ...and with the closing candidate unchecked, an unidentified closing task blocks the official eval
+tasks_md(r, slug, _eng + closing_line(slug, refs="AC-1"))
+check("K6: a malformed closing task left open blocks the official eval (nothing exempt)",
+      (tasks_of(r, slug)["official_eval_ready"], tasks_of(r, slug)["engineering_unchecked"]), (False, 1))
+tasks_md(r, slug, _eng + closing_line(slug, tid="T8") + closing_line(slug, tid="T9"))
+check("K6: two closing tasks left open block the official eval",
+      (tasks_of(r, slug)["official_eval_ready"], tasks_of(r, slug)["engineering_unchecked"]), (False, 2))
+# identification is by structure, not position
+tasks_md(r, slug, closing_line(slug) + eng_line(1, True) + eng_line(2, True))
+check("K6: the closing task is found even when it is not last",
+      (tasks_of(r, slug)["closing_status"], tasks_of(r, slug)["official_eval_ready"]), ("single", True))
+tasks_md(r, slug, _eng + eng_line(3, False))
+check("K6: the LAST task is not exempt by position alone", tasks_of(r, slug)["official_eval_ready"], False)
+tasks_md(r, slug, _eng + closing_line(slug, title="ALL GATES GREEN, spec -> done", touch=f"specs/{slug}/*"))
+check("K6: the phrase is case-insensitive and `->` / an un-ticked touch path also identify it",
+      tasks_of(r, slug)["closing_status"], "single")
+for _t_title in ("Overall gates green, spec \u2192 done", "all gates greens, spec \u2192 done", "all gates green, spec \u2192 donezo"):
+    tasks_md(r, slug, _eng + closing_line(slug, title=_t_title))
+    check(f"K6: the phrase matches whole words only ({_t_title!r} is not the closing task)",
+          tasks_of(r, slug)["closing_status"], "none")
+tasks_md(r, slug, _eng + closing_line(slug, title="Gates are all green, then done"))
+check("K6: a paraphrase without the canonical phrase is not the closing task",
+      tasks_of(r, slug)["closing_status"], "none")
+shutil.rmtree(r, ignore_errors=True)
+
+# the done gate itself is unchanged: every task, the closing task included, at every tier
+r = repo()
+slug = "013-gate"
+feature(r, slug, {"id": "013", "slug": "gate", "status": "in-progress", "rigor": "mvp"})
+tasks_md(r, slug, eng_line(1, True) + closing_line(slug))
+trace(r, slug, run_id="r-gate", rigor="mvp", verdicts={"qe": "PASS"})
+commit(r)
+check("K6: the mvp done gate also rejects an unfinished closing task",
+      one(state(r), slug)["done_gate"]["failing"], ["1 of 2 tasks unchecked"])
+shutil.rmtree(r, ignore_errors=True)
+r = _r_outer
 
 # production with QE PASS but no eval → blocked on the eval specifically
 feature(r, "004-noeval", {"id": "004", "slug": "noeval", "status": "in-progress", "rigor": "production"},

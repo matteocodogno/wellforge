@@ -215,7 +215,8 @@
             "properties": {
               "condition": { "$ref": "#/$defs/name" },
               "applies_at": { "$ref": "#/$defs/name" },
-              "for": { "enum": ["official"] }
+              "for": { "enum": ["official"] },
+              "except": { "enum": ["closing-task"] }
             },
             "additionalProperties": false
           }

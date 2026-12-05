@@ -103,7 +103,8 @@
             "required": ["condition", "for"],
             "properties": {
               "condition": { "$ref": "#/$defs/name" },
-              "for": { "enum": ["official"] }
+              "for": { "enum": ["official"] },
+              "except": { "enum": ["closing-task"], "description": "the single canonical closing task (the one /wellforge:tasks always appends, identified structurally by forge-state.py) is exempt from this condition for the official evaluation; the done gate itself exempts nothing" }
             },
             "additionalProperties": false
           }

@@ -150,7 +150,11 @@ raising rigor, so agents work at the destination tier's effort, not the source's
    eval. A verdict on an older revision is stale and is not the one recorded:
    `revisions.qe` / `revisions.security` hold the FINAL `REV`.
 4. **Eval** — after QE PASS and the security review's return (its findings routed first):
-   run the `$wf-eval` procedure (LM-judge) on the final `REV` and record `revisions.eval`. **A PASS is the
+   run the `$wf-eval` procedure (LM-judge) on the final `REV` and record `revisions.eval`.
+   It is the **official** evaluation, so it runs under `$wf-eval`'s Step 2 precondition:
+   every engineering task checked — every task except the single canonical closing task
+   (`forge-state.py`: `tasks.closing`, `tasks.official_eval_ready`), which is ticked after the
+   PASS. A missing, duplicate or ambiguous closing task exempts nothing. **A PASS is the
    gate into `done`** — QE alone is not enough. FAIL → route failing dimensions to the dev
    agents (the same per-feature fix-round count), re-eval. An eval fix round that changed code
    is a fix round like any other: re-take `REV`, re-run QE and the security review on the new

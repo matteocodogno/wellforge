@@ -1248,7 +1248,8 @@ def compile_tier(tier, defs, catalogue, sources, schema):
             used["security-triggers"] = None
         if "preconditions" in s:
             step["preconditions"] = [{"condition": p["condition"], "applies_at": rows[p["condition"]],
-                                      "for": p["for"]} for p in s["preconditions"]]
+                                      "for": p["for"], **({"except": p["except"]} if "except" in p else {})}
+                                     for p in s["preconditions"]]
         steps.append(step)
 
     close = [s["id"] for s in d["stages"] if s["kind"] == DONE_STEP_KIND]

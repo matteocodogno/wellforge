@@ -279,14 +279,15 @@
       "preconditions": [
         {
           "condition": "every task checked",
-          "for": "official"
+          "for": "official",
+          "except": "closing-task"
         },
         {
           "condition": "tasks.md has >0 tasks",
           "for": "official"
         }
       ],
-      "note": "The official evaluation: the report the done gate reads."
+      "note": "The official evaluation: the report the done gate reads. Every engineering task is checked; the single canonical closing task (all gates green, spec status → done, ticked after this evaluation passes) is the one exempt task. The done gate itself exempts nothing."
     },
     {
       "id": "record",
@@ -565,7 +566,7 @@
     },
     {
       "id": "K6",
-      "text": "The official eval, the one the done gate reads, requires every task checked and at least one task. A diagnostic evaluation the done gate never reads is not modelled (WF-011)."
+      "text": "The official eval, the one the done gate reads, requires every engineering task checked, excluding the single canonical closing task that moves the feature to done, and at least one task. The closing task is identified structurally (forge-state.py), never by position alone; a missing, duplicate or ambiguous closing task exempts nothing. The done gate still requires every task, the closing task included. A diagnostic evaluation the done gate never reads is not modelled (WF-011)."
     }
   ]
 }
