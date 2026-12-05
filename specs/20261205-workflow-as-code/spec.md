@@ -1,7 +1,9 @@
 ---
 id: 20261205
 slug: workflow-as-code
-status: draft
+status: approved
+approved: 2026-12-05
+approved_by: maintainer
 rigor: production
 created: 2026-12-05
 ---
@@ -136,8 +138,8 @@ definitions encode a single truth.
   their extra human gates (K9) as data; their full pipelines can follow.
 - Per-project custom workflows (a project overriding the tiers).
 
-## Open questions (decisions for the maintainer; a recommendation is given for each)
-- [ ] **K1 security floor.** Recommended: the floor is the secret scan only. Verified: the CI
+## Open questions — decided by the maintainer on 2026-12-05 ("approvo con i consigli": every recommendation accepted; K7 option A)
+- [x] **K1 security floor.** Recommended: the floor is the secret scan only. Verified: the CI
   gate `.github/workflows/security-floor.yml` runs betterleaks only, and its header (lines
   10-28) says the "dependency audit on CRITICAL CVEs" promise was never run there; CVE audits
   live in `quality-node.yml` / `quality-jvm.yml` at mvp and production, so a spike has no CVE
@@ -145,25 +147,25 @@ definitions encode a single truth.
   match. One sub-decision: `/wellforge:spike` today also tells the main loop to run a local
   critical-CVE audit as "the one thing a spike cannot skip" — recommended to keep it as a local
   advisory check, not part of the floor (wording change, no CI change).
-- [ ] **K2 smoke tests at mvp.** Recommended: not blocking (every explicit list agrees); fix the
+- [x] **K2 smoke tests at mvp.** Recommended: not blocking (every explicit list agrees); fix the
   one rigor-tiers row. Wording only.
-- [ ] **K3 spike security review.** Recommended: `/wellforge:spike` does not dispatch a reviewer
+- [x] **K3 spike security review.** Recommended: `/wellforge:spike` does not dispatch a reviewer
   (no subagents); `/wellforge:implement` on a spike feature runs it as mvp and reviews on match.
   Fix `security-triggers.yml`'s comment. Wording only.
-- [ ] **K4 security review order.** Recommended: one rule — after implementation, in parallel
+- [x] **K4 security review order.** Recommended: one rule — after implementation, in parallel
   with QE, before the eval, at every tier where it runs; promote's "after the eval" aligned to
   it. Changes promote's order (behaviour, small).
-- [ ] **K5 eval remediation cap.** Recommended: eval remediation shares the per-feature 2-round
+- [x] **K5 eval remediation cap.** Recommended: eval remediation shares the per-feature 2-round
   cap (as orchestrate and promote say); eval.md states it. Wording plus consistency.
-- [ ] **K6 eval precondition.** Recommended: every task checked (as the done gate requires).
+- [x] **K6 eval precondition.** Recommended: every task checked (as the done gate requires).
   Behaviour change for `/wellforge:eval` invoked early (it would refuse instead of scoring).
-- [ ] **K7 mvp security verdict.** Option A (recommended): keep today's gate (mvp ignores the
+- [x] **K7 mvp security verdict.** Option A (recommended): keep today's gate (mvp ignores the
   security verdict) and say so plainly in the definition and the prose — no behaviour change.
   Option B: a recorded security FAIL also blocks mvp's done gate (absent stays fine) — a gate
   behaviour change, needing a migration entry.
-- [ ] **K9 goal-type gates.** Recommended: recorded as data on the goal types (refactor and
+- [x] **K9 goal-type gates.** Recommended: recorded as data on the goal types (refactor and
   redesign: +1 human gate; infra: +1 for production-like infra only), not counted in the tier.
-- [ ] **Location.** Recommended: definitions and schema under `wellforge-plugin/config/workflows/`
+- [x] **Location.** Recommended: definitions and schema under `wellforge-plugin/config/workflows/`
   (they ship with the plugin, like the other configs), validator as a plugin script that the
   adapters ship through `deterministic.py`; reuse the WF-005 stdlib schema-subset validator
   rather than writing a second one (the plan decides how it is shared).
