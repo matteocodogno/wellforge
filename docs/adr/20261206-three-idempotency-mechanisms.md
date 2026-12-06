@@ -1,7 +1,7 @@
 # 20261206 — Three Idempotency Mechanisms, Kept Apart; No Universal Hash Key
 
 **Date:** 2026-12-06  
-**Status:** Proposed (WF-007 spec approved 2026-12-06; plan in review)  
+**Status:** Accepted (WF-007 spec, plan and this ADR approved by the maintainer 2026-12-06)  
 **Deciders:** WellForge maintainers (WF-007 owner; the maintainer approved the spec on 2026-12-06)  
 **Project:** wellforge (`specs/20261206-durable-run-state/`, `adapters/runtime/wellforge_harness/interface.py`)
 

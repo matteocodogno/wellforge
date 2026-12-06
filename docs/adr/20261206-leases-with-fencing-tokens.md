@@ -1,7 +1,7 @@
 # 20261206 — Leases Are Renewable and Fenced; Expiry Asks Reconciliation, Never Grants a New Attempt
 
 **Date:** 2026-12-06  
-**Status:** Proposed (WF-007 spec approved 2026-12-06; plan in review)  
+**Status:** Accepted (WF-007 spec, plan and this ADR approved by the maintainer 2026-12-06)  
 **Deciders:** WellForge maintainers (WF-007 owner; the maintainer approved the spec and its open questions on 2026-12-06)  
 **Project:** wellforge (`wellforge-plugin/scripts/forgerun/` store and `recovery.py`, not yet built; WF-009 is the first consumer)
 

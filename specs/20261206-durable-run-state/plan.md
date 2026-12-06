@@ -1,6 +1,8 @@
 ---
 spec: 20261206
-status: draft
+status: approved
+approved: 2026-12-06
+approved_by: maintainer
 ---
 
 # Plan: Durable run state and recovery (WF-007)
@@ -44,9 +46,18 @@ locates the package from its own directory (`sys.path.insert(0, dirname(__file__
 same by-path pattern `forge-state.py` uses for `run-report.py` (`forge-state.py:40-44`), so it
 works in the Claude plugin cache and in `.codex/wellforge/scripts/`.
 
-Supported runtime: Python ≥ 3.9 (macOS system `python3` is 3.9.6, measured) and SQLite ≥ 3.31
-(Ubuntu 20.04). So: no `STRICT` tables (3.37), no `RETURNING` (3.35), no `match`. Standard
-library only — no pyyaml dependency (frontmatter is never read, AC-3.1).
+Supported runtime (amended 2026-12-06, AC-2.12): the SQLite **linked into the running Python**
+must be ≥ 3.51.3 (WAL-reset corruption fix). `forgerun.db.check_runtime()` reads
+`sqlite3.sqlite_version_info` and raises `sqlite_unsupported` before `location` creates or opens
+any file; an in-code `VERIFIED_BACKPORTS` allowlist exists and is empty. Measured: mise/uv-managed
+Python 3.12/3.13/3.14 → 3.54.1 (supported); macOS `/usr/bin/python3` 3.9.6 → 3.51.0, Homebrew
+3.14.0 here → 3.51.1, `python:3.12/3.14-slim` (Debian) → 3.46.1, uv-managed 3.9.25 → 3.50.4
+(all refused). Python syntax stays 3.9-compatible (no `match`), but no supported runtime below
+3.12 was found, so tests run on managed 3.12+ only. CI: the forgerun suites run under
+`uv run --managed-python --python 3.13` — today's `uv run python` steps may resolve the runner's
+system Python (Ubuntu's SQLite), which the suites would correctly refuse. Standard library
+only — no pyyaml (frontmatter is never read, AC-3.1). No durability setting or journal mode is
+relaxed for older libraries.
 
 ### Relation to what exists (extend, not replace)
 
@@ -86,10 +97,13 @@ library only — no pyyaml dependency (frontmatter is never read, AC-3.1).
 - **No silent fallback** (AC-2.6): `store_inaccessible` (cannot create/open), `store_corrupted`
   (not a database, or `PRAGMA quick_check` ≠ `ok` on open), `schema_unsupported` (newer
   `user_version`). Each is raised before any write, and no other path is tried.
-- **Never committed** (AC-2.8): under `<common>/` the store is outside every work tree. For the
-  fallback, the store writes `.forge/state/.gitignore` containing `*` when it creates the
-  directory — self-excluding, so no template change is needed. **This deviates from AC-2.8's
-  wording "in what the template ships"**: proposed spec amendment, see "Spec amendments".
+- **Never committed** (AC-2.8, amended): under `<common>/` the store is outside every work
+  tree. Fallback order: create `.forge/state/` (0700) → write `.gitignore` = `*` → verify with
+  `git check-ignore` when git exists (outside git there is nothing to commit into; the file is
+  still written for a later `git init`) → refuse if `git ls-files` reports any `runstate*` file
+  tracked (`store_tracked`) → only then create the database (0600). WAL/SHM inherit 0600 from the
+  main file; `doctor` reports any of the files, or a backup taken with the documented procedure,
+  with group/other bits.
 
 ### SQLite configuration (AC-2.9–2.11) — measured
 
@@ -225,8 +239,11 @@ recovery_required` (reasons: `lease_expired`, `execution_unresolved`, `effect_un
 `plan_missing`, `plan_corrupted`, `plan_unsupported`, `plan_mismatch`, `crash_detected`);
 `recovery_required → ready|needs_human` (only by `recover`; `needs_human` reasons, closed set: `effect_outcome_unknown` (AC-6.3), `execution_status_unknown` (no probe, or the probe answered `unknown`), and the four plan reasons when the stored plan cannot be used); `needs_human → ready|failed|cancelled`
 (only by `resolve`, recording who and the decision); `ready → claimed` (a new attempt — only a
-caller's `claim`, i.e. WF-009). `failed` is terminal for the task in WF-007 (WF-009 may later
-define re-queue as a new transition; not now).
+caller's `claim`, i.e. WF-009). `succeeded|failed|cancelled` are terminal for the task in WF-007 (approved amendment); WF-009
+may add an explicit, policy-controlled re-queue transition that creates a new attempt — no retry
+is implemented here. A terminal attempt is never reopened; its row and history are never
+rewritten (attempts have no transition out of a terminal state, and their terminal columns are
+guarded by a trigger).
 
 **Attempt (one try)**: `claimed → running → succeeded|failed|cancelled`; `claimed|running →
 abandoned` (reconciliation proved it ended without an outcome, e.g. fake adapter reports the
@@ -245,7 +262,7 @@ All mutating methods take `request_id` (required, AC-5.2) and return a dict resu
 is what a repeat returns. Errors raise `StoreError(code, message, detail)`; codes (closed):
 `invalid_transition`, `stale_lease`, `lease_expired`, `conflict`, `not_found`,
 `historical_readonly`, `run_open`, `plan_invalid`, `schema_unsupported`, `store_inaccessible`,
-`store_corrupted`, `settings_unverified`, `busy`, `payload_too_large`.
+`store_corrupted`, `settings_unverified`, `busy`, `payload_too_large`, `sqlite_unsupported`, `store_tracked`, `trace_invalid`.
 
 ```python
 Store.open(start_dir=None, *, clock=SystemClock(), busy_timeout_ms=5000) -> Store
@@ -332,20 +349,27 @@ One pass, three short phases, each its own transaction(s); external calls happen
 1. **Scan** (read txn): expired leases (`lease_expires_at < now` on `claimed|running`), attempts
    whose execution has no `harness_state`, effects in `intended`, runs whose stored plan fails
    its hash or schema check.
-2. **Ask** (no transaction): for each execution, a caller-supplied
-   `session_probe(execution) -> ("active"|"ended"|"unknown", evidence)`; for each intent,
+2. **Ask** (no transaction): for each execution, a caller-supplied read-only
+   `session_probe(execution) -> (answer, evidence)`, `answer` ∈ observations `active|ended|not_found`
+   or `unknown|unsupported|inconclusive`; an exception or a timeout (`probe_timeout_s`, default
+   30, enforced by running the probe in a worker thread and abandoning it) → `inconclusive`. Only
+   observations resolve an attempt; `not_found` never proves "no effects" — intents are resolved
+   on their own. For each intent,
    `verifier(effect)`. The WF-005 `RuntimeAdapter` has no read-only status query
    (`interface.py:224-276`: `start`, `events`, `cancel`, `resume`, `usage`, `result`), and
    `resume`/`cancel` are actions recovery must not take, so WF-007 defines the probe protocol
    and does **not** change the WF-005 interface. The tests' probe is built on the fake adapter's
    `result()`; a real probe is WF-005B/C or WF-009 work. No probe → `unknown`.
-3. **Record** (one write txn per task, re-validating that the state it read is still current —
-   compare-and-set on `tasks.state` + `fence_counter`; a change → skipped, reported): move to
+3. **Record** (one write txn per task, re-validating that what it read is still current —
+   compare-and-set on `tasks.state`, `tasks.fence_counter`, `tasks.lease_expires_at`, the
+   attempt's state and its execution binding; any change → skipped, reported as `raced`): move to
    `recovery_required` with the reason; then to `ready` when the attempt is resolved and no
    intent is unresolved, else `needs_human` (AC-6.4). An expired lease's attempt becomes
    `abandoned` only with probe evidence that the session ended without an ingested terminal
-   being lost; `lost` when the probe reports the session unknown to the harness (it can be
-   neither observed nor resumed); `needs_human` when there is no probe or it answers `unknown`.
+   being lost; `lost` when the probe observes `not_found` (it can be neither observed nor
+   resumed) — the attempt is `lost`, its effects still need their own resolution; `needs_human`
+   (`execution_status_unknown`) when there is no probe or it answers `unknown`, `unsupported` or
+   `inconclusive`.
 
 Recovery never claims, never creates an attempt, never resumes, never cancels (AC-6.2,
 AC-6.4). Running it twice changes nothing the second time (AC-6.5): every write is a
@@ -376,6 +400,7 @@ no environment variable can trigger a crash in production code (`hooks.py` is a 
 | 2.8 never committed | integration | location (`git status --porcelain` clean after use; fallback `.gitignore`) |
 | 2.9 settings verified | unit | `forgerun-db.test.py` (read-back; a forced mismatch via monkeypatched pragma → `settings_unverified`) |
 | 2.10 no write txn across effects | integration | concurrency (worker holds intent→confirm window; second process writes meanwhile) |
+| 2.12 SQLite runtime ≥ 3.51.3 | unit | `forgerun-db.test.py` (monkeypatched `sqlite_version_info` (3,51,2) → `sqlite_unsupported`, no file created; (3,51,3) accepted; allowlist empty) |
 | 2.11 ADR content | doc | `releasing`-style pin: test asserts the ADR names each required topic and the measured table |
 | 3.1 never touches specs/ | unit | grep the package for `specs` writes + run all suites in a temp repo and assert `specs/` unchanged |
 | 3.2–3.5 transitions, reasons, terminals, attempts kept | unit | `forgerun-lifecycle.test.py` (table-driven: every (from,to) pair allowed or refused) |
@@ -396,7 +421,7 @@ no environment variable can trigger a crash in production code (`hooks.py` is a 
 | 8.1 existing v1–v3 behaviour unchanged | regression | existing `run-report.test.py`, `forge-state.test.py` untouched and green |
 | 8.2–8.6 import | integration | `forgerun-import.test.py` (v1/v2/v3 fixtures, malformed, unknown schema, repeat, conflict, source unchanged) |
 | 9.1 CLI ≡ API | integration | `forgerun-cli.test.py` |
-| 9.2 stdlib, py3.9 | meta | check-all runs the forgerun suites under `/usr/bin/python3` when it is 3.9–3.12 in addition to the venv; import-scan for non-stdlib modules |
+| 9.2 stdlib, supported runtime | meta | import-scan for non-stdlib modules; suites run on managed 3.12 and 3.13+ |
 | 9.3 nothing else changes | regression | full `mise run check` |
 | 9.4 Codex regenerated | regression | `codex-plugin.test.py` (drift) + an install test that imports `forgerun` from the generated layout |
 | 9.5 Groma | tool | `mise run groma` mapping check |
@@ -412,13 +437,14 @@ no environment variable can trigger a crash in production code (`hooks.py` is a 
 | 10.9 schema/storage failures | integration/crash | as 2.4/2.6 |
 | 10.10 export crash + concurrent consistency | crash/concurrency | as 7.2/7.4 |
 | 10.11 expired renewal | unit | leases |
+| 10.13 runtime, probe failures, races | unit/integration | db (2.12); recovery (probe raises / exceeds timeout via injected timer / `unknown`/`unsupported`/`inconclusive` → never `ready`; race: renew, complete or rebind between probe and record → `raced`, nothing stale recorded) |
 | 10.12 determinism ×20 | QE | QE runs the crash + concurrency suites 20× |
 
 ## Risks
 
 | Risk | Early check / mitigation |
 |---|---|
-| SQLite or Python older than assumed on a user machine | T1 asserts `sqlite3.sqlite_version_info >= (3,31)` on open (`store_inaccessible` with the reason); CI runs the suites on 3.9 |
+| Linked SQLite < 3.51.3 (macOS system Python, distro Pythons) | refused explicitly (`sqlite_unsupported`) before any file; CI pins a managed Python; reported as a WF-009 deployment prerequisite |
 | WAL on a network filesystem or a filesystem without shared memory | documented unsupported; `journal_mode` read-back fails → `settings_unverified` rather than silent rollback-journal mode |
 | `fullfsync` cost higher on other Macs/disks | measured in T1 on this machine (4.1 ms median); recorded; acceptable below ~50 ms |
 | Concurrent plugin versions in two worktrees | `schema_unsupported` on newer; migration only forward and transactional; test 10.9 |
@@ -440,7 +466,7 @@ location and refusal when the resolved path is not inside the resolved common di
 modes; no shell (`subprocess.run([...])` with a list, `git` only); the trust boundary stated in
 the ADR (not tamper-proof, no authentication).
 
-## Spec amendments proposed (need maintainer approval with this plan)
+## Spec amendments (approved by the maintainer 2026-12-06, applied to spec.md)
 
 1. **AC-2.8**: replace "excluded by `.gitignore` … in what the template ships" with "the fallback
    directory is self-excluding (`.forge/state/.gitignore` containing `*`, written when the

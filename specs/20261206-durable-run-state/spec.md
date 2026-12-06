@@ -1,7 +1,7 @@
 ---
 id: 20261206
 slug: durable-run-state
-status: approved
+status: in-progress
 approved: 2026-12-06
 approved_by: maintainer
 rigor: production
@@ -108,9 +108,13 @@ disagreeing.
   distinct error and no other database is opened or created.
 - AC-2.7: The store directory is created `0700` and the database files `0600` (owner only);
   existing looser permissions are reported, not silently changed.
-- AC-2.8: The database and its temporary files (`-wal`, `-shm`, `-journal`) are never committed:
-  under the git common directory they are outside every work tree; the `.forge/state/` fallback
-  is excluded by `.gitignore` in this repo and in what the template ships; a test asserts both.
+- AC-2.8 (amended 2026-12-06): The database and its temporary files (`-wal`, `-shm`,
+  `-journal`, backups) are never committed: under the git common directory they are outside
+  every work tree; the `.forge/state/` fallback directory is self-excluding — its
+  `.gitignore` containing `*` is created and verified (git reports the path ignored) **before**
+  the database is initialized, and a database file already tracked by git is refused
+  (`store_tracked`). Templates are not modified. The database, WAL, SHM and backup files get
+  owner-only permissions. Tests assert all of it.
 - AC-2.9: Every connection applies and then reads back the same settings — WAL journal mode,
   `synchronous=FULL` (and full-fsync where the platform needs it for the same guarantee),
   foreign keys on, a bounded configurable busy timeout — and refuses to proceed if one does not
@@ -119,6 +123,14 @@ disagreeing.
   operation or external effect; the API's shape enforces it (callbacks that perform effects
   run outside transactions) and a test asserts the store is writable by another process while
   a caller performs an effect.
+- AC-2.12 (added 2026-12-06): The SQLite library linked into the running Python
+  (`sqlite3.sqlite_version`, not the `sqlite3` executable) must be **3.51.3 or later**, the first
+  release fixing the WAL-reset corruption bug that affects 3.7.0–3.51.2 with concurrent writers or
+  checkpoints (https://www.sqlite.org/wal.html#walreset,
+  https://sqlite.org/releaselog/3_51_3.html). An older library fails with `sqlite_unsupported`
+  before any file of the store is opened or created; durability settings and journal mode are
+  never relaxed to accommodate it. A build with a verified backport is accepted only through an
+  explicit, reviewed allowlist entry in code (empty in WF-007).
 - AC-2.11: The ADR documents repository and worktree identity, location, local concurrency,
   filesystem assumptions (local disk; network filesystems unsupported), durability (what
   survives a process crash vs power loss, per platform), the measured cost of the chosen
@@ -138,7 +150,9 @@ validated, so that no execution fact can masquerade as a feature fact or vice ve
   the sets; at minimum:
   - task (logical): `pending`, `claimed`, `running`, `succeeded`, `failed`, `cancelled`,
     `recovery_required`, `needs_human`, `ready` (eligible for a new attempt after
-    reconciliation);
+    reconciliation); `succeeded`, `failed` and `cancelled` are terminal in WF-007 (amended
+    2026-12-06) — WF-009 may add an explicit, policy-controlled re-queue transition that creates
+    a new attempt; WF-007 implements no retry;
   - attempt (one try): `claimed`, `running`, `succeeded`, `failed`, `cancelled`, `abandoned`,
     `lost`;
   - run: `open`, `recovery_required`, `needs_human`, `closed` (with a result).
@@ -209,10 +223,17 @@ evidence, what is safe — and hands the rest to a human — so that recovery ne
 - AC-6.1: Recovery finds every task in `claimed`/`running` with an expired lease, every attempt
   whose execution has a `session_started` and no `session_ended`, and every effect intent with
   no confirmation.
-- AC-6.2: For an execution, recovery asks the caller-supplied runtime adapter (WF-005
-  interface; tests use the fake) whether the session is still active or resumable; it records
-  the answer as evidence. It never calls `cancel()` on its own initiative and never resumes
-  anything — it only classifies and records.
+- AC-6.2 (amended 2026-12-06): For an execution, recovery calls a caller-supplied, read-only
+  session probe (the WF-005 interface is unchanged: it has no read-only status query, and
+  `resume`/`cancel` are actions). The probe's answer is one of: an observation (`active`,
+  `ended`, `not_found`), `unknown`, `unsupported` or `inconclusive`, plus evidence; a probe
+  exception or timeout counts as `inconclusive`. Only an observation can resolve an attempt, and
+  `not_found` is never by itself proof that the execution terminated safely or produced no
+  external effects: effect intents are still resolved separately. Probes run outside database
+  transactions; before recording a result, recovery re-verifies in the write transaction that
+  the attempt's state, the execution binding and the lease generation are unchanged, and skips
+  (reports) the task otherwise. Recovery never resumes, cancels or dispatches anything — it only
+  classifies and records.
 - AC-6.3: For an effect intent, recovery runs its verification descriptor through a
   caller-supplied verifier: confirmed happened → recorded; confirmed not happened → recorded;
   unverifiable or inconclusive → the task moves to `needs_human` (reason
@@ -283,7 +304,10 @@ not spawn a process for every transition.
 - AC-9.1: The functionality is a Python package inside the plugin with a public API; the CLI
   `forge-run.py` only parses arguments, calls the API and prints JSON; no logic lives only in
   the CLI (a test drives every CLI verb through the API with identical results).
-- AC-9.2: Standard library only (plus nothing new); runs on the plugin's supported Python.
+- AC-9.2: Standard library only, no new dependency; the effective runtime prerequisite is a
+  Python whose linked SQLite satisfies AC-2.12 (measured 2026-12-06: mise/uv-managed Python
+  ≥ 3.12 link 3.54.1; macOS system Python 3.9.6 links 3.51.0, Debian/Ubuntu distribution
+  Pythons 3.46.1 — unsupported, refused explicitly). CI runs the suites on a managed Python.
 - AC-9.3: No existing command, hook or agent changes behaviour; prose commands still write
   their traces as today.
 - AC-9.4: The Codex package is regenerated by `adapters/codex/generate.py` (never by hand) and
@@ -328,6 +352,11 @@ guarantees are measured, not asserted.
   operational state unchanged, and re-running the export reproduces the expected bytes; an
   export taken while another process writes is internally consistent (matches replay of the
   journal prefix it contains).
+- AC-10.13 (added 2026-12-06): An unsupported linked SQLite (simulated version below 3.51.3)
+  is refused before any store file is created; a session probe that raises, times out, or
+  answers `unknown`/`unsupported`/`inconclusive` never makes a task `ready`; a reconciliation
+  race — the lease renewed, the attempt completed or the execution rebound between the probe and
+  the record — is detected and nothing stale is recorded.
 - AC-10.11: An expired lease's renewal by its previous owner is refused (`lease_expired`) and
   leaves the task in `recovery_required` (US-4).
 - AC-10.12: The crash tests are deterministic: crash points are injected by name, not by
@@ -354,7 +383,9 @@ guarantees are measured, not asserted.
 - **Not guaranteed:** exactly-once external effects (only recorded intents with verification);
   protection of filesystem writes or commits by a stale worker (WF-008); multi-host or network
   filesystem use (SQLite locking on network filesystems is unreliable — unsupported, stated in
-  the ADR); durability beyond what the chosen SQLite settings provide on the platform.
+  the ADR); durability beyond what the chosen SQLite settings provide on the platform — power-loss
+  durability is conditional on the default unix VFS, a local filesystem and a drive that honours
+  flush/full-fsync requests; it is never claimed unconditionally.
 - **Trust boundary:** append-only enforcement and constraints protect against invalid
   operations through the supported subsystem and against accidental modification. They are not
   tamper-proof audit storage: anyone with filesystem or direct database access can change the

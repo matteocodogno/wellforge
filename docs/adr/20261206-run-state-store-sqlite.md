@@ -1,7 +1,7 @@
 # 20261206 — Run State Lives in One Local SQLite Store Under the Git Common Directory; Git-Versioned Files Are Derived Exports
 
 **Date:** 2026-12-06  
-**Status:** Proposed (WF-007 spec approved 2026-12-06; plan in review)  
+**Status:** Accepted (WF-007 spec, plan and this ADR approved by the maintainer 2026-12-06)  
 **Deciders:** WellForge maintainers (WF-007 owner; the spec was approved by the maintainer on 2026-12-06, decisions D1–D8 and the store-location and SQLite open questions recorded there)  
 **Project:** wellforge (`wellforge-plugin/scripts/forgerun/`, `wellforge-plugin/scripts/forge-run.py`)
 
@@ -70,7 +70,7 @@ Transactions are short. No write transaction is held across a git operation, a h
 - The schema version is `PRAGMA user_version`. The current schema is version 1 (`plan.md:136-199`).
 - Migrations are forward-only and ordered. `open()` runs `BEGIN IMMEDIATE`, reads `user_version`, and then: greater than the client's version → rollback and `schema_unsupported` (no write); smaller → apply each step's DDL and set `user_version` in the same transaction, then `COMMIT`. A crash mid-migration rolls back entirely, and the next open migrates again. Two processes opening an old store serialize on the write lock; the second sees the new version and does nothing (AC-2.4, `spec.md:92-98`; `plan.md:207-211`).
 - There is no automatic downgrade. An older plugin in another worktree that meets a newer store refuses it.
-- Minimum versions: Python 3.9 and SQLite 3.31 (`plan.md:47-49`). The engine check runs on open. No `STRICT` tables (3.37), no `RETURNING` (3.35), no `match` statement. Column typing is therefore not enforced by the engine, and the `CHECK` constraints and application code carry it.
+- Runtime prerequisite (amended 2026-12-06 by the maintainer): the SQLite library **linked into the running Python** (`sqlite3.sqlite_version`, not the `sqlite3` executable) must be **3.51.3 or later**. 3.7.0–3.51.2 carry the WAL-reset corruption bug, which concerns concurrent connections writing or checkpointing — exactly this store's access pattern (https://www.sqlite.org/wal.html#walreset, https://sqlite.org/releaselog/3_51_3.html). An older library is refused with `sqlite_unsupported` before any store file is opened or created; WAL, `synchronous=FULL` and `fullfsync` are never relaxed to accommodate it. A build with a verified backport is accepted only through an explicit, reviewed in-code allowlist, empty in WF-007. Measured 2026-12-06: mise/uv-managed Python 3.12–3.14 link 3.54.1 (supported); macOS system Python 3.9.6 links 3.51.0, Homebrew 3.14.0 here 3.51.1, Debian `python:*-slim` 3.46.1, uv-managed 3.9 3.50.4 (all refused). CI runs the suites on a pinned managed Python. Python syntax stays 3.9-compatible; no `STRICT` tables or `RETURNING` are needed, so column typing is carried by `CHECK` constraints and application code.
 
 ### Durability
 
@@ -92,7 +92,7 @@ Process crash and power loss are different failures, and the chosen settings are
 | WAL + `synchronous=NORMAL` | 0.022 ms | 0.023 ms | 0.029 ms |
 | WAL + `synchronous=FULL` (Linux) | not yet measured — the implementation task adds the numbers here | | |
 
-`synchronous=FULL` without `fullfsync` on macOS does not deliver on macOS the guarantee it delivers on Linux, so `fullfsync` is required for the same meaning. The measurements are on the versions above, not on the minimum versions (Python 3.9, SQLite 3.31).
+`synchronous=FULL` without `fullfsync` on macOS does not deliver on macOS the guarantee it delivers on Linux, so `fullfsync` is required for the same meaning. The measurements are on the versions above.
 
 ### Backup and restore
 
@@ -180,6 +180,8 @@ Test any proposal against this shape by asking: when the intended store is unrea
 - Each commit on macOS costs about 4 ms; a run performs tens of transitions per task, so the cost is accepted.
 - Backup and restore are procedures, not a feature; a copy taken the wrong way is silently incomplete (see Backup and restore).
 - Without `STRICT` tables, column types are enforced by `CHECK` constraints and application code.
+- Power-loss durability is conditional, never unconditional: it assumes SQLite's default unix VFS, a local filesystem that implements POSIX advisory locks and shared memory for WAL, and storage hardware that honours flush / `F_FULLFSYNC` requests. Drives or virtualization layers that acknowledge writes before they are stable, network filesystems, and alternative VFSes void it.
+- A WellForge user whose only Python is the macOS system Python or a distribution Python cannot open the store (`sqlite_unsupported`); this is a deployment prerequisite for WF-009, documented, not worked around.
 - Network filesystems are unsupported. The settings check refuses a connection whose WAL read-back fails, but a network filesystem that accepts WAL is still outside the supported configuration.
 
 **Risks:**

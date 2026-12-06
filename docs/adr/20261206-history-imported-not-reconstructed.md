@@ -1,7 +1,7 @@
 # 20261206 — History Is Imported as Recorded, Never Reconstructed
 
 **Date:** 2026-12-06  
-**Status:** Proposed (WF-007 spec approved 2026-12-06; plan in review)  
+**Status:** Accepted (WF-007 spec, plan and this ADR approved by the maintainer 2026-12-06)  
 **Deciders:** WellForge maintainers (WF-007 owner; the maintainer approved the spec on 2026-12-06 and its decisions D2 and D7)  
 **Project:** wellforge (`wellforge-plugin/scripts/forgerun/` `importer.py` and `export.py`, `wellforge-plugin/scripts/forge-run.py`; existing readers `wellforge-plugin/scripts/run-report.py` and `forge-state.py`)
 
