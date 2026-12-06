@@ -18,3 +18,21 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: the ADR's Linux row uses native arm64 Docker numbers (FULL median 0.244 ms, NORMAL 0.009 ms), amd64-emulated noted; stated indicative, not bare metal — where: storage ADR
 - assumption: crash-driver commands live in `forgerun_testlib.py` until T9 creates `forgerun_driver.py` — why: T1's touch list excludes the driver — where: `forgerun_testlib.py`
 - default: hook points `mid_migration`, `fallback_before_database`; `busy_timeout_ms` outside 100–60000 raises `ValueError` (usage error, not a store failure) — where: `migrations.py`, `location.py`, `store.py`
+
+## T2 · backend-dev · 2026-12-06
+- default: schema v1 amended in place (two triggers appended to the `V1` step) instead of a v2 step — why: nothing is released; a store created by T1 code on a developer machine would lack the triggers — where: `forgerun/migrations.py`
+- default: a trigger blocks every UPDATE of a terminal attempt (`succeeded|failed|cancelled|abandoned|lost`) and another blocks every DELETE of any attempt; the terminal list is frozen SQL pinned by a test to `lifecycle.TERMINAL["attempt"]` — why: AC-3.5 — where: `migrations.py`, `forgerun-store.test.py`
+- reinterpretation: `close_run` with unfinished tasks raises `invalid_transition` with `detail.open_tasks` — the closed code set has no better fit; `run_open` stays the export refusal — where: `store.py`
+- scope: `close_run` only from `open`; the `needs_human → closed` exit belongs to `resolve` (T5) — where: `store.py`
+- assumption: an unknown plan step ref raises `not_found` with `run_id`, `ref`, `plan_sha256` in the detail — where: `store.py`
+- assumption: `add_task` only on an `open` run, `record_fact` on any non-closed run (else `invalid_transition`); repeat (run, ref) is `conflict` — where: `store.py`
+- assumption: closed reason sets where the plan was silent: run `recovery_required`/`needs_human` reuse the task sets; attempt `abandoned`: `session_ended_without_outcome`; attempt `lost`: `session_not_found`, `execution_unobservable` (T5 may extend) — where: `lifecycle.py`
+- default: plan validation also runs workflow.py's schema validator against `config/workflows/plan-0.1.schema.json`; a missing schema file raises `RuntimeError` (broken install, not a bad plan) — where: `store.py`
+- default: stored plan provenance is `{"source": plan_path or null, "definition": plan["definition"]}` — where: `store.py`
+- default: usage errors raise `ValueError` (empty ids, both/neither plan inputs, unknown ref_kind/fact kind/result, non-canonical fact data) — where: `store.py`
+- default: task ids `task-<uuid4 hex>`; run ids append `secrets.token_hex(4)` with a collision recheck inside the write transaction; `command`/`feature` sanitized for the id, originals kept in the row — where: `store.py`
+- default: `Store._write/_read` translate sqlite errors: unique/PK → `conflict`, `historical_readonly` trigger → `historical_readonly`, `terminal_immutable` trigger → `invalid_transition`, else `db.map_error` — where: `store.py`
+- default: `get_run` and `get_plan` added to the API (not in plan.md) for T8 `run show` and tests; `__init__` re-exports `lifecycle` — where: `store.py`, `__init__.py`
+- default: hook points `mid_txn_after_state`, `mid_txn_after_event` — where: `store.py`
+- scope (unresolved, by design): repeat `request_id` not yet deduplicated — the requests table is T4; a test asserts it stays empty — where: `store.py`
+- note: `fact.recorded` facts have no table (journal only), capped at 64 KiB; `close_run`/`add_task` tested with tasks forced terminal by raw SQL until T3
