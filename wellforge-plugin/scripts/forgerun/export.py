@@ -7,6 +7,10 @@ transaction while it gathers rows) and published atomically:
   events in (execution_id, seq) order, one canonical JSON object per line. No export time, no
   host name, nothing the events do not already say: the same state exported twice is the same
   bytes, from any directory, connection or day;
+* a historical run's trace export is the stored ORIGINAL bytes, unchanged, written after their
+  sha256 is checked against the one recorded at import (`importer.original`: a mismatch is
+  `store_corrupted` and nothing is published). Nothing is rebuilt from facts - the original is
+  the record (AC-8.6). Its JSONL header names its provenance;
 * the `wellforge-run/v3` trace - built from the run row and the facts recorded with
   `record_fact`, mapped to the observability skill's fields. A field with no recorded fact is
   ABSENT, never defaulted: an empty `agents` would say "none ran", a missing `verdicts.qe` says
@@ -25,7 +29,9 @@ journal export and is listed under `skipped` in the trace export's result):
     eval_attempt {"round": 1, "verdict": "FAIL", "score": 72.7, ...}          kept whole, in order
     agent | drift_event | env_fault   a v3 `agents[]` / `drift_events[]` / `env_faults[]` entry, whole
     lifecycle    run-level trace fields: plugin_version, rigor, rigor_recorded, terse,
-                 control_run_id, security, collision_events (later wins per field)
+                 control_run_id, security, collision_events (later wins per field), and
+                 `events`: a list of lifecycle entries (closed, reopened by revert, ...) appended,
+                 in order, to the trace's `lifecycle` list
 
 `eval_attempt` becomes the extra `eval_history` field: every evaluation attempt, failed ones
 included, is kept instead of collapsing to the latest verdict (run-report ignores unknown keys).
@@ -93,7 +99,7 @@ def trace_object(run, facts):
     if run["result"]:
         t["result"] = run["result"]
     skipped = []
-    agents, drift, faults, history, extensions = [], [], [], [], []
+    agents, drift, faults, history, extensions, events = [], [], [], [], [], []
     verdicts, revisions, counts = {}, {}, {}
 
     def skip(ev, kind, field, why):
@@ -133,7 +139,12 @@ def trace_object(run, facts):
         elif kind == "lifecycle":
             for key, value in data.items():
                 accepts = _LIFECYCLE.get(key)
-                if accepts is None:
+                if key == "events":
+                    if isinstance(value, list) and all(isinstance(e, dict) for e in value):
+                        events.extend(value)
+                    else:
+                        skip(ev, kind, key, "must be a list of objects")
+                elif accepts is None:
                     skip(ev, kind, key, "not a run-level trace field")
                 elif not accepts[0](value):
                     skip(ev, kind, key, "must be %s" % accepts[1])
@@ -145,6 +156,8 @@ def trace_object(run, facts):
                         ("eval_history", history)):
         if items:
             t[name] = items
+    if events:
+        t["lifecycle"] = events
     if verdicts:
         t["verdicts"] = verdicts
     if revisions:
@@ -160,11 +173,6 @@ def trace_bytes(trace):
 
 
 def refuse_open(run):
-    if run["kind"] == "historical":  # an imported record is exported as recorded (AC-8.6), not rebuilt
-        raise StoreError("invalid_transition",
-                         "run %r is an imported historical record; it is exported as recorded, "
-                         "not rebuilt into a v3 trace" % run["run_id"],
-                         {"run_id": run["run_id"], "kind": "historical"})
     if run["state"] != "closed":
         raise StoreError("run_open",
                          "run %r is %s: an unfinished run is not exported as a v3 trace"

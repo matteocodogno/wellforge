@@ -77,7 +77,7 @@ C.true("precondition: attempts ended in every closed way",
 
 # ══ every event type has a handler, and the scenario writes every type (AC-7.1) ═══════════════
 emitted = set()
-for fname in ("store.py", "recovery.py"):
+for fname in ("store.py", "recovery.py", "importer.py"):
     with open(os.path.join(PKG, fname), encoding="utf-8") as f:
         emitted |= set(re.findall(r"_journal\(\s*c\s*,[^\"]*?\"([a-z_]+\.[a-z_]+)\"", f.read()))
 C.true("the scan finds the producers' event types", len(emitted) >= 20)
@@ -160,8 +160,10 @@ for t in MATERIALIZED:
         if col == PK[t]:
             continue
         one = copy_db("col.db")
-        key = ORIGINAL[t][0][PK[t]]
-        now_ = ORIGINAL[t][0][col]
+        # a native row: the database refuses to touch a historical one (the import suite covers it)
+        row_ = [r_ for r_ in ORIGINAL[t] if r_.get("kind") != "historical"][0]
+        key = row_[PK[t]]
+        now_ = row_[col]
         # a value the column's own CHECK accepts, different from what is stored
         for alt in ("zz-corrupt", "historical", "task", "step", "unknown"):
             if alt == now_:

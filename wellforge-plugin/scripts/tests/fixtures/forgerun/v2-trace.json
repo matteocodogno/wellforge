@@ -1,0 +1,16 @@
+{
+  "schema": "wellforge-run/v2",
+  "run_id": "2026-08-01T09-00-00Z-implement-002-export",
+  "command": "implement",
+  "feature": "002-export",
+  "rigor": "mvp",
+  "plugin_version": "2.40.0",
+  "started": "2026-08-01T09:00:00Z",
+  "finished": "2026-08-01T09:20:00Z",
+  "agents": [
+    { "agent": "backend-dev", "tasks": ["T1"], "outcome": "completed", "commits": ["1234abc"] },
+    { "agent": "quality-engineer", "outcome": "PASS" }
+  ],
+  "verdicts": { "qe": "PASS" },
+  "result": "completed"
+}

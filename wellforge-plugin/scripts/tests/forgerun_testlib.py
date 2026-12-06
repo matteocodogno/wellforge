@@ -327,6 +327,11 @@ def build_scenario(store, clock):
     lease(task_in(run_d))  # claimed, no execution yet
     task_in(run_d)  # pending
     out["run_d"] = run_d
+
+    # 9 a historical import (WF-007 T7): a recorded trace, read-only, no tasks or events of its own
+    imported = store.import_trace(os.path.join(HERE, "fixtures", "forgerun", "v2-trace.json"),
+                                  request_id=rid())
+    out["historical"] = imported["run_id"]
     return out
 
 

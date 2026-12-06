@@ -1086,13 +1086,16 @@ class Store:
         from . import export, replay
         _text("run_id", run_id)
         with self._read() as c:
-            run = _one(c, "SELECT run_id, kind, plan_sha256 FROM runs WHERE run_id = ?", (run_id,))
+            run = _one(c, "SELECT run_id, kind, plan_sha256, provenance FROM runs WHERE run_id = ?",
+                       (run_id,))
             if run is None:
                 raise StoreError("not_found", "no run %r" % run_id, {"run_id": run_id})
             rec = replay.load(c, run_id, with_plans=False)
             version = migrations.user_version(c)
         header = {"format": export.JSONL_FORMAT, "schema_version": version, "run_id": run_id,
                   "plan_sha256": run["plan_sha256"], "kind": run["kind"]}
+        if run["kind"] == "historical":  # provenance travels with the record (AC-8.3, AC-8.6)
+            header["provenance"] = json.loads(run["provenance"])
         data = export.jsonl_bytes(header, rec["journal"], rec["runtime_events"])
         out = export.publish(path, data, self._store_files())
         return export.published(run_id, out, data, events=len(rec["journal"]),
@@ -1101,7 +1104,9 @@ class Store:
 
     def export_trace(self, run_id, path):
         """Publish a closed native run as a `wellforge-run/v3` trace built from the run row and
-        its recorded facts; whatever was not recorded is absent. An open run is `run_open`.
+        its recorded facts; whatever was not recorded is absent. An open run is `run_open`. A
+        historical run is published as its stored original bytes, unchanged, once their hash
+        matches the recorded one (`store_corrupted` otherwise).
         Returns the path, size, hash and the facts the v3 mapping could not use (`skipped`)."""
         from . import export, replay
         _text("run_id", run_id)
@@ -1109,13 +1114,30 @@ class Store:
             run = _one(c, "SELECT * FROM runs WHERE run_id = ?", (run_id,))
             if run is None:
                 raise StoreError("not_found", "no run %r" % run_id, {"run_id": run_id})
-            export.refuse_open(run)
+            if run["kind"] != "historical":
+                export.refuse_open(run)
             rec = replay.load(c, run_id, with_plans=False)
+        if run["kind"] == "historical":  # the record itself, after its hash is checked (AC-8.6)
+            from . import importer
+            raw, prov = importer.original(run, rec["journal"])
+            out = export.publish(path, raw, self._store_files() + importer.source_files(self, prov))
+            return export.published(run_id, out, raw, original=True, provenance=prov, skipped=[])
         facts = [ev for ev in rec["journal"] if ev["type"] == "fact.recorded"]
         trace, skipped = export.trace_object(run, facts)
         data = export.trace_bytes(trace)
         out = export.publish(path, data, self._store_files())
         return export.published(run_id, out, data, skipped=skipped)
+
+    def import_trace(self, path, *, request_id):
+        """Import a run trace (v1, v2 or v3) as a historical, read-only run: its original
+        bytes, hash, schema, source and import time, plus its own facts flagged historical;
+        no task, attempt, execution or event the trace does not contain (see importer.py).
+        The same bytes again return the existing run, nothing written (`imported: False`); the
+        same run id with other bytes is `conflict`; a trace that is too large, nested too deeply,
+        not UTF-8 JSON, of an unknown schema or of a shape run-report.py rejects is `trace_invalid`.
+        The source file is only read."""
+        from . import importer
+        return importer.import_trace(self, path, request_id=request_id)
 
     def get_run(self, run_id):
         """A run's row with its tasks (insertion order). `not_found` if there is none."""

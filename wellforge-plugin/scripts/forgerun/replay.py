@@ -174,6 +174,21 @@ def _run_resolved(x, ev, d):
                  (d["to"], d["run_id"], d["from"]), "run " + d["run_id"])
 
 
+def _history_imported(x, ev, d):
+    """An imported trace: the one event that makes a historical run. It carries the original
+    text, so replay can check it against the hash the run row names; it makes no task, attempt
+    or execution, because the trace holds none."""
+    prov = d["provenance"]
+    if canonical.digest(d["content"].encode("utf-8")) != prov["sha256"]:
+        x.problem("history_content_mismatch", ev, "the stored original of %s does not match its "
+                  "recorded sha256" % d["run_id"])
+    x.put("INSERT INTO runs (run_id, kind, feature, command, plan_sha256, state, result, "
+          "repository_id, worktree, created_at, closed_at, provenance) "
+          "VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL, ?, NULL, ?)",
+          (d["run_id"], d["kind"], d["feature"], d["command"], d["state"], d["result"],
+           d["repository_id"], d["created_at"], canonical.dumps(prov)))
+
+
 def _task_added(x, ev, d):
     x.put("INSERT INTO tasks (task_id, run_id, ref, ref_kind, state) VALUES (?, ?, ?, ?, ?)",
           (d["task_id"], d["run_id"], d["ref"], d["ref_kind"], d["state"]))
@@ -299,6 +314,7 @@ def _nothing(x, ev, d):
 HANDLERS = {
     "plan.stored": _plan_stored,
     "run.created": _run_created,
+    "history.imported": _history_imported,
     "run.closed": _run_closed,
     "recovery.run_state": _run_state,
     "run.resolved": _run_resolved,
