@@ -169,3 +169,14 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: `doctor` asserted after `run create` (on a fresh repo it reports `store_absent`, exit 1 by design) — where: `forgerun-install.test.py`
 - default: own runner in check-all (pyyaml + SQLite ≥ 3.51.3, uv-managed fallback); CI step `uv run --managed-python --python 3.13 --with pyyaml` — where: `scripts/check-all.sh`, `ci.yml`
 - note: copilot and opencode generators (uncommitted outputs) also ship `forge-run.py` + `forgerun/` now via `deterministic.ship`
+
+## T11 · backend-dev · 2026-12-06
+- scope: edited `scripts/tests/workflow-prose.test.py` (outside T11's touch list): its WF-006 pin required the "workflow as code" migration entry to be the TOP one, so the new 2.80.0 entry broke it; the pin now requires the entry to be listed and the entries newest first — where: `pin_migration`
+- default: the ADR test loads `errors.py` by path and reads `forge-run.py --help`, needing no SQLite; the generic check-all runner runs it (exception to the `forgerun-*` skip); CI plain `python3` step — where: `forgerun-adr.test.py`, `check-all.sh`, `ci.yml`
+- default: all 17 error codes documented in one table in the storage ADR, pinned equal to `errors.py`; meanings are the agent's reading of the code and decisions.md — where: storage ADR
+- reinterpretation: the storage ADR's "unapproved amendment" wording for the fallback `.gitignore` changed to "approved" (stale against the approved spec) — where: storage ADR
+- default: Groma — container `run-state-store`, the 15 scanned components merged into 8 by responsibility (`store`, `storage-engine`, `shared-primitives`, `recovery`, `replay`, `history-exports`, `hooks`, `forge-run`), 10 relations, no flow (flows belong to the future scheduler) — where: `groma/systems/wellforge/containers/run-state-store/`
+- assumption: the Groma relation history-exports → run-report models a data flow (file format), not an import — where: Groma `history-exports`
+- scope: the site gets one sentence in an existing paragraph (WF-006 has no site section to mirror) — where: `site/index.html`
+- default: docs state nothing existing changes and no command writes to the store yet; PLUGIN-MIGRATIONS 2.80.0 entry written; plugin.json, marketplace and the AGENTS.md versions line untouched (bump only by an approved release) — where: `PLUGIN-MIGRATIONS.md`
+- note: idempotency ADR settles `needs_human` reason `effect_outcome_unknown` vs `recovery_required` reason `effect_unresolved`; the claim that Copilot/OpenCode layers ship forgerun rests on T10 (not re-run in T11)
