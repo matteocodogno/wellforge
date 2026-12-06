@@ -134,3 +134,15 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - assumption: the WF-006 fixture needed no scrubbing (no paths, emails or personal data found) — byte-identical copy — where: `fixtures/forgerun/wf006-trace.json`
 - note: run-report accepts the WF-006 trace as is; Docker run (64 MiB stack, managed 3.13) 184/0 before 7 depth-boundary checks were added (not re-run in Docker; that image still raised RecursionError at 100k); mutation script 14/15 → depth mutant killed after the boundary checks, script not re-run — QE to re-verify both
 - note (TDD): 8 behaviours test-first; 1 test-after (the `lifecycle.events` mapping), proven by a mutant
+
+## T8 · backend-dev · 2026-12-06
+- note (TDD): test-after — CLI written before the suite; red proven afterwards by mutation spot-checks (one gap, `--duration`, found and closed)
+- default: `--request-id` optional on mutating verbs, a fresh `uuid4().hex` when absent; `--help` says a retry without an explicit id is not deduplicated — where: `forge-run.py`
+- reinterpretation: a failed `doctor` exits 1 (3 when a failed check carries a store-unavailable code); `replay --verify` with differences exits 1 with the report — the plan's codes have no "check failed" class — where: `forge-run.py`
+- default: `replay` requires `--verify`, optional `--run-id` — where: `forge-run.py`
+- scope: CLI `recover` exposes only `--dry-run` (no probe, verifier, timeout or plan-switch options); both `task resolve <id>` and top-level `resolve` exist — where: `forge-run.py`
+- default: enums (`fact record --kind` etc.) validated by the library, not argparse choices — why: no vocabulary of the CLI's own — where: `forge-run.py`
+- default: error JSON on stdout `{"error": {code, message, detail}}` (= `StoreError.to_dict()`) — where: `forge-run.py`
+- default: `task claim --duration` omitted when not given (library default); `task renew --duration` passed as `None` (reuse the claim's) — where: `forge-run.py`
+- assumption: the unsupported-SQLite test uses a shim `sqlite3` package on `PYTHONPATH` set only by the test; production code reads no environment variable — where: `forgerun-cli.test.py`
+- note: exit 3 also covers `sqlite_unsupported` and `store_tracked` (the package's `STORE_UNAVAILABLE` set; plan list was shorter); `store_tracked` and `settings_unverified` are not reachable from outside and share the tested tuple lookup
