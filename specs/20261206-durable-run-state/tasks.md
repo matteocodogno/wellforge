@@ -1,7 +1,7 @@
 ---
 spec: 20261206
 generated: 2026-12-06
-synced: 2026-12-06
+synced: 2026-12-06  # re-synced after the T3 plan amendment (holder on every holder mutation); no task changed
 ---
 
 # Tasks: Durable run state and recovery (WF-007)

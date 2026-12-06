@@ -36,3 +36,18 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: hook points `mid_txn_after_state`, `mid_txn_after_event` — where: `store.py`
 - scope (unresolved, by design): repeat `request_id` not yet deduplicated — the requests table is T4; a test asserts it stays empty — where: `store.py`
 - note: `fact.recorded` facts have no table (journal only), capped at 64 KiB; `close_run`/`add_task` tested with tasks forced terminal by raw SQL until T3
+
+## T3 · backend-dev · 2026-12-06
+- reinterpretation: `holder` added as a required keyword on `bind_execution` and `complete` (plan listed only `token`) — why: AC-4.2 says every holder mutation checks holder, token and expiry — where: `store.py`; handled as drift: plan.md amended (holder on every holder mutation, T4 effect methods included), tasks.md re-synced
+- reinterpretation: AC-4.2's "lease_expired, with no change" read as "the lease is not extended and the mutation not applied"; the `recovery_required(lease_expired)` move IS committed, as AC-4.3/AC-10.11 require — why: the detection must be recorded or the next reader still sees a live lease — where: `store.py` (`_CommitThenRaise`)
+- default: expired means `now >= lease_expires_at` (the instant itself is expired); fixed-width timestamp strings compared; a test pins the microsecond boundary — where: `store.py`
+- default: a repeat renew/bind/complete by the matching holder+token on a task already `recovery_required(lease_expired)` raises `lease_expired` again with no write; once the task is `ready`, `needs_human` or terminal the old holder gets `stale_lease` — where: `store.py` (`_holder_check`)
+- default: the lease columns are kept when expiry is detected (recovery compares them for races); `complete` clears them and keeps `fence_counter`; the journal keeps the worktree — where: `store.py`
+- default: `claim` requires the run to be `open` (else `invalid_transition`) — why: a run in recovery should not hand out work — where: `store.py`
+- default: `claim` on a still-`claimed`/`running` task is `invalid_transition` with `detail.lease_expired`; a non-holder never records the expiry (no authority to write) — where: `store.py`
+- default: `renew` with `duration_s=None` reuses the claim's duration, read from that attempt's `task.claimed` event (no schema change) — where: `store.py`
+- default: `duration_s` integer 1–86400 (`lifecycle.MAX_LEASE_S`) else `ValueError`; tokens int not bool; `session_id` optional on bind; `complete` detail canonical JSON ≤ 64 KiB else `payload_too_large` — where: `store.py`, `lifecycle.py`
+- default: `bind_execution` only from `claimed`; second bind `invalid_transition`; reused `execution_id` `conflict`; `complete` from `claimed` (no execution) `invalid_transition` — where: `store.py`
+- default: events `task.claimed`, `task.renewed`, `task.lease_expired`, `execution.bound`, `task.completed`, each with from/to, ids and timestamps for T6 replay — where: `store.py`
+- scope: expiry does not move the run to `recovery_required` — that is recovery's (T5) — where: `store.py`
+- note: an expired lease is only detected by the holder's own call or by recovery; `bind_execution` only from `claimed`, so a T5 "rebind" race needs no new operation (rebind is impossible)

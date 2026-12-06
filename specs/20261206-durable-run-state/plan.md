@@ -280,15 +280,15 @@ store.claim(*, request_id, task_id, holder, duration_s=900) -> {"attempt_id","se
 store.renew(*, request_id, task_id, holder, token, duration_s=None) -> {"expires_at"}
        # holder+token+not expired, same txn; expired → lease_expired (and task → recovery_required);
        # wrong holder or wrong/stale token → stale_lease (one code: the caller does not own the lease)
-store.bind_execution(*, request_id, task_id, token, execution_id, session_id) -> {"state":"running"}
+store.bind_execution(*, request_id, task_id, holder, token, execution_id, session_id) -> {"state":"running"}
 store.ingest_event(*, event: dict)                          -> {"recorded": bool}
        # WF-005 Event.to_json(); key (execution_id, seq); identical repeat → recorded False;
        # different payload → conflict; seq <= last_seq with new payload → conflict;
        # session_ended sets harness_state once; anything after the first terminal → recorded as
        # protocol evidence, never a second terminal. Size cap → payload_too_large.
-store.record_effect_intent(*, request_id, task_id, token, effect_id, kind, intent, verification)
-store.confirm_effect(*, request_id, task_id, token, effect_id, outcome: "done"|"not_done", evidence)
-store.complete(*, request_id, task_id, token, outcome: "succeeded"|"failed"|"cancelled", detail=None)
+store.record_effect_intent(*, request_id, task_id, holder, token, effect_id, kind, intent, verification)
+store.confirm_effect(*, request_id, task_id, holder, token, effect_id, outcome: "done"|"not_done", evidence)
+store.complete(*, request_id, task_id, holder, token, outcome: "succeeded"|"failed"|"cancelled", detail=None)
        # refused while the attempt has an unresolved effect intent
 store.record_fact(*, request_id, run_id, kind, data)       # verdict | fix_round | extension |
        # eval_attempt | agent | revision | lifecycle | drift_event | env_fault — trace facts for v3
@@ -465,6 +465,13 @@ decoder path in Linux with a large stack, as recorded in decisions); `realpath` 
 location and refusal when the resolved path is not inside the resolved common dir; `0700/0600`
 modes; no shell (`subprocess.run([...])` with a list, `git` only); the trust boundary stated in
 the ADR (not tamper-proof, no authentication).
+
+## Plan amendment during implementation (2026-12-06, T3 drift, consistent with AC-4.2)
+
+`holder` is a required argument of every holder mutation — `bind_execution`, `complete`,
+`record_effect_intent`, `confirm_effect` — not only of `renew`: AC-4.2 requires holder, token
+and expiry to be checked together, and the signatures above had dropped `holder`. No spec
+change.
 
 ## Spec amendments (approved by the maintainer 2026-12-06, applied to spec.md)
 
