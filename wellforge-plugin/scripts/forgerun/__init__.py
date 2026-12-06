@@ -7,10 +7,10 @@ from . import lifecycle, migrations
 from .clock import Clock, FakeClock, SystemClock
 from .errors import CODES, StoreError
 from .store import Store, doctor
-from . import recovery  # noqa: E402 - after store: recovery reads its plan validator
+from . import canonical, export, recovery, replay  # noqa: E402 - after store: recovery reads its plan validator
 
 API_VERSION = "0.1"
 SCHEMA_VERSION = migrations.SCHEMA_VERSION
 
 __all__ = ["Store", "StoreError", "CODES", "Clock", "SystemClock", "FakeClock", "doctor",
-           "API_VERSION", "SCHEMA_VERSION", "lifecycle", "recovery"]
+           "API_VERSION", "SCHEMA_VERSION", "lifecycle", "recovery", "replay", "export", "canonical"]

@@ -1410,6 +1410,8 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-leases.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-idempotency.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-recovery.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-replay.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-export.test.py
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check

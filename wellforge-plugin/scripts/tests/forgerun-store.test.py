@@ -39,12 +39,16 @@ def count(table):
 
 
 def snapshot():
-    return {t: count(t) for t in ("plans", "runs", "tasks", "attempts", "journal")}
+    out = {t: count(t) for t in ("plans", "runs", "tasks", "attempts")}
+    # domain events only: `request.recorded` (a request's own record, for replay) is asserted in
+    # forgerun-replay.test.py
+    out["journal"] = conn.execute("SELECT COUNT(*) FROM journal WHERE type != 'request.recorded'").fetchone()[0]
+    return out
 
 
 def journal(run_id=None):
-    q = "SELECT id, at, type, run_id, task_id, request_id, data FROM journal"
-    rows = conn.execute(q + (" WHERE run_id = ?" if run_id else "") + " ORDER BY id",
+    q = "SELECT id, at, type, run_id, task_id, request_id, data FROM journal WHERE type != 'request.recorded'"
+    rows = conn.execute(q + (" AND run_id = ?" if run_id else "") + " ORDER BY id",
                         (run_id,) if run_id else ()).fetchall()
     return rows
 
@@ -355,7 +359,8 @@ s2.record_fact(request_id="rq-fact", run_id=x["run_id"], kind="verdict", data={"
 clock2.advance(1)
 c2.execute("UPDATE tasks SET state='cancelled' WHERE task_id=?", (tk["task_id"],))
 s2.close_run(request_id="rq-close", run_id=x["run_id"], result="partial")
-rows = c2.execute("SELECT at, type, run_id, task_id, request_id, data FROM journal ORDER BY id").fetchall()
+rows = c2.execute("SELECT at, type, run_id, task_id, request_id, data FROM journal "
+                  "WHERE type != 'request.recorded' ORDER BY id").fetchall()
 C.check("journal: type, time, request id in order",
         [(a, t, q) for a, t, _, _, q, _ in rows],
         [("2030-01-02T03:04:05.000000Z", "plan.stored", "rq-create"),

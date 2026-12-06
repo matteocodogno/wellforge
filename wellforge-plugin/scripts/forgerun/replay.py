@@ -1,0 +1,422 @@
+"""Replay: the journal is the history, the materialized tables are its projection (AC-7.1).
+
+`rebuild()` re-applies a run's journal (with the stored plans and the runtime events) to an empty
+in-memory database that has the same schema, event by event in journal order, and returns the
+rows it ends with. `verify()` compares those rows with the store's own, table by table and row by
+row (runs, tasks, attempts, executions, effects, requests) and names every difference column by
+column. Nothing here writes to the store: there is no "repair", only a report and a rebuilt copy.
+
+Every journal event type the package writes has a handler in `HANDLERS`; a type with no handler
+is a reported problem (`unreplayable_event`), never skipped. A handler changes exactly the rows
+its event names and refuses to run when the row is not in the state the event says it left
+(`UPDATE ... WHERE state = <from>` must touch exactly one row): a journal that disagrees with
+itself surfaces as `event_not_applicable`, not as a quiet difference. The handlers read the
+event and nothing else - no clock, no random id, no row the store wrote - so the same journal
+always rebuilds the same rows.
+
+`plans` and `runtime_events` are sources, like the journal: they are append-only and not
+rebuilt. Replay checks them against the events that explain them (a plan against its
+`plan.stored` event; a runtime event against its `execution.event` and its fingerprint).
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import sqlite3
+
+from . import canonical, lifecycle, migrations
+
+MATERIALIZED = ("runs", "tasks", "attempts", "executions", "effects", "requests")
+PK = {"runs": "run_id", "tasks": "task_id", "attempts": "attempt_id", "executions": "execution_id",
+      "effects": "effect_id", "requests": "request_id"}
+
+
+class _NotApplicable(Exception):
+    """The event does not fit the state the earlier events produced."""
+
+
+# ── the empty database: the store's own schema, in memory ───────────────────────────────────
+def _empty():
+    m = sqlite3.connect(":memory:", isolation_level=None)
+    for _version, steps in migrations.MIGRATIONS:
+        for step in steps:
+            if isinstance(step, str):  # a callable step writes `meta`, which is not state
+                m.execute(step)
+    return m
+
+
+@contextlib.contextmanager
+def _snapshot(conn):
+    """Everything inside reads one consistent snapshot: the caller's transaction when it has
+    one, else a read transaction of our own."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN")
+    try:
+        yield
+    finally:
+        if conn.in_transaction:
+            conn.execute("COMMIT")
+
+
+def _dicts(cur):
+    names = [d[0] for d in cur.description]
+    return [dict(zip(names, r)) for r in cur.fetchall()]
+
+
+# ── what a replay starts from ───────────────────────────────────────────────────────────────
+def load(conn, run_id=None, upto=None, with_plans=True):
+    """The journal (all of it, or one run's, up to journal id `upto`), the runtime events those
+    journal rows explain, and the stored plans' metadata - read inside one snapshot.
+
+    Records shape (the one `apply` takes): {"journal": [{"id","at","type","run_id","task_id",
+    "attempt_id","request_id","data"}], "runtime_events": [{"execution_id","seq","fingerprint",
+    "journal_id","payload"}], "plans": {sha: {plan_schema, tier, provenance, stored_at}} | None}.
+    `data` and `payload` are parsed JSON (None when the stored text is not JSON)."""
+    where, args = [], []
+    if run_id is not None:
+        where.append("run_id = ?")
+        args.append(run_id)
+    if upto is not None:
+        where.append("id <= ?")
+        args.append(upto)
+    cond = (" WHERE " + " AND ".join(where)) if where else ""
+    with _snapshot(conn):
+        journal = _dicts(conn.execute(
+            "SELECT id, at, type, run_id, task_id, attempt_id, request_id, data FROM journal"
+            + cond + " ORDER BY id", args))
+        runtime = _dicts(conn.execute(
+            "SELECT execution_id, seq, fingerprint, journal_id, payload FROM runtime_events "
+            "WHERE journal_id IN (SELECT id FROM journal" + cond + ") ORDER BY execution_id, seq", args))
+        plans = {r["plan_sha256"]: r for r in _dicts(conn.execute(
+            "SELECT plan_sha256, plan_schema, tier, provenance, stored_at FROM plans"))} \
+            if with_plans else None
+    for ev in journal:
+        ev["data"] = _json(ev["data"])
+    for r in runtime:
+        r["payload"] = _json(r["payload"])
+    return {"journal": journal, "runtime_events": runtime, "plans": plans}
+
+
+def _json(text):
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return None
+
+
+# ── the handlers: one per journal event type, in the order the store writes them ────────────
+class _Run:
+    """One replay in progress: the in-memory database, the sources and the problems found."""
+
+    def __init__(self, records):
+        self.m = _empty()
+        self.rec = records
+        self.problems = []
+        self.runtime = {(r["execution_id"], r["seq"]): r for r in records["runtime_events"]}
+        self.explained = set()
+
+    def problem(self, kind, ev, reason, **more):
+        self.problems.append(dict({"kind": kind, "journal_id": ev["id"] if ev else None,
+                                   "type": ev["type"] if ev else None, "reason": reason}, **more))
+
+    def put(self, sql, args):
+        self.m.execute(sql, args)
+
+    def change(self, sql, args, what):
+        """An UPDATE that must touch exactly the one row the event names."""
+        if self.m.execute(sql, args).rowcount != 1:
+            raise _NotApplicable("%s: no such row in the state the event expects" % what)
+
+
+def _plan_stored(x, ev, d):
+    plans = x.rec["plans"]
+    if plans is None:
+        return
+    row = plans.get(d["plan_sha256"])
+    want = (d["plan_schema"], d["tier"], canonical.dumps(d["provenance"]), ev["at"])
+    if row is None:
+        x.problem("plan_missing", ev, "plan %s is not stored" % d["plan_sha256"][:12])
+    elif (row["plan_schema"], row["tier"], row["provenance"], row["stored_at"]) != want:
+        x.problem("plan_mismatch", ev, "the stored plan %s differs from its plan.stored event"
+                  % d["plan_sha256"][:12])
+
+
+def _run_created(x, ev, d):
+    plans = x.rec["plans"]
+    if plans is not None and d["plan_sha256"] not in plans:
+        x.problem("plan_missing", ev, "run %s is bound to plan %s, which is not stored"
+                  % (d["run_id"], d["plan_sha256"][:12]))
+    x.put("INSERT INTO runs (run_id, kind, feature, command, plan_sha256, state, repository_id, "
+          "worktree, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          (d["run_id"], d["kind"], d["feature"], d["command"], d["plan_sha256"], d["state"],
+           d["repository_id"], d["worktree"], d["created_at"]))
+
+
+def _run_closed(x, ev, d):
+    x.change("UPDATE runs SET state = ?, result = ?, closed_at = ? WHERE run_id = ? AND state = ?",
+             (d["to"], d["result"], d["closed_at"], d["run_id"], d["from"]), "run " + d["run_id"])
+
+
+def _run_state(x, ev, d):
+    x.change("UPDATE runs SET state = ?, state_reason = ? WHERE run_id = ? AND state = ?",
+             (d["to"], d["reason"], d["run_id"], d["from"]), "run " + d["run_id"])
+
+
+def _run_resolved(x, ev, d):
+    if d["to"] == "closed":
+        x.change("UPDATE runs SET state = 'closed', state_reason = NULL, result = ?, closed_at = ? "
+                 "WHERE run_id = ? AND state = ?",
+                 (d["result"], d["resolved_at"], d["run_id"], d["from"]), "run " + d["run_id"])
+    else:
+        x.change("UPDATE runs SET state = ?, state_reason = NULL WHERE run_id = ? AND state = ?",
+                 (d["to"], d["run_id"], d["from"]), "run " + d["run_id"])
+
+
+def _task_added(x, ev, d):
+    x.put("INSERT INTO tasks (task_id, run_id, ref, ref_kind, state) VALUES (?, ?, ?, ?, ?)",
+          (d["task_id"], d["run_id"], d["ref"], d["ref_kind"], d["state"]))
+
+
+def _task_claimed(x, ev, d):
+    x.put("INSERT INTO attempts (attempt_id, task_id, seq, fence_token, state, created_at) "
+          "VALUES (?, ?, ?, ?, ?, ?)",
+          (d["attempt_id"], d["task_id"], d["seq"], d["token"], lifecycle.INITIAL["attempt"],
+           d["acquired_at"]))
+    x.change("UPDATE tasks SET state = ?, state_reason = NULL, fence_counter = ?, lease_holder = ?, "
+             "lease_token = ?, lease_worktree = ?, lease_acquired_at = ?, lease_expires_at = ? "
+             "WHERE task_id = ? AND state = ? AND fence_counter = ?",
+             (d["to"], d["token"], d["holder"], d["token"], d["worktree"], d["acquired_at"],
+              d["expires_at"], d["task_id"], d["from"], d["token"] - 1), "task " + d["task_id"])
+
+
+def _task_renewed(x, ev, d):
+    x.change("UPDATE tasks SET lease_expires_at = ? WHERE task_id = ? AND lease_holder = ? "
+             "AND lease_token = ?", (d["expires_at"], d["task_id"], d["holder"], d["token"]),
+             "the lease on task " + d["task_id"])
+
+
+def _task_lease_expired(x, ev, d):
+    x.change("UPDATE tasks SET state = ?, state_reason = ? WHERE task_id = ? AND state = ?",
+             (d["to"], d["reason"], d["task_id"], d["from"]), "task " + d["task_id"])
+
+
+def _execution_bound(x, ev, d):
+    x.put("INSERT INTO executions (execution_id, attempt_id, session_id, last_seq, bound_at) "
+          "VALUES (?, ?, ?, -1, ?)",
+          (d["execution_id"], d["attempt_id"], d["session_id"], d["bound_at"]))
+    x.change("UPDATE attempts SET state = ? WHERE attempt_id = ? AND state = ?",
+             (d["to"], d["attempt_id"], d["from"]), "attempt " + d["attempt_id"])
+    x.change("UPDATE tasks SET state = ? WHERE task_id = ? AND state = ?",
+             (d["to"], d["task_id"], d["from"]), "task " + d["task_id"])
+
+
+_RELEASE = ("state_reason = NULL, lease_holder = NULL, lease_token = NULL, lease_worktree = NULL, "
+            "lease_acquired_at = NULL, lease_expires_at = NULL")
+
+
+def _task_completed(x, ev, d):
+    x.change("UPDATE attempts SET state = ?, ended_at = ? WHERE attempt_id = ? AND state = ?",
+             (d["outcome"], d["ended_at"], d["attempt_id"], d["from"]), "attempt " + d["attempt_id"])
+    x.change("UPDATE tasks SET state = ?, " + _RELEASE + " WHERE task_id = ? AND state = ?",
+             (d["outcome"], d["task_id"], d["from"]), "task " + d["task_id"])
+
+
+def _effect_intended(x, ev, d):
+    x.put("INSERT INTO effects (effect_id, attempt_id, kind, intent, verification, fingerprint, "
+          "state, intended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          (d["effect_id"], d["attempt_id"], d["kind"], canonical.dumps(d["intent"]),
+           canonical.dumps(d["verification"]), d["fingerprint"], d["state"], d["intended_at"]))
+
+
+def _effect_resolved(x, ev, d):
+    x.change("UPDATE effects SET state = ?, evidence = ?, resolved_at = ? "
+             "WHERE effect_id = ? AND state = ?",
+             (d["to"], canonical.dumps(d["evidence"]), d["resolved_at"], d["effect_id"], d["from"]),
+             "effect " + d["effect_id"])
+
+
+def _attempt_resolved(x, ev, d):
+    x.change("UPDATE attempts SET state = ?, state_reason = ?, ended_at = ? "
+             "WHERE attempt_id = ? AND state = ?",
+             (d["to"], d["reason"], d["resolved_at"], d["attempt_id"], d["from"]),
+             "attempt " + d["attempt_id"])
+
+
+def _task_state(x, ev, d):
+    if d["to"] == "ready":
+        x.change("UPDATE tasks SET state = 'ready', " + _RELEASE + " WHERE task_id = ? AND state = ?",
+                 (d["task_id"], d["from"]), "task " + d["task_id"])
+    else:
+        x.change("UPDATE tasks SET state = ?, state_reason = ? WHERE task_id = ? AND state = ?",
+                 (d["to"], d["reason"], d["task_id"], d["from"]), "task " + d["task_id"])
+
+
+def _task_resolved(x, ev, d):
+    x.change("UPDATE tasks SET state = ?, " + _RELEASE + " WHERE task_id = ? AND state = ?",
+             (d["to"], d["task_id"], d["from"]), "task " + d["task_id"])
+
+
+def _execution_event(x, ev, d):
+    key = (d["execution_id"], d["seq"])
+    row = x.runtime.get(key)
+    if row is None:
+        raise _NotApplicable("runtime event %s/%d is not stored" % key)
+    x.explained.add(key)
+    body = None if row["payload"] is None else canonical.dumps(row["payload"])
+    if body is None or canonical.digest(body) != row["fingerprint"] or row["fingerprint"] != d["fingerprint"] \
+            or row["journal_id"] != ev["id"]:
+        x.problem("runtime_event_mismatch", ev, "runtime event %s/%d does not match its journal event "
+                  "(payload, fingerprint or journal id)" % key)
+    elif (row["payload"].get("type"), row["payload"].get("source"), row["payload"].get("at")) != \
+            (d["event_type"], d["source"], d["at"]):
+        x.problem("runtime_event_mismatch", ev, "runtime event %s/%d disagrees with its journal "
+                  "event on type, source or time" % key)
+    if d["role"] == "terminal":
+        x.change("UPDATE executions SET last_seq = ?, harness_state = ? "
+                 "WHERE execution_id = ? AND harness_state IS NULL AND last_seq < ?",
+                 (d["seq"], d["harness_state"], d["execution_id"], d["seq"]),
+                 "execution " + d["execution_id"])
+    else:
+        ended = "IS NOT NULL" if d["role"] == "after_terminal" else "IS NULL"
+        x.change("UPDATE executions SET last_seq = ? WHERE execution_id = ? AND last_seq < ? "
+                 "AND harness_state " + ended, (d["seq"], d["execution_id"], d["seq"]),
+                 "execution " + d["execution_id"])
+
+
+def _request_recorded(x, ev, d):
+    x.put("INSERT INTO requests (request_id, operation, fingerprint, result, journal_id) "
+          "VALUES (?, ?, ?, ?, ?)",
+          (d["request_id"], d["operation"], d["fingerprint"], canonical.dumps(d["result"]),
+           d["journal_id"]))
+
+
+def _nothing(x, ev, d):
+    """Facts and nothing else change no row: they are history, read by the trace export."""
+
+
+HANDLERS = {
+    "plan.stored": _plan_stored,
+    "run.created": _run_created,
+    "run.closed": _run_closed,
+    "recovery.run_state": _run_state,
+    "run.resolved": _run_resolved,
+    "task.added": _task_added,
+    "task.claimed": _task_claimed,
+    "task.renewed": _task_renewed,
+    "task.lease_expired": _task_lease_expired,
+    "execution.bound": _execution_bound,
+    "task.completed": _task_completed,
+    "effect.intended": _effect_intended,
+    "effect.confirmed": _effect_resolved,
+    "recovery.effect_resolved": _effect_resolved,
+    "recovery.attempt_resolved": _attempt_resolved,
+    "recovery.task_state": _task_state,
+    "task.resolved": _task_resolved,
+    "execution.event": _execution_event,
+    "request.recorded": _request_recorded,
+    "fact.recorded": _nothing,
+}
+
+
+_ALL = {"runs": "SELECT * FROM runs ORDER BY run_id", "tasks": "SELECT * FROM tasks ORDER BY task_id",
+        "attempts": "SELECT * FROM attempts ORDER BY attempt_id",
+        "executions": "SELECT * FROM executions ORDER BY execution_id",
+        "effects": "SELECT * FROM effects ORDER BY effect_id",
+        "requests": "SELECT * FROM requests ORDER BY request_id"}
+
+
+# ── applying records ────────────────────────────────────────────────────────────────────────
+def apply(records):
+    """Replay `records` (see `load`) into an empty in-memory database.
+    Returns {"tables": {table: [row dicts by key]}, "problems": [...], "events": n}."""
+    x = _Run(records)
+    for ev in records["journal"]:
+        handler = HANDLERS.get(ev["type"])
+        if handler is None:
+            x.problem("unreplayable_event", ev, "no replay handler for event type %r" % ev["type"])
+            continue
+        if not isinstance(ev["data"], dict):
+            x.problem("event_not_applicable", ev, "the event's data is not a JSON object")
+            continue
+        try:
+            handler(x, ev, ev["data"])
+        except _NotApplicable as exc:
+            x.problem("event_not_applicable", ev, str(exc))
+        except sqlite3.Error as exc:
+            x.problem("event_not_applicable", ev, "%s: %s" % (type(exc).__name__, exc))
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            x.problem("event_not_applicable", ev, "malformed event: %s: %s" % (type(exc).__name__, exc))
+    for key in sorted(set(x.runtime) - x.explained):
+        row = x.runtime[key]
+        x.problem("runtime_event_unexplained", None, "runtime event %s/%d has no execution.event "
+                  "in the journal" % key, journal_id=row["journal_id"])
+    tables = {}
+    for t in MATERIALIZED:
+        tables[t] = _dicts(x.m.execute(_ALL[t]))
+    x.m.close()
+    return {"tables": tables, "problems": x.problems, "events": len(records["journal"])}
+
+
+def rebuild(conn, run_id=None, upto=None):
+    """The materialized tables as the journal says they are (one run's, or all), rebuilt from
+    nothing. `upto` stops at that journal id: the state as of an earlier event."""
+    return apply(load(conn, run_id, upto))
+
+
+# ── comparing with the store ────────────────────────────────────────────────────────────────
+_SCOPE = {
+    "runs": "SELECT * FROM runs WHERE run_id = ? ORDER BY run_id",
+    "tasks": "SELECT * FROM tasks WHERE run_id = ? ORDER BY task_id",
+    "attempts": "SELECT * FROM attempts WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?) "
+                "ORDER BY attempt_id",
+    "executions": "SELECT * FROM executions WHERE attempt_id IN (SELECT attempt_id FROM attempts "
+                  "WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?)) ORDER BY execution_id",
+    "effects": "SELECT * FROM effects WHERE attempt_id IN (SELECT attempt_id FROM attempts "
+               "WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?)) ORDER BY effect_id",
+    "requests": "SELECT * FROM requests WHERE journal_id IN (SELECT id FROM journal WHERE run_id = ?) "
+                "ORDER BY request_id",
+}
+def stored(conn, run_id=None):
+    """The store's own materialized rows, one run's or all of them."""
+    out = {}
+    for t in MATERIALIZED:
+        if run_id is None:
+            out[t] = _dicts(conn.execute(_ALL[t]))
+        else:
+            out[t] = _dicts(conn.execute(_SCOPE[t], (run_id,)))
+    return out
+
+
+def differences(have, want):
+    """Row-by-row differences between two table sets (`have` = the store, `want` = the replay).
+    kinds: `missing` (replay has the row, the store does not), `unexpected` (the store has a
+    row the history never made), `differs` (same key, other values: `columns` names each)."""
+    out = []
+    for t in MATERIALIZED:
+        a = {r[PK[t]]: r for r in have[t]}
+        b = {r[PK[t]]: r for r in want[t]}
+        for key in sorted(set(a) | set(b), key=str):
+            if key not in a:
+                out.append({"table": t, "key": key, "kind": "missing", "replayed": b[key]})
+            elif key not in b:
+                out.append({"table": t, "key": key, "kind": "unexpected", "stored": a[key]})
+            elif a[key] != b[key]:
+                cols = {c: {"stored": a[key].get(c), "replayed": b[key].get(c)}
+                        for c in sorted(set(a[key]) | set(b[key])) if a[key].get(c) != b[key].get(c)}
+                out.append({"table": t, "key": key, "kind": "differs", "columns": cols})
+    return out
+
+
+def verify(conn, run_id=None):
+    """Replay from the journal and compare with the store, in one snapshot.
+    {"identical": bool, "differences": [...], "problems": [...], "events": n}. Identical means
+    no difference AND no problem: a journal that cannot be replayed is not "the same"."""
+    with _snapshot(conn):
+        records = load(conn, run_id)
+        have = stored(conn, run_id)
+    res = apply(records)
+    diffs = differences(have, res["tables"])
+    return {"identical": not diffs and not res["problems"], "differences": diffs,
+            "problems": res["problems"], "events": res["events"]}

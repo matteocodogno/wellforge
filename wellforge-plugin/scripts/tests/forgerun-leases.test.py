@@ -65,12 +65,16 @@ def attempts(tid):
 
 
 def count(table):
-    return conn.execute("SELECT COUNT(*) FROM %s" % table).fetchone()[0]
+    # "journal" counts the domain events (see journal() below)
+    where = " WHERE type != 'request.recorded'" if table == "journal" else ""
+    return conn.execute("SELECT COUNT(*) FROM %s%s" % (table, where)).fetchone()[0]
 
 
 def journal(tid=None):
-    q = "SELECT id, at, type, request_id, task_id, attempt_id, data FROM journal"
-    rows = conn.execute(q + (" WHERE task_id = ?" if tid else "") + " ORDER BY id",
+    # the domain events; `request.recorded` (the request's own record, for replay) is asserted
+    # in forgerun-replay.test.py
+    q = "SELECT id, at, type, request_id, task_id, attempt_id, data FROM journal WHERE type != 'request.recorded'"
+    rows = conn.execute(q + (" AND task_id = ?" if tid else "") + " ORDER BY id",
                         (tid,) if tid else ()).fetchall()
     return [(r[2], r[3], json.loads(r[6])) for r in rows]
 

@@ -384,13 +384,22 @@ class Store:
                               "recorded_operation": row[0]})
         return fp, json.loads(row[2])
 
-    @staticmethod
-    def _remember(c, request_id, operation, fp, result):
+    def _remember(self, c, request_id, operation, fp, result):
         """Last statement of a successful mutation, in its transaction: keep the id, the
-        fingerprint and the result, pointing at the journal event the call wrote."""
+        fingerprint and the result, pointing at the journal event the call wrote - and journal
+        the record itself (`request.recorded`), because the fingerprint and the result exist
+        nowhere else and replay (AC-7.1) must be able to rebuild `requests` from the journal.
+        The record event carries the run, task and attempt of the call's own event, so a run's
+        export holds it."""
         jid = c.execute("SELECT MAX(id) FROM journal WHERE request_id = ?", (request_id,)).fetchone()[0]
         c.execute("INSERT INTO requests (request_id, operation, fingerprint, result, journal_id) "
                   "VALUES (?, ?, ?, ?, ?)", (request_id, operation, fp, canonical.dumps(result), jid))
+        at, run_id, task_id, attempt_id = c.execute(
+            "SELECT at, run_id, task_id, attempt_id FROM journal WHERE id = ?", (jid,)).fetchone()
+        self._journal(c, at, "request.recorded",
+                      {"request_id": request_id, "operation": operation, "fingerprint": fp,
+                       "result": result, "journal_id": jid},
+                      run_id=run_id, task_id=task_id, attempt_id=attempt_id, request_id=request_id)
         return result
 
     # ── runs ────────────────────────────────────────────────────────────────────────
@@ -1049,6 +1058,64 @@ class Store:
         return recovery.resolve(self, request_id=request_id, resolved_by=resolved_by,
                                 decision=decision, note=note, task_id=task_id, run_id=run_id,
                                 effects=effects, result=result)
+
+    def replay(self, run_id=None):
+        """Replay the journal (one run's, or the whole store's) into an empty in-memory database
+        and compare every materialized row with the store's own, in one read snapshot (AC-7.1).
+        `{"identical", "differences", "problems", "events"}`; nothing is written. `not_found`
+        for a run the store has neither a row nor a journal event for."""
+        from . import replay
+        if run_id is not None:
+            _text("run_id", run_id)
+        with self._read() as c:
+            if run_id is not None and c.execute(
+                    "SELECT 1 FROM runs WHERE run_id = ? UNION ALL SELECT 1 FROM journal "
+                    "WHERE run_id = ? LIMIT 1", (run_id, run_id)).fetchone() is None:
+                raise StoreError("not_found", "no run %r" % run_id, {"run_id": run_id})
+            return replay.verify(c, run_id)
+
+    # ── exports (AC-7.2 - AC-7.4): derived files, never read back ───────────────────
+    def _store_files(self):
+        base = self.location.path
+        return (base, base + "-wal", base + "-shm")
+
+    def export_jsonl(self, run_id, path):
+        """Publish the run's journal as deterministic JSONL (see export.py), read in ONE read
+        transaction: the file is a consistent prefix of the journal, whatever other processes
+        write meanwhile. Any run, open or closed. Atomic: the previous file or the new one."""
+        from . import export, replay
+        _text("run_id", run_id)
+        with self._read() as c:
+            run = _one(c, "SELECT run_id, kind, plan_sha256 FROM runs WHERE run_id = ?", (run_id,))
+            if run is None:
+                raise StoreError("not_found", "no run %r" % run_id, {"run_id": run_id})
+            rec = replay.load(c, run_id, with_plans=False)
+            version = migrations.user_version(c)
+        header = {"format": export.JSONL_FORMAT, "schema_version": version, "run_id": run_id,
+                  "plan_sha256": run["plan_sha256"], "kind": run["kind"]}
+        data = export.jsonl_bytes(header, rec["journal"], rec["runtime_events"])
+        out = export.publish(path, data, self._store_files())
+        return export.published(run_id, out, data, events=len(rec["journal"]),
+                                runtime_events=len(rec["runtime_events"]),
+                                last_journal_id=rec["journal"][-1]["id"] if rec["journal"] else None)
+
+    def export_trace(self, run_id, path):
+        """Publish a closed native run as a `wellforge-run/v3` trace built from the run row and
+        its recorded facts; whatever was not recorded is absent. An open run is `run_open`.
+        Returns the path, size, hash and the facts the v3 mapping could not use (`skipped`)."""
+        from . import export, replay
+        _text("run_id", run_id)
+        with self._read() as c:
+            run = _one(c, "SELECT * FROM runs WHERE run_id = ?", (run_id,))
+            if run is None:
+                raise StoreError("not_found", "no run %r" % run_id, {"run_id": run_id})
+            export.refuse_open(run)
+            rec = replay.load(c, run_id, with_plans=False)
+        facts = [ev for ev in rec["journal"] if ev["type"] == "fact.recorded"]
+        trace, skipped = export.trace_object(run, facts)
+        data = export.trace_bytes(trace)
+        out = export.publish(path, data, self._store_files())
+        return export.published(run_id, out, data, skipped=skipped)
 
     def get_run(self, run_id):
         """A run's row with its tasks (insertion order). `not_found` if there is none."""
