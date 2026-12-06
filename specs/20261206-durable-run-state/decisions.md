@@ -51,3 +51,28 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: events `task.claimed`, `task.renewed`, `task.lease_expired`, `execution.bound`, `task.completed`, each with from/to, ids and timestamps for T6 replay — where: `store.py`
 - scope: expiry does not move the run to `recovery_required` — that is recovery's (T5) — where: `store.py`
 - note: an expired lease is only detected by the holder's own call or by recovery; `bind_execution` only from `claimed`, so a T5 "rebind" race needs no new operation (rebind is impossible)
+
+## T4 · backend-dev · 2026-12-06
+- note (TDD): test-after — implementation written before the suite; red proven afterwards by 17 killed mutants, not by a failing test first
+- default: a FAILED call is not recorded in `requests`; a repeat re-evaluates — why: a refusal changed nothing and depended on transient state — where: `store.py` (`_seen`/`_remember`); to be stated in the idempotency ADR (T11)
+- default: the request lookup is the first statement of every mutating transaction, before holder/lease/state checks — why: a repeat of a successful `complete` after lease release returns the recorded result, not `stale_lease` — where: `store.py`
+- default: fingerprint = operation name + arguments as passed (defaults stay None, plan by raw-bytes digest, `request_id` excluded); same id on another operation is `conflict` — where: `canonical.request_fingerprint`
+- default: a repeat returns the recorded result verbatim (e.g. the old `expires_at` of a renew) and writes nothing — where: `store.py`
+- assumption: an expiry detected by the holder's call leaves a journal event with the request_id but no `requests` row (the call failed); a repeat raises `lease_expired` again with no write — where: `_holder_check`
+- reinterpretation: `ingest_event` takes no request_id (as in plan.md); the (execution_id, seq) key is its idempotency; `requests` untouched — where: `store.py`
+- default: `ingest_event` returns exactly `{"recorded": bool}`; role (`event|terminal|after_terminal`) goes in the journal event — where: `store.py`
+- default: the first `session_ended` is the terminal whatever its source (`harness` or `adapter`); later events incl. another `session_ended` are `after_terminal` evidence; `source` stored as given — where: `store.py`
+- default: seq gaps allowed; backwards/sideways with a new payload `conflict`; unbound execution_id `not_found` — where: `store.py`
+- default: events need no lease, are accepted after the attempt completed, never touch task/attempt state — where: `store.py`
+- assumption: event validation is the envelope only, mirroring `runtime.schema.json` (keys, types, `at` pattern, adapter source only for `error`/`session_ended`, terminal states) — the plugin ships without the adapter tree; malformed → `ValueError` — where: `_check_event`
+- default: event size cap 256 KiB canonical JSON → `payload_too_large` (plan gave no number) — where: `MAX_EVENT_BYTES`
+- default: `effect_id` is itself an idempotency key: same id + identical (attempt, kind, intent, verification) under a NEW request_id returns the effect as it stands and writes nothing (a crashed caller learns it is `done`); any difference incl. another attempt is `conflict` — where: `record_effect_intent`
+- default: `intent`, `verification`, `evidence` must be JSON objects ≤ 64 KiB; `evidence` required (may be `{}`) — where: `store.py`
+- default: intents allowed on `claimed` as well as `running` attempts — why: the dispatch itself is an effect before bind — where: `store.py`
+- default: `confirm_effect` only from `intended`; same outcome+evidence repeat is a no-op, different is `conflict`; wrong attempt/missing `not_found` — where: `store.py`
+- default: `complete` refused (`invalid_transition`, `detail.reason=effect_unresolved`, ids listed) while an effect is `intended` or `unknown`, whatever the outcome; `not_done` does not block — where: `complete`
+- scope: no `perform_effect` callback; the effect runs between two calls; AC-2.10 proven by the two-process test — where: `store.py`
+- default: journal events `effect.intended`, `effect.confirmed`, `execution.event` — where: `store.py`
+- scope: `forgerun-leases.test.py` and `forgerun-store.test.py` (outside T4's touch list) edited only where they asserted the T2/T3 "requests stays empty" placeholder
+- default: the suite locates the WF-005 fake adapter by directory, not by package name (`harness-runtime.test.py` forbids the name under `wellforge-plugin/`) — where: `forgerun-idempotency.test.py`
+- default: driver commands `effect-caller`, `write-meanwhile` in `forgerun_testlib.py` — where: `forgerun_testlib.py`
