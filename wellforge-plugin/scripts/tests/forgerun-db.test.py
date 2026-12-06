@@ -226,7 +226,8 @@ C.check("opening a store leaves specs/ unchanged",
 C.check("git status is clean after use", T.git(repo, "status", "--porcelain"), "")
 
 # ── no sleeping (AC-4.5), no environment-triggered crash ─────────────────────────────
-for name in ("forgerun-db.test.py", "forgerun-location.test.py", "forgerun-migrations.test.py", "forgerun_testlib.py"):
+for name in ("forgerun-db.test.py", "forgerun-location.test.py", "forgerun-migrations.test.py", "forgerun_testlib.py",
+             "forgerun_driver.py", "forgerun-crash.test.py", "forgerun-concurrency.test.py"):
     p = os.path.join(HERE, name)
     if os.path.exists(p):
         C.check("%s has no time.sleep" % name,

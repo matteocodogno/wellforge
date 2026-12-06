@@ -726,9 +726,11 @@ class Store:
                           run_id=task["run_id"], task_id=task_id, attempt_id=attempt_id,
                           request_id=request_id)
             hooks.point("mid_txn_after_event")
-            return self._remember(c, request_id, "claim", fp,
-                                  {"attempt_id": attempt_id, "seq": seq, "token": token,
-                                   "expires_at": expires_at})
+            result = self._remember(c, request_id, "claim", fp,
+                                    {"attempt_id": attempt_id, "seq": seq, "token": token,
+                                     "expires_at": expires_at})
+        hooks.point("after_claim_commit")  # the lease is durable; nothing is bound yet
+        return result
 
     def renew(self, *, request_id, task_id, holder, token, duration_s=None):
         """Extend the lease to now + duration; the token is kept (AC-4.1). Holder, token and
@@ -862,9 +864,11 @@ class Store:
                           run_id=task["run_id"], task_id=task_id, attempt_id=attempt["attempt_id"],
                           request_id=request_id)
             hooks.point("mid_txn_after_event")
-            return self._remember(c, request_id, "complete", fp,
-                                  {"task_id": task_id, "attempt_id": attempt["attempt_id"],
-                                   "outcome": outcome})
+            result = self._remember(c, request_id, "complete", fp,
+                                    {"task_id": task_id, "attempt_id": attempt["attempt_id"],
+                                     "outcome": outcome})
+        hooks.point("after_complete_commit")  # the outcome is durable; the next task is not claimed
+        return result
 
     # ── external effects (AC-5.3, AC-5.4) ───────────────────────────────────────────
     # The store cannot see an effect; it can only be told one is about to happen and, later,

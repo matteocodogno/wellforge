@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import stat
 import sys
@@ -197,6 +198,35 @@ def _fsync(fd):
             pass
 
 
+def _sweep_dead_temps(directory, base):
+    """Remove the temp files a publish of `base` left behind when its process was killed (a kill
+    skips the cleanup below). Only `<base>.tmp-<pid>-<hex>` with a pid that no longer exists is
+    touched: a live publisher's temp file, or another file, never is. POSIX only - there is no
+    safe liveness probe elsewhere, so nothing is swept."""
+    if os.name != "posix":
+        return
+    pattern = re.compile(r"^%s\.tmp-(\d+)-[0-9a-f]{8}$" % re.escape(base))
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        m = pattern.match(name)
+        if m is None or int(m.group(1)) == os.getpid():
+            continue
+        try:
+            os.kill(int(m.group(1)), 0)
+            continue  # alive (or not ours to signal): it may still be publishing
+        except ProcessLookupError:
+            pass
+        except (PermissionError, OverflowError, OSError):
+            continue
+        try:
+            os.unlink(os.path.join(directory, name))
+        except OSError:
+            pass
+
+
 def publish(path, data, protect=()):
     """Write `data` to `path` so that a reader - and a crash - sees the previous file or the new
     one, never half of either: a temp file in the SAME directory (so the rename cannot cross a
@@ -210,6 +240,7 @@ def publish(path, data, protect=()):
         raise ValueError("%s is a directory" % path)
     directory = os.path.dirname(target)
     os.makedirs(directory, exist_ok=True)
+    _sweep_dead_temps(directory, os.path.basename(target))
     tmp = os.path.join(directory, "%s.tmp-%d-%s" % (os.path.basename(target), os.getpid(),
                                                     secrets.token_hex(4)))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)  # the umask decides the mode

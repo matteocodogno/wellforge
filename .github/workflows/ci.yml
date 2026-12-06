@@ -1414,6 +1414,10 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-export.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-import.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-cli.test.py
+      # WF-007 T9: real process kills at named crash points, and real concurrent processes. Crashes
+      # are injected by name and time moves by a shared file clock: nothing sleeps.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-crash.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-concurrency.test.py
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check

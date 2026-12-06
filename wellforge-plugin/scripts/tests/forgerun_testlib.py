@@ -1,24 +1,9 @@
 #!/usr/bin/env python3
 """Shared helpers for the forgerun suites (plain-Python style: check() counters, exit 1).
 
-Also a tiny child-process driver (`python forgerun_testlib.py <command> ...`): crash hooks
-are installed only here, in a test process, never by production code or an environment
-variable. Commands:
-
-  open <start_dir>                     open the store, print {"repository_id", "migrated"}
-  open-wait <start_dir>                same, but block on stdin ("go") first - a barrier
-                                       with no sleeping and no polling
-  crash-open <point> <start_dir>       open the store, exiting 137 at the named crash point
-  v2 ...                               prefix: install the synthetic v2 migration first
-  effect-caller <start_dir> <json>     the caller of an external effect: record_effect_intent,
-                                       print "intended", block on stdin (the effect "runs" while
-                                       the parent drives another process), then confirm_effect,
-                                       print "confirmed". The json holds task_id, holder, token,
-                                       effect_id, kind, intent, verification, evidence.
-  export-writer <start_dir> <json>     a second process that, on "go", writes n rounds of one
-                                       runtime event + one fact to a run (export-during-writes test)
-  write-meanwhile <start_dir> <json>   a second process: open with the shortest busy timeout, record
-                                       one fact on run_id and print the result - or the error code
+The child-process driver (crash hooks, file clock, barriers, the per-command table) lives in
+`forgerun_driver.py`; `spawn()` here starts it. Crash hooks are installed only there, in a test
+process, never by production code or an environment variable.
 
 Run the suites with a SQLite >= 3.51.3 Python, e.g.
   uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-db.test.py
@@ -142,9 +127,23 @@ def cleanup(root):
 
 
 def spawn(args, stdin=None):
-    return subprocess.Popen([sys.executable, os.path.join(HERE, "forgerun_testlib.py")] + list(args),
+    return subprocess.Popen([sys.executable, os.path.join(HERE, "forgerun_driver.py")] + list(args),
                             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+TABLES = ("meta", "plans", "runs", "tasks", "attempts", "executions", "journal", "runtime_events",
+          "effects", "requests")
+
+
+def snapshot(conn):
+    """Every table, whole, as comparable rows (ordered by rowid). What a killed transaction must
+    have left exactly as it was."""
+    out = {}
+    for t in TABLES:
+        cur = conn.execute("SELECT * FROM %s ORDER BY rowid" % t)
+        out[t] = [tuple(r) for r in cur.fetchall()]
+    return out
 
 
 # ── a store driven through every API path (replay and export suites) ──────────────────────
@@ -344,88 +343,3 @@ def install_synthetic_v2():
         (2, ["CREATE TABLE synthetic_v2 (k TEXT PRIMARY KEY)",
              "INSERT INTO synthetic_v2 VALUES ('applied')"]))
     migrations.SCHEMA_VERSION = 2
-
-
-def _effect_caller(start, spec):
-    from forgerun import Store
-    s = Store.open(start)
-    common = dict(task_id=spec["task_id"], holder=spec["holder"], token=spec["token"],
-                  effect_id=spec["effect_id"])
-    s.record_effect_intent(request_id="ec-intent", kind=spec["kind"], intent=spec["intent"],
-                           verification=spec["verification"], **common)
-    # no transaction may be open here: the "effect" happens between the two calls
-    print(json.dumps({"stage": "intended", "in_transaction": s._conn.in_transaction}), flush=True)
-    sys.stdin.readline()
-    s.confirm_effect(request_id="ec-confirm", outcome="done", evidence=spec["evidence"], **common)
-    print(json.dumps({"stage": "confirmed"}), flush=True)
-    s.close()
-    return 0
-
-
-def _write_meanwhile(start, spec):
-    from forgerun import Store
-    from forgerun.errors import StoreError
-    s = Store.open(start, busy_timeout_ms=100)  # the shortest: a held write lock fails fast
-    try:
-        out = s.record_fact(request_id=spec["request_id"], run_id=spec["run_id"], kind="agent",
-                            data={"by": "second-process"})
-        print(json.dumps({"ok": True, "journal_id": out["journal_id"]}))
-        return 0
-    except StoreError as e:
-        print(json.dumps({"ok": False, "error": e.code}))
-        return 1
-    finally:
-        s.close()
-
-
-def _export_writer(start, spec):
-    """A second process that keeps writing to one run while the parent exports it: ready ->
-    (parent writes "go") -> `n` rounds of one runtime event and one fact, each its own commit."""
-    from forgerun import Store
-    s = Store.open(start)
-    print("ready", flush=True)
-    sys.stdin.readline()
-    for i in range(spec["n"]):
-        s.ingest_event(event=event(spec["execution_id"], spec["first_seq"] + i, "message", "harness",
-                                   {"i": i}))
-        s.record_fact(request_id="w-%d" % i, run_id=spec["run_id"], kind="agent", data={"i": i})
-    print(json.dumps({"done": spec["n"]}), flush=True)
-    s.close()
-    return 0
-
-
-def _driver(argv):
-    from forgerun import hooks, Store
-    from forgerun.errors import StoreError
-    if argv and argv[0] == "effect-caller":
-        return _effect_caller(argv[1], json.loads(argv[2]))
-    if argv and argv[0] == "write-meanwhile":
-        return _write_meanwhile(argv[1], json.loads(argv[2]))
-    if argv and argv[0] == "export-writer":
-        return _export_writer(argv[1], json.loads(argv[2]))
-    if argv and argv[0] == "v2":
-        install_synthetic_v2()
-        argv = argv[1:]
-    cmd = argv[0]
-    migrated = []
-    hooks.install("mid_migration", lambda: migrated.append(1))
-    if cmd == "open-wait":
-        sys.stdin.readline()
-    elif cmd == "crash-open":
-        point = argv[1]
-        hooks.install(point, lambda: os._exit(137))
-    start = argv[-1]
-    try:
-        s = Store.open(start)
-    except StoreError as e:
-        print(json.dumps({"error": e.code}))
-        return 3
-    info = s.info()
-    print(json.dumps({"repository_id": info["repository_id"], "migrated": bool(migrated),
-                      "schema_version": info["schema_version"]}))
-    s.close()
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(_driver(sys.argv[1:]))
