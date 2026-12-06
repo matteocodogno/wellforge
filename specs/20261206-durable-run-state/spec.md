@@ -97,7 +97,8 @@ disagreeing.
   another worktree — is refused with `schema_unsupported` and no write; there is no automatic
   downgrade.
 - AC-2.5: Location (decided 2026-12-06): one repository-scoped store under the canonical git
-  common directory (`<git-common-dir>/wellforge/`), resolved as an absolute, symlink-resolved
+  common directory (`<git-common-dir>/wellforge/run-state/`, amended 2026-12-06 by the maintainer: a
+  dedicated private subdirectory, because `<git-common-dir>/wellforge/` is shared with `stop-verify.sh`), resolved as an absolute, symlink-resolved
   path independent of the current working directory (any subdirectory or worktree of one
   repository resolves the same file), shared by all worktrees. Runs and leases record the
   repository identity and the worktree they came from. The gitignored `.forge/state/` fallback
@@ -106,8 +107,12 @@ disagreeing.
   directory that cannot be created), incompatible (`schema_unsupported`) or corrupted
   (`integrity_check` fails or the file is not a database), every operation fails with a
   distinct error and no other database is opened or created.
-- AC-2.7: The store directory is created `0700` and the database files `0600` (owner only);
-  existing looser permissions are reported, not silently changed.
+- AC-2.7: The store's own directory (`wellforge/run-state/`) is created `0700` and the database
+  files `0600` (owner only); the shared parent `wellforge/` keeps whatever mode `stop-verify.sh`
+  gives it; looser permissions on the store's own directory or files are reported, not silently
+  changed. A database left at the pre-amendment location `<git-common-dir>/wellforge/runstate.sqlite3`
+  is detected and reported (`store_relocated`-style refusal), never silently replaced by a second
+  store (amended 2026-12-06).
 - AC-2.8 (amended 2026-12-06): The database and its temporary files (`-wal`, `-shm`,
   `-journal`, backups) are never committed: under the git common directory they are outside
   every work tree; the `.forge/state/` fallback directory is self-excluding — its

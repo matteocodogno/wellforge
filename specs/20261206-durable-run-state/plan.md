@@ -78,7 +78,7 @@ relaxed for older libraries.
   `os.path.realpath`. `<start>` is an explicit argument (default: cwd) — the result is the same
   from any subdirectory or worktree (measured: `repos/wellforge-wf007`, its `specs/` and
   `repos/wellforge` all resolve `/…/repos/wellforge/.git`, git 2.56.1). Store path:
-  `<common>/wellforge/runstate.sqlite3`. Git ≥ 2.13 is needed for `--path-format`; older git →
+  `<common>/wellforge/run-state/runstate.sqlite3`. Git ≥ 2.13 is needed for `--path-format`; older git →
   `store_inaccessible` with the reason.
 - **Outside git** only when git *answers* "not a git repository" (exit 128 with that message).
   Git missing, a permission error, or any other failure is `store_inaccessible` — never a
@@ -473,13 +473,21 @@ the ADR (not tamper-proof, no authentication).
 and expiry to be checked together, and the signatures above had dropped `holder`. No spec
 change.
 
-Second amendment (T5, from the main loop's own task brief — flagged to the maintainer):
-`resolve` is also a human exit from `recovery_required` (task → `failed|cancelled`; run →
-`closed`), in addition to `needs_human`. Reason: an unusable stored plan or a session that never
-ends otherwise leaves no exit but waiting. A task can still only become `ready` when its attempt
-is resolved and every intent is decided (the human decides effects explicitly in `resolve`).
-A recovery "switch plan" request is expressed as `recover(requested_plans={run_id: sha256})` and
-is never honoured (`plan_mismatch`).
+Second amendment (T5) — WITHDRAWN 2026-12-06 by the maintainer after official eval 1 (FAIL
+78.2). It originated in the main loop's own T5 brief and was never approved. Restored semantics
+(AC-4.3, AC-6.6 as written): a human `resolve` from `recovery_required` may only terminate —
+task → `failed|cancelled`, run → `closed` — and never makes execution eligible again; `ready`
+(task) and `open` (run) are reachable only after reconciliation (`recover`), or from
+`needs_human` by a `resolve` that explicitly addresses every outstanding uncertainty and effect
+intent. Termination does not imply the worker stopped or that effects were reconciled: unresolved
+effects, attempts and evidence stay as they are. A recovery "switch plan" request is expressed as
+`recover(requested_plans={run_id: sha256})` and is never honoured (`plan_mismatch`).
+
+Location amendment (2026-12-06, maintainer): the store moves to
+`<git-common-dir>/wellforge/run-state/runstate.sqlite3`; `run-state/` is the private boundary
+(0700, files 0600, symlink-checked); the shared `wellforge/` parent belongs to `stop-verify.sh`
+too and keeps its mode; a database found at the old `wellforge/runstate.sqlite3` is reported and
+refused, not migrated and not shadowed (WF-007 is unreleased: no permanent migration path).
 
 ## Spec amendments (approved by the maintainer 2026-12-06, applied to spec.md)
 
