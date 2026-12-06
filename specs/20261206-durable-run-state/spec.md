@@ -1,11 +1,12 @@
 ---
 id: 20261206
 slug: durable-run-state
-status: in-progress
+status: done
 approved: 2026-12-06
 approved_by: maintainer
 rigor: production
 created: 2026-12-06
+done: 2026-12-06
 ---
 
 # Durable run state and recovery (WF-007)
