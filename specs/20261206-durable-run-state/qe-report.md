@@ -256,3 +256,69 @@ All 70 PASS on 4406e9c. New: AC-6.7 (recovery records an expired lease on non-op
 - Run states `needs_human` and run `recovery_required -> open` remain unreachable/known limits (WF-009); deferred follow-ups in decisions.md are unchanged and not WF-007 defects.
 
 Defects: none open. Blocked: none. Environment faults: none. owasp-reviewer pass remains recommended before release.
+
+---
+
+# Round 5 (2026-12-06) - final candidate, after eval 3 and remediation round 4
+
+## QE verdict: PASS        (measured at 45c8d3b; code revision 9ef0cde, `git diff --stat 9ef0cde HEAD` = decisions.md only) - with one open test-coverage finding (T-gap-3), see below
+
+Full mode, production tier. `.venv` Python 3.13.18, SQLite 3.54.1. The full `mise run check` ran alone at 45c8d3b (rc=0, 2 skipped, /tmp/wf007-check6.log) and was not repeated. Tree clean before and after (`git status --short` empty; this section is the only edit, uncommitted). Rounds 1-4 are kept above. Earlier evidence was not reused; everything below was re-run.
+
+Acknowledgement: rounds 3 and 4 confirmed that a suite passed and mutation-checked the guards the developer had just written. They did not treat AC-6.4 as an invariant over every input of the "ready" decision, which is how the capped list slipped through. This round attacks the invariant itself, independently of `forgerun-effects.test.py`.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| forgerun suites (15 + effects) + install + adr on host | all green | 17/17 rc=0, 2,928 checks, 0 failed: cli 185, concurrency 51, crash 317, db 93, effects 375, export 95, idempotency 257, import 191, leases 217, lifecycle 109, location 150, migrations 34, recovery 487, replay 85, store 170, install 20, adr 92 | PASS |
+| Other suites on host | green | codex-plugin 25, run-report 69, forge-state 303, workflow 993, workflow-compat 164, workflow-prose 92, harness-conformance 57, -contract 51, -matrix 19, -runtime 90: 0 failed | PASS |
+| Same in Linux container with ci.yml's exact flags (git 2.47.3, clean managed 3.13, `--with pyyaml` on export/install only, 64 MiB stack; `forgerun-effects` step present in ci.yml:1416) | all green | 17/17: db 92, location 148, migrations 34, lifecycle 109, store 170, leases 217, idempotency 257, effects 375, recovery 487, replay 85, export 95, import 191, cli 183, crash 317, concurrency 51, install 20, adr 92 | PASS |
+| AC-10.12 repeats | 20 consecutive | crash 20/20, concurrency 20/20 | PASS |
+| Round-4 scope (`git diff 3b3cfc9 9ef0cde`) | only authorized scope | code: `store.py`, `recovery.py` (+ Codex copies, regenerated), new `forgerun-effects.test.py`, ci.yml (+3, the new suite), check-all.sh (the suite name), two ADR amendments, spec-dir records. No diff in `lifecycle.py`, `replay.py`, `location.py`, `db.py`, `migrations.py`, `errors.py`, `forge-run.py`; permission handling unchanged. The `unreconciled` change is additive | PASS |
+| AC-6.4 as a general invariant, own probes | invariant holds | 39/39 probe checks passed (script /tmp/qe5/inv.py), see below | PASS |
+| Mutation of the invariant guards (own, /tmp copy, restored) | all killed | 10 of 11 killed by the dev suites; M2 survives the suites but my probes kill it (T-gap-3) | PASS with finding |
+| Audit table vs code (grep of LIMIT, slices, fetchmany, islice in forgerun/) | complete | every site classified in decisions.md matches the code; no missed truncation | PASS |
+
+### AC-6.4 invariant: every path that can make a task claimable or create an attempt
+Enumerated by grep of every write to `tasks.state` / `INSERT INTO attempts` / `INSERT INTO tasks`:
+1. `store.claim` - the only statement that creates an attempt (`store.py` INSERT INTO attempts), and the only way into `claimed`. Guard: a database query over every attempt of the task (`_unresolved_of_task`, `COUNT(*)` in the same `BEGIN IMMEDIATE` transaction), applied from `pending` and from `ready`, after the lifecycle check.
+2. `recovery._record` (-> `ready`): complete effect set over every attempt of the task at scan, race compare over the same set, and an in-transaction guard that refuses `ready` while any effect is unresolved.
+3. `recovery._resolve_task` (-> `ready`): complete set from an unbounded query joined over every attempt, decided in the same write transaction; only the refusal's list is cut (20) and reports `total`/`truncated`.
+4. `recovery._resolve_run` (open / closed): reopen needs no waiting tasks; closure never makes anything ready (abandons never-executed pending tasks only), existence checks via COUNT.
+5. `store.close_run`, `complete`: terminal moves only; `complete` still checks the completing attempt's effects (by design).
+6. `store.add_task`: creates `pending` tasks with no attempts and so no effects; `importer`: historical runs, no tasks; `replay`: builds rows in memory, verified to write nothing (snapshot equal before/after).
+No other statement writes `ready`, `pending` (apart from insert) or `claimed`.
+
+Own probes (library, plus CLI for the 25-effect case; a real SQLite store each; no timing):
+- Cardinality 1000: with 1000 effects (task `needs_human` after `recover`), deciding all but the first, a middle, the last, position 21 and position 980 -> each refused `effect_unresolved` with `total=1`; state unchanged, no second attempt, 1000 still unresolved. Deciding the first 20 -> refused with `total=980`, `truncated=true`. Deciding all 1000 -> `ready`, 0 unresolved; the claim then creates attempt 2.
+- Older attempt: after a legitimate second attempt, one effect of attempt 1 forced back to `intended` (and in a second run to `unknown`) while attempt 2 has no effects: `recover` leaves the task `needs_human(effect_outcome_unknown)`, `resolve ready` with `{}` is refused, and a task forced to `ready` or to `pending` by raw SQL is refused at `claim` (`effect_unresolved`, attempt count stays 2).
+- `recover` with a verifier at cardinality 1000: `unknown` returned for the first, middle or last effect -> never `ready`, one effect left unresolved, no second attempt; verifier `done` for all 1000 -> `ready`, 0 unresolved.
+- Stale holder after `ready` (old token): `record_effect_intent`, `confirm_effect`, `complete`, `renew` all refused `stale_lease`; after a re-claim the old token is refused too.
+- Other routes: `close_run` and `resolve run open` refused with an unresolved task; administrative `failed` over 30 unresolved effects keeps all 30 unresolved, the task stays `failed` and cannot be claimed, and the `run.closed` record carries `effects_total=30`, `effects_truncated=true` with 20 listed.
+- Concurrent processes released together by a `multiprocessing.Barrier` (fork, each process its own connection, no timing): 12 trials, each with 2 partial resolvers (all but one effect decided), 3 claimers and one recover (unknown verifier), plus a full resolver on odd trials. Result: attempt 2 existed in exactly the 6 trials with a full resolver, in every case with 0 effects undecided; no partial-only trial ever got a second attempt. 0 violations.
+- CLI: 25 effects, `resolve --effects` with 20 of them -> exit 1, `effect_unresolved`, `total 5`; `task claim` -> refused; all 25 -> exit 0 `ready`; claim -> attempt seq 2.
+
+### Mutations (own, against a /tmp copy, never the worktree)
+| Mutant | Result |
+|---|---|
+| M1 `LIMIT 20` reintroduced in `_unresolved_effects` | KILLED (effects suite) |
+| M2 `_unresolved_effects` looks at the latest attempt only (resolve path) | **SURVIVED the dev suites**; my probe kills it (older-attempt `resolve ready` with `{}` would succeed) |
+| M3 resolve decides on the first 20 of the list | KILLED |
+| M4 recover scan sees only the latest attempt's effects | KILLED |
+| M5 recover's in-transaction `ready` guard removed | KILLED |
+| M6 claim guard removed | KILLED |
+| M7 claim guard ignores `unknown` | KILLED |
+| M8 claim guard latest attempt only | KILLED |
+| M9 `_bounded` reports the shown count as total | KILLED |
+| M10 claim guard disabled via a first-page total | KILLED |
+| M11 resolve ignores `unknown` effects | KILLED |
+Kill count against the developer suites: 10 of 11. With my probe script added: 11 of 11.
+
+### Findings
+- **T-gap-3 (test coverage, owner backend-dev, no product defect):** no test in the suites exercises `resolve --decision ready` on a task whose unresolved effect belongs to an OLDER attempt while the latest attempt has none (M2). The product is correct (my probe passes against the real code; the claim guard would additionally refuse the task if it were wrongly made ready, so no second attempt could follow), but a regression there would turn a task `ready` with an unresolved effect, which is the literal AC-6.4 statement, and nothing in CI would notice. Recommended test: build attempt 2 as in my probe (/tmp/qe5/inv.py, "older-attempt" block) and assert `resolve ready` with `{}` is refused. I did not add it because this round may write only qe-report.md. The caller decides whether to close it before release; I verified the behaviour itself, so the verdict stays PASS.
+- Observation: `complete` still refuses only on the effects of the attempt being completed. That is by design (it concerns that attempt, not eligibility), and eligibility is held by the claim guard.
+- Observation: `DETAIL_LIMIT` bounded lists (20) are used only in error details and closure records and always carry `total`/`truncated`; every decision site uses `COUNT(*)`, `EXISTS` or the full list. `[:10]`/`[:20]` in `store.py:140`, `db.py`, `migrations.py` are schema/corruption diagnostics, not eligibility.
+
+### AC table (70 ids)
+All 70 PASS on 45c8d3b. AC-6.4 and AC-6.3 (effect intents resolved before `ready`, regardless of count, order, limits or pagination): PASS by the probes above and the 375-check effects suite, with T-gap-3 noted. AC-6.1, 6.2, 6.5, 6.6, 6.7, 6.8 re-run green (recovery 487/0, lifecycle 109/0). AC-3.2-3.5 and 4.x (leases, stale tokens): PASS (leases 217/0; stale-holder probes). AC-5.x, 7.x, 8.x: replay 85/0, export 95/0, import 191/0 (additive `unreconciled` totals replay exactly). AC-2.x including 2.5/2.7 amended text: location 150/148, no code change. AC-9.x: codex-plugin 25/0, install 20/0, adr 92/0. AC-10.1-10.13: crash 317/0 and concurrency 51/0 at 20/20 repeats on host and green in the container.
+
+Defects: none open. Blocked: none. Environment faults: none. owasp-reviewer pass remains recommended before release.
