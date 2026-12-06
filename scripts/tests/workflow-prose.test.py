@@ -407,8 +407,13 @@ def pin_migration(R):
     versions = re.findall(r"^## (\d+\.\d+\.\d+)", R(P + "PLUGIN-MIGRATIONS.md"), re.M)
     if t is None:
         return ["PLUGIN-MIGRATIONS.md: no 'workflow as code' entry"]
-    if not versions or not t.startswith("## " + versions[0]):
-        out.append("PLUGIN-MIGRATIONS.md: the workflow-as-code entry is not the top entry")
+    # The entry was the top one when it shipped; later plugin versions add entries above it (WF-007's
+    # 2.80.0), so what stays pinned is that it is listed, and that the entries run newest first.
+    as_tuples = [tuple(int(x) for x in v.split(".")) for v in versions]
+    if not versions or not any(t.startswith("## " + v) for v in versions):
+        out.append("PLUGIN-MIGRATIONS.md: the workflow-as-code entry is not a listed entry")
+    elif as_tuples != sorted(as_tuples, reverse=True):
+        out.append("PLUGIN-MIGRATIONS.md: the entries are not newest first")
     if "re-runs on the new revision" not in t or "stale" not in t:
         out.append("migration entry: the K4 bullet does not say a fix round re-runs QE on the new revision")
     for k in ("K4", "K6"):

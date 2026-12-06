@@ -1422,6 +1422,10 @@ jobs:
       # (doctor, info, run create/show) from it, asserting `forgerun` resolves to the generated copy
       # and the package is byte-identical to the plugin's. The generator needs pyyaml.
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgerun-install.test.py
+      # WF-007: the four run-state ADRs pinned to their required topics (a mutated copy with one
+      # topic removed must fail) and every error code in forgerun/errors.py documented. Stdlib only,
+      # no SQLite needed: errors.py is loaded by path.
+      - run: python3 scripts/tests/forgerun-adr.test.py
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check

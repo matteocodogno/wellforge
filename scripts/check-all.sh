@@ -171,6 +171,10 @@ py_tests=(wellforge-plugin/scripts/tests/*.test.py gates/scripts/tests/*.test.py
 # Same for the release-checklist pin (docs/RELEASING.md against the repo, AC-5.4).
 [ -f scripts/tests/releasing-doc.test.py ] \
   || { skip "releasing-doc.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+# Same for the WF-007 ADR pins (the four run-state ADRs against their required topics and
+# errors.py); stdlib only, so the generic runner below picks it up on any Python.
+[ -f scripts/tests/forgerun-adr.test.py ] \
+  || { skip "forgerun-adr.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 # Same for the harness capability contract (WF-005): its suite is what makes the declarations in
 # adapters/contract/ mean something, so a deleted or renamed one must not shrink the sweep quietly.
 [ -f scripts/tests/harness-contract.test.py ] \
@@ -217,7 +221,8 @@ elif python3 -c "import yaml" >/dev/null 2>&1 || have uv; then
     fi
     # The run-state suites (WF-007) refuse a Python whose linked SQLite is older than 3.51.3
     # (a system Python often is), so they get their own runner just below.
-    case "$(basename "$t")" in forgerun-*.test.py) continue ;; esac
+    # (forgerun-adr is document-only and needs no SQLite, so the generic runner keeps it.)
+    case "$(basename "$t")" in forgerun-adr.test.py) ;; forgerun-*.test.py) continue ;; esac
     run "$(basename "$t")" pyrun "$t"
   done
 else
