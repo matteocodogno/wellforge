@@ -28,12 +28,13 @@ EXPECT_STATES = {
 }
 EXPECT_ALLOWED = {
     "run": {("open", "closed"), ("open", "recovery_required"), ("recovery_required", "open"),
-            ("recovery_required", "needs_human"), ("needs_human", "open"),
-            ("needs_human", "closed")},
+            ("recovery_required", "needs_human"), ("recovery_required", "closed"),
+            ("needs_human", "open"), ("needs_human", "closed")},
     "task": {("pending", "claimed"), ("ready", "claimed"), ("claimed", "running"),
              ("running", "succeeded"), ("running", "failed"), ("running", "cancelled"),
              ("claimed", "recovery_required"), ("running", "recovery_required"),
              ("recovery_required", "ready"), ("recovery_required", "needs_human"),
+             ("recovery_required", "failed"), ("recovery_required", "cancelled"),
              ("needs_human", "ready"), ("needs_human", "failed"), ("needs_human", "cancelled")},
     "attempt": {("claimed", "running"), ("running", "succeeded"), ("running", "failed"),
                 ("running", "cancelled"), ("claimed", "abandoned"), ("running", "abandoned"),
@@ -142,7 +143,18 @@ C.check("a reason on a target that takes none is refused",
 C.check("a run closes without a reason", refused("run", "open", "closed"), None)
 C.check("the exits of recovery_required and needs_human are transitions, not annotations",
         sorted(t for f, t in EXPECT_ALLOWED["task"] if f in ("recovery_required", "needs_human")),
-        ["cancelled", "failed", "needs_human", "ready", "ready"])
+        ["cancelled", "cancelled", "failed", "failed", "needs_human", "ready", "ready"])
+C.check("recovery_required is left by recovery (ready, needs_human) or a human (failed, cancelled)",
+        {t: lifecycle.TRANSITIONS["task"][("recovery_required", t)]
+         for f, t in EXPECT_ALLOWED["task"] if f == "recovery_required"},
+        {"ready": "recover|resolve", "needs_human": "recover", "failed": "resolve",
+         "cancelled": "resolve"})
+C.check("a run leaves needs_human only by a human; recovery_required by recovery or a human",
+        {(f, t): lifecycle.TRANSITIONS["run"][(f, t)] for f, t in EXPECT_ALLOWED["run"]
+         if f in ("recovery_required", "needs_human")},
+        {("recovery_required", "open"): "recover|resolve", ("recovery_required", "needs_human"): "recover",
+         ("recovery_required", "closed"): "resolve", ("needs_human", "open"): "resolve",
+         ("needs_human", "closed"): "resolve"})
 
 # ── an attempt state is the caller's / reconciliation's, never a harness terminal (AC-3.4) ──
 C.true("no attempt or task state is named after the harness",

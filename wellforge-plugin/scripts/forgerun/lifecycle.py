@@ -34,13 +34,16 @@ TERMINAL = {
     "attempt": frozenset({"succeeded", "failed", "cancelled", "abandoned", "lost"}),
 }
 
+# `resolve` is the only exit from needs_human, and the human's exit from recovery_required
+# (a session that never ends, a run whose plan cannot be used) - recovery has none of its own.
 # (from, to) -> the operation that performs it (documentation for readers and error detail).
 TRANSITIONS = {
     "run": {
         ("open", "closed"): "close_run",
         ("open", "recovery_required"): "recover",
-        ("recovery_required", "open"): "recover",
+        ("recovery_required", "open"): "recover|resolve",
         ("recovery_required", "needs_human"): "recover",
+        ("recovery_required", "closed"): "resolve",
         ("needs_human", "open"): "resolve",
         ("needs_human", "closed"): "resolve",
     },
@@ -53,8 +56,10 @@ TRANSITIONS = {
         ("running", "cancelled"): "complete",
         ("claimed", "recovery_required"): "renew|recover",
         ("running", "recovery_required"): "renew|recover",
-        ("recovery_required", "ready"): "recover",
+        ("recovery_required", "ready"): "recover|resolve",
         ("recovery_required", "needs_human"): "recover",
+        ("recovery_required", "failed"): "resolve",
+        ("recovery_required", "cancelled"): "resolve",
         ("needs_human", "ready"): "resolve",
         ("needs_human", "failed"): "resolve",
         ("needs_human", "cancelled"): "resolve",

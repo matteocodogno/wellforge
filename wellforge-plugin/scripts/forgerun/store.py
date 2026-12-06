@@ -1029,6 +1029,27 @@ class Store:
             hooks.point("mid_txn_after_event")
         return {"recorded": True}
 
+    # ── recovery (AC-6.x) ───────────────────────────────────────────────────────────
+    def recover(self, *, request_id, session_probe=None, verifier=None, apply=True,
+                probe_timeout_s=None, timer=None, requested_plans=None):
+        """One reconciliation pass over what a crash or an expired lease left in flight (scan,
+        ask outside any transaction, record one task per transaction). It classifies and records;
+        it never claims, resumes, cancels, dispatches or creates an attempt. `apply=False` is a
+        dry run. See `recovery.py` for the probe, verifier and timer protocols."""
+        from . import recovery
+        return recovery.reconcile(self, request_id=request_id, session_probe=session_probe,
+                                  verifier=verifier, apply=apply, probe_timeout_s=probe_timeout_s,
+                                  timer=timer, requested_plans=requested_plans)
+
+    def resolve(self, *, request_id, resolved_by, decision, note=None, task_id=None, run_id=None,
+                effects=None, result=None):
+        """The explicit human exit from `needs_human` / `recovery_required` for a task
+        (`ready|failed|cancelled`) or a run (`open|closed`), recording who and why."""
+        from . import recovery
+        return recovery.resolve(self, request_id=request_id, resolved_by=resolved_by,
+                                decision=decision, note=note, task_id=task_id, run_id=run_id,
+                                effects=effects, result=result)
+
     def get_run(self, run_id):
         """A run's row with its tasks (insertion order). `not_found` if there is none."""
         _text("run_id", run_id)
