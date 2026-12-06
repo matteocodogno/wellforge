@@ -43,18 +43,29 @@ id is generated, so a retried command is NOT deduplicated). JSON options take a 
 """
 
 
-def _json_input(text, what):
-    """A JSON value from `text`: literal JSON, `@path`, or `-` (stdin). Bad input is usage."""
+MAX_INPUT_DEPTH = 64          # as the importer's: an input is a shallow document
+EVENT_CAP = 256 * 1024        # the library's caps (store.MAX_EVENT_BYTES / MAX_FACT_BYTES)
+DEFAULT_CAP = 64 * 1024
+
+
+def _json_input(text, what, cap=DEFAULT_CAP):
+    """A JSON value from `text`: literal JSON, `@path`, or `-` (stdin). At most `cap` bytes are
+    read (an endless file or pipe is cut, not slurped), NaN/Infinity and nesting beyond
+    MAX_INPUT_DEPTH are refused. Bad input is usage (exit 2); over the cap is `payload_too_large`,
+    the code the library gives the same document (exit 1). Never a traceback."""
     try:
         if text == "-":
-            raw = sys.stdin.read()
+            raw = sys.stdin.buffer.read(cap + 1)
         elif text.startswith("@"):
-            with open(text[1:], "r", encoding="utf-8") as f:
-                raw = f.read()
+            with open(text[1:], "rb") as f:
+                raw = f.read(cap + 1)
         else:
-            raw = text
-        return json.loads(raw)
-    except (OSError, ValueError) as e:
+            raw = text.encode("utf-8", "surrogateescape")
+        if len(raw) > cap:
+            raise StoreError("payload_too_large", "%s is capped at %d bytes" % (what, cap),
+                             {"input": what, "cap": cap})
+        return canonical.loads_strict(raw.decode("utf-8"), MAX_INPUT_DEPTH)
+    except (OSError, ValueError) as e:  # UnicodeDecodeError is a ValueError
         raise ValueError("%s: not valid JSON input (%s)" % (what, e))
 
 
@@ -236,7 +247,8 @@ def _dispatch(args):
         if (v, s) == ("task", "resolve"):
             return _resolve(st, args, task_id=args.task_id), True
         if (v, s) == ("event", "ingest"):
-            return st.ingest_event(event=_json_input("@" + args.file if args.file else "-", "event")), True
+            return st.ingest_event(event=_json_input("@" + args.file if args.file else "-", "event",
+                                                     EVENT_CAP)), True
         if (v, s) == ("effect", "intent"):
             return st.record_effect_intent(
                 request_id=_rid(args), task_id=args.task_id, holder=args.holder, token=args.token,

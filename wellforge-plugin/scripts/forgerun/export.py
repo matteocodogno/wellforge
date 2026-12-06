@@ -64,6 +64,35 @@ _LIFECYCLE = {  # field -> (accepts, what)
 
 
 # ── JSONL ───────────────────────────────────────────────────────────────────────────────────
+def export_provenance(prov):
+    """A historical run's provenance (or an import result, which has the same `source`) as an
+    export may show it (AC-7.2: no host data). The store keeps the source path as it was given; an
+    ABSOLUTE one means the file was outside the work tree, and its directories are the host's
+    business - the export carries the basename and `source_outside_worktree: true`. A
+    repository-relative source is unchanged."""
+    if not isinstance(prov, dict):
+        return prov
+    src = prov.get("source")
+    if not isinstance(src, str) or not (src.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:[\\/]", src)):
+        return prov
+    out = dict(prov)
+    out["source"] = re.split(r"[\\/]", src.rstrip("\\/"))[-1]
+    out["source_outside_worktree"] = True
+    return out
+
+
+def _event_data(ev):
+    data = ev["data"]
+    if not isinstance(data, dict):
+        return data
+    if ev["type"] == "history.imported" and "provenance" in data:
+        return dict(data, provenance=export_provenance(data["provenance"]))
+    if ev["type"] == "request.recorded" and data.get("operation") == "import_trace" \
+            and isinstance(data.get("result"), dict):
+        return dict(data, result=export_provenance(data["result"]))  # the recorded import result
+    return data
+
+
 def jsonl_bytes(header, journal, runtime):
     """`journal` / `runtime` are `replay.load`'s records. Canonical JSON, one object per line."""
     out = [canonical.dumps(header)]
@@ -71,7 +100,7 @@ def jsonl_bytes(header, journal, runtime):
         out.append(canonical.dumps({
             "record": "journal", "id": ev["id"], "at": ev["at"], "type": ev["type"],
             "run_id": ev["run_id"], "task_id": ev["task_id"], "attempt_id": ev["attempt_id"],
-            "request_id": ev["request_id"], "data": ev["data"]}))
+            "request_id": ev["request_id"], "data": _event_data(ev)}))
     for rt in runtime:
         out.append(canonical.dumps({
             "record": "runtime_event", "execution_id": rt["execution_id"], "seq": rt["seq"],
@@ -243,7 +272,7 @@ def publish(path, data, protect=()):
     _sweep_dead_temps(directory, os.path.basename(target))
     tmp = os.path.join(directory, "%s.tmp-%d-%s" % (os.path.basename(target), os.getpid(),
                                                     secrets.token_hex(4)))
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)  # the umask decides the mode
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # owner-only, whatever the umask
     try:
         try:
             view = memoryview(data)

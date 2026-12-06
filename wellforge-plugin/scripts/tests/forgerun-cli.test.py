@@ -346,6 +346,92 @@ try:
     rc, out, err = cli(os.path.join(root, "empty-nongit"), "doctor")
     C.check("doctor on a missing directory is not exit 0", rc != 0, True)
 
+    # D4: the exit codes a failed check and a successful close map to
+    ex = T.make_repo(root, "exits")
+    created = json.loads(cli(ex, "run", "create", "--feature", "f", "--command", "implement", "--plan", PLAN)[1])
+    rc, out, err = cli(ex, "replay", "--verify")
+    C.check("replay --verify on a consistent store: exit 0", rc, 0)
+    rc, out, err = cli(ex, "doctor")
+    C.check("doctor on a healthy store: exit 0", rc, 0)
+    rc, out, err = cli(ex, "run", "close", created["run_id"], "--result", "completed")
+    C.check("run close on a run with no open tasks: exit 0 and the run is closed",
+            (rc, json.loads(out)["state"]), (0, "closed"))
+    ex_db = json.loads(cli(ex, "info")[1])["path"]
+    conn = sqlite3.connect(ex_db)
+    conn.execute("UPDATE runs SET feature = 'tampered'")
+    conn.commit()
+    conn.close()
+    rc, out, err = cli(ex, "replay", "--verify")
+    C.check("replay --verify with differences: exit 1, report on stdout",
+            (rc, json.loads(out)["identical"]), (1, False))
+    os.chmod(ex_db, 0o644)
+    rc, out, err = cli(ex, "doctor")
+    C.check("doctor with a failed check (loose permissions): exit 1",
+            (rc, json.loads(out)["ok"]), (1, False))
+    os.chmod(ex_db, 0o600)
+
+    # D3: doctor says what every other verb would say
+    for label, setup in (("a foreign database (tables, user_version 0)",
+                          lambda c: c.execute("CREATE TABLE somebody_elses (x)")),
+                         ("our tables with user_version 0", lambda c: c.execute("PRAGMA user_version = 0"))):
+        dr = T.make_repo(root, "doctor-" + str(abs(hash(label)) % 10000))
+        dpath = json.loads(cli(dr, "info")[1])["path"]
+        if label.startswith("a foreign"):
+            for suffix in ("", "-wal", "-shm"):
+                if os.path.exists(dpath + suffix):
+                    os.remove(dpath + suffix)
+        conn = sqlite3.connect(dpath)
+        setup(conn)
+        conn.commit()
+        conn.close()
+        rc_i, out_i, _ = cli(dr, "info")
+        rc, out, err = cli(dr, "doctor")
+        codes = [c.get("code") for c in json.loads(out)["checks"] if not c["ok"]]
+        C.check("%s: info says store_corrupted (exit 3)" % label,
+                (rc_i, json.loads(out_i)["error"]["code"]), (3, "store_corrupted"))
+        C.check("%s: doctor says the same, exit 3, not migration_pending" % label,
+                (rc, "store_corrupted" in codes, "migration_pending" in codes), (3, True, False))
+    if os.geteuid() != 0:  # root reads a mode-0 directory anyway
+        dl = T.make_repo(root, "doctor-locked")
+        dlp = json.loads(cli(dl, "info")[1])["path"]
+        os.chmod(os.path.dirname(dlp), 0)
+        try:
+            rc, out, err = cli(dl, "doctor")
+            codes = [c.get("code") for c in json.loads(out)["checks"] if not c["ok"]]
+            C.check("an unreadable store directory: doctor says store_inaccessible (exit 3), not store_absent",
+                    (rc, "store_inaccessible" in codes, "store_absent" in codes), (3, True, False))
+        finally:
+            os.chmod(os.path.dirname(dlp), 0o700)
+    dn = T.make_repo(root, "doctor-fresh")
+    rc, out, err = cli(dn, "doctor")
+    C.check("a store that does not exist yet is still store_absent (exit 1)",
+            (rc, [c.get("code") for c in json.loads(out)["checks"] if not c["ok"]]), (1, ["store_absent"]))
+
+    # L3: JSON inputs are bounded, strict and never a traceback
+    ij = T.make_repo(root, "inputs")
+    big = '{"k":"' + "x" * (256 * 1024) + '"}'
+    rc, out, err = cli(ij, "event", "ingest", stdin=big)
+    C.check("an event over 256 KiB on stdin: refused, payload_too_large, no traceback",
+            (rc, json.loads(out)["error"]["code"], "Traceback" in err), (1, "payload_too_large", False))
+    small_big = '{"k":"' + "x" * (64 * 1024) + '"}'
+    rc, out, err = cli(ij, "fact", "record", "r", "--kind", "verdict", "--data", "-", stdin=small_big)
+    C.check("a --data input over 64 KiB: refused, payload_too_large",
+            (rc, json.loads(out)["error"]["code"]), (1, "payload_too_large"))
+    p = subprocess.run([sys.executable, CLI, "--start-dir", ij, "fact", "record", "r", "--kind", "verdict",
+                        "--data", "@/dev/zero"], capture_output=True, text=True, timeout=30)
+    C.check("@/dev/zero (an endless file) is cut at the cap, not read to the end",
+            (p.returncode, json.loads(p.stdout)["error"]["code"]), (1, "payload_too_large"))
+    for const in ("NaN", "Infinity", "-Infinity"):
+        rc, out, err = cli(ij, "fact", "record", "r", "--kind", "verdict", "--data", '{"x": %s}' % const)
+        C.check("%s in a JSON input: usage error (exit 2), not a stored non-number" % const, (rc, "Traceback" in err), (2, False))
+    for label, deep in (("30,000 levels", "[" * 30000 + "]" * 30000), ("70 levels", "[" * 70 + "]" * 70)):
+        rc, out, err = cli(ij, "fact", "record", "r", "--kind", "verdict", "--data", "-", stdin=deep)
+        C.check("%s of nesting: usage error (exit 2), never a traceback" % label, (rc, "Traceback" in err), (2, False))
+        rc, out, err = cli(ij, "event", "ingest", stdin=deep)
+        C.check("%s of nesting on event ingest: exit 2, never a traceback" % label, (rc, "Traceback" in err), (2, False))
+    rc, out, err = cli(ij, "fact", "record", "r", "--kind", "verdict", "--data", "-", stdin='{"a":' * 20 + "1" + "}" * 20)
+    C.check("a shallow input still reaches the library (no such run there, not an input error): exit 1", rc, 1)
+
     # unavailable: newer schema
     conn = sqlite3.connect(json.loads(cli(repo, "info")[1])["path"])
     conn.execute("PRAGMA user_version = 99")

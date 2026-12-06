@@ -102,6 +102,85 @@ C.check("loose file mode is not changed", T.mode(want), 0o644)
 os.chmod(os.path.dirname(want), 0o700)
 os.chmod(want, 0o600)
 
+# ── D2 (QE round 1): "outside git" is decided from the tree, never from git's wording ─────────
+# git 2.47 says "not a git repository: <path>" for a .git file that points nowhere; git 2.56 says
+# "gitfile does not point to a valid repository". A fake git that always answers in the 2.47 voice
+# reproduces the old version on any host: a broken repository must still be refused, not given a
+# second, empty fallback history.
+fake_bin = os.path.join(ROOT, "fake-git-bin")
+os.makedirs(fake_bin)
+with open(os.path.join(fake_bin, "git"), "w") as f:
+    f.write("#!/bin/sh\necho 'fatal: not a git repository: /nonexistent/elsewhere' >&2\nexit 128\n")
+os.chmod(os.path.join(fake_bin, "git"), 0o755)
+
+
+def with_fake_git(fn):
+    old = os.environ["PATH"]
+    os.environ["PATH"] = fake_bin + os.pathsep + old
+    try:
+        return fn()
+    finally:
+        os.environ["PATH"] = old
+
+
+broken47 = os.path.join(ROOT, "broken47")
+os.makedirs(os.path.join(broken47, "sub", "deeper"))
+with open(os.path.join(broken47, ".git"), "w") as f:
+    f.write("gitdir: /nonexistent/elsewhere\n")
+for label, start in (("its root", broken47), ("a subdirectory", os.path.join(broken47, "sub", "deeper"))):
+    C.raises("a .git entry above %s + git's 2.47 'not a git repository' -> store_inaccessible" % label,
+             "store_inaccessible", lambda start=start: with_fake_git(lambda: Store.open(start)))
+C.check("...no fallback database anywhere", T.find_dbs(broken47), [])
+C.check("...and no .forge directory", os.path.exists(os.path.join(broken47, ".forge")), False)
+broken_dir = os.path.join(ROOT, "broken-dir", "sub")
+os.makedirs(os.path.join(ROOT, "broken-dir", ".git"))  # a .git DIRECTORY that is not a repository
+os.makedirs(broken_dir)
+C.raises("an empty .git directory above the start is a broken repository too", "store_inaccessible",
+         lambda: with_fake_git(lambda: Store.open(broken_dir)))
+plain = os.path.join(ROOT, "plain-47")
+os.makedirs(plain)
+fb = with_fake_git(lambda: Store.open(plain))
+C.check("no .git entry anywhere up + git says 'not a git repository' -> the fallback store",
+        fb.info()["store_kind"], "fallback")
+fb.close()
+
+# ── security L4: the environment cannot talk git out of finding the repository ───────────────
+C.true("GIT_CEILING_DIRECTORIES and GIT_DISCOVERY_ACROSS_FILESYSTEM are stripped for git",
+       {"GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"} <= set(location._LOCATION_ENV))
+os.environ["GIT_CEILING_DIRECTORIES"] = repo   # git would stop before entering `repo` from below
+os.environ["GIT_DISCOVERY_ACROSS_FILESYSTEM"] = "0"
+try:
+    in_repo = Store.open(os.path.join(repo, "a", "b"))
+    kind, path_ = in_repo.info()["store_kind"], in_repo.info()["path"]
+    in_repo.close()
+finally:
+    del os.environ["GIT_CEILING_DIRECTORIES"]
+    del os.environ["GIT_DISCOVERY_ACROSS_FILESYSTEM"]
+C.check("a ceiling set in the environment never yields a fallback inside a real repository",
+        (kind, path_), ("git", want))
+C.check("...and no .forge directory appeared in the repository", os.path.exists(os.path.join(repo, ".forge")), False)
+
+# ── security L5: the fallback never writes outside its project directory ────────────────────
+outside = os.path.join(ROOT, "outside-target")
+os.makedirs(outside)
+esc1 = os.path.join(ROOT, "esc1")
+os.makedirs(esc1)
+os.symlink(outside, os.path.join(esc1, ".forge"))
+C.raises("a .forge symlink leading outside the project -> store_inaccessible", "store_inaccessible",
+         lambda: Store.open(esc1))
+esc2 = os.path.join(ROOT, "esc2")
+os.makedirs(os.path.join(esc2, ".forge"))
+os.symlink(outside, os.path.join(esc2, ".forge", "state"))
+C.raises("a .forge/state symlink leading outside the project -> store_inaccessible", "store_inaccessible",
+         lambda: Store.open(esc2))
+C.check("nothing was created in the symlink's target", os.listdir(outside), [])
+inner = os.path.join(ROOT, "inner-link")
+os.makedirs(os.path.join(inner, "real-forge"))
+os.symlink(os.path.join(inner, "real-forge"), os.path.join(inner, ".forge"))
+ok_store = Store.open(inner)
+C.check("a symlink that stays inside the project is fine", ok_store.info()["store_kind"], "fallback")
+ok_store.close()
+
 # ── AC-2.6 / AC-10.9: no silent fallback ─────────────────────────────────────────────
 def assert_nothing_else(label, before_dbs, root=ROOT):
     C.check("%s: no other database exists anywhere under the temp root" % label,

@@ -26,6 +26,14 @@ sys.path.insert(0, HERE)
 import forgerun_testlib as T  # noqa: E402
 
 T.need_supported_sqlite()
+try:
+    import yaml  # noqa: F401
+except ImportError:
+    sys.stderr.write(
+        "forgerun-export needs pyyaml: forge-state.py reads spec frontmatter with it, and without it\n"
+        "the done gate this suite asserts silently reads as production tier. Run it with\n"
+        "`uv run --managed-python --python 3.13 --with pyyaml python <suite>` (or a venv with pyyaml).\n")
+    sys.exit(2)
 from forgerun import FakeClock, Store, canonical, export, hooks, replay  # noqa: E402
 
 C = T.Checker("forgerun-export")
@@ -508,6 +516,63 @@ b_view = forge_state_view(feature_repo("fs-hand2"), {failing + ".json": json.dum
 C.check("a FAIL verdict gives the same blocked gate either way", a_view, b_view)
 C.check("...and it is blocked", (a_view[1][0]["verdicts"]["qe"]["verdict"], a_view[1][0]["done_gate"]["passes"]),
         ("FAIL", False))
+
+# ── security L1: an export is private to its owner (0600), whatever the umask ───────────────────
+old_umask = os.umask(0)
+try:
+    mode_path = os.path.join(OUT, "mode.jsonl")
+    s.export_jsonl(RUN, mode_path)
+    C.check("a JSONL export is created 0600 even under umask 0", stat.S_IMODE(os.stat(mode_path).st_mode), 0o600)
+    mode_trace = os.path.join(OUT, "mode-trace.json")
+    ts.export_trace(failing, mode_trace)
+    C.check("a v3 trace export is created 0600 too", stat.S_IMODE(os.stat(mode_trace).st_mode), 0o600)
+finally:
+    os.umask(old_umask)
+
+# ── security L2 / AC-7.2 "no host data": an absolute source path never leaves the store ─────────
+FIX = os.path.join(T.SCRIPTS, "tests", "fixtures", "forgerun")
+outside_dir = os.path.join(ROOT, "somewhere", "private-user-dir")
+os.makedirs(outside_dir)
+out_src = os.path.join(outside_dir, "outside-v2.json")
+with open(out_src, "wb") as f:
+    f.write(read(os.path.join(FIX, "v2-trace.json")).replace(b"002-export", b"006-outside").replace(b"09-00-00Z", b"09-00-08Z"))
+imp = s.import_trace(out_src, request_id="imp-outside")
+stored = json.loads(s.get_run(imp["run_id"])["provenance"])
+C.check("the store keeps the full path of an outside source", stored["source"], os.path.abspath(out_src))
+leak = os.path.join(OUT, "outside.jsonl")
+s.export_jsonl(imp["run_id"], leak)
+blob = read(leak).decode("utf-8")
+C.check("the JSONL export names no directory of the outside source",
+        [ln[:300] for ln in blob.splitlines() if outside_dir in ln or "private-user-dir" in ln], [])
+hdr = json.loads(blob.splitlines()[0])
+C.check("...the header keeps the basename and flags it",
+        (hdr["provenance"]["source"], hdr["provenance"]["source_outside_worktree"]), ("outside-v2.json", True))
+hist = next(json.loads(ln) for ln in blob.splitlines() if '"history.imported"' in ln)
+C.check("...and so does the history.imported event",
+        (hist["data"]["provenance"]["source"], hist["data"]["provenance"]["source_outside_worktree"]),
+        ("outside-v2.json", True))
+C.check("...the hash and schema are untouched",
+        (hdr["provenance"]["sha256"], hdr["provenance"]["schema"]), (stored["sha256"], stored["schema"]))
+C.check("exporting changed nothing in the store (the full path is still there)",
+        json.loads(s.get_run(imp["run_id"])["provenance"])["source"], os.path.abspath(out_src))
+res = s.export_trace(imp["run_id"], os.path.join(OUT, "outside-trace.json"))
+C.check("the trace export's result names no directory either",
+        (outside_dir in json.dumps(res), res["provenance"]["source"], res["provenance"]["source_outside_worktree"]),
+        (False, "outside-v2.json", True))
+C.check("...and the exported trace bytes are still the original, unchanged",
+        read(os.path.join(OUT, "outside-trace.json")), read(out_src))
+inside_dir = os.path.join(repo, ".forge", "runs")
+os.makedirs(inside_dir)
+in_src = os.path.join(inside_dir, "inside-v2.json")
+with open(in_src, "wb") as f:
+    f.write(read(os.path.join(FIX, "v2-trace.json")).replace(b"002-export", b"005-inside").replace(b"09-00-00Z", b"09-00-09Z"))
+imp2 = s.import_trace(in_src, request_id="imp-inside")
+inside_out = os.path.join(OUT, "inside.jsonl")
+s.export_jsonl(imp2["run_id"], inside_out)
+hdr2 = json.loads(read(inside_out).decode("utf-8").splitlines()[0])
+C.check("a repository-relative source is exported unchanged, with no flag",
+        (hdr2["provenance"]["source"], "source_outside_worktree" in hdr2["provenance"]),
+        (".forge/runs/inside-v2.json", False))
 
 ts.close()
 s.close()

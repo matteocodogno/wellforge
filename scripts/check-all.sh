@@ -230,15 +230,16 @@ else
 fi
 
 # ── 3a. the run-state suites (WF-007) ───────────────────────────────────────────────
-# Standard library only, but the SQLite linked into the Python must be >= 3.51.3 (WAL-reset
+# The package is standard library only (forgerun-export alone needs pyyaml, for forge-state.py's
+# frontmatter), but the SQLite linked into the Python must be >= 3.51.3 (WAL-reset
 # fix), which the runner's system Python often is not: use python3 when it qualifies, else a
 # uv-managed 3.13 - the same thing CI does. A suite must be named here as well as globbed, so a
 # deleted or renamed one is a failure rather than a quietly smaller sweep.
 forgerun_py() {
-  if python3 -c 'import sqlite3,sys; sys.exit(0 if sqlite3.sqlite_version_info >= (3, 51, 3) else 1)' >/dev/null 2>&1; then
+  if python3 -c 'import sqlite3,yaml,sys; sys.exit(0 if sqlite3.sqlite_version_info >= (3, 51, 3) else 1)' >/dev/null 2>&1; then
     python3 "$@"
   elif have uv; then
-    uv run --quiet --managed-python --python 3.13 python "$@"
+    uv run --quiet --managed-python --python 3.13 --with pyyaml python "$@"
   else
     return 127
   fi

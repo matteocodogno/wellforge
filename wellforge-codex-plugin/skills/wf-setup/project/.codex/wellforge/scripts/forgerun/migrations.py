@@ -143,11 +143,7 @@ def ensure_schema(conn, ctx):
             if have == SCHEMA_VERSION:
                 conn.execute("ROLLBACK")
                 return False
-            if have == 0 and _foreign_tables(conn):
-                raise StoreError("store_corrupted",
-                                 "the file is a database but not a run-state store (tables "
-                                 "present, user_version 0); refusing to add ours to it",
-                                 {"tables": _foreign_tables(conn)[:10]})
+            refuse_foreign(conn, have)
             for version, steps in MIGRATIONS:
                 if version <= have:
                     continue
@@ -166,6 +162,16 @@ def ensure_schema(conn, ctx):
         return True
     except sqlite3.Error as exc:
         raise map_error(exc)
+
+
+def refuse_foreign(conn, have=None):
+    """`store_corrupted` for a database that has tables but `user_version` 0: it is not ours, and
+    migrating would add our schema to someone else's file. Open and `doctor` both ask this."""
+    if (user_version(conn) if have is None else have) == 0 and _foreign_tables(conn):
+        raise StoreError("store_corrupted",
+                         "the file is a database but not a run-state store (tables "
+                         "present, user_version 0); refusing to add ours to it",
+                         {"tables": _foreign_tables(conn)[:10]})
 
 
 def _newer(have):

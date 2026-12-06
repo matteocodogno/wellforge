@@ -1401,7 +1401,8 @@ jobs:
       - run: uv run --with pyyaml python wellforge-plugin/scripts/workflow.py validate
       # WF-007: durable run state. The SQLite linked into the Python must be >= 3.51.3 (WAL-reset
       # fix); the runner's system Python links Ubuntu's older one and the suites correctly refuse
-      # it, so they run on a uv-managed Python. Standard library only, no pyyaml.
+      # it, so they run on a uv-managed Python. The package is standard library only; the one suite that
+      # feeds an export to forge-state.py (forgerun-export) needs pyyaml for its frontmatter, so it adds it.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-db.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-location.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-migrations.test.py
@@ -1411,7 +1412,7 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-idempotency.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-recovery.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-replay.test.py
-      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-export.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgerun-export.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-import.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-cli.test.py
       # WF-007 T9: real process kills at named crash points, and real concurrent processes. Crashes

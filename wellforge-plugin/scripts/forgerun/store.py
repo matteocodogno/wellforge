@@ -1099,7 +1099,7 @@ class Store:
         header = {"format": export.JSONL_FORMAT, "schema_version": version, "run_id": run_id,
                   "plan_sha256": run["plan_sha256"], "kind": run["kind"]}
         if run["kind"] == "historical":  # provenance travels with the record (AC-8.3, AC-8.6)
-            header["provenance"] = json.loads(run["provenance"])
+            header["provenance"] = export.export_provenance(json.loads(run["provenance"]))
         data = export.jsonl_bytes(header, rec["journal"], rec["runtime_events"])
         out = export.publish(path, data, self._store_files())
         return export.published(run_id, out, data, events=len(rec["journal"]),
@@ -1125,7 +1125,8 @@ class Store:
             from . import importer
             raw, prov = importer.original(run, rec["journal"])
             out = export.publish(path, raw, self._store_files() + importer.source_files(self, prov))
-            return export.published(run_id, out, raw, original=True, provenance=prov, skipped=[])
+            return export.published(run_id, out, raw, original=True,
+                                    provenance=export.export_provenance(prov), skipped=[])
         facts = [ev for ev in rec["journal"] if ev["type"] == "fact.recorded"]
         trace, skipped = export.trace_object(run, facts)
         data = export.trace_bytes(trace)
@@ -1224,6 +1225,14 @@ def _doctor_open(store):
     return {"ok": all(c["ok"] for c in checks), "checks": checks, "info": store.info()}
 
 
+def _foreign(conn, have):
+    try:
+        migrations.refuse_foreign(conn, have)
+    except StoreError as e:
+        return e
+    return None
+
+
 def doctor(start_dir=None, *, busy_timeout_ms=db.DEFAULT_BUSY_MS):
     """Report on the store for `start_dir` without creating, migrating or writing anything.
     Never raises StoreError: every failure is a failed check carrying its code."""
@@ -1239,8 +1248,15 @@ def doctor(start_dir=None, *, busy_timeout_ms=db.DEFAULT_BUSY_MS):
         checks.append(_check("location", False, e.message, e.code))
         return {"ok": False, "checks": checks, "info": None}
     checks.append(_check("location", True, "%s store at %s" % (loc.store_kind, loc.path)))
-    if not os.path.exists(loc.path):
+    try:
+        os.stat(loc.path)
+    except FileNotFoundError:
+        # an unreadable directory also raises PermissionError, not this: that is not "absent"
         checks.append(_check("store", False, "no store yet (created on first open)", "store_absent"))
+        return {"ok": False, "checks": checks, "info": {"path": loc.path, "store_kind": loc.store_kind}}
+    except OSError as exc:
+        checks.append(_check("store", False, "cannot reach %s: %s" % (loc.path, exc.strerror or exc),
+                             "store_inaccessible"))
         return {"ok": False, "checks": checks, "info": {"path": loc.path, "store_kind": loc.store_kind}}
     perms = location.permissions_report(loc)
     checks.append(_check("permissions", perms["ok"],
@@ -1261,6 +1277,9 @@ def doctor(start_dir=None, *, busy_timeout_ms=db.DEFAULT_BUSY_MS):
             if have > migrations.SCHEMA_VERSION:
                 checks.append(_check("schema", False, "store is version %d, newer than this client (%d)"
                                      % (have, migrations.SCHEMA_VERSION), "schema_unsupported"))
+            elif _foreign(conn, have) is not None:  # what opening would refuse, not "pending"
+                e = _foreign(conn, have)
+                checks.append(_check("schema", False, e.message, e.code))
             else:
                 checks.append(_check("schema", have == migrations.SCHEMA_VERSION,
                                      "version %d" % have,

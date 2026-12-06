@@ -356,7 +356,9 @@ jp = os.path.join(OUT, "h.jsonl")
 s.export_jsonl("003-order-history", jp)
 rows = [json.loads(x) for x in read(jp).decode("utf-8").splitlines()]
 want_prov = json.loads(s.get_run("003-order-history")["provenance"])
-C.check("the JSONL header marks the run historical and carries its provenance",
+# the store keeps the absolute source path; an export shows the basename and the flag (AC-7.2, L2)
+want_prov = dict(want_prov, source=os.path.basename(want_prov["source"]), source_outside_worktree=True)
+C.check("the JSONL header marks the run historical and carries its provenance (outside source: basename + flag)",
         rows[0], {"format": "wellforge-runlog/0.1", "schema_version": 1, "run_id": "003-order-history",
                   "plan_sha256": None, "kind": "historical", "provenance": want_prov})
 imp = [r for r in rows if r.get("type") == "history.imported"]

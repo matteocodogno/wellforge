@@ -28,7 +28,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import re
 import tempfile
 
 from . import canonical, export, hooks, lifecycle
@@ -37,7 +36,6 @@ from .errors import StoreError
 MAX_BYTES = 4 * 1024 * 1024        # as workflow.py's MAX_JSON_BYTES
 MAX_DEPTH = 64                     # a trace is a shallow document; see _too_deep
 MAX_RUN_ID = 200
-_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]', re.S)
 _SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _RUN_REPORT = None
 
@@ -76,22 +74,8 @@ def read_source(path):
 
 
 def _too_deep(text):
-    """True when `{`/`[` nest deeper than MAX_DEPTH (strings skipped). Decided here, before any
-    parse, because what the parser does with deep input depends on the build: the C decoder
-    raises RecursionError on one and happily returns a 100,000-level structure on another (a
-    large thread stack). A limit of our own is the same answer on both."""
-    if text.count("{") + text.count("[") <= MAX_DEPTH:
-        return False
-    depth = 0
-    for m in _TOKEN.finditer(text):
-        ch = m.group()
-        if ch in "[{":
-            depth += 1
-            if depth > MAX_DEPTH:
-                return True
-        elif ch in "]}":
-            depth -= 1
-    return False
+    """True when `{`/`[` nest deeper than MAX_DEPTH (see `canonical.too_deep`)."""
+    return canonical.too_deep(text, MAX_DEPTH)
 
 
 def _no_constant(name):

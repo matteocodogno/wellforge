@@ -76,7 +76,34 @@ def run(args, cwd, **kw):
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, env=ENV, **kw)
 
 
+def wiring():
+    """D1 (WF-007 QE round 1): forgerun-export feeds its export to forge-state.py, which reads spec
+    frontmatter with pyyaml. A uv-managed Python has none, so the CI step and check-all's uv
+    fallback must add it, and the suite must refuse loudly - not fail an assertion - without it."""
+    ci = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+    step = [ln for ln in ci.splitlines() if "forgerun-export.test.py" in ln and "run:" in ln]
+    case("the CI step for forgerun-export runs it with pyyaml",
+         len(step) == 1 and "--with pyyaml" in step[0], step)
+    case("ci.yml no longer says the run-state suites need no pyyaml",
+         "no pyyaml" not in ci.lower().replace("without pyyaml", ""), "a stale 'no pyyaml' comment")
+    sh = open(os.path.join(ROOT, "scripts", "check-all.sh"), encoding="utf-8").read()
+    fn = sh[sh.index("forgerun_py() {"):sh.index("\n}\n", sh.index("forgerun_py() {"))]
+    uv_lines = [ln for ln in fn.splitlines() if "uv run" in ln]
+    case("check-all's uv fallback for the run-state suites adds pyyaml",
+         len(uv_lines) == 1 and "--with pyyaml" in uv_lines[0], uv_lines)
+    case("check-all's system-python branch also requires pyyaml (the export suite needs it)",
+         "yaml" in fn.split("elif")[0].split("then")[0], fn)
+    with tempfile.TemporaryDirectory(prefix="forgerun-noyaml-") as d:
+        with open(os.path.join(d, "yaml.py"), "w") as f:
+            f.write("raise ImportError('pyyaml blocked for this test')\n")
+        r = subprocess.run([sys.executable, os.path.join(SRC_SCRIPTS, "tests", "forgerun-export.test.py")],
+                           capture_output=True, text=True, env=dict(ENV, PYTHONPATH=d), cwd=d)
+    case("forgerun-export without pyyaml refuses loudly: exit 2 naming pyyaml, no assertion output",
+         r.returncode == 2 and "pyyaml" in r.stderr and "FAIL" not in r.stdout, r.stdout + r.stderr)
+
+
 def main():
+    wiring()
     if sqlite3.sqlite_version_info < (3, 51, 3):
         raise SystemExit(f"forgerun-install: this Python links SQLite {sqlite3.sqlite_version}; "
                          "the run-state layer needs >= 3.51.3 (use a uv-managed Python 3.13)")

@@ -1,10 +1,13 @@
 """Where the store lives, and making that place ready - without ever guessing.
 
 The canonical store is `<git-common-dir>/wellforge/runstate.sqlite3`, shared by every
-worktree of one repository. `<project>/.forge/state/runstate.sqlite3` is used only when git
-itself answers "not a git repository". Git missing, a permission error or any other failure
-is `store_inaccessible`: we cannot then know we are outside a repository, so a fallback
-would silently start a second, empty history (ADR "Failure shape").
+worktree of one repository. `<project>/.forge/state/runstate.sqlite3` is used only when
+git answers "not a git repository" AND no `.git` entry (file or directory) exists on the way up
+from the start directory. Git's wording differs between versions (2.47 says "not a git
+repository" for a `.git` file that points nowhere), so the answer alone never proves we are
+outside a repository: with a `.git` entry above us, git failing is a broken repository. Git
+missing, a permission error or any other failure is `store_inaccessible` too: a fallback would
+silently start a second, empty history (ADR "Failure shape").
 
 `resolve()` only reads (it runs git, creates nothing). `prepare()` creates directories and
 the empty database file with owner-only modes.
@@ -22,7 +25,9 @@ from .errors import StoreError
 DB_NAME = "runstate.sqlite3"
 SIDE_SUFFIXES = ("-wal", "-shm", "-journal")
 _LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE",
-                 "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                 "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                 # these make git stop looking for a repository, which would read as "outside git"
+                 "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM")
 
 
 @dataclass(frozen=True)
@@ -41,6 +46,20 @@ def _git(cwd, args):
     env = {k: v for k, v in os.environ.items() if k not in _LOCATION_ENV}
     env["LC_ALL"] = "C"
     return subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, env=env)
+
+
+def _git_entry_above(start):
+    """The nearest `.git` (file or directory, even a broken one) at `start` or any parent up to
+    the filesystem root, else None. Reads the tree only; the environment plays no part."""
+    d = start
+    while True:
+        cand = os.path.join(d, ".git")
+        if os.path.lexists(cand):
+            return cand
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
 
 
 def _inaccessible(message, **detail):
@@ -66,6 +85,10 @@ def resolve(start_dir=None):
         return Location("git", directory, os.path.join(directory, DB_NAME), common, top)
     err = (out.stderr or "").strip()
     if out.returncode == 128 and "not a git repository" in err:
+        entry = _git_entry_above(start)
+        if entry is not None:
+            raise _inaccessible("%s exists but git cannot use it as a repository (%s); refusing to "
+                                "start a second store beside it" % (entry, err), start=start, git=entry)
         directory = os.path.join(start, ".forge", "state")
         return Location("fallback", directory, os.path.join(directory, DB_NAME), start, None, start)
     if "path-format" in err or out.returncode == 129:
@@ -141,11 +164,20 @@ def prepare(loc):
                                 path=loc.directory)
     else:
         forge = os.path.dirname(loc.directory)
+        project = os.path.realpath(loc.project or loc.root)
         try:
             os.makedirs(forge, exist_ok=True)
         except OSError as exc:
             raise _inaccessible("cannot create %s: %s" % (forge, exc), path=forge)
+        if not _inside(forge, project):  # a symlinked .forge must not carry the store elsewhere
+            raise _inaccessible("%s resolves outside the project directory" % forge, path=forge)
+        if os.path.islink(loc.directory) and not _inside(loc.directory, project):
+            raise _inaccessible("%s resolves outside the project directory" % loc.directory,
+                                path=loc.directory)
         _mkdir_private(loc.directory)
+        if not _inside(loc.directory, project):
+            raise _inaccessible("%s resolves outside the project directory" % loc.directory,
+                                path=loc.directory)
         _fallback_ignore_and_tracking(loc)
     _precreate_database(loc.path)
     if not _inside(loc.path, os.path.realpath(loc.directory)):

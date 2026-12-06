@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 
 def dumps(value) -> str:
@@ -42,3 +43,41 @@ def request_fingerprint(operation, payload) -> str:
 def digest(data) -> str:
     """Hex digest of bytes (or text) - the content hash used for fingerprints of raw input."""
     return sha256_hex(data)
+
+
+# ── untrusted JSON text ───────────────────────────────────────────────────────────────────────
+_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]', re.S)
+
+
+def too_deep(text, limit):
+    """True when `{`/`[` nest deeper than `limit` (strings skipped). Decided before any parse:
+    what the parser does with deep input depends on the build (the C decoder raises
+    RecursionError on one and returns a 100,000-level structure on another, with a large thread
+    stack). A limit of our own is the same answer on both."""
+    if text.count("{") + text.count("[") <= limit:
+        return False
+    depth = 0
+    for m in _TOKEN.finditer(text):
+        ch = m.group()
+        if ch in "[{":
+            depth += 1
+            if depth > limit:
+                return True
+        elif ch in "]}":
+            depth -= 1
+    return False
+
+
+def _no_constant(name):
+    raise ValueError("%s is not a JSON number" % name)
+
+
+def loads_strict(text, max_depth=64):
+    """json.loads for input from outside: no NaN/Infinity, nesting at most `max_depth`. Anything
+    else wrong is a ValueError (RecursionError included), never another exception type."""
+    if too_deep(text, max_depth):
+        raise ValueError("nests deeper than %d levels" % max_depth)
+    try:
+        return json.loads(text, parse_constant=_no_constant)
+    except RecursionError:
+        raise ValueError("nests too deeply")

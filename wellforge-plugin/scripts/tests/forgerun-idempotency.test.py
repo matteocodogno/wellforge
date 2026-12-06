@@ -588,6 +588,17 @@ C.check("...saying why and which effects", (e.detail["reason"], sorted(x["effect
         ("effect_unresolved", ["eff-1", "eff-2", "eff-3"]))
 C.check("...and nothing changed (task, attempt, lease)", snap(), before)
 
+# D4: an effect whose outcome is `unknown` (what recovery records) blocks completion too
+s._conn.execute("UPDATE effects SET state = 'unknown' WHERE attempt_id = ?", (k["attempt_id"],))
+before_unknown = snap()
+e = C.raises("complete with `unknown` effects -> refused", "invalid_transition",
+             lambda: s.complete(request_id=rid(), outcome="succeeded", **lease(k)))
+C.check("...saying effect_unresolved and naming the unknown effects",
+        (e.detail["reason"], sorted((x["effect_id"], x["state"]) for x in e.detail["effects"])),
+        ("effect_unresolved", [("eff-1", "unknown"), ("eff-2", "unknown"), ("eff-3", "unknown")]))
+C.check("...and nothing changed", snap(), before_unknown)
+s._conn.execute("UPDATE effects SET state = 'intended' WHERE attempt_id = ?", (k["attempt_id"],))
+
 # confirm
 rc = s.confirm_effect(request_id="rq-conf-1", effect_id="eff-1", outcome="done",
                       evidence={"commit": "abc123"}, **lease(k))

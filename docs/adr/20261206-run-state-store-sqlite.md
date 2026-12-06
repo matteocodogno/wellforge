@@ -245,6 +245,8 @@ The `.gitignore` containing `*` written into the fallback directory is the appro
 
 The suites run on the repository's `.venv` (SQLite 3.54.1) and, in CI, on a uv-managed Python 3.13. Concurrency uses a FIFO barrier, so those tests are POSIX-only; no Windows claim is made.
 
+**Amended 2026-12-06 (fix round 1).** "Outside git" is decided from the tree as well as from git's answer: if any `.git` entry (file or directory, even a broken one) exists from the start directory up to the filesystem root, git failing is `store_inaccessible`, never a fallback; git's wording for a broken `.git` file differs by version (2.47 says "not a git repository"). `GIT_CEILING_DIRECTORIES` and `GIT_DISCOVERY_ACROSS_FILESYSTEM` are removed from git's environment, and the fallback refuses a `.forge` or `.forge/state` that resolves outside the project directory. Exports are created `0600`.
+
 ---
 
 *This ADR was generated during a WellForge spec-driven session. Review and amend before committing.*
