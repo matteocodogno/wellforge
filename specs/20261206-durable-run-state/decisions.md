@@ -273,3 +273,8 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - scope: tests reordered (CLI `reconciliation_required` exercised with an open run) and `build_scenario` gained `run_e` (an abandonment for replay) — where: `forgerun-cli.test.py`, `forgerun_testlib.py`
 - scope: `forge-run.py` help, `docs/FEATURES.md` and the storage ADR's `invalid_transition` row (reasons, no new codes) aligned; leases ADR dated "remediation round 3" amendment; AGENTS.md:70 fixed (other mentions of the old path are deliberate "earlier location" text); Groma `recovery` overview via `groma edit` only; Codex regenerated
 - results: host 16 forgerun suites + install 20 + adr 92 + codex-plugin 25 green (recovery 487, lifecycle 109, cli 185); container 16/16; crash/concurrency 20/20; `mise run check -- --quick` green
+
+## Verification round 4 · 2026-12-06 — FINAL candidate 4406e9c (code 3b3cfc9); all earlier evidence invalidated and re-run
+- full `mise run check` alone at 4406e9c: rc=0, 2 skipped (generated-gates, prompt evals).
+- QE PASS: 70/70 ACs (incl. AC-6.7, AC-6.8); host 2,554 checks across 16 forgerun suites + install + adr, existing suites green; Linux container 16/16; crash/concurrency 20/20; round-3 guard mutants 11/11 killed; round-3 scope confirmed (no diff in location/db/store/migrations/errors; permission handling unchanged). Notes: a `ready` task in a closed run still reads `ready` by task state alone (unclaimable; explained by the close event); run `needs_human` / run `recovery_required → open` have no path (WF-009).
+- security PASS, no findings (informational carried: lstat-then-open same-user TOCTOU; native worktree paths in JSONL exports; `resolved_by` free text until WF-008/WF-010).

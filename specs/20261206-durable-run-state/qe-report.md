@@ -215,3 +215,44 @@ All 68 PASS on 81bad5b. The amended texts: AC-2.5 (`<git-common-dir>/wellforge/r
 - A run closed administratively with `result` `completed` over unreconciled work is allowed and carries the `unreconciled` list; the result vocabulary does not force `partial`. Caller policy (WF-010), noted.
 
 Defects: none open. Blocked: none. Environment faults: none. owasp-reviewer pass remains recommended before release (symlink/owner handling, input parsing, import/export paths).
+
+---
+
+# Round 4 (2026-12-06) - final candidate, after eval 2 and remediation round 3
+
+## QE verdict: PASS        (measured at 4406e9c; code revision 3b3cfc9, `git diff --stat 3b3cfc9 HEAD` = decisions.md only)
+
+Full mode, production tier. `.venv` Python 3.13.18, SQLite 3.54.1. The full `mise run check` ran alone at 4406e9c (rc=0, 2 skipped, /tmp/wf007-check4.log) and was not repeated. Tree clean before and after (`git status --short` empty; this section is the only edit, uncommitted). Rounds 1-3 are kept above; all earlier evidence was re-run from scratch, nothing carried over.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| forgerun suites + install + adr on host | all green | 16/16 rc=0: cli 185, concurrency 51, crash 317, db 93, export 95, idempotency 257, import 191, leases 217, lifecycle 109, location 150, migrations 34, recovery 487, replay 85, store 170, install 20, adr 92 (2,554 checks, 0 failed) | PASS |
+| Other suites on host | green | codex-plugin 25, run-report 69, forge-state 303, workflow 993, workflow-compat 164, workflow-prose 92, harness-conformance 57, -contract 51, -matrix 19, -runtime 90: 0 failed | PASS |
+| 16 forgerun suites in Linux container, ci.yml flags (git 2.47.3, clean managed 3.13, `--with pyyaml` on export/install only, 64 MiB stack) | 16/16 | 16/16: db 92, location 148, migrations 34, lifecycle 109, store 170, leases 217, idempotency 257, recovery 487, replay 85, export 95, import 191, cli 183, crash 317, concurrency 51, install 20, adr 92 | PASS |
+| AC-10.12 repeats | 20 consecutive | crash 20/20, concurrency 20/20 | PASS |
+| Mutation of the round-3 guards (own, /tmp copy, restored) | killed | 11 of 11 killed (run_closed guard, ready-outside-open-run guard, completed refusal, attempts_exist block, history query, abandonment, abandonment reason, ready listing, ready attempt history, in-flight blocking, ADMIN_CLOSE_RESULTS) | PASS |
+| Round-3 scope (`git diff a32d5a0 3b3cfc9`) | only authorized scope | code touched: `recovery.py`, `lifecycle.py`, `replay.py` (one reason column), `forge-run.py` (help text), Codex copies of these (regenerated); tests; AGENTS.md:70, docs/FEATURES.md, two ADRs, one Groma overview, spec/plan/tasks/decisions. `location.py`, `db.py`, `store.py`, `migrations.py`, `errors.py`: no diff | PASS |
+| Permission handling unchanged | no change | zero diff in `location.py`/`db.py`/`migrations.py`; location suite 150/0 host, 148/0 container; round-3 probes of loose/symlink/relocated all still pass in the suite | PASS |
+| AGENTS.md:70 path | `run-state/` path | line 70 now reads `<git-common-dir>/wellforge/run-state/runstate.sqlite3`; remaining old-path mentions grep as deliberate "moved from"/earlier-location text only | PASS |
+| Docs/ADR alignment | consistent | AGENTS.md rule, FEATURES.md, storage ADR `invalid_transition` row and leases ADR (administrative closure, task resolve validates its run) all state the AC-6.7/6.8 behaviour; forgerun-adr 92/0 | PASS |
+| Groma | mapped via the tool | `mise run groma -- view --plain run-state-store`: container with 8 components over the package; tree unchanged by the tool. The changed `recovery.md` overview is stated to be tool-produced (`groma edit`); I cannot re-derive that provenance, only that the tool reads it | PASS |
+
+### AC-6.7 / AC-6.8 probes (own CLI run, real 1-5 s leases; /tmp/qe4/p.sh, p2.sh)
+Setup: run with A (running, effect unknown), Rd (made `ready` by an explicit resolve while the run was open: attempt lost, effect decided), P (pending, never claimed), L (claimed, 5 s lease), E (running); stored plan then altered so `recover` puts the run in `recovery_required(plan_corrupted)`.
+- Recover on a non-open run (AC-6.7): pass 1 with L's lease still live changed only the run and left L alone; after the lease lapsed, pass 2 recorded exactly one thing, L -> `recovery_required(lease_expired)`. Run state unchanged, no task made ready, no new attempt (attempts table unchanged: 4 rows), no probe called (CLI has none), journal shows only `recovery.task_state`.
+- Person makes a task ready in a non-open run (needs_human task E, run `recovery_required`): refused `run_not_open`; reopening the run: refused `reconciliation_required`. Eval 2's reproduced edge case (a task that ran, resolved to `ready` while its run waits) is therefore refused.
+- Any decision on a task of a closed run (`cancelled`, `ready`): refused `run_closed`.
+- Administrative close, result `completed`: refused `completed_not_administrative` (before and after the blockers were cleared); with tasks still `recovery_required`/`needs_human`: refused (open_tasks).
+- Pending-with-attempts blocks: in a separate store a `pending` task given an attempt by raw SQL (state unreachable through the API) makes the close fail `attempts_exist`, run and task unchanged.
+- Close with result `escalated` after A, E, L were ended administratively: run `closed`/`escalated`; P (never executed) -> `cancelled` with `state_reason = abandoned_unstarted` and its own replayable event; Rd stays `ready`, listed under `ready` with its full attempt history (`attempt ... seq 1 lost`); no attempt row changed (running, lost/execution_unobservable, running, claimed as before); the unresolved effects and open attempts are listed under `unreconciled`; no harness terminal fabricated; claiming P or Rd afterwards -> `invalid_transition` (closed run); `replay --verify` identical (57 events, 0 differences, 0 problems).
+- The old `unstarted` field is gone from the event (replaced by `abandoned`/`ready`), so the misdescription eval 2 found cannot recur.
+
+### AC table (68 ids + AC-6.7, AC-6.8 = 70)
+All 70 PASS on 4406e9c. New: AC-6.7 (recovery records an expired lease on non-open runs as an operational fact only; ready only while the run is open; administrative ends in any non-closed run; nothing resolved in a closed run): PASS (probes above; recovery 487/0; mutants 11/11). AC-6.8 (administrative closure only over terminal / never-executed pending / ready; abandonment recorded; ready listed with attempt history unchanged; classification by attempt history; never `completed`; no fabricated terminal; attempts and effects preserved; nothing becomes eligible; in-flight and waiting tasks block): PASS. Re-run green and unchanged in substance: 1.1-1.4, 2.1-2.12 (2.5/2.7 per amended text, location 150/148), 3.1-3.5, 4.1-4.6, 5.1-5.5, 6.1-6.6, 7.1-7.5, 8.1-8.6, 9.1-9.6, 10.1-10.13. AC-3.2/3.3 (lifecycle table and closed reason sets) cover the new `pending -> cancelled(abandoned_unstarted)` transition (lifecycle 109/0).
+
+### Notes (no defect)
+- `pending` with attempts is unreachable through the API (a claim leaves `pending`); the guard is defensive and proven by raw SQL and mutants.
+- `ready` tasks in a closed run stay `ready` by design (AC-6.8: not changed, accounted for); a reader of task states alone sees them as eligible, the closed run is what makes them unclaimable. The close event carries the explanation.
+- Run states `needs_human` and run `recovery_required -> open` remain unreachable/known limits (WF-009); deferred follow-ups in decisions.md are unchanged and not WF-007 defects.
+
+Defects: none open. Blocked: none. Environment faults: none. owasp-reviewer pass remains recommended before release.
