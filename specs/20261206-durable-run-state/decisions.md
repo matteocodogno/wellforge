@@ -76,3 +76,26 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - scope: `forgerun-leases.test.py` and `forgerun-store.test.py` (outside T4's touch list) edited only where they asserted the T2/T3 "requests stays empty" placeholder
 - default: the suite locates the WF-005 fake adapter by directory, not by package name (`harness-runtime.test.py` forbids the name under `wellforge-plugin/`) — where: `forgerun-idempotency.test.py`
 - default: driver commands `effect-caller`, `write-meanwhile` in `forgerun_testlib.py` — where: `forgerun_testlib.py`
+
+## T5 · backend-dev · 2026-12-06
+- reinterpretation: plan problems rest at `recovery_required(plan_*)` for the run and its expired tasks; not escalated to `needs_human` in the same pass — why: AC-10.7 wording — where: `recovery.py`
+- reinterpretation: added `resolve` transitions out of `recovery_required` (task → `failed|cancelled`, run → `closed`) — why: the main loop's brief asked for a human exit from both states; handled as drift: plan amended (second amendment), tasks re-synced; `forgerun-lifecycle.test.py` edited outside the touch list — where: `lifecycle.py`
+- default: a switch request is `recover(requested_plans={run_id: plan_sha256})`; differing hash → `plan_mismatch`, never honoured; unknown run `not_found`; an unusable stored plan takes precedence — where: `recovery.py` docstring, `_scan`
+- default: only open native runs are plan-verified; tasks of a run in `recovery_required`/`needs_human` are `blocked` (no probe, no write) — where: `reconcile`
+- default: an attempt that never bound an execution is `unknown` → `needs_human(execution_status_unknown)` — why: only observations resolve — where: `_ask`
+- default: an ingested `session_ended` counts as the `ended` observation without calling the probe; the attempt becomes `abandoned` with evidence `source: ingested_terminal`; recovery never writes `harness_state` — where: `_ask`, `_decide`
+- default: `active` leaves the task in `recovery_required(execution_unresolved)`, re-probed every pass — where: `_decide`
+- default: a `not_done` verdict is recorded only once the attempt is resolved (while `active`/`unknown` the effect stays `intended`, report `deferred`); `done` is always recorded — why: a possibly running session could still perform the effect — where: `_decide`
+- default: a verifier `unknown` is recorded as effect state `unknown` and re-verified on later passes — where: `_scan`, `_decide`
+- default: with both execution and an effect unresolved the reason is `execution_status_unknown`; `effect_outcome_unknown` only once the attempt is resolved — where: `_decide`
+- default: the verifier has the same worker-thread + timeout guard as the probe; timeout → `unknown` — where: `_verify`
+- default: lease columns cleared when a task becomes `ready` or is resolved, kept while `recovery_required`/`needs_human`; the old holder then gets `stale_lease` — where: `_record`, `_resolve_task`
+- default: the pass is idempotent by state, not by `request_id`: `recover` writes no `requests` row; every write carries `recover:<task>:<fingerprint of input state + decision>` — why: AC-6.5 forbids a second pass writing anything — where: `reconcile`, `_request_id`
+- default: all asks complete before any record (a later task's snapshot can race more often — harmless, retried next pass) — where: `reconcile`
+- scope: `resolve` of a task to `ready` requires every unresolved effect decided via `effects={effect_id: done|not_done}`; a still-open attempt is closed `lost(execution_unobservable)` with the human as evidence — why: AC-6.4 must hold on the human path — where: `_resolve_task`
+- scope: `resolve` of a run to `open` re-verifies the stored plan (`plan_invalid` if unusable); to `closed` needs `result` and every task finished — where: `_resolve_run`
+- assumption: probe answer vocabulary, evidence (JSON object ≤ 64 KiB, else wrapped/marker), `note` ≤ 4000 chars — where: `recovery.py`
+- assumption: report shape `applied, at, tasks[], runs[], raced[], changed, plans{}, scanned{}`; outcomes `applied|planned|unchanged|raced|blocked` — where: `reconcile`
+- assumption: journal events `recovery.task_state`, `recovery.attempt_resolved`, `recovery.effect_resolved`, `recovery.run_state`, `task.resolved`, `run.resolved` — where: `recovery.py`
+- default: `probe_timeout_s` in (0, 3600], `None` = 30 (recovery owns the default) — where: `reconcile`
+- note: crash hooks `recovery_before_record`, `recovery_in_record`, `recovery_after_task_step` added for T9 (only the first tested yet); ADR candidates (recovery resolves only on observations; `resolve` as the only exit) folded into T11's ADR updates

@@ -473,6 +473,14 @@ the ADR (not tamper-proof, no authentication).
 and expiry to be checked together, and the signatures above had dropped `holder`. No spec
 change.
 
+Second amendment (T5, from the main loop's own task brief — flagged to the maintainer):
+`resolve` is also a human exit from `recovery_required` (task → `failed|cancelled`; run →
+`closed`), in addition to `needs_human`. Reason: an unusable stored plan or a session that never
+ends otherwise leaves no exit but waiting. A task can still only become `ready` when its attempt
+is resolved and every intent is decided (the human decides effects explicitly in `resolve`).
+A recovery "switch plan" request is expressed as `recover(requested_plans={run_id: sha256})` and
+is never honoured (`plan_mismatch`).
+
 ## Spec amendments (approved by the maintainer 2026-12-06, applied to spec.md)
 
 1. **AC-2.8**: replace "excluded by `.gitignore` … in what the template ships" with "the fallback
