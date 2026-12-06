@@ -146,3 +146,16 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: `task claim --duration` omitted when not given (library default); `task renew --duration` passed as `None` (reuse the claim's) — where: `forge-run.py`
 - assumption: the unsupported-SQLite test uses a shim `sqlite3` package on `PYTHONPATH` set only by the test; production code reads no environment variable — where: `forgerun-cli.test.py`
 - note: exit 3 also covers `sqlite_unsupported` and `store_tracked` (the package's `STORE_UNAVAILABLE` set; plan list was shorter); `store_tracked` and `settings_unverified` are not reachable from outside and share the tested tuple lookup
+
+## T9 · backend-dev · 2026-12-06
+- default: the barrier is a FIFO released with one byte per waiter — wakes all waiters together with no sleeping or polling — where: `forgerun_driver.run_barrier`
+- scope: package crash points `after_claim_commit`, `after_complete_commit` added in `store.py` (outside T9's touch list, which named `hooks.py`); `claim`/`complete` return after the `with` block — where: `store.py`
+- reinterpretation: `after_effect_before_confirm` fired by the driver (the caller), plus a caller-side `after_intent_before_effect` — why: the store cannot see an effect — where: `forgerun_driver.py`
+- scope (defect fixed): `export.publish` left `<target>.tmp-<pid>-<hex>` behind when the publisher was killed (AC-10.10 "no partial file"); it now sweeps temp files of the same target whose pid is dead (POSIX only; never live, own or other-target); regression test red before the fix — where: `export.py`, `forgerun-crash.test.py`
+- scope (defect fixed): T4 test-infrastructure time bomb — driver children touching leases used the system clock, so `forgerun-idempotency` failed once the wall clock passed the FakeClock lease expiry (2026-12-06T10:15Z) and would on every later day; they now use a frozen FakeClock (overridable) — where: `forgerun_driver.py`
+- default: `export-writer` request ids include the run id (two writers collided on `w-0`) — where: `forgerun_driver.py`
+- default: "concurrent openers migrate once" referenced to the T1 suite plus a meta check, not duplicated — where: `forgerun-concurrency.test.py`
+- default: recovery hook hit counts pinned (3/3/6), each hit killed in turn — where: `forgerun-crash.test.py`
+- default: a child with ~40 crash-looking env vars runs to exit 0; the package's only `os.environ` use is the git-subprocess filter — where: `forgerun-crash.test.py`
+- assumption: local runs on the repo `.venv` (uv not on PATH on this Mac); Docker used managed 3.13 (crash 306/0, concurrency 49/0) — where: verification
+- note: 20/20 consecutive runs of both suites pass; legacy driver commands moved from `forgerun_testlib.py` to `forgerun_driver.py` with identical argv; the FIFO barrier is POSIX-only (no Windows claim)
