@@ -92,6 +92,13 @@ V1 += [
     "WHEN OLD.kind = 'historical' BEGIN SELECT RAISE(ABORT, 'historical_readonly'); END",
     "CREATE TRIGGER runs_historical_no_delete BEFORE DELETE ON runs "
     "WHEN OLD.kind = 'historical' BEGIN SELECT RAISE(ABORT, 'historical_readonly'); END",
+    # a finished attempt is never rewritten or removed, and no attempt is ever deleted (AC-3.5):
+    # the lifecycle table has no row out of these states, this is the same rule in the database
+    "CREATE TRIGGER attempts_terminal_immutable BEFORE UPDATE ON attempts "
+    "WHEN OLD.state IN ('succeeded','failed','cancelled','abandoned','lost') BEGIN "
+    "SELECT RAISE(ABORT, 'terminal_immutable'); END",
+    "CREATE TRIGGER attempts_no_delete BEFORE DELETE ON attempts BEGIN "
+    "SELECT RAISE(ABORT, 'terminal_immutable'); END",
 ]
 
 

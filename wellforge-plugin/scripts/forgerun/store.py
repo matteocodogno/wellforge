@@ -1,14 +1,26 @@
-"""The store: open, info, doctor. State-changing operations arrive in later tasks, each as
-one `db.write()` transaction that writes its rows and its journal events together.
+"""The store: open, info, doctor, and the run operations (create_run, add_task, record_fact,
+close_run). Every state-changing operation is one `BEGIN IMMEDIATE` transaction that writes
+its rows and its journal event(s) together (AC-2.1); later tasks add claim, renew, complete,
+ingestion and recovery the same way.
+
+Every mutating method takes `request_id`, records it on its journal event, and for now
+nothing more: the request table that makes a repeat return the recorded result (and a
+different payload a `conflict`) is the idempotency task's.
 """
 from __future__ import annotations
 
+import contextlib
+import importlib.util
 import json
 import os
+import re
+import secrets
 import sqlite3
+import sys
+import uuid
 
-from . import db, location, migrations
-from .clock import SystemClock
+from . import canonical, db, hooks, lifecycle, location, migrations
+from .clock import SystemClock, parse_ts
 from .errors import StoreError
 
 _PLUGIN_JSON = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -26,6 +38,146 @@ def plugin_version():
 
 def _meta(conn):
     return {k: v for k, v in conn.execute("SELECT key, value FROM meta")}
+
+
+# ── the compiled-plan validator is workflow.py's, loaded by path ────────────────────────────
+# Nothing about a plan's hash or schema is restated here: `plan_hash()` and the plan schema
+# check are the ones the compiler uses. workflow.py reads pyyaml only inside the functions that
+# load the YAML policy sources, never at import, so this needs no third-party module.
+_SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_WF = None
+_PLAN_SCHEMA = None
+
+
+def _workflow():
+    global _WF
+    if _WF is None:
+        path = os.path.join(_SCRIPTS, "workflow.py")
+        spec = importlib.util.spec_from_file_location("forgerun_workflow", path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["forgerun_workflow"] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except (Exception, SystemExit) as exc:  # a broken install, not a bad plan
+            sys.modules.pop("forgerun_workflow", None)
+            raise RuntimeError("cannot load %s: %s: %s" % (path, type(exc).__name__, exc))
+        _WF = mod
+    return _WF
+
+
+def _plan_schema(wf):
+    global _PLAN_SCHEMA
+    if _PLAN_SCHEMA is None:
+        path = os.path.join(os.path.dirname(_SCRIPTS), "config", "workflows", wf.PLAN_SCHEMA_FILE)
+        try:
+            with open(path, encoding="utf-8") as f:
+                schema = json.load(f)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("cannot read the plan schema %s: %s" % (path, exc))
+        bad = wf.S.unknown_keywords(schema)
+        if bad:
+            raise RuntimeError("plan schema uses keywords the validator lacks: %s" % sorted(bad))
+        _PLAN_SCHEMA = schema
+    return _PLAN_SCHEMA
+
+
+def _plan_invalid(reason, message, **detail):
+    return StoreError("plan_invalid", message, dict(detail, reason=reason))
+
+
+def _read_plan_file(path, limit):
+    try:
+        if os.path.getsize(path) > limit:
+            raise _plan_invalid("too_large", "plan file is larger than %d bytes" % limit)
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError as exc:
+        raise _plan_invalid("unreadable", "cannot read the plan file: %s" % (exc.strerror or exc))
+
+
+def _validate_plan(raw):
+    """bytes -> the parsed plan, or `plan_invalid` with a `reason`. The hash is recomputed over
+    the plan without its own `plan_sha256` by workflow.py's plan_hash and must equal it."""
+    wf = _workflow()
+    if len(raw) > wf.MAX_JSON_BYTES:
+        raise _plan_invalid("too_large", "plan is larger than %d bytes" % wf.MAX_JSON_BYTES)
+    try:
+        plan = json.loads(raw.decode("utf-8"))
+    except RecursionError:
+        raise _plan_invalid("not_json", "plan is nested too deeply")
+    except ValueError as exc:  # includes UnicodeDecodeError and JSONDecodeError
+        raise _plan_invalid("not_json", "plan is not valid UTF-8 JSON: %s" % exc)
+    if not isinstance(plan, dict):
+        raise _plan_invalid("not_an_object", "plan must be a JSON object")
+    if plan.get("plan") != wf.PLAN_VERSION:
+        raise _plan_invalid("unsupported_plan_schema", "plan schema %r is not %s"
+                            % (plan.get("plan"), wf.PLAN_VERSION))
+    recorded = plan.get("plan_sha256")
+    if not isinstance(recorded, str):
+        raise _plan_invalid("hash_missing", "plan has no plan_sha256")
+    try:
+        computed = wf.plan_hash({k: v for k, v in plan.items() if k != "plan_sha256"})
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise _plan_invalid("not_json", "plan cannot be hashed: %s" % exc)
+    if computed != recorded:
+        raise _plan_invalid("hash_mismatch", "plan_sha256 does not match the plan's content",
+                            recorded=recorded, computed=computed)
+    problems = wf.S.validate(plan, _plan_schema(wf))
+    if problems:
+        raise _plan_invalid("schema", "plan does not satisfy %s: %s"
+                            % (wf.PLAN_SCHEMA_FILE, problems[0]), problems=list(problems[:10]))
+    return plan
+
+
+def plan_step_ids(plan):
+    return [s["id"] for s in plan["steps"]]
+
+
+# ── argument checks (usage errors raise ValueError, like busy_timeout_ms) ───────────────────
+_MAX_NAME = 200
+MAX_FACT_BYTES = 64 * 1024
+_SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _text(name, value):
+    if not isinstance(value, str) or not value.strip() or len(value) > _MAX_NAME:
+        raise ValueError("%s must be a non-empty string of at most %d characters"
+                         % (name, _MAX_NAME))
+    return value
+
+
+def _id_part(name, value):
+    part = _SAFE.sub("-", _text(name, value)).strip("-")[:80]
+    if not part:
+        raise ValueError("%s has no filename-safe characters" % name)
+    return part
+
+
+def _map_sql(exc):
+    """sqlite3 error -> StoreError. The database's own refusals (triggers, constraints) are
+    the backstop behind the application checks and carry the same codes."""
+    low = str(exc).lower()
+    if "historical_readonly" in low:
+        return StoreError("historical_readonly", "a historical run is a record, not state")
+    if "terminal_immutable" in low:
+        return StoreError("invalid_transition", "a finished attempt cannot be changed or removed")
+    if isinstance(exc, sqlite3.IntegrityError) and ("unique constraint" in low or "primary key" in low):
+        return StoreError("conflict", "already exists: %s" % exc)
+    return db.map_error(exc)
+
+
+def _one(conn, sql, args=()):
+    cur = conn.execute(sql, args)
+    row = cur.fetchone()
+    if row is None:
+        return None
+    return {d[0]: v for d, v in zip(cur.description, row)}
+
+
+def _all(conn, sql, args=()):
+    cur = conn.execute(sql, args)
+    names = [d[0] for d in cur.description]
+    return [dict(zip(names, r)) for r in cur.fetchall()]
 
 
 class Store:
@@ -77,11 +229,213 @@ class Store:
         self.close()
 
     # ── transactions (internal; later tasks build their operations on these) ────────
+    @contextlib.contextmanager
     def _write(self):
-        return db.write(self._conn)
+        try:
+            with db.write(self._conn) as conn:
+                yield conn
+        except sqlite3.Error as exc:
+            raise _map_sql(exc)
 
+    @contextlib.contextmanager
     def _read(self):
-        return db.read(self._conn)
+        try:
+            with db.read(self._conn) as conn:
+                yield conn
+        except sqlite3.Error as exc:
+            raise _map_sql(exc)
+
+    def _journal(self, conn, at, type_, data, *, run_id=None, task_id=None, attempt_id=None,
+                 request_id=None):
+        """Append one journal event inside the caller's transaction; returns its id."""
+        cur = conn.execute(
+            "INSERT INTO journal (at, type, run_id, task_id, attempt_id, request_id, data) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (at, type_, run_id, task_id, attempt_id, request_id, canonical.dumps(data)))
+        return cur.lastrowid
+
+    # ── runs ────────────────────────────────────────────────────────────────────────
+    def create_run(self, *, request_id, feature, command, plan_path=None, plan_bytes=None,
+                   worktree=None):
+        """Start a native run bound to a compiled plan (AC-1.1). The plan is validated before
+        any transaction - JSON, `workflow-plan/0.1`, its recorded hash equal to workflow.py's
+        `plan_hash()` of its content, the plan schema - and refused as `plan_invalid`
+        otherwise. Its exact bytes are stored once, by content hash; the run keeps the hash.
+        The run id is today's `<UTC ts, ':'->'-'>-<command>-<feature>` plus a random suffix."""
+        _text("request_id", request_id)
+        _text("feature", feature)
+        _text("command", command)
+        if (plan_path is None) == (plan_bytes is None):
+            raise ValueError("pass exactly one of plan_path and plan_bytes")
+        if plan_bytes is not None and not isinstance(plan_bytes, (bytes, bytearray)):
+            raise ValueError("plan_bytes must be bytes")
+        wf = _workflow()
+        raw = bytes(plan_bytes) if plan_bytes is not None \
+            else _read_plan_file(plan_path, wf.MAX_JSON_BYTES)
+        plan = _validate_plan(raw)
+        sha = plan["plan_sha256"]
+        worktree = self.worktree if worktree is None else worktree
+        with self._write() as c:
+            now = self.clock.now()
+            when = parse_ts(now).strftime("%Y-%m-%dT%H-%M-%SZ")
+            stem = "%s-%s-%s" % (when, _id_part("command", command), _id_part("feature", feature))
+            run_id = "%s-%s" % (stem, secrets.token_hex(4))
+            while c.execute("SELECT 1 FROM runs WHERE run_id = ?", (run_id,)).fetchone():
+                run_id = "%s-%s" % (stem, secrets.token_hex(4))
+            provenance = canonical.dumps({"source": plan_path, "definition": plan.get("definition")})
+            stored = c.execute(
+                "INSERT OR IGNORE INTO plans (plan_sha256, plan_schema, tier, content, provenance, "
+                "stored_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (sha, plan["plan"], plan["tier"], raw, provenance, now)).rowcount == 1
+            c.execute(
+                "INSERT INTO runs (run_id, kind, feature, command, plan_sha256, state, "
+                "repository_id, worktree, created_at) VALUES (?, 'native', ?, ?, ?, ?, ?, ?, ?)",
+                (run_id, feature, command, sha, lifecycle.INITIAL["run"], self.repository_id,
+                 worktree, now))
+            hooks.point("mid_txn_after_state")
+            if stored:
+                self._journal(c, now, "plan.stored",
+                              {"plan_sha256": sha, "plan_schema": plan["plan"], "tier": plan["tier"],
+                               "provenance": json.loads(provenance)},
+                              run_id=run_id, request_id=request_id)
+            self._journal(c, now, "run.created",
+                          {"run_id": run_id, "kind": "native", "feature": feature, "command": command,
+                           "plan_sha256": sha, "state": lifecycle.INITIAL["run"],
+                           "repository_id": self.repository_id, "worktree": worktree,
+                           "created_at": now},
+                          run_id=run_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+        return {"run_id": run_id, "plan_sha256": sha, "state": lifecycle.INITIAL["run"]}
+
+    def _run_for_update(self, c, run_id, operation):
+        """The run row inside a write transaction, or not_found / historical_readonly."""
+        _text("run_id", run_id)
+        run = _one(c, "SELECT * FROM runs WHERE run_id = ?", (run_id,))
+        if run is None:
+            raise StoreError("not_found", "no run %r" % run_id, {"run_id": run_id})
+        if run["kind"] == "historical":
+            raise StoreError("historical_readonly",
+                             "run %r is an imported record; %s is refused" % (run_id, operation),
+                             {"run_id": run_id})
+        return run
+
+    def add_task(self, *, request_id, run_id, ref, ref_kind):
+        """Add a pending task to an open run. A `step` ref must be a step id of the run's own
+        stored plan (AC-1.3); a repeat of (run, ref) is a `conflict` (a database constraint)."""
+        _text("request_id", request_id)
+        _text("ref", ref)
+        if ref_kind not in ("step", "task"):
+            raise ValueError("ref_kind must be 'step' or 'task'")
+        with self._write() as c:
+            run = self._run_for_update(c, run_id, "add_task")
+            if run["state"] != "open":
+                raise StoreError("invalid_transition",
+                                 "run %r is %s; tasks are added to open runs only"
+                                 % (run_id, run["state"]),
+                                 {"entity": "run", "id": run_id, "state": run["state"],
+                                  "operation": "add_task"})
+            if ref_kind == "step":
+                content = c.execute("SELECT content FROM plans WHERE plan_sha256 = ?",
+                                    (run["plan_sha256"],)).fetchone()
+                steps = plan_step_ids(json.loads(bytes(content[0]).decode("utf-8")))
+                if ref not in steps:
+                    raise StoreError("not_found", "step %r is not in the run's plan %s"
+                                     % (ref, run["plan_sha256"][:12]),
+                                     {"run_id": run_id, "ref": ref, "plan_sha256": run["plan_sha256"]})
+            now = self.clock.now()
+            task_id = "task-" + uuid.uuid4().hex
+            c.execute(
+                "INSERT INTO tasks (task_id, run_id, ref, ref_kind, state) VALUES (?, ?, ?, ?, ?)",
+                (task_id, run_id, ref, ref_kind, lifecycle.INITIAL["task"]))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "task.added",
+                          {"task_id": task_id, "run_id": run_id, "ref": ref, "ref_kind": ref_kind,
+                           "state": lifecycle.INITIAL["task"]},
+                          run_id=run_id, task_id=task_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+        return {"task_id": task_id, "state": lifecycle.INITIAL["task"]}
+
+    def record_fact(self, *, request_id, run_id, kind, data):
+        """Record a trace fact (verdict, fix round, ...) for the v3 export. A fact is an event
+        on the journal - there is no table for it; it changes no state. Refused on a closed
+        run (the trace is written before the close it is judged by)."""
+        _text("request_id", request_id)
+        if kind not in lifecycle.FACT_KINDS:
+            raise ValueError("kind must be one of %s" % ", ".join(lifecycle.FACT_KINDS))
+        if not isinstance(data, dict):
+            raise ValueError("data must be a JSON object")
+        try:
+            body = canonical.dumps(data)
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError("data is not canonical JSON: %s" % exc)
+        if len(body.encode("utf-8")) > MAX_FACT_BYTES:
+            raise StoreError("payload_too_large",
+                             "a fact is capped at %d bytes" % MAX_FACT_BYTES, {"limit": MAX_FACT_BYTES})
+        with self._write() as c:
+            run = self._run_for_update(c, run_id, "record_fact")
+            if lifecycle.is_terminal("run", run["state"]):
+                raise StoreError("invalid_transition",
+                                 "run %r is closed; facts are recorded before the close" % run_id,
+                                 {"entity": "run", "id": run_id, "state": run["state"],
+                                  "operation": "record_fact"})
+            jid = self._journal(c, self.clock.now(), "fact.recorded", {"kind": kind, "data": data},
+                                run_id=run_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+        return {"run_id": run_id, "kind": kind, "journal_id": jid}
+
+    def close_run(self, *, request_id, run_id, result):
+        """open -> closed with a result. Refused while any task is not terminal: the run's
+        outcome is not decided while work is outstanding (`invalid_transition`, listing them)."""
+        _text("request_id", request_id)
+        if result not in lifecycle.RUN_RESULTS:
+            raise ValueError("result must be one of %s" % ", ".join(lifecycle.RUN_RESULTS))
+        with self._write() as c:
+            run = self._run_for_update(c, run_id, "close_run")
+            if run["state"] != "open":
+                raise StoreError("invalid_transition",
+                                 "run %r is %s; only an open run is closed here (a run in "
+                                 "recovery leaves it through recovery and resolve)"
+                                 % (run_id, run["state"]),
+                                 {"entity": "run", "id": run_id, "from": run["state"], "to": "closed"})
+            lifecycle.check("run", "open", "closed", ref=run_id)
+            terminal = sorted(lifecycle.TERMINAL["task"])
+            outstanding = _all(
+                c, "SELECT task_id, ref, state FROM tasks WHERE run_id = ? AND state NOT IN (%s) "
+                "ORDER BY rowid LIMIT 20" % ",".join("?" * len(terminal)), [run_id] + terminal)
+            if outstanding:
+                raise StoreError("invalid_transition",
+                                 "run %r still has tasks that are not finished" % run_id,
+                                 {"entity": "run", "id": run_id, "from": "open", "to": "closed",
+                                  "open_tasks": outstanding})
+            now = self.clock.now()
+            c.execute("UPDATE runs SET state = 'closed', result = ?, closed_at = ? "
+                      "WHERE run_id = ? AND state = 'open'", (result, now, run_id))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "run.closed",
+                          {"run_id": run_id, "from": "open", "to": "closed", "result": result,
+                           "closed_at": now},
+                          run_id=run_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+        return {"run_id": run_id, "state": "closed", "result": result, "closed_at": now}
+
+    def get_run(self, run_id):
+        """A run's row with its tasks (insertion order). `not_found` if there is none."""
+        _text("run_id", run_id)
+        with self._read() as c:
+            run = _one(c, "SELECT * FROM runs WHERE run_id = ?", (run_id,))
+            if run is None:
+                raise StoreError("not_found", "no run %r" % run_id, {"run_id": run_id})
+            run["tasks"] = _all(c, "SELECT * FROM tasks WHERE run_id = ? ORDER BY rowid", (run_id,))
+        return run
+
+    def get_plan(self, plan_sha256):
+        """The stored plan's exact bytes. `not_found` if the store has no such plan."""
+        with self._read() as c:
+            row = c.execute("SELECT content FROM plans WHERE plan_sha256 = ?",
+                            (plan_sha256,)).fetchone()
+        if row is None:
+            raise StoreError("not_found", "no stored plan %r" % plan_sha256)
+        return bytes(row[0])
 
     # ── reporting ───────────────────────────────────────────────────────────────────
     @property
