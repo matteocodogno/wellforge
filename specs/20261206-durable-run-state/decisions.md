@@ -293,3 +293,30 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - requirements: authoritative checks use complete set semantics or DB-level existence checks, atomically with the transition; diagnostics may be bounded but must expose total count and truncation; administrative closure preserves and accurately represents all unresolved effects; defense in depth at `claim` (final dispatch eligibility); targeted audit of the remaining `LIMIT 20`s and equivalent truncation (slicing, pagination) in recovery/resolve/claim/closure paths, each classified diagnostic|authoritative|paginated; parameterized tests for cardinalities 0, 1, 19, 20, 21, 25, 100, 1000; a mutation reintroducing the truncation must be detected; concurrency/transactional cases without timing.
 - verification: QE verifies AC-6.4 as a general invariant; an independent review of all affected authoritative query paths; full checks, QE, security, official eval on the final immutable candidate; no reuse of invalidated evidence.
 - no fifth round, push or release. If eval 4 fails: stop with a structured root-cause analysis and a redesign/decompose/suspend recommendation.
+
+## Remediation round 4 · backend-dev · 2026-12-06 (9ef0cde) — authorized extension
+- defect confirmed and reproduced on the old code (also in a real-process race: a partial resolve plus a claim left `claimed` with 5 effects undecided).
+- fixes: `_unresolved_effects` has no limit and spans every attempt of the task; `_resolve_task` checks completeness in the same `BEGIN IMMEDIATE` transaction; `claim` refuses (`invalid_transition`/`effect_unresolved`, nothing created) while any earlier attempt has an unresolved effect — defense in depth at the dispatch boundary; recover's path to `ready` now covers every attempt (it looked only at the latest attempt — same defect class) and its record transaction refuses `ready` while any effect is unresolved; bounded diagnostic lists keep 20 entries and carry exact `total`/`truncated` (closure `unreconciled` gains `attempts_total`, `attempts_truncated`, `effects_total`, `effects_truncated`; refusal lists `open_tasks`, `tasks`, `complete.effects` too).
+- audit (classification: diagnostic | authoritative | paginated; no pagination exists in these paths):
+  | site | class | verdict |
+  |---|---|---|
+  | recovery.py:534 `_unresolved_effects` LIMIT 20 | authoritative, truncated | FIXED (no limit, all attempts) |
+  | recovery.py:720 reopen `waiting` | diagnostic; existence test correct | total/truncated added |
+  | recovery.py:745 admin-close `outstanding` | diagnostic; existence correct | total/truncated added |
+  | recovery.py:764 `with_history[:20]` | diagnostic slice of a complete list | total/truncated added |
+  | store.py:205, 210 `_unreconciled` | diagnostic, silently misrepresented the record | FIXED (exact totals + flags) |
+  | store.py:591 `close_run` `outstanding` | diagnostic; existence correct | total/truncated added |
+  | store.py:866 `complete` effects | diagnostic; existence correct | total/truncated added |
+  | recovery.py:165, 298, 637; store.py:779 `ORDER BY seq DESC LIMIT 1` | authoritative single-row "latest" lookup | correct; recover's effect lookup hung off it — fixed above |
+  | recovery.py:758, store.py:1102 `LIMIT 1` | existence probes | correct |
+  | importer.py:309 `LIMIT 1` | single-row lookup outside these paths | untouched |
+  | recovery.py:103, 198 `repr[:200]`; :62-63 evidence cap | display/evidence-size caps | correct |
+  | recovery.py:289, 379 `[:16]`; store.py:162, 521; replay.py:140-150; export.py:115 | identifier/text shortening | correct |
+  | store.py:140 `problems[:10]`; db.py:134-135; migrations.py:174 | schema/corruption error detail, not eligibility | diagnostic, left |
+  | `ready` list in `run.resolved`; `scanned.intended_effects` | complete | correct |
+- default: bounded diagnostics keep 20 (`store.DETAIL_LIMIT`) + exact totals instead of complete lists — unbounded closure/error records would grow the journal; the records stay in the tables — where: `store._bounded`
+- default: `unreconciled` change is additive (existing keys kept; abandoned tasks get the same shape with zeros) — where: `store._unreconciled`
+- scope: `claim` guard applies in any claimable state (pending or ready), after the lifecycle check, reusing reason `effect_unresolved` (no new code) — where: `store.claim`
+- assumption: new focused suite `forgerun-effects.test.py` (375 checks, ~8 s; cardinalities 0, 1, 19, 20, 21, 25, 100, 1000; position independence by rowid/intended_at/reverse order; first-20 / last-20 partial decisions refused; full decision permits ready then claim; raw-SQL forced ready/pending refused at claim; recover older-attempt effects; closure exactness; whole-store snapshot unchanged on every refusal; in-transaction `busy` for a second connection; FIFO-barrier process races, no timing), wired into ci.yml and check-all — where: tests
+- note: red on the old code 140 passed / 217 failed; green 375/0 ×4; 8 mutants (incl. M1 `LIMIT 20` reintroduced: 82 failures; M2 claim guard removed: 43 failures) all killed — script `/tmp/wf007_round4_mutants.py` (not in-suite: would double runtime); test connection uses `synchronous=OFF` for setup speed (child processes keep the store's setting); recover's in-transaction guard aborts the pass if ever hit (unreachable with a correct `_decide`, covered by a forced-decision test); `complete` still refuses only on the current attempt's effects (by design — it concerns the attempt being completed, not eligibility).
+- results: host 15 forgerun suites + install 20 + adr 92 green (effects 375, recovery 487); container 17/17; crash/concurrency 40/40; `mise run check -- --quick` rc=0. Docs: leases ADR "remediation round 4" amendment; storage ADR `invalid_transition` row; Groma unchanged (no component text became wrong); Codex regenerated.
