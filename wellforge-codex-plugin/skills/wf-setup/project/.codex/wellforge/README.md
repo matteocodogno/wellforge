@@ -18,6 +18,7 @@ this directory.
 | `wellforge/scripts/run-mutation.sh` | generated prompts and skills |
 | `wellforge/scripts/workflow.py` | generated prompts and skills |
 | `wellforge/scripts/schema_subset.py` | generated prompts and skills |
+| `wellforge/scripts/forge-run.py` | generated prompts and skills |
 | `wellforge/scripts/guard-preflight.sh` | generated prompts and skills |
 | `wellforge/config/security-triggers.yml` | generated prompts and skills |
 | `wellforge/config/rigor-budgets.yml` | generated prompts and skills |
@@ -34,9 +35,13 @@ this directory.
 | `wellforge/config/workflows/compiled/mvp.plan.json` | generated prompts and skills |
 | `wellforge/config/workflows/compiled/production.plan.json` | generated prompts and skills |
 | `wellforge/PLUGIN-MIGRATIONS.md` | generated prompts and skills |
+| `wellforge/scripts/forgerun/` | generated prompts and skills |
 
 `forge-state.py` loads `run-report.py` from this same directory at runtime — they are one
 unit, so do not prune either.
+
+`forge-run.py` (the run-state CLI) imports the `forgerun/` package from this same directory; it
+needs a Python whose linked SQLite is >= 3.51.3 (`forge-run.py doctor` says whether it is).
 
 `workflow.py` loads `schema_subset.py` and `forge-state.py` from here. Its `validate` exits 3
 (incomplete) here, because `agents/` is not shipped, so it never compiles; the compiled plans under

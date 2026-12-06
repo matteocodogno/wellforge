@@ -38,7 +38,13 @@ SCRIPTS = ("forge-state.py", "run-report.py", "security-triggers.py",
            # WF-006: the workflow validator/compiler. It loads schema_subset.py and forge-state.py
            # from its own directory. `validate` exits 3 (incomplete) in an adapter layout because
            # agents/ is not shipped, so it never reports success there.
-           "workflow.py", "schema_subset.py")
+           "workflow.py", "schema_subset.py",
+           # WF-007: the run-state CLI. It imports the `forgerun` package (PACKAGES) from its own
+           # directory, so the two ship together.
+           "forge-run.py")
+
+# Python packages under scripts/, copied as directory trees (only *.py; no __pycache__).
+PACKAGES = ("forgerun",)
 
 # Plugin-root files the prompts cite as $WF/<name>.
 ROOT_FILES = ("PLUGIN-MIGRATIONS.md",)
@@ -153,6 +159,25 @@ def ship(plugin, out, root_rel, extra_scripts=()):
                 os.chmod(dst, 0o755)
             written.append(os.path.join(root_rel, kind, name))
 
+    # Packages: byte copies of the .py files, same permission rule as scripts. A stray
+    # __pycache__ or non-.py file in the source tree never reaches the output.
+    for pkg in PACKAGES:
+        src_pkg = os.path.join(plugin, "scripts", pkg)
+        if not os.path.isdir(src_pkg):
+            continue
+        for d, dirs, files in os.walk(src_pkg):
+            dirs[:] = sorted(x for x in dirs if x != "__pycache__")
+            for name in sorted(files):
+                if not name.endswith(".py"):
+                    continue
+                src = os.path.join(d, name)
+                rel = os.path.relpath(src, os.path.join(plugin, "scripts"))
+                dst = os.path.join(out, root_rel, "scripts", rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copyfile(src, dst)
+                os.chmod(dst, 0o755)
+                written.append(os.path.join(root_rel, "scripts", rel))
+
     # The plugin's own migration notes, read by upgrade/doctor as $WF/PLUGIN-MIGRATIONS.md.
     # They ship with the code they describe, so a project with no wellforge checkout can
     # still read every entry up to the version it runs.
@@ -165,6 +190,10 @@ def ship(plugin, out, root_rel, extra_scripts=()):
 
     # forge-state.py imports run-report.py by path from its own directory, so the two must
     # land together — they do, but say so where someone might prune the list.
+    # A package is one row (its directory), not one row per module.
+    pkg_dirs = tuple(os.path.join(root_rel, "scripts", pkg) + os.sep for pkg in PACKAGES)
+    rows = [p for p in written if not p.startswith(pkg_dirs)]
+    rows += [d.rstrip(os.sep) + "/" for d in pkg_dirs if any(w.startswith(d) for w in written)]
     readme = os.path.join(out, root_rel, "README.md")
     os.makedirs(os.path.dirname(readme), exist_ok=True)
     with open(readme, "w", encoding="utf-8") as f:
@@ -178,10 +207,13 @@ this directory.
 
 | File | Used by |
 |---|---|
-{os.linesep.join(f"| `{p.split('/', 1)[1]}` | generated prompts and skills |" for p in written)}
+{os.linesep.join(f"| `{p.split('/', 1)[1]}` | generated prompts and skills |" for p in rows)}
 
 `forge-state.py` loads `run-report.py` from this same directory at runtime — they are one
 unit, so do not prune either.
+
+`forge-run.py` (the run-state CLI) imports the `forgerun/` package from this same directory; it
+needs a Python whose linked SQLite is >= 3.51.3 (`forge-run.py doctor` says whether it is).
 
 `workflow.py` loads `schema_subset.py` and `forge-state.py` from here. Its `validate` exits 3
 (incomplete) here, because `agents/` is not shipped, so it never compiles; the compiled plans under

@@ -250,6 +250,26 @@ else
   skip "run-state suites (forgerun-*)" "python3 links SQLite < 3.51.3 and there is no uv for a managed Python"
 fi
 
+# The shipped layout (WF-007 T10): generates the Codex layout and runs forge-run.py from it. The
+# generator needs pyyaml, so this has its own runner; the test refuses an old SQLite itself.
+forgerun_install_py() {
+  if python3 -c 'import sqlite3,sys; sys.exit(0 if sqlite3.sqlite_version_info >= (3, 51, 3) else 1)' >/dev/null 2>&1 \
+     && python3 -c 'import yaml' >/dev/null 2>&1; then
+    python3 "$@"
+  elif have uv; then
+    uv run --quiet --managed-python --python 3.13 --with pyyaml python "$@"
+  else
+    return 127
+  fi
+}
+[ -f scripts/tests/forgerun-install.test.py ] \
+  || { skip "forgerun-install.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
+if python3 -c 'import sqlite3,yaml,sys; sys.exit(0 if sqlite3.sqlite_version_info >= (3, 51, 3) else 1)' >/dev/null 2>&1 || have uv; then
+  run "forgerun-install.test.py" forgerun_install_py scripts/tests/forgerun-install.test.py
+else
+  skip "forgerun-install.test.py" "no SQLite >= 3.51.3 Python with pyyaml and no uv for a managed Python"
+fi
+
 # ── 3b. the adapter smoke tests ─────────────────────────────────────────────────────
 # Not under any tests/ directory, so no glob above reaches them — and that is precisely why
 # they were missing from the first version of this file. CI runs them (the `adapter-smoke`

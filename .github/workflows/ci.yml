@@ -1418,6 +1418,10 @@ jobs:
       # are injected by name and time moves by a shared file clock: nothing sleeps.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-crash.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-concurrency.test.py
+      # WF-007 T10: the shipped layout. Generates the Codex per-project layout and runs forge-run.py
+      # (doctor, info, run create/show) from it, asserting `forgerun` resolves to the generated copy
+      # and the package is byte-identical to the plugin's. The generator needs pyyaml.
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgerun-install.test.py
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
