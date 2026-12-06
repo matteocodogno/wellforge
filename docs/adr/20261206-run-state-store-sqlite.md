@@ -90,7 +90,10 @@ Process crash and power loss are different failures, and the chosen settings are
 | WAL + `synchronous=FULL` + `fullfsync=ON` (chosen, macOS) | 4.10 ms | 5.07 ms | 5.14 ms |
 | WAL + `synchronous=FULL` (fsync only) | 0.068 ms | 0.080 ms | 0.098 ms |
 | WAL + `synchronous=NORMAL` | 0.022 ms | 0.023 ms | 0.029 ms |
-| WAL + `synchronous=FULL` (Linux) | not yet measured — the implementation task adds the numbers here | | |
+| WAL + `synchronous=FULL` (chosen, Linux) | 0.244 ms | 0.299 ms | 0.740 ms |
+| WAL + `synchronous=NORMAL` (Linux) | 0.009 ms | 0.012 ms | 0.019 ms |
+
+**Linux row** (measured 2026-12-06 by the T1 implementation task, same 500-transaction script, uv-managed Python 3.13.18, SQLite 3.54.1): `ghcr.io/astral-sh/uv:debian` (Debian 13, glibc 2.41) in a Docker Desktop Linux VM (kernel 6.10.14-linuxkit, aarch64 native, overlayfs on the VM's virtual disk) on the macOS host. This is **indicative, not bare-metal**: the virtual disk and the VM's flush behaviour sit between `fsync` and the physical drive, which is exactly the "virtualization layers" caveat under Consequences. The same run under amd64 emulation gave a 0.249 ms median (p95 0.311 ms, p99 3.42 ms) for FULL and 0.011 ms for NORMAL. FULL on Linux costs well under a millisecond per commit here, so the cost argument for FULL holds on both platforms; the durability meaning of the number on real hardware is the filesystem's and the drive's, not SQLite's.
 
 `synchronous=FULL` without `fullfsync` on macOS does not deliver on macOS the guarantee it delivers on Linux, so `fullfsync` is required for the same meaning. The measurements are on the versions above.
 
@@ -185,7 +188,7 @@ Test any proposal against this shape by asking: when the intended store is unrea
 - Network filesystems are unsupported. The settings check refuses a connection whose WAL read-back fails, but a network filesystem that accepts WAL is still outside the supported configuration.
 
 **Risks:**
-- **Linux durability is unmeasured.** Mitigation: the implementation task records the Linux numbers in this ADR before the store ships.
+- **Linux durability is measured only in a VM.** The Linux numbers above come from a Docker Desktop VM, not bare metal. Mitigation: they are labelled indicative; the choice (WAL + FULL) does not depend on them, and a bare-metal re-measurement is a documented follow-up, not a prerequisite.
 - **Concurrent plugin versions across worktrees.** An older plugin meets a newer schema. Mitigation: `schema_unsupported` with no write and no downgrade; migrations forward-only and transactional (AC-2.4, AC-10.9).
 - **Fallback exclusion is an unapproved amendment to AC-2.8.** Mitigation: the `.gitignore` written into the fallback directory is tested; the spec amendment needs maintainer approval.
 - **Clock steps change lease expiry** on the single host (AC-4.5). Leases and fencing are decided in a separate ADR.

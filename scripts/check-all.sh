@@ -215,10 +215,39 @@ elif python3 -c "import yaml" >/dev/null 2>&1 || have uv; then
     if [ "$(basename "$t")" = subdir-changes.test.py ] && ! have copier && ! have uvx; then
       skip "$(basename "$t")" "needs copier (or uvx)"; continue
     fi
+    # The run-state suites (WF-007) refuse a Python whose linked SQLite is older than 3.51.3
+    # (a system Python often is), so they get their own runner just below.
+    case "$(basename "$t")" in forgerun-*.test.py) continue ;; esac
     run "$(basename "$t")" pyrun "$t"
   done
 else
   skip "python suites (${#py_tests[@]})" "no python3+pyyaml and no uv"
+fi
+
+# ── 3a. the run-state suites (WF-007) ───────────────────────────────────────────────
+# Standard library only, but the SQLite linked into the Python must be >= 3.51.3 (WAL-reset
+# fix), which the runner's system Python often is not: use python3 when it qualifies, else a
+# uv-managed 3.13 - the same thing CI does. A suite must be named here as well as globbed, so a
+# deleted or renamed one is a failure rather than a quietly smaller sweep.
+forgerun_py() {
+  if python3 -c 'import sqlite3,sys; sys.exit(0 if sqlite3.sqlite_version_info >= (3, 51, 3) else 1)' >/dev/null 2>&1; then
+    python3 "$@"
+  elif have uv; then
+    uv run --quiet --managed-python --python 3.13 python "$@"
+  else
+    return 127
+  fi
+}
+for req in forgerun-db forgerun-location forgerun-migrations; do
+  [ -f "wellforge-plugin/scripts/tests/$req.test.py" ] \
+    || { skip "$req.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
+done
+if python3 -c 'import sqlite3,sys; sys.exit(0 if sqlite3.sqlite_version_info >= (3, 51, 3) else 1)' >/dev/null 2>&1 || have uv; then
+  for t in wellforge-plugin/scripts/tests/forgerun-*.test.py; do
+    run "$(basename "$t")" forgerun_py "$t"
+  done
+else
+  skip "run-state suites (forgerun-*)" "python3 links SQLite < 3.51.3 and there is no uv for a managed Python"
 fi
 
 # ── 3b. the adapter smoke tests ─────────────────────────────────────────────────────

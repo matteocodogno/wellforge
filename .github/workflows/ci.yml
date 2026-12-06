@@ -1399,6 +1399,12 @@ jobs:
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/workflow.test.py
       # WF-006: the shipped definitions pass every plan rule (exit 0 only when fully validated).
       - run: uv run --with pyyaml python wellforge-plugin/scripts/workflow.py validate
+      # WF-007: durable run state. The SQLite linked into the Python must be >= 3.51.3 (WAL-reset
+      # fix); the runner's system Python links Ubuntu's older one and the suites correctly refuse
+      # it, so they run on a uv-managed Python. Standard library only, no pyyaml.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-db.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-location.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-migrations.test.py
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
