@@ -71,6 +71,15 @@ TRANSITIONS = {
     },
 }
 
+# Leases (AC-4.1): the default duration is 15 minutes; the heartbeat interval is the runner's
+# business (recommended: one third of the duration) - the store schedules nothing. The upper
+# bound only keeps a typo from becoming a timestamp the calendar cannot hold.
+DEFAULT_LEASE_S = 900
+MAX_LEASE_S = 86400
+
+# What the caller may complete an attempt with: the caller's task outcome (never harness_state).
+COMPLETE_OUTCOMES = ("succeeded", "failed", "cancelled")
+
 # What a run may be closed with: the v3 trace vocabulary.
 RUN_RESULTS = ("completed", "escalated", "partial")
 

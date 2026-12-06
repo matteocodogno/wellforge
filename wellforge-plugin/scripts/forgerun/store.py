@@ -10,6 +10,7 @@ different payload a `conflict`) is the idempotency task's.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import importlib.util
 import json
 import os
@@ -20,7 +21,7 @@ import sys
 import uuid
 
 from . import canonical, db, hooks, lifecycle, location, migrations
-from .clock import SystemClock, parse_ts
+from .clock import SystemClock, format_ts, parse_ts
 from .errors import StoreError
 
 _PLUGIN_JSON = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -180,6 +181,26 @@ def _all(conn, sql, args=()):
     return [dict(zip(names, r)) for r in cur.fetchall()]
 
 
+class _CommitThenRaise(Exception):
+    """Raised inside `Store._write` by a refusal that must leave a record: the transaction
+    commits what was written so far, then `error` is raised to the caller. Used once, for an
+    expired lease found by its holder - the expiry is persisted, the mutation is refused."""
+
+    def __init__(self, error):
+        super().__init__(str(error))
+        self.error = error
+
+
+def _int(name, value, low, high):
+    if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+        raise ValueError("%s must be an integer in %d..%d" % (name, low, high))
+    return value
+
+
+def _add_seconds(ts, seconds):
+    return format_ts(parse_ts(ts) + datetime.timedelta(seconds=seconds))
+
+
 class Store:
     def __init__(self, conn, loc, clock, busy_timeout_ms, permissions):
         self._conn = conn
@@ -231,11 +252,17 @@ class Store:
     # ── transactions (internal; later tasks build their operations on these) ────────
     @contextlib.contextmanager
     def _write(self):
+        later = None
         try:
             with db.write(self._conn) as conn:
-                yield conn
+                try:
+                    yield conn
+                except _CommitThenRaise as stop:  # commit what was recorded, then refuse
+                    later = stop.error
         except sqlite3.Error as exc:
             raise _map_sql(exc)
+        if later is not None:
+            raise later
 
     @contextlib.contextmanager
     def _read(self):
@@ -417,6 +444,249 @@ class Store:
                           run_id=run_id, request_id=request_id)
             hooks.point("mid_txn_after_event")
         return {"run_id": run_id, "state": "closed", "result": result, "closed_at": now}
+
+    # ── leases and fencing (AC-4.x) ─────────────────────────────────────────────────
+    # A lease is the (holder, token, expiry) on the task row. Claim grants one; every later
+    # mutation by the holder presents holder and token and is checked against the row inside
+    # its own write transaction, so there is no window between "still mine" and the write.
+    # Expiry is only ever *detected* here, by the holder's own next call: the task moves to
+    # recovery_required(lease_expired) and the call is refused. Nothing in this section
+    # creates an attempt on expiry, releases a lease, or makes a task ready - that is
+    # reconciliation's, and a new attempt is a caller's `claim` from `ready`.
+    # The heartbeat cadence is the runner's: the recommended interval is one third of the
+    # duration (default 900 s -> every 300 s); the store schedules nothing.
+
+    @staticmethod
+    def _duration(value):
+        return _int("duration_s", value, 1, lifecycle.MAX_LEASE_S)
+
+    def _task_for_update(self, c, task_id, operation):
+        """The task row inside a write transaction (not_found / historical_readonly)."""
+        _text("task_id", task_id)
+        task = _one(c, "SELECT * FROM tasks WHERE task_id = ?", (task_id,))
+        if task is None:
+            raise StoreError("not_found", "no task %r" % task_id, {"task_id": task_id})
+        self._run_for_update(c, task["run_id"], operation)
+        return task
+
+    def _holder_check(self, c, task_id, holder, token, operation, now, request_id):
+        """The one gate every holder mutation passes, in the mutation's own transaction.
+
+        1. holder and token must be the task's current lease, else `stale_lease` (one code:
+           the caller does not own the lease; it does not say who does);
+        2. a task still `claimed`/`running` whose lease has expired (now >= expires_at) is
+           moved to recovery_required(lease_expired) and the call is refused `lease_expired`;
+           the move is committed, the mutation is not;
+        3. a task already in recovery_required for lease_expired answers `lease_expired` again,
+           writing nothing; any other state means the lease no longer applies: `stale_lease`.
+        Returns the task row when the lease is valid."""
+        _text("holder", holder)
+        _int("token", token, 0, 2 ** 62)
+        task = self._task_for_update(c, task_id, operation)
+        if task["lease_holder"] != holder or task["lease_token"] != token:
+            raise StoreError("stale_lease", "%s refused: not the current lease on task %r"
+                             % (operation, task_id), {"task_id": task_id, "operation": operation})
+        expired = task["lease_expires_at"] is not None and now >= task["lease_expires_at"]
+        if task["state"] in ("claimed", "running"):
+            if not expired:
+                return task
+            attempt = _one(c, "SELECT attempt_id FROM attempts WHERE task_id = ? "
+                              "AND fence_token = ?", (task_id, token))
+            lifecycle.check("task", task["state"], "recovery_required", "lease_expired", ref=task_id)
+            c.execute("UPDATE tasks SET state = 'recovery_required', state_reason = 'lease_expired' "
+                      "WHERE task_id = ? AND state = ?", (task_id, task["state"]))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "task.lease_expired",
+                          {"task_id": task_id, "run_id": task["run_id"],
+                           "attempt_id": attempt["attempt_id"] if attempt else None,
+                           "holder": holder, "token": token, "expires_at": task["lease_expires_at"],
+                           "detected_at": now, "detected_by": operation, "from": task["state"],
+                           "to": "recovery_required", "reason": "lease_expired"},
+                          run_id=task["run_id"], task_id=task_id,
+                          attempt_id=attempt["attempt_id"] if attempt else None,
+                          request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            raise _CommitThenRaise(self._expired_error(task_id, task, operation))
+        if task["state"] == "recovery_required" and task["state_reason"] == "lease_expired":
+            raise self._expired_error(task_id, task, operation)
+        raise StoreError("stale_lease", "%s refused: task %r is %s and the lease no longer applies"
+                         % (operation, task_id, task["state"]),
+                         {"task_id": task_id, "operation": operation})
+
+    @staticmethod
+    def _expired_error(task_id, task, operation):
+        return StoreError("lease_expired",
+                          "%s refused: the lease on task %r expired at %s; the task needs "
+                          "reconciliation" % (operation, task_id, task["lease_expires_at"]),
+                          {"task_id": task_id, "operation": operation,
+                           "expires_at": task["lease_expires_at"]})
+
+    def claim(self, *, request_id, task_id, holder, duration_s=lifecycle.DEFAULT_LEASE_S,
+              worktree=None):
+        """Grant a lease and open a new attempt, from `pending` or `ready` only (AC-4.1).
+        The fencing token is the task's `fence_counter` + 1: strictly greater than every token
+        ever issued for the task, never reused. A task that is still `claimed`/`running` is
+        refused even when its lease has expired - that needs reconciliation, not a second
+        owner (AC-4.3) - and the refusal records nothing."""
+        _text("request_id", request_id)
+        _text("holder", holder)
+        self._duration(duration_s)
+        with self._write() as c:
+            task = self._task_for_update(c, task_id, "claim")
+            run = _one(c, "SELECT state FROM runs WHERE run_id = ?", (task["run_id"],))
+            if run["state"] != "open":
+                raise StoreError("invalid_transition",
+                                 "run %r is %s; tasks are claimed in open runs only"
+                                 % (task["run_id"], run["state"]),
+                                 {"entity": "run", "id": task["run_id"], "state": run["state"],
+                                  "operation": "claim"})
+            now = self.clock.now()
+            if task["state"] in ("claimed", "running"):
+                expired = task["lease_expires_at"] is not None and now >= task["lease_expires_at"]
+                raise StoreError(
+                    "invalid_transition",
+                    "task %r is %s%s" % (task_id, task["state"],
+                                        " and its lease expired: it needs reconciliation, not "
+                                        "a new claim" if expired else " under a live lease"),
+                    {"entity": "task", "id": task_id, "from": task["state"], "to": "claimed",
+                     "lease_expired": expired})
+            lifecycle.check("task", task["state"], "claimed", ref=task_id)
+            token = task["fence_counter"] + 1
+            seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM attempts WHERE task_id = ?",
+                            (task_id,)).fetchone()[0]
+            attempt_id = "attempt-" + uuid.uuid4().hex
+            expires_at = _add_seconds(now, duration_s)
+            worktree = self.worktree if worktree is None else worktree
+            c.execute(
+                "INSERT INTO attempts (attempt_id, task_id, seq, fence_token, state, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (attempt_id, task_id, seq, token, lifecycle.INITIAL["attempt"], now))
+            moved = c.execute(
+                "UPDATE tasks SET state = 'claimed', state_reason = NULL, fence_counter = ?, "
+                "lease_holder = ?, lease_token = ?, lease_worktree = ?, lease_acquired_at = ?, "
+                "lease_expires_at = ? WHERE task_id = ? AND state = ? AND fence_counter = ?",
+                (token, holder, token, worktree, now, expires_at, task_id, task["state"],
+                 task["fence_counter"])).rowcount
+            if moved != 1:  # cannot happen under BEGIN IMMEDIATE; never write a half claim
+                raise StoreError("conflict", "task %r changed during the claim" % task_id)
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "task.claimed",
+                          {"task_id": task_id, "run_id": task["run_id"], "attempt_id": attempt_id,
+                           "seq": seq, "token": token, "holder": holder, "worktree": worktree,
+                           "duration_s": duration_s, "acquired_at": now, "expires_at": expires_at,
+                           "from": task["state"], "to": "claimed"},
+                          run_id=task["run_id"], task_id=task_id, attempt_id=attempt_id,
+                          request_id=request_id)
+            hooks.point("mid_txn_after_event")
+        return {"attempt_id": attempt_id, "seq": seq, "token": token, "expires_at": expires_at}
+
+    def renew(self, *, request_id, task_id, holder, token, duration_s=None):
+        """Extend the lease to now + duration; the token is kept (AC-4.1). Holder, token and
+        expiry are checked in the same transaction (AC-4.2). `duration_s=None` renews by the
+        duration the lease was claimed with. An expired lease is never renewed, even by its
+        owner: the task moves to recovery_required(lease_expired) and this raises
+        `lease_expired` (AC-10.11)."""
+        _text("request_id", request_id)
+        if duration_s is not None:
+            self._duration(duration_s)
+        with self._write() as c:
+            now = self.clock.now()
+            task = self._holder_check(c, task_id, holder, token, "renew", now,
+                                      request_id)
+            attempt = _one(c, "SELECT attempt_id FROM attempts WHERE task_id = ? AND fence_token = ?",
+                           (task_id, token))
+            if duration_s is None:
+                claim = c.execute(
+                    "SELECT data FROM journal WHERE run_id = ? AND task_id = ? AND attempt_id = ? "
+                    "AND type = 'task.claimed' ORDER BY id DESC LIMIT 1",
+                    (task["run_id"], task_id, attempt["attempt_id"])).fetchone()
+                duration_s = json.loads(claim[0])["duration_s"]
+            expires_at = _add_seconds(now, duration_s)
+            c.execute("UPDATE tasks SET lease_expires_at = ? WHERE task_id = ? AND lease_holder = ? "
+                      "AND lease_token = ?", (expires_at, task_id, holder, token))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "task.renewed",
+                          {"task_id": task_id, "run_id": task["run_id"],
+                           "attempt_id": attempt["attempt_id"], "holder": holder, "token": token,
+                           "duration_s": duration_s, "renewed_at": now, "expires_at": expires_at},
+                          run_id=task["run_id"], task_id=task_id, attempt_id=attempt["attempt_id"],
+                          request_id=request_id)
+            hooks.point("mid_txn_after_event")
+        return {"expires_at": expires_at}
+
+    def bind_execution(self, *, request_id, task_id, holder, token, execution_id, session_id=None):
+        """Record the harness execution of the claimed attempt and start it: task and attempt
+        `claimed -> running`. `holder` is required in addition to the plan's `token`: AC-4.2
+        has every holder mutation check holder, token and expiry."""
+        _text("request_id", request_id)
+        _text("execution_id", execution_id)
+        if session_id is not None:
+            _text("session_id", session_id)
+        with self._write() as c:
+            now = self.clock.now()
+            task = self._holder_check(c, task_id, holder, token, "bind_execution", now,
+                                      request_id)
+            lifecycle.check("task", task["state"], "running", ref=task_id)
+            attempt = _one(c, "SELECT attempt_id, state FROM attempts WHERE task_id = ? "
+                              "AND fence_token = ?", (task_id, token))
+            lifecycle.check("attempt", attempt["state"], "running", ref=attempt["attempt_id"])
+            c.execute("INSERT INTO executions (execution_id, attempt_id, session_id, last_seq, "
+                      "bound_at) VALUES (?, ?, ?, -1, ?)",
+                      (execution_id, attempt["attempt_id"], session_id, now))
+            c.execute("UPDATE attempts SET state = 'running' WHERE attempt_id = ?",
+                      (attempt["attempt_id"],))
+            c.execute("UPDATE tasks SET state = 'running' WHERE task_id = ?", (task_id,))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "execution.bound",
+                          {"task_id": task_id, "run_id": task["run_id"],
+                           "attempt_id": attempt["attempt_id"], "execution_id": execution_id,
+                           "session_id": session_id, "bound_at": now, "from": "claimed",
+                           "to": "running"},
+                          run_id=task["run_id"], task_id=task_id, attempt_id=attempt["attempt_id"],
+                          request_id=request_id)
+            hooks.point("mid_txn_after_event")
+        return {"state": "running"}
+
+    def complete(self, *, request_id, task_id, holder, token, outcome, detail=None):
+        """Record the caller's task outcome - `succeeded|failed|cancelled` - on a running
+        attempt and release the lease. This is the caller's verdict on the task, never the
+        harness's: `executions.harness_state` is not written here (AC-3.4)."""
+        _text("request_id", request_id)
+        if outcome not in lifecycle.COMPLETE_OUTCOMES:
+            raise ValueError("outcome must be one of %s" % ", ".join(lifecycle.COMPLETE_OUTCOMES))
+        if detail is not None:
+            if not isinstance(detail, dict):
+                raise ValueError("detail must be a JSON object or None")
+            try:
+                body = canonical.dumps(detail)
+            except (TypeError, ValueError, RecursionError) as exc:
+                raise ValueError("detail is not canonical JSON: %s" % exc)
+            if len(body.encode("utf-8")) > MAX_FACT_BYTES:
+                raise StoreError("payload_too_large",
+                                 "a completion detail is capped at %d bytes" % MAX_FACT_BYTES,
+                                 {"limit": MAX_FACT_BYTES})
+        with self._write() as c:
+            now = self.clock.now()
+            task = self._holder_check(c, task_id, holder, token, "complete", now,
+                                      request_id)
+            lifecycle.check("task", task["state"], outcome, ref=task_id)
+            attempt = _one(c, "SELECT attempt_id, state FROM attempts WHERE task_id = ? "
+                              "AND fence_token = ?", (task_id, token))
+            lifecycle.check("attempt", attempt["state"], outcome, ref=attempt["attempt_id"])
+            c.execute("UPDATE attempts SET state = ?, ended_at = ? WHERE attempt_id = ?",
+                      (outcome, now, attempt["attempt_id"]))
+            c.execute("UPDATE tasks SET state = ?, state_reason = NULL, lease_holder = NULL, "
+                      "lease_token = NULL, lease_worktree = NULL, lease_acquired_at = NULL, "
+                      "lease_expires_at = NULL WHERE task_id = ?", (outcome, task_id))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "task.completed",
+                          {"task_id": task_id, "run_id": task["run_id"],
+                           "attempt_id": attempt["attempt_id"], "outcome": outcome, "detail": detail,
+                           "ended_at": now, "from": task["state"], "to": outcome},
+                          run_id=task["run_id"], task_id=task_id, attempt_id=attempt["attempt_id"],
+                          request_id=request_id)
+            hooks.point("mid_txn_after_event")
+        return {"task_id": task_id, "attempt_id": attempt["attempt_id"], "outcome": outcome}
 
     def get_run(self, run_id):
         """A run's row with its tasks (insertion order). `not_found` if there is none."""
