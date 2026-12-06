@@ -166,3 +166,52 @@ All 68 AC ids are PASS: the 67 from round 1 re-ran green on the new revision (co
 - O1 (an `unknown` effect stays unresolved after a human `resolve ... failed`) is now documented as a known limit in the leases ADR.
 
 Defects: none open. Blocked: none. Environment faults: none. owasp-reviewer pass is still recommended before release (trace import, export paths, input parsing, symlink handling, git subprocess environment).
+
+---
+
+# Round 3 (2026-12-06) - final candidate, after eval 1 and fix round 2
+
+## QE verdict: PASS        (measured at 81bad5b; code revision a32d5a0, `git diff --stat a32d5a0 HEAD` = decisions.md only)
+
+Full mode, production tier. `.venv` Python 3.13.18, SQLite 3.54.1. The full `mise run check` ran alone at 81bad5b (rc=0, 2 skipped, /tmp/wf007-check3.log) and was not repeated. Tree clean before and after (`git status --short` empty; this section is the only edit, uncommitted). Rounds 1 and 2 are kept above.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| forgerun suites + install + adr on host | all green | 16/16 rc=0: cli 183, concurrency 51, crash 317, db 93, export 95, idempotency 257, import 191, leases 217, lifecycle 102, location 150, migrations 34, recovery 401, replay 85, store 170, install 20, adr 92 (2,458 checks, 0 failed) | PASS |
+| Other suites on host | green | codex-plugin 25, run-report 69, forge-state 303, workflow 993, workflow-compat 164, workflow-prose 92, harness-conformance 57, -contract 51, -matrix 19, -runtime 90: all 0 failed | PASS |
+| 16 forgerun suites in Linux container with ci.yml flags (git 2.47.3, clean managed 3.13, `--with pyyaml` only on export/install, 64 MiB stack) | 16/16 | 16/16: db 92, location 148, migrations 34, lifecycle 102, store 170, leases 217, idempotency 257, recovery 401, replay 85, export 95, import 191, cli 181, crash 317, concurrency 51, install 20, adr 92 | PASS |
+| AC-10.12 repeats | 20 consecutive | crash 20/20, concurrency 20/20 | PASS |
+| Existing behaviour | unchanged | diff 7558323..HEAD over commands, hooks, agents, adapters/runtime: 1 file, 6+/3- (adapters/runtime/README.md prose only) | PASS |
+| Mutation of the maintainer guards (own, /tmp copy, restored) | killed | 15 of 15 killed | PASS |
+| AC-9.5 Groma | mapped via the tool | `mise run groma -- view --plain run-state-store`: 8 components over forge-run.py and the package files; tree unchanged by the tool | PASS |
+
+### Maintainer requirements, own probes (scripts /tmp/qe3/p12.sh, p3.sh, loc.sh)
+Resolve cut-back (CLI, real 1 s leases, no probe):
+- Task in `recovery_required` (after a refused expired renew): `resolve --decision ready` (even with `--attempt lost` and every effect named) -> `invalid_transition`, reason `reconciliation_required`. Only `recover` leaves that state.
+- After `recover` (no probe) the task is `needs_human(execution_status_unknown)`; `ready` without `--attempt lost` -> `attempt_unresolved`; without naming the effect -> `effect_unresolved`; with an unknown effect id -> `effect_unresolved`; only the full explicit form (`--attempt lost` plus every effect) succeeds, journalled as human evidence (`answer: human`, never a probe finding).
+- `--attempt` or `--effects` with `failed`/`cancelled` -> usage error (exit 2): an administrative end cannot pretend to reconcile.
+- Administrative `failed` over a task with a running attempt and an `unknown` effect: attempt stays `running`, effect stays `unknown`, event carries `administrative: true` and the `unreconciled` list; the task cannot be claimed again (`task cannot move from failed to claimed`); a later `run close` lists the same `unreconciled` set in `run.closed` and in the JSONL export.
+- Run in `recovery_required(plan_corrupted)` (stored plan altered in a /tmp store): `resolve --run-id ... open` -> `reconciliation_required`; `closed` while tasks are `recovery_required` -> refused ("a run is not closed over work it would hide"); after ending A and B administratively, `closed` over the never-started task succeeds with `unreconciled` and `unstarted` recorded; claiming the pending task afterwards -> refused (closed run); attempts/effects left as they were (`running`/`intended`, `claimed`).
+- Resolving a run that is `open` (the "resolve run while a task is recovery_required" indirect route) -> refused: only a waiting run is resolved.
+Location (host git 2.56, and the suite on git 2.47.3):
+- Pre-existing `wellforge/` at 0755 (as `stop-verify.sh` leaves it): `info` and `doctor` ok, `loose: []`, parent untouched (755), `run-state/` 700, db 600.
+- `run-state/` at 0755: reported in `permissions.loose`, `doctor` fails `permissions_loose`, mode not changed.
+- Symlinked `run-state/`: `store_inaccessible` "resolves outside the git common directory", nothing written to the target. Symlinked db, symlinked `-wal`, db that is a directory: `store_inaccessible` "private boundary is not safe". `doctor` classifies the same.
+- Old-location database (and a stray old `-journal`): `store_relocated` (exit 3) from the main repo and from a linked worktree; `doctor` reports `location: store_relocated`; nothing created (`ls` shows only the old file).
+- One store for the main repo, a subdirectory and a linked worktree (same run read from all three; no other db files).
+- Non-git fallback unchanged in spirit: `.forge` 755 (project dir), `.forge/state` 700, db 600.
+- Foreign owner: not testable here (not root); covered by the suite's euid comparison (forgerun-location.test.py:232-245) - verified by reading and by the suite passing, not by a real foreign uid.
+
+### Scope additions, judged against "do not expand feature scope"
+1. `recover` moves a lapsed-lease `claimed`/`running` task of a non-open run to `recovery_required(lease_expired)`. Judgement: acceptable. It runs no probe, resolves nothing, touches no attempt or effect, creates no attempt, and only records an expiry that AC-4.3 already defines for open runs; without it a waiting run with a stale-leased task could not be closed at all, so it is a consequence of the cut-back, not a capability. Worth a one-line maintainer acknowledgement because it widens `recover`'s scan (it is recorded in decisions.md and the ADR).
+2. Administrative close of a waiting run over never-started tasks (`pending`, `ready`), listed as `unstarted`. Judgement: acceptable. Tasks that never ran have no attempt to reconcile, stay unclaimable, and are named in the event; in-flight and waiting tasks still block the close (mutants killed). It does not let a run hide work. `ready` tasks (reconciled but not re-claimed) are treated like pending ones; their prior attempt evidence remains in the journal.
+Neither adds a way to make execution eligible again or to hide evidence.
+
+### AC table (68 ids)
+All 68 PASS on 81bad5b. The amended texts: AC-2.5 (`<git-common-dir>/wellforge/run-state/`, shared by all worktrees, any subdirectory): PASS (probe f, location 150/0 host, 148/0 container). AC-2.7 (private dir 0700, files 0600, shared parent not judged or changed, looser reported not changed, old-location db detected and refused as `store_relocated`): PASS (probes a, b, e). AC-2.6/AC-10.9 (no fallback; refusals create nothing): PASS (symlink, relocated, directory-as-db). AC-3.2/3.3/3.4/6.2/6.4/6.6 (lifecycles, reasons, probe-only resolution, ready only after resolution, explicit human resolution): PASS with the cut-back semantics above (lifecycle 102/0, recovery 401/0, 15/15 mutants). AC-9.5: PASS. All other ids unchanged from rounds 1 and 2 and re-run green (counts above): 1.1-1.4, 2.1-2.4, 2.8-2.12, 3.1, 3.5, 4.1-4.6, 5.1-5.5, 6.1, 6.3, 6.5, 7.1-7.5, 8.1-8.6, 9.1-9.4, 9.6, 10.1-10.13.
+
+### Notes (no defect)
+- Nothing in WF-007 moves a run to `needs_human`; `needs_human -> open` for runs is exercised only through raw-SQL state in tests (documented as a known limit). Not a defect, but WF-009 owns that path.
+- A run closed administratively with `result` `completed` over unreconciled work is allowed and carries the `unreconciled` list; the result vocabulary does not force `partial`. Caller policy (WF-010), noted.
+
+Defects: none open. Blocked: none. Environment faults: none. owasp-reviewer pass remains recommended before release (symlink/owner handling, input parsing, import/export paths).
