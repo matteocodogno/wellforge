@@ -322,3 +322,27 @@ Kill count against the developer suites: 10 of 11. With my probe script added: 1
 All 70 PASS on 45c8d3b. AC-6.4 and AC-6.3 (effect intents resolved before `ready`, regardless of count, order, limits or pagination): PASS by the probes above and the 375-check effects suite, with T-gap-3 noted. AC-6.1, 6.2, 6.5, 6.6, 6.7, 6.8 re-run green (recovery 487/0, lifecycle 109/0). AC-3.2-3.5 and 4.x (leases, stale tokens): PASS (leases 217/0; stale-holder probes). AC-5.x, 7.x, 8.x: replay 85/0, export 95/0, import 191/0 (additive `unreconciled` totals replay exactly). AC-2.x including 2.5/2.7 amended text: location 150/148, no code change. AC-9.x: codex-plugin 25/0, install 20/0, adr 92/0. AC-10.1-10.13: crash 317/0 and concurrency 51/0 at 20/20 repeats on host and green in the container.
 
 Defects: none open. Blocked: none. Environment faults: none. owasp-reviewer pass remains recommended before release.
+
+---
+
+# Round 6 (2026-12-06) - final candidate after the T-gap-3 tests
+
+## QE verdict: PASS        (measured at b1322a1; product code unchanged since 9ef0cde)
+
+Full mode, production tier. `.venv` Python 3.13.18, SQLite 3.54.1. The full `mise run check` ran alone at b1322a1 (rc=0, 2 skipped, /tmp/wf007-check7.log) and was not repeated. Tree clean before and after (`git status --short` empty; this section is the only edit, uncommitted). Rounds 1-5 are kept above; evidence below was re-established at this candidate.
+
+Scope check: `git diff 9ef0cde b1322a1 -- wellforge-plugin/scripts/forgerun wellforge-plugin/scripts/forge-run.py` is empty (0 lines). The three files changed since 9ef0cde are `forgerun-effects.test.py` (+68), `decisions.md` and `qe-report.md`.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| 17 forgerun suites (incl. install, adr) on host | all green | 17/17 rc=0, 2,960 checks, 0 failed: cli 185, concurrency 51, crash 317, db 93, effects 407 (was 375), export 95, idempotency 257, import 191, leases 217, lifecycle 109, location 150, migrations 34, recovery 487, replay 85, store 170, install 20, adr 92 | PASS |
+| Other suites on host | green | codex-plugin 25, run-report 69, forge-state 303, workflow 993, workflow-compat 164, workflow-prose 92, harness-conformance 57, -contract 51, -matrix 19, -runtime 90: 0 failed | PASS |
+| Same in Linux container with ci.yml's flags (git 2.47.3, clean managed 3.13, `--with pyyaml` on export/install only, 64 MiB stack) | 17/17 | 17/17: db 92, location 148, migrations 34, lifecycle 109, store 170, leases 217, idempotency 257, effects 407, recovery 487, replay 85, export 95, import 191, cli 183, crash 317, concurrency 51, install 20, adr 92 | PASS |
+| AC-10.12 repeats | 20 consecutive | crash 20/20, concurrency 20/20 | PASS |
+| T-gap-3 closed | M2 killed by the suites | M2 (resolve path looks at the latest attempt's effects only) applied to a /tmp copy: `forgerun-effects` now fails 375 passed / 16 failed. The new cases cover older-attempt `intended` and `unknown` effects, latest attempt with none and with one decided effect, through the library and through the CLI (`task resolve`), asserting refusal (`effect_unresolved`, total 3), the whole store snapshot unchanged, task still `needs_human`, no new attempt. Mutant restored | PASS |
+| Invariant probes /tmp/qe5/inv.py against this candidate | 39 expected | 39 PASS, 0 FAIL (1000-effect cardinalities at every position, older-attempt intended/unknown, recover with verifier, stale holders, other paths, 12 barrier races with 0 violations) | PASS |
+
+### AC table (70 ids)
+All 70 PASS on b1322a1, unchanged in substance from round 5 (the product code is byte-identical) and re-run green with the counts above: AC-1.1-1.4, 2.1-2.12 (2.5/2.7 per the amended text), 3.1-3.5, 4.1-4.6, 5.1-5.5, 6.1-6.8 (AC-6.3/6.4 now additionally pinned for the resolve path with an older attempt, T-gap-3), 7.1-7.5, 8.1-8.6, 9.1-9.6, 10.1-10.13.
+
+Defects: none open. Findings still open: none (T-gap-3 closed). Blocked: none. Environment faults: none. owasp-reviewer pass remains recommended before release.

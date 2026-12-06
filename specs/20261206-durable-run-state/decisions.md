@@ -333,3 +333,9 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - red against QE's M2 (resolve looks only at the latest attempt): 375 passed / 16 failed; green on current code 407/0; the full mutation script now kills 9/9 (M1 88, M2 43, M9 16, M3 45, M4 9, M5 2, M6 39, M7 20, M8 4 failures).
 - default: older-attempt worlds built by raw SQL (the guarded API cannot produce them); CLI check parses the error JSON.
 - product code unchanged since 9ef0cde; the final candidate is re-established below and verification re-run on it.
+
+## Verification round 6 · 2026-12-06 — FINAL candidate b1322a1 (product code 9ef0cde, tests 25b1225)
+- full `mise run check` alone at b1322a1: rc=0, 2 skipped (generated-gates, prompt evals).
+- QE PASS: 70/70 ACs; host 2,960 checks / 17 suites (effects 407); container 17/17; crash/concurrency 20/20; T-gap-3 closed (M2 now killed: 16 failures); AC-6.4 invariant probes 39/39 at this candidate; no open defects or findings.
+- security PASS (product code unchanged since round 5; the new test is temp-only, list-args subprocess, no new risks).
+- independent review (round 5) applies unchanged to this product code (no product diff since 9ef0cde).
