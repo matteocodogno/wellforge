@@ -36,7 +36,7 @@ os.makedirs(os.path.join(repo, "a", "b"))
 wt = T.add_worktree(repo, "repo-wt")
 os.makedirs(os.path.join(wt, "deep", "er"))
 common = os.path.realpath(os.path.join(repo, ".git"))
-want = os.path.join(common, "wellforge", "runstate.sqlite3")
+want = os.path.join(common, "wellforge", "run-state", "runstate.sqlite3")
 for label, start in (("repo root", repo), ("subdirectory", os.path.join(repo, "a", "b")),
                      ("worktree root", wt), ("worktree subdirectory", os.path.join(wt, "deep", "er")),
                      ("the .git directory", os.path.join(repo, ".git"))):
@@ -91,7 +91,8 @@ loose = s.info()["permissions"]
 C.check("loose permissions are reported", loose["ok"], False)
 named = sorted(os.path.basename(p["path"]) for p in loose["loose"])
 C.check("the directory, the file and the WAL/SHM files that inherited its mode are named",
-        [n for n in named if n in ("runstate.sqlite3", "wellforge")], ["runstate.sqlite3", "wellforge"])
+        [n for n in named if n in ("runstate.sqlite3", "run-state", "wellforge")],
+        ["run-state", "runstate.sqlite3"])
 C.check("WAL/SHM that inherited 0644 are reported too",
         [n for n in named if n.endswith(("-wal", "-shm"))] != [], True)
 C.check("the doctor flags permissions_loose",
@@ -101,6 +102,205 @@ C.check("loose directory mode is not changed", T.mode(os.path.dirname(want)), 0o
 C.check("loose file mode is not changed", T.mode(want), 0o644)
 os.chmod(os.path.dirname(want), 0o700)
 os.chmod(want, 0o600)
+
+# ── fix round 2: the private boundary is `wellforge/run-state/`, the parent is shared ────────────
+import json  # noqa: E402
+import forgerun  # noqa: E402
+
+CLI = os.path.join(T.SCRIPTS, "forge-run.py")
+
+
+def cli(start, *args):
+    r = subprocess.run([sys.executable, CLI, "--start-dir", start, *args], capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+
+def codes(report):
+    return sorted(c["code"] for c in report["checks"] if not c["ok"] and c.get("code"))
+
+
+# an existing `wellforge/` at 0755 - exactly what stop-verify.sh's `mkdir -p` leaves - is no finding
+r13 = T.make_repo(ROOT, "repo13")
+shared13 = os.path.join(os.path.realpath(os.path.join(r13, ".git")), "wellforge")
+os.makedirs(shared13)
+os.chmod(shared13, 0o755)
+with open(os.path.join(shared13, "stop-verify.pass"), "w") as f:
+    f.write("abc\n")
+s13 = Store.open(r13)
+store13 = s13.info()
+C.check("an existing wellforge/ at 0755 is not a loose permission",
+        (store13["permissions"]["ok"], store13["permissions"]["loose"]), (True, []))
+C.check("...doctor has no permissions_loose for it", codes(s13.doctor()), [])
+s13.close()
+C.check("...its mode and the pass file next to the store are untouched",
+        (T.mode(shared13), open(os.path.join(shared13, "stop-verify.pass")).read()), (0o755, "abc\n"))
+C.check("...run-state/ was created 0700 and the database 0600 inside it",
+        (T.mode(os.path.join(shared13, "run-state")), T.mode(store13["path"]),
+         store13["path"] == os.path.join(shared13, "run-state", "runstate.sqlite3")), (0o700, 0o600, True))
+C.check("...a doctor run from outside the process agrees",
+        (forgerun.doctor(r13)["ok"], codes(forgerun.doctor(r13))), (True, []))
+
+# a wellforge/ nobody created yet is made like `mkdir -p` would (umask), never narrowed to 0700
+r14 = T.make_repo(ROOT, "repo14")
+um = os.umask(0o022)
+os.umask(um)
+Store.open(r14).close()
+shared14 = os.path.join(os.path.realpath(os.path.join(r14, ".git")), "wellforge")
+C.check("a new shared parent follows the umask like stop-verify.sh's mkdir -p",
+        (T.mode(shared14), T.mode(os.path.join(shared14, "run-state"))), (0o777 & ~um, 0o700))
+
+# run-state/ itself loose: reported by info and doctor, never changed
+os.chmod(os.path.join(shared13, "run-state"), 0o755)
+s13 = Store.open(r13)
+named13 = [os.path.basename(p["path"]) for p in s13.info()["permissions"]["loose"]]
+C.check("run-state/ at 0755 is reported as loose (and only the boundary is)",
+        ("run-state" in named13, "wellforge" in named13, s13.info()["permissions"]["ok"]), (True, False, False))
+C.check("...doctor says permissions_loose", codes(s13.doctor()), ["permissions_loose"])
+s13.close()
+C.check("...doctor (read-only, from outside) says it too", codes(forgerun.doctor(r13)), ["permissions_loose"])
+rc, out, _ = cli(r13, "doctor")
+C.check("...and the CLI doctor exits 1", (rc, json.loads(out)["ok"]), (1, False))
+C.check("...the mode was not changed", T.mode(os.path.join(shared13, "run-state")), 0o755)
+os.chmod(os.path.join(shared13, "run-state"), 0o700)
+
+# symlinks: neither run-state/ nor the database may redirect the store
+for label, inside in (("inside .git", True), ("outside the repository", False)):
+    rs = T.make_repo(ROOT, "repo-sl-%s" % ("in" if inside else "out"))
+    common_ = os.path.realpath(os.path.join(rs, ".git"))
+    target = os.path.join(common_, "elsewhere") if inside else os.path.join(ROOT, "sl-target-out")
+    os.makedirs(target)
+    os.makedirs(os.path.join(common_, "wellforge"))
+    os.symlink(target, os.path.join(common_, "wellforge", "run-state"))
+    C.raises("run-state/ as a symlink (%s) -> store_inaccessible" % label, "store_inaccessible",
+             lambda rs=rs: Store.open(rs))
+    C.check("...nothing was created in the link's target", os.listdir(target), [])
+    rep = forgerun.doctor(rs)
+    C.check("...doctor says store_inaccessible, not store_absent", codes(rep), ["store_inaccessible"])
+    rc, out, _ = cli(rs, "info")
+    C.check("...the CLI exits 3", (rc, json.loads(out)["error"]["code"]), (3, "store_inaccessible"))
+    C.check("...no database anywhere", T.find_dbs(rs) + T.find_dbs(target), [])
+
+# a dangling run-state/ symlink is not "absent"
+rs6 = T.make_repo(ROOT, "repo-dangling")
+os.makedirs(os.path.join(os.path.realpath(os.path.join(rs6, ".git")), "wellforge"))
+os.symlink(os.path.join(ROOT, "nowhere"), os.path.join(os.path.realpath(os.path.join(rs6, ".git")),
+                                                       "wellforge", "run-state"))
+C.check("a dangling run-state/ symlink: doctor says store_inaccessible, not store_absent",
+        codes(forgerun.doctor(rs6)), ["store_inaccessible"])
+C.raises("...and opening refuses", "store_inaccessible", lambda: Store.open(rs6))
+C.check("...nothing was created behind the link", os.path.exists(os.path.join(ROOT, "nowhere")), False)
+
+# a store that already works, then run-state/ is swapped for a symlink to a copy
+rs2 = T.make_repo(ROOT, "repo-swap")
+Store.open(rs2).close()
+rsd = os.path.join(os.path.realpath(os.path.join(rs2, ".git")), "wellforge", "run-state")
+copy = os.path.join(ROOT, "swap-copy")
+os.rename(rsd, copy)
+os.symlink(copy, rsd)
+C.raises("an existing store whose run-state/ became a symlink -> store_inaccessible", "store_inaccessible",
+         lambda: Store.open(rs2))
+C.check("...doctor reports it without connecting", codes(forgerun.doctor(rs2)), ["store_inaccessible"])
+os.unlink(rsd)
+os.rename(copy, rsd)
+
+# the database file as a symlink
+rs3 = T.make_repo(ROOT, "repo-dbl")
+Store.open(rs3).close()
+dbp = os.path.join(os.path.realpath(os.path.join(rs3, ".git")), "wellforge", "run-state", "runstate.sqlite3")
+os.rename(dbp, os.path.join(ROOT, "moved.sqlite3"))
+for ext in ("-wal", "-shm"):
+    if os.path.exists(dbp + ext):
+        os.remove(dbp + ext)
+os.symlink(os.path.join(ROOT, "moved.sqlite3"), dbp)
+moved_before = open(os.path.join(ROOT, "moved.sqlite3"), "rb").read()
+C.raises("the database file as a symlink -> store_inaccessible", "store_inaccessible", lambda: Store.open(rs3))
+C.check("...doctor reports store_inaccessible", codes(forgerun.doctor(rs3)), ["store_inaccessible"])
+C.check("...the link's target was not opened or changed",
+        (open(os.path.join(ROOT, "moved.sqlite3"), "rb").read() == moved_before,
+         os.path.exists(os.path.join(ROOT, "moved.sqlite3-wal"))), (True, False))
+
+# a -wal that is a symlink is as unsafe as the database
+rs4 = T.make_repo(ROOT, "repo-walsl")
+Store.open(rs4).close()
+dbp4 = os.path.join(os.path.realpath(os.path.join(rs4, ".git")), "wellforge", "run-state", "runstate.sqlite3")
+if os.path.exists(dbp4 + "-wal"):
+    os.remove(dbp4 + "-wal")
+os.symlink(os.path.join(ROOT, "wal-target"), dbp4 + "-wal")
+C.raises("a -wal symlink -> store_inaccessible", "store_inaccessible", lambda: Store.open(rs4))
+C.check("...and its target was not created", os.path.exists(os.path.join(ROOT, "wal-target")), False)
+
+# ownership: a boundary that is not the caller's is refused (st_uid is compared with the euid)
+rs5 = T.make_repo(ROOT, "repo-own")
+Store.open(rs5).close()
+real_euid = location._euid
+location._euid = lambda: real_euid() + 1
+try:
+    e = C.raises("run-state/ owned by someone else -> store_inaccessible", "store_inaccessible",
+                 lambda: Store.open(rs5))
+    C.check("...the message names the owner problem", "owned by uid" in e.message, True)
+    C.check("...doctor says store_inaccessible", codes(forgerun.doctor(rs5)), ["store_inaccessible"])
+finally:
+    location._euid = real_euid
+s_own = Store.open(rs5)
+C.check("...back to the real owner it opens", s_own.info()["permissions"]["ok"], True)
+s_own.close()
+
+# the earlier location: refused, reported, nothing created beside it
+for n_, (label, names) in enumerate((("the database", ("runstate.sqlite3",)),
+                                     ("only a -wal", ("runstate.sqlite3-wal",)),
+                                     ("only a -shm", ("runstate.sqlite3-shm",)),
+                                     ("database, -wal and -shm",
+                                      ("runstate.sqlite3", "runstate.sqlite3-wal", "runstate.sqlite3-shm")))):
+    ro = T.make_repo(ROOT, "repo-old-%d" % n_)
+    sh = os.path.join(os.path.realpath(os.path.join(ro, ".git")), "wellforge")
+    os.makedirs(sh)
+    for nm in names:
+        with open(os.path.join(sh, nm), "wb") as f:
+            f.write(b"earlier store " + nm.encode())
+    before = T.tree_listing(os.path.join(ro, ".git"))
+    e = C.raises("an earlier-location database (%s) -> store_relocated" % label, "store_relocated",
+                 lambda ro=ro: Store.open(ro))
+    C.check("...the message names the old file and the new directory",
+            (os.path.join(sh, names[0]) in e.message, "run-state" in e.message), (True, True))
+    C.check("...nothing was created: no run-state/, no second database, the old files as they were",
+            (T.tree_listing(os.path.join(ro, ".git")) == before, os.path.exists(os.path.join(sh, "run-state")),
+             [open(os.path.join(sh, nm), "rb").read() for nm in names]),
+            (True, False, [b"earlier store " + nm.encode() for nm in names]))
+    C.check("...doctor reports store_relocated", codes(forgerun.doctor(ro)), ["store_relocated"])
+    rc, out, _ = cli(ro, "info")
+    C.check("...the CLI exits 3 with the code", (rc, json.loads(out)["error"]["code"]), (3, "store_relocated"))
+    rc, out, _ = cli(ro, "run", "create", "--feature", "f", "--command", "c", "--plan", T.PLAN_FILE)
+    C.check("...a mutating CLI verb exits 3 too and creates nothing",
+            (rc, json.loads(out)["error"]["code"], os.path.exists(os.path.join(sh, "run-state"))),
+            (3, "store_relocated", False))
+    rc, out, _ = cli(ro, "doctor")
+    C.check("...the CLI doctor exits 3 and carries the code", (rc, "store_relocated" in out), (3, True))
+    wt_old = T.add_worktree(ro, "repo-old-%d-wt" % n_)
+    C.raises("...a linked worktree sees the same refusal", "store_relocated", lambda wt_old=wt_old: Store.open(wt_old))
+
+# every worktree, subdirectory and process resolves the one store - at the same time
+rc_main = T.make_repo(ROOT, "repo-conc")
+os.makedirs(os.path.join(rc_main, "x", "y"))
+rc_wt = T.add_worktree(rc_main, "repo-conc-wt")
+os.makedirs(os.path.join(rc_wt, "p", "q"))
+starts = [rc_main, os.path.join(rc_main, "x", "y"), rc_wt, os.path.join(rc_wt, "p", "q")] * 3
+procs = [subprocess.Popen([sys.executable, CLI, "--start-dir", d, "info"], stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) for d in starts]
+results = [(p.communicate(), p.returncode) for p in procs]
+infos = [json.loads(o) for (o, _), rc in results if rc == 0]
+C.check("12 concurrent processes from the main worktree, the linked one and their subdirectories all succeed",
+        [rc for _, rc in results], [0] * 12)
+C.check("...and resolved one path and one repository id",
+        (len({i["path"] for i in infos}), len({i["repository_id"] for i in infos})), (1, 1))
+conc_path = infos[0]["path"]
+C.check("...which is <git-common-dir>/wellforge/run-state/runstate.sqlite3",
+        conc_path, os.path.join(os.path.realpath(os.path.join(rc_main, ".git")), "wellforge", "run-state",
+                                "runstate.sqlite3"))
+C.check("...owner-only, one database in the tree, none in either work tree",
+        (T.mode(os.path.dirname(conc_path)), T.mode(conc_path), len(T.find_dbs(os.path.join(rc_main, ".git"))),
+         T.find_dbs(rc_main) == [os.path.relpath(conc_path, rc_main)], T.find_dbs(rc_wt)),
+        (0o700, 0o600, 1, True, []))
+C.check("...and doctor from the linked worktree is clean", forgerun.doctor(rc_wt)["ok"], True)
 
 # ── D2 (QE round 1): "outside git" is decided from the tree, never from git's wording ─────────
 # git 2.47 says "not a git repository: <path>" for a .git file that points nowhere; git 2.56 says
@@ -231,7 +431,7 @@ os.chmod(wdir, 0o700)
 # not a database
 repo5 = T.make_repo(ROOT, "repo5")
 Store.open(repo5).close()
-p5 = os.path.join(os.path.realpath(os.path.join(repo5, ".git")), "wellforge", "runstate.sqlite3")
+p5 = os.path.join(os.path.realpath(os.path.join(repo5, ".git")), "wellforge", "run-state", "runstate.sqlite3")
 for ext in ("-wal", "-shm"):
     if os.path.exists(p5 + ext):
         os.remove(p5 + ext)
@@ -261,7 +461,7 @@ C.check("damaged database was left in place", os.path.getsize(p6), size)
 # a valid SQLite file that is not ours
 repo7 = T.make_repo(ROOT, "repo7")
 Store.open(repo7).close()
-p7 = os.path.join(os.path.realpath(os.path.join(repo7, ".git")), "wellforge", "runstate.sqlite3")
+p7 = os.path.join(os.path.realpath(os.path.join(repo7, ".git")), "wellforge", "run-state", "runstate.sqlite3")
 os.remove(p7)
 for ext in ("-wal", "-shm"):
     if os.path.exists(p7 + ext):
@@ -280,7 +480,7 @@ c.close()
 # newer schema: refused with no write
 repo8 = T.make_repo(ROOT, "repo8")
 Store.open(repo8).close()
-p8 = os.path.join(os.path.realpath(os.path.join(repo8, ".git")), "wellforge", "runstate.sqlite3")
+p8 = os.path.join(os.path.realpath(os.path.join(repo8, ".git")), "wellforge", "run-state", "runstate.sqlite3")
 c = sqlite3.connect(p8)
 c.execute("PRAGMA user_version = 99")
 c.close()

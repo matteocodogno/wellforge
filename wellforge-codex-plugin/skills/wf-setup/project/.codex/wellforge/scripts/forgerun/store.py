@@ -192,6 +192,25 @@ def _all(conn, sql, args=()):
     return [dict(zip(names, r)) for r in cur.fetchall()]
 
 
+def _unreconciled(conn, *, run_id=None, task_id=None):
+    """What an administrative end leaves unreconciled, read in the caller's transaction: attempts
+    still `claimed`/`running` (nobody observed their worker stop) and effects still
+    `intended`/`unknown` (nobody verified them), for one task or every task of a run. Closing
+    never resolves any of it; the closing event carries this list so the close cannot hide it."""
+    where, arg = ("t.task_id = ?", task_id) if task_id is not None else ("t.run_id = ?", run_id)
+    return {
+        "attempts": _all(
+            conn, "SELECT a.attempt_id, a.task_id, a.state FROM attempts a JOIN tasks t "
+                  "ON t.task_id = a.task_id WHERE %s AND a.state IN ('claimed','running') "
+                  "ORDER BY a.task_id, a.seq LIMIT 20" % where, (arg,)),
+        "effects": _all(
+            conn, "SELECT e.effect_id, a.task_id, e.attempt_id, e.state FROM effects e JOIN attempts a "
+                  "ON a.attempt_id = e.attempt_id JOIN tasks t ON t.task_id = a.task_id "
+                  "WHERE %s AND e.state IN ('intended','unknown') "
+                  "ORDER BY a.task_id, e.intended_at, e.rowid LIMIT 20" % where, (arg,)),
+    }
+
+
 class _CommitThenRaise(Exception):
     """Raised inside `Store._write` by a refusal that must leave a record: the transaction
     commits what was written so far, then `error` is raised to the caller. Used once, for an
@@ -579,10 +598,12 @@ class Store:
             c.execute("UPDATE runs SET state = 'closed', result = ?, closed_at = ? "
                       "WHERE run_id = ? AND state = 'open'", (result, now, run_id))
             hooks.point("mid_txn_after_state")
-            self._journal(c, now, "run.closed",
-                          {"run_id": run_id, "from": "open", "to": "closed", "result": result,
-                           "closed_at": now},
-                          run_id=run_id, request_id=request_id)
+            payload = {"run_id": run_id, "from": "open", "to": "closed", "result": result,
+                       "closed_at": now}
+            left = _unreconciled(c, run_id=run_id)  # tasks ended administratively keep these
+            if left["attempts"] or left["effects"]:
+                payload["unreconciled"] = left
+            self._journal(c, now, "run.closed", payload, run_id=run_id, request_id=request_id)
             hooks.point("mid_txn_after_event")
             return self._remember(c, request_id, "close_run", fp,
                                   {"run_id": run_id, "state": "closed", "result": result,
@@ -1055,13 +1076,17 @@ class Store:
                                   timer=timer, requested_plans=requested_plans)
 
     def resolve(self, *, request_id, resolved_by, decision, note=None, task_id=None, run_id=None,
-                effects=None, result=None):
-        """The explicit human exit from `needs_human` / `recovery_required` for a task
-        (`ready|failed|cancelled`) or a run (`open|closed`), recording who and why."""
+                effects=None, result=None, attempt=None):
+        """The explicit human decision on a task or run waiting in `needs_human` /
+        `recovery_required`, recording who and why. From `recovery_required` a person can only
+        end things administratively (task `failed|cancelled`, run `closed`); `ready` / `open`
+        come from `recover`, or from `needs_human` with every uncertainty addressed (`attempt=
+        "lost"` for an attempt still open, `effects` for every unresolved intent). See
+        `recovery.resolve`."""
         from . import recovery
         return recovery.resolve(self, request_id=request_id, resolved_by=resolved_by,
                                 decision=decision, note=note, task_id=task_id, run_id=run_id,
-                                effects=effects, result=result)
+                                effects=effects, result=result, attempt=attempt)
 
     def replay(self, run_id=None):
         """Replay the journal (one run's, or the whole store's) into an empty in-memory database
@@ -1196,6 +1221,20 @@ def _check(name, ok, detail="", code=None):
     return c
 
 
+def _permissions_check(perms):
+    """The private boundary only (the store directory and its files): unsafe (symlink, foreign
+    owner) is `store_inaccessible`, group/other bits are `permissions_loose`. Never both hidden."""
+    if perms["unsafe"]:
+        return _check("permissions", False, "unsafe: %s; %s" % (
+            "; ".join("%s %s" % (u["path"], u["problem"]) for u in perms["unsafe"]),
+            "group/other bits on: " + ", ".join(p["path"] for p in perms["loose"])
+            if perms["loose"] else "no loose modes"), "store_inaccessible")
+    if perms["loose"]:
+        return _check("permissions", False, "group/other bits on: %s"
+                      % ", ".join(p["path"] for p in perms["loose"]), "permissions_loose")
+    return _check("permissions", True, "owner-only")
+
+
 def _doctor_open(store):
     conn = store._conn
     checks = [_check("sqlite_runtime", True, "SQLite %s" % db.sqlite3.sqlite_version
@@ -1210,11 +1249,7 @@ def _doctor_open(store):
         checks.append(_check("integrity", True, "quick_check ok"))
     except StoreError as e:
         checks.append(_check("integrity", False, e.message, e.code))
-    perms = location.permissions_report(store.location)
-    checks.append(_check("permissions", perms["ok"],
-                         "owner-only" if perms["ok"] else "group/other bits on: %s"
-                         % ", ".join(p["path"] for p in perms["loose"]),
-                         None if perms["ok"] else "permissions_loose"))
+    checks.append(_permissions_check(location.permissions_report(store.location)))
     checks.append(_check("schema", migrations.user_version(conn) == migrations.SCHEMA_VERSION,
                          "version %d" % migrations.user_version(conn)))
     moved = store._meta.get("store_kind") == "git" and \
@@ -1248,6 +1283,10 @@ def doctor(start_dir=None, *, busy_timeout_ms=db.DEFAULT_BUSY_MS):
         checks.append(_check("location", False, e.message, e.code))
         return {"ok": False, "checks": checks, "info": None}
     checks.append(_check("location", True, "%s store at %s" % (loc.store_kind, loc.path)))
+    perms = location.permissions_report(loc)
+    if perms["unsafe"]:  # a symlinked or foreign boundary is not looked into, whatever it holds
+        checks.append(_permissions_check(perms))
+        return {"ok": False, "checks": checks, "info": {"path": loc.path, "store_kind": loc.store_kind}}
     try:
         os.stat(loc.path)
     except FileNotFoundError:
@@ -1258,11 +1297,7 @@ def doctor(start_dir=None, *, busy_timeout_ms=db.DEFAULT_BUSY_MS):
         checks.append(_check("store", False, "cannot reach %s: %s" % (loc.path, exc.strerror or exc),
                              "store_inaccessible"))
         return {"ok": False, "checks": checks, "info": {"path": loc.path, "store_kind": loc.store_kind}}
-    perms = location.permissions_report(loc)
-    checks.append(_check("permissions", perms["ok"],
-                         "owner-only" if perms["ok"] else "group/other bits on: %s"
-                         % ", ".join(p["path"] for p in perms["loose"]),
-                         None if perms["ok"] else "permissions_loose"))
+    checks.append(_permissions_check(perms))
     try:
         conn = db.connect(loc.path, busy_timeout_ms)
     except StoreError as e:

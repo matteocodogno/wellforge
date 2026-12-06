@@ -24,7 +24,7 @@ import forgerun  # noqa: E402
 from forgerun import StoreError, canonical  # noqa: E402
 
 UNAVAILABLE = ("store_inaccessible", "store_corrupted", "schema_unsupported", "settings_unverified",
-               "sqlite_unsupported", "store_tracked")
+               "sqlite_unsupported", "store_tracked", "store_relocated")
 
 EPILOG = """\
 Scope and limits
@@ -35,7 +35,11 @@ Scope and limits
   its own. `recover` only classifies and records what a crash left behind.
   `recover` is run from here with no session probe and no effect verifier, so whatever needs one
   is reported as unverifiable; applying it (without --dry-run) moves such tasks to needs_human.
-  A person decides with `resolve`.
+  A person decides with `resolve`. From recovery_required a person can only END a task
+  (failed|cancelled) or a run (closed): an administrative end that does not imply the worker
+  stopped and leaves every attempt and unresolved effect as it was. A task becomes ready by
+  `recover`, or from needs_human by a resolve that names every open attempt (--attempt lost)
+  and decides every unresolved effect (--effects).
 
 Inputs: --request-id makes a mutation idempotent (repeat it to retry safely; without it a fresh
 id is generated, so a retried command is NOT deduplicated). JSON options take a JSON text,
@@ -198,13 +202,17 @@ def _resolve_args(sp, target=False):
     sp.add_argument("--resolved-by", required=True)
     sp.add_argument("--note")
     sp.add_argument("--effects", help="JSON object: effect_id -> done | not_done")
+    sp.add_argument("--attempt", choices=["lost"],
+                    help="declare the task's open attempt lost on your word (needed to make a "
+                         "needs_human task ready while an attempt is still open)")
     sp.add_argument("--result", help="run result when closing")
 
 
 def _resolve(store, args, task_id=None, run_id=None):
     return store.resolve(request_id=_rid(args), resolved_by=args.resolved_by, decision=args.decision,
                          note=args.note, task_id=task_id, run_id=run_id,
-                         effects=_opt_json(args.effects, "--effects"), result=args.result)
+                         effects=_opt_json(args.effects, "--effects"), result=args.result,
+                         attempt=args.attempt)
 
 
 def _dispatch(args):

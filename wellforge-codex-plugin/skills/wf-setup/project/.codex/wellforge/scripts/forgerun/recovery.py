@@ -444,6 +444,15 @@ def reconcile(store, *, request_id, session_probe, verifier, apply, probe_timeou
             asked = {"answer": None, "evidence": {"plan": problems[run_id]["status"]}, "verdicts": {}}
             target = ("recovery_required", problems[run_id]["status"])
             planned.append((cand, asked, {"attempt": None, "effects": [], "target": target}, None))
+        elif cand["run_state"] != "open" and cand["task"]["state"] in ("claimed", "running"):
+            # the run is waiting for a person, so the task is not asked about - but its expired
+            # lease is still a fact: it moves to recovery_required(lease_expired), nothing else
+            # (no probe, attempt and effects untouched), so the task can be ended and the run
+            # closed instead of waiting forever on a lease nobody will renew
+            asked = {"answer": None, "evidence": {"blocked": "run_" + cand["run_state"],
+                                                  "lease": "expired"}, "verdicts": {}}
+            planned.append((cand, asked, {"attempt": None, "effects": [],
+                                          "target": ("recovery_required", "lease_expired")}, None))
         elif cand["run_state"] != "open":
             planned.append((cand, None, None, "run_" + cand["run_state"]))
         else:
@@ -510,10 +519,11 @@ def reconcile(store, *, request_id, session_probe, verifier, apply, probe_timeou
     return report
 
 
-# ── resolve: the explicit human exit (AC-6.6) ────────────────────────────────────────────────
+# ── resolve: the explicit human decision (AC-6.6) ────────────────────────────────────────────
 TASK_DECISIONS = ("ready", "failed", "cancelled")
 RUN_DECISIONS = ("open", "closed")
 WAITING = ("needs_human", "recovery_required")
+TERMINATING = ("failed", "cancelled")
 MAX_NOTE = 4000
 
 
@@ -523,15 +533,27 @@ def _unresolved_effects(c, task_id):
                    "ORDER BY intended_at, rowid LIMIT 20", (task_id,))
 
 
-def resolve(store, *, request_id, resolved_by, decision, note, task_id, run_id, effects, result):
-    """A person takes a task or run out of `needs_human` / `recovery_required`: a decision, who
-    made it and why. There is no other way out. Idempotent by `request_id`.
+def resolve(store, *, request_id, resolved_by, decision, note, task_id, run_id, effects, result,
+            attempt=None):
+    """A person decides a task or run waiting in `needs_human` / `recovery_required`: a
+    decision, who made it and why. There is no other way out. Idempotent by `request_id`.
 
-    task: `ready` | `failed` | `cancelled`. An attempt still unresolved is closed as `lost`
-    (execution_unobservable) on the person's word - a task is never `ready` over a live attempt -
-    and `ready` also needs every effect decided, by recovery or here (`effects`: effect_id ->
-    "done" | "not_done"). run: `open` (its stored plan must be usable again) | `closed` (with a
-    `result`, every task finished)."""
+    Reconciliation precedes execution. What a person may do:
+
+    * `ready` (task) and `open` (run) only from `needs_human`, never from `recovery_required`
+      (that state is left by `recover`). A task is made `ready` only when the person addressed
+      every outstanding uncertainty: an attempt still open is declared lost on their word
+      (`attempt="lost"`, journalled as human evidence - never a probe finding) and every
+      unresolved effect intent is decided (`effects`: effect_id -> "done" | "not_done"). A run
+      is reopened only when no task of it is still waiting (`recovery_required` /
+      `needs_human`) and its stored plan is usable.
+    * `failed` / `cancelled` (task) and `closed` (run, with a `result`, every task finished)
+      from either state: an ADMINISTRATIVE end. It does not imply the worker stopped and does
+      not reconcile anything: attempts stay as they were, effects stay unresolved (`effects`
+      and `attempt` are refused), and the journal event says `administrative` and lists what
+      was left unreconciled.
+
+    Everything is checked in one write transaction; a refusal changes nothing."""
     store_mod._text("request_id", request_id)
     store_mod._text("resolved_by", resolved_by)
     if (task_id is None) == (run_id is None):
@@ -547,6 +569,13 @@ def resolve(store, *, request_id, resolved_by, decision, note, task_id, run_id, 
                 not isinstance(k, str) or not k or v not in ("done", "not_done")
                 for k, v in effects.items()):
             raise ValueError("effects maps effect ids of a task to 'done' or 'not_done'")
+        if decision != "ready":
+            raise ValueError("effects are decided only by a resolve to ready; an administrative "
+                             "end leaves every effect unresolved")
+    if attempt is not None:
+        if attempt != "lost" or task_id is None or decision != "ready":
+            raise ValueError("attempt is 'lost', and only for resolving a task to ready; an "
+                             "administrative end leaves the attempt as it is")
     if task_id is not None and result is not None:
         raise ValueError("a result is for closing a run")
     if run_id is not None:
@@ -556,6 +585,8 @@ def resolve(store, *, request_id, resolved_by, decision, note, task_id, run_id, 
             raise ValueError("a result is for closing a run")
     payload = {"task_id": task_id, "run_id": run_id, "resolved_by": resolved_by, "decision": decision,
                "note": note, "effects": effects, "result": result}
+    if attempt is not None:  # keeps every earlier request's fingerprint unchanged
+        payload["attempt"] = attempt
     with store._write() as c:
         fp, seen = store._seen(c, request_id, "resolve", payload)
         if seen is not None:
@@ -563,73 +594,98 @@ def resolve(store, *, request_id, resolved_by, decision, note, task_id, run_id, 
         now = store.clock.now()
         if task_id is not None:
             out = _resolve_task(store, c, now, request_id, task_id, resolved_by, decision, note,
-                                effects or {})
+                                effects or {}, attempt)
         else:
             out = _resolve_run(store, c, now, request_id, run_id, resolved_by, decision, note, result)
         return store._remember(c, request_id, "resolve", fp, out)
 
 
-def _resolve_task(store, c, now, request_id, task_id, resolved_by, decision, note, effects):
+def _refuse(task, decision, message, **detail):
+    raise StoreError("invalid_transition", message,
+                     dict({"entity": "task", "id": task["task_id"], "from": task["state"],
+                           "to": decision}, **detail))
+
+
+def _resolve_task(store, c, now, request_id, task_id, resolved_by, decision, note, effects,
+                  attempt_decision):
     task = store._task_for_update(c, task_id, "resolve")
     if task["state"] not in WAITING:
-        raise StoreError("invalid_transition",
-                         "task %r is %s; only a task waiting for a human is resolved"
-                         % (task_id, task["state"]),
-                         {"entity": "task", "id": task_id, "from": task["state"], "to": decision})
+        _refuse(task, decision, "task %r is %s; only a task waiting for a human is resolved"
+                % (task_id, task["state"]))
+    if decision == "ready" and task["state"] == "recovery_required":
+        _refuse(task, decision, "task %r is recovery_required: reconciliation (recover) makes a "
+                "task ready, a person cannot; end it administratively (failed|cancelled) instead"
+                % task_id, reason="reconciliation_required")
     lifecycle.check("task", task["state"], decision, ref=task_id)
+    if task["lease_expires_at"] is not None and now < task["lease_expires_at"]:
+        _refuse(task, decision, "task %r still holds a lease in force until %s; a person does not "
+                "override a live lease" % (task_id, task["lease_expires_at"]),
+                reason="lease_in_force", expires_at=task["lease_expires_at"])
     ev = dict(run_id=task["run_id"], task_id=task_id, request_id=request_id)
     attempt = _one(c, "SELECT * FROM attempts WHERE task_id = ? ORDER BY seq DESC LIMIT 1", (task_id,))
+    open_attempt = attempt is not None and attempt["state"] in ("claimed", "running")
     human = {"source": "human", "resolved_by": resolved_by, "note": note}
-    decided = []
-    for effect_id, outcome in sorted(effects.items()):
-        ef = _one(c, "SELECT * FROM effects WHERE effect_id = ? AND attempt_id IN "
-                     "(SELECT attempt_id FROM attempts WHERE task_id = ?)", (effect_id, task_id))
-        if ef is None:
-            raise StoreError("not_found", "no effect %r on task %r" % (effect_id, task_id),
-                             {"effect_id": effect_id, "task_id": task_id})
-        if ef["state"] not in ("intended", "unknown"):
-            raise StoreError("conflict", "effect %r is already %s; its outcome is recorded once"
-                             % (effect_id, ef["state"]), {"effect_id": effect_id, "state": ef["state"]})
-        c.execute("UPDATE effects SET state = ?, evidence = ?, resolved_at = ? WHERE effect_id = ?",
-                  (outcome, canonical.dumps(human), now, effect_id))
-        store._journal(c, now, "recovery.effect_resolved",
-                       {"effect_id": effect_id, "task_id": task_id, "attempt_id": ef["attempt_id"],
-                        "from": ef["state"], "to": outcome, "evidence": human, "resolved_at": now},
-                       attempt_id=ef["attempt_id"], **ev)
-        decided.append({"effect_id": effect_id, "to": outcome})
+    decided, attempt_out, extra = [], None, {}
     if decision == "ready":
-        left = _unresolved_effects(c, task_id)
+        # explicit addressing: every uncertainty named by the person, nothing decided for them
+        if open_attempt and attempt_decision != "lost":
+            _refuse(task, decision, "task %r has an attempt that was never observed to end (%s, %s); "
+                    "declare it lost (attempt='lost') or end the task administratively"
+                    % (task_id, attempt["attempt_id"], attempt["state"]),
+                    reason="attempt_unresolved", attempt_id=attempt["attempt_id"])
+        if not open_attempt and attempt_decision is not None:
+            _refuse(task, decision, "task %r has no open attempt to declare lost" % task_id,
+                    reason="attempt_not_open")
+        outstanding = {e["effect_id"] for e in _unresolved_effects(c, task_id)}
+        left = sorted(outstanding - set(effects))
         if left:
-            raise StoreError("invalid_transition",
-                             "task %r has effects whose outcome is not recorded (%s); decide each "
-                             "one (effects=) before making it ready"
-                             % (task_id, ", ".join(e["effect_id"] for e in left)),
-                             {"entity": "task", "id": task_id, "from": task["state"], "to": decision,
-                              "reason": "effect_unresolved", "effects": left})
-    attempt_out = None
-    if attempt is not None and attempt["state"] in ("claimed", "running"):
-        lifecycle.check("attempt", attempt["state"], "lost", "execution_unobservable",
-                        ref=attempt["attempt_id"])
-        c.execute("UPDATE attempts SET state = 'lost', state_reason = 'execution_unobservable', "
-                  "ended_at = ? WHERE attempt_id = ?", (now, attempt["attempt_id"]))
-        store._journal(c, now, "recovery.attempt_resolved",
-                       {"attempt_id": attempt["attempt_id"], "task_id": task_id,
-                        "from": attempt["state"], "to": "lost", "reason": "execution_unobservable",
-                        "answer": "human", "evidence": dict(human, decision=decision),
-                        "resolved_at": now}, attempt_id=attempt["attempt_id"], **ev)
-        attempt_out = {"attempt_id": attempt["attempt_id"], "from": attempt["state"], "to": "lost"}
+            _refuse(task, decision, "task %r has effects whose outcome is not decided (%s); decide "
+                    "each one (effects=) before making it ready" % (task_id, ", ".join(left)),
+                    reason="effect_unresolved",
+                    effects=[e for e in _unresolved_effects(c, task_id) if e["effect_id"] in left])
+        for effect_id, outcome in sorted(effects.items()):
+            ef = _one(c, "SELECT * FROM effects WHERE effect_id = ? AND attempt_id IN "
+                         "(SELECT attempt_id FROM attempts WHERE task_id = ?)", (effect_id, task_id))
+            if ef is None:
+                raise StoreError("not_found", "no effect %r on task %r" % (effect_id, task_id),
+                                 {"effect_id": effect_id, "task_id": task_id})
+            if ef["state"] not in ("intended", "unknown"):
+                raise StoreError("conflict", "effect %r is already %s; its outcome is recorded once"
+                                 % (effect_id, ef["state"]),
+                                 {"effect_id": effect_id, "state": ef["state"]})
+            c.execute("UPDATE effects SET state = ?, evidence = ?, resolved_at = ? WHERE effect_id = ?",
+                      (outcome, canonical.dumps(human), now, effect_id))
+            store._journal(c, now, "recovery.effect_resolved",
+                           {"effect_id": effect_id, "task_id": task_id, "attempt_id": ef["attempt_id"],
+                            "from": ef["state"], "to": outcome, "evidence": human, "resolved_at": now},
+                           attempt_id=ef["attempt_id"], **ev)
+            decided.append({"effect_id": effect_id, "to": outcome})
+        if open_attempt:
+            lifecycle.check("attempt", attempt["state"], "lost", "execution_unobservable",
+                            ref=attempt["attempt_id"])
+            c.execute("UPDATE attempts SET state = 'lost', state_reason = 'execution_unobservable', "
+                      "ended_at = ? WHERE attempt_id = ?", (now, attempt["attempt_id"]))
+            store._journal(c, now, "recovery.attempt_resolved",
+                           {"attempt_id": attempt["attempt_id"], "task_id": task_id,
+                            "from": attempt["state"], "to": "lost", "reason": "execution_unobservable",
+                            "answer": "human", "evidence": dict(human, decision=decision),
+                            "resolved_at": now}, attempt_id=attempt["attempt_id"], **ev)
+            attempt_out = {"attempt_id": attempt["attempt_id"], "from": attempt["state"], "to": "lost"}
+    else:  # administrative end: nothing is reconciled, nothing is hidden
+        extra = {"administrative": True, "unreconciled": store_mod._unreconciled(c, task_id=task_id)}
     c.execute("UPDATE tasks SET state = ?, state_reason = NULL, lease_holder = NULL, "
               "lease_token = NULL, lease_worktree = NULL, lease_acquired_at = NULL, "
               "lease_expires_at = NULL WHERE task_id = ?", (decision, task_id))
     hooks.point("mid_txn_after_state")
     store._journal(c, now, "task.resolved",
-                   {"task_id": task_id, "run_id": task["run_id"], "from": task["state"],
-                    "to": decision, "resolved_by": resolved_by, "decision": decision, "note": note,
-                    "attempt": attempt_out, "effects": decided, "resolved_at": now},
+                   dict({"task_id": task_id, "run_id": task["run_id"], "from": task["state"],
+                         "to": decision, "resolved_by": resolved_by, "decision": decision,
+                         "note": note, "attempt": attempt_out, "effects": decided,
+                         "resolved_at": now}, **extra),
                    attempt_id=attempt["attempt_id"] if attempt else None, **ev)
     hooks.point("mid_txn_after_event")
-    return {"task_id": task_id, "from": task["state"], "to": decision, "resolved_by": resolved_by,
-            "attempt": attempt_out, "effects": decided}
+    return dict({"task_id": task_id, "from": task["state"], "to": decision, "resolved_by": resolved_by,
+                 "attempt": attempt_out, "effects": decided}, **extra)
 
 
 def _resolve_run(store, c, now, request_id, run_id, resolved_by, decision, note, result):
@@ -639,8 +695,23 @@ def _resolve_run(store, c, now, request_id, run_id, resolved_by, decision, note,
                          "run %r is %s; only a run waiting for a human is resolved"
                          % (run_id, run["state"]),
                          {"entity": "run", "id": run_id, "from": run["state"], "to": decision})
+    if decision == "open" and run["state"] == "recovery_required":
+        raise StoreError("invalid_transition",
+                         "run %r is recovery_required: a person cannot reopen it; end it "
+                         "administratively (closed)" % run_id,
+                         {"entity": "run", "id": run_id, "from": run["state"], "to": decision,
+                          "reason": "reconciliation_required"})
     lifecycle.check("run", run["state"], decision, ref=run_id)
+    extra = {}
     if decision == "open":
+        waiting = _all(c, "SELECT task_id, ref, state FROM tasks WHERE run_id = ? AND state IN "
+                          "('recovery_required','needs_human') ORDER BY rowid LIMIT 20", (run_id,))
+        if waiting:
+            raise StoreError("invalid_transition",
+                             "run %r cannot be reopened while tasks of it still wait for "
+                             "reconciliation or a person; reconcile or resolve them first" % run_id,
+                             {"entity": "run", "id": run_id, "from": run["state"], "to": "open",
+                              "reason": "tasks_unreconciled", "tasks": waiting})
         status = _plan_status(c, run)
         if status != "ok":
             raise StoreError("plan_invalid",
@@ -649,21 +720,29 @@ def _resolve_run(store, c, now, request_id, run_id, resolved_by, decision, note,
                                                    "reason": status})
         c.execute("UPDATE runs SET state = 'open', state_reason = NULL WHERE run_id = ?", (run_id,))
     else:
-        terminal = sorted(lifecycle.TERMINAL["task"])
         outstanding = _all(
-            c, "SELECT task_id, ref, state FROM tasks WHERE run_id = ? AND state NOT IN (%s) "
-               "ORDER BY rowid LIMIT 20" % ",".join("?" * len(terminal)), [run_id] + terminal)
+            c, "SELECT task_id, ref, state FROM tasks WHERE run_id = ? AND state IN "
+               "('claimed','running','recovery_required','needs_human') ORDER BY rowid LIMIT 20", (run_id,))
         if outstanding:
             raise StoreError("invalid_transition",
-                             "run %r still has tasks that are not finished; resolve them first" % run_id,
+                             "run %r still has tasks in flight or waiting (claimed, running, "
+                             "recovery_required, needs_human); end or reconcile each one first - "
+                             "a run is not closed over work it would hide" % run_id,
                              {"entity": "run", "id": run_id, "from": run["state"], "to": "closed",
                               "open_tasks": outstanding})
+        # tasks that never started (pending) or were reconciled and not re-claimed (ready) hide
+        # nothing; they stay as they are in a run that can no longer hand them out
+        extra = {"administrative": True, "unreconciled": store_mod._unreconciled(c, run_id=run_id),
+                 "unstarted": [t["task_id"] for t in _all(
+                     c, "SELECT task_id FROM tasks WHERE run_id = ? AND state IN ('pending','ready') "
+                        "ORDER BY rowid", (run_id,))]}
         c.execute("UPDATE runs SET state = 'closed', state_reason = NULL, result = ?, closed_at = ? "
                   "WHERE run_id = ?", (result, now, run_id))
     hooks.point("mid_txn_after_state")
     store._journal(c, now, "run.resolved",
-                   {"run_id": run_id, "from": run["state"], "to": decision, "resolved_by": resolved_by,
-                    "decision": decision, "note": note, "result": result, "resolved_at": now},
+                   dict({"run_id": run_id, "from": run["state"], "to": decision,
+                         "resolved_by": resolved_by, "decision": decision, "note": note,
+                         "result": result, "resolved_at": now}, **extra),
                    run_id=run_id, request_id=request_id)
     hooks.point("mid_txn_after_event")
-    return {"run_id": run_id, "from": run["state"], "to": decision, "result": result}
+    return dict({"run_id": run_id, "from": run["state"], "to": decision, "result": result}, **extra)

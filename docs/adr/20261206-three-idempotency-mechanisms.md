@@ -36,7 +36,7 @@ Runtime events keyed by WF-005's (`execution_id`, `seq`); requests keyed by `req
 **Pros:**
 - Each key has one issuer and one lifetime, so a repeat and a distinct occurrence are never confused.
 - A conflicting reuse of a key is loud (`conflict`), not silently accepted.
-- An unresolved effect is visible in the store and stays out of `ready` until something settles it.
+- An unresolved effect is visible in the store and stays out of `ready` until something settles it: recovery's verifier, or a person from `needs_human` deciding it explicitly. An administrative end (`failed`/`cancelled`/`closed`) settles nothing: the effect stays unresolved and is listed in the journal event (amended 2026-12-06, fix round 2).
 
 **Cons:**
 - Callers must supply and persist `request_id` and `effect_id`.

@@ -949,7 +949,7 @@ not-modelled multipliers are now named with their sizes.
 
 Spec `specs/20261206-durable-run-state/`. Run state gets a durable, crash-tolerant form: the
 `forgerun` package (`wellforge-plugin/scripts/forgerun/`, standard library only) and its thin CLI
-`forge-run.py`, over one local SQLite store at `<git-common-dir>/wellforge/runstate.sqlite3`. It is
+`forge-run.py`, over one local SQLite store at `<git-common-dir>/wellforge/run-state/runstate.sqlite3` (moved from `wellforge/runstate.sqlite3` in fix round 2, see below). It is
 a library plus CLI and **additive**: no existing command, hook or `.forge/runs/` trace changes
 behaviour, and no command writes to the store yet.
 
@@ -965,7 +965,7 @@ behaviour, and no command writes to the store yet.
   `request_id` plus a payload fingerprint for calls, `effect_id` with intent-before-effect for
   external effects; no exactly-once claim.
 - ☑ **T5 — recovery.** `recover` resolves only on observations from a caller-supplied probe and
-  verifier; anything else goes to `needs_human`; `resolve` is the human exit; compare-and-set
+  verifier; anything else goes to `needs_human`; `resolve` is the human decision (fix round 2: ready only from `needs_human`, naming the attempt and effects; from `recovery_required` only an administrative end); compare-and-set
   writes (`raced`), idempotent by state.
 - ☑ **T6-T7 — replay, exports, import.** Every table rebuilt from the journal (`replay --verify`);
   JSONL and v3-trace exports published atomically; v1-v3 traces imported read-only with original
@@ -984,8 +984,9 @@ ADRs `docs/adr/20261206-*.md`): SQLite in the git common directory over JSONL wi
 fenced and expiry asks reconciliation; three idempotency keys, never one hash; history imported as
 recorded, never reconstructed; the linked SQLite must be >= 3.51.3 (WAL-reset fix), refused with
 `sqlite_unsupported` and never worked around; a failed call is not recorded and a repeat
-re-evaluates; `holder` is required on every holder mutation; `resolve` is the exit from both
-`needs_human` and `recovery_required`; plan switch requests are never honoured; `requests` is
+re-evaluates; `holder` is required on every holder mutation; reconciliation precedes execution — a
+person makes a task ready only from `needs_human` and can only end a `recovery_required` task or run,
+administratively (fix round 2, after eval 1); plan switch requests are never honoured; `requests` is
 replayable through `request.recorded` events.
 
 **Deferred, by design:**

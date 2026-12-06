@@ -16,7 +16,7 @@ groma:
 description: Runs, tasks, leases, effects and idempotent requests
 ---
 
-The public face of the package: opening the store and every state-changing call. Each mutation is one short write transaction that commits the state change and its journal event together, checks lease holder, token and expiry in that same transaction, and looks up its request id first so a repeat returns the recorded result. Lifecycle transitions are validated against one table that the database also enforces with triggers. Runtime events are keyed by execution id and sequence; an external effect records its intent before it happens. Recovery, replay and the exports are separate components that use it.
+The public face of the package: opening the store and every state-changing call. Each mutation is one short write transaction that commits the state change and its journal event together, checks lease holder, token and expiry in that same transaction, and looks up its request id first so a repeat returns the recorded result. Lifecycle transitions are validated in code against one transition table; the database's triggers guard only immutability and append-only history, not transitions. Runtime events are keyed by execution id and sequence; an external effect records its intent before it happens. Recovery, replay and the exports are separate components that use it.
 
 ## Relationships
 

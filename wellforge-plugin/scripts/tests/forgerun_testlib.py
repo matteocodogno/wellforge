@@ -83,7 +83,10 @@ def make_repo(root, name="repo"):
     d = os.path.join(root, name)
     os.makedirs(d)
     git(d, "init", "-q", "-b", "main")
-    for k, v in (("user.email", "t@t"), ("user.name", "T"), ("commit.gpgsign", "false")):
+    # maintenance.auto/gc.auto off: git's detached post-commit maintenance drops a transient
+    # .git/objects/maintenance.lock that tree-listing assertions would see (a 1-in-30 flake)
+    for k, v in (("user.email", "t@t"), ("user.name", "T"), ("commit.gpgsign", "false"),
+                 ("maintenance.auto", "false"), ("gc.auto", "0")):
         git(d, "config", k, v)
     os.makedirs(os.path.join(d, "specs"))
     with open(os.path.join(d, "specs", "keep.md"), "w") as f:
@@ -276,15 +279,18 @@ def build_scenario(store, clock):
     done(kd2, "succeeded")
 
     # 5 resolve: a human decides - ready with effects, failed, cancelled
+    # (needs_human -> ready names the open attempt and decides every effect; from recovery_required
+    # a person can only end a task, administratively)
     store.resolve(request_id=rid(), task_id=kj["task_id"], decision="ready", resolved_by="alice",
                   note="verified by hand", effects={"eff-j1": "done"})
     kj2 = lease(kj["task_id"], bind="exec-j2", dur=600)
     done(kj2, "succeeded")
-    store.resolve(request_id=rid(), task_id=kg["task_id"], decision="ready", resolved_by="alice")
+    store.resolve(request_id=rid(), task_id=kg["task_id"], decision="ready", resolved_by="alice",
+                  attempt="lost")
     kg2 = lease(kg["task_id"], bind="exec-g2", dur=600)
     done(kg2, "cancelled")
     store.resolve(request_id=rid(), task_id=kh["task_id"], decision="failed", resolved_by="bob",
-                  note="never ends")
+                  note="never ends")  # administrative: its attempt stays running
     store.resolve(request_id=rid(), task_id=ki["task_id"], decision="cancelled", resolved_by="bob")
 
     # 6 every kind of fact, then close
@@ -293,15 +299,14 @@ def build_scenario(store, clock):
         store.record_fact(request_id=rid(), run_id=run_a, kind=kind, data={"i": i})
     store.close_run(request_id=rid(), run_id=run_a, result="completed")
 
-    # 7 a run whose plan a human is asked about: recovery_required, then reopened, then closed
+    # 7 a run whose plan a human is asked about: recovery_required, then ended administratively
     run_b = store.create_run(request_id=rid(), feature="002-replay", command="orchestrate",
                              plan_bytes=plan_bytes)["run_id"]
     tb = task_in(run_b)
-    store.recover(request_id=rid(), requested_plans={run_b: "0" * 64})
-    store.resolve(request_id=rid(), run_id=run_b, decision="open", resolved_by="carol")
     kb2 = lease(tb, bind="exec-b2")
     done(kb2, "succeeded")
-    store.close_run(request_id=rid(), run_id=run_b, result="partial")
+    store.recover(request_id=rid(), requested_plans={run_b: "0" * 64})
+    store.resolve(request_id=rid(), run_id=run_b, decision="closed", result="partial", resolved_by="carol")
     run_c = store.create_run(request_id=rid(), feature="003-replay", command="spike",
                              plan_bytes=plan_bytes)["run_id"]
     store.recover(request_id=rid(), requested_plans={run_c: "f" * 64})

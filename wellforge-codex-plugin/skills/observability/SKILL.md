@@ -217,7 +217,7 @@ producer's).
 
 The trace file above is written once, by the command, from prose. The operational, crash-tolerant
 form of the same facts is the **run-state store**: a local SQLite database at
-`<git-common-dir>/wellforge/runstate.sqlite3`, kept by the `forgerun` package and its CLI
+`<git-common-dir>/wellforge/run-state/runstate.sqlite3`, kept by the `forgerun` package and its CLI
 `scripts/forge-run.py` (leases, runtime events, effects, recovery, an append-only journal).
 `forge-run.py export trace` renders a *closed* native run as a `wellforge-run/v3` trace, a derived
 export that `run-report.py` accepts; `export jsonl` gives the journal. Exports are never read back as

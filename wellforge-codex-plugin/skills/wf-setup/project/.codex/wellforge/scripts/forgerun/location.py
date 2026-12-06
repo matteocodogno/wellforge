@@ -1,7 +1,12 @@
 """Where the store lives, and making that place ready - without ever guessing.
 
-The canonical store is `<git-common-dir>/wellforge/runstate.sqlite3`, shared by every
-worktree of one repository. `<project>/.forge/state/runstate.sqlite3` is used only when
+The canonical store is `<git-common-dir>/wellforge/run-state/runstate.sqlite3`, shared by every
+worktree of one repository. `run-state/` is the store's private boundary (directory 0700, files
+0600, owned by the caller, never a symlink); the shared parent `<git-common-dir>/wellforge/` also
+holds `stop-verify.sh`'s pass file, keeps whatever mode that script gave it and is never
+chmod'ed or checked here. A database left at the earlier location
+`<git-common-dir>/wellforge/runstate.sqlite3` is reported (`store_relocated`), never shadowed by a
+second store and never migrated (WF-007 was unreleased). `<project>/.forge/state/runstate.sqlite3` is used only when
 git answers "not a git repository" AND no `.git` entry (file or directory) exists on the way up
 from the start directory. Git's wording differs between versions (2.47 says "not a git
 repository" for a `.git` file that points nowhere), so the answer alone never proves we are
@@ -15,6 +20,7 @@ the empty database file with owner-only modes.
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 from dataclasses import dataclass
 from typing import Optional
@@ -23,6 +29,8 @@ from . import hooks
 from .errors import StoreError
 
 DB_NAME = "runstate.sqlite3"
+STORE_DIR = "run-state"
+SHARED_DIR = "wellforge"
 SIDE_SUFFIXES = ("-wal", "-shm", "-journal")
 _LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE",
                  "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -38,6 +46,7 @@ class Location:
     root: str                       # git: the (realpath) common dir; fallback: the project dir
     worktree: Optional[str]         # realpath of the caller's work tree, if any
     project: Optional[str] = None   # fallback only
+    shared: Optional[str] = None    # git only: `<common>/wellforge`, shared with stop-verify.sh
 
 
 def _git(cwd, args):
@@ -81,8 +90,20 @@ def resolve(start_dir=None):
         t = _git(start, ["rev-parse", "--show-toplevel"])
         if t.returncode == 0 and t.stdout.strip():
             top = os.path.realpath(t.stdout.strip())
-        directory = os.path.join(common, "wellforge")
-        return Location("git", directory, os.path.join(directory, DB_NAME), common, top)
+        shared = os.path.join(common, SHARED_DIR)
+        for suffix in ("",) + SIDE_SUFFIXES:  # the earlier location: report it, start nothing beside it
+            old = os.path.join(shared, DB_NAME + suffix)
+            if os.path.lexists(old):
+                raise StoreError(
+                    "store_relocated",
+                    "a run-state database exists at the earlier location %s; the store now lives "
+                    "in %s. Nothing was created or migrated: move or delete the old file(s) "
+                    "(WF-007 is unreleased, there is no automatic migration)"
+                    % (old, os.path.join(shared, STORE_DIR)),
+                    {"found": old, "expected": os.path.join(shared, STORE_DIR, DB_NAME)})
+        directory = os.path.join(shared, STORE_DIR)
+        return Location("git", directory, os.path.join(directory, DB_NAME), common, top,
+                        shared=shared)
     err = (out.stderr or "").strip()
     if out.returncode == 128 and "not a git repository" in err:
         entry = _git_entry_above(start)
@@ -107,17 +128,55 @@ def _mkdir_private(path):
     try:
         os.mkdir(path, 0o700)
     except FileExistsError:
-        if not os.path.isdir(path):
-            raise _inaccessible("%s exists and is not a directory" % path, path=path)
+        pass
     except OSError as exc:
         raise _inaccessible("cannot create %s: %s" % (path, exc), path=path)
+
+
+def _euid():
+    return os.geteuid() if hasattr(os, "geteuid") else None
+
+
+def unsafe_paths(loc):
+    """What makes the private boundary untrustworthy, as [{"path", "problem"}]: the store
+    directory or a store file that is a symlink (it could redirect the store anywhere), is not
+    the kind of thing it should be, or belongs to someone else. Reads only; absent is fine."""
+    out = []
+    me = _euid()
+    paths = [(loc.directory, True)] + [(loc.path + s, False) for s in ("",) + SIDE_SUFFIXES]
+    for p, is_dir in paths:
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            out.append({"path": p, "problem": "cannot stat: %s" % (exc.strerror or exc)})
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            out.append({"path": p, "problem": "is a symbolic link"})
+        elif is_dir and not stat.S_ISDIR(st.st_mode):
+            out.append({"path": p, "problem": "is not a directory"})
+        elif not is_dir and not stat.S_ISREG(st.st_mode):
+            out.append({"path": p, "problem": "is not a regular file"})
+        elif me is not None and st.st_uid != me:
+            out.append({"path": p, "problem": "is owned by uid %d, not by the caller (uid %d)"
+                                              % (st.st_uid, me)})
+    return out
+
+
+def _require_safe(loc):
+    bad = unsafe_paths(loc)
+    if bad:
+        raise _inaccessible("the store's private boundary is not safe to use: %s"
+                            % "; ".join("%s %s" % (b["path"], b["problem"]) for b in bad),
+                            path=bad[0]["path"], unsafe=bad)
 
 
 def _precreate_database(path):
     """Create the empty database file 0600 before SQLite sees it: SQLite gives -wal/-shm the
     main file's mode. Losing a race to another opener is fine."""
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         os.close(fd)
     except FileExistsError:
         pass
@@ -158,6 +217,15 @@ def _fallback_ignore_and_tracking(loc):
 def prepare(loc):
     """Create what the store needs, in the order that keeps it uncommittable."""
     if loc.store_kind == "git":
+        # the shared parent: created like `mkdir -p` would (stop-verify.sh may have made it),
+        # and then left alone - its mode is not ours to set or judge
+        try:
+            os.makedirs(loc.shared, exist_ok=True)
+        except OSError as exc:
+            raise _inaccessible("cannot create %s: %s" % (loc.shared, exc), path=loc.shared)
+        if not _inside(loc.shared, loc.root):
+            raise _inaccessible("%s resolves outside the git common directory" % loc.shared,
+                                path=loc.shared)
         _mkdir_private(loc.directory)
         if not _inside(loc.directory, loc.root):
             raise _inaccessible("%s resolves outside the git common directory" % loc.directory,
@@ -179,21 +247,26 @@ def prepare(loc):
             raise _inaccessible("%s resolves outside the project directory" % loc.directory,
                                 path=loc.directory)
         _fallback_ignore_and_tracking(loc)
+    _require_safe(loc)  # before a database is created in it, and again once it exists
     _precreate_database(loc.path)
+    _require_safe(loc)
     if not _inside(loc.path, os.path.realpath(loc.directory)):
         raise _inaccessible("%s resolves outside its store directory" % loc.path, path=loc.path)
 
 
 def permissions_report(loc):
-    """Group/other bits on the directory or any store file. Reported, never changed."""
+    """Group/other bits on the private boundary - the store directory and its files - and
+    anything unsafe about it (symlink, owner). The shared parent is not part of it. Reported,
+    never changed."""
     loose, seen = [], []
     paths = [loc.directory] + [loc.path + s for s in ("",) + SIDE_SUFFIXES]
     for p in paths:
         try:
-            m = os.stat(p).st_mode & 0o777
+            m = os.lstat(p).st_mode & 0o777
         except OSError:
             continue
         seen.append({"path": p, "mode": "%04o" % m})
         if m & 0o077:
             loose.append({"path": p, "mode": "%04o" % m})
-    return {"ok": not loose, "loose": loose, "checked": seen}
+    unsafe = unsafe_paths(loc)
+    return {"ok": not loose and not unsafe, "loose": loose, "unsafe": unsafe, "checked": seen}

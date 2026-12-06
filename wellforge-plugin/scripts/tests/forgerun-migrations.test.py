@@ -22,7 +22,7 @@ ROOT = T.make_tmp()
 
 
 def store_path(repo):
-    return os.path.join(os.path.realpath(os.path.join(repo, ".git")), "wellforge", "runstate.sqlite3")
+    return os.path.join(os.path.realpath(os.path.join(repo, ".git")), "wellforge", "run-state", "runstate.sqlite3")
 
 
 def raw_version(path):

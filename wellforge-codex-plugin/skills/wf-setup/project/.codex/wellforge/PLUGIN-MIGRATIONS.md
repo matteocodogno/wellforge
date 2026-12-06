@@ -46,8 +46,11 @@ run state in a local SQLite store (WF-007, specs/20261206-durable-run-state).
   distribution Pythons are refused with `sqlite_unsupported` (exit 3) before anything is created;
   a mise/uv-managed Python 3.12-3.14 qualifies. Nothing else in the plugin has this requirement, so
   a project that never runs `forge-run.py` needs no change.
-- **Store location.** `<git-common-dir>/wellforge/runstate.sqlite3`, inside `.git`, shared by every
-  worktree of the repository and never committed. A directory that is not a git repository uses
+- **Store location.** `<git-common-dir>/wellforge/run-state/runstate.sqlite3`, inside `.git`, in a
+  private `0700` directory (the `wellforge/` parent is shared with the stop hook and left alone),
+  shared by every worktree of the repository and never committed. A database at the earlier path
+  `wellforge/runstate.sqlite3` is refused with `store_relocated` (exit 3), not migrated: nothing was
+  released with it. A directory that is not a git repository uses
   `.forge/state/` (it writes its own `.gitignore`). `doctor` creates nothing; the store appears only when a `forge-run.py` command opens it for work.
   Local disk only; back it up with `sqlite3`'s `.backup` or `Connection.backup()`, never by copying
   the main file alone while a `-wal` file exists.

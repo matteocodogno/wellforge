@@ -423,7 +423,7 @@ compare against it.
 **Durable run state (WF-007).** The run trace above is written once, at the end, from prose.
 `wellforge-plugin/scripts/forgerun/` (a standard-library Python package) and its thin CLI
 `forge-run.py` add the operational form: one local SQLite store per repository, at
-`<git-common-dir>/wellforge/runstate.sqlite3`, shared by every worktree and never committed (a
+`<git-common-dir>/wellforge/run-state/runstate.sqlite3` (a private `0700` directory; the `wellforge/` parent is shared with the stop hook and left alone; a database at the earlier path is refused as `store_relocated`), shared by every worktree and never committed (a
 repository with no git uses `.forge/state/`, which excludes itself). A run is opened on a compiled
 workflow plan; its tasks are claimed under **renewable, fenced leases** (holder, token, expiry
 checked together in the mutation's own transaction); runtime events are keyed by
@@ -431,7 +431,7 @@ checked together in the mutation's own transaction); runtime events are keyed by
 an `effect_id` with the intent recorded before the effect. After a crash or an expired lease,
 `recover` asks a caller-supplied session probe and effect verifier and resolves **only on an
 observation**: whatever cannot be verified goes to `needs_human`, and a person decides with
-`resolve`. Every table can be rebuilt from the append-only journal (`replay --verify`); JSONL and
+`resolve` — making a task ready only from `needs_human`, naming the open attempt and every effect; from `recovery_required` only ending it, administratively, which leaves attempts and effects unresolved and recorded. Every table can be rebuilt from the append-only journal (`replay --verify`); JSONL and
 the `wellforge-run/v3` trace are deterministic **exports**, never read back as state; old v1-v3
 traces are imported read-only with their original bytes and nothing reconstructed. Crash and
 concurrency behaviour is tested with real process kills at named points and real concurrent

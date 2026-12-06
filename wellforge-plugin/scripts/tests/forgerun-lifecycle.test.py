@@ -27,7 +27,7 @@ EXPECT_STATES = {
     "attempt": {"claimed", "running", "succeeded", "failed", "cancelled", "abandoned", "lost"},
 }
 EXPECT_ALLOWED = {
-    "run": {("open", "closed"), ("open", "recovery_required"), ("recovery_required", "open"),
+    "run": {("open", "closed"), ("open", "recovery_required"),
             ("recovery_required", "needs_human"), ("recovery_required", "closed"),
             ("needs_human", "open"), ("needs_human", "closed")},
     "task": {("pending", "claimed"), ("ready", "claimed"), ("claimed", "running"),
@@ -144,17 +144,41 @@ C.check("a run closes without a reason", refused("run", "open", "closed"), None)
 C.check("the exits of recovery_required and needs_human are transitions, not annotations",
         sorted(t for f, t in EXPECT_ALLOWED["task"] if f in ("recovery_required", "needs_human")),
         ["cancelled", "cancelled", "failed", "failed", "needs_human", "ready", "ready"])
-C.check("recovery_required is left by recovery (ready, needs_human) or a human (failed, cancelled)",
+C.check("recovery_required is left by recovery (ready, needs_human) or a person ending it (failed, cancelled)",
         {t: lifecycle.TRANSITIONS["task"][("recovery_required", t)]
          for f, t in EXPECT_ALLOWED["task"] if f == "recovery_required"},
-        {"ready": "recover|resolve", "needs_human": "recover", "failed": "resolve",
-         "cancelled": "resolve"})
-C.check("a run leaves needs_human only by a human; recovery_required by recovery or a human",
+        {"ready": "recover", "needs_human": "recover", "failed": "resolve", "cancelled": "resolve"})
+C.check("a run leaves recovery_required by recovery (needs_human) or a person ending it (closed); "
+        "it leaves needs_human only by a person",
         {(f, t): lifecycle.TRANSITIONS["run"][(f, t)] for f, t in EXPECT_ALLOWED["run"]
          if f in ("recovery_required", "needs_human")},
-        {("recovery_required", "open"): "recover|resolve", ("recovery_required", "needs_human"): "recover",
-         ("recovery_required", "closed"): "resolve", ("needs_human", "open"): "resolve",
-         ("needs_human", "closed"): "resolve"})
+        {("recovery_required", "needs_human"): "recover", ("recovery_required", "closed"): "resolve",
+         ("needs_human", "open"): "resolve", ("needs_human", "closed"): "resolve"})
+
+# ── reconciliation precedes execution: no direct human bypass (fix round 2; AC-4.3, AC-6.4, AC-6.6) ──
+C.check("a person cannot make a recovery_required task ready (only recover can)",
+        (refused("task", "recovery_required", "ready"), lifecycle.allowed("task", "recovery_required", "ready"),
+         lifecycle.TRANSITIONS["task"][("recovery_required", "ready")]),
+        (None, True, "recover"))
+C.check("the table gives a person no row from recovery_required into an execution-eligible state",
+        sorted(t for (f, t), op in lifecycle.TRANSITIONS["task"].items()
+               if f == "recovery_required" and t in ("ready", "claimed") and "resolve" in op), [])
+C.check("a recovery_required run cannot be reopened by anyone: no row reaches open from there",
+        (lifecycle.allowed("run", "recovery_required", "open"),
+         refused("run", "recovery_required", "open"), refused("run", "recovery_required", "open")),
+        (False, "invalid_transition", "invalid_transition"))
+C.check("a run is reopened only from needs_human, by a person",
+        sorted((f, op) for (f, t), op in lifecycle.TRANSITIONS["run"].items() if t == "open" and f != "open"),
+        [("needs_human", "resolve")])
+C.check("a task is made ready by recover (from recovery_required) or by a person from needs_human only",
+        sorted((f, op) for (f, t), op in lifecycle.TRANSITIONS["task"].items() if t == "ready"),
+        [("needs_human", "resolve"), ("recovery_required", "recover")])
+C.check("a person's exits from recovery_required end the entity: failed, cancelled, closed",
+        sorted(t for (f, t), op in lifecycle.TRANSITIONS["task"].items()
+               if f == "recovery_required" and op == "resolve")
+        + sorted(t for (f, t), op in lifecycle.TRANSITIONS["run"].items()
+                 if f == "recovery_required" and op == "resolve"),
+        ["cancelled", "failed", "closed"])
 
 # ── an attempt state is the caller's / reconciliation's, never a harness terminal (AC-3.4) ──
 C.true("no attempt or task state is named after the harness",

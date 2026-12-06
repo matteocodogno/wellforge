@@ -342,6 +342,68 @@ try:
     C.check("replay without --verify: exit 2", rc, 2)
     rc, out, err = cli(repo, "resolve", "--decision", "failed", "--resolved-by", "x")
     C.check("resolve with no target: exit 2", rc, 2)
+    import importlib.util
+    from forgerun import errors as _errors
+    _spec = importlib.util.spec_from_file_location("forge_run_module", CLI)
+    _mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    C.check("the CLI's exit-3 codes are the package's STORE_UNAVAILABLE set, store_relocated included",
+            (set(_mod.UNAVAILABLE) == set(_errors.STORE_UNAVAILABLE), "store_relocated" in _mod.UNAVAILABLE),
+            (True, True))
+
+    # reconciliation precedes execution: the CLI offers no way around it (fix round 2)
+    rg = T.make_repo(root, "resolve-guard")
+    with Store.open(rg, clock=FakeClock()) as st:
+        grun = st.create_run(request_id="g-run", feature="g", command="implement", plan_path=PLAN)["run_id"]
+        gtasks = []
+        for i in range(3):
+            tid = st.add_task(request_id="g-t%d" % i, run_id=grun, ref=STEPS[i], ref_kind="step")["task_id"]
+            c = st.claim(request_id="g-c%d" % i, task_id=tid, holder="old", duration_s=30)
+            st.bind_execution(request_id="g-b%d" % i, task_id=tid, holder="old", token=c["token"],
+                              execution_id="exec-g%d" % i)
+            gtasks.append(tid)
+    rc, out, err = cli(rg, "recover")
+    C.check("guard: recover (no probe) hands the expired tasks to a person", rc, 0)
+    rc, out, err = cli(rg, "task", "resolve", gtasks[0], "--decision", "ready", "--resolved-by", "alice")
+    C.check("needs_human -> ready without naming the open attempt: exit 1, attempt_unresolved",
+            (rc, json.loads(out)["error"]["code"], json.loads(out)["error"]["detail"]["reason"]),
+            (1, "invalid_transition", "attempt_unresolved"))
+    rc, out, err = cli(rg, "task", "resolve", gtasks[0], "--decision", "ready", "--resolved-by", "alice",
+                       "--attempt", "abandoned")
+    C.check("--attempt takes only `lost`: usage error, exit 2", rc, 2)
+    rc, out, err = cli(rg, "task", "resolve", gtasks[0], "--decision", "failed", "--resolved-by", "alice",
+                       "--attempt", "lost")
+    C.check("--attempt with an administrative end: usage error, exit 2", rc, 2)
+    rc, out, err = cli(rg, "task", "resolve", gtasks[0], "--decision", "ready", "--resolved-by", "alice",
+                       "--attempt", "lost", "--note", "host checked")
+    C.check("needs_human -> ready naming the attempt: exit 0", (rc, json.loads(out)["attempt"]["to"]), (0, "lost"))
+    dbg = json.loads(cli(rg, "info")[1])["path"]
+    gc = sqlite3.connect(dbg)
+    gc.execute("UPDATE tasks SET state = 'recovery_required', state_reason = 'execution_unresolved' "
+               "WHERE task_id = ?", (gtasks[1],))
+    gc.execute("UPDATE runs SET state = 'recovery_required', state_reason = 'plan_mismatch' WHERE run_id = ?",
+               (grun,))
+    gc.commit()
+    gc.close()
+    rc, out, err = cli(rg, "task", "resolve", gtasks[1], "--decision", "ready", "--resolved-by", "alice",
+                       "--attempt", "lost")
+    C.check("recovery_required -> ready by a person: exit 1, reconciliation_required",
+            (rc, json.loads(out)["error"]["code"], json.loads(out)["error"]["detail"]["reason"]),
+            (1, "invalid_transition", "reconciliation_required"))
+    rc, out, err = cli(rg, "resolve", "--run-id", grun, "--decision", "open", "--resolved-by", "alice")
+    C.check("recovery_required run -> open by a person: exit 1, reconciliation_required",
+            (rc, json.loads(out)["error"]["code"], json.loads(out)["error"]["detail"]["reason"]),
+            (1, "invalid_transition", "reconciliation_required"))
+    rc, out, err = cli(rg, "task", "resolve", gtasks[1], "--decision", "cancelled", "--resolved-by", "alice")
+    C.check("recovery_required -> cancelled: exit 0, reported as administrative with the open attempt",
+            (rc, json.loads(out)["administrative"], len(json.loads(out)["unreconciled"]["attempts"])),
+            (0, True, 1))
+    rc, out, err = cli(rg, "task", "resolve", gtasks[2], "--decision", "failed", "--resolved-by", "alice")
+    rc2, out2, err2 = cli(rg, "resolve", "--run-id", grun, "--decision", "closed", "--resolved-by", "alice",
+                          "--result", "partial")
+    C.check("the run is closed administratively once nothing waits",
+            (rc, rc2, json.loads(out2)["administrative"]), (0, 0, True))
+
     # a refused doctor
     rc, out, err = cli(os.path.join(root, "empty-nongit"), "doctor")
     C.check("doctor on a missing directory is not exit 0", rc != 0, True)

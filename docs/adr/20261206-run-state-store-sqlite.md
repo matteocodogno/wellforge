@@ -13,7 +13,7 @@ Run state does not survive the process that produced it. A run trace (`.forge/ru
 
 ## Decision
 
-We will use the standard-library `sqlite3` database as the sole canonical operational store for run state, located at `<git-common-dir>/wellforge/runstate.sqlite3`, shared by every worktree of one repository. Git-versioned or otherwise committed files (JSONL journal, v3 traces) are deterministic exports derived from that store; the store never reads them back as state.
+We will use the standard-library `sqlite3` database as the sole canonical operational store for run state, located at `<git-common-dir>/wellforge/run-state/runstate.sqlite3` (amended 2026-12-06, fix round 2: a private `run-state/` directory inside the directory `stop-verify.sh` also uses), shared by every worktree of one repository. Git-versioned or otherwise committed files (JSONL journal, v3 traces) are deterministic exports derived from that store; the store never reads them back as state.
 
 ### Repository and worktree identity
 
@@ -24,7 +24,9 @@ We will use the standard-library `sqlite3` database as the sole canonical operat
 
 - Resolve with `git -C <start> rev-parse --path-format=absolute --git-common-dir`, then `os.path.realpath`. `<start>` is an explicit argument (default: current directory); the result is the same from any subdirectory or worktree of the repository (`plan.md:66-70`; AC-2.5 at `spec.md:99-104`; AC-10.8 at `spec.md:320-321`).
 - Git 2.13 or newer is required for `--path-format`; an older git is `store_inaccessible` with the reason.
-- The per-worktree `--git-path` used by `stop-verify.sh` (`wellforge-plugin/hooks/scripts/stop-verify.sh:169`) is **not** used for the store, because it resolves per worktree. The store uses the common directory so that worktrees share it.
+- `stop-verify.sh` resolves its pass file with `git rev-parse --path-format=absolute --git-path wellforge/stop-verify.pass` (`wellforge-plugin/hooks/scripts/stop-verify.sh:169`). For a path that git does not keep per worktree this lands in the **same** common directory, so `<git-common-dir>/wellforge/` is a directory shared with that script, which creates it with `mkdir -p` (0755 under the usual umask). The store therefore does not own `wellforge/`; it owns the `run-state/` directory inside it (see Permissions). (The first version of this ADR said the `--git-path` location was "not used"; that was wrong, and an earlier build made `doctor` report `permissions_loose` for good on any main worktree where the Stop hook had run first. Corrected 2026-12-06, fix round 2.)
+- The store itself is **not** resolved from `--git-path`; it is resolved from the common directory so that worktrees share it, from any subdirectory, by any process, at the same time.
+- **Earlier location (`store_relocated`):** WF-007 is unreleased, but its first build put the database at `<git-common-dir>/wellforge/runstate.sqlite3` (no `run-state/`). If that file, or its `-wal`, `-shm` or `-journal`, exists, every operation, `doctor` included, fails with `store_relocated` (CLI exit 3), names the old file and the new directory, and **creates nothing**: no `run-state/`, no second database. There is no migration and no permanent mechanism for it; the person moves or deletes the old file.
 - **Fallback:** `<project>/.forge/state/runstate.sqlite3` is used only when git itself answers "not a git repository". Git missing, a permission error, or any other failure is `store_inaccessible`, never a fallback, because the caller then cannot know it is outside a repository (AC-2.5, AC-2.6).
 - The fallback directory writes `.forge/state/.gitignore` containing `*` when it creates the directory, so it excludes itself (spec amendment 1 to AC-2.8, approved 2026-12-06; `plan.md:89-92`).
 
@@ -34,15 +36,15 @@ Stores are never shared across repositories: the store path is derived from the 
 
 ### No silent fallback
 
-Three distinct errors, each raised before any write, with no other database opened or created (AC-2.6, `spec.md:106-108`):
+Distinct errors (four, plus `store_relocated` for the earlier location above), each raised before any write, with no other database opened or created (AC-2.6, `spec.md:106-108`):
 
-- `store_inaccessible` — the directory or file cannot be created or opened;
+- `store_inaccessible` — the directory or file cannot be created or opened, or the private boundary is not safe to use: `run-state/` or a store file is a symbolic link, is not the expected kind of file, or is not owned by the calling user (`st_uid` ≠ the effective uid);
 - `store_corrupted` — the file is not a database, or `PRAGMA quick_check` does not return `ok` on open;
 - `schema_unsupported` — the stored `user_version` is newer than the client's.
 
 ### Permissions
 
-The store directory is created `0700`; the database file is created `0600` with `O_CREAT|O_EXCL` before SQLite opens it, because SQLite creates `-wal` and `-shm` with the main file's mode. A directory or file that already has group or other bits is reported (in `doctor` and in the `open()` result as `permissions_loose`) and is **not** changed (AC-2.7, `plan.md:81-85`).
+The private boundary is `<git-common-dir>/wellforge/run-state/`: the directory is created `0700`; the database file is created `0600` with `O_CREAT|O_EXCL|O_NOFOLLOW` before SQLite opens it, because SQLite creates `-wal` and `-shm` with the main file's mode. A boundary directory or file that already has group or other bits is reported (in `doctor` and in the `open()` result as `permissions_loose`) and is **not** changed (AC-2.7). Ownership, kind and symlink checks use `lstat`: a symlinked `run-state/` or store file, or one owned by someone else, is `store_inaccessible` and nothing is opened or created behind it. The shared parent `wellforge/` is not part of the boundary: it is created like `mkdir -p` if absent, keeps whatever mode it has (0755 from `stop-verify.sh` is normal), and is never chmod'ed or reported.
 
 ### Connection settings and local concurrency
 
@@ -222,16 +224,17 @@ The closed set in `forgerun/errors.py`; callers branch on `code`.
 | `run_open` | a v3 export of a run that is not closed |
 | `plan_invalid` | the compiled plan is unusable or fails validation |
 | `schema_unsupported` | the store's `user_version` is newer than the client's (no write) |
-| `store_inaccessible` | the location cannot be resolved, created or opened, including git missing or too old |
+| `store_inaccessible` | the location cannot be resolved, created or opened, including git missing or too old; or `run-state/` or a store file is a symlink, the wrong kind of file, or not owned by the caller |
 | `store_corrupted` | not a database, `quick_check` failed, or stored bytes disagree with their hash |
 | `settings_unverified` | a required pragma (WAL, `synchronous=FULL`, `foreign_keys`, macOS `fullfsync`) did not read back |
 | `busy` | the busy timeout elapsed; retryable |
 | `payload_too_large` | an event, detail or fact exceeds its size cap |
 | `sqlite_unsupported` | the linked SQLite is older than 3.51.3; refused before any file is created |
 | `store_tracked` | the store file is tracked by git (the fallback directory is not self-excluding) |
+| `store_relocated` | a database exists at the earlier location `<git-common-dir>/wellforge/runstate.sqlite3` (or its `-wal`, `-shm`, `-journal`); nothing is created or migrated |
 | `trace_invalid` | an imported trace is not a readable v1-v3 trace (`detail.reason` names why, e.g. `too_deep`, `not_json`) |
 
-`forge-run.py` exits 3 for the codes that mean the store itself is unavailable (`store_inaccessible`, `store_corrupted`, `schema_unsupported`, `settings_unverified`, `sqlite_unsupported`, `store_tracked`), 1 for any other refusal, 2 for a usage error.
+`forge-run.py` exits 3 for the codes that mean the store itself is unavailable (`store_inaccessible`, `store_corrupted`, `schema_unsupported`, `settings_unverified`, `sqlite_unsupported`, `store_tracked`, `store_relocated`), 1 for any other refusal, 2 for a usage error.
 
 ### Fallback exclusion is approved
 
@@ -246,6 +249,8 @@ The `.gitignore` containing `*` written into the fallback directory is the appro
 The suites run on the repository's `.venv` (SQLite 3.54.1) and, in CI, on a uv-managed Python 3.13. Concurrency uses a FIFO barrier, so those tests are POSIX-only; no Windows claim is made.
 
 **Amended 2026-12-06 (fix round 1).** "Outside git" is decided from the tree as well as from git's answer: if any `.git` entry (file or directory, even a broken one) exists from the start directory up to the filesystem root, git failing is `store_inaccessible`, never a fallback; git's wording for a broken `.git` file differs by version (2.47 says "not a git repository"). `GIT_CEILING_DIRECTORIES` and `GIT_DISCOVERY_ACROSS_FILESYSTEM` are removed from git's environment, and the fallback refuses a `.forge` or `.forge/state` that resolves outside the project directory. Exports are created `0600`.
+
+**Amended 2026-12-06 (fix round 2, maintainer decision): the store moves to `wellforge/run-state/`.** Reason: `<git-common-dir>/wellforge/` is not the store's alone. `stop-verify.sh` creates it (`mkdir -p`, 0755) in the same common directory, so a store that insisted on a 0700 `wellforge/` either narrowed a directory another component owns or, as built, left `doctor` reporting `permissions_loose` forever after the Stop hook had run first (found by the official eval; reproduced). The private boundary is now `run-state/` (0700, files 0600, owner and symlink checked); `wellforge/` keeps the mode it has; `doctor` judges the boundary only. A database at the earlier location is refused with `store_relocated` and never shadowed by a second store; no migration code exists because nothing was released with the earlier path. Tests: `forgerun-location.test.py` (existing 0755 parent, loose `run-state/`, symlinks, ownership, earlier location, concurrent worktrees), `forgerun-cli.test.py` (exit 3), `forgerun-adr.test.py` (this table).
 
 ---
 

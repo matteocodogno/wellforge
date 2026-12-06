@@ -159,8 +159,16 @@ rep = w.s.recover(request_id=w.rid(), session_probe=D.table_probe({"exec-w1": "a
                   verifier=D.inconclusive_verifier)
 C.check("stale worker: recovery finds the live execution unresolved (recovery_required)",
         (rep["tasks"][0]["to"], rep["tasks"][0]["reason"]), ("recovery_required", "execution_unresolved"))
-w.s.resolve(request_id=w.rid(), task_id=tid, decision="ready", resolved_by="operator",
-            effects={"eff-w1": "not_done"})
+C.raises("stale worker: a person cannot make a recovery_required task ready (only recover can)",
+         "invalid_transition",
+         lambda: w.s.resolve(request_id=w.rid(), task_id=tid, decision="ready", resolved_by="operator",
+                             effects={"eff-w1": "not_done"}))
+# the session has ended by now: reconciliation (not a person) resolves the attempt and the effect
+rep = w.s.recover(request_id=w.rid(), session_probe=D.table_probe({"exec-w1": "ended"}),
+                  verifier=lambda e: ("not_done", {"checked": "by the verifier"}))
+C.check("stale worker: the next pass finds the session ended and the effect not done -> ready",
+        (rep["tasks"][0]["to"], w.q("SELECT state FROM effects WHERE effect_id = 'eff-w1'")),
+        ("ready", [("not_done",)]))
 takeover = D.run(w.spec([call("claim", request_id="takeover", task_id=tid, holder="worker-2",
                               duration_s=300)]))
 C.check("stale worker: a second live process takes the task over (token 2)",

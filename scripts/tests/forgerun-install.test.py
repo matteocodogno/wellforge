@@ -164,7 +164,7 @@ def main():
 
         r = cli_run("info")
         info = json.loads(r.stdout) if r.returncode == 0 else {}
-        case("forge-run.py info works", r.returncode == 0 and info.get("path", "").endswith("runstate.sqlite3"),
+        case("forge-run.py info works", r.returncode == 0 and info.get("path", "").endswith(os.path.join("run-state", "runstate.sqlite3")),
              r.stdout + r.stderr)
         r = cli_run("run", "create", "--feature", "install", "--command", "implement", "--plan", plan)
         created = json.loads(r.stdout) if r.returncode == 0 else {}
@@ -179,7 +179,7 @@ def main():
         case("forge-run.py doctor passes from the generated layout",
              r.returncode == 0 and doc.get("ok") is True, r.stdout + r.stderr)
         case("the store lives under the repository's .git, not in the work tree",
-             os.path.isfile(os.path.join(repo, ".git", "wellforge", "runstate.sqlite3"))
+             os.path.isfile(os.path.join(repo, ".git", "wellforge", "run-state", "runstate.sqlite3"))
              and run(["git", "status", "--porcelain"], cwd=repo).stdout.strip() == "")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

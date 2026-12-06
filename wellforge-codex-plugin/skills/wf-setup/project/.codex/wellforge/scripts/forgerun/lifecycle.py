@@ -34,14 +34,17 @@ TERMINAL = {
     "attempt": frozenset({"succeeded", "failed", "cancelled", "abandoned", "lost"}),
 }
 
-# `resolve` is the only exit from needs_human, and the human's exit from recovery_required
-# (a session that never ends, a run whose plan cannot be used) - recovery has none of its own.
+# Reconciliation precedes execution (AC-4.3, AC-6.4, AC-6.6; fix round 2): a task becomes `ready`
+# and a run becomes `open` again only after reconciliation - a task by `recover`, or from
+# `needs_human` by a `resolve` that explicitly addresses every outstanding uncertainty (the open
+# attempt) and effect intent. From `recovery_required` a human can only TERMINATE (task ->
+# failed|cancelled, run -> closed): an administrative end that neither implies the worker has
+# stopped nor reconciles any effect. There is no `recovery_required -> ready|open` by a person.
 # (from, to) -> the operation that performs it (documentation for readers and error detail).
 TRANSITIONS = {
     "run": {
         ("open", "closed"): "close_run",
         ("open", "recovery_required"): "recover",
-        ("recovery_required", "open"): "recover|resolve",
         ("recovery_required", "needs_human"): "recover",
         ("recovery_required", "closed"): "resolve",
         ("needs_human", "open"): "resolve",
@@ -56,7 +59,7 @@ TRANSITIONS = {
         ("running", "cancelled"): "complete",
         ("claimed", "recovery_required"): "renew|recover",
         ("running", "recovery_required"): "renew|recover",
-        ("recovery_required", "ready"): "recover|resolve",
+        ("recovery_required", "ready"): "recover",
         ("recovery_required", "needs_human"): "recover",
         ("recovery_required", "failed"): "resolve",
         ("recovery_required", "cancelled"): "resolve",

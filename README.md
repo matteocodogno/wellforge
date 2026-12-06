@@ -175,9 +175,9 @@ their prose: nothing reads a definition or a plan at run time yet.
 
 **Durable run state (WF-007).** `forgerun`, a standard-library Python package with the CLI
 `wellforge-plugin/scripts/forge-run.py`, keeps run state in one local SQLite store per repository
-(`<git-common-dir>/wellforge/runstate.sqlite3`, shared by worktrees, never committed): fenced
+(`<git-common-dir>/wellforge/run-state/runstate.sqlite3`, a private directory shared by worktrees, never committed): fenced
 leases on tasks, three separate idempotency keys (runtime events, requests, external effects),
-crash recovery that resolves only on an observation and hands the rest to a person, an append-only
+crash recovery that resolves only on an observation and hands the rest to a person (who can make a task ready only from `needs_human`, naming the open attempt and every effect; otherwise only end it, administratively), an append-only
 journal every table can be replayed from, deterministic JSONL and v3-trace exports, and read-only
 import of old traces. It is additive: no existing command, hook or trace changes, and nothing
 schedules or retries (WF-009). It needs a Python whose linked SQLite is **3.51.3 or later**; the

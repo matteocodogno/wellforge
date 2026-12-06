@@ -163,7 +163,11 @@ C.check("dispatch: once the lease expired recovery resolves the orphan claim to 
         (tid, "applied", "needs_human", "execution_status_unknown"))
 C.check("dispatch: recovery opened no second attempt", table_counts(w, "attempts")["attempts"], 1)
 C.check("dispatch: a second recovery pass changes nothing", s.recover(request_id=w.rid())["changed"], False)
-s.resolve(request_id=w.rid(), task_id=tid, decision="ready", resolved_by="operator")
+C.raises("dispatch: a person cannot make it ready without naming the orphan attempt", "invalid_transition",
+         lambda: s.resolve(request_id=w.rid(), task_id=tid, decision="ready", resolved_by="operator"))
+C.check("dispatch: ...and the refusal left the orphan attempt as it was",
+        w.q("SELECT state FROM attempts WHERE task_id = ?", tid), [("claimed",)])
+s.resolve(request_id=w.rid(), task_id=tid, decision="ready", resolved_by="operator", attempt="lost")
 C.check("dispatch: the human exit closes the orphan attempt (lost) and still opens none",
         (w.q("SELECT state FROM attempts WHERE task_id = ?", tid), table_counts(w, "attempts")["attempts"]),
         ([("lost",)], 1))
@@ -389,13 +393,23 @@ def prep_resolve_task():
     mw.lease(tid_, duration=30)
     mw.clock.advance(31)
     mw.s.recover(request_id=mw.rid())
-    return "resolve", dict(request_id="op-resolve-task", task_id=tid_, decision="ready", resolved_by="op")
+    return "resolve", dict(request_id="op-resolve-task", task_id=tid_, decision="ready", resolved_by="op",
+                           attempt="lost")
+
+
+def prep_resolve_task_admin():
+    tid_ = mw.task(mrun)
+    mw.lease(tid_, duration=30, bind="exec-op-admin")
+    mw.clock.advance(31)
+    mw.s.recover(request_id=mw.rid())
+    return "resolve", dict(request_id="op-resolve-admin", task_id=tid_, decision="failed", resolved_by="op")
 
 
 def prep_resolve_run():
     r = mw.run()
     mw.s.recover(request_id=mw.rid(), requested_plans={r: "0" * 64})
-    return "resolve", dict(request_id="op-resolve-run", run_id=r, decision="open", resolved_by="op")
+    return "resolve", dict(request_id="op-resolve-run", run_id=r, decision="closed", result="partial",
+                           resolved_by="op")
 
 
 op("create_run", MID, prep_create_run)
@@ -411,6 +425,7 @@ op("confirm_effect", MID, prep_confirm)
 op("ingest_event", MID[1:], prep_ingest)
 op("import_trace", MID, prep_import)
 op("resolve (task)", MID, prep_resolve_task)
+op("resolve (task, administrative end)", MID, prep_resolve_task_admin)
 op("resolve (run)", MID, prep_resolve_run)
 
 for name, points, prep in OPS:
@@ -444,7 +459,7 @@ v1_before = gw.snap()
 C.check("migration: the populated v1 store replays identically before", gw.consistent(), (True, []))
 gw.s.close()
 killed("migration", gw, [], "mid_migration", v2=True)
-conn = sqlite3.connect(os.path.join(gw.repo, ".git", "wellforge", "runstate.sqlite3"))
+conn = sqlite3.connect(os.path.join(gw.repo, ".git", "wellforge", "run-state", "runstate.sqlite3"))
 C.check("migration: the old version is intact", conn.execute("PRAGMA user_version").fetchone()[0], 1)
 C.check("migration: none of the v2 step is there", conn.execute(
     "SELECT COUNT(*) FROM sqlite_master WHERE name = 'synthetic_v2'").fetchone()[0], 0)
@@ -455,7 +470,7 @@ C.check("migration: and replays identically", gw.consistent(), (True, []))
 gw.s.close()
 res = ran("migration complete", gw, [call("info")], v2=True)
 C.check("migration: the next open completes the migration", (res[0]["ok"]["schema_version"]), 2)
-conn = sqlite3.connect(os.path.join(gw.repo, ".git", "wellforge", "runstate.sqlite3"))
+conn = sqlite3.connect(os.path.join(gw.repo, ".git", "wellforge", "run-state", "runstate.sqlite3"))
 C.check("migration: with the v1 data untouched", {t: [tuple(r) for r in conn.execute(
     "SELECT * FROM %s ORDER BY rowid" % t)] for t in V1_TABLES} == v1_before, True)
 C.check("migration: and the v2 step applied once", conn.execute("SELECT COUNT(*) FROM synthetic_v2").fetchone()[0], 1)

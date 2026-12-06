@@ -213,7 +213,9 @@ this directory.
 unit, so do not prune either.
 
 `forge-run.py` (the run-state CLI) imports the `forgerun/` package from this same directory; it
-needs a Python whose linked SQLite is >= 3.51.3 (`forge-run.py doctor` says whether it is).
+needs a Python whose linked SQLite is >= 3.51.3 (`forge-run.py doctor` says whether it is). Its
+store is `<git-common-dir>/wellforge/run-state/runstate.sqlite3`: a private (0700) directory inside
+`.git`, shared by every worktree and never committed.
 
 `workflow.py` loads `schema_subset.py` and `forge-state.py` from here. Its `validate` exits 3
 (incomplete) here, because `agents/` is not shipped, so it never compiles; the compiled plans under
