@@ -489,6 +489,18 @@ Location amendment (2026-12-06, maintainer): the store moves to
 too and keeps its mode; a database found at the old `wellforge/runstate.sqlite3` is reported and
 refused, not migrated and not shadowed (WF-007 is unreleased: no permanent migration path).
 
+Third-round amendment (2026-12-06, maintainer, after eval 2 — one extra remediation round
+explicitly authorized beyond the cap of 2): AC-6.7 and AC-6.8. Round-2 addition 1 (recover
+records lapsed leases in non-open runs) is approved as an operational fact only; addition 2
+(administrative close over never-started tasks) is approved with restrictions: never-executed
+`pending` tasks are abandoned (`cancelled`, `abandoned_unstarted`), `ready` tasks are listed
+separately with their attempt history and left unchanged, classification by actual attempts,
+result never `completed`, nothing erased, fabricated or made eligible. `_resolve_task` validates
+the parent run state (task → `ready` only in an `open` run; nothing in a closed run).
+Permissions: AC-2.7 requires creating `run-state/` 0700 and files 0600 and REPORTING looser
+existing modes, not refusing them — current behaviour complies; no change in this round
+(stronger filesystem hardening is WF-008).
+
 ## Spec amendments (approved by the maintainer 2026-12-06, applied to spec.md)
 
 1. **AC-2.8**: replace "excluded by `.gitignore` … in what the template ships" with "the fallback

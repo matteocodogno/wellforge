@@ -245,3 +245,19 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - stale doc: `AGENTS.md:70` still names the withdrawn path `<git-common-dir>/wellforge/runstate.sqlite3`.
 - also: run lifecycle rows `lifecycle.py:48,50,51` unreachable (known limit); the accidental checkout is in decisions.md but not in the trace's `env_faults`; no broader mutation runs; the concurrent-export test is timing-based.
 - fix rounds used 2 of 2; the main loop makes NO further change; T12 stays open; spec stays `in-progress`.
+
+## Maintainer authorization · 2026-12-06 (after eval 2) — ONE additional remediation round (round 3, beyond the original cap of 2)
+- history: original cap 2 per feature; round 1 (1849f5f) after QE FAIL; round 2 (a32d5a0) after eval 1 FAIL 78.2; eval 2 FAIL 78.2. Counters are not reset: this is round 3 of an explicitly extended cap; thresholds unchanged; both failed eval reports preserved.
+- option 1 chosen: addition 1 (recover records lapsed leases on non-open runs) approved as an operational fact only; addition 2 (administrative closure) approved with restrictions → spec AC-6.7, AC-6.8.
+- scope (strict): implement the closure restrictions; fix AGENTS.md:70; classify unstarted by actual execution history with regression tests; validate the parent run state in `_resolve_task`; test recover on non-open runs; align spec/docs. Plus: check whether accepting a loose `run-state/` violates the approved storage requirements.
+- permissions analysis (main loop): AC-2.7 mandates creation at 0700/0600 and REPORTING looser existing modes ("reported, not silently changed"); it does not mandate refusal — current behaviour complies; no enforcement change; fd-based/broader hardening deferred to WF-008.
+- any behavioural change outside this scope → stop and ask. No fourth round, push or release authorized.
+
+## Deferred follow-ups (recorded, not implemented)
+- WF-008: file-descriptor-based filesystem hardening (lstat-then-open by path today; SQLite opens -wal/-shm by path) and stronger worker isolation.
+- WF-009/WF-010: enforcement of mandatory human approval and remediation scope (today rounds/extensions are recorded, not enforced; agents widened scope three times in WF-006/WF-007).
+- WF-009: SQLite runtime provisioning/compatibility (linked SQLite ≥ 3.51.3; macOS system and distro Pythons refused) before autonomous execution.
+- Redaction and safe sharing of exported worktree paths (JSONL exports carry native worktree paths).
+- Mutation coverage for export, import, location and migrations.
+- Deterministic replacement for the timing-dependent concurrent-export test.
+- Unreachable run lifecycle states (nothing moves a run to `needs_human`; run `recovery_required → open` has no path).

@@ -1,7 +1,7 @@
 ---
 spec: 20261206
 generated: 2026-12-06
-synced: 2026-12-06  # re-synced after the T3 amendment, the withdrawn T5 amendment and the location amendment; no task changed
+synced: 2026-12-06  # re-synced after the T3 amendment, the withdrawn T5 amendment, the location amendment and the third-round amendment (AC-6.7, AC-6.8); no task changed
 ---
 
 # Tasks: Durable run state and recovery (WF-007)

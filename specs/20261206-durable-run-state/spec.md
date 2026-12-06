@@ -250,6 +250,23 @@ evidence, what is safe — and hands the rest to a human — so that recovery ne
   changes and no duplicate events.
 - AC-6.6: Human resolution of `needs_human` is an explicit transition carrying who resolved it
   and the decision; there is no automatic exit.
+- AC-6.7 (added 2026-12-06 by the maintainer, after eval 2): Recovery may record an expired
+  lease on a task of a run that is not `open` (task → `recovery_required(lease_expired)`); this
+  records an operational fact only — it never reopens the run, never makes a task eligible for
+  dispatch and never creates an attempt. A human may make a task `ready` only while its run is
+  `open`; administrative ends (`failed`/`cancelled`) are allowed in any non-closed run; nothing is
+  resolved in a closed run.
+- AC-6.8 (added 2026-12-06 by the maintainer, after eval 2): Administrative closure of a run in
+  `recovery_required` or `needs_human` is allowed only when every task is terminal, `pending` with
+  no attempt ever created, or `ready`. Never-executed `pending` tasks are explicitly abandoned by
+  the closure (task → `cancelled`, administrative, reason `abandoned_unstarted`). `ready` tasks are
+  not changed and are accounted for separately in the closure record with their full attempt
+  history. Classification is by actual execution history (a task with any attempt is never
+  "unstarted"). Administrative closure never records result `completed` (only `escalated` or
+  `partial`), fabricates no harness terminal, erases no attempt, discards no unresolved effect
+  intent (they stay recorded and are listed), does not imply a worker stopped, and makes no task
+  eligible for execution. Tasks in `claimed`, `running`, `recovery_required` or `needs_human`
+  still block it.
 
 ### US-7: Deterministic replay and exports
 As a maintainer, I want the journal to be the history and every file view of it to be derived
