@@ -364,3 +364,12 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - QE PASS: 70/70; host 2,969 checks / 17 suites (cli 194); container 17/17 (variable absent); crash/concurrency 20/20; AC-6.4 probes 39/39; the filter hides only `.pyc` directly in the shim's own cache (residual: a stray `.pyc` exactly there is indistinguishable from the expected artifact).
 - security PASS (product unchanged since 45c8d3b; test writes only under its temp root; cannot mask a store file).
 - INCIDENT (QE agent): an early probe wrote three zero-byte files into the real Python stdlib directory `…/mise/installs/python/3.13.18/lib/python3.13/sqlite3/__pycache__` (outside the workspace — the shim's `__file__` resolved to the real module). The agent removed them before its final runs; the main loop verified the directory has no zero-byte or newer files. Recorded as an environment-touching operator error by an agent.
+
+## Official eval 5 · 2026-12-06 — PASS 81.8 at 4dbbb6e (product code 9ef0cde, tests 3362531)
+- eval-4 finding resolved under CI conditions (variable unset): old test fails 184/1 (host) and 182/1 (container); new test 194/0 (host, unset and set) and 192/0 (container); all 17 suites green on both; filter-widening mutants killed.
+- round 5 within scope (b7f5cb9..HEAD: forgerun-cli.test.py + governance records only).
+- AC-6.4 holds as an invariant (18 evaluator probes; container mutants killed: LIMIT 20 restored, claim guard removed, latest-attempt-only resolve, `_decide` ignoring effects).
+- AC satisfaction 4 (not 5): AC-10.10 concurrent-export evidence timing-based; AC-6.8 "listed" met by bounded lists with exact totals; AC-9.5 not re-run by the evaluator.
+- new minor follow-up: `fresh()` in `forgerun-recovery.test.py:955` never removes its temp root — one run leaks ~56 repos (~29 MB) into `$TMPDIR` (≈5,400 `forgerun-test-*` dirs had accumulated from earlier runs); no AC affected; the evaluator removed its own.
+- governance gaps noted: the QE round-7 report says "Environment faults: none" despite its stdlib write (recorded in the trace and above); 25b1225 judged in scope by the main loop rather than re-authorized; round-2 Groma hand edit not in `drift_events`.
+- carried minor weak points: unresolved-effects query written four times; plan.md lacks a round-4 note for the claim refusal; tasks.md coverage table lacks AC-6.7/6.8.

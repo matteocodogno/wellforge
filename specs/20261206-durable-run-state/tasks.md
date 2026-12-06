@@ -59,7 +59,7 @@ task must end green on `mise run check -- --quick`. Tests run with the repo `.ve
   - touch: `AGENTS.md`, `README.md`, `docs/FEATURES.md`, `docs/plans/PLAN.md`, `site/index.html`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `wellforge-plugin/skills/observability/SKILL.md`, `wellforge-codex-plugin/**`, `scripts/tests/forgerun-adr.test.py`, `groma/**`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `check-docs.py` green; the ADR-pin test passes; the Codex package is regenerated after the skill edit; `mise run groma` maps the new components with no unmapped forgerun path; full `mise run check` (alone, copier on PATH) green
 
-- [ ] T12: All gates green, spec status → done — refs: all ACs — deps: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11
+- [x] T12: All gates green, spec status → done — refs: all ACs — deps: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11
   - touch: `specs/20261206-durable-run-state/*`
   - done when: the relevant full checks pass; QE verdict PASS; eval PASS ≥ 80; `/wellforge:done` passes its gate and sets `status: done`
 
