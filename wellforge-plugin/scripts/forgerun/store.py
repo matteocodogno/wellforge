@@ -3,9 +3,20 @@ close_run). Every state-changing operation is one `BEGIN IMMEDIATE` transaction 
 its rows and its journal event(s) together (AC-2.1); later tasks add claim, renew, complete,
 ingestion and recovery the same way.
 
-Every mutating method takes `request_id`, records it on its journal event, and for now
-nothing more: the request table that makes a repeat return the recorded result (and a
-different payload a `conflict`) is the idempotency task's.
+Three idempotency mechanisms live here, kept apart (docs/adr/20261206-three-idempotency-mechanisms.md):
+
+* requests - every mutating method takes a caller-supplied `request_id`. In the same
+  transaction as the mutation the store keeps the id, the operation, a canonical fingerprint of
+  the arguments and the result (`requests`). A repeat with the same id and arguments returns
+  that recorded result and writes nothing; the same id with other arguments (or another
+  operation) is `conflict`. The lookup is the first thing in the write transaction, before any
+  lease or state check, so a repeat of a call that succeeded answers with its record even when
+  the world has moved on (a `complete` repeated after its lease was released is not
+  `stale_lease`). A call that FAILED is not recorded: it changed nothing, so a repeat is
+  evaluated afresh - a refusal that was true then (a busy store, an expired lease, a claim
+  that lost the race) is not pinned to the id forever.
+* runtime events - `ingest_event`, keyed by WF-005's (`execution_id`, `seq`), no request id.
+* effects - `record_effect_intent` / `confirm_effect`, keyed by a caller-chosen `effect_id`.
 """
 from __future__ import annotations
 
@@ -200,6 +211,77 @@ def _int(name, value, low, high):
 def _add_seconds(ts, seconds):
     return format_ts(parse_ts(ts) + datetime.timedelta(seconds=seconds))
 
+# ── runtime events (WF-005 Event.to_json(), AC-5.1) ─────────────────────────────────────────
+MAX_EVENT_BYTES = 256 * 1024
+_EVENT_KEYS = frozenset({"seq", "type", "execution_id", "session_id", "at", "source", "data"})
+_EVENT_TYPES = frozenset({"session_started", "message", "tool_call", "tool_result",
+                          "permission_decision", "usage", "error", "session_ended"})
+# only these may carry `source: adapter` (an adapter reports what it observed, never a message
+# or a tool call it did not read); the terminal states a session_ended may name
+_ADAPTER_SOURCED = frozenset({"error", "session_ended"})
+_END_STATES = frozenset({"succeeded", "failed", "cancelled", "timed_out", "interrupted"})
+_EVENT_AT = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$")
+
+
+def _check_event(event):
+    """The envelope of an event, checked the way runtime.schema.json#/$defs/event checks it
+    (this package cannot import the adapter tree it is shipped without). A malformed event is a
+    usage error (`ValueError`), never recorded. `source` is stored as given - the store never
+    rewrites who observed an event. Returns the canonical text and its fingerprint."""
+    def bad(why):
+        return ValueError("not a WF-005 event: %s" % why)
+
+    if not isinstance(event, dict):
+        raise bad("an event is a JSON object")
+    if set(event) != _EVENT_KEYS:
+        raise bad("keys must be exactly %s (missing %s, unexpected %s)"
+                  % (sorted(_EVENT_KEYS), sorted(_EVENT_KEYS - set(event)),
+                     sorted(set(event) - _EVENT_KEYS)))
+    seq = event["seq"]
+    if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
+        raise bad("seq must be an integer >= 0")
+    if event["type"] not in _EVENT_TYPES:
+        raise bad("unknown type %r" % (event["type"],))
+    if not isinstance(event["execution_id"], str) or not event["execution_id"]:
+        raise bad("execution_id must be a non-empty string")
+    if event["session_id"] is not None and not isinstance(event["session_id"], str):
+        raise bad("session_id must be a string or null")
+    if not isinstance(event["at"], str) or not _EVENT_AT.match(event["at"]):
+        raise bad("at must be a UTC ISO-8601 timestamp ending in Z")
+    if event["source"] not in ("harness", "adapter"):
+        raise bad("source must be harness or adapter")
+    if event["source"] == "adapter" and event["type"] not in _ADAPTER_SOURCED:
+        raise bad("only error and session_ended may be sourced by the adapter (an adapter "
+                  "never fabricates a harness event)")
+    if not isinstance(event["data"], dict):
+        raise bad("data must be an object")
+    if event["type"] == "session_ended" and event["data"].get("state") not in _END_STATES:
+        raise bad("a session_ended names one of %s" % ", ".join(sorted(_END_STATES)))
+    try:
+        body = canonical.dumps(event)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise bad("not canonical JSON: %s" % exc)
+    if len(body.encode("utf-8")) > MAX_EVENT_BYTES:
+        raise StoreError("payload_too_large", "an event is capped at %d bytes" % MAX_EVENT_BYTES,
+                         {"limit": MAX_EVENT_BYTES, "execution_id": event["execution_id"],
+                          "seq": seq})
+    return body, canonical.digest(body)
+
+
+def _object(name, value):
+    """A JSON object argument as canonical text (usage error otherwise), capped like a fact."""
+    if not isinstance(value, dict):
+        raise ValueError("%s must be a JSON object" % name)
+    try:
+        body = canonical.dumps(value)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("%s is not canonical JSON: %s" % (name, exc))
+    if len(body.encode("utf-8")) > MAX_FACT_BYTES:
+        raise StoreError("payload_too_large", "%s is capped at %d bytes" % (name, MAX_FACT_BYTES),
+                         {"limit": MAX_FACT_BYTES})
+    return body
+
+
 
 class Store:
     def __init__(self, conn, loc, clock, busy_timeout_ms, permissions):
@@ -281,6 +363,36 @@ class Store:
             (at, type_, run_id, task_id, attempt_id, request_id, canonical.dumps(data)))
         return cur.lastrowid
 
+    # ── requests (AC-5.2) ───────────────────────────────────────────────────────────
+    @staticmethod
+    def _seen(c, request_id, operation, payload):
+        """First statement of every mutating transaction. Returns `(fingerprint, recorded)`:
+        `recorded` is the stored result of an identical earlier call (the caller returns it and
+        writes nothing), or None for a request the store has not answered yet. The same id with
+        another operation or other arguments is `conflict`; nothing is written either way."""
+        fp = canonical.request_fingerprint(operation, payload)
+        row = c.execute("SELECT operation, fingerprint, result FROM requests WHERE request_id = ?",
+                        (request_id,)).fetchone()
+        if row is None:
+            return fp, None
+        if row[0] != operation or row[1] != fp:
+            raise StoreError("conflict",
+                             "request %r was already used for %s with a different payload"
+                             % (request_id, "this operation" if row[0] == operation
+                                else "a %s call" % row[0]),
+                             {"request_id": request_id, "operation": operation,
+                              "recorded_operation": row[0]})
+        return fp, json.loads(row[2])
+
+    @staticmethod
+    def _remember(c, request_id, operation, fp, result):
+        """Last statement of a successful mutation, in its transaction: keep the id, the
+        fingerprint and the result, pointing at the journal event the call wrote."""
+        jid = c.execute("SELECT MAX(id) FROM journal WHERE request_id = ?", (request_id,)).fetchone()[0]
+        c.execute("INSERT INTO requests (request_id, operation, fingerprint, result, journal_id) "
+                  "VALUES (?, ?, ?, ?, ?)", (request_id, operation, fp, canonical.dumps(result), jid))
+        return result
+
     # ── runs ────────────────────────────────────────────────────────────────────────
     def create_run(self, *, request_id, feature, command, plan_path=None, plan_bytes=None,
                    worktree=None):
@@ -301,8 +413,13 @@ class Store:
             else _read_plan_file(plan_path, wf.MAX_JSON_BYTES)
         plan = _validate_plan(raw)
         sha = plan["plan_sha256"]
+        payload = {"feature": feature, "command": command, "plan_sha256": canonical.digest(raw),
+                   "worktree": worktree}
         worktree = self.worktree if worktree is None else worktree
         with self._write() as c:
+            fp, seen = self._seen(c, request_id, "create_run", payload)
+            if seen is not None:
+                return seen
             now = self.clock.now()
             when = parse_ts(now).strftime("%Y-%m-%dT%H-%M-%SZ")
             stem = "%s-%s-%s" % (when, _id_part("command", command), _id_part("feature", feature))
@@ -332,7 +449,9 @@ class Store:
                            "created_at": now},
                           run_id=run_id, request_id=request_id)
             hooks.point("mid_txn_after_event")
-        return {"run_id": run_id, "plan_sha256": sha, "state": lifecycle.INITIAL["run"]}
+            return self._remember(c, request_id, "create_run", fp,
+                                  {"run_id": run_id, "plan_sha256": sha,
+                                   "state": lifecycle.INITIAL["run"]})
 
     def _run_for_update(self, c, run_id, operation):
         """The run row inside a write transaction, or not_found / historical_readonly."""
@@ -354,6 +473,10 @@ class Store:
         if ref_kind not in ("step", "task"):
             raise ValueError("ref_kind must be 'step' or 'task'")
         with self._write() as c:
+            fp, seen = self._seen(c, request_id, "add_task",
+                                  {"run_id": run_id, "ref": ref, "ref_kind": ref_kind})
+            if seen is not None:
+                return seen
             run = self._run_for_update(c, run_id, "add_task")
             if run["state"] != "open":
                 raise StoreError("invalid_transition",
@@ -380,7 +503,8 @@ class Store:
                            "state": lifecycle.INITIAL["task"]},
                           run_id=run_id, task_id=task_id, request_id=request_id)
             hooks.point("mid_txn_after_event")
-        return {"task_id": task_id, "state": lifecycle.INITIAL["task"]}
+            return self._remember(c, request_id, "add_task", fp,
+                                  {"task_id": task_id, "state": lifecycle.INITIAL["task"]})
 
     def record_fact(self, *, request_id, run_id, kind, data):
         """Record a trace fact (verdict, fix round, ...) for the v3 export. A fact is an event
@@ -399,6 +523,10 @@ class Store:
             raise StoreError("payload_too_large",
                              "a fact is capped at %d bytes" % MAX_FACT_BYTES, {"limit": MAX_FACT_BYTES})
         with self._write() as c:
+            fp, seen = self._seen(c, request_id, "record_fact",
+                                  {"run_id": run_id, "kind": kind, "data": data})
+            if seen is not None:
+                return seen
             run = self._run_for_update(c, run_id, "record_fact")
             if lifecycle.is_terminal("run", run["state"]):
                 raise StoreError("invalid_transition",
@@ -408,7 +536,8 @@ class Store:
             jid = self._journal(c, self.clock.now(), "fact.recorded", {"kind": kind, "data": data},
                                 run_id=run_id, request_id=request_id)
             hooks.point("mid_txn_after_event")
-        return {"run_id": run_id, "kind": kind, "journal_id": jid}
+            return self._remember(c, request_id, "record_fact", fp,
+                                  {"run_id": run_id, "kind": kind, "journal_id": jid})
 
     def close_run(self, *, request_id, run_id, result):
         """open -> closed with a result. Refused while any task is not terminal: the run's
@@ -417,6 +546,9 @@ class Store:
         if result not in lifecycle.RUN_RESULTS:
             raise ValueError("result must be one of %s" % ", ".join(lifecycle.RUN_RESULTS))
         with self._write() as c:
+            fp, seen = self._seen(c, request_id, "close_run", {"run_id": run_id, "result": result})
+            if seen is not None:
+                return seen
             run = self._run_for_update(c, run_id, "close_run")
             if run["state"] != "open":
                 raise StoreError("invalid_transition",
@@ -443,7 +575,9 @@ class Store:
                            "closed_at": now},
                           run_id=run_id, request_id=request_id)
             hooks.point("mid_txn_after_event")
-        return {"run_id": run_id, "state": "closed", "result": result, "closed_at": now}
+            return self._remember(c, request_id, "close_run", fp,
+                                  {"run_id": run_id, "state": "closed", "result": result,
+                                   "closed_at": now})
 
     # ── leases and fencing (AC-4.x) ─────────────────────────────────────────────────
     # A lease is the (holder, token, expiry) on the task row. Claim grants one; every later
@@ -532,6 +666,11 @@ class Store:
         _text("holder", holder)
         self._duration(duration_s)
         with self._write() as c:
+            fp, seen = self._seen(c, request_id, "claim",
+                                  {"task_id": task_id, "holder": holder, "duration_s": duration_s,
+                                   "worktree": worktree})
+            if seen is not None:
+                return seen
             task = self._task_for_update(c, task_id, "claim")
             run = _one(c, "SELECT state FROM runs WHERE run_id = ?", (task["run_id"],))
             if run["state"] != "open":
@@ -578,7 +717,9 @@ class Store:
                           run_id=task["run_id"], task_id=task_id, attempt_id=attempt_id,
                           request_id=request_id)
             hooks.point("mid_txn_after_event")
-        return {"attempt_id": attempt_id, "seq": seq, "token": token, "expires_at": expires_at}
+            return self._remember(c, request_id, "claim", fp,
+                                  {"attempt_id": attempt_id, "seq": seq, "token": token,
+                                   "expires_at": expires_at})
 
     def renew(self, *, request_id, task_id, holder, token, duration_s=None):
         """Extend the lease to now + duration; the token is kept (AC-4.1). Holder, token and
@@ -590,6 +731,11 @@ class Store:
         if duration_s is not None:
             self._duration(duration_s)
         with self._write() as c:
+            fp, seen = self._seen(c, request_id, "renew",
+                                  {"task_id": task_id, "holder": holder, "token": token,
+                                   "duration_s": duration_s})
+            if seen is not None:
+                return seen
             now = self.clock.now()
             task = self._holder_check(c, task_id, holder, token, "renew", now,
                                       request_id)
@@ -612,7 +758,7 @@ class Store:
                           run_id=task["run_id"], task_id=task_id, attempt_id=attempt["attempt_id"],
                           request_id=request_id)
             hooks.point("mid_txn_after_event")
-        return {"expires_at": expires_at}
+            return self._remember(c, request_id, "renew", fp, {"expires_at": expires_at})
 
     def bind_execution(self, *, request_id, task_id, holder, token, execution_id, session_id=None):
         """Record the harness execution of the claimed attempt and start it: task and attempt
@@ -623,6 +769,11 @@ class Store:
         if session_id is not None:
             _text("session_id", session_id)
         with self._write() as c:
+            fp, seen = self._seen(c, request_id, "bind_execution",
+                                  {"task_id": task_id, "holder": holder, "token": token,
+                                   "execution_id": execution_id, "session_id": session_id})
+            if seen is not None:
+                return seen
             now = self.clock.now()
             task = self._holder_check(c, task_id, holder, token, "bind_execution", now,
                                       request_id)
@@ -645,7 +796,7 @@ class Store:
                           run_id=task["run_id"], task_id=task_id, attempt_id=attempt["attempt_id"],
                           request_id=request_id)
             hooks.point("mid_txn_after_event")
-        return {"state": "running"}
+            return self._remember(c, request_id, "bind_execution", fp, {"state": "running"})
 
     def complete(self, *, request_id, task_id, holder, token, outcome, detail=None):
         """Record the caller's task outcome - `succeeded|failed|cancelled` - on a running
@@ -666,6 +817,11 @@ class Store:
                                  "a completion detail is capped at %d bytes" % MAX_FACT_BYTES,
                                  {"limit": MAX_FACT_BYTES})
         with self._write() as c:
+            fp, seen = self._seen(c, request_id, "complete",
+                                  {"task_id": task_id, "holder": holder, "token": token,
+                                   "outcome": outcome, "detail": detail})
+            if seen is not None:
+                return seen
             now = self.clock.now()
             task = self._holder_check(c, task_id, holder, token, "complete", now,
                                       request_id)
@@ -673,6 +829,17 @@ class Store:
             attempt = _one(c, "SELECT attempt_id, state FROM attempts WHERE task_id = ? "
                               "AND fence_token = ?", (task_id, token))
             lifecycle.check("attempt", attempt["state"], outcome, ref=attempt["attempt_id"])
+            unresolved = _all(c, "SELECT effect_id, kind, state FROM effects WHERE attempt_id = ? "
+                                 "AND state IN ('intended', 'unknown') ORDER BY intended_at, rowid "
+                                 "LIMIT 20", (attempt["attempt_id"],))
+            if unresolved:
+                raise StoreError("invalid_transition",
+                                 "task %r has an effect whose outcome is not recorded (%s); "
+                                 "confirm it, or let recovery verify it, before completing"
+                                 % (task_id, ", ".join(e["effect_id"] for e in unresolved)),
+                                 {"entity": "task", "id": task_id, "from": task["state"],
+                                  "to": outcome, "reason": "effect_unresolved",
+                                  "attempt_id": attempt["attempt_id"], "effects": unresolved})
             c.execute("UPDATE attempts SET state = ?, ended_at = ? WHERE attempt_id = ?",
                       (outcome, now, attempt["attempt_id"]))
             c.execute("UPDATE tasks SET state = ?, state_reason = NULL, lease_holder = NULL, "
@@ -686,7 +853,181 @@ class Store:
                           run_id=task["run_id"], task_id=task_id, attempt_id=attempt["attempt_id"],
                           request_id=request_id)
             hooks.point("mid_txn_after_event")
-        return {"task_id": task_id, "attempt_id": attempt["attempt_id"], "outcome": outcome}
+            return self._remember(c, request_id, "complete", fp,
+                                  {"task_id": task_id, "attempt_id": attempt["attempt_id"],
+                                   "outcome": outcome})
+
+    # ── external effects (AC-5.3, AC-5.4) ───────────────────────────────────────────
+    # The store cannot see an effect; it can only be told one is about to happen and, later,
+    # what became of it. `record_effect_intent` commits BEFORE the caller acts, `confirm_effect`
+    # after; each is its own short transaction, so no write transaction is ever open while the
+    # caller's effect runs (AC-2.10) and another process can write meanwhile. An intent with no
+    # outcome is the visible "unknown" a crash leaves; `complete` refuses to bury it, and
+    # recovery (T5) verifies the named effect - it never repeats it. The `effect_id` is the
+    # caller's, stable across retries, and never derived from (run, task, attempt, type): two
+    # commits in one attempt are two effects with two ids (AC-5.4).
+
+    def record_effect_intent(self, *, request_id, task_id, holder, token, effect_id, kind, intent,
+                             verification):
+        """Persist the intent to perform an external effect on the holder's current attempt
+        (claimed or running; holder, token and expiry checked in this transaction). `intent` says
+        what is about to be done and `verification` how to tell afterwards whether it happened;
+        both are JSON objects. The same `effect_id` with an identical (attempt, kind, intent,
+        verification) is the same effect: nothing is written and its current state is returned
+        (so a caller that crashed and restarted learns `done` rather than doing it twice); the
+        same id with anything else is `conflict`."""
+        _text("request_id", request_id)
+        _text("effect_id", effect_id)
+        _text("kind", kind)
+        intent_json = _object("intent", intent)
+        verification_json = _object("verification", verification)
+        payload = {"task_id": task_id, "holder": holder, "token": token, "effect_id": effect_id,
+                   "kind": kind, "intent": intent, "verification": verification}
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "record_effect_intent", payload)
+            if seen is not None:
+                return seen
+            now = self.clock.now()
+            task = self._holder_check(c, task_id, holder, token, "record_effect_intent", now,
+                                      request_id)
+            attempt = _one(c, "SELECT attempt_id FROM attempts WHERE task_id = ? AND fence_token = ?",
+                           (task_id, token))
+            efp = canonical.fingerprint({"attempt_id": attempt["attempt_id"], "kind": kind,
+                                         "intent": intent, "verification": verification})
+            existing = _one(c, "SELECT attempt_id, state, fingerprint FROM effects WHERE effect_id = ?",
+                            (effect_id,))
+            if existing is not None:
+                if existing["fingerprint"] != efp:
+                    raise StoreError("conflict",
+                                     "effect %r was already recorded with a different intent "
+                                     "(or for another attempt)" % effect_id,
+                                     {"effect_id": effect_id, "attempt_id": attempt["attempt_id"],
+                                      "recorded_attempt_id": existing["attempt_id"]})
+                return {"effect_id": effect_id, "attempt_id": existing["attempt_id"],
+                        "state": existing["state"]}
+            c.execute("INSERT INTO effects (effect_id, attempt_id, kind, intent, verification, "
+                      "fingerprint, state, intended_at) VALUES (?, ?, ?, ?, ?, ?, 'intended', ?)",
+                      (effect_id, attempt["attempt_id"], kind, intent_json, verification_json,
+                       efp, now))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "effect.intended",
+                          {"effect_id": effect_id, "task_id": task_id, "run_id": task["run_id"],
+                           "attempt_id": attempt["attempt_id"], "kind": kind, "intent": intent,
+                           "verification": verification, "fingerprint": efp, "intended_at": now,
+                           "state": "intended"},
+                          run_id=task["run_id"], task_id=task_id, attempt_id=attempt["attempt_id"],
+                          request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "record_effect_intent", fp,
+                                  {"effect_id": effect_id, "attempt_id": attempt["attempt_id"],
+                                   "state": "intended"})
+
+    def confirm_effect(self, *, request_id, task_id, holder, token, effect_id, outcome, evidence):
+        """Record what became of an intended effect: `done` or `not_done`, with the evidence
+        (a JSON object) the caller observed. Holder, token and expiry are checked; the effect
+        must be one of the holder's current attempt. Confirming an effect that is already
+        resolved the same way, with the same evidence, changes nothing; resolved any other way is
+        `conflict` - an outcome is recorded once."""
+        _text("request_id", request_id)
+        _text("effect_id", effect_id)
+        if outcome not in ("done", "not_done"):
+            raise ValueError("outcome must be 'done' or 'not_done'")
+        evidence_json = _object("evidence", evidence)
+        payload = {"task_id": task_id, "holder": holder, "token": token, "effect_id": effect_id,
+                   "outcome": outcome, "evidence": evidence}
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "confirm_effect", payload)
+            if seen is not None:
+                return seen
+            now = self.clock.now()
+            task = self._holder_check(c, task_id, holder, token, "confirm_effect", now, request_id)
+            attempt = _one(c, "SELECT attempt_id FROM attempts WHERE task_id = ? AND fence_token = ?",
+                           (task_id, token))
+            effect = _one(c, "SELECT * FROM effects WHERE effect_id = ? AND attempt_id = ?",
+                          (effect_id, attempt["attempt_id"]))
+            if effect is None:
+                raise StoreError("not_found", "no effect %r on attempt %s" % (effect_id,
+                                                                              attempt["attempt_id"]),
+                                 {"effect_id": effect_id, "attempt_id": attempt["attempt_id"]})
+            result = {"effect_id": effect_id, "attempt_id": attempt["attempt_id"], "state": outcome}
+            if effect["state"] != "intended":
+                if effect["state"] == outcome and effect["evidence"] == evidence_json:
+                    return result
+                raise StoreError("conflict",
+                                 "effect %r is already %s; its outcome is recorded once"
+                                 % (effect_id, effect["state"]),
+                                 {"effect_id": effect_id, "state": effect["state"]})
+            c.execute("UPDATE effects SET state = ?, evidence = ?, resolved_at = ? "
+                      "WHERE effect_id = ? AND state = 'intended'",
+                      (outcome, evidence_json, now, effect_id))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "effect.confirmed",
+                          {"effect_id": effect_id, "task_id": task_id, "run_id": task["run_id"],
+                           "attempt_id": attempt["attempt_id"], "from": "intended", "to": outcome,
+                           "evidence": evidence, "resolved_at": now},
+                          run_id=task["run_id"], task_id=task_id, attempt_id=attempt["attempt_id"],
+                          request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "confirm_effect", fp, result)
+
+    # ── runtime events (AC-5.1) ─────────────────────────────────────────────────────
+    def ingest_event(self, *, event):
+        """Record one WF-005 event, keyed by (`execution_id`, `seq`); `{"recorded": bool}`.
+
+        * the key is already recorded: identical payload -> `recorded: False`, nothing written;
+          a different payload -> `conflict`;
+        * a new key must have `seq` > the execution's `last_seq` (gaps are allowed - the store
+          records what it is given - going backwards is not), else `conflict`;
+        * the first `session_ended` is the terminal: it sets `executions.harness_state`, once.
+          Anything ingested after it - another `session_ended`, a late message - is recorded
+          as evidence (journal role `after_terminal`) and changes no state: there is never a
+          second terminal. `source` is stored exactly as given;
+        * no lease is involved: an event is the harness's fact, not a holder's mutation, and it
+          is accepted after the attempt has ended. It touches neither task nor attempt state -
+          the harness's fact and the caller's outcome are never merged (AC-3.4)."""
+        body, fp = _check_event(event)
+        key = (event["execution_id"], event["seq"])
+        with self._write() as c:
+            ex = _one(c, "SELECT e.last_seq, e.harness_state, e.attempt_id, a.task_id, t.run_id "
+                         "FROM executions e JOIN attempts a ON a.attempt_id = e.attempt_id "
+                         "JOIN tasks t ON t.task_id = a.task_id WHERE e.execution_id = ?", (key[0],))
+            if ex is None:
+                raise StoreError("not_found", "no execution %r is bound" % key[0],
+                                 {"execution_id": key[0]})
+            row = c.execute("SELECT fingerprint FROM runtime_events WHERE execution_id = ? AND seq = ?",
+                            key).fetchone()
+            if row is not None:
+                if row[0] == fp:
+                    return {"recorded": False}
+                raise StoreError("conflict",
+                                 "event (%s, %d) was already recorded with a different payload" % key,
+                                 {"execution_id": key[0], "seq": key[1]})
+            if key[1] <= ex["last_seq"]:
+                raise StoreError("conflict",
+                                 "seq %d is not beyond the last recorded seq %d of execution %r"
+                                 % (key[1], ex["last_seq"], key[0]),
+                                 {"execution_id": key[0], "seq": key[1], "last_seq": ex["last_seq"]})
+            ended = event["type"] == "session_ended"
+            role = "after_terminal" if ex["harness_state"] is not None \
+                else "terminal" if ended else "event"
+            now = self.clock.now()
+            data = {"execution_id": key[0], "seq": key[1], "event_type": event["type"],
+                    "source": event["source"], "at": event["at"], "fingerprint": fp, "role": role,
+                    "attempt_id": ex["attempt_id"]}
+            if role == "terminal":
+                data["harness_state"] = event["data"]["state"]
+            jid = self._journal(c, now, "execution.event", data, run_id=ex["run_id"],
+                                task_id=ex["task_id"], attempt_id=ex["attempt_id"])
+            c.execute("INSERT INTO runtime_events (execution_id, seq, fingerprint, payload, "
+                      "journal_id) VALUES (?, ?, ?, ?, ?)", (key[0], key[1], fp, body, jid))
+            if role == "terminal":
+                c.execute("UPDATE executions SET last_seq = ?, harness_state = ? "
+                          "WHERE execution_id = ? AND harness_state IS NULL",
+                          (key[1], event["data"]["state"], key[0]))
+            else:
+                c.execute("UPDATE executions SET last_seq = ? WHERE execution_id = ?", (key[1], key[0]))
+            hooks.point("mid_txn_after_event")
+        return {"recorded": True}
 
     def get_run(self, run_id):
         """A run's row with its tasks (insertion order). `not_found` if there is none."""

@@ -425,8 +425,8 @@ for name, fn in (("add_task", lambda: s.add_task(request_id=rid(), run_id="hist-
     C.raises("%s on a historical run" % name, "historical_readonly", fn)
 C.check("v1 schema carries the new trigger in place of a v2 step", (migrations.SCHEMA_VERSION, s.info()["schema_version"]), (1, 1))
 
-# ── a repeat of request_id is not deduplicated here (the idempotency task owns that) ──
-C.true("request ids are recorded on events, not yet looked up", count("requests") == 0)
+# ── request deduplication is the idempotency suite's (forgerun-idempotency.test.py) ──
+C.true("each successful mutation here left its request on file", count("requests") > 0)
 
 s.close()
 s2.close()

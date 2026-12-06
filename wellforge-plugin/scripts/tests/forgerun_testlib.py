@@ -10,6 +10,13 @@ variable. Commands:
                                        with no sleeping and no polling
   crash-open <point> <start_dir>       open the store, exiting 137 at the named crash point
   v2 ...                               prefix: install the synthetic v2 migration first
+  effect-caller <start_dir> <json>     the caller of an external effect: record_effect_intent,
+                                       print "intended", block on stdin (the effect "runs" while
+                                       the parent drives another process), then confirm_effect,
+                                       print "confirmed". The json holds task_id, holder, token,
+                                       effect_id, kind, intent, verification, evidence.
+  write-meanwhile <start_dir> <json>   a second process: open with the shortest busy timeout, record
+                                       one fact on run_id and print the result - or the error code
 
 Run the suites with a SQLite >= 3.51.3 Python, e.g.
   uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-db.test.py
@@ -149,9 +156,45 @@ def install_synthetic_v2():
     migrations.SCHEMA_VERSION = 2
 
 
+def _effect_caller(start, spec):
+    from forgerun import Store
+    s = Store.open(start)
+    common = dict(task_id=spec["task_id"], holder=spec["holder"], token=spec["token"],
+                  effect_id=spec["effect_id"])
+    s.record_effect_intent(request_id="ec-intent", kind=spec["kind"], intent=spec["intent"],
+                           verification=spec["verification"], **common)
+    # no transaction may be open here: the "effect" happens between the two calls
+    print(json.dumps({"stage": "intended", "in_transaction": s._conn.in_transaction}), flush=True)
+    sys.stdin.readline()
+    s.confirm_effect(request_id="ec-confirm", outcome="done", evidence=spec["evidence"], **common)
+    print(json.dumps({"stage": "confirmed"}), flush=True)
+    s.close()
+    return 0
+
+
+def _write_meanwhile(start, spec):
+    from forgerun import Store
+    from forgerun.errors import StoreError
+    s = Store.open(start, busy_timeout_ms=100)  # the shortest: a held write lock fails fast
+    try:
+        out = s.record_fact(request_id=spec["request_id"], run_id=spec["run_id"], kind="agent",
+                            data={"by": "second-process"})
+        print(json.dumps({"ok": True, "journal_id": out["journal_id"]}))
+        return 0
+    except StoreError as e:
+        print(json.dumps({"ok": False, "error": e.code}))
+        return 1
+    finally:
+        s.close()
+
+
 def _driver(argv):
     from forgerun import hooks, Store
     from forgerun.errors import StoreError
+    if argv and argv[0] == "effect-caller":
+        return _effect_caller(argv[1], json.loads(argv[2]))
+    if argv and argv[0] == "write-meanwhile":
+        return _write_meanwhile(argv[1], json.loads(argv[2]))
     if argv and argv[0] == "v2":
         install_synthetic_v2()
         argv = argv[1:]
