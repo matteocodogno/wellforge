@@ -559,13 +559,50 @@ try:
             "real.sqlite_version_info = (3, 46, 1)\n"
             "real.sqlite_version = '3.46.1'\n")
     fresh = T.make_repo(root, "fresh")
-    before = T.tree_listing(root)
+
+    # Python may cache the shim's own bytecode (CI does not set PYTHONDONTWRITEBYTECODE). Only that
+    # one directory and the .pyc files directly in it are ignored; anything else under root counts.
+    shim_cache = os.path.join("shim", "sqlite3", "__pycache__")
+
+    def listing_without_shim_bytecode(r):
+        return [p for p in T.tree_listing(r)
+                if not (p == shim_cache
+                        or (os.path.dirname(p) == shim_cache and p.endswith(".pyc")))]
+
+    before = listing_without_shim_bytecode(root)
     for argv in (["info"], ["run", "show", "x"], ["recover"], ["doctor"]):
         rc, out, err = cli(fresh, *argv, env={"PYTHONPATH": shim})
         C.check("unsupported SQLite (%s): exit 3" % argv[0], rc, 3)
         text = out + err
         C.true("unsupported SQLite (%s): says so" % argv[0], "sqlite_unsupported" in text)
-    C.check("unsupported SQLite: no file or directory created", T.tree_listing(root), before)
+    C.check("unsupported SQLite: no file or directory created", listing_without_shim_bytecode(root), before)
+
+    # self-check: the filter hides only the shim's own bytecode cache and still sees any other file
+    cache_dir = os.path.join(root, shim_cache)
+    os.makedirs(cache_dir, exist_ok=True)
+    planted = [os.path.join(cache_dir, "__init__.cpython-0.pyc"),      # expected artifact: ignored
+               os.path.join(cache_dir, "stray.txt"),                   # not bytecode: seen
+               os.path.join(root, "shim", "stray.txt"),                # next to the shim: seen
+               os.path.join(root, "shim", "sqlite3", "stray.txt"),     # beside the module: seen
+               os.path.join(root, "shim", "__pycache__", "x.pyc"),     # cache elsewhere in shim: seen
+               os.path.join(fresh, "__pycache__", "x.pyc"),            # cache inside the fake repo: seen
+               os.path.join(fresh, ".git", "wellforge", "runstate.db")]  # a store file: seen
+    for pth in planted:
+        os.makedirs(os.path.dirname(pth), exist_ok=True)
+        open(pth, "w").close()
+    seen = sorted(set(listing_without_shim_bytecode(root)) - set(before))
+    C.check("planted bytecode of the shim is ignored", os.path.relpath(planted[0], root) in seen, False)
+    for pth in planted[1:]:
+        C.true("planted file is still detected: " + os.path.relpath(pth, root),
+               os.path.relpath(pth, root) in seen)
+    C.true("planted __pycache__ elsewhere is still detected",
+           os.path.join("shim", "__pycache__") in seen and os.path.relpath(os.path.join(fresh, "__pycache__"), root) in seen)
+    for pth in planted:       # leave root as it was for the checks below
+        os.remove(pth)
+    for d in (os.path.join(root, "shim", "__pycache__"), os.path.join(fresh, "__pycache__"),
+              os.path.join(fresh, ".git", "wellforge")):
+        os.rmdir(d)
+    C.check("planted files removed again", listing_without_shim_bytecode(root), before)
     C.check("the shim really changes the version the CLI sees",
             subprocess.run([sys.executable, "-c", "import sqlite3;print(sqlite3.sqlite_version)"],
                            env=dict(os.environ, PYTHONPATH=shim), capture_output=True, text=True).stdout.strip(),
