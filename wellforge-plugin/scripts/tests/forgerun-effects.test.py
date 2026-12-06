@@ -327,6 +327,74 @@ for n in (1, 21, 25):
                     sorted(asked), sorted(w.ids))
         w.close()
 
+# resolve -> ready with the unresolved effect on an OLDER attempt and the latest attempt clean
+import json  # noqa: E402
+import subprocess  # noqa: E402
+
+CLI = os.path.join(T.SCRIPTS, "forge-run.py")
+
+
+def older_attempt_world(name, state, with_latest_effect):
+    """needs_human; attempt 1 holds 3 effects in `state` (intended|unknown); a (raw) attempt 2 is the
+    latest and has no effect, or one `unknown` effect that is decided on its own."""
+    w = W(name, 3)
+    w.raw("UPDATE effects SET state = ?", state)
+    w.raw("INSERT INTO attempts (attempt_id, task_id, seq, fence_token, state, created_at) "
+          "VALUES ('attempt-raw-2', ?, 2, 2, 'abandoned', ?)", w.tid, T0)
+    w.raw("UPDATE tasks SET fence_counter = 2 WHERE task_id = ?", w.tid)
+    w.latest = []
+    if with_latest_effect:
+        w.raw("INSERT INTO effects (effect_id, attempt_id, kind, intent, verification, fingerprint, "
+              "state, intended_at) VALUES ('ef-latest', 'attempt-raw-2', 'k', '{}', '{}', 'fp', "
+              "'unknown', ?)", T0)
+        w.latest = ["ef-latest"]
+    return w
+
+
+def cli_resolve(w, decided):
+    p = subprocess.run([sys.executable, CLI, "--start-dir", w.repo, "task", "resolve", w.tid,
+                        "--decision", "ready", "--resolved-by", "alice", "--effects",
+                        json.dumps({e: "not_done" for e in decided})], capture_output=True, text=True)
+    return p.returncode, p.stdout
+
+
+for state in ("intended", "unknown"):
+    for with_latest in (False, True):
+        for via in ("library", "cli"):
+            label = "older attempt %s effects, latest %s, via %s" % (
+                state, "has one" if with_latest else "has none", via)
+            w = older_attempt_world("older-" + via, state, with_latest)
+            before = w.snap()
+            if via == "library":
+                got = refused(lambda: w.resolve_ready(w.latest))
+                C.check("%s: deciding only the latest attempt's effects is refused" % label,
+                        (reason(got), (got[1].get("total") if got else None),
+                         sorted(e["effect_id"] for e in got[1].get("effects", [])) if got else None),
+                        (("invalid_transition", "effect_unresolved"), 3, sorted(w.ids)))
+            else:
+                rc, out = cli_resolve(w, w.latest)
+                C.check("%s: deciding only the latest attempt's effects is refused (exit 1, effect_unresolved, total 3)"
+                        % label, (rc, json.loads(out).get("error", {}).get("detail", {}).get("reason"), json.loads(out).get("error", {}).get("detail", {}).get("total")),
+                        (1, "effect_unresolved", 3))
+            C.check("%s: whole store unchanged, still needs_human, no new attempt" % label,
+                    (w.snap() == before, w.task(), w.attempts()),
+                    (True, ("needs_human", "effect_outcome_unknown"), 2))
+            if w.task()[0] != "needs_human":  # a wrong answer already made it ready: stop here
+                w.close()
+                continue
+            # deciding the older ones as well makes it ready; only then does a claim open attempt 3
+            if via == "library":
+                out = w.resolve_ready(w.latest + w.ids)
+                ok = out["to"] == "ready"
+            else:
+                rc, _ = cli_resolve(w, w.latest + w.ids)
+                ok = rc == 0
+            C.check("%s: deciding the older attempt's effects too makes it ready" % label,
+                    (ok, w.task(), w.unresolved()), (True, ("ready", None), 0))
+            C.check("%s: ...and a claim then creates the next attempt" % label,
+                    (w.attempt_claim()["seq"], w.attempts()), (3, 3))
+            w.close()
+
 # the last guard inside recover's own transaction: a wrong decision cannot make a task ready
 from forgerun import recovery  # noqa: E402
 
