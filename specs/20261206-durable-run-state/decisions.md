@@ -159,3 +159,13 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: a child with ~40 crash-looking env vars runs to exit 0; the package's only `os.environ` use is the git-subprocess filter — where: `forgerun-crash.test.py`
 - assumption: local runs on the repo `.venv` (uv not on PATH on this Mac); Docker used managed 3.13 (crash 306/0, concurrency 49/0) — where: verification
 - note: 20/20 consecutive runs of both suites pass; legacy driver commands moved from `forgerun_testlib.py` to `forgerun_driver.py` with identical argv; the FIFO barrier is POSIX-only (no Windows claim)
+
+## T10 · devops · 2026-12-06
+- default: package copy keeps only `*.py` (exec bit like scripts) and skips `__pycache__` — why: bytecode or stray files must never reach a committed generated tree — where: `adapters/deterministic.py`
+- default: the generated README shows the package as one row (`scripts/forgerun/`); the existing `wellforge/scripts/...` prefix quirk left as it was — where: `adapters/deterministic.py`
+- scope: generated README paragraph on the SQLite ≥ 3.51.3 prerequisite for `forge-run.py` — where: `adapters/deterministic.py`
+- assumption: the install test uses `generate.py --out` (per-project layout, where `.codex/wellforge/scripts/` exists); committed-package drift stays with `codex-plugin.test.py` — where: `scripts/tests/forgerun-install.test.py`
+- default: the install test refuses on an interpreter with SQLite < 3.51.3, like the other suites; the generator step falls back to `uv run --with pyyaml` — where: `forgerun-install.test.py`
+- default: `doctor` asserted after `run create` (on a fresh repo it reports `store_absent`, exit 1 by design) — where: `forgerun-install.test.py`
+- default: own runner in check-all (pyyaml + SQLite ≥ 3.51.3, uv-managed fallback); CI step `uv run --managed-python --python 3.13 --with pyyaml` — where: `scripts/check-all.sh`, `ci.yml`
+- note: copilot and opencode generators (uncommitted outputs) also ship `forge-run.py` + `forgerun/` now via `deterministic.ship`
