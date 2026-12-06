@@ -197,3 +197,9 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - scope: O1 (an `unknown` effect stays unresolved after `resolve --decision failed`) recorded as a known limit in the leases ADR; no behaviour change
 - default: the D4 `unknown`-effect test sets state by raw SQL (unreachable via the holder path) — where: `forgerun-idempotency.test.py`
 - note: host 16/16 suites green (cli 173, export 95, location 78, idempotency 257, install 20, …), container 16/16 green; crash+concurrency 20×; L1–L5 and D1–D3 red before the fix; NaN case a guard; D4 CLI exit codes not mutation-checked
+
+## Verification round 2 · 2026-12-06 — at bf867aa (code 1849f5f)
+- full `mise run check` alone: rc=0, 2 skipped (generated-gates, prompt evals).
+- QE PASS: 68/68 ACs (AC-9.5 now verified with `mise run groma -- view`); host 2,288 checks / 16 suites green; Linux container with ci.yml's exact flags (git 2.47.3, clean managed 3.13) 16/16 green; crash and concurrency 20/20; mutation: D4 CLI exit codes 13/13, new CLI input path 5/7 (2 low-risk survivors: unbounded stdin read is still capped right after; an equivalent wrapper).
+- security PASS WITH NOTES (recorded as PASS + notes): L1–L5 closed; 3 informational lows — fallback `prepare` TOCTOU window (needs same-user write access to the project = owning the store; accepted), JSONL exports carry native worktree paths and other host paths already in the events (allowed by AC-7.2; exports are not shareable without review), `export_provenance` of `/` gives an empty basename (harmless).
+- QE observation (not filed): `export` creates a missing parent directory with the process umask, while export files are 0600.

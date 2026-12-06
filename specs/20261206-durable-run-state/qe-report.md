@@ -127,3 +127,42 @@ None (the brief restricts writes to this file). Mutation scripts live in /tmp/qe
 ### Recommendations
 - owasp-reviewer pass recommended: the feature takes JSON/file/path inputs (trace import, export target paths, `--file`), writes files with permissions, shells out to git with a filtered environment, and is a trust-boundary story (store file permissions, no tamper-proofing). Run it before release.
 - Route: D1 -> devops (rigor-tiers: a CI break, no fix round needed for the product), D2 -> backend-dev (counts as a fix round), D3/D4 -> backend-dev (can ship with a recorded follow-up at the maintainer's call). AC-9.5: re-run QE for that single row after the Groma tool is available.
+
+---
+
+# Round 2 (2026-12-06) - re-verification after fix round 1
+
+## QE verdict: PASS        (measured at bf867aa; code revision 1849f5f, later commit is specs/ only, confirmed with `git diff --stat 1849f5f HEAD`)
+
+Full mode, production tier. Python 3.13.18 `.venv`, SQLite 3.54.1. The full `mise run check` ran alone at bf867aa (rc=0, 2 skipped, /tmp/wf007-check2.log) and was not repeated. Tree clean before and after (`git status --short` empty; this section is the only edit, uncommitted). Round 1 above is kept unchanged.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| forgerun suites + install + adr on host | all green | 16/16 rc=0: cli 173, concurrency 49, crash 306, db 93, export 95, idempotency 257, import 191, leases 217, lifecycle 96, location 78, migrations 34, recovery 343, replay 85, store 170, install 20, adr 81 (2,288 checks, 0 failed); codex-plugin 25/0 | PASS |
+| Same 16 in Linux container as ci.yml now says (git 2.47.3, clean uv-managed 3.13, `--with pyyaml` only on export and install, 64 MiB stack) | 16/16 | 16/16 green: db 92, location 76, migrations 34, lifecycle 96, store 170, leases 217, idempotency 257, recovery 343, replay 85, export 95, import 191, cli 171, crash 306, concurrency 49, install 20, adr 81 (was: export 1 failed, location 3 failed) | PASS |
+| AC-10.12 crash and concurrency repeats | 20 consecutive | crash 20/20, concurrency 20/20 | PASS |
+| AC-9.5 Groma via the tool | every forgerun path mapped | `mise run groma -- view --plain run-state-store` (groma.md 0.8.0) lists container run-state-store with 8 components over forge-run.py, export.py, hooks.py, recovery.py, replay.py, canonical.py, db.py, store.py; the component docs name all 14 package files and forge-run.py (location, migrations, importer, lifecycle, errors, clock, __init__ are covered by their component docs); the tool's scan left the tree clean. `groma lint` exits non-zero repo-wide on "possible duplicates" (advisory, includes unrelated files and two forgerun pairs flagged "not identical"); it is not a mapping check | PASS |
+| Mutation, CLI exit-code mapping (D4) | killed | 13 of 13 (was 9 of 13): replay/doctor failure exit 1, not-ok exit, close success exit 0 now killed | PASS |
+| Mutation, new CLI input path | killed | 5 of 7 killed (cap check, bounded file read, NaN guard, depth scan x2). Survivors: unbounded stdin read (cap is still enforced right after the read, only memory differs for an endless pipe: low test gap) and removal of the OSError/ValueError wrapper (equivalent, `main` catches ValueError as usage) | PASS |
+
+### Defect re-verification (own probes, scripts /tmp/qe2/p.sh)
+| Item | Probe | Result |
+|---|---|---|
+| D1 CI pyyaml | container run above with ci.yml's exact flags | fixed: export 95/0; the suite now exits 2 without pyyaml (per decisions) |
+| D2 broken gitfile on git 2.47 | `.git` = `gitdir: /nonexistent/elsewhere` in the container (location suite 76/0) and on host git 2.56 | fixed: `store_inaccessible`, nothing created (`ls -A` shows only `.git`) |
+| D3 doctor classification | our tables with `user_version 0`; unreadable store dir | `doctor` exit 3, `schema`: `store_corrupted`; `store`: `store_inaccessible` (same as the other verbs) |
+| D4 test gaps | mutation above | fixed (13/13); `unknown`-effect gap covered by a raw-SQL test (state unreachable via the holder path, as noted) |
+| L1 export mode | `umask 0`, export jsonl + trace | files 0600 |
+| L2 absolute import source | import `/tmp/qe2/x/ext/t.json`, export jsonl + trace | 0 occurrences of the path in either export; header has `source_outside_worktree: true`; the store keeps the full path by design |
+| L3 CLI input | 200,000-deep, 300 KB, NaN via `--data`, `event ingest --file`, `import`, stdin | no traceback in any case: oversize and depth -> `payload_too_large` / `trace_invalid(too_deep)` exit 1, NaN and malformed -> exit 2 |
+| L4 git env | `GIT_CEILING_DIRECTORIES` and `GIT_DISCOVERY_ACROSS_FILESYSTEM=0` inside a repo, also ceiling at the repo with start in a subdirectory | store created under `.git/wellforge`, no `.forge` fallback |
+| L5 fallback symlink escape | `ng/.forge -> outside`, and `ng/.forge/state -> outside` | `store_inaccessible` "resolves outside the project directory", outside directory stays empty |
+
+### AC table (68 ids)
+All 68 AC ids are PASS: the 67 from round 1 re-ran green on the new revision (counts above), and AC-9.5 moved from BLOCKED to PASS (Groma tool run). AC-2.6 / AC-10.9 (the D2 and L4 cases) and AC-7.3 (export suite on a clean Python) are now also proven on git 2.47 and in the clean container. AC-1.x 1.1-1.4, 2.1-2.12, 3.1-3.5, 4.1-4.6, 5.1-5.5, 6.1-6.6, 7.1-7.5, 8.1-8.6, 9.1-9.6, 10.1-10.13: PASS.
+
+### Observations (no defect)
+- `export` creates a missing parent directory with the process umask (777 under `umask 0`); only the exported files are forced to 0600. The caller chose the target directory; noted, not filed.
+- O1 (an `unknown` effect stays unresolved after a human `resolve ... failed`) is now documented as a known limit in the leases ADR.
+
+Defects: none open. Blocked: none. Environment faults: none. owasp-reviewer pass is still recommended before release (trace import, export paths, input parsing, symlink handling, git subprocess environment).
