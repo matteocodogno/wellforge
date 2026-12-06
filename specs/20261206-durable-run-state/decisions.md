@@ -357,3 +357,10 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - red/green with the variable UNSET (`sys.dont_write_bytecode` False): before 184/1, after 194/0; with `PYTHONDONTWRITEBYTECODE=1` also 194/0. Container (variable absent, confirmed by env): 17/17 suites green (cli 192).
 - audit: every `tree_listing` use in the forgerun suites reviewed (location ×2, db ×1, `find_dbs`); no other instance of this class.
 - default: the filter is local to the CLI suite, not added to the shared helper (other suites must hide nothing).
+
+## Verification round 7 · 2026-12-06 — candidate ac9cdca, PYTHONDONTWRITEBYTECODE UNSET throughout (CI parity)
+- full `mise run check` alone, variable unset (`dont_write_bytecode=False`, logged): rc=0, 2 skipped (generated-gates, prompt evals).
+- diff b7f5cb9..ac9cdca: only `forgerun-cli.test.py` (+41/−2), `decisions.md`, `eval-report-4-PASS-81.8.md` (preserved report); product code, Codex copies, ci.yml, check-all.sh unchanged since 9ef0cde.
+- QE PASS: 70/70; host 2,969 checks / 17 suites (cli 194); container 17/17 (variable absent); crash/concurrency 20/20; AC-6.4 probes 39/39; the filter hides only `.pyc` directly in the shim's own cache (residual: a stray `.pyc` exactly there is indistinguishable from the expected artifact).
+- security PASS (product unchanged since 45c8d3b; test writes only under its temp root; cannot mask a store file).
+- INCIDENT (QE agent): an early probe wrote three zero-byte files into the real Python stdlib directory `…/mise/installs/python/3.13.18/lib/python3.13/sqlite3/__pycache__` (outside the workspace — the shim's `__file__` resolved to the real module). The agent removed them before its final runs; the main loop verified the directory has no zero-byte or newer files. Recorded as an environment-touching operator error by an agent.

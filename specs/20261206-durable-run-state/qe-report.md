@@ -346,3 +346,37 @@ Scope check: `git diff 9ef0cde b1322a1 -- wellforge-plugin/scripts/forgerun well
 All 70 PASS on b1322a1, unchanged in substance from round 5 (the product code is byte-identical) and re-run green with the counts above: AC-1.1-1.4, 2.1-2.12 (2.5/2.7 per the amended text), 3.1-3.5, 4.1-4.6, 5.1-5.5, 6.1-6.8 (AC-6.3/6.4 now additionally pinned for the resolve path with an older attempt, T-gap-3), 7.1-7.5, 8.1-8.6, 9.1-9.6, 10.1-10.13.
 
 Defects: none open. Findings still open: none (T-gap-3 closed). Blocked: none. Environment faults: none. owasp-reviewer pass remains recommended before release.
+
+---
+
+# Round 7 (2026-12-06) - final candidate after remediation round 5 (test infrastructure only)
+
+## QE verdict: PASS        (measured at ac9cdca; product code unchanged since 9ef0cde)
+
+Full mode, production tier. `.venv` Python 3.13.18, SQLite 3.54.1. **Environment for this round: `PYTHONDONTWRITEBYTECODE` unset** - `env | grep PYTHONDONTWRITEBYTECODE` printed nothing and `sys.dont_write_bytecode` is `False` (rounds 1-6 ran with it set, which hid the bytecode defect eval 4 found; the host runs below therefore wrote real `__pycache__` files, as CI does). In the container `env` showed no such variable either (`env: []`). The full `mise run check` ran alone at ac9cdca with the variable unset (/tmp/wf007-check8.log: first line `PYTHONDONTWRITEBYTECODE=[unset] dont_write_bytecode=False`, last `rc=0 rev=ac9cdca`, 2 skipped); not repeated. Rounds 1-6 are kept above.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| Scope: `git diff --stat b7f5cb9 ac9cdca` | only forgerun-cli.test.py + specs/ | 3 files: `forgerun-cli.test.py` (+41/-2), `decisions.md`, `eval-report-4-PASS-81.8.md` | PASS |
+| Product code unchanged since 9ef0cde (`forgerun/`, `forge-run.py`, `wellforge-codex-plugin`, ci.yml, check-all.sh) | empty | 0 diff lines | PASS |
+| 17 forgerun suites (incl. install, adr) on host | all green | 17/17 rc=0, 2,969 checks, 0 failed: cli 194 (was 185), concurrency 51, crash 317, db 93, effects 407, export 95, idempotency 257, import 191, leases 217, lifecycle 109, location 150, migrations 34, recovery 487, replay 85, store 170, install 20, adr 92 | PASS |
+| Other suites on host | green | codex-plugin 25, run-report 69, forge-state 303, workflow 993, workflow-compat 164, workflow-prose 92, harness-conformance 57, -contract 51, -matrix 19, -runtime 90: 0 failed | PASS |
+| 17 suites in Linux container, ci.yml's step commands (`uv run --managed-python --python 3.13`, `--with pyyaml` on export and install only; git 2.47.3; variable absent) | 17/17 | 17/17: db 92, location 148, migrations 34, lifecycle 109, store 170, leases 217, idempotency 257, effects 407, recovery 487, replay 85, export 95, import 191, cli 192, crash 317, concurrency 51, install 20, adr 92 | PASS |
+| AC-10.12 repeats (host, variable unset) | 20 consecutive | crash 20/20, concurrency 20/20 | PASS |
+| AC-6.4 invariant probes /tmp/qe5/inv.py at this candidate | 39 expected | 39 PASS, 0 FAIL | PASS |
+| New bytecode filter in `forgerun-cli.test.py` | hides only the shim's own cache | see below | PASS |
+
+### Review of the new filter (forgerun-cli.test.py, "unsupported SQLite: no file or directory created")
+The filter drops from the tree listing only the directory `shim/sqlite3/__pycache__` itself and `.pyc` files directly inside it; everything else under the test root still counts. The suite also plants seven files and asserts that six are seen and the shim's own `.pyc` is not. My own check: I mutated the CLI (in a /tmp copy, restored) to write one stray artifact during an unsupported-SQLite run and re-ran the suite each time:
+- stray file in the start directory: DETECTED; `__pycache__/x.pyc` inside the start directory: DETECTED; a store directory `.git/wellforge`: DETECTED; a `runstate.sqlite3` in the start directory: DETECTED;
+- a non-`.pyc` file in the shim's own cache directory: DETECTED; a `.pyc` in a subdirectory of that cache directory: DETECTED; a `.pyc` in another cache directory of the shim tree: DETECTED;
+- the shim's own `.cpython-313.pyc` directly in its cache directory: hidden, as intended (the only thing hidden). The residual limitation is that a stray `.pyc` placed exactly there would be ignored; that is the expected artifact and cannot be told apart.
+(An earlier attempt of mine wrote probe files into the real stdlib `sqlite3/__pycache__` because the shim's `__file__` points at the real module; I removed those three zero-byte files, verified the stdlib directory is clean, and the suite results above were taken after that.)
+
+### AC table (70 ids)
+All 70 PASS on ac9cdca. The product code is byte-identical to the round-6 candidate; every AC re-ran green at the counts above, now with bytecode writing enabled: AC-1.1-1.4, 2.1-2.12 (2.5/2.7 per the amended text; the unsupported-SQLite "nothing created" check, AC-2.12/AC-10.13, now holds with and without the bytecode cache), 3.1-3.5, 4.1-4.6, 5.1-5.5, 6.1-6.8, 7.1-7.5, 8.1-8.6, 9.1-9.6, 10.1-10.13.
+
+### Worktree state
+After the runs I deleted the `__pycache__` directories they created (adapters, adapters/codex, wellforge_harness (3), gates/scripts, scripts, wellforge-plugin/scripts, forgerun, tests). `git status --short` shows only `qe-report.md` modified; the remaining ignored entries are `.venv/`, `groma/.groma-state/` and `.forge/runs/` (a trace file dated 14:03, not created by these runs).
+
+Defects: none open. Findings: none open. Blocked: none. Environment faults: none. owasp-reviewer pass remains recommended before release.
