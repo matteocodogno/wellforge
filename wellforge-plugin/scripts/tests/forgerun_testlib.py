@@ -313,6 +313,17 @@ def build_scenario(store, clock):
     store.resolve(request_id=rid(), run_id=run_c, decision="closed", result="escalated", resolved_by="carol")
     out.update(run_b=run_b, run_c=run_c)
 
+    # 7b an administrative close that abandons a never-started task and lists a ready one (AC-6.8)
+    run_e = store.create_run(request_id=rid(), feature="005-replay", command="implement",
+                             plan_bytes=plan_bytes)["run_id"]
+    lease(task_in(run_e), bind="exec-e1", dur=30)
+    task_in(run_e)  # never started: pending, no attempt
+    clock.advance(100)
+    store.recover(request_id=rid(), session_probe=answers({"exec-e1": ("ended", {})}))  # -> ready
+    store.recover(request_id=rid(), requested_plans={run_e: "0" * 64})
+    store.resolve(request_id=rid(), run_id=run_e, decision="closed", result="partial", resolved_by="carol")
+    out["run_e"] = run_e
+
     # 8 a run left in flight: every non-terminal state, leases held, renewed, kept for a human
     run_d = store.create_run(request_id=rid(), feature="004-replay", command="implement",
                              plan_bytes=plan_bytes)["run_id"]

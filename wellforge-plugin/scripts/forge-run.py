@@ -39,7 +39,9 @@ Scope and limits
   (failed|cancelled) or a run (closed): an administrative end that does not imply the worker
   stopped and leaves every attempt and unresolved effect as it was. A task becomes ready by
   `recover`, or from needs_human by a resolve that names every open attempt (--attempt lost)
-  and decides every unresolved effect (--effects).
+  and decides every unresolved effect (--effects), and only while its run is open. A waiting
+  run is closed (administratively, result escalated|partial, never completed) only over
+  terminal, never-started (abandoned) or ready tasks.
 
 Inputs: --request-id makes a mutation idempotent (repeat it to retry safely; without it a fresh
 id is generated, so a retried command is NOT deduplicated). JSON options take a JSON text,
@@ -205,7 +207,7 @@ def _resolve_args(sp, target=False):
     sp.add_argument("--attempt", choices=["lost"],
                     help="declare the task's open attempt lost on your word (needed to make a "
                          "needs_human task ready while an attempt is still open)")
-    sp.add_argument("--result", help="run result when closing")
+    sp.add_argument("--result", help="run result when closing (an administrative close: escalated|partial)")
 
 
 def _resolve(store, args, task_id=None, run_id=None):

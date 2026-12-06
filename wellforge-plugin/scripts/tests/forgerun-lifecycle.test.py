@@ -30,7 +30,7 @@ EXPECT_ALLOWED = {
     "run": {("open", "closed"), ("open", "recovery_required"),
             ("recovery_required", "needs_human"), ("recovery_required", "closed"),
             ("needs_human", "open"), ("needs_human", "closed")},
-    "task": {("pending", "claimed"), ("ready", "claimed"), ("claimed", "running"),
+    "task": {("pending", "claimed"), ("pending", "cancelled"), ("ready", "claimed"), ("claimed", "running"),
              ("running", "succeeded"), ("running", "failed"), ("running", "cancelled"),
              ("claimed", "recovery_required"), ("running", "recovery_required"),
              ("recovery_required", "ready"), ("recovery_required", "needs_human"),
@@ -56,6 +56,10 @@ NEEDS_HUMAN = {"effect_outcome_unknown", "execution_status_unknown", "plan_missi
                "plan_corrupted", "plan_unsupported", "plan_mismatch"}
 
 
+# a reason that belongs to ONE transition, not to every move into the target state (AC-6.8)
+EXPECT_TRANSITION_REASONS = {("task", "pending", "cancelled"): {"abandoned_unstarted"}}
+
+
 def refused(entity, frm, to, reason=None):
     try:
         lifecycle.check(entity, frm, to, reason)
@@ -64,8 +68,8 @@ def refused(entity, frm, to, reason=None):
     return None
 
 
-def a_reason(entity, to):
-    r = lifecycle.REASONS.get((entity, to))
+def a_reason(entity, to, frm=None):
+    r = EXPECT_TRANSITION_REASONS.get((entity, frm, to)) or lifecycle.REASONS.get((entity, to))
     return sorted(r)[0] if r else None
 
 
@@ -84,7 +88,7 @@ for ent in lifecycle.ENTITIES:
         want = (frm, to) in EXPECT_ALLOWED[ent]
         if lifecycle.allowed(ent, frm, to) != want:
             bad_allowed.append((frm, to))
-        got = refused(ent, frm, to, a_reason(ent, to))
+        got = refused(ent, frm, to, a_reason(ent, to, frm))
         if want and got is not None:
             bad_refused.append((frm, to, "legal pair refused: %s" % got))
         if not want and got != "invalid_transition":
@@ -141,6 +145,26 @@ for (ent, to), reasons in sorted(lifecycle.REASONS.items()):
 C.check("a reason on a target that takes none is refused",
         refused("task", "pending", "claimed", "lease_expired"), "invalid_transition")
 C.check("a run closes without a reason", refused("run", "open", "closed"), None)
+# AC-6.8: abandoning a never-started task is its own transition with its own closed reason
+C.check("per-transition reasons are data: exactly pending -> cancelled",
+        {k: set(v) for k, v in lifecycle.TRANSITION_REASONS.items()}, EXPECT_TRANSITION_REASONS)
+C.check("pending -> cancelled with abandoned_unstarted is legal",
+        refused("task", "pending", "cancelled", "abandoned_unstarted"), None)
+C.check("pending -> cancelled without its reason is refused",
+        refused("task", "pending", "cancelled"), "invalid_transition")
+C.check("pending -> cancelled with another reason is refused",
+        refused("task", "pending", "cancelled", "lease_expired"), "invalid_transition")
+C.check("the reason is not a free pass: running -> cancelled and recovery_required -> cancelled take none",
+        (refused("task", "running", "cancelled"), refused("task", "recovery_required", "cancelled"),
+         refused("task", "running", "cancelled", "abandoned_unstarted"),
+         refused("task", "recovery_required", "cancelled", "abandoned_unstarted")),
+        (None, None, "invalid_transition", "invalid_transition"))
+C.check("only a task that never started is abandoned: no other state reaches cancelled by abandonment",
+        sorted(f for (f, t), op in lifecycle.TRANSITIONS["task"].items()
+               if t == "cancelled" and op == "resolve" and (("task", f, t) in lifecycle.TRANSITION_REASONS)),
+        ["pending"])
+C.check("an administrative run close is escalated or partial, never completed",
+        list(lifecycle.ADMIN_CLOSE_RESULTS), ["escalated", "partial"])
 C.check("the exits of recovery_required and needs_human are transitions, not annotations",
         sorted(t for f, t in EXPECT_ALLOWED["task"] if f in ("recovery_required", "needs_human")),
         ["cancelled", "cancelled", "failed", "failed", "needs_human", "ready", "ready"])

@@ -52,6 +52,7 @@ TRANSITIONS = {
     },
     "task": {
         ("pending", "claimed"): "claim",
+        ("pending", "cancelled"): "resolve",  # administrative: a run close abandons a never-started task
         ("ready", "claimed"): "claim",
         ("claimed", "running"): "bind_execution",
         ("running", "succeeded"): "complete",
@@ -90,6 +91,9 @@ COMPLETE_OUTCOMES = ("succeeded", "failed", "cancelled")
 
 # What a run may be closed with: the v3 trace vocabulary.
 RUN_RESULTS = ("completed", "escalated", "partial")
+# An ADMINISTRATIVE close (a person ending a run waiting in recovery_required / needs_human) never
+# records `completed`: nothing was reconciled, so it cannot claim the work was done (AC-6.8).
+ADMIN_CLOSE_RESULTS = ("escalated", "partial")
 
 # Closed reason sets, per (entity, target state). A target absent from this table takes no reason.
 RECOVERY_REASONS = frozenset({
@@ -108,6 +112,13 @@ REASONS = {
     # reconciliation's findings about an attempt; recovery records the evidence beside them
     ("attempt", "abandoned"): frozenset({"session_ended_without_outcome"}),
     ("attempt", "lost"): frozenset({"session_not_found", "execution_unobservable"}),
+}
+
+# A reason that belongs to one transition rather than to every move into the target state: a
+# `pending` task abandoned by an administrative run close (AC-6.8). (entity, from, to) -> reasons.
+# Every other move into `cancelled` takes none.
+TRANSITION_REASONS = {
+    ("task", "pending", "cancelled"): frozenset({"abandoned_unstarted"}),
 }
 
 # Trace facts a run records (v3 export reads them back); closed so a typo is refused.
@@ -136,7 +147,9 @@ def check(entity, frm, to, reason=None, *, ref=None):
     if not allowed(entity, frm, to):
         raise StoreError("invalid_transition",
                          "%s cannot move from %s to %s" % (entity, frm, to), detail)
-    want = REASONS.get((entity, to))
+    want = TRANSITION_REASONS.get((entity, frm, to))
+    if want is None:
+        want = REASONS.get((entity, to))
     if want is None:
         if reason is not None:
             raise StoreError("invalid_transition",

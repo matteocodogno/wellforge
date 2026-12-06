@@ -1697,22 +1697,242 @@ for hidden in ("recovery_required", "needs_human", "claimed", "running", "pendin
             (("invalid_transition", None), before))
     st.close()
 
-# closing a run with tasks that were never started (pending / ready) is allowed from a waiting run,
-# and says so; they cannot be claimed in a closed run
+# ══ AC-6.8: administrative closure of a waiting run ═════════════════════════════════════════
+def ready_with_history(st, ck, run_, tag):
+    """A task that really ran: claimed, bound, its lease lapsed, recovery found the session
+    ended -> attempt abandoned, task ready. Returns (task_id, attempt_id)."""
+    t_ = st.add_task(request_id=tag + "-t", run_id=run_, ref=tag, ref_kind="task")["task_id"]
+    c_ = st.claim(request_id=tag + "-c", task_id=t_, holder="w", duration_s=30)
+    st.bind_execution(request_id=tag + "-b", task_id=t_, holder="w", token=c_["token"],
+                      execution_id="exec-" + tag, session_id="s")
+    ck.advance(100)
+    st.recover(request_id=tag + "-r", session_probe=Answers({"exec-" + tag: ("ended", {})}))
+    return t_, c_["attempt_id"]
+
+
+def attempt_history(st, tid):
+    return [{"attempt_id": r_[0], "seq": r_[1], "state": r_[2]} for r_ in st._conn.execute(
+        "SELECT attempt_id, seq, state FROM attempts WHERE task_id = ? ORDER BY seq", (tid,))]
+
+
+def waiting_run(st, run_, state="recovery_required", reason="plan_mismatch"):
+    st._conn.execute("UPDATE runs SET state = ?, state_reason = ? WHERE run_id = ?", (state, reason, run_))
+
+
+# a mixed run: terminal, never-started, and reconciled-but-not-reclaimed tasks
+for run_state in ("recovery_required", "needs_human"):
+    st, ck, run_ = fresh()
+    t_ok = st.add_task(request_id="m-1", run_id=run_, ref="ok", ref_kind="task")["task_id"]
+    c_ok = st.claim(request_id="m-2", task_id=t_ok, holder="w", duration_s=600)
+    st.bind_execution(request_id="m-3", task_id=t_ok, holder="w", token=c_ok["token"], execution_id="exec-ok",
+                      session_id="s")
+    st.complete(request_id="m-4", task_id=t_ok, holder="w", token=c_ok["token"], outcome="succeeded")
+    t_rd, a_rd = ready_with_history(st, ck, run_, "rd")
+    t_pe = st.add_task(request_id="m-5", run_id=run_, ref="pe", ref_kind="task")["task_id"]
+    t_pe2 = st.add_task(request_id="m-6", run_id=run_, ref="pe2", ref_kind="task")["task_id"]
+    waiting_run(st, run_, run_state, "plan_mismatch" if run_state == "recovery_required" else "plan_missing")
+    C.check("%s: precondition: terminal, ready (one attempt), two pending" % run_state,
+            ([st_row(st, "SELECT state FROM tasks WHERE task_id = ?", x)["state"] for x in (t_ok, t_rd, t_pe, t_pe2)],
+             attempt_history(st, t_rd)[0]["state"]), (["succeeded", "ready", "pending", "pending"], "abandoned"))
+    attempts_before = st._conn.execute("SELECT * FROM attempts ORDER BY rowid").fetchall()
+    effects_before = st._conn.execute("SELECT * FROM effects ORDER BY rowid").fetchall()
+    execs_before = st._conn.execute("SELECT * FROM executions ORDER BY rowid").fetchall()
+    ready_before = st_row(st, "SELECT * FROM tasks WHERE task_id = ?", t_rd)
+    C.check("%s: an administrative close never records completed; nothing is written" % run_state,
+            (refusal(lambda: st.resolve(request_id="m-7", run_id=run_, resolved_by="a", decision="closed",
+                                        result="completed")),), (("invalid_transition", "completed_not_administrative"),))
+    C.check("...and the run is still waiting, every task as it was",
+            ([st_row(st, "SELECT state FROM tasks WHERE task_id = ?", x)["state"] for x in (t_ok, t_rd, t_pe, t_pe2)],
+             st_row(st, "SELECT state FROM runs WHERE run_id = ?", run_)["state"]),
+            (["succeeded", "ready", "pending", "pending"], run_state))
+    out = st.resolve(request_id="m-8", run_id=run_, resolved_by="carol", decision="closed",
+                     result="partial", note="ending it")
+    C.check("%s: the never-started pending tasks are abandoned, listed by id" % run_state,
+            ([x["task_id"] for x in out["abandoned"]], out.get("unstarted")), ([t_pe, t_pe2], None))
+    C.check("...each pending task is cancelled for the closed reason abandoned_unstarted",
+            [(r_["state"], r_["state_reason"], r_["lease_holder"]) for r_ in
+             (st_row(st, "SELECT state, state_reason, lease_holder FROM tasks WHERE task_id = ?", x)
+              for x in (t_pe, t_pe2))], [("cancelled", "abandoned_unstarted", None)] * 2)
+    C.check("...the ready task is NOT changed (whole row) and is listed apart with its full history",
+            (st_row(st, "SELECT * FROM tasks WHERE task_id = ?", t_rd) == ready_before,
+             out["ready"], [x["task_id"] for x in out["abandoned"] if x["task_id"] == t_rd]),
+            (True, [{"task_id": t_rd, "ref": "rd", "attempts": [{"attempt_id": a_rd, "seq": 1,
+                                                                 "state": "abandoned"}]}], []))
+    C.check("...a terminal task is neither abandoned nor listed as ready",
+            (t_ok in [x["task_id"] for x in out["abandoned"]], t_ok in [x["task_id"] for x in out["ready"]],
+             st_row(st, "SELECT state FROM tasks WHERE task_id = ?", t_ok)["state"]),
+            (False, False, "succeeded"))
+    C.check("...no attempt erased or changed, no effect touched, no execution fabricated",
+            (st._conn.execute("SELECT * FROM attempts ORDER BY rowid").fetchall() == attempts_before,
+             st._conn.execute("SELECT * FROM effects ORDER BY rowid").fetchall() == effects_before,
+             st._conn.execute("SELECT * FROM executions ORDER BY rowid").fetchall() == execs_before),
+            (True, True, True))
+    C.check("...the run is closed with the given result, administratively",
+            (out["administrative"], st_row(st, "SELECT state, result FROM runs WHERE run_id = ?", run_)),
+            (True, {"state": "closed", "result": "partial"}))
+    ev_ = [json.loads(r_[0]) for r_ in st._conn.execute("SELECT data FROM journal WHERE type = 'run.resolved'")]
+    C.check("...the journal event carries the same abandoned and ready lists",
+            (ev_[0]["abandoned"], ev_[0]["ready"], "unstarted" in ev_[0]), (out["abandoned"], out["ready"], False))
+    tev = [json.loads(r_[0]) for r_ in st._conn.execute(
+        "SELECT data FROM journal WHERE type = 'task.resolved' AND task_id = ?", (t_pe,))]
+    C.check("...and each abandonment is its own task.resolved event (replayable), with its reason",
+            [(e_["from"], e_["to"], e_["reason"], e_["administrative"], e_["resolved_by"]) for e_ in tev],
+            [("pending", "cancelled", "abandoned_unstarted", True, "carol")])
+    for t_ in (t_pe, t_pe2, t_rd):
+        C.raises("%s: nothing is claimable afterwards (%s)" % (run_state, st_row(
+            st, "SELECT state FROM tasks WHERE task_id = ?", t_)["state"]), "invalid_transition",
+            lambda t_=t_: st.claim(request_id="m-c-" + t_, task_id=t_, holder="w"))
+    again = st.resolve(request_id="m-8", run_id=run_, resolved_by="carol", decision="closed",
+                       result="partial", note="ending it")
+    C.check("the same request again is the same answer and writes nothing", again, out)
+    st.close()
+
+# classification is by actual attempts: a pending task that has one is never "unstarted"
 st, ck, run_ = fresh()
-tp = st.add_task(request_id="u-1", run_id=run_, ref="p", ref_kind="task")["task_id"]
-tr = st.add_task(request_id="u-2", run_id=run_, ref="r", ref_kind="task")["task_id"]
-st._conn.execute("UPDATE tasks SET state = 'ready' WHERE task_id = ?", (tr,))
-st._conn.execute("UPDATE runs SET state = 'recovery_required', state_reason = 'plan_missing' WHERE run_id = ?",
-                 (run_,))
-out = st.resolve(request_id="u-3", run_id=run_, resolved_by="a", decision="closed", result="partial")
-C.check("a waiting run closes over tasks that never ran; they stay as they were",
-        ([st_row(st, "SELECT state FROM tasks WHERE task_id = ?", t_)["state"] for t_ in (tp, tr)],
-         out["unreconciled"]), (["pending", "ready"], {"attempts": [], "effects": []}))
-for t_ in (tp, tr):
-    C.raises("...and cannot be claimed", "invalid_transition",
-             lambda t_=t_: st.claim(request_id="u-c-" + t_, task_id=t_, holder="w"))
+t_pa = st.add_task(request_id="pa-1", run_id=run_, ref="pa", ref_kind="task")["task_id"]
+c_pa = st.claim(request_id="pa-2", task_id=t_pa, holder="w", duration_s=30)
+st._conn.execute("UPDATE tasks SET state = 'pending', lease_holder = NULL, lease_token = NULL, "
+                 "lease_expires_at = NULL WHERE task_id = ?", (t_pa,))
+st._conn.execute("UPDATE attempts SET state = 'failed', ended_at = ? WHERE attempt_id = ?", (ck.now(), c_pa["attempt_id"]))
+waiting_run(st, run_)
+before = snap_of(st)
+C.check("a pending task with an attempt in its history is not abandoned: the close is refused, nothing written",
+        (refusal(lambda: st.resolve(request_id="pa-3", run_id=run_, resolved_by="a", decision="closed",
+                                    result="partial")), snap_of(st)),
+        (("invalid_transition", "attempts_exist"), before))
 st.close()
+
+# a ready task that ran, whose run waits (eval 2's case) can no longer be created: see AC-6.7 below.
+# Ready tasks of a closed run with several attempts list every one of them in order
+st, ck, run_ = fresh()
+t_two, a1 = ready_with_history(st, ck, run_, "tw")
+cl2 = st.claim(request_id="tw-c2", task_id=t_two, holder="w2", duration_s=30)
+st.bind_execution(request_id="tw-b2", task_id=t_two, holder="w2", token=cl2["token"], execution_id="exec-tw2",
+                  session_id="s")
+ck.advance(100)
+st.recover(request_id="tw-r2", session_probe=Answers({"exec-tw2": ("ended", {})}))
+waiting_run(st, run_)
+out = st.resolve(request_id="tw-x", run_id=run_, resolved_by="a", decision="closed", result="escalated")
+C.check("a ready task with two attempts is listed with both, in order, ids and states",
+        out["ready"], [{"task_id": t_two, "ref": "tw", "attempts": [
+            {"attempt_id": a1, "seq": 1, "state": "abandoned"},
+            {"attempt_id": cl2["attempt_id"], "seq": 2, "state": "abandoned"}]}])
+C.check("...and nothing is abandoned", out["abandoned"], [])
+st.close()
+
+# unresolved effect intents stay recorded and are listed by the close
+st, ck, run_ = fresh()
+tcl = st.add_task(request_id="ue-1", run_id=run_, ref="ue", ref_kind="task")["task_id"]
+cl_ = st.claim(request_id="ue-2", task_id=tcl, holder="w", duration_s=30)
+st.bind_execution(request_id="ue-3", task_id=tcl, holder="w", token=cl_["token"], execution_id="exec-ue", session_id="s")
+st.record_effect_intent(request_id="ue-4", task_id=tcl, holder="w", token=cl_["token"], effect_id="ef-ue",
+                        kind="commit", intent={"m": 1}, verification={"id": "ef-ue"})
+ck.advance(100)
+st.recover(request_id="ue-5", session_probe=Answers({"exec-ue": ("active", {})}))
+st.resolve(request_id="ue-6", task_id=tcl, resolved_by="a", decision="failed")
+t_pend = st.add_task(request_id="ue-7", run_id=run_, ref="ue2", ref_kind="task")["task_id"]
+waiting_run(st, run_)
+eff_before = st._conn.execute("SELECT * FROM effects").fetchall()
+out = st.resolve(request_id="ue-8", run_id=run_, resolved_by="a", decision="closed", result="escalated")
+C.check("the unresolved effect intent and the unobserved attempt stay recorded and are listed",
+        ([(e_["effect_id"], e_["state"]) for e_ in out["unreconciled"]["effects"]],
+         [(a_["attempt_id"], a_["state"]) for a_ in out["unreconciled"]["attempts"]],
+         st._conn.execute("SELECT * FROM effects").fetchall() == eff_before,
+         [x["task_id"] for x in out["abandoned"]]),
+        ([("ef-ue", "unknown")], [(cl_["attempt_id"], "running")], True, [t_pend]))
+st.close()
+
+# ══ AC-6.7: resolving a task validates its run in the same transaction ═══════════════════════
+def task_world(run_state, task_state):
+    st, ck, run_ = fresh()
+    t_ = st.add_task(request_id="w-1", run_id=run_, ref="w", ref_kind="task")["task_id"]
+    c_ = st.claim(request_id="w-2", task_id=t_, holder="w", duration_s=30)
+    st.bind_execution(request_id="w-3", task_id=t_, holder="w", token=c_["token"], execution_id="exec-w",
+                      session_id="s")
+    ck.advance(100)
+    st._conn.execute("UPDATE tasks SET state = ?, state_reason = ?, lease_holder = NULL, lease_token = NULL, "
+                     "lease_expires_at = NULL WHERE task_id = ?",
+                     (task_state, "execution_status_unknown" if task_state == "needs_human" else "lease_expired", t_))
+    st._conn.execute("UPDATE runs SET state = ?, state_reason = ?, closed_at = ?, result = ? WHERE run_id = ?",
+                     (run_state, "plan_mismatch" if run_state not in ("open", "closed") else None,
+                      ck.now() if run_state == "closed" else None, "partial" if run_state == "closed" else None, run_))
+    return st, ck, run_, t_
+
+
+# eval 2's reproduced edge case: a task that ran, needs_human, its run waiting for plan_mismatch
+for run_state in ("recovery_required", "needs_human"):
+    st, ck, run_, t_ = task_world(run_state, "needs_human")
+    before = snap_of(st)
+    C.check("a task cannot be made ready while its run is %s (attempt addressed): refused, nothing written" % run_state,
+            (refusal(lambda: st.resolve(request_id="w-4", task_id=t_, resolved_by="a", decision="ready",
+                                        attempt="lost")), snap_of(st)),
+            (("invalid_transition", "run_not_open"), before))
+    for decision in ("failed", "cancelled"):
+        st2, ck2, run2, t2 = task_world(run_state, "needs_human")
+        out = st2.resolve(request_id="w-5", task_id=t2, resolved_by="a", decision=decision)
+        C.check("an administrative end (%s) is allowed in a %s run" % (decision, run_state),
+                (out["to"], out["administrative"], st_row(st2, "SELECT state FROM runs WHERE run_id = ?", run2)["state"]),
+                (decision, True, run_state))
+        st2.close()
+    st.close()
+st, ck, run_, t_ = task_world("open", "needs_human")
+out = st.resolve(request_id="w-6", task_id=t_, resolved_by="a", decision="ready", attempt="lost")
+C.check("in an OPEN run, needs_human -> ready (attempt addressed) still works", out["to"], "ready")
+st.close()
+for decision, kw in (("ready", {"attempt": "lost"}), ("failed", {}), ("cancelled", {})):
+    for tstate in ("needs_human", "recovery_required"):
+        st, ck, run_, t_ = task_world("closed", tstate)
+        before = snap_of(st)
+        C.check("a task of a CLOSED run is not resolved (%s -> %s): refused, nothing written" % (tstate, decision),
+                (refusal(lambda: st.resolve(request_id="w-7", task_id=t_, resolved_by="a", decision=decision,
+                                            **kw)), snap_of(st)),
+                (("invalid_transition", "run_closed"), before))
+        st.close()
+
+# ══ AC-6.7: recover on a run that is not open records the lapsed lease and nothing else ═════
+for run_state in ("recovery_required", "needs_human", "closed"):
+    for tstate in ("claimed", "running"):
+        st, ck, run_ = fresh()
+        t_ = st.add_task(request_id="n-1", run_id=run_, ref="n", ref_kind="task")["task_id"]
+        c_ = st.claim(request_id="n-2", task_id=t_, holder="w", duration_s=30)
+        if tstate == "running":
+            st.bind_execution(request_id="n-3", task_id=t_, holder="w", token=c_["token"],
+                              execution_id="exec-n", session_id="s")
+        st.record_effect_intent(request_id="n-4", task_id=t_, holder="w", token=c_["token"], effect_id="ef-n",
+                                kind="commit", intent={"m": 1}, verification={"id": "ef-n"})
+        waiting_run(st, run_, run_state, "plan_mismatch" if run_state != "closed" else None)
+        if run_state == "closed":
+            st._conn.execute("UPDATE runs SET closed_at = ?, result = 'partial' WHERE run_id = ?", (ck.now(), run_))
+        ck.advance(100)
+        n_attempts = st._conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
+        att_before = st._conn.execute("SELECT * FROM attempts").fetchall()
+        eff_before = st._conn.execute("SELECT * FROM effects").fetchall()
+        exec_before = st._conn.execute("SELECT * FROM executions").fetchall()
+        rep = st.recover(request_id="n-5", session_probe=never_probe,
+                         verifier=lambda *a_, **k_: (_ for _ in ()).throw(AssertionError("verifier asked")))
+        e = [x for x in rep["tasks"] if x["task_id"] == t_][0]
+        tag = "%s run, %s task" % (run_state, tstate)
+        C.check("%s: only the lapsed lease is recorded (recovery_required, lease_expired), no probe" % tag,
+                (e["outcome"], e["to"], e["reason"], e["attempt"], e["effects"]),
+                ("applied", "recovery_required", "lease_expired", None, []))
+        C.check("%s: the task row is recovery_required(lease_expired), lease released nowhere else" % tag,
+                st_row(st, "SELECT state, state_reason FROM tasks WHERE task_id = ?", t_),
+                {"state": "recovery_required", "state_reason": "lease_expired"})
+        C.check("%s: the run is never reopened or changed" % tag,
+                st_row(st, "SELECT state, state_reason FROM runs WHERE run_id = ?", run_)["state"], run_state)
+        C.check("%s: no attempt is created, none changed; effects and executions untouched" % tag,
+                (st._conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] == n_attempts,
+                 st._conn.execute("SELECT * FROM attempts").fetchall() == att_before,
+                 st._conn.execute("SELECT * FROM effects").fetchall() == eff_before,
+                 st._conn.execute("SELECT * FROM executions").fetchall() == exec_before), (True,) * 4)
+        C.raises("%s: the task is not claimable" % tag, "invalid_transition",
+                 lambda t_=t_: st.claim(request_id="n-6", task_id=t_, holder="w2"))
+        C.check("%s: the task is never ready" % tag,
+                st_row(st, "SELECT COUNT(*) AS n FROM tasks WHERE state = 'ready'")["n"], 0)
+        again = snap_of(st)
+        st.recover(request_id="n-7", session_probe=never_probe)
+        C.check("%s: a second pass writes nothing" % tag, snap_of(st), again)
+        st.close()
 
 # closing an open run over administratively ended tasks carries what they left behind
 st, ck, run_ = fresh()

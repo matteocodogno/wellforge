@@ -215,7 +215,7 @@ The closed set in `forgerun/errors.py`; callers branch on `code`.
 
 | Code | Meaning |
 |---|---|
-| `invalid_transition` | the move is not in the lifecycle table, or an unresolved effect, open task or wrong run state forbids it |
+| `invalid_transition` | the move is not in the lifecycle table, or an unresolved effect, open task or wrong run state forbids it; `detail.reason` names which where it matters (`run_not_open`, `run_closed`, `attempts_exist`, `completed_not_administrative`, `reconciliation_required`, `attempt_unresolved`, `effect_unresolved`, `lease_in_force`, `tasks_unreconciled`) |
 | `stale_lease` | holder or token is not the current one (superseded, released, or the task moved on) |
 | `lease_expired` | the lease has lapsed; the move to `recovery_required` is committed, the mutation is not applied |
 | `conflict` | an id reused with a different payload, a duplicate key, or a differing repeat |

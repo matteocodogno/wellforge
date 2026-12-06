@@ -381,8 +381,6 @@ try:
     gc = sqlite3.connect(dbg)
     gc.execute("UPDATE tasks SET state = 'recovery_required', state_reason = 'execution_unresolved' "
                "WHERE task_id = ?", (gtasks[1],))
-    gc.execute("UPDATE runs SET state = 'recovery_required', state_reason = 'plan_mismatch' WHERE run_id = ?",
-               (grun,))
     gc.commit()
     gc.close()
     rc, out, err = cli(rg, "task", "resolve", gtasks[1], "--decision", "ready", "--resolved-by", "alice",
@@ -390,6 +388,23 @@ try:
     C.check("recovery_required -> ready by a person: exit 1, reconciliation_required",
             (rc, json.loads(out)["error"]["code"], json.loads(out)["error"]["detail"]["reason"]),
             (1, "invalid_transition", "reconciliation_required"))
+    gc = sqlite3.connect(dbg)
+    gc.execute("UPDATE tasks SET state = 'needs_human', state_reason = 'execution_status_unknown' "
+               "WHERE task_id = ?", (gtasks[1],))
+    gc.execute("UPDATE runs SET state = 'recovery_required', state_reason = 'plan_mismatch' WHERE run_id = ?",
+               (grun,))
+    gc.commit()
+    gc.close()
+    rc, out, err = cli(rg, "task", "resolve", gtasks[1], "--decision", "ready", "--resolved-by", "alice",
+                       "--attempt", "lost")
+    C.check("needs_human -> ready while its run waits (recovery_required): exit 1, run_not_open (AC-6.7)",
+            (rc, json.loads(out)["error"]["code"], json.loads(out)["error"]["detail"]["reason"]),
+            (1, "invalid_transition", "run_not_open"))
+    rc, out, err = cli(rg, "resolve", "--run-id", grun, "--decision", "closed", "--resolved-by", "alice",
+                       "--result", "completed")
+    C.check("an administrative run close with result completed: exit 1, refused (AC-6.8)",
+            (rc, json.loads(out)["error"]["code"], json.loads(out)["error"]["detail"]["reason"]),
+            (1, "invalid_transition", "completed_not_administrative"))
     rc, out, err = cli(rg, "resolve", "--run-id", grun, "--decision", "open", "--resolved-by", "alice")
     C.check("recovery_required run -> open by a person: exit 1, reconciliation_required",
             (rc, json.loads(out)["error"]["code"], json.loads(out)["error"]["detail"]["reason"]),

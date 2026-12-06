@@ -431,7 +431,7 @@ checked together in the mutation's own transaction); runtime events are keyed by
 an `effect_id` with the intent recorded before the effect. After a crash or an expired lease,
 `recover` asks a caller-supplied session probe and effect verifier and resolves **only on an
 observation**: whatever cannot be verified goes to `needs_human`, and a person decides with
-`resolve` — making a task ready only from `needs_human`, naming the open attempt and every effect; from `recovery_required` only ending it, administratively, which leaves attempts and effects unresolved and recorded. Every table can be rebuilt from the append-only journal (`replay --verify`); JSONL and
+`resolve` — making a task ready only from `needs_human`, naming the open attempt and every effect; from `recovery_required` only ending it, administratively, which leaves attempts and effects unresolved and recorded; only while its run is open (a closed run resolves nothing). A waiting run is closed administratively only over terminal, never-started (abandoned as `abandoned_unstarted`) or ready tasks (listed with their attempt history, unchanged), and never as `completed`. Every table can be rebuilt from the append-only journal (`replay --verify`); JSONL and
 the `wellforge-run/v3` trace are deterministic **exports**, never read back as state; old v1-v3
 traces are imported read-only with their original bytes and nothing reconstructed. Crash and
 concurrency behaviour is tested with real process kills at named points and real concurrent

@@ -521,6 +521,7 @@ def reconcile(store, *, request_id, session_probe, verifier, apply, probe_timeou
 
 # ── resolve: the explicit human decision (AC-6.6) ────────────────────────────────────────────
 TASK_DECISIONS = ("ready", "failed", "cancelled")
+ABANDONED = "abandoned_unstarted"  # reason of a never-started task cancelled by a run's closure
 RUN_DECISIONS = ("open", "closed")
 WAITING = ("needs_human", "recovery_required")
 TERMINATING = ("failed", "cancelled")
@@ -609,6 +610,17 @@ def _refuse(task, decision, message, **detail):
 def _resolve_task(store, c, now, request_id, task_id, resolved_by, decision, note, effects,
                   attempt_decision):
     task = store._task_for_update(c, task_id, "resolve")
+    # the parent run is read in this same write transaction (AC-6.7): nothing is resolved in a
+    # closed run, and a person makes a task ready only while its run is open
+    run_state = _one(c, "SELECT state FROM runs WHERE run_id = ?", (task["run_id"],))["state"]
+    if run_state == "closed":
+        _refuse(task, decision, "run %r is closed; nothing in a closed run is resolved" % task["run_id"],
+                reason="run_closed", run_id=task["run_id"], run_state=run_state)
+    if decision == "ready" and run_state != "open":
+        _refuse(task, decision, "run %r is %s: a task is made ready only while its run is open; end "
+                "the task administratively (failed|cancelled) or reconcile the run first"
+                % (task["run_id"], run_state), reason="run_not_open", run_id=task["run_id"],
+                run_state=run_state)
     if task["state"] not in WAITING:
         _refuse(task, decision, "task %r is %s; only a task waiting for a human is resolved"
                 % (task_id, task["state"]))
@@ -720,6 +732,14 @@ def _resolve_run(store, c, now, request_id, run_id, resolved_by, decision, note,
                                                    "reason": status})
         c.execute("UPDATE runs SET state = 'open', state_reason = NULL WHERE run_id = ?", (run_id,))
     else:
+        if result not in lifecycle.ADMIN_CLOSE_RESULTS:
+            # a run is resolved only while it waits for a person, so this close is administrative:
+            # nothing was reconciled and it never claims the work completed (AC-6.8)
+            raise StoreError("invalid_transition",
+                             "an administrative close records %s, never %r: nothing was reconciled"
+                             % (" or ".join(lifecycle.ADMIN_CLOSE_RESULTS), result),
+                             {"entity": "run", "id": run_id, "from": run["state"], "to": "closed",
+                              "reason": "completed_not_administrative", "result": result})
         outstanding = _all(
             c, "SELECT task_id, ref, state FROM tasks WHERE run_id = ? AND state IN "
                "('claimed','running','recovery_required','needs_human') ORDER BY rowid LIMIT 20", (run_id,))
@@ -730,12 +750,41 @@ def _resolve_run(store, c, now, request_id, run_id, resolved_by, decision, note,
                              "a run is not closed over work it would hide" % run_id,
                              {"entity": "run", "id": run_id, "from": run["state"], "to": "closed",
                               "open_tasks": outstanding})
-        # tasks that never started (pending) or were reconciled and not re-claimed (ready) hide
-        # nothing; they stay as they are in a run that can no longer hand them out
+        # classification is by actual execution history, never by state alone (AC-6.8): a pending
+        # task with ANY attempt ever created is not "unstarted" and blocks the close
+        pending = _all(c, "SELECT task_id, ref FROM tasks WHERE run_id = ? AND state = 'pending' "
+                          "ORDER BY rowid", (run_id,))
+        with_history = [t for t in pending if _one(
+            c, "SELECT 1 AS n FROM attempts WHERE task_id = ? LIMIT 1", (t["task_id"],)) is not None]
+        if with_history:
+            raise StoreError("invalid_transition",
+                             "run %r has pending tasks that already have attempts; a task with "
+                             "execution history is never abandoned as unstarted" % run_id,
+                             {"entity": "run", "id": run_id, "from": run["state"], "to": "closed",
+                              "reason": "attempts_exist", "tasks": with_history[:20]})
+        abandoned = []
+        for t in pending:  # never executed: explicitly abandoned, one replayable event each
+            lifecycle.check("task", "pending", "cancelled", ABANDONED, ref=t["task_id"])
+            c.execute("UPDATE tasks SET state = 'cancelled', state_reason = ? WHERE task_id = ? "
+                      "AND state = 'pending'", (ABANDONED, t["task_id"]))
+            store._journal(c, now, "task.resolved",
+                           {"task_id": t["task_id"], "run_id": run_id, "from": "pending",
+                            "to": "cancelled", "reason": ABANDONED, "resolved_by": resolved_by,
+                            "decision": "cancelled", "note": note, "attempt": None, "effects": [],
+                            "administrative": True, "closed_with_run": True,
+                            "unreconciled": {"attempts": [], "effects": []}, "resolved_at": now},
+                           run_id=run_id, task_id=t["task_id"], request_id=request_id)
+            abandoned.append({"task_id": t["task_id"], "ref": t["ref"]})
+        # `ready` tasks were reconciled and not re-claimed: left exactly as they are, in a run that
+        # can no longer hand them out, with their whole attempt history set down beside the close
+        ready = []
+        for t in _all(c, "SELECT task_id, ref FROM tasks WHERE run_id = ? AND state = 'ready' "
+                         "ORDER BY rowid", (run_id,)):
+            ready.append(dict(t, attempts=[dict(a) for a in _all(
+                c, "SELECT attempt_id, seq, state FROM attempts WHERE task_id = ? ORDER BY seq",
+                (t["task_id"],))]))
         extra = {"administrative": True, "unreconciled": store_mod._unreconciled(c, run_id=run_id),
-                 "unstarted": [t["task_id"] for t in _all(
-                     c, "SELECT task_id FROM tasks WHERE run_id = ? AND state IN ('pending','ready') "
-                        "ORDER BY rowid", (run_id,))]}
+                 "abandoned": abandoned, "ready": ready}
         c.execute("UPDATE runs SET state = 'closed', state_reason = NULL, result = ?, closed_at = ? "
                   "WHERE run_id = ?", (result, now, run_id))
     hooks.point("mid_txn_after_state")

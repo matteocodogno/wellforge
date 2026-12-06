@@ -269,8 +269,10 @@ def _task_state(x, ev, d):
 
 
 def _task_resolved(x, ev, d):
-    x.change("UPDATE tasks SET state = ?, " + _RELEASE + " WHERE task_id = ? AND state = ?",
-             (d["to"], d["task_id"], d["from"]), "task " + d["task_id"])
+    # `reason` exists only on an abandonment by a run's administrative close (AC-6.8)
+    x.change("UPDATE tasks SET state = ?, " + _RELEASE.replace("state_reason = NULL", "state_reason = ?")
+             + " WHERE task_id = ? AND state = ?",
+             (d["to"], d.get("reason"), d["task_id"], d["from"]), "task " + d["task_id"])
 
 
 def _execution_event(x, ev, d):
