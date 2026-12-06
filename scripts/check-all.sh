@@ -244,7 +244,7 @@ forgerun_py() {
     return 127
   fi
 }
-for req in forgerun-db forgerun-location forgerun-migrations forgerun-lifecycle forgerun-store forgerun-leases forgerun-idempotency forgerun-recovery forgerun-replay forgerun-export forgerun-import forgerun-cli forgerun-crash forgerun-concurrency; do
+for req in forgerun-db forgerun-location forgerun-migrations forgerun-lifecycle forgerun-store forgerun-leases forgerun-idempotency forgerun-recovery forgerun-effects forgerun-replay forgerun-export forgerun-import forgerun-cli forgerun-crash forgerun-concurrency; do
   [ -f "wellforge-plugin/scripts/tests/$req.test.py" ] \
     || { skip "$req.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
 done

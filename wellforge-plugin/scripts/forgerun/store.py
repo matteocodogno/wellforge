@@ -192,23 +192,60 @@ def _all(conn, sql, args=()):
     return [dict(zip(names, r)) for r in cur.fetchall()]
 
 
+DETAIL_LIMIT = 20  # the bound of every DIAGNOSTIC list (error detail, closure record); never a decision
+
+
+def _bounded(conn, select, tail, args, order):
+    """A diagnostic list that says what it leaves out: `(rows, total, truncated)`. `total` is the
+    exact count of every row the query matches (counted in the caller's transaction), `rows` the
+    first DETAIL_LIMIT of them in `order`. A decision is made on `total` (or on an existence
+    query), never on `rows`: the bound is for people reading an answer, not for the store."""
+    total = conn.execute("SELECT COUNT(*) FROM " + tail, args).fetchone()[0]
+    rows = _all(conn, "SELECT %s FROM %s ORDER BY %s LIMIT %d" % (select, tail, order, DETAIL_LIMIT),
+                args)
+    return rows, total, total > DETAIL_LIMIT
+
+
+def _more(ids, total):
+    """The ids of a bounded list for a message: the shown ones, and how many are not."""
+    text = ", ".join(ids)
+    return text if total <= len(ids) else "%s and %d more" % (text, total - len(ids))
+
+
+def _unresolved_of_task(conn, task_id):
+    """Unresolved effects (`intended`/`unknown`) of EVERY attempt of the task, as
+    `(rows, total, truncated)`: the previous executions' uncertainty that keeps a task from
+    being handed out again."""
+    return _bounded(conn, "e.effect_id, e.attempt_id, e.kind, e.state",
+                    "effects e JOIN attempts a ON a.attempt_id = e.attempt_id WHERE a.task_id = ? "
+                    "AND e.state IN ('intended','unknown')", (task_id,), "e.intended_at, e.rowid")
+
+
 def _unreconciled(conn, *, run_id=None, task_id=None):
     """What an administrative end leaves unreconciled, read in the caller's transaction: attempts
     still `claimed`/`running` (nobody observed their worker stop) and effects still
     `intended`/`unknown` (nobody verified them), for one task or every task of a run. Closing
-    never resolves any of it; the closing event carries this list so the close cannot hide it."""
+    never resolves any of it; the closing event carries this record so the close cannot hide it.
+    Each list is bounded (DETAIL_LIMIT) but never silently: `<list>_total` is the exact count and
+    `<list>_truncated` says whether the list is cut. Every record stays in its table either way."""
     where, arg = ("t.task_id = ?", task_id) if task_id is not None else ("t.run_id = ?", run_id)
-    return {
-        "attempts": _all(
-            conn, "SELECT a.attempt_id, a.task_id, a.state FROM attempts a JOIN tasks t "
-                  "ON t.task_id = a.task_id WHERE %s AND a.state IN ('claimed','running') "
-                  "ORDER BY a.task_id, a.seq LIMIT 20" % where, (arg,)),
-        "effects": _all(
-            conn, "SELECT e.effect_id, a.task_id, e.attempt_id, e.state FROM effects e JOIN attempts a "
-                  "ON a.attempt_id = e.attempt_id JOIN tasks t ON t.task_id = a.task_id "
-                  "WHERE %s AND e.state IN ('intended','unknown') "
-                  "ORDER BY a.task_id, e.intended_at, e.rowid LIMIT 20" % where, (arg,)),
-    }
+    attempts, a_total, a_cut = _bounded(
+        conn, "a.attempt_id, a.task_id, a.state",
+        "attempts a JOIN tasks t ON t.task_id = a.task_id WHERE %s AND a.state IN "
+        "('claimed','running')" % where, (arg,), "a.task_id, a.seq")
+    effects, e_total, e_cut = _bounded(
+        conn, "e.effect_id, a.task_id, e.attempt_id, e.state",
+        "effects e JOIN attempts a ON a.attempt_id = e.attempt_id JOIN tasks t ON "
+        "t.task_id = a.task_id WHERE %s AND e.state IN ('intended','unknown')" % where, (arg,),
+        "a.task_id, e.intended_at, e.rowid")
+    return {"attempts": attempts, "attempts_total": a_total, "attempts_truncated": a_cut,
+            "effects": effects, "effects_total": e_total, "effects_truncated": e_cut}
+
+
+def _nothing_unreconciled():
+    """The `_unreconciled` record of a task that never ran."""
+    return {"attempts": [], "attempts_total": 0, "attempts_truncated": False,
+            "effects": [], "effects_total": 0, "effects_truncated": False}
 
 
 class _CommitThenRaise(Exception):
@@ -586,14 +623,16 @@ class Store:
                                  {"entity": "run", "id": run_id, "from": run["state"], "to": "closed"})
             lifecycle.check("run", "open", "closed", ref=run_id)
             terminal = sorted(lifecycle.TERMINAL["task"])
-            outstanding = _all(
-                c, "SELECT task_id, ref, state FROM tasks WHERE run_id = ? AND state NOT IN (%s) "
-                "ORDER BY rowid LIMIT 20" % ",".join("?" * len(terminal)), [run_id] + terminal)
-            if outstanding:
+            outstanding, total, truncated = _bounded(
+                c, "task_id, ref, state",
+                "tasks WHERE run_id = ? AND state NOT IN (%s)" % ",".join("?" * len(terminal)),
+                [run_id] + terminal, "rowid")
+            if total:
                 raise StoreError("invalid_transition",
                                  "run %r still has tasks that are not finished" % run_id,
                                  {"entity": "run", "id": run_id, "from": "open", "to": "closed",
-                                  "open_tasks": outstanding})
+                                  "open_tasks": outstanding, "total": total,
+                                  "truncated": truncated})
             now = self.clock.now()
             c.execute("UPDATE runs SET state = 'closed', result = ?, closed_at = ? "
                       "WHERE run_id = ? AND state = 'open'", (result, now, run_id))
@@ -601,7 +640,7 @@ class Store:
             payload = {"run_id": run_id, "from": "open", "to": "closed", "result": result,
                        "closed_at": now}
             left = _unreconciled(c, run_id=run_id)  # tasks ended administratively keep these
-            if left["attempts"] or left["effects"]:
+            if left["attempts_total"] or left["effects_total"]:
                 payload["unreconciled"] = left
             self._journal(c, now, "run.closed", payload, run_id=run_id, request_id=request_id)
             hooks.point("mid_txn_after_event")
@@ -691,7 +730,9 @@ class Store:
         The fencing token is the task's `fence_counter` + 1: strictly greater than every token
         ever issued for the task, never reused. A task that is still `claimed`/`running` is
         refused even when its lease has expired - that needs reconciliation, not a second
-        owner (AC-4.3) - and the refusal records nothing."""
+        owner (AC-4.3) - and the refusal records nothing. A task with an unresolved effect
+        (`intended`/`unknown`) on any earlier attempt is refused too (`effect_unresolved`),
+        whatever state it is in: the claim is the last gate before a second execution."""
         _text("request_id", request_id)
         _text("holder", holder)
         self._duration(duration_s)
@@ -720,6 +761,19 @@ class Store:
                     {"entity": "task", "id": task_id, "from": task["state"], "to": "claimed",
                      "lease_expired": expired})
             lifecycle.check("task", task["state"], "claimed", ref=task_id)
+            # the final dispatch boundary (AC-6.4): whatever made the task eligible, it is not
+            # handed out again while an effect of ANY earlier attempt of it is unresolved. A
+            # database query over the whole task in this transaction, never a list a caller built.
+            unresolved, total, truncated = _unresolved_of_task(c, task_id)
+            if total:
+                raise StoreError(
+                    "invalid_transition",
+                    "task %r has effects from a previous attempt whose outcome is not decided "
+                    "(%s); it is not claimed again until each is decided"
+                    % (task_id, _more([e["effect_id"] for e in unresolved], total)),
+                    {"entity": "task", "id": task_id, "from": task["state"], "to": "claimed",
+                     "reason": "effect_unresolved", "effects": unresolved, "total": total,
+                     "truncated": truncated})
             token = task["fence_counter"] + 1
             seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM attempts WHERE task_id = ?",
                             (task_id,)).fetchone()[0]
@@ -861,17 +915,19 @@ class Store:
             attempt = _one(c, "SELECT attempt_id, state FROM attempts WHERE task_id = ? "
                               "AND fence_token = ?", (task_id, token))
             lifecycle.check("attempt", attempt["state"], outcome, ref=attempt["attempt_id"])
-            unresolved = _all(c, "SELECT effect_id, kind, state FROM effects WHERE attempt_id = ? "
-                                 "AND state IN ('intended', 'unknown') ORDER BY intended_at, rowid "
-                                 "LIMIT 20", (attempt["attempt_id"],))
-            if unresolved:
+            unresolved, total, truncated = _bounded(
+                c, "effect_id, kind, state",
+                "effects WHERE attempt_id = ? AND state IN ('intended', 'unknown')",
+                (attempt["attempt_id"],), "intended_at, rowid")
+            if total:
                 raise StoreError("invalid_transition",
                                  "task %r has an effect whose outcome is not recorded (%s); "
                                  "confirm it, or let recovery verify it, before completing"
-                                 % (task_id, ", ".join(e["effect_id"] for e in unresolved)),
+                                 % (task_id, _more([e["effect_id"] for e in unresolved], total)),
                                  {"entity": "task", "id": task_id, "from": task["state"],
                                   "to": outcome, "reason": "effect_unresolved",
-                                  "attempt_id": attempt["attempt_id"], "effects": unresolved})
+                                  "attempt_id": attempt["attempt_id"], "effects": unresolved,
+                                  "total": total, "truncated": truncated})
             c.execute("UPDATE attempts SET state = ?, ended_at = ? WHERE attempt_id = ?",
                       (outcome, now, attempt["attempt_id"]))
             c.execute("UPDATE tasks SET state = ?, state_reason = NULL, lease_holder = NULL, "

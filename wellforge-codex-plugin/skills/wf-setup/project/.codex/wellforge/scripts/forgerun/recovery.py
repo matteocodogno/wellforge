@@ -167,8 +167,9 @@ def _scan(store, now, requested_plans):
             execution = None if attempt is None else _one(
                 c, "SELECT * FROM executions WHERE attempt_id = ?", (attempt["attempt_id"],))
             effects = [] if attempt is None else _all(
-                c, "SELECT * FROM effects WHERE attempt_id = ? AND state IN ('intended','unknown') "
-                   "ORDER BY intended_at, rowid", (attempt["attempt_id"],))
+                c, "SELECT * FROM effects WHERE attempt_id IN (SELECT attempt_id FROM attempts "
+                   "WHERE task_id = ?) AND state IN ('intended','unknown') "
+                   "ORDER BY intended_at, rowid", (t["task_id"],))  # every attempt's, not the latest's
             run_state = c.execute("SELECT state FROM runs WHERE run_id = ?", (t["run_id"],)).fetchone()[0]
             cands.append({"task": t, "attempt": attempt, "execution": execution, "effects": effects,
                           "run_state": run_state})
@@ -247,8 +248,9 @@ def _decide(cand, asked):
         to = outcome
         if outcome == "not_done" and not resolved:
             to = ef["state"]  # deferred
-        item = {"effect_id": ef["effect_id"], "from": ef["state"], "to": to, "answer": outcome,
-                "evidence": evidence, "deferred": to == ef["state"] and outcome == "not_done"}
+        item = {"effect_id": ef["effect_id"], "attempt_id": ef["attempt_id"], "from": ef["state"],
+                "to": to, "answer": outcome, "evidence": evidence,
+                "deferred": to == ef["state"] and outcome == "not_done"}
         effects.append(item)
         if to in ("intended", "unknown"):
             unresolved = True
@@ -299,8 +301,9 @@ def _view(c, task_id):
     ex = None if a is None else _one(c, "SELECT * FROM executions WHERE attempt_id = ?",
                                      (a["attempt_id"],))
     effects = [] if a is None else _all(
-        c, "SELECT effect_id, state FROM effects WHERE attempt_id = ? "
-           "AND state IN ('intended','unknown') ORDER BY intended_at, rowid", (a["attempt_id"],))
+        c, "SELECT effect_id, state FROM effects WHERE attempt_id IN (SELECT attempt_id FROM "
+           "attempts WHERE task_id = ?) AND state IN ('intended','unknown') "
+           "ORDER BY intended_at, rowid", (task_id,))
     run = _one(c, "SELECT state, state_reason FROM runs WHERE run_id = ?", (t["run_id"],))
     return _flatten(t, a, ex, effects, run)
 
@@ -344,9 +347,9 @@ def _record(store, cand, asked, decision, request_id):
                       (ef["to"], canonical.dumps(ef["evidence"]), now, ef["effect_id"], ef["from"]))
             store._journal(c, now, "recovery.effect_resolved",
                            {"effect_id": ef["effect_id"], "task_id": t["task_id"],
-                            "attempt_id": a["attempt_id"], "from": ef["from"], "to": ef["to"],
+                            "attempt_id": ef["attempt_id"], "from": ef["from"], "to": ef["to"],
                             "evidence": ef["evidence"], "resolved_at": now},
-                           attempt_id=a["attempt_id"], **ev)
+                           attempt_id=ef["attempt_id"], **ev)
         if decision["attempt"]:
             state_, reason = decision["attempt"]
             lifecycle.check("attempt", a["state"], state_, reason, ref=a["attempt_id"])
@@ -360,6 +363,16 @@ def _record(store, cand, asked, decision, request_id):
         for frm, to, reason in _path(t["state"], t["state_reason"], decision["target"]):
             lifecycle.check("task", frm, to, reason, ref=t["task_id"])
             if to == "ready":
+                # defense in depth, in this transaction after the effects above were written: a
+                # task never becomes ready with an unresolved effect of any attempt, however the
+                # decision was reached (AC-6.4)
+                _, total, _ = store_mod._unresolved_of_task(c, t["task_id"])
+                if total:
+                    raise StoreError("invalid_transition",
+                                     "task %r cannot become ready: %d effects are unresolved"
+                                     % (t["task_id"], total),
+                                     {"entity": "task", "id": t["task_id"], "from": frm,
+                                      "to": "ready", "reason": "effect_unresolved", "total": total})
                 c.execute("UPDATE tasks SET state = 'ready', state_reason = NULL, lease_holder = NULL, "
                           "lease_token = NULL, lease_worktree = NULL, lease_acquired_at = NULL, "
                           "lease_expires_at = NULL WHERE task_id = ?", (t["task_id"],))
@@ -529,9 +542,13 @@ MAX_NOTE = 4000
 
 
 def _unresolved_effects(c, task_id):
-    return _all(c, "SELECT effect_id, kind, state FROM effects WHERE state IN ('intended','unknown') "
-                   "AND attempt_id IN (SELECT attempt_id FROM attempts WHERE task_id = ?) "
-                   "ORDER BY intended_at, rowid LIMIT 20", (task_id,))
+    """EVERY unresolved effect (`intended`/`unknown`) of EVERY attempt of the task. Authoritative:
+    this is the set a person must decide before the task is `ready` (AC-6.4), so it has no limit.
+    Only what is SHOWN in a refusal is bounded (`store_mod.DETAIL_LIMIT`)."""
+    return _all(c, "SELECT e.effect_id, e.attempt_id, e.kind, e.state FROM effects e "
+                   "JOIN attempts a ON a.attempt_id = e.attempt_id WHERE a.task_id = ? "
+                   "AND e.state IN ('intended','unknown') ORDER BY e.intended_at, e.rowid",
+                (task_id,))
 
 
 def resolve(store, *, request_id, resolved_by, decision, note, task_id, run_id, effects, result,
@@ -648,13 +665,14 @@ def _resolve_task(store, c, now, request_id, task_id, resolved_by, decision, not
         if not open_attempt and attempt_decision is not None:
             _refuse(task, decision, "task %r has no open attempt to declare lost" % task_id,
                     reason="attempt_not_open")
-        outstanding = {e["effect_id"] for e in _unresolved_effects(c, task_id)}
-        left = sorted(outstanding - set(effects))
+        left = [e for e in _unresolved_effects(c, task_id) if e["effect_id"] not in effects]
         if left:
+            shown = left[:store_mod.DETAIL_LIMIT]
             _refuse(task, decision, "task %r has effects whose outcome is not decided (%s); decide "
-                    "each one (effects=) before making it ready" % (task_id, ", ".join(left)),
-                    reason="effect_unresolved",
-                    effects=[e for e in _unresolved_effects(c, task_id) if e["effect_id"] in left])
+                    "each one (effects=) before making it ready"
+                    % (task_id, store_mod._more([e["effect_id"] for e in shown], len(left))),
+                    reason="effect_unresolved", effects=shown, total=len(left),
+                    truncated=len(left) > store_mod.DETAIL_LIMIT)
         for effect_id, outcome in sorted(effects.items()):
             ef = _one(c, "SELECT * FROM effects WHERE effect_id = ? AND attempt_id IN "
                          "(SELECT attempt_id FROM attempts WHERE task_id = ?)", (effect_id, task_id))
@@ -716,14 +734,16 @@ def _resolve_run(store, c, now, request_id, run_id, resolved_by, decision, note,
     lifecycle.check("run", run["state"], decision, ref=run_id)
     extra = {}
     if decision == "open":
-        waiting = _all(c, "SELECT task_id, ref, state FROM tasks WHERE run_id = ? AND state IN "
-                          "('recovery_required','needs_human') ORDER BY rowid LIMIT 20", (run_id,))
-        if waiting:
+        waiting, total, truncated = store_mod._bounded(
+            c, "task_id, ref, state", "tasks WHERE run_id = ? AND state IN "
+            "('recovery_required','needs_human')", (run_id,), "rowid")
+        if total:
             raise StoreError("invalid_transition",
                              "run %r cannot be reopened while tasks of it still wait for "
                              "reconciliation or a person; reconcile or resolve them first" % run_id,
                              {"entity": "run", "id": run_id, "from": run["state"], "to": "open",
-                              "reason": "tasks_unreconciled", "tasks": waiting})
+                              "reason": "tasks_unreconciled", "tasks": waiting, "total": total,
+                              "truncated": truncated})
         status = _plan_status(c, run)
         if status != "ok":
             raise StoreError("plan_invalid",
@@ -740,16 +760,16 @@ def _resolve_run(store, c, now, request_id, run_id, resolved_by, decision, note,
                              % (" or ".join(lifecycle.ADMIN_CLOSE_RESULTS), result),
                              {"entity": "run", "id": run_id, "from": run["state"], "to": "closed",
                               "reason": "completed_not_administrative", "result": result})
-        outstanding = _all(
-            c, "SELECT task_id, ref, state FROM tasks WHERE run_id = ? AND state IN "
-               "('claimed','running','recovery_required','needs_human') ORDER BY rowid LIMIT 20", (run_id,))
-        if outstanding:
+        outstanding, total, truncated = store_mod._bounded(
+            c, "task_id, ref, state", "tasks WHERE run_id = ? AND state IN "
+            "('claimed','running','recovery_required','needs_human')", (run_id,), "rowid")
+        if total:
             raise StoreError("invalid_transition",
                              "run %r still has tasks in flight or waiting (claimed, running, "
                              "recovery_required, needs_human); end or reconcile each one first - "
                              "a run is not closed over work it would hide" % run_id,
                              {"entity": "run", "id": run_id, "from": run["state"], "to": "closed",
-                              "open_tasks": outstanding})
+                              "open_tasks": outstanding, "total": total, "truncated": truncated})
         # classification is by actual execution history, never by state alone (AC-6.8): a pending
         # task with ANY attempt ever created is not "unstarted" and blocks the close
         pending = _all(c, "SELECT task_id, ref FROM tasks WHERE run_id = ? AND state = 'pending' "
@@ -761,7 +781,10 @@ def _resolve_run(store, c, now, request_id, run_id, resolved_by, decision, note,
                              "run %r has pending tasks that already have attempts; a task with "
                              "execution history is never abandoned as unstarted" % run_id,
                              {"entity": "run", "id": run_id, "from": run["state"], "to": "closed",
-                              "reason": "attempts_exist", "tasks": with_history[:20]})
+                              "reason": "attempts_exist",
+                              "tasks": with_history[:store_mod.DETAIL_LIMIT],
+                              "total": len(with_history),
+                              "truncated": len(with_history) > store_mod.DETAIL_LIMIT})
         abandoned = []
         for t in pending:  # never executed: explicitly abandoned, one replayable event each
             lifecycle.check("task", "pending", "cancelled", ABANDONED, ref=t["task_id"])
@@ -772,7 +795,7 @@ def _resolve_run(store, c, now, request_id, run_id, resolved_by, decision, note,
                             "to": "cancelled", "reason": ABANDONED, "resolved_by": resolved_by,
                             "decision": "cancelled", "note": note, "attempt": None, "effects": [],
                             "administrative": True, "closed_with_run": True,
-                            "unreconciled": {"attempts": [], "effects": []}, "resolved_at": now},
+                            "unreconciled": store_mod._nothing_unreconciled(), "resolved_at": now},
                            run_id=run_id, task_id=t["task_id"], request_id=request_id)
             abandoned.append({"task_id": t["task_id"], "ref": t["ref"]})
         # `ready` tasks were reconciled and not re-claimed: left exactly as they are, in a run that

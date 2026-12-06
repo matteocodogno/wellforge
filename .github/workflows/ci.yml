@@ -1411,6 +1411,9 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-leases.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-idempotency.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-recovery.test.py
+      # WF-007 round 4: unresolved-effect completeness at every cardinality (0..1000), position and ordering, at
+      # resolve, recover and the claim boundary, with the administrative-closure record exact.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-effects.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-replay.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgerun-export.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-import.test.py
