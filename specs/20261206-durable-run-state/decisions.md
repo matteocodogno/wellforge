@@ -99,3 +99,21 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - assumption: journal events `recovery.task_state`, `recovery.attempt_resolved`, `recovery.effect_resolved`, `recovery.run_state`, `task.resolved`, `run.resolved` — where: `recovery.py`
 - default: `probe_timeout_s` in (0, 3600], `None` = 30 (recovery owns the default) — where: `reconcile`
 - note: crash hooks `recovery_before_record`, `recovery_in_record`, `recovery_after_task_step` added for T9 (only the first tested yet); ADR candidates (recovery resolves only on observations; `resolve` as the only exit) folded into T11's ADR updates
+
+## T6 · backend-dev · 2026-12-06
+- reinterpretation: `requests` is rebuilt from a new `request.recorded` journal event written by `_remember` (operation, fingerprint, result, main event's journal_id) — the producer was changed because fingerprint and result were not in the journal; journal volume roughly doubles for mutating calls; stores created by T1–T5 code on a developer machine will not verify as identical — why: AC-7.1 needs every materialized table replayable — where: `store.py` `_remember`, `replay._request_recorded`
+- scope: leases/store suite helpers edited to ignore `request.recorded` (helper-level only, no assertion weakened) — where: `forgerun-leases.test.py`, `forgerun-store.test.py`
+- default: replay never repairs the store; `rebuild` returns rows in memory, `Store.replay` is a verify report `{identical, differences, problems, events}` — where: `replay.py`
+- default: identical = no differences AND no problems; unknown event type, inapplicable event, unexplained/mismatched runtime event, missing/mismatched plan are problems — where: `replay.py`
+- default: per-run replay scope from the journal's `run_id`; stored side scoped by joins — where: `replay.py`
+- default: `replay.load`/`apply` take plain records, so a test can replay an export file without the store reading an export — where: `replay.py`
+- default: JSONL lines carry `record` (`journal`|`runtime_event`); header exactly `format`, `schema_version`, `run_id`, `plan_sha256`, `kind` — where: `export.py`
+- default: JSONL export works for any run; only the v3 trace refuses non-closed runs (`recovery_required`/`needs_human` count as not closed) — where: `export.py`
+- assumption: fact shapes for the v3 mapping — `verdict {gate, verdict}`, `revision {gate, sha}`, `fix_round {used, cap}`, `extension`, `eval_attempt`, `agent`, `drift_event`, `env_fault` kept whole, `lifecycle` limited to {plugin_version, rigor, rigor_recorded, terse, control_run_id, security, collision_events}; latest wins for verdict/revision/fix_round counts/lifecycle, lists keep order — why: nothing pinned them; WF-009 producers must follow — where: `export.py` docstring
+- default: absent stays absent (no `agents` without agent facts, no `fix_rounds` without counts or extensions; tokens, cost, plan_sha256, rigor never derived); unusable facts omitted from the trace, listed in `skipped`, kept in the JSONL — where: `export.trace_object`
+- default: `fix_rounds.extensions` is `[]` when counts exist and no extension does — where: `export.trace_object`
+- default: trace `started`/`finished` = `created_at`/`closed_at` floored to seconds (run-report parses `%Y-%m-%dT%H:%M:%SZ`); sorted keys, indent 2, trailing newline — where: `export.py`
+- scope: `export_trace` of a historical run raises `invalid_transition` until T7 — where: `export.refuse_open`
+- default: `publish` creates parent dirs, refuses to overwrite the store's db/-wal/-shm or a directory, returns the absolute path; directory fsync uses F_FULLFSYNC on macOS — where: `export.publish`
+- default: crash point `mid_export_before_rename` — where: `export.publish`
+- note: the concurrent-export test is timing-probabilistic (assertions hold either way); T9 adds kill variants
