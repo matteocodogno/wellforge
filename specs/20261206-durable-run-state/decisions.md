@@ -117,3 +117,20 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: `publish` creates parent dirs, refuses to overwrite the store's db/-wal/-shm or a directory, returns the absolute path; directory fsync uses F_FULLFSYNC on macOS — where: `export.publish`
 - default: crash point `mid_export_before_rename` — where: `export.publish`
 - note: the concurrent-export test is timing-probabilistic (assertions hold either way); T9 adds kill variants
+
+## T7 · backend-dev · 2026-12-06
+- scope: original trace bytes stored as text in the append-only `history.imported` journal event (no column, no v2 migration); traces must be strict UTF-8; the JSONL export of a historical run contains the whole original — where: `importer.py`, `replay._history_imported`
+- default: a trace without `run_id` (the repo's v3 fixtures have none) is named by its file stem, recorded as `provenance.run_id_from = "filename"` — why: `.forge/runs/<run_id>.json` rule; AC-8.5 needs those fixtures — where: `importer.run_id_of`
+- reinterpretation: a historical run's `created_at` is the import time and `closed_at` NULL; `feature`/`command` are `''` when absent; the trace's own `started`/`finished` stay in the original bytes — why: NOT NULL columns and nothing may be invented — where: `importer.import_trace`
+- default: a no-op repeat import writes nothing, not even a `requests` row; a reused `request_id` with other bytes after a no-op is therefore not detected as a request conflict (the run-id/bytes conflict still is) — where: `importer.py`
+- default: depth limit 64 levels by a bracket scan before parsing, RecursionError kept as backstop, both `trace_invalid(reason=too_deep)`; NaN/Infinity `not_json` — why: the C decoder's deep-input behaviour varies by build and stack — where: `importer._too_deep`, `parse`
+- default: shape validity = run-report's `load_runs` keeps the trace; parts it ignores are carried as `warnings`, original kept, no facts copied from them — where: `importer.check_shape`
+- default: only dict-shaped entries become facts; others (e.g. string `env_faults`) listed in `skipped`; fields with no fact kind (`gates`, `notes`, `post_close_corrections`, `eval`, `worktree`, `tokens`) live only in the original bytes — where: `importer.extract`
+- scope: `export.py` gained a `lifecycle` fact key `events` (list) mapped to the trace's `lifecycle` list in order — why: the T6 mapping could not carry WF-006's reopen-by-revert history — where: `export.trace_object`
+- default: a corrupted stored original is `store_corrupted`; hash checked against run provenance and the import event; nothing published — where: `importer.original`
+- default: source path stored repository-relative inside the work tree, else absolute; an export onto the source file is refused (`ValueError`) — where: `importer.source_path`
+- default: same bytes matched by sha256 across any historical run id; a clash with a native run id is `conflict` — where: `importer.import_trace`
+- scope: outside the touch list, minimally: `forgerun-replay.test.py` (producer scan includes `importer.py`; per-column corruption test picks a native row); `forgerun_testlib.build_scenario` imports a historical run — where: those files
+- assumption: the WF-006 fixture needed no scrubbing (no paths, emails or personal data found) — byte-identical copy — where: `fixtures/forgerun/wf006-trace.json`
+- note: run-report accepts the WF-006 trace as is; Docker run (64 MiB stack, managed 3.13) 184/0 before 7 depth-boundary checks were added (not re-run in Docker; that image still raised RecursionError at 100k); mutation script 14/15 → depth mutant killed after the boundary checks, script not re-run — QE to re-verify both
+- note (TDD): 8 behaviours test-first; 1 test-after (the `lifecycle.events` mapping), proven by a mutant
