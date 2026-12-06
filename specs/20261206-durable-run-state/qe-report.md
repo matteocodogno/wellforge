@@ -1,0 +1,129 @@
+## QE verdict: FAIL        (measured at b88ba9a; code revision fa71746, later commits are specs/ only, confirmed with git)
+
+Full mode, production tier. Python 3.13.18 from the repo `.venv`, SQLite 3.54.1 (`PATH=$PWD/.venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1`).
+The full `mise run check` was NOT re-run, as instructed (earlier run at this revision: rc=0, 2 skipped, /tmp/wf007-check.log).
+The tree was left as found: `git status --short --ignored` before and after shows only the pre-existing ignored `.venv`, `groma/.groma-state`, `__pycache__` dirs. No commit. This file is the only file written.
+
+### Blocked / not executed (first lines, as required)
+- AC-9.5 Groma "via the tool": the Groma artifacts exist (`groma/systems/wellforge/containers/run-state-store/`, 10 files, +181 lines), but `groma` is not on PATH, so I could not run the tool's validation or confirm they were produced by it. BLOCKED (artifact presence verified only).
+- Linux CI behaviour of the real GitHub runner: not executable here. I reproduced the CI commands in `ghcr.io/astral-sh/uv:debian` (git 2.47.3, aarch64, root) instead; see D1/D2.
+
+### Verdict table
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| forgerun suites on host (14 + install + adr) | all green | 16/16 rc=0: cli 151, concurrency 49, crash 306, db 93, export 84, idempotency 254, import 191, leases 217, lifecycle 96, location 65, migrations 34, recovery 343, replay 85, store 170, install 15, adr 81 (2,234 checks, 0 failed) | PASS |
+| AC-10.12 repeat runs | 20 consecutive | forgerun-crash 20/20, forgerun-concurrency 20/20 (306/0 and 49/0 each time) | PASS |
+| Existing behaviour (AC-8.1, AC-9.3) | unchanged | run-report 69/0, forge-state 303/0, workflow 993/0, workflow-compat 164/0, workflow-prose 92/0, harness-conformance 57/0, harness-contract 51/0, harness-matrix 19/0, harness-runtime 90/0, codex-plugin 25/0 | PASS |
+| `git diff --stat 7558323..b88ba9a` over wellforge-plugin/commands, hooks, agents | empty | empty | PASS |
+| WF-005 interface unchanged | no code diff | `adapters/runtime/**`, `wellforge_harness/contract.py`, `*.schema.json` untouched; only prose in `adapters/contract/CONTRACT.md` (+8/-4) and `adapters/runtime/README.md` (+6/-3) marking persistence/recovery as built | PASS |
+| Docker T7 depth boundary (decisions.md gap a) | forgerun-import green, 64 MiB stack | 191 passed, 0 failed, rc=0 | PASS |
+| All forgerun suites in Linux container (managed 3.13, aarch64, root) | green | cli 150, concurrency 49, crash 306, db 92, idempotency 254, import 191, leases 217, lifecycle 96, migrations 34, recovery 343, replay 85, store 170, install 15, adr 81 green; **export 83/1 failed, location 60/3 failed** | FAIL (D1, D2) |
+| Mutation: idempotency / effect gating / event terminal (gap b) | killed | 14 of 19 killed; 5 survivors analysed: 3 equivalent, 1 no-op mutant, 1 real test gap (T-gap-1) | PASS with note |
+| Mutation: CLI exit-code mapping (gap b) | killed | 9 of 13 killed; 4 survivors = test gaps (T-gap-2) | PASS with note |
+| Mutation: recovery race / probe failure / SQLite gate (gap c, AC-10.13) | killed | 28 of 28 killed | PASS |
+| Exploratory CLI run (linked worktree, store, perms, refusals) | per brief | all as specified except D3/D4 minor notes | PASS |
+| AC coverage | 68/68 | 67 executed PASS, 1 BLOCKED (AC-9.5 tool provenance); spec has 68 distinct AC ids (the brief says 73) | see table |
+| CI wiring of the new suites | green on a clean managed Python | forgerun-export fails without pyyaml (D1) | FAIL |
+
+### AC-by-AC (suite names are `forgerun-<x>.test.py` in wellforge-plugin/scripts/tests/ unless noted)
+| AC | Verdict | Evidence |
+|---|---|---|
+| 1.1 plan bound, bytes+hash stored, invalid refused | PASS | store suite; manual: `run create` returned plan_sha256 0d9e12da... = plan file hash |
+| 1.2 plan immutable, recovery uses stored plan, plan_* reasons | PASS | recovery + store suites; recover report `plans.<run>.source = stored, status ok` |
+| 1.3 unknown step refused | PASS | manual: `task add --ref nosuchstep --ref-kind step` -> not_found, exit 1 |
+| 1.4 run id shape + randomness, concurrent creation | PASS | concurrency, crash, store; id `2026-12-06T12-12-12Z-implement-20261206-x-49b61f61` |
+| 2.1 stdlib sqlite3, state+event in one transaction | PASS | crash (mid_txn_after_state / after_event), idempotency, leases, store |
+| 2.2 journal append-only (triggers) | PASS | db suite (UPDATE/DELETE attempts refused) |
+| 2.3 constraints as DB constraints | PASS | db, store |
+| 2.4 schema version, migration race, interrupted migration, newer refused no write | PASS | migrations suite; manual: user_version=99 -> schema_unsupported exit 3, file sha unchanged (cf6457cd94ac) |
+| 2.5 one store under git common dir, any worktree/subdir | PASS | location suite; manual: create from linked worktree, repeat from main repo returned same run; file at `repo/.git/wellforge/` |
+| 2.6 no silent fallback | PASS on host; FAIL in git 2.47 | host: garbage, foreign DB, newer schema, unreadable dir all exit 3 with no `.forge` and no second DB. **Broken `.git` pointer file falls back on git 2.47.3 (D2)** |
+| 2.7 0700/0600, looser reported not changed | PASS | manual: dir 700, db 600, -wal/-shm 600 (info `permissions.checked`); chmod 644 -> reported in `loose`, mode still 644 |
+| 2.8 never committed; fallback self-ignoring; store_tracked | PASS | manual: nothing under `repo`/`wt` work trees, git status clean; non-git fallback `.forge/state` 0700, db 0600, `.gitignore` = `*`; location suite for store_tracked |
+| 2.9 settings applied and read back | PASS | db suite; info shows wal, synchronous 2, fullfsync 1, foreign_keys 1, busy 5000 |
+| 2.10 no write txn across external work | PASS | idempotency (two-process test) |
+| 2.11 ADR content | PASS | forgerun-adr 81/0 |
+| 2.12 SQLite >= 3.51.3 | PASS | db suite; manual: shim 3.51.2 -> sqlite_unsupported exit 3 before any file (no `.git/wellforge`, no `.forge`); system python3 (3.51.0) refused exit 3; mutants on threshold (3.51.2, 3.51.4, disabled, allowlist) all killed |
+| 3.1 never touches specs/ | PASS | db suite (no writer under specs/); `grep` of package finds no spec path writes |
+| 3.2 closed state sets + transition table | PASS | lifecycle 96/0, store |
+| 3.3 reasons closed set, exits are transitions | PASS | lifecycle |
+| 3.4 terminal only from adapter session_ended; lost is reconciliation | PASS | lifecycle, recovery; manual second session_ended recorded as after_terminal evidence only |
+| 3.5 failed attempt never overwritten | PASS | lifecycle, store, migration triggers |
+| 4.1 lease fields, monotonic token, renewal keeps token | PASS | leases 217/0; manual claim token 1, 3 s expiry |
+| 4.2 holder/token/expiry checked in same txn; stale_lease, lease_expired | PASS | leases; manual: renew after expiry -> lease_expired exit 1 |
+| 4.3 expiry -> recovery_required, only recovery -> ready | PASS | leases, idempotency; manual task moved to recovery_required(lease_expired) |
+| 4.4 stale live worker refused (two processes) | PASS | concurrency, leases |
+| 4.5 injectable clock, no sleeps | PASS | db, leases (suite asserts no sleep) |
+| 4.6 ADR states fencing limits | PASS | forgerun-adr |
+| 5.1 runtime event dedupe/conflict/seq/terminal | PASS | idempotency; manual: dup -> recorded:false, other payload -> conflict exit 1, second session_ended not a terminal |
+| 5.2 request_id + fingerprint | PASS | idempotency; manual: same id+payload returns same run, other payload -> conflict |
+| 5.3 effect intent/confirm/conflict | PASS | idempotency; manual intent + completion refused while intended, allowed after confirm |
+| 5.4 no universal hash key | PASS | idempotency |
+| 5.5 no exactly-once claim | PASS | forgerun-adr |
+| 6.1 recovery finds expired, unfinished executions, unconfirmed intents | PASS | recovery; manual `scanned` listed the candidate, the unfinished execution and the intended effect |
+| 6.2 read-only probe, only observations resolve, exception/timeout inconclusive, race re-verified | PASS | recovery; 28/28 mutants killed |
+| 6.3 verifier outcomes, unknown -> needs_human | PASS | recovery; manual (no verifier): effect -> unknown, task -> needs_human(execution_status_unknown) |
+| 6.4 ready only with resolved attempt and no unresolved intent | PASS | recovery (mutants "unresolved -> ready" killed) |
+| 6.5 idempotent recovery | PASS | recovery; manual second pass `changed:false` |
+| 6.6 human resolution explicit, who + decision | PASS | recovery; manual `resolve --decision failed --resolved-by alice` recorded |
+| 7.1 replay reproduces state | PASS | replay 85/0; manual `replay --verify` identical (93 events); a corrupted row gives differences and exit 1 |
+| 7.2 deterministic JSONL, single snapshot | PASS | export 84/0; manual two exports `cmp` identical |
+| 7.3 v3 trace accepted by run-report / forge-state; open run refused | PASS | export suite (needs pyyaml, see D1); manual trace has no fabricated fields (verdicts, started, finished only) |
+| 7.4 exports derived, atomic publish | PASS | export, crash (kill before rename, stale temp swept) |
+| 7.5 WF-006 fixture, rounds/extensions preserved | PASS | import, export |
+| 8.1 old behaviour unchanged | PASS | run-report 69/0, forge-state 303/0 untouched |
+| 8.2 import provenance, nothing invented | PASS | import 191/0; manual import of wf006-trace.json: 55 facts, sha recorded |
+| 8.3 historical read-only, distinguishable | PASS | import |
+| 8.4 import twice no-op, conflict on different file | PASS | import; manual second import `imported:false` |
+| 8.5 v1/v2/v3, malformed, unknown schema | PASS | import (also 64 MiB stack in Docker) |
+| 8.6 historical export carries original hash | PASS | import, export |
+| 9.1 library first, CLI parity | PASS | cli 151/0 (every verb vs API) |
+| 9.2 stdlib only, SQLite prerequisite | PASS | cli; system python refused explicitly |
+| 9.3 no existing command/hook/agent changed | PASS | empty diff over commands, hooks, agents; observability SKILL.md +15 lines is a pointer only |
+| 9.4 Codex regenerated, install/drift pass | PASS | codex-plugin 25/0, forgerun-install 15/0 (host and container) |
+| 9.5 Groma covers new components | BLOCKED | artifacts present; Groma tool unavailable to verify provenance or validity |
+| 9.6 docs updated | PASS | grep hits in AGENTS.md, docs/FEATURES.md, README.md, docs/plans/PLAN.md, PLUGIN-MIGRATIONS.md, site/index.html (+1 sentence), observability SKILL.md |
+| 10.1 dispatch kill | PASS | crash 306/0 |
+| 10.2 completion kill | PASS | crash |
+| 10.3 handoff kill | PASS | crash |
+| 10.4 mid-txn kills | PASS | crash |
+| 10.5 N concurrent claimers, one lease | PASS | concurrency 49/0 |
+| 10.6 duplicate event, request conflict, stale holder, expiry with live worker | PASS | concurrency, idempotency, leases |
+| 10.7 plan identity during recovery | PASS | recovery |
+| 10.8 worktrees share, repos do not | PASS | location; manual |
+| 10.9 schema/storage failures | PASS on host | migrations, crash, location, concurrency (but see D2 on git 2.47) |
+| 10.10 export failures | PASS | crash, concurrency |
+| 10.11 expired renewal refused, stays recovery_required | PASS | leases; manual |
+| 10.12 20 consecutive runs | PASS | 20/20 for crash and concurrency |
+| 10.13 unsupported SQLite, probe failure paths, reconciliation race | PASS | db, recovery; independent mutation 28/28 (probe timeout/raise/invalid -> not_found/ended, no race check, each race field removed, threshold 3.51.2/3.51.4/off); manual shim |
+
+### Re-verification of decisions.md gaps
+(a) T7 Linux Docker depth boundary: forgerun-import 191/0 with `--ulimit stack=67108864`, rc=0. Closed. All other suites in the container: see D1/D2 (export, location) - everything else green.
+(b) T4 / T8 test-after, own mutants (scripts in /tmp/qe/mutate.py, run on a /tmp copy, never in the worktree):
+- Store idempotency set: 14 killed / 19 valid. Survivors: "other-operation not conflict" (equivalent: the fingerprint includes the operation name), "seq == last accepted" (equivalent: an equal seq is caught earlier by the existing-row check; last_seq starts at -1), "terminal overwrite allowed" (equivalent: the role is already computed, the SQL guard is defence in depth), "terminal-after-terminal" (my mutant was a no-op), and **"complete gate: `unknown` effect not blocking" (real gap T-gap-1)**: no test pins that an effect in state `unknown` blocks `complete`. Probably unreachable through the holder path (the lease is gone once an effect is `unknown`), so low.
+- CLI exit mapping: 9 killed / 13. All exit-class mutants (store error always 1 / always 3, usage 2 -> 1, unavailable 3 -> 1, doctor unavailable, dry-run applies, claim/renew duration dropped, error JSON shape) killed. **Survivors (T-gap-2)**: "not ok -> exit 0", "replay differences not failing", "doctor failure not failing", "run close success exit 1" - exit 1 for a failed `replay --verify`/`doctor` and exit 0 for a successful `run close` are not asserted by forgerun-cli (only the cli-vs-API result parity and a few exit codes are). I confirmed by hand that replay with differences exits 1 and prints the report, so behaviour is right today; the tests would not catch a regression.
+(c) T5: recovery race, probe-failure and SQLite-threshold paths 28/28 killed (list above); AC-10.13 closed.
+
+### Defects
+1. **D1 (FAIL, CI wiring) forgerun-export fails on a clean uv-managed Python.** `forgerun-export.test.py` feeds the export to `forge-state.py`, which needs pyyaml to read spec frontmatter (without it it warns "pyyaml unavailable" and treats the spec as production tier, so the done gate is False). `.github/workflows/ci.yml:1414` runs it as `uv run --managed-python --python 3.13 python ...` with the comment "Standard library only, no pyyaml", and `scripts/check-all.sh` `forgerun_py` has the same uv fallback without `--with pyyaml`. Repro: `docker run --rm -v "$PWD":/w:ro ... ghcr.io/astral-sh/uv:debian sh -c 'cp -r /w /tmp/w && cd /tmp/w && uv run -q --no-project --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-export.test.py'` -> `FAIL: ...the gate is decided by them (QE PASS, tasks done: it passes) want True got False`, 83 passed 1 failed; with `--with pyyaml` 84/0. The host run passes only because `.venv` has pyyaml. Root cause: the suite has an undeclared pyyaml dependency and the CI step and the check-all fallback do not provide it. Owner: devops (add `--with pyyaml` to the CI step and the `forgerun_py` uv branch, fix the comment), and backend-dev if the suite should refuse loudly without pyyaml. New since the fix? Missed earlier (never ran in a clean env).
+2. **D2 (FAIL, product, medium-low) a repository with a broken `.git` pointer falls back to `.forge/state` on git 2.47.3.** `location.py:68` treats any 128 + "not a git repository" stderr as "outside git". git 2.56 (host) says "gitfile does not point to a valid repository" for `.git` containing `gitdir: /nonexistent/elsewhere`, but git 2.47.3 says "fatal: not a git repository: /nonexistent/elsewhere", so a fallback store is created inside a (broken) repository, against AC-2.6 and the module's own docstring. forgerun-location in the container: 60 passed, 3 failed ("git failing for another reason is not 'outside git' -> store_inaccessible", "a broken repository got no fallback store", "...no .forge directory"). Root cause: classification by message text that differs across git versions. Fix direction (not applied): decide "outside git" from the absence of any `.git` entry up the tree (or the exact message form without a path), not from the substring. Owner: backend-dev. Also affects any CI runner whose git is 2.47-like; the same suite would be red there. Missed earlier (the host git is newer).
+3. **D3 (low, doctor diagnostics)** `doctor` reports `migration_pending` (exit 1) for a store file that every other verb refuses as `store_corrupted` (exit 3): a foreign DB with `user_version 0`, or our tables with `user_version 0`; and reports `store_absent` for an existing store directory that is unreadable (chmod 000), where `info` says `store_inaccessible` (exit 3). Misleading hint, not a safety issue. Owner: backend-dev.
+4. **D4 (test gaps, low)** T-gap-1 and T-gap-2 above (survivors of my mutants). Owner: backend-dev (tests only).
+5. **Observation O1 (not a defect, for the WF-009 author)**: `resolve --decision failed` on a task whose effect is `unknown` leaves that effect unresolved forever; later `recover` lists it under `scanned.intended_effects` with no candidate task. Visible, never silently hidden; AC-6.4 only constrains `ready`.
+
+### Environment faults
+None. The two container failures were checked: D1 reproduces from a clean env deliberately matching CI (root user was not the cause: `forgerun-db`/`cli`/`crash` pass as root), D2 reproduces with `git --version` 2.47.3 directly.
+
+### Tests added
+None (the brief restricts writes to this file). Mutation scripts live in /tmp/qe/ (outside the worktree).
+
+### Commands (reproduce)
+- Suites: `for t in wellforge-plugin/scripts/tests/forgerun-*.test.py scripts/tests/forgerun-install.test.py scripts/tests/forgerun-adr.test.py; do python $t; done`
+- 20x: `for i in $(seq 20); do python wellforge-plugin/scripts/tests/forgerun-crash.test.py; done` (same for concurrency)
+- Docker: the brief's command for forgerun-import; all suites via the same wrapper looping over `forgerun-*.test.py`.
+- Mutation: /tmp/qe/mutate.py (store|cli), /tmp/qe/mutate2.py, /tmp/qe/mutate3.py against a /tmp copy.
+- Exploratory: /tmp/qe/ex1..ex4.sh against /tmp/qe/ex.
+
+### Recommendations
+- owasp-reviewer pass recommended: the feature takes JSON/file/path inputs (trace import, export target paths, `--file`), writes files with permissions, shells out to git with a filtered environment, and is a trust-boundary story (store file permissions, no tamper-proofing). Run it before release.
+- Route: D1 -> devops (rigor-tiers: a CI break, no fix round needed for the product), D2 -> backend-dev (counts as a fix round), D3/D4 -> backend-dev (can ship with a recorded follow-up at the maintainer's call). AC-9.5: re-run QE for that single row after the Groma tool is available.

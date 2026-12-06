@@ -180,3 +180,20 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - scope: the site gets one sentence in an existing paragraph (WF-006 has no site section to mirror) — where: `site/index.html`
 - default: docs state nothing existing changes and no command writes to the store yet; PLUGIN-MIGRATIONS 2.80.0 entry written; plugin.json, marketplace and the AGENTS.md versions line untouched (bump only by an approved release) — where: `PLUGIN-MIGRATIONS.md`
 - note: idempotency ADR settles `needs_human` reason `effect_outcome_unknown` vs `recovery_required` reason `effect_unresolved`; the claim that Copilot/OpenCode layers ship forgerun rests on T10 (not re-run in T11)
+
+## Verification round 1 · 2026-12-06 — QE FAIL at b88ba9a (code fa71746); security PASS WITH NOTES (0 ≥ medium, 5 low)
+- QE: 2,234 checks green on the host; FAIL in the Linux container (git 2.47.3, clean managed Python): D1 `forgerun-export` needs pyyaml but CI ran it without; D2 a broken `.git` gitfile silently got a fallback store (git 2.47 words the error as "not a git repository") — violates AC-2.6; D3 `doctor` misclassified corrupted/unreadable stores; D4 test gaps; AC-9.5 BLOCKED (groma not on QE's PATH). Report kept as `qe-report.md` (round-1 section).
+- security notes (low): L1 exports 0644; L2 imported absolute source path in exports (host data); L3 CLI JSON input unbounded / RecursionError traceback; L4 `GIT_CEILING_DIRECTORIES`/`GIT_DISCOVERY_ACROSS_FILESYSTEM` not stripped → fallback inside a repo (AC-2.6); L5 fallback `.forge` symlink escape.
+- fix round 1 of 2 (per-feature cap 2, within policy, no extension) dispatched for D1–D4 and L1–L5 together.
+
+## Fix round 1 · backend-dev · 2026-12-06 (1849f5f)
+- scope: "outside git" = no `.git` entry (file, dir or broken) from start_dir up to `/`, environment ignored; git failing with such an entry present is `store_inaccessible` — where: `location.py` (`_git_entry_above`)
+- default: CLI input over the cap → `payload_too_large` (exit 1, library code); caps on raw bytes (256 KiB events, 64 KiB others) — stricter than the library for pretty-printed input — where: `forge-run.py` `_json_input`
+- default: one depth rule (64) for all untrusted JSON via shared `canonical.too_deep` / `canonical.loads_strict` (importer reuses it) — where: `canonical.py`
+- default: an imported absolute source path is exported as basename + `source_outside_worktree: true` (JSONL header, `history.imported`, `request.recorded` import result, `export_trace` provenance); the store keeps the full path; repo-relative unchanged — where: `export.py`, `store.py`; history + storage ADR amendment lines
+- scope: native runs' `worktree` paths are NOT scrubbed from exports — they are run facts already in the events (AC-7.2 "not already in the events")
+- default: `forgerun-export.test.py` exits 2 without pyyaml; CI adds `--with pyyaml` to the export step only; check-all's uv fallback adds it for all forgerun suites — where: suite, `ci.yml`, `check-all.sh`
+- scope: `migrations.refuse_foreign()` shared by open and `doctor` (one classification); `doctor` uses `os.stat` (unreadable dir → `store_inaccessible`) — where: `migrations.py`, `store.py`
+- scope: O1 (an `unknown` effect stays unresolved after `resolve --decision failed`) recorded as a known limit in the leases ADR; no behaviour change
+- default: the D4 `unknown`-effect test sets state by raw SQL (unreachable via the holder path) — where: `forgerun-idempotency.test.py`
+- note: host 16/16 suites green (cli 173, export 95, location 78, idempotency 257, install 20, …), container 16/16 green; crash+concurrency 20×; L1–L5 and D1–D3 red before the fix; NaN case a guard; D4 CLI exit codes not mutation-checked
