@@ -420,6 +420,31 @@ sink records Claude Code's own per-request cost, and `run-report.py` reports **m
 cost per run — main loop and cache included, subagents joined on `agent_id` — and budgets
 compare against it.
 
+**Durable run state (WF-007).** The run trace above is written once, at the end, from prose.
+`wellforge-plugin/scripts/forgerun/` (a standard-library Python package) and its thin CLI
+`forge-run.py` add the operational form: one local SQLite store per repository, at
+`<git-common-dir>/wellforge/runstate.sqlite3`, shared by every worktree and never committed (a
+repository with no git uses `.forge/state/`, which excludes itself). A run is opened on a compiled
+workflow plan; its tasks are claimed under **renewable, fenced leases** (holder, token, expiry
+checked together in the mutation's own transaction); runtime events are keyed by
+(`execution_id`, `seq`), state-changing calls by a caller-supplied `request_id`, external effects by
+an `effect_id` with the intent recorded before the effect. After a crash or an expired lease,
+`recover` asks a caller-supplied session probe and effect verifier and resolves **only on an
+observation**: whatever cannot be verified goes to `needs_human`, and a person decides with
+`resolve`. Every table can be rebuilt from the append-only journal (`replay --verify`); JSONL and
+the `wellforge-run/v3` trace are deterministic **exports**, never read back as state; old v1-v3
+traces are imported read-only with their original bytes and nothing reconstructed. Crash and
+concurrency behaviour is tested with real process kills at named points and real concurrent
+processes. Limits, stated plainly: fencing protects store operations, not files, branches or
+services (that is WF-008); effects are recorded at-most-once, never claimed exactly-once; the store
+is not tamper-proof audit storage (WF-010 owns authorization); no scheduling, dispatching or
+retrying happens (WF-009). **Nothing existing changes:** the commands, hooks and `.forge/runs/`
+traces behave as before and no command writes to the store yet. It needs a Python whose linked
+SQLite is **3.51.3 or later** (macOS system and distro Pythons are refused with
+`sqlite_unsupported`; managed Python 3.12-3.14 links 3.54.1), and local disk only. Decisions:
+`docs/adr/20261206-*.md` (four ADRs); phase record: `docs/plans/PLAN.md` Phase 55. It ships to the
+Codex, Copilot and OpenCode layers beside the other scripts.
+
 ## 6. Project lifecycle
 
 Generated projects are not snapshots — they follow the template:

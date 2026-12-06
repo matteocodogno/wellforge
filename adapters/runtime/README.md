@@ -97,13 +97,16 @@ appears neither in the matrix nor in any generated tree.
 ## Boundaries: named, not built
 
 WF-005 ships **none** of these components. This table only fixes where each attaches, so a future
-author does not have to guess. It repeats the table in `CONTRACT.md`, with the interface terms.
+author does not have to guess. **Update 2026-12-06:** persistence and recovery have since been built by
+WF-007 as the `forgerun` library (`wellforge-plugin/scripts/forgerun/`, `forge-run.py`); the scheduler and
+the policy engine are still not built. The rows below keep their original wording; the library
+consumes these interface terms and does not change them. It repeats the table in `CONTRACT.md`, with the interface terms.
 
 | Future component | Attaches to (consumes) | Owns (never the runtime's job) |
 |---|---|---|
 | **Scheduler / factory** | `StartRequest`, `RuntimeAdapter.start/resume/cancel`, `Execution.execution_id`, `CancelOutcome`, `ErrorInfo.retryable` | **task ids**, queues, concurrency limits, retry policy (when and whether to retry a retryable error), and **cancelling queued tasks before any harness session exists**. That is *task cancellation*, which never calls `cancel()`; the runtime's `cancel()` is *session cancellation*, on an execution that exists. The scheduler maps task id to execution id once `start()` returns |
-| **Persistence / event log** | `Event.to_json()` keyed by (`execution_id`, `seq`), `Result.to_json()`, `session_id` | durable, append-only storage and retention; it never rewrites `source` or a terminal |
-| **Control plane / recovery** | the persisted log: a `session_started` with no `session_ended` is unresolved; `session_id` for resume | detecting orphaned executions after an adapter crash and reconciling them (resume, or mark lost). This is not a runtime state, and the runtime never invents a terminal it did not observe |
+| **Persistence / event log** — *built by WF-007 in `forgerun`* | `Event.to_json()` keyed by (`execution_id`, `seq`), `Result.to_json()`, `session_id` | durable, append-only storage and retention; it never rewrites `source` or a terminal. Retention is still not built |
+| **Control plane / recovery** — *built by WF-007 in `forgerun`; no live session probe yet* | the persisted log: a `session_started` with no `session_ended` is unresolved; `session_id` for resume | detecting orphaned executions after an adapter crash and reconciling them (resume, or mark lost). This is not a runtime state, and the runtime never invents a terminal it did not observe |
 | **Policy engine** | the declaration (levels, `provided_by`), `PermissionProfile` (input), `permission_decision{enforced_by}` (output) | deciding profiles and approval modes; enforcing WellForge-side denies, reported as `enforced_by: wellforge` |
 | **Evaluation (QE, gates, eval)** | `Result.artifacts`, the event stream as evidence, `Result.state` as an execution fact | **task success**: a separate engineering evaluation outcome that is never written into `Result` |
 

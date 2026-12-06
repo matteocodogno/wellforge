@@ -945,6 +945,88 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 55 — WF-007: durable run state and recovery (added 2026-12-06)
+
+Spec `specs/20261206-durable-run-state/`. Run state gets a durable, crash-tolerant form: the
+`forgerun` package (`wellforge-plugin/scripts/forgerun/`, standard library only) and its thin CLI
+`forge-run.py`, over one local SQLite store at `<git-common-dir>/wellforge/runstate.sqlite3`. It is
+a library plus CLI and **additive**: no existing command, hook or `.forge/runs/` trace changes
+behaviour, and no command writes to the store yet.
+
+- ☑ **T1 — foundation.** Closed error codes, canonical JSON, injectable clock, named crash-point
+  registry, store location (git common directory, repository and worktree identity, self-excluding
+  fallback, `store_tracked`), the SQLite >= 3.51.3 runtime check, pragmas applied and read back
+  (WAL, `synchronous=FULL`, macOS `fullfsync`), `BEGIN IMMEDIATE` writes, schema v1 with append-only
+  and immutability triggers, `doctor`; the Linux durability row of the storage ADR.
+- ☑ **T2-T3 — lifecycle and leases.** Runs, tasks, attempts and plans with a transition table the
+  database also enforces; renewable leases, per-task fencing tokens, expiry as a recorded move to
+  `recovery_required`, never a reassignment.
+- ☑ **T4 — idempotency.** Three mechanisms kept apart: (`execution_id`, `seq`) for runtime events,
+  `request_id` plus a payload fingerprint for calls, `effect_id` with intent-before-effect for
+  external effects; no exactly-once claim.
+- ☑ **T5 — recovery.** `recover` resolves only on observations from a caller-supplied probe and
+  verifier; anything else goes to `needs_human`; `resolve` is the human exit; compare-and-set
+  writes (`raced`), idempotent by state.
+- ☑ **T6-T7 — replay, exports, import.** Every table rebuilt from the journal (`replay --verify`);
+  JSONL and v3-trace exports published atomically; v1-v3 traces imported read-only with original
+  bytes and provenance; the WF-006 trace is the regression fixture.
+- ☑ **T8-T9 — CLI and crash suites.** `forge-run.py` (exit 0/1/2/3); real process kills at named
+  points and real concurrent processes; no sleeping, time moves by a file clock.
+- ☑ **T10 — shipped.** The package and `forge-run.py` ship to the Codex, Copilot and OpenCode
+  layers; an install test runs the CLI from a generated layout.
+- ☑ **T11 — docs, pins, map.** The four ADRs amended with what was built and pinned by
+  `scripts/tests/forgerun-adr.test.py` (required topics, every error code documented, mutants must
+  fail); AGENTS.md, README, FEATURES, the site, PLUGIN-MIGRATIONS 2.80.0, the observability skill, the
+  adapter Boundaries tables; the Codex package regenerated; the Groma map extended through the tool.
+
+**Decisions** (each with its reasoning in `specs/20261206-durable-run-state/decisions.md` and the four
+ADRs `docs/adr/20261206-*.md`): SQLite in the git common directory over JSONL with locks; leases are
+fenced and expiry asks reconciliation; three idempotency keys, never one hash; history imported as
+recorded, never reconstructed; the linked SQLite must be >= 3.51.3 (WAL-reset fix), refused with
+`sqlite_unsupported` and never worked around; a failed call is not recorded and a repeat
+re-evaluates; `holder` is required on every holder mutation; `resolve` is the exit from both
+`needs_human` and `recovery_required`; plan switch requests are never honoured; `requests` is
+replayable through `request.recorded` events.
+
+**Deferred, by design:**
+- ☐ **WF-009: the scheduler.** It consumes the compiled plans and drives this library; WF-007
+  schedules, dispatches and retries nothing.
+- ☐ **Moving commands onto the store.** `implement`, `orchestrate`, `eval` and `spike` still write
+  traces from prose; the v3 export is the bridge. Each needs its own migration.
+- ☐ **WF-008: worker isolation.** Fencing protects store operations only; a stale worker can still
+  touch files, branches and services.
+- ☐ **WF-010: authorization and policy.** The store is not tamper-proof and authenticates nothing;
+  a recorded "human authorized" is a claim, not a verified approval.
+
+**Follow-ups, not yet filed:**
+- Linux durability was measured only in a Docker Desktop VM (indicative); a bare-metal
+  re-measurement.
+- A real session probe and effect verifiers (the CLI's `recover` has none, so it reports
+  unverifiable work and, applied, moves it to `needs_human`).
+- Journal retention (size is reported by `info`; nothing is trimmed), and a lint for exports that
+  carry a local worktree path before they are committed.
+- A reused `request_id` carrying other bytes after a no-op repeat import is not detected as a request
+  conflict (the run-id and bytes conflict is).
+
+### Groma — WF-007 outcome (pin 0.8.0, 2026-12-06)
+
+- **Scan.** `groma scan` created one container (`forge-run`) with 15 components for the package
+  modules and the CLI; the test suites are already excluded by `config.json` (`*.test.py`, `tests/`).
+- **Curated through the tool** (`edit --combine`, `edit --id`, `edit --title/--description/
+  --overview/--technology`, `add relation`): the container is `run-state-store` (Run-state store
+  (forgerun)) and the components combined by responsibility into eight: `store` (store API and
+  lifecycle table), `storage-engine` (location, db, migrations), `shared-primitives` (errors,
+  canonical JSON, clock), `recovery`, `replay`, `history-exports` (export, importer), `hooks`
+  (crash points) and `forge-run` (the CLI). Relations: the CLI to the store, the store to the storage
+  engine and canonical JSON, recovery to the store, replay to the lifecycle table, the exports and
+  importer to `run-report.py` (the v3 trace it accepts, the shape rules it decides), and
+  `adapters/deterministic.py` shipping the CLI and the package.
+- **Verified.** A second `groma scan` created nothing and changed no file; `groma view <file>` resolves
+  every `forgerun/*.py` and `forge-run.py` to an owner. No Groma-owned file was edited by hand.
+- **Not done.** No flow was written for WF-007 (the scenarios belong to the scheduler that will drive
+  the library), and the pre-existing uncurated containers (`wellforge-harness-contract`,
+  `wellforge-pilot-evidence`) were left as they were.
+
 ## Phase 54 — WF-006: workflow as code (added 2026-12-05)
 
 Spec `specs/20261205-workflow-as-code/`. The tier pipelines (stages, roles, human gates, check

@@ -26,7 +26,7 @@ We will use the standard-library `sqlite3` database as the sole canonical operat
 - Git 2.13 or newer is required for `--path-format`; an older git is `store_inaccessible` with the reason.
 - The per-worktree `--git-path` used by `stop-verify.sh` (`wellforge-plugin/hooks/scripts/stop-verify.sh:169`) is **not** used for the store, because it resolves per worktree. The store uses the common directory so that worktrees share it.
 - **Fallback:** `<project>/.forge/state/runstate.sqlite3` is used only when git itself answers "not a git repository". Git missing, a permission error, or any other failure is `store_inaccessible`, never a fallback, because the caller then cannot know it is outside a repository (AC-2.5, AC-2.6).
-- The fallback directory writes `.forge/state/.gitignore` containing `*` when it creates the directory, so it excludes itself. This is a **proposed** amendment to AC-2.8, which as approved says "excluded by `.gitignore` … in what the template ships" (`spec.md:111-113`; `plan.md:89-92`); it needs maintainer approval.
+- The fallback directory writes `.forge/state/.gitignore` containing `*` when it creates the directory, so it excludes itself (spec amendment 1 to AC-2.8, approved 2026-12-06; `plan.md:89-92`).
 
 ### Isolation between repositories
 
@@ -190,10 +190,60 @@ Test any proposal against this shape by asking: when the intended store is unrea
 **Risks:**
 - **Linux durability is measured only in a VM.** The Linux numbers above come from a Docker Desktop VM, not bare metal. Mitigation: they are labelled indicative; the choice (WAL + FULL) does not depend on them, and a bare-metal re-measurement is a documented follow-up, not a prerequisite.
 - **Concurrent plugin versions across worktrees.** An older plugin meets a newer schema. Mitigation: `schema_unsupported` with no write and no downgrade; migrations forward-only and transactional (AC-2.4, AC-10.9).
-- **Fallback exclusion is an unapproved amendment to AC-2.8.** Mitigation: the `.gitignore` written into the fallback directory is tested; the spec amendment needs maintainer approval.
+- **Fallback exclusion** is the approved AC-2.8 wording (see the amendment); the `.gitignore` written into the fallback directory is tested.
 - **Clock steps change lease expiry** on the single host (AC-4.5). Leases and fencing are decided in a separate ADR.
 - **Journal growth with no retention.** Mitigation: size reported by `info`; retention is follow-up work.
 - **Fencing protects store operations only.** A stale worker can still write files or commits; that is WF-008 (AC-4.6). Recorded in the leases ADR.
+
+## Amended 2026-12-06 (implementation)
+
+What the built store (`forgerun/location.py`, `db.py`, `export.py`, `hooks.py`; tests `forgerun-crash.test.py`, `forgerun-concurrency.test.py`) does where the plan was silent or narrower.
+
+### Crash-point design
+
+Crashes are tested by killing real processes at **named points**, never by sleeping or by an environment variable. `hooks.point("<name>")` is a no-op registry call placed where a crash matters in the package; it does something only when a test driver process has called `hooks.install(name, action)` in its own process. Nothing outside the process (no variable, file or argument) is consulted, so no deployment can be made to crash by configuration. Package points: `mid_migration`, `fallback_before_database`, `mid_txn_after_state`, `mid_txn_after_event` (inside every mutating transaction, between the state write and the event write), `after_claim_commit`, `after_complete_commit` (after the commit, before the caller proceeds), `mid_export_before_rename`, and the recovery points `recovery_before_record`, `recovery_in_record` and `recovery_after_task_step`. A crash that happens in the *caller* between two store calls, `after_intent_before_effect` and `after_effect_before_confirm`, cannot be seen by the store, so those points live in the test driver (`scripts/tests/forgerun_driver.py`), not in the package.
+
+### Export temp files
+
+`export.publish` writes `<target>.tmp-<pid>-<hex>`, fsyncs, renames over the target and fsyncs the directory. A publisher killed between the write and the rename left the temp file behind, which the "no partial file" criterion (AC-10.10) forbids. Publishing now first sweeps temp files of the *same target* whose pid no longer exists (POSIX only; never a live pid, its own, or another target's). A pid that is alive, including a reused one, keeps its file, and the sweep never deletes a final export.
+
+### Error codes
+
+The closed set in `forgerun/errors.py`; callers branch on `code`.
+
+| Code | Meaning |
+|---|---|
+| `invalid_transition` | the move is not in the lifecycle table, or an unresolved effect, open task or wrong run state forbids it |
+| `stale_lease` | holder or token is not the current one (superseded, released, or the task moved on) |
+| `lease_expired` | the lease has lapsed; the move to `recovery_required` is committed, the mutation is not applied |
+| `conflict` | an id reused with a different payload, a duplicate key, or a differing repeat |
+| `not_found` | a run, task, attempt, execution, effect or plan step does not exist |
+| `historical_readonly` | a write to an imported historical run |
+| `run_open` | a v3 export of a run that is not closed |
+| `plan_invalid` | the compiled plan is unusable or fails validation |
+| `schema_unsupported` | the store's `user_version` is newer than the client's (no write) |
+| `store_inaccessible` | the location cannot be resolved, created or opened, including git missing or too old |
+| `store_corrupted` | not a database, `quick_check` failed, or stored bytes disagree with their hash |
+| `settings_unverified` | a required pragma (WAL, `synchronous=FULL`, `foreign_keys`, macOS `fullfsync`) did not read back |
+| `busy` | the busy timeout elapsed; retryable |
+| `payload_too_large` | an event, detail or fact exceeds its size cap |
+| `sqlite_unsupported` | the linked SQLite is older than 3.51.3; refused before any file is created |
+| `store_tracked` | the store file is tracked by git (the fallback directory is not self-excluding) |
+| `trace_invalid` | an imported trace is not a readable v1-v3 trace (`detail.reason` names why, e.g. `too_deep`, `not_json`) |
+
+`forge-run.py` exits 3 for the codes that mean the store itself is unavailable (`store_inaccessible`, `store_corrupted`, `schema_unsupported`, `settings_unverified`, `sqlite_unsupported`, `store_tracked`), 1 for any other refusal, 2 for a usage error.
+
+### Fallback exclusion is approved
+
+The `.gitignore` containing `*` written into the fallback directory is the approved wording of AC-2.8 (spec amendment 1, approved by the maintainer 2026-12-06, applied to `spec.md`): generated projects are git repositories and never reach the fallback. It is tested, and `store_tracked` refuses a store file git tracks. A pre-existing fallback `.gitignore` is never overwritten; git decides whether it excludes the store, and a non-excluding one is `store_inaccessible`.
+
+### Replayable requests
+
+`requests` is rebuilt from a `request.recorded` journal event written by every recorded request, so every materialized table can be replayed from the journal (AC-7.1). A store created before this event existed does not verify as identical to its replay; nothing was released with that shape.
+
+### Tested configurations
+
+The suites run on the repository's `.venv` (SQLite 3.54.1) and, in CI, on a uv-managed Python 3.13. Concurrency uses a FIFO barrier, so those tests are POSIX-only; no Windows claim is made.
 
 ---
 

@@ -106,6 +106,18 @@ Historical traces are stored with their original bytes, sha256, schema, source p
 - Data residency: not applicable to the store, which is local. Exports that are committed need review as above.
 - Audit trail: required. Historical runs keep the original bytes and sha256 so the source can be checked; recorded authorizations are kept as claims, not as verified approvals.
 
+## Amended 2026-12-06 (implementation)
+
+What the built importer (`importer.py`, `export.py`; tests `forgerun-import.test.py`, `forgerun-export.test.py`) does where the plan was silent. The decision (import as recorded, never reconstruct) is unchanged.
+
+- **Identity.** A trace with no `run_id` (the repository's own v3 fixtures have none) is named by its file stem, following the `.forge/runs/<run_id>.json` rule, and the provenance records `run_id_from = "filename"`. The same bytes are recognised by sha256 across any historical run id; a clash with a native run id is `conflict`; the same run id with other bytes is `conflict`.
+- **Time and absent fields.** A historical run's `created_at` is the import time and `closed_at` is empty: nothing may be invented, and the trace's own `started` and `finished` stay in the original bytes. `feature` and `command` are `''` when the trace has none.
+- **Original bytes are journal-stored.** The original text (strict UTF-8) is kept in the append-only `history.imported` journal event, with its sha256, schema, source path (repository-relative inside the work tree, otherwise absolute) and import time. No column and no schema step were added. A historical export writes those bytes back after checking them against the stored hash; a mismatch is `store_corrupted` and nothing is published. An export onto the source file itself is refused.
+- **A repeat import is a no-op.** The same bytes under the same run id write nothing at all, not even a `requests` row. The consequence, stated rather than hidden: a reused `request_id` carrying other bytes after such a no-op is not detected as a request conflict; the run-id and bytes conflict still is.
+- **Input limits.** Nesting deeper than 64 levels is `trace_invalid(reason=too_deep)`, decided by a bracket scan before parsing, with the interpreter's `RecursionError` kept as a backstop (the C decoder's behaviour on deep input varies by build and stack). `NaN` and `Infinity` are `not_json`. A trace is valid when `run-report.py`'s `load_runs` would keep it; parts that reader ignores are carried as warnings, with the original kept.
+- **Facts are copied only when dict-shaped.** Other entries (a string in `env_faults`, say) are listed as skipped, and fields with no fact kind (`gates`, `notes`, `post_close_corrections`, `eval`, `worktree`, `tokens`) live only in the original bytes. Nothing is derived: no `agents` without agent facts, no tokens, cost, `plan_sha256` or rigor.
+- **No fabrication in exports either.** The v3 export refuses a run that is not `closed` (`run_open`; `recovery_required` and `needs_human` runs count as not closed), and an absent fact stays absent in the trace. Unusable facts are omitted from the trace, listed as `skipped`, and kept in the JSONL.
+
 ---
 
 *This ADR was generated during a WellForge spec-driven session. Review and amend before committing.*

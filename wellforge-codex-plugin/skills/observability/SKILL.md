@@ -213,6 +213,21 @@ from their own resolved terse boolean (Step 0 in each command) when they write t
 `control_run_id` stays `null` at write time (pairing is `run-report.py`'s job, not the
 producer's).
 
+## Durable form: the run-state store (WF-007)
+
+The trace file above is written once, by the command, from prose. The operational, crash-tolerant
+form of the same facts is the **run-state store**: a local SQLite database at
+`<git-common-dir>/wellforge/runstate.sqlite3`, kept by the `forgerun` package and its CLI
+`scripts/forge-run.py` (leases, runtime events, effects, recovery, an append-only journal).
+`forge-run.py export trace` renders a *closed* native run as a `wellforge-run/v3` trace, a derived
+export that `run-report.py` accepts; `export jsonl` gives the journal. Exports are never read back as
+state, an open run is never exported as finished, and `import` brings an old v1-v3 trace in
+read-only without reconstructing what it never recorded.
+
+**Commands still write traces as today.** `implement`, `orchestrate`, `eval` and `spike` do not
+read or write the store; nothing in this skill's producer rules changed. The store has one
+prerequisite the traces do not: a Python whose linked SQLite is 3.51.3 or later.
+
 ## Consumers
 
 - **`--json` envelope**: `{"runs": [...], "unattributed_events": N, "cost_estimated": bool,

@@ -23,7 +23,9 @@ prose. This contract defines:
 - the wire shapes (events, errors, usage, result) and the lifecycle of a **runtime adapter**.
 
 It does not define a scheduler, persistence, a recovery mechanism or a policy engine. Those are
-future components that attach to this contract (see Boundaries below).
+components that attach to this contract (see Boundaries below); persistence and recovery have been
+built by WF-007 as the `forgerun` library, outside this contract, and the scheduler and the policy
+engine have not.
 
 ## Files
 
@@ -544,13 +546,15 @@ declaration, not an enforcement policy.
 
 ## Boundaries
 
-This contract ships none of the following. It only fixes where they attach to it:
+This contract ships none of the following. It only fixes where they attach to it. Persistence and
+recovery have since been built outside it by WF-007 (`wellforge-plugin/scripts/forgerun/`); the
+scheduler and the policy engine are not built:
 
 | Future component | Consumes | Owns |
 |---|---|---|
 | Scheduler or factory | the start request, `start`, `resume`, `cancel`, the execution id, the cancel outcome, `retryable` | task ids, queues, concurrency limits, retry policy, and cancelling queued tasks before any session exists |
-| Persistence or event log | events keyed by (execution id, `seq`), results, the session id | durable append-only storage and retention; it never rewrites `source` or a terminal |
-| Control plane or recovery | the persisted log: a `session_started` with no `session_ended` is unresolved | detecting orphaned executions after an adapter crash and reconciling them |
+| Persistence or event log (built by WF-007) | events keyed by (execution id, `seq`), results, the session id | durable append-only storage and retention; it never rewrites `source` or a terminal |
+| Control plane or recovery (built by WF-007) | the persisted log: a `session_started` with no `session_ended` is unresolved | detecting orphaned executions after an adapter crash and reconciling them |
 | Policy engine | the declaration, the permission profile, `permission_decision` | deciding profiles and approval modes, and enforcing WellForge-side denials |
 | Evaluation (QE, gates, eval) | the artifacts, the event stream as evidence, the state as an execution fact | task success, which is never written into a result |
 

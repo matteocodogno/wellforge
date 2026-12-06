@@ -173,6 +173,17 @@ tier table is generated from the definitions (`python3 scripts/workflow-sync.py 
 (`config/workflows/compiled/<tier>.plan.json`, `workflow-plan/0.1`). The commands still run from
 their prose: nothing reads a definition or a plan at run time yet.
 
+**Durable run state (WF-007).** `forgerun`, a standard-library Python package with the CLI
+`wellforge-plugin/scripts/forge-run.py`, keeps run state in one local SQLite store per repository
+(`<git-common-dir>/wellforge/runstate.sqlite3`, shared by worktrees, never committed): fenced
+leases on tasks, three separate idempotency keys (runtime events, requests, external effects),
+crash recovery that resolves only on an observation and hands the rest to a person, an append-only
+journal every table can be replayed from, deterministic JSONL and v3-trace exports, and read-only
+import of old traces. It is additive: no existing command, hook or trace changes, and nothing
+schedules or retries (WF-009). It needs a Python whose linked SQLite is **3.51.3 or later**; the
+macOS system Python and distro Pythons are refused with `sqlite_unsupported`. Design and limits:
+`docs/adr/20261206-*.md`, [Features](docs/FEATURES.md).
+
 ## Documentation
 
 | Doc | For |

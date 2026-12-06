@@ -11,6 +11,13 @@ CI quality gates (`.github/workflows/` + `gates/`). What it does and why:
   code. `mise run check -- --quick` skips scaffold work. Red means no tag, in any series.
 - **One suite:** `bash wellforge-plugin/hooks/scripts/tests/<hook>.test.sh`,
   `python3 wellforge-plugin/scripts/tests/<name>.test.py`, `python3 scripts/tests/<name>.test.py`.
+- **Durable run state (WF-007):** `python3 wellforge-plugin/scripts/forge-run.py <verb>` (`doctor`,
+  `info`, `run`, `task`, `event`, `effect`, `fact`, `recover`, `resolve`, `export`, `import`,
+  `replay`; `--help` per verb) over the `forgerun` package. Suites:
+  `wellforge-plugin/scripts/tests/forgerun-*.test.py` plus `scripts/tests/forgerun-install.test.py`
+  (generated layout) and `scripts/tests/forgerun-adr.test.py` (the four ADRs pinned to their topics
+  and to `errors.py`). They need a Python whose linked SQLite is >= 3.51.3 (the mise-pinned
+  `.venv` linked 3.54.1 when measured; `check-all.sh` falls back to a uv-managed 3.13).
 - **Prompt evals (paid):** `mise run check -- --with-evals` (full, records `LAST-RUN`), or only
   what changed: `mise run check -- --eval-case '<glob>' --eval-runs 1`.
 - **Scaffold from the working tree:** `uvx copier copy --defaults --trust --vcs-ref HEAD .
@@ -54,6 +61,13 @@ CI quality gates (`.github/workflows/` + `gates/`). What it does and why:
 - Reusable gate workflows must stay in `.github/workflows/`: GitHub resolves `workflow_call`
   from nowhere else.
 - `wellforge-codex-plugin/` is generated — never edit it by hand.
+- `forge-run.py` / `forgerun` refuse (`sqlite_unsupported`, exit 3) a Python whose **linked** SQLite
+  (`sqlite3.sqlite_version`, not the `sqlite3` executable) is older than 3.51.3 — the WAL-reset
+  corruption fix. The macOS system Python (3.51.0), Homebrew's here (3.51.1) and distro Pythons
+  (Debian `python:*-slim` 3.46.1) are refused; mise/uv-managed 3.12–3.14 link 3.54.1. WAL and
+  `synchronous=FULL` are never relaxed to fit; run the suites on the `.venv` or `uv run --managed-python`.
+  Only `forge-run`/`forgerun` have this prerequisite; every other script is unaffected. The store lives
+  at `<git-common-dir>/wellforge/runstate.sqlite3`, is never committed, and is not tamper-proof.
 - `wellforge-plugin/scripts/schema_subset.py` and `wellforge-plugin/config/workflows/compiled/` are
   generated — never edit them by hand (`python3 scripts/workflow-sync.py sync`).
 - No copy-time-injected answers (dates, ports) in templates: copier does not persist
@@ -102,8 +116,8 @@ move it into `post-spec-guard.sh`, `stop-verify.sh` or `scripts/check-all.sh`.
 ## Open work
 
 - Codex adapter live-session pass (`adapters/codex/SMOKE-TEST.md`).
-- WF-005B: Claude Code runtime adapter (`adapters/runtime/`), tested by recorded-session replay against the runtime conformance suite, plus an optional, budget-limited live smoke test. WF-005C: Codex runtime adapter. Both must pass the same suite and reach `complete: true` (not only `ok`: every supported capability needs a passing behaviour case); the harness contract stays `0.x` and is declared `1.0` only after both do (`adapters/contract/CONTRACT.md`, `docs/plans/PLAN.md` Phase 53). Named, not built: scheduler, persistence, recovery, policy engine (`adapters/runtime/README.md`, Boundaries).
-- WF-009: the scheduler that consumes the compiled plans (`wellforge-plugin/config/workflows/compiled/`); WF-006 builds no scheduling, persistence or execution.
+- WF-005B: Claude Code runtime adapter (`adapters/runtime/`), tested by recorded-session replay against the runtime conformance suite, plus an optional, budget-limited live smoke test. WF-005C: Codex runtime adapter. Both must pass the same suite and reach `complete: true` (not only `ok`: every supported capability needs a passing behaviour case); the harness contract stays `0.x` and is declared `1.0` only after both do (`adapters/contract/CONTRACT.md`, `docs/plans/PLAN.md` Phase 53). Named, not built: scheduler and policy engine (`adapters/runtime/README.md`, Boundaries); persistence and recovery were built by WF-007 (`wellforge-plugin/scripts/forgerun/`, `docs/plans/PLAN.md` Phase 55) and the scheduler that drives them remains.
+- WF-009: the scheduler that consumes the compiled plans (`wellforge-plugin/config/workflows/compiled/`) and drives the WF-007 run-state library (`forgerun`: leases, effects, recovery, exports); WF-006 builds no scheduling or execution and WF-007 schedules nothing. Moving any existing command (`implement`, `orchestrate`, `eval`, `spike`) onto the store — they still write `.forge/runs/<run_id>.json` as before — needs its own migration, not part of WF-007 (`docs/plans/PLAN.md` Phase 55).
 - WF-010: stricter security enforcement and the unmodelled check modes — gaps G1–G7 (spike runs no SAST/coverage/mutation; build at mvp; SAST of all severities at mvp; no test-pass check; no smoke-test check; spike→mvp promote has no security step; build at production), the spike→mvp promote security gap, a recorded security FAIL blocking the mvp done gate (K7 option B), and any relaxation of a workflow security check such as the CVE audit (`docs/plans/PLAN.md` Phase 54).
 - WF-011: diagnostic evaluations that run before every task is checked and never feed the done gate; evidence invalidation when the code revision changes (the schema can express it, no engine exists).
 - WF-003 follow-ups, not yet filed: template findings F1–F2 and F4–F5, plugin finding F3, gate findings F6–F7 (`docs/pilot/EVIDENCE.md`, "Findings and follow-ups").

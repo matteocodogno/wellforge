@@ -32,6 +32,27 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.80.0 — durable run state (WF-007)
+
+**Additive library and CLI; nothing to migrate.** The plugin gains `scripts/forgerun/` (a
+standard-library Python package) and `scripts/forge-run.py` (a command line over it), which keep
+run state in a local SQLite store (WF-007, specs/20261206-durable-run-state).
+- **No existing behaviour changes.** No command, hook, guard or `.forge/runs/` trace is different;
+  `implement`, `orchestrate`, `eval` and `spike` still write traces exactly as before and none of
+  them reads or writes the store. A project set up by an older plugin is neither wrong, incomplete
+  nor noisier under this one.
+- **Prerequisite, for `forge-run.py` only.** The SQLite linked into the running Python must be
+  3.51.3 or later (the WAL-reset corruption fix). A macOS system Python, Homebrew's older builds and
+  distribution Pythons are refused with `sqlite_unsupported` (exit 3) before anything is created;
+  a mise/uv-managed Python 3.12-3.14 qualifies. Nothing else in the plugin has this requirement, so
+  a project that never runs `forge-run.py` needs no change.
+- **Store location.** `<git-common-dir>/wellforge/runstate.sqlite3`, inside `.git`, shared by every
+  worktree of the repository and never committed. A directory that is not a git repository uses
+  `.forge/state/` (it writes its own `.gitignore`). `doctor` creates nothing; the store appears only when a `forge-run.py` command opens it for work.
+  Local disk only; back it up with `sqlite3`'s `.backup` or `Connection.backup()`, never by copying
+  the main file alone while a `-wal` file exists.
+- **Project-side action:** none.
+
 ## 2.79.0 — workflow as code: security review beside QE, official eval after the last task
 
 **Behaviour change, no project file to edit.** The tier pipelines are now data
