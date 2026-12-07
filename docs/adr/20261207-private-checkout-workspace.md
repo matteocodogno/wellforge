@@ -31,7 +31,7 @@ We will give each isolated attempt a **run-owned Docker volume** as its workspac
 Provisioning uses committed revisions only. It never reads the source worktree: there is no dirty check, no `git status`, no snapshot, and no copy of uncommitted or ignored content (AC 6.4). No git command reads a worktree.
 
 1. **Source.** The trusted caller passes the repository path and the authorized sha (`^[0-9a-f]{40}$|^[0-9a-f]{64}$`). WF-008 resolves the **git common directory** by reading files only (`.git` file → `gitdir:` → `commondir`) and uses its `realpath`, never a worktree path. It is refused with `fs_unsafe_path` if the common directory is not owned by the control-plane identity, if any parent of the chain is writable by another principal, or if `objects/info/alternates` or `objects/info/http-alternates` exists. Source repositories are control-plane-owned clones.
-2. **Host scratch and bundle.** A controller-owned bare scratch repository runs under a hardened environment built from nothing: `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=/bin/false`, `HOME=/nonexistent`, and `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.file.allow=always -c transfer.fsckObjects=true`. It runs `fetch -- file://<common dir> <sha>`; `git-upload-pack` runs on the source side, as the control-plane identity, with the same environment. The result is written to `refs/wf/base`, then `bundle create`. A sha the source cannot serve is `revision_unreachable`.
+2. **Host scratch and bundle.** A controller-owned bare scratch repository runs under a hardened environment built from nothing: `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=/bin/false`, `HOME=/nonexistent`, and `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.file.allow=always -c transfer.fsckObjects=true`. It runs `fetch --depth=1 -- file://<common dir> <sha>` (depth 1 is the default and fetches exactly the authorized commit; a full-history fetch is a configurable option); `git-upload-pack` runs on the source side, as the control-plane identity, with the same environment. The result is written to `refs/wf/base`, then `bundle create`. A sha the source cannot serve is `revision_unreachable`.
 3. **Tree scan** of the authorized commit, in the scratch repository, by names and modes only. Forbidden secret-file patterns are refused with `workspace_secret_file` (placeholders such as `.env.example` are allowed). Symlink entries whose target is absolute or escapes the tree are refused with `workspace_symlink_escape`. Gitlinks and `.git*` path components are refused. The scan is documented as **not proof** of the absence of secrets (AC 3.5, 3.6).
 4. **Fenced creates.** Volumes (with post-create verification), then the chown step: start, wait, exit 0, remove.
 5. **Input helper.** A provisioning helper is created, but never started, with `in:/in` and `ws:/ws`. The control plane runs `HEAD …/archive?path=/in`, which must show the exact recorded mount point, a directory and an empty `linkTarget`. It then runs `PUT …/archive?path=/in` with a client-built tar containing `base.bundle`, `base.sha` and `declared.txt`: regular files, mode 0644, uid and gid 10001, under the client tar policy. The tar is at most **512 MiB** by default (configurable); a larger one is refused as `archive_rejected` before any request. `PUT` is **not atomic**: a non-2xx response means a partial write, so the helper and volumes are removed and the attempt is reprovisioned with fresh names (`plan.md §6`, `plan.md §9.2`).
@@ -79,7 +79,7 @@ See *Decision*.
 - Ownership is checked against recorded identity and `CreatedAt`, not against names (AC 2.8).
 
 **Cons:**
-- The provisioning copy of the history reachable from the authorized commit costs time and space, bounded by the 512 MiB provisioning cap.
+- The provisioning copy (the authorized commit at depth 1 by default, or its full history when configured) costs time and space, bounded by the 512 MiB provisioning cap.
 - Helper containers and archive transfers add daemon operations, each fenced and journaled (`plan.md §8.2`).
 - Disk growth in a volume is monitored, not capped (AC 11.4).
 
@@ -180,7 +180,7 @@ See *Decision*.
 - Cleanup cannot destroy an output that has not been collected (AC 6.3, 10.10).
 
 **Negative / trade-offs:**
-- Provisioning copies the history reachable from the authorized commit into the volume. The cost grows with history, is bounded by the 512 MiB tar cap, and is unmeasured for large repositories.
+- Provisioning copies the authorized commit into the volume (depth 1 by default). With the configured full-history option, the cost grows with the reachable history. Either way it is bounded by the 512 MiB tar cap and is unmeasured for large repositories.
 - The helper pipeline has more steps than a host checkout, and each daemon operation is fenced and journaled.
 - Inspection of worker output goes through the handoff helper, not through `git` on the host.
 - Uncommitted worker changes return only as a binary patch. The operator cannot run porcelain on them without applying them in a separate, trusted checkout.
@@ -194,14 +194,15 @@ See *Decision*.
 - **Output changing during collection.** Collection is a `HEAD` then `GET` from a helper that has already exited (`plan.md §9.3`). The plan states no further race mechanism for the stream beyond the tar policy and the `O_NOFOLLOW|O_EXCL` writes.
 
 **Open items**
-1. **Shallow provisioning** (`--depth`): the plan's source fetch (`plan.md §9.2`) names no depth option, so whether shallow provisioning is permitted is not specified.
+1. **Resolved by the fourth-review amendments.** The fetch depth is stated in `plan.md §9.2` (default 1; full history configurable).
 
-**Not specified in plan.md:** shallow provisioning, as above. Every other point this ADR once listed as unspecified (source path rule, alternates, unreachable sha, blob and commit caps, provisioning size cap, checkout hygiene) is now stated in `plan.md §9.2` and `plan.md §9.3`.
+**Not specified in plan.md:** nothing recorded here. Every other point this ADR once listed as unspecified (source path rule, alternates, unreachable sha, blob and commit caps, provisioning size cap, checkout hygiene) is now stated in `plan.md §9.2` and `plan.md §9.3`.
 
 ---
 
 ## History
 
+- **2026-12-07 — aligned to the fourth-review amendments.** Fetch depth 1 by default (`--depth=1`, full history configurable) replaces the open shallow-provisioning point; the provisioning cost statements follow it; the open item is closed and removed from Not specified; line citations unchanged.
 - **2026-12-07 — aligned to the consistency-pass plan.** Helper profile now the worker profile of `plan.md §9.1` (the "E5 profile" reference removed); source is the control-plane-owned git common directory, resolved from `.git` files with alternates refused and `revision_unreachable` for unreachable shas; hardened fetch through `file://` with `upload-pack` on the source side; provisioning tar capped at 512 MiB with `archive_rejected` before any request; worker-side copy excludes `objects/info/*` and every non-object name; quarantine caps (200 commits, 8 MiB blobs) and the helper's `refs/wf/base:refs/heads/wf/run` step stated; checkout hygiene assigned to the consumer (WF-009) under the hardened environment; disk monitoring (30 s polling, 20 GiB default, `disk_quota_exceeded`) stated; the numeric-cap and source-path open points closed; line citations removed.
 - **2026-12-07, first ADR (plan revision 1).** Recorded a private checkout built on the host (`git init` plus a fetch by sha), bind-mounted into the worker, with the runs root under the git common directory, a dirty-source refusal with a `snapshot=True` option, and a handoff by bundle verified in a bare quarantine repository. Superseded.
 - **2026-12-07, E9 (Linux `dockerd` parity, `feasibility.md:293-478`).** Bind-mount ownership is numeric and `-v` creates missing sources as root (E9-B). This made host-uid bind mounts a hazard for the workspace; the workspace moved to a volume.

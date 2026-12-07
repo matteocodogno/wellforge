@@ -66,7 +66,7 @@ The production gate for grants is in `plan.md §1`, which states the profiles an
 
 ### 5. Exposure records and the contracts that follow from them (M8, `plan.md §10.5`)
 
-- For each delivered grant, WF-008 writes a `credential_exposures` row **before** delivery. The row records names only: the source kind, the caller-declared lifetime class (`static` or `expiring`), the declared revocation path, and a scope note; never a value (`plan.md §10.5`, `plan.md §7.1`). The `credential.exposed` journal event is written with it, and `grants_written` follows delivery (`plan.md §7.1`, `plan.md §8.3`).
+- For each delivered grant, WF-008 writes a `credential_exposures` row **before** delivery. The row records names only: the source kind, the caller-declared lifetime class (`static` or `expiring`), the declared revocation path, the caller-declared `scope_note` (free text, at most 256 characters, no value) and the node `profile`; never a value (`plan.md §10.5`, `plan.md §7.1`). The `credential.exposed` journal event is written with it, and `grants_written` follows delivery (`plan.md §7.1`, `plan.md §8.3`).
 - Exposure records are **insert-only**, discoverable, and non-blocking. They describe delivery, not an uncertain outcome (`plan.md §10.5`).
 - Container termination does **not** revoke a credential and does not reverse any external operation the worker performed (`plan.md §10.5`, `plan.md §15`).
 - WF-008 performs no renewal and no revocation. Those belong to WF-008B and WF-009, and governance to WF-010 (`plan.md §10.5`, `plan.md §1`).
@@ -211,7 +211,6 @@ The control plane resolves each grant from a named source under a timeout, all-o
 
 - **Harness relocation variables.** Whether each harness honours the run-owned `CLAUDE_CONFIG_DIR` and `CODEX_HOME` is not stated in the plan (`plan.md §10.3`).
 - **Worker process reaping and signal forwarding.** The bootstrap `exec`s the child as PID 1. The plan does not say how the worker reaps children or forwards signals (`plan.md §10.3`).
-- **Scope note of exposure records.** `plan.md §10.5` lists a scope note in each exposure record, but the `credential_exposures` table in `plan.md §7.1` has no column for it. This ADR keeps the field as stated in `plan.md §10.5`; the schema needs a column or the field needs to be dropped.
 - **Machine-credential storage** is decided in WF-008B, not here.
 
 ## Compliance notes
@@ -220,6 +219,7 @@ None. No regulatory or data-residency constraint is stated for this decision.
 
 ## History
 
+- **2026-12-07 — aligned to the fourth-review amendments.** `profile` and `scope_note` recorded in each `credential_exposures` row (`plan.md §7.1`); the scope-note open point is closed by that column and removed from Limitations.
 - **2026-12-07 — aligned to the consistency-pass plan.** `RLIMIT_CORE=0` and Linux `PR_SET_DUMPABLE=0` restored (control plane and bootstrap); best-effort redaction restored as a non-guarantee (`plan.md §10.8`); name pattern `^[A-Z][A-Z0-9_]{0,63}$` added; the resolver error set completed with `credential_expired` and `credential_interactive_only`; `creation_daemon_epoch` and `daemon_epoch` terms used; the cloud-harness consequence stated (grants only under `none`/`run-local` until WF-008C); the claim that harness API credentials need "rotation is manual" was removed because the plan does not state it; the open points closed by the plan were removed; line citations removed.
 - **2026-12-07 — consolidated into `specs/20261207-workspace-isolation/plan.md` (normative; status Proposed, consolidated WF-008 plan in review).** The body now states the design of `plan.md §10` and `plan.md §8.3`. Superseded text was removed:
   - The `PR_SET_DUMPABLE=0` step was removed. `plan.md §10.3` states only `RLIMIT_CORE=0`. The step survives only in `plan-history.md` (F16).

@@ -38,7 +38,7 @@ Any future interface where a call creates an effect and returns a description of
 
 ## 1. Trusted invocation boundary (`plan.md §5.1`)
 
-The trusted caller is a process running as the control-plane identity on the node. The library and CLI refuse euid 0. On autonomous nodes they refuse unless the euid equals the configured service uid, and that refusal is `identity_mismatch`. `host_not_trusted` is a different refusal: it is the missing `trusted_host=True` flag of the `host` backend. No listening socket, spool or privileged interface is exposed. Caller-side authorization records are recorded as evidence, never as proof. Launch and cancel are accepted only from the trusted caller (`plan.md §12`, AC 16.3).
+The trusted caller is a process running as the control-plane identity on the node. The library and CLI refuse euid 0. On autonomous nodes they refuse unless the euid equals the configured service uid, and that refusal is `identity_mismatch`. They also refuse (`identity_mismatch`) when the service uid is in an admin group, owns a console or GUI session, or equals `node.json` `operator_uid`; unreadable session state is `unverifiable`. On trusted-development nodes a `scheduler` session and every unattended entry point are refused (`capability_unavailable`). `host_not_trusted` is a different refusal: it is the missing `trusted_host=True` flag of the `host` backend. No listening socket, spool or privileged interface is exposed. Caller-side authorization records are recorded as evidence, never as proof. Launch and cancel are accepted only from the trusted caller (`plan.md §12`, AC 16.3).
 
 The process is launched from the protected installation by its service definition: absolute interpreter path, `-I -S`, and an empty constructed environment. The first stage of the entry point refuses to start if `PYTHON*`, `DYLD_*` or `LD_*` are present in the environment, or if a path fails the ownership rule. The refusal is `closure_unverified`, exit 3, before any forgeworker import (`plan.md §5.3`). Before any credential is resolved, the process sets `RLIMIT_CORE=0` and, on Linux, `PR_SET_DUMPABLE=0`; macOS has no equivalent of the latter, and this is stated (`plan.md §5.1`).
 
@@ -49,12 +49,13 @@ The process is launched from the protected installation by its service definitio
 | `controller` | exactly one per attempt per node, enforced by `ctl.lock` (flock held for the process lifetime) | yes, bounded holds only | nothing but its own children |
 | `verifier` (`reconcile_attempt`, recovery inspector in reconcile mode) | any number; one holds the lock at a time | yes, bounded per step | only a registered `controller` of the **same attempt**, whose identity is verified |
 | `inspector` (read-only: `inspect_attempt`, `doctor`) | any | **no** | nothing |
-| `scheduler` (WF-009) | — | no | nothing via WF-008 |
+| `scheduler` (WF-009) | — | no | nothing via WF-008; refused on trusted-development nodes (`capability_unavailable`) |
 | `admin` (retire, reprovision, runtime register) | one per node at a time (`node.lock`) | runtime lock only | nothing |
 
 - **Process identity** is (pid, kernel process start time, `node_boot_session`, pgid, random per-process token), recorded at registration (`plan.md §5.2`).
-- **Termination rule.** A verifier signals a controller only if its registration record names role `controller` and this attempt, the recorded `node_boot_session` is current, the live process's start time equals the record, and pgid equals pid. Linux uses `pidfd_open`, re-verification and `pidfd_send_signal`. macOS uses verify, `kill`, then re-verify, and the residual pid-reuse race is stated (`plan.md §15`). A group kill happens only while the verified leader is alive (`plan.md §5.2`).
+- **Termination rule.** A verifier signals a controller only if its registration record names role `controller` and this attempt, the recorded `node_boot_session` is current, the live process's start time equals the record, pgid equals pid, and no registration names that process with another role or attempt (else `lock_owner_unidentified`). Linux uses `pidfd_open`, re-verification and `pidfd_send_signal`. macOS uses verify, `kill`, then re-verify, and the residual pid-reuse race is stated (`plan.md §15`). A group kill happens only while the verified leader is alive (`plan.md §5.2`).
 - A verifier never signals another verifier, the scheduler, an admin, an unregistered or unidentifiable process, or anything after its own deadline. Exit is verified by successful lock acquisition plus a start-time mismatch or the absence of the pid (`plan.md §5.2`).
+- **One role and one attempt per process.** Registration refuses a second role or attempt in a process's lifetime (`role_conflict`). `run.py` spawns a dedicated controller process per attempt (protected interpreter, first stage, `close_fds`); a batch verifier runs one verifier child per attempt (`plan.md §5.2`). A verifier that cannot verify a registered process's role and attempt reports `lock_owner_unidentified` and signals nothing.
 
 ## 3. `LaunchSpec` and `ExecutionBackend` (`plan.md §5.5`; `plan.md §3`, AC 1.1, 1.2, 1.3, 9.1)
 
@@ -124,6 +125,7 @@ A passing tripwire is evidence that the supported path has not regressed. It is 
 
 ## History
 
+- **2026-12-07 — aligned to the fourth-review amendments.** One role and one attempt per process (`role_conflict`) and a dedicated controller process per attempt added to the role model and termination rule; `admin`, console and `operator_uid` refusals added to the trusted boundary; the scheduler is refused on trusted-development nodes; line citations unchanged.
 - **2026-12-07 — aligned to the consistency-pass plan.** `LaunchSpec` and `ExecutionBackend` fields and the handle rule taken from `plan.md §5.5` (former open question 3 closed); `identity_mismatch` separated from `host_not_trusted`; epoch terms changed to `node_boot_session`, `daemon_epoch` and `creation_daemon_epoch`; `epoch_changed` start refusal added; line citations removed; the unsupported claim that WF-005B and WF-005C were prerequisites was removed (AC 3.9 is the stated gate).
 - **2026-12-07 — consolidated into `specs/20261207-workspace-isolation/plan.md` (normative; status Proposed, consolidated WF-008 plan in review, requires explicit maintainer approval for the WF-005 boundary).** The body now cites the plan for each rule. Superseded text was removed:
   - The "boot_id" continuity checks were replaced by the daemon ID, sentinel nonce and epoch canary of `plan.md §8.9`.

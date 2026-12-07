@@ -485,7 +485,8 @@ uncertainties**, printed in the retirement report and `doctor`: copies of the ru
 still run resources; workers' external operations with granted credentials may continue or have happened; credentials
 remain valid until revoked (WF-009/010). **Cleanup of a retired runtime that still answers** with the recorded daemon ID
 (`forge-worker runtime cleanup <runtime_id> --authorized-by`; admin, `node.lock` + `rt.lock`): census of
-WellForge-labelled objects, removal by recorded id, else by nonce label (exactly one object with the full
+WellForge-labelled objects, removal by recorded id, else by the nonce label of a recorded obligation of that runtime (never an untracked
+object; exactly one object with the full
 run/attempt/nonce labels, removed by its id; ambiguity reported, untouched), each journaled `admin_cleanup` in
 `rt.journal`. It is administrative cleanup, never an observation: no obligation changes, and as §7.4 rejects
 observations on a retired runtime it is never release evidence for a non-retired obligation.
@@ -587,7 +588,7 @@ when either: **(a)** the `node_boot_session` changed — a node reboot ended eve
 included; this alone is a barrier; or **(b)** the controller is verified dead (§5.2: its recorded (pid, start time,
 `node_boot_session`) is not alive) **and** a hard daemon stop happened since: the **barrier canary** — the epoch canary
 the verifier observes running after verifying the controller dead (journaled `barrier.canary` in `ops.journal`; if none
-runs, the next canary started) — is observed, from a later daemon process, exited with code **255** (daemon SIGKILL, VM
+runs, the verifier itself starts a fresh epoch canary under `rt.lock` and journals it as the barrier canary) — is observed, from a later daemon process, exited with code **255** (daemon SIGKILL, VM
 stop; FE E12 T5). Only that canary counts, never the one current at the `may_execute`: a daemon restart between the
 controller's checks and its send leaves the request in a daemon that canary does not witness. Any other canary exit code
 is not a barrier — e.g. 137 after a graceful stop (FE E12 T5): it changes `daemon_epoch` and blocks starts (§8.9), but
