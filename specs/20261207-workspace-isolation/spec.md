@@ -85,19 +85,53 @@ daemon or kernel; container escape via kernel or runtime vulnerabilities; side c
 disclosure of a credential the worker was intentionally granted; exfiltration over a network
 the policy allows.
 
+### Deployment profiles and platforms (maintainer decisions 2026-12-07, after the design review)
+
+- **Trusted development execution** — limited guarantees: the operator's own account; the
+  `host` backend and/or a container runtime; no claim that untrusted host processes cannot
+  tamper with the control plane.
+- **Autonomous isolated execution** — the profile for unattended untrusted workers: a
+  **dedicated trusted control-plane identity** (a service user) or an equivalent OS-enforced
+  separation (e.g. a dedicated Linux VM), with **no untrusted host workloads under that
+  identity**; the control plane's executables, configuration and container-runtime socket
+  paths — including every parent directory — are not modifiable by untrusted principals;
+  no particular package manager or root installation is mandated if equivalent separation is
+  achieved. Concurrent host and container runs under one identity are refused (necessary,
+  not sufficient).
+- **Platforms:** macOS Apple Silicon (Mac Studio, Mac mini — already used as remote unattended
+  execution machines) and Linux are first-class host platforms. Native trusted macOS execution
+  is preserved; isolated Linux container workers on macOS run through a compatible container
+  runtime (no separate Linux machine); Docker is not mandatory for interactive or trusted
+  modes; the architecture is not tied to Docker Desktop or a specific virtualization product
+  (Docker Desktop is not assumed available before login; Lima ≥ 2.2 is a candidate for
+  start-at-boot). The reference configuration — (1) a native macOS control plane driving
+  isolated container workers, or (2) control plane and workers inside a dedicated Linux VM on
+  the Mac — is chosen by an ADR. Operating-system availability (e.g. FileVault pre-boot
+  authentication) is distinguished from WellForge availability and documented honestly;
+  OS security is never weakened. Service installation, complete unattended boot recovery and
+  autonomous real-harness verification are WF-009 deliverables and mandatory prerequisites
+  before the macOS autonomous profile is declared production-ready.
+- **Controlled egress:** `unrestricted` is a reduced-guarantee profile and is **not approved as
+  the production isolation profile for untrusted autonomous cloud-connected workers**;
+  connectivity probes are diagnostics, never an isolation boundary. Controlled egress (a
+  follow-up evaluating existing networking/proxy primitives, preventing bypass via host
+  services, daemon endpoints, other runs, private networks, cloud metadata, IPv4/IPv6 and DNS)
+  is a **mandatory prerequisite for enabling autonomous cloud-harness execution under WF-009**.
+
 ### Guarantee matrix (what each backend and policy enforces)
 
 | Property | `host` (trusted) | `container`, network `none` | `container`, `run-local` | `container`, `unrestricted` |
 |---|---|---|---|---|
-| explicit environment, no inherited host credentials (I1, I2 delivery) | yes (env construction only) | yes | yes | yes |
+| explicit environment, no inherited host credentials (I1, I2 delivery) | environment variables only — the worker can read every file and socket the operator's uid can | yes, in the autonomous profile | yes, in the autonomous profile | environment only; ambient network credentials (metadata services, host services) are NOT excluded |
 | filesystem isolation from host HOME, original git metadata, WF-007 store, other runs (I3) | **no** | yes | yes | yes |
 | process isolation from other runs (I3) | **no** (same-user processes can inspect each other) | yes | yes | yes |
-| no access to other runs' services (I3) | **no** | yes | yes (own network only) | only for services not exposed outside their own run network |
+| no access to other runs' services (I3) | **no** | yes | yes (own pod namespace only) | **not guaranteed** — anything reachable on the network, incl. daemon/host endpoints, is reachable |
 | no outbound network / no exfiltration path | **no** | yes | no external route; run-owned services only | **no** — external services reachable, exfiltration possible |
 | resource limits (CPU, memory, PIDs) | no | yes | yes | yes |
 | verified termination on cancel (I6) | process group; escapees detected and reported, not guaranteed | yes (container) | yes | yes |
 
-`allowlist` is not supported in WF-008 (refused). `run-local` is implemented only if the plan's
+Container columns hold only in the **autonomous isolated profile** (dedicated control-plane
+identity, no untrusted processes under it). `allowlist` is not supported in WF-008 (refused). `run-local` is implemented only if the plan's
 feasibility check shows it reliable with native Docker networking; otherwise it is refused.
 
 ## Security and lifecycle invariants (to be proven by tests)
@@ -133,6 +167,13 @@ feasibility check shows it reliable with native Docker networking; otherwise it 
   regardless of how many resources exist, and never destroys required artifacts.
 - **I8** Every uncertainty (termination not verified, effect not reconciled, cleanup failed) is
   recorded and reported, never reported as success.
+- **I10 (external-operation fencing)** A controller whose lease has expired, or that recovery
+  has fenced out, cannot create, start or otherwise act on run resources after recovery has
+  concluded that reassignment is safe; reassignment is impossible while a previous controller
+  may still issue relevant external operations, a previous container may be alive, or an
+  external operation has an uncertain outcome. Daemon identity and endpoint are continuity
+  evidence bound to every resource; a changed or unavailable daemon, an endpoint mismatch or an
+  uncertain resource state is never read as verified termination.
 - **I9 (unattended, fail explicit)** No step of routine execution waits for human interaction:
   every credential or capability that cannot be obtained non-interactively fails promptly (bounded
   by a timeout) with an explicit, actionable diagnostic that names the source and the grant but
@@ -415,6 +456,20 @@ does not depend on a TTY, a GUI session or interactive authentication.
 - AC-12.6: Recorded for WF-009 (not built here): service-based execution and recovery after a
   host restart; human approval gates that do not require physical presence at the execution
   host.
+
+## Acceptance-criteria amendments (maintainer, 2026-12-07, after the design review)
+
+Applied in principle; exact texts and rationale are in plan.md ("Revised acceptance criteria"):
+recorded image identity and build provenance are distinguished from reproducible builds;
+negative tests for unavailable, locked, expired and interactive-only credential sources are
+kept through injected resolver behaviour; the absence of a real harness in the WF-008 image does
+not remove the requirement for actual unattended harness authentication and execution
+verification before WF-009 rollout; network reachability is tested effectively, not by
+interface enumeration; daemon trust is bound to the endpoint actually used; unverified macOS
+process termination prevents cleanup and reassignment; the host backend's reduced
+resource-management guarantees are documented; tripwire tests are detection, not proof of
+prevention; the dirty-worktree check and snapshot option are removed (provisioning from an
+authorized committed revision only; uncommitted changes intentionally excluded).
 
 ## Design review gate
 
