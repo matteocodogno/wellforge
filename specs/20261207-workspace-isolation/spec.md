@@ -1,7 +1,9 @@
 ---
 id: 20261207
 slug: workspace-isolation
-status: draft
+status: approved
+approved: 2026-12-07
+approved_by: maintainer (subject to the clarifications incorporated below)
 rigor: production
 created: 2026-12-07
 ---
@@ -52,18 +54,69 @@ backend that is the first isolated one.
 | network policy | `none`, `run-local`, `allowlist`, `unrestricted` |
 | artifact handoff | the contract by which a worker's outputs (commits, patches, reports, evidence) leave the workspace before cleanup |
 
+## Threat model
+
+**Assets:** credentials granted to a run; credentials and configuration of the operator's host
+(HOME, SSH agent, git credential helpers, cloud/MCP configuration, secret-manager sessions); the
+original repository and its shared git metadata (common dir, refs, hooks, config); the canonical
+WF-007 store; other runs' workspaces, credentials, processes, services and artifacts; host
+resources (ports, Docker daemon, disk); the integrity of the artifacts accepted back.
+
+**Untrusted:** the worker and everything it runs (model-generated actions, the harness inside
+it); repository contents (code, scripts, hooks, `.gitattributes`, configuration files,
+dependencies); worker-produced output and artifacts; other workers.
+
+**Trusted computing base:** the control plane (the WF-008 library and CLI and the trusted
+caller that invokes them — WF-009 or an operator), the credential resolver, the trusted
+operator, the host administrator, the kernel, and the Docker daemon with its trusted local
+context.
+
+**Out of scope (no protection claimed):** a malicious or compromised host administrator, Docker
+daemon or kernel; container escape via kernel or runtime vulnerabilities; side channels;
+disclosure of a credential the worker was intentionally granted; exfiltration over a network
+the policy allows.
+
+### Guarantee matrix (what each backend and policy enforces)
+
+| Property | `host` (trusted) | `container`, network `none` | `container`, `run-local` | `container`, `unrestricted` |
+|---|---|---|---|---|
+| explicit environment, no inherited host credentials (I1, I2 delivery) | yes (env construction only) | yes | yes | yes |
+| filesystem isolation from host HOME, original git metadata, WF-007 store, other runs (I3) | **no** | yes | yes | yes |
+| process isolation from other runs (I3) | **no** (same-user processes can inspect each other) | yes | yes | yes |
+| no access to other runs' services (I3) | **no** | yes | yes (own network only) | only for services not exposed outside their own run network |
+| no outbound network / no exfiltration path | **no** | yes | no external route; run-owned services only | **no** — external services reachable, exfiltration possible |
+| resource limits (CPU, memory, PIDs) | no | yes | yes | yes |
+| verified termination on cancel (I6) | process group; escapees detected and reported, not guaranteed | yes (container) | yes | yes |
+
+`allowlist` is not supported in WF-008 (refused). `run-local` is implemented only if the plan's
+feasibility check shows it reliable with native Docker networking; otherwise it is refused.
+
 ## Security and lifecycle invariants (to be proven by tests)
 
-- **I1** A worker receives no credential unless a trusted caller granted it for that run; it
-  inherits nothing from the host environment, `HOME`, SSH agent, credential helpers, MCP or
-  cloud configuration.
-- **I2** Credential values never appear in command lines, logs, traces, the WF-007 store,
-  exports, or persistent container configuration.
-- **I3** An isolated worker cannot read or modify another run's workspace, credentials,
-  processes or services, the original git common directory, or the canonical WF-007 store.
-- **I4** Two concurrent runs never hold the same mutable resource (database, port, compose
-  project, network, temp dir, socket), within or across repositories, at the scope where that
-  resource actually lives.
+- **I1 (credential inheritance and delivery)** The runner delivers no credential to a worker
+  unless a trusted caller granted it for that run, and the worker inherits none from the host
+  environment, `HOME`, SSH agent, credential helpers, MCP, cloud configuration or the image. This
+  is a guarantee about what the runner delivers; it is not a claim that repository contents or
+  external dependencies contain no secrets.
+- **I2 (control-plane non-persistence)** The trusted delivery mechanism and the control plane
+  never place credential values in command-line arguments, logs, traces, the WF-007 store,
+  exports or container configuration/metadata. This does not cover an untrusted worker after it
+  received an authorized credential: such a worker can disclose it through its output,
+  artifacts or network access. Worker output and artifacts are treated as untrusted and
+  potentially secret-bearing: the control plane stores them only in run-owned locations with
+  owner-only permissions, never echoes them into its own logs or traces, and may apply
+  best-effort redaction of granted values — documented as not a guarantee (encoded, split or
+  transformed values evade it).
+- **I3 (isolation, per backend and policy)** As stated by the guarantee matrix: the `container`
+  backend isolates the worker's filesystem and processes from other runs, the original git
+  metadata, the canonical WF-007 store and the host's credentials; network reachability is
+  governed separately by the policy. `unrestricted` network access never implies protection
+  against reaching external services or exfiltration. The `host` backend isolates nothing.
+- **I4 (resource exclusivity)** No mutable, private or exclusively reserved resource is shared
+  between concurrent runs within the scope where it actually lives (run, repository, host,
+  Docker daemon). Explicitly permitted immutable or read-only shared resources (e.g. a
+  digest-pinned image, read-only tool caches if the plan allows them) are acceptable and
+  listed.
 - **I5** A requested isolation property that the backend cannot enforce is refused, never
   silently downgraded; the host backend never claims isolation.
 - **I6** No resource is released or reassigned while its previous worker may still be active.
@@ -71,6 +124,9 @@ backend that is the first isolated one.
   regardless of how many resources exist, and never destroys required artifacts.
 - **I8** Every uncertainty (termination not verified, effect not reconciled, cleanup failed) is
   recorded and reported, never reported as success.
+
+Each invariant is mapped in the plan to positive, negative and adversarial tests that establish
+the guarantee by behaviour, not by inspecting generated configuration or Docker arguments.
 
 ## User stories
 
@@ -137,9 +193,16 @@ named ones a trusted caller granted, so that a worker can never use what it was 
 - AC-3.6: Symlinks that resolve outside the workspace are refused during preparation and
   artifact handoff.
 - AC-3.7: Credential values never appear in command-line arguments, logs, traces, the WF-007
-  store (only grant names and sources), exports, or persistent container configuration
-  (inspect output); the delivery mechanism for the container backend is ephemeral and is
-  chosen in the plan/ADR (e.g. a run-owned tmpfs file or stdin hand-off), and verified.
+  store (only grant names and sources), exports, Docker environment configuration, daemon
+  metadata, persistent files or runner diagnostics. Preferred delivery: a trusted bootstrap
+  inside the container receives the granted values over stdin, closes it, constructs the child
+  environment from the allowlist plus the grants, and execs the child; a run-owned in-memory
+  filesystem is evaluated as the alternative with its swap/persistence limits documented. The
+  choice is made in the ADR from the feasibility experiment (synthetic credentials) and
+  verified by inspecting daemon metadata, logs and the container filesystem.
+- AC-3.9: The mechanism is shown compatible with the harness's real authentication
+  requirements (e.g. an API key or token variable and a run-owned writable `HOME`) without
+  importing the user's `HOME` or credential configuration; no paid call is needed to show it.
 - AC-3.8: Documented limits: trusted host and Docker administrators can read anything; a worker
   can read and exfiltrate credentials it was granted; same-user host processes can read a host
   worker's environment.
@@ -154,9 +217,11 @@ that "no network" means no network.
 - AC-4.2: `none` is enforced by actual network isolation (the container has no network
   interface besides loopback) and verified by a test that attempts outbound and cross-run
   connections.
-- AC-4.3: `run-local` (access only to the run's own database/service containers) is either
-  implemented with a run-owned isolated network with no external route, verified, or declared
-  unsupported and refused — decided in the plan.
+- AC-4.3: `run-local` (access only to the run's own database/service containers) is
+  implemented with a run-owned internal Docker network with no external route and no published
+  ports, verified by connectivity and cross-run tests — preferred; if the feasibility check shows
+  it cannot be made reliable within scope, it is declared unsupported and refused (never
+  replaced by `unrestricted`).
 - AC-4.4: `allowlist` is refused as unsupported in WF-008 (follow-up).
 - AC-4.5: `unrestricted` requires an explicit authorization flag from the caller and is
   recorded as such; documentation states it does not prevent exfiltration.
@@ -177,8 +242,13 @@ that isolation is a measured property, not a set of flags.
   memory and PID limits, and explicit mounts only.
 - AC-5.2: No Docker socket or Docker API is reachable from inside; no host `HOME`, no original
   git common directory, no canonical WF-007 store is mounted or reachable.
-- AC-5.3: The image is identified by a versioned reference and verified digest; a digest
-  mismatch is refused.
+- AC-5.3: The image is a minimal, trusted WellForge reference image identified by a versioned
+  reference and verified digest; a digest mismatch is refused. The image carries no
+  credentials or credential configuration (verified), runs as non-root, and declares its
+  required tools and compatibility checks (e.g. git, Python, the bootstrap).
+- AC-5.7: A contract for future project-specific worker images is documented (base, required
+  tools, non-root user, no embedded credentials, digest pinning, compatibility checks the
+  runner performs before use); no universal multi-language image is built.
 - AC-5.4: Only a trusted local Docker context is used; remote or unexpected daemon
   configurations (e.g. `DOCKER_HOST` pointing elsewhere, unknown contexts) are refused.
 - AC-5.5: No Docker option is taken from worker, task or agent content; the caller selects only
@@ -192,13 +262,23 @@ shared git metadata, and to hand its outputs back through a defined contract, so
 isolation does not break git and cleanup does not lose work.
 
 **Acceptance criteria:**
-- AC-6.1: The container worker never receives the original git common directory. The workspace
-  representation (e.g. a private clone or an exported tree at the attempt's base revision) is
-  chosen in an ADR, after a feasibility check reported in the plan, before the plan is approved.
-- AC-6.2: The artifact handoff contract defines what a worker may return (commits as a bundle or
-  patch series against the base revision, named report/evidence files), how it is validated
-  (base revision, path confinement, no symlink escape, size caps) and when it is collected
-  (before any destructive cleanup).
+- AC-6.1: The container worker never receives the original git common directory. Preferred
+  representation: an independent private git checkout, with no shared object storage, no
+  hardlinks, no alternates, no inherited credentials or credential helpers, no hooks, a
+  sanitized configuration and only authorized refs — chosen by a feasibility experiment and an
+  ADR before the plan is approved; normal git operations must work inside it.
+- AC-6.4: Provisioning is bound to an explicitly authorized source revision (a commit id given by
+  the trusted caller); a dirty source worktree is refused unless the caller explicitly requests
+  a recorded snapshot (decided in the plan).
+- AC-6.2: Artifact handoff is an untrusted-input boundary. The contract defines what a worker
+  may return (commits as a bundle or patch series against the authorized base, named
+  report/evidence files) and validates provenance (base revision ancestry, run/attempt
+  binding), paths (confinement), symlinks, git metadata and required outputs before accepting
+  anything; accepted commits land in a quarantine namespace; nothing is collected after a
+  destructive cleanup.
+- AC-6.5: The control plane never executes worker-provided hooks, scripts, filters or
+  configuration while validating or importing artifacts, and never merges or pushes worker
+  changes automatically.
 - AC-6.3: Uncommitted changes, unique commits, evaluation evidence and declared outputs are
   collected or the cleanup refuses to delete the workspace and reports why.
 
@@ -241,8 +321,11 @@ goodwill.
 **Acceptance criteria:**
 - AC-9.1: The plan demonstrates, per property (launch, environment, filesystem context,
   network, cancellation), whether the backend controls it with the current WF-005 interface; if
-  the interface prevents enforcement, the plan proposes the smallest launch abstraction or
-  contract extension for maintainer approval before implementation.
+  the interface prevents enforcement, the plan proposes the smallest reusable process-launch /
+  execution-backend abstraction for maintainer approval; the WF-005 contract is not changed
+  without explicit approval.
+- AC-9.3: A test shows that an adapter cannot bypass the selected execution backend through its
+  supported launch path (the backend, not the adapter, starts the process).
 - AC-9.2: The contracts WF-009 will consume (launch request, grants, policy, resource
   identities, cancellation states, handoff) are documented; no scheduling, retry or policy
   engine is built.
@@ -268,6 +351,9 @@ documentation describes measured behaviour.
 - AC-10.10: Required artifacts are collected before cleanup; cleanup refuses otherwise.
 - AC-10.11: Cleanup completeness holds for 0, 1, 20, 21 and 100+ resources.
 - AC-10.12: Symlink and path-ownership violations are refused.
+- AC-10.14: Unsupported capabilities, ambiguous resource ownership, interrupted provisioning,
+  artifact-handoff failures (malicious bundle, symlink escape, wrong base, missing required
+  output) and cancellation uncertainty each have explicit tests.
 - AC-10.13: A real Docker integration suite runs in CI on Linux and is mandatory there;
   verification records environment provenance (OS, Docker version, daemon context, image
   digest, Python and SQLite versions, `PYTHONDONTWRITEBYTECODE` state) and the suites pass with
@@ -282,6 +368,15 @@ documentation describes measured behaviour.
   ADRs and docs (AGENTS.md, FEATURES, README, PLAN, site, PLUGIN-MIGRATIONS).
 - AC-11.3: Library + thin CLI shipped in the plugin, Codex regenerated by the generator, Groma
   mapping via the tool, production rigor.
+
+## Design review gate
+
+Before the implementation plan is submitted for approval, an independent adversarial review of
+the proposed design (trust-boundary violations, credential exposure paths, resource acquisition
+and release races, git workspace escape paths, artifact handoff and cleanup safety, network
+isolation guarantees, unsupported-capability handling, unverified assumptions in the acceptance
+criteria) records concrete counterexamples, unresolved risks and recommended changes; reviewer
+agreement is not treated as evidence of correctness.
 
 ## Decisions (maintainer, 2026-12-07)
 
@@ -303,12 +398,10 @@ documentation describes measured behaviour.
 - A custom container runtime, distributed worker infrastructure, a secret-management service.
 - Changing templates or interactive commands beyond documentation.
 
-## Open questions
+## Open questions — directions set by the maintainer 2026-12-07; final choices by feasibility experiment + ADR before plan approval
 
-- [ ] Workspace representation for the container backend (private clone vs exported tree vs
-  other) — decided by an ADR after a feasibility check, before plan approval (AC-6.1).
-- [ ] Ephemeral credential delivery for Docker (tmpfs file vs stdin hand-off vs other) —
-  plan/ADR (AC-3.7).
-- [ ] `run-local` networking implemented or declared unsupported — plan (AC-4.3).
-- [ ] Whether the WF-005 interface suffices or needs a minimal launch extension — plan (AC-9.1).
-- [ ] Base image (minimal, digest-pinned) and which tools the worker needs inside it — plan.
+- [ ] Workspace: independent private git checkout preferred (AC-6.1, AC-6.4).
+- [ ] Credential delivery: stdin bootstrap preferred, tmpfs as alternative (AC-3.7, AC-3.9).
+- [ ] `run-local`: implement with native Docker internal networks if reliable, else refuse (AC-4.3).
+- [ ] WF-005: smallest execution-backend abstraction if needed, approval required (AC-9.1, AC-9.3).
+- [ ] Image: minimal, trusted, digest-pinned WellForge reference image + project-image contract (AC-5.3, AC-5.7).
