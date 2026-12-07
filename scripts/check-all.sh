@@ -222,7 +222,7 @@ elif python3 -c "import yaml" >/dev/null 2>&1 || have uv; then
     # The run-state suites (WF-007) refuse a Python whose linked SQLite is older than 3.51.3
     # (a system Python often is), so they get their own runner just below.
     # (forgerun-adr is document-only and needs no SQLite, so the generic runner keeps it.)
-    case "$(basename "$t")" in forgerun-adr.test.py) ;; forgerun-*.test.py) continue ;; esac
+    case "$(basename "$t")" in forgerun-adr.test.py) ;; forgerun-*.test.py|forgeworker-*.test.py) continue ;; esac
     run "$(basename "$t")" pyrun "$t"
   done
 else
@@ -254,6 +254,32 @@ if python3 -c 'import sqlite3,sys; sys.exit(0 if sqlite3.sqlite_version_info >= 
   done
 else
   skip "run-state suites (forgerun-*)" "python3 links SQLite < 3.51.3 and there is no uv for a managed Python"
+fi
+
+# ── 3a'. the worker-isolation suites (WF-008) ───────────────────────────────────────
+# forgeworker is standard library only and needs no SQLite, so any python3 >= 3.9 runs the
+# suites (else a uv-managed 3.13, as CI does). Bytecode writing stays at its default: the suites
+# must pass with PYTHONDONTWRITEBYTECODE unset (CI parity, the WF-007 lesson), so it is cleared
+# here. A suite is named as well as globbed so a deleted or renamed one fails instead of
+# quietly shrinking the sweep.
+forgeworker_py() {
+  if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
+    env -u PYTHONDONTWRITEBYTECODE python3 "$@"
+  elif have uv; then
+    env -u PYTHONDONTWRITEBYTECODE uv run --quiet --managed-python --python 3.13 python "$@"
+  else
+    return 127
+  fi
+}
+# (one suite today; each later WF-008 task appends its own line here)
+[ -f wellforge-plugin/scripts/tests/forgeworker-base.test.py ] \
+  || { skip "forgeworker-base.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
+if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1 || have uv; then
+  for t in wellforge-plugin/scripts/tests/forgeworker-*.test.py; do
+    run "$(basename "$t")" forgeworker_py "$t"
+  done
+else
+  skip "worker-isolation suites (forgeworker-*)" "no python3 >= 3.9 and no uv for a managed Python"
 fi
 
 # The shipped layout (WF-007 T10): generates the Codex layout and runs forge-run.py from it. The

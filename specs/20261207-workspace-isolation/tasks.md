@@ -21,7 +21,7 @@ before T3 and T8–T17 start.
 Every suite that adds tests is wired into `scripts/check-all.sh` and a CI step on a managed Python
 (as WF-007 did) and must pass with `PYTHONDONTWRITEBYTECODE` unset (CI parity, WF-007 lesson).
 
-- [ ] T1: Base modules — `forgeworker/errors.py` (closed code set §5.4), `clock.py` (sleep-inclusive deadlines; injectable), `fs.py` (owner-only dirs, `O_NOFOLLOW`/`dir_fd`, ownership/symlink checks, `F_FULLFSYNC`), `procid.py` (process identity = pid + start time + `node_boot_session`; process-group handling) — refs: AC-8.1, AC-8.2, AC-14.4 — deps: none
+- [x] T1: Base modules — `forgeworker/errors.py` (closed code set §5.4), `clock.py` (sleep-inclusive deadlines; injectable), `fs.py` (owner-only dirs, `O_NOFOLLOW`/`dir_fd`, ownership/symlink checks, `F_FULLFSYNC`), `procid.py` (process identity = pid + start time + `node_boot_session`; process-group handling) — refs: AC-8.1, AC-8.2, AC-14.4 — deps: none
   - touch: `wellforge-plugin/scripts/forgeworker/__init__.py`, `wellforge-plugin/scripts/forgeworker/errors.py`, `wellforge-plugin/scripts/forgeworker/clock.py`, `wellforge-plugin/scripts/forgeworker/fs.py`, `wellforge-plugin/scripts/forgeworker/procid.py`, `wellforge-plugin/scripts/tests/forgeworker-base.test.py`, `wellforge-plugin/scripts/tests/forgeworker_testlib.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: the base suite passes on host and in the Linux container (bytecode on); symlink/ownership violations, PID-reuse and clock-injection cases are covered; `mise run check -- --quick` green
 

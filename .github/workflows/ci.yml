@@ -1430,6 +1430,10 @@ jobs:
       # topic removed must fail) and every error code in forgerun/errors.py documented. Stdlib only,
       # no SQLite needed: errors.py is loaded by path.
       - run: python3 scripts/tests/forgerun-adr.test.py
+      # WF-008 T1: the worker-isolation base modules (errors pinned to plan §5.4, sleep-inclusive deadline
+      # clock, descriptor-based fs hardening, process identity and PID-reuse protection). Standard
+      # library only, no SQLite, bytecode writing left on (the WF-007 CI-parity lesson).
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-base.test.py
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
