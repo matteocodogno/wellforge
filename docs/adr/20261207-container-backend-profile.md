@@ -2,35 +2,35 @@
 
 **Date:** 2026-12-07  
 **Status:** Proposed (consolidated WF-008 plan in review)  
-**Deciders:** WellForge maintainers (WF-008 owner). Binding decisions M1–M9 are restated in the normative plan at `specs/20261207-workspace-isolation/plan.md:13-22` and §1–§2.  
+**Deciders:** WellForge maintainers (WF-008 owner). Binding decisions M1–M9 are restated in the normative plan's header and in `plan.md §1`–`§2`.  
 **Project:** wellforge (`wellforge-plugin/scripts/forgeworker/`: `policy.py`, `dockerapi.py`, `node.py`, `runtime.py`, `closure.py`, `backends/container.py`, `backends/host.py`; `wellforge-plugin/scripts/forge-worker.py`; `adapters/worker-image/`; not yet built)
 
-**Normative source.** `specs/20261207-workspace-isolation/plan.md` is the consolidated, normative plan. It supersedes `plan-history.md`. Every section reference in this ADR (`plan.md §n`, with line ranges) points there. Earlier decisions are summarised in *History* only.
+**Normative source.** `specs/20261207-workspace-isolation/plan.md` is the consolidated, normative plan. It supersedes `plan-history.md`. Every section reference in this ADR (`plan.md §n`) points there, and line numbers are not cited. Earlier decisions are summarised in *History* only.
 
 ---
 
 ## Context
 
-A worker today inherits the operator's environment, `HOME`, network and Docker daemon, and WF-007 fences only store operations (`plan.md §2`, assets at `plan.md:61-64`). The spec requires a trusted `host` backend that claims no isolation and an isolated `container` backend, with no fallback between them (`plan.md §1`, `plan.md:49-57`; `plan.md §3`, `plan.md:89-101`). Container guarantees hold only on an **autonomous** node, where no untrusted process runs under the control-plane identity (`plan.md §2` trusted computing base, `plan.md:70-76`). The reference runtime is a Docker-compatible daemon in a Lima VM on macOS, or rootless `dockerd` on Linux, owned by a dedicated identity (`plan.md §4`, `plan.md:122-133`). Provisioning that identity is WF-008B, not WF-008.
+A worker today inherits the operator's environment, `HOME`, network and Docker daemon, and WF-007 fences only store operations (`plan.md §2`). The spec requires a trusted `host` backend that claims no isolation and an isolated `container` backend, with no fallback between them (`plan.md §1`, `plan.md §3`). Container guarantees hold only on an **autonomous** node, where no untrusted process runs under the control-plane identity (`plan.md §2`, trusted computing base). The reference runtime is a Docker-compatible daemon in a Lima VM on macOS, or rootless `dockerd` on Linux, owned by a dedicated identity (`plan.md §4`). Provisioning that identity is WF-008B, not WF-008.
 
 ## Decision
 
-We will ship exactly two execution backends: `host`, trusted-development only, which requires `trusted_host=True` and claims no isolation; and `container`, the only isolated backend. The `container` backend talks to the daemon through a standard-library Docker Engine API client over an explicit, closure-checked Unix socket, with no Docker CLI, plugins, contexts, `DOCKER_*` variables or configuration files (`plan.md §5`, `plan.md §6`, `plan.md:219-227`). An isolated request that cannot be fully satisfied fails with a distinct error before any side effect, and never falls back to `host` (`plan.md §3`, `plan.md:89-101`; AC 1.2, `plan.md:670`).
+We will ship exactly two execution backends: `host`, trusted-development only, which requires `trusted_host=True` and claims no isolation; and `container`, the only isolated backend. The `container` backend talks to the daemon through a standard-library Docker Engine API client over an explicit, closure-checked Unix socket, with no Docker CLI, plugins, contexts, `DOCKER_*` variables or configuration files (`plan.md §5`, `plan.md §6`). An isolated request that cannot be fully satisfied fails with a distinct error before any side effect, and never falls back to `host` (`plan.md §3`; AC 1.2).
 
-### Backends and guarantee matrix (§1, §3)
+### Backends and guarantee matrix (`plan.md §1`, `plan.md §3`)
 
-Profile is a **node property**, read from the protected node configuration (`node.json`, `plan.md §8.9`), never a request parameter (M7). Cells are **E** (enforced and tested by behaviour), **N** (not enforced, stated, never claimed) or **U** (unavailable, refused before any side effect, nothing launched).
+Profile is a **node property**, read from the `profile` field of the protected node configuration (`node.json`, `plan.md §8.9`), never a request parameter (M7). Cells are **E** (enforced and tested by behaviour), **N** (not enforced, stated, never claimed) or **U** (unavailable, refused before any side effect, nothing launched).
 
 | Backend × policy | Trusted-development node | Autonomous isolated node | Code-level gate (`policy.negotiate`) |
 |---|---|---|---|
-| `host` × `unrestricted` | available; env construction only; needs `trusted_host=True` and caller authorization | **U** | `capability_unavailable`, `host_not_trusted`, `unrestricted_not_authorized` |
+| `host` × `unrestricted` | available; env construction only; needs `trusted_host=True` and caller authorization | **U** | `capability_unavailable` (profile), `host_not_trusted`, `unrestricted_not_authorized` |
 | `host` × `none` / `run-local` / `allowlist` | **U** | **U** | `network_policy_unsupported` (AC 4.6) |
-| `container` × `none` | available; E against the worker, N against same-uid host processes; labelled `trusted_development` | **E** when closure (§5.3), endpoint and continuity (§8.9) and runtime self-test pass | `backend_unavailable`, `closure_unverified`, `continuity_lost` |
+| `container` × `none` | available; E against the worker, N against same-uid host processes; labelled `trusted_development` | **E** when closure (`plan.md §5.3`), endpoint and continuity (`plan.md §8.9`) and runtime self-test pass | `identity_mismatch`, `backend_unavailable`, `closure_unverified`, `unverifiable`, `continuity_lost` |
 | `container` × `run-local` (pod) | as above | **E** when the pod self-test also passes, else **U** | `network_policy_unsupported` (AC 4.3) |
-| `container` × `unrestricted` | available, reduced; caller authorization plus preflight refusal (§11) | **U** until WF-008C (authorization never substitutes for an isolation mechanism) | `capability_unavailable`, `unrestricted_not_authorized`, `unrestricted_unsafe_host` |
+| `container` × `unrestricted` | available, reduced; caller authorization plus preflight refusal (`plan.md §11`) | **U** until WF-008C (authorization never substitutes for an isolation mechanism) | `capability_unavailable`, `unrestricted_not_authorized`, `unrestricted_unsafe_host` |
 | `container` × `allowlist` | **U** | **U** (WF-008C) | `network_policy_unsupported` (AC 4.4) |
 
-Guarantee matrix (`plan.md §3`, `plan.md:105-114`): on autonomous nodes the container columns hold as follows.
+Guarantee matrix (`plan.md §3`): on autonomous nodes the container columns hold as follows.
 
 - **Explicit environment, no inherited credentials** (I1/I2): E for `none` and `run-local`.
 - **Filesystem isolation** from host `HOME`, git metadata, the WF-007 store and other runs (I3): E for `none`, `run-local`.
@@ -43,84 +43,91 @@ Guarantee matrix (`plan.md §3`, `plan.md:105-114`): on autonomous nodes the con
 
 The `host` backend has N for every isolation row, and its verified-termination row is limited to a process group, with the macOS remainder unverified (blocks release).
 
-### Deployment profiles and platforms (§4)
+### Deployment profiles and platforms (`plan.md §4`)
 
-- **macOS Lima rootless** (autonomous reference). Identity: `_wellforge`, non-admin, no GUI (008B); the 008 check is euid == configured uid and refusal of root. Runtime: Lima ≥ 2.2, `vz`, `--mount-none`, socket-only forward (008B installs; 008 verifies the instance config statically and by self-test, AC 5.8). Boot start: Lima `autostart --condition=boot --user`, **UNVERIFIED** (`plan.md §15` (12)).
-- **Linux rootless** (autonomous reference). System user with linger; rootless `dockerd` with cgroup delegation; limits read from cgroup files in self-test.
+- **macOS Lima rootless** (autonomous reference). Identity: `_wellforge`, non-admin, no GUI (WF-008B); the WF-008 check is euid == configured uid and refusal of root. Runtime: Lima ≥ 2.2, `vz`, `--mount-none`, socket-only forward (WF-008B installs; WF-008 verifies the instance configuration statically and by self-test, AC 5.8). Boot start: Lima `autostart --condition=boot --user`, **UNVERIFIED** (`plan.md §15`).
+- **Linux rootless** (autonomous reference). System user with linger; rootless `dockerd` with cgroup delegation; limits read from cgroup files in the self-test.
 - **Linux rootful, dedicated host** (accepted, root-equivalent). `docker`-group membership is labelled root-equivalent in the record.
 - **Docker Desktop** and **`host`**: trusted-development only. Docker Desktop is not a boot-time autonomous runtime (no socket before login).
 
-Controlled egress is WF-008C. The Linux rootless and rootful profiles are the only autonomous Linux profiles; no other runtime is supported (`plan.md §15` (11)).
+Controlled egress is WF-008C. The Linux rootless and rootful profiles are the only autonomous Linux profiles; Podman, userns-remap, gVisor and Docker below 29 are untested and unsupported (`plan.md §15`).
 
-### Trusted client and invocation boundary (§5, §5.1, §6)
+### Trusted client and invocation boundary (`plan.md §5`, `plan.md §5.1`, `plan.md §6`)
 
-- **Client.** `http.client` over `AF_UNIX`, `SOCK_CLOEXEC`, explicit socket path checked by the closure rule (`plan.md:201`, §5.3 item 7). No contexts, environment, configuration, CLI, plugins or redirects (`plan.md:219-221`).
-- **Parsing.** Strict JSON (`json.loads`), a size cap per endpoint and a depth limit of 64. A status outside the expected set raises `DockerApiError(status, message ≤ 4 KiB)` (`plan.md:221-222`).
-- **Version negotiation.** `GET /_ping` and `GET /version`. Requests use the pinned prefix `/v1.43/`. The daemon must report `ApiVersion ≥ 1.43` and `MinAPIVersion ≤ 1.43`. A start-up probe must show that a duplicate network name returns 409. Otherwise `backend_unavailable` (`plan.md:222-224`).
-- **Journal.** Every mutating row appends `may_execute` (fsynced) before the first request byte and an outcome (`ok` | `error` | `unknown`) after. Only a 2xx with a parsed id or body is a conclusive positive. **No response, error or disconnect is ever a conclusive negative** (`plan.md:224-226`, §8.2 at `plan.md:437-444`).
-- **Timeouts.** Connect 2 s; T_op 30 s; T_boot 30 s; T_v 90 s (§8.5, `plan.md:462-473`).
-- **Not used anywhere:** exec, build, pull, logs, commit, events, plugins, swarm and the Docker CLI (`plan.md:250`). Containers are created from `sha256:<recorded Id>`; the API never pulls (`plan.md:250-252`). The mechanism for image build and pull is not in the plan (see *Not specified in plan.md*).
-- **Trusted invocation boundary** (`plan.md §5.1`, `plan.md:161-165`). The caller is a process running as the control-plane identity on the node. The library and CLI refuse euid 0. On autonomous nodes they refuse unless euid equals the configured service uid (`host_not_trusted`). No listening socket, spool or privileged interface is exposed. Caller-side authorization records (`authorized_by`, scope, time) are evidence, never proof. The interpreter runs as `-I -S` from the protected installation with `PYTHON*`, `DYLD_*` and `LD_*` absent.
+- **Client.** `http.client` over `AF_UNIX`, `SOCK_CLOEXEC`, explicit socket path checked by the closure rule (`plan.md §5.3`, item 7). No contexts, environment, configuration, CLI, plugins or redirects (`plan.md §6`).
+- **Parsing.** Strict JSON (`json.loads`), a size cap per endpoint and a depth limit of 64. A status outside the expected set raises `DockerApiError(status, message ≤ 4 KiB)` (`plan.md §6`).
+- **Version negotiation.** `GET /_ping` and `GET /version`. Requests use the pinned prefix `/v1.43/`. The daemon must report `ApiVersion ≥ 1.43` and `MinAPIVersion ≤ 1.43`, and a start-up probe must show that a duplicate network name returns 409. Otherwise `backend_unavailable` (`plan.md §6`).
+- **Journal.** Every mutating row appends `may_execute` (fsynced) before the first request byte and an outcome (`ok` | `error` | `unknown`) after. Only a 2xx with a parsed id or body is a conclusive positive. **No response, error or disconnect is ever a conclusive negative** (`plan.md §6`, `plan.md §8.2`).
+- **Timeouts.** Connect 2 s; T_op 30 s; T_boot 30 s; T_v 90 s; D_v (verifier deadline) equal to WF-007 `probe_timeout_s`, 300 s by default. Timeouts are sleep-inclusive monotonic deadlines (`plan.md §8.5`). On macOS the source is `clock_gettime(CLOCK_MONOTONIC)`; the sleep-excluding `CLOCK_UPTIME_RAW` and `time.monotonic()` are never used for deadlines.
+- **Not used anywhere:** exec, build, pull, push, tag, image removal, logs, commit, events, plugins, swarm and the Docker CLI (`plan.md §6`). Containers are created from `sha256:<recorded Id>`; the API never pulls (`plan.md §6`). Image build and pull are provisioning by WF-008B, outside the Engine API client (`plan.md §6.1`).
+- **Trusted invocation boundary** (`plan.md §5.1`). The caller is a process running as the control-plane identity on the node. The library and CLI refuse euid 0. On autonomous nodes they refuse unless the euid equals the configured service uid, and that refusal is `identity_mismatch`. `host_not_trusted` is only the missing `trusted_host=True` flag of the `host` backend. No listening socket, spool or privileged interface is exposed. Caller-side authorization records (`authorized_by`, scope, time) are evidence, never proof. The process is launched from the protected installation by its service definition (absolute interpreter, `-I -S`, empty constructed environment), and the first stage refuses if `PYTHON*`, `DYLD_*` or `LD_*` are present (`plan.md §5.3`). Before any credential is resolved it sets `RLIMIT_CORE=0` and, on Linux, `PR_SET_DUMPABLE=0`.
 
-#### Complete operation table (`plan.md §6`, `plan.md:229-248`)
+#### Complete operation table (`plan.md §6`)
 
-Unless stated, timeout is T_op. "Fenced" means the row is mutating and appends `may_execute` under `ops.lock` (§8.2).
+Unless stated, timeout is T_op. "Fenced" means the row is mutating and appends `may_execute` under `ops.lock` (`plan.md §8.2`).
 
 | Endpoint | Purpose | Fenced | Response cap | Error and ambiguity handling |
 |---|---|---|---|---|
 | `GET /_ping`, `GET /version` | reachability, API negotiation | no | 4 KiB | any failure → `backend_unavailable` |
 | `GET /info` | daemon ID, rootless, cgroup, driver | no | 1 MiB | ID ≠ record → `continuity_lost` |
-| `GET /images/{id}/json` | image identity: `Id`, `RepoDigests`, `Config.Volumes`/`Env`/`User`, platform | no | 1 MiB | mismatch → `image_unverified` |
-| `POST /containers/create?name=` | sandbox, service, worker, helpers, tombstone, canary | yes (`ops.lock`; runtime lock for canary) | 64 KiB | 201 → id, then post-create inspect assertions; 409, 404 or other → `error`, settled by §8.6, never "not created" |
+| `GET /images/{id}/json` | image verification (`plan.md §6.1`): `Id`, `RepoDigests`, `Labels`, `Config.Volumes`/`Env`/`User`, platform | no | 1 MiB | mismatch → `image_unverified` |
+| `POST /containers/create?name=` | sandbox, service, worker, helpers, tombstone, canary | yes (`ops.lock`; runtime lock for canary) | 64 KiB | 201 → id, then post-create inspect assertions; 409, 404 or other → `error`, settled by nonce adoption and tombstone (`plan.md §8.6`), never "not created" |
 | `GET /containers/{id}/json` | profile assertions, state, termination evidence | no | 1 MiB | 404 **by id** on verified continuity = removal evidence; inspect **by name** is never an existence check |
 | `GET /containers/json?all=1&filters=` | nonce adoption, census | no | 8 MiB | oversize or parse failure → not authoritative (`unknown`, AC 7.4) |
 | `POST /containers/{id}/attach?stream=1&stdin=1&stdout=1&stderr=1` | bootstrap stdin and output stream (hijacked) | yes when opening stdin, inside the bootstrap hold; T_boot for setup | output to run-owned file, default cap 64 MiB | write side closed inside the hold; read side outside the lock |
-| `POST /containers/{id}/start` | start | yes | 4 KiB | refused unless creation epoch == current epoch (§8.9) |
+| `POST /containers/{id}/start` | start | yes | 4 KiB | refused with `epoch_changed` unless `creation_daemon_epoch` == current `daemon_epoch` (`plan.md §8.9`) |
 | `POST /containers/{id}/wait?condition=not-running` | exit notification | no | 4 KiB | never evidence alone; confirmed by inspect |
-| `POST /containers/{id}/kill` | cancellation | yes (short) | 4 KiB | `unknown` → settled by removal by id |
+| `POST /containers/{id}/kill` | cancellation | yes (short) | 4 KiB | outcome `unknown` → settled by removal by id |
 | `DELETE /containers/{id}?force=1&v=1` | removal, including anonymous volumes | yes | 4 KiB | verified by `GET …/json` 404 by id |
 | `HEAD /containers/{id}/archive?path=` | stat of the exact recorded mount point | no | 4 KiB header | non-empty `linkTarget`, not a directory, or path ≠ recorded mount point → `archive_rejected` |
-| `PUT /containers/{id}/archive?path=` | upload provisioning input into a created, never-started helper | yes | 4 KiB | client-built tar only, same tar policy as §9.3; non-2xx is **partial** (not atomic; FE E12 T6) → discard volume, reprovision with fresh names |
-| `GET /containers/{id}/archive?path=` | collect handoff outputs from an exited helper | read; host import is fenced | tar caps (§9.3) | own tar reader; any violation → `handoff_rejected` |
-| `POST /volumes/create` | workspace, input, output volumes; runtime sentinel | yes | 64 KiB | idempotent on name (FE E11-A4): verify labels, `CreatedAt` and driver options after; mismatch → `ownership_mismatch` |
-| `GET /volumes/{name}` | inspection | no | 64 KiB | 404 is never `never_created` (M5) |
+| `PUT /containers/{id}/archive?path=` | upload provisioning input into a created, never-started helper | yes | 4 KiB | client-built tar only, same tar policy as `plan.md §9.3`; non-2xx is **partial** (not atomic) → discard volume, reprovision with fresh names |
+| `GET /containers/{id}/archive?path=` | collect handoff outputs from an exited helper | read; host import is fenced | tar caps (`plan.md §9.3`) | own tar reader; any violation → `handoff_rejected` |
+| `POST /volumes/create` | workspace, input, output volumes; runtime sentinel | yes | 64 KiB | idempotent on name: verify labels, `CreatedAt` and driver options after; mismatch → `ownership_mismatch` |
+| `GET /volumes/{name}` | inspection, nonce adoption | no | 64 KiB | 404 is never `never_created` (M5) |
 | `DELETE /volumes/{name}` | removal | yes | 4 KiB | 409 in use → remove consumers by id first |
-| `POST /networks/create`, `GET /networks/{id}`, `DELETE /networks/{id}` | run-owned bridge for `unrestricted` (trusted-development only) | create and delete yes | 64 KiB | names unique (FE E12 T3); tombstone-able |
+| `GET /system/df?type=volume` | volume-usage monitoring (`plan.md §9.1`, AC 11.4) | no | 8 MiB | failure or `UsageData.Size` −1 → monitoring unavailable, reported |
+| `POST /networks/create`, `GET /networks/{id}`, `DELETE /networks/{id}` | run bridge for `unrestricted` (trusted-development only); network tombstones (`plan.md §8.6`) | create and delete yes | 64 KiB | names unique; tombstone-able |
+| `GET /networks?filters=` | nonce adoption, 409 lookup (`plan.md §8.6`) | no | 1 MiB | oversize or parse failure → not authoritative |
 
-**Tombstones** (`plan.md §8.6`, `plan.md:485`). A container or network whose create outcome is unknown is settled by a **tombstone**: a create with the same name, `Cmd [true]`, `NetworkMode none`, no mounts, no capabilities, labels `wf.role=tombstone`, from the pinned image inspected just before (FE E12: the image must be local). 201 means the original can never be created while the tombstone exists. 409 means the 409 body names the id: our tombstone label is the same as 201; an original is `present` and is removed by id. Any other result (404 image, daemon unavailable, other status) is `tombstone_not_established`, and the obligation stays `unknown`. A volume cannot be tombstoned (FE E12 T2); it is `quarantined` (§8.8).
+**Tombstones** (`plan.md §8.6`). A name is used by exactly one create request, so a create whose outcome is unknown is settled by a **tombstone** with the same name. For a container: `Cmd [true]`, no mounts, no capabilities, never started, labels `wf.role=tombstone` with the run, attempt and nonce, from the pinned image inspected just before (the image must be local). For a network: `Internal: true`, never connected to any container. A network tombstone is therefore the only `Internal: true` network the plan creates; the rule that `--internal` networks are never attached applies to worker and service networks. A 201 means the original can never be created while the tombstone exists. A 409 names the existing object: for a container, the id from the body; for a network, the exact-name match from `GET /networks?filters=`. Our tombstone label means an earlier tombstone, handled as 201; an original object means `present`, removed by id. Any other result (404 image, daemon unavailable, other status, foreign labels) is `tombstone_not_established`, and the obligation stays `unknown`. A volume cannot be tombstoned (FE E12 T2); it is `quarantined` (`plan.md §8.8`).
 
-### Network policies (§11, `plan.md:645-658`)
+### Network policies (`plan.md §11`)
 
 | Policy | Mechanism | Status |
 |---|---|---|
 | `none` | `NetworkMode=none`; reachability tests with positive controls | enforced |
-| `run-local` | **Pod.** Sandbox (`none`, E5 profile, `--init`, pids 16, never restarted). Services and worker join `container:<recorded sandbox id>`. Loopback only. The daemon refuses `-p`, `-P`, `--expose`, `--dns` and `--add-host` for joiners. A joiner target must equal the recorded sandbox id. A sandbox that is not running fails the run (cancel and cleanup). | enforced if the start-up pod self-test passes, else refused |
+| `run-local` | **Pod.** Sandbox (`none`, worker profile with `PidsLimit` 16, never restarted). Services and worker join `container:<recorded sandbox id>`. Loopback only. The daemon refuses `-p`, `-P`, `--expose`, `--dns` and `--add-host` for joiners. A joiner target must equal the recorded sandbox id. A sandbox that is not running fails the run (cancel and cleanup). | enforced if the start-up pod self-test passes, else refused |
 | `unrestricted` | Run-owned bridge, never the default bridge. Trusted-development only. Explicit authorization. Preflight probes of gateway `:2375` and `:2376`, daemon TCP listeners, `host.docker.internal`, `host.lima.internal`, `192.168.5.2` (Lima host address, which reaches Mac loopback), `169.254.169.254`, `fd00:ec2::254`. **Any** positive answer refuses with `unrestricted_unsafe_host`. Absence is never isolation: the list is a non-exhaustive denylist, used only to refuse. | reduced; refused on autonomous nodes regardless of authorization (M7) |
 | `allowlist` | — | refused (WF-008C) |
 
-Rules that apply to every container: `--internal` networks are never used (the gateway reaches daemon-host listeners); every container asserts empty `PortBindings` (rootless Lima forwards published ports to macOS loopback); no host port is published (AC 2.3).
+Rules that apply to every container: `--internal` networks are never attached to any container, because the gateway reaches daemon-host listeners; the only `Internal: true` networks are unattached network tombstones (`plan.md §8.6`). Every container asserts empty `PortBindings`, because rootless Lima forwards published ports to macOS loopback. No host port is published (AC 2.3).
 
-### Worker and service profiles
+### Worker and service profiles (`plan.md §9.1`, `plan.md §11`)
 
-- **Worker** (AC 5.1, 5.2, 3.1, 6.1; `plan.md:698-706`). Non-root, unprivileged user; `no-new-privileges`; capabilities empty; no host namespaces; CPU, memory and PID limits; explicit mounts only. Inside: no Docker socket or API, no host `HOME`, no git common directory, no WF-007 store. The worker's environment is an allowlist (`PATH` from trusted locations, `LANG`, `TZ`, run-owned `HOME`, run temp) plus grants. The worker has no bind mount and no host path; its workspace is a run-owned volume (§9).
-- **Service** (§11, `plan.md:655-658`). Caller-selected digest-pinned catalogue. The image's non-root user (PostgreSQL `--user 70:70`), no capabilities, loopback inside the pod. Anonymous volumes are recorded and removed with `v=1`. `trust` authentication is used only for disposable synthetic data. Services hold no secrets and no grants, are never shared between runs, and are inside the worker's blast radius (the worker is a database superuser under `trust`; FE E11-A3).
+- **Worker profile** (every WF-008 container unless stated; defaults configurable within the bounds below, from library-defined values only, AC 5.5): `User 10001:10001`; `CapDrop [ALL]`; `no-new-privileges`; `ReadonlyRootfs`; `Tmpfs /tmp` 256 MiB, mode 0700, owned by uid/gid 10001 (bounds 16 MiB–4 GiB); `PidsLimit` 512 (bounds 16–4096); `Memory` 4 GiB with swap equal to memory (bounds 256 MiB–64 GiB); 2 CPUs (bounds 0.25–host CPU count); `Init`; restart policy `no`; log driver `none`; no `Privileged`, devices or host namespaces; empty `PortBindings`.
+- **Exceptions:** the one-shot chown step (`CapAdd=[CHOWN]` only, no network, read-only root); the `run-local` sandbox (`PidsLimit` 16); services (below).
+- **Worker contents.** Non-root; no Docker socket or API, no host `HOME`, no git common directory, no WF-007 store. The worker's environment is an allowlist (`PATH` from trusted locations, `LANG`, `TZ`, run-owned `HOME`, run temp) plus grants. The worker has no bind mount and no host path; its workspace is a run-owned volume (`plan.md §9`).
+- **Disk monitoring** (AC 11.4). Every 30 s, `GET /system/df?type=volume` for the run's volumes. Above the threshold (default 20 GiB per run) the run is cancelled with `disk_quota_exceeded`. Usage unavailable → reported. Volumes are never capped.
+- **Service** (`plan.md §11`). Caller-selected digest-pinned catalogue, verified per `plan.md §6.1`. The image's non-root user (PostgreSQL `--user 70:70`), no capabilities, loopback inside the pod. Anonymous volumes are recorded and removed with `v=1`. `trust` authentication is used only for disposable synthetic data. Services hold no secrets and no grants, are never shared between runs, and are inside the worker's blast radius (the worker is a database superuser under `trust`; FE E11-A3).
 
-### Image identity and build provenance (AC 5.3, `plan.md:700`; §6)
+### Image identity and build provenance (AC 5.3; `plan.md §6.1`)
 
-- An image is identified by its **recorded `Id`**. `GET /images/{id}/json` must match `Id`, `Config.Volumes`, `Config.Env`, `Config.User` and platform.
-- A pulled image also needs its pinned digest in `RepoDigests`. The container's `.Image` must equal the recorded `Id`.
-- Every `Config.Volumes` path is shadowed by a `--tmpfs` at the same path, or the image is refused (`plan.md:562-563`).
-- No credentials in the image.
-- Build and verify are provisioning commands (`forge-worker image build|verify`), outside the run path. Build provenance is required by AC 5.3 and by T9 (`plan.md:864`). The plan does not define its fields (see *Not specified in plan.md*).
+- **Build and pull are not WF-008.** Image build and pull are a provisioning operation performed by WF-008B, with any tool, by an administrator, never on the run path. The provisioning step writes a **build-provenance record** (Dockerfile sha256, base image digest, pinned package list, build time, builder node id) as image labels `org.wellforge.provenance.*` and in a protected file `<node state dir>/images/<Id>.json`.
+- **WF-008 only verifies.** `forge-worker image verify <Id>`, and every negotiation, checks: `Id` equals the recorded Id; for pulled images, the pinned digest is in `RepoDigests`; the labels equal the provenance file; `Config.User` is non-root; `Config.Env` contains no credential-like names; every `Config.Volumes` path is shadowable (`plan.md §9.1`); the platform equals the daemon's. Any failure is `image_unverified`.
+- The container's `.Image` must equal the recorded `Id`, and no credentials may be present in the image (AC 5.3).
+- Identity plus provenance is not a reproducible build; this is stated (`plan.md §6.1`; amendments in the plan's "Acceptance-criteria amendments" section, §ACam).
 
-### Daemon continuity and object ownership (§8.9, §8.2, §8.6, §8.7)
+### Daemon continuity and object ownership (`plan.md §8.2`, `plan.md §8.6`, `plan.md §8.7`, `plan.md §8.9`)
 
-- **Continuity layers** (`plan.md:514-525`). Daemon ID (from `GET /info`), endpoint, and a per-runtime **sentinel volume** nonce together identify a daemon. Epoch is carried by a **canary**: a running `sleep` container with no restart policy, recorded in the runtime ledger. The node boot epoch (`boot_id` on Linux, `kern.boottime` plus session on macOS) is barrier input, not a mismatch.
-- **Rules** (`plan.md:534-540`). Same ID, endpoint and sentinel nonce with a running canary → same epoch. Canary exited → epoch change: no container created in an earlier epoch is ever started; it is removed instead, and containers observed not running are verified terminated, then removed by id. Sentinel missing or different, ID or endpoint changed, or daemon unavailable → `continuity_lost`: every affected obligation becomes or stays `unknown`, never released. The only ways out are restored continuity or runtime retirement (§7.7).
-- **Restart policy: none** on every object. A start is refused unless the creation epoch equals the current epoch (§6, `plan.md:238`; AC 7.6, `plan.md:717`). The earlier `boot_id` check on containers is replaced by the canary epoch.
-- **Barriers** (`plan.md §8.7`, `plan.md:492-498`). A soft epoch change (graceful stop, canary exit `137` or `143`) blocks starts but is **not** a barrier. A barrier requires a dead issuing controller and a hard epoch change (canary `ExitCode 255`, as seen from the new daemon process), or a node reboot. The exit-code mapping is verified per runtime in CI and on the macOS checklist.
-- **Ownership** (AC 2.8, `plan.md:680`; §9.1, `plan.md:560`). Daemon objects carry a ≥128-bit nonce in their name, with one create request per name. A retry uses a fresh nonce (§8.6, `plan.md:477`). Post-create inspection verifies labels, config and `CreatedAt`. A pre-existing object is `ownership_mismatch`. Cleanup acts only on recorded ids (containers and networks) or recorded name plus nonce (volumes), on a continuity-verified daemon. Foreign and look-alike objects are untouched and reported (AC 7.3, 10.9). **Labels and names are never ownership.**
-- **Limits** (`plan.md §8.9`, `plan.md:541-543`; §15 (3)). A faithful block-level clone of a Linux node or VM, or a clone of the daemon's data root taken after the sentinel existed, is not distinguishable from the original. A store rolled back from backup forgets newer obligations; their objects appear in the census as `untracked` and are never deleted. This is a **stated limit**, not a mitigated risk.
+- **Continuity layers** (`plan.md §8.9`). Daemon ID (from `GET /info`), endpoint, and a per-runtime **sentinel volume** nonce together identify a daemon. The **`daemon_epoch`** is the id of the running epoch canary: a `sleep` container with no restart policy, recorded in the runtime ledger. The **`node_boot_session`** (`boot_id` on Linux, `kern.boottime` plus session UUID on macOS) changes only by reboot; it is barrier input, not a continuity signal.
+- **Rules** (`plan.md §8.9`). Same ID, endpoint and sentinel nonce with a running canary → same `daemon_epoch`. Canary exited → `daemon_epoch` changed: no container whose `creation_daemon_epoch` is earlier is ever started (removed instead), and containers observed not running are verified terminated, then removed by id. Sentinel missing or different, ID or endpoint changed, or daemon unavailable → `continuity_lost`: every affected obligation becomes or stays `unknown`, never released. The only ways out are restored continuity or runtime retirement (`plan.md §7.7`).
+- **Restart policy: none** on every object. A start is refused with `epoch_changed` unless `creation_daemon_epoch` equals the current `daemon_epoch` (`plan.md §6`; AC 7.6). The earlier `boot_id` check on containers is replaced by the canary epoch.
+- **Barriers** (`plan.md §8.7`). A barrier for a runtime and an issuing controller holds in either of two cases, and only these:
+  - **(a)** the `node_boot_session` changed. A node reboot ended every node process, controller and daemon included. This alone is a barrier.
+  - **(b)** the issuing controller is verified dead, **and** a hard daemon stop happened: the canary current at its last unconcluded `may_execute` is observed, from the new daemon process, exited with code **255** (daemon SIGKILL, VM stop).
+  A **soft** `daemon_epoch` change (a graceful stop, or any canary exit code other than 255, for example 137) blocks starts but is **not** a barrier, because requests that were already connected can complete in the drain window. The exit-code mapping 255 is verified per runtime in CI and on the macOS checklist. A runtime where it is not observed yields barriers only by (a).
+- **Ownership** (AC 2.8; `plan.md §9.1`). Daemon objects carry a ≥128-bit nonce in their name, with one create request per name. A retry uses a fresh nonce (`plan.md §8.6`). Post-create inspection verifies labels, config and `CreatedAt`. A pre-existing object is `ownership_mismatch`. Cleanup acts only on recorded ids (containers and networks) or recorded name plus nonce (volumes), on a continuity-verified daemon. Foreign and look-alike objects are untouched and reported (AC 7.3, 10.9). **Labels and names are never ownership.**
+- **Limits** (`plan.md §8.9`, `plan.md §15`). A faithful block-level clone of a Linux node or VM, or a clone of the daemon's data root taken after the sentinel existed, is not distinguishable from the original. A store rolled back from backup forgets newer obligations; their objects appear in the census as `untracked` and are never deleted. This is a **stated limit**, not a mitigated risk.
 
 ## Failure shape
 
@@ -145,7 +152,7 @@ Recognise it anywhere the target of a request is chosen by name, label, environm
 See *Decision*.
 
 **Pros:**
-- The trusted path has no CLI, plugin, context or environment surface to misread (`plan.md §5.1`, `plan.md:219-221`).
+- The trusted path has no CLI, plugin, context or environment surface to misread (`plan.md §5.1`, `plan.md §6`).
 - Isolation claims are measured: profile from the inspect result, limits from cgroup files, network policy by connection attempts (AC 5.6).
 - Cleanup is complete and safe across repositories, because ownership is recorded id, nonce and continuity.
 
@@ -160,7 +167,7 @@ See *Decision*.
 
 **Cons:** an isolated worker runs with the operator's environment and filesystem reach. The record shows the request, not the outcome.
 
-**Rejected** (AC 1.2, `plan.md:670`; §1 gates).
+**Rejected** (AC 1.2; `plan.md §1`, `plan.md §3`).
 
 ### Option C — Caller-supplied Docker flags or a tunable profile (rejected)
 
@@ -168,7 +175,7 @@ See *Decision*.
 
 **Cons:** each flag is a possible downgrade; the verified profile cannot be stated as one fixed set; flags can come from worker or task content.
 
-**Rejected** (AC 5.5, `plan.md:702`).
+**Rejected** (AC 5.5; `plan.md §9.1`).
 
 ### Option D — Default bridge for `unrestricted` (rejected)
 
@@ -176,7 +183,7 @@ See *Decision*.
 
 **Cons:** every container on the default bridge shares one network, so a run's `unrestricted` network would include other runs' containers.
 
-**Rejected** (§11: run-owned bridge, never the default bridge).
+**Rejected** (`plan.md §11`: run-owned bridge, never the default bridge).
 
 ### Option E — `--internal` network for `run-local` (rejected)
 
@@ -184,7 +191,7 @@ See *Decision*.
 
 **Cons:** a worker reaches daemon-host listeners through the gateway address, including the daemon's TCP API (FE E9-4).
 
-**Rejected** (§11). The pod has no bridge and needs no host firewall rule.
+**Rejected** (`plan.md §11`). The pod has no bridge and needs no host firewall rule.
 
 ### Option F — Host firewall rule on the bridge for `--internal` (rejected)
 
@@ -192,7 +199,7 @@ See *Decision*.
 
 **Cons:** depends on each host's firewall, which varies by distribution and is not proven; the rule must be installed by root.
 
-**Rejected** (§11).
+**Rejected** (`plan.md §11`).
 
 ### Option G — Label-based cleanup (rejected)
 
@@ -200,13 +207,13 @@ See *Decision*.
 
 **Cons:** labels and names are writable by anyone who can create containers on the daemon. A look-alike or foreign object is deleted as if owned. Anonymous volumes carry no labels (FE E9-V).
 
-**Rejected** (AC 7.3, 10.9). Ownership is recorded id, nonce, run, attempt, node and continuity (§8.9).
+**Rejected** (AC 7.3, 10.9). Ownership is recorded id, nonce, run, attempt, node and continuity (`plan.md §8.9`).
 
 ### Option H — Remote daemons or non-default contexts (rejected)
 
 **Pros:** a shared build or CI daemon needs no local setup.
 
-**Cons:** a remote daemon is outside the trusted base (`plan.md:70-74`). An unauthenticated TCP daemon selected by `DOCKER_HOST` is root on the daemon host.
+**Cons:** a remote daemon is outside the trusted base (`plan.md §2`). An unauthenticated TCP daemon selected by `DOCKER_HOST` is root on the daemon host.
 
 **Rejected** (AC 5.4). A future trusted remote daemon would be a new decision.
 
@@ -216,7 +223,7 @@ See *Decision*.
 
 **Cons:** the engine and socket exist only while a user session runs Docker Desktop. Before login the socket is a dangling symlink (FE B7).
 
-**Rejected for the autonomous profile** (§4, `plan.md:127`; AC 12.5). It remains a trusted-development runtime.
+**Rejected for the autonomous profile** (`plan.md §4`; AC 12.5). It remains a trusted-development runtime.
 
 ### Option J — Lima with the default template (rejected)
 
@@ -224,7 +231,7 @@ See *Decision*.
 
 **Cons:** mounts the macOS home read-only into the VM, so a container bind mount reads `~/.ssh` and the Lima key; forwards published ports to macOS loopback (rootless; FE B2).
 
-**Rejected.** The reference VM is created with `--mount-none` and forwards only the Docker socket (§4, `plan.md:122-124`; AC 5.8).
+**Rejected.** The reference VM is created with `--mount-none` and forwards only the Docker socket (`plan.md §4`; AC 5.8).
 
 ### Option K — Control plane inside the VM (rejected as reference)
 
@@ -232,7 +239,7 @@ See *Decision*.
 
 **Cons:** a runtime escape from a worker reaches the control plane, the store and the resolver, because they share the VM. The operator's uid can still `limactl shell` into the VM.
 
-**Rejected as the reference.** Architecture (1), a dedicated macOS uid, is the reference (§2, §4).
+**Rejected as the reference.** Architecture (1), a dedicated macOS uid, is the reference (`plan.md §2`, `plan.md §4`).
 
 ### Option L — Rootful Docker on Linux with the service user in the `docker` group (accepted only on a dedicated host)
 
@@ -240,7 +247,7 @@ See *Decision*.
 
 **Cons:** group membership is root-equivalent on the host.
 
-**Accepted only** on a dedicated host, labelled root-equivalent (§4, `plan.md:124`). The Linux reference is rootless.
+**Accepted only** on a dedicated host, labelled root-equivalent (`plan.md §4`). The Linux reference is rootless.
 
 ### Option M — gVisor or a custom container runtime (out of scope)
 
@@ -248,7 +255,7 @@ See *Decision*.
 
 **Cons:** a new runtime to install, verify and operate.
 
-**Out of scope** (`plan.md:78-81`). Not ruled out for a later decision.
+**Out of scope** (`plan.md §1`, non-goal "no custom hypervisor or runtime"; gVisor is untested, `plan.md §15`). Not ruled out for a later decision.
 
 ### Option N — Refuse `run-local` in WF-008 (not chosen; the fallback outcome)
 
@@ -256,7 +263,7 @@ See *Decision*.
 
 **Cons:** no same-run service access; each project database needs another route.
 
-**Not chosen.** The pod passed on both platforms (FE E10). It becomes the outcome when the start-up pod self-test fails (§11, AC 4.3).
+**Not chosen.** The pod passed on both platforms (FE E10). It becomes the outcome when the start-up pod self-test fails (`plan.md §11`, AC 4.3).
 
 ### Option O — Network allowlist now (refused in WF-008)
 
@@ -272,7 +279,7 @@ See *Decision*.
 
 **Cons:** the CLI runs client plugins from its configuration directory even when the endpoint does not exist. A `docker` path that resolves through a symlink into an operator-writable tree is not caught by checking only the named path. An ambient context or `DOCKER_*` variable changes the endpoint without a flag. Its feature set is far larger than the endpoint table.
 
-**Rejected** for the trusted path (`plan.md §5.1`, `plan.md:219-221`; §6, `plan.md:250`). The run path does not invoke the CLI.
+**Rejected** for the trusted path (`plan.md §5.1`, `plan.md §6`). The run path does not invoke the CLI.
 
 ### Option Q — Caller authorization as sufficient for `unrestricted` on autonomous nodes (rejected)
 
@@ -280,7 +287,7 @@ See *Decision*.
 
 **Cons:** authorization is recorded as evidence, not proof (`plan.md §5.1`). It does not establish an isolation mechanism (M7).
 
-**Rejected** (§3, `plan.md:99`; §10.4, `plan.md:624-631`). `unrestricted` is refused on autonomous nodes regardless of authorization, and there is no bypass.
+**Rejected** (`plan.md §3`; `plan.md §10.4`). `unrestricted` is refused on autonomous nodes regardless of authorization, and there is no bypass.
 
 ## Consequences
 
@@ -295,44 +302,42 @@ See *Decision*.
 - Each daemon object carries WF-007 obligation records and journal lines (`plan.md §7`), which adds latency and store load.
 - Unattended isolated execution needs a provisioned service identity and a Lima VM or rootless daemon. Provisioning is WF-008B and needs an administrator once.
 - The client must be kept to the endpoint table; any gap is a reviewed change.
-- On macOS with FileVault on, an unplanned reboot stops at pre-boot authentication. Availability is bounded by OS availability; this is documented, not bypassed (§15 (12)).
+- On macOS with FileVault on, an unplanned reboot stops at pre-boot authentication. Availability is bounded by OS availability; this is documented, not bypassed (`plan.md §15`).
 - A fixed profile means new workloads need a reviewed library change.
 - Pod members share fate: a service is reachable by the worker and by every other pod member.
-- Host verification is partial by nature. The `host` backend reports the unverified remainder and is not used for isolated work.
+- Host verification is partial by nature. The `host` backend reports the unverified remainder and is refused on autonomous nodes (`plan.md §3`), so it is never used for isolated work.
 
 **Risks:**
-- **Same-uid compromise.** Any untrusted process under the uid that owns the VM or the daemon can use the socket and, on rootless or rootful daemons, reach the operator's files (§2; §15 (1)). Mitigation: the autonomous profile with a dedicated service identity; a concurrent host and container run under one identity is refused. The dedicated identity is UNVERIFIED until WF-008B provisions it.
+- **Same-uid compromise.** Any untrusted process under the uid that owns the VM or the daemon can use the socket and, on rootless or rootful daemons, reach the operator's files (`plan.md §2`, `plan.md §15`). Mitigation: the autonomous profile with a dedicated service identity, and an operator who is not an administrator or a dedicated VM (`plan.md §4`, S-D3). The dedicated identity is UNVERIFIED until WF-008B provisions it.
 - **Linux parity is partly proven.** E9 and E10 ran on a nested Linux `dockerd` on the Desktop VM kernel; E11-A1 and A3 also ran on Lima (Ubuntu 26.04, kernel 7.0). Native Linux CI runners are mandatory (AC 10.13). Kernel-specific behaviour (AppArmor, cgroup kill) is proven only by that job.
-- **Boot and login behaviour is UNVERIFIED** (§4; §15 (12)). Until verified, unattended macOS operation is documented as best-effort with a logged-in user.
-- **Image-store differences.** Comparing `Id` with a manifest digest passes on one store and fails on another. Mitigation: `RepoDigests` membership plus the recorded `Id` (AC 5.3).
-- **Daemon restart with unchanged identity.** The daemon ID survives a restart. Mitigation: canary-epoch continuity (§8.9); starts refused across epochs; `continuity_lost` → `unknown`.
-- **Cloned or restored data root.** A faithful clone keeps the daemon ID, endpoint and sentinel. Mitigation: none. This is a stated limit (§8.9; §15 (3)).
-- **Hard-stop mapping only on Docker 29.10.1.** Barriers depend on the exit mapping observed on that version; a runtime where it is not observed never yields a barrier (§8.7; §15 (5)).
-- **Disk exhaustion by a worker.** Volumes and daemon storage have no hard quota on these platforms. Mitigation: hard limits where they exist and monitoring with cancellation, never claimed as prevention (AC 11.4; §15 (10)).
+- **Boot and login behaviour is UNVERIFIED** (`plan.md §4`, `plan.md §15`). Until verified, unattended macOS operation is documented as best-effort with a logged-in user.
+- **Image-store differences.** Comparing `Id` with a manifest digest passes on one store and fails on another. Mitigation: `RepoDigests` membership plus the recorded `Id` (AC 5.3, `plan.md §6.1`).
+- **Daemon restart with unchanged identity.** The daemon ID survives a restart, and a restart changes `daemon_epoch`. Mitigation: canary-epoch continuity (`plan.md §8.9`); starts refused across epochs with `epoch_changed`; `continuity_lost` → `unknown`.
+- **Cloned or restored data root.** A faithful clone keeps the daemon ID, endpoint and sentinel. Mitigation: none. This is a stated limit (`plan.md §8.9`, `plan.md §15`).
+- **Hard-stop mapping only on Docker 29.10.1.** Barrier (b) depends on the exit mapping (255) observed on that version; a runtime where it is not observed yields barriers only by (a) (`plan.md §8.7`, `plan.md §15`).
+- **Disk exhaustion by a worker.** Volumes and daemon storage have no hard quota on these platforms. Mitigation: hard limits where they exist and monitoring with cancellation, never claimed as prevention (AC 11.4; `plan.md §15`).
 - **`unrestricted` is exfiltration-capable by design.** Documented, authorized and recorded (AC 4.5). It is not a protection.
-- **Lima host address exposes Mac loopback services under `unrestricted`.** The address `192.168.5.2` is in the preflight list (§11). Whether the probe answers on a given host is not yet measured; any positive answer refuses.
-- **Services are inside the worker's blast radius** (§11; §15 (9)). Mitigation: services hold no secrets or grants, are never shared, and never touch production data.
+- **Lima host address exposes Mac loopback services under `unrestricted`.** The address `192.168.5.2` is in the preflight list (`plan.md §11`). Whether the probe answers on a given host is not yet measured; any positive answer refuses.
+- **Services are inside the worker's blast radius** (`plan.md §11`, `plan.md §15`). Mitigation: services hold no secrets or grants, are never shared, and never touch production data.
 - **Probe results read as isolation.** Mitigation: probes are diagnostics; absence of a response is never isolation (AC 4.5).
-- **Frozen controller.** A stopped or suspended controller is not dead; its tombstones and quarantined volumes are retained indefinitely (§8.7; §15 (4)).
-- **Credentials and external operations outlive containers.** Container termination revokes no credential and reverses no external operation (§10.5; §15 (8)).
-- **macOS pid reuse** between verification and `kill` is a stated residual (§5.2; §15 (6)).
-- **Static closure inspection is not complete proof** (no dlopen tracing, no code-signature check; §5.3; §15 (2)).
+- **Frozen controller.** A stopped or suspended controller is not dead; its tombstones and quarantined volumes are retained until a reboot (`plan.md §8.7`, `plan.md §15`).
+- **Credentials and external operations outlive containers.** Container termination revokes no credential and reverses no external operation (`plan.md §10.5`, `plan.md §15`).
+- **macOS pid reuse** between verification and `kill` is a stated residual (`plan.md §5.2`, `plan.md §15`).
+- **Static closure inspection is not complete proof** (no dlopen tracing, no code-signature check; `plan.md §5.3`, `plan.md §15`).
 
 **Open items** (stated in the plan as limits or UNVERIFIED; none decided here):
-1. Measurement of whether `192.168.5.2` answers on the reference Lima configuration (§11).
-2. Faithful clones of the daemon data root or the Linux node (§8.9 limits; stated, not decided).
-3. UNVERIFIED items: `CLOCK_MONOTONIC_RAW` sleep semantics on macOS, macOS boot-session and identity API names, Lima boot autostart, FileVault (`plan.md §8.5`, §8.9, §15 (12)–(13)).
+1. Measurement of whether `192.168.5.2` answers on the reference Lima configuration (`plan.md §11`).
+2. Faithful clones of the daemon data root or the Linux node (`plan.md §8.9` limits; stated, not decided).
+3. UNVERIFIED or pending checks (`plan.md §8.5`, `plan.md §8.9`, `plan.md §15`, `plan.md §16`): whether `CLOCK_MONOTONIC` includes sleep on macOS (T3, first check; it affects liveness only); the macOS boot-session and identity API names (T3); the Lima boot autostart and FileVault behaviour (WF-008B); the first-stage module set per CPython version (T3).
 
 **Not specified in plan.md** (this ADR records the gap; it does not invent the design):
-- How `forge-worker image build|verify` builds and pulls images without the Docker CLI or a `build`/`pull` endpoint (`plan.md:250-252`).
-- The fields of build provenance (AC 5.3).
-- Numeric values of the worker and helper profile: the "E5 profile" is referenced at `plan.md:564` and `plan.md:650` but not restated; AC 5.1 lists categories only.
-- Which digests and images the tombstone and sandbox use beyond "the pinned image".
+- Which digest the tombstone and sandbox images are pinned to beyond "the pinned image" (`plan.md §8.6`, `plan.md §11`).
 
 ---
 
 ## History
 
+- **2026-12-07 — aligned to the consistency-pass plan.** Terms changed to `node_boot_session`, `daemon_epoch` and `creation_daemon_epoch`; `identity_mismatch` separated from `host_not_trusted`; `epoch_changed` start refusal added; network tombstone (`Internal: true`, unattached) defined; `GET /networks?filters=` and `GET /system/df?type=volume` added; worker profile numbers and bounds taken from `plan.md §9.1` (former "E5 profile" gap closed); image build and pull restated as WF-008B provisioning with WF-008 verification only (`plan.md §6.1`); barrier rule restated per `plan.md §8.7` (143 removed; (a) reboot alone, (b) dead controller plus canary exit 255); macOS deadlines on `CLOCK_MONOTONIC`; `--internal` rule narrowed to worker and service networks; line citations removed.
 - **2026-12-07, first ADR (plan revision 1).** Recorded `run-local` as an `--internal` Docker network, containers running as the workspace owner's uid, and image identity as the recorded `Id` with registry digests for pulled images. Superseded.
 - **2026-12-07, E9 (Linux `dockerd` parity, `feasibility.md:293-478`).** A worker on an `--internal` network reached daemon-host listeners through the gateway (E9-4). `Id` differs from `RepoDigests` on overlay2 (E9-D). Anonymous volumes leak without `rm -v` (E9-V). `run-local` moved to the pod namespace; `--internal` was rejected; mounts restricted to `--mount`; `PortBindings` asserted empty.
 - **2026-12-07, E10 (pod network namespace, `feasibility.md:480-636`).** The pod passed on Docker Desktop and Linux `dockerd`. Adopted as `run-local`. A stopped sandbox must not be restarted.
@@ -342,7 +347,7 @@ See *Decision*.
 - **2026-12-07, plan revision 2 (R1–R8, superseded).** Adopted profiles and reference runtime, fencing, daemon identity and restarts, volume workspace, services, disk, and `--mount`-only with `--pull never`, `PortBindings` assertion and `--mount-none`. Superseded P11's intent-then-confirm wording with held-resource semantics.
 - **2026-12-07, second independent review (`specs/20261207-workspace-isolation/design-rereview.md`).** Counterexamples recorded: the Docker CLI executes a planted client plugin even with a nonexistent endpoint (`design-rereview.md:9-10`); a symlinked `docker` binary passes a check on the named path (`:7-8`); the lease-check wording was superseded (`:18-21`); the Lima host address reaches Mac loopback services, unmeasured (`:20-21`); the daemon ID is copyable (`:35-37`); a `needs_human` dead end with reversed `done` (`:29-34`).
 - **2026-12-07, plan revision 3 (superseded by the consolidated plan).** Replaced the CLI with a stdlib client (earlier Q1, now `plan.md §6`), defined daemon continuity (earlier Q4, now `plan.md §8.9`), defined the trusted invocation boundary (earlier Q5, now `plan.md §5.1`), decided the `unrestricted` preflight refusal (`plan.md §11`), withdrew the per-start lease re-check as a safety condition (earlier Q3; `plan.md §8.2` keeps it as a liveness aid only), and restarted policy `none` with a creation-epoch check on starts. The earlier `boot_id` check on containers is replaced by the canary epoch.
-- **2026-12-07, third independent review (`specs/20261207-workspace-isolation/design-review-3.md`, DR3).** Produced the maintainer decisions M1–M9 (restated as `plan.md:13-22`): obligation gates in SQLite (M1), trusted computing base and inspector (M2), runtime retirement (M3), node identity (M4), process model and quiescence (M5), closure verification (M6), autonomous capability gate (M7), credentials (M8), non-open runs (M9). M2 and M7 are reflected here: the autonomous gate refuses `unrestricted`, and authorization is necessary but never sufficient.
+- **2026-12-07, third independent review (`specs/20261207-workspace-isolation/design-review-3.md`, DR3).** Produced the maintainer decisions M1–M9 (restated as `plan.md`): obligation gates in SQLite (M1), trusted computing base and inspector (M2), runtime retirement (M3), node identity (M4), process model and quiescence (M5), closure verification (M6), autonomous capability gate (M7), credentials (M8), non-open runs (M9). M2 and M7 are reflected here: the autonomous gate refuses `unrestricted`, and authorization is necessary but never sufficient.
 - **2026-12-07, consolidation (this revision).** Body rewritten to `plan.md` as the single normative source; the Failure shape section (absent in earlier revisions) added; tombstones, barriers, the canary epoch and the complete operation table adopted from `plan.md §6` and `plan.md §8`; `unrestricted` refused on autonomous nodes; the open points of plan revision 3 are closed or restated as limits (see *Open items*). Earlier decisions are historical evidence in `plan-history.md`, `design-review.md`, `design-rereview.md`, `design-review-3.md` and `feasibility.md`.
 
 ---

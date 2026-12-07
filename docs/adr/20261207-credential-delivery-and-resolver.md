@@ -9,82 +9,89 @@
 
 ## Context
 
-Citations of the form `plan.md §N :L` refer to `specs/20261207-workspace-isolation/plan.md` (commit `94df951`), section N, lines L. `M1`–`M9` are the maintainer's binding decisions (`plan.md:15-16`). Routine execution is unattended: no TTY, no GUI, possibly a locked keychain. A hang, a fallback to another source, or a value in an error message is a violation of I9 (`plan.md §2 :83-85`, `plan.md §10 :642-644`). Credentials for an unattended worker that runs model-generated actions must not come from the user's environment, `HOME`, SSH agent or credential helpers, and must not be copied from `.worktreeinclude` (`plan.md §12` AC-3.1, AC-3.3, AC-3.4 at `plan.md:681`, `:683-684`). Isolated credential delivery applies only in the autonomous isolated profile (`plan.md §3 :89-101`). Grants are made only by a trusted caller, and an authorization record is evidence, not proof (`plan.md §5.1 :161-165`, `plan.md §10 :611-615`).
+Citations of the form `plan.md §N` refer to `specs/20261207-workspace-isolation/plan.md`, section N. Line numbers are not cited. `M1`–`M9` are the maintainer's binding decisions (defined in the plan's header). Routine execution is unattended: no TTY, no GUI, possibly a locked keychain. A hang, a fallback to another source, or a value in an error message is a violation of I9 (`plan.md §2`, `plan.md §10.7`). Credentials for an unattended worker that runs model-generated actions must not come from the user's environment, `HOME`, SSH agent or credential helpers, and must not be copied from `.worktreeinclude` (`plan.md §12`, AC 3.1, 3.3, 3.4). Grants apply on both profiles: on trusted-development nodes with the caller's recorded authorization (`plan.md §3`); on autonomous nodes only under the grant gate of `plan.md §10.4`. Grants are made only by a trusted caller, and an authorization record is evidence, not proof (`plan.md §5.1`, `plan.md §10.1`).
 
 ## Decision
 
-We will give an unattended worker zero credentials by default. A worker receives only the credentials that a trusted caller grants by name for that run, each with exactly one explicit source. A grant is valid only if its name is in the run's `LaunchSpec.required_credential_names`, and the reserved-name denylist applies on top as defence in depth (`plan.md §10.1 :611-615`). v1 resolves two sources, `env` and `fd`. Every other source is refused (`plan.md §10.2 :616-619`). Delivery into a container is a trusted stdin bootstrap from the image, inside one bounded hold under the attempt lock (`plan.md §10.3 :620-623`, `plan.md §8.3 :446-453`).
+We will give an unattended worker zero credentials by default. A worker receives only the credentials that a trusted caller grants by name for that run, each with exactly one explicit source. A grant is valid only if its name matches `^[A-Z][A-Z0-9_]{0,63}$` and is in the run's `LaunchSpec.required_credential_names`, and the reserved-name denylist applies on top as defence in depth (`plan.md §10.1`). v1 resolves two sources, `env` and `fd`. Every other source is refused (`plan.md §10.2`). Delivery into a container is a trusted stdin bootstrap from the image, inside one bounded hold under the attempt lock (`plan.md §10.3`, `plan.md §8.3`).
 
-### 1. Grants (`plan.md §10.1 :611-615`)
+### 1. Grants (`plan.md §10.1`)
 
-1. Grants come only from the trusted caller's API or CLI, in the form `--grant NAME=env:VAR` or `--grant NAME=fd:N`. Each grant names exactly one source. A grant never comes from workflow, task or agent-generated content (AC-3.2, `plan.md:682`).
-2. A grant name must be in `LaunchSpec.required_credential_names`. Otherwise it is refused with `grant_not_declared` before any source is read. The declared list is a request for what the run may need, produced by the adapter, and is not itself a grant (`plan.md §10.1 :612`).
-3. The reserved-name denylist is checked for every grant, including names that pass the allowlist. It refuses with `grant_reserved` and covers `PATH`; `LD_*` and `DYLD_*`; `PYTHON*`; proxy variables in any case; `DOCKER_*`; `GIT_*`; `SSH_*`; `HOME`; `TMPDIR`; `*_BASE_URL`; `CLAUDE_CONFIG_DIR`; `CODEX_HOME`; `NODE_OPTIONS`; `BASH_ENV`; `ENV`; CA-bundle variables; `OTEL_*`; package-index URLs; `JAVA_TOOL_OPTIONS`; `PERL5OPT`; `RUBYOPT`; `ANTHROPIC_CUSTOM_HEADERS`; and `ZDOTDIR` (`plan.md §10.1 :612-615`).
+1. Grants come only from the trusted caller's API or CLI, in the form `--grant NAME=env:VAR` or `--grant NAME=fd:N`. Each grant names exactly one source. A grant never comes from workflow, task or agent-generated content (AC 3.2).
+2. A grant name must match `^[A-Z][A-Z0-9_]{0,63}$` and be in `LaunchSpec.required_credential_names`. Otherwise it is refused with `grant_not_declared` before any source is read. The declared list is a request for what the run may need, produced by the adapter, and is not itself a grant (`plan.md §10.1`).
+3. The reserved-name denylist is checked for every grant, including names that pass the allowlist. It refuses with `grant_reserved` and covers `PATH`; `LD_*` and `DYLD_*`; `PYTHON*`; proxy variables in any case; `DOCKER_*`; `GIT_*`; `SSH_*`; `HOME`; `TMPDIR`; `*_BASE_URL`; `CLAUDE_CONFIG_DIR`; `CODEX_HOME`; `NODE_OPTIONS`; `BASH_ENV`; `ENV`; CA-bundle variables; `OTEL_*`; package-index URLs; `JAVA_TOOL_OPTIONS`; `PERL5OPT`; `RUBYOPT`; `ANTHROPIC_CUSTOM_HEADERS`; and `ZDOTDIR` (`plan.md §10.1`).
 4. The denylist is defence in depth, not the control. The declared allowlist (item 2) is the control.
-5. Trusted-development nodes record the caller's authorization record (who authorized, when, scope) and deliver the grant. The record is recorded, not proven (`plan.md §3 :101`, `plan.md §5.1 :161-165`).
+5. Trusted-development nodes record the caller's authorization record (who authorized, when, scope) and deliver the grant. The record is recorded, not proven (`plan.md §3`, `plan.md §5.1`). On `host` (trusted development only), delivery is explicit environment construction; no bootstrap is used (`plan.md §10.3`).
 
-### 2. Resolver (`plan.md §10.2 :616-619`)
+### 2. Resolver (`plan.md §10.2`, `plan.md §5.4`)
 
 - `env` reads the named variable from a mapping that the trusted caller passes to the resolver. It never reads `os.environ`, the control plane's process environment, or `HOME`.
 - `fd` reads from an inherited file descriptor or stdin hand-off from the trusted caller. The read is bounded in size, runs under a deadline, and refuses a TTY.
 - Resolution is all-or-nothing. If any grant fails, nothing is launched and no partial environment exists.
-- Errors use the closed set `credential_unavailable`, `credential_timeout`, `credential_locked`, `credential_source_unsupported` (`plan.md §5.4 :209-210`). Each error names the grant and the source (`env:VAR`, `fd:N`), never a value.
-- Keychain and command sources return `credential_source_unsupported`. So does any unrecognised source type (`plan.md §10.2 :618-619`, `plan.md §15 :850`).
-- **Injected failure modes for tests.** `credential_locked`, and the unavailable, locked, expired, interactive-only and hanging cases, are reachable only through an injected resolver in the test process (`plan.md §10.2 :618-619`, AC-12.3 `plan.md:729`).
-- **No fallback.** No source falls back to another source, to the host environment beyond the named variable, to an interactive method, to the `host` backend or to a weaker policy (`plan.md §10.2`, `plan.md §12` AC-12.2 `plan.md:728`).
+- Errors use the closed set `credential_unavailable`, `credential_timeout`, `credential_locked`, `credential_expired`, `credential_interactive_only` and `credential_source_unsupported` (`plan.md §5.4`, `plan.md §10.2`). Each error names the grant and the source (`env:VAR`, `fd:N`), never a value.
+- `credential_expired` covers a source expiry and a caller-declared expiry. `credential_interactive_only` covers a source that would require a human at a keyboard.
+- Keychain and command sources return `credential_source_unsupported`. So does any unrecognised source type (`plan.md §10.2`, `plan.md §15`).
+- **Injected failure modes for tests.** `credential_locked`, `credential_expired`, `credential_interactive_only`, and the unavailable and hanging cases, are reachable only through an injected resolver in the test process (`plan.md §10.2`, AC 12.3).
+- **No fallback.** No source falls back to another source, to the host environment beyond the named variable, to an interactive method, to the `host` backend or to a weaker policy (`plan.md §10.2`, AC 12.2).
 
-### 3. Bootstrap and the delivery hold (`plan.md §10.3 :620-623`, `plan.md §8.3 :446-453`)
+### 3. Bootstrap and the delivery hold (`plan.md §10.3`, `plan.md §8.3`)
 
-1. The bootstrap is run as `/usr/local/bin/python3 -I -S /opt/wellforge/bootstrap.py` from the reference image. It is never run from the workspace (`plan.md §10.3 :620`).
-2. The bootstrap reads one JSON object from stdin under a deadline and a size bound, validates each name, refuses reserved names, closes stdin, and builds the child environment from the AC-3.1 allowlist plus the grants. The allowlist uses a run-owned `HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` on tmpfs with mode 0700. It then `exec`s the child (`plan.md §10.3 :620-623`, `plan.md §12` AC-3.1 `plan.md:681`).
-3. `RLIMIT_CORE=0` is set by the control plane before delivery (`plan.md §10.3 :621-622`).
-4. Delivery happens only inside the hold of `plan.md §8.3 :446-453`. The hold is one bounded step of at most T_boot under `ops.lock`, with these steps in order:
-   1. the §8.2 checks, plus: the container's creation epoch equals the current daemon epoch, and the lease margin is at least T_boot + T_op;
+1. The bootstrap is run as `/usr/local/bin/python3 -I -S /opt/wellforge/bootstrap.py` from the reference image (`plan.md §10.3`).
+2. Before reading anything, the bootstrap sets `PR_SET_DUMPABLE=0` (Linux) and `RLIMIT_CORE=0`. It reads one JSON object from stdin under a deadline and a size bound, and re-validates each name against `^[A-Z][A-Z0-9_]{0,63}$` and the denylist. It closes stdin, builds the child environment from the AC 3.1 allowlist (a run-owned tmpfs `HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, mode 0700) plus the grants, and then `exec`s the child (`plan.md §10.3`, AC 3.1).
+3. The control plane sets `RLIMIT_CORE=0` and, on Linux, `PR_SET_DUMPABLE=0` (via `prctl`, through ctypes) before any credential is resolved (`plan.md §5.1`). macOS has no equivalent of `PR_SET_DUMPABLE`; this is stated, not claimed.
+4. Delivery happens only inside the hold of `plan.md §8.3`. The hold is one bounded step of at most T_boot under `ops.lock`, with these steps in order:
+   1. the `plan.md §8.2` checks, plus: the container's `creation_daemon_epoch` equals the current `daemon_epoch`, and the lease margin is at least T_boot + T_op;
    2. the `credential_exposures` rows are written **before** the hold, as a short holder-checked transaction, with names only (item 5 below);
    3. `may_execute(attach)` is journaled, then the stdin, stdout and stderr attach is opened;
    4. `may_execute(start)` is journaled, then the container starts;
    5. one JSON object of at most 64 KiB is written, then `shutdown(SHUT_WR)`;
    6. `grants_written {names}` is journaled, and the lock is released.
-5. Output streaming continues on the read side, outside the lock (`plan.md §8.3 :452`).
-6. No credential byte is sent after the hold. A failure inside the hold kills the container by id, if time remains within the hold, or under a new hold. The obligation stays `held` for cleanup (`plan.md §8.3 :452-453`).
-7. The check and the delivery share one bounded step. A controller whose authority has ended cannot send a credential, and that includes a controller that resumed after a pause (`plan.md §8.2`, `plan.md §8.3 :452`).
+5. Output streaming continues on the read side, outside the lock (`plan.md §8.3`).
+6. No credential byte is sent after the hold. A failure inside the hold kills the container by id, if time remains within the hold, or under a new hold. The obligation stays `held` for cleanup (`plan.md §8.3`).
+7. The check and the delivery share one bounded step. A controller whose authority has ended cannot send a credential, and that includes a controller that resumed after a pause (`plan.md §8.2`, `plan.md §8.3`).
 
-### 4. Autonomous capability gate in code (M7, `plan.md §10.4 :624-631`)
+### 4. Autonomous capability gate in code (M7, `plan.md §10.4`)
 
 On an autonomous node, a grant is accepted only if **all** of the following hold:
 
 - **(a)** An authorization verifier is registered in-process by `authz.register` (once per process, by WF-009 or WF-010), and that verifier approves this grant for this run and this attempt.
-- **(b)** The deployment prerequisites are verified now: closure, node identity, runtime continuity and the runtime self-test (`plan.md §3 :101`, `plan.md §4`).
-- **(c)** The run's network policy is `none` or `run-local`, and that policy's enforcement self-test has passed (`plan.md §11 :647-652`).
+- **(b)** The deployment prerequisites are verified now: closure checks, node identity, runtime continuity and the runtime self-test (`plan.md §3`, `plan.md §4`).
+- **(c)** The run's network policy is `none` or `run-local`, and that policy's enforcement self-test has passed (`plan.md §10.4`, `plan.md §11`).
 
-A registered verifier is **necessary, not sufficient**. `unrestricted` is refused regardless of authorization (`plan.md §3 :99`, AC-4.5 `plan.md:694`). **There is no bypass**: no flag, environment variable or configuration key disables the gate. Synthetic-credential integration tests register a test verifier through the same API, inside the test process, and use synthetic values only (`plan.md §10.4 :628-630`, AC-16.2 `plan.md:751`). On trusted-development nodes the caller's authorization record is recorded and the grant proceeds (`plan.md §3 :101`).
+A registered verifier is **necessary, not sufficient**. `unrestricted` is refused regardless of authorization (`plan.md §3`, AC 4.5). **There is no bypass**: no flag, environment variable or configuration key disables the gate. Synthetic-credential integration tests register a test verifier through the same API, inside the test process, and use synthetic values only (`plan.md §10.4`, AC 16.2). On trusted-development nodes the caller's authorization record is recorded and the grant proceeds (`plan.md §3`).
 
-The autonomous production gate for grants is in `plan.md §1 :55`. Policy condition (c) is stated in `plan.md §10.4` and not repeated in `plan.md §1`.
+**Consequence for cloud-connected harnesses.** A harness that needs model-API egress and its API credential cannot receive that credential on an autonomous node in WF-008. Its run is refused with `network_policy_unsupported` (`allowlist`) or `capability_unavailable` (`unrestricted`). The gate allows grants only under `none` and `run-local`, and both give no model egress. This changes only when WF-008C adds an enforced controlled-egress policy value, verified, and extends condition (c) to include it (`plan.md §1`, `plan.md §10.4`).
 
-### 5. Exposure records and the contracts that follow from them (M8, `plan.md §10.5 :632-639`)
+The production gate for grants is in `plan.md §1`, which states the profiles and their gates.
 
-- For each delivered grant, WF-008 writes a `credential_exposures` row **before** delivery. The row records names only: the source kind, the caller-declared lifetime class (`static` or `expiring`), the declared revocation path, and a scope note (`plan.md §7.1 :271-272`, `plan.md §10.5 :633-634`). The journal line `credential.exposed` is written with it, and `grants_written` follows delivery (`plan.md §7.1 :273-274`).
-- Exposure records are **insert-only**, discoverable, and non-blocking. They describe delivery, not an uncertain outcome (`plan.md §7.1 :271`, `plan.md §10.5 :637-638`).
-- Container termination does **not** revoke a credential and does not reverse any external operation the worker performed (`plan.md §10.5 :634-635`, `plan.md §15 :832`).
-- WF-008 performs no renewal and no revocation. Those belong to WF-008B and WF-009, and governance to WF-010 (`plan.md §10.5 :635-636`, `plan.md §1 :45-46`).
-- Cancellation, cleanup, retirement and reassignment never resolve, erase or reassign an exposure record (`plan.md §10.5 :637-638`, `plan.md §7.7 :407-411`).
-- Unresolved ordinary effects keep blocking `claim`, as in WF-007 (`plan.md §10.5 :638-639`).
-- Short-lived, scoped credentials are recommended where the provider supports them (`plan.md §10.5 :636`).
-- Self-refreshing file credentials are refused for an autonomous worker (AC-12.4, `plan.md:730`).
+### 5. Exposure records and the contracts that follow from them (M8, `plan.md §10.5`)
 
-### 6. Supported harness credentials (`plan.md §10.6 :640-641`, AC-12.4 `plan.md:730`)
+- For each delivered grant, WF-008 writes a `credential_exposures` row **before** delivery. The row records names only: the source kind, the caller-declared lifetime class (`static` or `expiring`), the declared revocation path, and a scope note; never a value (`plan.md §10.5`, `plan.md §7.1`). The `credential.exposed` journal event is written with it, and `grants_written` follows delivery (`plan.md §7.1`, `plan.md §8.3`).
+- Exposure records are **insert-only**, discoverable, and non-blocking. They describe delivery, not an uncertain outcome (`plan.md §10.5`).
+- Container termination does **not** revoke a credential and does not reverse any external operation the worker performed (`plan.md §10.5`, `plan.md §15`).
+- WF-008 performs no renewal and no revocation. Those belong to WF-008B and WF-009, and governance to WF-010 (`plan.md §10.5`, `plan.md §1`).
+- Cancellation, cleanup, retirement and reassignment never resolve, erase or reassign an exposure record (`plan.md §10.5`, `plan.md §7.7`).
+- Unresolved ordinary effects keep blocking `claim`, as in WF-007 (`plan.md §10.5`).
+- Short-lived, scoped credentials are recommended where the provider supports them (`plan.md §10.5`).
+- Self-refreshing file credentials are refused for an autonomous worker (AC 12.4).
 
-- Claude Code: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`. `CLAUDE_CODE_OAUTH_TOKEN` is valid for one year. Its expiry is an explicit failure, and rotation is manual.
+### 6. Supported harness credentials (`plan.md §10.6`, AC 12.4)
+
+- Claude Code: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`. `CLAUDE_CODE_OAUTH_TOKEN` is valid for one year. Its expiry is an explicit failure (`credential_expired`).
 - Codex: `CODEX_API_KEY`.
 - A harness-run `apiKeyHelper` is not permitted.
 
-### 7. Unattended semantics (I9, `plan.md §10.7 :642-644`, `plan.md §12` AC-12.1–12.3)
+### 7. Unattended semantics (I9, `plan.md §10.7`, AC 12.1–12.3)
 
-Every resolution and every Docker, git or `limactl` call has a bounded timeout, runs with stdin `/dev/null` (except the bootstrap pipe), and runs with no TTY. A value in an error message, a fallback, or a wait for a human is a violation. WellForge persists no plaintext credential (`plan.md §10.7 :642-644`).
+Every resolution and every Docker, git or `limactl` call has a bounded timeout, runs with stdin `/dev/null` (except the bootstrap pipe), and runs with no TTY. A value in an error message, a fallback, or a wait for a human is a violation. WellForge persists no plaintext credential (`plan.md §10.7`).
 
-### 8. Machine credentials for the autonomous profile (WF-008B)
+### 8. Worker output and redaction (I2, `plan.md §10.8`)
 
-How an autonomous service reads a value with no human present is not decided in WF-008. It belongs to WF-008B (`plan.md §1 :43`, `plan.md §4 :131`, `plan.md §15 :850`). Until WF-008B passes, the only sources are the v1 sources of item 2, given by a trusted caller.
+Worker output is stored only in owner-only run-owned files, and never echoed into WellForge logs or traces. WellForge applies **best-effort redaction** of exact granted values in what it displays or exports. This is **not a guarantee**: encoded, split or transformed values evade it (`plan.md §10.8`, AC 3.7). A worker that is granted a value can print, transmit or store it (see Risks).
+
+### 9. Machine credentials for the autonomous profile (WF-008B)
+
+How an autonomous service reads a value with no human present is not decided in WF-008. It belongs to WF-008B (`plan.md §1`, `plan.md §4`, `plan.md §15`). Until WF-008B passes, the only sources are the v1 sources of item 2, given by a trusted caller.
 
 ## Failure shape
 
@@ -111,25 +118,24 @@ The control plane resolves each grant from a named source under a timeout, all-o
 
 **Pros:**
 - The recipient of every value is named by the trusted caller, checked against the adapter's declaration, and recorded by name and source.
-- No value appears in argv, container configuration, daemon metadata, logs, the store, files or diagnostics (AC-3.7 `plan.md:687`).
+- No value appears in argv, container configuration, daemon metadata, logs, the store, files or diagnostics (AC 3.7).
 - Every failure is a distinct, prompt error naming the grant and the source. Nothing waits and nothing launches.
 - Harness credentials that are env-deliverable and non-refreshing work without importing the user's `HOME`.
 
 **Cons:**
-- Environment credentials are readable by the worker's own uid, and by same-uid host processes for a host run. There is no file path that avoids this (AC-3.8 `plan.md:688`).
-- File-refreshing credentials are unavailable to isolated workers (AC-12.4 `plan.md:730`).
+- Environment credentials are readable by the worker's own uid, and by same-uid host processes for a host run. There is no file path that avoids this (AC 3.8).
+- File-refreshing credentials are unavailable to isolated workers (AC 12.4).
 - Keychain users must place the value in the caller's environment themselves. The resolver cannot see how the value got there.
 - Every adapter must declare the credential names it needs.
-- The closed error set has no code for an expired credential or an interactive-only source (AC-12.3 `plan.md:729`; see Limitations).
-- Authorization records are evidence, not proof, until WF-009 and WF-010 exist (`plan.md §5.1 :161-165`).
+- Authorization records are evidence, not proof, until WF-009 and WF-010 exist (`plan.md §5.1`).
 
 ### Option B — Keychain resolved now (rejected)
 
 **Pros:** the platform credential store is where macOS users already keep secrets.
 
-**Cons:** querying a locked login keychain in a logged-in session can raise the unlock dialog on the user's screen, and killing `security` on timeout does not dismiss it. `security create-keychain` changes the user's search list. A missing keychain file and a missing item return the same exit code. The non-interactive API has not been verified (`feasibility.md` E8b; `plan.md §15 :850`).
+**Cons:** querying a locked login keychain in a logged-in session can raise the unlock dialog on the user's screen, and killing `security` on timeout does not dismiss it. `security create-keychain` changes the user's search list. A missing keychain file and a missing item return the same exit code. The non-interactive API has not been verified (`feasibility.md` E8b; `plan.md §15`).
 
-**Rejected** for WF-008. A system-keychain or service-keychain path for the autonomous profile is WF-008B (`plan.md §15 :850`). An operator who resolves a keychain value before launch and places it in the caller's environment is covered by `env`.
+**Rejected** for WF-008. A system-keychain or service-keychain path for the autonomous profile is WF-008B (`plan.md §15`). An operator who resolves a keychain value before launch and places it in the caller's environment is covered by `env`.
 
 ### Option C — Command-based resolver (not in v1)
 
@@ -137,7 +143,7 @@ The control plane resolves each grant from a named source under a timeout, all-o
 
 **Cons:** the resolver runs a program whose prompts, output and hangs cannot be controlled. The only bound is the timeout, and a child that ignores signals can outlive it.
 
-**Rejected for v1.** It returns `credential_source_unsupported` (`plan.md §10.2 :618-619`).
+**Rejected for v1.** It returns `credential_source_unsupported` (`plan.md §10.2`).
 
 ### Option D — Inherit the host environment with a denylist (rejected as the control)
 
@@ -145,65 +151,67 @@ The control plane resolves each grant from a named source under a timeout, all-o
 
 **Cons:** every new credential-bearing variable is exposed until someone denies it, and the failure is silent. The denylist enumerates what is known to be bad, not what is granted.
 
-**Rejected as the control.** The denylist is kept as defence in depth behind the declared allowlist (`plan.md §10.1 :612`).
+**Rejected as the control.** The denylist is kept as defence in depth behind the declared allowlist (`plan.md §10.1`).
 
 ### Option E — `docker run -e` or `--env-file` (rejected)
 
 **Pros:** simple, and needs no bootstrap in the image.
 
-**Cons:** the values land in `docker inspect` and in the container configuration, which I2 forbids (`plan.md §12` AC-3.7 `plan.md:687`).
+**Cons:** the values land in `docker inspect` and in the container configuration, which I2 forbids (AC 3.7).
 
-**Rejected.** `plan.md §10.3 :620-623` requires the bootstrap delivery.
+**Rejected.** `plan.md §10.3` requires the bootstrap delivery.
 
 ### Option F — Secret files in the workspace (rejected)
 
 **Pros:** works for tools that need a file rather than a variable.
 
-**Cons:** the worker can read the file, the file persists with the workspace, and artifact collection can pick it up. `.worktreeinclude` already shows the copy-and-forget failure (AC-3.4 `plan.md:684`).
+**Cons:** the worker can read the file, the file persists with the workspace, and artifact collection can pick it up. `.worktreeinclude` already shows the copy-and-forget failure (AC 3.4).
 
-**Rejected** for unattended workers (AC-3.4 `plan.md:684`).
+**Rejected** for unattended workers (AC 3.4).
 
 ### Option G — tmpfs secret file as the delivery path (rejected)
 
 **Pros:** the value never touches the disk, and the bootstrap can remove it after reading.
 
-**Cons:** there is no clean way to write the file on a read-only root filesystem, so the only writer is the bootstrap, which then adds a copy without benefit. The file is readable by the uid, is visible through `/proc/<pid>/root` until unlinked, and tmpfs pages can be swapped unless memory and swap are capped (`plan.md-history` P4; `feasibility.md`, E3).
+**Cons:** there is no clean way to write the file on a read-only root filesystem, so the only writer is the bootstrap, which then adds a copy without benefit. The file is readable by the uid, is visible through `/proc/<pid>/root` until unlinked, and tmpfs pages can be swapped unless memory and swap are capped (`plan-history.md` P4; `feasibility.md`, E3).
 
 **Rejected** as the delivery path. Reconsidered only for a harness that needs a credential file.
 
 ## Consequences
 
 **Positive:**
-- An unattended run has zero credentials unless a trusted caller named them and the adapter declared them. No ambient variable, `HOME` file, SSH socket or helper is read (`plan.md §10.1`, AC-3.3 `plan.md:683`).
+- An unattended run has zero credentials unless a trusted caller named them and the adapter declared them. No ambient variable, `HOME` file, SSH socket or helper is read (`plan.md §10.1`, AC 3.3).
 - A new credential-bearing variable is refused by default, because it is not on the declared list.
 - Every failure is a distinct code that names the grant and the source, returns promptly, and leaves nothing launched (`plan.md §10.2`).
-- Delivery and the authority check share one bounded hold, and no credential is sent after release (`plan.md §8.3 :446-453`).
-- Exposure records exist before delivery and survive cancellation, cleanup, retirement and reassignment (`plan.md §10.5`, AC-17.1 `plan.md:753`).
+- Delivery and the authority check share one bounded hold, and no credential is sent after release (`plan.md §8.3`).
+- Exposure records exist before delivery and survive cancellation, cleanup, retirement and reassignment (`plan.md §10.5`, AC 17.1).
+- `RLIMIT_CORE=0` and, on Linux, `PR_SET_DUMPABLE=0` reduce the core-dump and ptrace exposure of the delivering process and the bootstrap before any value is read (`plan.md §5.1`, `plan.md §10.3`).
 
 **Negative / trade-offs:**
-- The bootstrap is a second trusted program in the image. It must be shipped, versioned and checked by the runner before use (`plan.md §5 :154-156`, `plan.md §10.3`).
-- The bootstrap `exec`s the child, so in the container the child is the first process (PID 1) and handles signals as PID 1 does (`plan.md §10.3 :620-623`). The plan does not state how the worker reaps children or forwards signals; this is open (see Limitations).
+- The bootstrap is a second trusted program in the image. It must be shipped, versioned and checked by the runner before use (`plan.md §5`, `plan.md §10.3`).
+- The bootstrap `exec`s the child, so in the container the child is the first process (PID 1) and handles signals as PID 1 does. The plan does not state how the worker reaps children or forwards signals; this is open (see Limitations).
 - The reserved-name denylist must be kept in step with the runner's own environment. A new runner variable that is not listed is a gap, which is why the denylist is never the only check.
 - Keychain users have no in-tool path in v1.
-- File-refreshing credentials are not usable for isolated workers until a trusted resolver owns the refresh (`plan.md §15 :850`).
-- Machine-credential provisioning for the autonomous profile belongs to WF-008B (`plan.md §1 :43`, `plan.md §4 :131`).
-- Authorization is recorded, not proven, in WF-008 (`plan.md §5.1 :161-165`, `plan.md §10.4 :628`).
+- File-refreshing credentials are not usable for isolated workers until a trusted resolver owns the refresh (`plan.md §15`).
+- Machine-credential provisioning for the autonomous profile belongs to WF-008B (`plan.md §1`, `plan.md §4`).
+- Authorization is recorded, not proven, in WF-008 (`plan.md §5.1`, `plan.md §10.4`).
 
 **Risks:**
-- **Worker disclosure.** A worker can print, transmit or store any value it was granted, and a prompt-injected harness can do so on request. This is a documented limit of the feature (AC-3.8 `plan.md:688`, `plan.md §2 :78-81`).
-- **Host-side readers.** Same-uid host processes can read a host worker's environment. The `host` backend isolates nothing (AC-3.8 `plan.md:688`, `plan.md §3 :95`).
-- **Trusted-administrator visibility.** The secret transits the Docker Engine API request and the daemon's attach stream. The host administrator and the daemon are in the trusted computing base (`plan.md §2 :73-74`).
-- **Hang on an unclosed pipe.** A writer that never closes stdin blocks the bootstrap. The bootstrap deadline ends the read. A container that still hangs is cancelled by its recorded id with `kill`, then removed with `DELETE ?force=1&v=1`, never by signalling a client process (`plan.md §6` kill and DELETE rows at `plan.md:240-241`, `plan.md §8.4 :455-460`).
-- **Stale holder delivery.** A controller that pauses inside the hold keeps the lock. Recovery waits and then may terminate the recorded holder under `plan.md §5.2`. No credential is sent after a seal (`plan.md §8.2`, `plan.md §8.3 :452-453`, AC-14.6 `plan.md:745`).
-- **Network egress.** A granted credential can be sent to any endpoint that the network policy allows. Exfiltration over an allowed network is out of scope (`plan.md §2 :80`). For a cloud-connected harness the model API is itself egress, and WF-008C is the prerequisite (`plan.md §1 :56`, `plan.md §11 :651`).
-- **Base URL redirection.** `*_BASE_URL` is reserved, so a grant cannot redirect a harness's API traffic (`plan.md §10.1 :613-614`).
-- **Authentication unverified.** The delivery is verified with a stand-in harness. Real unattended authentication of Claude Code and Codex is a WF-008B release-gate item and a prerequisite for WF-009 rollout (AC-3.9 `plan.md:689`, `plan.md §1 :57`).
+- **Worker disclosure.** A worker can print, transmit or store any value it was granted, and a prompt-injected harness can do so on request. This is a documented limit of the feature (AC 3.8, `plan.md §2`).
+- **Host-side readers.** Same-uid host processes can read a host worker's environment. The `host` backend isolates nothing (AC 3.8, `plan.md §3`).
+- **Trusted-administrator visibility.** The secret transits the Docker Engine API request and the daemon's attach stream. The host administrator and the daemon are in the trusted computing base (`plan.md §2`).
+- **Hang on an unclosed pipe.** A writer that never closes stdin blocks the bootstrap. The bootstrap deadline ends the read. A container that still hangs is cancelled by its recorded id with `kill`, then removed with `DELETE ?force=1&v=1`, never by signalling a client process (`plan.md §6`, `plan.md §8.4`).
+- **Stale holder delivery.** A controller that pauses inside the hold keeps the lock. Recovery waits and then may terminate the recorded holder under `plan.md §5.2`. No credential is sent after a seal (`plan.md §8.2`, `plan.md §8.3`, AC 14.6).
+- **Network egress.** A granted credential can be sent to any endpoint that the network policy allows. Exfiltration over an allowed network is out of scope (`plan.md §2`). For a cloud-connected harness the model API is itself egress, so such a harness cannot receive its credential until WF-008C (`plan.md §1`, `plan.md §10.4`, `plan.md §11`).
+- **Base URL redirection.** `*_BASE_URL` is reserved, so a grant cannot redirect a harness's API traffic (`plan.md §10.1`).
+- **Best-effort redaction.** Redaction of worker output is not a guarantee (`plan.md §10.8`, AC 3.7, `plan.md §15`).
+- **Authentication unverified.** The delivery is verified with a stand-in harness. Real unattended authentication of Claude Code and Codex is a WF-008B release-gate item and a prerequisite for WF-009 rollout (AC 3.9, `plan.md §1`).
 
 ## Limitations and open points
 
-- **Closed error set incomplete (`plan.md §5.4 :209-210`, AC-12.3 `plan.md:729`).** The closed set has no code for an expired credential or for an interactive-only source. AC-12.3 requires tests for both, and the injected resolvers that produce them must raise a code. This ADR does not choose the code. The plan must add it.
-- **Redaction not specified.** The plan lists "redaction" as a component of `credentials.py` (`plan.md §17 :875`), but `plan.md §10` specifies no redaction. This ADR records no redaction guarantee.
-- **Harness relocation variables.** Whether each harness honours the run-owned `CLAUDE_CONFIG_DIR` and `CODEX_HOME` is not stated in the plan (`plan.md §10.3 :621-622`).
+- **Harness relocation variables.** Whether each harness honours the run-owned `CLAUDE_CONFIG_DIR` and `CODEX_HOME` is not stated in the plan (`plan.md §10.3`).
+- **Worker process reaping and signal forwarding.** The bootstrap `exec`s the child as PID 1. The plan does not say how the worker reaps children or forwards signals (`plan.md §10.3`).
+- **Scope note of exposure records.** `plan.md §10.5` lists a scope note in each exposure record, but the `credential_exposures` table in `plan.md §7.1` has no column for it. This ADR keeps the field as stated in `plan.md §10.5`; the schema needs a column or the field needs to be dropped.
 - **Machine-credential storage** is decided in WF-008B, not here.
 
 ## Compliance notes
@@ -212,13 +220,14 @@ None. No regulatory or data-residency constraint is stated for this decision.
 
 ## History
 
+- **2026-12-07 — aligned to the consistency-pass plan.** `RLIMIT_CORE=0` and Linux `PR_SET_DUMPABLE=0` restored (control plane and bootstrap); best-effort redaction restored as a non-guarantee (`plan.md §10.8`); name pattern `^[A-Z][A-Z0-9_]{0,63}$` added; the resolver error set completed with `credential_expired` and `credential_interactive_only`; `creation_daemon_epoch` and `daemon_epoch` terms used; the cloud-harness consequence stated (grants only under `none`/`run-local` until WF-008C); the claim that harness API credentials need "rotation is manual" was removed because the plan does not state it; the open points closed by the plan were removed; line citations removed.
 - **2026-12-07 — consolidated into `specs/20261207-workspace-isolation/plan.md` (normative; status Proposed, consolidated WF-008 plan in review).** The body now states the design of `plan.md §10` and `plan.md §8.3`. Superseded text was removed:
-  - The `PR_SET_DUMPABLE=0` step was removed. `plan.md §10.3 :621-622` states only `RLIMIT_CORE=0`. The step survives only in `plan-history.md` (F16).
+  - The `PR_SET_DUMPABLE=0` step was removed. `plan.md §10.3` states only `RLIMIT_CORE=0`. The step survives only in `plan-history.md` (F16).
   - The best-effort redaction of worker output was removed. `plan.md` does not state it (see Limitations).
-  - The bootstrap name pattern and the `boot_id` check were replaced by the epoch and seal checks of `plan.md §8.2` and `plan.md §8.3 :448`. The name pattern is not fixed in `plan.md`.
-  - The harness-gate citations were updated to AC-3.9 `plan.md:689` and to `plan.md §10.6 :640-641`.
-  - Machine-credential provisioning is recorded as WF-008B, as in `plan.md §1 :43` and `plan.md §4 :131`.
-  - The policy condition for grants is stated in full (`plan.md §10.4 :626-627`).
+  - The bootstrap name pattern and the `boot_id` check were replaced by the epoch and seal checks of `plan.md §8.2` and `plan.md §8.3`. The name pattern is not fixed in `plan.md`.
+  - The harness-gate citations were updated to AC-3.9 `plan.md` and to `plan.md §10.6`.
+  - Machine-credential provisioning is recorded as WF-008B, as in `plan.md §1` and `plan.md §4`.
+  - The policy condition for grants is stated in full (`plan.md §10.4`).
 - **Earlier revisions (historical evidence, not normative):**
   - Plan revision 3 (status "Proposed (WF-008 plan revision 3 in review)"): trusted invocation boundary (Q5, D4), one bounded credential hold (Q3), the gate and provisioning move to WF-008B. Sources: `spec.md:460-549`, `plan.md` of that revision, `design-rereview.md:7-17` (DR2 F1).
   - Plan revision 2 (`plan-history.md`): the allowlist against `LaunchSpec.required_credential_names`, the denylist additions (F15, `design-review.md:24`), the pinned bootstrap path (F16), and the `*_BASE_URL` reservation. Source: `design-review.md` (DR1).

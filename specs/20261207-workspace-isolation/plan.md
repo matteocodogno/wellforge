@@ -325,7 +325,8 @@ New tables (no existing row rewritten; v1 stores gain empty tables):
 - `attempt_seals(attempt_id PK, seal_id, sealed_at, sealed_by, request_id)` — insert-only.
 - `runtime_retirements(runtime_id PK, retirement_id, evidence_class, authorized_by, record, at)` — insert-only (§7.7).
 - `credential_exposures(exposure_id PK, attempt_id, worker_obligation_id, grant_name, source_kind, declared_lifetime,
-  declared_revocation, recorded_at)` — insert-only (§10.5).
+  declared_revocation, scope_note, recorded_at)` — insert-only (§10.5); `scope_note` is the caller-declared scope of the
+  grant (free text ≤ 256 chars, no value).
 - Journal events: `obligation.opened|observed|rejected`, `attempt.bound`, `attempt.sealed`, `runtime.retired`,
   `credential.exposed`; each with a replay handler; replay's `MATERIALIZED` includes the new tables.
 
@@ -659,7 +660,8 @@ GiB per run) → cancellation (§8.4), `disk_quota_exceeded`; usage unavailable 
 2. Host scratch (controller-owned bare repo; hardened env built from nothing: `GIT_CONFIG_GLOBAL=/dev/null`,
    `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=/bin/false`, `HOME=/nonexistent`, `-c
    core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.file.allow=always -c transfer.fsckObjects=true`):
-   `fetch -- file://<common dir> <sha>` (`git-upload-pack` runs on the source side as the control-plane identity with
+   `fetch --depth=1 -- file://<common dir> <sha>` (default depth 1 = exactly the authorized commit; a full-history fetch
+   is a configurable option; `git-upload-pack` runs on the source side as the control-plane identity with
    the same env) → `refs/wf/base` → `bundle create`; a sha the source cannot serve → `revision_unreachable`. No git
    command reads a worktree (no dirty check, no snapshot).
 3. Tree scan of the authorized commit in the scratch repo (names/modes only): forbidden secret-file patterns
