@@ -550,3 +550,195 @@ decomposition, keeping every approved requirement:
   provisioning on macOS/Linux, protected install, Lima boot autostart, the operator→service
   request channel with authentication and grant authorization, non-interactive credential
   provisioning, boot recovery, real-harness verification, controlled egress.
+
+## Plan revision 3 (2026-12-07) — maintainer decisions D1–D9 after the second review
+
+Supersedes earlier plan text where they differ. Scope: **WF-008 — Workspace and Worker
+Isolation** (D8). WF-008B (autonomous deployment) and WF-008C (controlled egress) are separate
+provisional features; their items below are requirements handed over, not built here.
+
+### Q1 Minimal Docker Engine API client (D1) — `forgeworker/dockerapi.py`
+
+- Standard library only: `socket.AF_UNIX` + `http.client` (a `UnixHTTPConnection` subclass);
+  explicit socket path validated by the closure check (Q6); `GET /_ping` and `/version`
+  negotiate an API version inside a supported range (pinned minimum, e.g. 1.43) — outside it
+  → `backend_unavailable`.
+- Only the endpoints WF-008 needs: `_ping`, `version`, `info`, `containers/create`,
+  `containers/{id}/attach` (hijacked), `containers/{id}/start`, `containers/{id}/kill`,
+  `containers/{id}/wait`, `containers/{id}/json`, `containers/{id}` DELETE (`v=1&force=1`),
+  `containers/json` (label filter), `volumes/create|{name}|DELETE|prune-free list`,
+  `images/{ref}/json`. No build, pull, exec-into-worker or general SDK surface (image build is a
+  provisioning step outside the trusted run path).
+- Bounded everything: connect/read timeouts per call; response bodies capped (e.g. 1 MiB JSON,
+  strict `json.loads` with depth limit); unexpected status → distinct error; no redirects; no
+  environment, contexts, config files or plugins consulted.
+- **Journal semantics (conservative):** for every potentially mutating request the control plane
+  appends `may_execute` (fsync) **before** the request bytes are written; after a response,
+  `outcome=ok|error` with the status; on timeout/reset/partial response `outcome=unknown`. A
+  write that succeeded is not evidence of execution; an error or missing response is not evidence
+  of non-execution. Reconciliation treats `may_execute` without a conclusive outcome as "may
+  have happened" — resolved only by inspecting the daemon (Q4), never by assumption.
+
+### Q2 Managed-resource obligations — WF-007 contract amendment v1→v2 (D5) (new ADR `20261207-managed-resource-obligations.md`)
+
+Ordinary effects (`effects` table, states `intended|done|not_done|unknown`) are unchanged.
+A new, separate concept: a **resource obligation** — "this run resource may exist and must be
+verified released before the attempt's task can be reassigned or its run closed".
+
+- **Schema v2 (forward-only migration, `PRAGMA user_version` 1→2, transactional, safe against
+  concurrent openers as in WF-007):** new table `resource_obligations(obligation_id PK,
+  run_id, task_id, attempt_id, node_id, daemon_id, endpoint, kind, scope, nonce, object_id NULL,
+  state CHECK IN ('open','held','released','never_created','unknown'), evidence, opened_at,
+  updated_at)` + journal events `obligation.opened|held|released|never_created|unknown`; replay
+  handlers; append-only journal unchanged. No existing row is rewritten; v1 stores gain an empty
+  table. Older clients refuse a v2 store (`schema_unsupported`) — existing WF-007 rule.
+- **Lifecycle:** `open` (recorded before any mutating request) → `held` (object id observed) →
+  `released` (verified removed) | `never_created` (verified absent on the recorded daemon and no
+  `may_execute` without conclusive outcome remains) ; any → `unknown` (verification
+  inconclusive); `unknown` → `held|released|never_created` only by a later verification.
+  `released` and `never_created` are terminal.
+- **Who may change state:** only the trusted verification API (`forgerun.obligations.verify(...)`
+  called by the WF-008 library with a verification record: daemon id, endpoint, node id,
+  inspection result, journal position). Human `resolve` **cannot** set any obligation state; a
+  human may only *authorize* reconciliation (`reconcile_attempt(..., authorized_by=…)`), which
+  then performs the verification.
+- **Gates (all inside the existing WF-007 transactions):**
+  - `claim` refuses while any obligation of the task (any attempt) is not `released` or
+    `never_created` (`resource_obligation_open`);
+  - `complete` refuses while the attempt has non-terminal obligations;
+  - lease release on recovery is not performed while obligations are non-terminal (the lease
+    record is kept as evidence; the task stays in `recovery_required`/`needs_human`);
+  - human `resolve` to `ready`, administrative task end and run close (`close_run`,
+    `resolve(run, closed)`) refuse while non-terminal obligations exist
+    (`resource_obligation_open`) — nothing can be orphaned;
+  - `recover` scans `needs_human` tasks **and** terminal tasks / closed runs that still have
+    non-terminal obligations, and invokes the WF-008 verifier for them (liveness after daemon/VM
+    restarts; no human presence needed).
+- **Operations:** `reconcile_attempt(run_id, attempt_id, authorized_by, request_id)` — explicit,
+  authorized, mutating (seal → verify → remove → record), callable by WF-009 automatically;
+  `inspect_attempt(...)` and `doctor` — read-only, never mutate.
+- **Legacy:** v1 stores have no obligations; runs closed before v2 cannot have WF-008 resources
+  (WF-008 ships with v2). `doctor --obligations` lists non-terminal obligations across runs,
+  including closed ones, for reconciliation.
+- Documented semantic change: with the WF-008 verifier, recovery may seal, kill and remove run
+  resources (never resume, never dispatch).
+
+### Q3 External-operation fencing, per operation (D6) — fencing ADR updated
+
+Per attempt (service-owned runs root, directory 0700, protected chain): `ops.lock` (created once,
+never unlinked or replaced while the attempt has non-terminal obligations; after `flock`, the
+holder compares `fstat` of the descriptor with `stat` of the path and of the parent directory
+and refuses on mismatch), `seal` (written once with file + directory fsync, `F_FULLFSYNC` on
+macOS), `ops.journal` (append-only, fsync per line; holder pid + process start time + node id
+recorded per acquisition).
+
+| Operation | Under `ops.lock` | Checks before the request | Journal | Notes |
+|---|---|---|---|---|
+| open obligation | no (WF-007 txn) | lease (WF-007) | — | before any mutation |
+| volume create, helper/sandbox/service/worker create | yes | no seal; lease held by holder/token with margin ≥ T_op; node id; daemon id + continuity (Q4) | `may_execute` → outcome | names carry nonce; verify labels/CreatedAt after create |
+| **credential bootstrap**: attach (stdin+stdout/stderr) → start → write grants JSON → close stdin | yes, one bounded hold ≤ T_boot | as above + container's recorded `boot_id` equals current | `may_execute(start)` → outcome; `grants_written` (names only) | credentials are written only inside this hold, after the seal check; after release no credential is ever sent again |
+| output streaming (read from the attach stream opened above) | **no** | — | — | reading is not an external effect; lasts for the worker's lifetime |
+| kill / stop | yes (short) | no seal **or** caller is the sealing verifier | `may_execute` → outcome | |
+| remove container/volume, helper runs for handoff | yes | as for create, or sealing verifier | `may_execute` → outcome | handoff helper only after verified termination |
+| inspect / list / wait | no | — | — | read-only |
+
+- **No lifetime hold:** the lock is held only for bounded steps (T_op for single calls, T_boot for
+  the bootstrap); cancellation and recovery therefore never wait on a running worker.
+- **Stale controllers:** every mutating request and every credential write happens under the lock
+  after the seal check; once recovery has sealed, a resumed controller cannot mutate or send
+  credentials. A controller that was mid-hold when it paused keeps the lock; recovery waits up to
+  T_v, then answers `unknown` and **may terminate the recorded holder** (same node, same identity;
+  verified by pid + start time) and retry — never proceeds while a holder may act.
+- **Timeouts aligned:** T_op, T_boot < T_v (verifier lock wait) < WF-007 `probe_timeout_s` used
+  for the WF-008 verifier; the verifier re-checks its own deadline before sealing and before
+  each removal and stops acting after it.
+- **Timed-out operations:** a `may_execute` without conclusive outcome keeps the obligation
+  `unknown`; the next verification inspects the daemon; reassignment is concluded safe only when
+  every obligation is `released`/`never_created` on the recorded daemon with continuity intact —
+  never from a disconnect or from current invisibility alone.
+- **Restart policies** are never set; a container is never started unless its creation
+  `boot_id` equals the daemon's current one and a fresh lease-valid authorization holds the lock
+  (otherwise it is removed, not started).
+
+### Q4 Node and daemon continuity (D7, F5)
+
+- **Node identity:** a durable `node-id` (random UUID) created at provisioning in the protected
+  state directory; recorded on every run, attempt, obligation and journal entry; every
+  operation and every recovery refuses when the current node id differs (`wrong_node`). Two
+  Macs are two nodes with separate stores and runtimes; no shared/synchronized SQLite; an
+  attempt never moves between nodes (WF-016 for migration).
+- **Daemon continuity evidence:** daemon `ID` (from `info`), the endpoint path, a per-daemon
+  **sentinel volume** created at first use (name and label carry a random nonce recorded in the
+  node's state), and the guest `boot_id` (read through a tiny read-only helper container at
+  negotiation, recorded per resource). Interpretation: same ID + sentinel present + same boot_id →
+  continuity; same ID + sentinel present + new boot_id → legitimate restart (containers not
+  running are terminated; none is restarted); sentinel missing or ID changed or endpoint changed →
+  replacement / loss of continuity → `unknown` for every obligation (never verified release).
+
+### Q5 Trusted invocation boundary (D4)
+
+The trusted caller is a process running as the control-plane identity on the node; WF-008's CLI
+and library refuse to run as root and, in the autonomous profile, refuse unless the effective uid
+is the configured service identity. Grants and `unrestricted` require a caller-side
+authorization record (who authorized, when, scope) that WF-008 records but does not treat as
+proof — authentication/authorization of remote requests is WF-009/WF-010; until they exist, the
+autonomous production profile is unavailable. No privileged interface is exposed (no listening
+socket; CLI and library only).
+
+### Q6 Doctor and capability checks (D2 verification part)
+
+`doctor` (read-only) verifies the closure: `realpath` targets and every parent of the Python
+interpreter and its stdlib/imported package dirs, the control-plane package, git and its
+`--exec-path`, Lima binaries and `share/lima`, LaunchDaemon/systemd unit definitions when
+present, the Docker socket path and its parents, the runs root and repository `.git`; reports
+owner/mode per component; no Docker CLI is used at all (Q1). Provisioning to make it pass is
+WF-008B.
+
+### AC → deliverable
+
+| AC | WF-008 | WF-008B | WF-008C | WF-009/010 | Note |
+|---|---|---|---|---|---|
+| AC-1.1–1.4 | ✓ | | | | autonomous profile check enforced, provisioning in 008B |
+| AC-2.1–2.8 | ✓ | | | | |
+| AC-3.1–3.8 | ✓ | | | | |
+| AC-3.9 | stand-in harness | real harness unattended auth ✓ (release gate) | | | |
+| AC-4.1–4.3, 4.6, 4.7 | ✓ | | | | |
+| AC-4.4 (allowlist) | refusal ✓ | | enforcement ✓ | | |
+| AC-4.5 (unrestricted) | classification + preflight refusal ✓ | | production approval gate ✓ | | |
+| AC-4.8 | ✓ (docs) | | ✓ (egress docs) | | |
+| AC-5.1–5.8 | ✓ | | | | image build/provenance tooling ✓ in 008; registry publication later |
+| AC-6.1–6.5 | ✓ | | | | |
+| AC-7.1–7.6 | ✓ | | | | |
+| AC-8.1–8.2 | ✓ | | | | |
+| AC-9.1–9.3 | ✓ | | | | |
+| AC-10.1–10.14 | ✓ (Linux CI mandatory + macOS Apple Silicon backend verification on Lima/Docker Desktop) | | | | |
+| AC-11.1–11.4 | ✓ | | | | |
+| AC-12.1–12.4 | ✓ | | | | |
+| AC-12.5 | `doctor` + fail-closed ✓ | boot-started runtime ✓ | | | |
+| AC-12.6 | | ✓ | | ✓ | |
+| D2 provisioning | verification only | ✓ | | | |
+| D4 remote channel | boundary ✓ | | | ✓ | |
+| D5 WF-007 v2 | ✓ | | | automatic reconcile invocation ✓ (009) | |
+
+Dependencies: WF-008B and WF-008C depend on WF-008's library; WF-009 depends on WF-008 (and on
+008B/008C for the autonomous cloud profile); release gate as in the spec.
+
+### Deterministic adversarial regression tests (D9) — each also mapped to I1–I10
+
+- stale controller: delayed create, delayed start, delayed credential write, all after the seal
+  → refused; mid-hold pause → recovery waits, terminates the recorded holder, then proceeds.
+- delayed Docker operations: an injected API server (a stdlib Unix-socket fake daemon in the test
+  suite) that executes but withholds the response, responds late, resets mid-response, executes
+  twice-retried requests → obligations `unknown` until inspection; no reassignment.
+- credential-bootstrap races: seal during bootstrap; kill during bootstrap; second bootstrap
+  attempt; verifying no credential bytes after release.
+- daemon replacement: changed ID, missing sentinel, changed endpoint, restored/cloned data root
+  (same ID, missing sentinel nonce) → `unknown`, never release.
+- lock-file replacement: unlink/replace `ops.lock` or its directory while held → `fstat/stat`
+  mismatch refusal; never two holders.
+- human bypass: `resolve(ready)`, admin end, `close_run`, `resolve(run, closed)` with open
+  obligations → refused; human cannot set obligation states; `reconcile_attempt` performs the
+  real verification.
+- wrong node: operations and recovery with another node id → refused.
+- no release or reassignment while an earlier controller or worker may still act — asserted
+  across all of the above with the injected fake daemon and real Docker (Linux CI, macOS Lima).
