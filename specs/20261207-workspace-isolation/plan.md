@@ -513,3 +513,40 @@ actually enforced.
 ### Remaining verification before implementation approval
 
 An independent reviewer re-examines F1–F5 against this revision (requested by the maintainer).
+
+## Response to the second review (proposed, 2026-12-07) — see `design-rereview.md`
+
+| Item | Proposed change | Needs maintainer decision |
+|---|---|---|
+| Docker CLI plugins, symlinked binaries, `sent` line, attach | **Replace the Docker CLI with a minimal stdlib Docker Engine API client** over the explicit unix socket (`http.client` on an `AF_UNIX` socket): no plugins or CLI config executed; the control plane writes each request itself, so `sent` is journaled immediately before the socket write; attach/start/stdin are explicit API calls whose fencing is designed per call (below). | yes (design) |
+| Closure of trusted code (F1) | `doctor`/negotiation verify the **closure**: `realpath` of every executable and of its interpreter/exec-path/library trees (Python stdlib + the control plane's package dir, git exec-path, Lima install tree incl. `share/lima`, the LaunchDaemon's `ProgramArguments`), each component owned by root or the service identity and not writable by others; the service's repository clone (`.git`, incl. the WF-007 store) and runs root are in the protected set. | yes (install ownership: root-owned *or* service-owned, both accepted if not operator-writable) |
+| Operator account (F1) | Autonomous machines: the operator account that can reach the machine must not run untrusted code with admin rights — either a non-admin operator account, or no untrusted host/agent work on that machine. Stated as a deployment precondition, checked where possible (`doctor` reports admin group membership of the operator who installed). | yes |
+| Request channel (F1) | WF-008's "trusted caller" = a process running as the service identity. How operators submit runs, grants and `unrestricted` authorizations to it (authentication, authorization policy, no `NOPASSWD sudo` / group-writable spool) is designed in WF-009 and is a prerequisite of the autonomous profile. | yes (confirm it is WF-009) |
+| Quarantine parsing (F1) | Bundle verification and `fsck` run in the handoff helper container; the host imports only pack data that passed there, with `fetch.fsckObjects` again — residual risk of git's pack parser on the host stated. | no |
+| F2 text | ADR contradictions fixed; Mac loopback services via Lima's host address named explicitly; I1 qualified for `unrestricted`; metadata probes documented as a non-exhaustive denylist used only to refuse. | no |
+| Start / stdin / attach (F3) | Under `ops.lock`: `create` → attach (hijacked stream) → `start` → write the grants JSON → close stdin, all bounded; release the lock; output streaming continues outside the lock (reading is not an external effect); `kill`/`rm` take the lock briefly. | no |
+| Lock identity (F3) | After `flock`, compare `fstat` with `stat` of the path (retry on mismatch); lock/seal/journal never removed before the task is terminal and cleanup done; seal written with file + directory fsync (`F_FULLFSYNC` on macOS). | no |
+| Fenced operation set (F3) | Every daemon-side operation (create/start/attach-write/kill/rm/cp/exec/volume ops) and the host-side quarantine import go through the fence. | no |
+| Timeouts (F3) | Stated together: max normal lock hold (bounded helper run) < verifier lock-acquire timeout < WF-007 `probe_timeout_s` (raised for the WF-008 verifier); the verifier never acts after its deadline (checks a deadline before sealing and before each removal). | no |
+| Lock holder (F3) | The lock holder records pid + process start time + host id in the journal; recovery on the same host may terminate a recorded holder (same identity) and verify its exit before sealing. | no |
+| Multi-host (F3) | Attempts record the host id; operations and recovery from another host are refused (`wrong_host`). Two Macs = two independent hosts, each with its own runtime; an attempt never moves between hosts. | no |
+| Session probe (F3) | WF-008 provides the WF-007 session probe: container state via the API (running → active; exited/removed on the recorded daemon → ended/not_found; daemon unavailable or ID/boot mismatch → unknown). | no |
+| `done` semantics and human resolve (F4) | **WF-007 change proposed:** resource effects get a reserved `kind` prefix (`resource:`), and (1) a human `resolve` cannot decide a resource effect — only the WF-008 verifier can (after seal + verified removal); (2) `recover` re-scans `needs_human` tasks that still have unresolved resource effects and retries verification (liveness after daemon/VM restarts); (3) administrative task end and run close refuse while resource effects are unresolved, so a live container can never be left orphaned; an operator-runnable `reconcile_attempt` (seal → verify → remove) is the way out. | **yes — WF-007 contract change** |
+| Accepted refs (F4) | Not modelled as attempt effects: accepted refs are recorded in a repository-scoped quarantine registry with retention independent of the attempt; attempt cleanup never touches it; `complete` is not blocked. | no |
+| Recovery acts (F4) | WF-007 docs amended: with the WF-008 verifier, recovery may seal, kill and remove run resources (never resume, never dispatch). | yes (part of the WF-007 change) |
+| Daemon continuity (F5) | Record daemon ID + guest `boot_id` + a per-daemon sentinel volume with a nonce created at first use; any mismatch → `unknown`; a `start` refuses if the recorded `boot_id` changed since `create` (no resuming across restarts). | no |
+
+## Scope note (proposed)
+
+WF-008 has grown from "strengthen worktree preflight" into a security subsystem. Proposed
+decomposition, keeping every approved requirement:
+- **WF-008** — the isolation mechanisms and their verification: worker library + thin CLI,
+  stdlib Docker API client, container backend (profiles, pod networking, endpoint/daemon
+  continuity), private volume workspace + helpers, credential delivery + resolver, external-
+  operation fencing (incl. the WF-007 change above), host backend for trusted development,
+  `doctor` closure checks, Linux CI (rootless + rootful) and a macOS Lima verification
+  checklist.
+- **WF-008b** (or part of WF-009) — the autonomous deployment profile: service-identity
+  provisioning on macOS/Linux, protected install, Lima boot autostart, the operator→service
+  request channel with authentication and grant authorization, non-interactive credential
+  provisioning, boot recovery, real-harness verification, controlled egress.
