@@ -41,7 +41,7 @@ Every suite that adds tests is wired into `scripts/check-all.sh` and a CI step o
   - touch: `wellforge-plugin/scripts/forgeworker/fence.py`, `wellforge-plugin/scripts/tests/forgeworker-fence.test.py`, `wellforge-plugin/scripts/tests/forgeworker_driver.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: deterministic suites (driver processes, barriers, no sleeps) prove: no mutating request or credential byte after the seal; lock-file replacement detected; registration gap → explicit uncertainty; a verifier never targets another verifier, a scheduler or a multi-role process; a failed lease read refuses with zero requests sent
 
-- [ ] T6: `runtime.py` — runtime registration, sentinel volume, canary `daemon_epoch`, continuity checks, `epoch_changed` start refusal, retirement (evidence classes, `attested_loss` refused while the runtime answers, `runtime cleanup` of a retired-but-answering runtime) — refs: AC-15.2, AC-15.3, AC-7.6 — deps: T5
+- [x] T6: `runtime.py` — runtime registration, sentinel volume, canary `daemon_epoch`, continuity checks, `epoch_changed` start refusal, retirement (evidence classes, `attested_loss` refused while the runtime answers, `runtime cleanup` of a retired-but-answering runtime) — refs: AC-15.2, AC-15.3, AC-7.6 — deps: T5
   - touch: `wellforge-plugin/scripts/forgeworker/runtime.py`, `wellforge-plugin/scripts/tests/forgeworker-runtime.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: replacement, missing sentinel, changed endpoint and restored/cloned data root yield `unknown`; graceful restart is not a barrier; retirement never authorizes a new attempt nor discharges exposures; cleanup acts only on recorded obligations' objects
 
