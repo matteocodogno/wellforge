@@ -77,3 +77,30 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - default: the node-wide registry cross-check scans every attempt journal under the runs root (cap 20000 attempts) and answers `lock_owner_unidentified` if it cannot read them all; injectable via `registry=` — where: `fence.JournalRegistry`
 - default: after `fork` a child drops the fence's descriptors without unlocking and resets the role registry (`os.register_at_fork`); any use is `role_conflict` (`forked_child`) — where: `fence`
 - results: fence 326/0 host (3.13.18, SQLite 3.54.1), 20× clean; Linux root + uid 1000 326/0 and 20/20; quick check rc=0; 66 mutants, 2 equivalent survivors. Interfaces left: T6 continuity/daemon_epoch callables; T7 tombstones/settlement/barriers; T13 controller must setsid; holds not interrupted mid-body; torn tail + unlocked `process.registered` can lose that line (safe direction).
+
+## T6 · backend-dev · 2026-12-07 (5100294)
+- reinterpretation: the ledger is `<state>/runtimes/<id>/{runtime.json, rt.lock, rt.journal}` plus `<state>/node.lock`; the identity record lives in `runtime.json`, not `node.json` — why: `node.json` and its "registered runtimes" are T3's; T3 can reference these records — where: `runtime.py`
+- reinterpretation: a graceful restart and a kill with the same identity both give `continuous` with `epoch_changed=True`; the canary exit code is only reported — why: plan 8.9 ("not a barrier"); the barrier rule is T7's — where: `check_continuity`
+- reinterpretation: `attested_loss` is refused only when the endpoint answers with the recorded daemon ID and sentinel nonce (the plan's exact condition) or when the answer cannot be judged; "no" is only connect-refused, a missing socket, another daemon ID, or a missing or different sentinel; timeouts, 5xx and a non-socket file at the path fail closed — why: closed-set plan text plus fail-closed for the unjudgeable — where: `_endpoint_answers`
+- scope: the T6 box is ticked in `tasks.md` in this feature worktree because the caller said so — where: `tasks.md`
+- scope: `forgeworker/__init__.py` is not updated with `runtime` in `__all__` (outside T6 touch) — where: `forgeworker/__init__.py`
+- scope: the mutation harness is not committed; 2 surviving mutants (node.lock TOCTOU guard unreachable deterministically; `evidence_class` in digest equivalent) — where: n/a
+- scope: `forge-worker runtime register|retire|cleanup` CLI not wired (outside touch); real data-root readers are T3's; real-daemon canary/255 mapping UNVERIFIED (fake only) — where: n/a
+- assumption: a half-registered runtime (`state: registering`) cannot be opened, retired or cleaned up — where: `Runtime.open`, `retire`
+- default: endpoint identity is the exact socket path (`unix://<path>`), not the inode — why: a daemon restart recreates the socket file — where: `runtime.py`
+- default: data-root evidence is an injected reader returning a non-empty string, mandatory at registration (`unverifiable` otherwise) and compared at every continuity check; an unreadable reader gives `unknown` — where: `Runtime.register`, `_data_root_reasons`
+- default: sentinel volume is `wf-sentinel-<nonce32>` with labels `wf.role=sentinel`, `wf.runtime`, `wf.nonce`, driver `local`; the post-create check covers labels, name, driver and `CreatedAt` — where: `runtime.py`
+- default: label scheme `wf.role`, `wf.run`, `wf.attempt`, `wf.nonce`, `wf.runtime`, exported as `LABEL_*` — where: `runtime.py`
+- default: the epoch canary is `wf-canary-<runtime>-<seq>`, `Cmd ["sleep","1000000"]`, `RestartPolicy no`, with its name and nonce persisted before the create so a lost answer is adopted, never doubled — where: `_start_canary`
+- default: `daemon_epoch` is the running canary's container id, or `None`; `creation_epoch` raises `epoch_changed` when none runs; `guard_start` also refuses a missing creation epoch — why: `None == None` must never allow a start — where: `current_epoch`, `creation_epoch`, `guard_start`
+- default: unknown-reason set `endpoint_changed`, `daemon_unavailable`, `daemon_id_changed`, `sentinel_missing|changed|unverified`, `data_root_changed|unverifiable`; the fence sees them as `continuity_lost` with `detail.reasons`; endpoint checked first — where: `check_continuity`, `require_continuity`
+- default: `rotate_epoch` requires continuity and keeps the old canary (T7 reads its exit code); history keeps last 16 epochs, journal keeps all — where: `rotate_epoch`
+- default: a daemon that answers with the recorded ID but without its sentinel allows `attested_loss` — why: the plan's literal condition (surprising edge) — where: `_endpoint_answers`
+- default: classes 1 and 2 need injected `Observers` (processes, persistent_state; plus decommission for class 1); evidence digest is SHA-256 of runtime id, daemon id, class, reference and observations — where: `Observers`, `_observe`, `_verified_retirement`
+- default: a retired runtime's daemon ID can never be registered again under another runtime id (`ownership_mismatch`, `daemon_already_registered`) — where: `_check_unique`
+- default: retirement marks the ledger first, then applies the store retirement with request id `retire:<retirement_id>`; tries every store, raises the first error; a rerun with identical authority/class/reference resumes, any other is refused — where: `retire`, `_apply_retirement`
+- default: cleanup considers only `retired` obligations of this runtime; objects re-verified by run/attempt/nonce labels before removal and verified gone after; any non-removed outcome raises `cleanup_incomplete` — where: `cleanup`, `_clean_one`
+- default: ledger holds bounded to T_op, journal `may_execute` before the first byte; `rt.lock`/`node.lock` waits time out as `timeout`, never `lock_owner_unidentified` — where: `_hold`
+- default: `runtime.py` imports `forgerun` lazily — where: `runtime.py`
+- default: CI step sets `WF_REQUIRE_STORE=1`; check-all prints SKIPPED on old SQLite — where: `ci.yml`, `check-all.sh`
+- results: host 3.13.18/SQLite 3.54.1 295/0 (9× stable); Linux root + uid 1000 295/0; /usr/bin/python3 3.9.6 238/0 (store SKIPPED); quick check passed; 123 mutants, 121 killed.
