@@ -5,9 +5,9 @@ status: draft
 
 # Plan: Workspace and Worker Isolation (WF-008) — consolidated, normative
 
-Single normative plan. Non-normative background: `plan-history.md`; reviews DR1–DR3 (`design-review.md`,
-`design-rereview.md`, `design-review-3.md`); evidence `feasibility.md` (FE, E1–E12), `auth-research.md` (AR). Baseline:
-`main` at plugin 2.80.0 (`plugin-v2.80.0`, the first and only released WF-007 v1 client).
+Single normative plan. Non-normative background: `plan-history.md`; reviews DR1–DR4 (`design-review*.md`,
+`design-rereview.md`; DR4's six local amendments applied); evidence `feasibility.md` (FE, E1–E12), `auth-research.md`
+(AR). Baseline: `main` at plugin 2.80.0 (`plugin-v2.80.0`, the only released WF-007 v1 client).
 
 **Citation keys.** spec §TM (Threat model), §DP (Deployment profiles and platforms), §GM (Guarantee matrix), §I1–I10,
 §S-D1–S-D7 and §S-D9 (spec "Decomposition and amendments after the second review", which has no D8), §S-D-gate (its
@@ -105,6 +105,7 @@ claimed); **U** unavailable (refused before any side effect, nothing launched, I
 | `container` × `unrestricted` | available, reduced; caller authorization + preflight refusal (§11) | **U** until WF-008C (M7: authorization never substitutes for an isolation mechanism) | `capability_unavailable`, `unrestricted_not_authorized`, `unrestricted_unsafe_host` |
 | `container` × `allowlist` | **U** | **U** (WF-008C) | `network_policy_unsupported` (AC-4.4) |
 | credential grants | allowed: declared names + caller authorization record (recorded, not proof) | allowed only if a registered authorization verifier approves AND prerequisites verified AND policy ∈ {`none`,`run-local`} enforced; otherwise **U** (M7, §10.4) | `grant_not_declared`, `grant_reserved`, `grant_not_authorized`, `capability_unavailable` |
+| `scheduler` role, unattended entry points (§5.1) | **U** (interactive operator use only) | available to the service identity only, after the §5.1 identity checks | `capability_unavailable`, `identity_mismatch` |
 
 **Guarantee matrix** (§GM; container columns hold only on autonomous nodes):
 
@@ -114,7 +115,7 @@ claimed); **U** unavailable (refused before any side effect, nothing launched, I
 | filesystem isolation from host HOME, git metadata, WF-007 store, other runs (I3) | N | E | E | E |
 | process isolation from other runs (I3) | N | E | E | E |
 | no access to other runs' services (I3) | N | E | E (own pod only) | N |
-| no outbound network / exfiltration path | N | E | E (no external route) | N |
+| no outbound network path (the artifact handoff is a deliberate outbound channel; redaction best effort, §10.8) | N | E: no network path; artifact channel N for granted values | E (no external route); artifact channel N as for `none` | N |
 | resource limits CPU/memory/PIDs | N | E | E | E |
 | disk: hard caps for tmpfs, logs, read-only root; volumes monitored only (AC-11.4) | N | E/monitored | E/monitored | E/monitored |
 | verified termination on cancel (I6) | process group; macOS remainder unverified → blocks release | E | E | E |
@@ -162,7 +163,7 @@ wellforge-plugin/scripts/forgeworker/
   policy.py (matrix §3 as data, negotiation) · credentials.py (grants, resolver, exposures, redaction, §10)
   workspace.py, handoff.py (§9) · backends/{base,host,container}.py (§5.5, ADR-eb)
   cancel.py, cleanup.py · reconcile.py (reconcile_attempt, inspect_attempt, doctor --obligations)
-  run.py (negotiate → resolve → prepare → launch → wait/cancel → handoff → cleanup)
+  run.py (per-attempt controller process, §5.2: negotiate → resolve → prepare → launch → wait/cancel → handoff → cleanup)
 wellforge-plugin/scripts/forgerun/  migrations.py (V2) · obligations.py (API, inspector registry, commit)
   store.py (gates, per-transaction schema check) · recovery.py (obligation phase) · lifecycle.py · replay.py · errors.py
 adapters/worker-image/  Dockerfile (pinned base, git, uid 10001, no VOLUME), bootstrap.py, provision.sh, handoff.sh (§6.1)
@@ -173,10 +174,14 @@ adapters/worker-image/  Dockerfile (pinned base, git, uid 10001, no VOLUME), boo
 The trusted caller is a process running as the control-plane identity on the node. The library and CLI refuse euid 0,
 and on autonomous nodes refuse unless euid == the configured service uid (`identity_mismatch`; `host_not_trusted` is
 only the missing `trusted_host=True` flag of the `host` backend). No listening socket, spool or privileged interface is
-exposed. Caller-side authorization records (`authorized_by`, scope, time) are recorded as evidence, never as proof. The
-process is launched from the protected installation by its service definition (absolute interpreter path, `-I -S`,
-empty constructed environment, §5.3). Before any credential is resolved it sets `RLIMIT_CORE=0` and, on Linux,
-`PR_SET_DUMPABLE=0` (`prctl` via ctypes); macOS has no equivalent of the latter (stated).
+exposed. Autonomous nodes also refuse (`identity_mismatch`) when `service_uid` is in an admin group (`admin`, `wheel`,
+`sudo`, gid 0), owns a console/GUI session (macOS: `/dev/console` owner; Linux: a logind session with `SEAT=` or
+`TYPE=x11|wayland`; unreadable → `unverifiable`, T3) or equals `node.json` `operator_uid`. On `trusted_development`
+nodes a `scheduler` session and every unattended entry point (declared `unattended=True` at the first stage) are refused
+(`capability_unavailable`, §3). Caller-side authorization records (`authorized_by`, scope, time) are recorded as
+evidence, never as proof. The process is launched from the protected installation by its service definition (absolute
+interpreter path, `-I -S`, empty constructed environment, §5.3). Before any credential is resolved it sets
+`RLIMIT_CORE=0` and, on Linux, `PR_SET_DUMPABLE=0` (`prctl` via ctypes); macOS has no equivalent of the latter (stated).
 
 ### 5.2 Process-role model (M5)
 
@@ -188,16 +193,20 @@ empty constructed environment, §5.3). Before any credential is resolved it sets
 | `scheduler` (WF-009) | — | no | nothing via WF-008 |
 | `admin` (retire, reprovision, runtime register) | one per node at a time (`node.lock`) | runtime lock only | nothing |
 
-**Process identity** = (pid, kernel process start time, `node_boot_session`, pgid, random per-process token) recorded
-at registration. Linux start time from `/proc/<pid>/stat` field 22 + `boot_id`; macOS from `kinfo_proc.p_starttime`
-via `sysctl` (ctypes) + boot session UUID (UNVERIFIED API detail, T3 test). **Termination rule:** a verifier signals a
-controller only if its registration record names role `controller` and this attempt, the recorded `node_boot_session`
-is current, the live process's start time equals the record, and pgid == pid (group leader). Linux: `pidfd_open` →
-re-verify → `pidfd_send_signal`; macOS: verify → `kill`, then re-verify; the residual pid-reuse race on macOS is
-stated (§15). Group kill (`killpg`) only while the verified leader is alive (a live leader keeps its pgid from reuse).
-A verifier never signals another verifier, the scheduler, an admin, an unregistered or unidentifiable process, or
-anything after its own deadline. Exit is verified by successful lock acquisition plus start-time mismatch/absence of
-the pid.
+**Process identity** = (pid, kernel process start time, `node_boot_session`, pgid, random per-process token) recorded at
+registration. Linux start time from `/proc/<pid>/stat` field 22 + `boot_id`; macOS from `kinfo_proc.p_starttime` via
+`sysctl` (ctypes) + boot session UUID (UNVERIFIED API detail, T3 test). **Termination rule:** a verifier signals a
+controller only if its registration record names role `controller` and this attempt, the recorded `node_boot_session` is
+current, the live process's start time equals the record, pgid == pid (group leader), and no registration names that
+process with another role or attempt (else `lock_owner_unidentified`). Linux: `pidfd_open` → re-verify →
+`pidfd_send_signal`; macOS: verify → `kill`, then re-verify; the residual pid-reuse race on macOS is stated (§15). Group
+kill (`killpg`) only while the verified leader is alive (a live leader keeps its pgid from reuse). A verifier never
+signals another verifier, the scheduler, an admin, an unregistered or unidentifiable process, or anything after its own
+deadline. Exit is verified by successful lock acquisition plus start-time mismatch/absence of the pid. **One (role,
+attempt) per process:** registration refuses (`role_conflict`) a second role or attempt in a process's lifetime;
+`run.py` spawns a dedicated controller process per attempt (protected interpreter, first stage, `close_fds`); verifier
+work over several attempts (batch reconcile, `recover(…, reconcile_resources=True)`) runs one verifier child per
+attempt.
 
 ### 5.3 Closure verification (M6, S-D2)
 
@@ -225,14 +234,15 @@ path recorded for the protected installation (never discovered by running git; W
 passed); (5) loader and runtime configuration (no `DYLD_*`, `LD_*`, `PYTHON*`; git system config only as
 `GIT_CONFIG_NOSYSTEM=1`); (6) `limactl`, `share/lima`, instance config (`mounts: []`, socket-only port-forwards), Lima
 home chain; Linux rootless dockerd/rootlesskit binaries and unit files where readable; (7) Docker socket path and
-parents; runs root, node state dir, image provenance files (§6.1), repository `.git` incl. the WF-007 store. No dlopen
-tracing, no code-signature validation (§15). WF-008 ships checks + `doctor`; making them pass is WF-008B.
+parents; runs root, node state dir, image provenance files (§6.1), repository `.git` incl. the WF-007 store; (8)
+store-rollback checks (§8.9). No dlopen tracing, no code-signature validation (§15). WF-008 ships checks + `doctor`;
+making them pass is WF-008B.
 
 ### 5.4 Error codes (closed set)
 
 WF-008: `backend_unavailable`, `closure_unverified`, `unverifiable` (a check impossible without interaction or root;
 fails the autonomous gate), `capability_unavailable`, `host_not_trusted` (`host` backend without `trusted_host=True`),
-`identity_mismatch` (euid 0, or euid ≠ the configured service identity on an autonomous node, §5.1),
+`identity_mismatch` (euid 0; autonomous: euid ≠ the service identity, or that identity admin/console/operator, §5.1),
 `network_policy_unsupported`, `unrestricted_not_authorized`, `unrestricted_unsafe_host`, `image_unverified`,
 `continuity_lost`, `node_identity_mismatch`, `wrong_node`, `runtime_retired`, `epoch_changed` (`creation_daemon_epoch` ≠
 current `daemon_epoch` at start), `credential_unavailable`, `credential_locked`, `credential_timeout`,
@@ -240,11 +250,12 @@ current `daemon_epoch` at start), `credential_unavailable`, `credential_locked`,
 `grant_reserved`, `grant_not_declared`, `grant_not_authorized`, `workspace_secret_file`, `workspace_symlink_escape`,
 `revision_unauthorized`, `revision_unreachable` (sha not reachable in the source, §9.2), `archive_rejected`,
 `handoff_rejected`, `required_output_missing`, `termination_unverified`, `ownership_mismatch`,
-`tombstone_not_established`, `lock_owner_unidentified`, `verifier_busy`, `attempt_sealed`, `cleanup_incomplete`,
-`fs_unsafe_path`, `disk_quota_exceeded` (volume monitoring over its threshold → cancellation, §9.1), `timeout`. WF-007
-codes used: `invalid_transition` (a pair outside §7.2), `schema_unsupported`, `store_corrupted` (v2 trigger/table
-missing or altered), `historical_readonly`, `stale_lease`, `lease_expired`; new in v2: `resource_obligation_open`,
-`observation_stale`, `inspector_unregistered`.
+`tombstone_not_established`, `lock_owner_unidentified`, `verifier_busy`, `attempt_sealed`, `role_conflict` (§5.2),
+`retirement_refused` (§7.7), `cleanup_incomplete`, `fs_unsafe_path`, `disk_quota_exceeded` (volume monitoring over its
+threshold → cancellation, §9.1), `timeout`. WF-007 codes used: `invalid_transition` (a pair outside §7.2),
+`schema_unsupported`, `store_corrupted` (v2 trigger/table missing or altered; rollback, §8.9), `historical_readonly`,
+`stale_lease`, `lease_expired`; new in v2: `resource_obligation_open`, `observation_stale`, `inspector_unregistered`.
+Findings, not errors: `untracked`, `tombstone_lost` (§8.6).
 
 ### 5.5 Execution-backend contract (ADR-eb; AC-9.1, AC-9.3)
 
@@ -320,13 +331,13 @@ New tables (no existing row rewritten; v1 stores gain empty tables):
   evidence TEXT, opened_at, updated_at)` (`object_id`: container/network id; volume = name + `CreatedAt` recorded at
   post-create verification); `UNIQUE(runtime_id, name) WHERE kind <> 'tombstone'`; `UNIQUE(guards) WHERE kind =
   'tombstone'`.
-- `attempt_bindings(attempt_id PK, node_id, node_binding_digest, runtime_id, bound_at)` — written once, before the
-  attempt's first obligation.
+- `attempt_bindings(attempt_id PK, node_id, node_binding_digest, runtime_id, profile, bound_at)` — written once, before
+  the attempt's first obligation; `profile` from `node.json`.
 - `attempt_seals(attempt_id PK, seal_id, sealed_at, sealed_by, request_id)` — insert-only.
 - `runtime_retirements(runtime_id PK, retirement_id, evidence_class, authorized_by, record, at)` — insert-only (§7.7).
 - `credential_exposures(exposure_id PK, attempt_id, worker_obligation_id, grant_name, source_kind, declared_lifetime,
-  declared_revocation, scope_note, recorded_at)` — insert-only (§10.5); `scope_note` is the caller-declared scope of the
-  grant (free text ≤ 256 chars, no value).
+  declared_revocation, scope_note, profile, recorded_at)` — insert-only (§10.5); `scope_note` is the caller-declared
+  scope of the grant (free text ≤ 256 chars, no value).
 - Journal events: `obligation.opened|observed|rejected`, `attempt.bound`, `attempt.sealed`, `runtime.retired`,
   `credential.exposed`; each with a replay handler; replay's `MATERIALIZED` includes the new tables.
 
@@ -349,9 +360,9 @@ New lifecycle reasons: `resource_unreconciled` in both `RECOVERY_REASONS` and `N
 | From \ to | held | unknown | quarantined | released | never_created | retired |
 |---|---|---|---|---|---|---|
 | (insert) → `open` | controller (holder check), before the first `may_execute`; verifier for `tombstone` (attempt sealed) | | | | | |
-| `open` | finding `created`/`present` (id observed) | `inconclusive` | `contained` (volume only, §8.8) | — | `never_sent` (no `may_execute` + seal; kind ≠ volume), `tombstone_established` (container/network), `absent_after_barrier` (volume; `barrier_ref`) | runtime retired |
+| `open` | finding `created`/`present` (id observed) | `inconclusive` | `contained` (volume only, §8.8) | `removed(id)` with the journal's 2xx create id (crash before `confirm`; sets `object_id`, `ever_held = 1` atomically) | `never_sent` (no `may_execute` + seal; kind ≠ volume), `tombstone_established` (container/network), `absent_after_barrier` (volume; `barrier_ref`) | runtime retired |
 | `held` | — | `inconclusive` / continuity lost | — | `removed` (404 by id; volume: 404 by name after its single create concluded) | — (ever held) | runtime retired |
-| `unknown` | `present` | — | `contained` (volume, never held) | `removed` (requires object id) | as from `open` (only if never held) | runtime retired |
+| `unknown` | `present` | — | `contained` (volume, never held) | `removed` (recorded object id, or the journal's 2xx id as from `open`) | as from `open` (only if never held) | runtime retired |
 | `quarantined` | — | `inconclusive` | — | `present`+`removed` in one observation (object id recorded) | `absent_after_barrier` (`barrier_ref`) | runtime retired |
 | terminal | — | — | — | — | — | — |
 
@@ -363,14 +374,15 @@ Triggers created by the v2 migration (`RAISE(ABORT, '<code>')`, mapped by `_map_
 
 1. **Obligation graph:** `BEFORE UPDATE ON resource_obligations` aborts unless `(OLD.state, NEW.state)` is a row of
    §7.2; `NEW.revision = OLD.revision + 1`; identity columns (ids, node, runtime, daemon, endpoint, kind, role, name,
-   nonce, guards) unchanged; `object_id` only NULL → value, never changed; `ever_held` never decreases and is 1 whenever
+   nonce, guards) unchanged; `object_id` only NULL → value, never changed, set from NULL only towards `held`, or
+   `released` (from `open`/`unknown`/`quarantined`) with `ever_held = 1`; `ever_held` never decreases and is 1 whenever
    `object_id` is set; `released` requires `object_id`; `never_created` and `quarantined` require `ever_held = 0`;
    `quarantined` requires `kind = 'volume'`; **every** transition to `never_created` with `kind = 'volume'` (from
    `open`, `unknown` or `quarantined`) requires `barrier_ref`; `retired` requires a `runtime_retirements` row; a
    tombstone `released` requires `barrier_ref`.
 2. **Insert:** state `open`, revision 0, no object id; an `attempt_bindings` row with the same node and runtime;
-   non-tombstone: attempt `claimed`/`running`, task `claimed`/`running`, run `open`; tombstone: an `attempt_seals` row
-   and `guards` in the same attempt.
+   non-tombstone: attempt `claimed`/`running`, task `claimed`/`running`, run `open`, `NOT EXISTS` an `attempt_seals` row
+   (`attempt_sealed`); tombstone: an `attempt_seals` row and `guards` in the same attempt.
 3. **No deletes** on the five new tables; `BEFORE DELETE ON tasks/runs/attempts` aborts when any obligation references
    them (independent of `PRAGMA foreign_keys`).
 4. **Gates** (all alternative transitions, any writer):
@@ -421,8 +433,8 @@ Observation: obligation_id, based_on_revision, node_binding_digest, runtime_id, 
 3. **Commit** (one write transaction): re-read rows; reject with `observation_stale` (journaled as
    `obligation.rejected`, no state change) if: revision ≠ `based_on_revision`; node binding ≠ current and ≠ the attempt
    binding; daemon ID/endpoint/runtime ≠ the obligation's; `Controller` authority fails `_holder_check` or the attempt
-   is sealed; `Verifier` authority's `seal_id` ≠ the `attempt_seals` row; a `created/present/removed` id ≠ a recorded
-   id; or the runtime is retired.
+   is sealed; `Verifier` authority's `seal_id` ≠ the `attempt_seals` row; a `created/present/removed` id ≠ a recorded id
+   (none recorded: `removed(id)` must cite the create's 2xx `journal_pos`); or the runtime is retired.
 4. The **store** maps finding → target state via §7.2 (the inspector never names a state); the trigger re-validates. No
    registered inspector → `inspector_unregistered`, nothing changes.
 
@@ -460,18 +472,23 @@ administrative recovery; no GUI/TTY/sudo).
 |---|---|
 | `decommissioned_by_control_plane` | it performed the decommission (Lima: delete of the instance it owns; Linux rootless: stop + removal of the data root) and observed: no runtime process (process table by uid + executable realpath), recorded persistent-state identity (VM disk / data-root dev+inode from registration) absent |
 | `state_destroyed_observed` | the same two observations, decommission performed by someone else |
-| `attested_loss` | nothing observable (lost/destroyed hardware); administrator attestation with reference; recorded as the weakest class |
+| `attested_loss` | nothing observable (lost/destroyed hardware); administrator attestation with reference; recorded as the weakest class; **refused** (`retirement_refused`) while the recorded endpoint answers with the recorded daemon ID and sentinel nonce (a live runtime is reconciled or decommissioned) |
 
 **Insufficient alone** (refused): daemon unreachable, socket missing, changed daemon ID, missing sentinel, elapsed time,
-a human statement without a class. Effects: node ledger marks the runtime `retired` (no further operations; endpoints
-refusing `runtime_retired`); each known store gets a `runtime_retirements` row (audit: uid, node binding, authorized_by,
-class, evidence digest, request_id) and every non-terminal obligation bound to the runtime → `retired`. **Discharges
-only** the "may still exist" release obligation for G2/G5 (administrative task end and run close). **Does not:**
-authorize a new attempt (G1/G4 refuse retired obligations; the work is re-planned in a new run); resolve ordinary
-effects; erase credential exposures (§10.5); count as observed termination. **Remaining uncertainties**, printed in the
-retirement report and `doctor`: copies of the runtime (clones, backups, snapshots) may still run resources; workers'
-external operations with granted credentials may continue or have happened; credentials remain valid until revoked
-(WF-009/010).
+a human statement without a class (`retirement_refused`). Effects: node ledger marks the runtime `retired` (no further
+operations but the cleanup below; endpoints refusing `runtime_retired`); each known store gets a `runtime_retirements`
+row (audit: uid, node binding, authorized_by, class, evidence digest, request_id) and every non-terminal obligation
+bound to the runtime → `retired`. **Discharges only** the "may still exist" release obligation for G2/G5 (administrative
+task end and run close). **Does not:** authorize a new attempt (G1/G4 refuse retired obligations; the work is re-planned
+in a new run); resolve ordinary effects; erase credential exposures (§10.5); count as observed termination. **Remaining
+uncertainties**, printed in the retirement report and `doctor`: copies of the runtime (clones, backups, snapshots) may
+still run resources; workers' external operations with granted credentials may continue or have happened; credentials
+remain valid until revoked (WF-009/010). **Cleanup of a retired runtime that still answers** with the recorded daemon ID
+(`forge-worker runtime cleanup <runtime_id> --authorized-by`; admin, `node.lock` + `rt.lock`): census of
+WellForge-labelled objects, removal by recorded id, else by nonce label (exactly one object with the full
+run/attempt/nonce labels, removed by its id; ambiguity reported, untouched), each journaled `admin_cleanup` in
+`rt.journal`. It is administrative cleanup, never an observation: no obligation changes, and as §7.4 rejects
+observations on a retired runtime it is never release evidence for a non-retired obligation.
 
 ## 8. Fencing and reconciliation protocol (single, normative)
 
@@ -555,29 +572,33 @@ unparsable list → no conclusion.
 |---|---|---|---|
 | no `may_execute` | container / network / tombstone | none needed | `never_sent` → `never_created` |
 | no `may_execute` | volume | consumers settled first (a consumer create may have created the volume implicitly); then as "unknown or error, volume" | `contained` → `quarantined`, or `present` |
-| 201 with id | container / network | `DELETE` by id, verify 404 by id (delayed start/kill/attach/archive on a removed id → 404, FE E12 T4) | `removed` → `released` |
-| 201 | volume | consumers removed by id; `DELETE` by name; verify 404 | `removed` → `released` |
+| 201 with id (also an obligation left `open`/`unknown` by a crash before `confirm`: the journal's id) | container / network | `DELETE` by id, verify 404 by id (delayed start/kill/attach/archive on a removed id → 404, FE E12 T4) | `removed` → `released` (never `never_created`) |
+| 201 (incl. the crash case; id = name + the 201 `CreatedAt`) | volume | consumers removed by id; `DELETE` by name; verify 404 | `removed` → `released` |
 | unknown or error | container / network | nonce adoption; if no conclusion: open a `tombstone` obligation and create a **tombstone with the same name**, labels `wf.role=tombstone` + run/attempt/nonce as for containers — container: `Cmd [true]`, network none, no mounts, no caps, never started, from the pinned image inspected just before (FE E12 "image must be local"); network: `Internal: true`, never connected to any container. **201** → the original can never be created while the tombstone exists; **409** → the existing object (container: id from the 409 body; network: the exact-name match from `GET /networks?filters=name=`) decides by its labels: our tombstone (earlier tombstone) → as 201; the original → `present`, remove by id → `released`; anything else (foreign labels, 404 image, daemon unavailable, other status) → `tombstone_not_established`, stays `unknown` | `tombstone_established` → `never_created`; tombstone `held` |
 | unknown or error | volume (cannot be tombstoned, FE E12 T2) | first settle every consumer container (removed by id, tombstoned, or never sent); then nonce adoption by name: present with our labels → `DELETE` → `released`; absent → `contained` | `quarantined` (`never_created` only after a barrier, §8.7) |
 | start / attach / kill / archive PUT unknown | container-scoped | remove the container by id, verify 404 by id | `released` |
 | delete unknown | any | re-inspect by id (container/network) / name (volume, its single create concluded); present → delete again | `released` when 404 |
+| held tombstone answers 404 by id before a barrier (pruned) | tombstone | none: flagged `tombstone_lost` by `doctor`/inspect/reconcile, blocking-neutral; stays `held` until a barrier; guarded name re-checked by nonce adoption (an appearing object is `untracked`). `docker … prune` and manual removal of WellForge-labelled objects are forbidden on WellForge runtimes (docs, `doctor`) | — |
 
 ### 8.7 Barriers and tombstone retention (M5; FE E12 T5)
 
 A **barrier** for a runtime and an issuing controller holds, after that controller's last unconcluded `may_execute`,
 when either: **(a)** the `node_boot_session` changed — a node reboot ended every node process, controller and daemon
 included; this alone is a barrier; or **(b)** the controller is verified dead (§5.2: its recorded (pid, start time,
-`node_boot_session`) is not alive) **and** a hard daemon stop happened: the epoch canary current at that `may_execute`
-is observed, from the new daemon process, exited with code **255** (daemon SIGKILL, VM stop; FE E12 T5). Any other
-canary exit code is not a barrier — e.g. 137 after a graceful stop (FE E12 T5): it changes `daemon_epoch` and blocks
-starts (§8.9), but requests may complete in the drain window. The 255 mapping is verified per runtime in CI and the
-macOS checklist; a runtime where it is not observed yields barriers only by (a). Tombstones are retained (never timed
-out) until a barrier; then removed by id → tombstone `released` (with `barrier_ref`). Quarantined volumes: after a
-barrier, present → remove → `released`; absent → `never_created` with `barrier_ref` (justified by the barrier, not by
-absence). **Residuals:** a frozen (stopped, debugged, suspended) controller is not dead, so without a reboot its
-tombstones and quarantined volumes are retained indefinitely (liveness cost); request bytes held by an untracked
-process (a leaked fd) or by a snapshot-restored host/VM could arrive after a barrier — mitigated by `SOCK_CLOEXEC`, no
-fork with an open Docker connection, `close_fds` on every subprocess; snapshot restore is a clone (§8.9 limits).
+`node_boot_session`) is not alive) **and** a hard daemon stop happened since: the **barrier canary** — the epoch canary
+the verifier observes running after verifying the controller dead (journaled `barrier.canary` in `ops.journal`; if none
+runs, the next canary started) — is observed, from a later daemon process, exited with code **255** (daemon SIGKILL, VM
+stop; FE E12 T5). Only that canary counts, never the one current at the `may_execute`: a daemon restart between the
+controller's checks and its send leaves the request in a daemon that canary does not witness. Any other canary exit code
+is not a barrier — e.g. 137 after a graceful stop (FE E12 T5): it changes `daemon_epoch` and blocks starts (§8.9), but
+requests may complete in the drain window. The 255 mapping is verified per runtime in CI and the macOS checklist; a
+runtime where it is not observed yields barriers only by (a). Tombstones are retained (never timed out) until a barrier;
+then removed by id → tombstone `released` (with `barrier_ref`). Quarantined volumes: after a barrier, present → remove →
+`released`; absent → `never_created` with `barrier_ref` (justified by the barrier, not by absence). **Residuals:** a
+frozen (stopped, debugged, suspended) controller is not dead, so without a reboot its tombstones and quarantined volumes
+are retained indefinitely (liveness cost); request bytes held by an untracked process (a leaked fd) or by a
+snapshot-restored host/VM could arrive after a barrier — mitigated by `SOCK_CLOEXEC`, no fork with an open Docker
+connection, `close_fds` on every subprocess; snapshot restore is a clone (§8.9 limits).
 
 ### 8.8 Quarantine (M5)
 
@@ -602,8 +623,8 @@ obligations on X.
 
 - **`node.json`** (protected; written by WF-008B on autonomous nodes, by WF-008 on trusted-development nodes):
   `node_uuid`; `profile` (`trusted_development` | `autonomous_isolated`) — the only source of the §3 profile;
-  `service_uid`; the recorded identity layers above; the absolute interpreter and git paths of the protected
-  installation (§5.3); registered runtimes.
+  `service_uid`; `operator_uid` (§5.1); the recorded identity layers above; the absolute interpreter and git paths of
+  the protected installation (§5.3); registered runtimes.
 - **Binding check** before every operation and every recovery: node UUID, state-file identity, physical host and OS
   installation must match `node.json` and the attempt binding; mismatch → `node_identity_mismatch` (all WF-008
   operations refused; `wrong_node` for attempts bound to another node UUID). A `node_boot_session` change is not a
@@ -619,8 +640,10 @@ obligations on X.
   or retirement. The canary and sentinel are runtime-ledger objects (no obligation) with the same journal discipline
   under `rt.lock`.
 - **Limits (stated, M4):** a faithful block-level clone of a Linux node or VM, or of a daemon data root after the
-  sentinel existed, is not distinguishable; a store rolled back from a backup forgets newer obligations (their objects
-  appear as `untracked` in the census, never deleted). No central identity service, TPM or distributed lease is used.
+  sentinel existed, is not distinguishable; a store rolled back without the runs root is **detected** — `doctor` and
+  every negotiation refuse (`store_corrupted`) when an `ops.journal` names an attempt or obligation the store lacks, and
+  refuse new attempts on a runtime while WellForge-labelled running containers on it are untracked (never deleted); a
+  rollback including the runs root is undetected. No central identity service, TPM or distributed lease is used.
 
 ### 8.10 `reconcile_attempt` algorithm (verifier)
 
@@ -784,12 +807,12 @@ weakened.
 | US-10 | **10.1** cross-run fs/credential/process/service access fails; **10.2** no read/modify of the WF-007 store or original common dir; **10.3** no Docker socket/API or host metadata inside; **10.4** forced collisions (one repo, two repos) refused; **10.5** missing Docker and every unsupported policy refused distinctly, nothing launched, never reported as verification; **10.6** network verified by connection attempts; **10.7** termination uncertainty and surviving children block release; **10.8** crash convergence without leaks or foreign deletion; **10.9** foreign/look-alike objects untouched; **10.10** required artifacts collected first, else refusal; **10.11** completeness for 0/1/20/21/100+; **10.12** symlink/ownership violations refused; **10.14** explicit tests for unsupported capabilities, ambiguous ownership, interrupted provisioning, handoff failures, cancellation uncertainty [10.1–10.12, 10.14: F, D, L]. **10.13 (rev)** real-Docker suite mandatory in Linux CI (rootless and rootful), fails (never skips) without Docker; macOS Lima checklist per release; provenance recorded; bytecode writing on [D, L]. | 8 |
 | US-11 | **11.1** skill/docs distinguish interactive worktrees (unchanged) from unattended isolation; **11.2** guarantees, limits and unsupported capabilities in ADRs, AGENTS, FEATURES, README, PLAN, site, PLUGIN-MIGRATIONS; **11.3** library + CLI shipped, Codex regenerated, Groma mapped, production rigor [11.1–11.3: Doc, CI]. **11.4 (rev)** disk: hard limits (read-only root, tmpfs sizes, tmpfs volumes, log driver `none`) distinguished from monitoring (disk volumes, threshold → cancellation, `disk_quota_exceeded`); no prevention claimed where only monitoring exists [F, D, Doc]. | 8 |
 | US-12 | **12.1** whole path runs with no TTY, stdin `/dev/null`, no GUI on Linux CI; every external call bounded [U, D]. **12.2** non-interactive resolver semantics and distinct errors; no fallback [U]. **12.3 (rev)** unavailable, locked, expired, interactive-only and hanging sources tested via injected resolvers (`credential_unavailable`, `_locked`, `_expired`, `_interactive_only`, `_timeout`); no fallback, no launch, no value in output [U]. **12.4** supported harness credentials; self-refreshing file credentials refused [U, Doc]. **12.5 (rev)** isolated backend never depends on Docker Desktop before login; unreachable daemon fails closed; `doctor` reports; boot-started runtime provisioned by WF-008B [U, L]. **12.6** service execution, restart recovery, remote approval gates recorded for WF-009 [Doc]. | 8; 12.5 8/8B; 12.6 9 |
-| M1, M2 | **13.1 (new)** WF-007 schema v2: forward-only transactional migration adding §7.1 tables, events, replay handlers, triggers; schema compatibility revalidated inside every write transaction [U]. **13.2 (new)** the §7.2 transition table is enforced by the API and by triggers (graph, immutables, revision, `released` needs an object id, `never_created` never after held, volume `never_created` needs a `barrier_ref`, `retired` needs a retirement row, no deletes) [U every pair, direct SQL]. **13.3 (new)** gates G1–G5 hold for every writer and alternative transition (claim, attempt insert, complete, administrative end, lease release, recover→ready, resolve(ready), close_run, resolve(run, closed), row deletes) [U API, direct SQL, v1 client]. **13.4 (new)** obligation states change only through a registered inspector's observation, inspected outside write transactions and revalidated at commit (identity, binding, revision, lease or seal); stale → `observation_stale`, no change; no caller-supplied outcome API exists [U, F]. | 8 |
+| M1, M2 | **13.1 (new)** WF-007 schema v2: forward-only transactional migration adding §7.1 tables, events, replay handlers, triggers; schema compatibility revalidated inside every write transaction [U]. **13.2 (new)** the §7.2 transition table is enforced by the API and by triggers (graph, immutables, revision, `released` needs an object id, `never_created` never after held, volume `never_created` needs a `barrier_ref`, `retired` needs a retirement row, `open`/`unknown` → `released` only by `removed(id)` citing the journal's 2xx id and setting `object_id` + `ever_held` (a crash after a 201 before `confirm` ends `released`, never `never_created`), no non-tombstone insert on a sealed attempt, no deletes) [U every pair, direct SQL]. **13.3 (new)** gates G1–G5 hold for every writer and alternative transition (claim, attempt insert, complete, administrative end, lease release, recover→ready, resolve(ready), close_run, resolve(run, closed), row deletes) [U API, direct SQL, v1 client]. **13.4 (new)** obligation states change only through a registered inspector's observation, inspected outside write transactions and revalidated at commit (identity, binding, revision, lease or seal); stale → `observation_stale`, no change; no caller-supplied outcome API exists [U, F]. | 8 |
 | M1, M9 | **13.5 (new)** recovery discovers obligations of every native run (open, waiting, closed) and task state incl. `needs_human`; reconciles only when authorized; never reopens a run, never mutates a historical run; `inspect_attempt`/`doctor` never mutate [U, F]. **13.6 (new)** migration verified with the released v1 client (`plugin-v2.80.0`) per §13 [U]. **13.7 (new)** historical runs and ordinary-effect semantics unchanged: the full WF-007 suite passes on v2 unmodified [U]. | 8 |
-| M5 (fence) | **14.1 (new)** per-attempt lock/seal/journal; `may_execute` before the first request byte; outcomes never read as proof of the far side; a controller's failed or negative lease read refuses the operation [U, F]. **14.2 (new)** lock identity checks; registration immediately after acquisition; unidentified owner → explicit uncertainty, never replacement, termination or reassignment [U]. **14.3 (new)** role model: a verifier terminates only a verified controller of the same attempt; never a verifier, scheduler or unrelated process; PID/pgid reuse defended [U]. **14.4 (new)** bounded holds; deadlines on a sleep-inclusive clock; timeout ordering validated; no elapsed time concludes a Docker mutation; correctness independent of clocks [U injected clocks]. | 8 |
-| M5 (quiescence) | **14.5 (new)** settlement per §8.6: nonce adoption, tombstones for containers/networks, removal by id for container-scoped ops, volumes `never_created` only after a barrier, quarantine, tombstones retained until a barrier (§8.7) [F, D, L]. **14.6 (new)** credentials only inside the bootstrap hold; output streaming outside the lock; no credential byte after release or after a seal [F]. **14.7 (new)** uncertainty is scoped: an `unknown` blocks only its task/run; `quarantined` and tombstones block nothing [U]. | 8 |
-| M3, M4 | **15.1 (new)** node identity layers recorded and checked; mismatch refused; reprovisioning never transfers ownership; clone limits documented [U]. **15.2 (new)** continuity = daemon ID + endpoint + sentinel + canary `daemon_epoch`; replacement/loss → `unknown` [F, D, L]. **15.3 (new)** runtime retirement per §7.7: administrative authorization, evidence class, durable audit; never authorizes a new attempt, resolves effects or erases exposures; non-interactive remote command [U, F]. | 8 |
-| M6, M7, S-D4 | **16.1 (new)** closure checks §5.3 (first stage before any import; static second stage in `doctor` and negotiation) detect planted writable components and refuse autonomous runs naming the path; documented as detection, not proof (root of trust = the protected installation) [U planted fixtures, L]. **16.2 (new)** autonomous capability gate in code (§3, §10.4); grants only under `none`/`run-local`; no production bypass; scoped synthetic-credential tests [U, D]. **16.3 (new)** trusted invocation boundary: euid ≠ 0, autonomous euid == service uid (`identity_mismatch`), no listening interface [U]. | 16.1 8/8B; 16.2 8/9/10; 16.3 8 |
+| M5 (fence) | **14.1 (new)** per-attempt lock/seal/journal; `may_execute` before the first request byte; outcomes never read as proof of the far side; a controller's failed or negative lease read refuses the operation [U, F]. **14.2 (new)** lock identity checks; registration immediately after acquisition; unidentified owner → explicit uncertainty, never replacement, termination or reassignment [U]. **14.3 (new)** role model: a verifier terminates only a verified controller of the same attempt; never a verifier, scheduler or unrelated process; PID/pgid reuse defended; one (role, attempt) per process (`role_conflict`), a dedicated controller process per attempt [U]. **14.4 (new)** bounded holds; deadlines on a sleep-inclusive clock; timeout ordering validated; no elapsed time concludes a Docker mutation; correctness independent of clocks [U injected clocks]. | 8 |
+| M5 (quiescence) | **14.5 (new)** settlement per §8.6: nonce adoption, tombstones for containers/networks, removal by id for container-scoped ops, volumes `never_created` only after a barrier, quarantine, tombstones retained until a barrier (§8.7); barrier (b) counts only the canary observed running after the controller was verified dead; a lost tombstone is flagged `tombstone_lost`, pruning is forbidden on WellForge runtimes [F, D, L, Doc]. **14.6 (new)** credentials only inside the bootstrap hold; output streaming outside the lock; no credential byte after release or after a seal [F]. **14.7 (new)** uncertainty is scoped: an `unknown` blocks only its task/run; `quarantined` and tombstones block nothing [U]. | 8 |
+| M3, M4 | **15.1 (new)** node identity layers recorded and checked; mismatch refused; reprovisioning never transfers ownership; clone limits documented; a store rolled back without the runs root, or untracked running labelled containers, → `store_corrupted` [U, F]. **15.2 (new)** continuity = daemon ID + endpoint + sentinel + canary `daemon_epoch`; replacement/loss → `unknown` [F, D, L]. **15.3 (new)** runtime retirement per §7.7: administrative authorization, evidence class, durable audit; never authorizes a new attempt, resolves effects or erases exposures; non-interactive remote command; `attested_loss` refused while the runtime answers with continuity; administrative cleanup of a retired runtime that answers is never release evidence for a non-retired obligation [U, F]. | 8 |
+| M6, M7, S-D4 | **16.1 (new)** closure checks §5.3 (first stage before any import; static second stage in `doctor` and negotiation) detect planted writable components and refuse autonomous runs naming the path; documented as detection, not proof (root of trust = the protected installation) [U planted fixtures, L]. **16.2 (new)** autonomous capability gate in code (§3, §10.4); grants only under `none`/`run-local`; no production bypass; scoped synthetic-credential tests [U, D]. **16.3 (new)** trusted invocation boundary: euid ≠ 0, autonomous euid == service uid and that uid neither admin, console-owning nor the recorded operator (`identity_mismatch`), no listening interface; `scheduler` and unattended entry points refused on trusted-development nodes (`capability_unavailable`); `profile` recorded in bindings and exposures [U]. | 16.1 8/8B; 16.2 8/9/10; 16.3 8 |
 | M8 | **17.1 (new)** credential exposure records written before delivery, append-only, discoverable, never discharged by cancellation, retirement or reassignment; no revocation claimed (contracts documented) [U, Doc]. | 8/9/10 |
 
 ## 13. WF-007 migration and compatibility (M1)
@@ -846,21 +869,22 @@ Docker/API version, rootless, storage driver, image Id/digests, Python, SQLite, 
 | Suite | Level | Cases |
 |---|---|---|
 | Nonce adoption | F | uncertain create + exactly one labelled object → `held`; zero → tombstone path; two, or name match with foreign labels → `ownership_mismatch`; truncated list → no conclusion |
-| Tombstone races | F, D, L | withheld create + tombstone 201/409; concurrent original vs tombstone; stalled body completed after tombstone → 409; image missing → `tombstone_not_established`; earlier-tombstone 409 disambiguation; network tombstone (`Internal: true`, unattached) 201/409; delayed ops on a removed id → 404 |
+| Tombstone races | F, D, L | withheld create + tombstone 201/409; concurrent original vs tombstone; stalled body completed after tombstone → 409; image missing → `tombstone_not_established`; earlier-tombstone 409 disambiguation; network tombstone (`Internal: true`, unattached) 201/409; delayed ops on a removed id → 404; tombstone removed externally (prune) → `tombstone_lost` flagged, nothing blocked or unblocked |
 | Volumes | F, D | unknown create + absent → `quarantined`; volume without `may_execute` but an unknown consumer create → `quarantined`; late appearance → removed → `released`; `never_created` only with `barrier_ref` (direct SQL without it aborted) |
-| Barriers | F; D (dind SIGKILL vs graceful); L (VM stop, reboot) | `node_boot_session` change alone → barrier; canary 255 + dead controller → barrier; canary 137 or any other code → no barrier; SIGSTOPped controller without reboot → retained |
+| Barriers | F; D (dind SIGKILL vs graceful); L (VM stop, reboot) | `node_boot_session` change alone → barrier; barrier canary (observed running after the controller was verified dead) exits 255 → barrier; daemon restart between the controller's checks and its send (pre-restart canary exits 255, request withheld by the new daemon) → no barrier until the barrier canary exits 255; canary 137 or any other code → no barrier; SIGSTOPped controller without reboot → retained |
 | Sleep/wake, clocks | U; L (macOS `CLOCK_MONOTONIC` across sleep) | injected sleep-inclusive jumps across T_v/D_v → verifier stops before sealing/mutating; wall-clock steps change liveness only |
-| Locks and process identity | U | holder stopped between flock and registration → `lock_owner_unidentified`, never terminated; SIGKILL in the gap → lock free; unlink/replace `ops.lock` or its directory while held → refusal; recorded pid reused by an unrelated process (injected `procid`) → never signalled; verifier/scheduler never signalled; macOS and pidfd paths |
-| Interruption | U, F | crash after `may_execute`, after seal file before `attempt_seals`, mid-settlement → next verifier converges |
+| Locks and process identity | U | holder stopped between flock and registration → `lock_owner_unidentified`, never terminated; SIGKILL in the gap → lock free; unlink/replace `ops.lock` or its directory while held → refusal; recorded pid reused by an unrelated process (injected `procid`) → never signalled; verifier/scheduler never signalled; macOS and pidfd paths; a process registered as controller of A registering as verifier, or for attempt B → `role_conflict`; injected registry where A's controller identity also holds another role/attempt → the verifier never signals it (`lock_owner_unidentified`); `run.py` spawns one controller process per attempt (process spy) |
+| Interruption | U, F | crash after `may_execute`, after seal file before `attempt_seals`, mid-settlement → next verifier converges; crash after the create's 201 (journal `ok` + id), before `confirm` → removed by that id → `released` with `object_id`, `ever_held = 1`, never `never_created`, never stuck `open` (container, network; volume with the 201 `CreatedAt`) |
 | Human bypass, inspector protocol | U | `resolve(ready)`, admin end, `close_run`, `resolve(run, closed)`, direct SQL, v1 client → refused; no API accepts an outcome; stale revision, wrong node/daemon, controller authority on a sealed attempt, foreign seal id, unregistered or re-registered inspector → rejected |
 | Non-open runs | U, F | obligations in `needs_human`, `recovery_required`, `closed` runs reconciled without reopening; historical runs never mutated; DR3 F4 `plan_corrupted` counterexample |
-| Retirement | U, F | each insufficient evidence refused; each class audited; claim/ready still refused; exposures and effects untouched |
-| Node identity | U (injected layers) | copied `node.json` (new inode), other host UUID, other OS install → refused; reprovision leaves old attempts bound; `profile` only from `node.json` |
+| Retirement | U, F | each insufficient evidence refused; each class audited; claim/ready still refused; exposures and effects untouched; `attested_loss` while the endpoint answers with matching ID + sentinel → `retirement_refused`, unreachable → accepted; `runtime cleanup` on a retired answering runtime removes labelled objects by recorded id / nonce label, journals `admin_cleanup`, changes no obligation; an observation on that runtime for a non-retired obligation → `observation_stale` |
+| Node identity | U (injected layers) | copied `node.json` (new inode), other host UUID, other OS install → refused; reprovision leaves old attempts bound; `profile` only from `node.json`; fixtures: `service_uid` in `admin`/`wheel`/`sudo`, owning `/dev/console` or a seat/GUI session, == `operator_uid` → `identity_mismatch`; `scheduler` session and unattended entry point on `trusted_development` → `capability_unavailable`, zero side effects; `profile` recorded in `attempt_bindings` and `credential_exposures` |
 | Source acquisition | U | worktree path → common dir used; alternates → refused; source not control-plane-owned → refused; unknown sha → `revision_unreachable`; worker `objects/info/*` and non-object names never copied |
 | Image verification | U, F, D | Id / `RepoDigests` / label / provenance-file mismatch → `image_unverified`; no build or pull endpoint ever called (request spy) |
 | Disk monitoring | F, D | usage above threshold → cancellation + `disk_quota_exceeded`; `Size` −1 → reported, nothing claimed |
 | Archive escapes | F, D, L | `path` through a symlink refused at HEAD; hostile tar entries both ways (links, devices, setuid, `..`, absolute, oversize, entry flood); provisioning tar > 512 MiB refused; partial PUT → new volume |
 | Closure | U fixtures, L | first stage: `PYTHON*`/`DYLD_*` in env, writable `sys.path` entry → exit 3 before any forgeworker import (import spy); planted writable component per §5.3 item; static parser on real Mach-O/ELF fixtures; exec spy proves no inspected binary is executed |
+| Store rollback | U, F | store restored from a backup while journals remain → `doctor` and negotiation `store_corrupted` naming the journal; labelled running container untracked → runtime refused, accepted after it exits, never deleted; non-tombstone obligation insert on a sealed attempt (API, direct SQL) → `attempt_sealed` |
 | v1 client | U | §13 list |
 
 ## 15. Risks, residual limitations, capabilities that stay unavailable
@@ -870,18 +894,23 @@ forge everything; triggers do not stop unrestricted DB access (M1, M2); (2) clos
 detection, not proof: a process cannot prove the integrity of an interpreter and libraries it has already loaded; the
 root of trust is the protected installation launched by its service definition (WF-008B); static inspection has no
 dlopen tracing and no code-signature check (M6); (3) faithful block-level clones of a Linux node/VM or daemon data root,
-and store rollbacks, are undetected; the state-file identity is copyable; macOS hardware binding detects clones onto
-other Macs only (M4); (4) a frozen controller keeps tombstones/quarantine until a reboot; bytes in an untracked fd or a
-snapshot-restored host can arrive after a barrier (§8.7); (5) daemon-stop barriers depend on the runtime's exit-255
-mapping (FE E12 T5, Docker 29.10.1 only); (6) macOS pid-reuse race between verification and `kill`; (7) a delayed
-volume create can leave an empty, unusable orphan with our nonce name (FE E12 T2); (8) WF-008 revokes no credential;
-external operations outlive containers (M8); (9) host git pack parsing of worker-derived objects after helper fsck (DR2
-F1); pod members share loopback; services are worker-controlled (E11-A3); (10) volumes and daemon storage are
-monitored, not capped (E11-A5); (11) Podman, userns-remap, gVisor, Docker < 29 untested; (12) macOS
-boot-before-login, service identity under Virtualization.framework, FileVault: UNVERIFIED until WF-008B (§DP); (13)
-§8.9 UNVERIFIED identity sources: an unavailable layer reports `unverifiable` and the autonomous gate fails closed; (14)
+and store rollbacks including the runs root (§8.9), are undetected; the state-file identity is copyable; macOS hardware
+binding detects clones onto other Macs only (M4); (4) a frozen controller keeps tombstones/quarantine until a reboot;
+bytes in an untracked fd or a snapshot-restored host can arrive after a barrier (§8.7); (5) daemon-stop barriers depend
+on the runtime's exit-255 mapping (FE E12 T5, Docker 29.10.1 only); (6) macOS pid-reuse race between verification and
+`kill`; (7) a delayed volume create can leave an empty, unusable orphan with our nonce name (FE E12 T2); (8) WF-008
+revokes no credential; external operations outlive containers (M8); (9) host git pack parsing of worker-derived objects
+after helper fsck (DR2 F1); pod members share loopback; services are worker-controlled (E11-A3); (10) volumes and daemon
+storage are monitored, not capped (E11-A5); (11) Podman, userns-remap, gVisor, Docker < 29 untested; (12) macOS
+boot-before-login, service identity under Virtualization.framework, FileVault: UNVERIFIED until WF-008B (§DP); (13) §8.9
+UNVERIFIED identity sources: an unavailable layer reports `unverifiable` and the autonomous gate fails closed; (14)
 redaction of worker output is best effort (I2); (15) accepted refs are safe to check out only with the hardened git
-environment, which is the consumer's responsibility (§9.3).
+environment, which is the consumer's responsibility (§9.3); (16) pruned tombstones: detected, not prevented.
+
+**Risks the maintainer accepts by approving** (DR4): closure is detection rooted in a WF-008B install that does not
+exist yet; profile labels are administrator-asserted; block clones and store rollbacks; frozen controllers keep
+tombstones until reboot; exit-255 mapping verified on Docker 29.10.1 only; no credential revocation; worker-derived git
+packs parsed on the host; same-uid compromise on trusted-development nodes; volumes monitored, not capped.
 
 **Risks to this plan (early checks):** trigger performance on large stores (T2 benchmark on 100k rows); macOS
 `CLOCK_MONOTONIC` sleep inclusion (T3 first; affects liveness only); hard-stop exit mapping on Lima rootless (T10
@@ -933,13 +962,13 @@ worker profile, image verification only, autonomous refusal of `unrestricted`); 
 transfer, tar policy, caps, quarantine registry, consumer checkout hygiene); ADR-cred (gate condition (c) and the
 cloud-harness consequence, exposures, `PR_SET_DUMPABLE`, name regex, best-effort redaction); ADR-dep (identity layers,
 `node.json` `profile`, protected installation as root of trust, S-D3 operator rule); ADR-eb (§5.5, handle rule,
-`identity_mismatch`). New ADRs (`adr-writer`, one each):
+`identity_mismatch`); each also takes the DR4 amendments it covers. New ADRs (`adr-writer`, one each):
 
 | Path | Decision | Rejected alternative |
 |---|---|---|
 | `docs/adr/20261207-obligation-gates-in-sqlite.md` | gates + lifecycle as triggers, per-transaction schema check | API-only gates (bypassed by a pre-migration v1 client, DR3 F4 PROVEN) |
 | `docs/adr/20261207-inspector-callback-verification.md` | registered in-process inspector, commit revalidation | caller-supplied outcomes (forgeable data, DR3 F4) |
-| `docs/adr/20261207-tombstone-quiescence-and-barriers.md` | nonce adoption, tombstones, removal by id, quarantine, barrier = reboot, or dead controller + canary exit 255 | elapsed-time settle window (false `never_created` after sleep, DR3 F3); graceful-stop exit codes as barriers (drain window, FE E12 T5) |
+| `docs/adr/20261207-tombstone-quiescence-and-barriers.md` | nonce adoption, tombstones, removal by id, quarantine, barrier = reboot, or dead controller + exit 255 of the canary observed running after its death | elapsed-time settle window (false `never_created` after sleep, DR3 F3); graceful-stop exit codes as barriers (drain window, FE E12 T5) |
 | `docs/adr/20261207-runtime-retirement.md` | `retired` with evidence classes and audit | human/time-based release; unavailability read as decommissioning |
 | `docs/adr/20261207-node-identity-layers.md` | layered binding, reprovision never transfers | machine-id-only identity (copyable); central identity service/TPM (scope freeze) |
 | `docs/adr/20261207-autonomous-capability-gate.md` | profile from `node.json`; verifier necessary not sufficient; grants only under `none`/`run-local`; `unrestricted` refused | caller authorization flag as sufficient (S-D4; DR3 F2); grants under `unrestricted` for cloud harnesses before WF-008C |
