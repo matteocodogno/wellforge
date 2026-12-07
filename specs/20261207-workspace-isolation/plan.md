@@ -54,9 +54,26 @@ Everything else in this plan follows from the approved spec.
 - **`run-local`** is enabled only if the negotiation probe (create an internal network, check
   no default route) passes on the daemon in use and the Linux CI job proves it; otherwise
   refused (`network_policy_unsupported`).
-- **E9** (Linux classic dockerd parity) is being run as a bounded experiment; until its section
-  exists in `feasibility.md`, every Linux-specific claim in the ADRs is marked unproven and the
-  CI job is the first Linux evidence.
+- **E9 results (Linux classic dockerd via docker:dind, overlay2)** change the design:
+  - `--internal` networks are NOT run-local: a worker reaches any daemon-host service bound to
+    `0.0.0.0` through the network's gateway IP (dind API and a test listener were reachable;
+    Docker Desktop hid this). P6 is revised: `run-local` uses a **pod network namespace** — a
+    run-owned sandbox container with `--network none`; the run's services and the worker join
+    it with `--network container:<sandbox-id>` and talk over `127.0.0.1` — no gateway, no
+    route, no host — pending experiment E10 on Desktop and dind. If E10 fails, `run-local` is
+    refused. `--internal` is not used.
+  - Image identity: require the pinned digest in `RepoDigests`, record the resolved `Id`, and
+    require each container's `.Image` to equal that `Id`; reject an empty `RepoDigests` for
+    pulled images (overlay2 `Id` ≠ manifest digest; containerd store equal). Locally built
+    reference images are identified by `Id` alone, recorded at build.
+  - Mounts with `--mount type=bind,src=…,dst=…` only (`-v` on a missing path silently creates
+    it as root); bind ownership is numeric and verbatim (no remapping) — the worker runs with
+    the workspace owner's uid:gid.
+  - Anonymous volumes carry no labels: record volume names from `.Mounts` after create and
+    remove containers with `rm -fv`; images must declare no `VOLUME` (checked at verify).
+  - Assert empty `PortBindings`/`docker port` for every run container.
+  - dind runs on the Desktop VM kernel: kernel-specific behaviour (AppArmor, cgroup kill) is
+    proven only by the Linux CI job.
 
 ## Architecture
 
