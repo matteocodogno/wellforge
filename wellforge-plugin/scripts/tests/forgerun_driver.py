@@ -14,7 +14,6 @@ Two ways to drive it:
     open <start_dir>                     open the store, print {"repository_id", "migrated"}
     open-wait <start_dir>                same, but block on stdin ("go") first
     crash-open <point> <start_dir>       open the store, exiting 137 at the named crash point
-    v2 ...                               prefix: install the synthetic v2 migration first
     effect-caller <start_dir> <json>     record_effect_intent, print "intended", block on stdin
                                          (the effect "runs"), then confirm_effect
     export-writer <start_dir> <json>     on "go", write n rounds of one event + one fact
@@ -25,7 +24,6 @@ The `run` spec (all keys optional but `start` and `calls`):
   start          directory the store is resolved from
   clock_file     a FileClock path shared with other processes (else the system clock)
   busy_timeout_ms
-  v2             install the synthetic v2 migration first
   crash          {"point": name, "after": n}: os._exit(137) on the (n+1)th pass of that point
   barrier        a FIFO path: print {"stage": "ready"}, then block until one byte can be read
                  (a file barrier: no sleeping, no polling; all waiters wake together)
@@ -196,8 +194,6 @@ def _call(store, hooks, call):
 def run_spec(spec):
     from forgerun import hooks, Store
     from forgerun.errors import StoreError
-    if spec.get("v2"):
-        T.install_synthetic_v2()
     migrated = []
     hooks.install("mid_migration", lambda: migrated.append(1))
     _install_crash(spec)
@@ -334,9 +330,6 @@ def _legacy(argv):
         return _write_meanwhile(argv[1], json.loads(argv[2]))
     if argv[0] == "export-writer":
         return _export_writer(argv[1], json.loads(argv[2]))
-    if argv[0] == "v2":
-        T.install_synthetic_v2()
-        argv = argv[1:]
     cmd = argv[0]
     migrated = []
     hooks.install("mid_migration", lambda: migrated.append(1))

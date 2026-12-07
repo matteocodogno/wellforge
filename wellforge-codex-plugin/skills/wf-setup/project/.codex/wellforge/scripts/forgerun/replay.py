@@ -26,9 +26,16 @@ import sqlite3
 
 from . import canonical, lifecycle, migrations
 
-MATERIALIZED = ("runs", "tasks", "attempts", "executions", "effects", "requests")
+V1_MATERIALIZED = ("runs", "tasks", "attempts", "executions", "effects", "requests")
+# schema v2 (WF-008): replayed and compared like the others, but a table with no rows is left out of
+# the result, so a store that never opened an obligation replays to exactly the v1 shape (AC-13.7)
+V2_MATERIALIZED = ("resource_obligations", "attempt_bindings", "attempt_seals", "runtime_retirements",
+                   "credential_exposures")
+MATERIALIZED = V1_MATERIALIZED + V2_MATERIALIZED
 PK = {"runs": "run_id", "tasks": "task_id", "attempts": "attempt_id", "executions": "execution_id",
-      "effects": "effect_id", "requests": "request_id"}
+      "effects": "effect_id", "requests": "request_id", "resource_obligations": "obligation_id",
+      "attempt_bindings": "attempt_id", "attempt_seals": "attempt_id", "runtime_retirements": "runtime_id",
+      "credential_exposures": "exposure_id"}
 
 
 class _NotApplicable(Exception):
@@ -40,7 +47,9 @@ def _empty():
     m = sqlite3.connect(":memory:", isolation_level=None)
     for _version, steps in migrations.MIGRATIONS:
         for step in steps:
-            if isinstance(step, str):  # a callable step writes `meta`, which is not state
+            # a callable step writes `meta`, which is not state; a Guard (trigger) protects LIVE
+            # writers - replay rebuilds history that was already validated, from the tables alone
+            if isinstance(step, str) and not isinstance(step, migrations.Guard):
                 m.execute(step)
     return m
 
@@ -309,6 +318,53 @@ def _request_recorded(x, ev, d):
            d["journal_id"]))
 
 
+_OB_ROW = ("INSERT INTO resource_obligations (obligation_id, run_id, task_id, attempt_id, node_id, runtime_id, "
+           "daemon_id, endpoint, kind, role, name, nonce, guards, object_id, ever_held, state, barrier_ref, "
+           "revision, evidence, opened_at, updated_at) VALUES (:obligation_id, :run_id, :task_id, :attempt_id, "
+           ":node_id, :runtime_id, :daemon_id, :endpoint, :kind, :role, :name, :nonce, :guards, :object_id, "
+           ":ever_held, :state, :barrier_ref, :revision, :evidence, :opened_at, :updated_at)")
+
+
+def _obligation_opened(x, ev, d):
+    x.put(_OB_ROW, d)
+
+
+def _obligation_observed(x, ev, d):
+    x.change("UPDATE resource_obligations SET state = ?, revision = ?, object_id = ?, ever_held = ?, "
+             "barrier_ref = ?, evidence = ?, updated_at = ? WHERE obligation_id = ? AND state = ? "
+             "AND revision = ?",
+             (d["to"], d["revision"], d["object_id"], d["ever_held"], d["barrier_ref"],
+              canonical.dumps(d["evidence"]), d["at"], d["obligation_id"], d["from"], d["from_revision"]),
+             "obligation " + d["obligation_id"])
+
+
+def _attempt_bound(x, ev, d):
+    x.put("INSERT INTO attempt_bindings (attempt_id, node_id, node_binding_digest, runtime_id, profile, "
+          "bound_at) VALUES (?, ?, ?, ?, ?, ?)",
+          (d["attempt_id"], d["node_id"], d["node_binding_digest"], d["runtime_id"], d["profile"],
+           d["bound_at"]))
+
+
+def _attempt_sealed(x, ev, d):
+    x.put("INSERT INTO attempt_seals (attempt_id, seal_id, sealed_at, sealed_by, request_id) "
+          "VALUES (?, ?, ?, ?, ?)",
+          (d["attempt_id"], d["seal_id"], d["sealed_at"], d["sealed_by"], d["request_id"]))
+
+
+def _runtime_retired(x, ev, d):
+    x.put("INSERT INTO runtime_retirements (runtime_id, retirement_id, evidence_class, authorized_by, "
+          "record, at) VALUES (?, ?, ?, ?, ?, ?)",
+          (d["runtime_id"], d["retirement_id"], d["evidence_class"], d["authorized_by"],
+           canonical.dumps(d["record"]), d["at"]))
+
+
+def _credential_exposed(x, ev, d):
+    x.put("INSERT INTO credential_exposures (exposure_id, attempt_id, worker_obligation_id, grant_name, "
+          "source_kind, declared_lifetime, declared_revocation, scope_note, profile, recorded_at) "
+          "VALUES (:exposure_id, :attempt_id, :worker_obligation_id, :grant_name, :source_kind, "
+          ":declared_lifetime, :declared_revocation, :scope_note, :profile, :recorded_at)", d)
+
+
 def _nothing(x, ev, d):
     """Facts and nothing else change no row: they are history, read by the trace export."""
 
@@ -337,12 +393,28 @@ HANDLERS = {
     "fact.recorded": _nothing,
 }
 
+# schema v2 (WF-008): managed-resource obligations. A rejection is history, not state.
+V2_HANDLERS = {
+    "obligation.opened": _obligation_opened,
+    "obligation.observed": _obligation_observed,
+    "obligation.rejected": _nothing,
+    "attempt.bound": _attempt_bound,
+    "attempt.sealed": _attempt_sealed,
+    "runtime.retired": _runtime_retired,
+    "credential.exposed": _credential_exposed,
+}
+
 
 _ALL = {"runs": "SELECT * FROM runs ORDER BY run_id", "tasks": "SELECT * FROM tasks ORDER BY task_id",
         "attempts": "SELECT * FROM attempts ORDER BY attempt_id",
         "executions": "SELECT * FROM executions ORDER BY execution_id",
         "effects": "SELECT * FROM effects ORDER BY effect_id",
-        "requests": "SELECT * FROM requests ORDER BY request_id"}
+        "requests": "SELECT * FROM requests ORDER BY request_id",
+        "resource_obligations": "SELECT * FROM resource_obligations ORDER BY obligation_id",
+        "attempt_bindings": "SELECT * FROM attempt_bindings ORDER BY attempt_id",
+        "attempt_seals": "SELECT * FROM attempt_seals ORDER BY attempt_id",
+        "runtime_retirements": "SELECT * FROM runtime_retirements ORDER BY runtime_id",
+        "credential_exposures": "SELECT * FROM credential_exposures ORDER BY exposure_id"}
 
 
 # ── applying records ────────────────────────────────────────────────────────────────────────
@@ -351,7 +423,7 @@ def apply(records):
     Returns {"tables": {table: [row dicts by key]}, "problems": [...], "events": n}."""
     x = _Run(records)
     for ev in records["journal"]:
-        handler = HANDLERS.get(ev["type"])
+        handler = HANDLERS.get(ev["type"]) or V2_HANDLERS.get(ev["type"])
         if handler is None:
             x.problem("unreplayable_event", ev, "no replay handler for event type %r" % ev["type"])
             continue
@@ -372,7 +444,9 @@ def apply(records):
                   "in the journal" % key, journal_id=row["journal_id"])
     tables = {}
     for t in MATERIALIZED:
-        tables[t] = _dicts(x.m.execute(_ALL[t]))
+        rows = _dicts(x.m.execute(_ALL[t]))
+        if rows or t in V1_MATERIALIZED:
+            tables[t] = rows
     x.m.close()
     return {"tables": tables, "problems": x.problems, "events": len(records["journal"])}
 
@@ -395,15 +469,24 @@ _SCOPE = {
                "WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?)) ORDER BY effect_id",
     "requests": "SELECT * FROM requests WHERE journal_id IN (SELECT id FROM journal WHERE run_id = ?) "
                 "ORDER BY request_id",
+    "resource_obligations": "SELECT * FROM resource_obligations WHERE run_id = ? ORDER BY obligation_id",
+    "attempt_bindings": "SELECT * FROM attempt_bindings WHERE attempt_id IN (SELECT attempt_id FROM attempts "
+                        "WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?)) ORDER BY attempt_id",
+    "attempt_seals": "SELECT * FROM attempt_seals WHERE attempt_id IN (SELECT attempt_id FROM attempts "
+                     "WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?)) ORDER BY attempt_id",
+    # a retirement belongs to a runtime, not to a run: a run's own replay never carries it
+    "runtime_retirements": "SELECT * FROM runtime_retirements WHERE ? IS NULL ORDER BY runtime_id",
+    "credential_exposures": "SELECT * FROM credential_exposures WHERE attempt_id IN (SELECT attempt_id FROM "
+                            "attempts WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?)) "
+                            "ORDER BY exposure_id",
 }
 def stored(conn, run_id=None):
     """The store's own materialized rows, one run's or all of them."""
     out = {}
     for t in MATERIALIZED:
-        if run_id is None:
-            out[t] = _dicts(conn.execute(_ALL[t]))
-        else:
-            out[t] = _dicts(conn.execute(_SCOPE[t], (run_id,)))
+        rows = _dicts(conn.execute(_ALL[t])) if run_id is None else _dicts(conn.execute(_SCOPE[t], (run_id,)))
+        if rows or t in V1_MATERIALIZED:
+            out[t] = rows
     return out
 
 
@@ -413,8 +496,8 @@ def differences(have, want):
     row the history never made), `differs` (same key, other values: `columns` names each)."""
     out = []
     for t in MATERIALIZED:
-        a = {r[PK[t]]: r for r in have[t]}
-        b = {r[PK[t]]: r for r in want[t]}
+        a = {r[PK[t]]: r for r in have.get(t, [])}
+        b = {r[PK[t]]: r for r in want.get(t, [])}
         for key in sorted(set(a) | set(b), key=str):
             if key not in a:
                 out.append({"table": t, "key": key, "kind": "missing", "replayed": b[key]})

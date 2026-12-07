@@ -1,0 +1,161 @@
+"""Lifecycles as data (AC-3.2 - AC-3.5): one transition table and the closed reason sets per
+entity. Nothing here touches the database; `check()` is the single gate every state change
+goes through, and the tests enumerate every (from, to) pair against these tables.
+
+An entity moves only along a row of its table; anything else is `invalid_transition` and
+changes nothing. A reason is required exactly where the target state has a closed reason set
+(`recovery_required`, `needs_human`, `abandoned`, `lost`) and must be a member of it - the
+reason is part of the transition, never free text on another state.
+
+Two facts per attempt are never merged (WF-005): `executions.harness_state` comes only from an
+ingested adapter-sourced `session_ended`; the attempt states below are the caller's outcome or
+reconciliation's finding. This module has no notion of the former.
+"""
+from __future__ import annotations
+
+from .errors import StoreError
+
+ENTITIES = ("run", "task", "attempt")
+
+STATES = {
+    "run": ("open", "recovery_required", "needs_human", "closed"),
+    "task": ("pending", "claimed", "running", "succeeded", "failed", "cancelled",
+             "recovery_required", "needs_human", "ready"),
+    "attempt": ("claimed", "running", "succeeded", "failed", "cancelled", "abandoned", "lost"),
+}
+
+INITIAL = {"run": "open", "task": "pending", "attempt": "claimed"}
+
+# Terminal = no row leaves it. A terminal attempt is never reopened; a terminal task is final in
+# WF-007 (a policy-controlled re-queue that creates a new attempt is WF-009's to add).
+TERMINAL = {
+    "run": frozenset({"closed"}),
+    "task": frozenset({"succeeded", "failed", "cancelled"}),
+    "attempt": frozenset({"succeeded", "failed", "cancelled", "abandoned", "lost"}),
+}
+
+# Reconciliation precedes execution (AC-4.3, AC-6.4, AC-6.6; fix round 2): a task becomes `ready`
+# and a run becomes `open` again only after reconciliation - a task by `recover`, or from
+# `needs_human` by a `resolve` that explicitly addresses every outstanding uncertainty (the open
+# attempt) and effect intent. From `recovery_required` a human can only TERMINATE (task ->
+# failed|cancelled, run -> closed): an administrative end that neither implies the worker has
+# stopped nor reconciles any effect. There is no `recovery_required -> ready|open` by a person.
+# (from, to) -> the operation that performs it (documentation for readers and error detail).
+TRANSITIONS = {
+    "run": {
+        ("open", "closed"): "close_run",
+        ("open", "recovery_required"): "recover",
+        ("recovery_required", "needs_human"): "recover",
+        ("recovery_required", "closed"): "resolve",
+        ("needs_human", "open"): "resolve",
+        ("needs_human", "closed"): "resolve",
+    },
+    "task": {
+        ("pending", "claimed"): "claim",
+        ("pending", "cancelled"): "resolve",  # administrative: a run close abandons a never-started task
+        ("ready", "claimed"): "claim",
+        ("claimed", "running"): "bind_execution",
+        ("running", "succeeded"): "complete",
+        ("running", "failed"): "complete",
+        ("running", "cancelled"): "complete",
+        ("claimed", "recovery_required"): "renew|recover",
+        ("running", "recovery_required"): "renew|recover",
+        ("recovery_required", "ready"): "recover",
+        ("recovery_required", "needs_human"): "recover",
+        ("recovery_required", "failed"): "resolve",
+        ("recovery_required", "cancelled"): "resolve",
+        ("needs_human", "ready"): "resolve",
+        ("needs_human", "failed"): "resolve",
+        ("needs_human", "cancelled"): "resolve",
+    },
+    "attempt": {
+        ("claimed", "running"): "bind_execution",
+        ("running", "succeeded"): "complete",
+        ("running", "failed"): "complete",
+        ("running", "cancelled"): "complete",
+        ("claimed", "abandoned"): "recover",
+        ("running", "abandoned"): "recover",
+        ("claimed", "lost"): "recover",
+        ("running", "lost"): "recover",
+    },
+}
+
+# Leases (AC-4.1): the default duration is 15 minutes; the heartbeat interval is the runner's
+# business (recommended: one third of the duration) - the store schedules nothing. The upper
+# bound only keeps a typo from becoming a timestamp the calendar cannot hold.
+DEFAULT_LEASE_S = 900
+MAX_LEASE_S = 86400
+
+# What the caller may complete an attempt with: the caller's task outcome (never harness_state).
+COMPLETE_OUTCOMES = ("succeeded", "failed", "cancelled")
+
+# What a run may be closed with: the v3 trace vocabulary.
+RUN_RESULTS = ("completed", "escalated", "partial")
+# An ADMINISTRATIVE close (a person ending a run waiting in recovery_required / needs_human) never
+# records `completed`: nothing was reconciled, so it cannot claim the work was done (AC-6.8).
+ADMIN_CLOSE_RESULTS = ("escalated", "partial")
+
+# Closed reason sets, per (entity, target state). A target absent from this table takes no reason.
+RECOVERY_REASONS = frozenset({
+    "lease_expired", "execution_unresolved", "effect_unresolved",
+    "plan_missing", "plan_corrupted", "plan_unsupported", "plan_mismatch", "crash_detected",
+})
+NEEDS_HUMAN_REASONS = frozenset({
+    "effect_outcome_unknown", "execution_status_unknown",
+    "plan_missing", "plan_corrupted", "plan_unsupported", "plan_mismatch",
+})
+REASONS = {
+    ("run", "recovery_required"): RECOVERY_REASONS,
+    ("run", "needs_human"): NEEDS_HUMAN_REASONS,
+    ("task", "recovery_required"): RECOVERY_REASONS,
+    ("task", "needs_human"): NEEDS_HUMAN_REASONS,
+    # reconciliation's findings about an attempt; recovery records the evidence beside them
+    ("attempt", "abandoned"): frozenset({"session_ended_without_outcome"}),
+    ("attempt", "lost"): frozenset({"session_not_found", "execution_unobservable"}),
+}
+
+# A reason that belongs to one transition rather than to every move into the target state: a
+# `pending` task abandoned by an administrative run close (AC-6.8). (entity, from, to) -> reasons.
+# Every other move into `cancelled` takes none.
+TRANSITION_REASONS = {
+    ("task", "pending", "cancelled"): frozenset({"abandoned_unstarted"}),
+}
+
+# Trace facts a run records (v3 export reads them back); closed so a typo is refused.
+FACT_KINDS = ("verdict", "fix_round", "extension", "eval_attempt", "agent", "revision",
+              "lifecycle", "drift_event", "env_fault")
+
+
+def is_terminal(entity, state):
+    return state in TERMINAL[entity]
+
+
+def allowed(entity, frm, to):
+    return (frm, to) in TRANSITIONS[entity]
+
+
+def check(entity, frm, to, reason=None, *, ref=None):
+    """Raise `invalid_transition` unless frm -> to is a row of the entity's table and the
+    reason is exactly what the target state requires. Returns None when the move is legal."""
+    detail = {"entity": entity, "from": frm, "to": to}
+    if ref:
+        detail["id"] = ref
+    if frm not in STATES[entity] or to not in STATES[entity]:
+        raise StoreError("invalid_transition",
+                         "%s has no state %r" % (entity, frm if frm not in STATES[entity] else to),
+                         detail)
+    if not allowed(entity, frm, to):
+        raise StoreError("invalid_transition",
+                         "%s cannot move from %s to %s" % (entity, frm, to), detail)
+    want = TRANSITION_REASONS.get((entity, frm, to))
+    if want is None:
+        want = REASONS.get((entity, to))
+    if want is None:
+        if reason is not None:
+            raise StoreError("invalid_transition",
+                             "%s -> %s takes no reason" % (entity, to), dict(detail, reason=reason))
+    elif reason not in want:
+        raise StoreError("invalid_transition",
+                         "%s -> %s needs a reason from %s (got %r)"
+                         % (entity, to, sorted(want), reason), dict(detail, reason=reason))
+    return None

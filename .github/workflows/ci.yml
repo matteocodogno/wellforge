@@ -1422,6 +1422,15 @@ jobs:
       # are injected by name and time moves by a shared file clock: nothing sleeps.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-crash.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-concurrency.test.py
+      # WF-008 T2: WF-007 schema v2 - managed-resource obligations (plan 7.1-7.5, 13). The database's own
+      # refusals (every transition pair, every immutable, gates G1-G5) by direct SQL with foreign keys off;
+      # the inspector-callback protocol, recovery over every native run, replay and credential exposures
+      # through the API; and the RELEASED v1 client (the plugin-v2.80.0 forgerun tree, committed under
+      # tests/fixtures/forgerun-v1) holding a connection and cached statements across the migration.
+      # Bytecode writing stays on (the WF-007 CI-parity lesson): no PYTHONDONTWRITEBYTECODE here.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-obligations.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-obligations-api.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-v1client.test.py
       # WF-007 T10: the shipped layout. Generates the Codex per-project layout and runs forge-run.py
       # (doctor, info, run create/show) from it, asserting `forgerun` resolves to the generated copy
       # and the package is byte-identical to the plugin's. The generator needs pyyaml.

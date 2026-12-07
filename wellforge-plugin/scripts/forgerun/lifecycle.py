@@ -99,9 +99,10 @@ ADMIN_CLOSE_RESULTS = ("escalated", "partial")
 RECOVERY_REASONS = frozenset({
     "lease_expired", "execution_unresolved", "effect_unresolved",
     "plan_missing", "plan_corrupted", "plan_unsupported", "plan_mismatch", "crash_detected",
+    "resource_unreconciled",
 })
 NEEDS_HUMAN_REASONS = frozenset({
-    "effect_outcome_unknown", "execution_status_unknown",
+    "effect_outcome_unknown", "execution_status_unknown", "resource_unreconciled",
     "plan_missing", "plan_corrupted", "plan_unsupported", "plan_mismatch",
 })
 REASONS = {
@@ -120,6 +121,32 @@ REASONS = {
 TRANSITION_REASONS = {
     ("task", "pending", "cancelled"): frozenset({"abandoned_unstarted"}),
 }
+
+# ── managed-resource obligations (schema v2, plan.md 7.2) ────────────────────────────────────
+# Kept apart from ENTITIES: an obligation is not moved by a caller's decision; only a registered
+# inspector's finding moves it (obligations.py maps finding -> target), and the database re-checks.
+OB_STATES = ("open", "held", "unknown", "quarantined", "released", "never_created", "retired")
+OB_TERMINAL = frozenset({"released", "never_created", "retired"})
+# blocking = the resource may still exist and nobody verified it gone (kind != tombstone);
+# `quarantined` is contained and every tombstone is non-blocking, non-terminal.
+OB_BLOCKING = frozenset({"open", "held", "unknown"})
+OB_TRANSITIONS = {
+    "open": ("held", "unknown", "quarantined", "released", "never_created", "retired"),
+    "held": ("unknown", "released", "retired"),
+    "unknown": ("held", "quarantined", "released", "never_created", "retired"),
+    "quarantined": ("unknown", "released", "never_created", "retired"),
+}
+OB_KINDS = ("volume", "container", "network", "tombstone", "host_process_group")
+
+
+def ob_check(frm, to):
+    """`invalid_transition` unless frm -> to is a row of the obligation table (every same-state
+    update, and every move out of a terminal state, is refused)."""
+    if to not in OB_TRANSITIONS.get(frm, ()):
+        raise StoreError("invalid_transition", "obligation cannot move from %s to %s" % (frm, to),
+                         {"entity": "obligation", "from": frm, "to": to})
+    return None
+
 
 # Trace facts a run records (v3 export reads them back); closed so a typo is refused.
 FACT_KINDS = ("verdict", "fix_round", "extension", "eval_attempt", "agent", "revision",

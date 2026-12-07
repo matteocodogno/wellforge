@@ -350,12 +350,212 @@ def build_scenario(store, clock):
     return out
 
 
-# ── synthetic v2 migration: lets the suites exercise v1 -> v2 and mid-migration crashes ──
-def install_synthetic_v2():
-    from forgerun import migrations
-    if migrations.SCHEMA_VERSION >= 2:
-        return
-    migrations.MIGRATIONS.append(
-        (2, ["CREATE TABLE synthetic_v2 (k TEXT PRIMARY KEY)",
-             "INSERT INTO synthetic_v2 VALUES ('applied')"]))
-    migrations.SCHEMA_VERSION = 2
+# ── schema v2 (WF-008 T2): a store with a claimed attempt, and raw SQL beside the API ────
+V2_TABLES = ("resource_obligations", "attempt_bindings", "attempt_seals", "runtime_retirements",
+             "credential_exposures")
+NODE, RUNTIME, DAEMON, ENDPOINT = "node-1", "rt-1", "dm-1", "unix:///run/forge/docker.sock"
+DIGEST = "d" * 64
+
+
+def raw_conn(store_or_path):
+    """A plain sqlite3 connection to the store file: autocommit, foreign keys OFF (the sqlite3
+    default) - what a script, a debugger or a hostile writer has. No forgerun code is involved."""
+    import sqlite3
+    path = store_or_path if isinstance(store_or_path, str) else store_or_path.location.path
+    c = sqlite3.connect(path, isolation_level=None, timeout=10)
+    c.execute("PRAGMA busy_timeout=10000")
+    return c
+
+
+class World:
+    """One native run in a fresh git repo's store with `Store` handles and raw access. `task()`
+    adds a task, `lease()` claims it (holder "w") and returns the ids the obligation calls need."""
+
+    def __init__(self, root, name="w", clock=None):
+        from forgerun import FakeClock, Store
+        self.repo = make_repo(root, name)
+        self.clock = clock or FakeClock()
+        self.s = Store.open(self.repo, clock=self.clock)
+        with open(PLAN_FILE, "rb") as f:
+            self.plan = f.read()
+        self.run_id = self.s.create_run(request_id="w-run", feature="wf008", command="implement",
+                                        plan_bytes=self.plan)["run_id"]
+        self.n = 0
+
+    def rid(self):
+        self.n += 1
+        return "w-%d" % self.n
+
+    def raw(self):
+        return raw_conn(self.s)
+
+    def task(self, run_id=None):
+        return self.s.add_task(request_id=self.rid(), run_id=run_id or self.run_id,
+                               ref="t%d" % self.n, ref_kind="task")["task_id"]
+
+    def lease(self, task_id=None, holder="w", dur=600, bind=True):
+        task_id = task_id or self.task()
+        c = self.s.claim(request_id=self.rid(), task_id=task_id, holder=holder, duration_s=dur)
+        k = {"task_id": task_id, "holder": holder, "token": c["token"], "attempt_id": c["attempt_id"],
+             "run_id": self.run_id}
+        if bind:
+            self.s.bind_execution(request_id=self.rid(), task_id=task_id, holder=holder,
+                                  token=c["token"], execution_id="x-" + c["attempt_id"])
+        return k
+
+    def raw_binding(self, attempt_id, node=NODE, runtime=RUNTIME, digest=DIGEST):
+        c = self.raw()
+        c.execute("INSERT INTO attempt_bindings (attempt_id, node_id, node_binding_digest, runtime_id, "
+                  "profile, bound_at) VALUES (?, ?, ?, ?, 'autonomous', ?)",
+                  (attempt_id, node, digest, runtime, self.clock.now()))
+        c.close()
+
+    def raw_seal(self, attempt_id, seal_id="seal-1"):
+        c = self.raw()
+        c.execute("INSERT INTO attempt_seals (attempt_id, seal_id, sealed_at, sealed_by, request_id) "
+                  "VALUES (?, ?, ?, 'verifier', 'r')", (attempt_id, seal_id, self.clock.now()))
+        c.close()
+
+    def raw_retirement(self, runtime=RUNTIME):
+        c = self.raw()
+        c.execute("INSERT INTO runtime_retirements (runtime_id, retirement_id, evidence_class, "
+                  "authorized_by, record, at) VALUES (?, 'ret-1', 'attested_loss', 'admin', '{}', ?)",
+                  (runtime, self.clock.now()))
+        c.close()
+
+
+OB_COLS = ("obligation_id", "run_id", "task_id", "attempt_id", "node_id", "runtime_id", "daemon_id",
+           "endpoint", "kind", "role", "name", "nonce", "guards", "object_id", "ever_held", "state",
+           "barrier_ref", "revision", "evidence", "opened_at", "updated_at")
+
+
+def ob_insert(raw, k, obligation_id, **over):
+    """Insert one obligation row for the lease `k` (World.lease), `open` unless overridden."""
+    row = {"obligation_id": obligation_id, "run_id": k["run_id"], "task_id": k["task_id"],
+           "attempt_id": k["attempt_id"], "node_id": NODE, "runtime_id": RUNTIME, "daemon_id": DAEMON,
+           "endpoint": ENDPOINT, "kind": "container", "role": "worker", "name": "n-" + obligation_id,
+           "nonce": "nonce-" + obligation_id, "guards": None, "object_id": None, "ever_held": 0,
+           "state": "open", "barrier_ref": None, "revision": 0, "evidence": None,
+           "opened_at": "2026-01-01T00:00:00.000000Z", "updated_at": "2026-01-01T00:00:00.000000Z"}
+    row.update(over)
+    raw.execute("INSERT INTO resource_obligations (%s) VALUES (%s)" % (
+        ", ".join(OB_COLS), ", ".join("?" * len(OB_COLS))), [row[c] for c in OB_COLS])
+    return row
+
+
+def ob_state(raw, obligation_id):
+    r = raw.execute("SELECT state, revision, object_id, ever_held, barrier_ref FROM resource_obligations "
+                    "WHERE obligation_id = ?", (obligation_id,)).fetchone()
+    return None if r is None else tuple(r)
+
+
+
+
+# ── the released v1 client (plugin-v2.80.0), as a separate process ───────────────────────
+V1_ROOT = os.path.join(HERE, "fixtures", "forgerun-v1")
+
+
+class V1Client:
+    """The `forgerun` package of the released plugin (fixtures/forgerun-v1, `python3 -I`) in its own
+    process, holding ONE connection for as long as the test wants: open it before a migration and
+    its prepared statements are the ones the migration must not outlive. Every request is one JSON
+    line; a reply is `{"ok": v}`, `{"error": code}`, `{"exception": type}`, or `{"died": rc}`."""
+
+    def __init__(self):
+        self.p = subprocess.Popen([sys.executable, "-I", os.path.join(V1_ROOT, "driver.py"), V1_ROOT],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True)
+
+    def send(self, **req):
+        try:
+            self.p.stdin.write(json.dumps(req) + "\n")
+            self.p.stdin.flush()
+        except BrokenPipeError:
+            return {"died": self.p.wait()}
+        line = self.p.stdout.readline()
+        if not line:
+            return {"died": self.p.wait(), "stderr": self.p.stderr.read()[-400:]}
+        return json.loads(line)
+
+    def open(self, start, clock="2026-01-01T00:00:00.000000Z", crash=None):
+        return self.send(op="open", start=start, clock=clock, crash=crash)
+
+    def call(self, method, probe=None, **kwargs):
+        return self.send(op="call", method=method, kwargs=kwargs, probe=probe)
+
+    def ok(self, method, **kwargs):
+        r = self.call(method, **kwargs)
+        assert "ok" in r, (method, r)
+        return r["ok"]
+
+    def sql(self, sql, *args):
+        return self.send(op="sql", sql=sql, args=list(args))
+
+    def version(self):
+        return self.send(op="version")
+
+    def advance(self, seconds):
+        return self.send(op="clock", advance=seconds)
+
+    def close(self):
+        if self.p.poll() is None:
+            self.send(op="close")
+            self.p.wait()
+        for f in (self.p.stdin, self.p.stdout, self.p.stderr):
+            try:
+                f.close()
+            except OSError:
+                pass
+
+
+def v1_populate(v1, tag="m"):
+    """A modest history written through the v1 client: a run, claimed and renewed tasks, events,
+    effects (done, not_done, unresolved), a completion, a recovery pass, facts and a close. Returns
+    the ids. Enough for a migration to have something to preserve and replay to verify."""
+    out = {}
+    r = v1.ok("create_run", request_id=tag + "-run", feature="001-" + tag, command="implement",
+              plan_path=PLAN_FILE)
+    out["run_id"] = run = r["run_id"]
+    tasks = [v1.ok("add_task", request_id="%s-t%d" % (tag, i), run_id=run, ref="t%d" % i,
+                   ref_kind="task")["task_id"] for i in range(4)]
+    out["tasks"] = tasks
+    for i, t in enumerate(tasks[:3]):
+        c = v1.ok("claim", request_id="%s-c%d" % (tag, i), task_id=t, holder="w", duration_s=600)
+        k = {"task_id": t, "holder": "w", "token": c["token"]}
+        out.setdefault("claims", []).append(dict(k, attempt_id=c["attempt_id"]))
+        v1.ok("renew", request_id="%s-r%d" % (tag, i), **k)
+        v1.ok("bind_execution", request_id="%s-b%d" % (tag, i), execution_id="%s-x%d" % (tag, i),
+              session_id="s%d" % i, **k)
+    k0, k1, k2 = out["claims"]
+    k0 = {x: k0[x] for x in ("task_id", "holder", "token")}
+    k1 = {x: k1[x] for x in ("task_id", "holder", "token")}
+    v1.ok("ingest_event", event=event("%s-x0" % tag, 0, "session_started"))
+    v1.ok("record_effect_intent", request_id=tag + "-e0", effect_id=tag + "-eff0", kind="commit",
+          intent={"m": 1}, verification={"id": 1}, **k0)
+    v1.ok("confirm_effect", request_id=tag + "-e0c", effect_id=tag + "-eff0", outcome="done",
+          evidence={"seen": 1}, **k0)
+    v1.ok("complete", request_id=tag + "-done0", outcome="succeeded", **k0)
+    v1.ok("record_effect_intent", request_id=tag + "-e1", effect_id=tag + "-eff1", kind="push",
+          intent={"m": 2}, verification={"id": 2}, **k1)  # left intended: unresolved
+    v1.ok("record_fact", request_id=tag + "-f", run_id=run, kind="verdict", data={"v": 1})
+    return out
+
+
+def without_trigger(raw, name, fn):
+    """Run fn() with trigger `name` dropped, then restore it from its own recorded SQL. For building a
+    state the schema forbids (a blocking obligation under a finished task) in a throwaway store, so a
+    gate can be shown to hold on its own. The schema is byte-identical afterwards."""
+    sql = raw.execute("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?", (name,)).fetchone()[0]
+    raw.execute("DROP TRIGGER %s" % name)
+    try:
+        return fn()
+    finally:
+        raw.execute(sql)
+
+
+def v2_snapshot(conn):
+    """Every v1 table and every v2 table, whole (what a refused v1 operation must leave unchanged)."""
+    out = snapshot(conn)
+    for t in V2_TABLES:
+        out[t] = [tuple(r) for r in conn.execute("SELECT * FROM %s ORDER BY rowid" % t)]
+    return out

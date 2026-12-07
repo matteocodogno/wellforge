@@ -1,0 +1,290 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wellforge.dev/schemas/workflow-plan-0.1.schema.json",
+  "title": "WellForge compiled execution plan (workflow-plan/0.1)",
+  "description": "The execution-ready form of one tier workflow, compiled by workflow.py from a fully validated definition: steps and their dependencies as a validated DAG (order and parallel groups), every canonical reference resolved into a value or identified by path and sha256 of its parsed content, the abstract capabilities each step requires, the gates with their enforcement and a machine-readable effect, the execution limits, and plan_sha256 over the canonical form of everything else. It has its own version, separate from the definition schema, and it cannot validate unless the validation that produced it was complete. Nothing in WF-006 reads or executes a plan. The schema names roles, steps, artifacts, gates and policies, never a harness, an adapter, a model provider or a runtime API.",
+  "x-stability": "0.x - not stable until a later approved migration",
+  "type": "object",
+  "required": [
+    "plan", "tier", "definition", "validation", "sources", "steps", "dag", "gates", "done_gate",
+    "limits", "budget", "excluded_model_tiers", "graduation", "decisions", "plan_sha256"
+  ],
+  "properties": {
+    "plan": { "const": "workflow-plan/0.1", "x-stability": "0.x - not stable" },
+    "tier": { "$ref": "#/$defs/name" },
+    "definition": {
+      "type": "object",
+      "required": ["schema", "path", "sha256"],
+      "properties": {
+        "schema": { "const": "workflow/0.1" },
+        "path": { "$ref": "#/$defs/name" },
+        "sha256": { "$ref": "#/$defs/sha" }
+      },
+      "additionalProperties": false
+    },
+    "validation": {
+      "type": "object",
+      "description": "A plan is only produced from a complete validation: every plan rule was checked and none rejected.",
+      "required": ["complete", "rules", "validator"],
+      "properties": {
+        "complete": { "const": true },
+        "rules": { "type": "integer", "minimum": 1 },
+        "validator": { "const": "workflow.py" }
+      },
+      "additionalProperties": false
+    },
+    "sources": {
+      "type": "array", "minItems": 1,
+      "description": "Every canonical source a value was resolved from: its path (relative to the plugin) and the sha256 of its parsed content, re-serialised (sorted keys, compact separators, UTF-8). A comment or whitespace edit of a source does not change the hash; a semantic edit always does.",
+      "items": { "$ref": "#/$defs/source" }
+    },
+    "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } },
+    "dag": {
+      "type": "object",
+      "required": ["order", "parallel_groups"],
+      "properties": {
+        "order": {
+          "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id" },
+          "description": "A topological order (Kahn, declaration order breaks ties)."
+        },
+        "parallel_groups": {
+          "type": "array",
+          "description": "Steps at the same dependency depth, so with no path between them, in dag.order.",
+          "items": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/id" } }
+        }
+      },
+      "additionalProperties": false
+    },
+    "gates": { "type": "array", "items": { "$ref": "#/$defs/gate" } },
+    "done_gate": {
+      "type": "object",
+      "required": ["step", "machine_checked", "conditions", "not_read"],
+      "properties": {
+        "step": { "$ref": "#/$defs/id" },
+        "machine_checked": { "type": "boolean" },
+        "closes_on": { "$ref": "#/$defs/name" },
+        "conditions": { "type": "array", "items": { "$ref": "#/$defs/condition" } },
+        "not_read": {
+          "type": "array", "items": { "$ref": "#/$defs/name" },
+          "description": "Conditions of the done gate this tier does not read (they apply at another tier)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "required": ["fix_round_cap", "scope", "shared_by", "debug_attempt_limit"],
+      "properties": {
+        "fix_round_cap": { "type": "integer", "minimum": 0 },
+        "scope": { "const": "feature" },
+        "shared_by": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+        "debug_attempt_limit": { "type": "integer", "minimum": 1 },
+        "extension": {
+          "type": "object",
+          "required": ["granted_by", "rounds_per_grant", "recorded_in"],
+          "properties": {
+            "granted_by": { "const": "user" },
+            "rounds_per_grant": { "type": "integer", "minimum": 1 },
+            "recorded_in": { "const": "fix_rounds.extensions[]" }
+          },
+          "additionalProperties": false
+        },
+        "escalation_exits": { "type": "array", "items": { "enum": ["one-more-round", "split", "stop"] } }
+      },
+      "additionalProperties": false
+    },
+    "budget": {
+      "type": "object",
+      "required": ["key", "source", "advisory_only", "values"],
+      "properties": {
+        "key": { "type": "string", "pattern": "^tiers\\.[a-z][a-z0-9_-]*$" },
+        "source": { "const": "rigor-budgets" },
+        "advisory_only": { "type": "boolean" },
+        "values": {
+          "type": "object",
+          "required": ["cost_per_feature_usd", "cost_per_run_usd", "wallclock_per_batch_minutes"],
+          "properties": {
+            "cost_per_feature_usd": { "type": "string", "pattern": "^[0-9]+\\.[0-9]{2}$" },
+            "cost_per_run_usd": { "type": "string", "pattern": "^[0-9]+\\.[0-9]{2}$" },
+            "wallclock_per_batch_minutes": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "excluded_model_tiers": { "type": "array", "items": { "$ref": "#/$defs/name" } },
+    "graduation": {
+      "type": ["object", "null"],
+      "required": ["to", "procedure"],
+      "properties": {
+        "to": { "$ref": "#/$defs/name" },
+        "procedure": { "$ref": "#/$defs/procedure" }
+      },
+      "additionalProperties": false
+    },
+    "decisions": {
+      "type": "array", "items": { "type": "string", "pattern": "^K[0-9]+$" },
+      "description": "The ids of the settled decisions the definition records."
+    },
+    "plan_sha256": { "$ref": "#/$defs/sha", "description": "sha256 of the canonical form (sorted keys, compact separators, UTF-8) of every other key." }
+  },
+  "additionalProperties": false,
+
+  "$defs": {
+    "name": { "type": "string", "minLength": 1 },
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "sha": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "capability": { "enum": ["read", "search", "write", "execute", "web"] },
+    "artifact": { "type": "string", "pattern": "^(code|tests|adr|run-trace|[a-z][a-z0-9-]*\\.(md|json))$" },
+    "procedure": {
+      "type": "object",
+      "description": "An informative label of the procedure that runs the step today. No hash and no semantics depend on it.",
+      "required": ["command"],
+      "properties": { "command": { "$ref": "#/$defs/name" } },
+      "additionalProperties": false
+    },
+    "statusSet": {
+      "type": "object",
+      "required": ["artifact", "status"],
+      "properties": { "artifact": { "$ref": "#/$defs/name" }, "status": { "$ref": "#/$defs/name" } },
+      "additionalProperties": false
+    },
+    "condition": {
+      "type": "object",
+      "required": ["condition", "applies_at"],
+      "properties": {
+        "condition": { "$ref": "#/$defs/name" },
+        "applies_at": { "$ref": "#/$defs/name" },
+        "for": { "enum": ["official"] }
+      },
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "required": ["id", "path", "sha256"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9:-]*$" },
+        "path": { "$ref": "#/$defs/name" },
+        "symbol": { "$ref": "#/$defs/name" },
+        "part": { "$ref": "#/$defs/name" },
+        "sha256": { "$ref": "#/$defs/sha" }
+      },
+      "additionalProperties": false
+    },
+    "role": {
+      "type": "object",
+      "required": ["role", "capabilities"],
+      "properties": {
+        "role": { "$ref": "#/$defs/name" },
+        "model_tier": { "$ref": "#/$defs/name" },
+        "capabilities": { "type": "array", "items": { "$ref": "#/$defs/capability" } }
+      },
+      "additionalProperties": false
+    },
+    "step": {
+      "type": "object",
+      "required": ["id", "type", "after"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "type": { "enum": ["stage", "human-gate"] },
+        "after": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+        "kind": { "enum": ["author", "check", "review", "evaluate", "close"] },
+        "when": { "enum": ["always", "ui-feature", "existing-code", "trigger-match", "adr-candidates"] },
+        "roles": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/role" } },
+        "requires_capabilities": { "type": "array", "items": { "$ref": "#/$defs/capability" } },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/artifact" } },
+        "writes": { "type": "array", "items": { "$ref": "#/$defs/artifact" } },
+        "reviews": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+        "sets": { "$ref": "#/$defs/statusSet" },
+        "dispatch": {
+          "type": "object",
+          "required": ["rule", "always_at_tier", "source"],
+          "properties": {
+            "rule": { "enum": ["every-batch", "on-match"] },
+            "always_at_tier": { "type": "boolean" },
+            "source": { "const": "security-triggers" }
+          },
+          "additionalProperties": false
+        },
+        "preconditions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["condition", "applies_at", "for"],
+            "properties": {
+              "condition": { "$ref": "#/$defs/name" },
+              "applies_at": { "$ref": "#/$defs/name" },
+              "for": { "enum": ["official"] },
+              "except": { "enum": ["closing-task"] }
+            },
+            "additionalProperties": false
+          }
+        },
+        "procedure": { "$ref": "#/$defs/procedure" },
+        "artifact": { "$ref": "#/$defs/artifact" },
+        "approver": { "const": "user" },
+        "recorded_by": { "$ref": "#/$defs/name" }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "stage" } }, "required": ["type"] },
+          "then": { "required": ["kind", "when", "roles", "requires_capabilities", "reads", "writes", "procedure"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "human-gate" } }, "required": ["type"] },
+          "then": { "required": ["artifact", "sets", "approver", "recorded_by"] }
+        }
+      ]
+    },
+    "effect": {
+      "type": "object",
+      "description": "What an outcome does, as data. blocks: steps that cannot complete unless the gate is satisfied. fails: the producer ('ci' or a step id) whose failure a fail outcome is. fix_loop: a fail is routed as a defect into the shared fix loop. pass_only: only pass satisfies it; absent and blocked do not. assume: 'nothing' for an unmodelled mode, which is never advisory.",
+      "required": ["blocks", "fails", "fix_loop", "pass_only"],
+      "properties": {
+        "blocks": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+        "fails": { "type": ["string", "null"] },
+        "fix_loop": { "type": "boolean" },
+        "pass_only": { "type": "boolean" },
+        "assume": { "const": "nothing" }
+      },
+      "additionalProperties": false
+    },
+    "gate": {
+      "type": "object",
+      "required": ["id", "kind", "produced_by", "outcomes", "enforcement", "effect"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["check", "verdict"] },
+        "produced_by": { "$ref": "#/$defs/id" },
+        "outcomes": { "type": "array", "minItems": 1, "items": { "enum": ["pass", "fail", "blocked", "absent"] } },
+        "enforcement": { "enum": ["blocking", "advisory", "ignored", "unmodelled"] },
+        "effect": { "$ref": "#/$defs/effect" },
+        "rule": {
+          "type": "object",
+          "description": "The catalogue entry a check is bounded by.",
+          "required": ["floor", "security", "blocking_from"],
+          "properties": {
+            "floor": { "type": "boolean" },
+            "security": { "type": "boolean" },
+            "blocking_from": { "type": ["string", "null"] }
+          },
+          "additionalProperties": false
+        },
+        "done_condition": { "$ref": "#/$defs/condition" },
+        "evidence": {
+          "type": "object",
+          "required": ["revision_from", "same_revision_as", "invalidated_by"],
+          "properties": {
+            "revision_from": { "$ref": "#/$defs/id" },
+            "same_revision_as": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+            "invalidated_by": { "type": "array", "minItems": 1, "items": { "enum": ["revision-change"] } }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

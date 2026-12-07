@@ -451,29 +451,47 @@ for name, points, prep in OPS:
     C.check("mid-txn %s: replay is identical after the retry" % name, mw.consistent(), (True, []))
 mw.s.close()
 
-# ══ migration: killed mid-migration of a store that holds data (AC-10.9) ══════════════════════
-gw = World("migration")
-sc = T.build_scenario(gw.s, gw.clock)  # a store full of data, driven through every path
-gw.reopen()
-v1_before = gw.snap()
-C.check("migration: the populated v1 store replays identically before", gw.consistent(), (True, []))
-gw.s.close()
-killed("migration", gw, [], "mid_migration", v2=True)
-conn = sqlite3.connect(os.path.join(gw.repo, ".git", "wellforge", "run-state", "runstate.sqlite3"))
+# ══ migration: killed mid-migration of a v1 store that holds data (AC-10.9) ══════════════════
+# The v1 store is written by the RELEASED v1 client (fixtures/forgerun-v1); the migration is the real v2.
+mrepo = T.make_repo(ROOT, "migration")
+mdb = os.path.join(mrepo, ".git", "wellforge", "run-state", "runstate.sqlite3")
+v1c = T.V1Client()
+v1c.open(mrepo)
+T.v1_populate(v1c)
+C.check("migration: the populated v1 store replays identically before", v1c.ok("replay")["identical"], True)
+v1c.close()
+
+
+def v1_rows():
+    """Every v1 table whole; `meta` without the one row the v2 migration adds (schema_contract)."""
+    c = sqlite3.connect(mdb)
+    try:
+        return {t: [tuple(r) for r in c.execute("SELECT * FROM %s%s ORDER BY rowid" % (
+            t, " WHERE key <> 'schema_contract'" if t == "meta" else ""))] for t in V1_TABLES}
+    finally:
+        c.close()
+
+
+v1_before = v1_rows()
+rc, out, err = D.run({"start": mrepo, "calls": [call("info")], "crash": {"point": "mid_migration", "after": 0}})
+C.check("migration: the child was killed at mid_migration (exit 137, no output)", (rc, out), (KILLED, None))
+conn = sqlite3.connect(mdb)
 C.check("migration: the old version is intact", conn.execute("PRAGMA user_version").fetchone()[0], 1)
 C.check("migration: none of the v2 step is there", conn.execute(
-    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'synthetic_v2'").fetchone()[0], 0)
+    "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('resource_obligations', 'attempt_seals', 'ob_graph')").fetchone()[0], 0)
 conn.close()
-gw.s = Store.open(gw.repo, clock=gw.clock)
-C.check("migration: a v1 client opens the store and finds every row as it was", gw.snap() == v1_before, True)
-C.check("migration: and replays identically", gw.consistent(), (True, []))
-gw.s.close()
-res = ran("migration complete", gw, [call("info")], v2=True)
-C.check("migration: the next open completes the migration", (res[0]["ok"]["schema_version"]), 2)
-conn = sqlite3.connect(os.path.join(gw.repo, ".git", "wellforge", "run-state", "runstate.sqlite3"))
-C.check("migration: with the v1 data untouched", {t: [tuple(r) for r in conn.execute(
-    "SELECT * FROM %s ORDER BY rowid" % t)] for t in V1_TABLES} == v1_before, True)
-C.check("migration: and the v2 step applied once", conn.execute("SELECT COUNT(*) FROM synthetic_v2").fetchone()[0], 1)
+v1c = T.V1Client()
+v1c.open(mrepo)
+C.check("migration: a v1 client opens the store and finds every row as it was", v1_rows() == v1_before, True)
+C.check("migration: and replays identically", v1c.ok("replay")["identical"], True)
+v1c.close()
+rc, out, err = D.run({"start": mrepo, "calls": [call("info")]})
+C.check("migration: the next open completes the migration", (rc, out["results"][0]["ok"]["schema_version"]), (0, 2))
+conn = sqlite3.connect(mdb)
+C.check("migration: with the v1 data untouched", v1_rows() == v1_before, True)
+C.check("migration: and the v2 step applied once (tables empty, contract recorded)",
+        (conn.execute("SELECT COUNT(*) FROM resource_obligations").fetchone()[0],
+         conn.execute("SELECT COUNT(*) FROM meta WHERE key = 'schema_contract'").fetchone()[0]), (0, 1))
 conn.close()
 
 # ══ export: killed before the rename (AC-10.10) ═══════════════════════════════════════════════

@@ -233,6 +233,10 @@ The closed set in `forgerun/errors.py`; callers branch on `code`.
 | `store_tracked` | the store file is tracked by git (the fallback directory is not self-excluding) |
 | `store_relocated` | a database exists at the earlier location `<git-common-dir>/wellforge/runstate.sqlite3` (or its `-wal`, `-shm`, `-journal`); nothing is created or migrated |
 | `trace_invalid` | an imported trace is not a readable v1-v3 trace (`detail.reason` names why, e.g. `too_deep`, `not_json`) |
+| `resource_obligation_open` | schema v2 (WF-008, ADR managed-resource obligations): a claim, completion, administrative end, lease release, `ready` or run close refused because the task or run holds a blocking (or, for claim and `ready`, retired) resource obligation; `detail.obligations` is the bounded list with the exact `total` |
+| `observation_stale` | schema v2: an inspector observation no longer applies at commit (revision, binding, identity, authority, seal or retirement changed); journaled as `obligation.rejected`, no state changes |
+| `inspector_unregistered` | schema v2: an obligation observation was requested but no inspector is registered in this process; nothing changes |
+| `attempt_sealed` | schema v2: a non-tombstone obligation was opened on an attempt that is sealed |
 
 `forge-run.py` exits 3 for the codes that mean the store itself is unavailable (`store_inaccessible`, `store_corrupted`, `schema_unsupported`, `settings_unverified`, `sqlite_unsupported`, `store_tracked`, `store_relocated`), 1 for any other refusal, 2 for a usage error.
 

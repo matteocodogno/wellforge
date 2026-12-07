@@ -51,9 +51,9 @@ EXPECT_REASONS = {
     ("attempt", "abandoned"), ("attempt", "lost"),
 }
 RECOVERY = {"lease_expired", "execution_unresolved", "effect_unresolved", "plan_missing",
-            "plan_corrupted", "plan_unsupported", "plan_mismatch", "crash_detected"}
+            "plan_corrupted", "plan_unsupported", "plan_mismatch", "crash_detected", "resource_unreconciled"}
 NEEDS_HUMAN = {"effect_outcome_unknown", "execution_status_unknown", "plan_missing",
-               "plan_corrupted", "plan_unsupported", "plan_mismatch"}
+               "plan_corrupted", "plan_unsupported", "plan_mismatch", "resource_unreconciled"}
 
 
 # a reason that belongs to ONE transition, not to every move into the target state (AC-6.8)

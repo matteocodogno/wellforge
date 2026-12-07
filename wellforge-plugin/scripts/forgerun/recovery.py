@@ -120,6 +120,16 @@ def _json(text):
     return None if text is None else json.loads(text)
 
 
+def _task_obligations(c, task_id):
+    """The task's resource obligations that keep it from being made ready, as `[[id, state], ...]`:
+    blocking (open/held/unknown, kind != tombstone) and retired ones (schema v2, plan 7.3 G4). The
+    whole set, never a bounded list: it is a decision."""
+    return [[r["obligation_id"], r["state"]] for r in _all(
+        c, "SELECT o.obligation_id, o.state FROM resource_obligations o WHERE o.task_id = ? AND "
+           "((o.state IN ('open','held','unknown') AND o.kind <> 'tombstone') OR o.state = 'retired') "
+           "ORDER BY o.rowid", (task_id,))]
+
+
 # ── phase 1: scan (one read transaction) ─────────────────────────────────────────────────────
 PLAN_PROBLEMS = ("plan_missing", "plan_corrupted", "plan_unsupported", "plan_mismatch")
 
@@ -172,7 +182,7 @@ def _scan(store, now, requested_plans):
                    "ORDER BY intended_at, rowid", (t["task_id"],))  # every attempt's, not the latest's
             run_state = c.execute("SELECT state FROM runs WHERE run_id = ?", (t["run_id"],)).fetchone()[0]
             cands.append({"task": t, "attempt": attempt, "execution": execution, "effects": effects,
-                          "run_state": run_state})
+                          "run_state": run_state, "obligations": _task_obligations(c, t["task_id"])})
         unfinished = _all(
             c, "SELECT e.execution_id, e.attempt_id, a.task_id FROM executions e "
                "JOIN attempts a ON a.attempt_id = e.attempt_id "
@@ -254,12 +264,20 @@ def _decide(cand, asked):
         effects.append(item)
         if to in ("intended", "unknown"):
             unresolved = True
+    obligations = cand.get("obligations", [])
     if answer == "active" and open_attempt:
         target = ("recovery_required", "execution_unresolved")
     elif not resolved:
         target = ("needs_human", "execution_status_unknown")
     elif unresolved:
         target = ("needs_human", "effect_outcome_unknown")
+    elif any(state == "retired" for _, state in obligations):
+        # retirement never authorizes a new attempt: a person ends the task (the work is re-planned)
+        target = ("needs_human", "resource_unreconciled")
+    elif obligations:
+        # a resource that may still exist is an unresolved effect that a verifier, not a person, can
+        # settle: the task waits, and the next pass makes it ready once the schema agrees (G4)
+        target = ("recovery_required", "resource_unreconciled")
     else:
         target = ("ready", None)
     return {"attempt": attempt_to, "effects": effects, "target": target}
@@ -286,6 +304,7 @@ def _request_id(cand, decision):
              "attempt": [a["attempt_id"], a["state"]],
              "execution": None if ex is None else [ex["execution_id"], ex["harness_state"], ex["last_seq"]],
              "effects": [[e["effect_id"], e["state"]] for e in cand["effects"]],
+             "obligations": cand.get("obligations", []),
              "decision": [decision["attempt"], decision["target"],
                           [[e["effect_id"], e["to"]] for e in decision["effects"]]]}
     return "recover:%s:%s" % (t["task_id"], canonical.fingerprint(basis)[:16])
@@ -305,15 +324,16 @@ def _view(c, task_id):
            "attempts WHERE task_id = ?) AND state IN ('intended','unknown') "
            "ORDER BY intended_at, rowid", (task_id,))
     run = _one(c, "SELECT state, state_reason FROM runs WHERE run_id = ?", (t["run_id"],))
-    return _flatten(t, a, ex, effects, run)
+    return _flatten(t, a, ex, effects, run, _task_obligations(c, task_id))
 
 
-def _flatten(t, a, ex, effects, run):
+def _flatten(t, a, ex, effects, run, obligations=()):
     out = {"task." + k: t[k] for k in TASK_FIELDS}
     out.update({"run." + k: run[k] for k in ("state",)})
     out.update({"attempt." + k: (a or {}).get(k) for k in ATTEMPT_FIELDS})
     out.update({"execution." + k: (ex or {}).get(k) for k in EXECUTION_FIELDS})
     out["effects"] = [[e["effect_id"], e["state"]] for e in effects]
+    out["obligations"] = [list(o) for o in obligations]
     return out
 
 
@@ -333,7 +353,8 @@ def _record(store, cand, asked, decision, request_id):
     t, a = cand["task"], cand["attempt"]
     with store._write() as c:
         now = store.clock.now()
-        seen = _flatten(t, a, cand["execution"], cand["effects"], {"state": cand["run_state"]})
+        seen = _flatten(t, a, cand["execution"], cand["effects"], {"state": cand["run_state"]},
+                        cand.get("obligations", []))
         moved = _changed(_view(c, t["task_id"]), seen)
         if moved:
             return moved
@@ -367,6 +388,7 @@ def _record(store, cand, asked, decision, request_id):
                 # task never becomes ready with an unresolved effect of any attempt, however the
                 # decision was reached (AC-6.4)
                 _, total, _ = store_mod._unresolved_of_task(c, t["task_id"])
+                store_mod._obligation_gate(c, "recover", task_id=t["task_id"], retired=True)  # G4, API side
                 if total:
                     raise StoreError("invalid_transition",
                                      "task %r cannot become ready: %d effects are unresolved"
@@ -424,8 +446,59 @@ def _check_requested(requested_plans):
     return dict(requested_plans)
 
 
+_OB_NON_TERMINAL = "o.state NOT IN ('released','never_created','retired')"
+
+
+def _obligation_phase(store, *, request_id, now, reconcile, authorized_by, reconcile_resources):
+    """Plan 7.5: one read scans every non-terminal obligation of every NATIVE run - open, waiting
+    (`recovery_required`, `needs_human`) and `closed` - whatever state its task is in. With resource
+    authorization (`reconcile=True`: `recover(reconcile_resources=True, authorized_by=...)`) each
+    attempt is reconciled by `obligations.reconcile_attempt` (seal, settle, commit under
+    revalidation), outside this read; otherwise they are only reported. Imported historical runs are
+    reported and never touched. It never reopens a run, never changes a run's state or `result`,
+    never resumes or dispatches. An attempt whose lease is still live is skipped: sealing it would
+    take a healthy worker's authority away."""
+    from . import obligations
+    with store._read() as c:
+        rows = _all(c, "SELECT o.obligation_id, o.run_id, o.task_id, o.attempt_id, o.kind, o.state, "
+                       "r.kind AS run_kind, r.state AS run_state, t.state AS task_state, "
+                       "t.lease_expires_at AS lease_expires_at "
+                       "FROM resource_obligations o JOIN runs r ON r.run_id = o.run_id "
+                       "LEFT JOIN tasks t ON t.task_id = o.task_id WHERE " + _OB_NON_TERMINAL + " ORDER BY o.rowid")
+    out = {"reconcile_resources": reconcile_resources, "scanned": [], "historical": [], "reconciled": []}
+    attempts = {}
+    for r in rows:
+        if r["run_kind"] != "native":
+            out["historical"].append(r["obligation_id"])
+            continue
+        out["scanned"].append({"obligation_id": r["obligation_id"], "run_id": r["run_id"],
+                               "run_state": r["run_state"], "task_id": r["task_id"],
+                               "task_state": r["task_state"], "attempt_id": r["attempt_id"],
+                               "kind": r["kind"], "state": r["state"],
+                               "blocking": r["state"] in lifecycle.OB_BLOCKING and r["kind"] != "tombstone"})
+        attempts.setdefault(r["attempt_id"], r)
+    if not reconcile:
+        return out
+    for attempt_id, r in attempts.items():
+        entry = {"run_id": r["run_id"], "attempt_id": attempt_id}
+        live = r["task_state"] in ("claimed", "running") and r["lease_expires_at"] is not None \
+            and now < r["lease_expires_at"]
+        if live:
+            entry.update(outcome="skipped", reason="lease_live")
+        else:
+            try:
+                res = obligations.reconcile_attempt(
+                    store, r["run_id"], attempt_id, authorized_by=authorized_by,
+                    request_id="recover:%s:reconcile:%s" % (request_id, attempt_id))
+                entry.update(outcome="reconciled", seal_id=res["seal_id"], observation=res["observation"])
+            except StoreError as exc:
+                entry.update(outcome="error", code=exc.code, message=exc.message)
+        out["reconciled"].append(entry)
+    return out
+
+
 def reconcile(store, *, request_id, session_probe, verifier, apply, probe_timeout_s, timer,
-              requested_plans):
+              requested_plans, reconcile_resources=False, authorized_by=None):
     """One pass. `request_id` correlates the pass for the caller; a pass is idempotent by the
     state it finds, not by that id - every write carries a request id derived from the state it
     was decided on, so the same decision from the same state is the same id."""
@@ -436,12 +509,18 @@ def reconcile(store, *, request_id, session_probe, verifier, apply, probe_timeou
             or not 0 < probe_timeout_s <= MAX_PROBE_TIMEOUT_S:
         raise ValueError("probe_timeout_s must be a number in (0, %d]" % MAX_PROBE_TIMEOUT_S)
     requested = _check_requested(requested_plans)
+    if reconcile_resources and not (isinstance(authorized_by, str) and authorized_by.strip()):
+        raise ValueError("reconcile_resources=True needs authorized_by: who authorized touching resources")
+    # the obligation phase comes first (plan 7.5): what it settles is what the task phases then see
+    obligations_report = _obligation_phase(store, request_id=request_id, now=store.clock.now(),
+                                           reconcile=bool(reconcile_resources and apply),
+                                           authorized_by=authorized_by, reconcile_resources=bool(reconcile_resources))
     now = store.clock.now()
     seen = _scan(store, now, requested)
     plans = seen["plans"]
     problems = {r: p for r, p in plans.items() if p["status"] != "ok"}
     report = {"applied": bool(apply), "at": now, "tasks": [], "runs": [], "raced": [],
-              "changed": False,
+              "changed": False, "obligations": obligations_report,
               "plans": {r: {k: v for k, v in p.items() if k not in ("run_state", "run_state_reason")}
                         for r, p in plans.items()},
               "scanned": {"unfinished_executions": seen["unfinished_executions"],
@@ -528,7 +607,8 @@ def reconcile(store, *, request_id, session_probe, verifier, apply, probe_timeou
             else:
                 entry["outcome"] = "applied"
         report["tasks"].append(entry)
-    report["changed"] = any(e["outcome"] == "applied" for e in report["tasks"] + report["runs"])
+    report["changed"] = any(e["outcome"] == "applied" for e in report["tasks"] + report["runs"]) \
+        or any(r["outcome"] == "reconciled" for r in obligations_report["reconciled"])
     return report
 
 
@@ -646,6 +726,8 @@ def _resolve_task(store, c, now, request_id, task_id, resolved_by, decision, not
                 "task ready, a person cannot; end it administratively (failed|cancelled) instead"
                 % task_id, reason="reconciliation_required")
     lifecycle.check("task", task["state"], decision, ref=task_id)
+    # G2 (an administrative end) and G4 (ready): a human decision never discharges a resource obligation
+    store_mod._obligation_gate(c, "resolve", task_id=task_id, retired=decision == "ready")
     if task["lease_expires_at"] is not None and now < task["lease_expires_at"]:
         _refuse(task, decision, "task %r still holds a lease in force until %s; a person does not "
                 "override a live lease" % (task_id, task["lease_expires_at"]),
@@ -732,6 +814,8 @@ def _resolve_run(store, c, now, request_id, run_id, resolved_by, decision, note,
                          {"entity": "run", "id": run_id, "from": run["state"], "to": decision,
                           "reason": "reconciliation_required"})
     lifecycle.check("run", run["state"], decision, ref=run_id)
+    if decision == "closed":
+        store_mod._obligation_gate(c, "resolve", run_id=run_id)  # G5
     extra = {}
     if decision == "open":
         waiting, total, truncated = store_mod._bounded(

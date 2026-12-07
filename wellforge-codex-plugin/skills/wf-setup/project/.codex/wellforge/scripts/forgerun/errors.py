@@ -11,6 +11,8 @@ CODES = frozenset({
     "store_inaccessible", "store_corrupted", "settings_unverified", "busy",
     "payload_too_large", "sqlite_unsupported", "store_tracked", "trace_invalid",
     "store_relocated",
+    # schema v2 (WF-008 T2, plan.md 7.3/7.4): managed-resource obligations
+    "resource_obligation_open", "observation_stale", "inspector_unregistered", "attempt_sealed",
 })
 
 # Codes that mean "the store itself is unavailable" (CLI exit code 3).

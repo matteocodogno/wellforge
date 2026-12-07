@@ -8,10 +8,12 @@ and `user_version` are transactional.
 """
 from __future__ import annotations
 
+import hashlib
+import re
 import sqlite3
 import uuid
 
-from . import hooks
+from . import hooks, lifecycle
 from .db import map_error
 from .errors import StoreError
 
@@ -113,9 +115,213 @@ def _v1_meta(conn, ctx):
     conn.executemany("INSERT INTO meta (key, value) VALUES (?, ?)", rows)
 
 
+# ── schema v2: managed-resource obligations (WF-008, plan.md 7.1/7.3, ADR managed-resource-obligations)
+class Guard(str):
+    """A trigger statement of a migration. Triggers guard LIVE writers (the API, a released v1
+    client, a script with direct SQL); `replay` rebuilds already-validated history into an
+    in-memory database from the tables alone and skips them (see replay._empty).
+
+    They are tamper-EVIDENT guards for writers that do not know about obligations, never protection
+    against a principal with unrestricted access to the database file or its schema: that principal
+    can drop a trigger, rewrite `meta.schema_contract`, or edit the file (plan 7.3, M1). `doctor` and
+    every write transaction detect the cheap cases (`verify_contract`); nothing here claims more."""
+
+
+OB_STATES, OB_KINDS = lifecycle.OB_STATES, lifecycle.OB_KINDS
+# A blocking obligation: the resource may still exist and nobody verified it gone. A tombstone
+# blocks nothing (it describes a name reservation, not a resource); `quarantined` is contained.
+_BLOCKING = "o.state IN ('open','held','unknown') AND o.kind <> 'tombstone'"
+
+
+def _blocking(col, value):
+    return "EXISTS (SELECT 1 FROM resource_obligations o WHERE o.%s = %s AND %s)" % (col, value, _BLOCKING)
+
+
+def _blocking_or_retired(col, value):
+    return ("EXISTS (SELECT 1 FROM resource_obligations o WHERE o.%s = %s AND "
+            "((%s) OR o.state = 'retired'))" % (col, value, _BLOCKING))
+
+
+def _any_obligation(col, value):
+    return "EXISTS (SELECT 1 FROM resource_obligations o WHERE o.%s = %s)" % (col, value)
+
+
+def _trigger(name, event, table, when, code):
+    """BEFORE `event` ON `table` WHEN `when` -> RAISE(ABORT, '<code>/<name>'). The message is the
+    contract between the database and `store._map_sql`; the rule name says which rule refused."""
+    return Guard("CREATE TRIGGER %s BEFORE %s ON %s WHEN %s BEGIN SELECT RAISE(ABORT, '%s/%s'); END"
+                 % (name, event, table, when, code, name))
+
+
+_ALLOWED_PAIRS = tuple(lifecycle.OB_TRANSITIONS.items())
+_PAIR_OK = " OR ".join("(OLD.state = '%s' AND NEW.state IN (%s))" % (f, ",".join("'%s'" % t for t in ts))
+                       for f, ts in _ALLOWED_PAIRS)
+_IDENTITY = ("obligation_id", "run_id", "task_id", "attempt_id", "node_id", "runtime_id", "daemon_id",
+             "endpoint", "kind", "role", "name", "nonce", "guards", "opened_at")
+_INV, _OPEN = "invalid_transition", "resource_obligation_open"
+
+V2 = [
+    """CREATE TABLE resource_obligations (
+  obligation_id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(run_id), task_id TEXT NOT NULL REFERENCES tasks(task_id),
+  attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id),
+  node_id TEXT NOT NULL, runtime_id TEXT NOT NULL, daemon_id TEXT NOT NULL, endpoint TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN (%s)),
+  role TEXT NOT NULL, name TEXT NOT NULL, nonce TEXT NOT NULL,
+  guards TEXT REFERENCES resource_obligations(obligation_id),
+  object_id TEXT,
+  ever_held INTEGER NOT NULL CHECK (ever_held IN (0, 1)),
+  state TEXT NOT NULL CHECK (state IN (%s)),
+  barrier_ref TEXT, revision INTEGER NOT NULL, evidence TEXT,
+  opened_at TEXT NOT NULL, updated_at TEXT NOT NULL)""" % (
+        ",".join("'%s'" % k for k in OB_KINDS), ",".join("'%s'" % s for s in OB_STATES)),
+    "CREATE UNIQUE INDEX resource_obligations_runtime_name ON resource_obligations (runtime_id, name) "
+    "WHERE kind <> 'tombstone'",
+    "CREATE UNIQUE INDEX resource_obligations_tombstone_guard ON resource_obligations (guards) "
+    "WHERE kind = 'tombstone'",
+    "CREATE INDEX resource_obligations_by_task ON resource_obligations (task_id, state)",
+    "CREATE INDEX resource_obligations_by_attempt ON resource_obligations (attempt_id, state)",
+    "CREATE INDEX resource_obligations_by_run ON resource_obligations (run_id, state)",
+    """CREATE TABLE attempt_bindings (
+  attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id),
+  node_id TEXT NOT NULL, node_binding_digest TEXT NOT NULL, runtime_id TEXT NOT NULL,
+  profile TEXT NOT NULL, bound_at TEXT NOT NULL)""",
+    """CREATE TABLE attempt_seals (
+  attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id),
+  seal_id TEXT NOT NULL, sealed_at TEXT NOT NULL, sealed_by TEXT NOT NULL, request_id TEXT NOT NULL)""",
+    """CREATE TABLE runtime_retirements (
+  runtime_id TEXT PRIMARY KEY, retirement_id TEXT NOT NULL, evidence_class TEXT NOT NULL,
+  authorized_by TEXT NOT NULL, record TEXT NOT NULL, at TEXT NOT NULL)""",
+    """CREATE TABLE credential_exposures (
+  exposure_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id),
+  worker_obligation_id TEXT, grant_name TEXT NOT NULL, source_kind TEXT NOT NULL,
+  declared_lifetime TEXT NOT NULL CHECK (declared_lifetime IN ('static','expiring')),
+  declared_revocation TEXT NOT NULL, scope_note TEXT NOT NULL CHECK (length(scope_note) <= 256),
+  profile TEXT NOT NULL, recorded_at TEXT NOT NULL)""",
+    "CREATE INDEX credential_exposures_by_attempt ON credential_exposures (attempt_id)",
+    # 7.3 item 1: the obligation graph and its immutables, one trigger per rule
+    _trigger("ob_graph", "UPDATE", "resource_obligations", "NOT (%s)" % _PAIR_OK, _INV),
+    _trigger("ob_revision", "UPDATE", "resource_obligations", "NEW.revision IS NOT OLD.revision + 1", _INV),
+    _trigger("ob_identity", "UPDATE", "resource_obligations",
+             " OR ".join("NEW.%s IS NOT OLD.%s" % (c, c) for c in _IDENTITY), _INV),
+    _trigger("ob_object_id", "UPDATE", "resource_obligations",
+             "NEW.object_id IS NOT OLD.object_id AND NOT (OLD.object_id IS NULL AND NEW.object_id IS NOT NULL "
+             "AND (NEW.state = 'held' OR (NEW.state = 'released' AND NEW.ever_held = 1)))", _INV),
+    _trigger("ob_ever_held", "UPDATE", "resource_obligations",
+             "NEW.ever_held < OLD.ever_held OR (NEW.object_id IS NOT NULL AND NEW.ever_held <> 1)", _INV),
+    _trigger("ob_held_ever_held", "UPDATE", "resource_obligations",
+             "NEW.state = 'held' AND NEW.ever_held <> 1", _INV),
+    _trigger("ob_released_object", "UPDATE", "resource_obligations",
+             "NEW.state = 'released' AND NEW.object_id IS NULL", _INV),
+    _trigger("ob_never_created", "UPDATE", "resource_obligations",
+             "NEW.state = 'never_created' AND NEW.ever_held <> 0", _INV),
+    _trigger("ob_never_created_barrier", "UPDATE", "resource_obligations",
+             "NEW.state = 'never_created' AND NEW.kind = 'volume' AND NEW.barrier_ref IS NULL", _INV),
+    _trigger("ob_quarantined", "UPDATE", "resource_obligations",
+             "NEW.state = 'quarantined' AND (NEW.ever_held <> 0 OR NEW.kind <> 'volume')", _INV),
+    _trigger("ob_retired", "UPDATE", "resource_obligations",
+             "NEW.state = 'retired' AND NOT EXISTS (SELECT 1 FROM runtime_retirements r "
+             "WHERE r.runtime_id = NEW.runtime_id)", _INV),
+    _trigger("ob_tombstone_release", "UPDATE", "resource_obligations",
+             "NEW.kind = 'tombstone' AND NEW.state = 'released' AND NEW.barrier_ref IS NULL", _INV),
+    _trigger("ob_barrier_target", "UPDATE", "resource_obligations",
+             "NEW.barrier_ref IS NOT OLD.barrier_ref AND NEW.state NOT IN ('never_created','released')", _INV),
+    # 7.3 item 2: insert
+    _trigger("ob_insert_initial", "INSERT", "resource_obligations",
+             "NEW.state <> 'open' OR NEW.revision <> 0 OR NEW.object_id IS NOT NULL OR NEW.ever_held <> 0 "
+             "OR NEW.barrier_ref IS NOT NULL", _INV),
+    _trigger("ob_insert_binding", "INSERT", "resource_obligations",
+             "NOT EXISTS (SELECT 1 FROM attempt_bindings b WHERE b.attempt_id = NEW.attempt_id "
+             "AND b.node_id = NEW.node_id AND b.runtime_id = NEW.runtime_id)", _INV),
+    _trigger("ob_insert_live", "INSERT", "resource_obligations",
+             "NEW.kind <> 'tombstone' AND NOT EXISTS (SELECT 1 FROM attempts a JOIN tasks t ON t.task_id = a.task_id "
+             "JOIN runs r ON r.run_id = t.run_id WHERE a.attempt_id = NEW.attempt_id AND a.task_id = NEW.task_id "
+             "AND t.run_id = NEW.run_id AND a.state IN ('claimed','running') AND t.state IN ('claimed','running') "
+             "AND r.state = 'open')", _INV),
+    _trigger("ob_insert_sealed", "INSERT", "resource_obligations",
+             "NEW.kind <> 'tombstone' AND EXISTS (SELECT 1 FROM attempt_seals s WHERE s.attempt_id = NEW.attempt_id)",
+             "attempt_sealed"),
+    _trigger("ob_insert_tombstone", "INSERT", "resource_obligations",
+             "NEW.kind = 'tombstone' AND (NOT EXISTS (SELECT 1 FROM attempt_seals s "
+             "WHERE s.attempt_id = NEW.attempt_id) OR NOT EXISTS (SELECT 1 FROM resource_obligations g "
+             "WHERE g.obligation_id = NEW.guards AND g.attempt_id = NEW.attempt_id))", _INV),
+] + [
+    # 7.3 items 3 and 5: nothing is ever deleted; the audit tables are insert-only
+    _trigger(rule, event, table, "1", _INV)
+    for table, stem, updatable in (("resource_obligations", "ob", True), ("attempt_bindings", "binding", False),
+                                   ("attempt_seals", "seal", False),
+                                   ("runtime_retirements", "retirement", False),
+                                   ("credential_exposures", "exposure", False))
+    for rule, event in ([(stem + "_no_delete", "DELETE")] + ([] if updatable else [(stem + "_no_update", "UPDATE")]))
+] + [
+    _trigger("tasks_no_delete_ob", "DELETE", "tasks", _any_obligation("task_id", "OLD.task_id"), _INV),
+    _trigger("runs_no_delete_ob", "DELETE", "runs", _any_obligation("run_id", "OLD.run_id"), _INV),
+    # G1 claim (a retired obligation also refuses: retirement never authorizes a new attempt)
+    _trigger("g1_claim_attempt", "INSERT", "attempts", _blocking_or_retired("task_id", "NEW.task_id"), _OPEN),
+    _trigger("g1_claim_task", "UPDATE OF state", "tasks",
+             "NEW.state = 'claimed' AND OLD.state IS NOT 'claimed' AND "
+             + _blocking_or_retired("task_id", "NEW.task_id"), _OPEN),
+    # G2 complete: the attempt's end and the task's end (complete and administrative end)
+    _trigger("g2_attempt_end", "UPDATE OF state", "attempts",
+             "NEW.state IN ('succeeded','failed','cancelled') AND OLD.state IS NOT NEW.state AND "
+             + _blocking("attempt_id", "NEW.attempt_id"), _OPEN),
+    _trigger("g2_task_end", "UPDATE OF state", "tasks",
+             "NEW.state IN ('succeeded','failed','cancelled') AND OLD.state IS NOT NEW.state AND "
+             + _blocking("task_id", "NEW.task_id"), _OPEN),
+    # G3 lease release
+    _trigger("g3_lease", "UPDATE OF lease_holder, lease_token", "tasks",
+             "(OLD.lease_holder IS NOT NEW.lease_holder OR OLD.lease_token IS NOT NEW.lease_token) AND "
+             + _blocking("task_id", "NEW.task_id"), _OPEN),
+    # G4 ready (recover and resolve(ready))
+    _trigger("g4_ready", "UPDATE OF state", "tasks",
+             "NEW.state = 'ready' AND OLD.state IS NOT 'ready' AND "
+             + _blocking_or_retired("task_id", "NEW.task_id"), _OPEN),
+    # G5 run close (close_run and resolve(run, closed))
+    _trigger("g5_close", "UPDATE OF state", "runs",
+             "NEW.state = 'closed' AND OLD.state IS NOT 'closed' AND " + _blocking("run_id", "NEW.run_id"), _OPEN),
+]
+
+
+_OBJECT_NAME = re.compile(r"^CREATE (?:UNIQUE )?(TABLE|INDEX|TRIGGER) (\w+)")
+# every table, index and trigger the v2 step creates, by (type, name): the set the contract covers
+V2_OBJECTS = tuple((m.group(1).lower(), m.group(2)) for m in
+                   (_OBJECT_NAME.match(" ".join(step.split())) for step in V2 if isinstance(step, str)) if m)
+
+
+def contract(conn):
+    """The digest of the v2 schema objects (every table, index and trigger the v2 step creates:
+    name, table, SQL; an object that is missing counts as missing), the `meta.schema_contract` the
+    migration records. `doctor` and every write transaction compare it: a trigger dropped or edited
+    in place changes it (store_corrupted). It covers v2's objects only - WF-007's own schema is not
+    its business. Tamper-evidence, not protection: a principal who may alter the schema may alter
+    `meta` as well (plan 7.3, M1)."""
+    have = {(r[0], r[1]): tuple(r) for r in conn.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
+    rows = [have.get(key) or (key[0], key[1], None, None) for key in sorted(V2_OBJECTS)]
+    return hashlib.sha256(repr(rows).encode("utf-8")).hexdigest()
+
+
+def verify_contract(conn):
+    """`store_corrupted` unless the v2 schema objects are exactly what the v2 migration recorded. Run inside a
+    write transaction whenever `PRAGMA schema_version` moved since the last verification, and by
+    `doctor`. Detects a trigger dropped or altered in place, a table replaced, a stray object; it is
+    not protection against a principal who may rewrite `meta` as well (plan 7.3, M1)."""
+    row = conn.execute("SELECT value FROM meta WHERE key = 'schema_contract'").fetchone()
+    now = contract(conn)
+    if row is None or row[0] != now:
+        raise StoreError("store_corrupted",
+                         "the store's v2 schema (tables, indexes, triggers) is not what the v2 migration "
+                         "recorded: a guard may have been dropped or altered",
+                         {"recorded": None if row is None else row[0], "found": now})
+
+
+def _v2_contract(conn, ctx):
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_contract', ?)", (contract(conn),))
+
+
 # (version, [sql statement | callable(conn, ctx)]) — append only, never edit a shipped step.
-MIGRATIONS = [(1, V1 + [_v1_meta])]
-SCHEMA_VERSION = 1
+MIGRATIONS = [(1, V1 + [_v1_meta]), (2, V2 + [_v2_contract])]
+SCHEMA_VERSION = 2
 
 
 def user_version(conn):

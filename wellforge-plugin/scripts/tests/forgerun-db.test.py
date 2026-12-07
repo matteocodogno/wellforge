@@ -264,7 +264,7 @@ repo = T.make_repo(ROOT, "inforepo")
 with Store.open(repo) as s:
     info = s.info()
     C.check("info() keys", sorted(info)[:6], ["common_dir", "created_by", "path", "permissions", "repository_id", "schema_version"])
-    C.check("info() schema version and kind", (info["schema_version"], info["store_kind"]), (1, "git"))
+    C.check("info() schema version and kind", (info["schema_version"], info["store_kind"]), (2, "git"))
     rep = s.doctor()
     C.check("doctor on an open healthy store is ok", rep["ok"], True)
     C.check("doctor names every check", [c["name"] for c in rep["checks"]],

@@ -165,6 +165,9 @@ def _id_part(name, value):
     return part
 
 
+_TRIGGER_REFUSAL = re.compile(r"(invalid_transition|resource_obligation_open|attempt_sealed)/([a-z0-9_]+)")
+
+
 def _map_sql(exc):
     """sqlite3 error -> StoreError. The database's own refusals (triggers, constraints) are
     the backstop behind the application checks and carry the same codes."""
@@ -173,6 +176,16 @@ def _map_sql(exc):
         return StoreError("historical_readonly", "a historical run is a record, not state")
     if "terminal_immutable" in low:
         return StoreError("invalid_transition", "a finished attempt cannot be changed or removed")
+    # schema v2 triggers raise "<code>/<rule>" (migrations._trigger): the rule names who refused
+    m = _TRIGGER_REFUSAL.search(str(exc))
+    if m:
+        detail = {"rule": m.group(2)}
+        if m.group(1) == "resource_obligation_open":
+            return StoreError("resource_obligation_open", "the task or run holds a resource obligation "
+                              "that is not released (%s)" % m.group(2), detail)
+        if m.group(1) == "attempt_sealed":
+            return StoreError("attempt_sealed", "the attempt is sealed: no obligation is opened on it", detail)
+        return StoreError("invalid_transition", "refused by the schema (%s)" % m.group(2), detail)
     if isinstance(exc, sqlite3.IntegrityError) and ("unique constraint" in low or "primary key" in low):
         return StoreError("conflict", "already exists: %s" % exc)
     return db.map_error(exc)
@@ -219,6 +232,34 @@ def _unresolved_of_task(conn, task_id):
     return _bounded(conn, "e.effect_id, e.attempt_id, e.kind, e.state",
                     "effects e JOIN attempts a ON a.attempt_id = e.attempt_id WHERE a.task_id = ? "
                     "AND e.state IN ('intended','unknown')", (task_id,), "e.intended_at, e.rowid")
+
+
+_OB_BLOCKING = "o.state IN ('open','held','unknown') AND o.kind <> 'tombstone'"
+
+
+def _obligations_of(conn, *, task_id=None, run_id=None, retired=False):
+    """Blocking resource obligations (the resource may still exist, nobody verified it gone) of a
+    task or a run - and, with `retired=True`, retired ones too - as `(rows, total, truncated)`
+    (schema v2, plan 7.3). A decision is made on `total`, never on `rows`."""
+    col, arg = ("task_id", task_id) if task_id is not None else ("run_id", run_id)
+    cond = _OB_BLOCKING if not retired else "((%s) OR o.state = 'retired')" % _OB_BLOCKING
+    return _bounded(conn, "o.obligation_id, o.attempt_id, o.kind, o.role, o.name, o.state",
+                    "resource_obligations o WHERE o.%s = ? AND %s" % (col, cond), (arg,),
+                    "o.opened_at, o.rowid")
+
+
+def _obligation_gate(conn, operation, *, task_id=None, run_id=None, retired=False):
+    """G1-G5 in the API (the same rule the schema's triggers enforce for every other writer): the
+    refusal names the obligations, bounded, with the exact total."""
+    rows, total, truncated = _obligations_of(conn, task_id=task_id, run_id=run_id, retired=retired)
+    if total:
+        scope = "task %r" % task_id if task_id is not None else "run %r" % run_id
+        raise StoreError("resource_obligation_open",
+                         "%s refused: %s holds %d resource obligation(s) that are not released (%s); only a "
+                         "verified release (or the runtime's retirement, for an end or a close) discharges them"
+                         % (operation, scope, total, _more([r["obligation_id"] for r in rows], total)),
+                         {"operation": operation, "task_id": task_id, "run_id": run_id,
+                          "obligations": rows, "total": total, "truncated": truncated})
 
 
 def _unreconciled(conn, *, run_id=None, task_id=None):
@@ -348,6 +389,7 @@ class Store:
         self.permissions = permissions
         self.migrated = False
         self._meta = _meta(conn)
+        self._verified_cookie = None  # PRAGMA schema_version at the last contract verification
 
     # ── lifecycle ───────────────────────────────────────────────────────────────────
     @classmethod
@@ -393,6 +435,7 @@ class Store:
         later = None
         try:
             with db.write(self._conn) as conn:
+                self._revalidate(conn)
                 try:
                     yield conn
                 except _CommitThenRaise as stop:  # commit what was recorded, then refuse
@@ -401,6 +444,23 @@ class Store:
             raise _map_sql(exc)
         if later is not None:
             raise later
+
+    def _revalidate(self, conn):
+        """First thing in every write transaction (plan 7.3, M1): the store must still be the schema
+        this client speaks. `user_version` other than ours (a newer client migrated it, or someone
+        changed it) -> `schema_unsupported`, nothing written; and when `PRAGMA schema_version` moved
+        since the last check (any DDL, by anyone), the recorded contract is verified again here, in
+        the transaction that is about to write (`store_corrupted` on a missing or altered guard)."""
+        have = migrations.user_version(conn)
+        if have != migrations.SCHEMA_VERSION:
+            raise StoreError("schema_unsupported",
+                             "the store is at schema version %d; this client writes %d only"
+                             % (have, migrations.SCHEMA_VERSION),
+                             {"store_version": have, "client_version": migrations.SCHEMA_VERSION})
+        cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+        if cookie != self._verified_cookie:
+            migrations.verify_contract(conn)
+            self._verified_cookie = cookie
 
     @contextlib.contextmanager
     def _read(self):
@@ -622,6 +682,7 @@ class Store:
                                  % (run_id, run["state"]),
                                  {"entity": "run", "id": run_id, "from": run["state"], "to": "closed"})
             lifecycle.check("run", "open", "closed", ref=run_id)
+            _obligation_gate(c, "close_run", run_id=run_id)  # G5
             terminal = sorted(lifecycle.TERMINAL["task"])
             outstanding, total, truncated = _bounded(
                 c, "task_id, ref, state",
@@ -761,6 +822,7 @@ class Store:
                     {"entity": "task", "id": task_id, "from": task["state"], "to": "claimed",
                      "lease_expired": expired})
             lifecycle.check("task", task["state"], "claimed", ref=task_id)
+            _obligation_gate(c, "claim", task_id=task_id, retired=True)  # G1: retirement authorizes no new attempt
             # the final dispatch boundary (AC-6.4): whatever made the task eligible, it is not
             # handed out again while an effect of ANY earlier attempt of it is unresolved. A
             # database query over the whole task in this transaction, never a list a caller built.
@@ -915,6 +977,7 @@ class Store:
             attempt = _one(c, "SELECT attempt_id, state FROM attempts WHERE task_id = ? "
                               "AND fence_token = ?", (task_id, token))
             lifecycle.check("attempt", attempt["state"], outcome, ref=attempt["attempt_id"])
+            _obligation_gate(c, "complete", task_id=task_id)  # G2
             unresolved, total, truncated = _bounded(
                 c, "effect_id, kind, state",
                 "effects WHERE attempt_id = ? AND state IN ('intended', 'unknown')",
@@ -1121,15 +1184,19 @@ class Store:
 
     # ── recovery (AC-6.x) ───────────────────────────────────────────────────────────
     def recover(self, *, request_id, session_probe=None, verifier=None, apply=True,
-                probe_timeout_s=None, timer=None, requested_plans=None):
+                probe_timeout_s=None, timer=None, requested_plans=None, reconcile_resources=False,
+                authorized_by=None):
         """One reconciliation pass over what a crash or an expired lease left in flight (scan,
         ask outside any transaction, record one task per transaction). It classifies and records;
         it never claims, resumes, cancels, dispatches or creates an attempt. `apply=False` is a
-        dry run. See `recovery.py` for the probe, verifier and timer protocols."""
+        dry run. See `recovery.py` for the probe, verifier and timer protocols. Before its task phases
+        it scans the managed-resource obligations of every native run (schema v2); it settles them
+        only with `reconcile_resources=True, authorized_by=...` (plan 7.5)."""
         from . import recovery
         return recovery.reconcile(self, request_id=request_id, session_probe=session_probe,
                                   verifier=verifier, apply=apply, probe_timeout_s=probe_timeout_s,
-                                  timer=timer, requested_plans=requested_plans)
+                                  timer=timer, requested_plans=requested_plans,
+                                  reconcile_resources=reconcile_resources, authorized_by=authorized_by)
 
     def resolve(self, *, request_id, resolved_by, decision, note=None, task_id=None, run_id=None,
                 effects=None, result=None, attempt=None):
@@ -1306,8 +1373,14 @@ def _doctor_open(store):
     except StoreError as e:
         checks.append(_check("integrity", False, e.message, e.code))
     checks.append(_permissions_check(location.permissions_report(store.location)))
-    checks.append(_check("schema", migrations.user_version(conn) == migrations.SCHEMA_VERSION,
-                         "version %d" % migrations.user_version(conn)))
+    ok_version = migrations.user_version(conn) == migrations.SCHEMA_VERSION
+    schema = _check("schema", ok_version, "version %d" % migrations.user_version(conn))
+    if ok_version:
+        try:
+            migrations.verify_contract(conn)
+        except StoreError as e:
+            schema = _check("schema", False, e.message, e.code)
+    checks.append(schema)
     moved = store._meta.get("store_kind") == "git" and \
         os.path.realpath(store._meta.get("common_dir", "")) != store.location.root
     checks.append(_check("location", not moved,
@@ -1372,9 +1445,14 @@ def doctor(start_dir=None, *, busy_timeout_ms=db.DEFAULT_BUSY_MS):
                 e = _foreign(conn, have)
                 checks.append(_check("schema", False, e.message, e.code))
             else:
-                checks.append(_check("schema", have == migrations.SCHEMA_VERSION,
-                                     "version %d" % have,
-                                     None if have == migrations.SCHEMA_VERSION else "migration_pending"))
+                check = _check("schema", have == migrations.SCHEMA_VERSION, "version %d" % have,
+                               None if have == migrations.SCHEMA_VERSION else "migration_pending")
+                if have == migrations.SCHEMA_VERSION:
+                    try:
+                        migrations.verify_contract(conn)
+                    except StoreError as e:
+                        check = _check("schema", False, e.message, e.code)
+                checks.append(check)
         except StoreError as e:
             checks.append(_check("integrity", False, e.message, e.code))
     finally:
