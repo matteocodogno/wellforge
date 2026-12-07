@@ -287,3 +287,190 @@ Keychain: I deliberately did **not** run the requested "temporary keychain, lock
 
 ## Clean-up record
 All containers carried label `wf008-feas=1` and were removed with `-v`; networks `wf008-feas-r1`/`-r2` removed; the host python listener (port 18082) and the `nc` listener were killed. Checked before cleanup of the temp dir: 0 containers and 0 networks with the label, volume count unchanged at 21 (same as before the run). `/tmp/wf008-feas/` and the images pulled for this run (`alpine/git`, `alpine:3.20`, and `python:3.13-slim` if it was not present before) were removed at the end.
+
+---
+
+## E9 Linux dockerd parity (docker:dind, overlay2)
+
+Goal: re-run the security-relevant checks (E4, E5, E6, digest verification, anonymous volumes, bind-mount ownership)
+against a classic Linux dockerd, as on a GitHub Actions ubuntu runner, with no external side effect. Synthetic data
+only; no credentials, no registry login, no push. Anonymous image pulls (`docker:dind`, `docker:cli`, `alpine:3.20`)
+were the only external traffic.
+
+### Provenance
+
+| Item | Value |
+|---|---|
+| Daemon image | `docker:dind` pinned `docker@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679` (pulled, then referenced by digest) |
+| CLI image | `docker:cli` `docker@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25` |
+| dockerd | 29.10.1 (`commit=54cd494`), runc 1.5.3, `containerd-snapshotter=false` |
+| Storage driver | `overlay2` (backing extfs, d_type true, native overlay diff); classic image store |
+| Cgroup | v2, driver `cgroupfs` |
+| Kernel | 6.10.14-linuxkit aarch64 (the Docker Desktop VM kernel: dind shares it; see caveat) |
+| Guest image | `alpine:3.20` `alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc`, image Id `sha256:ab3fe4de...b35c4` (classic store) |
+
+Caveat on representativeness: this proves the **daemon and storage-driver behaviour** (overlay2, classic store, its
+own bridge/iptables, `/var/lib/docker` on a native extfs volume, ownership without virtiofs `fakeowner`). The kernel is
+still LinuxKit, not an Ubuntu runner kernel, and the dind daemon is itself nested in a container. Kernel-specific
+behaviour (AppArmor, which is absent here; cgroup `cgroup.kill`) remains for the CI job.
+
+Setup (throwaway; `--privileged` is acceptable only because the dind container is the experiment's sandbox):
+```
+docker network create --label wf008-feas=1 wf008-feas-ctl
+docker run -d --name wf008-feas-dind --label wf008-feas=1 --privileged --network wf008-feas-ctl --network-alias dind \
+  -e DOCKER_TLS_CERTDIR= -v wf008-feas-dind-data:/var/lib/docker docker@sha256:788c...a1679 --storage-driver=overlay2
+# every probe: docker run --rm --network wf008-feas-ctl -e DOCKER_HOST=tcp://dind:2375 docker@sha256:4e60...1a25 <args>
+docker info --format 'ver={{.ServerVersion}} driver={{.Driver}} cgroup={{.CgroupVersion}} kernel={{.KernelVersion}}'
+  -> 29.10.1 / overlay2 / 2 / 6.10.14-linuxkit      (docker info: no "driver-type: io.containerd.snapshotter.v1")
+```
+**This is exactly the kind of remote daemon the real runner must refuse**: an unauthenticated `tcp://...:2375` endpoint
+selected by `DOCKER_HOST` is root on the daemon host. The E5 daemon-trust rule (refuse `DOCKER_HOST`, non-unix endpoints,
+non-allowlisted sockets) must reject this setup, and the dind daemon logged the same deprecation warning. It is used
+here only because a nested daemon is the only way to get overlay2 on this Mac.
+
+### E9-4 Network (re-run of E4) - FEASIBLE, NEW CAVEAT (host-gateway reachability)
+
+Services: two `nc`-loop services aliased `svc` on `--internal` networks `wf008-feas-r1` (172.18.0.0/16) and `-r2`
+(172.19.0.0/16), plus one on the default bridge (172.17.0.2). Probe = `nc -w3` under `timeout 4`, `--cap-drop ALL`.
+(Alpine 3.20 has no `httpd` applet; `nc -l` loops were used.)
+
+```
+--network none:   1.1.1.1:443 FAIL(rc1)  example.com:443 FAIL(DNS hang, killed by timeout)  172.17.0.2:8000 FAIL
+                  172.17.0.1:2375 FAIL   host.docker.internal FAIL   dind:2375 FAIL        interfaces: lo only
+--internal r1:    svc:8000 -> "r1" (own run's service)   172.18.0.2:8000 -> "r1"
+                  wf008-feas-svc2 (r2 service by name) FAIL(bad address)   172.19.0.2:8000 (r2 IP) FAIL
+                  172.17.0.2:8000 (default-bridge svc) FAIL   1.1.1.1:443 FAIL   example.com:443 FAIL(DNS hang)
+                  host.docker.internal FAIL   dind (control-network name) FAIL(bad address)
+                  172.18.0.1:2375 (the network's own bridge gateway IP)  ->  CONNECTED   <== NEW
+default bridge:   172.17.0.2:8000 "def" OK, 172.18.0.2:8000 FAIL, 1.1.1.1:443 OK, example.com:443 OK, 172.17.0.1:2375 OK
+```
+Published ports: `docker run -d --network wf008-feas-r1 -p 18090:8000 ...` started; `docker port` printed nothing,
+`.NetworkSettings.Ports={"8000/tcp":null}`, and `127.0.0.1:18090` on the daemon host was refused. Same as Desktop:
+the publish request is silently ineffective, so the backend must assert `HostConfig.PortBindings` is empty rather than
+rely on it.
+
+**New finding vs Docker Desktop.** A worker on an `--internal` network can reach services listening on the daemon
+host at the network's **gateway IP** (172.18.0.1), not only its peers:
+```
+daemon host listeners: nc on 0.0.0.0:18095 and nc on 127.0.0.1:18096
+worker on r1:  172.18.0.1:18095 -> "ALL" (reached)     172.18.0.1:18096 -> (empty; loopback-only is not reachable)
+worker on r1:  GET http://172.18.0.1:2375/version -> {"Platform":...,"Version":"29.10.1",...}   (the dind API itself)
+worker on --network none: the same gateway -> "Network unreachable"
+```
+`iptables -S DOCKER-USER` was empty and `-P FORWARD ACCEPT`: nothing stops `INPUT` to the bridge address. On a real
+runner dockerd listens on a unix socket, so the daemon API is not exposed this way, but **any host service bound to
+0.0.0.0 (or to the bridge address) is reachable from an `--internal` worker**; Docker Desktop hid this because the
+host is behind the VM boundary. Consequences: (a) `--internal` alone does NOT satisfy "no host reachability"; (b) `none`
+does; (c) the backend must either use `none` unless services are needed, or add a host firewall rule on the bridge
+(`iptables -I INPUT -i br-<id> -j DROP` in a root helper) and the Linux CI job must assert it with a listener probe like
+the above. Verdict: `none` FEASIBLE; `run-local` FEASIBLE WITH CAVEATS, with this caveat now a requirement.
+
+### E9-5 Minimum security profile (re-run of E5) - FEASIBLE (identical to Desktop)
+
+Run: `--user 501:20 --cap-drop ALL --security-opt no-new-privileges --pids-limit 64 --memory 256m --memory-swap 256m
+--cpus 1 --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --tmpfs /home/w:rw,uid=501,gid=20,mode=0700,size=16m
+-e HOME=/home/w --network none -v /ws/a:/workspace:rw` (argv as a zsh array; unquoted strings are not word-split).
+```
+uid=501 gid=20     CapInh/Prm/Eff/Bnd/Amb = 0000000000000000   NoNewPrivs: 1   Seccomp: 2 (1 filter)
+write /etc /usr /opt /var/tmp /proc/sys/kernel/hostname -> Read-only file system; /root -> Permission denied
+WRITABLE: /workspace /tmp /home/w only          docker.sock: absent; 0 sock mounts; 0 DOCKER_* env
+su -c id root -> "must be suid to work properly"; mount -t tmpfs -> "permission denied"
+cgroup: pids.max=64  memory.max=268435456  memory.swap.max=0  cpu.max="100000 100000"
+fork loop of 200 background sleeps -> "can't fork: Resource temporarily unavailable"
+memory hog:  exit=137 OOMKilled=true
+cpu, 2 busy loops, 3 s window: usage delta 3.02 s (one CPU), nr_throttled=40
+/tmp: copy of busybox then exec -> Permission denied (noexec enforced); dd 100 MB into /tmp capped at 64 MB
+docker inspect: User=501:20 Privileged=false CapDrop=[ALL] SecOpt=[no-new-privileges] Pids=64 Mem=Swap=268435456
+                Nano=1000000000 RO=true Net=none Binds=<none, none given> Mounts=0
+```
+Note `memory.swap.max=0` for `--memory-swap == --memory`: the intended "no swap" is real on cgroup v2.
+
+### E9-6 Cancellation (re-run of E6) - FEASIBLE
+
+PID 1 shell spawning a child and `setsid` double-forked descendants; `docker top` showed 3 sleepers, dind-level `ps` 4:
+```
+docker kill <id>  -> 0.295 s ; State: exited, ExitCode=137, OOMKilled=false
+processes left in the daemon's PID namespace after kill: 0       docker top <id> -> "is not running"
+docker rm -v <id> -> container list empty
+```
+The PID namespace is destroyed with the container, so setsid escapes do not survive a container kill (unlike the host
+backend, E6). Kill-by-id verified.
+
+### E9-D Digest verification - classic store vs containerd store
+
+On overlay2 (classic store) for `alpine:3.20`:
+```
+Id          = sha256:ab3fe4de...b35c4    (the image CONFIG digest)
+RepoDigests = [alpine@sha256:d9e853e8...b6bc]   (the INDEX/manifest digest from the registry)
+Id != RepoDigests digest.   docker run alpine@sha256:d9e8...   -> container .Image = sha256:ab3fe4de... , Config.Image = alpine@sha256:d9e8...
+docker run alpine@sha256:ab3fe4de... (Id used as a digest ref) -> "manifest schema unsupported" (not a manifest)
+docker commit / local build -> RepoDigests=[]  (never carries a registry digest)
+docker tag alpine:3.20 other:1 -> same Id, same RepoDigests (a tag alias; identical content)
+```
+On Docker Desktop (containerd image store), `docker:dind` showed `Id == RepoDigests digest` (the index digest), which is
+what E5 observed; the two stores differ. **Correct check for both**: (1) require the pinned `repo@sha256:<digest>`
+to appear in `RepoDigests` of `docker image inspect <ref>` (per platform for index digests: pin the index digest, then
+treat a match as proof of the registry content); (2) record the image `Id` that the digest resolves to; (3) after
+create, require `docker inspect -f '{{.Image}}'` of the container to equal that recorded Id. Never compare `Id` to the
+pinned digest (classic store) and never accept an image whose `RepoDigests` is empty (locally committed/loaded).
+
+### E9-V Anonymous volumes and `rm -v` - FEASIBLE WITH CAVEAT (same on both stores/daemons)
+
+`-v /anon` ×3 containers + one named volume `wf008-feas-named` (labelled):
+```
+docker rm (after kill)  WITHOUT -v   -> anonymous volume LEAKED (vols 4 -> 4)
+docker rm -v                          -> anonymous volume removed (4 -> 3)
+docker rm -fv (named + anonymous)     -> anonymous removed, NAMED volume survives (3 -> 2)
+docker run --rm -v /anon              -> anonymous removed implicitly
+anonymous volumes carry NO container label: `docker volume ls --filter label=wf008-feas=1` lists only the named one
+```
+So cleanup must always be `docker rm -fv <id>`, must remove named volumes explicitly by recorded name, and must never
+look for orphans by label (anonymous volumes are unlabelled): record the volume names from `.Mounts` before removal.
+The hardened profile has no `-v` volumes at all (only bind and tmpfs), so this applies to images that declare `VOLUME`
+(e.g. databases) used as services.
+
+### E9-B Bind-mount ownership semantics on a Linux daemon
+
+Directories created in the daemon host (the dind container) `/ws/{a: 501:20, b: 0:0, c: 1000:1000}` mode 755, mounted
+`:rw` into the 501:20 worker:
+```
+/ws/a (owner 501:20): shows 501 20, touch OK      file on host side: 501:20 mode 644
+/ws/b (owner root)  : shows 0 0,     touch -> Permission denied
+/ws/c (owner 1000)  : shows 1000 1000, touch -> Permission denied
+```
+Ownership is **numeric and verbatim** (no userns remap, no `fakeowner`): the worker uid/gid must equal the owner of the
+workspace directory (or the directory must be group/world-writable, which would also expose it to other local users),
+so the backend must create the workspace dir and `--user` from the same uid/gid (e.g. the invoking runner uid), and
+files written by the worker are owned by that uid on the host (good: no root-owned files to clean up). Further:
+`-v /nonexistent:/w` silently creates the source as **root:root** (observed `0 0`), whereas `--mount type=bind,...`
+fails with `bind source path does not exist`: the backend must use `--mount` (or pre-create) and never `-v` for the
+workspace. `:ro` is enforced even for root (`Read-only file system`), and a root worker with `--cap-drop ALL`
+cannot read a 0700 directory owned by another uid (`Permission denied`; no `CAP_DAC_OVERRIDE`).
+Docker Desktop difference: virtiofs `fakeowner` presents files as the caller's uid, which masked all three cases.
+
+### E9 Verdicts and differences from Docker Desktop
+
+| Check | Linux dockerd (overlay2) | Difference |
+|---|---|---|
+| E4 `none` | FEASIBLE; no route, no DNS, lo only | none |
+| E4 `--internal` | FEASIBLE WITH CAVEATS; per-run isolation and no internet confirmed | **host/bridge-gateway services reachable** (not seen on Desktop); needs a firewall rule or `none`; names/DNS scoped per network as before |
+| E4 publish | silently ineffective; assert `PortBindings` empty | same |
+| E5 profile | FEASIBLE; caps/NNP/seccomp/ro/noexec/limits all enforced | none (cgroup v2 on both) |
+| E6 kill | FEASIBLE; 0.3 s, descendants die | none |
+| Digest | `Id` (config) != `RepoDigests` (manifest); check = RepoDigests + container `.Image` == recorded Id | **differs from containerd store**, where `Id == RepoDigest` |
+| Anonymous volumes | leak without `-v`; unlabelled | none |
+| Bind mounts | numeric ownership; `-v` creates root-owned source | **differs** (virtiofs masked ownership) |
+
+Plan consequences: add the gateway-reachability assertion (and a firewall rule if `run-local` is kept) to the Linux CI
+job; make the digest check store-agnostic as above; create workspace directories with the worker's uid/gid and mount via
+`--mount`; always `rm -fv` and record volume names; the daemon-trust check must reject exactly the setup used here.
+
+### E9 Clean-up record
+
+Recorded ids: dind container `6c6f0eb66916`, control network `wf008-feas-ctl`, dind data volume `wf008-feas-dind-data`,
+inside-daemon networks `wf008-feas-r1`/`-r2`, anonymous volume `fd6bb190...3655` and named `wf008-feas-named`, pulled
+images `docker:dind`, `docker:cli` (neither existed before). Inside the daemon all containers (`rm -fv`), both networks,
+volumes and `alpine:3.20` were removed; then on the host the dind container (`rm -fv`), `wf008-feas-dind-data`,
+`wf008-feas-ctl` and both `docker:*` images. Verified after: 0 containers and 0 networks with label `wf008-feas`,
+0 volumes named `wf008*`, volume count unchanged at 21, no `docker` images; the temp scripts in `/tmp` were deleted.
+Other users' containers and networks on the shared Docker Desktop were not touched.
