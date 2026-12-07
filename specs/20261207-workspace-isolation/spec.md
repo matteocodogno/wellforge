@@ -8,7 +8,7 @@ rigor: production
 created: 2026-12-07
 ---
 
-# Workspace and credential isolation for unattended workers (WF-008)
+# Workspace and worker isolation (WF-008)
 
 ## Problem
 
@@ -456,6 +456,97 @@ does not depend on a TTY, a GUI session or interactive authentication.
 - AC-12.6: Recorded for WF-009 (not built here): service-based execution and recovery after a
   host restart; human approval gates that do not require physical presence at the execution
   host.
+
+## Decomposition and amendments after the second review (maintainer, 2026-12-07, D1–D9)
+
+**Deliverables.** This spec now governs **WF-008 — Workspace and Worker Isolation**. Two
+provisional follow-on features carry the rest of the approved requirements; none is discarded:
+- **WF-008B (provisional) — Autonomous Deployment:** protected installation, dedicated service
+  identity, macOS and Linux service provisioning, headless container-runtime startup,
+  non-interactive machine credentials, runtime restart and boot recovery, real unattended harness
+  compatibility.
+- **WF-008C (provisional) — Controlled Egress:** an enforced outbound boundary with approved LLM
+  provider and dependency access, preventing unauthorized host, daemon, metadata, private-network
+  and cross-run access over IPv4/IPv6 and DNS, verified not bypassable.
+- **WF-009** keeps the scheduler, the operator→service request channel (authentication, caller
+  authorization, transport), automatic orchestration and recovery integration; **WF-010** keeps
+  advanced policy and approval enforcement; **WF-016** cross-node migration and fleet coordination.
+- **Release gate:** no autonomous cloud-connected untrusted execution profile may be declared
+  production-ready before its deployment (WF-008B), authorization (WF-009/WF-010), isolation
+  (WF-008) and controlled-egress (WF-008C) prerequisites have passed verification. The mapping of
+  every acceptance criterion to a deliverable is in plan.md ("AC → deliverable").
+
+**D1 Docker access.** The trusted execution path uses a narrowly scoped Docker Engine API client
+(standard library where it can be implemented and verified reliably; not a general SDK) over an
+explicit validated Unix socket, with supported API versions, bounded responses, timeouts and
+strict errors; no contexts, environment configuration or CLI plugins. Before transmitting any
+potentially mutating request, the control plane durably records that the operation may execute.
+A successful socket write is not proof of daemon execution; a failed or missing response is not
+proof that no effect occurred. No atomicity between SQLite and Docker and no exactly-once external
+execution is claimed.
+
+**D2 Protected installation** (verification in WF-008 `doctor`; provisioning in WF-008B). The
+trusted execution chain — resolved executable targets, symlinks, parent directories, Python
+interpreters and imported modules, git exec paths, Lima binaries and support files, service
+definitions and configuration — must not be modifiable by untrusted principals; root-owned or
+protected service-owned installations are both acceptable; no package manager or root-owned
+Homebrew is imposed. Provisioning is separate from routine execution, which never needs sudo,
+Keychain unlock, passwords or GUI authorization.
+
+**D3 Operator identity.** Trusted personal and interactive execution on macOS and Linux is
+preserved. In the autonomous isolated profile, untrusted host workloads never run under an
+administrator identity or the control-plane identity; the operator may remain an administrator
+for administration, but untrusted execution never inherits those privileges; a non-admin operator
+identity is preferred for dedicated autonomous machines; the operator needs no direct access to
+the privileged Docker socket; a dedicated VM is an accepted equivalent separation. Mac Studio and
+Mac mini remain first-class autonomous targets.
+
+**D4 Trusted invocation boundary.** WF-008 defines and enforces its trusted invocation boundary,
+grant semantics and execution capabilities: the trusted caller is a process running as the
+control-plane identity; a caller-supplied authorization flag is not proof of trust; unrestricted
+networking and credential grants must originate from a trusted authorized caller; no
+unauthenticated privileged execution interface is exposed. Remote request authentication,
+caller authorization and transport are WF-009; policy and governance WF-010. The autonomous
+production profile stays unavailable until that boundary is implemented and verified.
+
+**D5 WF-007 contract extension (approved, versioned).** A narrowly scoped distinction between
+ordinary external effects and **managed-resource lifecycle obligations**: human decisions may
+authorize reconciliation, termination or cleanup but cannot fabricate evidence of removal or
+termination; only trusted verification of actual resource state satisfies a release
+obligation; dispatch, attempt reassignment and lease release are prevented while relevant
+resources are live, unresolved or possibly affected by pending stale-controller operations;
+`needs_human` tasks with outstanding obligations remain eligible for reconciliation;
+administrative task end and run closure are refused when obligations would be orphaned; legacy
+and already-closed runs with outstanding obligations are identifiable and reconcilable;
+`reconcile_attempt` is an explicit authorized, mutating operation, distinct from read-only
+observation and diagnostics, invocable by WF-009 without human presence; ordinary effect semantics
+and historical records stay compatible; a versioned amendment, migration, lifecycle tables and
+focused tests are delivered; unrelated WF-007 decisions are not reopened.
+
+**D6 External-operation fencing.** Covers every relevant mutating operation (create, start, stop,
+remove, volume and network operations, helpers, credential delivery); the mutation lock is never
+held for the worker's lifetime; bounded credential bootstrap and mutation authorization are
+separated from long-lived output streaming; stale controllers cannot send credentials or mutating
+requests after losing authorization; lock-file identity and its parent directory are protected,
+active lock files are never replaced or unlinked; verifier timeouts and lock acquisition are
+aligned; a timed-out Docker operation may still execute — reassignment is never concluded safe
+from a disconnect or from current invisibility alone; reconciliation is conservative when
+completion cannot be proven; restart policies are disabled and a container is never started
+after a daemon or VM restart without a fresh valid execution authorization.
+
+**D7 Multiple hosts.** Multiple independent nodes (e.g. two Macs) are supported; WF-008 is not a
+distributed coordinator. Runs, attempts, resource ownership and reconciliation are bound to a
+durable node identity and the validated daemon identity; the single-owner-host assumption is
+enforced; recovery from a different host is refused; no shared or synchronized SQLite files;
+legitimate daemon restart is distinguished from daemon replacement and from loss of continuity
+evidence.
+
+**D9 Verification.** Deterministic adversarial regression tests for stale-controller races,
+delayed Docker operations, credential-bootstrap races, daemon replacement, lock-file replacement
+and attempted human bypass of resource verification; no resource is released or reassigned while
+an earlier controller or worker may still act; a third independent review reports, for every high
+finding, the original counterexample, the preventive mechanism, remaining assumptions and the
+planned negative test — a documented mitigation alone does not resolve a finding.
 
 ## Acceptance-criteria amendments (maintainer, 2026-12-07, after the design review)
 
