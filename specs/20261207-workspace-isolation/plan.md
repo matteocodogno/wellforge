@@ -592,11 +592,16 @@ verified released before the attempt's task can be reassigned or its run closed"
   updated_at)` + journal events `obligation.opened|held|released|never_created|unknown`; replay
   handlers; append-only journal unchanged. No existing row is rewritten; v1 stores gain an empty
   table. Older clients refuse a v2 store (`schema_unsupported`) — existing WF-007 rule.
-- **Lifecycle:** `open` (recorded before any mutating request) → `held` (object id observed) →
-  `released` (verified removed) | `never_created` (verified absent on the recorded daemon and no
-  `may_execute` without conclusive outcome remains) ; any → `unknown` (verification
-  inconclusive); `unknown` → `held|released|never_created` only by a later verification.
-  `released` and `never_created` are terminal.
+- **Lifecycle** (complete transition table; anything else is `invalid_transition`; only the
+  trusted verification API performs any of them):
+
+  | from \ to | held | released | never_created | unknown |
+  |---|---|---|---|---|
+  | `open` (recorded before any mutating request) | create response observed with an object id, or inspection finds the nonce object | — (must be observed first) | verified absent on the recorded daemon with continuity intact and no `may_execute` lacking a conclusive outcome | inspection inconclusive (daemon unavailable, continuity lost, `may_execute` unresolved) |
+  | `held` | — | removal verified on the recorded daemon with continuity intact | — | inspection inconclusive |
+  | `unknown` | inspection finds the object | removal verified (object previously held or found) | verified absent, continuity intact, no unresolved `may_execute` | (re-verification inconclusive: stays, journal records the attempt) |
+  | `released`, `never_created` | terminal | terminal | terminal | terminal |
+
 - **Who may change state:** only the trusted verification API (`forgerun.obligations.verify(...)`
   called by the WF-008 library with a verification record: daemon id, endpoint, node id,
   inspection result, journal position). Human `resolve` **cannot** set any obligation state; a
@@ -742,3 +747,24 @@ Dependencies: WF-008B and WF-008C depend on WF-008's library; WF-009 depends on 
 - wrong node: operations and recovery with another node id → refused.
 - no release or reassignment while an earlier controller or worker may still act — asserted
   across all of the above with the injected fake daemon and real Docker (Linux CI, macOS Lima).
+
+### Revision 3 — closures of points raised while updating the ADRs
+
+- **Q1 endpoints:** add `networks/create`, `networks/{id}` (inspect), `networks/{id}` DELETE for
+  the run-owned bridge used only by `unrestricted`; nothing else.
+- **Dangling `may_execute`:** a `may_execute` without conclusive outcome is resolved only after
+  (a) the issuing controller is verified gone (recorded pid + start time on this node) or the
+  lock is held by the verifier and (b) a settle window `T_settle` (default 2 × T_op) has elapsed
+  since the entry — the daemon may still process a request whose connection was cut; then the
+  object is inspected on the recorded daemon with continuity intact: create → found ⇒ `held`,
+  absent ⇒ `never_created`; start/kill/remove → the observed state decides. `T_settle` is a
+  stated assumption (an unbounded daemon backlog would violate it), documented in the fencing ADR.
+- **Faithful data-root clone** (same daemon ID, same sentinel nonce) is not detectable by the
+  continuity evidence; it requires an actor in the trusted computing base (host administrator /
+  provisioning) — stated as a limitation, not claimed.
+- **`unrestricted` preflight** probe list adds Lima's host address (192.168.5.2) and documents
+  that it maps to the Mac's loopback services; probes stay a refusal-only diagnostic.
+- **Durability:** journal lines and the seal use `fsync` and, on macOS, `F_FULLFSYNC`.
+- **Default timeouts (configurable, validated ordering at start-up):** T_op = 30 s, T_boot = 30 s,
+  T_v = 90 s, WF-008 verifier `probe_timeout_s` = 300 s, T_settle = 60 s; the WF-008 verifier is
+  registered with WF-007 recovery using that probe timeout.
