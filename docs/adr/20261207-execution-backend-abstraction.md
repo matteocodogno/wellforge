@@ -3,28 +3,29 @@
 **Date:** 2026-12-07  
 **Status:** Proposed — requires explicit maintainer approval (touches the WF-005 boundary)  
 **Deciders:** WellForge maintainers (WF-008 owner; WF-005 owner must concur, because the change sits beside the runtime interface)  
-**Project:** wellforge (`wellforge-plugin/scripts/forgeworker/backends/`, beside `adapters/runtime/wellforge_harness/`; the WF-005 contract files are not changed)
+**Project:** wellforge (`wellforge-plugin/scripts/forgeworker/backends/`, beside `adapters/runtime/wellforge_harness/`; the WF-005 contract files are not changed). Citations below without a path refer to `specs/20261207-workspace-isolation/`.
 
 ---
 
 ## Context
 
-Today a runtime adapter's `start()` is the only launch path: the adapter itself decides argv, environment, working directory and, implicitly, network. `StartRequest` carries `prompt`, `cwd`, `agent`/`command`, `permissions`, `isolation`, `timeout_s` and an opaque `metadata` bag, and has no field for an environment, a network policy or a backend (`adapters/runtime/wellforge_harness/interface.py:98-107`). The `RuntimeAdapter.start` docstring describes the adapter as the component that "launch[es] the harness" (`interface.py:233-235`). A real adapter (WF-005B Claude Code, WF-005C Codex) that launches on the host with the controller's inherited environment would therefore bypass any execution backend WF-008 builds, by construction (feasibility E7, `specs/20261207-workspace-isolation/feasibility.md:206-211`). WF-008's maintainer decision D8 keeps WF-005 unchanged "unless enforcement needs a minimal, approved extension" (`spec.md:439`), and US-9 requires that the backend, not the adapter, starts the process (AC-9.1, AC-9.3; `spec.md:336-343`).
+Today a runtime adapter's `start()` is the only launch path. The adapter itself decides argv, environment, working directory and, implicitly, network. `StartRequest` carries `prompt`, `cwd`, `agent`/`command`, `permissions`, `isolation`, `timeout_s` and an opaque `metadata` bag, and has no field for an environment, a network policy or a backend (`adapters/runtime/wellforge_harness/interface.py:98-107`). The `RuntimeAdapter.start` docstring says that `start` creates the execution and will "launch the harness" (`interface.py:234`). A real adapter (WF-005B Claude Code, WF-005C Codex) that launches on the host with the controller's inherited environment would bypass any execution backend that WF-008 builds, by construction (E7, `feasibility.md:206-211`). US-9 requires that the backend, not the adapter, starts the process (AC-9.1, AC-9.3; `spec.md:378-385`). The deployment profiles add a second constraint: isolated work runs only in the autonomous isolated profile, under a dedicated control-plane identity, and the `host` backend exists only in the trusted-development profile (`spec.md:88-102`; R1, `plan.md:324-366`). WF-005 stays unchanged unless enforcement needs a minimal, approved extension (D8, `spec.md:494`).
 
 ## Decision
 
-We will add, beside the unchanged `RuntimeAdapter`, a small `LaunchSpec` value (argv, required credential **names**, workdir relative to the workspace, timeout, expected outputs) that an adapter may produce from a `StartRequest`, and an `ExecutionBackend` protocol — `launch(spec, workspace, grants, policy, limits) -> WorkerHandle`, `cancel`, `wait`, `inspect` — implemented by `HostBackend` and `ContainerBackend` inside the WF-008 worker package (`forgeworker/backends/base.py`, `host.py`, `container.py`; plan P10). The worker library accepts only `LaunchSpec`s and never calls an adapter's `start()`. Event parsing (backend stdout to WF-005 `Event`s) stays the adapter's responsibility, supplied as a parser over the backend's output streams (see "Composition" below). The WF-005 files `interface.py`, `runtime.schema.json` and `CONTRACT.md` are not modified by this decision.
+We will add, beside the unchanged `RuntimeAdapter`, a small `LaunchSpec` value (argv, required credential **names**, workdir relative to the workspace, timeout, expected outputs) that an adapter may produce from a `StartRequest` through a pure `plan_launch` call. We will add an `ExecutionBackend` protocol — `launch(spec, workspace, grants, policy, limits) -> WorkerHandle`, `cancel`, `wait`, `inspect` — implemented by `HostBackend` and `ContainerBackend` in the WF-008 worker package (`forgeworker/backends/base.py`, `host.py`, `container.py`; plan P10). Launch, environment, filesystem, network and cancellation belong to the backend. The worker library accepts only `LaunchSpec`s and never calls an adapter's `start()`. Every `ContainerBackend` operation on run resources goes through the external-operation fencing lock, seal and journal (`docs/adr/20261207-external-operation-fencing.md`, planned under R2). The container endpoint is bound explicitly, by path and recorded daemon ID (AC-5.4). The deployment profile decides which backend may run (`docs/adr/20261207-reference-deployment.md`, planned under R1). The WF-005 files `interface.py`, `runtime.schema.json` and `CONTRACT.md` are not modified by this decision.
 
 ## Failure shape
 
-**What class of mistake does this prevent, stated so it's recognisable somewhere we haven't been yet:** a component that performs an effect also describes that effect, and the rest of the system trusts the description. The adapter says what it launched, with which environment, and which isolation it applied; a check then passes because the report says so, not because a separate mechanism observed the effect. Any control keyed on the description is only as strong as the party writing it, and when that party is the one the control is meant to constrain, the control is decorative. The error is invisible in a passing test, because the test reads the same report.
+**What class of mistake does this prevent, stated so it's recognisable somewhere we haven't been yet:** a component that performs an effect also describes that effect, and the rest of the system trusts the description. The adapter says what it launched, with which environment, and which isolation it applied. A check then passes because the report says so, not because a separate mechanism observed the effect. Any control keyed on the description is only as strong as the party writing it, and when that party is the one the control is meant to constrain, the control is decorative. A test that inspects the performing component's own code for a launch primitive has the same shape: it reads the component's account of itself. It detects a mistake on the paths it can see, and it says nothing about an effect routed through a path it does not list. The error is invisible in a passing test, because the test reads the same report.
 
 This shape is symmetric, and each mirror case is a place it can reappear:
 
 - **Launch (outbound) and environment (inbound).** The launcher is the effect; the environment it inherits is an input the adapter reads from the host. An adapter that reads the host environment to build its argv has moved host credentials into the launch even if the launch itself goes through a backend. Recognise it wherever a value is read from `os.environ`, a home directory, a credential helper or an agent socket and then passed onward.
-- **Produce (adapter, write side) and consume (backend, read side).** A `LaunchSpec` is authored by the adapter, so from the backend's point of view it is untrusted data: argv, workdir and credential names must be validated against the workspace and the grants, not executed or honoured as given. The same holds for any structure the adapter returns and a backend acts on.
-- **Self-reported isolation and self-reported cleanup.** `session_started.data.isolation` is a report written by the adapter (`CONTRACT.md`, Events; the addendum of `docs/adr/20261204-harness-capability-contract.md`). The mirror is teardown: a component that claims it stopped a process by signalling a pid it recorded itself, rather than by the backend's verified termination. Recognise it wherever the party that claims an effect is also the party whose claim gates the next step (release of a resource, a success record, a "no survivors" statement).
-- **Create and destroy.** A launch that is verified by its own return value, and a cancel that is verified by the same adapter that launched, are the same shape as above: the verifier must be a component that did not perform the effect, or must observe it through a channel the performer does not write.
+- **Produce (adapter, write side) and consume (backend, read side).** A `LaunchSpec` is authored by the adapter, so from the backend's point of view it is untrusted data. Its argv, workdir and credential names must be validated against the workspace and the caller's grants, not executed or honoured as given. A declared credential name is a request, and the grant decides. The same holds for any structure an adapter returns and a backend acts on.
+- **Self-reported isolation and self-reported cleanup.** `session_started.data.isolation` is a report written by the adapter (`CONTRACT.md`, Events; the addendum of `docs/adr/20261204-harness-capability-contract.md`). The mirror is teardown: a component that claims it stopped a process by signalling a pid it recorded itself, rather than by the backend's verified termination. Recognise it wherever the party that claims an effect is also the party whose claim gates the next step: release of a resource, a success record, a "no survivors" statement.
+- **Create and destroy.** A launch verified by its own return value, and a cancel verified by the same adapter that launched, are the same shape as above. The verifier must be a component that did not perform the effect, or must observe it through a channel the performer does not write. For containers, the channel is the daemon state of the recorded id, read through the fenced journal.
+- **Detection presented as prevention.** A check that catches a regression on the supported path (a tripwire) and a boundary that stops an effect are different things. Recognise the shape wherever a passing check is cited as proof that an effect cannot happen.
 
 Any future interface where a call creates an effect and returns a description of it, which a later gate then trusts, has this shape.
 
@@ -32,23 +33,25 @@ Any future interface where a call creates an effect and returns a description of
 
 ### Option A — `LaunchSpec` produced by the adapter; `ExecutionBackend` in the worker package; WF-005 unchanged (chosen)
 
-The adapter describes what to launch; the worker's backend launches it, owns the environment, filesystem, network and cancellation, and hands the adapter the streams to parse. The adapter's `start()` is not used by WF-008 at all.
+The adapter describes what to launch. The worker's backend launches it, owns the environment, filesystem, network and cancellation, and hands the adapter the streams to parse. The adapter's `start()` is not used by WF-008 at all.
 
 **Pros:**
 - The launch path is owned by code that the isolation claim rests on, so an isolated worker cannot be started by an adapter that did not go through a backend.
 - No change to the seven operations, `StartRequest`, the wire schema or the conformance suite. WF-005 and its 0.1.0 ledger are untouched.
-- Credential values never appear in the spec: only names, so the spec can be logged, stored and validated before any grant is resolved (I2, AC-3.7).
+- Credential values never appear in the spec: only names. The spec can therefore be validated, logged and stored before any grant is resolved (I2, AC-3.7).
+- Container operations that change daemon state are journaled and fenced, so a stale controller cannot create or start a resource after recovery has declared the attempt sealed (I10; R2).
 
 **Cons:**
-- Real adapters (WF-005B/C) must expose a second path, `plan_launch`, to be usable by isolated workers. An adapter that offers only `start()` cannot run isolated.
-- Two launch paths exist (the adapter's own `start()` for the existing non-isolated use, and the backend path). The non-isolated path is still able to launch on the host, and that must be stated, not hidden.
+- Real adapters (WF-005B/C) must expose a second path, `plan_launch`, plus a stream parser, to be usable by isolated workers. An adapter that offers only `start()` cannot run isolated.
+- Two launch paths exist: the adapter's own `start()` for the existing non-isolated use, and the backend path. The non-isolated path can still launch on the host, and that must be stated, not hidden.
 - The worker needs its own parser composition, so an adapter's event logic is exercised in two places unless the parser is shared.
+- Each container operation takes the attempt lock and writes two journal entries, which adds latency and a recovery path to every resource change.
 
 ### Option B — Extend `StartRequest` with `env`, `network` and `backend` now (rejected)
 
 **Pros:** one entry point; the adapter receives the policy it must honour.
 
-**Cons:** a change to the WF-005 wire-adjacent contract at 0.x, which needs approval and a conformance update, and it would be designed around one adapter (no real adapter exists; `interface.py` is the fake's shape). It also keeps launch inside `start()`, so the bypass remains a matter of the adapter's own code.
+**Cons:** a change to the WF-005 wire-adjacent contract at 0.x, which needs approval and a conformance update. It would be designed around one adapter, because no real adapter exists yet and `interface.py` is the fake's shape. It also keeps launch inside `start()`, so the bypass remains a matter of the adapter's own code.
 
 **Rejected** because it changes the contract before a second real adapter has shown what the launch surface needs, and it still leaves the launch inside the adapter.
 
@@ -72,20 +75,25 @@ The adapter describes what to launch; the worker's backend launches it, owns the
 
 **Pros:** every adapter would have to expose a launch description; the gap closes at the type level.
 
-**Cons:** it is a seventh-operation change to the WF-005 contract, which changes the interface count pinned by a test and the conformance surface, and it is a 0.x change the maintainer has not approved.
+**Cons:** it is a seventh-operation change to the WF-005 contract, which changes the interface count pinned by a test and the conformance surface. It is a 0.x change the maintainer has not approved.
 
-**Rejected** for this step; it is the subject of the open question below.
+**Rejected** for this step. It is the subject of open question 1.
 
 ## Composition: how a parser and a backend fit together
 
-The worker never calls `start()`. It drives the following sequence:
+The worker never calls `start()`. It drives the following sequence.
 
-1. `adapter.plan_launch(request) -> LaunchSpec` (pure; no process, no environment read). The spec holds `argv`, `required_credential_names`, `workdir` (relative to the workspace), `timeout_s` and `expected_outputs`.
-2. The worker validates the spec against the workspace, the grants and the policy. Names that are not granted are refused before anything is launched (AC-3.1, AC-3.2). Grant values are supplied to `launch()` separately and are never in the spec.
-3. `backend.launch(spec, workspace, grants, policy, limits) -> WorkerHandle`. The handle exposes the worker's stdout and stderr as byte streams, a stdin writer used for the credential bootstrap, the applied isolation, and an execution identifier.
+1. `adapter.plan_launch(request) -> LaunchSpec`. This is pure: it reads no process state and no environment. The spec holds `argv`, `required_credential_names`, `workdir` (relative to the workspace), `timeout_s` and `expected_outputs`.
+2. The worker validates the spec against the workspace, the grants and the policy, before anything is launched. The workdir is confined to the workspace. The argv is executed directly, with no shell. Every grant name must be in `required_credential_names`, and a name that is not granted is refused (AC-3.1, AC-3.2; F15, `plan.md:303`). Grant values are supplied to `launch()` separately and never appear in the spec.
+3. `backend.launch(spec, workspace, grants, policy, limits) -> WorkerHandle`. The handle exposes the worker's stdout and stderr as byte streams, a stdin writer used for the credential bootstrap (E3), the applied isolation, and an execution identifier.
+   - `HostBackend` builds the child environment explicitly from the allowlist and grants, starts the child in its own process group, and acquires only run-scoped resources (workspace directory, temp directory, socket directory; P11, `plan.md:26`). It makes no isolation claim, and it runs only in the trusted-development profile (AC-1.3, `plan.md:486`).
+   - `ContainerBackend` uses one explicit endpoint, `-H unix://<recorded path>`, with an empty `--config`, no contexts and no ambient `DOCKER_*` variables. It records the daemon ID and checks it on every call (R3; AC-5.4, `plan.md:495`). Each create, start, kill or removal is a WF-007 effect intent, performed under the attempt operation lock after the seal is checked, with a journal entry before and after the Docker call. Confirmation follows verified removal (`docs/adr/20261207-external-operation-fencing.md`; AC-2.6, `plan.md:488`). It runs only in the autonomous isolated profile (AC-1.2, `plan.md:485`).
 4. The adapter's **parser** reads the handle's stdout line by line and turns it into WF-005 `Event`s, with the same strict reader rules the fake already follows (`fake/adapter.py:80-107`: line limit, one object with exactly `type` and `data`, validation against `runtime.schema.json`). Parsing is not launching: the parser is the adapter's, and `source` stays as the WF-005 rules say (`harness` for lines read, `adapter` for EOF, deadline or cancel).
-5. The applied isolation for `session_started.data.isolation` is taken from the backend's `inspect()` record, **not** from the adapter. The adapter reports the harness's init event; the backend reports what it enforced. This closes the self-report gap for isolated runs without a wire change.
-6. `cancel` routes to `backend.cancel(handle)`, and termination is verified by the backend (process group for `host`, container state for `container`), as in AC-7.1. The parser then observes the stream's end and emits the `cancel_requested` terminal only after the stream closes.
+5. The applied isolation for `session_started.data.isolation` is taken from the backend's `inspect()` record, **not** from the adapter. For a container, the record is checked against the recorded image `Id`, the labels and the endpoint's daemon ID. The adapter reports the harness's init event; the backend reports what it enforced. This closes the self-report gap for isolated runs without a wire change.
+6. `cancel` routes to `backend.cancel(handle)`. Termination is verified by the backend, never by the adapter:
+   - For `ContainerBackend`: `docker kill` by recorded id, then polling the container state, then `rm -fv` by recorded id. A daemon that is unavailable or whose ID changed yields `unknown`, never verified termination (R3; AC-7.6, `plan.md:507`). Containers never have a restart policy.
+   - For `HostBackend`: the process group, with recorded (pid, start time) pairs and a canary process. On macOS, where process environments may be unreadable, an unverified termination is reported as `termination_unverified` and blocks cleanup and reassignment (F9, `plan.md:297`; AC-7.2, `plan.md:500`).
+   - The parser then observes the stream's end and emits the `cancel_requested` terminal only after the stream closes.
 
 This is the same split as E7's `plan_launch` / `attach` (`feasibility.md:211`), with the stream handed over as the parser's input. Event semantics, the transition table and the terminal rules are unchanged, and they are the adapter's to implement.
 
@@ -94,32 +102,47 @@ This is the same split as E7's `plan_launch` / `attach` (`feasibility.md:211`), 
 **Positive:**
 - An isolated worker can only be started through a backend that the worker library owns. An adapter cannot obtain an isolated handle by calling its own launch code.
 - The WF-005 contract, the conformance suite and the matrix are unchanged, so no existing declaration or test is affected.
-- The spec carries names only, so it can be validated, logged and stored without any credential exposure (I2).
+- The spec carries names only, so it can be validated, logged and stored without credential exposure (I2).
 - The isolation value in `session_started` for an isolated run is evidence from the backend, not a claim from the adapter.
+- Container resource changes are fenced: a stale controller cannot create or start after recovery has sealed the attempt (I10; R2).
 
 **Negative / trade-offs:**
-- WF-005B and WF-005C must provide `plan_launch` and a stream parser to be used by WF-009 for isolated work. Until they do, isolated execution has no real harness to run.
-- The adapter's own `start()` still launches on the host, and the non-isolated path keeps the inherited-environment behaviour. This ADR does not remove it; it only ensures isolated workers never take it. Documentation must say so.
+- WF-005B and WF-005C must provide `plan_launch` and a stream parser before WF-009 can use them for isolated work. Until they do, isolated execution has no real harness to run.
+- The adapter's own `start()` still launches on the host with the inherited-environment behaviour. This ADR does not remove it. It only ensures isolated workers never take it. WF-009 must not use `start()` for isolated or unattended untrusted work, and the documentation must say so (open question 2).
+- Every container operation pays for a lock, two journal writes and a daemon ID check. The lock is local to one host; multi-host control is unsupported (`docs/adr/20261207-external-operation-fencing.md`).
 - A new protocol and two backend types are added to the worker package, and each needs its own tests.
 
 **Risks:**
-- **An adapter bypasses the backend in-process.** The conformance test (below) cannot prevent this. Mitigation: the worker library never accepts a handle it did not create, and an isolated worker reports only what its backend enforced. An adapter that bypasses the backend produces an unisolated run, which is labelled as such, not an isolated one.
-- **The conformance test is a tripwire, not a proof.** It can assert, at test time, that the `plan_launch` path calls no launch primitive (for example by patching `subprocess.Popen`, `os.posix_spawn`, `os.fork`, `os.exec*` and `os.environ` reads to fail), and that no adapter module imports a process or environment primitive (an AST scan). Both are bypassable by `ctypes` or by a child that an adapter starts through another route. The test is claimed as a regression check for the supported path, and the isolation claim rests on the backend, not on the test.
+- **An adapter bypasses the backend in-process.** The tripwire test (below) cannot prevent this, and the adapter is trusted code in the control plane's own package, so this is a regression risk, not an attacker model. Mitigation: the worker library never accepts a handle it did not create, and an isolated worker reports only what its backend enforced. A run that bypasses the backend is unisolated, and it is labelled as such, not reported as isolated.
+- **The conformance test is a tripwire, not a proof.** It can assert, at test time, that the `plan_launch` path calls no launch primitive (for example by patching `subprocess.Popen`, `os.posix_spawn`, `os.fork`, `os.exec*` and `os.environ` reads to fail), and that no adapter module imports a process or environment primitive (an AST scan). Both are bypassable by `ctypes`, or by a child that an adapter starts through another route. The test is a regression check for the supported path. The isolation claim rests on the backend, not on the test (AC-9.3, `plan.md:501`).
 - **`plan_launch` returns argv the backend trusts too far.** Mitigation: the backend executes argv directly (no shell), confines `workdir` to the workspace, and refuses any credential name not granted.
 - **Two parsers.** If the worker's parser and the adapter's `start()` parser drift apart, a stream is read differently on each path. Mitigation: one parser module, called from both.
+- **Runtime restart or daemon change.** A VM or daemon restart keeps the daemon ID, and containers are checked by state (`State.StartedAt`, exit status). A restarted daemon whose state cannot be read yields `unknown` (R3; E11-B4). Containers never restart on their own.
 
-## Conformance test to add (the "adapter never launches" test)
+## Tripwire: the "adapter never launches" test (detection, not prevention)
 
-A test in the WF-008 suite, not in the WF-005 conformance suite:
+A test in the WF-008 suite, not in the WF-005 conformance suite. It is labelled a tripwire in its docstring and in the test name.
 
 - For each adapter that declares a `LaunchSpec` path, run `plan_launch` with process and environment primitives patched to fail, and assert that the result is a `LaunchSpec` and that no primitive was called.
-- Run the same adapter through the `HostBackend` with a recording backend and assert that the recorded launch is the only process started, and that the parser's events match the scripted stream.
-- Scan the adapter's modules (AST) for imports of `subprocess`, `multiprocessing`, `pty`, `ctypes`, and `os.exec*`/`os.spawn*`/`os.fork`, and for reads of `os.environ`. This is a regression tripwire, labelled as such in the test's docstring.
+- Run the same adapter through the `HostBackend` with a recording backend, and assert that the recorded launch is the only process started and that the parser's events match the scripted stream.
+- Scan the adapter's modules (AST) for imports of `subprocess`, `multiprocessing`, `pty`, `ctypes`, and `os.exec*`, `os.spawn*` or `os.fork`, and for reads of `os.environ`.
+
+A passing tripwire is evidence that the supported path has not regressed. It is not evidence that an adapter cannot launch. The prevention rests on the backend owning launch and on the worker library refusing handles it did not create (AC-9.3 as revised, `plan.md:501`).
 
 ## Open questions for the maintainer
 
 1. **Promote `LaunchSpec` into the WF-005 contract.** Should `plan_launch` (and the `LaunchSpec` shape) become a 0.x minor addition to the contract once WF-005B exists, so that every runtime adapter exposes it on the wire of the contract rather than only in the WF-008 package? The trade-off is a contract change on the strength of one real adapter, which the stability gate in `CONTRACT.md` is designed to prevent. This ADR does not decide it.
-2. **Whether the non-isolated `start()` path remains supported** for trusted host execution once the backend path exists, or is deprecated for WF-009 use.
+2. **Whether the non-isolated `start()` path remains supported** for trusted host execution once the backend path exists, or is deprecated for WF-009 use. The isolated path cannot use it under the deployment profiles in any case.
+
+## History
+
+- **2026-12-07 — rewritten for WF-008 plan revision 2 (status unchanged: proposed, requires maintainer approval).** Sources: `plan.md:281-511`, `design-review.md`, `spec.md:88-102`.
+  - The "adapter never launches" test is now described as a tripwire (detection, not prevention), with its limits stated (AC-9.3 as revised, `plan.md:501`; F1, `design-review.md:10`).
+  - Launch is owned by `HostBackend` and `ContainerBackend`. The `host` backend is trusted-development only, with environment construction only (AC-1.3, `plan.md:486`).
+  - `ContainerBackend` operations go through the attempt lock, seal and journal, and are fenced (R2; I10).
+  - The container endpoint is bound explicitly, by path and recorded daemon ID (R3; AC-5.4).
+  - Deployment profiles are referenced (R1; `docs/adr/20261207-reference-deployment.md`).
+  - Citations were corrected to the current line numbers. The quotation of the `RuntimeAdapter.start` docstring was not exact and now reads "launch the harness" (`interface.py:234`).
 
 ---
 

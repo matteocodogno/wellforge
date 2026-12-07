@@ -203,7 +203,7 @@ the lease through WF-007 (fencing). Error codes (closed set): `backend_unavailab
 `credential_locked`, `credential_timeout`, `credential_source_unsupported`, `grant_reserved`,
 `workspace_dirty`, `workspace_secret_file`, `workspace_symlink_escape`, `revision_unauthorized`,
 `handoff_rejected`, `required_output_missing`, `termination_unverified`, `ownership_mismatch`,
-`cleanup_incomplete`, `fs_unsafe_path`, `timeout`, plus WF-007's lease/idempotency codes.
+`cleanup_incomplete`, `fs_unsafe_path`, `timeout`, `grant_not_declared` (a grant outside `LaunchSpec.required_credential_names`), `unrestricted_unsafe_host`, `disk_quota_exceeded`, `ownership_mismatch`, plus WF-007's lease/idempotency codes.
 
 CLI `forge-worker.py`: `doctor`, `negotiate`, `prepare`, `start`, `wait`, `cancel`, `handoff`,
 `cleanup`, `image build|verify`; grants passed as `--grant NAME=env:VAR` or `--grant NAME=fd:N`
@@ -368,7 +368,7 @@ Apple Silicon with Lima), design-review.md.
 
 No WF-007 contract change. Per attempt, under the runs root (service-owned, 0700):
 `ops.lock` (a file locked with `flock`), `seal` (written once, fsynced) and `ops.journal`
-(append-only, fsynced lines `{op, resource, nonce, daemon_id, started_at, outcome}`).
+(append-only, fsynced lines `{op, resource, nonce, daemon_id, started_at, outcome}`; a `sent` line is written immediately before the request is written to the Docker socket, so a `started` entry without `sent` proves the call never reached the daemon — see the fencing ADR).
 
 1. **Every external operation** on run resources (create/start/kill/rm of containers,
    volumes, networks; helper runs) executes as: WF-007 effect intent (short transaction,
@@ -490,7 +490,7 @@ refused; never `docker run -it`; all `limactl`/`docker` calls non-interactive wi
 | AC-3.9 | The stdin bootstrap and env-only authentication are verified with a stand-in harness in WF-008; actual unattended authentication and execution of Claude Code and Codex inside a project worker image are verified before WF-009 rollout (blocking prerequisite). | Reviewer: no harness in the reference image; maintainer: the requirement stays. |
 | AC-4.2 | `none` and `run-local` are verified by effective-reachability tests (positive controls succeed, every forbidden destination incl. host, gateways, daemon endpoints, metadata, other runs and the internet fails); interface enumeration is supporting evidence only. | Kernel tunnel devices exist; reachability is the property. |
 | AC-4.3 | `run-local` = pod network namespace (E10, E11-A3/B2); refused when negotiation cannot establish it. | E9 (`--internal` reaches the daemon host). |
-| AC-4.5 | `unrestricted` is a reduced-guarantee profile requiring explicit authorization; probes of gateway/metadata/daemon endpoints are diagnostics, not isolation; it is not an approved production profile for untrusted autonomous cloud-connected workers; controlled egress is a mandatory WF-009 prerequisite. | F2, maintainer decision. |
+| AC-4.5 | `unrestricted` is a reduced-guarantee profile requiring explicit authorization; probes of gateway/metadata/daemon endpoints run as a preflight: a positive response refuses the run (`unrestricted_unsafe_host`), but the absence of responses is never taken as isolation; it is not an approved production profile for untrusted autonomous cloud-connected workers; controlled egress is a mandatory WF-009 prerequisite. | F2, maintainer decision. |
 | AC-5.3 | The reference image's identity is the image `Id` recorded at build plus build provenance (Dockerfile hash, base digest, pinned package versions); verification checks both ("trust on recorded build"); reproducible builds are a separate follow-up; pulled images additionally require the pinned digest in `RepoDigests`. | F12. |
 | AC-5.4 | Daemon trust = explicit endpoint path + protected ownership chain + recorded daemon ID continuity; ambient contexts and `DOCKER_*` variables are never consulted. | F5. |
 | AC-6.1 | Workspace = run-owned Docker volume with a private checkout created by a trusted helper (R4). | F7, E11-A1. |

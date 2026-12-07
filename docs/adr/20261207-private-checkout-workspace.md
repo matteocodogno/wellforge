@@ -1,159 +1,215 @@
-# 20261207 — Isolated Workers Use a Private Git Checkout; Their Outputs Are Untrusted Input Until Quarantined and Verified
+# 20261207 — Isolated Workers Get a Private Checkout in a Run-Owned Volume; Their Outputs Are Untrusted Until Quarantined
 
 **Date:** 2026-12-07  
-**Status:** Proposed (WF-008 spec approved 2026-12-07; plan in review)  
-**Deciders:** WellForge maintainers (WF-008 owner; the spec was approved by the maintainer on 2026-12-07, decisions D1–D8; plan decision P1–P3 is awaiting approval)  
-**Project:** wellforge (`wellforge-plugin/scripts/forgeworker/` `workspace.py`, `handoff.py`, `fs.py`; `wellforge-plugin/scripts/forge-worker.py`)
+**Status:** Proposed (WF-008 plan revision 2 in review)  
+**Deciders:** WellForge maintainers (WF-008 owner; spec decisions D1–D8 at `specs/20261207-workspace-isolation/spec.md:483-494`; post-design-review amendments at `spec.md:460-472`; plan revision 2 awaiting approval)  
+**Project:** wellforge (`wellforge-plugin/scripts/forgeworker/` `workspace.py`, `handoff.py`, `fs.py`; `wellforge-plugin/scripts/forge-worker.py`; not yet built)
 
 ---
 
 ## Context
 
-WellForge isolates parallel work at the level of the checkout only. A git worktree gives an agent its own files, but its `.git` entry points back at the shared git common directory, and the WF-007 canonical run-state store lives under that same directory (`specs/20261207-workspace-isolation/spec.md:15-25`). An unattended worker runs model-generated actions, so nothing it can reach may be shared state it was not explicitly given. WF-007 deferred descriptor-based filesystem hardening and stronger worker isolation to this work (`spec.md:31-34`). The workspace must still support normal git operations inside it, and the outputs must come back without the worker's repository being trusted (`spec.md:280-284`, AC-6.1, AC-6.2).
+WF-007 fences only store operations. A git worktree's `.git` entry points into the shared git common directory, which also holds the WF-007 run-state store (`specs/20261207-workspace-isolation/spec.md:15-34`). An unattended worker runs model-generated actions, so its repository is untrusted: a `.git/config`, hook, filter, alternate or symlink it writes must never be read or executed by the operator's git, and never followed into operator state (`design-review.md` F6–F8; `feasibility.md:69`, `feasibility.md:718-724`). The worker still needs normal git inside the container, and its outputs must come back, be validated and be quarantined without the control plane trusting its repository (`spec.md:299-300`, AC-5.2; `spec.md:321-339`, AC-6.1–AC-6.5).
 
 ## Decision
 
-We will give each isolated worker attempt its own independent private git checkout, built from the single commit the trusted caller authorized, and we will accept its outputs only through a quarantined, verified handoff. The worker never receives the original git common directory, a linked worktree's `.git` pointer, or the WF-007 store, and the control plane never executes anything the worker wrote.
+We will give each isolated attempt a **run-owned Docker volume** as its workspace, populated only by a trusted provisioning helper from a **committed revision** the trusted caller authorized. Outputs return only through a **handoff helper** that never lets git read the worker's configuration, followed by host-side collection and quarantine verification. The worker never receives a host bind mount of any repository path, the original git common directory, a linked worktree's `.git` pointer or the WF-007 store. The control plane never runs git against worker-written state on the host and never executes anything the worker wrote. Uncommitted source changes are intentionally excluded (`plan.md:419-439`, R4; AC-6.4 revised, `plan.md:498`).
 
-### Workspace (P1, P2; AC-6.1, AC-6.4)
+### Workspace (R4, P1; AC-6.1, AC-6.4, AC-2.8)
 
-- The checkout lives in the run-owned `workspace/` directory under the runs root (`plan.md:107-108`). It is the only part of the runs root that is ever mounted into a container.
-- Creation (recipe A, `feasibility.md:37-44`): `git init --template=<empty run-owned directory>`, then `git fetch --no-tags --no-write-fetch-head <source> <authorized-sha>` with `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` set to `/dev/null`. Only the authorized sha is fetched, and a single ref is created at it: no branch name from the source is trusted.
-- Sanitized configuration: `core.hooksPath` points to an empty run-owned directory, `core.fsmonitor=false`. The checkout has no remotes, no alternates, no hardlinked objects, no `url.*.insteadOf` rewrites, no `include` directives, no credential helper and no other configuration section (`feasibility.md:47-50`).
-- A dirty source worktree is refused (`workspace_dirty`) by default (P2). Dirt is not copied silently. An explicit `snapshot=True` commits the dirty state to a run-owned snapshot ref **inside the private checkout**, never in the source, and records the snapshot sha. The snapshot runs the secret-file and symlink scans of AC-3.4 to AC-3.6 before commit, because it stages everything (`feasibility.md:58-60`).
-- The control plane never runs porcelain or config-reading git commands (`git status`, `git log` with textconv or fsmonitor, `git diff`) inside the private checkout or the source. After launch the worker can edit its own `.git/config` and plant hooks (`feasibility.md:69`), so every later inspection is done through plumbing that is pinned to protected configuration, or not at all.
+- **Volume and identity.** The workspace is a Docker named volume `wf-ws-<run8>-<nonce16>` (`plan.md:169-183`, P11). The 64-bit nonce is generated by the control plane before create and recorded with the intent. A volume is not a bind mount: no host path is ever visible to the worker.
+- **Post-create verification (AC-2.8, `plan.md:505`).** `docker volume create` on an existing name succeeds, returns the existing volume and does not apply the new labels (E11-A4, `feasibility.md:798`). The backend therefore re-inspects labels and `CreatedAt` after create and refuses any volume this call did not create (`ownership_mismatch`). The unguessable nonce is what prevents a pre-created squat.
+- **File ownership.** A fresh volume is `0:0 755`, and files take the numeric uid of their creator; the host uid plays no part (`feasibility.md:696-706`). A one-shot, digest-pinned root step with `--cap-drop ALL --cap-add CHOWN`, no network and a read-only root filesystem runs `chmod 0700` and then `chown 10001:10001` on the volume root. The order is fixed: after the chown, root without `FOWNER` cannot chmod (`feasibility.md:699`). Provisioner, worker and handoff helper all run as the fixed uid:gid `10001:10001`.
+- **Provisioning helper.** Runs under the helper profile (no network, no grants, digest-pinned helper image, `feasibility.md:684`). The host first prepares an authorized bundle (below). The bundle and the authorized sha are copied in with `docker cp` into an input volume from a created-but-never-started container, not a bind mount (`feasibility.md:681-682`). The helper then runs `git init --template=<empty>`, `git bundle verify` against the base, and a fetch of `refs/wf/base` into `refs/heads/wf/run` under the F6/F18 flags. It checks that the resolved tip equals the authorized sha, sets `HEAD`, resets, and writes `core.hooksPath=/dev/null` and `core.fsmonitor=false` (`feasibility.md:686-688`).
+- **Result inside the volume (observed, E11-A1).** `.git/config` holds only core keys and identity; there is no remote, credential, `url.*`, `include`, alternates or `.git/hooks`; `refs/heads/wf/run` is the only ref; the authorized sha is the only commit tip; the secret branch and dirty content are absent (`feasibility.md:690-692`).
+- **Image `VOLUME`s.** Every image used for a helper or the worker shadows each declared `VOLUME` path with a `--tmpfs` at the same path. A `VOLUME` path that is not shadowed causes the image to be refused (`feasibility.md:707`, `alpine/git` declares `VOLUME /git`).
+- **Host-side bundle of the authorized commit.** The only host git step against the source is a fetch by sha over `file://<realpath>` into a controller-owned scratch bare repository, under the hardened environment: `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=/bin/false`, `HOME=/nonexistent`, and `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.file.allow=always -c transfer.fsckObjects=true` (`feasibility.md:666-670`; F6, F18). The scratch repository then writes `refs/wf/base` and runs `git bundle create` (`feasibility.md:671`). The source path must be absolute (F18). The sha must match `^[0-9a-f]{40}$|^[0-9a-f]{64}$`.
+- **Committed revisions only (AC-6.4 revised).** No git command reads the source worktree: no `git status`, `git diff`, `git stash list`, dirty check or snapshot. Uncommitted and ignored source content is excluded by construction and is never copied, scanned or recorded. The dirty refusal and the `snapshot=True` option from the earlier plan are removed, because they required commands whose behaviour the source's `core.fsmonitor` and filter configuration controls (F6, PROVEN, `design-review.md:15`).
+- **Source-side execution.** The fetch runs only `upload-pack` in the source repository, and in E11-A1 it fired no planted hook, filter or fsmonitor canary (`feasibility.md:661-676`). That is one run on git 2.56.1, not a proof, and it is recorded as a limitation below.
 
-### Handoff (P3; AC-6.2, AC-6.5)
+### Handoff (R4, P3, F8; AC-6.2, AC-6.3, AC-6.5)
 
-The handoff is an untrusted-input boundary. The control plane validates before it accepts anything:
+Handoff starts only after the worker's termination is verified (`plan.md:439`; I6, `spec.md:165`). The **handoff helper** runs under the helper profile, with the worker volume mounted read-only, the input volume read-only and an output volume read-write.
 
-1. The worker returns a git bundle of its branch, relative to the authorized base (`git bundle create <out> <branch> ^<base>`). The size of the bundle is capped before anything is fetched.
-2. `git bundle verify` against the authorized base. Only `refs/heads/wf/*` heads are accepted.
-3. Fetch into a per-attempt **bare quarantine repository** (`quarantine.git/` in the runs root, `plan.md:109`) under `refs/wf-quarantine/<run>/<attempt>/…`, with hooks off (`core.hooksPath=/dev/null`), `transfer.fsckObjects=true`, `fetch.fsckObjects=true`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` set to `/dev/null`, and `HOME` pointing nowhere.
-4. Checks, all by `diff-tree`, `cat-file` and `merge-base`; nothing is checked out: the base is an ancestor of the tip; commit count and file count are capped; no merge commits; every path is confined to the tree; only modes 100644 and 100755 are accepted; a symlink is refused if its target is absolute or normalises outside the tree; gitlinks (160000) are refused; `.gitmodules`, `.gitattributes` and any filter configuration are refused; blob size is capped.
-5. On **any** rejection the attempt's quarantine ref is deleted. A bundle of an unrelated root is stored under the quarantine namespace by the fetch before the ancestry check fails, so the deletion is not optional (`feasibility.md:82`).
-6. Accepted refs are recorded in the WF-007 store as facts. Nothing is merged, pushed or applied to the source repository (AC-6.5).
+1. **Git never reads the worker's repository.** The E2/F6 flags do not make `git` safe to run inside a worker-written repository: with those flags, `filter.*`, `diff.external` and alternates still fired (canaries in `/tmp` and `/out` on both daemons, `feasibility.md:718-724`). The helper therefore never runs git in the worker's repository. It works as follows.
+   - It refuses unless `.git` is a plain directory, not a gitfile or symlink. It reads `refs/heads/wf/run` as text, which must be a regular file holding a hex sha, and refuses a symlink, a missing ref or a non-hex value (`feasibility.md:727`, `:745`).
+   - It copies the worker's loose and packed objects **as bytes**, filtered by a hex-name regex and capped at 8 MiB total, into its own git directory with its own empty configuration. `objects/info/` (alternates), hooks, config, index and `commondir` are never copied. A tip that exists only in an alternate store is refused (`feasibility.md:729`, `:743`).
+   - It checks the tip descends from the base, holds at most 50 commits, and that `rev-list --objects` completes without missing objects (`feasibility.md:730`).
+   - Using its own git directory, it builds `commits.bundle` for `refs/wf/tip ^BASE` and a binary `uncommitted.patch` from a temporary index, with `--no-ext-diff --no-textconv` and a 4 MiB cap (`feasibility.md:731-732`). It collects declared report names after plain-file checks.
+   - It writes only regular files to the output volume, plus a sha256 manifest.
+2. **Host collection** (`fs.py`, run as `python3 -I` from an absolute path, never from inside the workspace). The helper has exited, and its output is copied out with `docker cp`, which preserves symlinks, so the host re-validates every entry (`feasibility.md:759`). The root is opened `O_DIRECTORY|O_NOFOLLOW`; each component by `openat` with `O_DIRECTORY|O_NOFOLLOW`; the final component with `O_NOFOLLOW|O_NONBLOCK`; `fstat` must report a regular file; caps apply (bundle 8 MiB, patch 4 MiB, reports 1 MiB); `..`, absolute and empty components are refused; the output is created with `O_EXCL` (`feasibility.md:749-756`). `fstat` closes the type and size race only, which is why collection waits for termination.
+3. **Quarantine.** A bare repository under the runs root, seeded from the **source's authorized base** by the hardened fetch above, never from the worker volume (F8; `feasibility.md:757`). The bundle is verified against that base; `list-heads` must be exactly `refs/wf/tip`; it is fetched into `refs/wf-quarantine/<run>/<attempt>/out` with `transfer.fsckObjects`. Then the checks run: the base is an ancestor of the tip; commit count is capped; there are no merge commits; `fsck --connectivity-only` passes; and `diff-tree` validates each path. Modes must be 100644 or 100755; a symlink whose target is absolute or escapes the tree is refused; gitlinks (160000) are refused; `.git` path components are refused; `.gitattributes` and `.gitmodules` are refused; blob size is capped (1 MiB in the experiment).
+4. **Rejection deletes the quarantine ref in the same step.** A bundle of an unrelated root is stored under the quarantine namespace by the fetch before the ancestry check fails (`feasibility.md:82`), and E11-A2 confirmed the deletion (`quarantine ref deleted: True`, `feasibility.md:747`).
+5. **Accepted refs are facts, and their consumption is recorded.** Each accepted ref and its consumption are WF-007 effects, so cleanup cannot delete unconsumed accepted work (F8). Nothing is merged, pushed or applied to the source repository (AC-6.5). Any later checkout of accepted commits must use hooks off, `core.symlinks=false`, `submodule.recurse=false` and no `filter.*` configuration (`feasibility.md:86`).
 
-### Reports (AC-6.2, AC-8.1)
+### Reports and required outputs (AC-6.3, AC-10.10)
 
-Named report files are collected by descriptor-based traversal, and only after the worker container is verified gone (`feasibility.md:99`): the root is opened `O_DIRECTORY|O_NOFOLLOW`; each component is opened by `openat` with `O_DIRECTORY|O_NOFOLLOW`; the final component with `O_NOFOLLOW|O_NONBLOCK`; `fstat` must report a regular file; a size cap applies; `..`, absolute and empty components are refused; the output is created with `O_EXCL` (`feasibility.md:88-98`). The `fstat` check closes the race for type and size, not for a worker that is still writing, which is why collection waits for termination.
+Declared reports and the bundle, patch and manifest are collected through the sequence above before cleanup. A required output that is missing is either recorded as absent with a reason or causes cleanup to refuse and report why. Nothing is collected after a destructive cleanup.
 
-### Cleanup (AC-6.3, AC-10.10; plan lifecycle step 8)
+### Cleanup (AC-6.3, AC-7.3, I7)
 
-Cleanup removes the workspace and the quarantine repository only after every required output has been collected, or has been explicitly declared absent with a recorded reason. If a required output is missing, cleanup refuses and reports why. Cleanup never acts on a path that resolves outside the run's own directories.
+- The volume is removed only by recorded name and nonce, after required outputs are collected, on the connected daemon whose ID matches the ledger. A ledger from another daemon is refused and nothing is touched (E11-A4, `feasibility.md:791`).
+- A stopped container pins its volume, so the helper and worker containers are removed by recorded id first, using `rm -fv`, and the volume after them (`feasibility.md:790`).
+- Cleanup acts only on paths inside the runs root, and checks the `lstat` chain of each. The workspace itself has no host path.
 
 ## Failure shape
 
-**What class of mistake does this prevent, stated so it is recognisable somewhere we have not been yet:** a boundary between a party that must not be trusted and the operator's own state is treated as a property of where things sit, not of what they point to. A directory the worker controls can contain a link, a pointer, a shared object store, a configuration file or a hook that resolves to something outside it. The control plane then reads, follows, writes or executes that thing with the operator's privileges. Nothing fails at the moment of the mistake: the copy looks like a copy, the checkout looks like a checkout, the report looks like a report. The defect is trusting a path, ref or configuration key because it was found inside a tree whose author is not trusted, or because it was described as an independent copy of something that still shares bytes with it.
+**What class of mistake does this prevent, stated so it is recognisable somewhere we have not been yet:** a boundary between a party that must not be trusted and the operator's own state is treated as a property of where things sit, not of what they point to. A directory the worker controls can contain a link, a pointer, a shared object store, a configuration file or a hook that resolves to something outside it, or that a tool will interpret on its own. The control plane then reads, follows, writes or executes that thing with the operator's privileges. Nothing fails at the moment of the mistake: the copy looks like a copy, the checkout looks like a checkout, the report looks like a report. The defect is trusting a path, ref or configuration key because it was found inside a tree whose author is not trusted, or because a tool was given the safety flags for the hazards its author had thought of. A tool that reads untrusted configuration can fire the hazards that were not listed.
 
 The symmetric cases are where this recurs:
 
-- **Outbound and inbound:** shared state reaching *into* the worker (a mount of a shared metadata directory, a `.git` pointer, an alternates file, a hardlink, an inherited credential helper or remote) and worker-authored state reaching *back* into the control plane (a symlink, a filter attribute, a hook, a configuration file, a report path). These are the same boundary crossed in opposite directions, and a rule written for one usually misses the other.
-- **Read and write:** a worker denied write access to shared state can still read it through the same link; a control plane that is careful about writing can still read a worker-owned configuration while it lists, diffs or validates. Both reads are the defect.
-- **Ingest, egress and cleanup:** a path inside a worker-controlled tree that resolves outside the run is then deleted by cleanup, or opened by collection. Cleanup and report collection are the delete and read forms of the same mistake, and a validation step that only inspects content and never where it resolves is the ingest form.
-- **Copy:** anything called a copy, clone, mirror or snapshot that shares storage with its source underneath (hardlinks, alternates, shared or reference clones, pack pointers) lets the worker's writes reach the source. A copy is isolated only when it shares no bytes with the thing it copies.
-- **Running tools where the worker can write:** a git command run inside a repository the worker controls reads that repository's configuration, hooks, attributes and fsmonitor settings. Any repository a worker has touched is configuration the control plane does not own.
+- **Outbound and inbound:** shared state reaching *into* the worker (a bind mount of a metadata directory, a `.git` pointer, an alternates file, a hardlink, an inherited credential helper or remote) and worker-authored state reaching *back* into the control plane (a symlink, a filter attribute, a hook, a configuration file, a report path). A rule written for one direction usually misses the other.
+- **Read and write:** a worker denied write access to shared state can still read it through the same link, and a control plane that is careful about writing can still read worker-owned configuration while it lists, diffs or validates. Both reads are the defect.
+- **Ingest, egress and cleanup:** a path inside a worker-controlled tree that resolves outside the run is later deleted by cleanup or opened by collection. Cleanup and collection are the delete and read forms of one mistake. A validation step that inspects content but never checks where a path resolves is the ingest form.
+- **Copy:** anything named a copy, clone, mirror or snapshot that shares storage with its source (hardlinks, alternates, shared or reference clones, pack pointers) lets worker writes reach the source. A copy is isolated only when it shares no bytes with what it copies. A copy made by a tool that still reads the copied configuration is not isolated either.
+- **Running tools where the worker can write:** a git command run inside a repository the worker controls reads that repository's configuration, hooks, attributes, filters and fsmonitor settings. Any repository the worker has touched is configuration the control plane does not own.
+- **Reads of absence:** a collection or validation that finds nothing (an empty output directory, a missing report, a ref that does not resolve) and proceeds as if the required output were present or the source were clean.
 
-Recognise it anywhere that a path, link, ref, configuration key or object that the worker can name or write is later followed, executed or trusted by the control plane; anywhere a "copy" has not been shown to share no storage with its source; and anywhere a cleanup or collection step acts on a path without checking where that path resolves.
+Recognise it anywhere that a path, link, ref, configuration key or object the worker can name or write is later followed, executed or trusted by the control plane; anywhere a "copy" has not been shown to share no storage and no configuration with its source; and anywhere a cleanup or collection step acts on a path without checking where that path resolves.
 
-## Options considered (rejected alternatives)
+## Options considered
 
-### Option A — Independent private checkout from one sha, quarantined bundle handoff (chosen)
+### Option A — Run-owned volume, committed-revision provisioning, bytes-only handoff, quarantine seeded from source (chosen)
 
-Built by `git init` plus a fetch of one sha, with sanitized configuration and hooks off; outputs return as a bundle verified in a bare quarantine repository.
+See Decision.
 
 **Pros:**
-- Normal git operations work inside the checkout (`status`, `add`, `commit`, `branch`, `log`, `diff`) (`feasibility.md:66`, AC-6.1).
-- Zero shared inodes with the source object store (inode overlap 0, `feasibility.md:50`).
-- Trusts no branch name from the source; one ref exists in the checkout.
-- The control plane never interprets worker configuration, and content is validated without checkout.
+- Normal git works inside the workspace: `status`, `add`, `commit`, `branch`, `log`, `diff` (`feasibility.md:66`, `:693`; E11-A1 on Docker Desktop, dind and Lima).
+- No host path is mounted into the worker, so host git configuration, hooks and fsmonitor are never reached by the worker's content (`feasibility.md:696-706`; F7).
+- The control plane never interprets worker configuration and validates content without checkout (E11-A2).
+- Ownership is checked against recorded identity and CreatedAt, not against names.
 
 **Cons:**
-- Copies the full history reachable from the authorized commit (see Limitations).
-- The snapshot path adds a secret-scan obligation the clean path does not have.
+- The worker's full history copy costs time and space (see Limitations).
+- Helper containers add daemon operations, each of which is a WF-007 effect.
+- Disk growth in a volume is monitored, not capped (R7, AC-11.4).
 
 ### Option B — Mount the linked worktree (rejected)
 
-**Pros:** no copy; the worker sees the operator's working files as they are.
+**Pros:** no copy; the worker sees the operator's working files.
 
-**Cons:** the linked worktree's `.git` entry is a pointer into the shared common directory, so the worker reaches shared metadata; inside the container the pointer does not resolve, so git breaks (`plan.md:16`).
+**Cons:** the `.git` entry is a pointer into the shared common directory, so the worker reaches shared metadata; inside the container the pointer does not resolve (`plan.md:16`).
 
-**Rejected** because it exposes shared metadata and breaks normal git, and the spec's threat model forbids the first (`spec.md:93`, I3).
+**Rejected** (`spec.md:93`, I3; AC-6.1).
 
 ### Option C — Mount the git common directory (rejected)
 
-**Pros:** full git operation, including the operator's branches and history, with no copy.
+**Pros:** full git operation with the operator's branches and history.
 
-**Cons:** exposes refs, hooks, configuration, remotes, credential configuration and the WF-007 store under that directory to the worker.
+**Cons:** exposes refs, hooks, configuration, remotes, credential configuration and the WF-007 store to the worker.
 
-**Rejected** (D5, `spec.md:436`; AC-5.2, AC-6.1, AC-10.2). The WF-007 store must stay out of reach (`plan.md:60-61`).
+**Rejected** (D5, `spec.md:491`; AC-5.2, AC-6.1, AC-10.2).
 
 ### Option D — Exported tree without git metadata (rejected)
 
-**Pros:** no git metadata to protect; trivially small.
+**Pros:** no git metadata to protect.
 
-**Cons:** the worker cannot use git operations, so commits, branches and diffs are not available inside the workspace; the authorized revision is not verifiable from inside.
+**Cons:** no commits, branches or diffs inside the workspace, and the authorized revision cannot be verified from inside.
 
-**Rejected** because normal git operations must work inside the workspace (AC-6.1, `spec.md:282-284`; `plan.md:16`).
+**Rejected** (AC-6.1, `spec.md:321-325`; `plan.md:16`).
 
 ### Option E — `git clone --shared` or `git clone --reference` (rejected)
 
-**Pros:** cheap; shares objects with the source, so no copy cost.
+**Pros:** cheap; shares objects with the source.
 
-**Cons:** writes an alternates file that makes the checkout read the source object store, and every object the worker writes is visible to the source (the copy shape above).
+**Cons:** writes an alternates file, so the checkout reads the source object store, and every object the worker writes is visible to the source.
 
-**Rejected** (`plan.md:16`); the checkout must have no alternates (E1, `feasibility.md:49`).
+**Rejected** (`plan.md:16`; no alternates, `feasibility.md:49`).
 
 ### Option F — `git clone --no-local --no-hardlinks` (not chosen; feasible)
 
 **Pros:** also shares no objects with the source (`feasibility.md:45`).
 
-**Cons:** leaves an `origin` remote that has to be removed after the clone, and it names a branch from the source; the checkout would then carry more configuration to clean up than recipe A.
+**Cons:** leaves an `origin` remote to remove, and names a branch from the source, so the configuration to clean up is larger than the chosen recipe.
 
-**Not chosen** in favour of recipe A, which creates exactly one ref at one sha and writes no remote (`feasibility.md:37`). The two recipes are equivalent for isolation; this is a preference for the smaller configuration surface.
+**Not chosen** in favour of the single-sha fetch, which writes one ref and no remote (`feasibility.md:37`). The isolation is equivalent.
 
 ### Option G — Patches applied by the control plane (rejected)
 
-**Pros:** the control plane sees each change as text; no bundle format to verify.
+**Pros:** changes are visible as text.
 
-**Cons:** applying a patch still interprets worker-written content in the control plane, and a patch series carries no verified object graph against the base; copying the worker's `.git` directory is the same mistake in another form.
+**Cons:** applying a patch still interprets worker-written content in the control plane, and a series has no verified object graph against the base.
 
 **Rejected** (P3, `plan.md:18`). Bundles are verified in quarantine as objects.
 
-### Option H — Ignore dirty source state silently (rejected)
+### Option H — Dirty-source refusal or `snapshot=True` (rejected)
 
-**Pros:** no refusal path; provisioning never fails on a dirty tree.
+**Pros:** no silent divergence from the working tree; a snapshot gives the caller a record of uncommitted work.
 
-**Cons:** the worker runs on a revision the caller did not authorize, and the difference is invisible in the record.
+**Cons:** the dirty check and snapshot run git commands against the source worktree, which execute its `core.fsmonitor` and filter configuration, and a snapshot writes into the source object store (F6, PROVEN). Committed-revision provisioning makes both unnecessary.
 
-**Rejected** (P2, `plan.md:17`). Dirty state is refused unless the caller records a snapshot.
+**Rejected** (F6; AC-6.4 revised). Uncommitted changes are excluded by construction and the caller is told so. This supersedes P2 (`plan.md:17`).
+
+### Option I — Host bind mount of a host-built checkout under the common directory (rejected; superseded plan P1)
+
+**Pros:** the earlier plan's design; works with a single host-side `git init` and fetch.
+
+**Cons:** a worker-written `.git/config` (for example `core.fsmonitor`) executes in the operator's prompt or IDE on the host (F7, PLAUSIBLE); a bind mount is unbounded and shares a filesystem with the WF-007 store, so the worker can fill the disk and stop lease renewal (F7); a bind mount of a host path whose source is missing is created as root, and host ownership is numeric (E9-B, `feasibility.md:441-448`).
+
+**Rejected** (F7, R4).
+
+### Option J — Handoff by running git in the worker's repository with the E2/F6 flags (rejected)
+
+**Pros:** a single git command set; the flags neutralise the fsmonitor and hooks hazards that E2 tested.
+
+**Cons:** with the flags, `filter.*`, `diff.external`, textconv, aliases and alternates still fired on both daemons, and the canaries appeared in the helper's own output directory (E11-A2, `feasibility.md:718-724`).
+
+**Rejected** (R4; E11-A2). The helper reads refs and objects as bytes and text.
+
+### Option K — Workspace on a tmpfs-backed volume for all repositories (not chosen)
+
+**Pros:** a hard size quota (`o=size=`), no disk monitoring.
+
+**Cons:** charged to container memory, non-persistent, and a 48 MiB write under a 32 MiB memory limit was OOM-killed (E11-A5, `feasibility.md:806`).
+
+**Not chosen as the default.** It is the hard-quota option for small repositories (R7).
 
 ## Consequences
 
 **Positive:**
 - The worker's repository shares no bytes, configuration or refs with the operator's repository, so writes made inside it cannot reach the source (I3, AC-6.1).
-- Outputs cannot be applied, merged or pushed by the control plane; each accepted ref is a quarantined object with a recorded base and provenance (AC-6.2, AC-6.5).
-- Cleanup cannot destroy an output that has not been collected (AC-6.3).
+- No git command runs against worker-written configuration on the host, in the worker container or in the handoff helper (E11-A2).
+- Outputs cannot be applied, merged or pushed by the control plane. Each accepted ref is a quarantined object with a recorded base (AC-6.2, AC-6.5).
+- Cleanup cannot destroy an output that has not been collected (AC-6.3, AC-10.10).
 
 **Negative / trade-offs:**
-- Each isolated attempt copies history. There is no object sharing by design, so provisioning cost grows with history size.
-- Handoff is an extra step that a worker must follow exactly: a bundle relative to the base, not a checkout of its branch.
-- The control plane cannot use porcelain git on any repository a worker touched, so inspection is more verbose.
+- Provisioning copies the history reachable from the authorized commit into the volume. The cost grows with history and is unmeasured for large repositories.
+- The helper pipeline is more steps than a host checkout, and each daemon operation is a WF-007 effect with its own intent and confirmation.
+- Inspection of worker output must go through the handoff helper, not through `git` on the host.
+- Uncommitted worker changes are returned only as a binary patch, and the operator cannot run porcelain on them without applying them in a separate, trusted checkout.
 
 **Risks:**
-- **Symlink or pointer introduced after validation.** A later step that checks out accepted commits could reintroduce the shape that handoff refused. Mitigation: any checkout of accepted commits must run with hooks off, `core.symlinks=false`, `submodule.recurse=false` and no configured `filter.*` (`feasibility.md:86`).
-- **Quarantine leakage.** A rejected or accepted ref left in the quarantine repository is still worker content. Mitigation: rejection deletes the quarantine ref (step 5); the per-attempt quarantine repository is removed by cleanup only after collection.
-- **Snapshot captures secrets.** A snapshot stages everything that is not ignored. Mitigation: the secret-file and symlink scans run before the commit; filename checks are not proof of absence (AC-3.5).
+- **Worker-influenced data reaching a later checkout.** Any later checkout of accepted commits must run with hooks off, `core.symlinks=false`, `submodule.recurse=false` and no `filter.*` (`feasibility.md:86`). Mitigation: a named rule for that step, tested.
+- **Quarantine leakage.** A rejected or accepted ref left in the quarantine repository is worker content. Mitigation: rejection deletes the ref in the same step; accepted refs are WF-007 effects, and the repository is removed only after consumption.
+- **Git parser exposure in the helper.** The helper runs `pack-objects` and `rev-list` over worker-supplied objects. A git parser bug would run unprivileged inside a network-less, read-only, capability-less helper, and the host `fsck` re-checks what is returned (`feasibility.md:758`).
+- **Executable files in the helper.** Named volumes cannot be mounted `noexec`. Planted scripts are executable inside the helper. The helper never executes worker files, and the protection rests on config isolation, which the canaries tested (`feasibility.md:759`).
+- **Volume disk growth.** A worker can fill a disk-backed volume. Mitigation: monitoring with cancellation on threshold, documented as monitoring that can overshoot (R7, container ADR `20261207-container-backend-profile.md`).
 
 ## Limitations
 
-- **Full fetch cost, no shared objects.** Provisioning fetches the full history reachable from the authorized commit. `--depth=1` narrows it and writes a `shallow` file (`feasibility.md:53`), but whether WF-008 uses it is not decided here. Cost for a large repository has not been measured.
-- **LFS and submodules are unsupported in WF-008.** The sanitized configuration carries no LFS filter, so LFS-tracked files are expected to appear as pointer text and their objects are not fetched; this is an expectation from the configuration, not a tested result. Gitlinks are refused at handoff (160000), so submodule content cannot come back. Neither is claimed to work.
-- **Snapshot semantics.** A snapshot is the working tree at one instant. A source that changes while the snapshot is taken is not captured consistently, and the snapshot sha is the record of what was captured, not of the source's HEAD. Ignored files are excluded by the source's ignore rules, so they are neither captured nor scanned.
-- **Authorized sha must be reachable.** The fetch by sha depends on the source accepting that sha (protocol v2, `feasibility.md:41`). An unreachable sha must fail explicitly; the handling of that failure is in the plan, not verified here.
-- **E9 is not in the evidence.** `plan.md:9` and `plan.md:201-204` cite an E9 Linux dockerd parity experiment, but `feasibility.md` contains no E9 section (E1 to E8 only). The workspace decisions here rest on E1 and E2, which were run on macOS with Docker Desktop and host git 2.56.1 (`feasibility.md:19`). On Linux, the bind-mounted `workspace/` must be owned by the container's uid, and Docker Desktop's ownership mapping hides mismatches (`feasibility.md:71`). That is unverified here.
-- **Experiment git version.** E1 and E2 used git 2.56.1. Behaviour of by-sha fetch, `bundle verify`, and `diff-tree` on older git releases is not verified by this ADR.
-- **Descriptor-based collection is platform-limited.** `O_NOFOLLOW` and `dir_fd` behaviour is platform-specific; the platform limits are documented with `fs.py` (AC-8.1), not in this ADR.
+- **Evidence platforms.** Experiments A1 and A2 ran on Docker Desktop 4.49.0 and on a nested Linux `dockerd` (`docker:dind`, overlay2, LinuxKit kernel, `feasibility.md:645-656`). A1 also ran on Lima rootless and rootful (`feasibility.md:924`). The A2 handoff helper does not appear in the Lima results (`feasibility.md:915-925`), and the E2 handoff through the Lima socket is listed as not exercised (`feasibility.md:1010`). Native Linux runners are not exercised; the Linux CI job is mandatory (AC-10.13).
+- **Provenance and E9.** The Linux dockerd experiment E9 is in `feasibility.md:293-478`. It is evidence for bind-mount ownership (E9-B) and for the image-store differences that the container ADR records. It was not run for the handoff.
+- **Git version.** Helpers and the host used git 2.56.1. Other versions are not verified.
+- **Source-side execution.** The fetch by sha executes `upload-pack` in the source under the hardened environment. E11-A1 saw no canary fire; the mechanism that prevents a planted `uploadpack.*` setting from running is not analysed in the sources.
+- **Provisioning size.** No provisioning size cap is specified in the sources; the full history reachable from the authorized commit is copied.
+- **Shallow clones.** Whether to use `--depth` is not decided. A shallow copy writes a `shallow` file and narrows the history (`feasibility.md:53`).
+- **LFS and submodules are unsupported.** LFS-tracked files are expected to appear as pointer text, from the configuration, not from a tested result. Gitlinks are refused at handoff, so submodule content cannot return.
+- **Authorized sha must be reachable.** The fetch by sha depends on the source accepting that object (protocol v2, `feasibility.md:41`). An unreachable sha fails explicitly; its handling is in the plan.
+- **Descriptor-based collection is platform-limited.** `O_NOFOLLOW` and `dir_fd` behaviour differs by platform. The limits are documented with `fs.py` (AC-8.1).
+- **Uncommitted worker changes are not authoritative.** The returned patch is produced by the helper and is verified only as bytes and paths, not as a commit.
+
+---
+
+## History
+
+- **2026-12-07, first ADR (plan revision 1).** Recorded a private checkout built on the host (`git init` plus a fetch by sha), bind-mounted into the worker, with the runs root under the git common directory, a dirty-source refusal with a `snapshot=True` option, and a handoff by bundle verified in a bare quarantine repository. Superseded by the entries below.
+- **2026-12-07, E9 (Linux dockerd parity, `feasibility.md:293-478`).** Showed bind-mount ownership is numeric and that `-v` creates missing sources as root (E9-B). This made host-uid bind mounts a hazard for the workspace; the workspace moved to a volume in the next entry.
+- **2026-12-07, E11-A1 (`feasibility.md:659-708`).** Volume workspace, provisioning helper, one-shot CHOWN step and fixed uid 10001. Replaces the host-built, bind-mounted checkout (plan P1, R4). Also showed that a volume create with an existing name is idempotent and ignores labels, which added the post-create check (AC-2.8).
+- **2026-12-07, E11-A2 (`feasibility.md:710-759`).** Git run inside the worker's repository with the E2/F6 flags fired `filter.*` and `diff.external` canaries on both daemons. The handoff helper now copies bytes, reads refs as text, and builds its bundle and patch in its own git directory. E2's in-repo handoff steps are superseded. F6's flag set still governs host git against the source, but it is not treated as sufficient for any repository a worker has written.
+- **2026-12-07, design review (`design-review.md` F6, F7, F8, F18).** The dirty check and snapshot were removed, because they read the source worktree (F6; AC-6.4 revised). The runs root moved out of `.git` to a service-owned state directory (F7). Handoff moved into helper containers, with host collection by `O_NOFOLLOW|O_NONBLOCK`, a quarantine seeded from the source and WF-007 effects for accepted refs (F8). Git argument hygiene was tightened (F18).
+- **2026-12-07, maintainer decisions after the design review (`spec.md:88-119`, `spec.md:460-472`).** Committed-revision provisioning only; uncommitted changes intentionally excluded. Container guarantees apply only in the autonomous profile.
+- **2026-12-07, plan revision 2 (`plan.md:419-439`, R4; AC-6.1, AC-6.3, AC-6.4 at `plan.md:496-498`).** Adopted the volume design and superseded P1–P3 wherever they differ. The plan's data model line for the runs root (`plan.md:157-163`) predates F7 and is superseded by it.
+- **Citation corrections in this revision.** The decisions table is at `spec.md:483-494` (the earlier citations `430-439` and `436` pointed at unrelated text). The statement that E9 was missing from the evidence is withdrawn: E9 is at `feasibility.md:293-478`.
 
 ---
 
