@@ -39,3 +39,18 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 - scope: mutation harness `forgerun-obligations-mutants.py` not wired in sweeps (minutes per run); the v1 fixture (verbatim `git archive` of `plugin-v2.80.0`) is committed because CI checkouts are shallow with no tags — where: `tests/`
 - assumption: the v1 suite opens obligations through the v2 API and builds the "finished task, blocking obligation" state with a trigger dropped once on a throwaway store — where: `forgerun-v1client.test.py`
 - results: host all forgerun suites green (obligations 261, obligations-api 282, v1client 51, migrations 41, lifecycle 113, …); container root + uid 1000 green; crash/concurrency 20/20 both; 232 mutants: 222 killed, 10 documented equivalents; gaps: `doctor --obligations` CLI not wired (library `list_obligations`), reconcile_attempt store half only (lock/seal file/Docker settlement in T5–T7), no CLI for retire/bind/seal yet.
+
+## T4 · backend-dev · 2026-12-07 (c57b76f)
+- default: a mutating call needs a `before_send` hook or an explicit `allow_unfenced`; otherwise `UnfencedMutation` before any I/O (T5 cannot forget `may_execute`) — where: `forgeworker/dockerapi.py`
+- reinterpretation: `DockerApiError` (status outside the expected set, `outcome=error`) is a plain Exception; transport failures are `WorkerError` subclasses (`backend_unavailable`/`timeout`) with distinct `.reason`, `.outcome=unknown`, `.sent` — why: no §5.4 code for a daemon status; callers settle by context (§8.6) — where: `dockerapi.py`
+- reinterpretation: `ping`/`version`/`negotiate` wrap every failure as `backend_unavailable` (cause in `detail.cause_*`), so a timeout there is not code `timeout` — why: plan §6 — where: `dockerapi.py`
+- default: negotiation cached per client instance; any response with `Api-Version` < 1.43 refused — where: `dockerapi.py`
+- default: the duplicate-network-name 409 probe is opt-in (`negotiate(probe_network_name=)`) and goes through the mutation hook (it creates/removes networks) — where: `dockerapi.py`
+- default: containers/networks addressed by 64-hex id only, images by `sha256:<Id>` only (create refuses non-sha256 → never pulls); kill signals regex-validated; archive paths must be the exact normalized absolute mount point — where: `dockerapi.py`
+- default: strict status/content expectations (e.g. `start` only 204; 304/redirect/wrong content type → error/malformed) — where: `dockerapi.py`
+- assumption: error bodies read to ≤ 4 KiB; message = JSON `message` or text — where: `dockerapi.py`
+- default: attach reads unbounded in time by default, bounded in bytes (64 MiB output, 1 MiB frame, 64 KiB cumulative stdin); writes use the T_boot deadline — where: `dockerapi.py`
+- default: `SOCK_CLOEXEC` on Linux; on macOS the socket is made non-inheritable (PEP 446), asserted by a test — where: `dockerapi.py`
+- scope: real-daemon calls limited to `/_ping`, `/version`, `/info` (local Docker Desktop socket, read-only); CI step sets `WF_DOCKER_SMOKE_SOCKET=/var/run/docker.sock` so the smoke is mandatory there (not yet run in CI) — where: test, `ci.yml`
+- default: fake daemon `restart("kill")` aborts held requests, `restart("graceful")` lets them finish (E12 T5) — where: `tests/fakedocker.py`
+- results: 272/0 on host (3.14, bytecode on), all passed on /usr/bin/python3 3.9.6 (263 at that point), Linux containers 3.12 root + uid 1000 272/0; 30-run stress clean; 40 mutants: 38 killed, 2 equivalent; strict-parsing/cap code test-after (validated by mutation, no prior red claimed).
