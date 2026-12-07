@@ -314,3 +314,202 @@ AC-1.2/AC-5.4 (trust = explicit socket path + ownership chain + recorded daemon 
 "local"), AC-7.2/AC-10.7 on macOS (host termination may be reported unverified — by design),
 AC-12.5 macOS rows (no CI on macOS: manual verification checklist), AC-9.3 (tripwire, stated as
 such).
+
+## Plan revision 2 (2026-12-07) — after E11, the maintainer's decisions and the design review
+
+This section supersedes earlier plan text where they differ. Evidence: feasibility.md E1–E11
+(part A: volumes, helpers, run-local PostgreSQL, ownership, disk, non-interactive; part B: macOS
+Apple Silicon with Lima), design-review.md.
+
+### R1 Deployment profiles and the reference configuration (new ADR `20261207-reference-deployment.md`)
+
+- **Trusted development** (operator's account; `host` backend and/or any local container
+  runtime incl. Docker Desktop): no claim that untrusted host processes cannot tamper with the
+  control plane; the guarantee matrix's container columns do not apply in full.
+- **Autonomous isolated** (the only profile for unattended untrusted workers):
+  - a dedicated service identity (`_wellforge` on macOS, a system user on Linux) created at
+    provisioning by an administrator; it owns the control-plane installation (a copy of the
+    plugin scripts and a pinned interpreter), its state directory (runs root, quarantine), the
+    repository clones it works on (the WF-007 store therefore lives in a service-owned common
+    dir) and the container runtime; no untrusted workload ever runs under it;
+  - **protected paths:** before every run `doctor`/negotiation `lstat`-checks the executable,
+    configuration, state and runtime-socket paths and every parent directory: owned by the
+    service identity or root, not group/other-writable; any failure → `backend_unavailable`
+    with the offending path — no package manager or root install mandated;
+  - **macOS reference = architecture (1)**: a native macOS control plane running as the service
+    user drives isolated workers inside a **Lima ≥ 2.2 VM owned by the service user**
+    (`vz`, **rootless Docker**, created with `--mount-none`, started at boot by Lima's
+    `autostart --condition=boot --user _wellforge` LaunchDaemon installed once at provisioning);
+    the control plane reaches the VM's Docker socket (`srw-------`, owner-only directories) with
+    an explicit `-H unix://…`. Rationale (E11-B3): only a different macOS uid is an OS-enforced
+    boundary; architecture (2) (control plane inside the VM) places the WF-007 store and the
+    credential resolver inside the blast radius of the workers' daemon. Rootless is preferred:
+    the daemon is not root in the guest and an `--internal` gateway did not reach VM listeners
+    (E11-B2), while cpu/memory/pids limits are enforced via systemd delegation.
+  - **Linux reference:** the control plane as the service user with that user's **rootless
+    Docker** (systemd user service with linger) — the same separation without a VM; rootful
+    Docker with the service user in the `docker` group is accepted only on a dedicated host
+    (root-equivalent, stated).
+  - **Docker Desktop** is a trusted-development runtime only: its engine starts in the GUI
+    session (E11-A6/B7) and cannot be assumed before login.
+  - **Availability vs OS security:** with FileVault on, an unattended reboot stops at pre-boot
+    authentication; WellForge availability is then bounded by OS availability — documented, never
+    bypassed. Service installation, boot recovery and real-harness verification are WF-009
+    prerequisites before the macOS autonomous profile is production-ready.
+- **Platform compatibility matrix** (E11-B): native macOS execution VERIFIED (no isolation by
+  design); Docker Desktop VERIFIED logged-in only, NOT SUPPORTED pre-login; Lima rootless
+  VERIFIED with `--mount-none` (PARTIAL as shipped: `$HOME` mounted read-only → `~/.ssh`
+  visible); Lima rootful VERIFIED; no-TTY VERIFIED; no-GUI/boot-before-login UNVERIFIED
+  (needs provisioning, WF-009); dedicated service identity UNVERIFIED (provisioning); runtime
+  restart/recovery PARTIAL (R3); non-interactive credential provisioning PARTIAL (R6); arm64
+  images VERIFIED (amd64-only images fail closed with `exec format error`).
+
+### R2 External-operation fencing (I10; F3, F4, F5) — "attempt operation lock + seal" (new ADR `20261207-external-operation-fencing.md`)
+
+No WF-007 contract change. Per attempt, under the runs root (service-owned, 0700):
+`ops.lock` (a file locked with `flock`), `seal` (written once, fsynced) and `ops.journal`
+(append-only, fsynced lines `{op, resource, nonce, daemon_id, started_at, outcome}`).
+
+1. **Every external operation** on run resources (create/start/kill/rm of containers,
+   volumes, networks; helper runs) executes as: WF-007 effect intent (short transaction,
+   lease checked) → acquire `ops.lock` (bounded timeout) → **under the lock**: refuse if `seal`
+   exists; re-read the WF-007 lease read-only and refuse unless it is held by this
+   holder/token with at least a safety margin left; append `started` to the journal (fsync) →
+   perform the Docker call with a bounded timeout → append the outcome (`ok` with the
+   returned id, `failed`, or `unknown` on timeout/crash ambiguity) → release the lock → WF-007
+   confirmation (short transaction). No SQLite transaction is held during a Docker call.
+2. **Held-resource semantics (F4):** a resource effect is the claim "this object exists until
+   verified removed"; it is confirmed `done` only after verified removal (or `not_done` if the
+   journal and the daemon prove it never existed). Until then it is `intended`, so WF-007's
+   existing `claim` gate refuses a new attempt and `complete` refuses to finish.
+3. **Recovery (fenced-out path):** WF-007 `recover` calls the worker library's probe/verifier.
+   The verifier acquires `ops.lock` (timeout → `unknown` → `needs_human`), writes `seal`
+   (fsync) — from this moment no controller can perform any external operation for that attempt,
+   because every operation checks the seal under the same lock — then reconciles every
+   journaled or intended resource: against the **recorded daemon ID and endpoint** (mismatch or
+   daemon unavailable → `unknown`), by recorded id, else by nonce label (exactly one object with
+   that nonce, run and attempt created after the intent → adopted; zero with a journal
+   `started` and no outcome → `unknown` unless the daemon is the recorded one and the journal
+   shows the call never reached it); removes what exists (`rm -fv`, verified); answers
+   `done/not_done` only when every resource is verified removed or never created, otherwise
+   `unknown`. Reassignment (task `ready`) therefore happens only after the seal and full
+   verification.
+4. **Pauses and crashes:** a controller paused while holding the lock blocks recovery until the
+   lock timeout → `unknown` → `needs_human` (never reassignment); a crash releases the lock
+   (kernel) and leaves a `started` entry without outcome → `unknown` until reconciled; a
+   controller that resumes after the seal refuses its operation (seal check) and any id it
+   still holds is reported, not used.
+5. **Scope:** all controllers of an attempt run on one host under the service identity (the lock
+   is a local file); multi-host control is unsupported (stated). Deterministic adversarial
+   tests: delayed create, delayed start, expired lease during a call, uncertain Docker
+   responses (an injected Docker client with scripted delays/timeouts/lost replies), surviving
+   containers, seal races — no timing-based assertions (barriers as in WF-007's driver).
+
+### R3 Daemon identity, endpoint binding and runtime restarts (F5, E11-B4)
+
+Every resource records the endpoint path and daemon ID; trust checks, provisioning, inspection,
+cancellation and cleanup use that one explicit endpoint (`-H unix://…`, empty `--config`, no
+contexts, no ambient `DOCKER_*`). The daemon ID is continuity evidence, not authentication. A
+VM or daemon restart keeps the daemon ID (E11-B4) — restarts are detected from container
+state (`State.StartedAt` later than recorded, `Exited (255)`); containers never use a restart
+policy. A container found exited after a runtime restart is verified terminated (its processes
+cannot survive the restart); a daemon that is unavailable or whose ID changed yields `unknown`,
+never verified termination.
+
+### R4 Workspace and handoff (P1–P3 revised by E11-A1/A2)
+
+- Workspace = a run-owned **Docker volume** with a nonce name; `docker volume create` on an
+  existing name is idempotent and ignores labels (E11-A4), so after create the backend
+  inspects labels and `CreatedAt` and refuses a pre-existing volume (`ownership_mismatch`).
+- The authorized commit is exported on the host as a `git bundle` with the hardened git
+  environment (F6/F18; verified not to execute planted fsmonitor/filters/hooks) and given to a
+  **trusted provisioning helper** container (digest-pinned, no network, no grants, cap-drop ALL
+  except a CHOWN-only one-shot step that chowns the fresh volume to the fixed worker uid:gid
+  10001:10001; image `VOLUME`s shadowed by tmpfs) which initializes the private checkout in the
+  volume.
+- **Handoff helper:** git configuration in the worker's repository is never read by git — the
+  E2/F6 flags were insufficient (`filter.*`, `diff.external`, alternates still fired, E11-A2).
+  The helper copies loose/packed objects as bytes (hex-name regex, size caps) and the worker
+  ref as text into its own git dir, builds the bundle and a binary diff of uncommitted changes
+  there, and writes declared report files as regular files after plain-file checks; gitfiles,
+  alternates, symlinked refs and oversize objects are refused. The host collects outputs with
+  `O_NOFOLLOW|O_NONBLOCK`, regular-file and size checks, and verifies the bundle in a
+  quarantine repository seeded from the **source**; the quarantine ref is deleted on rejection;
+  accepted refs and their consumption are WF-007 effects (cleanup cannot drop unconsumed work).
+  The handoff helper starts only after the worker's termination is verified.
+
+### R5 Services (P-service profile, F10, E11-A3)
+
+Catalogue of trusted, digest-pinned service images selected by the trusted caller only. Default
+service profile: the image's non-root user (PostgreSQL `--user 70:70`, no `--cap-add` needed),
+cap-drop ALL, no-new-privileges, joins the run's pod namespace, no published ports, anonymous
+volumes recorded from `.Mounts` and removed with `rm -fv`, `--log-driver none`. PostgreSQL
+`trust` authentication only for disposable run-owned test databases with synthetic or explicitly
+authorized disposable data; the worker is then a database superuser and `COPY … PROGRAM` executes
+inside the service container (E11-A3) — the service is inside the run's untrusted blast radius:
+no grants, no credentials, no Docker access, never shared across runs, never connected to
+production databases.
+
+### R6 Credentials in the autonomous profile (B6)
+
+v1 sources stay `env` and `fd` (P5). In the autonomous profile the trusted caller (WF-009 or an
+operator) supplies values per run from a non-interactive source it controls; the plan records
+the tension honestly: a provisioning-time credential the service must use unattended has to be
+stored somewhere the service can read without a human — options (OS keychain item readable
+non-interactively by the service user; a root/service-owned 0600 file; an external secret
+manager reached with a machine identity) are evaluated in WF-009, not built here; none weakens
+OS protections or persists plaintext in WellForge's own state.
+
+### R7 Disk (A5)
+
+Hard limits where enforced: read-only root filesystem (no writable-layer growth), tmpfs mounts
+with `size=` (charged to `--memory`), optional tmpfs-backed workspace volumes with `o=size=` (a
+hard quota, memory-charged — for small repositories), logs `--log-driver none` (or `local` with
+`max-size`/`max-file`). Disk-backed workspace volumes and the daemon's storage have **no hard
+quota** on these platforms (`--storage-opt size=` silently ignored on Docker Desktop, refused on
+overlay2 without xfs+pquota) — they are monitored by periodic usage checks with cancellation
+on threshold, documented as monitoring that can overshoot (hundreds of MiB for a burst writer),
+never as prevention.
+
+### R8 Other changes from E11
+
+`--mount` only (never `-v`); assert empty `PortBindings` for every run container (rootless
+Lima forwards published ports to the macOS loopback, E11-B2); image `VOLUME`s shadowed or
+refused; never `docker run -it`; all `limactl`/`docker` calls non-interactive with timeouts;
+`--pull never`, create from `sha256:<recorded Id>`.
+
+### Revised acceptance criteria (exact text and rationale)
+
+| AC | Revised text | Rationale |
+|---|---|---|
+| AC-1.2 | An isolated request selects `container` only in the autonomous profile with a verified protected-path chain, an explicit endpoint whose daemon ID is recorded, and every required capability; otherwise it fails with a distinct error and nothing is launched — never a fallback to `host`. | F1, F5: trust is bound to the endpoint used and to the deployment profile, not to "local". |
+| AC-1.3 | (add) `host` execution is available only in the trusted-development profile and is refused while the same identity runs autonomous isolated work; its guarantees are environment construction only. | F1. |
+| AC-2.4 | The host backend does not manage project databases or ports and makes no I4 claim for them; preset derivation stays project tooling (documented). | P11/F17: the host backend claims no isolation. |
+| AC-2.6 | Every resource is an effect intent recorded before acquisition and confirmed only after verified removal (or proven non-existence); creation is journaled under the attempt operation lock (R2). | F4: a live resource must block reassignment. |
+| AC-2.7 | An expired lease never permits reassignment until the attempt is sealed and every resource and pending operation is reconciled (R2). | F3, I10. |
+| AC-3.9 | The stdin bootstrap and env-only authentication are verified with a stand-in harness in WF-008; actual unattended authentication and execution of Claude Code and Codex inside a project worker image are verified before WF-009 rollout (blocking prerequisite). | Reviewer: no harness in the reference image; maintainer: the requirement stays. |
+| AC-4.2 | `none` and `run-local` are verified by effective-reachability tests (positive controls succeed, every forbidden destination incl. host, gateways, daemon endpoints, metadata, other runs and the internet fails); interface enumeration is supporting evidence only. | Kernel tunnel devices exist; reachability is the property. |
+| AC-4.3 | `run-local` = pod network namespace (E10, E11-A3/B2); refused when negotiation cannot establish it. | E9 (`--internal` reaches the daemon host). |
+| AC-4.5 | `unrestricted` is a reduced-guarantee profile requiring explicit authorization; probes of gateway/metadata/daemon endpoints are diagnostics, not isolation; it is not an approved production profile for untrusted autonomous cloud-connected workers; controlled egress is a mandatory WF-009 prerequisite. | F2, maintainer decision. |
+| AC-5.3 | The reference image's identity is the image `Id` recorded at build plus build provenance (Dockerfile hash, base digest, pinned package versions); verification checks both ("trust on recorded build"); reproducible builds are a separate follow-up; pulled images additionally require the pinned digest in `RepoDigests`. | F12. |
+| AC-5.4 | Daemon trust = explicit endpoint path + protected ownership chain + recorded daemon ID continuity; ambient contexts and `DOCKER_*` variables are never consulted. | F5. |
+| AC-6.1 | Workspace = run-owned Docker volume with a private checkout created by a trusted helper (R4). | F7, E11-A1. |
+| AC-6.3 | Required outputs (commits, uncommitted diff, declared reports) are produced by the handoff helper without git reading worker configuration (R4) and collected before cleanup; otherwise cleanup refuses. | F8, E11-A2. |
+| AC-6.4 | Provisioning uses an explicitly authorized committed revision only; uncommitted changes in the source are intentionally excluded; no dirty check or snapshot (no git command reads the source worktree). | F6. |
+| AC-7.1 | (add) Cancellation states are recorded through fenced effects; after lease expiry cancellation and cleanup run only through WF-007 recovery or a human resolve (R2). | F14. |
+| AC-7.2 | Host termination: recorded (pid, start time) pairs and a canary; on macOS, where process environments may be unreadable, an unverified termination is reported as such and blocks cleanup and reassignment. | F9, maintainer. |
+| AC-9.3 | The "adapter never launches" test is a tripwire (detection), not proof of prevention; prevention rests on the backend owning launch. | Reviewer, maintainer. |
+| AC-10.13 | Mandatory real-Docker suite on Linux CI (rootless and rootful where available); a macOS verification checklist (Lima rootless, `--mount-none`) recorded per release until macOS CI exists. | Platform requirements. |
+| AC-12.3 | Negative tests for unavailable, locked, expired and interactive-only sources run through injected resolver behaviour (mock sources), since v1 sources cannot naturally enter every state. | Reviewer, maintainer. |
+| AC-12.5 | The isolated backend never depends on Docker Desktop being up before login; in the autonomous profile the runtime is a boot-started service (Lima LaunchDaemon on macOS, systemd on Linux) installed at provisioning (WF-009). | B1/B7. |
+| (new) AC-2.8 | Daemon-scoped objects are created with unique nonce names and verified after create (labels, CreatedAt); a pre-existing object is `ownership_mismatch`. | E11-A4. |
+| (new) AC-5.8 | Lima VMs used by the backend are created with `--mount-none`; the backend verifies no host directory is mounted into the VM. | E11-B2. |
+| (new) AC-7.6 | Runtime restarts are detected from container state, containers never have a restart policy, and an unavailable or changed daemon yields `unknown`, never verified termination. | E11-B4, F5. |
+| (new) AC-11.4 | Disk: hard limits (read-only root, tmpfs sizes, optional tmpfs-backed volume, log driver) are distinguished from monitoring (disk-backed volumes); no prevention of disk exhaustion is claimed where only monitoring exists. | A5, maintainer. |
+
+No invariant is removed or weakened; I1, I3 and the matrix are corrected to state what is
+actually enforced.
+
+### Remaining verification before implementation approval
+
+An independent reviewer re-examines F1–F5 against this revision (requested by the maintainer).
