@@ -1011,3 +1011,129 @@ Rootless networking throughput, host-side ports < 1024, second-pod unreachabilit
 
 ### E11 (part B) Clean-up record
 Instances `wf008-feas-rl`, `wf008-feas-rf`, `wf008-feas-nm` deleted with `limactl delete -f` (disks under `~/.lima/<inst>` gone; `~/.lima` now holds only Lima's `_config` with its SSH key, created by Lima on first use); the macOS test listener (port 18195) killed; `limactl list` empty; Docker Desktop containers/volumes/networks with label `wf008-feas` = 0, volume count 21 as before; `/tmp/wf008-e11b/` deleted. **Left behind, by design or by Lima:** Lima 2.3.0 (`brew`), `~/.lima/_config`, and Lima's image cache `~/Library/Caches/lima` (3.4 GB: the Ubuntu cloud image; remove with `limactl prune` if wanted). No sudo, LaunchAgent, LaunchDaemon, user or Docker Desktop setting was touched.
+
+## E12 Quiescence by name tombstone; archive endpoints
+
+Hypothesis (design-review-3 F3: "no elapsed-time window may establish that a previous Docker mutation has completed"): when a controller's `create` has an
+unknown outcome, a verifier establishes that the earlier request can never succeed afterwards by creating a **tombstone** with the same unique nonce name.
+Name uniqueness is enforced by the daemon, so a delayed original fails with 409, and a 409 on the tombstone proves the original already won (then inspect it).
+After removal by id, delayed start/kill/attach/exec/archive on that id fail with 404.
+Result: **the mechanism holds on both daemons for containers (and networks), with four constraints that are requirements, not caveats** (see "Verdict"):
+volumes cannot be tombstoned; the tombstone needs the image present locally; a graceful daemon stop is *not* a barrier (SIGKILL / VM stop is); and what is
+not proven is a request still unsent/buffered in a frozen client.
+
+### Provenance
+
+| Item | Value |
+|---|---|
+| Date / host | 2026-12-07, macOS 26.3 Apple silicon; synthetic data; anonymous pulls only (`docker@sha256:788c...a1679` dind, `alpine@sha256:d9e853e8...b6bc`); no login, no push; `--config` empty dir; objects labelled `wf008-feas=1` + `wf008.nonce` |
+| Client | Python 3.12 (`python@sha256:5b5fe805...5016`, run with `-I`) `http.client` over `AF_UNIX` **inside a helper container** sharing the dind socket volume; for Lima the host `python3 -I` on `~/.lima/<inst>/sock/docker.sock`. **No docker CLI for any test call** (CLI only to start/restart/kill the dind container) |
+| Daemon D1 (classic Linux) | `docker:dind` 29.10.1 (`commit=54cd494`), API **1.57** (min 1.40), `overlay2` classic store, cgroup v2, kernel 6.10.14-linuxkit aarch64 (shared Docker Desktop VM kernel, as E9). Daemon ID `ac763154-24f6-4178-b76f-8d97e3762274` (T1-T6, restart tests); a second, freshly created dind `e2b57bb6-0fa4-435c-b2fa-7c040cdb28ca` for the close-timing sweep. dind listens on a unix socket inside the sandbox container and, by the image's default, also on unpublished tcp 2375 (not used, not published) |
+| Daemon D2 (Lima rootless) | instance `wf008-feas-e12-rl`: `limactl create --vm-type=vz --mount-none --cpus 2 --memory 2 template:docker` (rootless), Ubuntu 26.04.1, kernel 7.0.0-38-generic aarch64; Docker Engine 29.10.1, API **1.57** (min 1.40), `overlayfs`/containerd snapshotter, `name=rootless`; daemon ID `a8285245-d9b2-4f03-8f28-0b0e7ed7f0d8` (unchanged across `limactl stop`/`start`) |
+| Image | `alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc`, never started except canaries (`sleep`); container config for every test object: `Cmd [true]`, `NetworkMode none`, labels |
+| Not touched | Docker Desktop daemon (volume count 21 before and after), the repository, sudo, LaunchDaemons |
+
+### T1 Containers - name tombstone: VERIFIED on D1 and D2
+
+Core sequence (identical on both; ids shortened):
+```
+POST /containers/create?name=N         -> 201 {"Id":"1313a587..."}
+POST /containers/create?name=N         -> 409 {"message":"Conflict. The container name \"/N\" is already in use by container \"1313a587...\". You have to remove (or rename) that container to be able to reuse that name."}
+DELETE /containers/1313a587...?force=1&v=1 -> 204 ;  GET /containers/N/json -> 404
+POST /containers/create?name=N         -> 201 {"Id":"149fa5a0..."}     # tombstone, different id
+POST /containers/create?name=N         -> 409 (".. already in use by container \"149fa5a0...\"")   # the "delayed original"
+```
+- **Stalled request** (headers + half the JSON body written, name N): while the body is stalled the name is **not reserved** (`GET /containers/N/json` -> 404). Tombstone create -> 201. Completing the original body afterwards -> **`HTTP/1.1 409 Conflict`** (both D1, D2). Control: original completed first -> tombstone 409, inspect 200.
+- **Concurrent** original + tombstone, same name, 30 rounds each: exactly one 201 and one 409 every time, never two successes (D1: original won 21, tombstone 9; D2: 18/12).
+- **Withheld response** (raw `AF_UNIX` client sends the *complete* request, closes without reading; `close` and `SO_LINGER`-RST variants, 8 trials per daemon): **D1 the daemon still creates the object in 8/8** (visible after <=50 ms; tombstone -> 409). **D2 it does not, in 8/8** (not visible after 2 s; tombstone -> 201), consistent with the disconnect cancelling the request context while the (slower, ~16 ms measured) create is still in flight; the daemon-side cause was not inspected. A finer sweep, client closes after d ms (full request already written), 8 trials per d, tombstone after 0 or 0.3 s, then wait 3 s and list by the nonce label:
+
+| close after | D1 dind (fresh daemon `e2b57bb6`) | D2 Lima rootless |
+|---|---|---|
+| 0, 2, 5 ms | original created in 8/8 (tombstone 409; in 4/8 not yet visible to inspect when the tombstone arrived, yet still 409: the name is claimed before the object is visible) | original **not** created 8/8 (tombstone 201) |
+| 10 ms | 8/8 created (3 still invisible to inspect at tombstone time) | 2 not created (tombstone 201), 6 created (tombstone 409; 2 already visible, 4 still invisible at tombstone time) |
+| 20 ms | 8/8 created | 8/8 created (tombstone 409; 6 visible, 2 still invisible at tombstone time) |
+| >= 50 ms | 8/8 created | 8/8 created |
+In **every** one of the 112 trials exactly one object carried the nonce after 3 s, and **no original ever appeared after a successful tombstone (0/112)**. A 409 on the tombstone while inspect still said 404 (D1 4/8 at 0-5 ms; D2 a few at 10-20 ms) means *inspect-by-name is not a safe existence check; the tombstone create itself is the check* (201 = original is dead, 409 = original exists, take the id from the 409 body or list by the nonce label).
+
+### T2 Volumes - NOT tombstone-able (as E11-A4); a container tombstone still blocks the worker
+
+```
+POST /volumes/create {Name:N, Labels:{who:first}}                    -> 201
+POST /volumes/create {Name:N, Labels:{who:second-tombstone}}         -> 201  (same volume returned, original CreatedAt/labels)
+POST /volumes/create {Name:N, Driver:local, DriverOpts:{type:tmpfs,device:tmpfs}} -> 201  (same volume; options ignored, labels after 3 creates: who=first, Options=None)
+```
+Both daemons identical. A second `volume create` never 409s, so a volume name cannot be tombstoned and a delayed original volume create can always succeed. Containment: container M (the worker's name) tombstoned first; a worker create naming M and `Binds:[N:/v]` -> **409**; a worker with another name binding N -> 201 and `DELETE /volumes/N` -> **409** while any container (even `created`) references it, 204 after removal. Delayed `volume create` after the volume was removed -> 201 with a fresh **empty** volume named N (`CreatedAt` new) which nobody uses: at most an empty orphan with our nonce name, removed by label at clean-up. Consequence: the worker volume name must carry the run nonce, labels must be re-checked after any "create", and a volume is never trusted because it exists (it may be someone else's with our labels ignored).
+
+### T3 Networks - names are unique on 29.10.1 (API min 1.40): tombstone-able
+
+`POST /networks/create` twice with the same name: 201 then **409 `network with name N already exists`**, also with `"CheckDuplicate": false` and on `/v1.43/`; `/v1.30/` is rejected outright (`400 client version 1.30 is too old. Minimum supported API version is 1.40`). Same on D1 and D2. Pre-25 daemons that honour `CheckDuplicate=false` (allowing duplicate names) are out of reach here (min API 1.40 and 29.10.1 only): not tested, so the rule is "require the daemon's `MinAPIVersion >= 1.40` / duplicate rejection observed by a probe at start" and prefer container-only designs (run-local pod networks are `--network none` + `container:` joiners per E10, no named networks).
+
+### T4 Container-scoped delayed operations after verified removal: 404 everywhere
+
+After `DELETE ?force=1&v=1` and `inspect -> 404`, on D1 and D2 (running container with a created exec instance before removal): `start`, `kill` (`cannot kill container: <id>: No such container`), `stop`, `restart`, `pause`, `unpause`, `attach` (plain-text 404), `exec` create, `PUT /archive`, `GET /archive`, `HEAD /archive`, `wait`, `rename`, `update`, `logs`, `export`, `resize`, `top`, `DELETE`, `POST /exec/<old exec id>/start` and `GET /exec/<old id>/json` -> **404 in all 21 cases** (`{"message":"No such container: <id>"}`, 12-char prefix also 404). Race: 25 rounds of concurrent start + kill + exec + forced DELETE on a created container, then a late `start`: the container was gone after every round and every late op was 404 (0/25 survivors, 0 leftovers) on both daemons. Re-creating the same *name* gives a **different id** (64 hex random; `tombstone id != original id` in every case); an id is not reusable, so "ops by id after removal" are inert. Caveat: a delayed request addressed by **name** (not by id) resolves to whatever holds the name, i.e. to the tombstone; it is therefore created with `Cmd [true]`, `--network none`, no mounts, no caps, so a stray `start` by name runs `true` and nothing else (name-addressed start not separately tested; Engine name resolution). The controller must always address by id after the first response (or the 409 body).
+
+### T5 Tombstone footprint and daemon restart
+
+Footprint of a `created` (never started) container: `State {Status:created, Pid:0, StartedAt/FinishedAt:0001-01-01}`, no process (`top -> 409 not running`); `SizeRw 0` (D1 overlay2) / `4096` (D2 containerd); `/info` `Containers +1, ContainersStopped +1, ContainersRunning +0`. Cost: create **10.9 ms** (D1) / **15.7 ms** (D2) each, 200 containers 2.2 s / 3.1 s; `system/df`: 0 B / 823 kB for 201 (D2); removal 1.3 ms / 4.5 ms each. A dozen tombstones per run is negligible; hundreds are cheap but visible in `docker ps -a`.
+
+Restart experiments: helper `pre` creates A (created, never started, volume bound), B and C (running `sleep 1000`, PID 1 ignores SIGTERM), starts an in-flight `POST /containers/C/stop?t=120` and a **stalled create** (headers + half body, name S), then the daemon is restarted:
+
+| | D1 graceful `docker restart -t 60` (dockerd SIGTERM) | D1 `docker kill` (SIGKILL) + start | D2 `limactl stop` + `start` |
+|---|---|---|---|
+| in-flight `stop?t=120` | **completed `204` after 10 s** (daemon stopped the containers during its drain) | `RemoteDisconnected('Remote end closed connection without response')` | same RemoteDisconnected (~1 s after stop began) |
+| stalled create, rest of body sent after the restart began | **`HTTP/1.1 201 Created`** received at +10.1 s, i.e. the old daemon process finished the request during shutdown; the object **persisted** (name S exists after restart -> 200; tombstone -> 409) | `BrokenPipe`; **no object**; name S tombstone -> 201 | `BrokenPipe`; no object; tombstone -> 201 |
+| A (created, never started) | survives, same id, `created`, name still reserved (tombstone -> 409), `start` -> 204 and archive GET -> 200 afterwards | same | same |
+| B, C (running) | `Exited (137)` (SIGKILL after the stop timeout) | `Exited (255)` | `Exited (255)` |
+| daemon ID | unchanged | unchanged | unchanged |
+| `/info` change | `SystemTime`, `NGoroutines`, `NFd`, `Containers` count; **no restart counter** | same | same |
+
+Findings: (1) **a graceful daemon stop is not a barrier**: requests already connected (even half-sent) can still execute until the process exits; only the **process death** (SIGKILL, VM stop) kills connections, and then an in-flight/stalled create does not happen. So "after the daemon restarted" is not by itself proof; the proof is the tombstone, or the observed end of the old process. (2) A restart is observable only indirectly: a running **canary** container (B/C) turns `Exited (137|255)` with `FinishedAt` after its recorded start; the daemon ID does not change on either daemon. (3) After a restart, no delayed execution of an *old connection's* request was observable (D1 SIGKILL, D2): the old sockets are dead, the new daemon accepts only new connections. Whether a client that was frozen before sending (or a library that reconnects and replays) can still issue the request is exactly what the tombstone covers and is not otherwise bounded.
+Retention options: (a) keep each tombstone until the owning run's reconciliation ends, i.e. until the originating controller is proven dead (fenced) AND its pending request is either tombstone-resolved or older than a boot-epoch change; (b) epoch policy: record a canary id per daemon boot (label `wf008.epoch`); when the canary shows `Exited` with `FinishedAt` > recorded start, the epoch changed, all old **connections** are dead, and tombstones whose issuing controller is also fenced can be removed (cost of keeping is ~0, so "remove only after the run is terminal" is the safe default). An epoch change alone does **not** retire tombstones that guard a client which was frozen and may still send (not covered by anything the daemon can tell).
+
+### T6 Archive endpoints for provisioning/handoff: FEASIBLE with a mandatory client-side tar policy
+
+On a **created, never started** container with a named volume at `/v` (state stayed `created`), D1 and D2:
+- `PUT /containers/{id}/archive?path=/v` (tar body) -> 200 and files land in the volume; `GET /containers/{id}/archive?path=/v` -> tar stream (`v/`, `v/in/file.txt`, ...) plus `X-Docker-Container-Path-Stat` (base64 JSON `{name,size,mode,mtime,linkTarget}`); `HEAD` returns the stat only. 20 MiB tar PUT in 20 ms (D1) / 70 ms (D2): **no daemon-side size limit observed**, so the client must bound size and entry count itself (E11-A already uses this path for input; the named volume survives the container).
+- Read-only controls: `ReadonlyRootfs` container: `PUT /etc` -> 400 `container rootfs is marked read-only`, `PUT` into the rw volume -> 200; `:ro` volume mount -> 400 `mounted volume is marked read-only`; target path a file -> 400 `extraction point is not a directory`; missing path -> 404.
+- **GET returns symlinks and hardlinks as such**, never followed: `in/link-abs -> /etc/passwd` (type SYMTYPE, linkname `/etc/passwd`, size 0), `link-dir -> /etc`, `link-rel -> ../../../../etc/shadow`, hardlink `v/in/hard` (LNKTYPE, linkname `v/in/file.txt`). `GET ...?path=/v/in/link-abs` returns the **link itself** (one SYMTYPE member; the stat header carries `linkTarget`), not the target.
+- **PUT with hostile entries** (one tar per case; probe by GET afterwards):
+
+| tar entry | D1 dind | D2 Lima rootless |
+|---|---|---|
+| `../escape1.txt`, `a/../../escape2.txt` | **500 `invalid entry name "../escape1.txt"`**; nothing outside `/v` | same |
+| earlier good entry + later `../bad.txt` in the same tar | 500, but the good entry **is already extracted** (`/v/good1.txt` exists): the PUT is **not atomic** | same |
+| absolute name `/abs1.txt` | 200, **rebased inside the target**: lands at `/v/abs1.txt`, not at `/abs1.txt` | same |
+| `sl -> /etc` then `sl/pwn.txt` in one tar | 200; file lands at **`/v/etc/pwn.txt`** (symlink target resolved relative to the extraction root), nothing in the container's `/etc` | same |
+| `sl2 -> ../..` then `sl2/pwn2.txt` | 500 `statat sl2: path escapes from parent`; nothing written outside | same |
+| hardlink to `/etc/passwd` / to a missing name | 404 `Could not find the file /v in container ...` (**misleading message**, nothing created, `/v` unchanged) | same |
+| hardlink to `../../etc/passwd` | 500 `invalid hardlink target` | same |
+| setuid file (0o4755), uid/gid 12345:54321 | accepted; **mode 4755 and arbitrary uid/gid preserved** | accepted, preserved |
+| char device `1:3`, fifo | accepted (D1; the volume then holds a device node) | **500 `operation not permitted`** (rootless cannot mknod) |
+| PUT whose **`path` is itself a symlink inside the volume** (`path=/v/in/link-dir`, link -> `/etc`) | 200; resolved in the **container root**: file written to the container's **`/etc`** (read back with GET `/etc/e12-through-symlink.txt`), i.e. out of the volume, inside the container rw layer | same |
+
+  Consequences for the plan: the controller must (1) pass a `path` it chose and that is the exact mount point (never worker-derived, and `HEAD` it first: `linkTarget` must be empty) - a symlink component in `path` redirects the extraction to the container root; (2) build the tar itself and reject, on the way out and on the way back in (own `tarfile` reader, `filter='data'`-style), every entry that is not a regular file or directory, absolute or `..` names, links, special files, setuid/setgid bits, and ownership other than the intended uid; (3) enforce byte/entry/depth caps (the daemon has none); (4) treat a non-2xx PUT as **partial** (not atomic): re-provision into a fresh volume, never retry in place; (5) the symlink handling of `GET` means the host-side consumer must never extract a handed-off tar with a naive extractor (E2's handoff already requires this). The daemon's own extraction is confined to the volume for `..`, absolute names, symlink chains and hardlinks in all 8 hostile cases; the only escape found is the `path` parameter itself.
+
+### Verdict per daemon
+
+| Claim | D1 classic dind (overlay2, 29.10.1) | D2 Lima rootless (containerd, 29.10.1) |
+|---|---|---|
+| Container name tombstone: unknown-outcome create is resolved by tombstone (201 = original dead forever, 409 = original won) | **VERIFIED** (8 withheld variants, 56 close-timing trials, 30 races, stalled body) | **VERIFIED** (same; plus the client-cancel behaviour is a second reason the original may die) |
+| Same-name delayed original after tombstone removal: 409 | **VERIFIED** (the tombstone must exist at that moment; a *removed* tombstone no longer blocks a still-pending original) | **VERIFIED** (same) |
+| After removal by id: delayed start/kill/attach/exec/archive/... -> 404 | **VERIFIED** (21 ops + 25 race rounds) | **VERIFIED** |
+| Volume create tombstone | **NOT POSSIBLE** (idempotent create), contained by container tombstone + nonce name + label check | same |
+| Network name tombstone | **VERIFIED** (409 on duplicates, API >= 1.40) | **VERIFIED** |
+| Created-not-started tombstone survives restart | **VERIFIED** (graceful, SIGKILL) | **VERIFIED** (VM stop/start) |
+| Daemon restart is a barrier | **PARTIAL**: graceful stop is *not* (request completed in the drain window); SIGKILL **is** for connected requests | **PARTIAL**: VM stop kills connections (barrier for connected requests) |
+| Archive PUT/GET on created container with volume | **VERIFIED**, hostile-entry handling as tabulated; special files accepted | **VERIFIED**; special files rejected (rootless) |
+
+### What this does NOT prove (limitations)
+- A request that is still **unsent or buffered in the kernel socket buffer of a frozen client** (SIGSTOPped, suspended VM, or a library that reconnects and replays after resume). The experiment shows the name tombstone defeats it **if the tombstone still exists when it finally arrives**, but nothing here bounds *when* that is; the tombstone therefore must live until the issuing controller is fenced/proven dead (a lease/kill protocol is outside Docker). Not tested: SIGSTOP of a client with a half-written request.
+- **Daemon-internal queues**: no way to observe them; the experiments only show the effect (unique name -> 409), not that no internal goroutine is mid-way. Only the 56+56 timing trials and 30 races bound this empirically; not a proof.
+- **A removed tombstone** re-opens the name: removal is only safe once no pending original can exist (fenced controller); a tombstone with a nonce that is never reused makes this moot; the controller must never reuse a nonce.
+- Name-addressed delayed ops reach the tombstone (inert by construction, not separately tested). Docker Desktop's daemon, Lima rootful, Docker < 29, older API versions (< 1.40 unsupported by these daemons), the containerd store under dind, Swarm, user namespace remapping, multiple clients sharing the daemon: not tested. D1 shares the Docker Desktop VM kernel (E9 caveat).
+- Tombstone create requires the **image to be present locally**: on a fresh dind the tombstone create returned **404** (`No such image`) and therefore reserved nothing (an earlier sweep run in this experiment recorded 56 "tombstone_404" results until the image was pulled). A verifier must treat anything other than 201/409 on the tombstone as "NOT established", and use an image the controller has just pinned/inspected.
+- Close-timing results depend on the daemon's create latency (D2 10-20 ms, D1 sub-millisecond-to-few ms); thresholds are not portable and must not be encoded.
+- Lima VM stop was ACPI; power-loss/`stop --force` and macOS sleep/wake not run (inherited from E11-B).
+
+### E12 Clean-up record
+dind containers (`wf008-feas-e12-dind` x2 incarnations, helper `wf008-feas-e12-pre`) removed; volumes `wf008-feas-e12-sock/-data/-state` removed (and their ids: all other test objects lived inside the throw-away daemons and were also removed by label before teardown: leftover counts 0/0/0 at each clean-up); Lima instance `wf008-feas-e12-rl` deleted (`limactl delete -f`; `~/.lima` holds only `_config`); `docker volume ls | wc -l` = 21 (same as before); no containers/networks with `wf008-feas=1`; no process of the experiment left; host scratch directory `/tmp/wf008-e12` (scripts and raw logs) deleted after this section was written. Nothing written in the repository except this section; nothing committed.
