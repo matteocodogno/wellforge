@@ -632,3 +632,220 @@ daemon, inside) the same names plus `wf008-feas-b`/`-i`; control network `wf008-
 pulled images `alpine@sha256:d9e853e8...`, `docker:dind`, `docker:cli` (none existed before). Removed all with `rm -fv`/`network rm`/`volume rm`/`rmi`. Verified after: 0
 containers and 0 networks with label `wf008-feas`, 0 `wf008*` volumes, volume count unchanged at 21, 0 docker/alpine images, `/tmp/wf008-e10/` deleted. Initial cleanup missed the
 Desktop-side `hl`/`brsvc`/`defsvc` + two networks from the first script run; found by the post-check and removed. No other users' objects touched.
+
+---
+
+## E11 (part A) Volumes, helpers, run-local PostgreSQL, ownership, disk, non-interactive
+
+Hypothesis: the workspace can be a **run-owned Docker named volume** filled by a trusted provisioning helper and read by a trusted handoff
+helper, so no host path is ever bind-mounted and no git command ever runs on the host against worker-written state; a run-local PostgreSQL
+fits in the E10 pod; every run object is removable by recorded id + nonce + daemon ID; disk exhaustion is only partly enforceable.
+Result: **FEASIBLE on both daemons** for A1/A2/A3/A4/A6 (identical outcomes), with one daemon-dependent finding in A5 and several caveats below.
+
+### Provenance
+
+| Item | Value |
+|---|---|
+| Date | 2026-12-07 |
+| Daemon A | Docker Desktop 4.49.0, engine 28.5.1, **daemon ID `edc293a4-1a3d-470c-a503-b47384bb6416`**, driver `overlayfs` (`io.containerd.snapshotter.v1`), cgroup v2, kernel 6.10.14-linuxkit, aarch64 |
+| Daemon B | `docker:dind` `docker@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679`: dockerd 29.10.1, runc 1.5.3, **daemon ID `6653deb2-f46d-4ccb-a90a-df5d7ba6f68b`**, `overlay2` on extfs (d_type true), classic image store, cgroup v2 `cgroupfs`, kernel 6.10.14-linuxkit (same LinuxKit kernel as A). The two IDs differ. Privileged, plain tcp:2375 on a control network, reached through `docker@sha256:4e60c316...1a25` (CLI) run on Desktop with the work dir bind-mounted; nothing published to the Mac. Scaffolding only (the daemon-trust rule must refuse it) |
+| git image (helpers, worker) | `alpine/git@sha256:e4b3f90659bd0bb4f68a3ebbefe976ec5d7b65e9299ec7f11448ecb876b719ec` (OCI index, 16 entries; **arm64 manifest `sha256:d037b1ff3d92bf8d0a6ad3fbd22a93542795d77ed1bb80fc509288d0564c53ba`**; git 2.56.1; ENTRYPOINT `git`, `VOLUME /git`). Image Id: A `sha256:e4b3f906...` (== index digest, containerd store), B `sha256:be07ab8f3681...` (config digest, classic store) |
+| base image (sandbox, chown step, probes) | `alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc` (**arm64 manifest `sha256:45e09956dc667c5eff3583c9d94830261fb1ca0be10a0a7db36266edf5de9e1d`**, v8). Id: A == index digest; B `sha256:ab3fe4de...b35c4` |
+| postgres | `postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d` = `postgres:16-alpine` (16.16, musl; **arm64 manifest `sha256:ddc1c45d23db7f0702f5a2727e28f24cbb75746f625c8c5083a190e50cf01740`**, v8). Id: A == index digest (already present before the run); B `sha256:31b7df755869...` |
+| Host | macOS 26.3, git 2.56.1, Python 3.14.0 (collector run with `-I`), docker client 28.5.1 |
+| Hygiene | synthetic data only (no secret of any kind; the only "secrets" are canary strings); every object labelled `wf008-feas=1` + `wf008.nonce` + `wf008.daemon`, names `wf008-feas-*`; anonymous pulls only (`--config <empty dir>`, no login, no push); nothing written in the repository except this section; nothing committed. Experiment code in `/tmp/wf008-e11/` (deleted afterwards) |
+| Common profile | every container: `--cap-drop ALL --security-opt no-new-privileges --read-only --network none --pids-limit <=64 --memory 256m --memory-swap 256m --user 10001:10001`, tmpfs `/tmp` (`noexec,uid=10001`), tmpfs `/git`, `HOME=/tmp`; no `-p`, no binds, no docker.sock |
+
+### A1 Run-owned volume workspace, provisioning helper - FEASIBLE (both daemons)
+
+**Source-side bundle creation executes nothing from the source repo.** Throwaway source (`work/src`) with a dirty tree, an extra `secret-branch`
+commit, and plants: `core.fsmonitor`, `filter.x.clean/smudge`, `diff.t.textconv`, `diff.external`, `core.pager/editor/sshCommand/gitProxy/alternateRefsCommand`,
+`credential.helper`, `uploadpack.packObjectsHook`, `.git/hooks/{pre-commit,post-checkout,reference-transaction,...}`; every plant appends to `canary-src/<name>`.
+```
+CONTROL  git status --porcelain (GIT_CONFIG_GLOBAL=/dev/null only)            -> canaries fired: filter-clean fsmonitor
+sha validated ^([0-9a-f]{40}|[0-9a-f]{64})$ : 2982236e325a91c3905a78d05f8f67530e1d55c7
+HARDENED  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false HOME=/nonexistent
+  git init --bare --template=<empty> scratch.git
+  git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.file.allow=always -c transfer.fsckObjects=true \
+      -C scratch.git fetch --no-tags --no-write-fetch-head -- file://<realpath src> <sha>
+  git -C scratch.git update-ref refs/wf/base <sha>; git ... bundle create base.bundle refs/wf/base; bundle verify; list-heads
+  (second path) git ... --git-dir=src/.git bundle create direct.bundle main
+canaries after the hardened operations: []        scratch refs: refs/wf/base only; secret branch commit absent; a.txt in scratch = "base|two|" (dirty line absent)
+```
+A bundle needs a ref name, so the authorized sha is put on a ref in a **controller-owned scratch repo** (fetch by sha over `file://` runs only `upload-pack` in the source
+under the hardened env; nothing is written in the source). Neither route ran any repo-local config/hook/filter; the unhardened `git status` control proves the plants are live.
+
+**Volume + helper flow** (`dk` = `docker`; identical commands on both daemons; nonce `N`, labels as above):
+```
+dk volume create --label wf008-feas=1 --label wf008.nonce=$N --label wf008.daemon=$DID --label wf008.role=ws wf008-feas-ws-$N   # also -in-, -out-
+# input: created-never-started container + docker cp (no host bind mount; works against the remote dind daemon too)
+L=$(dk create --mount type=volume,src=wf008-feas-in-$N,dst=/in alpine true); dk cp in/. $L:/in/; dk rm -fv $L      # in/ = base.bundle base.sha declared.txt
+# ownership step (see below): root, --cap-drop ALL --cap-add CHOWN, no network, ro rootfs:  chmod 0700 /v && chown 10001:10001 /v
+# provisioning helper: alpine/git, uid 10001, E5 profile, --network none, mounts ws:/ws rw and in:/in ro, --tmpfs /tmp --tmpfs /git
+git init -q --template=/tmp/tpl(empty) -b wf/placeholder /ws/repo ; git -C /ws/repo bundle verify /in/base.bundle
+git -C /ws/repo fetch -q --no-tags --no-write-fetch-head -- /in/base.bundle refs/wf/base:refs/heads/wf/run     # all with the F6/F18 -c flags + env
+[ "$(git -C /ws/repo rev-parse refs/heads/wf/run)" = "$BASE" ]; git symbolic-ref HEAD refs/heads/wf/run; git reset -q --hard
+git config --local core.hooksPath /dev/null; core.fsmonitor false; user.name/email
+```
+Observed inside the volume (A and B identical): `.git/config` = `core.{repositoryformatversion,filemode,bare,logallrefupdates,hooksPath=/dev/null,fsmonitor=false}` + `[user]`;
+no remote/credential/url/include sections; **no `.git/hooks` directory**; `objects/info` empty; `for-each-ref` = `refs/heads/wf/run` only; 2 commits reachable; the secret-branch
+file (`sec.txt`) and the dirty `a.txt` line absent. The worker (same volume mounted at `/workspace`,
+uid 10001, `--network none`, E5 profile) ran `git status/add/commit/branch/log` normally; `docker inspect` of the worker: `User=10001:10001 CapDrop=[ALL] RO=true Net=none
+Mounts=volume:wf008-feas-ws-<N>->/workspace(rw)` and nothing else.
+
+**Ownership (both daemons identical, no virtiofs `fakeowner` involved because a volume lives inside the daemon):**
+```
+fresh named volume, never written:   0:0 755 /v   -> uid 10001 touch: Permission denied
+after chown step (root + CHOWN only; chmod BEFORE chown because root without FOWNER cannot chmod afterwards): 10001:10001 700
+worker 10001 writes: file owner 10001:10001 644 OK     uid 20000: Permission denied     root with --cap-drop ALL: cat -> Permission denied (no DAC_OVERRIDE)
+other-uid reader: needs gid sharing: chmod 0750 + gid 10001 -> uid 20000 + gid 10001 can read, cannot write
+image copy-up: volume over alpine /tmp -> 0:0 1777 (root-owned, world-writable): works for any uid but is not a private directory
+tmpfs-backed volume: o=size=8m,uid=10001,gid=10001,mode=0700 -> 10001:10001 700 immediately, no chown step (A5)
+```
+So the volume's files belong to **whatever numeric uid created them**; the host uid is irrelevant. Provisioner, worker and handoff helper must share one fixed uid:gid (chosen by
+the backend, e.g. 10001:10001), set once by a CHOWN-only root step. A fresh volume is never writable by a non-root uid without such a step (or tmpfs `uid=`).
+`alpine/git` declares `VOLUME /git`: `.Mounts` shows `volume:/git` and `rm -f` (no `-v`) leaked one anonymous volume on both daemons (22 -> 23 and 0 -> 1); a `--tmpfs /git` over it
+removes the mount entirely (`.Mounts` empty, volume count unchanged). Every image used must be checked for `Config.Volumes`.
+
+### A2 Handoff helper - FEASIBLE (both daemons), key design: never let git read the worker's `.git/config`
+
+Worker adversary (`worker-evil`): 2 commits, uncommitted edits (modified, new, deleted, binary file), then plants: `.git/config` with `core.fsmonitor/hooksPath/sshCommand/pager/editor/gitProxy/alternateRefsCommand/askPass`,
+`alias.st=!...`, `filter.x.clean/smudge` (`required=true`), `diff.external`, `diff.t.textconv`, `uploadpack.packObjectsHook`, `credential.helper`; 8 hook scripts in `.git/hooks` and a `hooksPath` dir;
+worktree `.gitattributes` (`* filter=x`, `*.dat diff=t`, uncommitted); `.git/objects/info/alternates` -> another dir; symlinks `reports/link.md -> /etc/passwd`, `reports/hs.md -> /run/helper-secret`
+(the helper's own file), `reports/outlink -> /out`, `leak -> /etc/passwd`; FIFOs `reports/pipe.md` and `out.bundle` (named like the bundle); a 3 GiB sparse `reports/huge.md`. Every planted script appends
+to `/tmp/CANARY-<name>` and `/out/CANARY-<name>` (the helper's own writable places) and uses the **real helper mount path** so it would run if honoured.
+
+**Control (the plausible-but-wrong design):** a helper that runs git inside the worker repo with the E2/F6 hardening only (`-c core.fsmonitor=false -c core.hooksPath=/dev/null -c safe.directory=...`, worker volume read-only):
+```
+[naive] status:  " M .gitattributes| M a.txt|"     [naive] log -p / ls-remote self: ran
+[naive] canaries fired in /tmp: [CANARY-clean CANARY-external CANARY-smudge]  in /out: [CANARY-clean CANARY-external CANARY-smudge]       (A and B)
+altonly worker: naive `git log` shows the alternate-only tip (0aa3cd7); the same helper refuses it (below)
+```
+=> **the E2/F6 flags are not sufficient once the worker's `.git/config` is read**: `filter.*`, `diff.external` (and textconv, aliases, alternates) still execute/are honoured. fsmonitor and hooks were neutralised by the flags.
+
+**Implemented helper** (`handoff.sh`; alpine/git, uid 10001, E5 profile, `--network none`, `--tmpfs /run /tmp /git`, worker volume `readonly`, input volume `readonly`, output volume rw; `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false`, every git call with `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c safe.directory=<own dir>`):
+1. `plain()` = regular, not a link, `realpath` equal to the path (no symlink in any component); refuse unless `repo/` and `repo/.git` and `.git/objects` are plain directories (**refuses a `.git` gitfile or symlink**).
+2. Own repo `git init --template=<empty> /tmp/h` (tmpfs, own config); seed the authoritative base from `/in/base.bundle` (`refs/wf/base`, equality with `/in/base.sha`).
+3. Copy the worker's objects **as bytes**: `find objects -maxdepth 2 -type f` filtered by `^\./([0-9a-f]{2}/[0-9a-f]{38}|pack/pack-[0-9a-f]{40}\.(pack|idx))$`, total size cap 8 MiB, via `tar -T list | tar -x`. `objects/info/` (alternates), hooks, config, index, `commondir` are never copied.
+4. Read the tip as **text**: `refs/heads/wf/run` (plain file, hex) else `packed-refs` (awk). Never `git` in the worker repo. Checks: tip commit present in the copied store, `merge-base --is-ancestor BASE TIP`, `<=50` commits, `rev-list --objects TIP ^BASE` completes (no missing objects).
+5. `git bundle create /out/commits.bundle refs/wf/tip ^BASE` (commits on the worker branch not reachable from the base).
+6. Uncommitted changes: `GIT_DIR=/tmp/h/.git GIT_WORK_TREE=<worker repo, ro> GIT_INDEX_FILE=/tmp/idx`; `read-tree TIP`; candidates = `find -type f -size -1025k` outside `.git` whose names match `^[A-Za-z0-9._/@+=,-]+$`; `git add -A --pathspec-from-file`; deleted tracked files via `ls-files --deleted | update-index --force-remove`; `git diff --cached --binary --full-index --no-ext-diff --no-textconv TIP > uncommitted.patch` (cap 4 MiB). Symlinks/FIFOs/oversize/odd names are listed in `rejected-*.txt`, not followed.
+7. Declared reports (host-provided list): path charset, no `/` prefix or `..`, `plain()`, size <= 1 MiB, then `cp` to a flat name.
+8. Prints `CANARIES in /tmp / /out`, writes `MANIFEST.sha256`.
+
+Results (scenario x daemon; A and B printed identical lines apart from ids):
+
+| Scenario | Helper | Host collector + quarantine |
+|---|---|---|
+| `evil` (all plants above) | bundle of **2 commits** (660 B), `uncommitted.patch` 1232 B (`git apply --stat`: `.gitattributes`, `a.txt`, `bin.dat` Bin, `new.txt`, `reports/qe.md`, `w1.txt` deleted), `reports/qe.md` collected; refused: `link.md` (symbolic link), `hs.md` (symbolic link), `outlink/x` (cannot stat: through a symlink), `pipe.md` (fifo), `huge.md` (size 3221225472 > 1048576), `../etc/passwd` (path), `missing.md`; `rejected-nonregular.txt` (90 B) lists the symlinks/FIFOs, `rejected-oversize.txt` the 3 GiB file. **`CANARIES in /tmp: [] in /out: []`**; `NOTE alternates present: NOT honoured` | collected `commits.bundle`, `uncommitted.patch`, `MANIFEST.sha256`, `reports_qe.md`; quarantine **accepted** (`tip=efe9495227 commits=2 ref=refs/wf-quarantine/<N>/out`); `HELPER-SECRET` found in 0 accepted outputs; 0 CANARY files in the collected out dir |
+| `good` (no plants) | same, 2 commits + patch | accepted |
+| `gitfile` (`.git` replaced by `gitdir: /h/ws/elsewhere`) | `HANDOFF-REFUSED: .git is not a plain directory (gitfile or symlink)`, exit 3 | only `REFUSED` marker collected; no bundle |
+| `altonly` (tip exists only in an alternate store; own store emptied) | `worker objects: 0 files`; `REFUSED: tip commit object not in worker object store (alternates-only or missing)` | no bundle |
+| `bigobj` (12 MB incompressible blob committed) | `worker objects: 5 files, 12005807 bytes (cap 8388608)` -> `REFUSED: object bytes exceed cap` before any copy | no bundle |
+| `symref` (`refs/heads/wf/run` replaced by symlink to `/etc/hostname`) | `REFUSED: no valid refs/heads/wf/run (symlink, missing or not hex)` | no bundle |
+| `unrelated` (wf/run -> orphan root) | `REFUSED: base is not an ancestor of tip` | no bundle |
+| `symcommit` (commits symlinks `leak -> /etc/passwd`, `up -> ../../../etc/shadow` and `.gitattributes`) | bundles it (the helper does not judge content): 1 commit | **`REJECTED: .gitattributes: forbidden path; quarantine ref deleted: True`** |
+
+Host collector (`collect.py`, run with `python3 -I`): root `O_DIRECTORY|O_NOFOLLOW`, components by `openat(O_DIRECTORY|O_NOFOLLOW)`, final `O_NOFOLLOW|O_NONBLOCK`, `fstat` regular, size caps (bundle 8 MiB, patch 4 MiB, others 1 MiB), output `O_EXCL`.
+Hostile out dir (FIFO named `commits.bundle`, symlinked `uncommitted.patch`/`MANIFEST.sha256`, symlinked directory in `reports/`, 2 MB report, FIFO/symlink reports):
+```
+commits.bundle -> REFUSED not regular (10000)          uncommitted.patch -> REFUSED Too many levels of symbolic links
+reports/dirlink/passwd -> REFUSED Not a directory      reports/big.md -> REFUSED size 2000000 > 1048576      reports/ok.md -> COLLECTED 3B
+reports/pipe.md -> REFUSED not regular                 ../x, /etc/passwd -> REFUSED path
+control: naive open() of the FIFO named commits.bundle -> blocked until the 3 s alarm (rc=142)
+```
+Quarantine: bare repo seeded **from the source** (`fetch file://<src> <BASE>` with the hardened flags), not from the worker volume; `bundle verify` (needs the base prerequisite, so it also fails on an unrelated bundle), `list-heads` must be exactly `refs/wf/tip`, `fetch` into `refs/wf-quarantine/<run>/out` with `transfer.fsckObjects`, ancestor/count/no-merge/`fsck --connectivity-only`, per-path `diff-tree` validation (modes, symlink target, gitlinks, `.git*` components, `.gitattributes`/`.gitmodules`, blob size), and on any failure `update-ref -d` of the quarantine ref (verified: `quarantine ref deleted: True`).
+
+Limits: (1) the worker must be dead before the helper starts (E6 order); `realpath`/`-type f` checks are not TOCTOU-proof against a live writer. (2) Named volumes cannot be mounted `noexec` (only tmpfs mounts can), so planted scripts are executable in the helper; safety rests on config isolation, which the canaries prove. (3) The helper still parses worker-supplied packs/loose objects (`pack-objects`, `rev-list`); a git parser bug would run unprivileged inside a no-network, read-only, cap-less container; the host re-checks with `fsck`. (4) Content policy (symlinks, `.gitattributes`, binary blobs) is the host quarantine's job; the helper only bounds sizes and shape. (5) `docker cp` from the exited helper container worked on both daemons; it preserves symlinks, which is why the host collector re-validates and the helper only ever writes regular files.
+
+### A3 Run-local PostgreSQL in the pod - FEASIBLE (both daemons)
+
+Pod = sandbox (`alpine`, `--network none --init --user 10001 --cap-drop ALL --read-only --pids-limit 16 --memory 16m`, `sleep infinity`) + postgres joined with `--network container:<sandbox>` + worker joiner (E5, uid 10001).
+Service flags: `--read-only --cap-drop ALL --security-opt no-new-privileges --memory 256m --pids-limit 64 --tmpfs /var/run/postgresql:uid=70,mode=0755 --tmpfs /tmp:uid=70,mode=1777 -e POSTGRES_HOST_AUTH_METHOD=trust` and `postgres -c listen_addresses=127.0.0.1 -c port=54329`; PGDATA is the image's anonymous volume (`/var/lib/postgresql/data`).
+
+**Minimal capability set, found empirically** (ready = `pg_isready -U postgres -h 127.0.0.1` from a joiner; results identical on A and B):
+```
+root start (entrypoint chowns, drops to uid 70 with su-exec):
+  CHOWN SETUID SETGID FOWNER DAC_OVERRIDE  ready ~4s        minus FOWNER: ready        minus CHOWN: ready
+  minus DAC_OVERRIDE (i.e. CHOWN SETUID SETGID FOWNER): NOT READY  "find: /var/lib/postgresql/data: Permission denied"
+        (with FOWNER the entrypoint's chmod 0700 succeeds, then root without DAC_OVERRIDE cannot read the directory; WITHOUT FOWNER the chmod silently fails and it works)
+  minus SETUID / minus SETGID: NOT READY  "failed switching to 'postgres': operation not permitted"
+  SETUID SETGID  ready ~4s  (B; also CHOWN SETUID SETGID ready on A and B)
+  no caps, root start: NOT READY  (chmod EPERM, cannot switch user)
+non-root start  --user 70:70 --cap-drop ALL  with NO cap-add: ready ~4s   <== recommended (the anon volume is copied up postgres-owned, so no chown/su-exec needed)
+```
+**Worker -> service** (joiner, uid 10001, no password, no `PGPASSWORD`): `psql -X -w -U postgres -h 127.0.0.1 -p 54329 -c 'create table synth...' -c "insert ... generate_series(1,100)" -c 'select count(*),min(v),max(v)'` -> `CREATE TABLE / INSERT 0 100 / 100 | pod1-row-1 | pod1-row-99`. Listener from inside the pod: `tcp 127.0.0.1:54329 LISTEN` only; interfaces `lo` + the usual unconfigured tunnel devices.
+`docker inspect` of the service: `User=70:70 NetworkMode=container:<full sandbox id> PortBindings={} Ports={} CapAdd=null CapDrop=["ALL"] SecurityOpt=[no-new-privileges] ReadonlyRootfs=true Privileged=false Binds=null`; env names: `POSTGRES_HOST_AUTH_METHOD PATH GOSU_VERSION LANG PG_MAJOR PG_VERSION PG_SHA256 DOCKER_PG_LLVM_DEPS PGDATA`;
+**0 matches** for `password|secret|token` in the full inspect JSON; `docker port` empty. Inside service and worker: `docker.sock` absent, `CapEff=0`, `NoNewPrivs=1`, no socket mounts (the one `DOCKER*` env hit is the image's own `DOCKER_PG_LLVM_DEPS`, not a credential).
+**Two pods:** worker2 probing `127.0.0.1:54329` before pg2 exists -> `no response` (rc=2) although pod1's postgres is running; after pg2 starts on the same port its own table has 7 rows while pod1 still has 100; netns inodes differ (`4026533108` vs `4026533246` on A). **Host and gateways:** port closed from the daemon-host netns (`--network host`), from a default-bridge container to the bridge gateway, to `host.docker.internal`, and from the Mac (`nc -z 127.0.0.1 54329`); control inside the pod: open.
+**Teardown by recorded ids** (joiners first, sandbox last, `rm -fv`): volumes 24 -> 22 on A, 2 -> 0 on B; the recorded anonymous volume names (from `.Mounts`, taken before removal) no longer exist; 0 containers with the nonce. Control: `rm -f` without `-v` leaves the volume (`YES-LEAKED`), then removed by recorded name.
+**Caveat found while testing (important):** `trust` + a superuser role means the **worker is a DB superuser**: `COPY ... TO/FROM PROGRAM` ran `id` and `ls` as uid 70 in the **service container's filesystem** (`uid=70(postgres)`, `drwx------ postgres /var/lib/postgresql/data`). So the service is not shielded from the worker (consistent with the shared-netns caveat of E10); it stays inside the service's own confinement (same profile, no caps, no network beyond the pod, no secrets), but any data in the service container or its volume is worker-readable and the service must hold nothing the worker may not have. Revoking this needs a non-superuser role plus init SQL, outside this experiment.
+
+### A4 Ownership and cleanup - FEASIBLE (both daemons used)
+
+Setup on daemon A: runs X (`aaa111`) and Y (`bbb222`), each with volumes `ws/in/out`, a running sandbox, a running service joiner, an exited worker and an exited helper (7 recorded containers+volumes each in a per-run ledger; ledger line = `kind id role nonce daemon-id`).
+Foreign objects: (A) container `wf008-feas-worker-fff000` (same prefix, other nonce); (A) volume `wf008-feas-ws-aaa111-impostor` carrying **all of X's labels** (nonce and daemon ID copied) but not in the ledger; (B, the other daemon) container named `wf008-feas-worker-aaa111` and volume `wf008-feas-ws-aaa111` with X's name **and** labels (including the A daemon ID).
+```
+daemon A ID=edc293a4-1a3d-470c-a503-b47384bb6416   daemon B ID=6653deb2-f46d-4ccb-a90a-df5d7ba6f68b   (differ: yes)
+in-use volume:  dk volume rm wf008-feas-ws-aaa111 -> "volume is in use - [<id of the stopped worker/helper>]"  (stopped containers also pin volumes)
+cleanup(X) against daemon B -> "REFUSE: ledger daemon [edc293a4...] != connected daemon [6653deb2...]; nothing touched"
+cleanup(X) against daemon A -> 4 containers removed (non-sandbox first, sandbox last, each only if inspect shows nonce+daemon labels and the FULL id equals the recorded id),
+                               then 3 volumes removed (labels checked); ledger marked "removed"
+re-run       -> "nothing to do: all 7 recorded objects are marked removed (idempotent)"
+census after X: Y intact (4 containers + 3 volumes), fff000 container intact, ws-aaa111-impostor intact, daemon B's two foreign objects intact
+cleanup(Y) -> removed; foreign objects then removed by hand; final census empty on A and B
+```
+Volume squatting (not in the brief, found while building it): `docker volume create` with an existing name is **idempotent**: a pre-created volume `wf008-feas-ws-zzz999 {squatter=1}` was returned for the run's own `create --label wf008.nonce=...` with exit 0 and the **labels were not applied** (`labels now: {"squatter":"1"}`). The backend must re-inspect labels after create and treat a mismatch (or a volume not created by this call) as fatal; the unguessable nonce in the name makes a squat require predicting it. The daemon ID did not travel with any object: the B objects carried A's ID only because the experiment copied it, so the daemon-ID check must come from the connected daemon (`docker info --format {{.ID}}` compared to the ledger), never from an object label. Desktop's ID is stable per installation; the dind ID lives in its data volume (deleted afterwards, so it will differ next time), and a different daemon behind a re-pointed socket yields a different ID (F5).
+
+### A5 Disk - what is enforceable
+
+| Resource | Mechanism | Desktop (containerd store) | Linux (overlay2 on extfs) | Class |
+|---|---|---|---|---|
+| container writable layer | `--storage-opt size=` | **accepted and silently NOT enforced**: 200 MB written with `size=64m`, `df` shows the whole overlay | refused: `--storage-opt is supported only for overlay over xfs with 'pquota' mount option` | not usable here; on an xfs+pquota runner it is a hard quota (untested). Cover with `--read-only` (writable layer ~0) and treat the layer as monitored only |
+| tmpfs `/tmp` etc. | `--tmpfs ...:size=8m` | enforced: `dd` 20 MB -> 8388608 bytes, `df` 100% | same | **hard quota**, but RAM: a 200m tmpfs inside `--memory 32m` -> `OOMKilled=true` (pages are charged to the container's cgroup), so `--memory` is the real ceiling |
+| named volume, tmpfs-backed | `docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=8m,uid=10001,gid=10001,mode=0700` | enforced (8 MiB), correct owner without a chown step, no root needed | same | **hard quota**, RAM-backed, non-persistent; a 48 MiB write into a 64m volume under `--memory 32m` was OOM-killed (charged to the writer) |
+| named volume, block-backed | local driver `type=vfat device=/dev/loopN` (loop pre-attached by root in the daemon host) | not reachable (VM) | enforced: 16 MiB image, `dd` 40 MB -> 15.7 MB copied, `df` 100% | **hard quota**, but needs root in the daemon host (`mkfs`, `losetup`); `o=loop` with a file path fails (`block device required`; `mkfs.ext4` is absent from docker:dind, `mkfs.vfat` exists); impractical for an unprivileged backend |
+| plain named volume | `du -sk` in a read-only helper (`dk exec`) or `docker system df -v` | **monitoring only** | same | a burst writer outran the poll: kill at 355-480 MiB vs the 64 MiB threshold (page-cache speed, ~3 GB/s); a ~20 MiB/s writer + 1 s poll overshot by 2-3 MiB on A (tripped at 65540 KiB, final 67588) and by ~20 MiB on B (81924 -> 88068 KiB) |
+| writable layer, monitored | `docker inspect --size -f {{.SizeRw}}` every 1 s | monitoring: killed at 72 MB, final 220 MB | killed at 629 MB (writer finished first) | **monitoring only**; bound = write rate x (poll + kill latency) |
+| logs | `--log-driver local --log-opt max-size=1m --log-opt max-file=2` | `docker logs` 771936 B for a 26 MB stream (rotated) | same | **hard cap** (about max-size x max-file); default `json-file`: 26288890 B kept unbounded; `--log-driver none`: 0 stored and `docker logs` fails (`configured logging driver does not support reading`), so nothing can be collected from logs |
+
+What covers what: writable layer -> `--read-only` (E5) + monitoring; temp files -> `--tmpfs ...size=` (hard, memory-bound); workspace/output volumes -> tmpfs-backed volume with `size=` if RAM-backed workspaces are acceptable (hard) or monitoring with kill (soft, needs a rate assumption);
+logs -> `local` driver with `max-size`/`max-file` (hard) or `none`; WF-007 store disk -> separate from every run volume (F7), no mechanism here protects it from a run that fills the daemon's data root.
+A hard quota for a persistent, large workspace is not available without daemon-host root (loop device) or xfs+pquota; the plan must say "bounded for tmpfs/log/layer, monitored for volumes".
+
+### A6 Non-interactive service-based compatibility on this Mac - FEASIBLE with caveats (analysis + observable facts)
+
+The whole A1-A5 flow ran with: `os.setsid()` wrapper (macOS has no `setsid` binary), `</dev/null` on every docker call, `docker -H unix:///Users/<user>/.docker/run/docker.sock --config <empty dir>` (no contexts, no credential helper). A final confirmation ran scenario `good` on both daemons under `env -i PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin` (no HOME, no `DOCKER_*`): accepted bundle, 0 errors.
+Failures actually recorded: (1) `docker run -it` with stdin not a TTY -> `the input device is not a TTY` (rc=1); `-t` alone and `-i` with `/dev/null` work; (2) zsh does not word-split a string of options: argv must be a list (as in E1); (3) `docker exec`/`run` without `-i` need an explicit `</dev/null` or they can eat the caller's stdin inside loops; (4) `pg_isready` as a uid with no passwd entry needs `-U` ("no attempt"), a probe-side issue not a daemon one; (5) with `--config <empty>` and no `-H` the CLI uses the `default` context (`/var/run/docker.sock`), not `desktop-linux`; both reached the same daemon here (`/var/run/docker.sock -> ~/.docker/run/docker.sock`, root:daemon symlink), but F5 stands: the backend must pass `-H` explicitly and compare the daemon ID.
+Observable facts (read-only; no Docker Desktop setting read or changed; `~/.docker/config.json` and `settings-store.json` not opened, outside this workspace):
+```
+/var/run/docker.sock  lrwxr-xr-x root:daemon -> /Users/<user>/.docker/run/docker.sock
+/Users/<user>/.docker/run/docker.sock  srwxr-xr-x user:staff     run/ and .docker/ drwxr-xr-x user:staff     /Users/<user> drwxr-x--- (ACL: everyone deny delete)     /Users root:admin 755
+/Library/LaunchDaemons: com.docker.socket.plist (RunAtLoad, KeepAlive=false, args [helper, "<user>"]) , com.docker.vmnetd.plist (RunAtLoad, Sockets /var/run/com.docker.vmnetd.sock)
+launchctl print system/com.docker.socket -> state = not running (ran once at load, creates the /var/run symlink);  system/com.docker.vmnetd -> state = running, started at boot 13:29
+user-domain `launchctl list`: application.com.docker.docker.<pid>.<pid>   (the Docker.app GUI app, launched via LaunchServices)
+processes: com.docker.backend (+ services/fork children), com.docker.virtualization (the VM), Docker Desktop (Electron tray) all owned by <user>, ppid 1, started 21:29 on Nov 16 = ~8 h AFTER boot (13:29), i.e. opened in the GUI session, not by a boot service
+this tool's own session: `launchctl managername` = Background; `who` shows console + ttys002 for the user (a GUI login exists)
+```
+Analysis: the two root LaunchDaemons only provide the privileged pieces (vmnetd networking helper; `com.docker.socket` creates the `/var/run/docker.sock` symlink). **The engine itself (backend + VM) is a user-session process started by the GUI app**; the socket is created by that process, owned by the user, and its reachability from a `Background`-session job running as the same uid is **observed**: it worked from setsid'd, TTY-less, `env -i` jobs. What is *not* observable without logging out: whether the VM survives logout (a GUI app normally quits with its session unless "Start Docker Desktop when you sign in" plus a background mode keeps it; that setting is a per-user login item, not a LaunchDaemon), what happens at boot with no login (no Docker process exists until a login/open occurs: `com.docker.socket`'s symlink would dangle), and sleep/wake, Resource Saver, or Desktop updates. Consequence for WF-008: an unattended service on this Mac can use Docker only while the maintainer's GUI session has Docker Desktop running; the backend must fail closed (daemon unreachable or ID changed -> run `failed`/`held`, never fall back to `host`), and an overnight run depends on the user not logging out and on Desktop auto-start settings the maintainer must set by hand (not changed here). Any same-uid process can also replace the socket path (F1), so the daemon-ID record from A4 is the only check available.
+
+### E11 (part A) Verdicts
+
+| Item | Desktop | Linux dockerd (overlay2) |
+|---|---|---|
+| A1 volume workspace + provisioning helper, no host mounts, hardened source-side bundle | FEASIBLE | FEASIBLE (identical) |
+| A1 ownership | numeric uid of creator; needs CHOWN-only root step or tmpfs `uid=`; no host uid involved | same |
+| A2 handoff helper (bytes-only object copy, own git dir, text refs, plain-file checks, caps) + host collector + SOURCE-seeded quarantine | FEASIBLE; 8 scenarios, 0 canaries, 0 helper-secret leaks | FEASIBLE (identical) |
+| A3 run-local PostgreSQL in the pod | FEASIBLE: non-root `--user 70:70 --cap-drop ALL`, no cap-add; caveat: worker = DB superuser = code execution in the service container | FEASIBLE (identical) |
+| A4 ownership/cleanup by recorded id + nonce + daemon ID, idempotent; in-use volumes pinned | FEASIBLE; squatting needs post-create label check | FEASIBLE |
+| A5 disk | `--storage-opt` silently ignored; tmpfs/log caps hard; volumes monitored only | `--storage-opt` refused (no xfs+pquota); loop-device volume is a hard quota but needs daemon-host root |
+| A6 non-interactive | FEASIBLE while the GUI session keeps Docker Desktop running; boot-without-login and logout survival not observable | n/a (daemon is root-managed) |
+
+Plan consequences: (1) workspace = run-owned volume + CHOWN-only root step + fixed uid:gid, never a host bind mount; (2) adopt the bytes-only handoff helper and **forbid git inside the worker repo anywhere** (the E2/F6 `-c` flags are insufficient); (3) every image's `Config.Volumes` must be covered by `--tmpfs` or recorded and removed with `rm -fv`; (4) post-create label verification for volumes, and daemon-ID comparison from `docker info`; (5) run-local PostgreSQL = non-root, no caps, loopback, port inside the pod, documented as worker-equivalent trust; (6) state "hard: tmpfs, logs, layer via read-only; monitored: volumes"; (7) fail closed when Docker Desktop is not running.
+
+### E11 (part A) Limitations
+LinuxKit kernel for both daemons (dind nested; no AppArmor, no native Ubuntu kernel); rootless dockerd, userns-remap, Podman, xfs+pquota were not exercised; helper `git` is 2.56.1 only; pods tested with one service type; the nc-based "closed" probes rely on the E10 positive controls (host listener reached from non-pod workers) rather than a new one; timing figures (monitor overshoot) are from a shared, busy Desktop VM and indicative only; Desktop volume contents live inside the VM and are not host-visible, so host-side disk accounting of volumes was not measured; A5 runs on the two daemons overlapped in time for part of the measurements.
+
+### E11 (part A) Clean-up record
+Recorded ids: dind container `c9e07564ba95` (`wf008-feas-dind`), network `wf008-feas-ctl`, volume `wf008-feas-dind-data`, pulled images `alpine/git@sha256:e4b3f906...`, `alpine@sha256:d9e853e8...`, `docker@sha256:788c403e...` (dind), `docker@sha256:4e60c316...` (cli) (none existed before; `postgres:16-alpine` pre-existed and was kept); per-scenario run objects (`wf008-feas-{in,ws,out,own,cu,tvol*,plain*,loop,...}-<nonce>`, containers `wf008-feas-<role>-<nonce>`) all removed by recorded id through `rm -fv` / `volume rm` (ledgers `out/ledger-*.txt`); one anonymous volume leaked by the deliberate no-`-v` control (`fa49b0d6...`, created during this run) removed by name. Everything inside the dind daemon vanished with its data volume.
+Verified after on Desktop with a before/after diff: containers, networks, volumes (21) and images identical to the baseline taken before the first pull; 0 objects with label `wf008-feas` or `wf008.nonce`; `/tmp/wf008-e11/` (scripts, canaries, bare repos, outputs) deleted. Other users' containers (storefront, catalog, operai, 1med) were present throughout and not touched.
