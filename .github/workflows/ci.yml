@@ -1443,6 +1443,14 @@ jobs:
       # clock, descriptor-based fs hardening, process identity and PID-reuse protection). Standard
       # library only, no SQLite, bytecode writing left on (the WF-007 CI-parity lesson).
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-base.test.py
+      # WF-008 T4: the Docker Engine API client (plan 6) against the fake Engine API server - every endpoint,
+      # every fault class (withheld/reset/slow/oversize/malformed/out-of-range), no environment, context,
+      # config or plugin influence - plus the real-daemon smoke of the read-only endpoints (/_ping,
+      # /version, /info) on this runner's Docker socket. Setting the variable makes the smoke mandatory:
+      # a missing or incompatible daemon fails the step instead of skipping it.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-dockerapi.test.py
+        env:
+          WF_DOCKER_SMOKE_SOCKET: /var/run/docker.sock
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
