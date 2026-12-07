@@ -548,6 +548,35 @@ an earlier controller or worker may still act; a third independent review report
 finding, the original counterexample, the preventive mechanism, remaining assumptions and the
 planned negative test — a documented mitigation alone does not resolve a finding.
 
+## Decisions after the third review (maintainer, 2026-12-07) — labelled M1–M9 in plan.md
+
+To avoid the D-label collision noted by the third review, these are cited as **M1–M9**:
+M1 SQLite-level enforcement of managed-resource invariants (triggers/constraints over all
+mutation paths; schema revalidated per write transaction; migration tested against the released
+v1 client; not protection against unrestricted DB/schema access). M2 control-plane identity in
+the TCB; a trusted registered inspector callback replaces caller-supplied outcomes; inspection
+outside write transactions; revalidation of identity, ownership, state revision and fencing
+before commit; stale observations rejected. M3 a distinct `retired` state with administrative
+authorization, trusted decommissioning evidence and audit provenance; never treated as observed
+termination, never authorizing a new attempt or erasing credential obligations; remote
+administrative recovery. M4 layered node identity (node UUID, machine binding, OS installation,
+VM, daemon, boot epoch); mismatch → reprovisioning without transferring active runs; clone limits
+documented. M5 one controller process per attempt with role identities; no verifier terminates
+another verifier, the scheduler or unrelated processes; PID/process-group reuse protection;
+registration immediately after lock acquisition with the gap handled; bounded verifier ownership
+(timeout → uncertainty); sleep/wake/boot handled; no elapsed-time window proves completion of an
+earlier Docker mutation; a justified quiescence mechanism (E12 name tombstones + verified removal);
+otherwise preserve and quarantine; never `never_created` from timeout or absence. M6 protected
+standalone runtime / verified closure incl. native libraries (static inspection, never executing
+untrusted binaries, not complete proof); provisioning in WF-008B. M7 autonomous capability gate in
+code; a registered authorization verifier is necessary but not sufficient; authorization never
+substitutes for isolation; scoped synthetic-credential tests without a production bypass. M8
+credential lifetime/renewal/revocation in WF-008B/WF-009/WF-010; container termination neither
+revokes credentials nor reverses external operations; unresolved obligations preserved. M9
+obligations of non-open and closed runs discoverable and reconcilable without reopening; no
+orphaned live resources; diagnostics never destructive. Scope freeze as stated by the maintainer.
+plan.md AC-13.x–AC-17.x implement M1–M9; AC-1.3 and AC-4.5 are tightened for autonomous nodes.
+
 ## Acceptance-criteria amendments (maintainer, 2026-12-07, after the design review)
 
 Applied in principle; exact texts and rationale are in plan.md ("Revised acceptance criteria"):
