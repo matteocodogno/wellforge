@@ -1451,6 +1451,16 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-dockerapi.test.py
         env:
           WF_DOCKER_SMOKE_SOCKET: /var/run/docker.sock
+      # WF-008 T5: the fence (plan 5.2, 8.1-8.5) - per-attempt ops.lock with identity checks and immediate
+      # registration (the registration gap is explicit uncertainty), the seal (durable, insert-only, also the
+      # WF-007 record), the append-only journal with may_execute before the first request byte, the credential
+      # bootstrap hold, roles (one role and attempt per process), the refusing lease read, the verifier's
+      # identity-checked termination. Real driver processes on FIFO barriers, injected clocks, the T4 fake
+      # daemon; no sleeps. The store-bound section needs SQLite >= 3.51.3 (this managed Python): the variable
+      # makes it mandatory instead of skippable.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-fence.test.py
+        env:
+          WF_REQUIRE_STORE: "1"
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
