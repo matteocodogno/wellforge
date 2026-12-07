@@ -849,3 +849,165 @@ LinuxKit kernel for both daemons (dind nested; no AppArmor, no native Ubuntu ker
 ### E11 (part A) Clean-up record
 Recorded ids: dind container `c9e07564ba95` (`wf008-feas-dind`), network `wf008-feas-ctl`, volume `wf008-feas-dind-data`, pulled images `alpine/git@sha256:e4b3f906...`, `alpine@sha256:d9e853e8...`, `docker@sha256:788c403e...` (dind), `docker@sha256:4e60c316...` (cli) (none existed before; `postgres:16-alpine` pre-existed and was kept); per-scenario run objects (`wf008-feas-{in,ws,out,own,cu,tvol*,plain*,loop,...}-<nonce>`, containers `wf008-feas-<role>-<nonce>`) all removed by recorded id through `rm -fv` / `volume rm` (ledgers `out/ledger-*.txt`); one anonymous volume leaked by the deliberate no-`-v` control (`fa49b0d6...`, created during this run) removed by name. Everything inside the dind daemon vanished with its data volume.
 Verified after on Desktop with a before/after diff: containers, networks, volumes (21) and images identical to the baseline taken before the first pull; 0 objects with label `wf008-feas` or `wf008.nonce`; `/tmp/wf008-e11/` (scripts, canaries, bare repos, outputs) deleted. Other users' containers (storefront, catalog, operai, 1med) were present throughout and not touched.
+
+---
+
+## E11 (part B) macOS Apple Silicon platform assessment (Lima)
+
+Hypothesis: a Lima VM (Apple Virtualization.framework) running a Docker engine gives macOS a Docker-compatible, isolated container backend that does
+not depend on Docker Desktop, with the same E5/E10/A1/A3 guarantees, and with an OS-enforced boundary that a dedicated service user could own.
+Result: **the isolation checks pass on both Lima rootless and rootful (identical to Desktop and dind); headless/no-TTY and VM stop/start recovery
+work; boot-before-login, a dedicated service user and the FileVault interaction are analysis only (nothing was installed or created).** Two
+configuration findings are requirements, not caveats: the default Lima template mounts the macOS home into the VM (reachable by a container
+bind mount), and a rootless VM forwards published ports to the macOS loopback.
+
+### Provenance
+
+| Item | Value |
+|---|---|
+| Date / host | 2026-12-07, macOS 26.3 (25D125), Apple silicon (24 CPU, 64 GB), **FileVault Off**, `launchctl managername` = Background (logged-in user, GUI session exists) |
+| Lima | **2.3.0** (`brew install lima`, user-level; left installed). `limactl autostart` exists (>= 2.2); `start-at-login` is deprecated |
+| VM type / guest | `vz` (`--vm-type=vz`), aarch64, Ubuntu **26.04.1 LTS**, kernel **7.0.0-38-generic**, 4 CPU / 4 GiB / 20 GiB; guest user = host user name with the **same uid 501**, passwordless sudo |
+| Instances (all deleted) | `wf008-feas-rl` (template `docker`, **rootless**), `wf008-feas-rf` (template `docker-rootful`), `wf008-feas-nm` (rootless + `--mount-none`, 2 CPU / 2 GiB) |
+| Engine | Docker Engine **29.10.1** in the guest (installed by the template via `get.docker.com`), runc, containerd image store (`overlayfs`, `io.containerd.snapshotter.v1`), cgroup v2. Rootless: `rootless` + `cgroupns` in SecurityOptions, cgroup driver `systemd`, rootlesskit `--net=gvisor-tap-vsock --disable-host-loopback`, data root in the guest home. Rootful: dockerd as root, AppArmor `default` + seccomp, data root `/var/lib/docker`. Host client: docker 28.5.1 |
+| Daemon IDs | rootless `bd100271-f386-42ae-8b76-177d47685601`, rootful `248a8e74-a4b8-4f46-8e34-10e5a2280dfb` (differ from each other and from Desktop's `edc293a4...`) |
+| Images (same digests as E11 A) | `alpine@sha256:d9e853e8...b6bc`, `postgres@sha256:f2f98726...` (16-alpine), `alpine/git@sha256:e4b3f906...`, `python@sha256:168d3a5d...82a7`; anonymous pulls by digest; `--config <empty dir>`, no login, no push |
+| Invocation | every docker call: `docker --config /tmp/wf008-e11b/ec -H unix://$HOME/.lima/<inst>/sock/docker.sock ...` with `stdin=/dev/null`, no `DOCKER_*` env; every `limactl` call with `--tty=false`/stdin null; long-running ones through a `setsid` wrapper (`os.setsid()` then exec). Scripts in `/tmp/wf008-e11b/` (deleted) |
+| Hygiene | synthetic data only; no sudo; no LaunchAgent/Daemon; no user created; Docker Desktop untouched (volume count 21 before and after); objects labelled `wf008-feas=1` + `wf008.nonce`; nothing in the repository except this section |
+
+### B1 Install, autostart mechanism, boot-before-login, FileVault - analysis plus observed help text
+
+`brew install lima` -> `limactl version 2.3.0`; installing needed no sudo (Homebrew prefix is user-owned) and `limactl start --tty=false` never prompted.
+
+Autostart, as printed by `limactl autostart enable --help`:
+```
+--condition string   When to start the instance: "login" (user session) or "boot" (system boot, macOS only) (default "login")
+--keep-alive         Restart the instance automatically if the host agent exits unexpectedly (default true)
+--user string        macOS username to run the instance as when --condition=boot (default: $USER)
+```
+and by Lima's own docs (https://lima-vm.io/docs/usage/autostart/, fetched 2026-12-07): `login` "installs a LaunchAgent in ~/Library/LaunchAgents/";
+`boot` "installs a system LaunchDaemon that starts the instance at boot, before any user logs in", "Register (prompts for sudo once)", "The plist is
+installed to /Library/LaunchDaemons/io.lima-vm.daemon.<instance>.plist", "--user specifies which macOS user the instance runs as"; with `--keep-alive`
+launchd restarts the host agent; the docs also describe automatic recovery of an orphaned VM driver / stale `ha.pid` after an unclean shutdown on the next `limactl start`.
+**No command prints the plist without installing it**: `autostart enable` has no dry-run flag. The `limactl` binary embeds the plist templates; the keys visible
+in them are `Label`, `UserName` (boot variant only), `EnvironmentVariables` (`LIMA_HOME`, `PATH`), `ProgramArguments`, `RunAtLoad`, `KeepAlive` (`SuccessfulExit`),
+`StandardOutPath`/`StandardErrorPath`, `WorkingDirectory`, `ProcessType`; the login variant is bootstrapped into the `gui/<uid>` domain. Not installed, so unverified beyond this.
+
+What boot-before-login requires:
+- a **root, one-time provisioning step** (`sudo limactl autostart enable --condition=boot --user _wellforge <inst>`, which prompts for sudo): writing the LaunchDaemon plist is the only privileged action; it is outside routine execution (US-12 allows provisioning to involve a human);
+- the macOS user named by `--user` must **already exist** and own the Lima instance (`LIMA_HOME` is an environment key of the plist, so the instance directory can live under that user's home or a service directory) - the VM then runs as that uid, not as root and not as the logged-in operator;
+- Virtualization.framework from a LaunchDaemon with `UserName`, with no Aqua session: **UNVERIFIED** (not installed); the first-run template provisioning needs network (the template runs `get.docker.com` in the guest), so instance creation is done once, interactively, before the daemon takes over.
+
+FileVault, if on (it is **off** on this Mac, so nothing here was observed): the data volume, and with it `/Library/LaunchDaemons` and the user's Lima directory, is not unlocked until an authorised user authenticates at the pre-boot login screen (Apple silicon: at the boot-time login window). After a power loss or crash reboot, no LaunchDaemon on that volume runs until a human types a password; planned restarts can use `fdesetup authrestart`, which itself needs an administrator's credentials at the time and does not help an unplanned reboot. Therefore **OS availability gates WellForge availability**: with FileVault on, "boot-before-login" is "boot to the FileVault prompt"; unattended recovery after an unplanned reboot is impossible by design. The maintainer must choose: FileVault off (data at rest unencrypted, full unattended recovery, `autorestart` is on here) or FileVault on (encrypted, planned-restart-only unattended operation, human present after unplanned reboots). WF-008 must report "daemon unreachable" in the second case, as it already does for a stopped VM (B4).
+
+### B2 Lima docker templates, socket forwarding, isolation re-runs
+
+Sockets (lstat, rootless; rootful is identical on the host side):
+```
+host   ~/.lima/wf008-feas-rl/sock/docker.sock   srw-------  hermes:staff (501:20)    guestSocket -> hostSocket forward (template portForwards)
+chain  /Users root:admin 755 -> ~ drwxr-x--- user:staff -> ~/.lima drwx------ -> ~/.lima/<inst> drwx------ -> sock/ drwxr-xr-x -> docker.sock srw-------
+guest  rootless: /run/user/501/docker.sock  srw-rw---T  uid 501 (hermes)       rootful: /var/run/docker.sock  srw-rw---- hermes:docker (dockerd = root)
+```
+So the forwarded host socket is owned by the macOS user that runs the Lima host agent, mode 0600, under a 0700 directory chain: the daemon-trust rule (explicit `-H unix://<path>`, owner == current uid, allowlisted path, then `docker info` ID) is satisfiable. `docker info` over it: `ID=... driver=overlayfs cgroup=2/systemd os=Ubuntu 26.04.1 LTS`, i.e. an Ubuntu kernel (7.0), not LinuxKit, and a real `apparmor` profile in the rootful variant.
+
+Compact re-run (`checks.py`, the same script run against rootless, rootful and, in B3, inside the VM; argv lists, no shell strings):
+
+| Check | Rootless (Lima) | Rootful (Lima) | Docker Desktop / dind (E5, E9-E11) |
+|---|---|---|---|
+| E5: `--user 10001 --cap-drop ALL --security-opt no-new-privileges --read-only --pids-limit 64 --memory 256m --memory-swap 256m --cpus 1`, `--network none` | CapEff=CapBnd=0, NoNewPrivs 1, Seccomp 2; `/etc`,`/usr` read-only; `mount` denied; `/tmp` noexec (exec `Permission denied`); no docker.sock; inspect fields exactly as expected | identical | identical |
+| limits **enforced** | `pids.max=64` (fork loop: `can't fork: Resource temporarily unavailable`), `memory.max=268435456`, `memory.swap.max=0`, `cpu.max=100000 100000`, memory hog `exit=137 OOMKilled=true`, 2 busy loops for 3 s `usage_usec=3062868 nr_throttled=30` | `usage_usec=3028436 nr_throttled=30`, same others | identical |
+| rootless cgroup delegation | guest `user@501.service` `cgroup.controllers` = `cpuset cpu io memory pids` (systemd delegates them to the user; Ubuntu default), so `--cpus`, `--memory`, `--pids-limit` work without extra setup | n/a | n/a |
+| E10 pod (`--network none` sandbox + `container:` joiners) | worker `127.0.0.1:8000` CONNECTED (service in the pod); 1.1.1.1:443, example.com, `host.docker.internal`, `host.lima.internal`, the VM gateway `192.168.5.2` (= macOS host), the Mac's LAN address, `172.17.0.1`: all FAIL; interfaces `lo` only, `/proc/net/route` header only; `ip_unprivileged_port_start=0`; `PortBindings={}`, joiner `NetworkMode=container:<full sandbox id>` | identical | identical |
+| **positive control** (default bridge, same image, a listener on the **macOS host** 0.0.0.0:18195) | `192.168.5.2:18195`, `<Mac LAN ip>:18195`, `host.docker.internal:18195` CONNECTED, 1.1.1.1:443 CONNECTED | identical | (Desktop: `host.docker.internal`) |
+| `--internal` network worker (E9 gateway finding) | Mac listener unreachable; a listener in the **VM** (`0.0.0.0:18196`) **not** reachable at the network gateway 172.18.0.1 (`nc` rc=1; the rootless daemon's bridge lives in rootlesskit's own netns) | **reachable** (`nc` rc=0): same as E9 on dind, and `--network none` rc=1 | rootful = E9 |
+| A3 PostgreSQL in the pod, `--user 70:70 --cap-drop ALL`, no cap-add, no published port | ready in 2.2 s, `create table`/`insert 100`/`count=100` from a uid 10001 worker; inspect: `User=70:70 CapAdd=[] PortBindings={}`; `docker port` empty; anonymous PGDATA volume removed by `rm -fv` (volume count 0 after) | identical | identical |
+| A1 volume workspace (compact): fresh volume `0:0 755`, worker write denied; CHOWN-only root step -> `10001:10001 700`; worker writes `10001:10001 644` | identical | identical | identical |
+| leftovers by label after the run | 0 containers, 0 volumes | 0 / 0 (after removing the leftovers of one botched first run, see Limitations) | |
+
+Differences vs Docker Desktop and dind that matter:
+1. **Mounts (requirement).** The unmodified `docker`/`docker-rootful` templates include `_default/mounts` = `location: "~"`: the macOS home is mounted **read-only** into the VM (`lima-... on /Users/<user> type virtiofs (ro)`). Observed: `docker run --network none -v /Users/<user>:/h:ro alpine ls /h` listed the Mac home, **including `~/.ssh` and `~/.lima/_config` (the Lima SSH key)**. Anyone able to start a container with a bind mount through the socket (the trusted control plane, a bug in it, or a compromised same-uid process) reads the operator's home. With `limactl start --mount-none` the same command fails: `error while creating mount source path '/Users/<user>': mkdir /Users: permission denied`, and `mount | grep -c virtiofs` = 0. **A WF-008 VM must be created with no mounts** (`mounts: []` / `--mount-none`), and the backend never uses host bind mounts anyway (F7: volumes + `docker cp`).
+2. **Published ports leak to the macOS loopback (rootless, default).** `docker run -d -p 127.0.0.1:18081:8000 ...` made `127.0.0.1:18081` reachable **on the Mac** (Lima forwards guest listeners to the host). The pod design cannot publish (`-p` is refused with `container:` networking, E10), but the backend must still assert `PortBindings` empty, and the template's `portForwards` should contain only the socket.
+3. **Rootless vs rootful network reach.** Rootless: the daemon's bridge networks live in rootlesskit's netns, so VM-host listeners are not reachable from `--internal` workers (better than E9); rootful: reachable (as E9) so `none`/pod stays the rule. In both, the Mac is reachable from a default-bridge container (positive control), so `unrestricted` remains "no I3 guarantee" and F2's gateway/`host.lima.internal` probes apply to Lima too.
+4. **cgroup/limits:** no rootless limitation observed for `--cpus`, `--memory`, `--memory-swap`, `--pids-limit` on this Ubuntu guest because systemd delegates `cpu memory pids` (and `cpuset io`); a guest distro that delegates fewer controllers (e.g. cgroup v1, or without `user@.service` delegation) would silently ignore them (Docker prints a warning): the backend must verify enforcement from `docker inspect` plus the container's own `cgroup` files in a start-up self-test, not trust the flags.
+5. **Ports below 1024:** inside the pod no restriction (`ip_unprivileged_port_start=0` in the namespace, as E10). Host-side publishing of a port < 1024 was **not** tested (rootless binds in rootlesskit; the Lima forward would need privileges on macOS); irrelevant for the pod design.
+6. **Networking implementation:** rootless uses `gvisor-tap-vsock` here (not slirp4netns/pasta; the template installs rootlesskit with `--net=gvisor-tap-vsock`); throughput/latency not measured.
+7. **Image store / digests:** containerd store as Desktop: `Id == RepoDigest` index digest (matches E5's note; the classic-store rule in E9 still applies if a guest uses overlay2 classic).
+8. Rootless daemon runs as the guest user (uid 501) with `sudo` available to that user; the rootful daemon is root in the guest. The template's `docker` group/socket exposes it to the guest user either way.
+
+### B3 Architecture (2): control plane inside the VM
+
+A Python 3.14.4 stand-in (`checks.py`, guest `python3 -I`) was copied into the rootless VM with `limactl cp` and run via `limactl shell` against the VM-local socket (`docker -H unix:///run/user/501/docker.sock`; daemon ID `bd100271...`, same daemon). No host path, no forwarded socket, no macOS involvement beyond starting the shell. Results identical to B2: E5 profile and limits enforced, OOMKilled, `nr_throttled=30`, pod loopback-only (the macOS gateway `192.168.5.2:18195` FAIL), PostgreSQL ready in 2.2 s with 100 rows, volume chown step, 0 leftovers.
+
+Trust-boundary comparison:
+
+| | (1) macOS control plane -> Lima docker | (2) control plane + workers inside the VM |
+|---|---|---|
+| Who can use the daemon | any process of the macOS uid that owns the Lima instance can open `~/.lima/<inst>/sock/docker.sock` (0600, 0700 chain). A same-uid process is root-equivalent in the VM (rootful) or the daemon user (rootless) and, with the default mounts, can read the macOS home through a bind mount (B2 item 1) | the socket exists only in the guest (`/run/user/501/docker.sock`, user-owned, sticky 0770-ish) and nothing is forwarded; but any macOS process of the **same uid** can still `limactl shell`/ssh (key `~/.lima/_config/user` 0600, same uid) as the guest user with **passwordless sudo**, i.e. root in the VM - so (2) does not isolate from the Lima-owning macOS uid either |
+| Compromised macOS process of another uid | cannot reach the socket (0600, 0700 `~/.lima`, `~` is 0750); cannot reach the VM | same |
+| Compromised macOS process of the Lima-owning uid | full control of control plane **and** workers' daemon, plus the macOS files that uid can read (the control plane itself runs as that uid) | control plane and state are on the VM disk, not on macOS; with `--mount-none` the macOS home is unreachable from the VM, and the macOS process reaches the VM only through ssh as root-equivalent. The operator's repositories and credentials are not visible to the VM unless delivered |
+| Worker escape (kernel/runtime bug) | lands in the VM (and, rootless, as the unprivileged daemon uid); the macOS host is behind Virtualization.framework; WF-007 store and credentials resolver live on macOS, outside | lands in the VM where the control plane, WF-007 store and the resolver also live: the escape reaches them |
+| Data movement | `docker cp`/volumes through the forwarded socket (works, E11 A) | repositories and credentials must be copied into the VM first (no mounts); another channel to design, and the WF-007 store is on a VM disk |
+| Dedicated identity | macOS service uid owns `LIMA_HOME`; OS-enforced separation from the operator | same uid-based separation plus the VM boundary around the control plane; but VM ssh key/`limactl` access is still the owning uid |
+
+Assessment: (1) is the simpler design and keeps the control plane and credentials on macOS; it **requires** `--mount-none` and a dedicated owning uid to be meaningful. (2) moves the WF-007 store and the resolver into the same blast radius as the workers' daemon (a runtime escape reaches them) in exchange for hiding them from other macOS processes; it adds data-shipping work. Neither architecture is isolated from the macOS uid that owns the VM; only a **different macOS uid** (B6) is an OS-enforced boundary.
+
+### B4 Headless / non-interactive operation, restart and recovery
+
+- No TTY: all `limactl create/start/stop/shell/list/cp/delete` ran with stdin `/dev/null`, `--tty=false` (or stdout a pipe) and, for start/stop, under a `setsid` wrapper; **nothing prompted** (the only documented prompt is `sudo` for `autostart --condition=boot`, not run). `limactl start` of a template instance: ~80-90 s to a usable Docker socket on this machine (first boot also provisions Docker from `get.docker.com`; later start 25-45 s).
+- `limactl stop`: 6.1 s, exit 0, no prompt. The host socket file is **removed** (`sock/` empty). A docker call against it, timed from Python (timeout 15 s): `rc=1 in 0.01 s: Cannot connect to the Docker daemon at unix:///.../docker.sock. Is the docker daemon running?` - explicit, immediate, no hang.
+- After `limactl start`: **daemon ID unchanged** (`bd100271...` before and after; it persists in the data root), guest `boot_id` changed (`7cf37c5f...` -> `671b336d...`), `docker info` `SystemTime` jumps. Named volume **survived** with its file (`data`). Containers: the two containers started without a restart policy are `Exited (255)`; the one with `--restart unless-stopped` was **restarted automatically** by the daemon (`State.StartedAt` after the stop time, `RestartCount=0`, `Up`). `LiveRestoreEnabled=false`; `docker info` still reported `ContainersRunning=3` right after start (stale counter).
+- Therefore the **daemon ID alone does not detect a VM/daemon restart** on Lima (it does detect a recreated VM, A4/F5). A WellForge backend should detect "restarted / resources uncertain" from: (a) recorded containers that are `Exited (255)`/not running with `FinishedAt` near the VM stop, (b) any recorded container whose `State.StartedAt` is later than its recorded start (auto-restarted - hence **never use `--restart`** on any pod member, E10), (c) a run-owned sentinel container/volume recorded at run start and re-checked (missing/exited = restart), optionally (d) the guest `boot_id` read through a read-only helper; and then mark the run `failed`/`held` and reconcile by recorded id, never resume.
+- Pod members after a VM restart: sandbox and joiners without a restart policy are all `Exited (255)` (E10: a stopped sandbox is never restarted by the backend).
+- Not tested: macOS reboot, sleep/wake (Lima stops the VM only if asked; `caffeinate` was holding this Mac awake), `stop --force`, power loss (Lima docs describe recovery of stale `ha.pid`/orphaned driver on the next `start`), `launchd` restart via KeepAlive.
+
+### B5 ARM64 images
+
+All four digest-pinned images pulled by digest into the Lima daemon resolve to **`linux/arm64` (v8)** and `uname -m` inside each (run with `--cap-drop ALL --network none`) printed `aarch64`: `alpine@sha256:d9e853e8...`, `postgres@sha256:f2f98726...`, `alpine/git@sha256:e4b3f906...` (`linux/arm64` manifest), `python@sha256:168d3a5d...`. They run natively in the vz guest (no emulation layer is present: `binfmt_misc` has no qemu/rosetta handler by default). An amd64 variant forced with `--platform linux/amd64 alpine@sha256:d9e853e8...` pulled and failed closed: `exec /bin/uname: exec format error` (twice). Rosetta (`--rosetta`) exists as a Lima option and the docker template documents a CDI device for it; **not tested**. An image with only an amd64 manifest and no `--platform` makes Docker refuse or warn about the platform mismatch; the backend must pin the digest and verify per-platform arm64 (E5: pin the index digest, check the platform manifest) and never ask for amd64 emulation implicitly.
+
+### B6 Dedicated service identity (analysis only; no user created)
+
+What an admin would provision (`_wellforge` style, hidden service account, no login shell/GUI, not in `admin`):
+- **Lima ownership:** the user owns `LIMA_HOME` (e.g. `/var/wellforge/lima`, 0700) holding the instance, its SSH key (`_config/user`) and `sock/docker.sock`; `limactl` runs only as that user (via the LaunchDaemon `UserName`, or `sudo -u _wellforge` from a root-owned wrapper). The forwarded socket is then 0600 `_wellforge`; the operator's uid cannot open it. The operator needs no `limactl shell` access to the VM, which removes B3's "same uid can sudo in the VM" path for the operator's processes.
+- **Control plane install dir:** root-owned, read-only to the service user (e.g. `/usr/local/libexec/wellforge`, 0755 root:wheel) so a compromised control plane cannot rewrite its own code; **state dir** owned by `_wellforge` 0700 (WF-007 store, run ledgers, per-run dirs); the CLI the operator uses talks to the service over an authenticated local channel (unix socket with `SO_PEERCRED`-style `LOCAL_PEERCRED` check, or file-based request spool) - not designed here.
+- **LaunchDaemon:** `UserName=_wellforge`, `RunAtLoad`, `KeepAlive`, `EnvironmentVariables` with an explicit `LIMA_HOME`/`PATH`, no `SessionCreate`/Aqua dependency; Lima's own `autostart --condition=boot --user _wellforge` produces the VM daemon; a second daemon (or the same user's launchd job) runs the control plane after the VM socket exists. Whether Virtualization.framework works for a hidden non-GUI user in a LaunchDaemon: **UNVERIFIED**.
+- **No Keychain:** a hidden user has no login keychain unlocked; the credential path must not touch it.
+- **Credentials vs "no plaintext credentials persisted" (I2):** compliant options, none tested here: (a) **operator-delivered per run** over the authenticated local channel (value lives only in the service's memory and the stdin hand-off to the container; requires a human or the trusted caller at launch, so it fits "caller supplies grants" but not a credential nobody supplies); (b) a **system keychain item** (`/Library/Keychains/System.keychain` or a service-owned keychain file) readable by `_wellforge` with `SecKeychainSetUserInteractionAllowed(false)`/ACL granting that uid, unlocked by a key stored on the machine - encrypted at rest but the unlock secret is on the same disk, so the protection is access control, not secrecy from root; (c) a **root-owned or service-owned 0600 file** consumed through `fd:`/`env:` sources (plaintext at rest: violates the spirit of I2's non-persistence for the *control plane*, acceptable only if I2 is scoped to "never in repo, store, logs, argv"; maintainer decision); (d) a secret manager command resolver run by the service with a machine credential (moves the persistent secret one level up). The tension is real: any credential available with no human present is stored somewhere the service can read; the choice is between storing it (b/c/d) and requiring a delivering human or trusted caller (a). E8's recommendation (env and fd sources only on the unattended path) stays valid; whatever provisions the `env/fd` value is the open item.
+- Other admin provisioning: `sysadminctl`/`dscl` user creation, `/Library/LaunchDaemons` plists, `pmset autorestart`, FileVault decision (B1).
+
+### B7 Docker Desktop compatibility - observed facts only
+
+Re-observed read-only on this Mac: `/var/run/docker.sock -> /Users/<user>/.docker/run/docker.sock` (`lrwxr-xr-x root:daemon`, created 16 Nov 13:29 at boot by the `com.docker.socket` LaunchDaemon); `/Library/LaunchDaemons` holds `com.docker.socket.plist` and `com.docker.vmnetd.plist` only; `com.docker.backend` started `Nov 16 21:29` against boot `13:29:28`, i.e. launched in the GUI session ~8 h after boot, owned by the user. The symlink exists at boot but its target (a socket created by the user-session backend) does not until a login opens Docker Desktop, so before login the path dangles. The engine and VM are user-session processes (A6); survival after logout and cold-start prompts remain unobserved. Docker Desktop therefore cannot be assumed available before login, and the backend must neither depend on it nor on its `desktop-linux` context; Lima exposes the same Docker API over an explicit socket, so the same client code and daemon-trust rule apply to both.
+
+### Compatibility matrix (macOS Apple silicon)
+
+| Capability | Result | Evidence |
+|---|---|---|
+| Native trusted macOS execution (`host` backend, no container) | **VERIFIED** (runs, no TTY needed; no isolation by design; termination "unverified remainder") | E6 host, E8a A5/A6 |
+| Docker-compatible isolated execution: **Docker Desktop** | **VERIFIED** in a logged-in session; **NOT SUPPORTED** as a pre-login/unattended dependency (user-session engine) | E5, E10, E11 A1-A5, A6; B7 |
+| Docker-compatible isolated execution: **Lima rootless** (vz, Ubuntu 26.04, Docker 29.10.1) | **VERIFIED** (E5 profile + enforced limits, E10 pod, A3 PostgreSQL, A1 volume) with `--mount-none`; **PARTIAL** as shipped (default template mounts `~`, forwards published ports to macOS loopback) | B2 tables, `b2-rl` |
+| Docker-compatible isolated execution: **Lima rootful** | **VERIFIED** (same checks); `--internal` networks reach VM-host listeners (use `none`/pod) | B2, gateway probe |
+| Architecture (1) native control plane + Lima workers | **VERIFIED** technically (socket 0600, `-H` explicit, empty `--config`); isolation from the operator uid needs a service uid (UNVERIFIED) | B2, B3 |
+| Architecture (2) control plane + workers in the VM | **VERIFIED** technically (in-VM Python stand-in, same results); trust gain over (1) is limited (B3); data shipping not designed | B3 |
+| Headless: no TTY | **VERIFIED** (setsid, stdin null, `--tty=false`, nothing prompted, explicit error when VM stopped, 0.01 s) | B4 |
+| Headless: no GUI session / before login | **UNVERIFIED** (LaunchDaemon not installed by constraint; run was inside a GUI session, `launchctl managername=Background`) | B1 |
+| Dedicated service identity | **UNVERIFIED** (analysis only; mechanism `--user` + `LIMA_HOME` documented by Lima) | B1, B6 |
+| Container-runtime restart and recovery | **PARTIAL**: VM stop/start, volumes and daemon ID persist, non-restart containers `Exited (255)`, `--restart` containers come back, socket missing = immediate error; macOS reboot, sleep/wake, power loss, `stop --force` not tested; restart is **not** detectable by daemon ID | B4 |
+| Boot-before-login | **UNVERIFIED**; FileVault on makes it moot after unplanned reboot (OS availability gates WellForge) | B1 |
+| Non-interactive credential provisioning | **PARTIAL**: `env`/`fd` resolver sources verified on the host (E8b), stdin hand-off verified on Desktop and dind (E3); the same through the Lima forwarded socket not re-run; system keychain / service keychain / `launchd` context **UNVERIFIED**; Keychain unlock is interactive | E3, E8b, B6 |
+| ARM64 worker images (digest-pinned) | **VERIFIED** native `aarch64`, no emulation | B5 |
+| amd64-only images | **NOT SUPPORTED** by default (`exec format error`, fails closed); Rosetta via `--rosetta` UNVERIFIED | B5 |
+| No dependence on Docker Desktop or a specific virtualization product | **PARTIAL**: Docker API is identical on Desktop, Lima and dind; Lima `vz` verified, `qemu` and other drivers not tested | B2, B7 |
+
+### Plan consequences (macOS)
+
+1. macOS isolated execution = Lima (or any Docker-compatible daemon) behind an explicit `unix://` socket owned by the service uid; the existing daemon-trust rule applies unchanged (ID recorded; ownership chain `0600`/`0700`).
+2. The VM profile is part of the backend's contract: **no host mounts** (`--mount-none`), no `portForwards` except the docker socket, rootless preferred (no VM-host listener reach from `--internal`, daemon is not root in the guest), `--restart` forbidden, and a start-up self-test (profile, limits enforced from cgroup files, pod loopback-only, `mount` has no virtiofs) before accepting the VM as a backend.
+3. "Daemon restarted / resources uncertain" must be derived from recorded-container state (`Exited (255)`, `StartedAt` > recorded start, sentinel), not from the daemon ID.
+4. Document honestly: unattended operation before login needs a root-provisioned LaunchDaemon plus a service uid (UNVERIFIED), and is incompatible with FileVault after an unplanned reboot. The shipped fallback is "a logged-in user session with Lima (or Desktop) running".
+5. Architecture choice: (1) with a dedicated service uid unless the maintainer wants the store inside the VM (2); neither protects against the uid that owns the VM.
+
+### E11 (part B) Limitations
+Rootless networking throughput, host-side ports < 1024, second-pod unreachability (inherited from E10; structurally there is no non-loopback address, not re-run), the E3 stdin bootstrap and the E2 handoff through the Lima socket, Rosetta, `qemu`/`krunkit` VM types, other guest distros, multi-VM concurrency, LaunchAgent/LaunchDaemon behaviour, sleep/wake, reboot, FileVault-on behaviour and macOS user creation were not exercised. One first rootful run was started with an unquoted zsh option string (not split), pulled images on demand and left one container and one volume, which were removed by recorded id; the rerun (`rf2`) is the reported one. Timing figures are from a lightly loaded 24-core machine, indicative only. The guest uid equals the host uid (501) by Lima design.
+
+### E11 (part B) Clean-up record
+Instances `wf008-feas-rl`, `wf008-feas-rf`, `wf008-feas-nm` deleted with `limactl delete -f` (disks under `~/.lima/<inst>` gone; `~/.lima` now holds only Lima's `_config` with its SSH key, created by Lima on first use); the macOS test listener (port 18195) killed; `limactl list` empty; Docker Desktop containers/volumes/networks with label `wf008-feas` = 0, volume count 21 as before; `/tmp/wf008-e11b/` deleted. **Left behind, by design or by Lima:** Lima 2.3.0 (`brew`), `~/.lima/_config`, and Lima's image cache `~/Library/Caches/lima` (3.4 GB: the Ubuntu cloud image; remove with `limactl prune` if wanted). No sudo, LaunchAgent, LaunchDaemon, user or Docker Desktop setting was touched.
