@@ -1,6 +1,8 @@
 ---
 spec: 20261207
-status: draft
+status: approved
+approved: 2026-12-07
+approved_by: maintainer
 ---
 
 # Plan: Workspace and Worker Isolation (WF-008) — consolidated, normative
