@@ -1,66 +1,108 @@
-# 20261207 — Reference Deployment: Two Deployment Profiles, a Dedicated Service Identity, and a Lima VM Owned by That Identity for Isolated macOS Workers
+# 20261207 — Reference Deployment: Two Node Profiles, a Protected Control-Plane Identity, and Verified Closure for macOS (Lima) and Linux Hosts
 
 **Date:** 2026-12-07  
-**Status:** Proposed (WF-008 plan revision 3 in review)  
-**Deciders:** WellForge maintainers (WF-008 owner; the maintainer set the profile and platform directions on 2026-12-07, and the decomposition and decisions D1–D9 are in `specs/20261207-workspace-isolation/spec.md:460-549`)  
+**Status:** Proposed (consolidated WF-008 plan in review)  
+**Deciders:** WellForge maintainers (WF-008 owner; the maintainer set decisions M1–M9 on 2026-12-07, see History)  
 **Project:** wellforge (WF-008 workspace and credential isolation, `specs/20261207-workspace-isolation/`)
 
 ---
 
 ## Context
 
-WF-008 must let unattended workers run model-generated actions with no human at the host, on the Mac Studio and Mac mini that already serve as remote execution machines. The isolation guarantees in the guarantee matrix hold only when the control plane, the credential resolver, the WF-007 store and the container runtime sit outside the reach of the untrusted worker. The first design review showed that the operator's own uid reaches all of them on the native host (`design-review.md:10`, F1). The second review showed that a service identity alone does not close the trusted chain: a root-owned Docker symlink into an operator-owned app, Docker CLI plugins executed by `docker info`, a Lima binary in an operator-writable prefix run as the service at boot, admin-account escalation, an undesigned request channel, and an unprotected repository clone and WF-007 store (`design-rereview.md:7-17`). Docker Desktop, the first candidate runtime, runs its engine as a user-session process started by the GUI app, so it is not available before login and cannot be the backend of an unattended service (`feasibility.md:830`, A6; `feasibility.md:979`, B7).
+Citations of the form `plan.md §N :L` refer to `specs/20261207-workspace-isolation/plan.md` (commit `94df951`), section N, lines L. `M1`–`M9` are the maintainer's binding decisions, defined at `plan.md:15-16`. Mac Studio and Mac mini (Apple silicon) are first-class autonomous targets, and Linux hosts are the second reference (`plan.md §4 :118`). WF-008 lets unattended workers run model-generated actions on these nodes with no human present. Every guarantee in the matrix (`plan.md §3 :103-114`) holds only while the control plane, the credential resolver, the WF-007 store and the container runtime sit outside the workers' reach. The plan therefore fixes the trusted computing base explicitly: the control-plane identity and every process running as it, the files of the verified closure, the host administrator, the kernel, and the Docker daemon behind the validated endpoint (`plan.md §2 :70-76`). WF-008 checks and fails closed; WF-008B provisions the state those checks require (`plan.md §4 :118-120`).
 
 ## Decision
 
-We will ship two deployment profiles and one reference per platform. **Trusted development** (the operator's own account, the `host` backend and/or any local container runtime, including Docker Desktop) makes no claim that untrusted host processes cannot tamper with the control plane (`spec.md:90-92`). **Autonomous isolated** is the only profile for unattended untrusted workers. WF-008 implements and verifies the closure check and the fail-closed behaviour; the provisioning that makes the check pass is WF-008B. The profile requires:
+We will ship two node profiles and one reference per platform. A node's profile is a property read from its protected node configuration (`node.json`), never a request parameter (`plan.md §3 :89`).
 
-- **(a) Operator and identity (D3, `spec.md:496-502`).** Untrusted host workloads never run under an administrator identity or under the control-plane identity. The control plane runs under a dedicated identity — `_wellforge` on macOS, a system user on Linux — or in a dedicated VM as an accepted equivalent separation. The operator may remain an administrator for administration, but untrusted execution never inherits those privileges. A non-admin operator identity is preferred for dedicated autonomous machines. The operator needs no direct access to the privileged Docker socket.
-- **(b) Closure (D2, `spec.md:488-494`; Q6, `plan.md:688-695`).** Every component of the trusted execution chain must not be modifiable by untrusted principals: resolved executable targets and their symlink chains, parent directories, the Python interpreter and imported modules, git and its exec path, Lima binaries and `share/lima`, service definitions, configuration, the runs root, the repository `.git` including the WF-007 store, and the Docker socket path. Root-owned and protected service-owned installations are both acceptable. No package manager and no root-owned Homebrew is imposed. Routine execution never needs sudo, Keychain unlock, passwords or GUI authorization; provisioning is separate and is WF-008B. `doctor` (read-only) verifies the closure and every failure yields `backend_unavailable` naming the offending path.
-- **(c) Trusted path to the daemon (Q1, `plan.md:560-580`).** The control plane speaks the Docker Engine API directly over an explicit, validated Unix socket path. It executes no Docker CLI, no CLI plugin, no context and no CLI configuration (`design-rereview.md:9-10`).
-- **(d) Node identity (D7, `spec.md:537-542`; Q4, `plan.md:663-669`).** Each host is an independent node with a durable node identity. The single-owner-host assumption is enforced and recovery from a different host is refused. Two Macs are two nodes, each with its own store and runtime; no SQLite file is shared or synchronized.
-- **(e) Release gate (`spec.md:474-477`).** No autonomous cloud-connected untrusted profile may be declared production-ready before the WF-008B, WF-009/WF-010, WF-008 and WF-008C prerequisites have passed verification.
+- **Trusted development** is the operator's own account with the `host` backend and/or a local container runtime, including Docker Desktop. It makes no isolation claim against same-uid host processes (`plan.md §3 :93-114`, labelled `trusted_development`).
+- **Autonomous isolated** is the only profile for unattended untrusted workers. A node qualifies only when the closure (§3 below), the identity (§2), the runtime self-test and the node identity (§5) pass, and WF-008B has provisioned the node (`plan.md §1 :49-57`).
 
-Mac Studio and Mac mini remain first-class autonomous targets (`spec.md:101-102`). The macOS reference is **architecture (1)**: a native control plane running as the service identity drives isolated workers inside a Lima ≥ 2.2 VM owned by that same identity, using `vz`, rootless Docker and `--mount-none`. The boot-started Lima autostart LaunchDaemon, the service definitions and the protected installation are provisioned in WF-008B (`spec.md:464-467`); `limactl` and `share/lima` are part of the closure (`design-rereview.md:11-13`). The Linux reference is the control plane as the service identity with that identity's **rootless** Docker, run as a systemd user service with linger enabled; its provisioning is WF-008B. Rootful Docker with the service user in the `docker` group is accepted only on a dedicated host and is recorded as root-equivalent. Docker Desktop is a trusted-development runtime only. With FileVault enabled, WellForge availability after an unplanned reboot is bounded by pre-boot authentication; this is documented and never bypassed (`spec.md:109-111`).
+WF-008 delivers the checks, the fail-closed refusals and `doctor`. WF-008B delivers the service identity, the protected installation including standalone Python, the runtime installation and boot autostart, node provisioning, non-interactive machine credentials, boot recovery and real unattended harness verification. WF-008C delivers controlled egress. WF-009 delivers the scheduler, the operator request channel and service installation. WF-010 delivers policy, approval and credential governance. WF-016 delivers cross-node migration and fleet coordination (`plan.md §1 :41-47`).
 
-Ownership of each item after plan revision 3:
+### 1. Production enablement gates (`plan.md §1 :49-57`)
 
-| Item | Deliverable | Source |
-|---|---|---|
-| Closure verification (`doctor`), fail-closed checks, AC-12.5 (`doctor` part) | WF-008 | `spec.md:488-494`; `plan.md:688-695`, `plan.md:717` |
-| Service identity, protected installation, Lima boot autostart, service definitions, non-interactive machine credentials, boot recovery, real unattended harness verification | WF-008B (provisional) | `spec.md:464-467`; `plan.md:697-721` |
-| Controlled egress (enforced outbound boundary) | WF-008C (provisional) | `spec.md:468-470`; `plan.md:707-708` |
-| Operator→service request channel (authentication, caller authorization, transport) | WF-009 | `spec.md:471-473`; `spec.md:504-510`; `plan.md:678-686` |
-| Advanced policy and approval enforcement | WF-010 | `spec.md:471-473` |
-| Cross-node migration and fleet coordination | WF-016 | `spec.md:471-473`; `spec.md:537-542` |
+A capability is enabled in code only when its gate is met. Until then it is `capability_unavailable` (`plan.md §3`, `plan.md §5.4 :207-215`).
 
-### Platform compatibility matrix (macOS Apple silicon unless stated)
+| Profile | Gate (all required) |
+|---|---|
+| Autonomous isolated, offline (no grants; `none` or `run-local`) | WF-008 acceptance criteria pass (Linux CI rootless and rootful, macOS Lima checklist); node provisioned by WF-008B; `doctor` closure pass on the node |
+| Autonomous isolated with grants | the above, plus a registered authorization verifier (WF-009/WF-010) approving each grant (M7) |
+| Autonomous cloud-connected (model API egress) | the above, plus WF-008C enforced egress policy verified; `unrestricted` never qualifies (M7) |
+| macOS autonomous declared production-ready | the above, plus WF-009 service installation, unattended boot recovery and real-harness verification |
 
-Status vocabulary: **VERIFIED** (exercised by a recorded experiment, with the stated scope), **PARTIAL** (some of the property observed, the rest not), **UNVERIFIED** (not exercised; analysis or documentation only), **NOT SUPPORTED** (known to fail or excluded by decision).
+### 2. Control-plane identity and trusted invocation (`plan.md §2 :70-85`, `plan.md §4 :124`, `plan.md §5.1 :161-165`)
 
-| Capability | Status | Evidence |
-|---|---|---|
-| Native trusted macOS execution (`host` backend) | VERIFIED — runs without a TTY; no isolation by design | `feasibility.md:985` (E6, E8a) |
-| Docker Desktop as isolated runtime, logged-in session | VERIFIED for logged-in sessions only; trusted development only, excluded from the autonomous profile | `feasibility.md:986` (E5, E10, E11 A1–A6) |
-| Docker Desktop before login or unattended | NOT SUPPORTED — engine starts in the GUI session | `feasibility.md:830`, `feasibility.md:979` (A6, B7) |
-| Docker CLI on the trusted path (symlinked binary, CLI plugins, contexts) | NOT SUPPORTED — replaced by the minimal Engine API client (Q1) | `design-rereview.md:7-10` (F1, PROVEN) |
-| Lima rootless (`vz`, Ubuntu 26.04, Docker 29.10.1) with `--mount-none` | VERIFIED — E5 profile and enforced limits, E10 pod, A3 PostgreSQL, A1 volume | `feasibility.md:903-931`, `feasibility.md:987` (B2) |
-| Lima rootless as shipped (default template) | PARTIAL — mounts `~` read-only (`~/.ssh` visible) and forwards published ports to the macOS loopback | `feasibility.md:928-929` (B2 items 1–2) |
-| Lima rootful | VERIFIED — same checks; `--internal` reaches VM-host listeners, so `none` or pod networking is the rule | `feasibility.md:922`, `feasibility.md:988` (B2) |
-| Architecture (1): native control plane + Lima workers | VERIFIED technically (socket 0600, explicit endpoint, empty `--config`); isolation from the operator's uid UNVERIFIED until the service identity is provisioned (WF-008B); an administrator account can become the service user, so a non-admin operator is preferred | `feasibility.md:989`, `feasibility.md:952` (B2, B3); `design-rereview.md:14-16` |
-| Architecture (2): control plane and workers inside the VM | VERIFIED technically; trust gain over (1) limited; rejected (see Options) | `feasibility.md:937-952`, `feasibility.md:990` (B3) |
-| Headless, no TTY | VERIFIED — nothing prompted; explicit error in 0.01 s when the VM is stopped | `feasibility.md:956-957`, `feasibility.md:991` (B4) |
-| Headless, no GUI session / before login | UNVERIFIED — LaunchDaemon not installed (WF-008B); runs happened in a GUI session | `feasibility.md:896-899`, `feasibility.md:992` (B1) |
-| Boot-before-login with FileVault on | UNVERIFIED (WF-008B); after an unplanned reboot, OS availability gates WellForge | `feasibility.md:901`, `feasibility.md:995` (B1) |
-| Dedicated service identity (`_wellforge`) | UNVERIFIED — provisioning moves to WF-008B; mechanism documented by Lima (`--user`, `LIMA_HOME`) | `feasibility.md:967-975`, `feasibility.md:993` (B6) |
-| Protected closure check (`doctor`, Q6) before every run | UNVERIFIED — specified, not implemented; no experiment | `plan.md:688-695`; `design-rereview.md:7-13` |
-| Runtime restart and recovery | PARTIAL — VM stop/start, volumes and daemon ID persist; restarts are detectable from container state, not from daemon ID alone; macOS reboot, sleep/wake and power loss not tested; continuity evidence (daemon ID, sentinel volume, `boot_id`) specified, not implemented | `feasibility.md:958-961`, `feasibility.md:994` (B4); `plan.md:670-676`; `design-rereview.md:35-37` (F5) |
-| Non-interactive credential provisioning | PARTIAL — `env` and `fd` sources verified on the host and stdin hand-off on Desktop and dind; system keychain, service keychain and `launchd` context UNVERIFIED; provisioning moves to WF-008B | `feasibility.md:996` (E3, E8b, B6) |
-| arm64 digest-pinned worker images | VERIFIED — native `aarch64`, no emulation | `feasibility.md:965`, `feasibility.md:997` (B5) |
-| amd64-only images | NOT SUPPORTED — fails closed (`exec format error`); Rosetta UNVERIFIED | `feasibility.md:965`, `feasibility.md:998` (B5) |
-| Linux rootless Docker as systemd user service with linger | UNVERIFIED on a Linux host — systemd user-slice delegation of `cpu memory pids` observed only inside the Lima guest; provisioning WF-008B | `feasibility.md:919` (B2); `design-review.md:35` (rootless untested) |
-| Linux rootful Docker, service user in `docker` group | PARTIAL — daemon-level parity observed on `docker:dind` (overlay2, Linux kernel), not on a Linux host; root-equivalent by design | `feasibility.md:293-330` (E9); `plan.md:351-352` |
-| Controlled egress for cloud-connected autonomous workers | UNVERIFIED — not evaluated; WF-008C; `unrestricted` is not an approved production profile | `spec.md:114-119`; `plan.md:707` (AC-4.5); `feasibility.md:921` (B2 positive control) |
+- **macOS:** the control plane runs as `_wellforge`, a non-admin identity with no GUI session. WF-008B creates it. WF-008 checks that the effective uid equals the configured uid and refuses euid 0.
+- **Linux:** the control plane runs as a system user with linger enabled. The same euid check applies.
+- The trusted caller is a process running as the control-plane identity on the node. The library and CLI refuse euid 0. On autonomous nodes they refuse unless the euid equals the configured service uid (`host_not_trusted`). No listening socket, spool or privileged interface is exposed.
+- Caller-side authorization records (`authorized_by`, scope, time) are recorded as evidence, never as proof (`plan.md §5.1 :161-165`).
+- The host administrator is in the trusted computing base and out of scope (`plan.md §2 :73`, `:78`). The plan makes no isolation claim against an administrator account. The non-admin `_wellforge` identity (`plan.md §4 :124`) is the only OS-level separation the autonomous profile relies on.
+- A compromised control-plane identity can write the store, the journals and the inspector directly. No claim is made against it (`plan.md §2 :74-76`).
+- Rootful Docker, with the service user in the `docker` group, is accepted only on a dedicated host and is recorded as root-equivalent (`plan.md §4 :122-124`).
+
+### 3. Verified closure and protected standalone Python (`plan.md §5.3 :187-203`, `plan.md §1 :43`, `plan.md §4 :125`)
+
+`doctor` and every autonomous negotiation verify the closure read-only and without executing anything not yet verified. The checks are:
+
+1. **Paths.** The `realpath` and the full parent chain of every trusted path are root-owned or service-owned, not group- or other-writable, with ACLs refused.
+2. **Interpreter.** The interpreter, `sys.prefix`, the stdlib, `lib-dynload` and every module file are verified. No `pyvenv.cfg` redirection is honoured and no `.pth` is processed (`-S`).
+3. **Native libraries by static load-command inspection** (M6). The inspector uses its own stdlib parser. For Mach-O it reads `LC_LOAD_DYLIB`, `LC_LOAD_WEAK_DYLIB`, `LC_REEXPORT_DYLIB` and `LC_RPATH` with `@rpath`, `@loader_path` and `@executable_path`. For ELF it reads `DT_NEEDED`, `DT_RUNPATH`, `DT_RPATH` and the loader's default directories. It checks every resolved library and every directory earlier in its search order. Libraries in the macOS dyld shared cache or the sealed system volume are accepted as OS (`plan.md §5.3 :193-196`).
+4. **Git.** The git binary and its `--exec-path` tree are checked. The exec-path tree is executed only after the binary and its libraries have passed, and `git-upload-pack` is included.
+5. **Loader and environment.** Dynamic-loader paths and environment are checked. `DYLD_*`, `LD_*` and `PYTHON*` must be absent. `GIT_*` system configuration is honoured only as `GIT_CONFIG_NOSYSTEM=1`.
+6. **Virtualisation.** `limactl`, `share/lima`, the Lima instance configuration (`mounts: []`, port forwards limited to the socket) and the Lima home chain are checked. On Linux, the rootless dockerd and rootlesskit binaries and unit files are checked where readable (`plan.md §5.3 :198-200`).
+7. **Daemon socket and state.** The Docker socket path and its parents, the runs root, the node state directory, and the repository `.git` including the WF-007 store are checked (`plan.md §5.3 :200-201`).
+
+A failed check yields `closure_unverified` and names the offending path (`plan.md §3 :97`, `plan.md §5.4 :207`). Static inspection is **not complete proof**: there is no dlopen tracing and no code-signature validation (`plan.md §5.3 :201-202`, `plan.md §15 :826-827`). WF-008 ships the requirements, the checks and `doctor`. Making them pass is WF-008B.
+
+The protected installation includes a standalone Python interpreter (M6, `plan.md §1 :43`, `plan.md §4 :125`). An interpreter or library in a directory chain that the operator can write fails check 1 or check 3.
+
+### 4. Deployment responsibility matrix (`plan.md §4 :122-133`)
+
+WF-008 checks and fails closed. WF-008B provisions. A check that cannot run without interaction or root reports `unverifiable` and fails the autonomous gate (M6, `plan.md §4 :118-120`).
+
+| Item | macOS Lima rootless (autonomous reference) | Linux rootless (autonomous reference) | Linux rootful, dedicated host (accepted, root-equivalent) | Docker Desktop (dev only) | `host` backend (dev only) |
+|---|---|---|---|---|---|
+| Control-plane identity | 008B: `_wellforge`, non-admin, no GUI. 008: euid == configured uid, refuses root | 008B: system user with linger. 008: same | 008B: user in `docker` group. 008: same, labelled "root-equivalent" | none (operator) | none (operator) |
+| Protected install and standalone Python | 008B installs (root- or service-owned). 008: closure check §3 | same | same | not required | not required |
+| Runtime install and profile | 008B: Lima ≥ 2.2, `vz`, `--mount-none`, socket-only forward. 008: static read of instance config and self-test (AC-5.8) | 008B: rootless dockerd, cgroup delegation. 008: self-test, limits from cgroup files | 008B: dockerd. 008: self-test | 008: endpoint and ID check only | n/a |
+| Boot start | 008B: Lima `autostart --condition=boot --user` (UNVERIFIED, FE B1) | 008B: systemd user unit with linger | 008B: systemd | not before login (FE B7) | n/a |
+| Node identity files | 008B creates `node.json`. 008 verifies the layers of §5 | 008B also copies the DMI uuid to a root-owned readable file. 008 verifies | same | 008 creates (dev) | 008 creates (dev) |
+| Runtime registration (sentinel, canary) | 008: `forge-worker runtime register` (non-interactive) | same | same | same | n/a |
+| Closure and capability `doctor` | 008 | 008 | 008 | 008 (reported, not gating) | 008 (reported) |
+| Machine credentials | 008B (no Keychain unlock). 008: `env` and `fd` only | 008B. 008: same | same | operator `env` or `fd` | operator `env` or `fd` |
+| Authorization verifier | WF-009/010 registers. 008: registry and gate | same | same | not required | not required |
+| Controlled egress | WF-008C | WF-008C | WF-008C | n/a | n/a |
+
+Sources for the rows: `plan.md §4 :122-133`, `plan.md §8.9 :514-543` (node layers), `plan.md §5.3 :187-203` (closure), `plan.md §3 :95-101` (backend and policy cells).
+
+### 5. Node identity layers as they affect deployment (M4, `plan.md §8.9 :514-543`)
+
+| Layer | macOS (native control plane) | Linux | Copyable? |
+|---|---|---|---|
+| Node UUID | random, `node.json` in the protected state directory | same | yes (file) |
+| State-file identity | (dev, ino, birthtime) of `node.json`, recorded at provisioning. Detects file-level copies (Migration Assistant, Time Machine, rsync) | (dev, ino) | a block-level clone of the state file is not detected |
+| Physical host | IOPlatformUUID (`ioreg`, read-only) | DMI `product_uuid`, copied by 008B into a root-owned readable file. Absent → `unverifiable` | VM-assigned on Linux VMs |
+| OS installation | APFS volume UUID of `/` (read-only query; tool choice UNVERIFIED, T3) | `/etc/machine-id` (copyable) | yes on Linux |
+| Boot epoch | `kern.boottime` and boot session UUID (sysctl; name UNVERIFIED, T3) | `/proc/sys/kernel/random/boot_id` | no |
+| Virtual machine (Lima) | instance disk identity (dev, ino under `LIMA_HOME`) bound to the host layer | n/a | block clone keeps it |
+| Daemon | daemon ID, endpoint and per-runtime sentinel volume nonce | same | data-root clone keeps all three |
+| Daemon epoch | ID of the running epoch canary (started, `sleep`, no restart policy, runtime-ledger object) | same | — |
+
+- **Binding check.** Before every operation and every recovery, node UUID, state-file identity, physical host and OS installation must match `node.json` and the attempt binding. A mismatch yields `node_identity_mismatch`, and all WF-008 operations are refused. An attempt bound to another node UUID yields `wrong_node` (`plan.md §8.9 :527-530`).
+- **Boot epoch.** A change of boot epoch is not a mismatch. It is barrier input, because all node processes ended (`plan.md §8.9 :529-530`).
+- **Reprovisioning.** `forge-worker node reprovision --authorized-by` creates a new node UUID and binding. It never transfers attempts or obligations. Those bound to the old binding can only be retired (`plan.md §8.9 :531-533`, `plan.md §7.7 :392-413`).
+- **Continuity.** Same daemon ID, endpoint and sentinel nonce is continuity. A running recorded canary is the same epoch. An exited canary is an epoch change, soft or hard (`plan.md §8.9 :534-536`). Sentinel missing or different, ID or endpoint changed, or daemon unavailable yields `continuity_lost`. Every affected obligation becomes or stays `unknown` and is never released (`plan.md §8.9 :537-540`).
+- **Limits (stated, M4).** A faithful block-level clone of a Linux node or VM, or of a daemon data root after the sentinel existed, is not distinguishable. A store rolled back from a backup forgets newer obligations, whose objects appear as `untracked` and are never deleted. macOS hardware binding detects clones onto other Macs only (`plan.md §8.9 :541-543`, `plan.md §15 :827-828`).
+- Two Macs are two nodes, each with its own store and runtime. Nodes share no store (`plan.md §8.9`, `plan.md §13 :777`).
+
+### 6. Trusted path to the daemon (`plan.md §6 :219-227`, `plan.md §5.3 :200-201`)
+
+The control plane speaks the Docker Engine API directly over an explicit socket path. That path is validated by the closure check (§3, check 7). The client executes no Docker CLI, no CLI plugin, no context and no CLI configuration, and it reads no `DOCKER_*` variable. It uses `http.client` over `AF_UNIX`. Requests carry the pinned prefix `/v1.43/`. The daemon must report `ApiVersion ≥ 1.43` and `MinAPIVersion ≤ 1.43`, and a duplicate network name must return 409. Otherwise the result is `backend_unavailable` (`plan.md §6 :219-224`). Docker Desktop is reached only for endpoint and ID checks and is never trusted for the autonomous profile (`plan.md §4 :126-130`).
+
+### 7. Runtime continuity and restart (`plan.md §8.7 :490-504`, `plan.md §8.9 :534-540`)
+
+A runtime that is not running yields `continuity_lost` on operations that require it. Restarts are not inferred from the daemon ID alone. The sentinel and the epoch canary decide continuity, and a hard epoch change is a barrier input only when the runtime's hard-stop exit mapping is verified (`plan.md §8.7 :497-500`, `plan.md §15 :830-831`). No container created in an earlier epoch is ever started. It is removed instead (`plan.md §8.9 :535`).
 
 ## Failure shape
 
@@ -68,102 +110,117 @@ Status vocabulary: **VERIFIED** (exercised by a recorded experiment, with the st
 
 The symmetric cases are where this recurs:
 
-- **Same uid and admin, both directions:** a socket with mode 0600 or a 0700 directory is a boundary only against other uids. The operator's own processes can open the daemon socket and can rewrite a socket path so that "not found" reads as "gone" and "found" reads as trusted (`design-review.md:10`, F1; `design-review.md:14`, F5). An administrator account can become any other uid, so a different uid is a boundary only against non-administrative principals (`design-rereview.md:14-16`). Recognise it wherever the adversary and the protected party share an account, or where one of them can administer the other.
-- **Named path versus real target:** an lstat chain on the named path checks the link, not the file it points to. `/usr/local/bin/docker` was a root-owned symlink into an operator-owned application, so the chain passed while the executed binary was writable (`design-rereview.md:7-8`). Recognise it in every trusted chain that is checked by name: the check must resolve the final target (realpath) and every parent of that target.
-- **Code the trusted tool discovers for itself:** a trusted program that loads extensions, plugins, contexts or configuration from directories or environment settings it scans on its own executes code that the closure check never named. A planted CLI plugin ran on `docker info`, including the daemon-identity check (`design-rereview.md:9-10`). Recognise it wherever a trusted helper is invoked on the assumption that it will do only what it was asked.
-- **Trusted at install, executed later by another principal:** a binary that was trusted when it was installed, but that a less-trusted principal can rewrite, is executed at boot by the service identity. Lima's `limactl` in an operator-writable prefix ran at boot, and the guest agent is installed into the VM as root on every start (`design-rereview.md:11-13`). The mirror is session-scoped: a runtime that exists only while a GUI session is open is available to the operator and absent to the service. Recognise it in any boot path, daemon start, LaunchDaemon, systemd unit, login item, or `if not reachable, run locally` branch.
-- **Data the trusted process parses as state:** a repository clone, its `.git` with the WF-007 store, and a quarantine input are written by the operator or the worker, and the service identity parses them. The data is then controlled by the less-trusted party even though the code is protected (`design-rereview.md:16-17`). Recognise it wherever a trusted process reads, parses, fsck's or executes from a directory that an untrusted party can write.
-- **Request channel and authority:** a trusted process that accepts runs, grants or `unrestricted` authorizations from a channel whose only authentication is "it came from this machine" or "it was placed in a spool directory" lets a less-privileged party choose what the trusted process does (`design-rereview.md:15-16`). Recognise it wherever a privileged action is requested by writing to a location rather than by an authenticated caller.
-- **Outbound and inbound mounts and forwards:** a VM mounted from the operator's home is a read path from the boundary to the operator's secrets; a published port or a forwarded socket is the write path in the other direction (`feasibility.md:928-929`, B2). The template's default `~` mount and `portForwards` are both instances of the same shape. Recognise it in any `--mount`, `-v`, `-p`, `portForwards`, `--network` or socket forward, whichever direction it points.
-- **Control plane location relative to the workers:** placing the state store and the credential resolver inside the same blast radius as the untrusted workers (the VM, the daemon) moves the protected party into the adversary's reach, even though it hides them from other local processes (`feasibility.md:948`, B3). Recognise it whenever "isolated" is claimed for a component that shares a kernel, a daemon or a filesystem with the workers.
-- **Configuration written into the boundary:** the template that creates a VM, its mounts and its forwards is a write into the boundary performed at provisioning time; a default that is safe for a developer laptop becomes a leak for an unattended worker. Recognise it wherever a generated default is accepted without being checked against the profile.
+- **Same account, both directions.** A socket with mode 0600, or a directory with mode 0700, is a boundary only against other uids. Processes of the same account can open the protected socket and can rewrite a path so that "not found" reads as "gone" and "found" reads as trusted. Recognise it wherever the adversary and the protected party share an account, or where one of them can administer the other. The plan makes no claim against the host administrator (`plan.md §2 :73`, `:78`).
+- **Named path versus real target.** An `lstat` chain on a named path checks the link, not the file it points to. Recognise it in every trusted chain checked by name. The check must resolve the final target with `realpath` and check every parent of that target (`plan.md §5.3 :189-190`).
+- **Code the trusted tool discovers for itself.** A trusted program that loads plugins, contexts or configuration from directories or environment settings it scans on its own executes code that the closure check never named. Recognise it wherever a trusted helper is invoked on the assumption that it will do only what it was asked. The Engine API client exists so that no such lookup happens (`plan.md §6 :219-222`).
+- **Trusted at install, executed later by another principal.** A binary that was trusted when installed, but that a less-trusted principal can rewrite, is later executed at boot by the service identity. Recognise it in any boot path, daemon start, LaunchDaemon, systemd unit, login item, or "if not reachable, run locally" branch. The mirror is session-scoped: a runtime that exists only while a GUI session is open is available to the operator and absent to the service. Recognise that too (`plan.md §4 :127`, `plan.md §5.3 :198-200`).
+- **Data the trusted process parses as state.** A repository clone, its `.git` with the WF-007 store, and a quarantine input are written by the operator or the worker, and the service identity parses them. The code is protected, but the data is controlled by the less-trusted party. Recognise it wherever a trusted process reads, parses, fsck's or executes from a directory an untrusted party can write (`plan.md §5.3 :200-201`).
+- **Request channel and authority.** A trusted process that accepts runs, grants or `unrestricted` authorizations from a channel whose only authentication is "it came from this machine" or "it was placed in a spool directory" lets a less-privileged party choose what the trusted process does. Recognise it wherever a privileged action is requested by writing to a location rather than by an authenticated caller (`plan.md §5.1 :161-165`).
+- **Outbound and inbound mounts and forwards.** A VM mounted from the operator's home is a read path from the boundary to the operator's secrets. A published port or a forwarded socket is a write path in the other direction. Recognise it in any `--mount`, `-v`, `-p`, `portForwards`, `--network` or socket forward, whichever direction it points. Lima instance configuration must have `mounts: []` and forward only the socket (`plan.md §5.3 :198-200`, AC-5.8 `plan.md:705`).
+- **Control plane location relative to the workers.** Placing the state store and the credential resolver in the same blast radius as the untrusted workers (the VM, the daemon, the shared kernel) moves the protected party into the adversary's reach, even though it hides them from other local processes. Recognise it whenever "isolated" is claimed for a component that shares a kernel, a daemon or a filesystem with the workers (`plan.md §2 :70-76`).
+- **Configuration written into the boundary.** A template that creates a VM, its mounts and its forwards is a write into the boundary performed at provisioning time. A default that is safe for a developer laptop becomes a leak for an unattended worker. Recognise it wherever a generated default is accepted without being checked against the profile (`plan.md §5.3 :198-200`).
 
-## Options rejected
+## Options considered
 
-### Option A — Architecture (1) with a service identity, and rootless Lima (chosen)
+### Option A — Native control plane as `_wellforge`, rootless Lima or rootless Docker, closure checked before every run (chosen)
 
-Native control plane as `_wellforge`; rootless Lima VM owned by `_wellforge`, `vz`, `--mount-none`; Linux uses the same identity with rootless Docker. Provisioning (identity creation, protected installation, LaunchDaemon autostart, service definitions) is WF-008B; the closure check is WF-008.
+The control plane runs as a dedicated non-admin identity. Lima runs with `vz`, `--mount-none` and a socket-only forward, under the same identity. Linux uses the same identity with rootless Docker. WF-008B provisions identity, install and autostart. WF-008 checks closure and fails closed (`plan.md §4 :122-133`, `plan.md §5.3 :187-203`).
 
-**Pros:** A different macOS uid is an OS-enforced boundary against a non-administrative operator (`feasibility.md:952`, B3). The WF-007 store and the credential resolver stay outside the VM. Rootless keeps the daemon non-root in the guest and avoids the VM-host listener reach observed for rootful `--internal` networks (`feasibility.md:930`, B2 item 3). The closure check can be verified in WF-008 before any provisioning exists.
+**Pros:**
+- A different macOS uid is an OS-enforced separation against a non-administrative operator (`plan.md §4 :124`).
+- The WF-007 store and the credential resolver stay outside the VM (`plan.md §2 :70-76`).
+- Rootless Docker keeps the daemon non-root.
+- The closure check can be implemented and verified in WF-008 before any provisioning exists (`plan.md §1 :43`).
 
-**Cons:** Requires a service user and a boot LaunchDaemon, both UNVERIFIED and deferred to WF-008B. An administrator operator can become the service user (`design-rereview.md:14-16`), so the profile needs a non-admin operator or a dedicated VM (D3, `spec.md:496-502`). Data must be shipped into the VM by copy, not by mount. The control plane is still a same-uid target for the VM's own owner until the service identity is verified.
+**Cons:**
+- Identity creation, the boot LaunchDaemon and the Virtualization.framework run under a non-GUI user are UNVERIFIED until WF-008B (`plan.md §15 :836`).
+- The control plane is a same-uid target for the VM's own owner, and it is trusted for the host administrator (`plan.md §2 :73`).
+- Data must be shipped into the VM by copy, not by mount (`plan.md §4 :126`, `plan.md §5.3 :198-200`).
 
-### Option B — Architecture (2): control plane and workers inside the Linux VM (rejected)
+### Option B — Control plane and workers inside the Linux VM (rejected)
 
-**Pros:** Socket is guest-only, nothing forwarded, the macOS home is not visible.
+**Pros:** the socket is guest-only, nothing is forwarded, and the macOS home is not visible.
 
-**Cons:** The WF-007 store and the credential resolver live in the same blast radius as the workers' daemon, so a runtime escape reaches them (`feasibility.md:948`, B3). Any macOS process of the same uid can still `limactl shell` as the guest user with passwordless sudo, so the VM does not isolate from the owning uid either (`feasibility.md:945`). Adds data-shipping work for repositories and credentials.
+**Cons:** the WF-007 store and the credential resolver then share the workers' runtime. A runtime escape reaches them. Any same-uid macOS process can reach the guest, so the VM does not separate the control plane from the owning uid either. Repository and credential data must be shipped in.
+
+Rejected: the control plane must stay outside the workers' runtime (`plan.md §2 :70-76`).
 
 ### Option C — Docker Desktop as the autonomous runtime (rejected)
 
-**Pros:** Already installed on the maintainer's Mac; verified in a logged-in session (`feasibility.md:986`).
+**Pros:** already installed on the maintainer's Mac and verified in a logged-in session.
 
-**Cons:** The engine and VM are user-session processes started by the GUI app; before login the `/var/run/docker.sock` symlink dangles (`feasibility.md:979`, B7). Survival across logout and cold-start behaviour were not observed (`feasibility.md:830`). The `desktop-linux` context cannot be relied on under explicit endpoints (`design-review.md:14`, F5). Kept as a trusted-development runtime only.
+**Cons:** the engine and VM run as user-session processes started by the GUI app. Before login the socket dangles, and it is not available to an unattended service (`plan.md §4 :127`, FE B7). Desktop is a trusted-development runtime only (`plan.md §4 :126-130`).
 
-### Option D — Mandatory root Homebrew for the control plane and Lima (rejected)
+### Option D — Mandatory root-owned Homebrew for the control plane and Lima (not required)
 
-**Pros:** A single, familiar package path for administrators.
+**Pros:** a single, familiar package path for administrators.
 
-**Cons:** Not needed. Lima installed as a user-level Homebrew formula with no sudo (`feasibility.md:880`, B1), and the spec does not mandate any package manager or root installation when equivalent separation is achieved (`spec.md:98`; D2, `spec.md:488-494`). Mandating it would add a root-owned install path into the protected chain without adding isolation.
+**Cons:** the closure accepts root-owned or service-owned installations (`plan.md §5.3 :189-190`). A mandated root-owned package install adds no separation that the closure check does not already provide, and it adds a root-owned install path into the protected chain.
 
-### Option E — A separate Linux machine for isolated Linux workers (rejected)
+Not required by the plan. The plan accepts root-owned and protected service-owned installations equally.
 
-**Pros:** Strongest separation from the Mac and its operator.
+### Option E — A separate Linux machine for isolated Linux workers on macOS (rejected)
 
-**Cons:** Excluded by the maintainer's platform decision: isolated Linux workers on macOS run through a compatible container runtime, with no separate Linux machine (`spec.md:101-104`).
+**Pros:** strongest separation from the Mac and its operator.
+
+**Cons:** excluded by the maintainer's platform decision: isolated Linux workers on macOS run through a compatible container runtime (maintainer decision, `spec.md:101-104`).
 
 ### Option F — A custom hypervisor or container runtime (rejected)
 
-**Pros:** Full control of the isolation boundary.
+**Pros:** full control of the isolation boundary.
 
-**Cons:** Excluded as a non-goal (`spec.md:591`); D5 rejects a custom runtime (`spec.md:582`). WF-008 uses a Docker-compatible daemon behind an explicit endpoint and does not build its own runtime. The closure and daemon-identity rules apply to any Docker-compatible daemon, so the reference does not depend on a specific product.
+**Cons:** excluded as a non-goal: "no custom hypervisor or runtime" (`plan.md §1 :38-39`). WF-008 uses a Docker-compatible daemon behind an explicit endpoint. The closure and daemon-identity rules apply to any Docker-compatible daemon, so the reference does not depend on one product.
 
 ## Consequences
 
 **Positive:**
-- The protected party (control plane, WF-007 store, credential resolver) is outside the workers' runtime on the reference macOS configuration. Only a different macOS uid is claimed as an OS-enforced boundary, and only against a non-administrative operator (`spec.md:496-502`; `design-rereview.md:14-16`).
-- Profiles are explicit: an isolated request that cannot satisfy the autonomous profile fails with `backend_unavailable` and never falls back to `host` (`plan.md:485`, AC-1.2).
-- The trusted path to the daemon executes no Docker CLI, plugin, context or CLI configuration (Q1, `plan.md:573-574`; `design-rereview.md:9-10`).
-- The Linux and macOS references share one identity model, one closure check (Q6), and one daemon-trust rule: explicit endpoint, daemon ID, node identity and `boot_id` continuity (Q4, `plan.md:663-676`).
+- The protected party (control plane, WF-007 store, credential resolver) is outside the workers' runtime on the reference macOS configuration. Separation from the operator's own uid is claimed only against a non-administrative operator (`plan.md §2 :73-78`, `plan.md §4 :124`).
+- The autonomous profile never falls back to `host`. An isolated request that cannot satisfy the profile fails with a distinct error and launches nothing (`plan.md §12 :670`, AC-1.2).
+- The trusted path to the daemon runs no CLI, plugin, context or CLI configuration (`plan.md §6 :219-222`).
+- Linux and macOS share one identity model, one closure check, and one daemon-trust rule: explicit endpoint, daemon ID, node identity and continuity (`plan.md §4`, `plan.md §8.9`).
 
 **Negative / trade-offs:**
-- Provisioning is a human step by design (US-12 allows provisioning with a human; `spec.md:446-458`) and now belongs to WF-008B. Until it is verified, the autonomous profile is unavailable, and WF-008 ships a closure check that is expected to fail on an unprovisioned machine (D4, `spec.md:504-510`).
-- The autonomous profile on a machine the operator also uses needs a non-admin operator account or a dedicated VM (D3, `spec.md:496-502`). This is an operational constraint on the Mac Studio and Mac mini, not a code change.
-- FileVault and macOS availability bound WellForge availability. After an unplanned reboot with FileVault on, the Mac waits at pre-boot authentication until a person types a password (`feasibility.md:901`).
-- Rootless Lima on macOS does not hard-quota disk-backed volumes; disk is monitored, not prevented (`plan.md:467-472`; AC-11.4).
+- Provisioning is a separate step and belongs to WF-008B. Until it is verified, the autonomous profile is unavailable, and WF-008's closure check fails on an unprovisioned machine (`plan.md §4 :118-120`).
+- FileVault bounds WellForge availability after an unplanned reboot: the Mac waits at pre-boot authentication. This is documented and not bypassed (`plan.md §15 :836`).
+- Rootless Lima does not hard-quota disk-backed volumes. Disk is monitored, not prevented (`plan.md §3 :113`, AC-11.4 `plan.md:726`).
 
 **Risks:**
-- The LaunchDaemon, the Virtualization.framework run under a non-GUI service user, boot recovery, and the closure check are UNVERIFIED. Mitigation: WF-008B and the release gate (`spec.md:474-477`); no macOS autonomous production claim before they are verified.
-- Each counterexample in the second review is a risk until its negative test passes: the symlinked binary, the CLI plugin execution, the operator-writable boot binary, admin escalation, the undesigned request channel, and the unprotected clone and store (`design-rereview.md:7-17`). Mitigations are the closure check (Q6), the Engine API client (Q1), WF-008B provisioning, the D3 operator rule, WF-009 authentication, and the closure of the repository clone and WF-007 store. A documented mitigation alone does not resolve a finding (`spec.md:547-549`); the negative tests are D9 (`plan.md:726-744`).
-- Same-uid compromise of the service identity is out of scope and defeats the profile; the closure check detects misplaced files but does not prevent a process already running as the service user from acting (`spec.md:83-86`).
-- Lima's default template mounts `~` and forwards ports. Mitigation: `--mount-none`, no `portForwards` except the socket, and an assertion of empty `PortBindings` for every run container (`plan.md:476-479`; AC-5.8).
-- Docker Desktop may be started by an operator on the same Mac as an unattended worker. Mitigation: Desktop is excluded from the autonomous profile and its context is never read (`design-rereview.md:14`).
-- Restarts are not visible through the daemon ID alone, and a daemon ID is a copyable file (for example a `limactl clone` or a restored disk; `design-rereview.md:35-37`, F5). Mitigation: a per-daemon sentinel volume with a nonce and the guest `boot_id` are recorded; a missing sentinel, a changed ID or an endpoint change yields `unknown` for every resource obligation, never verified termination (`plan.md:670-676`; AC-7.6, `plan.md:507`).
+- The Lima boot path, the Virtualization.framework under a non-GUI user, boot recovery and the closure check are UNVERIFIED. Mitigation: the release gate in §1 and WF-008B. No macOS autonomous production claim is made before they are verified (`plan.md §1 :57`, `plan.md §15 :836`).
+- Same-uid compromise of the control-plane identity is out of scope and defeats the profile. The closure check detects misplaced files, but it does not prevent a process already running as the control-plane identity from acting (`plan.md §2 :74-76`).
+- Lima's default template mounts `~` and forwards ports. Mitigation: `--mount-none`, no port forwards except the socket, and an assertion of empty `PortBindings` on every run container (`plan.md §4 :126`, AC-2.3 `plan.md:675`, AC-5.8 `plan.md:705`).
+- Docker Desktop may run on the same Mac as an unattended worker. Mitigation: Desktop is excluded from the autonomous profile, and its context is never read (`plan.md §4 :126-130`).
+- Restarts are not visible through the daemon ID alone, and a daemon ID is copyable. Mitigation: sentinel volume, epoch canary and binding checks, with `unknown` for every obligation on continuity loss (`plan.md §8.9 :514-540`, AC-15.2 `plan.md:748`).
 
-## Limitations
+## Limitations and evidence status
 
-- Evidence comes from one Mac (Apple silicon, macOS 26.3, FileVault off, Lima 2.3.0 with `vz`, Ubuntu 26.04 guest) and one Docker Engine version (29.10.1) in the guest. Other Lima drivers (`qemu`, `krunkit`), other guest distributions, Rosetta and multi-VM concurrency were not exercised (`feasibility.md:1010`).
-- The Linux reference was not exercised on a Linux host. Rootless behaviour was observed only inside a Lima guest; rootful parity was observed only on `docker:dind` (`feasibility.md:293-330`, E9).
-- macOS reboot, sleep/wake, power loss, `limactl stop --force`, FileVault-on behaviour, a LaunchDaemon running Virtualization.framework for a non-GUI user, and creation of the `_wellforge` user were not exercised. They are WF-008B verification items (`feasibility.md:961`, B4; `feasibility.md:1010`; `spec.md:464-467`).
-- No real harness (Claude Code or Codex) has run under the autonomous profile. Real unattended harness authentication is a WF-008B item and a release-gate prerequisite (AC-3.9; `plan.md:704`).
-- Controlled egress is not evaluated and is WF-008C. `unrestricted` is a reduced-guarantee profile and is not approved for untrusted cloud-connected workers (`spec.md:114-119`; `plan.md:707`).
-- The closure check (Q6) is specified in this ADR and in `plan.md:688-695`, but is not implemented or tested.
-- The request channel from operator to service is not designed in WF-008. WF-008's trusted caller is a process running as the control-plane identity, invoked through the CLI or library only; no listening socket is exposed (Q5, `plan.md:678-686`). Remote submission is WF-009.
-- The isolation claim against the operator's own uid is not made for any configuration. It holds only once the service identity is provisioned and verified (WF-008B), and against an administrator operator it does not hold at all (`design-rereview.md:14-16`).
+**Evidence status.** The evidence comes from one Mac (Apple silicon, macOS 26.3, FileVault off, Lima 2.3.0 with `vz`, Ubuntu 26.04 guest) and one Docker Engine version (29.10.1) in the guest (`feasibility.md`, E5, E10, A1, A3, B2). Lima rootless with `--mount-none` was verified. Lima rootless as shipped (default template) was not (mounts `~`, forwards ports). The Linux reference was not exercised on a Linux host; rootless behaviour was observed only inside a Lima guest, and rootful parity only on `docker:dind` (`feasibility.md`, E9). Docker Desktop was verified only in logged-in sessions (`feasibility.md`, E5, E10, E11). The plan marks UNVERIFIED items where they occur (`plan.md §4`, `plan.md §8.9`, `plan.md §15`); this ADR adds no claim beyond them.
+
+**Not exercised (UNVERIFIED until WF-008B, `plan.md §15 :836`):** macOS reboot, sleep and wake, power loss, `limactl stop --force`, FileVault on, a LaunchDaemon running Virtualization.framework for a non-GUI user, creation of the `_wellforge` user, and boot-before-login (`plan.md §4 :127`).
+
+**Not decided by `plan.md` (open for the maintainer or the next revision of the plan):**
+- **Closure ordering (`plan.md §5.3 :190-192`).** Check (2) verifies modules "after import of forgeworker/forgerun", and import executes module code. Check (3) inspects native libraries of an interpreter whose libraries dyld has already loaded. The plan does not say how the process that runs `doctor` is itself verified before it runs. This must be decided before the closure check is implemented (T3).
+- **Profile field.** `plan.md §3 :89` reads the profile from `node.json` (`plan.md §8.9`). `plan.md §8.9` does not define a profile field.
+- **Grants and cloud-connected nodes.** `plan.md §10.4 :626-627` allows grants only under policies `none` or `run-local`. `plan.md §1 :56` makes WF-008C's enforced egress a prerequisite for cloud-connected autonomous profiles. No path in the plan lets a granted credential reach a cloud API under WF-008C policy.
+- **Operator rule.** The earlier decision (D3, `spec.md:496-502`) required that the operator not be an administrator for autonomous nodes, or that a dedicated VM be used. `plan.md` does not restate it. Section 2 above reflects only what `plan.md` states.
+
+## Compliance notes
+
+None. No regulatory or data-residency constraint is stated for this decision.
 
 ## History
 
-- **2026-12-07 — revised for WF-008 plan revision 3 (status: Proposed (WF-008 plan revision 3 in review)).** Sources: `spec.md:460-549` (decomposition and D1–D9), `plan.md:554-744` (plan revision 3, Q1–Q6, AC → deliverable, D9 tests), `design-rereview.md:7-17` (F1 counterexamples).
-  - Provisioning moved to WF-008B (provisional): service identity, protected installation, Lima boot autostart, service definitions, non-interactive machine credentials, boot recovery, and real unattended harness verification (`spec.md:464-467`; `plan.md:697-721`). The Decision, Options A, the platform matrix, Consequences and Limitations were updated to match.
-  - Controlled egress moved to WF-008C (`spec.md:468-470`). The request channel moved to WF-009, policy to WF-010, and fleet coordination and migration to WF-016 (`spec.md:471-473`).
-  - WF-008 keeps the closure verification by `doctor` (Q6, `plan.md:688-695`) and the fail-closed checks (AC-12.5, `plan.md:717`).
-  - The closure requirement is stated per D2: resolved targets and symlink chains, parents, the interpreter and imported modules, git exec path, Lima binaries and `share/lima`, service definitions and configuration; root-owned and protected service-owned installations are both acceptable; no package manager is imposed (`spec.md:488-494`; `plan.md:690-695`). This replaces the revision-2 rule that `lstat`-checked named paths only.
-  - The trusted path to the daemon is the minimal Engine API client, with no CLI, plugin, context or configuration (Q1, `plan.md:560-580`; `design-rereview.md:9-10`).
-  - D3 (operator identity) added: untrusted workloads never run under an administrator or the control-plane identity; a non-admin operator is preferred; the operator needs no privileged Docker socket access; a dedicated VM is an accepted equivalent (`spec.md:496-502`). The same-uid isolation claim is qualified against administrators (`design-rereview.md:14-16`).
-  - D7 (node identity) added: durable node identity, single-owner host enforced, two Macs are two nodes, no shared SQLite (`spec.md:537-542`; `plan.md:663-669`).
-  - Release gate added (`spec.md:474-477`). Mac Studio and Mac mini kept as first-class autonomous targets (`spec.md:101-102`).
-  - The Failure shape was revised with the second-review counterexamples: named-path versus real target, code discovered by a trusted tool, trusted-at-install binaries executed later by another principal, data parsed as state, and the request channel (`design-rereview.md:7-17`). The mechanism-level text was removed from this section.
-  - Citation corrections: Option F previously cited `spec.md:500` and `spec.md:491` for the custom-runtime non-goal and D5; these now cite `spec.md:591` (non-goal) and `spec.md:582` (D5). Revision-2 citations for the AC text (`plan.md:485`, `plan.md:507`) were kept because the revision-3 mapping does not change those criteria.
+- **2026-12-07 — consolidated into `specs/20261207-workspace-isolation/plan.md` (normative; status Proposed, consolidated WF-008 plan in review).** The body now states the design of `plan.md` only. Superseded text was removed:
+  - The "architecture (1)" label and the "Lima VM owned by that identity" title were replaced by the plan's terms (`plan.md §4 :122-133`).
+  - The platform evidence table was moved to Limitations and cited to `feasibility.md`; it is not a normative statement.
+  - "Every failure yields `backend_unavailable` naming the path" was replaced by `closure_unverified` (`plan.md §3 :97`, `plan.md §5.4 :207`).
+  - The "non-admin operator preferred" and "dedicated VM as equivalent" text was removed from the Decision, because `plan.md` does not state it (see Limitations).
+  - The per-platform restart evidence and the `boot_id` continuity text were replaced by the sentinel and epoch-canary text (`plan.md §8.9 :514-540`).
+- **Earlier revisions (historical evidence, not normative):**
+  - Plan revision 3 (status "Proposed (WF-008 plan revision 3 in review)"): provisioning moved to WF-008B, controlled egress to WF-008C, the request channel to WF-009, and policy to WF-010. Source: `spec.md:460-549`, `plan.md:554-744` of that revision, `design-rereview.md:7-17` (DR2 F1). The consolidated plan supersedes it.
+  - Plan revision 2 and the first design review: `design-review.md:10` (DR1 F1) recorded that the operator's uid reaches the control plane on the native host.
+  - The second review (`design-rereview.md:7-17`) recorded the symlinked Docker binary, CLI plugin execution, the operator-writable boot binary, admin escalation, the undesigned request channel, and the unprotected clone and store. These are the counterexamples behind §3 and the Failure shape above.
+  - The third review (`design-review-3.md`, DR3 F1) recorded the Homebrew Python and `git` library loads from an operator-writable prefix, which motivated the closure checks in §3.
+  - Full superseded design texts and the revision-by-revision responses are in `specs/20261207-workspace-isolation/plan-history.md`. Evidence is in `specs/20261207-workspace-isolation/feasibility.md` (FE) and `specs/20261207-workspace-isolation/auth-research.md`. Maintainer decisions D1–D9 are in `specs/20261207-workspace-isolation/spec.md:460-549`, and the consolidated decisions M1–M9 are in `plan.md:15-16`.
 
 ---
 

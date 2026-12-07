@@ -1,108 +1,248 @@
 # 20261207 — Managed-Resource Obligations Are Not Effects; Only Verified State Releases Them
 
 **Date:** 2026-12-07  
-**Status:** Proposed — WF-007 contract amendment v1→v2, approved in principle by the maintainer (D5, 2026-12-07); final approval with the WF-008 plan  
-**Deciders:** WellForge maintainer (approver of D5); WF-007 store owner; WF-008 plan owner  
+**Status:** Proposed (consolidated WF-008 plan in review)  
+**Deciders:** WellForge maintainer (approver of D5 and of the M1–M9 decisions); WF-007 store owner; WF-008 plan owner  
 **Project:** wellforge (`specs/20261207-workspace-isolation/`, `wellforge-plugin/scripts/forgerun/`)
+
+Normative source: `specs/20261207-workspace-isolation/plan.md` §7 (lines 254–413), with §2 (TCB, L70–85), §10.5 (L632–639), §13 (L755–777) and §14 (L779–821). Where this ADR and `plan.md` differ, `plan.md` wins and this ADR must be amended.
 
 ---
 
 ## Context
 
-WF-008 creates Docker resources (containers, volumes, helpers) that may hold credentials and keep running after the controller that made them has died. Ordinary WF-007 effects (`effects`, states `intended|done|not_done|unknown`) record that an action was performed or not, and that is the wrong fact for a resource: what recovery needs is that the resource is verifiably gone, and that no stale controller can still act on it (I6, I8, I10 at `specs/20261207-workspace-isolation/spec.md:165-175`). The second review showed that reusing `effects.done` for "verified removed" fails: a human `resolve(ready)` accepts `done` for any effect, `needs_human` is never revisited by the scan (`wellforge-plugin/scripts/forgerun/recovery.py:160` selects only `claimed`, `running`, `recovery_required`), and `close_run` refuses only non-terminal tasks (`store.py:607-661`), so a run could close over a live, credential-holding container (`specs/20261207-workspace-isolation/design-rereview.md:29-33`, F4). Decision D5 (`spec.md:512-524`) approved a narrow, versioned extension of the WF-007 contract. Related: `docs/adr/20261207-external-operation-fencing.md`, `docs/adr/20261206-leases-with-fencing-tokens.md`, `docs/adr/20261206-three-idempotency-mechanisms.md`.
+WF-008 creates Docker resources (containers, volumes, networks, helper containers) that may hold granted credentials and keep running after the controller that created them has died. An ordinary WF-007 effect records only that an action was performed or not, which is the wrong fact for a resource: recovery needs to know that the resource is verifiably gone and that no stale controller can still act on it (invariants I6, I8, I10 in `spec.md`). The second review showed that a verified-removed flag reusing `effects.done` is defeated by a human `resolve(ready)`, that `needs_human` runs are not revisited by the scan (`wellforge-plugin/scripts/forgerun/recovery.py:160`), and that `close_run` refuses only non-terminal tasks (`store.py:607`), so a run could close over a live, credential-holding container (`design-rereview.md`, F4).
 
 ## Decision
 
-We will keep ordinary effects exactly as they are, and record each managed run resource as a separate **resource obligation** ("this resource may exist and must be verified released before its task is reassigned or its run closed") in its own table, `resource_obligations`, with states `open | held | released | never_created | unknown`:
+We will keep ordinary effects unchanged and record each managed run resource as a **resource obligation** — "this resource may exist and must be verified released before its task is reassigned or its run closed" — in a separate table, `resource_obligations`, added by the WF-007 schema v2 migration (`plan.md` §7.1, L256–277). The obligation state is changed only by a registered inspector's verified observation, committed under revalidation, and it is enforced by SQLite triggers and six gates inside the WF-007 write transactions (`plan.md` §7.3–§7.4).
 
-1. **Who may change an obligation's state:** only the trusted verification API (`forgerun.obligations.verify(...)`, called by the WF-008 library). Every state change carries a verification record: daemon id, endpoint, node id, inspection result and journal position. A human can never set an obligation state, and no `resolve` path accepts one.
-2. **Who may authorize work:** a human (or WF-009 without a human present) may call `reconcile_attempt(run_id, attempt_id, authorized_by, request_id)`. It is mutating (seal → verify → remove → record) and it performs the real verification itself; it does not record a decision.
-3. **Read-only operations:** `inspect_attempt(...)` and `doctor` (including `doctor --obligations`) never mutate.
-4. **Gates, all inside the existing WF-007 write transactions** (`plan.md:605-613`): `claim` refuses while any obligation of the task, on any attempt, is not `released` or `never_created` (`resource_obligation_open`); `complete` refuses while the attempt has non-terminal obligations; lease release on recovery is not performed while obligations are non-terminal (the lease stays as evidence and the task stays in its waiting state); human `resolve` to `ready`, administrative task end, `close_run` and `resolve(run, closed)` refuse while non-terminal obligations exist (`resource_obligation_open`).
-5. **Recovery:** `recover` also scans `needs_human` tasks and terminal tasks or closed runs that still have non-terminal obligations, and invokes the WF-008 verifier for them. Recovery may seal, kill and remove run resources; it never resumes and never dispatches.
-6. **Transitions** (`plan.md:595-599`): `open` → `held` (object id observed) → `released` (verified removed) or `never_created` (verified absent on the recorded daemon, with no unresolved `may_execute` left); any non-terminal state → `unknown` when verification is inconclusive; `unknown` → `held`, `released` or `never_created` only by a later verification. `released` and `never_created` are terminal.
-7. **Journal:** obligation changes are journal events `obligation.opened|held|released|never_created|unknown`, with replay handlers. The journal stays append-only.
-8. **Legacy:** v1 stores gain an empty table; no existing row is rewritten.
+1. **States and legal transitions.** Blocking states: `open`, `held`, `unknown` (for every kind except `tombstone`). Non-blocking, non-terminal: `quarantined` and any `tombstone` obligation. Terminal: `released`, `never_created`, `retired`. The table below is the complete set of legal transitions; every other pair, and every same-state update, is refused by the application and aborted by a trigger.
+2. **Who may change state.** No caller ever supplies an outcome, and no `resolve`, administrative end, close or CLI path accepts a state. A WF-008 inspector is registered once per process (`forgerun.obligations.register_inspector`, later calls refused). It observes the daemon and returns **findings**; the store maps a finding to a target state (§7.2), and the trigger re-validates the transition. The inspector never names a state (`plan.md` §7.4, L341–366).
+3. **Commit revalidation.** The observation is committed in one write transaction only if it still applies. It is rejected with `observation_stale` (journaled as `obligation.rejected`, no state change) when: the obligation's revision differs from `based_on_revision`; the node binding is neither current nor the attempt binding; the daemon ID, endpoint or runtime differs from the obligation's; a `Controller` authority fails `_holder_check` or the attempt is sealed; a `Verifier` authority's `seal_id` differs from the `attempt_seals` row; a `created`, `present` or `removed` id differs from a recorded id; or the runtime is retired (`plan.md` §7.4 step 3). A finding without a registered inspector gives `inspector_unregistered` and changes nothing.
+4. **Gates G1–G6** (`plan.md` §7.3 item 4). The API checks them first and returns `resource_obligation_open` with the obligation ids; the triggers are the backstop for every other writer.
+   - **G1 claim:** `BEFORE INSERT ON attempts` and `tasks.state → 'claimed'` abort if the task has a blocking **or retired** obligation. Retirement never authorizes a new attempt.
+   - **G2 complete:** `attempts.state → succeeded|failed|cancelled` aborts on blocking obligations of the attempt; `tasks.state → succeeded|failed|cancelled` aborts on blocking obligations of the task (covers `complete` and administrative end).
+   - **G3 lease release:** a change of `tasks.lease_holder` or `lease_token` aborts on blocking obligations.
+   - **G4 ready:** `tasks.state → 'ready'` aborts on blocking **or retired** obligations (covers `recover` and human `resolve(ready)`).
+   - **G5 run close:** `runs.state → 'closed'` aborts on blocking obligations in the run (covers `close_run` and `resolve(run, closed)`).
+   - **G6 attempt resolution by recovery** (`abandoned`/`lost`) stays allowed: it is an observation about the session, not about resources.
+5. **Schema and triggers** (`plan.md` §7.3 items 1–3, 5). `BEFORE UPDATE` aborts unless `(OLD.state, NEW.state)` is a row of §7.2, `NEW.revision = OLD.revision + 1`, identity columns are unchanged, `object_id` is set only from NULL and never changed, `ever_held` never decreases and is 1 whenever `object_id` is set, `released` requires `object_id`, `never_created` and `quarantined` require `ever_held = 0` (`quarantined` also `kind = 'volume'`), `retired` requires a `runtime_retirements` row, and tombstone `released` and `quarantined → never_created` require `barrier_ref`. `BEFORE INSERT` requires state `open`, revision 0, no object id, and an `attempt_bindings` row with the same node and runtime; a non-tombstone insert also requires the attempt in `claimed`/`running`, the task in `claimed`/`running` and the run `open`; a tombstone insert requires an `attempt_seals` row and `guards` in the same attempt. The five new tables take no deletes, and `BEFORE DELETE` on `tasks`, `runs` and `attempts` aborts while an obligation references them, independent of `PRAGMA foreign_keys`. The journal stays append-only.
+6. **Per-write schema revalidation** (`plan.md` §7.3, L335–337). `_write` reads `PRAGMA user_version` after `BEGIN IMMEDIATE`; a value other than 2 rolls back with `schema_unsupported`. It also reads `PRAGMA schema_version`; if that changed since the last verification, the trigger and table set is re-verified in the same transaction before any write. `doctor` checks the trigger set by name and SQL hash and reports `store_corrupted` if one is missing.
+7. **Recovery** (`plan.md` §7.5, L368–384). `recover` gains an **obligation phase** before its task phases. One read scans every non-terminal obligation in every run state (`open`, `recovery_required`, `needs_human`, `closed`) and every task state, including `needs_human` and terminal tasks. It calls the inspector in `reconcile` mode **only** when the caller passed `reconcile_resources=True, authorized_by=…` (WF-009 or an operator); otherwise it reports the obligations. Recovery never reopens a run, never changes a run's state or `result`, never resumes and never dispatches. A blocking obligation makes a task `needs_human(resource_unreconciled)` or keeps it `recovery_required(resource_unreconciled)`; `ready` is reached only when G4 agrees.
+8. **Verifier and read-only operations** (`plan.md` §7.5). `reconcile_attempt(run_id, attempt_id, *, authorized_by, request_id)` is explicit, authorized and mutating (verifier role): lock, seal, settle, commit observations (`plan.md` §8.10). It works for attempts of open, waiting and closed runs without reopening them (`plan.md` §7.5; "waiting" is undefined, see open point 3). `inspect_attempt(...)`, `doctor` and `doctor --obligations` are read-only everywhere: no store write, no lock, no seal, no tombstone, no Docker mutation. `doctor --obligations` lists non-terminal obligations across all runs, closed ones included, and a daemon census of WellForge-labelled objects not known to any store (`untracked`, never deleted).
+9. **Runtime retirement** (`plan.md` §7.7, L392–413). The "Runtime retirement" section below states the mechanism.
+10. **Credential exposure records** (`plan.md` §7.1, §10.5). The "Credential exposure records" section below states the mechanism.
+11. **Journal.** Events `obligation.opened|observed|rejected`, `attempt.bound`, `attempt.sealed`, `runtime.retired`, `credential.exposed`, each with a replay handler; replay's `MATERIALIZED` view includes the new tables (`plan.md` §7.1).
+
+### State and transition table (`plan.md` §7.2, L279–299)
+
+`quarantined` is new and minimal: the existence of a resource cannot be decided yet, but it is contained — the attempt is sealed, no controller can act, and every consumer name is tombstoned or its object removed by id, so nothing can run in or mount it. Only a volume whose create outcome is unconcluded can be here (see the quarantine rule, `plan.md` §8.8). A tombstone obligation needs no extra state: it is `held` while the tombstone exists, and `released` only with a barrier.
+
+| From \ to | held | unknown | quarantined | released | never_created | retired |
+|---|---|---|---|---|---|---|
+| (insert) → `open` | controller (holder check), before the first `may_execute`; verifier for `tombstone` (attempt sealed) | | | | | |
+| `open` | finding `created`/`present` (id observed) | `inconclusive` | `contained` (volume only, §8.8) | — | `never_sent` (no `may_execute` + seal), `tombstone_established`, `absent_after_barrier` (volume) | runtime retired |
+| `held` | — | `inconclusive` / continuity lost | — | `removed` (404 by id; volume: 404 by name after its single create concluded) | — (ever held) | runtime retired |
+| `unknown` | `present` | — | `contained` (if never held) | `removed` (requires object id) | as from `open` (only if never held) | runtime retired |
+| `quarantined` | — | `inconclusive` | — | `present`+`removed` in one observation (object id recorded) | `absent_after_barrier` | runtime retired |
+| terminal | — | — | — | — | — | — |
+
+### Obligation kinds and identity
+
+`resource_obligations(obligation_id PK, run_id, task_id, attempt_id NOT NULL REFERENCES …, node_id, runtime_id, daemon_id, endpoint, kind CHECK IN ('volume','container','network','tombstone','host_process_group'), role, name, nonce, guards NULL REFERENCES resource_obligations, object_id NULL, ever_held INTEGER CHECK IN (0,1), state CHECK IN ('open','held','unknown','quarantined','released','never_created','retired'), barrier_ref NULL, revision INTEGER, evidence TEXT, opened_at, updated_at)`. `object_id` is the container or network id; for a volume it is the name plus `CreatedAt`, recorded at post-create verification. Uniqueness: `UNIQUE(runtime_id, name) WHERE kind <> 'tombstone'`, and `UNIQUE(guards) WHERE kind = 'tombstone'`. The other new tables are `attempt_bindings(attempt_id PK, node_id, node_binding_digest, runtime_id, bound_at)` (written once, before the attempt's first obligation), `attempt_seals(attempt_id PK, seal_id, sealed_at, sealed_by, request_id)` (insert-only), `runtime_retirements` (§7.7) and `credential_exposures` (§7.1 below).
+
+### Credential exposure records (`plan.md` §10.5, L632–639)
+
+Before any grant is delivered, WF-008 writes one `credential_exposures(exposure_id PK, attempt_id, worker_obligation_id, grant_name, source_kind, declared_lifetime, declared_revocation, recorded_at)` row (insert-only): names, source kind, the caller-declared lifetime class `static|expiring`, the declared revocation path and a scope note; never a value. Exposure records describe delivery, not an uncertain outcome, so they are **non-blocking**. Cancellation, cleanup, retirement and reassignment never resolve, erase or reassign them. Container termination revokes no credential and reverses no external operation the worker performed; WF-008 performs no renewal or revocation (WF-008B/WF-009; governance WF-010).
+
+### Runtime retirement (`plan.md` §7.7, L392–413)
+
+Retirement is an explicit, non-interactive administrative command run by the control-plane identity (`forge-worker runtime retire <runtime_id> --authorized-by <who> --evidence-class <c> --evidence-ref <ref> --confirm-runtime <runtime_id>`). It requires one of three closed evidence classes, each verified by the control plane itself:
+
+| Evidence class | What the control plane verifies itself |
+|---|---|
+| `decommissioned_by_control_plane` | it performed the decommission (Lima: delete of the instance it owns; Linux rootless: stop and removal of the data root) and observed that no runtime process exists (process table by uid and executable realpath) and that the recorded persistent-state identity (VM disk, or data-root dev+inode from registration) is absent |
+| `state_destroyed_observed` | the same two observations, with the decommission performed by someone else |
+| `attested_loss` | nothing observable (lost or destroyed hardware); administrator attestation with a reference, recorded as the weakest class |
+
+**Insufficient alone (refused):** daemon unreachable, socket missing, changed daemon ID, missing sentinel, elapsed time, or a human statement without a class.
+
+**Effects:** the node ledger marks the runtime `retired` (no further operations; endpoints refuse `runtime_retired`); every known store gets a `runtime_retirements` row (uid, node binding, `authorized_by`, class, evidence digest, request_id); every non-terminal obligation bound to the runtime moves to `retired`.
+
+**Discharges only** the "may still exist" release requirement for G2 and G5 (administrative task end and run close). Retired obligations are not blocking, so G2 and G5 pass on them.
+**Does not:** authorize a new attempt (G1 and G4 refuse retired obligations; the work is re-planned in a new run); resolve ordinary effects; erase credential exposures; count as observed termination.
+**Printed in the retirement report and `doctor` as remaining uncertainty:** copies of the runtime (clones, backups, snapshots) may still run resources; workers' external operations with granted credentials may continue or have happened; credentials remain valid until revoked (WF-009/010).
+
+### Lifecycle of one attempt (`plan.md` §7.6, L386–390)
+
+bind (`attempt_bindings`) → open obligation → fenced create (`may_execute`) → `confirm` observation (`open → held`) → cancel or exit → termination verified → handoff → removal by id under the lock → `confirm` observation (`held → released`) → `complete` (G2 passes). Any failure leaves obligations blocking until `reconcile_attempt`.
+
+### Inspector-callback verification protocol (`plan.md` §7.4, L339–366)
+
+```
+forgerun.obligations.register_inspector(inspector)       # once per process; later calls refused
+forgerun.obligations.open(store, *, holder, token, attempt_id, kind, role, name, nonce, runtime_id)
+forgerun.obligations.observe(store, attempt_id, *, mode, authority, request_id)  # -> per-obligation report
+inspector.observe(snapshot, *, mode, authority, deadline) -> [Observation]
+  snapshot  : obligation rows (with revision), attempt binding, seal row, task fence_counter, holder
+  mode      : "confirm" (controller, read-only Docker calls) | "reconcile" (verifier, may seal/settle/remove)
+  authority : Controller(holder, token) | Verifier(seal_id, authorized_by)
+Observation: obligation_id, based_on_revision, node_binding_digest, runtime_id, daemon_id,
+  endpoint, epoch, finding in {created(id), present(id), removed(id), never_sent(journal_pos),
+  tombstone_established(tombstone_obligation_id), contained(consumers), absent_after_barrier(ref),
+  inconclusive(reason)}, journal_pos
+```
+
+The protocol has three phases: (1) a **read** transaction takes the snapshot; (2) the **inspect** phase runs outside any SQLite transaction, under the verifier deadline (`_guarded`), and in `reconcile` mode settles per `plan.md` §8.10; (3) a **commit** transaction re-reads the rows and applies the revalidation in Decision item 3. The store, not the inspector, maps finding to state, and the trigger re-validates the result.
+
+### Migration and compatibility (`plan.md` §13, L755–777)
+
+- **Migration:** `MIGRATIONS = [(1, …), (2, V2)]`, `SCHEMA_VERSION = 2`. One `BEGIN IMMEDIATE`: DDL, triggers, `user_version = 2` and the `meta.schema_contract` hash. A crash injected at `mid_migration` rolls back entirely. A v2 client refuses a v3 store with `schema_unsupported`. Existing rows are not rewritten; a v1 store gains empty tables.
+- **Released v1 client** (the `forgerun` tree of `plugin-v2.80.0`, run as a subprocess with `python3 -I` from a temporary directory):
+  1. v1 opens a v1 store and keeps its connection open; v2 migrates; v1 then attempts claim, complete, `resolve(ready)`, administrative end, `close_run`, `resolve(run, closed)` and `recover` on tasks with blocking obligations. Each must fail closed; the expected evidence is "any error, zero state change verified by v2 replay" (see the open point below on `recover`).
+  2. v1 and v2 concurrent transactions around the migration (barriers, no sleeps): the migration waits on the write lock; v1 read snapshots stay consistent.
+  3. Interrupted migration (crash injection): the store is still v1 and fully usable by v1.
+  4. v1 reopening a v2 store: `schema_unsupported`.
+  5. v1 operations that touch no obligations (ordinary effects, facts, renew) still succeed on a v2 store with no obligations.
+- **Direct SQL** (a raw `sqlite3` connection, `foreign_keys` off) attempting every gate and graph violation of §7.3: aborted.
+- **Historical runs and ordinary effects:** imported historical runs (read-only triggers) and every existing WF-007 test pass unchanged on v2; replay rebuilds v2 stores, including obligations.
+- **Legacy:** v1 stores have no obligations; `doctor --obligations` works on any store.
+- **Operational rule:** every node upgrades its plugin before a v2 store is written; nodes share no store (`plan.md` §8.9).
 
 ## Failure shape
 
-**What class of mistake does this prevent, stated so it's recognisable somewhere we haven't been yet:** a fact about the world that only an observation can establish — "this thing is gone", "nothing is still acting on it" — gets written by something that never looked at the world: a status word that was meant for a different question, a human's decision, or the absence of a record. Once written, every gate that checks the word treats the thing as settled, and the thing keeps running. The mistake is treating a decision or a missing record as evidence about a resource.
+**What class of mistake this prevents:** a fact about the world that only an observation can establish — "this resource is gone", "nothing is still acting on it" — gets written by a party that did not observe it, or observed it at a time that is no longer the time of the write. Every gate that reads the recorded fact then treats a live resource as settled, and it keeps running. Two variants recur. In the first, a decision (a person's `resolve`, an administrative end, a caller's claimed outcome, an attestation) is written into a field that is meant to hold evidence. In the second, an observation taken on a snapshot is committed after the snapshot stopped describing the world, so the write is true for a state that has already changed.
 
-This shape is symmetric. **Decision and observation:** a human's "resolve" and a verifier's "released" are two writers of the same field; only one of them looked. **Create and release:** an obligation opened before a mutating request and released after verification is a pair; a release written without the matching inspection is the same fault as a create that was never recorded. **Read and write:** a status query, a doctor check or an inspection that writes state is a mutation in disguise; it must be read-only, and a read that finds nothing must not be recorded as "gone". **Inbound and outbound:** an evidence record accepted from a caller is as weak as the caller; the record must name the node, daemon and endpoint it came from, or it proves nothing about which daemon is holding the resource. **Absence:** an empty table in an old store, a missing row, or a daemon that is unavailable all read as "no resource" and must not; the same error appears wherever a missing record is read as nothing to clean up. **Reused status words:** one value (`done`) answering "the action happened" and "the resource is removed" is the same fault as two keys answering one question; a finished-looking state must not gate reassignment unless it was observed. **Close and reopen:** ending a task or run administratively, or closing a run, is a second writer of the same state and must check the obligations the same way a claim does.
+The symmetric cases are the ones that get missed:
 
-Recognise it wherever a gate reads a caller-writable status to decide that a resource can be reassigned, removed or forgotten; wherever a "resolve", "end", "close" or "ignore" can change a field that a verifier is supposed to set; wherever a scan skips a state that can still hold a live resource; and wherever an unavailable or unidentified daemon is read as "not there".
+- **Decision and observation:** a human's `resolve`, a caller's outcome, an attestation and an inspector's "released" are four writers of one field; only one of them looked.
+- **Read and write:** a status query, a doctor check or an inspection that writes state is a mutation in disguise. A read that finds nothing must not be recorded as "gone".
+- **Snapshot and commit:** an observation taken before a revision, a seal or a holder change must not be committed after it. The check belongs in the same transaction as the write.
+- **Create and release:** an obligation opened before a mutating request and released after verification is a pair. A release written without the matching inspection has the same fault as a create that was never recorded.
+- **Absence:** an empty table in an old store, a missing row, or an unreachable daemon all read as "no resource". None of them is evidence.
+- **Administrative end and close:** ending a task, closing a run, or resolving a stuck one is a second writer of the same state. It must check the same obligations a claim checks.
+- **Authority and subject:** an authorization or an evidence record names a node, daemon or runtime. Exercised against a different one, it proves nothing about the resource that is actually running.
 
-## Options rejected
+Recognise it wherever: a gate reads a caller-writable status to decide that a resource can be reassigned, removed or forgotten; a `resolve`, `end`, `close`, `ignore` or retirement can set a field a verifier is supposed to set; a scan skips a state that can still hold a live resource; a commit does not re-check the revision or authority its observation was based on; and an unavailable or unidentified daemon is read as "not there".
 
-The chosen option is the one in Decision: a separate obligation table, observation-only transitions, and gates inside the existing WF-007 transactions.
+## Options considered
+
+### Option A — Separate obligation table, inspector-observed transitions, gates and triggers in the WF-007 store (chosen; `plan.md` §7)
+
+Obligations stay out of effect semantics. The store enforces the transition table and the gates in the same transaction as the decision they guard; the inspector supplies observations and never states.
+
+**Pros:**
+- A task cannot be reassigned, and a run cannot be closed, while a resource it created may still run and hold credentials.
+- Released v1 clients and direct SQL are stopped by the database, not only by the API.
+- Ordinary effect history, journals and tests keep their meaning.
+
+**Cons:**
+- Two concepts (effects and obligations) with different gates; reviewers must check which one a new external operation belongs to.
+- Liveness depends on a reachable daemon and a verifier. An unavailable daemon keeps the task blocked.
+- The trigger set is a backstop, not protection against a principal with unrestricted database or schema access (`plan.md` §2, M1).
 
 ### Option B — Overload `effects.done` to mean "verified removed" (rejected)
 
 **Pros:** no new table; one gate and one state machine for all external work.
 
-**Cons:** `done` answers "did the action happen?" for ordinary effects, and `resolve(ready)` accepts `done` for any effect. The truthful answer to "did the create happen?" is `done`, so a human reassigns the task while the container still runs (F4, `design-rereview.md:29-33`).
+**Cons:** `done` answers "did the action happen?" for ordinary effects, and `resolve(ready)` accepts `done` for any effect. The truthful answer to "did the create happen?" is `done`, so a human reassigns the task while the container still runs.
 
-**Rejected** because one status word cannot carry two meanings, and the second meaning would be set by the same human path that already sets the first.
+**Rejected:** one status word cannot carry two meanings, and the second meaning would be written by the same human path that writes the first.
 
-### Option C — Let a human decide resource effects (`resolve` sets `released` or `never_created`) (rejected)
+### Option C — A person decides resource state (`resolve` sets `released` or `never_created`) (rejected)
 
-**Pros:** a person can always unblock a stuck task; no verifier is needed for the common case.
+**Pros:** a person can always unblock a stuck task without a verifier.
 
-**Cons:** the decision is not evidence that the resource is gone. A person who believes a container was removed, but was not, produces a release that later reassigns a live container.
+**Cons:** a decision is not evidence that a resource is gone. A person who believes a container was removed, but was not, produces a release that later reassigns a live container.
 
-**Rejected** by D5 (`spec.md:512-524`): human decisions may authorize reconciliation, termination or cleanup, but cannot fabricate evidence of removal or termination.
+**Rejected:** human decisions may authorize reconciliation, termination or cleanup, but never fabricate evidence of removal or termination (`plan.md` §7.4; D5, `spec.md` L512–524). Retirement is the only human-attested path, and it discharges only what §7.2 states.
 
-### Option D — A procedure-only rule ("do not resolve or close while resources exist") (rejected)
+### Option D — Procedure-only rule ("do not resolve or close while resources exist") (rejected)
 
-**Pros:** no code change; the rule is cheap to state in a runbook.
+**Pros:** no code change.
 
-**Cons:** the store accepts the transitions today (F4), so the rule holds only while people follow it. The failure is exactly a procedure assumed to be followed under pressure, after a crash.
+**Cons:** the store accepts the transitions, so the rule holds only while people follow it. The failure occurs after a crash, under pressure.
 
-**Rejected** because the gate must be enforced in the same transaction as the transition it guards, not in a document.
+**Rejected:** the gate must be enforced in the transaction that makes the transition, not in a runbook.
 
-### Option E — A global coordinator that tracks all obligations (rejected)
+### Option E — A global coordinator tracks all obligations (rejected)
 
-**Pros:** one place to see every resource across runs and nodes.
+**Pros:** one place to see every resource across runs.
 
-**Cons:** the gates must read the same rows, in the same transaction, as `claim`, `complete` and `close_run` (`plan.md:605`). A coordinator outside the store is a second writer that can disagree with the store about whether a task may be claimed. Each Mac is a separate node with its own store (`plan.md:663-672`); cross-node coordination is WF-016.
+**Cons:** the gates must read the same rows, in the same transaction, as `claim`, `complete` and `close_run`. A coordinator outside the store is a second writer that can disagree about whether a task may be claimed. Each Mac is a separate node with its own store (`plan.md` §8.9); cross-node coordination is WF-016.
 
-**Rejected** because it moves the gate out of the transaction it must share, and it adds a writer the store cannot order.
+**Rejected:** it moves the gate out of the transaction it must share.
+
+### Option F — API-only gates (rejected)
+
+**Pros:** no triggers, no schema change beyond the table; simpler migration.
+
+**Cons:** a long-lived v1 client, opened before the migration, bypasses every gate, because the schema version is checked only at open. Direct SQL bypasses the API entirely.
+
+**Rejected** (`design-review-3.md`, F4, PROVEN). The triggers are the backstop for every writer, with a per-write schema check (Decision items 5 and 6).
+
+### Option G — Caller-supplied outcomes (`verify(…, inspection result)`) (rejected)
+
+**Pros:** one function call; the caller already has the inspection result.
+
+**Cons:** the result is data, forgeable by any process running as the control-plane identity. It is evidence about nothing the store can check.
+
+**Rejected** (`design-review-3.md`, F4, PROVEN). No API accepts an outcome; the store maps only findings that come from a registered inspector and are revalidated at commit (`plan.md` §7.4; §14 "Inspector protocol").
+
+### Option H — Time-based settlement (rejected)
+
+**Pros:** no verifier needed; a stuck obligation eventually clears.
+
+**Cons:** elapsed time is not evidence about a resource. A sleeping host or a paused controller can make a wall-clock window elapse while the earlier request is still able to execute, which yields a false `never_created` and an untracked orphan (`design-review-3.md`, F3).
+
+**Rejected:** no time window releases an obligation or proves `never_created`. Settlement is by observation, or by a barrier (`plan.md` §8.7, ADR-fence).
 
 ## Consequences
 
 **Positive:**
-- A task cannot be reassigned, and a run cannot be closed, while a resource it created may still be running and holding credentials. The gate is in the same transaction as the decision.
-- A person can see exactly which resource blocks progress (`resource_obligation_open`, with the obligation ids) and can ask for reconciliation, but cannot make the store believe the resource is gone.
-- Ordinary effect semantics and history are unchanged; existing journals, traces and tests for effects keep their meaning.
+- A task cannot be reassigned, and a run cannot be closed, while a resource it created may still hold credentials. The gate sits in the same transaction as the decision.
+- A person can see which resource blocks progress (`resource_obligation_open` with the obligation ids) and can ask for reconciliation, but cannot make the store believe a resource is gone.
+- Ordinary effect semantics and history are unchanged.
+- Non-open runs are scanned and reconciled without being reopened (M9), so a `plan_corrupted` or closed run cannot keep a live worker unverified.
 
 **Negative / trade-offs:**
-- Two concepts now exist in WF-007 (effects and obligations) with different gates. Reviewers must check which one a new external operation belongs to.
-- Liveness depends on the verifier and on a reachable daemon. An unavailable daemon keeps the task blocked; it is not released by time or by a human.
+- Two concepts exist in WF-007 (effects and obligations) with different gates.
+- Recovery changes behaviour: it may seal, kill and remove run resources once WF-008 is installed, and it does so only with authorization. This is a documented semantic change to WF-007.
+- An unavailable daemon, or an `unknown` that persists, keeps tasks and runs blocked. This is deliberate and visible; it is not released by time or by a human.
 - Every obligation-bearing task needs WF-008 installed to be unblocked automatically.
 
 **Risks:**
-- **A verifier that answers `unknown` for a long time** keeps tasks and runs blocked. This is deliberate and visible (`resource_obligation_open`); mitigation is `doctor --obligations` and reconciliation with a repaired daemon.
-- **A verification record that is copied from another node or daemon** could mark the wrong resource released. Mitigation: the store checks the node id and daemon id recorded on the obligation match the current node and continuity evidence, and refuses otherwise (`wrong_node`).
-- **Obligation transitions are not fully specified** (see Limitations); an implementation that adds an unlisted transition would weaken the gate. Mitigation: transitions are enumerated in one table and tested for every unlisted pair.
+- **A verifier that answers `unknown` for a long time** keeps tasks and runs blocked. Mitigation: `doctor --obligations`, and reconciliation after the daemon is repaired.
+- **An observation copied from another node or daemon** could mark the wrong resource released. Mitigation: revalidation at commit (Decision item 3) and `wrong_node`/`continuity_lost` refusals (`plan.md` §8.9).
+- **A trigger-set change or drop** in a store opened by a raw connection. Mitigation: per-write schema check and `doctor` trigger verification (Decision item 6).
+- **A retired runtime's copies** may still run resources. Mitigation: the retirement report states it; WF-008 does not claim to detect block-level clones (`plan.md` §8.9 limits).
 
-## Migration and compatibility
+## Open points (`plan.md` internal inconsistencies, to resolve before approval)
 
-- **Schema v2:** a forward-only migration, `PRAGMA user_version` 1→2, inside one `BEGIN IMMEDIATE` (`wellforge-plugin/scripts/forgerun/migrations.py:116-118` for the ladder; `migrations.py:130-160` for `ensure_schema`). Two openers serialize on the write lock, as in WF-007.
-- **New table** `resource_obligations(obligation_id PK, run_id, task_id, attempt_id, node_id, daemon_id, endpoint, kind, scope, nonce, object_id NULL, state CHECK IN ('open','held','released','never_created','unknown'), evidence, opened_at, updated_at)`, plus the journal events above. No existing row is rewritten. A v1 store gains an empty table.
-- **Legacy runs:** runs closed before v2 cannot hold WF-008 resources, because WF-008 ships with v2; their obligation set is empty by construction. `doctor --obligations` still lists non-terminal obligations across all runs, closed ones included, so any that exist are identifiable and reconcilable.
-- **Old clients refuse v2 stores** with `schema_unsupported` (`store.py:1367-1370`). The migration is one-way: `migrations.py:177-181` states there is no automatic downgrade. Operators upgrade the plugin on every node before a v2 store is written.
-- **Replay and export:** obligation events rebuild the table through replay handlers; export reads the schema version from the store (`store.py:1179`), so a v2 export carries its version.
-- **Recovery's behaviour changes:** `recover` may seal, kill and remove run resources once the WF-008 verifier is installed. This is a documented semantic change to WF-007, which previously only classified and recorded. Recovery still never resumes a worker and never dispatches an attempt.
+1. **Barrier not enforced for `absent_after_barrier` from `open` or `unknown`.** `plan.md` §7.2 lists `open → never_created` and `unknown → never_created` via `absent_after_barrier` (volume), but §7.3 item 1 requires `barrier_ref` only for `quarantined → never_created`. A raw writer can therefore reach `never_created` for a volume without a barrier. The trigger should require `barrier_ref` on every `→ never_created` transition of a volume.
+2. **`recover` in the released-v1-client test.** `plan.md` §13 item 1 expects v1 `recover` on tasks with blocking obligations to change nothing. But §7.3 G6 allows attempt resolution by recovery (`abandoned`/`lost`) and is not gated. The test must state which v1 `recover` writes are expected to succeed (G6) and which must fail.
+3. **Run-state vocabulary.** `plan.md` §7.5 lists run states as `open, recovery_required, needs_human, closed` for `recover`, but `reconcile_attempt` applies to "open, waiting and closed runs". `waiting` is not defined.
+4. **"Historical run" versus M9.** §7.5 says `recover` "never touches a historical run", while M9 requires that non-open runs be scanned. The term must be defined as the imported read-only runs of §13, or the rule rephrased.
 
-## Limitations
+## Tests that establish the decision (`plan.md` §14, L779–821)
 
-- **Status is Proposed.** No code in this repository implements obligations yet. The transitions and gates are approved in principle; the final approval comes with the WF-008 plan.
-- **The transition list is incomplete in the source.** `plan.md:595-599` lists `open → held → released|never_created`, "any → unknown", and "unknown → held|released|never_created", but does not state whether `open → released` or `held → never_created` is legal. This ADR takes the list literally: `open` → `held|never_created|unknown`; `held` → `released|unknown`; `unknown` → `held|released|never_created`. Any other pair is refused. The WF-008 plan must confirm this before implementation.
-- **The store does not verify daemons.** It checks that a verification record names the current node, daemon and endpoint, and that its journal position is consistent. It cannot establish that the daemon answered truthfully. That trust belongs to the trusted-invocation boundary (D4, `specs/20261207-workspace-isolation/spec.md:504-511`), not to this store.
-- **`authorized_by` is a string supplied by the caller.** Proof of authority is WF-009 and WF-010 work; this ADR only ensures that an authorization cannot set state.
-- **Ordinary effects are unchanged.** `close_run` can still close over unresolved ordinary effects, as it does today; only obligations are gated. The F4 counterexample about `needs_human` for ordinary effects, and the accepted-ref deadlock on `complete`, are not addressed here.
-- **No verifier, no action.** This ADR reads "recovery invokes the WF-008 verifier" as meaning that without a verifier recovery does nothing to an obligation. The plan does not state this explicitly.
-- **Unrelated WF-007 decisions are not reopened.** Lease, fencing, idempotency and state-machine decisions stand as recorded in their ADRs.
+- **Released v1 client** (U): the §13 list, with the open point on `recover` resolved.
+- **Direct SQL** (U): every gate and graph violation of §7.3 aborted.
+- **Human bypass** (U): `resolve(ready)`, administrative end, `close_run`, `resolve(run, closed)`, direct SQL and the v1 client refused; no API accepts an outcome.
+- **Inspector protocol** (U): stale revision, wrong node or daemon, controller authority on a sealed attempt, foreign seal id, unregistered or re-registered inspector.
+- **Non-open runs** (U, F): obligations in `needs_human`, `recovery_required` and `closed` runs reconciled without reopening; `plan_corrupted` counterexample (`design-review-3.md`, F4).
+- **Retirement** (U, F): each insufficient evidence refused; each class audited; claim and ready still refused; exposures and ordinary effects untouched.
+- **Tombstone races, volumes, barriers** (F, D, L): see the ADR `20261207-external-operation-fencing.md` and `plan.md` §8.6–§8.8.
+
+## History
+
+- **2026-12-07, D5 approval in principle** (`specs/20261207-workspace-isolation/spec.md` L512–524). The WF-007 contract extension was approved as a narrow, versioned change. The first version of this ADR recorded obligations with states `open | held | released | never_created | unknown`, and a `verify(...)` API that accepted an inspection result.
+- **2026-12-07, first review** (`specs/20261207-workspace-isolation/design-review.md`, F4): WF-007 had no "held resource", so a confirmed create did not block reassignment. This is the reason for obligations.
+- **2026-12-07, second review** (`specs/20261207-workspace-isolation/design-rereview.md`, F4, `:29-34`): reusing `done` for "verified removed" was reversed by a human `resolve(ready)`; `needs_human` was a dead end; `close_run` closed over a live container; recovery acted, which is a semantic change to WF-007. Option B and Option C above were rejected on this evidence.
+- **2026-12-07, plan revision 3, Q2** (`specs/20261207-workspace-isolation/plan-history.md` L582–630): the transition list, the gates inside the WF-007 transactions and the `verify()` API. The earlier list left `open → released` and `held → never_created` undefined; the literal reading was adopted and is now superseded by §7.2 of the consolidated plan.
+- **2026-12-07, third review** (`specs/20261207-workspace-isolation/design-review-3.md`, F4 and the WF-007 amendment row): API-only gates were bypassed by a pre-migration v1 client; `verify()` took forgeable data; non-open runs were never verified (`recovery.py:460-470`); `held → unknown → never_created` was legal and must not be. The third review's list of decisions led to the M1–M9 decisions (`spec.md` L551–579): SQLite enforcement (M1), TCB and inspector (M2), runtime retirement (M3), non-open runs (M9). Options F and G above and the trigger rules in Decision item 5 respond to it.
+- **2026-12-07, consolidation** (this revision, from `plan.md` §7): the `verify()` API and the five-state set are withdrawn. Added: `quarantined`, `retired`, the complete transition table, the triggers and gates G1–G6, per-write schema revalidation, the inspector protocol with commit revalidation, recovery over all runs, `reconcile_attempt`, runtime retirement and credential exposures. Earlier versions are in `plan-history.md`; the review files above are historical evidence and are not normative.
 
 ---
 
