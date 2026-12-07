@@ -1,4 +1,4 @@
-# WF-008 feasibility experiments (E1-E8)
+# WF-008 feasibility experiments (E1-E10)
 
 Status: findings for the plan stage. Experiment code lived in `/tmp/wf008-feas/` and was deleted after the run; the
 load-bearing scripts are summarised here, not committed. All secrets were synthetic
@@ -474,3 +474,161 @@ volumes and `alpine:3.20` were removed; then on the host the dind container (`rm
 `wf008-feas-ctl` and both `docker:*` images. Verified after: 0 containers and 0 networks with label `wf008-feas`,
 0 volumes named `wf008*`, volume count unchanged at 21, no `docker` images; the temp scripts in `/tmp` were deleted.
 Other users' containers and networks on the shared Docker Desktop were not touched.
+
+---
+
+## E10 Pod network namespace for run-local - FEASIBLE (both platforms), with caveats
+
+Hypothesis: a run-owned **sandbox** container (`--network none`, non-root, cap-drop ALL, read-only, `sleep infinity`) owns an
+empty network namespace; the run's service container(s) and the worker join it with `--network container:<sandbox-id>`.
+Result: **run-local access over 127.0.0.1 with no interface other than `lo`, no route, no DNS, no published ports, and no
+path to the daemon host, the internet or another pod.** This closes the E9 gateway-reachability gap without a host
+firewall rule, because there is no bridge, veth or gateway in the pod at all.
+
+### Provenance
+
+| Item | Value |
+|---|---|
+| Date / host | 2026-12-07, same Docker Desktop 4.49.0 (engine 28.5.1, linuxkit 6.10.14, containerd image store) and E9's dind setup |
+| Linux daemon | `docker:dind` `docker@sha256:788c403e...a1679` (dockerd 29.10.1, overlay2, classic store, cgroup v2), privileged, plain tcp:2375 on a control network, throwaway only; CLI `docker@sha256:4e60c316...1a25` |
+| Image for sandbox/service/worker | `alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc` (busybox 1.36.1; `nc -l` loops as service, `nc -w3` as probe) |
+| Hygiene | synthetic data only; every object labelled `wf008-feas=1`, names `wf008-feas-*`; anonymous pulls only; no registry login, no push; nothing committed |
+| Scripts | `/tmp/wf008-e10/` (deleted afterwards). The probe `p()` = `echo | timeout 4 nc -w3 HOST PORT`; "FAIL" = rc != 0 or empty output *and* the matching positive control succeeded |
+| Not covered | the Linux kernel is still LinuxKit (dind); AppArmor, a real Ubuntu runner kernel and rootless dockerd were not exercised |
+
+Commands (argv as a list; zsh does not split strings):
+```
+SB=$(docker run -d --label wf008-feas=1 --name wf008-feas-sb1 --network none --user 65534:65534 --cap-drop ALL \
+      --security-opt no-new-privileges --read-only --pids-limit 16 --memory 16m --memory-swap 16m $IMG sleep infinity)
+docker run -d --label wf008-feas=1 --name wf008-feas-svc1 --network container:$SB $HARD $IMG sh -c 'while true; do echo SVC1|nc -l -p 8000; done'
+docker run --rm --label wf008-feas=1 --network container:$SB $HARD $IMG <probe>
+# HARD = --cap-drop ALL --security-opt no-new-privileges --read-only --user 65534:65534 --pids-limit 32 --memory 64m --memory-swap 64m
+```
+`docker inspect` of the pod members: sandbox `NetworkMode=none Networks=none`; service `NetworkMode=container:<sandbox full id> Networks=(none)
+Ports={} PortBindings={}`. All three share one netns (`readlink /proc/<pid>/ns/net` equal: sandbox, service, worker), a second pod had a different inode.
+
+### Controls (so the failures mean something)
+
+Desktop, worker on the default bridge, host listener `nc` on 0.0.0.0:18095 in the VM's host netns (`--network host` container):
+`172.17.0.1:18095 -> HOSTLISTEN`, `1.1.1.1:443` connected, `example.com:443` connected, other default-bridge svc reachable. A
+Docker-published port (0.0.0.0:18083, the Mac side) was reachable via `host.docker.internal:18083 -> MACPUB` from the default bridge.
+(A Python listener started directly on the Mac could not be created under the tool sandbox, so the Mac-side control is a Docker-published port.)
+
+Linux (dind), non-pod workers (this reproduces E9):
+```
+internal network worker:  172.19.0.1:18095 -> HOSTLISTEN    172.19.0.1:2375 -> "HTTP/1.1 400 Bad Request" (the dind API answers)   1.1.1.1:443 FAIL
+user-bridge worker:       172.18.0.2:8000 -> BRSVC   172.18.0.1:18095 -> HOSTLISTEN   172.18.0.1:2375 -> dind API
+default-bridge worker:    172.17.0.1:18095 -> HOSTLISTEN   1.1.1.1:443, example.com:443 connected
+```
+
+### Check 1 - worker -> service on 127.0.0.1 (both platforms identical)
+```
+worker in pod1: 127.0.0.1:8000 -> SVC1      localhost:8000 -> SVC1
+worker in pod2: 127.0.0.1:8000 -> SVC2      (same port, no clash: separate netns)
+```
+
+### Check 2 - everything else fails (both platforms identical; Desktop gateways 172.17/172.25/172.26.0.1, Linux 172.17/172.18/172.19.0.1)
+```
+1.1.1.1:443 FAIL(rc1)   example.com:443 FAIL(DNS: "punt!", killed by timeout)   host.docker.internal:18095 FAIL (name does not resolve)
+172.17.0.1:18095 (default-bridge gw + host listener on 0.0.0.0) FAIL    <user-bridge gw>:18095 FAIL    <internal gw>:18095 FAIL
+<user-bridge gw>:2375 FAIL (on Linux this is the dind API that the internal-network control reached)
+<brsvc ip>:8000 FAIL    <default-bridge svc ip>:8000 FAIL    wf008-feas-svc1/svc2/sb1 by NAME FAIL    127.0.0.11:53 FAIL
+Desktop extra: 192.168.65.254:18083 / 192.168.65.1:18083 / host.docker.internal:18083 (Docker-published Mac port) FAIL; 192.168.65.7:53 FAIL
+/proc/net/route: header line only (no routes).   `ip route`, `ip -6 route`: empty.
+interfaces: lo (+ the always-present unconfigured kernel tunnel devices tunl0 gre0 gretap0 erspan0 ip_vti0 ip6_vti0 sit0 ip6tnl0 ip6gre0, no addresses, as in E4)
+/proc/net/if_inet6: ::1 on lo only;  /proc/net/ipv6_route: lo only
+```
+`/etc/resolv.conf` is still generated (Desktop `192.168.65.7`, Linux `8.8.8.8, 8.8.4.4`) but nothing is routable, so lookups hang until the client times out
+(`example.com` probes took the full `timeout 4`). Not a leak, but DNS failure is a **timeout, not an immediate error**.
+Escape attempts as uid 65534 with CapEff 0: `ip link add ... type dummy`, `ip route add default via 127.0.0.1`, `ip addr add ... dev lo`,
+`ip link set lo down` -> all "Operation not permitted". Published ports: `-p`, `-P`, `--expose` are **refused by the daemon**
+(below), `PortBindings={}`.
+
+### Check 3 - pods cannot see each other
+No pod has an address other than loopback, so there is nothing to route to: from pod2, `wf008-feas-svc1:8000` and `wf008-feas-sb1:8000`
+(names) FAIL; the two pods hold different netns inodes; each pod's `127.0.0.1:8000` answers with its **own** service only (Check 1).
+Shared fate to remember: the members of one pod **do** share loopback, abstract unix sockets and the port space, so a service on `:8000`
+is reachable by every member including a compromised worker (intended), and two services in a pod cannot bind the same port.
+
+### Check 4 - profile of the joined containers; sandbox lifecycle
+
+Profile (service and worker, `--network container:`) = E5 profile, both platforms:
+```
+uid=65534 gid=65534   CapInh/Prm/Eff/Bnd/Amb = 0000000000000000   NoNewPrivs: 1   Seccomp: 2
+touch /etc/x, /tmp/x -> Read-only file system      /var/run/docker.sock absent
+inspect: User=65534:65534 Privileged=false CapDrop=[ALL] CapAdd=[] SecurityOpt=[no-new-privileges] ReadonlyRootfs=true Pids=32 Binds=[] PortBindings={}
+```
+Sandbox lifecycle (identical on Desktop and Linux):
+
+| Action | Observed |
+|---|---|
+| `docker run --network container:<id>` / `docker start` of a created joiner while the sandbox is **stopped** | **refused**: `cannot join network namespace of a non running container: container <name> is exited` (fail-closed) |
+| `docker stop`/`kill` sandbox while service + worker run | joiners **keep running**, keep the old netns (same inode), `127.0.0.1:8000` still works, still `lo` only. They are **not** killed and not re-networked |
+| `docker start` the stopped sandbox | sandbox gets a **new** netns (new inode); the old joiners stay in the old one. A *fresh* worker joining the new netns **cannot** reach the old service (`127.0.0.1:8000` rc=1): silent split-brain, though still no external reach |
+| `docker restart` the joiners after the sandbox restarted | they rejoin the sandbox's *current* netns and reconnect to each other |
+| `docker rm -fv` the sandbox while joiners run | allowed; joiners keep running on the orphaned netns (lo only). `docker restart <svc>` then fails: `joining network namespace of container: No such container` and the service stays down |
+| `docker run --network container:<name>` | works by name; inspect stores the **full id** in `HostConfig.NetworkMode` regardless |
+
+So a dead/restarted sandbox never grants network; it can only strand running joiners on an orphaned loopback. The backend should treat
+"sandbox not running" as run failure, never restart a sandbox, and must not use `--restart` on any pod member.
+
+### Check 5 - cancellation and teardown order
+Both platforms: `rm -fv` of a container takes ~0.05-0.1 s; whichever order, nothing is left behind as long as **every member is removed by recorded id**:
+```
+worker -> service -> sandbox (rm -fv each): 0 pod containers left, 0.1 s
+sandbox FIRST (rm -fv), then service + worker: sandbox removal succeeds with joiners still running (no "in use" error);
+   joiners stay Up until removed; after `rm -fv` of both: 0 left
+kill sandbox only: service and worker survive (above)
+```
+Leftovers: none beyond containers (the pod has no network object, no volume, no veth). Cancel = record ids of sandbox/service(s)/worker,
+`docker rm -fv` joiners first (workers, then services), sandbox last, then verify all ids gone; if the sandbox disappears first, the same
+ids still need killing (a joiner is not cleaned up by its sandbox's death). This is **simpler than the `--internal` network design**
+(no `docker network rm` that fails while endpoints exist, no network name collisions); the sandbox id is the only pod handle.
+
+### Check 6 - flags and capabilities
+`--cap-drop ALL`, `--user`, `--read-only`, `--security-opt no-new-privileges`, `--pids-limit`, memory/cpu limits are all accepted on
+joiners (E5 profile reproduced exactly). Flags **refused** by the daemon with `--network container:` (good: this is enforcement, not just convention):
+```
+-p / -P       conflicting options: port publishing and the container type network mode
+--expose      conflicting options: port exposing and the container type network mode
+--hostname    conflicting options: hostname and the network mode        --dns   conflicting options: dns and the network mode
+--add-host    conflicting options: custom host-to-IP mapping and the network mode
+--ip          invalid endpoint settings: user specified IP address is supported on user defined networks only
+--network-alias  network-scoped aliases are only supported for user-defined networks
+--mac-address silently accepted (no effect; no interface exists)
+```
+Binding: a non-root, CapEff=0 service bound **`:8000` and also `:80`** and the worker connected to both. Reason: Docker sets
+`net.ipv4.ip_unprivileged_port_start=0` in the namespace (observed `0` in sandbox and joiners; sandbox is created with a private netns,
+and the joiners inherit it), so **no capability and no port >= 1024 restriction is needed** (NET_BIND_SERVICE not required). The service
+listener appears in `/proc/net/tcp6` (busybox `nc` binds `[::]`); services must bind IPv4/6 any or loopback.
+
+### Verdicts
+
+| Platform | Verdict |
+|---|---|
+| Docker Desktop (Mac) | **FEASIBLE**: all six checks pass; no host, gateway, `host.docker.internal`, internet or cross-pod path |
+| Linux dockerd (overlay2, via dind) | **FEASIBLE**: same results, and the E9 gateway/host-listener/dind-API reach is **absent** in the pod (it is present for `--internal` workers in the same daemon, control above). No iptables rule needed |
+
+Recommendation: for `run-local`, replace the per-run `--internal` bridge with the pod (sandbox + `container:` joiners). Keep `--internal`
+only if services must be reached by name/DNS across more than one container with distinct ports (the pod covers that with ports on `127.0.0.1`).
+A service that needs the **internet or a host service** is out of scope (neither design offers it; `allowlist` stays refused).
+
+### Caveats
+- Everything is one shared netns: the worker can reach every port of every service in the pod and can see/bind the same loopback; a service
+  that must be shielded from the worker cannot live in the pod. Services are configured with `127.0.0.1:<port>` instead of a name.
+- Sandbox `--pids-limit` must leave room for `docker exec`: 4 worked on Desktop but `docker exec` into the sandbox failed on Linux
+  (`procReady not received`); 16 worked on both. The sandbox itself needs no exec; the backend should not rely on it.
+- `sleep infinity` as PID 1 ignores SIGTERM, so `docker stop` waits the whole timeout: use `rm -fv` / `kill`, or add `--init`.
+- DNS failure is a timeout (resolv.conf is still populated); tests must set client timeouts. IPv6 is loopback only.
+- `docker inspect` of a joiner shows no network of its own: network assertions (AC-5.6) must be done on the **sandbox** (`NetworkMode=none`, no
+  `PortBindings`) plus "joiner `NetworkMode == container:<recorded sandbox id>`", and must reject a joiner whose target is not the recorded sandbox
+  (an attacker-chosen `container:<other>` would join another netns, e.g. a bridge container).
+- Rootless dockerd, userns-remap, gVisor/other runtimes, and Podman were not exercised; the Linux kernel was the LinuxKit one inside dind.
+- dind with privileged + plain tcp is experiment scaffolding only (the same setup the daemon-trust rule must refuse).
+
+### E10 Clean-up record
+Recorded ids (host, Desktop): containers `wf008-feas-{sb1..sb6,svc1..svc5,wk1,wk3,late,pub,hl,brsvc,defsvc}`, networks `wf008-feas-b`, `wf008-feas-i`; (dind
+daemon, inside) the same names plus `wf008-feas-b`/`-i`; control network `wf008-feas-ctl`, dind container `wf008-feas-dind`, volume `wf008-feas-dind-data`;
+pulled images `alpine@sha256:d9e853e8...`, `docker:dind`, `docker:cli` (none existed before). Removed all with `rm -fv`/`network rm`/`volume rm`/`rmi`. Verified after: 0
+containers and 0 networks with label `wf008-feas`, 0 `wf008*` volumes, volume count unchanged at 21, 0 docker/alpine images, `/tmp/wf008-e10/` deleted. Initial cleanup missed the
+Desktop-side `hl`/`brsvc`/`defsvc` + two networks from the first script run; found by the post-check and removed. No other users' objects touched.

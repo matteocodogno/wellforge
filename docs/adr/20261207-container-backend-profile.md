@@ -241,3 +241,24 @@ See Decision.
 ---
 
 *This ADR was generated during a WellForge spec-driven session. Review and amend before committing.*
+
+## Amended 2026-12-07 (before plan approval) — `run-local` uses a pod network namespace
+
+Feasibility E9 (classic Linux dockerd via docker:dind) showed that a worker on an `--internal`
+network reaches daemon-host services bound to `0.0.0.0` through the network's gateway IP
+(including the dind API), which Docker Desktop hid. `--internal` networks are therefore not
+used. `run-local` is a pod network namespace: a run-owned sandbox container with
+`--network none` (E5 profile, `--init`, `--pids-limit 16`), joined by the run's service
+containers and the worker with `--network container:<recorded sandbox id>`; members talk over
+`127.0.0.1`; there is no gateway, no route and no published port (the daemon refuses
+`-p/-P/--expose/--dns/--add-host` on joiners). E10 proved on both Docker Desktop and the Linux
+dockerd that the host, every gateway, the daemon API, the internet and other pods are
+unreachable, and that joiners keep the E5 profile. Caveats: all members of a pod reach each
+other's ports (services are run-owned); a sandbox that stops leaves members on the old
+loopback-only namespace — the backend treats it as a failed run (cancel + cleanup) and never
+restarts it; teardown removes every member by recorded id. Image identity check updated per
+E9: pinned digest must appear in `RepoDigests`, the resolved `Id` is recorded, and every
+container's `.Image` must equal it; mounts use `--mount` only; anonymous volumes recorded from
+`.Mounts` and removed with `rm -fv`; images declaring `VOLUME` are refused; `PortBindings` must
+be empty. dind runs on the Docker Desktop VM kernel: kernel-specific behaviour (AppArmor,
+cgroup kill) is proven only by the Linux CI job.
