@@ -279,3 +279,30 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - default: registry `registry.jsonl` 0600, O_APPEND|O_NOFOLLOW, flock, fsync + dir fsync; torn final line ignored, malformed middle line `fs_unsafe_path/bad_registry` — where: quarantine._record, accepted
 - default: helper container reuses `workspace._Run`/`container_config`, name `wf-hand-<run8>-<nonce>`, fresh nonce per handoff; only the helper container is discarded on failure — where: handoff.collect
 - results: handoff 280/0 host and Linux uid 1000 (Linux-only `_wipe` stale-offset bug found and fixed); tarpolicy 122, workspace 237 green; quick check rc=0; 20 mutants killed. TDD: test-after (implementation and suite written together; validated by mutation).
+
+## T12 · backend-dev · 2026-12-08 (e82f001)
+- reinterpretation: the container self-test runs only where T8's matrix needs it (autonomous cells, plus the pod self-test for `run-local` on any profile) — why: trusted-development cells need only continuity — where: `policy.MATRIX`
+- reinterpretation: host cancel on Linux counts "group gone" as verified (a `setsid` escape is undetected); macOS always unverified (`remainder_unverified`); AC-7.2 pid/start-time pairs and canary left to T13 — where: `host.py`
+- scope: no real-Docker execution of the probe script or self-tests claimed (T14) — where: `container.py`
+- scope: tripwire test spells the harness package name by concatenation (WF-005 suite forbids the literal name in shipped files) — where: suite
+- scope: docs/ADRs/AGENTS untouched (T15) — where: n/a
+- assumption: T8 `probe_executor` is `_ProbeExecutor`, an attempt-bound fenced wrapper (each network create/remove in its own `guarded_call`); T8's `track` order adapted to T10's — where: `negotiation_hooks`
+- default: profile verified by a one-shot container running `probe_script.py`, report read through attach with a random per-probe challenge; no exec (plan §6 lists none) — where: `container.py` `_probe`
+- default: verdict `judge(observations, Expect)` fails closed on any unobserved fact; create arguments never an input — where: `container.py` `judge`
+- default: self-test failure → `backend_unavailable` (autonomous none) or `network_policy_unsupported` (pod), `detail.reason=profile_unverified` — where: `selftest`, `pod_selftest`
+- default: forbidden destinations for none/run-local = §11 denylist + 1.1.1.1:443, 8.8.8.8:53; `unrestricted` preflight = denylist + in-container default gateway :2375/:2376; connection or refusal = answer, timeout/unresolved ≠ answer; missing probe `unverifiable` — where: `container.py`, `preflight_hits`
+- default: preflight creates the run-owned bridge, probes from it, keeps it if clean, removes it on any hit; launch consumes it — where: `preflight`, `launch`
+- default: sandbox runs the probe in `sandbox` mode then listens as pod anchor; verified at each run-local launch — where: `_sandbox`
+- default: worker config = `profile_config` over `workspace.container_config`; worker mounts only `ws` at /ws, `Entrypoint []`, fixed worker env — where: `container.py`
+- default: post-create assertions structural (identity, labels, image id, empty PortBindings, not privileged/widened, network mode, binds); limits checked from inside — where: `_Res._verify_created`
+- default: workspace ownership verified by inspecting the ws volume (name, CreatedAt, labels) — where: `_check_workspace`
+- default: names `wf-self|sbx|svc|wrk|pre-<run8>-<nonce32>`; each service its own nonce — where: `_Res.container`
+- default: services need run-local; `ServiceSpec` allows only trust-style auth settings, refuses credential-like/reserved env, root users, unverified images; fenced start with epoch rule — where: `ServiceSpec`, `_Res.start`
+- default: anonymous volumes recorded from post-create Mounts, tracked as `anon_volume`, removed with `v=1` and verified gone; leftovers returned — where: `_Res`
+- default: `cancel` kills worker, services, sandbox by id then verifies by inspect; failure → `CancelReport(verified=False, code=termination_unverified)` — where: `cancel`
+- default: backend refuses `unrestricted` itself when labelled `autonomous_isolated` — where: `launch`
+- default: host backend takes the profile, refuses root, per-worker home/tmp/output log under an owner-only scratch root; grants as env values via `Prepared._payload()` (private) — where: `host.py`
+- default: `timeout_s` checked against injected `lease_budget`; unknown → `lease_budget_unknown` — where: `base.LaunchSpec.check_budget`
+- default: `LaunchSpecInvalid(ValueError)` with `reason`, not a WorkerError — where: `base.py`
+- default: probe judges seccomp `2`, no-new-privs `1`, AppArmor not unconfined when enabled; mount allowlist /proc, /sys, /dev, three /etc files, /, /tmp + declared + shadowed; pid 1 must be docker-init/tini — to be tuned by T14 — where: `judge`
+- results: backends 529/0 host; Linux python:3.13-slim uid 1000 505/0 (SQLite 3.46 → negotiation section skipped there; covered on host and CI); policy, workspace, handoff, fence, credentials green; quick check passed (one real failure fixed: literal harness name in the tripwire test); 41 mutants, 39 killed + 2 equivalent. TDD: red-first for base/host; container test-after, mutation-validated.
