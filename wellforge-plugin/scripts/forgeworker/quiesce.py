@@ -771,14 +771,16 @@ class Quiescer:
 
         * `create_refused_name_taken`: every create of the tombstone (`may_execute` with its name and nonce) has an
           outcome line of its hold, every outcome is `error` with status 409 (a definite refusal - an `unknown` or an
-          `ok` outcome keeps it open), the guarded obligation is `held`/`released` with a recorded object id, that
+          `ok` outcome keeps it open), the guarded obligation is `released` (never `held`: r2 N4) with a recorded object id, that
           object is the one the refusal named (the outcome's `conflict_id` when the daemon gave one) and the
           verifier journaled `adopted` for it after the last refusal. `journal_pos` = the last refusal's line.
         * `create_never_sent`: the guarded obligation is `never_created`/`released` and no create of the tombstone was
           ever journaled, in a journal whole and anchored by this seal (`never_sent_provable`). `journal_pos` = the anchor."""
         if guarded is None or tomb["kind"] != "tombstone" or guarded["kind"] not in ("container", "network"):
             return None
-        entries = self.entries
+        # r2 N2: the proof is read under `ops.lock` NOW, never from the pass's earlier snapshot (another verifier's
+        # hold could have appended since); only this fresh read is used.
+        entries = self.entries = self.fence.read_journal_locked() if self.fence is not None else self.entries
         if any(e.get("ev") == "corrupt" for e in entries):
             return None
         op = _CREATE_OPS[guarded["kind"]]
@@ -791,7 +793,7 @@ class Quiescer:
             anchor = max(i for i, e in enumerate(entries) if e.get("ev") == "seal.written" and e.get("seal_id") == self.seal_id)
             return ({"basis": "create_never_sent", "guarded": guarded["obligation_id"], "journal_pos": anchor,
                      "operations_concluded": True}, anchor)
-        if gstate not in ("held", "released") or not _plausible_id(guarded["kind"], goid):
+        if gstate != "released" or not _plausible_id(guarded["kind"], goid):       # r2 N4: never while still `held`
             return None
         last = None
         for i in creates:

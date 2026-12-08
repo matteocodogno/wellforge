@@ -682,20 +682,20 @@ def tomb_world(guard_state="held", tomb_state="open"):
     return w, r, k, g
 
 
-for guard_state in ("held", "released", "never_created"):
+for guard_state in ("released", "never_created"):
     w, r, k, g = tomb_world(guard_state)
     passes("an open tombstone becomes unused (guarded obligation %s), with its evidence" % guard_state, r, TO_UNUSED,
            (UNUSED_EVIDENCE,))
-for guard_state in ("open", "unknown", "quarantined", "retired"):
+for guard_state in ("held", "open", "unknown", "quarantined", "retired"):          # r2 N4: `held` is not settled
     w, r, k, g = tomb_world(guard_state)
     aborts("a tombstone is not unused while its guarded obligation is %s" % guard_state, r, TO_UNUSED,
            (UNUSED_EVIDENCE,), rule("invalid_transition", "ob_unused_guard"))
-w, r, k, g = tomb_world("held", "unknown")
+w, r, k, g = tomb_world("released", "unknown")
 passes("an unknown tombstone that was never held becomes unused", r, TO_UNUSED, (UNUSED_EVIDENCE,))
-w, r, k, g = tomb_world("held", "held")
+w, r, k, g = tomb_world("released", "held")
 aborts_any("a held tombstone exists on the daemon: it is not unused", r, TO_UNUSED, (UNUSED_EVIDENCE,),
            "invalid_transition")
-w, r, k, g = tomb_world("held")
+w, r, k, g = tomb_world("released")
 aborts("unused needs the evidence of a tombstone_unused observation", r,
        "UPDATE resource_obligations SET state = 'unused', revision = revision + 1 WHERE obligation_id = 'tb'", (),
        rule("invalid_transition", "ob_unused_evidence"))
@@ -716,17 +716,17 @@ gw, gr, gk, gg = gate_world("open", kind="volume")
 aborts_any("... nor a volume", gr,
            "UPDATE resource_obligations SET state = 'unused', revision = revision + 1, evidence = ? WHERE obligation_id = ?",
            (UNUSED_EVIDENCE, gg), "invalid_transition")
-w, r, k, g = tomb_world("held", "held")
+w, r, k, g = tomb_world("released", "held")
 r.execute(UPD, ("unknown", "tomb-c", 1, None, "tb"))
 aborts("a tombstone that WAS held (then unknown) is not unused: ever_held stays 1", r, TO_UNUSED, (UNUSED_EVIDENCE,),
        rule("invalid_transition", "ob_unused"))
-gw, gr, gk, gg = gate_world("held", kind="container")
+gw, gr, gk, gg = gate_world("released", kind="container")
 T.ob_insert(gr, gk, "cx", kind="container", guards=gg, name="cx-name")
 aborts("a non-tombstone is not unused even when its guards column names a settled obligation", gr,
        "UPDATE resource_obligations SET state = 'unused', revision = revision + 1, evidence = ? WHERE obligation_id = 'cx'",
        (UNUSED_EVIDENCE,), rule("invalid_transition", "ob_unused"))
 # terminal: nothing leaves `unused`, and the row keeps its identity and history
-w, r, k, g = tomb_world("held")
+w, r, k, g = tomb_world("released")
 r.execute(TO_UNUSED, (UNUSED_EVIDENCE,))
 for to in STATES + ("unused",):
     aborts_any("unused -> %s is refused (terminal; the graph and the target's own rules both say so)" % to, r,
@@ -741,7 +741,7 @@ C.check("the row is kept (no delete), unused, with its evidence and guard",
 aborts("an unused tombstone cannot be deleted", r, "DELETE FROM resource_obligations WHERE obligation_id = 'tb'", (),
        rule("invalid_transition", "ob_no_delete"))
 # it touches no other obligation: the guarded one and its siblings are exactly as they were
-w, r, k, g = tomb_world("held")
+w, r, k, g = tomb_world("released")
 other_k = w.lease()
 w.raw_binding(other_k["attempt_id"])
 T.ob_insert(r, other_k, "sibling", kind="container")
@@ -761,7 +761,13 @@ V2_TRIGGERS = sorted([
     "tasks_no_replace_ob_upd", "attempts_no_replace_ob_upd", "runs_no_replace_ob_upd", "binding_no_delete", "binding_no_update",
     "seal_no_delete", "seal_no_update", "retirement_no_delete", "retirement_no_update", "exposure_no_delete",
     "exposure_no_update", "tasks_no_delete_ob", "runs_no_delete_ob", "g1_claim_attempt", "g1_claim_task",
-    "g2_attempt_end", "g2_task_end", "g3_lease", "g4_ready", "g5_close"])
+    "g2_attempt_end", "g2_task_end", "g3_lease", "g4_ready", "g5_close",
+    # r2 N3: the replacement guards of the WF-007 v1 tables
+    "meta_no_replace", "journal_no_replace", "runtime_events_no_replace",
+    "requests_no_replace", "executions_no_replace", "executions_no_replace_attempt", "effects_no_replace",
+    "runs_no_replace_historical", "attempts_no_replace_terminal", "attempts_no_replace_terminal_seq", "meta_no_replace_upd",
+    "requests_no_replace_upd", "executions_no_replace_upd", "executions_no_replace_attempt_upd", "effects_no_replace_upd",
+    "runs_no_replace_historical_upd", "attempts_no_replace_terminal_upd", "attempts_no_replace_terminal_seq_upd"])
 C.check("the store has exactly the v2 triggers (plan 7.3), by name", sorted(
     t for t in TRIGGERS if t not in ("journal_no_update", "journal_no_delete", "plans_no_update", "plans_no_delete",
                                      "runtime_events_no_update", "runtime_events_no_delete", "runs_native_needs_plan",

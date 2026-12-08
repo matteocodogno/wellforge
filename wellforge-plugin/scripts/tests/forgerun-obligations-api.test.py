@@ -328,6 +328,7 @@ def _seal_missing(w, k):
 HELD = [("confirm", ("created", "ctr-1"), {})]
 UNK = [("confirm", ("inconclusive", "timeout"), {})]
 UNK_HELD = HELD + [("confirm", ("inconclusive", "timeout"), {})]
+RELEASED = HELD + [("confirm", ("removed", "ctr-1"), {})]
 QUAR = [("reconcile", ("contained", ["c1"]), {})]
 # (description, kind, start path, mode, finding, over, expected: ("applied", columns) | ("unchanged",) | ("rejected", reason))
 SCENARIOS = [
@@ -1437,6 +1438,8 @@ for desc, over in (
         ("an upper-case source kind", {"source_kind": "ENV"}),
         ("a free-text revocation path", {"declared_revocation": "rotate in the provider console"}),
         ("a revocation reference with a query string", {"declared_revocation": "manual:x?token=abc"}),
+        ("r2 N5: a secret-shaped revocation reference (safe characters, a token value)",
+         {"declared_revocation": "manual:ghp_abcdefghijklmnopqrstuvwx"}),
         ("an oversized revocation reference", {"declared_revocation": "manual:" + "a" * 129}),
         ("an unknown revocation kind", {"declared_revocation": "shout:loudly"}),
         ("a GitHub token in the scope note", {"scope_note": "granted " + SECRET}),
@@ -1476,8 +1479,15 @@ def unused_arg(oid, **over):
     return arg
 
 
-def unused_world(guard_path=HELD, **kw):
+KEEP = [None]
+
+
+def unused_world(guard_path=RELEASED, **kw):
     w, k, oid = setup("container")
+    # a second, still-open obligation keeps the attempt non-terminal once the guarded one is released (r2 N4)
+    KEEP[0] = OB.open(w.s, holder=k["holder"], token=k["token"], attempt_id=k["attempt_id"], kind="container", role="r",
+                      name="keep-%d" % _n[0], nonce="k" * 32, runtime_id=T.RUNTIME, daemon_id=T.DAEMON,
+                      endpoint=T.ENDPOINT)["obligation_id"]
     if guard_path:
         steps(w, k, oid, *guard_path)
     return w, k, oid, tomb_of(w, k, oid, **kw)
@@ -1507,14 +1517,14 @@ C.check("list_obligations leaves it out; include_terminal lists it", (
     tid in [o["obligation_id"] for o in OB.list_obligations(w.s)],
     tid in [o["obligation_id"] for o in OB.list_obligations(w.s, include_terminal=True)]), (False, True))
 rep = recover(w)
-C.check("recovery does not scan it (terminal)", [o["obligation_id"] for o in rep["obligations"]["scanned"]], [oid])
+C.check("recovery does not scan it (terminal)", [o["obligation_id"] for o in rep["obligations"]["scanned"]], [KEEP[0]])
 C.check("the store's worker-reconciliation report leaves it out too (only the guarded obligation remains)",
         [o["obligation_id"] for o in OB.reconcile_attempt(w.s, w.run_id, k["attempt_id"], authorized_by="ops",
-                                                           request_id=counter("ra"))["obligations"]], [oid])
+                                                           request_id=counter("ra"))["obligations"]], [KEEP[0]])
 OB.retire_runtime(w.s, T.RUNTIME, retirement_id="ret-u", evidence_class="attested_loss", authorized_by="admin",
                   record={"x": 1}, request_id=counter("ret"))
 C.check("retirement leaves an unused tombstone unused (terminal; not retired, not removed)",
-        (row(w, tid)["state"], row(w, oid)["state"]), ("unused", "retired"))
+        (row(w, tid)["state"], row(w, oid)["state"]), ("unused", "released"))
 
 for desc, arg_fn, reason in (
         ("a conflicting id other than the guarded object's", lambda o: unused_arg(o, conflicting_id="ctr-2"),
@@ -1554,9 +1564,13 @@ e, _ = observe_with(w, k, tid, ("tombstone_unused", {"basis": "create_never_sent
                                                       "operations_concluded": True}), mode="reconcile")
 C.check("create_never_sent needs the guarded obligation settled without a resource: held is not that",
         (e["outcome"], e.get("reason")), ("rejected", "guarded_not_settled"))
+w, k, oid, tid = unused_world(guard_path=HELD)
+e, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
+C.check("r2 N4: create_refused_name_taken is refused while the guarded obligation is still held (it may yet go unknown)",
+        (e["outcome"], e.get("reason"), row(w, tid)["state"], row(w, oid)["state"]), ("rejected", "guarded_not_settled", "open", "held"))
 w, k, oid, tid = unused_world(guard_path=HELD + [("confirm", ("removed", "ctr-1"), {})])
 e, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
-C.check("create_refused_name_taken also holds once the original has been released (its recorded object is still the one named)",
+C.check("create_refused_name_taken holds once the original has been released (its recorded object is still the one named)",
         (e["outcome"], row(w, tid)["state"], cols(w, oid)[0]), ("applied", "unused", "released"))
 w, k, oid, tid = unused_world(guard_path=None)
 steps(w, k, oid, ("reconcile", ("never_sent", 4), {}))
@@ -1567,7 +1581,7 @@ C.check("create_never_sent with the guarded obligation never_created: unused", (
 w, k, oid, tid = unused_world(guard_path=None)
 steps(w, k, oid, ("reconcile", ("never_sent", 4), {}))
 e, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
-C.check("create_refused_name_taken needs the guarded obligation held or released with that object: never_created is neither",
+C.check("create_refused_name_taken needs the guarded obligation released with that object: never_created is not",
         (e["outcome"], e.get("reason")), ("rejected", "guarded_not_settled"))
 
 w, k, oid, tid = unused_world(guard_path=HELD)
@@ -1575,7 +1589,7 @@ steps(w, k, tid, ("reconcile", ("created", "tomb-1"), {}))
 e, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
 C.check("a held tombstone exists: unused is refused (finding_inapplicable)", (e["outcome"], e.get("reason"), row(w, tid)["state"]),
         ("rejected", "finding_inapplicable", "held"))
-w, k, oid, tid = unused_world(guard_path=HELD)
+w, k, oid, tid = unused_world(guard_path=RELEASED)
 steps(w, k, tid, ("reconcile", ("inconclusive", "timeout"), {}))
 e, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
 C.check("an unknown tombstone that was never held may be unused", (e["outcome"], row(w, tid)["state"]), ("applied", "unused"))

@@ -370,8 +370,9 @@ def build():
     add("error:answer-content", OBL, '"got": _type_name(value)}', '"got": repr(value)[:200]}')
     # security #14: what an exposure may record
     add("exposure:source-kind-open", OBL, "    if source_kind not in SOURCE_KINDS:", "    if False:")
-    add("exposure:revocation-open", OBL, '    if kind_ not in REVOCATION_PATHS or (":" in declared_revocation and not _REVOCATION_REF.match(ref)):', "    if False:")
-    add("exposure:revocation-ref-open", OBL, 'or (":" in declared_revocation and not _REVOCATION_REF.match(ref)):', ":")
+    add("exposure:revocation-open", OBL, '    if kind_ not in REVOCATION_PATHS or (":" in declared_revocation\n', "    if False and (\":\" in declared_revocation\n")
+    add("exposure:revocation-ref-open", OBL, 'not _REVOCATION_REF.match(ref) or ', "")
+    add("exposure:revocation-ref-secret-open", OBL, ' or _has_secret_shape(ref))', ")")
     add("exposure:secret-screen-off", OBL, "    if _has_secret_shape(scope_note):", "    if False:")
 
     def drop_shape(text, i):

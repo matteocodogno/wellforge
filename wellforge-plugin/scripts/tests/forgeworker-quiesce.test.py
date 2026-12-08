@@ -653,10 +653,20 @@ def unused_world(kind="container", name="u1"):
     return w, c, box["id"]
 
 
+def released_unused_world(kind="container", name="u1"):
+    """unused_world, one pass later (r2 N4): the guarded original was removed and committed `released`; only then
+    may its tombstone be `unused`."""
+    w, c, oid = unused_world(kind, name)
+    res = w.quiescer().settle(w.snapshot())
+    assert [finding(s) for s in res if s.row["kind"] == kind] == [("removed", oid)], res
+    c.update(state="released", revision=c["revision"] + 1)
+    return w, c, oid
+
+
 @case("B5b C2: round 2 - the tombstone whose create the 409 refused is `unused` (create_refused_name_taken), proven from the journal, never `removed`")
 def _():
     for kind in ("container", "network"):
-        w, c, oid = unused_world(kind, "u-" + kind)
+        w, c, oid = released_unused_world(kind, "u-" + kind)
         tomb = tomb_of(w, c)
         j = w.vf.read_journal()
         pos409 = [i for i, e in enumerate(j) if e.get("ev") == "outcome" and e.get("status") == 409]
@@ -672,8 +682,7 @@ def _():
         C.check("  journal_pos is also the settlement's", ts[0].journal_pos, arg.get("journal_pos"))
         C.check("  (a container 409 carries the object it named on its outcome line)", j[pos409[-1]].get("conflict_id") if kind == "container" else None,
                 oid if kind == "container" else None)
-        C.check("  the guarded original is removed in the same pass (round 2), by its id", [finding(s) for s in res if s.row["kind"] == kind],
-                [("removed", oid)])
+        C.check("  the guarded original is already released: no further finding for it", [finding(s) for s in res if s.row["kind"] == kind], [])
         C.check("  no tombstone object was ever created: nothing to remove, no barrier needed",
                 [x for x in list(w.fake.containers.values()) + list(w.fake.networks.values())
                  if (x.get("Labels") or {}).get("wf.role") == "tombstone"], [])
@@ -682,7 +691,7 @@ def _():
 @case("B5c C2: `unused` needs EVERY operation of the tombstone's create concluded as a refusal - anything else keeps the tombstone open")
 def _():
     # (a) a may_execute of the tombstone's create with no outcome at all (a crash after journaling it)
-    w, c, oid = unused_world()
+    w, c, oid = released_unused_world()
     tomb = tomb_of(w, c)
     jp = os.path.join(w.runs, w.run, w.attempt, "ops.journal")
     with open(jp, "ab") as j:
@@ -692,7 +701,7 @@ def _():
     C.check("an unconcluded create (may_execute without an outcome): no tombstone_unused",
             [finding(s) for s in res if s.row["obligation_id"] == tomb["obligation_id"]], [])
     # (b) an outcome that is `unknown` (the answer was lost: the create may have executed)
-    w, c, oid = unused_world()
+    w, c, oid = released_unused_world()
     tomb = tomb_of(w, c)
     with open(os.path.join(w.runs, w.run, w.attempt, "ops.journal"), "ab") as j:
         j.write(json.dumps({"ev": "may_execute", "op": "containers.create", "name": c["name"], "nonce": tomb["nonce"], "hold": 99998,
@@ -702,7 +711,7 @@ def _():
     C.check("a create whose outcome is unknown could still have been executed: no tombstone_unused",
             [finding(s) for s in res if s.row["obligation_id"] == tomb["obligation_id"] and finding(s) and finding(s)[0] == "tombstone_unused"], [])
     # (c) a 2xx for the tombstone's create: the tombstone exists (or existed), it is not unused
-    w, c, oid = unused_world()
+    w, c, oid = released_unused_world()
     tomb = tomb_of(w, c)
     with open(os.path.join(w.runs, w.run, w.attempt, "ops.journal"), "ab") as j:
         j.write(json.dumps({"ev": "may_execute", "op": "containers.create", "name": c["name"], "nonce": tomb["nonce"], "hold": 99997,
@@ -712,24 +721,53 @@ def _():
     C.check("a 2xx for the tombstone's create: not unused",
             [finding(s) for s in res if s.row["obligation_id"] == tomb["obligation_id"] and finding(s) and finding(s)[0] == "tombstone_unused"], [])
     # (d) the guarded obligation is not (yet) held or released in the store: the evidence is not there
-    w, c, oid = unused_world()
+    w, c, oid = released_unused_world()
     c.update(state="unknown", object_id=None, ever_held=0)
     res = w.quiescer().settle(w.snapshot())
     C.check("the guarded obligation is not settled in the store: no tombstone_unused",
             [finding(s) for s in res if s.row["obligation_id"] == tomb_of(w, c)["obligation_id"] and finding(s) and finding(s)[0] == "tombstone_unused"], [])
     # (e) the 409 names ANOTHER object than the guarded obligation's recorded one
-    w, c, oid = unused_world()
+    w, c, oid = released_unused_world()
     c["object_id"] = "f" * 64
     res = w.quiescer().settle(w.snapshot())
     C.check("the recorded object is not the one the refusal named: no tombstone_unused",
             [finding(s) for s in res if s.row["obligation_id"] == tomb_of(w, c)["obligation_id"] and finding(s) and finding(s)[0] == "tombstone_unused"], [])
     # (f) a torn / corrupt journal proves nothing
-    w, c, oid = unused_world()
+    w, c, oid = released_unused_world()
     with open(os.path.join(w.runs, w.run, w.attempt, "ops.journal"), "ab") as j:
         j.write(b'{"ev": "may_exe')
     res = w.quiescer().settle(w.snapshot())
     C.check("a journal with a corrupt line: operations_concluded cannot be established, no tombstone_unused",
             [finding(s) for s in res if s.row["obligation_id"] == tomb_of(w, c)["obligation_id"] and finding(s) and finding(s)[0] == "tombstone_unused"], [])
+
+
+@case("B5c2 r2 N2: the `unused` proof is read under ops.lock immediately before it is emitted, never from the pass's earlier snapshot")
+def _():
+    w, c, oid = released_unused_world()
+    tomb = tomb_of(w, c)
+    jp = os.path.join(w.runs, w.run, w.attempt, "ops.journal")
+    reads = {"n": 0, "held": []}
+    inner = w.vf.read_journal
+
+    def stale_then_race():
+        """The pass's own read (no lock) returns a journal that proves `unused`; then a second verifier appends a create of
+        the tombstone with no outcome (it may still be in flight)."""
+        reads["n"] += 1
+        reads["held"].append(w.vf._hold is not None)
+        out = inner()
+        if reads["n"] == 1:
+            with open(jp, "ab") as j:
+                j.write(json.dumps({"ev": "may_execute", "op": "containers.create", "name": c["name"], "nonce": tomb["nonce"],
+                                    "hold": 77777, "role": "verifier"}).encode() + b"\n")
+        return out
+    q = Q.Quiescer(w.rt, w.vf.client, fence=w.vf, journal=stale_then_race, seal_id=w.seal_id, image=w.image,
+                   tombstone_opener=w.open_tomb, controller_status=lambda: Q.ControllerStatus(dead=False, detail="alive"),
+                   deadline=w.vf.verifier_deadline)
+    w.vf.read_journal = stale_then_race
+    res = q.settle(w.snapshot())
+    C.check("a create appended after the pass's first read but before the proof: no tombstone_unused",
+            [finding(s) for s in res if s.row["obligation_id"] == tomb["obligation_id"] and finding(s)], [])
+    C.check("  the proof's read happened inside an ops.lock hold (the pass's first read did not)", reads["held"][:2], [False, True])
 
 
 @case("B5d C2: create_never_sent - the guarded create was never sent and no create of the tombstone ever was: the opened tombstone is `unused`")
@@ -829,9 +867,10 @@ def forged_world(outcome, *, adopted="after", gstate="held", conflict="same", an
 @case("B5e C2 each requirement of the proof fails ON ITS OWN (forged journal, one fact wrong at a time)")
 def _():
     ok = {"outcome": "error", "status": 409}
-    C.check("control: a refused create (409 naming the original), the original adopted after it, the guarded held: unused",
-            len(forged_world(ok)), 1)
-    C.check("control: the same with the guarded already released", len(forged_world(ok, gstate="released")), 1)
+    C.check("control: a refused create (409 naming the original), the original adopted after it, the guarded released: unused",
+            len(forged_world(ok, gstate="released")), 1)
+    C.check("control: the guarded released (the only settled state with a resource)", len(forged_world(ok, gstate="released")), 1)
+    C.check("r2 N4: the guarded obligation still `held` (it may yet go unknown): not unused", len(forged_world(ok, gstate="held")), 0)
     for label, kw in (("an outcome that is `unknown`", dict(outcome={"outcome": "unknown"})),
                       ("an outcome that is `ok` (2xx)", dict(outcome={"outcome": "ok"})),
                       ("an error that is not a 409 (a 500)", dict(outcome={"outcome": "error", "status": 500})),
@@ -842,7 +881,7 @@ def _():
                       ("the guarded obligation `unknown` (nothing recorded)", dict(outcome=ok, gstate="unknown")),
                       ("the guarded obligation `open`", dict(outcome=ok, gstate="open"))):
         C.check("%s: not unused" % label, len(forged_world(**kw)), 0)
-    C.check("a 409 without a conflict id (a network) is judged by the adopted line: unused", len(forged_world(ok, conflict="none")), 1)
+    C.check("a 409 without a conflict id (a network) is judged by the adopted line: unused", len(forged_world(ok, gstate="released", conflict="none")), 1)
     w = QW()
     c = w.row(name="u8", nonce="n-u8", state="never_created")
     w.verifier()

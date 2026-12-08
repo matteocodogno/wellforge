@@ -219,7 +219,6 @@ class JournalRegistry:
     `lock_owner_unidentified` for everyone: a process that cannot be shown to have exactly one role is never signalled."""
 
     MAX_ATTEMPTS = 20000
-    SKEW = 2.0                           # seconds of clock slop when comparing a file's mtime with a process start
 
     def __init__(self, runs_root, *, owners=None, allow_sticky=False, reader=None):
         self.runs_root, self.owners, self.allow_sticky = runs_root, owners, allow_sticky
@@ -261,19 +260,13 @@ class JournalRegistry:
                               {"reason": "registry_unreadable"}) from None
         finally:
             os.close(rfd)
-        start = procid.start_epoch(identity.start_time, self._reader)
-        blocking = [u for u in unreadable if not self._excluded(u, start)]
+        blocking = unreadable                    # an unreadable journal always blocks: no wall-clock exclusion
         if blocking:
             raise WorkerError("lock_owner_unidentified",
                               "a journal that could not be read might hold a registration of this process: %s"
                               % ", ".join("%s/%s (%s)" % (u["run"], u["attempt"], u["why"]) for u in blocking),
                               {"reason": "registry_incomplete", "unreadable": [dict(u, mtime=None) for u in blocking]})
         return found
-
-    @classmethod
-    def _excluded(cls, bad, start):
-        """An unreadable journal whose last write precedes the process's start cannot name that process."""
-        return start is not None and bad["mtime"] is not None and bad["mtime"] + cls.SKEW < start
 
     @staticmethod
     def _scan(run_fd, run, att, identity):
@@ -546,6 +539,22 @@ class Fence:
                 return []
             raise
         return parse_journal(data)
+
+    def read_journal_locked(self):
+        """`read_journal()` inside an `ops.lock` hold (a fresh bounded one, or the one this thread already holds): no
+        other writer appends while it is read, so what it returns is the journal as of that moment (r2 N2). Verifier only."""
+        self._check_usable()
+        cur = self._roles.current()
+        if cur is None or cur != ("verifier", self.run_id, self.attempt_id):
+            raise WorkerError("role_conflict", "only the verifier of %s/%s reads the journal under ops.lock"
+                              % (self.run_id, self.attempt_id), {"reason": "not_verifier", "registered": cur})
+        own = self._hold if self._hold is not None and self._hold.thread == threading.get_ident() else None
+        hold = own or self.acquire("verifier", None, None, _kind="event")
+        try:
+            return self.read_journal()
+        finally:
+            if own is None:
+                hold.release()
 
     def _tail_prefix(self):
         """b"\\n" when the journal ends in a torn line (a writer died mid-line), else b""."""

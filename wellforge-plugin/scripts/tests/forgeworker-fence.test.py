@@ -1754,9 +1754,9 @@ def _():
     os.makedirs(os.path.join(bad, "ops.journal"), mode=0o700)               # a DIRECTORY where the journal should be: unreadable
     old = time.time() - 7200
     os.utime(os.path.join(bad, "ops.journal"), (old, old))
-    rows = reg.lookup(me)
-    C.check("an unreadable journal last modified BEFORE our process started cannot contain it: excluded, the others still answer",
-            sorted({r["attempt"] for r in rows}), ["att-1"])
+    x = C.raises("r2 N1: an unreadable journal last modified long BEFORE our process started still blocks (no wall-clock exclusion)",
+                 "lock_owner_unidentified", lambda: reg.lookup(me))
+    C.check("  and names the attempt", [u["attempt"] for u in (x.detail.get("unreadable") or [])] if x else None, ["att-bad"])
     new = time.time() + 7200
     os.utime(os.path.join(bad, "ops.journal"), (new, new))
     x = C.raises("modified after our process started: it could contain a registration, so it is NOT read as absent",
@@ -1780,7 +1780,7 @@ def _():
                  lambda: reg.lookup(me))
     C.check("  named as line_too_long", [u_["why"] for u_ in (x.detail.get("unreadable") or [])] if x else None, ["line_too_long"])
     os.utime(jp, (old, old))
-    C.check("  the same journal last written before our process started cannot hold it: excluded", sorted({r["attempt"] for r in reg.lookup(me)}), ["att-1"])
+    C.raises("  the same journal last written before our process started still blocks (r2 N1)", "lock_owner_unidentified", lambda: reg.lookup(me))
     os.unlink(jp)
     # a world-readable journal is unreadable by the fs rules (mode), also isolated and not excluded when newer
     e2 = Env(False)

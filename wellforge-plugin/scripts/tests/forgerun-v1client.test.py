@@ -359,5 +359,117 @@ legacy.close()
 v1.close()
 s.close()
 
+# ══ 6. r2 N3: replacement paths on the WF-007 v1 tables (journal, runtime_events, requests, executions, effects,
+#       meta, historical runs, terminal attempts), through the released client's connection and a raw connection, both
+#       opened BEFORE the migration, with recursive_triggers off ═══════════════════════════════════════════════════════
+repo = T.make_repo(ROOT, "n3")
+v1 = T.V1Client()
+v1.open(repo)
+pop = T.v1_populate(v1, "n3")
+legacy = sqlite3.connect(os.path.join(repo, ".git", "wellforge", "run-state", "runstate.sqlite3"), isolation_level=None)
+legacy.execute("PRAGMA recursive_triggers = OFF")
+q = lambda sql, *a: legacy.execute(sql, a).fetchall()  # noqa: E731
+C.check("recursive_triggers is off on the raw connection", q("PRAGMA recursive_triggers")[0][0], 0)
+PLAN = q("SELECT plan_sha256 FROM plans")[0][0]
+M1, M2 = [r[0] for r in q("SELECT key FROM meta ORDER BY key LIMIT 2")]
+R1, R2 = [r[0] for r in q("SELECT request_id FROM requests ORDER BY rowid LIMIT 2")]
+A0, A1 = pop["claims"][0]["attempt_id"], pop["claims"][1]["attempt_id"]
+T0 = pop["claims"][0]["task_id"]
+X0, X1, E0, E1 = "n3-x0", "n3-x1", "n3-eff0", "n3-eff1"
+C.check("the fixture has a terminal attempt, three executions, two effects",
+        (q("SELECT state FROM attempts WHERE attempt_id = ?", A0)[0][0], len(q("SELECT 1 FROM executions")),
+         len(q("SELECT 1 FROM effects"))), ("succeeded", 3, 2))
+
+SEL = "INSERT OR REPLACE INTO %s SELECT * FROM %s WHERE %s"
+UPS = "INSERT INTO %s SELECT * FROM %s WHERE %s ON CONFLICT DO UPDATE SET %s = %s"
+# (table, label, sql, args that collide, args that match no row); `hist` is the historical run, imported after the migration
+def build_n3(hist):
+    N3 = []
+    for table, where, col, bad, nop in (
+            ("meta", "key = ?", "value", (M1,), ("nope",)),
+            ("journal", "id = ?", "type", (1,), (-5,)),
+            ("runtime_events", "execution_id = ? AND seq = ?", "fingerprint", (X0, 0), ("nope", 0)),
+            ("requests", "request_id = ?", "operation", (R1,), ("nope",)),
+            ("executions", "execution_id = ?", "session_id", (X0,), ("nope",)),
+            ("effects", "effect_id = ?", "kind", (E0,), ("nope",)),
+            ("runs", "run_id = ?", "feature", (hist,), ("nope",)),
+            ("attempts", "attempt_id = ?", "state_reason", (A0,), ("nope",))):
+        N3.append((table, "INSERT OR REPLACE", SEL % (table, table, where), bad, nop))
+        N3.append((table, "UPSERT", UPS % (table, table, where, col, col), bad, nop))
+    for table, label, text, bad, nop in (
+            ("meta", "key", "UPDATE OR REPLACE meta SET key = ? WHERE key = ?", (M1, M2), ("nope", "nope")),
+            ("requests", "request_id", "UPDATE OR REPLACE requests SET request_id = ? WHERE request_id = ?", (R1, R2), ("nope", "nope")),
+            ("executions", "execution_id", "UPDATE OR REPLACE executions SET execution_id = ? WHERE execution_id = ?", (X0, X1),
+             ("nope", "nope")),
+            ("executions", "attempt_id", "UPDATE OR REPLACE executions SET attempt_id = ? WHERE execution_id = ?", (A0, X1),
+             ("nope", "nope")),
+            ("effects", "effect_id", "UPDATE OR REPLACE effects SET effect_id = ? WHERE effect_id = ?", (E0, E1), ("nope", "nope")),
+            ("runs", "run_id", "UPDATE OR REPLACE runs SET run_id = ? WHERE run_id = ?", (hist, pop["run_id"]), ("nope", "nope")),
+            ("attempts", "attempt_id", "UPDATE OR REPLACE attempts SET attempt_id = ? WHERE attempt_id = ?", (A0, A1), ("nope", "nope")),
+            ("attempts", "task_id, seq", "UPDATE OR REPLACE attempts SET task_id = ? WHERE attempt_id = ?", (T0, A1), ("nope", "nope"))):
+        N3.append((table, "UPDATE OR REPLACE (%s)" % label, text, bad, nop))
+    return N3
+
+
+def via_v1(text, args):
+    r = v1.sql(text, *args)
+    return None if "ok" in r else r.get("message", "?")
+
+
+def via_legacy(text, args):
+    try:
+        legacy.execute(text, args)
+        return None
+    except sqlite3.DatabaseError as exc:
+        return str(exc)
+
+
+for table, label, text, bad, nop in build_n3("nope"):
+    for name, run in (("v1", via_v1), ("raw", via_legacy)):
+        got = run(text, nop)
+        C.check("before the migration %s runs on the %s connection (no row matches)" % (label, name), got, None)
+s = Store.open(repo, clock=FakeClock())
+assert s.migrated
+hist = s.import_trace(os.path.join(HERE, "fixtures", "forgerun", "v2-trace.json"), request_id=rid())["run_id"]
+C.check("a historical run exists", q("SELECT kind FROM runs WHERE run_id = ?", hist)[0][0], "historical")
+raw = T.raw_conn(s)
+before = T.v2_snapshot(raw)
+for table, label, text, bad, nop in build_n3(hist):
+    for name, run in (("v1", via_v1), ("raw", via_legacy)):
+        got = run(text, bad)
+        C.check("r2 N3: %s on %s via the %s connection (opened before the migration) is refused as the UNIQUE failure"
+                % (label, table, name), (got or "")[:len("UNIQUE constraint failed: " + table + ".")],
+                "UNIQUE constraint failed: " + table + ".")
+        C.check("  ... and not one row of any table moved", T.v2_snapshot(raw) == before, True)
+
+# what legacy clients legitimately do keeps its result: a plan stored again (`INSERT OR IGNORE`) ignores; a replacement or
+# upsert whose key names no row inserts; a plain duplicate fails with SQLite's own text; the store still replays identically
+for name, run in (("v1", via_v1), ("raw", via_legacy)):
+    got = run("INSERT OR IGNORE INTO plans SELECT plan_sha256, plan_schema, tier, content, 'other-provenance', 'later' "
+              "FROM plans WHERE plan_sha256 = ?", (PLAN,))
+    C.check("INSERT OR IGNORE of a stored plan (same bytes) still ignores on the %s connection" % name, got, None)
+C.check("  the plan row is exactly what it was", raw.execute("SELECT * FROM plans").fetchall(),
+        [r for r in before["plans"]])
+again = v1.ok("create_run", request_id=rid(), feature="wf008-n3-again", command="implement", plan_path=T.PLAN_FILE)
+C.check("the v1 client stores the same plan again (its own INSERT OR IGNORE) and creates the run",
+        (again["plan_sha256"] == PLAN, raw.execute("SELECT COUNT(*) FROM plans").fetchone()[0]), (True, 1))
+again2 = s.create_run(request_id=rid(), feature="wf008-n3-again2", command="implement", plan_path=T.PLAN_FILE)
+C.check("... and so does the v2 client", (again2["plan_sha256"] == PLAN, raw.execute("SELECT COUNT(*) FROM plans").fetchone()[0]),
+        (True, 1))
+C.check("the store still replays identically (nothing above wrote outside the API)", s.replay()["identical"], True)
+C.check("a replacement whose key names no row inserts", via_legacy(
+    "INSERT OR REPLACE INTO requests (request_id, operation, fingerprint, result, journal_id) VALUES ('n3-new', 'op', 'fp', '{}', 1)",
+    ()), None)
+C.check("an upsert whose key names no row inserts", via_v1(
+    "INSERT INTO requests (request_id, operation, fingerprint, result, journal_id) VALUES ('n3-new2', 'op', 'fp', '{}', 1) "
+    "ON CONFLICT DO UPDATE SET operation = 'x'", ()), None)
+C.check("a plain duplicate fails with SQLite's own text (the existing mapping)", via_v1(
+    "INSERT INTO requests (request_id, operation, fingerprint, result, journal_id) VALUES (?, 'op', 'fp', '{}', 1)", (R1,)),
+    "UNIQUE constraint failed: requests.request_id")
+raw.close()
+legacy.close()
+v1.close()
+s.close()
+
 T.cleanup(ROOT)
 C.done()
