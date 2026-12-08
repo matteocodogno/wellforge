@@ -234,3 +234,26 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - default: `Config.User` numeric non-zero; credential-like Env names refused; ≤ 16 `Config.Volumes` — where: images.py
 - results: credentials 556/0 host, 559/0 Linux uid 1000 (incl. real `python3 -I -S bootstrap.py` end-to-end); images 118/0 both; fence 408, policy 189, obligations-api 385, reconcile 272 green; quick check rc=0; 16 mutants killed. Real-image evidence: shape-only (python:3.12-slim inspect parsed and refused) — no real-runtime guarantee claimed.
 - follow-up (main loop, b2c57b0): forgerun `_GRANT` `^…$` + `re.match` accepted `"TOKEN\n"`; fixed to `\Z` with a red-first test; Codex package regenerated.
+
+## T10 · backend-dev · 2026-12-08 (b017a14)
+- reinterpretation: the helper also checks out the tree (`symbolic-ref HEAD` then `reset --hard`) — why: plan §9.2 step 6 lists no checkout; without one the worker sees an empty tree; hooks and fsmonitor pinned off, no filter driver configured — where: helpers/provision.py
+- reinterpretation: a shallow bundle is imported by pre-writing `.git/shallow` with the sha when depth is not "full"; `declared.txt` carries `object_format` and `depth` — why: verified with real git — where: provision.py, workspace.py
+- reinterpretation: `revision_unreachable` means "the source's upload-pack cannot serve the sha"; a dangling commit in the object store is served — residual: authorization of the sha is the caller's — where: workspace.acquire_source
+- scope: provisioning helper is `forgeworker/helpers/provision.py`, run as `python3 -I -S -c <source>` in the helper container — why: `adapters/worker-image` outside T10 touch; Dockerfile sha pinned — where: workspace.py, helpers/provision.py
+- default: `.git*` component refusal implemented as `.git`/`.gitmodules` plus aliases (case, trailing dots/spaces, `git~1`, NTFS streams, ignorable code points), not a `.git*` glob — why: a glob would refuse `.github`, `.gitignore`, `.gitattributes` — where: workspace._git_component
+- default: gitlink and `.git` refusals use `fs_unsafe_path` (`gitlink`/`git_metadata`); malformed sha or depth is `revision_unauthorized` — where: workspace.py
+- default: a secret-file-name pattern list (dotenv files, key/cert suffixes, package-manager and netrc credential files, ssh identities, credential/secret JSON/YAML, terraform state and vars, cloud credential files); placeholder suffixes allowed; documented as not proof — where: workspace.secret_name
+- default: symlink escape check is lexical (in-tree link chains not resolved) — residual — where: workspace._escapes
+- default: tar depth ≤ 3 counted below the archive root (mount point basename) — where: tarpolicy
+- default: PAX headers accepted only for path, size, uid, gid, times, uname, gname; others refused (may need relaxing after T14's real output) — where: tarpolicy
+- default: handoff caps bundle 8 MiB, patch 4 MiB, other 1 MiB, total 16 MiB, ≤ 256 entries; provisioning tar ≤ 16 entries, ≤ 512 MiB — where: tarpolicy
+- default: non-2xx archive PUT → `archive_rejected` (`detail.partial=True`); provisioning discards and retries once with fresh names; caller nonce only on the first attempt — where: tarpolicy.upload, workspace.provision
+- default: helper exit 66 → `ownership_mismatch`, 68–70 → `revision_unreachable`, else `backend_unavailable/helper_failed`; chown failure `backend_unavailable/chown_failed` — where: workspace._HELPER_EXIT
+- default: names `wf-ws|in|out-<run8>-<nonce32>`, `wf-chown|prov-…`; labels wf.run, wf.attempt, wf.nonce, wf.kind, wf.runtime; containers created from `sha256:` id only — where: workspace.py
+- default: ws, in and out volumes all created and chowned in provisioning (out for T11) — where: workspace._attempt
+- default: worker-profile config is `workspace.container_config` (tmpfs /tmp 256 MiB; image Volumes shadowed by 16 MiB tmpfs; PidsLimit 512, Memory = swap 4 GiB, 2 CPUs, Init, log driver none, NetworkMode none); T12 must reuse it — where: workspace.py
+- default: git executable = first of /usr/bin, /usr/local/bin, /opt/homebrew/bin passing the fs chain check (here /usr/bin/git) — where: workspace.git_executable
+- default: scratch `<scratch_root>/src-*` (root owner-only), removed on failure and by `Source.close()` — where: workspace.acquire_source
+- default: disk monitor — "exceeded" when known volumes alone exceed the threshold, else any unknown volume → "unavailable"; cancel callback called once, failure recorded in `.cancel_error`; 20 GiB / 30 s — where: workspace.DiskMonitor
+- results: tarpolicy 122/0, workspace 237/0 host; Linux uid 1000 122/0, 236/0; affected suites green; quick check passed on rerun; 37 mutants killed after test tightening; tarpolicy test-after.
+- note (main loop): the first quick run's `forgerun-location` failure ("one database in the tree": 3) — root cause: the WF-007 test counts every file named `runstate*` under `.git`, so WAL/SHM files left when 12 concurrent processes close at once (none wins the exclusive lock that removes the WAL) fail it under host load. A pre-existing WF-007 test race (file unchanged in behavior since 2.80.0), not a product defect; WAL/SHM beside the DB are normal SQLite state. Non-blocking; not fixed (WF-007 tests stay unchanged).
