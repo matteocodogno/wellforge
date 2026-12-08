@@ -469,7 +469,7 @@ def _unused_proof(c, row, arg):
         cid = arg["conflicting_id"]
         if not isinstance(cid, str) or not cid:
             raise _Stale("finding_invalid")
-        if g["state"] not in ("held", "released"):
+        if g["state"] != "released":                  # r2 N4: a `held` guarded obligation may still go unknown
             raise _Stale("guarded_not_settled")
         if g["object_id"] != cid:
             raise _Stale("conflicting_id_mismatch")
@@ -714,7 +714,8 @@ def record_credential_exposure(store, *, holder, token, attempt_id, worker_oblig
     if source_kind not in SOURCE_KINDS:
         raise ValueError("source_kind is one of %s" % ", ".join(SOURCE_KINDS))
     kind_, _, ref = declared_revocation.partition(":") if isinstance(declared_revocation, str) else (None, "", "")
-    if kind_ not in REVOCATION_PATHS or (":" in declared_revocation and not _REVOCATION_REF.match(ref)):
+    if kind_ not in REVOCATION_PATHS or (":" in declared_revocation
+                                         and (not _REVOCATION_REF.match(ref) or _has_secret_shape(ref))):
         raise ValueError("declared_revocation is one of %s, optionally followed by :<reference> of at most 128 "
                          "characters from [A-Za-z0-9._/-]" % ", ".join(REVOCATION_PATHS))
     if not isinstance(scope_note, str) or not scope_note.strip() or len(scope_note) > MAX_SCOPE_NOTE:

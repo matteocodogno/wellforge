@@ -153,6 +153,15 @@ def _trigger(name, event, table, when, code):
                  % (name, event, table, when, code, name))
 
 
+def _unique(name, event, table, columns, when):
+    """Like `_trigger`, but raising the message SQLite gives for a UNIQUE failure of `columns`: the guard of a key
+    WF-007 v1 already enforces, indistinguishable from that constraint when the statement is a plain duplicate."""
+    text = "UNIQUE constraint failed: " + ", ".join("%s.%s" % (table, c) for c in columns)
+    return Guard("CREATE TRIGGER %s BEFORE %s ON %s WHEN %s BEGIN SELECT RAISE(ABORT, '%s'); END"
+                 % (name, event, table, when, text))
+
+
+_ATTEMPT_END = "('succeeded','failed','cancelled','abandoned','lost')"
 _ALLOWED_PAIRS = tuple(lifecycle.OB_TRANSITIONS.items())
 _PAIR_OK = " OR ".join("(OLD.state = '%s' AND NEW.state IN (%s))" % (f, ",".join("'%s'" % t for t in ts))
                        for f, ts in _ALLOWED_PAIRS)
@@ -237,7 +246,7 @@ V2 = [
              "instr(NEW.evidence, '\"finding\":[\"tombstone_unused\",') = 0)", _INV),
     _trigger("ob_unused_guard", "UPDATE", "resource_obligations",
              "NEW.state = 'unused' AND NOT EXISTS (SELECT 1 FROM resource_obligations g WHERE "
-             "g.obligation_id = NEW.guards AND g.state IN ('held','released','never_created'))", _INV),
+             "g.obligation_id = NEW.guards AND g.state IN ('released','never_created'))", _INV),
     # 7.3 item 2: insert
     _trigger("ob_insert_initial", "INSERT", "resource_obligations",
              "NEW.state <> 'open' OR NEW.revision <> 0 OR NEW.object_id IS NOT NULL OR NEW.ever_held <> 0 "
@@ -296,6 +305,53 @@ V2 = [
              _CONFLICT),
     _trigger("runs_no_replace_ob_upd", "UPDATE OF run_id", "runs",
              "NEW.run_id IS NOT OLD.run_id AND %s" % _any_obligation("run_id", "NEW.run_id"), _CONFLICT),
+    # r2 N3: the same refusal for the rest of what WF-007 v1 stores, whose rows carry no obligation. Only a key that
+    # already names a row is refused, so a statement that does not collide behaves exactly as under v1. Each guard
+    # raises the text SQLite itself gives for that UNIQUE constraint, so a PLAIN duplicate fails exactly as it did
+    # (same class, same message, same `conflict` mapping); a replacement (INSERT OR REPLACE, UPDATE OR REPLACE, an
+    # UPSERT) fails the same way instead of deleting the row. `plans` is NOT guarded: a released client's
+    # `INSERT OR IGNORE INTO plans` (a plan stored again) collides on its key by design, and the WF-007 recovery suite
+    # (unchanged) drops every trigger on `plans` to damage a stored plan, which the schema contract would then refuse.
+    # journal and runtime_events are already refused on UPDATE (append_only).
+    _unique("meta_no_replace", "INSERT", "meta", ("key",),
+            "EXISTS (SELECT 1 FROM meta x WHERE x.key = NEW.key)"),
+    _unique("journal_no_replace", "INSERT", "journal", ("id",),
+            "EXISTS (SELECT 1 FROM journal x WHERE x.id = NEW.id)"),
+    _unique("runtime_events_no_replace", "INSERT", "runtime_events", ("execution_id", "seq"),
+            "EXISTS (SELECT 1 FROM runtime_events x WHERE x.execution_id = NEW.execution_id AND x.seq = NEW.seq)"),
+    _unique("requests_no_replace", "INSERT", "requests", ("request_id",),
+            "EXISTS (SELECT 1 FROM requests x WHERE x.request_id = NEW.request_id)"),
+    _unique("executions_no_replace", "INSERT", "executions", ("execution_id",),
+            "EXISTS (SELECT 1 FROM executions x WHERE x.execution_id = NEW.execution_id)"),
+    _unique("executions_no_replace_attempt", "INSERT", "executions", ("attempt_id",),
+            "EXISTS (SELECT 1 FROM executions x WHERE x.attempt_id = NEW.attempt_id)"),
+    _unique("effects_no_replace", "INSERT", "effects", ("effect_id",),
+            "EXISTS (SELECT 1 FROM effects x WHERE x.effect_id = NEW.effect_id)"),
+    _unique("runs_no_replace_historical", "INSERT", "runs", ("run_id",),
+            "EXISTS (SELECT 1 FROM runs x WHERE x.run_id = NEW.run_id AND x.kind = 'historical')"),
+    _unique("attempts_no_replace_terminal", "INSERT", "attempts", ("attempt_id",),
+            "EXISTS (SELECT 1 FROM attempts a WHERE a.attempt_id = NEW.attempt_id AND a.state IN %s)" % _ATTEMPT_END),
+    _unique("attempts_no_replace_terminal_seq", "INSERT", "attempts", ("task_id", "seq"),
+            "EXISTS (SELECT 1 FROM attempts a WHERE a.task_id = NEW.task_id AND a.seq = NEW.seq "
+            "AND a.state IN %s)" % _ATTEMPT_END),
+    _unique("meta_no_replace_upd", "UPDATE OF key", "meta", ("key",),
+            "EXISTS (SELECT 1 FROM meta x WHERE x.rowid <> OLD.rowid AND x.key = NEW.key)"),
+    _unique("requests_no_replace_upd", "UPDATE OF request_id", "requests", ("request_id",),
+            "EXISTS (SELECT 1 FROM requests x WHERE x.rowid <> OLD.rowid AND x.request_id = NEW.request_id)"),
+    _unique("executions_no_replace_upd", "UPDATE OF execution_id", "executions", ("execution_id",),
+            "EXISTS (SELECT 1 FROM executions x WHERE x.rowid <> OLD.rowid AND x.execution_id = NEW.execution_id)"),
+    _unique("executions_no_replace_attempt_upd", "UPDATE OF attempt_id", "executions", ("attempt_id",),
+            "EXISTS (SELECT 1 FROM executions x WHERE x.rowid <> OLD.rowid AND x.attempt_id = NEW.attempt_id)"),
+    _unique("effects_no_replace_upd", "UPDATE OF effect_id", "effects", ("effect_id",),
+            "EXISTS (SELECT 1 FROM effects x WHERE x.rowid <> OLD.rowid AND x.effect_id = NEW.effect_id)"),
+    _unique("runs_no_replace_historical_upd", "UPDATE OF run_id", "runs", ("run_id",),
+            "EXISTS (SELECT 1 FROM runs x WHERE x.rowid <> OLD.rowid AND x.run_id = NEW.run_id AND x.kind = 'historical')"),
+    _unique("attempts_no_replace_terminal_upd", "UPDATE OF attempt_id", "attempts", ("attempt_id",),
+            "EXISTS (SELECT 1 FROM attempts a WHERE a.rowid <> OLD.rowid AND a.attempt_id = NEW.attempt_id "
+            "AND a.state IN %s)" % _ATTEMPT_END),
+    _unique("attempts_no_replace_terminal_seq_upd", "UPDATE OF task_id, seq", "attempts", ("task_id", "seq"),
+            "EXISTS (SELECT 1 FROM attempts a WHERE a.rowid <> OLD.rowid AND a.task_id = NEW.task_id AND a.seq = NEW.seq "
+            "AND a.state IN %s)" % _ATTEMPT_END),
 ] + [
     # 7.3 items 3 and 5: nothing is ever deleted; the audit tables are insert-only
     _trigger(rule, event, table, "1", _INV)
