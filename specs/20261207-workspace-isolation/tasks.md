@@ -72,7 +72,7 @@ Every suite that adds tests is wired into `scripts/check-all.sh` and a CI step o
   - touch: `wellforge-plugin/scripts/forgeworker/backends/**`, `wellforge-plugin/scripts/tests/forgeworker-backends.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: the profile is verified from inside the container (not from arguments); pod reachability tests pass (positive controls, forbidden destinations fail); the adapter tripwire test passes
 
-- [ ] T13: Cancellation, cleanup, `run.py` (dedicated controller process per attempt), CLI `forge-worker.py` (thin) — refs: AC-7.1, AC-7.2, AC-7.3, AC-7.4, AC-7.5, AC-10.7, AC-10.12 — deps: T12
+- [x] T13: Cancellation, cleanup, `run.py` (dedicated controller process per attempt), CLI `forge-worker.py` (thin) — refs: AC-7.1, AC-7.2, AC-7.3, AC-7.4, AC-7.5, AC-10.7, AC-10.12 — deps: T12
   - touch: `wellforge-plugin/scripts/forgeworker/cancel.py`, `wellforge-plugin/scripts/forgeworker/cleanup.py`, `wellforge-plugin/scripts/forgeworker/run.py`, `wellforge-plugin/scripts/forge-worker.py`, `wellforge-plugin/scripts/tests/forgeworker-run.test.py`, `wellforge-plugin/scripts/tests/forgeworker-cli.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: staged cancellation verified; termination uncertainty blocks release; cleanup idempotent and owned-only; CLI ≡ library
   - also (plan §19 B2): the duplicate-network-name 409 capability check is mandatory at worker-backend initialization — tracked temporary resources, fenced, verified cleanup, refused when unsupported

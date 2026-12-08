@@ -1,0 +1,740 @@
+"""One attempt, end to end, in a dedicated controller process (WF-008 T13; plan §5.1, §5.2, §7.6, §8.4, §8.6, §9, §10, §12, §14).
+
+`run_attempt(request)` is the library entry (and what `forge-worker run` calls): it spawns the **dedicated controller
+process** of the attempt - the protected interpreter, `-I -S`, the first stage, a constructed environment, `close_fds`,
+stdin `/dev/null`, its own session (plan §5.2) - and returns its result. `controller_main(request, env)` is what runs inside
+that process (and what the tests drive with injected wiring):
+
+    harden (RLIMIT_CORE 0, PR_SET_DUMPABLE 0 on Linux) -> own group (setsid) -> node binding -> store, runtime, fence
+    (`become_controller`) -> bind the attempt -> negotiate (the mandatory 409 probe included, plan §19 B2) -> source ->
+    provision -> declare the required outputs -> credentials (resolve, exposure records BEFORE the bootstrap hold) ->
+    launch -> stream -> wait / staged cancellation -> verified termination -> remove the worker -> handoff ->
+    quarantine -> cleanup (owned-only, refuses before the outputs are collected).
+
+**Obligations.** Every Docker resource of the attempt is an obligation opened by the `Tracker` on the backend's `intend`
+event - before the first `may_execute` of its create - and advanced only by the registered inspector's confirm
+observation (`created`, `removed`); nothing here names a state. A request whose answer was lost is `unknown` and left to
+`reconcile_attempt`. Anonymous volumes (created by the daemon from an image's `VOLUME`) are not obligations: the profile
+shadows image volumes with tmpfs, and a container's removal takes its anonymous volumes with it (`v=1`, verified by the
+backend, a leftover is reported and blocks).
+
+**What blocks.** `termination_unverified` (a cancellation that cannot be verified) stops the run there: nothing is removed,
+collected or cleaned up, the obligations stay `held`, and the attempt is for `reconcile_attempt`. A failed or refused step
+leaves its obligations as they are; the result says which obligations still block. The task itself is never completed here:
+that, and the lease, belong to the caller (WF-009); this returns what a caller needs to decide.
+
+**Not done here** (stated): `host` backend runs (the host worker's cancellation and verification are `cancel.py`; its
+`host_process_group` obligations have no inspector finding yet and stay blocking, plan §8.4/T7), `unrestricted` bridge
+cleanup beyond the backend's own, and real-Docker verification (T14).
+"""
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import json
+import os
+import resource
+import secrets
+import subprocess
+import sys
+import threading
+import time
+
+from . import cancel as cancel_mod
+from . import cleanup as cleanup_mod
+from . import credentials, dockerapi, fs, handoff, images, node as node_mod, policy, quarantine, runtime as runtime_mod, workspace
+from . import fence as fence_mod
+from . import inspector as INS
+from .backends import base, container
+from .clock import Deadline, MonotonicClock, Timeouts
+from .errors import WorkerError
+
+SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "forge-worker.py")
+OUTPUT_MAX = 8 * 1024 * 1024
+POINTS = ("after_negotiate", "after_provision", "before_launch", "after_launch", "before_wait", "after_exit", "after_cancel",
+          "after_discard", "after_collect", "after_admit", "before_cleanup", "after_cleanup")
+
+
+def _fail(code, reason, message, **detail):
+    return WorkerError(code, message, dict(detail, reason=reason))
+
+
+# ── the request (plain data, never a credential value) ─────────────────────────────────────────────
+_FIELDS = {
+    "run_id": str, "task_id": str, "attempt_id": str, "holder": str, "token": int, "repo": str, "sha": str, "state_dir": str,
+    "runtime_id": str, "image": dict, "spec": dict,
+}
+_OPTIONAL = {
+    "runs_root": str, "scratch_root": str, "depth": (int, type(None)), "backend": str, "network_policy": str, "trusted_host": bool,
+    "authorization": (dict, type(None)), "authorized_by": (str, type(None)), "grants": list, "grant_notes": dict, "required": list,
+    "limits": (dict, type(None)), "unattended": bool, "grace_s": (int, float), "disk_threshold": (int, type(None)),
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class RunRequest:
+    run_id: str
+    task_id: str
+    attempt_id: str
+    holder: str
+    token: int
+    repo: str
+    sha: str
+    state_dir: str
+    runtime_id: str
+    image: dict
+    spec: dict
+    runs_root: object = None
+    scratch_root: object = None
+    depth: object = 1
+    backend: str = "container"
+    network_policy: str = "none"
+    trusted_host: bool = False
+    authorization: object = None
+    authorized_by: object = None
+    grants: tuple = ()
+    grant_notes: dict = dataclasses.field(default_factory=dict)
+    required: tuple = ()
+    limits: object = None
+    unattended: bool = False
+    grace_s: float = 10.0
+    disk_threshold: object = None
+
+    @classmethod
+    def from_data(cls, data):
+        """Strict: exactly the fields above, right types; anything else (a Docker option, an env, a value) is refused."""
+        if not isinstance(data, dict):
+            raise ValueError("a run request is an object")
+        extra = sorted(set(data) - set(_FIELDS) - set(_OPTIONAL))
+        if extra:
+            raise ValueError("unknown request field(s): %s" % ", ".join(str(k)[:40] for k in extra))
+        for k, t in _FIELDS.items():
+            if k not in data or isinstance(data[k], bool) or not isinstance(data[k], t):
+                raise ValueError("request field %s is required (%s)" % (k, t.__name__))
+        for k, t in _OPTIONAL.items():
+            if k in data and not isinstance(data[k], t):
+                raise ValueError("request field %s has the wrong type" % k)
+        kw = dict(data)
+        for k in ("grants", "required"):
+            if k in kw:
+                if not all(isinstance(x, str) for x in kw[k]):
+                    raise ValueError("%s is a list of strings" % k)
+                kw[k] = tuple(kw[k])
+        return cls(**kw)
+
+    def to_data(self):
+        out = {}
+        for f in dataclasses.fields(self):
+            v = getattr(self, f.name)
+            out[f.name] = list(v) if isinstance(v, tuple) else v
+        return out
+
+    def launch_spec(self):
+        return base.LaunchSpec.from_data(self.spec)
+
+    def runs(self):
+        return self.runs_root or os.path.join(self.state_dir, "runs")
+
+    def scratch(self):
+        return self.scratch_root or os.path.join(self.state_dir, "scratch")
+
+
+# ── what a process is wired to (production: defaults; tests: injected) ────────────────────────────
+@dataclasses.dataclass
+class Env:
+    clock: object = None
+    timeouts: object = None
+    sleeper: object = None
+    roles: object = None
+    reader: object = None
+    owners: object = None
+    allow_sticky: bool = False
+    layers: object = None                 # node identity readers (`node.default_layers()` when None)
+    accounts: object = None
+    console: object = None
+    euid: object = None
+    data_root_reader: object = None
+    environ: object = None                # where `env:` grants are read (default: os.environ)
+    store_open: object = None             # (repo) -> forgerun.Store
+    inspector: object = None
+    image_verify: object = None           # (client, request) -> images.VerifiedImage
+    closure_check: object = None
+    authz_registry: object = None
+    fence_hooks: object = None
+    points: object = None                 # .point(name): crash/pause injection (tests only)
+    slice_s: float = 5.0                  # how long one wait on the worker blocks before the loop looks at cancellation again
+    disk_interval_s: float = 30.0
+    harden: bool = True
+    own_group: bool = True               # False only for a test that plays the controller inside its own process
+    runtime_kw: dict = dataclasses.field(default_factory=dict)
+
+    def point(self, name):
+        if self.points is not None:
+            self.points.point(name)
+
+
+_PROCESS_INSPECTOR = []
+
+
+def process_inspector(env):
+    """The process's registered inspector: the caller's (`env.inspector`), else ours, installed on first use and reused (the registry is
+    once per process, the inspector holds no per-attempt state outside `bind`). One registered by anything else is a conflict, as ever."""
+    if env.inspector is not None:
+        return env.inspector
+    if not _PROCESS_INSPECTOR or not INS.is_registered(_PROCESS_INSPECTOR[0]):
+        _PROCESS_INSPECTOR[:] = [INS.install()]
+    return _PROCESS_INSPECTOR[0]
+
+
+def harden():
+    """plan §5.1: before any credential is resolved - no core dump, and on Linux not dumpable (ptrace/proc reads by a
+    same-uid process). macOS has no equivalent of the latter (stated)."""
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if sys.platform.startswith("linux"):
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:                    # PR_SET_DUMPABLE
+            raise _fail("unverifiable", "prctl_failed", "PR_SET_DUMPABLE could not be cleared")
+
+
+def ensure_own_group():
+    """The controller leads its own session and process group (plan §5.2: a verifier signals it only as its group's leader)."""
+    if os.getpgrp() != os.getpid():
+        try:
+            os.setsid()
+        except OSError as e:
+            raise _fail("capability_unavailable", "not_group_leader", "the controller cannot lead its own process group: %s" % e) from None
+
+
+# ── obligations: the tracker ──────────────────────────────────────────────────────────────────────
+_ROLES = {"wrk": "worker", "svc": "service", "sbx": "sandbox", "prov": "provisioner", "chown": "chown", "hand": "handoff",
+          "self": "selftest", "pre": "preflight", "ws": "workspace", "in": "input", "out": "output", "net": "pod", "probe": "probe"}
+
+
+class Tracker:
+    """`(event, kind, name, id)` -> obligations. `intend` opens the obligation (an exception here aborts the create that follows:
+    no resource without its obligation); `created` and `removed` run the confirm observation; the rest change nothing."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.opened = {}
+        self.on_worker = None
+        self.observe_errors = []
+        self.events = []
+
+    @staticmethod
+    def _split(kind, name):
+        parts = name.split("-")
+        return _ROLES.get(parts[1], parts[1]) if len(parts) > 1 else kind, parts[-1]
+
+    def __call__(self, event, kind, name, ident):
+        self.events.append((event, kind, name, ident))
+        if kind not in ("volume", "container", "network"):
+            return
+        if event == "intend":
+            self.open(kind, name)
+        elif event in ("created", "removed"):
+            self.observe()
+
+    def open(self, kind, name):
+        from forgerun import obligations as OB
+        key = (kind, name)
+        if key in self.opened:
+            return self.opened[key]
+        c = self.ctx
+        role, nonce = self._split(kind, name)
+        r = OB.open(c.store, holder=c.req.holder, token=c.req.token, attempt_id=c.req.attempt_id, kind=kind, role=role, name=name,
+                    nonce=nonce, runtime_id=c.runtime.runtime_id, daemon_id=c.runtime.daemon_id, endpoint=c.runtime.endpoint,
+                    request_id="open:%s:%s:%s" % (c.req.attempt_id, kind, name))
+        self.opened[key] = r["obligation_id"]
+        if role == "worker" and self.on_worker is not None:
+            self.on_worker(r["obligation_id"])
+        return r["obligation_id"]
+
+    def observe(self):
+        from forgerun import obligations as OB
+        c = self.ctx
+        try:
+            return OB.observe(c.store, c.req.attempt_id, mode="confirm", authority=OB.Controller(c.req.holder, c.req.token),
+                              request_id="obs:%s:%s" % (c.req.attempt_id, secrets.token_hex(8)))
+        except Exception as e:  # noqa: BLE001 - an observation that fails changes nothing; the obligation stays, the run says so
+            self.observe_errors.append(getattr(e, "code", type(e).__name__))
+            return None
+
+
+class _LabelledProbe:
+    """The probe's fenced executor with the attempt's labels on its temporary network, so the probe's obligation is observable
+    (nonce, run, attempt labels): the daemon would otherwise hold an object no confirm could ever attribute to this attempt."""
+
+    fenced = True
+
+    def __init__(self, inner, labels):
+        self._inner, self._labels = inner, labels
+
+    def network_create(self, spec, *, deadline=None):
+        spec = dict(spec)
+        spec["Labels"] = dict(spec.get("Labels") or {}, **self._labels, **{runtime_mod.LABEL_NONCE: spec["Name"].rsplit("-", 1)[1]})
+        return self._inner.network_create(spec, deadline=deadline)
+
+    def network_remove(self, nid, *, deadline=None):
+        return self._inner.network_remove(nid, deadline=deadline)
+
+    def network_list(self, *, filters=None, deadline=None):
+        return self._inner.network_list(filters=filters, deadline=deadline)
+
+
+# ── the session: everything one controller process opens ───────────────────────────────────────────
+class Ctx:
+    pass
+
+
+def _client(runtime, clock, timeouts, **hooks):
+    c = dockerapi.DockerClient(runtime.endpoint[len("unix://"):], endpoint=runtime.endpoint_policy(), clock=clock, timeouts=timeouts, **hooks)
+    c.negotiate()
+    return c
+
+
+@contextlib.contextmanager
+def open_session(req, env):
+    """Node binding, store, runtime, fence (the process becomes the attempt's controller), clients, tracker, the inspector's
+    context. Everything is closed on exit; resources are never touched by closing."""
+    if env.harden:
+        harden()
+    if env.own_group:
+        ensure_own_group()
+    c = Ctx()
+    c.req, c.env = req, env
+    c.clock = env.clock or MonotonicClock()
+    c.timeouts = (env.timeouts or Timeouts()).validate()
+    c.sleeper = env.sleeper or (lambda s: time.sleep(s))
+    kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
+    c.node = node_mod.load(req.state_dir, **kw)
+    c.digest = c.node.check_binding(env.layers)
+    c.store = (env.store_open or _open_store)(req.repo)
+    stack = contextlib.ExitStack()
+    try:
+        stack.callback(c.store.close)
+        c.inspector = process_inspector(env)
+        c.runtime = runtime_mod.Runtime.open(req.state_dir, req.runtime_id, clock=c.clock, timeouts=c.timeouts, sleeper=c.sleeper,
+                                             data_root_reader=env.data_root_reader, **kw, **env.runtime_kw)
+        stack.callback(c.runtime.close)
+        c.read_client = _client(c.runtime, c.clock, c.timeouts)
+        c.fence = fence_mod.Fence(
+            req.runs(), req.run_id, req.attempt_id, clock=c.clock, timeouts=c.timeouts, roles=env.roles, reader=env.reader,
+            sleeper=c.sleeper, hooks=env.fence_hooks, lease_reader=fence_mod.store_lease_reader(c.store, req.run_id, req.task_id, req.holder, req.token),
+            binding_reader=fence_mod.store_binding_reader(c.store, req.attempt_id), node_digest=c.digest,
+            continuity=lambda: c.runtime.require_continuity(c.read_client), daemon_epoch=lambda: c.runtime.current_epoch(c.read_client), **kw)
+        stack.callback(c.fence.close)
+        c.fence.become_controller()
+        c.fence.client = _client(c.runtime, c.clock, c.timeouts, **c.fence.hooks())
+        c.ledger = handoff.Ledger(c.fence.path, **kw)
+        c.cancels = cancel_mod.CancelLedger(c.fence.path, **kw)
+        _bind(c)
+        c.tracker = Tracker(c)
+        stack.enter_context(c.inspector.bind(req.attempt_id, INS.Context(runtime=c.runtime, client=c.read_client)))
+        yield c
+    finally:
+        stack.close()
+
+
+def _open_store(repo):
+    from forgerun import Store
+    return Store.open(repo)
+
+
+def _bind(c):
+    from forgerun import obligations as OB
+    if OB.inspect_attempt(c.store, c.req.run_id, c.req.attempt_id)["binding"] is None:
+        OB.bind_attempt(c.store, attempt_id=c.req.attempt_id, holder=c.req.holder, token=c.req.token, node_id=c.node.uuid,
+                        node_binding_digest=c.digest, runtime_id=c.req.runtime_id, profile=c.node.profile,
+                        request_id="bind:%s" % c.req.attempt_id)
+
+
+def _rows(c):
+    from forgerun import obligations as OB
+    return OB.inspect_attempt(c.store, c.req.run_id, c.req.attempt_id)["obligations"]
+
+
+def _blocking(c):
+    from forgerun import lifecycle
+    return [r["obligation_id"] for r in _rows(c) if r["state"] in lifecycle.OB_BLOCKING and r["kind"] != "tombstone"]
+
+
+# ── the output pump ───────────────────────────────────────────────────────────────────────────────
+class OutputPump:
+    """Streams the worker's attach output (outside any hold) to `<attempt dir>/output.log`, owner-only, capped, with the granted
+    values redacted (best effort, plan §10.8)."""
+
+    def __init__(self, session, path, redactor=None):
+        self.session, self.path, self.redactor = session, path, redactor
+        self.error = None
+        self.bytes = 0
+        self._t = threading.Thread(target=self._run, name="wf-output", daemon=True)
+
+    def start(self):
+        self._t.start()
+        return self
+
+    def _run(self):
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            for stream, data in self.session.iter_frames():
+                data = self.redactor.redact(data) if self.redactor is not None else data
+                room = OUTPUT_MAX - self.bytes
+                if room <= 0:
+                    continue
+                os.write(fd, data[:room])
+                self.bytes += min(len(data), room)
+        except Exception as e:  # noqa: BLE001 - the stream ending in an error is not the worker's result
+            self.error = getattr(e, "code", type(e).__name__)
+        finally:
+            os.close(fd)
+
+    def join(self, timeout=10):
+        self._t.join(timeout)
+        return not self._t.is_alive()
+
+
+# ── the controller ────────────────────────────────────────────────────────────────────────────────
+def _closure_check(c):
+    from . import closure
+    node = c.node
+    pol = closure.Policy(owners=c.env.owners)
+    closure.require(closure.second_stage(pol, interpreter=node.interpreter, git=node.git, git_exec_path=node.git_exec_path,
+                                         paths={k: v for k, v in {"node_state_dir": c.req.state_dir, "runs_root": c.req.runs()}.items()
+                                                if os.path.lexists(v)}))
+    return True
+
+
+def _verify_image(c):
+    if c.env.image_verify is not None:
+        return c.env.image_verify(c.fence.client, c.req)
+    im = c.req.image
+    return images.verify(c.fence.client, im["image_id"], definition=images.load_definition(im["definition"]), state_dir=c.req.state_dir,
+                         platform=tuple(im["platform"]), repo_digest=im.get("repo_digest"), owners=c.env.owners,
+                         allow_sticky=c.env.allow_sticky)
+
+
+def _negotiate(c, backend, req):
+    hooks = backend.negotiation_hooks()
+    labels = {runtime_mod.LABEL_RUN: req.run_id, runtime_mod.LABEL_ATTEMPT: req.attempt_id, runtime_mod.LABEL_RUNTIME: req.runtime_id}
+    hooks["probe_executor"] = _LabelledProbe(hooks["probe_executor"], labels)
+    conn = _store_conn(c.store)
+    try:
+        return policy.negotiate(c.node, policy.Request(backend=req.backend, network_policy=req.network_policy, trusted_host=req.trusted_host,
+                                                       authorization=req.authorization, grants=tuple(g.partition("=")[0] for g in req.grants)),
+                                store=conn, registry=c.env.authz_registry, run_id=req.run_id, attempt_id=req.attempt_id, session="controller",
+                                unattended=req.unattended, euid=c.env.euid, accounts=c.env.accounts, console=c.env.console, **hooks)
+    finally:
+        conn.close()
+
+
+def _store_conn(store):
+    from forgerun import db
+    return db.connect(store.location.path)
+
+
+def _notes(req):
+    out = {}
+    for name, n in req.grant_notes.items():
+        if not isinstance(n, dict) or set(n) != {"declared_lifetime", "declared_revocation", "scope_note"}:
+            raise ValueError("grant note %s has exactly declared_lifetime, declared_revocation and scope_note" % name)
+        out[name] = credentials.ExposureNote(n["declared_lifetime"], n["declared_revocation"], n["scope_note"])
+    return out
+
+
+def _result(c, status, **extra):
+    out = {"ok": False, "status": status, "run_id": c.req.run_id, "attempt_id": c.req.attempt_id, "blocking": [],
+           "process": {"pid": os.getpid(), "pgid": os.getpgrp(), "sid": os.getsid(0), "core_limit": resource.getrlimit(resource.RLIMIT_CORE)[0]}}
+    out.update(extra)
+    try:
+        out["blocking"] = _blocking(c)
+    except Exception as e:  # noqa: BLE001
+        out["blocking_error"] = getattr(e, "code", type(e).__name__)
+    return out
+
+
+def _error(e):
+    return {"code": getattr(e, "code", type(e).__name__), "message": str(getattr(e, "message", e))[:300], "detail": getattr(e, "detail", None)}
+
+
+def controller_main(req, env=None, *, mode="run"):
+    """Run the attempt in THIS process (the dedicated controller). Returns the result dict; library and CLI share it. `mode`
+    `cleanup` opens the same session and only cleans up what the attempt owns (a controller with a live lease). A failure
+    before the session exists is `refused` (nothing was touched); a failure after it is `failed` with what still blocks."""
+    env = env or Env()
+    try:
+        with open_session(req, env) as c:
+            c.launched = False
+            if mode == "cleanup":
+                return _cleanup_only(c)
+            try:
+                return _drive(c)
+            except Exception as e:  # noqa: BLE001 - worker codes and the store's own (stale_lease, attempt_sealed, ...) are reported as they are
+                out = _result(c, "failed", error=_error(e))
+                if not (c.launched and any(r["role"] == "worker" for r in _rows(c))):     # no worker was ever intended: nothing can be running
+                    out["cleanup"] = _abort_cleanup(c, getattr(e, "code", type(e).__name__))
+                    out["blocking"] = _blocking(c)
+                return out
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "status": "refused", "run_id": req.run_id, "attempt_id": req.attempt_id, "error": _error(e), "blocking": None}
+
+
+def _abort_cleanup(c, why):
+    """A run that failed BEFORE its worker was launched produced nothing: the controller records that for every required output (an
+    explicit, recorded decision, never a silent one) and cleans up what it created. A worker that was launched is never treated so."""
+    try:
+        for name in c.ledger.missing():
+            c.ledger.declare_absent(name, "the run failed before the worker was launched: %s" % why)
+        return cleanup_mod.cleanup_attempt(c.fence, rows=lambda: _rows(c), observe=c.tracker.observe, ledger=c.ledger, meta=_meta(c))
+    except Exception as e:  # noqa: BLE001
+        return {"complete": False, "error": _error(e)}
+
+
+def _cleanup_only(c):
+    rep = cleanup_mod.cleanup_attempt(c.fence, rows=lambda: _rows(c), observe=c.tracker.observe, ledger=c.ledger, meta=_meta(c))
+    return _result(c, "completed" if rep["complete"] else "cleanup_incomplete", ok=rep["complete"], cleanup=rep)
+
+
+def _meta(c):
+    return lambda **extra: c.runtime.meta(c.read_client, **extra)
+
+
+def _drive(c):
+    req, env = c.req, c.env
+    spec = req.launch_spec()
+    if req.backend != "container":
+        raise _fail("capability_unavailable", "backend_not_wired", "run.py drives the container backend; the host backend's cancellation is cancel.py")
+    img = _verify_image(c)
+    backend = container.ContainerBackend(
+        c.fence, image=img, epoch=lambda: c.runtime.current_epoch(c.read_client), label=c.node.profile, lease_budget=c.timeouts.lease,
+        runtime_id=req.runtime_id, track=c.tracker, meta=_meta(c), closure_check=env.closure_check or (lambda: _closure_check(c)),
+        continuity_check=lambda: c.runtime.require_continuity(c.read_client))
+    c.backend = backend
+    neg = _negotiate(c, backend, req)
+    env.point("after_negotiate")
+    out = {"negotiated": {"backend": neg.backend, "network_policy": neg.network_policy, "status": neg.status, "checks": list(neg.checks)}}
+    os.close(fs.open_dir_chain(req.scratch(), create_missing=True, private_leaf=True, owners=env.owners, allow_sticky=env.allow_sticky))
+    source = workspace.acquire_source(req.repo, req.sha, req.scratch(), depth=req.depth, owners=env.owners, allow_sticky=env.allow_sticky)
+    try:
+        ws = workspace.provision(c.fence, source, image=img, runtime_id=req.runtime_id, track=c.tracker)
+    finally:
+        source.close()
+    env.point("after_provision")
+    c.ledger.declare_required(list(req.required))
+    prepared = None
+    if req.grants:
+        prepared = credentials.prepare(list(req.grants), declared=spec.required_credential_names, profile=c.node.profile,
+                                       network_policy=req.network_policy, run_id=req.run_id, attempt_id=req.attempt_id,
+                                       environ=env.environ if env.environ is not None else os.environ, authorization=req.authorization,
+                                       registry=env.authz_registry, prerequisites_verified=True,
+                                       enforcement_verified=neg.status == "enforced")
+        notes = _notes(req)
+        c.tracker.on_worker = lambda oid: credentials.record_exposures(
+            c.store, prepared, holder=req.holder, token=req.token, attempt_id=req.attempt_id, worker_obligation_id=oid, notes=notes,
+            request_prefix="exp:%s" % req.attempt_id)
+    missing = sorted(set(spec.required_credential_names) - set(prepared.names if prepared else ()))
+    if missing:
+        raise _fail("credential_unavailable", "required_not_granted", "declared credential(s) not granted: %s" % ", ".join(missing), missing=missing)
+    env.point("before_launch")
+    c.launched = True
+    limits = base.Limits(**req.limits) if req.limits else None
+    handle = backend.launch(spec, ws, prepared, req.network_policy, limits)
+    env.point("after_launch")
+    pump = OutputPump(backend.output(handle), os.path.join(c.fence.path, "output.log"), prepared.redactor() if prepared else None).start()
+    monitor = workspace.DiskMonitor(c.read_client, ws.volume_names(), cancel=lambda err: c.cancels.request("disk-monitor", "disk_quota_exceeded"),
+                                    **({"threshold": req.disk_threshold} if req.disk_threshold else {}), interval=env.disk_interval_s)
+    exit_info, cancelled = _wait(c, backend, handle, spec, monitor)
+    env.point("after_exit")
+    out["exit"] = None if exit_info is None else dataclasses.asdict(exit_info)
+    if cancelled:
+        prog = cancel_mod.Canceller(backend, handle, c.cancels, clock=c.clock, sleeper=c.sleeper, grace_s=req.grace_s,
+                                    poll_s=min(0.5, max(0.01, req.grace_s / 4))).execute()
+        out["cancel"] = prog
+        env.point("after_cancel")
+        if not prog["verified"]:
+            backend.close()
+            return _result(c, "termination_unverified", error={"code": "termination_unverified", "message": "the worker's termination was not verified: "
+                           "nothing is removed, collected or cleaned up", "detail": {"stages": prog["stages"]}}, **out)
+    pump.join()
+    backend.close()
+    left = backend.discard(handle)
+    env.point("after_discard")
+    if left:
+        return _result(c, "cleanup_incomplete", error={"code": "cleanup_incomplete", "message": "the worker's resources were not all removed",
+                       "detail": {"leftover": [list(x) for x in left]}}, **out)
+    error = None
+    try:
+        collected = handoff.collect(c.fence, ws, image=img, worker_id=handle.container_id, reports=list(spec.expected_artifacts), required=list(req.required),
+                                    runtime_id=req.runtime_id, track=c.tracker, owners=env.owners, allow_sticky=env.allow_sticky)
+        env.point("after_collect")
+        q = quarantine.Quarantine.open(req.runs(), req.repo, service_uid=c.node.service_uid, owners=env.owners, allow_sticky=env.allow_sticky)
+        acc = q.admit(collected, run_id=req.run_id, attempt_id=req.attempt_id, base_sha=req.sha, depth=req.depth or 1, guard=c.fence.guarded_call)
+        out["accepted"] = None if acc is None else dataclasses.asdict(acc)
+        out["collected"] = sorted(collected.files)
+        env.point("after_admit")
+    except WorkerError as e:
+        error = _error(e)
+    env.point("before_cleanup")
+    try:
+        rep = cleanup_mod.cleanup_attempt(c.fence, rows=lambda: _rows(c), observe=c.tracker.observe, ledger=c.ledger, meta=_meta(c))
+    except WorkerError as e:
+        rep = None
+        error = error or _error(e)
+    env.point("after_cleanup")
+    done = rep is not None and rep["complete"]
+    status = "cancelled" if cancelled else ("completed" if done and error is None else ("cleanup_incomplete" if rep is not None and not done else "failed"))
+    return _result(c, status, ok=done and error is None, cleanup=rep, error=error, output_bytes=pump.bytes, **out)
+
+
+def _wait(c, backend, handle, spec, monitor):
+    """Wait on the worker in slices; between slices look for a cancellation request, the disk monitor and the lease budget.
+    Returns `(ExitInfo or None, cancelled)`."""
+    env = c.env
+    budget = Deadline(c.clock, spec.timeout_s)
+    nxt = Deadline(c.clock, 0)
+    env.point("before_wait")
+    while True:
+        if c.cancels.requested() is not None:
+            return None, True
+        if budget.expired():
+            c.cancels.request("controller", "timeout")
+            return None, True
+        if nxt.expired():
+            try:
+                monitor.poll_once()
+            except Exception:  # noqa: BLE001 - a failed poll is `unavailable`, never an answer
+                pass
+            nxt = Deadline(c.clock, env.disk_interval_s)
+            if c.cancels.requested() is not None:
+                return None, True
+        try:
+            return backend.wait(handle, env.slice_s), False
+        except WorkerError as e:
+            if e.code != "timeout":
+                raise
+
+
+# ── the dedicated controller process ──────────────────────────────────────────────────────────────
+def _child_environ(req, environ):
+    """The constructed environment of the controller process: PATH only, plus exactly the variables the `env:` grants name."""
+    out = {"PATH": "/usr/bin:/bin"}
+    for g in req.grants:
+        kind, _, ref = g.partition("=")[2].partition(":")
+        if kind == "fd":
+            raise _fail("credential_source_unsupported", "fd_not_inheritable", "an fd source cannot cross to the dedicated controller process")
+        if kind == "env" and ref in environ:
+            out[ref] = environ[ref]
+    return out
+
+
+def spawn_controller(req, *, mode="run", popen=subprocess.Popen, script=SCRIPT, environ=None, interpreter=None, env=None):
+    """Start the attempt's dedicated controller process (plan §5.2) and return `(process, request_path, result_path)`. Interpreter
+    `-I -S`, the first stage (it is `forge-worker.py`'s first act), the constructed environment, stdin `/dev/null`, `close_fds`,
+    its own session. The request file is owner-only and holds no credential value. `env` supplies only the filesystem rules
+    (`owners`, `allow_sticky`) for the owner-only scratch directory that holds it."""
+    base_dir = req.scratch()
+    os.close(fs.open_dir_chain(base_dir, create_missing=True, private_leaf=True, owners=getattr(env, "owners", None),
+                               allow_sticky=getattr(env, "allow_sticky", False)))
+    d = os.path.join(base_dir, "ctl-%s" % secrets.token_hex(8))
+    os.mkdir(d, 0o700)
+    rp, resp = os.path.join(d, "request.json"), os.path.join(d, "result.json")
+    fd = os.open(rp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.write(fd, json.dumps(req.to_data(), sort_keys=True).encode())
+    finally:
+        os.close(fd)
+    argv = [interpreter or sys.executable, "-I", "-S", script, "controller", "--mode", mode, "--request", rp, "--result", resp]
+    proc = popen(argv, env=_child_environ(req, os.environ if environ is None else environ), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                 close_fds=True, start_new_session=True)
+    return proc, rp, resp
+
+
+def run_attempt(req, *, mode="run", timeout=None, env=None, **spawn_kw):
+    """The library entry: spawn the dedicated controller, wait for it, return its result. A controller that died without a
+    result (killed, crashed) is `controller_died`: nothing is concluded, the attempt is for `reconcile_attempt`."""
+    proc, rp, resp = spawn_controller(req, mode=mode, env=env, **spawn_kw)
+    try:
+        rc = proc.wait(timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "status": "controller_timeout", "run_id": req.run_id, "attempt_id": req.attempt_id, "pid": proc.pid, "blocking": None}
+    try:
+        with open(resp, "r", encoding="utf-8") as f:
+            res = json.load(f)
+    except (OSError, ValueError):
+        res = {"ok": False, "status": "controller_died", "run_id": req.run_id, "attempt_id": req.attempt_id, "returncode": rc, "blocking": None}
+    finally:
+        for p in (rp, resp):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        try:
+            os.rmdir(os.path.dirname(rp))
+        except OSError:
+            pass
+    return res
+
+
+def controller_entry(request_path, result_path, mode="run", env=None):
+    """What `forge-worker.py controller` runs inside the dedicated process: read the request, drive, write the result atomically."""
+    with open(request_path, "r", encoding="utf-8") as f:
+        req = RunRequest.from_data(json.load(f))
+    res = controller_main(req, env, mode=mode)
+    tmp = result_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(res, f, sort_keys=True, default=str)
+    os.rename(tmp, result_path)
+    return res
+
+
+# ── the verifier (library entry of `forge-worker reconcile`) ──────────────────────────────────────
+def reconcile(state_dir, runs_root, repo, run_id, attempt_id, *, authorized_by, request_id, take_over_active_lease=False, env=None):
+    """`reconcile.reconcile_attempt` wired for this node: the process is the attempt's verifier (one attempt per process, plan §5.2).
+    `take_over_active_lease` is the explicit, recorded override of an active lease (plan §19.1): never the default, never
+    an automatic fallback."""
+    from . import reconcile as rc
+    env = env or Env()
+    kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
+    node = node_mod.load(state_dir, **kw)
+    digest = node.check_binding(env.layers)
+    store = (env.store_open or _open_store)(repo)
+    clock = env.clock or MonotonicClock()
+    try:
+        ins = process_inspector(env)
+        renv = rc.Env(runs_root=runs_root, open_runtime=lambda rid: runtime_mod.Runtime.open(state_dir, rid, clock=clock, sleeper=env.sleeper,
+                                                                                            data_root_reader=env.data_root_reader, **kw, **env.runtime_kw),
+                      node_digest=digest, store_factory=lambda: (env.store_open or _open_store)(repo), clock=clock, timeouts=env.timeouts,
+                      sleeper=env.sleeper, roles=env.roles, reader=env.reader, fence_hooks=env.fence_hooks,
+                      take_over_active_lease=take_over_active_lease, **kw)
+        return rc.reconcile_attempt(store, run_id, attempt_id, authorized_by=authorized_by, request_id=request_id, env=renv, inspector=ins)
+    finally:
+        store.close()
+
+
+def request_cancel(runs_root, run_id, attempt_id, *, by, reason, env=None):
+    """Record a cancellation request for an attempt (library entry of `forge-worker cancel`). Signals nothing. Reports whether the
+    attempt's controller is alive: if it is not, only `reconcile_attempt` can act on the attempt."""
+    env = env or Env()
+    kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
+    adir = os.path.join(runs_root, run_id, attempt_id)
+    os.close(fs.open_dir_chain(adir, private_leaf=True, **kw))          # an attempt that does not exist is refused, never created
+    led = cancel_mod.CancelLedger(adir, **kw)
+    res = led.request(by, reason)
+    entries = fence_mod.parse_journal(_read_journal_bytes(adir, kw))
+    res["controller_alive"] = cancel_mod.controller_alive(entries, env.reader)
+    res["state"] = led.state()
+    return res
+
+
+def _read_journal_bytes(adir, kw):
+    fd = fs.open_dir_chain(adir, private_leaf=True, **kw)
+    try:
+        try:
+            return fs.read_file_at(fd, "ops.journal", 256 * 1024 * 1024, owners=kw.get("owners"), max_nlink=2)
+        except WorkerError as e:
+            if e.detail.get("reason") == "missing":
+                return b""
+            raise
+    finally:
+        os.close(fd)

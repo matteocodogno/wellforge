@@ -1552,6 +1552,19 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-backends.test.py
         env:
           WF_REQUIRE_STORE: "1"
+      # WF-008 T13: one attempt end to end in REAL controller processes (plan 5.1, 5.2, 7.6, 8.4; AC-7.1-7.5, AC-10.7, AC-10.12; plan 19 B2): the dedicated
+      # controller process (own session, RLIMIT_CORE 0, constructed environment), every obligation opened before its create, the mandatory duplicate-name
+      # probe, staged cancellation (requested -> TERM -> KILL -> verified; uncertainty blocks release), the disk monitor, owned-only idempotent cleanup for
+      # 0/1/20/21/100 resources that refuses before the outputs are collected, and the controller dying at named points then converging through the
+      # verifier's reconcile_attempt. Against the fake daemon: NOT real Docker (T14). WF_REQUIRE_STORE makes the suite mandatory.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-run.test.py
+        env:
+          WF_REQUIRE_STORE: "1"
+      # WF-008 T13: the CLI is the library (AC-1.4): same results and exit codes for check, doctor, cancel, reconcile, controller, run, cleanup; usage is
+      # exit 2; as a real process with stdin /dev/null and no TERM it answers and exits (AC-12.1); no T13 source reads stdin or prompts.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-cli.test.py
+        env:
+          WF_REQUIRE_STORE: "1"
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
