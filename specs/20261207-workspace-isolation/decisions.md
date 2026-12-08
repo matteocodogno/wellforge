@@ -214,3 +214,23 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - default: caller authorization record must be a dict with non-blank `authorized_by`, `scope`, `time`; recorded, never proof — where: authz.py `valid_authorization`
 - default: `is_fenced` reads `DockerClient._before_send` (private) since dockerapi.py was out of touch; T13 should pass `fenced=True` or a hooked client — where: policy.py
 - results: policy 189/0 host; dockerapi 346, node 154, base 273 unchanged green; quick check passed; 12 mutants killed; Codex generator diff empty (forgeworker not shipped until T16).
+
+## T9 · backend-dev · 2026-12-08 (6f74790)
+- reinterpretation: a malformed grant name is `grant_reserved` (`reason=malformed_name`); a duplicate grant is `grant_not_declared` (`reason=duplicate_grant`) — why: closed §5.4 set — where: credentials.py
+- reinterpretation: kill-on-failure happens after the bootstrap hold, under a new `guarded_call` — why: T5's hold permits only attach and start — where: `credentials.deliver`
+- scope: provision.sh and handoff.sh left to T10/T11; the Dockerfile has never been built (WellForge runs no build); the check that every declared required credential is granted is left to T13 — where: adapters/worker-image
+- scope: T9 ticked in tasks.md in this worktree on the caller's instruction — where: tasks.md
+- assumption: base image pin `python:3.12-slim@sha256:5b5fe805…` is the local Docker Desktop index digest observed 2026-12-08, not verified against a registry; provisioning passes `name=version` pins as `WF_PACKAGES` — where: Dockerfile, definition.json
+- default: denylist extends the plan's list (LANG, TZ, PWD, SHELL, USER, LOGNAME, IFS, NODE_PATH, *_PROXY, *_INDEX_URL, *_REGISTRY, *_CA_BUNDLE, PIP_*, UV_*, NPM_CONFIG_*, XDG dirs, GOPROXY, GOFLAGS, CA and Perl/Ruby vars) — why: AC-3.2 — where: credentials.py, bootstrap.py
+- default: fd source strips one trailing newline; fd 0–2 unsupported; per-value cap 16 KiB, payload cap 64 KiB (`credential_unavailable`/`payload_too_large`) — where: credentials.py
+- default: injected-failure seam is the `fault=` constructor argument (no flag/env/config); it can only fail or hang — where: credentials.py
+- default: `deliver` refuses (RuntimeError, zero requests) unless every grant has an exposure receipt; `record_exposures` validates every note first, using private helpers from forgerun.obligations — where: credentials.py
+- default: exposure `request_id` is `<prefix>:<NAME>` (idempotent retry) — where: credentials.py
+- default: self-refreshing check is value-based (JSON with a refresh_token-like key); `HARNESS_CREDENTIALS` is data only — where: credentials.py
+- default: terminal detection uses `os.get_terminal_size` because the T7 I5 tripwire greps `isatty` in every forgeworker module — where: credentials.py `_is_terminal`
+- default: worker env fixed (PATH=/usr/local/bin:/usr/bin:/bin, LANG=C.UTF-8, TZ=UTC, HOME=/tmp/wf-home, TMPDIR=/tmp, CLAUDE_CONFIG_DIR/CODEX_HOME under HOME); bootstrap exit codes 64–72 plus 127 — where: bootstrap.py
+- default: bootstrap hardening is Linux-only and fails closed (exit 68) elsewhere; end-to-end bootstrap run is Linux-only — where: bootstrap.py
+- default: provenance file `<state>/images/sha256-<hex>.json` (image_id, dockerfile_sha256, base_image_digest, packages, build_time, builder_node_id); labels `org.wellforge.provenance.<field>` — where: images.py
+- default: `Config.User` numeric non-zero; credential-like Env names refused; ≤ 16 `Config.Volumes` — where: images.py
+- results: credentials 556/0 host, 559/0 Linux uid 1000 (incl. real `python3 -I -S bootstrap.py` end-to-end); images 118/0 both; fence 408, policy 189, obligations-api 385, reconcile 272 green; quick check rc=0; 16 mutants killed. Real-image evidence: shape-only (python:3.12-slim inspect parsed and refused) — no real-runtime guarantee claimed.
+- follow-up (main loop, b2c57b0): forgerun `_GRANT` `^…$` + `re.match` accepted `"TOKEN\n"`; fixed to `\Z` with a red-first test; Codex package regenerated.
