@@ -1543,6 +1543,15 @@ jobs:
       # fence with the client tar policy and the required-output ledger; the source-seeded quarantine (malicious bundles refused, ref deleted,
       # accepted refs in the append-only registry, import under the fence guard).
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-handoff.test.py
+      # WF-008 T12: the execution backends (plan 5.5, 9.1, 11; AC-2.x, 4.2, 4.3, 4.7, 5.x, 9.x). LaunchSpec/Limits/handle rule; the `host` backend
+      # with REAL processes (explicit environment, own session, verified group kill, macOS remainder unverified); the `container` backend against the
+      # fake daemon through a real fence: the profile verdict comes from what the simulated KERNEL shows inside the container (a daemon that honours
+      # the create arguments and runs the process otherwise is refused), positive controls and forbidden destinations, the pod, services, the
+      # `unrestricted` bridge behind its preflight, post-create assertions, cancel verification, the handle rule, and the adapter tripwire (detection,
+      # not prevention). The in-container probe script is NOT executed in a real container here (T14). WF_REQUIRE_STORE makes the negotiation section mandatory.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-backends.test.py
+        env:
+          WF_REQUIRE_STORE: "1"
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check

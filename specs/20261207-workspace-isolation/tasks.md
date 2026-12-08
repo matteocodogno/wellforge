@@ -68,7 +68,7 @@ Every suite that adds tests is wired into `scripts/check-all.sh` and a CI step o
   - touch: `wellforge-plugin/scripts/forgeworker/handoff.py`, `wellforge-plugin/scripts/forgeworker/quarantine.py`, `wellforge-plugin/scripts/tests/forgeworker-handoff.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: every E2/E11-A2 adversarial scenario is refused with canaries silent; required outputs collected before cleanup or cleanup refuses; quarantine refs deleted on rejection
 
-- [ ] T12: Backends — `backends/base.py` (LaunchSpec, ExecutionBackend, handle rule), `backends/host.py` (trusted development only), `backends/container.py` (worker profile, pod network, services, `unrestricted` bridge, empty PortBindings) — refs: AC-1.4, AC-2.1, AC-2.2, AC-2.3, AC-2.4, AC-2.5, AC-4.2, AC-4.3, AC-4.7, AC-5.1, AC-5.2, AC-5.5, AC-5.6, AC-5.7, AC-5.8, AC-9.1, AC-9.2, AC-9.3 — deps: T11
+- [x] T12: Backends — `backends/base.py` (LaunchSpec, ExecutionBackend, handle rule), `backends/host.py` (trusted development only), `backends/container.py` (worker profile, pod network, services, `unrestricted` bridge, empty PortBindings) — refs: AC-1.4, AC-2.1, AC-2.2, AC-2.3, AC-2.4, AC-2.5, AC-4.2, AC-4.3, AC-4.7, AC-5.1, AC-5.2, AC-5.5, AC-5.6, AC-5.7, AC-5.8, AC-9.1, AC-9.2, AC-9.3 — deps: T11
   - touch: `wellforge-plugin/scripts/forgeworker/backends/**`, `wellforge-plugin/scripts/tests/forgeworker-backends.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: the profile is verified from inside the container (not from arguments); pod reachability tests pass (positive controls, forbidden destinations fail); the adapter tripwire test passes
 

@@ -274,7 +274,7 @@ forgeworker_py() {
 # (each WF-008 task appends its suite here). The real-daemon smoke of forgeworker-dockerapi is opt-in:
 # it runs only with WF_DOCKER_SMOKE_SOCKET set (CI sets it) and otherwise prints "SKIPPED: not a
 # verification" - the fake-server tests of that suite always run.
-for t in forgeworker-base forgeworker-dockerapi forgeworker-fence forgeworker-runtime forgeworker-quiesce forgeworker-reconcile forgeworker-node forgeworker-closure forgeworker-policy forgeworker-credentials forgeworker-images forgeworker-tarpolicy forgeworker-workspace forgeworker-handoff; do
+for t in forgeworker-base forgeworker-dockerapi forgeworker-fence forgeworker-runtime forgeworker-quiesce forgeworker-reconcile forgeworker-node forgeworker-closure forgeworker-policy forgeworker-credentials forgeworker-images forgeworker-tarpolicy forgeworker-workspace forgeworker-handoff forgeworker-backends; do
   [ -f "wellforge-plugin/scripts/tests/$t.test.py" ] \
     || { skip "$t.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
 done
