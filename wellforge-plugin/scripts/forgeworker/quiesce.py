@@ -36,6 +36,13 @@ from .errors import WorkerError
 from .fence import FenceViolation, parse_journal
 from .runtime import LABEL_ATTEMPT, LABEL_NONCE, LABEL_ROLE, LABEL_RUN, LABEL_RUNTIME
 
+
+def _terminal():
+    """The store's terminal obligation states (`released`, `never_created`, `retired`, `unused`; plan §19 C2)."""
+    from forgerun.lifecycle import OB_TERMINAL
+    return OB_TERMINAL
+
+
 ROLE_TOMBSTONE = "tombstone"
 HARD_STOP_EXIT = 255                    # the daemon killed with SIGKILL / the VM stopped (FE E12 T5)
 MAX_JOURNAL = 16 * 1024 * 1024
@@ -45,6 +52,14 @@ _OBJECT_KINDS = ("container", "network", "volume")
 
 
 # ── results ─────────────────────────────────────────────────────────────────────────────────────
+class _Swapped(Exception):
+    """The object changed identity between the check and the request: nothing was sent (private to this module)."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
 @dataclasses.dataclass
 class Settlement:
     """What the verifier found for one obligation. `finding` is `(name, argument)` (forgerun
@@ -127,7 +142,7 @@ def read_seal_file(runs_root, run_id, attempt_id, *, owners=None, allow_sticky=F
         raise
     try:
         try:
-            return json.loads(fs.read_file_at(dfd, "seal", 4096, owners=owners).decode("utf-8"))
+            return json.loads(fs.read_file_at(dfd, "seal", 4096, owners=owners, max_nlink=2).decode("utf-8"))
         except WorkerError as e:
             if e.detail.get("reason") == "missing":
                 return None
@@ -305,9 +320,9 @@ class Quiescer:
         rows = snapshot["obligations"]
         self.rows = {r["obligation_id"]: r for r in rows}
         self.entries = self._journal_fn() if self._journal_fn else []
-        self.settled = {r["obligation_id"] for r in rows if r["state"] in ("released", "never_created", "retired")}
+        self.settled = {r["obligation_id"] for r in rows if r["state"] in _terminal()}
         self._barrier, self._cs = None, None
-        live = [r for r in rows if r["state"] not in ("released", "never_created", "retired")]
+        live = [r for r in rows if r["state"] not in _terminal()]
         out = []
         try:
             self._continuity()
@@ -349,7 +364,7 @@ class Quiescer:
             except (WorkerError, dockerapi.DockerApiError) as e:
                 f["object"], f["detail"] = "unreadable", getattr(e, "code", type(e).__name__)
             out.append(f)
-        live = [r for r in rows if r["state"] not in ("released", "never_created", "retired")]
+        live = [r for r in rows if r["state"] not in _terminal()]
         if any(r["kind"] == "tombstone" or r["state"] == "quarantined" for r in live):
             b = self.barrier()
             return {"obligations": out, "barrier": dataclasses.asdict(b)}
@@ -375,7 +390,7 @@ class Quiescer:
             return
         if kind not in _OBJECT_KINDS:
             return
-        if st in ("released", "never_created", "retired"):
+        if st in _terminal():
             return
         rec = create_record(self.entries, r)
         f["create"] = {"sent": rec.sent, "outcome": rec.outcome}
@@ -413,10 +428,12 @@ class Quiescer:
         return res if isinstance(res, list) else [res]
 
     def _journal_event(self, entry):
+        """`adopted` / `barrier.canary` through the fence's public journal operation (plan §19 C3): validated, stamped
+        with this attempt and process, written under `ops.lock` by the verifier that holds the seal."""
         if self.fence is None:
             raise FenceViolation("a read-only quiescer writes no journal line")
-        with self.fence.acquire("verifier"):
-            self.fence._append(entry)          # noqa: SLF001 - the fence has no public event writer (T5)
+        fields = dict(entry)
+        self.fence.journal_event(fields.pop("ev"), **fields)
 
     def _meta(self, row, object_id=None):
         return self.runtime.meta(self.client, name=row["name"], nonce=row["nonce"], object_id=object_id)
@@ -559,7 +576,9 @@ class Quiescer:
                 if self._out_of_time():
                     return _inconclusive(row, "verifier_deadline", "timeout")
                 try:
-                    self._mutate("volumes.remove", row, lambda h: self.client.volume_remove(name, deadline=h.deadline), oid)
+                    self._mutate("volumes.remove", row, lambda h: self._delete_volume_if_ours(name, row, oid, h), oid)
+                except _Swapped as sw:
+                    return _inconclusive(row, sw.reason, sw.reason)
                 except dockerapi.DockerApiError:
                     pass
                 except dockerapi.DockerTransportError:
@@ -573,6 +592,20 @@ class Quiescer:
                 return _inconclusive(row, "removal_unverified", actions=tuple(actions))
         self._continuity()
         return Settlement(row["obligation_id"], row, ("removed", oid), journal_pos=journal_pos, actions=tuple(actions))
+
+    def _delete_volume_if_ours(self, name, row, oid, hold):
+        """Plan §19 / Low #13: the label check and the DELETE are two requests and Docker has no conditional delete. The
+        volume is read AGAIN here - inside the guarded call, under `ops.lock`, immediately before the DELETE (so nothing
+        is journaled and nothing sent when it is no longer ours). Only a swap between this read and the DELETE itself
+        remains: a stated residual (plan §15), not a window as wide as the settlement."""
+        state, info = self._probe("volume", name)
+        if state == "unreadable":
+            raise _Swapped("volume_unreadable")
+        if state == "present" and (not _ours(info.get("Labels") or {}, row) or volume_object_id(info) != oid):
+            raise _Swapped("ownership_mismatch")
+        if state == "absent":
+            raise dockerapi.DockerApiError(404, "gone before the delete")      # verified as 404 by the caller's read
+        return self.client.volume_remove(name, deadline=hold.deadline)
 
     def _settle_quarantined(self, row):
         a = adopt(self.client, row)
@@ -592,6 +625,11 @@ class Quiescer:
         st = row["state"]
         guarded = self.rows.get(row["guards"])
         kind = guarded["kind"] if guarded else "container"
+        if st in ("open", "unknown"):
+            proof = self._unused_proof(row, guarded)
+            if proof is not None:
+                arg, pos = proof
+                return Settlement(row["obligation_id"], row, ("tombstone_unused", arg), journal_pos=pos)
         if st == "unknown":
             a = adopt(self.client, row, by_name=False, kind=kind)
             if a.state == "one":
@@ -698,6 +736,8 @@ class Quiescer:
         with the SAME name. 201: the original can never be created while it exists. 409: the existing
         object decides by its labels (an earlier tombstone of ours, the original, or foreign)."""
         tomb = self._tomb_for(row)
+        if tomb is not None and tomb["state"] == "unused":
+            return _inconclusive(row, "tombstone_unused_recorded", "tombstone_not_established")   # unreachable by the store's rules
         if tomb is not None and tomb["state"] in ("held", "released"):
             return self._cite(row, tomb)
         if not self.image or self._open_tomb is None:
@@ -709,6 +749,10 @@ class Quiescer:
             self.hooks.point("tombstone.opened")
         made, ident = self._create_tombstone(row, tomb)
         if made == "original":
+            # the 409 named the ORIGINAL (labels checked): record that fact next to the refusal, so the next round can
+            # prove the tombstone unused from the journal alone (`_unused_proof`), then commit `present(id)` first
+            self._journal_event({"ev": "adopted", "name": row["name"], "nonce": row["nonce"], "object_id": ident,
+                                 "obligation": row["obligation_id"]})
             return Settlement(row["obligation_id"], row, ("present", ident), flags=("unused_tombstone:%s" % tomb["obligation_id"],))
         if made != "created" and made != "adopted":
             return _inconclusive(row, "tombstone_not_established", "tombstone_not_established",
@@ -717,6 +761,56 @@ class Quiescer:
         self.settled.add(row["obligation_id"])
         return [Settlement(tomb["obligation_id"], tomb, ("created", ident), actions=("tombstone:%s" % ident,)),
                 Settlement(row["obligation_id"], row, ("tombstone_established", tomb["obligation_id"]))]
+
+    def _unused_proof(self, tomb, guarded):
+        """Plan §19 C2: `(argument, journal_pos)` of a `tombstone_unused` finding when the fence journal PROVES the
+        tombstone was not acquired and cannot materialize through an outstanding operation; else None (it stays
+        what it is: `open`/`unknown`, non-blocking, and `tombstone_established` / adoption / barriers remain the way
+        its guarded obligation is settled). Never from the daemon's state, absence or elapsed time: only from lines
+        the fence itself wrote under `ops.lock`, in a journal with no corrupt line.
+
+        * `create_refused_name_taken`: every create of the tombstone (`may_execute` with its name and nonce) has an
+          outcome line of its hold, every outcome is `error` with status 409 (a definite refusal - an `unknown` or an
+          `ok` outcome keeps it open), the guarded obligation is `held`/`released` with a recorded object id, that
+          object is the one the refusal named (the outcome's `conflict_id` when the daemon gave one) and the
+          verifier journaled `adopted` for it after the last refusal. `journal_pos` = the last refusal's line.
+        * `create_never_sent`: the guarded obligation is `never_created`/`released` and no create of the tombstone was
+          ever journaled, in a journal whole and anchored by this seal (`never_sent_provable`). `journal_pos` = the anchor."""
+        if guarded is None or tomb["kind"] != "tombstone" or guarded["kind"] not in ("container", "network"):
+            return None
+        entries = self.entries
+        if any(e.get("ev") == "corrupt" for e in entries):
+            return None
+        op = _CREATE_OPS[guarded["kind"]]
+        creates = [i for i, e in enumerate(entries) if e.get("ev") == "may_execute" and e.get("op") == op
+                   and e.get("name") == tomb["name"] and e.get("nonce") == tomb["nonce"]]
+        gstate, goid = guarded["state"], guarded["object_id"]
+        if not creates:
+            if gstate not in ("never_created", "released") or not never_sent_provable(entries, self.seal_id):
+                return None
+            anchor = max(i for i, e in enumerate(entries) if e.get("ev") == "seal.written" and e.get("seal_id") == self.seal_id)
+            return ({"basis": "create_never_sent", "guarded": guarded["obligation_id"], "journal_pos": anchor,
+                     "operations_concluded": True}, anchor)
+        if gstate not in ("held", "released") or not _plausible_id(guarded["kind"], goid):
+            return None
+        last = None
+        for i in creates:
+            hold = entries[i].get("hold")
+            out = [j for j in range(i + 1, len(entries)) if entries[j].get("ev") == "outcome" and entries[j].get("op") == op
+                   and entries[j].get("hold") == hold]
+            if not out:
+                return None                    # a create with no outcome: it may still be in flight
+            o = entries[out[0]]
+            if o.get("outcome") != "error" or o.get("status") != 409:
+                return None
+            if o.get("conflict_id") is not None and o.get("conflict_id") != goid:
+                return None
+            last = max(last or 0, out[0])
+        if not any(e.get("ev") == "adopted" and e.get("obligation") == guarded["obligation_id"] and e.get("object_id") == goid
+                   for e in entries[last:]):
+            return None
+        return ({"basis": "create_refused_name_taken", "guarded": guarded["obligation_id"], "journal_pos": last,
+                 "operations_concluded": True, "conflicting_id": goid}, last)
 
     def _cite(self, row, tomb):
         """The tombstone exists in the store (`held`, or `released` by a barrier): verify it, then cite it."""

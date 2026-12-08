@@ -328,6 +328,29 @@ e = C.raises("read_file_at refuses a group/other-writable file", "fs_unsafe_path
 C.check("... reason mode", reason(e), "mode")
 for bad in ("a/b", "..", ".", "", "x\0y"):
     C.raises("a non-component name is refused: %r" % bad, "fs_unsafe_path", lambda bad=bad: fs.read_file_at(dfd, bad, 10))
+# r1 Low #9: a file under a private directory is owner-only (no group/other bit at all) and has ONE link
+for bits, label in ((0o640, "group-readable"), (0o604, "other-readable"), (0o610, "group-executable"), (0o644, "world-readable")):
+    pf = os.path.join(files, "perm%o" % bits)
+    open(pf, "w").write("x")
+    os.chmod(pf, bits)
+    e = C.raises("a %s file (%04o) is refused" % (label, bits), "fs_unsafe_path",
+                 lambda n=os.path.basename(pf): fs.read_file_at(dfd, n, 10))
+    C.check("  reason mode", reason(e), "mode")
+okf = os.path.join(files, "ownerrw")
+open(okf, "w").write("x")
+os.chmod(okf, 0o600)
+C.check("an owner-only file is read", fs.read_file_at(dfd, "ownerrw", 10), b"x")
+os.link(okf, os.path.join(files, "ownerrw-twin"))
+e = C.raises("a file with a second hard link is refused (open_file_at)", "fs_unsafe_path",
+             lambda: fs.open_file_at(dfd, "ownerrw", os.O_RDONLY))
+C.check("  reason nlink", reason(e), "nlink")
+e = C.raises("a file with a second hard link is refused (read_file_at)", "fs_unsafe_path",
+             lambda: fs.read_file_at(dfd, "ownerrw-twin", 10))
+C.check("  reason nlink on the other name too", reason(e), "nlink")
+C.check("the explicit max_nlink=2 (the seal's transient link window) admits it",
+        fs.read_file_at(dfd, "ownerrw", 10, max_nlink=2), b"x")
+os.unlink(os.path.join(files, "ownerrw-twin"))
+C.check("one link again: readable", fs.read_file_at(dfd, "ownerrw", 10), b"x")
 fd2 = fs.open_file_at(dfd, "new.lock", os.O_RDWR | os.O_CREAT, 0o600)
 C.check("open_file_at creates owner-only files with O_CREAT", T.mode(os.path.join(files, "new.lock")), 0o600)
 import fcntl  # noqa: E402
@@ -488,11 +511,20 @@ class FakeReader:
 class SpyOps:
     """Records signalling syscalls instead of performing them."""
 
-    def __init__(self, log, pidfd=False, kill_effect=None):
+    def __init__(self, log, pidfd=False, kill_effect=None, own_pgrp=1, exited=False):
         self.log, self.pidfd, self.kill_effect = log, pidfd, kill_effect
         self.calls = []
+        self.own_pgrp = own_pgrp          # what getpgrp() answers (never a real group in these tests)
+        self.exited = exited              # what the pidfd liveness poll answers
         if not pidfd:
             self.pidfd_open = None
+
+    def getpgrp(self):
+        return self.own_pgrp
+
+    def pidfd_exited(self, fd):
+        self._rec("pidfd_exited", fd)
+        return self.exited
 
     def _rec(self, *c):
         self.calls.append(c)
@@ -617,6 +649,51 @@ ops = SpyOps([])
 res = procid.signal_group_verified(rec, 15, FakeReader({}), ops=ops)
 C.check("group: a gone leader -> no killpg (its pgid could be anyone's now)", (res.sent, res.reason, ops.calls), (False, "gone", []))
 
+# r1 Low #4: the group signal is guarded against OUR OWN group, and (with a pidfd) against a leader that exited
+ops = SpyOps([], own_pgrp=4242)
+res = procid.signal_group_verified(rec, 15, FakeReader(live), ops=ops)
+C.check("group: a leader whose pgid is OUR process group is never signalled (getpgrp == pid)",
+        (res.sent, res.reason, ops.calls), (False, "own_group", []))
+ops = SpyOps([], own_pgrp=1)
+res = procid.signal_group_verified(rec, 15, FakeReader(live), ops=ops)
+C.check("group: a different own group does not block a verified leader", (res.sent, res.reason), (True, "signalled"))
+ops = SpyOps([], pidfd=True)
+res = procid.signal_group_verified(rec, 15, FakeReader(live), ops=ops)
+C.check("group + pidfd: the liveness poll runs IMMEDIATELY before killpg (after every identity read)",
+        ([c[0] for c in ops.calls], res.sent), (["pidfd_open", "pidfd_exited", "killpg", "close"], True))
+ops = SpyOps([], pidfd=True, exited=True)
+res = procid.signal_group_verified(rec, 15, FakeReader(live), ops=ops)
+C.check("group + pidfd: a leader that exited after the identity check -> no killpg, fd closed",
+        (res.sent, res.reason, [c[0] for c in ops.calls]), (False, "gone", ["pidfd_open", "pidfd_exited", "close"]))
+ops = SpyOps([], pidfd=True)
+order = []
+fr = FakeReader(live, log=order)
+ops.log = order
+procid.signal_group_verified(rec, 15, fr, ops=ops)
+C.check("group + pidfd: the last read before the killpg is the liveness poll (not an identity read)",
+        order[order.index("killpg") - 1], "pidfd_exited")
+ops = SpyOps([])
+res = procid.signal_group_verified(rec, 15, FakeReader(live), ops=ops)
+C.check("group without pidfd (macOS): the residual is documented, the call is still identity + leader checked",
+        (res.sent, [c[0] for c in ops.calls]), (True, ["killpg"]))
+C.true("the docstring states the residual race honestly",
+       "residual" in procid.signal_group_verified.__doc__.lower() and "recycl" in procid.signal_group_verified.__doc__.lower())
+real_ops = procid.SignalOps
+C.check("the real SignalOps knows the own-group and the liveness syscalls",
+        (callable(real_ops.getpgrp), callable(real_ops.pidfd_exited)), (True, True))
+if procid.SignalOps.pidfd_open is not None and sys.platform.startswith("linux"):
+    import subprocess as _sp
+    ch = _sp.Popen([sys.executable, "-c", "import os,time; os.setsid(); time.sleep(30)"])
+    try:
+        pfd = os.pidfd_open(ch.pid)
+        C.check("real pidfd: a live process is not exited", procid.SignalOps.pidfd_exited(pfd), False)
+        ch.kill()
+        ch.wait()
+        C.check("real pidfd: an exited process is", procid.SignalOps.pidfd_exited(pfd), True)
+        os.close(pfd)
+    finally:
+        ch.kill()
+
 # readers: pure parsers first
 def stat_line(comm, start="987654", state="S"):
     # fields 1..52; field 22 is starttime
@@ -663,6 +740,31 @@ C.raises("... start_time", "unverifiable", lambda: ur.start_time(1))
 C.raises("... boot_session", "unverifiable", lambda: ur.boot_session())
 C.check("darwin gets the DarwinReader", type(procid.default_reader("darwin")).__name__, "DarwinReader")
 C.check("linux gets the LinuxReader", type(procid.default_reader("linux")).__name__, "LinuxReader")
+
+# r1 B1: the boot UUID is the ONLY boot identity; boot time is diagnostic and never a boot epoch
+bt = {"v": "1000.000000"}
+rdr = procid.DarwinReader(sysctl_kinfo=lambda pid: kinfo(55, 10, 20), sysctl_bootsession=lambda: "UUID-1",
+                          sysctl_boottime=lambda: bt["v"])
+recorded = PI(pid=55, start_time="10.000020", boot_session=rdr.boot_session(), pgid=55)
+C.check("macOS identity: the boot session is the UUID alone", rdr.boot_session(), "UUID-1")
+C.check("macOS: boot time is exposed as a diagnostic", procid.boot_diagnostic(rdr), {"boot_session": "UUID-1", "boot_time": "1000.000000"})
+bt["v"] = "1000.000000"
+before = procid.check_identity(recorded, rdr)
+bt["v"] = "5000.123456"              # the wall clock was STEPPED forward by NTP/a person: kern.boottime moves, no reboot
+C.check("a wall-clock step (kern.boottime moved, same boot UUID) is NOT a new boot epoch",
+        (before, procid.check_identity(recorded, rdr), rdr.boot_session()), ("match", "match", "UUID-1"))
+bt["v"] = "-3.000000"
+C.check("... nor a step backwards", procid.check_identity(recorded, rdr), "match")
+rdr2 = procid.DarwinReader(sysctl_kinfo=lambda pid: kinfo(55, 10, 20), sysctl_bootsession=lambda: "UUID-2",
+                           sysctl_boottime=lambda: "1000.000000")
+C.check("a changed boot UUID IS a reboot even when boot time is identical",
+        procid.check_identity(recorded, rdr2), "other_boot")
+bad = procid.DarwinReader(sysctl_kinfo=lambda pid: kinfo(55, 10, 20), sysctl_bootsession=lambda: "UUID-1",
+                          sysctl_boottime=lambda: (_ for _ in ()).throw(OSError("sysctl failed")))
+C.check("an unreadable boot time never breaks identity (diagnostic only)",
+        (bad.boot_session(), procid.boot_diagnostic(bad)["boot_time"]), ("UUID-1", None))
+C.check("the Linux reader has no boot-time diagnostic and identity does not need one",
+        procid.boot_diagnostic(procid.LinuxReader(proc="/nonexistent-proc-for-test"), swallow=True)["boot_session"], None)
 
 # the real host
 rd = procid.default_reader()

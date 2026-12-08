@@ -5,7 +5,7 @@ Descriptor-based: a path is walked component by component from `/` with `O_NOFOL
 after the check cannot redirect what follows (the returned fd keeps addressing the verified
 directory). Every violation is `WorkerError("fs_unsafe_path")` with `detail["reason"]`:
 `symlink`, `not_directory`, `not_regular`, `not_socket`, `owner`, `mode`, `missing`,
-`not_normalized`, `too_large`, `fullfsync_failed`.
+`not_normalized`, `too_large`, `nlink`, `fullfsync_failed`.
 
 Platform limits (stated, AC-8.1): POSIX only (`O_NOFOLLOW`, `dir_fd`, `openat` semantics —
 Python >= 3.9 on macOS/Linux). ACLs and extended attributes are NOT inspected here (macOS ACL
@@ -147,10 +147,13 @@ def ensure_private_dir(path, *, owners=None, allow_sticky=False):
     return path
 
 
-def open_file_at(dir_fd, name, flags=os.O_RDONLY, mode=0o600, *, owners=None):
+def open_file_at(dir_fd, name, flags=os.O_RDONLY, mode=0o600, *, owners=None, max_nlink=1):
     """Open a regular file by single-component `name` under `dir_fd`: `O_NOFOLLOW|O_CLOEXEC|
-    O_NONBLOCK` (a FIFO cannot block the open), then require a regular file owned by `owners`
-    and not group/other-writable. `O_CREAT` creates it with `mode`."""
+    O_NONBLOCK` (a FIFO cannot block the open), then require a regular file owned by `owners`,
+    with NO group/other permission bit at all (`st_mode & 0o077 == 0`: these are files under private
+    directories, never shared) and at most `max_nlink` hard links (default 1: a second name for the
+    inode, planted or not, is refused). `max_nlink=2` exists for the one file that is created by
+    `link()` from a temp name (the seal: its transient window). `O_CREAT` creates it with `mode`."""
     _check_name(name)
     owners = _default_owners() if owners is None else frozenset(owners)
     try:
@@ -169,9 +172,10 @@ def open_file_at(dir_fd, name, flags=os.O_RDONLY, mode=0o600, *, owners=None):
             raise _unsafe("not_regular", "not a regular file", None, name)
         if st.st_uid not in owners:
             raise _unsafe("owner", "file owned by uid %d" % st.st_uid, None, name)
-        if st.st_mode & 0o022:
-            raise _unsafe("mode", "file is group/other-writable (mode %04o)" % (st.st_mode & 0o7777),
-                          None, name)
+        if st.st_mode & 0o077:
+            raise _unsafe("mode", "file must be owner-only (mode %04o)" % (st.st_mode & 0o7777), None, name)
+        if st.st_nlink > max_nlink:
+            raise _unsafe("nlink", "file has %d hard links (at most %d)" % (st.st_nlink, max_nlink), None, name)
         out, fd = fd, -1
         return out
     finally:
@@ -179,9 +183,9 @@ def open_file_at(dir_fd, name, flags=os.O_RDONLY, mode=0o600, *, owners=None):
             os.close(fd)
 
 
-def read_file_at(dir_fd, name, max_bytes, *, owners=None):
+def read_file_at(dir_fd, name, max_bytes, *, owners=None, max_nlink=1):
     """Read a whole regular file (checked as `open_file_at`); more than `max_bytes` is refused."""
-    fd = open_file_at(dir_fd, name, os.O_RDONLY, owners=owners)
+    fd = open_file_at(dir_fd, name, os.O_RDONLY, owners=owners, max_nlink=max_nlink)
     try:
         chunks, total = [], 0
         while True:

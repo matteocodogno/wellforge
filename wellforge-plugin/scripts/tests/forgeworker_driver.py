@@ -35,6 +35,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.dirname(HERE)
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import forgeworker_testlib as T  # noqa: E402
 
 
 # ── barriers (test side and child side) ───────────────────────────────────────────────────
@@ -236,12 +239,12 @@ def _build(cfg):
     fence = F.Fence(
         cfg["runs_root"], cfg["run"], cfg["attempt"], clock=clock, timeouts=timeouts, sleeper=sleeper,
         lease_reader=lease_reader, binding_reader=lambda: node["bound"], node_digest=node["current"],
-        seal_recorder=recorder, daemon_epoch=lambda: epoch["current"], verifier_deadline=vd,
+        seal_recorder=recorder, daemon_epoch=lambda: epoch["current"], verifier_deadline=vd, continuity=lambda: None,
         hooks=hooks, allow_sticky=True)
     holder["fence"] = fence
     client = None
     if cfg.get("sock"):
-        client = D.DockerClient(cfg["sock"], clock=clock, timeouts=timeouts, **fence.hooks())
+        client = T.docker_client(cfg["sock"], clock=clock, timeouts=timeouts, **fence.hooks())
         client.negotiate()
     return fence, client, clock
 

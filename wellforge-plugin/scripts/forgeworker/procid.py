@@ -13,8 +13,9 @@ Where the facts come from (no executed binary — nothing on the trusted path is
   cannot be recycled between the check and the signal; otherwise as macOS.
 * macOS: start time = `kinfo_proc.kp_proc.p_starttime` via `sysctl({CTL_KERN, KERN_PROC,
   KERN_PROC_PID, pid})` through ctypes (rendered "sec.usec"); boot session =
-  `sysctl kern.bootsessionuuid`. NOT `kern.boottime`: it moves when the wall clock is stepped,
-  and a false "the node rebooted" would be a false barrier (plan §8.7 (a)). The structure
+  `sysctl kern.bootsessionuuid`, which is the ONLY boot identity (plan §19 B1). `kern.boottime` is
+  diagnostic metadata (`boot_diagnostic`) and never establishes a new boot epoch: it moves when the
+  wall clock is stepped, and a false "the node rebooted" would be a false barrier (plan §8.7 (a)). The structure
   offsets (p_starttime at 0, p_pid at 40, size 648) are checked on every read and any
   disagreement is `unverifiable`: verified on Apple Silicon (macOS 26) against `ps -o lstart=`
   by the suite; Intel macs share the LP64 layout but are UNVERIFIED. macOS has no pidfd: the
@@ -27,6 +28,7 @@ from __future__ import annotations
 import errno
 import os
 import secrets
+import select
 import signal
 import struct
 import sys
@@ -190,10 +192,34 @@ def _darwin_sysctl_bootsession():
     return buf.value.decode("ascii", "replace")
 
 
+def _darwin_sysctl_boottime():
+    """`kern.boottime` as "sec.usec" (a struct timeval): wall-clock based, so DIAGNOSTIC ONLY."""
+    ctypes, libc = _libc()
+    size = ctypes.c_size_t(0)
+    if libc.sysctlbyname(b"kern.boottime", None, ctypes.byref(size), None, 0) != 0 or size.value != 16:
+        return None
+    buf = ctypes.create_string_buffer(size.value)
+    if libc.sysctlbyname(b"kern.boottime", buf, ctypes.byref(size), None, 0) != 0:
+        return None
+    sec, usec = struct.unpack("@qi", buf.raw[:12])
+    return "%d.%06d" % (sec, usec)
+
+
 class DarwinReader:
-    def __init__(self, sysctl_kinfo=_darwin_sysctl_kinfo, sysctl_bootsession=_darwin_sysctl_bootsession):
+    def __init__(self, sysctl_kinfo=_darwin_sysctl_kinfo, sysctl_bootsession=_darwin_sysctl_bootsession,
+                 sysctl_boottime=_darwin_sysctl_boottime):
         self._kinfo = sysctl_kinfo
         self._boot = sysctl_bootsession
+        self._boottime = sysctl_boottime
+
+    def boot_time(self):
+        """Diagnostic only (plan §19 B1): the wall-clock boot time, or None when it cannot be read. It is
+        never part of any identity and never compared: a stepped system clock moves it without a reboot."""
+        try:
+            v = self._boottime() if self._boottime is not None else None
+        except Exception:  # noqa: BLE001 - a diagnostic never fails an identity check
+            return None
+        return v if isinstance(v, str) and v else None
 
     def start_time(self, pid):
         buf = self._kinfo(pid)
@@ -242,6 +268,67 @@ def default_reader(platform=None):
     return UnverifiableReader(platform)
 
 
+def start_epoch(start_time, reader=None):
+    """The wall-clock instant (epoch seconds, +/- a second or two) at which a process with this recorded `start_time`
+    started, or None when it cannot be placed in time (an injected or unknown format, an unreadable boot time).
+    macOS records "sec.usec" (already an epoch instant); Linux records clock ticks since boot (`/proc/<pid>/stat`
+    field 22): epoch = `btime` of `/proc/stat` + ticks / `SC_CLK_TCK`. Used only to ask "could a file last modified at
+    T hold a registration of this process?" (`fence.JournalRegistry`): None always means "assume it could"."""
+    if not isinstance(start_time, str):
+        return None
+    try:
+        if "." in start_time:
+            v = float(start_time)
+            return v if v > 86400 * 365 else None
+        ticks = int(start_time)
+        proc = getattr(reader, "proc", "/proc") if reader is not None else "/proc"
+        with open("%s/stat" % proc, "r", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("btime "):
+                    return int(line.split()[1]) + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    return None
+
+
+def exe_path(pid):
+    """The resolved executable path of `pid` (None when it cannot be read: not our process, gone, no
+    permission). Best-effort identity evidence for a SOCKET PEER, never a proof of its own: a pid can be
+    recycled between the kernel's answer and this read, so it only ever narrows an allowlist whose primary
+    key is the kernel-reported uid. Linux: `/proc/<pid>/exe`; macOS: `proc_pidpath` (libproc)."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        if sys.platform.startswith("linux"):
+            return os.path.realpath(os.readlink("/proc/%d/exe" % pid))
+        if sys.platform == "darwin":
+            ctypes, libc = _libc()
+            buf = ctypes.create_string_buffer(4096)
+            n = libc.proc_pidpath(pid, buf, 4096)
+            if n <= 0:
+                return None
+            return os.path.realpath(buf.value.decode("utf-8", "surrogateescape"))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return None
+
+
+def boot_diagnostic(reader=None, *, swallow=False):
+    """`{"boot_session": <the authoritative boot identity>, "boot_time": <diagnostic or None>}`. The boot
+    time exists only to help a human read a journal ("the clock was stepped, the boot UUID did not change");
+    nothing compares it and nothing derives a boot epoch from it (plan §19 B1). With `swallow` an unreadable
+    boot session is reported as None instead of raised."""
+    reader = default_reader() if reader is None else reader
+    try:
+        session = reader.boot_session()
+    except WorkerError:
+        if not swallow:
+            raise
+        session = None
+    bt = getattr(reader, "boot_time", None)
+    return {"boot_session": session, "boot_time": bt() if callable(bt) else None}
+
+
 # ── identities ───────────────────────────────────────────────────────────────────────────
 
 
@@ -287,8 +374,15 @@ class SignalOps:
     kill = staticmethod(os.kill)
     killpg = staticmethod(os.killpg)
     close = staticmethod(os.close)
+    getpgrp = staticmethod(os.getpgrp)
     pidfd_open = staticmethod(os.pidfd_open) if hasattr(os, "pidfd_open") else None
     pidfd_send_signal = staticmethod(signal.pidfd_send_signal) if hasattr(signal, "pidfd_send_signal") else None
+
+    @staticmethod
+    def pidfd_exited(fd):
+        """True once the process behind a pidfd has terminated (the descriptor turns readable)."""
+        r, _, _ = select.select([fd], [], [], 0)
+        return bool(r)
 
 
 class SignalResult:
@@ -362,7 +456,22 @@ def signal_verified(recorded, sig, reader=None, *, ops=None):
 def signal_group_verified(recorded, sig, reader=None, *, ops=None):
     """Signal the process group of a verified, live group LEADER (recorded pgid == pid, and the
     live pgid still == pid). A live leader keeps its pgid from being reused; once it is gone the
-    group id is nobody's to signal. Anything else sends nothing."""
+    group id is nobody's to signal. Anything else sends nothing.
+
+    Guards, in order: a forbidden pid (<= 1, ourselves); a leader whose group is OUR group
+    (`getpgrp() == pid`: `killpg` would signal this very process: `own_group`); the identity
+    (start time + boot session) and the live pgid; and, where the platform has pidfds, a liveness
+    poll of the pinned pidfd IMMEDIATELY before `killpg` (a leader that exited since the identity
+    reads is `gone`).
+
+    **Residual race (stated, plan §15).** `killpg` takes a number, not a descriptor. Between the last
+    check and the syscall the leader could exit; the group id is then free only once every member of
+    the group has exited too, and a recycled pid must then become a new group leader before the signal
+    lands. That needs the whole group to die, the pid counter to wrap and the kernel to hand the same
+    number out again inside the window of two syscalls; it is not eliminated, only narrowed to that.
+    Without a pidfd (macOS) the window is the span from the identity re-read to `killpg`; there is no
+    descriptor to hold and no liveness poll, so the same recycling argument applies over a slightly
+    longer span."""
     _check_signal(sig)
     reader = default_reader() if reader is None else reader
     ops = SignalOps if ops is None else ops
@@ -370,6 +479,9 @@ def signal_group_verified(recorded, sig, reader=None, *, ops=None):
         return SignalResult(False, "forbidden_target")
     if recorded.pgid != recorded.pid:
         return SignalResult(False, "not_leader")
+    own = getattr(ops, "getpgrp", os.getpgrp)()
+    if own == recorded.pid:
+        return SignalResult(False, "own_group", "killpg")
     try:
         fd = _pin(ops, recorded.pid)
     except ProcessLookupError:
@@ -384,6 +496,8 @@ def signal_group_verified(recorded, sig, reader=None, *, ops=None):
             return SignalResult(False, "gone", "killpg")
         if live_pgid != recorded.pid:
             return SignalResult(False, "not_leader", "killpg")
+        if fd is not None and getattr(ops, "pidfd_exited", SignalOps.pidfd_exited)(fd):
+            return SignalResult(False, "gone", "killpg")
         try:
             ops.killpg(recorded.pid, sig)
         except ProcessLookupError:

@@ -81,6 +81,17 @@ def code_of(fn):
     return None
 
 
+def refusal(fn):
+    """(code, detail.reason) of the WorkerError fn raises, else (None, None)."""
+    try:
+        fn()
+    except WorkerError as e:
+        return e.code, e.detail.get("reason")
+    except Exception as e:  # noqa: BLE001
+        return "%s: %s" % (type(e).__name__, e), None
+    return None, None
+
+
 class W:
     """One registered runtime on one fake daemon, with an injected clock, wall time and data-root evidence."""
 
@@ -94,7 +105,7 @@ class W:
         self.dr = ["dr-1"]
         self.t = [1_800_000_000.0]
         self.kw = dict(clock=self.clock, sleeper=lambda s: self.clock.advance(1.0), wall=self._wall,
-                       allow_sticky=True, data_root_reader=lambda: self.dr[0])
+                       allow_sticky=True, data_root_reader=lambda: self.dr[0], trusted_peers=T.trusted_peers())
         self.rt = None
         if register:
             self.rt = R.Runtime.register(self.state, self.rid, self.fake.path, canary_image=self.image,
@@ -108,7 +119,7 @@ class W:
         return R.Runtime.open(self.state, self.rid, **dict(self.kw, **kw))
 
     def client(self):
-        c = D.DockerClient(self.fake.path, clock=self.clock)
+        c = T.docker_client(self.fake.path, clock=self.clock)
         c.negotiate()
         return c
 
@@ -173,6 +184,145 @@ def _():
     C.check("a node.lock exists in the state dir", os.path.exists(os.path.join(w.state, "node.lock")), True)
 
 
+@case("A1b registration binds the endpoint (plan §19 A1): resolved real path, trusted-peer allowlist and the observed peer are recorded")
+def _():
+    w = W()
+    rec = w.record()
+    C.check("the explicit allowlist is recorded", rec["peers"], [{"uid": os.geteuid(), "exe": None}])
+    obs_ = rec["observed_peer"]
+    C.check("the peer the kernel named at registration is recorded (uid, this pid, exe)",
+            (obs_["uid"], obs_["pid"], obs_["exe"]), (os.geteuid(), os.getpid(), R.procid.exe_path(os.getpid())))
+    C.check("the endpoint is the RESOLVED socket path", rec["endpoint"], "unix://" + os.path.realpath(w.fake.path))
+    C.check("the journal's registering/registered lines name the endpoint and the peer",
+            [(e["endpoint"], e.get("peer", {}).get("uid")) for e in evs(w.journal(), "registered")],
+            [(rec["endpoint"], os.geteuid())])
+    # a path that is a symlink (Docker Desktop /var/run/docker.sock; macOS /var -> /private/var) is resolved ONCE, here
+    fake = new_fake(daemon_id=uniq("daemon-"))
+    img = fake.add_image()
+    linkdir = os.path.join(ROOT, uniq("ln"))
+    os.makedirs(linkdir, 0o700)
+    link = os.path.join(linkdir, "docker.sock")
+    os.symlink(fake.path, link)
+    st = os.path.join(ROOT, uniq("state"))
+    os.makedirs(st, 0o700)
+    kw = dict(W().kw)
+    rt = R.Runtime.register(st, "rt-link", link, canary_image=img, authorized_by="admin", **kw)
+    r2 = rt.record
+    C.check("registered through a link: the endpoint is the real path, the requested path is kept for the record",
+            (r2["endpoint"], r2["requested_socket"]), ("unix://" + os.path.realpath(fake.path), link))
+    C.check("  and later connections never follow the link (the client socket path is the real one)",
+            rt.client().socket_path, os.path.realpath(fake.path))
+    rt.close()
+
+
+@case("A1c registration refuses an endpoint it cannot verify: no allowlist, a peer outside it, an unreadable credential; nothing is mutated")
+def _():
+    fake = new_fake(daemon_id=uniq("daemon-"))
+    img = fake.add_image()
+    base = dict(W().kw)
+
+    def go(**over):
+        st = os.path.join(ROOT, uniq("state"))
+        os.makedirs(st, 0o700)
+        kw = dict(base, **over)
+        return refusal(lambda: R.Runtime.register(st, uniq("rt-"), fake.path, canary_image=img, authorized_by="admin", **kw))
+    kw_no = {k: v for k, v in base.items() if k != "trusted_peers"}
+    st = os.path.join(ROOT, uniq("state"))
+    os.makedirs(st, 0o700)
+    C.check("no allowlist: unverifiable (the verification is never skipped)",
+            refusal(lambda: R.Runtime.register(st, "rt-na", fake.path, canary_image=img, authorized_by="admin", **kw_no)),
+            ("unverifiable", "no_trusted_peers"))
+    C.check("an empty allowlist: unverifiable", go(trusted_peers=[]), ("unverifiable", "no_trusted_peers"))
+    C.check("a peer outside the allowlist: backend_unavailable (peer_uid_not_allowed), nothing mutated",
+            go(trusted_peers=[{"uid": os.geteuid() + 1}]), ("backend_unavailable", "ping_failed"))
+    C.check("  the daemon saw no mutating request", len(mutating(fake)), 0)
+    C.check("an allowlist entry with the wrong executable: refused",
+            go(trusted_peers=[{"uid": os.geteuid(), "exe": "/nonexistent/dockerd"}]), ("backend_unavailable", "ping_failed"))
+    C.check("a malformed allowlist entry: a ValueError, not a skip",
+            go(trusted_peers=[{"uid": "root"}])[0].startswith("ValueError"), True)
+    C.check("  none of them left a daemon mutation", len(mutating(fake)), 0)
+
+
+@case("A1d the ledger's clients are bound to the recorded endpoint: another policy, a changed chain, a swapped socket")
+def _():
+    w = W()
+    C.check("a client with the recorded peers is continuous", w.rt.check_continuity(w.client()).state, "continuous")
+    other = T.docker_client(w.fake.path, clock=w.clock, endpoint=T.peer_policy(peers=[R.dockerapi.TrustedPeer(uid=os.geteuid()),
+                                                                                       R.dockerapi.TrustedPeer(uid=os.geteuid() + 1)]))
+    other.negotiate()
+    r = w.rt.check_continuity(other)
+    C.check("a client built with a DIFFERENT allowlist than the one recorded is not the ledger's endpoint",
+            (r.state, r.reasons), ("unknown", ("endpoint_changed",)))
+    parent = os.path.dirname(w.fake.path)
+    mode0 = os.stat(parent).st_mode & 0o7777
+    n = len(w.fake.requests)
+    os.chmod(parent, 0o777)
+    try:
+        r = w.rt.check_continuity()
+    finally:
+        os.chmod(parent, mode0)
+    C.check("an ancestor of the socket became world-writable: the daemon is not reachable through this endpoint",
+            (r.state, "daemon_unavailable" in r.reasons, len(w.fake.requests) - n), ("unknown", True, 0))
+
+
+@case("A1e the ledger journal is bounded like the attempt journal: nothing new near the cap, the closing outcome still fits, nothing truncated (Low #10)")
+def _():
+    w = W()
+    save = (R.MAX_JOURNAL, R.JOURNAL_RESERVE)
+    path = os.path.join(w.dir, "rt.journal")
+    R.MAX_JOURNAL, R.JOURNAL_RESERVE = os.path.getsize(path) + 4000, 1500
+    try:
+        soft = R.MAX_JOURNAL - R.JOURNAL_RESERVE
+        with open(path, "ab", buffering=0) as j:
+            rest = soft - os.path.getsize(path) - 10
+            j.write(b'{"ev":"pad","x":"' + b"p" * (rest - len(b'{"ev":"pad","x":""}\n')) + b'"}\n')
+        before = open(path, "rb").read()
+        x = None
+        try:
+            w.rt._append({"ev": "retired", "runtime": w.rid, "note": "x" * 300})
+        except WorkerError as e:
+            x = e
+        C.check("a new ledger event past the soft limit is refused: fs_unsafe_path / journal_full", (x and x.code, x and x.detail.get("reason")),
+                ("fs_unsafe_path", "journal_full"))
+        C.check("  the existing bytes are untouched", open(path, "rb").read(), before)
+        # a may_execute refused by the cap leaves NO outcome owed: the hold only counts a request as sent once it is journaled
+        info = R.dockerapi.RequestInfo("volumes.remove", "DELETE", "/volumes/x", "", True)
+        n_out = len(evs(w.journal(), "outcome"))
+        with w.rt._hold(["volumes.remove"], allow=("active",), purpose="test") as h:
+            x2 = None
+            try:
+                w.rt._before_send(info)
+            except WorkerError as e:
+                x2 = e
+            w.rt._on_outcome(info, "unknown", None)
+        C.check("a refused may_execute: journal_full, the hold sent nothing, and no outcome line was written for it",
+                (x2 and x2.detail.get("reason"), h.sent, len(evs(w.journal(), "outcome")) - n_out), ("journal_full", [], 0))
+        w.rt._append({"ev": "outcome", "op": "x", "outcome": "ok"})
+        C.check("the outcome that closes an open request still fits (up to the hard cap)", (evs(w.journal(), "outcome")[-1].get("op"), os.path.getsize(path) <= R.MAX_JOURNAL),
+                ("x", True))
+        C.check("the journal is whole", "corrupt" in [e.get("ev") for e in w.journal()], False)
+    finally:
+        R.MAX_JOURNAL, R.JOURNAL_RESERVE = save
+
+
+@case("A1f a ledger record without a valid trusted-peer allowlist is refused (never read as 'any peer')")
+def _():
+    base = W().record()
+    for label, peers in (("missing", "__missing__"), ("empty", []), ("not a list", {"uid": 1}), ("a bool uid", [{"uid": True, "exe": None}]),
+                         ("a string uid", [{"uid": "501", "exe": None}]), ("no exe key", [{"uid": 1}]), ("a numeric exe", [{"uid": 1, "exe": 5}]),
+                         ("an extra key", [{"uid": 1, "exe": None, "x": 1}])):
+        w = W()
+        rec = w.record()
+        if peers == "__missing__":
+            rec.pop("peers")
+        else:
+            rec["peers"] = peers
+        with open(os.path.join(w.dir, "runtime.json"), "wb") as f_:
+            f_.write(json.dumps(rec, sort_keys=True).encode())
+        os.chmod(os.path.join(w.dir, "runtime.json"), 0o600)
+        C.check("a record whose allowlist is %s is bad_record" % label, refusal(lambda: w.open()), ("fs_unsafe_path", "bad_record"))
+
+
 @case("A2 every daemon mutation was journaled as may_execute (fsynced) before it was sent")
 def _():
     w = W()
@@ -199,7 +349,7 @@ def _():
     os.makedirs(st, 0o700)
     code = code_of(lambda: R.Runtime.register(st, "rt-sq", fake.path, canary_image=img, authorized_by="admin",
                                               data_root_reader=lambda: "dr", token=lambda: "a" * 32,
-                                              clock=FakeClock(), allow_sticky=True))
+                                              clock=FakeClock(), allow_sticky=True, trusted_peers=T.trusted_peers()))
     C.check("squatted sentinel", code, "ownership_mismatch")
     C.check("no container was created", len(fake.executed("POST", r"/containers/create")), 0)
 
@@ -215,7 +365,7 @@ def _():
     os.makedirs(st, 0o700)
     code = code_of(lambda: R.Runtime.register(st, "rt-sq2", fake.path, canary_image=img, authorized_by="admin",
                                               data_root_reader=lambda: "dr", token=lambda: "b" * 32,
-                                              clock=FakeClock(), allow_sticky=True))
+                                              clock=FakeClock(), allow_sticky=True, trusted_peers=T.trusted_peers()))
     C.check("foreign driver", (code, len(fake.executed("POST", r"/containers/create"))), ("ownership_mismatch", 0))
 
 
@@ -415,7 +565,7 @@ def _():
     other = new_fake(daemon_id=w.fake.daemon_id)
     other.volumes = copy.deepcopy(w.fake.volumes)
     other.containers = copy.deepcopy(w.fake.containers)
-    c = D.DockerClient(other.path, clock=w.clock)
+    c = T.docker_client(other.path, clock=w.clock)
     c.negotiate()
     r = w.rt.check_continuity(c)
     C.check("unknown, endpoint_changed", (r.state, r.reasons), ("unknown", ("endpoint_changed",)))
@@ -447,7 +597,7 @@ def _():
     w4 = W()
     clone = new_fake(daemon_id=w4.fake.daemon_id, path=w4.fake.path + "c")
     clone.volumes, clone.containers = copy.deepcopy(w4.fake.volumes), copy.deepcopy(w4.fake.containers)
-    c = D.DockerClient(clone.path, clock=w4.clock)
+    c = T.docker_client(clone.path, clock=w4.clock)
     c.negotiate()
     C.check("a faithful block-level clone is not distinguishable locally, except by its endpoint (plan §8.9 limits)",
             w4.rt.check_continuity(c).reasons, ("endpoint_changed",))
@@ -459,6 +609,7 @@ class _Dead:
     def __init__(self, path):
         self.socket_path = path
         self.daemon = {"ApiVersion": "1.57"}
+        self.endpoint = T.peer_policy()
 
     def __getattr__(self, name):
         def f(*a, **k):
@@ -470,7 +621,7 @@ class _Dead:
 def _():
     w = W()
     w.fake.stop()
-    c = D.DockerClient(w.fake.path, clock=w.clock) if os.path.exists(w.fake.path) else None
+    c = T.docker_client(w.fake.path, clock=w.clock) if os.path.exists(w.fake.path) else None
     c = c or _Dead(w.fake.path)
     r = w.rt.check_continuity(c)
     C.check("unknown", (r.state, r.reasons), ("unknown", ("daemon_unavailable",)))
@@ -487,6 +638,21 @@ def _():
     w3.fake.script("GET", r"/volumes/", FD.status(500), times=5)
     r = w3.rt.check_continuity(w3.client())
     C.check("an unverifiable sentinel is unknown, never 'missing'", (r.state, r.reasons), ("unknown", ("sentinel_unverified",)))
+
+
+@case("B8b an unreadable canary is canary_unverified (unknown), never continuous (plan §19 / Low #8)")
+def _():
+    for label, fault in (("a 500", FD.status(500)), ("no answer", FD.withhold("close")), ("malformed JSON", FD.malformed_json(b'{"Id": "')),
+                         ("a reset", FD.reset_mid_response())):
+        w = W()
+        cid = w.record()["canary"]["id"]
+        w.fake.script("GET", r"^/containers/%s/json$" % cid, fault, times=3)
+        r = w.rt.check_continuity(w.client())
+        C.check("canary state unreadable (%s): unknown with canary_unverified" % label, (r.state, "canary_unverified" in r.reasons),
+                ("unknown", True))
+        C.check("  and the fence's hook refuses with continuity_lost", code_of(lambda: w.rt.require_continuity(w.client())), "continuity_lost")
+    w = W()
+    C.check("a readable canary adds no such reason", w.rt.check_continuity(w.client()).reasons, ())
 
 
 @case("B9 a retired runtime: every continuity question is runtime_retired")
@@ -592,7 +758,7 @@ def _():
     w = W()
     w.fake.restart("graceful")
     seq = len(w.record()["epochs"]) + 1
-    cc = D.DockerClient(w.fake.path, allow_unfenced=True)
+    cc = T.docker_client(w.fake.path, allow_unfenced=True)
     cc.negotiate()
     cc.container_create("wf-canary-%s-%d" % (w.rid, seq), {"Image": w.image, "Labels": {"wf.role": "canary", "wf.runtime": w.rid, "wf.nonce": "foreign"}})
     C.check("refused (only the nonce differs)", code_of(lambda: w.rt.rotate_epoch()), "ownership_mismatch")
@@ -608,7 +774,7 @@ def _():
         pend = w.record()["pending_canary"]
         lab = {"wf.role": "canary", "wf.runtime": w.rid, "wf.nonce": pend["nonce"]}
         lab.update(labels)
-        cc = D.DockerClient(w.fake.path, allow_unfenced=True)
+        cc = T.docker_client(w.fake.path, allow_unfenced=True)
         cc.negotiate()
         cc.container_create(pend["name"], {"Image": w.image, "Labels": lab})
         C.check("not adopted: %s" % label, code_of(lambda: w.rt.rotate_epoch()), "ownership_mismatch")
@@ -623,7 +789,7 @@ def mkfence(w, **kw):
                 allow_sticky=True, lease_reader=lambda: F.LeaseStatus(True, 10 ** 6), binding_reader=lambda: "D1",
                 node_digest="D1", seal_recorder=lambda *a: None, **dict(w.rt.fence_kwargs(rc), **kw))
     f.become_controller()
-    f.client = D.DockerClient(w.fake.path, clock=clock, timeouts=f.timeouts, **f.hooks())
+    f.client = T.docker_client(w.fake.path, clock=clock, timeouts=f.timeouts, **f.hooks())
     f.client.negotiate()
     f.rc = rc
     return f
@@ -731,17 +897,6 @@ def retire(w, **kw):
     return w.rt.retire(**a)
 
 
-def refusal(fn):
-    """(code, detail.reason) of the WorkerError fn raises, else (None, None)."""
-    try:
-        fn()
-    except WorkerError as e:
-        return e.code, e.detail.get("reason")
-    except Exception as e:  # noqa: BLE001
-        return "%s: %s" % (type(e).__name__, e), None
-    return None, None
-
-
 @case("E1 insufficient evidence is refused (each by its own guard): no class, unknown class, a human statement, wrong confirmation, no authority, no reference")
 def _():
     w = W()
@@ -841,8 +996,6 @@ def _():
     C.check("also when the data root changed (the daemon and sentinel are still there)", refusal(
         lambda: retire(w, evidence_class="attested_loss")), (R_, "runtime_answers"))
     for label, script in (
-            ("whose sentinel cannot be read (500)", ("GET", r"/volumes/", FD.status(500))),
-            ("whose sentinel read gets no answer", ("GET", r"/volumes/", FD.withhold("close"))),
             ("whose /info fails", ("GET", r"/info", FD.status(500))),
             ("that withholds the ping answer", ("GET", r"/_ping", FD.withhold("close"))),
             ("that resets mid-response", ("GET", r"/_ping", FD.reset_mid_response()))):
@@ -885,13 +1038,81 @@ def _():
     w6 = W()
     name = w6.record()["sentinel"]["name"]
     w6.fake.volumes[name]["Labels"]["wf.nonce"] = "someone-elses-nonce"
-    retire(w6, evidence_class="attested_loss")
-    C.check("answering with the recorded ID but another sentinel nonce: accepted", w6.record()["state"], "retired")
+    C.check("answering with the recorded ID but another sentinel nonce: REFUSED (plan §19 C1: the daemon is reachable)",
+            (refusal(lambda: retire(w6, evidence_class="attested_loss")), w6.record()["state"]), ((R_, "runtime_answers"), "active"))
     w5 = W()
     del w5.fake.volumes[w5.record()["sentinel"]["name"]]
-    retire(w5, evidence_class="attested_loss")
-    C.check("answering with the recorded ID but without its sentinel: accepted (the plan's exact condition)",
-            w5.record()["state"], "retired")
+    C.check("answering with the recorded ID but without its sentinel: REFUSED (C1: even with the sentinel missing)",
+            (refusal(lambda: retire(w5, evidence_class="attested_loss")), w5.record()["state"]), ((R_, "runtime_answers"), "active"))
+    w7 = W()
+    w7.fake.script("GET", r"/volumes/", FD.status(500), times=5)
+    C.check("... and the sentinel is not even consulted: an unreadable sentinel does not change the answer",
+            refusal(lambda: retire(w7, evidence_class="attested_loss")), (R_, "runtime_answers"))
+
+
+@case("E4b attested_loss (plan §19 C1, M3): only ENOENT / ECONNREFUSED or another daemon ID is a definite non-answer; everything else is unverified")
+def _():
+    import errno as _errno
+    import socket as _s
+    R_ = "retirement_refused"
+    orig = D._Sock.connect
+
+    def failing(exc):
+        def connect(self, addr):
+            raise exc
+        return connect
+    for label, exc in (("EACCES (permission denied)", OSError(_errno.EACCES, "Permission denied")),
+                       ("EPERM", OSError(_errno.EPERM, "Operation not permitted")),
+                       ("a connect timeout", _s.timeout("timed out")),
+                       ("ETIMEDOUT", OSError(_errno.ETIMEDOUT, "Connection timed out")),
+                       ("ENOTSOCK", OSError(_errno.ENOTSOCK, "not a socket")),
+                       ("EIO", OSError(_errno.EIO, "I/O error"))):
+        w = W()
+        D._Sock.connect = failing(exc)
+        try:
+            got = refusal(lambda: retire(w, evidence_class="attested_loss"))
+        finally:
+            D._Sock.connect = orig
+        C.check("%s: the endpoint cannot be judged: refused, runtime stays active" % label, (got, w.record()["state"]),
+                ((R_, "answer_unverified"), "active"))
+    w = W()
+    D._Sock.connect = failing(OSError(_errno.ECONNREFUSED, "Connection refused"))
+    try:
+        got = refusal(lambda: retire(w, evidence_class="attested_loss"))
+    finally:
+        D._Sock.connect = orig
+    C.check("ECONNREFUSED (nobody listens): a definite non-answer, accepted", (got, w.record()["state"]), ((None, None), "retired"))
+    w = W()
+    D._Sock.connect = failing(OSError(_errno.ENOENT, "No such file"))
+    try:
+        got = refusal(lambda: retire(w, evidence_class="attested_loss"))
+    finally:
+        D._Sock.connect = orig
+    C.check("ENOENT at connect: a definite non-answer, accepted", (got, w.record()["state"]), ((None, None), "retired"))
+    # a peer the recorded allowlist does not list is an endpoint that cannot be judged, never "gone"
+    w = W()
+    rec = w.record()
+    rec["peers"] = [{"uid": os.geteuid() + 1, "exe": None}]
+    with open(os.path.join(w.dir, "runtime.json"), "wb") as f_:
+        f_.write(json.dumps(rec, sort_keys=True).encode())
+    C.check("an endpoint whose peer fails verification is unverified, not a non-answer", (refusal(lambda: retire(w, evidence_class="attested_loss")), w.record()["state"]),
+            ((R_, "answer_unverified"), "active"))
+    # a 5xx / a timeout on a daemon that does answer
+    wt = W()
+    wt.fake.script("GET", r"/_ping", FD.status(503), times=5)
+    C.check("a 5xx on /_ping is unverified", refusal(lambda: retire(wt, evidence_class="attested_loss")), (R_, "answer_unverified"))
+    # administrative authorization and the evidence reference stay required even when the daemon is gone
+    wg = W()
+    wg.fake.stop()
+    C.check("a vanished daemon + no authority is still refused", refusal(lambda: retire(wg, evidence_class="attested_loss", authorized_by="")),
+            (R_, "missing_authorized_by"))
+    C.check("a vanished daemon + no evidence reference is still refused", refusal(lambda: retire(wg, evidence_class="attested_loss", evidence_ref="")),
+            (R_, "missing_evidence_ref"))
+    C.check("a vanished daemon + no confirmation is still refused", refusal(lambda: retire(wg, evidence_class="attested_loss", confirm_runtime=None)),
+            (R_, "confirmation_mismatch"))
+    C.check("  and the runtime was never retired by any of them", wg.record()["state"], "active")
+    C.check("the evidence class, once verified, is recorded as the weakest class, distinct from termination",
+            retire(wg, evidence_class="attested_loss")["remaining_uncertainties"] != [], True)
 
 
 @case("E5 the effects: ledger retired and audited; no further operation but the cleanup")
@@ -1059,7 +1280,7 @@ else:
         ob(sw, k, "o1", w, state="held", ever_held=1, object_id="c" * 64)
         OB.record_credential_exposure(sw.s, holder=k["holder"], token=k["token"], attempt_id=k["attempt_id"],
                                       worker_obligation_id="o1", grant_name="API_KEY", source_kind="env",
-                                      declared_lifetime="expiring", declared_revocation="rotate",
+                                      declared_lifetime="expiring", declared_revocation="manual",
                                       scope_note="repo, read-only", request_id="exp-1")
         raw = sw.raw()
         raw.execute("UPDATE tasks SET state = 'pending' WHERE task_id = ?", (k["task_id"],))
@@ -1110,7 +1331,7 @@ else:
         w = W(fake=fake)
         (sw, k), = store_world(w)
         run, att = k["run_id"], k["attempt_id"]
-        cc = D.DockerClient(w.fake.path, allow_unfenced=True)
+        cc = T.docker_client(w.fake.path, allow_unfenced=True)
         cc.negotiate()
 
         def labels(role, nonce, **o):
@@ -1283,6 +1504,35 @@ else:
         out = {en["obligation_id"]: en["outcome"] for en in (e.detail["report"]["entries"] if e else [])}
         C.check("mismatch, and the rest was cleaned", (out.get("o-badid"), out.get("o-id")), ("mismatch", "removed"))
         C.check("no request names the bad id", [r_ for r_ in w.fake.seen()[n:] if "not-a-hex-id" in r_["path"]], [])
+
+
+    @case("G10 cleanup re-reads a volume's labels INSIDE the hold, immediately before the DELETE (Low #13): a swap in between is not deleted")
+    def _():
+        x = census_world()
+        w, sw = x["w"], x["sw"]
+        answer_again(x)
+        orig = R.Runtime._labels_of
+        calls = {"n": 0}
+
+        def swapping(client, kind, ident):
+            out = orig(client, kind, ident)
+            if kind == "volume" and ident == "rec-vol":
+                calls["n"] += 1
+                if calls["n"] == 1:           # the first read said "ours"; now someone replaces the volume
+                    w.fake.volumes["rec-vol"]["Labels"] = {"wf.role": "ws", "wf.nonce": "someone-elses"}
+            return out
+        R.Runtime._labels_of = staticmethod(swapping)
+        try:
+            e = C.raises("incomplete", "cleanup_incomplete", lambda: w.rt.cleanup(authorized_by="admin", stores=[sw.s]))
+        finally:
+            R.Runtime._labels_of = staticmethod(orig)
+        out = {en["obligation_id"]: en["outcome"] for en in (e.detail["report"]["entries"] if e else [])}
+        C.check("the volume that changed identity under the cleanup is a mismatch and was NOT deleted", (out.get("o-vol"), "rec-vol" in w.fake.volumes),
+                ("mismatch", True))
+        C.check("no DELETE /volumes request was sent for it", [r_ for r_ in mutating(w.fake) if r_["method"] == "DELETE" and "/volumes/rec-vol" in r_["path"]], [])
+        C.check("the re-read happened inside the hold: the journal has no may_execute for the volume removal",
+                [e_ for e_ in evs(w.journal(), "may_execute") if e_["op"] == "volumes.remove"], [])
+        C.check("the other objects were still cleaned", (out.get("o-id"), out.get("o-net")), ("removed", "removed"))
 
 
 # ── epilogue ──────────────────────────────────────────────────────────────────────────────────────

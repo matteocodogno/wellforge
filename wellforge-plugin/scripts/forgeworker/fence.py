@@ -54,7 +54,10 @@ from .errors import WorkerError
 ROLES = ("controller", "verifier", "inspector", "scheduler", "admin")
 LOCK_ROLES = ("controller", "verifier")
 MAX_JOURNAL = 16 * 1024 * 1024
+JOURNAL_RESERVE = 1024 * 1024        # room kept for the records that CLOSE what is already open (outcome, release, seal)
 MAX_LINE = 16 * 1024
+SCAN_MAX = 256 * 1024 * 1024         # the registry reads a journal this far (streaming); beyond it the journal is unreadable
+_CRITICAL_EVENTS = frozenset(("outcome", "lock.released", "seal.written", "seal.recorded"))
 MAX_SEAL = 4096
 POLL = 0.01
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
@@ -204,16 +207,26 @@ def _same_process(a, b):
 
 class JournalRegistry:
     """Which (role, run, attempt) registrations name a process identity, from every attempt journal
-    under the runs root. Answers `lock_owner_unidentified` when it cannot read them all: a process
-    that cannot be shown to have exactly one role is never signalled."""
+    under the runs root.
+
+    Every journal is read IN FULL, streaming and line by line (bounded memory), whatever its size up to `SCAN_MAX`: a
+    journal larger than the readers' cap is not "unreadable", and a registration far beyond that cap is found, never
+    assumed absent (plan §19 A4, Low #10). A journal that cannot be read at all (not a regular owner-only file, an I/O
+    error, over `SCAN_MAX`, a line no fence could have written) is isolated to ITS attempt: it is skipped when it could
+    not have held a registration of the process asked about - its last modification precedes that process's start - and
+    otherwise the lookup is `lock_owner_unidentified`, naming the attempts that need attention (`detail["unreadable"]`).
+    Nothing is ever read as "absent" from a journal that was not read, and an unreadable runs root answers
+    `lock_owner_unidentified` for everyone: a process that cannot be shown to have exactly one role is never signalled."""
 
     MAX_ATTEMPTS = 20000
+    SKEW = 2.0                           # seconds of clock slop when comparing a file's mtime with a process start
 
-    def __init__(self, runs_root, *, owners=None, allow_sticky=False):
+    def __init__(self, runs_root, *, owners=None, allow_sticky=False, reader=None):
         self.runs_root, self.owners, self.allow_sticky = runs_root, owners, allow_sticky
+        self._reader = reader
 
     def lookup(self, identity):
-        found, count = [], 0
+        found, unreadable, count = [], [], 0
         try:
             rfd = fs.open_dir_chain(self.runs_root, owners=self.owners, allow_sticky=self.allow_sticky)
         except WorkerError as e:
@@ -235,7 +248,10 @@ class JournalRegistry:
                         if count > self.MAX_ATTEMPTS:
                             raise WorkerError("lock_owner_unidentified", "too many attempts to scan",
                                               {"reason": "registry_too_large"})
-                        found.extend(self._scan(run_fd, run, att, identity))
+                        rows, bad = self._scan(run_fd, run, att, identity)
+                        found.extend(rows)
+                        if bad is not None:
+                            unreadable.append(bad)
                 finally:
                     os.close(run_fd)
         except WorkerError as e:
@@ -245,31 +261,92 @@ class JournalRegistry:
                               {"reason": "registry_unreadable"}) from None
         finally:
             os.close(rfd)
+        start = procid.start_epoch(identity.start_time, self._reader)
+        blocking = [u for u in unreadable if not self._excluded(u, start)]
+        if blocking:
+            raise WorkerError("lock_owner_unidentified",
+                              "a journal that could not be read might hold a registration of this process: %s"
+                              % ", ".join("%s/%s (%s)" % (u["run"], u["attempt"], u["why"]) for u in blocking),
+                              {"reason": "registry_incomplete", "unreadable": [dict(u, mtime=None) for u in blocking]})
         return found
+
+    @classmethod
+    def _excluded(cls, bad, start):
+        """An unreadable journal whose last write precedes the process's start cannot name that process."""
+        return start is not None and bad["mtime"] is not None and bad["mtime"] + cls.SKEW < start
 
     @staticmethod
     def _scan(run_fd, run, att, identity):
+        """([registration rows of `identity`], None) or ([], {"run", "attempt", "why", "mtime"}) when unreadable."""
         try:
             afd = os.open(att, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=run_fd)
         except OSError:
-            return []
+            return [], None
+        mtime = None
         try:
             try:
-                data = fs.read_file_at(afd, "ops.journal", MAX_JOURNAL)
+                st = os.lstat("ops.journal", dir_fd=afd)
+                mtime = st.st_mtime
+            except FileNotFoundError:
+                return [], None
+            except OSError:
+                return [], {"run": run, "attempt": att, "why": "unreadable", "mtime": None}
+
+            def bad(why):
+                return [], {"run": run, "attempt": att, "why": why, "mtime": mtime}
+            try:
+                fd = fs.open_file_at(afd, "ops.journal", os.O_RDONLY)
             except WorkerError as e:
                 if e.detail.get("reason") == "missing":
-                    return []
-                raise
+                    return [], None
+                return bad(e.detail.get("reason") or "unsafe")
+            except OSError:
+                return bad("io_error")
+            try:
+                mtime = os.fstat(fd).st_mtime
+                out, total, tail, overlong = [], 0, b"", False
+                while True:
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except OSError:
+                        return bad("io_error")
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > SCAN_MAX:
+                        return bad("too_large")
+                    parts = (tail + chunk).split(b"\n")
+                    tail = parts.pop()
+                    for raw in parts:
+                        if len(raw) > MAX_LINE:
+                            overlong = True            # no fence wrote it: it proves nothing and cannot be skipped silently
+                            continue
+                        JournalRegistry._take(raw, out, run, att, identity)
+                    if len(tail) > MAX_LINE:
+                        overlong, tail = True, b""
+                if tail:
+                    if len(tail) > MAX_LINE:
+                        overlong = True
+                    else:
+                        JournalRegistry._take(tail, out, run, att, identity)
+                if overlong:
+                    return bad("line_too_long")
+                return out, None
+            finally:
+                os.close(fd)
         finally:
             os.close(afd)
-        out = []
-        for entry in parse_journal(data):
-            if entry.get("ev") not in _REG_EVENTS:
-                continue
-            ident = _identity_of(entry)
-            if ident is not None and _same_process(ident, identity):
-                out.append({"ev": entry["ev"], "role": entry.get("role"), "run": run, "attempt": att})
-        return out
+
+    @staticmethod
+    def _take(raw, out, run, att, identity):
+        if not raw:
+            return
+        entry = parse_journal(raw)[0] if raw.strip() else None
+        if entry is None or entry.get("ev") not in _REG_EVENTS:
+            return
+        ident = _identity_of(entry)
+        if ident is not None and _same_process(ident, identity):
+            out.append({"ev": entry["ev"], "role": entry.get("role"), "run": run, "attempt": att})
 
 
 # ── the fence ─────────────────────────────────────────────────────────────────────────────
@@ -448,7 +525,16 @@ class Fence:
         line = json.dumps(entry, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
         if len(line) > MAX_LINE:
             raise WorkerError("fs_unsafe_path", "journal line too large", {"reason": "too_large"})
-        fs.append_durable(self._journal_writer(), prefix + line)
+        jw = self._journal_writer()
+        # Low #10: the journal is read whole by its verifiers (cap MAX_JOURNAL). Past MAX_JOURNAL - JOURNAL_RESERVE nothing
+        # NEW is recorded (a registration, a may_execute, an adoption): the request is refused before a byte is sent and
+        # nothing is truncated or dropped. The reserve keeps the records that close what is open (outcome, release, seal).
+        limit = MAX_JOURNAL if entry.get("ev") in _CRITICAL_EVENTS else MAX_JOURNAL - JOURNAL_RESERVE
+        size = os.fstat(jw).st_size
+        if size + len(prefix) + len(line) > limit:
+            raise WorkerError("fs_unsafe_path", "the attempt journal is full (%d bytes of %d): refused, not truncated"
+                              % (size, limit), {"reason": "journal_full", "size": size, "limit": limit})
+        fs.append_durable(jw, prefix + line)
 
     def read_journal(self):
         """Every journal line (corrupt ones as `{"ev": "corrupt"}`); `[]` when there is no journal."""
@@ -650,7 +736,7 @@ class Fence:
         except FileNotFoundError:
             return None
         try:
-            rec = json.loads(fs.read_file_at(self._dirfd, "seal", MAX_SEAL, owners=self._owners).decode("utf-8"))
+            rec = json.loads(fs.read_file_at(self._dirfd, "seal", MAX_SEAL, owners=self._owners, max_nlink=2).decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             rec = None
         if not isinstance(rec, dict) or not isinstance(rec.get("seal_id"), str):
@@ -669,10 +755,21 @@ class Fence:
         if self.verifier_deadline is not None and self.verifier_deadline.expired():
             raise WorkerError("timeout", "the verifier deadline (D_v) expired before %s" % what, {"op": what})
 
-    def seal(self, *, sealed_by, authorized_by=None):
+    def seal(self, *, sealed_by, authorized_by=None, guard=None):
         """Seal the attempt (verifier only): under the lock, one bounded step, durable, insert-only
         (the first seal stands; a later verifier adopts it), then the WF-007 `attempt_seals` record.
-        A crash between the file and the record leaves a sealed attempt the next verifier completes."""
+        A crash between the file and the record leaves a sealed attempt the next verifier completes.
+
+        `guard()` runs under `ops.lock`, inside this step, before the seal file is written and before an adopted
+        seal is recorded: it re-reads whatever must still hold NOW (reconcile: the task's lease, plan §19 A3) and
+        raises to refuse - nothing is written then. It returns None, or "lease_override" when the caller explicitly
+        takes over an active lease: that is written into the seal file and its journal anchor.
+
+        Crash points (named hooks): `before_seal_guard`, `before_seal_file`, `seal_file_before_journal`,
+        `after_seal_file`, `after_seal_row`. Whatever the order they were cut in, the next verifier finds ONE
+        seal id: the file's (a crash after the file adopts it, journaling the anchor `seal.written` if the crash
+        lost it - sound, because from the file's creation on no controller can add a `may_execute`), recorded once
+        (`seal.recorded` may then appear twice: harmless, the record request id is the seal's)."""
         self._check_usable()
         if not isinstance(sealed_by, str) or not sealed_by:
             raise ValueError("sealed_by must be a non-empty string")
@@ -683,18 +780,31 @@ class Fence:
         with self.acquire("verifier") as hold:
             self._check_verifier_deadline("sealing")
             self.verify_identity()
+            self._hooks.point("before_seal_guard")
+            note = guard() if guard is not None else None
+            override = note == "lease_override"
             rec, created = self._read_seal(), False
             if rec is None:
                 rec = {"seal_id": secrets.token_hex(16), "run": self.run_id, "attempt": self.attempt_id,
                        "sealed_by": sealed_by, "authorized_by": authorized_by,
                        "verifier": _identity_dict(self)}
+                if override:
+                    rec["lease_override"] = True
+                self._hooks.point("before_seal_file")
                 self._write_seal(rec)
                 created = True
-                self._append({"ev": "seal.written", "seal_id": rec["seal_id"]})
+                self._hooks.point("seal_file_before_journal")
+                anchor = {"ev": "seal.written", "seal_id": rec["seal_id"]}
+                if override:
+                    anchor["lease_override"] = True
+                self._append(anchor)
                 self._hooks.point("after_seal_file")
+            elif not any(e.get("ev") == "seal.written" and e.get("seal_id") == rec["seal_id"] for e in self.read_journal()):
+                self._append({"ev": "seal.written", "seal_id": rec["seal_id"], "adopted": True})   # the crash lost the anchor
             self._seal_id = rec["seal_id"]
             self._seal_recorder(self.attempt_id, rec["seal_id"], rec.get("sealed_by", sealed_by),
                                 "fence-seal:" + rec["seal_id"])
+            self._hooks.point("after_seal_row")
             self._append({"ev": "seal.recorded", "seal_id": rec["seal_id"]})
         return {"seal_id": rec["seal_id"], "created": created}
 
@@ -716,6 +826,62 @@ class Fence:
             except OSError:
                 pass
         fs.fsync_dir(self._dirfd)
+
+    # ── the public journal operation of the verifier (plan §19 C3) ────────────────────────
+    _PUBLIC_EVENTS = {
+        # event -> {field: validator}; every field is required, no other field is accepted
+        "adopted": {"name": "str", "nonce": "str", "object_id": "str", "obligation": "str"},
+        "barrier.canary": {"canary": "str", "runtime": "str", "daemon": "str", "controller": "str",
+                           "after_controller_dead": "bool"},
+    }
+
+    def journal_event(self, ev, /, **fields):
+        """Append ONE verifier observation to this attempt's journal: `adopted` (a nonce adoption of an object) or
+        `barrier.canary` (the canary observed running after the controller was verified dead). Nothing else can be
+        written through here - in particular no `may_execute`, `outcome`, lock, seal, registration or grant line,
+        which only the fence's own protocol steps write. The call is refused unless this process is the VERIFIER of
+        this attempt AND holds its seal (`seal()` ran here: `role_conflict`, `capability_unavailable`, `attempt_sealed`);
+        it runs under `ops.lock` (a fresh bounded hold, or the one this thread already holds), after the verifier
+        deadline and the identity of the attempt directory and files were checked; fields are validated (exactly the
+        event's own, short strings/booleans, no control characters) and the fence stamps `run`, `attempt`, `role`,
+        `issuer` and `hold` itself, so a caller cannot name another attempt or another process."""
+        self._check_usable()
+        schema = self._PUBLIC_EVENTS.get(ev) if isinstance(ev, str) else None
+        if schema is None:
+            raise FenceViolation("%r is not an event a verifier may write (allowed: %s)"
+                                 % (ev, ", ".join(sorted(self._PUBLIC_EVENTS))))
+        if set(fields) != set(schema):
+            raise FenceViolation("%s takes exactly the fields %s (got %s)" % (ev, sorted(schema), sorted(fields)))
+        for k, kind in schema.items():
+            v = fields[k]
+            if kind == "bool":
+                if not isinstance(v, bool):
+                    raise FenceViolation("%s.%s must be a boolean" % (ev, k))
+            elif not (isinstance(v, str) and 0 < len(v) <= 256 and v.isprintable() and "\n" not in v):
+                raise FenceViolation("%s.%s must be a short printable string" % (ev, k))
+        cur = self._roles.current()
+        if cur is None or cur != ("verifier", self.run_id, self.attempt_id):
+            raise WorkerError("role_conflict", "only the verifier of %s/%s writes %s" % (self.run_id, self.attempt_id, ev),
+                              {"reason": "not_verifier", "registered": cur})
+        own = self._hold if self._hold is not None and self._hold.thread == threading.get_ident() else None
+        hold = own or self.acquire("verifier", None, None, _kind="event")
+        try:
+            self._check_verifier_deadline(ev)
+            self.verify_identity()
+            seal = self._read_seal()
+            if seal is None:
+                raise WorkerError("capability_unavailable", "a verifier writes %s only into a sealed attempt" % ev,
+                                  {"reason": "verifier_not_sealing"})
+            if seal["seal_id"] != self._seal_id:
+                raise WorkerError("attempt_sealed", "the attempt was sealed by another verifier (or this one has not "
+                                  "sealed or adopted it): adopt the seal first", {"seal_id": seal["seal_id"]})
+            entry = dict(fields)
+            entry.update(ev=ev, run=self.run_id, attempt=self.attempt_id, role="verifier",
+                         issuer=_identity_dict(self), hold=hold.seq)
+            self._append(entry)
+        finally:
+            if own is None:
+                hold.release()
 
     # ── the per-operation rule (plan §8.2) ────────────────────────────────────────────
     def hooks(self):
@@ -774,8 +940,11 @@ class Fence:
                 raise WorkerError("attempt_sealed", "the attempt was sealed by another verifier; adopt the seal first",
                                   {"seal_id": seal["seal_id"]})
         self._check_node()
-        if self._continuity is not None:
-            self._continuity()
+        if self._continuity is None:
+            # Low #7: a role that is about to mutate the daemon never silently skips daemon continuity
+            raise WorkerError("unverifiable", "no daemon-continuity hook: a mutating role must verify continuity "
+                              "(plan §8.9) before it sends anything", {"reason": "no_continuity_hook"})
+        self._continuity()
         if role == "controller":
             self._lease_check(lease_margin)
 
@@ -831,14 +1000,14 @@ class Fence:
         self.verify_identity()
         if self._read_seal() is not None and hold.role == "controller":
             raise WorkerError("attempt_sealed", "the attempt was sealed before %s" % info.op, {"op": info.op})
-        hold.expected.pop(0)
-        hold.sent.append(info.op)
         entry = {"ev": "may_execute", "op": info.op, "method": info.method, "path": info.path,
                  "query": info.query, "hold": hold.seq, "issuer": self._roles.identity().to_dict(),
                  "role": hold.role}
         for k in _META_KEYS:
             entry[k] = hold.meta.get(k)
-        self._append(entry)
+        self._append(entry)            # a refused or failed append raises HERE: nothing was sent, and no outcome is owed
+        hold.expected.pop(0)
+        hold.sent.append(info.op)
 
     def _on_outcome(self, info, outcome, exc):
         hold = self._hold
@@ -850,6 +1019,9 @@ class Fence:
             entry["error"] = type(exc).__name__
             entry["status"] = getattr(exc, "status", None)
             entry["reason"] = getattr(exc, "reason", None)
+            cid = getattr(exc, "conflicting_id", None)
+            if cid:
+                entry["conflict_id"] = cid           # the object a 409 named (what a later tombstone proof cites)
         self._append(entry)
 
     # ── the verifier's termination of the controller (plan §5.2) ──────────────────────

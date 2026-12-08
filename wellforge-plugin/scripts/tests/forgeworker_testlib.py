@@ -79,3 +79,24 @@ def mode(path):
 
 def repo_root():
     return os.path.dirname(os.path.dirname(SCRIPTS))
+
+
+def peer_policy(**kw):
+    """The endpoint policy of the in-process fake daemon: its peer is THIS process (same euid). `allow_sticky`
+    because the sockets live under /tmp (macOS: /private/tmp, sticky). Tests that exercise a refusal pass their own."""
+    from forgeworker import dockerapi as D
+    kw.setdefault("allow_sticky", True)
+    peers = kw.pop("peers", None) or [D.TrustedPeer(uid=os.geteuid())]
+    return D.EndpointPolicy(peers, **kw)
+
+
+def docker_client(path, **kw):
+    """A `DockerClient` of a fake daemon with the test endpoint policy (the policy is mandatory, A1)."""
+    from forgeworker import dockerapi as D
+    kw.setdefault("endpoint", peer_policy())
+    return D.DockerClient(path, **kw)
+
+
+def trusted_peers():
+    """The explicit allowlist a test registers a runtime with: this process's uid (the fake daemon is in-process)."""
+    return [{"uid": os.geteuid()}]

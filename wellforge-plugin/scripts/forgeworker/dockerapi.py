@@ -4,6 +4,16 @@ Standard library only: `socket.AF_UNIX` + an `http.client.HTTPConnection` subcla
 path is passed in explicitly; the caller validated its chain with `fs.check_socket_path` and this
 module additionally refuses anything that is not a socket (at construction and at every connect).
 
+**The endpoint is verified, not assumed (plan §19 A1).** A client is built with a mandatory `EndpointPolicy`:
+the ancestor chain, owner and permissions of the socket (`fs.check_socket_path`) are checked at construction
+and AGAIN at every connect; the socket's identity is compared across the `connect`; and right after the
+connect, before any byte is sent, the kernel's peer credentials (macOS `LOCAL_PEERCRED` + `LOCAL_PEERPID`,
+Linux `SO_PEERCRED`) must match one entry of the policy's explicit peer allowlist (`TrustedPeer`: the
+peer's uid, optionally its executable). There is no "root or the daemon" rule: Docker Desktop's
+`com.docker.backend` and Lima's forwarded socket are user-owned proxies and are admitted only because
+they are listed (and recorded by the runtime ledger at registration). A refusal is `DockerEndpointRefused`
+(`backend_unavailable`, `sent=False`) and an unreadable credential is a refusal, never a skip.
+
 **Nothing ambient is ever consulted**: no environment variables (`DOCKER_HOST`, `DOCKER_CONTEXT`,
 `DOCKER_CONFIG`, proxies), no contexts, no `~/.docker/config.json`, no CLI, no plugins, no
 redirects, no TCP/TLS. A test greps this source for the words that would betray otherwise.
@@ -32,6 +42,8 @@ from __future__ import annotations
 import base64
 import binascii
 import collections
+import dataclasses
+import errno
 import http.client
 import json
 import os
@@ -39,8 +51,10 @@ import re
 import socket
 import stat
 import struct
+import sys
 import urllib.parse
 
+from . import fs, procid
 from .clock import Deadline, MonotonicClock, Timeouts
 from .errors import WorkerError
 
@@ -59,7 +73,9 @@ SUN_PATH_MAX = 103            # macOS sun_path is 104 incl. NUL (Linux 108): the
 
 _ID = re.compile(r"[0-9a-f]{64}\Z")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\Z")
-_VER = re.compile(r"(\d{1,3})\.(\d{1,3})\Z")
+_VER = re.compile(r"([0-9]{1,3})\.([0-9]{1,3})\Z")           # ASCII digits only: `\d` accepts Unicode digits
+_DIGITS = re.compile(r"[0-9]{1,18}\Z")
+_CHUNK = re.compile(rb"([0-9A-Fa-f]{1,16})[ \t]*(?:;[^\r\n]*)?\r?\n\Z")
 _SIGNAL = re.compile(r"(?:SIG)?[A-Z0-9]{1,12}\Z")
 _CONFLICT_ID = re.compile(r'already in use by container "([0-9a-f]{64})"')
 
@@ -135,6 +151,20 @@ class DockerBackendUnavailable(DockerTransportError):
     REASON = "backend_unavailable"
 
 
+class DockerEndpointRefused(DockerTransportError):
+    """The endpoint failed verification (plan §19 A1): the peer behind the socket is not one the policy lists, its
+    credentials could not be read, or the socket was replaced while connecting. Nothing was sent (`sent=False`).
+    NOT a `connect_failed`: a refused endpoint is not evidence that the daemon is gone. `detail["why"]`:
+    `peer_uid_not_allowed`, `peer_exe_mismatch`, `peer_unverifiable`, `socket_replaced`."""
+    REASON = "endpoint_refused"
+
+    def __init__(self, message, *, why, **kw):
+        kw.setdefault("sent", False)
+        d = dict(kw.pop("detail", None) or {})
+        d["why"] = why
+        super().__init__(message, detail=d, **kw)
+
+
 class UnfencedMutation(RuntimeError):
     """A mutating call on a client built without a `before_send` hook (a programming error:
     the fence must journal `may_execute`). `allow_unfenced=True` is the explicit opt-out."""
@@ -142,6 +172,114 @@ class UnfencedMutation(RuntimeError):
 
 def conflict_id(err):
     return err.conflicting_id if isinstance(err, DockerApiError) else None
+
+
+# ── the endpoint policy and the peer (plan §19 A1) ──────────────────────────────────────
+def _ascii_int(text):
+    """A non-negative integer from ASCII digits only (at most 18), else None. `str.isdigit()` and `int()` accept
+    Unicode digits and superscripts (`"\xb2".isdigit()` is true, `int("\xb2")` raises): never used on protocol fields."""
+    if not isinstance(text, str) or not _DIGITS.match(text):
+        return None
+    return int(text)
+
+
+@dataclasses.dataclass(frozen=True)
+class PeerInfo:
+    """What the kernel says about the process behind a connected unix socket. `uid` is authoritative; `pid` and
+    `exe` are best-effort (a pid may be recycled between the kernel's answer and the lookup of its executable)."""
+    uid: int
+    pid: object = None
+    exe: object = None
+
+    def to_dict(self):
+        return {"uid": self.uid, "pid": self.pid, "exe": self.exe}
+
+
+@dataclasses.dataclass(frozen=True)
+class TrustedPeer:
+    """One entry of the explicit peer allowlist: the peer's uid, and optionally the resolved path of its executable
+    (Docker Desktop: `/Applications/Docker.app/Contents/MacOS/com.docker.backend`, uid of the user). An entry with
+    an `exe` needs the exe to be obtainable AND equal; an entry without one admits that uid."""
+    uid: int
+    exe: object = None
+
+    def __post_init__(self):
+        if isinstance(self.uid, bool) or not isinstance(self.uid, int) or self.uid < 0:
+            raise ValueError("a trusted peer needs a non-negative integer uid: %r" % (self.uid,))
+        if self.exe is not None and (not isinstance(self.exe, str) or not self.exe.startswith("/") or "\0" in self.exe):
+            raise ValueError("a trusted peer's exe is an absolute path: %r" % (self.exe,))
+
+    def to_dict(self):
+        return {"uid": self.uid, "exe": self.exe}
+
+    @classmethod
+    def from_dict(cls, d):
+        if not isinstance(d, dict) or set(d) - {"uid", "exe"} or "uid" not in d:
+            raise ValueError("a trusted peer is {uid, exe?}: %r" % (d,))
+        return cls(d["uid"], d.get("exe"))
+
+
+def peer_credentials(sock):
+    """The kernel-reported credentials of the peer of a connected `AF_UNIX` socket: macOS `LOCAL_PEERCRED` (an
+    `xucred`) and `LOCAL_PEERPID`; Linux `SO_PEERCRED` (`struct ucred`). The executable comes from `procid.exe_path`.
+    Anything unreadable or an unsupported platform is `unverifiable`."""
+    try:
+        if sys.platform == "darwin":
+            raw = sock.getsockopt(0, 1, 76)                         # SOL_LOCAL, LOCAL_PEERCRED, sizeof(struct xucred)
+            version, uid = struct.unpack_from("=II", raw)
+            if version != 0:
+                raise WorkerError("unverifiable", "unknown xucred version %d" % version, {"reason": "peer_credentials"})
+            try:
+                pid = struct.unpack("=i", sock.getsockopt(0, 2, 4))[0]   # LOCAL_PEERPID
+            except OSError:
+                pid = None
+        elif sys.platform.startswith("linux"):
+            raw = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            pid, uid, _gid = struct.unpack("3i", raw)
+        else:
+            raise WorkerError("unverifiable", "no peer credentials on platform %r" % sys.platform,
+                              {"reason": "peer_credentials"})
+    except (OSError, struct.error, AttributeError) as e:
+        raise WorkerError("unverifiable", "peer credentials cannot be read: %s" % e, {"reason": "peer_credentials"}) from None
+    pid = pid if isinstance(pid, int) and pid > 0 else None
+    return PeerInfo(uid, pid, procid.exe_path(pid) if pid else None)
+
+
+class EndpointPolicy:
+    """What a connection to the Docker socket must satisfy before a byte is sent (plan §19 A1):
+
+    * `peers`: the explicit allowlist (`TrustedPeer`s, at least one). The runtime ledger records it at registration.
+    * `owners`: uids allowed to own the socket and its ancestors (default: the effective uid and root: the
+      descriptor-walk rules of `fs.check_socket_path`); `allow_sticky`: a sticky world-writable ancestor (`/tmp`).
+    * `peer_reader(sock) -> PeerInfo`: the kernel's answer (default `peer_credentials`; tests inject).
+    """
+
+    def __init__(self, peers, *, owners=None, allow_sticky=False, peer_reader=None):
+        peers = [p if isinstance(p, TrustedPeer) else TrustedPeer.from_dict(p) for p in (peers or ())]
+        if not peers:
+            raise ValueError("an endpoint policy needs at least one trusted peer")
+        self.peers = tuple(peers)
+        self.owners = None if owners is None else frozenset(owners)
+        self.allow_sticky = bool(allow_sticky)
+        self.peer_reader = peer_reader or peer_credentials
+
+    def peer_records(self):
+        """The allowlist as plain data, sorted: what the ledger records and compares."""
+        return sorted((p.to_dict() for p in self.peers), key=lambda d: (d["uid"], d["exe"] or ""))
+
+    def admits(self, peer):
+        """(True, None) or (False, why)."""
+        uid_ok = [p for p in self.peers if p.uid == peer.uid]
+        if not uid_ok:
+            return False, "peer_uid_not_allowed"
+        for p in uid_ok:
+            if p.exe is None:
+                return True, None
+        if peer.exe is None:
+            return False, "peer_unverifiable"           # the entry needs an executable we could not read
+        if any(p.exe == peer.exe for p in uid_ok):
+            return True, None
+        return False, "peer_exe_mismatch"
 
 
 # ── operation table (plan §6) ───────────────────────────────────────────────────────────
@@ -235,18 +373,40 @@ def check_socket(path):
         raise bad("not_socket", "not a socket")
 
 
+class _StrictResponse(http.client.HTTPResponse):
+    """`http.client`'s chunk-size parser is `int(line, 16)`, which tolerates a sign, underscores, `0x`, leading
+    whitespace and an empty field's neighbours. A chunk size here is 1-16 ASCII hex digits, optionally followed by
+    blanks and one `;extension`, nothing else (plan §19 A4)."""
+
+    def _read_next_chunk_size(self):
+        line = self.fp.readline(http.client._MAXLINE + 1)
+        if len(line) > http.client._MAXLINE:
+            raise http.client.LineTooLong("chunk size")
+        m = _CHUNK.match(line)
+        if m is None:
+            # not a ValueError: `http.client` turns that into IncompleteRead, which would read as a dropped connection
+            raise http.client.HTTPException("malformed chunk size")
+        return int(m.group(1), 16)
+
+
 class _Conn(http.client.HTTPConnection):
-    def __init__(self, path, deadline, connect_timeout):
+    response_class = _StrictResponse
+
+    def __init__(self, path, deadline, connect_timeout, policy, owner):
         super().__init__("localhost")
         self._path, self._deadline, self._ct = path, deadline, connect_timeout
+        self._policy, self._owner = policy, owner
 
     def connect(self):
+        pol = self._policy
         try:
+            fs.check_socket_path(self._path, owners=pol.owners, allow_sticky=pol.allow_sticky)   # ancestors, owner, mode
             check_socket(self._path)
         except WorkerError as e:
             if e.detail.get("reason") == "missing":      # the daemon is down: its socket is gone
-                raise DockerConnectError("the docker socket does not exist", detail={"errno": None}) from None
+                raise DockerConnectError("the docker socket does not exist", detail={"errno": errno.ENOENT}) from None
             raise
+        before = _identity(self._path)
         s = _Sock(socket.AF_UNIX, socket.SOCK_STREAM | getattr(socket, "SOCK_CLOEXEC", 0))
         s.set_inheritable(False)
         s.deadline = None
@@ -262,8 +422,36 @@ class _Conn(http.client.HTTPConnection):
             s.close()
             raise DockerConnectError("cannot connect to the docker socket: %s" % e.strerror,
                                      detail={"errno": e.errno}) from None
+        try:
+            # bound to THIS connection: the path must still be the socket we checked, and the kernel must name
+            # a peer the policy lists - both before a single byte (and the `before_send` hook) can follow
+            if _identity(self._path) != before or before is None:
+                raise DockerEndpointRefused("the socket was replaced while connecting", why="socket_replaced")
+            try:
+                peer = pol.peer_reader(s)
+            except (WorkerError, OSError) as e:
+                raise DockerEndpointRefused("the peer of the docker socket cannot be verified: %s" % getattr(e, "message", e),
+                                            why="peer_unverifiable") from None
+            if not isinstance(peer, PeerInfo):
+                raise DockerEndpointRefused("no peer credentials were returned", why="peer_unverifiable")
+            ok, why = pol.admits(peer)
+            if not ok:
+                raise DockerEndpointRefused("the docker socket's peer is not on the trusted-peer list (%s)" % why,
+                                            why=why, detail={"peer": peer.to_dict()})
+        except BaseException:
+            s.close()
+            raise
         s.deadline = self._deadline
+        self._owner.last_peer = peer
         self.sock = s
+
+
+def _identity(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
 
 
 def _parse_version(text):
@@ -315,6 +503,18 @@ def parse_json(data, want, *, sent=True):
     return obj
 
 
+def _declared_length(headers):
+    """The declared Content-Length as an int (ASCII digits only) or None when absent. A value that is not is
+    `DockerMalformedResponse` (`_check_headers` has refused it already; this never lets a bare ValueError out)."""
+    raw = headers.get("Content-Length")
+    if raw is None:
+        return None
+    n = _ascii_int(raw.strip(" \t"))
+    if n is None:
+        raise DockerMalformedResponse("invalid Content-Length", reason="bad_content_length")
+    return n
+
+
 class _Reply:
     def __init__(self, conn, resp, info, op, sock=None):
         self.conn, self.resp, self.info, self.op, self.sock = conn, resp, info, op, sock
@@ -347,10 +547,16 @@ def _map_io(exc, what, sent=True):
 
 
 class DockerClient:
-    def __init__(self, socket_path, *, clock=None, timeouts=None, before_send=None, on_outcome=None,
+    def __init__(self, socket_path, *, endpoint=None, clock=None, timeouts=None, before_send=None, on_outcome=None,
                  allow_unfenced=False):
+        if not isinstance(endpoint, EndpointPolicy):
+            raise WorkerError("unverifiable", "a docker client needs an EndpointPolicy: the endpoint and its peer are "
+                              "always verified (plan §19 A1)", {"reason": "no_endpoint_policy"})
         check_socket(socket_path)
+        fs.check_socket_path(socket_path, owners=endpoint.owners, allow_sticky=endpoint.allow_sticky)
         self.socket_path = socket_path
+        self.endpoint = endpoint
+        self.last_peer = None
         self._clock = clock or MonotonicClock()
         self._timeouts = (timeouts or Timeouts()).validate()
         self._before_send = before_send
@@ -383,7 +589,7 @@ class DockerClient:
         qs = urllib.parse.urlencode(query or {}, quote_via=urllib.parse.quote) if query else ""
         info = RequestInfo(op.name, op.http, path, qs, op.mutating)
         target = ("/v%s%s" % (API_VERSION, path) if versioned else path) + ("?" + qs if qs else "")
-        conn = _Conn(self.socket_path, dl, self._timeouts.connect)
+        conn = _Conn(self.socket_path, dl, self._timeouts.connect, self.endpoint, self)
         try:
             conn.connect()
             sock = conn.sock
@@ -422,7 +628,7 @@ class DockerClient:
     def _check_headers(reply):
         h = reply.headers
         cls = h.get_all("Content-Length") or []
-        if len(cls) > 1 or (cls and not cls[0].strip().isdigit()):
+        if len(cls) > 1 or (cls and _ascii_int(cls[0].strip(" \t")) is None):
             raise DockerMalformedResponse("duplicate or invalid Content-Length", reason="bad_content_length")
         if cls and (h.get("Transfer-Encoding") or "").strip():
             raise DockerMalformedResponse("both Content-Length and Transfer-Encoding", reason="bad_content_length")
@@ -436,10 +642,10 @@ class DockerClient:
     @staticmethod
     def _read(reply, cap, *, sent=True):
         """The whole body, at most `cap` bytes; more (declared or actual) is refused unread."""
-        cl = reply.headers.get("Content-Length")
-        if cl is not None and int(cl) > cap:
+        cl = _declared_length(reply.headers)
+        if cl is not None and cl > cap:
             raise DockerResponseTooLarge("response of %s bytes exceeds the %d byte cap" % (cl, cap),
-                                         detail={"cap": cap, "declared": int(cl)})
+                                         detail={"cap": cap, "declared": cl})
         out, total = [], 0
         try:
             while True:
@@ -458,7 +664,7 @@ class DockerClient:
                 raise
             raise m from None
         # http.client returns a short read (no error) when a Content-Length body ends early
-        if cl is not None and total != int(cl):
+        if cl is not None and total != cl:
             raise DockerDisconnected("body ended after %d of %s bytes" % (total, cl), reason="incomplete_body",
                                      sent=sent)
         return b"".join(out)
@@ -546,10 +752,12 @@ class DockerClient:
         if isinstance(e, DockerVersionError):
             return e
         reason = getattr(e, "reason", "http_status")
+        cause = getattr(e, "detail", None) or {}
         return DockerBackendUnavailable("%s failed: %s" % (what, e), reason="%s_failed" % what,
                                         sent=getattr(e, "sent", True),
                                         detail={"cause_reason": reason, "cause_code": getattr(e, "code", None),
-                                                "status": getattr(e, "status", None)})
+                                                "status": getattr(e, "status", None),
+                                                "errno": cause.get("errno"), "why": cause.get("why")})
 
     def negotiate(self, *, deadline=None, probe_network_name=None):
         """`GET /_ping`, `GET /version`: require ApiVersion >= 1.43 and MinAPIVersion <= 1.43;
@@ -922,8 +1130,7 @@ def _archive_get(self, cid, path, *, max_bytes, deadline=None):
         if ct not in ("application/x-tar", "application/octet-stream"):
             raise DockerMalformedResponse("archive reply is not a tar stream (%r)" % ct, reason="wrong_content_type")
         stat_ = _parse_stat(reply.headers)
-        declared = reply.headers.get("Content-Length")
-        declared = int(declared) if declared is not None else None
+        declared = _declared_length(reply.headers)
         if declared is not None and declared > max_bytes:
             raise DockerResponseTooLarge("archive of %d bytes exceeds the %d byte cap" % (declared, max_bytes),
                                          detail={"cap": max_bytes, "declared": declared})

@@ -10,7 +10,16 @@ A **runtime** is one Docker daemon the control plane uses. Its ledger lives unde
     <state>/runtimes/<id>/rt.journal       append-only JSON lines, each fsynced: may_execute before the
                                            first request byte, the outcome, ledger events
 
-**Identity** (registration): the daemon ID (`/info`), the endpoint (`unix://<socket>`), a *sentinel
+**Endpoint and peer** (plan §19 A1). Registration takes the explicit allowlist of trusted socket peers
+(`trusted_peers`: the peer's uid, optionally its executable - Docker Desktop's `com.docker.backend`, Lima's
+forwarded socket and a rootless or rootful `dockerd` are all just entries, never "root or the daemon"), resolves
+the socket path ONCE (`realpath`: a Docker Desktop link, macOS `/var` -> `/private/var`), verifies the
+chain, ownership, permissions and the peer the kernel reports on that very connection, and records the resolved
+endpoint, the allowlist and the observed peer. Every later connection of this ledger (its own clients, the
+retirement probe, continuity) uses the RECORDED allowlist and re-verifies chain and peer on each connect; a
+client built with another allowlist is not this endpoint (`endpoint_changed`).
+
+**Identity** (registration): the daemon ID (`/info`), the endpoint (`unix://<resolved socket>`), a *sentinel
 volume* whose random nonce is in its labels, evidence about the daemon's data root (an injected
 reader: e.g. the (dev, ino) of the data root, a Lima instance disk), and an *epoch canary*: a container
 that only sleeps, has no restart policy and runs for as long as the daemon process does. `daemon_epoch`
@@ -26,7 +35,9 @@ sentinel, a changed endpoint, a daemon that does not answer, or restored/cloned 
 clone of a data root whose evidence the reader cannot tell apart is not distinguishable.
 
 **Retirement** (§7.7) needs an evidence class the control plane verifies itself; `attested_loss` is
-refused while the recorded endpoint answers with the recorded daemon ID and sentinel nonce. It
+refused while the recorded endpoint answers with the recorded daemon ID (even with its sentinel missing,
+§19 C1) and unless the answer is a DEFINITE non-answer (ENOENT / ECONNREFUSED at connect, or another daemon ID):
+permission denied, a timeout, a 5xx, an endpoint or peer that fails verification are never evidence of loss. It
 discharges only the "may still exist" release (the store's `retire_runtime`); it never authorizes a
 new attempt, resolves an effect or erases an exposure. `cleanup` of a retired runtime that still answers
 removes only objects of recorded obligations, journals `admin_cleanup`, and changes no obligation.
@@ -39,6 +50,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import errno
 import fcntl
 import hashlib
 import json
@@ -48,7 +60,7 @@ import secrets
 import threading
 import time
 
-from . import dockerapi, fs
+from . import dockerapi, fs, procid
 from .clock import Deadline, MonotonicClock, Timeouts
 from .errors import WorkerError
 from .fence import FenceViolation, parse_journal
@@ -74,9 +86,11 @@ UNCERTAINTIES = (
 STATES = ("registering", "active", "retired")
 MAX_RECORD = 64 * 1024
 MAX_JOURNAL = 16 * 1024 * 1024
+JOURNAL_RESERVE = 1024 * 1024      # kept for the records that close what is open (an outcome)
 MAX_LINE = 16 * 1024
 EPOCH_HISTORY = 16
 POLL = 0.01
+_DEFINITE_NO_ERRNO = frozenset((errno.ENOENT, errno.ECONNREFUSED))
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 _IMAGE = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -146,7 +160,7 @@ class _Hold:
 # ═══ the runtime ═══════════════════════════════════════════════════════════════════════════════════
 class Runtime:
     def __init__(self, state_dir, runtime_id, *, create=False, clock=None, timeouts=None, wall=None, sleeper=None,
-                 owners=None, allow_sticky=False, data_root_reader=None, token=None):
+                 owners=None, allow_sticky=False, data_root_reader=None, token=None, trusted_peers=None):
         if not isinstance(runtime_id, str) or not _ID.match(runtime_id):
             raise _unsafe("bad_id", "runtime id is not one safe path component: %r" % (runtime_id,), component=runtime_id)
         self.state_dir, self.runtime_id = state_dir, runtime_id
@@ -156,6 +170,7 @@ class Runtime:
         self._sleeper = sleeper or (lambda s: time.sleep(s))
         self._owners, self._sticky = owners, allow_sticky
         self._reader = data_root_reader
+        self._register_peers = trusted_peers      # used by `register` only; an opened runtime uses the RECORDED allowlist
         self._token = token or (lambda: secrets.token_hex(16))
         self._mutex = threading.Lock()
         self._h = None
@@ -223,14 +238,25 @@ class Runtime:
         cls._check_unique(state_dir, runtime_id, None, kw)           # an existing runtime id, before any probe
         evidence = cls._read_evidence(kw.get("data_root_reader"))
         clock, timeouts = kw.get("clock") or MonotonicClock(), (kw.get("timeouts") or Timeouts()).validate()
-        daemon_id = cls._probe_daemon_id(dockerapi.DockerClient(socket_path, clock=clock, timeouts=timeouts))
+        if not kw.get("trusted_peers"):
+            raise WorkerError("unverifiable", "registration needs the explicit allowlist of trusted socket peers "
+                              "(plan §19 A1): the verification is never skipped", {"reason": "no_trusted_peers"})
+        # the endpoint is the RESOLVED path (a Docker Desktop link, macOS /var -> /private/var): resolved once, here,
+        # by the administrator's own call; every later connection verifies the real path and never follows a link
+        real = os.path.realpath(socket_path)
+        policy = dockerapi.EndpointPolicy(kw["trusted_peers"], owners=kw.get("owners"),
+                                          allow_sticky=kw.get("allow_sticky", False))
+        probe = dockerapi.DockerClient(real, endpoint=policy, clock=clock, timeouts=timeouts)
+        daemon_id = cls._probe_daemon_id(probe)
+        observed = probe.last_peer
         with cls._node_lock(state_dir, kw, clock, timeouts) as node_fd:
             # under node.lock: two registrations of one daemon cannot both pass
             cls._check_unique(state_dir, runtime_id, daemon_id, kw)  # a daemon ID registered under another id
             rt = cls(state_dir, runtime_id, create=True, **kw)
             rt._node_fd = node_fd
             try:
-                rt._register("unix://" + socket_path, socket_path, daemon_id, evidence, canary_image, authorized_by)
+                rt._register("unix://" + real, real, daemon_id, evidence, canary_image, authorized_by,
+                             peers=policy.peer_records(), observed_peer=observed.to_dict(), requested=socket_path)
             except BaseException:
                 rt.close()
                 raise
@@ -429,7 +455,15 @@ class Runtime:
         line = _canon(entry) + b"\n"
         if len(line) > MAX_LINE:
             raise _unsafe("too_large", "journal line too large")
-        fs.append_durable(self._journal_writer(), line)
+        jw = self._journal_writer()
+        # Low #10, as for the attempt journal: past MAX_JOURNAL - JOURNAL_RESERVE nothing new is recorded (the request
+        # is refused before a byte is sent); the outcome of what is open still fits; nothing is ever truncated
+        limit = MAX_JOURNAL if entry.get("ev") == "outcome" else MAX_JOURNAL - JOURNAL_RESERVE
+        size = os.fstat(jw).st_size
+        if size + len(line) > limit:
+            raise _unsafe("journal_full", "the ledger journal is full (%d of %d bytes): refused, not truncated" % (size, limit),
+                          size=size, limit=limit)
+        fs.append_durable(jw, line)
 
     def read_journal(self):
         self._verify_dir()
@@ -506,15 +540,15 @@ class Runtime:
         finally:
             os.close(fd)
         rec = self._check_state(h.allow)
-        h.expected.pop(0)
-        h.sent.append(info.op)
         entry = {"ev": "may_execute", "op": info.op, "method": info.method, "path": info.path, "query": info.query,
                  "runtime": self.runtime_id, "daemon": (rec or {}).get("daemon_id"),
                  "endpoint": (rec or {}).get("endpoint"), "purpose": h.purpose,
                  "daemon_epoch": ((rec or {}).get("canary") or {}).get("id")}
         for k in ("name", "nonce", "object_id"):
             entry[k] = h.meta.get(k)
-        self._append(entry)
+        self._append(entry)               # a failed append raises HERE: nothing was sent and no outcome is owed
+        h.expected.pop(0)
+        h.sent.append(info.op)
 
     def _on_outcome(self, info, outcome, exc):
         h = self._h
@@ -527,18 +561,25 @@ class Runtime:
             entry["reason"] = getattr(exc, "reason", None)
         self._append(entry)
 
+    def endpoint_policy(self, rec=None):
+        """The endpoint policy this runtime's connections obey: the allowlist RECORDED at registration (never a
+        caller's argument), with this ledger's owners and sticky rule for the chain (plan §19 A1)."""
+        rec = rec or self._read_record()
+        return dockerapi.EndpointPolicy(rec["peers"], owners=self._owners, allow_sticky=self._sticky)
+
     def client(self):
         """The ledger's own Docker client for its recorded endpoint: every mutation goes through the hold
         and is journaled. Created and negotiated once."""
         if self._client_cache is None:
             rec = self._read_record()
-            self._client_cache = self._make_client(_socket_of(rec["endpoint"]), hooked=True)
+            self._client_cache = self._make_client(_socket_of(rec["endpoint"]), hooked=True, rec=rec)
         return self._client_cache
 
-    def _make_client(self, socket_path, hooked):
+    def _make_client(self, socket_path, hooked, rec=None):
         kw = {"before_send": self._before_send, "on_outcome": self._on_outcome} if hooked else {}
         try:
-            c = dockerapi.DockerClient(socket_path, clock=self.clock, timeouts=self.timeouts, **kw)
+            c = dockerapi.DockerClient(socket_path, endpoint=self.endpoint_policy(rec), clock=self.clock,
+                                       timeouts=self.timeouts, **kw)
         except WorkerError as e:
             raise WorkerError("backend_unavailable", "the runtime's socket cannot be used: %s" % e.message,
                               dict(e.detail, cause=e.code)) from None
@@ -546,10 +587,11 @@ class Runtime:
         return c
 
     def _read_client(self, rec):
-        return self._make_client(_socket_of(rec["endpoint"]), hooked=False)
+        return self._make_client(_socket_of(rec["endpoint"]), hooked=False, rec=rec)
 
     # ── registration ─────────────────────────────────────────────────────────────────────────────
-    def _register(self, endpoint, socket_path, daemon_id, evidence, canary_image, authorized_by):
+    def _register(self, endpoint, socket_path, daemon_id, evidence, canary_image, authorized_by, *, peers, observed_peer,
+                  requested):
         with self._hold([], allow=None, purpose="register") as h:
             try:
                 rec = _parse_record(fs.read_file_at(self._dirfd, "runtime.json", MAX_RECORD, owners=self._owners))
@@ -559,15 +601,17 @@ class Runtime:
                 nonce = self._token()
                 rec = {"v": 1, "runtime_id": self.runtime_id, "state": "registering", "endpoint": endpoint,
                        "daemon_id": daemon_id, "data_root": evidence, "authorized_by": authorized_by,
+                       "peers": peers, "observed_peer": observed_peer, "requested_socket": requested,
                        "sentinel": {"name": SENTINEL_PREFIX + nonce, "nonce": nonce, "created_at": None, "driver": None},
                        "canary": None, "epochs": [], "pending_canary": None, "retirement": None,
                        "registered_at": self._wall()}
                 self._write_record(rec)
                 self._append({"ev": "registering", "runtime": self.runtime_id, "daemon": daemon_id,
-                              "endpoint": endpoint, "authorized_by": authorized_by})
+                              "endpoint": endpoint, "authorized_by": authorized_by, "peers": peers,
+                              "peer": observed_peer})
             else:
                 if (rec["state"] != "registering" or rec["daemon_id"] != daemon_id or rec["endpoint"] != endpoint
-                        or rec["data_root"] != evidence):
+                        or rec["data_root"] != evidence or rec["peers"] != peers):
                     raise WorkerError("ownership_mismatch", "the half-done registration is for another daemon or endpoint",
                                       {"reason": "registration_mismatch"})
         client = self.client()
@@ -588,7 +632,7 @@ class Runtime:
             rec["state"] = "active"
             self._write_record(rec)
             self._append({"ev": "registered", "runtime": self.runtime_id, "daemon": rec["daemon_id"],
-                          "endpoint": rec["endpoint"], "authorized_by": authorized_by,
+                          "endpoint": rec["endpoint"], "peer": rec["observed_peer"], "authorized_by": authorized_by,
                           "sentinel": rec["sentinel"]["name"], "canary": rec["canary"]["id"]})
 
     def _start_canary(self, rec, *, canary_image, previous):
@@ -689,8 +733,11 @@ class Runtime:
                 client = self._read_client(rec)
             except WorkerError:
                 return Continuity("unknown", ("daemon_unavailable",))
-        if "unix://" + getattr(client, "socket_path", "") != rec["endpoint"]:
-            return Continuity("unknown", ("endpoint_changed",))
+        policy = getattr(client, "endpoint", None)
+        if ("unix://" + getattr(client, "socket_path", "") != rec["endpoint"]
+                or not isinstance(policy, dockerapi.EndpointPolicy)
+                or policy.peer_records() != sorted(rec["peers"], key=lambda d: (d["uid"], d["exe"] or ""))):
+            return Continuity("unknown", ("endpoint_changed",))      # a client that is not THE recorded endpoint
         daemon_ok = False
         daemon_id = None
         try:
@@ -714,7 +761,7 @@ class Runtime:
                 changed = not st.running
                 code = st.exit_code
             except WorkerError:
-                pass
+                reasons.append("canary_unverified")        # an unreadable canary is never "continuous"
         return Continuity("unknown" if reasons else "continuous", tuple(reasons), daemon_id, epoch, changed, code)
 
     def _sentinel_reasons(self, client, rec):
@@ -898,31 +945,26 @@ class Runtime:
         return out
 
     def _endpoint_answers(self, rec):
-        """'yes' (recorded daemon ID and sentinel nonce), 'no' (a definite non-answer: nothing listens, another
-        daemon ID, no sentinel), 'unverified' (it answers but cannot be judged: fail closed)."""
+        """'yes' (the recorded daemon ID answers: the sentinel is not consulted, plan §19 C1), 'no' (a DEFINITE
+        non-answer: the socket is gone or nobody listens - ENOENT / ECONNREFUSED - or ANOTHER daemon ID answers
+        through a verified peer), 'unverified' (everything else: permission denied, a timeout, a 5xx, an endpoint
+        or peer that fails verification, an unsafe path, an unreadable answer - never evidence of loss)."""
         try:
-            c = dockerapi.DockerClient(_socket_of(rec["endpoint"]), clock=self.clock, timeouts=self.timeouts)
+            c = dockerapi.DockerClient(_socket_of(rec["endpoint"]), endpoint=self.endpoint_policy(rec), clock=self.clock,
+                                       timeouts=self.timeouts)
         except WorkerError as e:
             return "no" if e.detail.get("reason") == "missing" else "unverified"
         try:
             c.ping()
         except WorkerError as e:
-            return "no" if e.detail.get("cause_reason") == "connect_failed" else "unverified"
+            gone = e.detail.get("cause_reason") == "connect_failed" and e.detail.get("errno") in _DEFINITE_NO_ERRNO
+            return "no" if gone else "unverified"
         try:
             c.negotiate()
             info = c.info()
         except (WorkerError, dockerapi.DockerApiError, OSError):
             return "unverified"
-        if info.get("ID") != rec["daemon_id"]:
-            return "no"
-        try:
-            vol = c.volume_inspect(rec["sentinel"]["name"])
-        except dockerapi.DockerApiError as e:
-            return "no" if e.status == 404 else "unverified"
-        except (WorkerError, OSError):
-            return "unverified"
-        labels = vol.get("Labels") or {}
-        return "yes" if labels.get(LABEL_NONCE) == rec["sentinel"]["nonce"] else "no"
+        return "yes" if info.get("ID") == rec["daemon_id"] else "no"
 
     def _apply_retirement(self, ret, stores):
         from forgerun import obligations
@@ -1024,6 +1066,17 @@ class Runtime:
             op = {"container": "containers.remove", "network": "networks.remove", "volume": "volumes.remove"}[kind]
             with self._hold([op], allow=("retired",), purpose="admin_cleanup",
                             meta={"name": ob["name"], "nonce": ob["nonce"], "object_id": target}) as h:
+                # Low #13: the check above and the DELETE are two requests, and Docker has no conditional delete.
+                # Re-read the labels INSIDE the hold, immediately before the request (nothing was journaled yet),
+                # so only a swap between this read and the DELETE itself remains: a stated residual, never a
+                # window as wide as the whole census.
+                again = self._labels_of(client, kind, target)
+                if again is None:
+                    entry["outcome"] = "absent"
+                    return entry
+                if any(again.get(k) != v for k, v in want.items()):
+                    entry["outcome"] = "mismatch"
+                    return entry
                 rm = {"container": client.container_remove, "network": client.network_remove, "volume": client.volume_remove}[kind]
                 try:
                     rm(target, deadline=h.deadline)
@@ -1102,6 +1155,11 @@ def _parse_record(data):
             or not isinstance(rec["endpoint"], str) or not rec["endpoint"].startswith("unix://")
             or not isinstance(rec["sentinel"], dict)):
         raise _unsafe("bad_record", "runtime.json is not a runtime record")
+    peers = rec.get("peers")
+    if not isinstance(peers, list) or not peers or any(
+            not isinstance(p, dict) or set(p) != {"uid", "exe"} or isinstance(p["uid"], bool) or not isinstance(p["uid"], int)
+            or not (p["exe"] is None or isinstance(p["exe"], str)) for p in peers):
+        raise _unsafe("bad_record", "runtime.json records no valid trusted-peer allowlist (plan §19 A1): re-register")
     if rec["state"] != "registering" and not isinstance(rec.get("canary"), dict):
         raise _unsafe("bad_record", "an active runtime has a canary")
     if rec["state"] == "retired" and not isinstance(rec.get("retirement"), dict):

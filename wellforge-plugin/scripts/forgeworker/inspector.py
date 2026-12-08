@@ -120,7 +120,12 @@ class Inspector:
         out = []
         for r in rows:
             try:
-                out.append(self._confirm_one(r, ctx.client))
+                s = self._confirm_one(r, ctx.client)
+                if s.finding is not None and s.finding[0] == "removed":
+                    # a 404 is removal evidence only from the recorded daemon: the continuity checked at the start of
+                    # the batch says nothing about THIS answer (plan §19 A4 / Low #5): check again, after the read
+                    ctx.runtime.require_continuity(ctx.client)
+                out.append(s)
             except (WorkerError, dockerapi.DockerApiError) as e:
                 out.append(_inconclusive(r, getattr(e, "code", "docker_error"), getattr(e, "code", "backend_unavailable")))
         return out

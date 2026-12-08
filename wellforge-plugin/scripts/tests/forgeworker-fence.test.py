@@ -15,6 +15,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -128,6 +129,7 @@ class Env:
         kw.setdefault("binding_reader", lambda: "D1")
         kw.setdefault("node_digest", "D1")
         kw.setdefault("daemon_epoch", lambda: "e1")
+        kw.setdefault("continuity", lambda: None)       # a mutating role REQUIRES the hook (r1 Low #7); an explicit None omits it
         if "seal_recorder" not in kw:
             self.recorded = []
             kw["seal_recorder"] = lambda *a: self.recorded.append(a)
@@ -402,7 +404,7 @@ def _():
 def controller(e, **kw):
     f = e.fence(**kw)
     f.become_controller()
-    f.client = D.DockerClient(e.fake.path, clock=f.clock, timeouts=f.timeouts, **f.hooks())
+    f.client = T.docker_client(e.fake.path, clock=f.clock, timeouts=f.timeouts, **f.hooks())
     f.client.negotiate()
     return f
 
@@ -413,7 +415,7 @@ def mutating(e):
 
 def make_container(e, start=False):
     """A container made behind the fence's back (test setup only)."""
-    c = D.DockerClient(e.fake.path, allow_unfenced=True)
+    c = T.docker_client(e.fake.path, allow_unfenced=True)
     c.negotiate()
     cid = c.container_create(uniq("pre"), {"Image": e.image})["Id"]
     if start:
@@ -696,7 +698,7 @@ def _():
     e = Env()
     f = e.fence(binding_reader=None)
     f.become_controller()
-    f.client = D.DockerClient(e.fake.path, clock=f.clock, timeouts=f.timeouts, **f.hooks())
+    f.client = T.docker_client(e.fake.path, clock=f.clock, timeouts=f.timeouts, **f.hooks())
     f.client.negotiate()
     C.raises("no binding reader: fail closed", "unverifiable", lambda: create_via(f, e))
     C.check("  zero requests", len(mutating(e)), 0)
@@ -717,7 +719,7 @@ def _():
     e = Env()
     a = e.fence()
     b = e.fence()
-    b.client = D.DockerClient(e.fake.path, clock=b.clock, timeouts=b.timeouts, **b.hooks())
+    b.client = T.docker_client(e.fake.path, clock=b.clock, timeouts=b.timeouts, **b.hooks())
     b.client.negotiate()
     cid = make_container(e)
     C.raises("a verifier that has not sealed may not mutate", "capability_unavailable",
@@ -741,7 +743,7 @@ def _():
     from forgeworker.clock import Deadline
     clock = FakeClock()
     f = e.fence(clock=clock, verifier_deadline=Deadline(clock, 300))
-    f.client = D.DockerClient(e.fake.path, clock=clock, timeouts=f.timeouts, **f.hooks())
+    f.client = T.docker_client(e.fake.path, clock=clock, timeouts=f.timeouts, **f.hooks())
     f.client.negotiate()
     f.seal(sealed_by="v")
     cid = make_container(e)
@@ -1056,6 +1058,7 @@ def _():
               "identity": dict(me.to_dict(), start_time="1.000000" if me.start_time != "1.000000" else "2.000000")}
     with open(os.path.join(e.adir, "ops.journal"), "ab") as j:
         j.write(json.dumps(forged).encode() + b"\n")
+    os.chmod(os.path.join(e.adir, "ops.journal"), 0o600)
     C.raises("the live pid with another start time identifies nobody", "lock_owner_unidentified",
              lambda: w.acquire("verifier", None))
     os.close(raw)
@@ -1142,6 +1145,7 @@ def forge(e, attempt, ev, role, ident, run="run-1"):
     os.makedirs(d, mode=0o700, exist_ok=True)
     with open(os.path.join(d, "ops.journal"), "ab") as j:
         j.write(json.dumps({"ev": ev, "role": role, "run": run, "attempt": attempt, "identity": ident}).encode() + b"\n")
+    os.chmod(os.path.join(d, "ops.journal"), 0o600)          # journals are owner-only files (r1 Low #9)
 
 
 @case("K1 a verifier terminates the registered controller of the same attempt, then verifies its exit")
@@ -1338,6 +1342,7 @@ def _():
         with open(os.path.join(d, "ops.journal"), "wb") as j:
             j.write(json.dumps({"ev": "ctl.registered", "role": role, "run": "run-1", "attempt": attempt,
                                 "identity": ident}).encode() + b"\n")
+        os.chmod(os.path.join(d, "ops.journal"), 0o600)
         v2 = verifier_fence(e2, registry=Reg(one))
         x = C.raises("record names %s" % label, "lock_owner_unidentified", lambda: v2.terminate_controller(signal.SIGKILL))
         C.check("  reason", x and x.detail.get("reason"), "not_this_attempt_controller")
@@ -1399,7 +1404,7 @@ def _():
     e = Env()
     clock = FakeClock()
     v = e.fence(clock=clock, verifier_deadline=Deadline(clock, 10))
-    v.client = D.DockerClient(e.fake.path, clock=clock, timeouts=v.timeouts, **v.hooks())
+    v.client = T.docker_client(e.fake.path, clock=clock, timeouts=v.timeouts, **v.hooks())
     v.client.negotiate()
     v.seal(sealed_by="v")
     cid = make_container(e)
@@ -1448,7 +1453,7 @@ else:
         w, k, e = store_world()
         f = store_fence(w, k, e)
         f.become_controller()
-        f.client = D.DockerClient(e.fake.path, clock=f.clock, timeouts=f.timeouts, **f.hooks())
+        f.client = T.docker_client(e.fake.path, clock=f.clock, timeouts=f.timeouts, **f.hooks())
         f.client.negotiate()
         create_via(f, e, "s1")
         C.check("the create reached the daemon", len(mutating(e)), 1)
@@ -1476,7 +1481,7 @@ else:
                 kw["node_digest"] = "other-node-digest"
             f = store_fence(w, k, e, **kw)
             f.become_controller()
-            f.client = D.DockerClient(e.fake.path, clock=f.clock, timeouts=f.timeouts, **f.hooks())
+            f.client = T.docker_client(e.fake.path, clock=f.clock, timeouts=f.timeouts, **f.hooks())
             f.client.negotiate()
             if mod == "near":
                 w.clock.advance(580)
@@ -1510,6 +1515,337 @@ else:
         raw.close()
         v.close()
         boom.close()
+
+
+
+# ═══ N. r1 remediation (plan §19 A4, C3): continuity is required, a public journal operation, bounded journals ═══
+@case("N1 a role that mutates REQUIRES the continuity hook: without it the call is unverifiable, zero requests (Low #7)")
+def _():
+    e = Env()
+    f = controller(e, continuity=None)
+    n = len(mutating(e))
+    x = C.raises("a controller without a continuity hook", "unverifiable", lambda: create_via(f, e))
+    C.check("  reason no_continuity_hook", x and x.detail.get("reason"), "no_continuity_hook")
+    C.check("  nothing was sent, nothing journaled as may_execute", (len(mutating(e)) - n, e.evs().count("may_execute")), (0, 0))
+    x = C.raises("the bootstrap hold without it", "unverifiable", lambda: f.bootstrap_hold(creation_daemon_epoch="e1").__enter__())
+    C.check("  reason no_continuity_hook", x and x.detail.get("reason"), "no_continuity_hook")
+    f.close()
+    e2 = Env()
+    seen = []
+    f2 = controller(e2, continuity=lambda: seen.append(1))
+    create_via(f2, e2)
+    C.check("with the hook the call goes through and the hook ran under the lock", (len(mutating(e2)), seen), (1, [1]))
+    f2.close()
+    e3 = Env()
+    cf = controller(e3)
+    cf.close()
+    v = verifier_fence(e3, continuity=None)
+    v.seal(sealed_by="adm")
+    x = C.raises("a sealed verifier without it", "unverifiable",
+                 lambda: v.guarded_call("containers.remove", lambda h: None, role="verifier", meta={"name": "x"}))
+    C.check("  reason no_continuity_hook", x and x.detail.get("reason"), "no_continuity_hook")
+    v.close()
+
+
+def sealed_verifier(e, **kw):
+    v = verifier_fence(e, **kw)
+    v.seal(sealed_by="adm")
+    return v
+
+
+@case("N2 journal_event (C3): the one public way to add `adopted` / `barrier.canary`, verifier of a sealed attempt only, stamped by the fence")
+def _():
+    e = Env(False)
+    v = sealed_verifier(e)
+    v.journal_event("adopted", name="n1", nonce="x1", object_id="a" * 64, obligation="ob-1")
+    v.journal_event("barrier.canary", canary="b" * 64, runtime="rt-1", daemon="d-1", controller="boot:x", after_controller_dead=True)
+    j = e.journal()
+    ad = [x for x in j if x.get("ev") == "adopted"][0]
+    bc = [x for x in j if x.get("ev") == "barrier.canary"][0]
+    C.check("adopted carries the caller's fields and the fence's own stamp",
+            (ad["name"], ad["nonce"], ad["object_id"], ad["obligation"], ad["run"], ad["attempt"], ad["role"]),
+            ("n1", "x1", "a" * 64, "ob-1", "run-1", "att-1", "verifier"))
+    C.check("  the issuer is this process's identity and the hold is the lock acquisition's seq",
+            (ad["issuer"]["pid"], isinstance(ad["hold"], int)), (os.getpid(), True))
+    C.check("barrier.canary", (bc["canary"], bc["runtime"], bc["after_controller_dead"]), ("b" * 64, "rt-1", True))
+    holds = [x["seq"] for x in j if x.get("ev") == "lock.acquired"]
+    rel = [x["seq"] for x in j if x.get("ev") == "lock.released"]
+    C.check("each was written under ops.lock (acquired, then released)", (ad["hold"] in holds, ad["hold"] in rel), (True, True))
+    C.check("the journal is whole", "corrupt" in e.evs(), False)
+    for ev in ("may_execute", "outcome", "lock.acquired", "lock.released", "seal.written", "seal.recorded", "ctl.registered",
+               "process.registered", "grants_written", "corrupt", "nonsense", "", None, 7):
+        C.raises_exc("event type %r cannot be written" % (ev,), F.FenceViolation,
+                     lambda ev=ev: v.journal_event(ev, name="n"))
+    for label, kw in (("an unknown field", dict(name="n1", nonce="x", object_id="a" * 64, obligation="o", extra=1)),
+                      ("an overriding ev", dict(name="n1", nonce="x", object_id="a" * 64, obligation="o", ev="may_execute")),
+                      ("an overriding role", dict(name="n1", nonce="x", object_id="a" * 64, obligation="o", role="controller")),
+                      ("an overriding issuer", dict(name="n1", nonce="x", object_id="a" * 64, obligation="o", issuer={})),
+                      ("a missing field", dict(name="n1", nonce="x", object_id="a" * 64)),
+                      ("a non-string name", dict(name=5, nonce="x", object_id="a" * 64, obligation="o")),
+                      ("an oversized value", dict(name="n" * 400, nonce="x", object_id="a" * 64, obligation="o")),
+                      ("a newline in a value", dict(name="n\nx", nonce="x", object_id="a" * 64, obligation="o"))):
+        C.raises_exc("adopted with %s is refused" % label, F.FenceViolation, lambda kw=kw: v.journal_event("adopted", **kw))
+    C.raises_exc("barrier.canary with a non-bool after_controller_dead is refused", F.FenceViolation,
+                 lambda: v.journal_event("barrier.canary", canary="b" * 64, runtime="r", daemon="d", controller="c", after_controller_dead="yes"))
+    C.check("none of the refused calls wrote a line", len([x for x in e.journal() if x.get("ev") in ("adopted", "barrier.canary")]), 2)
+    v.close()
+
+    # ownership: not a verifier, not sealed by this verifier, another attempt's fence, past the deadline
+    e2 = Env(False)
+    c = e2.fence()
+    c.become_controller()
+    x = C.raises("the controller cannot write verifier events", "role_conflict",
+                 lambda: c.journal_event("adopted", name="n", nonce="x", object_id="a" * 64, obligation="o"))
+    c.close()
+    e3 = Env(False)
+    u = verifier_fence(e3)
+    x = C.raises("a fence that never took a role cannot write verifier events", "role_conflict",
+                 lambda: u.journal_event("adopted", name="n", nonce="x", object_id="a" * 64, obligation="o"))
+    u.acquire("verifier").release()                      # registered as the verifier, but it has not sealed
+    x = C.raises("a verifier that has not sealed (unsealed attempt) cannot", "capability_unavailable",
+                 lambda: u.journal_event("adopted", name="n", nonce="x", object_id="a" * 64, obligation="o"))
+    C.check("  nothing was written", [ev for ev in e3.evs() if ev == "adopted"], [])
+    u.seal(sealed_by="a")
+    other = verifier_fence(e3, roles=F.ProcessRoles())
+    other.acquire("verifier").release()
+    x = C.raises("a second verifier that did not adopt the seal cannot", "attempt_sealed",
+                 lambda: other.journal_event("adopted", name="n", nonce="x", object_id="a" * 64, obligation="o"))
+    u.journal_event("adopted", name="n", nonce="x", object_id="a" * 64, obligation="o")
+    C.check("the sealing verifier can", [ev for ev in e3.evs() if ev == "adopted"], ["adopted"])
+    clk = FakeClock()
+    from forgeworker.clock import Deadline
+    late = e3.fence(clock=clk, roles=F.ProcessRoles(), verifier_deadline=Deadline(clk, 5))
+    late.seal(sealed_by="a")
+    clk.advance(60)
+    C.raises("past D_v nothing is written", "timeout", lambda: late.journal_event("adopted", name="n", nonce="x", object_id="a" * 64, obligation="o"))
+    # an attempt directory replaced under the fence is detected, not written through
+    e4 = Env(False)
+    w = sealed_verifier(e4)
+    os.rename(e4.adir, e4.adir + ".moved")
+    os.makedirs(e4.adir, mode=0o700)
+    x = C.raises("a replaced attempt directory", "fs_unsafe_path",
+                 lambda: w.journal_event("adopted", name="n", nonce="x", object_id="a" * 64, obligation="o"))
+    e5 = Env(False)
+    z = sealed_verifier(e5)
+    os.rename(os.path.join(e5.adir, "ops.journal"), os.path.join(e5.adir, "ops.journal.moved"))
+    open(os.path.join(e5.adir, "ops.journal"), "w").close()
+    os.chmod(os.path.join(e5.adir, "ops.journal"), 0o600)
+    x = C.raises("a replaced ops.journal (lines would go to the moved file) is detected, not written through", "fs_unsafe_path",
+                 lambda: z.journal_event("adopted", name="n", nonce="x", object_id="a" * 64, obligation="o"))
+    C.check("  reason replaced", x and x.detail.get("reason"), "replaced")
+    for f_ in (u, other, late, w, z):
+        f_.close()
+
+
+@case("N3 appends near the journal cap are refused with an explicit error; closing records still fit; nothing is truncated (Low #10)")
+def _():
+    e = Env()
+    save = (F.MAX_JOURNAL, F.JOURNAL_RESERVE)
+    F.MAX_JOURNAL, F.JOURNAL_RESERVE = 64 * 1024, 8 * 1024
+    try:
+        f = e.fence()
+        f.become_controller()
+        f.client = T.docker_client(e.fake.path, clock=f.clock, timeouts=f.timeouts, **f.hooks())
+        f.client.negotiate()
+        path = os.path.join(e.adir, "ops.journal")
+        pad = b'{"ev":"pad","x":"' + b"p" * 900 + b'"}\n'
+
+        def fill_to(target, p=None):
+            """Pad the journal with whole valid lines to EXACTLY `target` bytes."""
+            p = p or path
+            with open(p, "ab", buffering=0) as j:
+                while target - os.path.getsize(p) > len(pad) + 40:
+                    j.write(pad)
+                rest = target - os.path.getsize(p)
+                if rest > 0:
+                    j.write(b'{"ev":"pad","x":"' + b"p" * (rest - len(b'{"ev":"pad","x":""}\n')) + b'"}\n')
+        soft = F.MAX_JOURNAL - F.JOURNAL_RESERVE
+        probe = Env()                                        # how long is one lock.acquired line? (so the fill is exact)
+        pf = probe.fence()
+        pf.become_controller()
+        n0 = os.path.getsize(os.path.join(probe.adir, "ops.journal"))
+        pf.acquire("controller").release()
+        acq = [x for x in probe.journal() if x.get("ev") == "lock.acquired"][-1]
+        lock_line = len(json.dumps(acq, sort_keys=True, separators=(",", ":"))) + 1
+        pf.close()
+        fill_to(soft - lock_line - 5)
+        before = open(path, "rb").read()
+        n = len(mutating(e))
+        x = C.raises("a may_execute that would cross the soft limit is refused", "fs_unsafe_path", lambda: create_via(f, e))
+        C.check("  reason journal_full", x and x.detail.get("reason"), "journal_full")
+        C.check("  nothing was sent", len(mutating(e)) - n, 0)
+        after = open(path, "rb").read()
+        C.check("  the existing bytes are untouched (an append-only refusal, no truncation)", after[:len(before)], before)
+        C.check("  the closing record of the refused hold still fit (lock.released) - past the soft limit, under the hard one - and the journal is whole",
+                (e.evs()[-1], "corrupt" in e.evs(), soft < os.path.getsize(path) <= F.MAX_JOURNAL), ("lock.released", False, True))
+        C.check("  no orphan outcome: the refused may_execute was never journaled, so no outcome was owed", e.evs().count("outcome"), 0)
+        # a hold that began under the limit can always close: outcome and release are critical
+        e2 = Env()
+        g = e2.fence()
+        g.become_controller()
+        g.client = T.docker_client(e2.fake.path, clock=g.clock, timeouts=g.timeouts, **g.hooks())
+        g.client.negotiate()
+        p2 = os.path.join(e2.adir, "ops.journal")
+        fill_to(soft - 3000, p2)
+        create_via(g, e2)
+        C.check("a create that fits is journaled whole: may_execute and its outcome",
+                [x for x in e2.evs() if x in ("may_execute", "outcome")], ["may_execute", "outcome"])
+        fill_to(soft + 2000, p2)                                        # now past the soft limit but under the hard one
+        x = C.raises("past the soft limit no new hold registers", "fs_unsafe_path", lambda: g.acquire("controller", 1))
+        C.check("  reason journal_full", x and x.detail.get("reason"), "journal_full")
+        C.check("  and the file never exceeds the hard cap", os.path.getsize(p2) <= F.MAX_JOURNAL, True)
+        g.close()
+        f.close()
+    finally:
+        F.MAX_JOURNAL, F.JOURNAL_RESERVE = save
+
+
+def foreign_journal(e, run, attempt, lines=(), pad_to=0, mode=0o600):
+    d = os.path.join(e.root, run, attempt)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    p = os.path.join(d, "ops.journal")
+    with open(p, "wb") as j:
+        for ln in lines:
+            j.write(json.dumps(ln).encode() + b"\n")
+        pad = b'{"ev":"pad","x":"' + b"p" * 900 + b'"}\n'
+        while j.tell() + len(pad) <= pad_to:
+            j.write(pad)
+    os.chmod(p, mode)
+    return p
+
+
+@case("N4 the registry reads an oversized journal IN FULL: a registration beyond the read cap is found, not assumed absent (Low #10)")
+def _():
+    e = Env(False)
+    p, ident = start_controller(e)
+    threading.Thread(target=p.wait, daemon=True).start()
+    me = procid.ProcessIdentity.from_dict(ident)
+    save = F.MAX_JOURNAL
+    F.MAX_JOURNAL = 32 * 1024                                   # the read cap of Fence/quiesce readers, small for the test
+    try:
+        reg = F.JournalRegistry(e.root, allow_sticky=True)
+        foreign_journal(e, "run-1", "att-big", pad_to=F.MAX_JOURNAL * 3)         # oversized, no registration of ours
+        rows = reg.lookup(me)
+        C.check("an oversized journal without our registration: scanned fully, nothing found, no error (no cross-attempt DoS)",
+                sorted({r["attempt"] for r in rows}), ["att-1"])
+        foreign_journal(e, "run-1", "att-big", lines=[{"ev": "x"}], pad_to=F.MAX_JOURNAL * 3)
+        with open(os.path.join(e.root, "run-1", "att-big", "ops.journal"), "ab") as j:
+            j.write(json.dumps({"ev": "lock.acquired", "role": "verifier", "run": "run-1", "attempt": "att-big", "identity": ident}).encode() + b"\n")
+        rows = reg.lookup(me)
+        C.check("a registration of OUR process far beyond the cap is found (never read as absent)",
+                sorted({(r["attempt"], r["role"]) for r in rows}), [("att-1", "controller"), ("att-big", "verifier")])
+        v = verifier_fence(e, registry=reg)
+        x = C.raises("so the terminate refuses it as a multi-role process", "lock_owner_unidentified", lambda: v.terminate_controller(signal.SIGTERM))
+        C.check("  nothing was signalled", alive(p), True)
+        v.close()
+    finally:
+        F.MAX_JOURNAL = save
+    p.kill()
+
+
+@case("N5 an unreadable journal is isolated to ITS attempt unless it could contain the target process (Low #10)")
+def _():
+    e = Env(False)
+    p, ident = start_controller(e)
+    threading.Thread(target=p.wait, daemon=True).start()
+    me = procid.ProcessIdentity.from_dict(ident)
+    reg = F.JournalRegistry(e.root, allow_sticky=True)
+    bad = os.path.join(e.root, "run-1", "att-bad")
+    os.makedirs(os.path.join(bad, "ops.journal"), mode=0o700)               # a DIRECTORY where the journal should be: unreadable
+    old = time.time() - 7200
+    os.utime(os.path.join(bad, "ops.journal"), (old, old))
+    rows = reg.lookup(me)
+    C.check("an unreadable journal last modified BEFORE our process started cannot contain it: excluded, the others still answer",
+            sorted({r["attempt"] for r in rows}), ["att-1"])
+    new = time.time() + 7200
+    os.utime(os.path.join(bad, "ops.journal"), (new, new))
+    x = C.raises("modified after our process started: it could contain a registration, so it is NOT read as absent",
+                 "lock_owner_unidentified", lambda: reg.lookup(me))
+    C.check("  the error names the attempt that needs attention", [u["attempt"] for u in (x.detail.get("unreadable") or [])] if x else None, ["att-bad"])
+    v = verifier_fence(e, registry=reg)
+    C.raises("terminate_controller refuses (explicit uncertainty), nothing signalled", "lock_owner_unidentified", lambda: v.terminate_controller(signal.SIGTERM))
+    C.check("  the controller lives", alive(p), True)
+    v.close()
+    os.utime(os.path.join(bad, "ops.journal"), None)
+    other = procid.ProcessIdentity(pid=me.pid, start_time="5.000001", boot_session=me.boot_session, pgid=me.pgid)
+    C.raises("an identity whose start cannot be placed in time (not an epoch): never excluded", "lock_owner_unidentified", lambda: reg.lookup(other))
+    # a line no fence could have written (over MAX_LINE) is not skipped: it could hold a registration of our process
+    jp = os.path.join(bad, "ops.journal")
+    os.rmdir(jp)
+    with open(jp, "wb") as j:
+        j.write(json.dumps({"ev": "lock.acquired", "role": "verifier", "run": "run-1", "attempt": "att-bad", "identity": ident,
+                            "pad": "p" * (F.MAX_LINE + 100)}).encode() + b"\n")
+    os.chmod(jp, 0o600)
+    x = C.raises("an over-long line (could hold our registration) in a recent journal: refuses, never read as absent", "lock_owner_unidentified",
+                 lambda: reg.lookup(me))
+    C.check("  named as line_too_long", [u_["why"] for u_ in (x.detail.get("unreadable") or [])] if x else None, ["line_too_long"])
+    os.utime(jp, (old, old))
+    C.check("  the same journal last written before our process started cannot hold it: excluded", sorted({r["attempt"] for r in reg.lookup(me)}), ["att-1"])
+    os.unlink(jp)
+    # a world-readable journal is unreadable by the fs rules (mode), also isolated and not excluded when newer
+    e2 = Env(False)
+    p2, ident2 = start_controller(e2)
+    threading.Thread(target=p2.wait, daemon=True).start()
+    foreign_journal(e2, "run-1", "att-loose", pad_to=2000, mode=0o644)
+    x = C.raises("a group/other-readable journal of another attempt is unreadable under the fs rules and recent: refuses", "lock_owner_unidentified",
+                 lambda: F.JournalRegistry(e2.root, allow_sticky=True).lookup(procid.ProcessIdentity.from_dict(ident2)))
+    os.chmod(os.path.join(e2.root, "run-1", "att-loose", "ops.journal"), 0o600)
+    C.check("fixed: it answers again", sorted({r["attempt"] for r in F.JournalRegistry(e2.root, allow_sticky=True).lookup(procid.ProcessIdentity.from_dict(ident2))}), ["att-1"])
+    p.kill()
+    p2.kill()
+
+
+
+@case("N6 the seal file is read while its temp name still links it (2 links), never with a third (r1 Low #9)")
+def _():
+    e = Env(False)
+    v = sealed_verifier(e)
+    seal = os.path.join(e.adir, "seal")
+    tmp = os.path.join(e.adir, ".seal.tmp-test")
+    os.link(seal, tmp)                                          # the writer's transient window: link() done, unlink() not yet
+    C.check("a reader in that window still reads the seal", (v.is_sealed(), v._read_seal()["seal_id"] == v._seal_id), (True, True))
+    from forgeworker import quiesce as Q_
+    C.check("  and so does the read-only reader", Q_.read_seal_file(e.root, e.run, e.attempt, allow_sticky=True)["seal_id"], v._seal_id)
+    os.link(seal, tmp + "2")                                    # a third name for the inode is not a link window
+    C.raises("a third link is refused", "fs_unsafe_path", lambda: v._read_seal())
+    os.unlink(tmp)
+    os.unlink(tmp + "2")
+    C.check("one link again: fine", v._read_seal()["seal_id"], v._seal_id)
+    v.close()
+
+
+@case("N7 an adopted seal whose journal anchor was lost in a crash gets the anchor from the adopting verifier (never_sent stays provable)")
+def _():
+    e = Env(False)
+    boom = verifier_fence(e, hooks=type("H", (), {"point": lambda self, n: (_ for _ in ()).throw(RuntimeError("crash")) if n == "seal_file_before_journal" else None})())
+    C.raises_exc("the first verifier dies between the seal file and its journal line", RuntimeError, lambda: boom.seal(sealed_by="first"))
+    C.check("the file exists, the anchor does not", (os.path.exists(os.path.join(e.adir, "seal")), "seal.written" in e.evs()), (True, False))
+    v = verifier_fence(e, roles=F.ProcessRoles())
+    r = v.seal(sealed_by="second")
+    ev = [x for x in e.journal() if x.get("ev") == "seal.written"]
+    C.check("the next verifier adopted the file's seal and journaled the anchor for exactly that id",
+            (r["created"], len(ev), ev[0]["seal_id"] == r["seal_id"], ev[0].get("adopted")), (False, 1, True, True))
+    v2 = verifier_fence(e, roles=F.ProcessRoles())
+    v2.seal(sealed_by="third")
+    C.check("a third verifier adds no second anchor", len([x for x in e.journal() if x.get("ev") == "seal.written"]), 1)
+    boom.close()
+    v.close()
+    v2.close()
+
+
+
+@case("N8 the WF-007 seal row is recorded only AFTER the seal file and its journal anchor exist (one sealing protocol: file, then row)")
+def _():
+    e = Env(False)
+    seen = []
+
+    def recorder(*a):
+        seen.append((os.path.exists(os.path.join(e.adir, "seal")), any(x.get("ev") == "seal.written" for x in e.journal()), a[1]))
+    v = verifier_fence(e, seal_recorder=recorder)
+    r = v.seal(sealed_by="adm")
+    C.check("the recorder ran once, saw the file and the anchor, and was given the file's seal id",
+            seen, [(True, True, r["seal_id"])])
+    v.close()
 
 
 # ── epilogue (parts follow) ───────────────────────────────────────────────────────────

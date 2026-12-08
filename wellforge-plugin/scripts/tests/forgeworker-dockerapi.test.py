@@ -23,6 +23,12 @@ from forgeworker.clock import FakeClock, MonotonicClock, Timeouts  # noqa: E402
 from forgeworker.errors import WorkerError  # noqa: E402
 
 C = T.Checker("forgeworker-dockerapi")
+# a hang must fail loudly, with every thread's stack, instead of waiting for ever (r1: one unexplained hang was seen once
+# in ~1000 loaded runs; this watchdog is the missing instrument, like the other forgeworker suites have)
+import faulthandler  # noqa: E402
+_wd = threading.Timer(900, lambda: (print("WATCHDOG: suite hung"), faulthandler.dump_traceback(all_threads=True), os._exit(3)))
+_wd.daemon = True
+_wd.start()
 # unix socket paths are limited to ~104 bytes: a short directory under /tmp (realpath: macOS /tmp is a link)
 ALL_FAKES = []
 ROOT = os.path.realpath(tempfile.mkdtemp(prefix="fd", dir="/tmp"))
@@ -41,7 +47,7 @@ def fresh(**kw):
 def client(fake, negotiate=True, **kw):
     kw.setdefault("allow_unfenced", True)
     kw.setdefault("clock", MonotonicClock())
-    c = D.DockerClient(fake.path, **kw)
+    c = T.docker_client(fake.path, **kw)
     if negotiate:
         c.negotiate()
     return c
@@ -65,15 +71,15 @@ plain = os.path.join(ROOT, "plain")
 open(plain, "w").close()
 for label, path, want in (("a regular file", plain, "not_socket"), ("a directory", ROOT, "not_socket"),
                           ("a missing path", os.path.join(ROOT, "nope"), "missing")):
-    e = C.raises("refuses %s" % label, "fs_unsafe_path", lambda p=path: D.DockerClient(p))
+    e = C.raises("refuses %s" % label, "fs_unsafe_path", lambda p=path: T.docker_client(p))
     C.check("  detail.reason for %s" % label, e and e.detail.get("reason"), want)
 link = os.path.join(ROOT, "link")
 os.symlink(f.path, link)
-e = C.raises("refuses a symlink to a socket", "fs_unsafe_path", lambda: D.DockerClient(link))
+e = C.raises("refuses a symlink to a socket", "fs_unsafe_path", lambda: T.docker_client(link))
 C.check("  reason symlink", e and e.detail.get("reason"), "symlink")
-C.raises("refuses a relative path", "fs_unsafe_path", lambda: D.DockerClient("rel.sock"))
-C.raises("refuses a NUL in the path", "fs_unsafe_path", lambda: D.DockerClient(f.path + "\0x"))
-C.raises("refuses a path longer than sun_path", "fs_unsafe_path", lambda: D.DockerClient("/" + "a" * 200))
+C.raises("refuses a relative path", "fs_unsafe_path", lambda: T.docker_client("rel.sock"))
+C.raises("refuses a NUL in the path", "fs_unsafe_path", lambda: T.docker_client(f.path + "\0x"))
+C.raises("refuses a path longer than sun_path", "fs_unsafe_path", lambda: T.docker_client("/" + "a" * 200))
 
 c = client(f, negotiate=False)
 C.check("ping is true on a live daemon", c.ping(), True)
@@ -247,7 +253,7 @@ hook_calls = []
 dead = os.path.join(ROOT, "dead.sock")
 srv = socket.socket(socket.AF_UNIX)
 srv.bind(dead)  # bound, never listening: connect is refused
-cd = D.DockerClient(dead, allow_unfenced=True, before_send=lambda i: hook_calls.append(i))
+cd = T.docker_client(dead, allow_unfenced=True, before_send=lambda i: hook_calls.append(i))
 e = err_of(cd.ping)
 C.check("connection refused -> backend_unavailable(connect_failed), sent=False",
         (type(e).__name__, e.code, reason(e), e.sent), ("DockerBackendUnavailable", "backend_unavailable", "ping_failed", False))
@@ -262,7 +268,7 @@ os.symlink(f.path, dead)
 e = err_of(cd.ping)
 C.check("a symlink swapped in at the socket path is fs_unsafe_path, never followed", (getattr(e, "code", None), e.detail.get("reason")), ("fs_unsafe_path", "symlink"))
 os.unlink(dead)
-conn = D._Conn(f.path, Deadline(MonotonicClock(), 5), 2)
+conn = D._Conn(f.path, Deadline(MonotonicClock(), 5), 2, T.peer_policy(), type("O", (), {})())
 conn.connect()
 C.check("connections are non-inheritable (SOCK_CLOEXEC)", conn.sock.get_inheritable(), False)
 conn.close()
@@ -726,7 +732,7 @@ for node in ast.walk(tree):
         imports.add(node.module.split(".")[0])
 hits = sorted({w for w in FORBID for x in names + strings if w in x})
 C.check("the source consults no environment, config, context, plugin, CLI or forbidden endpoint", hits, [])
-C.check("imports are stdlib networking only", sorted(imports - {"__future__"}), sorted(["base64", "binascii", "collections", "http", "json", "os", "re", "socket", "stat", "struct", "urllib"]))
+C.check("imports are stdlib networking only", sorted(imports - {"__future__"}), sorted(["base64", "binascii", "collections", "dataclasses", "errno", "http", "json", "os", "re", "socket", "stat", "struct", "sys", "urllib"]))
 
 # behavioural: ambient configuration planted everywhere has no effect
 f = newfake()
@@ -750,8 +756,8 @@ env = dict(os.environ, HOME=home, DOCKER_HOST="unix://" + decoy.path, DOCKER_CON
 script = (
     "import sys, json; sys.path.insert(0, %r)\n"
     "from forgeworker import dockerapi as D\n"
-    "c = D.DockerClient(%r, allow_unfenced=True); c.negotiate()\n"
-    "print(json.dumps([c.info()['ID'], D.API_VERSION]))\n" % (T.SCRIPTS, f.path))
+    "c = D.DockerClient(%r, allow_unfenced=True, endpoint=D.EndpointPolicy([D.TrustedPeer(uid=%d)], allow_sticky=True)); c.negotiate()\n"
+    "print(json.dumps([c.info()['ID'], D.API_VERSION]))\n" % (T.SCRIPTS, f.path, os.geteuid()))
 p = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
 C.check("a client run with DOCKER_HOST/CONTEXT/CONFIG/proxies/plugins planted succeeds on the explicit socket", (p.returncode, _json.loads(p.stdout or "[]")), (0, [f.daemon_id, "1.43"]))
 C.check("  the decoy daemon from DOCKER_HOST and the context saw nothing", decoy.requests, [])
@@ -768,19 +774,246 @@ finally:
     del os.environ["DOCKER_HOST"]
 C.check("in-process: every connection went to the explicit unix path", sorted(set(connected)), [f.path])
 
+# ═══ I. r1 (plan §19 A1, M3, Low #11): endpoint and peer verification, errno, ASCII digits ════════
+import errno as _errno  # noqa: E402
+import struct as _struct  # noqa: E402
+from forgeworker import procid as _procid  # noqa: E402
+
+EUID = os.geteuid()
+f = fresh()
+e = C.raises("a client without an endpoint policy is refused (the verification is mandatory)", "unverifiable",
+             lambda: D.DockerClient(f.path))
+C.check("  reason no_endpoint_policy", e and e.detail.get("reason"), "no_endpoint_policy")
+C.raises_exc("an empty peer allowlist is not a policy", ValueError, lambda: D.EndpointPolicy([]))
+C.raises_exc("a peer needs an int uid", ValueError, lambda: D.TrustedPeer(uid="501"))
+C.raises_exc("a bool is not a uid", ValueError, lambda: D.TrustedPeer(uid=True))
+C.raises_exc("an exe must be an absolute path", ValueError, lambda: D.TrustedPeer(uid=1, exe="relative/dockerd"))
+C.check("TrustedPeer round-trips through the record form", D.TrustedPeer.from_dict(D.TrustedPeer(uid=7, exe="/x/y").to_dict()),
+        D.TrustedPeer(uid=7, exe="/x/y"))
+
+# the chain is checked at client init and on EVERY connect (ownership, permissions, ancestors)
+strict = T.peer_policy(owners=frozenset([EUID + 1]))
+e = C.raises("init: a socket owned by someone outside `owners` is refused", "fs_unsafe_path",
+             lambda: D.DockerClient(f.path, endpoint=strict))
+C.check("  reason owner", e and e.detail.get("reason"), "owner")
+nostick = T.peer_policy(allow_sticky=False)
+if os.stat("/tmp").st_mode & 0o1000 and os.path.realpath(ROOT).startswith(("/tmp", "/private/tmp")):
+    e = C.raises("init: a world-writable (sticky) ancestor is refused unless the policy allows sticky", "fs_unsafe_path",
+                 lambda: D.DockerClient(f.path, endpoint=nostick))
+    C.check("  reason mode", e and e.detail.get("reason"), "mode")
+wd = os.path.join(ROOT, "wd")
+os.mkdir(wd, 0o700)
+g = FD.FakeDocker(os.path.join(wd, "d.sock"))
+g.start()
+ALL_FAKES.append(g)
+cg = T.docker_client(g.path)
+cg.negotiate()
+n0 = len(g.requests)
+os.chmod(wd, 0o770)                                  # an ancestor became group-writable AFTER construction
+e = err_of(cg.info)
+C.check("connect: the ancestor chain is re-checked on every connect (group-writable parent refused)",
+        (type(e).__name__, getattr(e, "code", None), (getattr(e, "detail", {}) or {}).get("reason")),
+        ("WorkerError", "fs_unsafe_path", "mode"))
+C.check("  zero requests reached the daemon", len(g.requests) - n0, 0)
+os.chmod(wd, 0o700)
+C.check("  restored: the same client works again", cg.info()["ID"], g.daemon_id)
+
+# a socket replaced during the connect is detected (the lstat identity before and after the connect differs)
+swap_to = FD.FakeDocker(os.path.join(ROOT, "evil.sock"), daemon_id="evil-daemon")
+swap_to.start()
+ALL_FAKES.append(swap_to)
+h = fresh()
+ch = client(h)
+orig_connect = D._Sock.connect
+
+
+def swapping_connect(self, addr):
+    orig_connect(self, addr)
+    os.unlink(addr)
+    os.rename(swap_to.path, addr)                    # another socket now stands at the path
+
+
+D._Sock.connect = swapping_connect
+try:
+    e = err_of(ch.info)
+finally:
+    D._Sock.connect = orig_connect
+C.check("a socket swapped while connecting is refused (socket_replaced), nothing sent",
+        (type(e).__name__, getattr(e, "code", None), getattr(e, "reason", None), (getattr(e, "detail", {}) or {}).get("why"), e.sent),
+        ("DockerEndpointRefused", "backend_unavailable", "endpoint_refused", "socket_replaced", False))
+
+# peer credentials, bound to the connection
+f = fresh()
+cp = client(f)
+C.true("a connect records the verified peer (uid, pid, exe)", cp.last_peer is not None and cp.last_peer.uid == EUID)
+C.check("  the in-process fake's peer pid is this process", cp.last_peer.pid, os.getpid())
+C.check("  and its exe is this interpreter", cp.last_peer.exe, _procid.exe_path(os.getpid()))
+bad_uid = T.peer_policy(peers=[D.TrustedPeer(uid=EUID + 1)])
+cb = T.docker_client(f.path, endpoint=bad_uid, allow_unfenced=True)
+n0 = len(f.requests)
+e = err_of(cb.ping)
+C.check("a peer with a uid outside the allowlist is refused: backend_unavailable/endpoint_refused/peer_uid_not_allowed, sent=False",
+        (type(e).__name__, e.code, reason(e), e.detail.get("why"), e.sent),
+        ("DockerBackendUnavailable", "backend_unavailable", "ping_failed", "peer_uid_not_allowed", False))
+C.check("  zero requests were sent to the peer", len(f.requests) - n0, 0)
+e = err_of(lambda: cb._call("ping", versioned=False))
+C.check("  the underlying error is DockerEndpointRefused (a transport error that is NOT connect_failed)",
+        (type(e).__name__, reason(e), isinstance(e, D.DockerTransportError)), ("DockerEndpointRefused", "endpoint_refused", True))
+for label, peers, want in (("an exe that is not the peer's", [D.TrustedPeer(uid=EUID, exe="/nonexistent/dockerd")], "peer_exe_mismatch"),):
+    ce = T.docker_client(f.path, endpoint=T.peer_policy(peers=peers), allow_unfenced=True)
+    e = err_of(lambda: ce._call("ping", versioned=False))
+    C.check("a peer with %s is refused" % label, (reason(e), e.detail.get("why")), ("endpoint_refused", want))
+ok_exe = T.peer_policy(peers=[D.TrustedPeer(uid=EUID, exe=_procid.exe_path(os.getpid()))])
+C.check("uid + exe allowlist entry that matches is admitted", T.docker_client(f.path, endpoint=ok_exe).ping(), True)
+multi = T.peer_policy(peers=[D.TrustedPeer(uid=EUID + 5), D.TrustedPeer(uid=EUID, exe="/nonexistent"), D.TrustedPeer(uid=EUID)])
+C.check("any one matching entry admits (explicit allowlist, first mismatches ignored)", T.docker_client(f.path, endpoint=multi).ping(), True)
+
+
+def reader_of(peer=None, exc=None):
+    def read(sock):
+        if exc is not None:
+            raise exc
+        return peer
+    return read
+
+
+for label, rd, want in (("an unreadable credential", reader_of(exc=OSError(_errno.EINVAL, "no creds")), "peer_unverifiable"),
+                        ("a reader that answers nothing", reader_of(None), "peer_unverifiable"),
+                        ("an unsupported platform", reader_of(exc=WorkerError("unverifiable", "no peer creds here")), "peer_unverifiable"),
+                        ("no pid while the entry requires an exe", reader_of(D.PeerInfo(uid=EUID, pid=None, exe=None)), "peer_unverifiable")):
+    pol = T.peer_policy(peers=[D.TrustedPeer(uid=EUID, exe=_procid.exe_path(os.getpid()))], peer_reader=rd)
+    e = err_of(lambda: T.docker_client(f.path, endpoint=pol, allow_unfenced=True)._call("ping", versioned=False))
+    C.check("%s is refused, never skipped (%s)" % (label, want), (reason(e), e.detail.get("why")), ("endpoint_refused", want))
+for label, rd in (("an unreadable credential", reader_of(exc=OSError(_errno.EINVAL, "no creds"))),
+                  ("a reader that answers nothing", reader_of(None)),
+                  ("an unsupported platform", reader_of(exc=WorkerError("unverifiable", "no peer creds here")))):
+    pol = T.peer_policy(peers=[D.TrustedPeer(uid=EUID)], peer_reader=rd)          # a uid-only entry: the ONLY thing that can refuse is the reader
+    e = err_of(lambda: T.docker_client(f.path, endpoint=pol, allow_unfenced=True)._call("ping", versioned=False))
+    C.check("%s is refused even when the allowlist entry needs only a uid (never a skip)" % label, (reason(e), e.detail.get("why")),
+            ("endpoint_refused", "peer_unverifiable"))
+pol = T.peer_policy(peers=[D.TrustedPeer(uid=EUID)], peer_reader=reader_of(D.PeerInfo(uid=EUID, pid=None, exe=None)))
+C.check("a uid-only entry does not need the pid or the exe", T.docker_client(f.path, endpoint=pol).ping(), True)
+pol = T.peer_policy(peers=[D.TrustedPeer(uid=EUID + 1)], peer_reader=reader_of(D.PeerInfo(uid=0, pid=1, exe="/sbin/launchd")))
+e = err_of(lambda: T.docker_client(f.path, endpoint=pol, allow_unfenced=True)._call("ping", versioned=False))
+C.check("root is NOT trusted unless listed (no 'root or the daemon' rule)", e.detail.get("why"), "peer_uid_not_allowed")
+
+# the kernel's own answer, on a real unix socket (macOS LOCAL_PEERCRED/LOCAL_PEERPID, Linux SO_PEERCRED)
+ps_path = os.path.join(ROOT, "peer.sock")
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(ps_path)
+srv.listen(1)
+cl = socket.socket(socket.AF_UNIX)
+cl.connect(ps_path)
+acc, _ = srv.accept()
+pc = D.peer_credentials(cl)
+C.check("peer_credentials on a real socket: uid, pid (this process) and exe", (pc.uid, pc.pid, pc.exe),
+        (EUID, os.getpid(), _procid.exe_path(os.getpid())))
+pa = D.peer_credentials(acc)
+C.check("  the accepted side sees the connecting process too", (pa.uid, pa.pid), (EUID, os.getpid()))
+for x in (cl, acc, srv):
+    x.close()
+os.unlink(ps_path)
+C.check("exe_path of a pid that does not exist is None", _procid.exe_path(2 ** 22 - 7), None)
+C.check("exe_path refuses non-pids", [_procid.exe_path(x) for x in (0, -1, True, "1", None)], [None] * 5)
+
+# M3: the errno travels in the detail; permission/timeouts are never a "no"
+f = fresh()
+dead = os.path.join(ROOT, "dead2.sock")
+srv = socket.socket(socket.AF_UNIX)
+srv.bind(dead)
+cd = T.docker_client(dead, allow_unfenced=True)
+e = err_of(cd.ping)
+C.check("connection refused carries ECONNREFUSED in detail.errno", (e.detail.get("cause_reason"), e.detail.get("errno")),
+        ("connect_failed", _errno.ECONNREFUSED))
+srv.close()
+os.unlink(dead)
+e = err_of(cd.ping)
+C.check("a vanished socket carries ENOENT in detail.errno", (e.detail.get("cause_reason"), e.detail.get("errno")),
+        ("connect_failed", _errno.ENOENT))
+cf = client(f)
+for code in (_errno.EACCES, _errno.EPERM):
+    def denied(self, addr, code=code):
+        raise OSError(code, os.strerror(code))
+    D._Sock.connect = denied
+    try:
+        e = err_of(cf.info)
+    finally:
+        D._Sock.connect = orig_connect
+    C.check("errno %s (%s) is carried in the detail" % (code, os.strerror(code)),
+            (type(e).__name__, e.detail.get("errno"), reason(e)), ("DockerConnectError", code, "connect_failed"))
+cf2 = T.docker_client(f.path, allow_unfenced=True)
+D._Sock.connect = lambda self, addr: (_ for _ in ()).throw(OSError(_errno.EACCES, "denied"))
+try:
+    e = err_of(cf2.ping)
+finally:
+    D._Sock.connect = orig_connect
+C.check("ping wraps it: backend_unavailable with detail.errno EACCES", (e.code, e.detail.get("errno")), ("backend_unavailable", _errno.EACCES))
+
+# Low #11: explicit ASCII digits for every protocol number
+for label, hdr in (("superscript two", "\xb2"), ("a plus sign", "+2"), ("underscore", "1_0"), ("hex", "0x2"),
+                   ("a decimal point", "2.0"), ("empty", ""), ("a minus", "-1"), ("too many digits", "9" * 40)):
+    raw = ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n{}" % hdr).encode("latin-1")
+    ff = fresh()
+    cc = client(ff)
+    ff.script("GET", r"^/info$", FD.raw(raw))
+    e = err_of(cc.info)
+    C.check("Content-Length %s is a typed malformed response, not a bare ValueError" % label,
+            (type(e).__name__, e.code, reason(e)), ("DockerMalformedResponse", "backend_unavailable", "bad_content_length"))
+    ff.stop()
+ff = fresh()
+cc = client(ff)
+for label, size in (("a plus sign", b"+a"), ("an underscore", b"1_0"), ("leading space", b" a"), ("a minus", b"-0"),
+                    ("a 0x prefix", b"0xa"), ("empty", b""), ("too long", b"0" * 40 + b"a"), ("a non-hex letter", b"g")):
+    ff.script("GET", r"^/info$", FD.raw(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+                                       + size + b"\r\n{\"ID\":\"x\"}\r\n0\r\n\r\n"))
+    e = err_of(cc.info)
+    C.check("chunk size %s is refused as malformed" % label, (type(e).__name__, e.code, reason(e)),
+            ("DockerMalformedResponse", "backend_unavailable", "malformed_http"))
+ff.script("GET", r"^/info$", FD.raw(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+                                   b"A\r\n{\"ID\":\"x\"}\r\n0\r\n\r\n"))
+C.check("a well-formed hex chunk size still works", cc.info(), {"ID": "x"})
+ff.script("GET", r"^/info$", FD.raw(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+                                   b"a;ext=1\r\n{\"ID\":\"x\"}\r\n0\r\n\r\n"))
+C.check("... and so does a chunk extension", cc.info(), {"ID": "x"})
+ff.stop()
+for api in ("١.٤٣", "1.٤٣", "１.４３"):
+    g2 = fresh()
+    g2.script("GET", r"^/version$", FD.malformed_json(_json.dumps({"ApiVersion": api, "MinAPIVersion": "1.40"}).encode(), status=200))
+    e = err_of(client(g2, negotiate=False).negotiate)
+    C.check("a version with non-ASCII digits (%r) is refused, not read as a number" % api, (e is not None, reason(e)),
+            (True, "version_unparsable"))
+    g2.stop()
+C.check("_ascii_int accepts only ASCII digits", [D._ascii_int(x) for x in ("0", "17", "007")], [0, 17, 7])
+for bad in ("\xb2", "٣", "+1", "-1", "1 ", "", "1_0", "9" * 30, None, 5):
+    C.check("_ascii_int refuses %r" % (bad,), D._ascii_int(bad), None)
+
 # ═══ H. real-daemon smoke (opt-in; read-only endpoints only) ═══════════════════════════════
 smoke = os.environ.get("WF_DOCKER_SMOKE_SOCKET")
 if not smoke:
     print("SKIPPED: not a verification - real-daemon smoke (/_ping, /version, /info); "
           "set WF_DOCKER_SMOKE_SOCKET to a docker.sock path to run it")
 else:
-    real = os.path.realpath(smoke)       # Docker Desktop's ~/.docker/run/docker.sock is a link
-    rc = D.DockerClient(real)
-    C.check("real daemon: ping", rc.ping(), True)
+    real = os.path.realpath(smoke)       # Docker Desktop's /var/run/docker.sock and ~/.docker/run/docker.sock are links
+    probe = socket.socket(socket.AF_UNIX)
+    probe.connect(real)
+    obs = D.peer_credentials(probe)      # what the KERNEL says answers on this socket (plan §19 A1)
+    probe.close()
+    print("  real daemon peer (kernel-reported): uid=%s pid=%s exe=%s; socket owner uid=%s" % (obs.uid, obs.pid, obs.exe, os.stat(real).st_uid))
+    C.check("real daemon: the kernel names a peer with a uid and an executable", (isinstance(obs.uid, int), isinstance(obs.exe, str)), (True, True))
+    real_policy = D.EndpointPolicy([D.TrustedPeer(obs.uid, obs.exe)])        # allow_sticky False: the real chain is strict
+    rc = D.DockerClient(real, endpoint=real_policy)
+    C.check("real daemon: ping through the verified endpoint (chain + owner + peer uid and exe)", rc.ping(), True)
     nd = rc.negotiate()
     print("  real daemon API %s (min %s), Docker %s" % (nd["ApiVersion"], nd["MinAPIVersion"], nd["Version"]))
     inf = rc.info()
     C.true("real daemon: /info has an ID", isinstance(inf["ID"], str) and inf["ID"])
+    C.check("real daemon: the connection recorded the verified peer", (rc.last_peer.uid, rc.last_peer.exe), (obs.uid, obs.exe))
+    wrong = D.DockerClient(real, endpoint=D.EndpointPolicy([D.TrustedPeer(obs.uid + 1)]))
+    e = err_of(lambda: wrong._call("ping", versioned=False))
+    C.check("real daemon: another uid on the allowlist refuses (peer_uid_not_allowed)", (reason(e), e.detail.get("why")), ("endpoint_refused", "peer_uid_not_allowed"))
+    wrong = D.DockerClient(real, endpoint=D.EndpointPolicy([D.TrustedPeer(obs.uid, "/nonexistent/not-the-daemon")]))
+    e = err_of(lambda: wrong._call("ping", versioned=False))
+    C.check("real daemon: the right uid but another executable refuses (peer_exe_mismatch)", (reason(e), e.detail.get("why")), ("endpoint_refused", "peer_exe_mismatch"))
     C.check("real daemon: a read-only client (no hook needed) cannot mutate", err_of(lambda: rc.volume_create({"Name": "wf-smoke-never"})).__class__.__name__, "UnfencedMutation")
 
 for g in ALL_FAKES:

@@ -3,9 +3,14 @@
 **`reconcile_attempt`** is explicit, authorized and mutating. For one attempt of a native run (open, waiting or
 closed: the run is never reopened or changed) it:
 
-1. checks the node binding, that the runtime is not retired, that a registered inspector exists and the
-   verifier deadline D_v - all BEFORE anything is sealed;
-2. seals the attempt (`Fence.seal`: under `ops.lock`, durable file + the WF-007 `attempt_seals` row). An identified
+0. asks the store for its READ-ONLY report (`forgerun.obligations.reconcile_attempt`, plan §19 A2): an attempt with no
+   non-terminal obligation "requires no worker reconciliation" and nothing is sealed; this module is the ONLY sealer
+   of an attempt that has managed-resource obligations (the store and `recover` only report);
+1. checks the node binding, that the runtime is not retired, that a registered inspector exists, the verifier
+   deadline D_v and the task's lease (an ACTIVE lease - `lifecycle.lease_active`: no expiry is active - is refused
+   unless the caller took it over explicitly, `Env.take_over_active_lease`) - all BEFORE anything is sealed;
+2. seals the attempt (`Fence.seal`: under `ops.lock`, the lease RE-READ inside the step, durable file, then the WF-007
+   `attempt_seals` row; a crash between them is adopted by the next verifier, one seal id). An identified
    *controller* that still holds `ops.lock` after T_v is terminated (SIGTERM, identity-verified; never escalated,
    so a frozen controller stays alive and its tombstones stay retained) and the seal is tried again; an
    unidentified owner or another verifier is explicit uncertainty (`lock_owner_unidentified`, `verifier_busy`);
@@ -34,9 +39,6 @@ from .clock import Deadline, MonotonicClock, Timeouts
 from .dockerapi import DockerClient
 from .errors import WorkerError
 
-TERMINAL = ("released", "never_created", "retired")
-
-
 @dataclasses.dataclass
 class Env:
     """What a verifier process is wired to (production: T9/T13; tests: injected). `open_runtime(runtime_id)` returns
@@ -63,6 +65,7 @@ class Env:
     observe_timeout_s: object = None
     timer: object = None
     rounds: int = 6
+    take_over_active_lease: bool = False
 
 
 def _socket_of(runtime):
@@ -71,7 +74,7 @@ def _socket_of(runtime):
 
 
 def _client(env, runtime, clock, timeouts, **hooks):
-    c = DockerClient(_socket_of(runtime), clock=clock, timeouts=timeouts, **hooks)
+    c = DockerClient(_socket_of(runtime), endpoint=runtime.endpoint_policy(), clock=clock, timeouts=timeouts, **hooks)
     c.negotiate()
     return c
 
@@ -103,11 +106,12 @@ def reconcile_attempt(store, run_id, attempt_id, *, authorized_by, request_id, e
         raise ValueError("authorized_by is the identity that authorized this reconciliation")
     if not isinstance(request_id, str) or not request_id:
         raise ValueError("request_id is required")
+    # the store's own READ-ONLY report (plan §19 A2): does this attempt need the worker at all, and what is its lease?
+    need = OB.reconcile_attempt(store, run_id, attempt_id, authorized_by=authorized_by, request_id=request_id)
     snap = OB.inspect_attempt(store, run_id, attempt_id)           # a native run and a known attempt, read-only
-    live = [r for r in snap["obligations"] if r["state"] not in TERMINAL]
     clock = env.clock or MonotonicClock()
     timeouts = (env.timeouts or Timeouts()).validate()
-    if not live:
+    if not need["requires_worker_reconciliation"]:
         return _report(run_id, attempt_id, snap, None, None, None, 0, None, {})
     runtime, binding = _pre_checks(snap, env, clock, timeouts)
     try:
@@ -116,6 +120,8 @@ def reconcile_attempt(store, run_id, attempt_id, *, authorized_by, request_id, e
                              "or observed")
         deadline = Deadline(clock, timeouts.d_v if env.deadline_s is None else env.deadline_s)
         deadline.check("reconcile_attempt")
+        if need["lease"]["state"] == "active" and not env.take_over_active_lease:
+            raise _lease_active(need["lease"])          # the cheap refusal; the seal step re-reads it under the lock
         store_seal = snap["seal"]
         if store_seal is not None:                         # sealed in the store: only a seal file that says the same is adopted
             have = quiesce.read_seal_file(env.runs_root, run_id, attempt_id, owners=env.owners, allow_sticky=env.allow_sticky)
@@ -133,16 +139,39 @@ def reconcile_attempt(store, run_id, attempt_id, *, authorized_by, request_id, e
             continuity=lambda: runtime.require_continuity(read_client))
         try:
             return _settle(store, snap, binding, env, runtime, fence, deadline, clock, timeouts, authorized_by,
-                           request_id, inspector)
+                           request_id, inspector, _lease_guard(store, run_id, attempt_id, authorized_by, request_id,
+                                                               env.take_over_active_lease))
         finally:
             fence.close()
     finally:
         runtime.close()
 
 
-def _seal(fence, env, deadline, timeouts, authorized_by):
+def _lease_active(lease):
+    return WorkerError("capability_unavailable", "the task's lease is still in force (a lease without an expiry never lapses): "
+                       "its controller keeps its authority; reconcile after the lease lapses, or take it over explicitly "
+                       "(Env.take_over_active_lease)", {"reason": "lease_active", "lease": dict(lease)})
+
+
+def _lease_guard(store, run_id, attempt_id, authorized_by, request_id, take_over):
+    """The seal step's own read of the lease (plan §19 A3): `forgerun.lifecycle.lease_active` evaluated in a fresh store
+    read, so a lease that became active after the caller's report is never sealed over. Runs under `ops.lock`."""
+    from forgerun import obligations as OB
+
+    def guard():
+        lease = OB.reconcile_attempt(store, run_id, attempt_id, authorized_by=authorized_by,
+                                     request_id=request_id + ":lease")["lease"]
+        if lease["state"] == "active":
+            if not take_over:
+                raise _lease_active(lease)
+            return "lease_override"
+        return None
+    return guard
+
+
+def _seal(fence, env, deadline, timeouts, authorized_by, guard):
     try:
-        return fence.seal(sealed_by=authorized_by, authorized_by=authorized_by)
+        return fence.seal(sealed_by=authorized_by, authorized_by=authorized_by, guard=guard)
     except WorkerError as e:
         if e.code != "timeout" or e.detail.get("role") != "controller":
             raise
@@ -151,7 +180,7 @@ def _seal(fence, env, deadline, timeouts, authorized_by):
     if not res.get("exited"):
         raise WorkerError("timeout", "the controller holds ops.lock and did not exit after SIGTERM: nothing was sealed",
                           {"reason": "controller_not_exited", "terminate": res})
-    return fence.seal(sealed_by=authorized_by, authorized_by=authorized_by)
+    return fence.seal(sealed_by=authorized_by, authorized_by=authorized_by, guard=guard)
 
 
 def verify_controller(fence, env, deadline, timeouts):
@@ -206,9 +235,10 @@ def _tombstone_opener(env, authority):
     return opener
 
 
-def _settle(store, snap, binding, env, runtime, fence, deadline, clock, timeouts, authorized_by, request_id, inspector):
+def _settle(store, snap, binding, env, runtime, fence, deadline, clock, timeouts, authorized_by, request_id, inspector,
+            lease_guard):
     from forgerun import obligations as OB
-    seal = _seal(fence, env, deadline, timeouts, authorized_by)
+    seal = _seal(fence, env, deadline, timeouts, authorized_by, lease_guard)
     cs = verify_controller(fence, env, deadline, timeouts)
     client = _client(env, runtime, clock, timeouts, **fence.hooks())
     authority = OB.Verifier(seal["seal_id"], authorized_by)

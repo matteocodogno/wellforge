@@ -89,7 +89,7 @@ def child_main(cfg):
     env = RC.Env(runs_root=cfg["runs"], open_runtime=lambda rid: R.Runtime.open(cfg["state"], rid, **kw), node_digest=FT.DIGEST,
                  store_factory=lambda: Store.open(cfg["repo"], clock=StoreClock()), clock=clock,
                  sleeper=lambda s: clock.advance(1.0), allow_sticky=True, fence_hooks=hk, hooks=hk, deadline_s=300,
-                 image=lambda rt: cfg["image"])
+                 image=lambda rt: cfg["image"], take_over_active_lease=cfg.get("take_over", True))
     try:
         rep = RC.reconcile_attempt(store, cfg["run"], cfg["attempt"], authorized_by="admin", request_id=cfg["request_id"],
                                    env=env, inspector=ins)
@@ -175,7 +175,7 @@ class RW:
         self.dr = ["dr-1"]
         self.boot = [None]
         self.kw = dict(clock=self.clock, sleeper=lambda s: self.clock.advance(1.0), wall=self._wall,
-                       allow_sticky=True, data_root_reader=lambda: self.dr[0])
+                       allow_sticky=True, data_root_reader=lambda: self.dr[0], trusted_peers=T.trusted_peers())
         self.rt = R.Runtime.register(self.state_dir, self.rid, self.fake.path, canary_image=self.image,
                                      authorized_by="admin", **self.kw)
         self.sw = FT.World(os.path.join(self.dir, "store"), "w")
@@ -187,7 +187,7 @@ class RW:
                         request_id=uniq("bind"))
         self.ctl = None
         self.dv = dv
-        self.read_client = D.DockerClient(self.fake.path, clock=self.clock)
+        self.read_client = T.docker_client(self.fake.path, clock=self.clock)
         self.read_client.negotiate()
         self.stores = []
         self.procs = {}                      # pid -> (Popen, dies_of_SIGTERM)
@@ -213,10 +213,10 @@ class RW:
                     sleeper=lambda s: self.clock.advance(1.0), allow_sticky=True,
                     lease_reader=F.store_lease_reader(self.s, self.run, self.k["task_id"], self.k["holder"], self.k["token"]),
                     binding_reader=F.store_binding_reader(self.s, self.attempt), node_digest=FT.DIGEST,
-                    daemon_epoch=lambda: "e1")
+                    daemon_epoch=lambda: "e1", continuity=lambda: self.rt.require_continuity(self.read_client))
         FENCES.append(f)
         f.become_controller()
-        f.client = D.DockerClient(self.fake.path, clock=self.clock, timeouts=f.timeouts, **f.hooks())
+        f.client = T.docker_client(self.fake.path, clock=self.clock, timeouts=f.timeouts, **f.hooks())
         f.client.negotiate()
         self.ctl = f
         return f
@@ -258,7 +258,7 @@ class RW:
             pass
 
     def foreign(self, name, labels=None):
-        c = D.DockerClient(self.fake.path, allow_unfenced=True)
+        c = T.docker_client(self.fake.path, allow_unfenced=True)
         c.negotiate()
         return c.container_create(name, {"Image": self.image, "Labels": labels or {}})["Id"]
 
@@ -281,7 +281,8 @@ class RW:
         kw = dict(runs_root=self.runs, open_runtime=lambda rid: R.Runtime.open(self.state_dir, rid, **self.kw),
                   node_digest=FT.DIGEST, store_factory=self.store_factory, clock=self.clock, sleeper=lambda s: self.clock.advance(1.0),
                   roles=F.ProcessRoles(), allow_sticky=True, fence_hooks=self.fence_hooks, hooks=self.quiesce_hooks,
-                  deadline_s=self.dv, image=lambda rt: self.image, reader=None, signal_ops=self.signal_ops)
+                  deadline_s=self.dv, image=lambda rt: self.image, reader=None, signal_ops=self.signal_ops,
+                  take_over_active_lease=True)
         kw.update(over)
         return RC.Env(**kw)
 
@@ -396,6 +397,41 @@ def _():
     w2.close()
 
 
+@case("A2b confirm re-checks continuity AFTER each 404 before reporting `removed` (r1 Low #5): a daemon swapped mid-batch releases nothing")
+def _():
+    w = RW()
+    ids = [w.open("container", "a2b-%d" % i) for i in range(3)]
+    made = [w.create("container", "a2b-%d" % i) for i in range(3)]
+    confirm(w)                                   # all three held
+    f = w.ctl
+    for m, i in zip(made, range(3)):
+        f.guarded_call("containers.remove", lambda h, m=m: f.client.container_remove(m["Id"], deadline=h.deadline),
+                       meta={"object_id": m["Id"], "name": "a2b-%d" % i, "nonce": "n-a2b-%d" % i})
+    # the batch-start continuity check passes; then the daemon behind the socket is replaced (same path, new ID) while
+    # the second object is read: the second and third 404 come from ANOTHER daemon and prove nothing
+    seen = {"n": 0}
+    orig_inspect = w.read_client.container_inspect
+
+    def counting(cid, **kw):
+        try:
+            return orig_inspect(cid, **kw)
+        except D.DockerApiError:
+            seen["n"] += 1
+            if seen["n"] == 2:
+                w.fake.daemon_id = "another-daemon"          # the 404 just read was the real daemon's; it is replaced right after
+            raise
+    w.read_client.container_inspect = counting
+    try:
+        confirm(w)
+    finally:
+        w.read_client.container_inspect = orig_inspect
+        w.fake.daemon_id = w.rt.daemon_id
+    C.check("the first 404 (before the swap, continuity re-verified after it) released; the two read from the swapped daemon did not",
+            sorted(w.states(*ids)), sorted(["released", "unknown", "unknown"]))
+    C.check("  the released one is the first", w.states(*ids)[0], "released")
+    w.close()
+
+
 @case("A3 confirm: a held object that is no longer the recorded one (the volume has another lifetime) is inconclusive, not 'present'")
 def _():
     w = RW()
@@ -403,7 +439,7 @@ def _():
     w.create("volume", "a3-vol")
     confirm(w)
     C.check("held", w.state(v)[0], "held")
-    cc = D.DockerClient(w.fake.path, allow_unfenced=True)
+    cc = T.docker_client(w.fake.path, allow_unfenced=True)
     cc.negotiate()
     cc.volume_remove("a3-vol")
     cc.volume_create({"Name": "x1"})
@@ -433,6 +469,13 @@ def seal_rows(w):
 
 def seal_file(w):
     return os.path.exists(os.path.join(w.runs, w.run, w.attempt, "seal"))
+
+
+def seal_file_id(w):
+    try:
+        return json.load(open(os.path.join(w.runs, w.run, w.attempt, "seal")))["seal_id"]
+    except OSError:
+        return None
 
 
 def refused(fn):
@@ -502,7 +545,7 @@ def _():
             "SELECT evidence FROM resource_obligations WHERE obligation_id = ?", (c,)).fetchone()[0].count(t[0]["obligation_id"]) > 0), ("never_created", True))
     C.check("the tombstone blocks nothing: complete allowed", refused(lambda: w.s.complete(request_id="c4", task_id=w.k["task_id"],
             holder="w", token=w.k["token"], outcome="failed")), None)
-    late = D.DockerClient(w.fake.path, allow_unfenced=True)
+    late = T.docker_client(w.fake.path, allow_unfenced=True)
     late.negotiate()
     e = None
     try:
@@ -647,7 +690,7 @@ def _():
     w.lose("container", "c2")
     w.reconcile()
     t = w.tombstones()[0]
-    cc = D.DockerClient(w.fake.path, allow_unfenced=True)
+    cc = T.docker_client(w.fake.path, allow_unfenced=True)
     cc.negotiate()
     cc.container_remove(t["object_id"])                                       # prune: forbidden on WellForge runtimes
     orig = cc.container_create("c2", {"Image": w.image, "Labels": w.labels("n-c2")})["Id"]
@@ -884,7 +927,7 @@ def _():
     w.sw.clock.advance(86400 + 600)
     recover(w)
     C.check("expired lease, an unknown obligation: recovery_required(resource_unreconciled)", task_state(w), ("recovery_required", "resource_unreconciled"))
-    cc = D.DockerClient(w.fake.path, allow_unfenced=True)
+    cc = T.docker_client(w.fake.path, allow_unfenced=True)
     cc.negotiate()
     cc.container_remove(fid)                                     # the squatter is removed by its owner
     w.reconcile()
@@ -1009,7 +1052,9 @@ def run_child(w, crash_at=None, after=0, store_hook=None):
     return p.returncode
 
 
-CRASHES = [("fence", "after_flock", 0), ("fence", "after_register", 0), ("fence", "after_seal_file", 0), ("fence", "in_hold", 0),
+CRASHES = [("fence", "after_flock", 0), ("fence", "after_register", 0), ("fence", "before_seal_guard", 0),
+           ("fence", "before_seal_file", 0), ("fence", "seal_file_before_journal", 0), ("fence", "after_seal_file", 0),
+           ("fence", "after_seal_row", 0), ("store", "mid_txn_after_event", 0), ("fence", "in_hold", 0),
            ("fence", "in_hold", 3), ("quiesce", "tombstone.opened", 0), ("quiesce", "tombstone.created", 0),
            ("quiesce", "removed.before_verify", 0), ("quiesce", "removed.before_verify", 2),
            ("store", "mid_txn_after_state", 0), ("store", "mid_txn_after_state", 1), ("store", "mid_txn_after_state", 2),
@@ -1028,9 +1073,205 @@ def _():
         C.check("  one seal (file and record), one tombstone object, the look-alike untouched", (len(seal_rows(w)), seal_file(w),
                 len([x for x in w.fake.containers.values() if x["Name"] == "/g-lost"]), w.get("container", o["foreign"]) is not None),
                 (1, True, 1, True))
+        jr = w.ctl_journal()
+        sid = seal_rows(w)[0][1]
+        C.check("  r1 A2: ONE seal id everywhere - file, row, and the journal's anchor (adopted when the crash lost it); no corrupt line",
+                (seal_file_id(w), sid, any(e.get("ev") == "seal.written" and e.get("seal_id") == sid for e in jr), "corrupt" in [e.get("ev") for e in jr]),
+                (sid, sid, True, False))
+        again = len(mutating(w.fake))
+        w.reconcile()
+        C.check("  r1 A2: a further reconcile is a no-op (idempotent: no second seal, no request)", (len(seal_rows(w)), len(mutating(w.fake)) - again), (1, 0))
         C.check("  complete is allowed", refused(lambda: w.s.complete(request_id=uniq("cg"), task_id=w.k["task_id"], holder="w",
                 token=w.k["token"], outcome="failed")), None)
         w.close()
+
+
+# ═══ I. r1 (plan §19 A2/A3): ONE sealing protocol, the worker's; the lease is re-read in the seal step ═════════
+def lapse(w):
+    """The task's lease has expired on the STORE's clock."""
+    w.sw.clock.advance(10 * 86400)
+
+
+def set_lease(w, expires):
+    raw = w.sw.raw()
+    raw.execute("UPDATE tasks SET lease_expires_at = ? WHERE task_id = ?", (expires, w.k["task_id"]))
+    raw.commit()
+    raw.close()
+
+
+@case("I1 an ACTIVE lease is not sealed over: refused before anything is written or sent (a lease without an expiry is active)")
+def _():
+    w = RW()
+    c = w.open("container", "i1")
+    w.create("container", "i1")
+    confirm(w)
+    n = len(mutating(w.fake))
+    x = None
+    try:
+        w.reconcile(take_over_active_lease=False)
+    except WorkerError as e:
+        x = e
+    C.check("capability_unavailable, reason lease_active, the lease state reported",
+            (x and x.code, x and x.detail.get("reason"), x and x.detail.get("lease", {}).get("state")), ("capability_unavailable", "lease_active", "active"))
+    C.check("no seal file, no seal row, nothing sent, the obligation untouched", (seal_file(w), seal_rows(w), len(mutating(w.fake)) - n, w.state(c)[0]),
+            (False, [], 0, "held"))
+    C.check("the cheap pre-check refused before ANY fence activity: the verifier never took ops.lock",
+            [e for e in w.ctl_journal() if e.get("ev") == "lock.acquired" and e.get("role") == "verifier"], [])
+    # no expiry at all: ACTIVE
+    w2 = RW()
+    c2 = w2.open("container", "i1b")
+    w2.create("container", "i1b")
+    confirm(w2)
+    set_lease(w2, None)
+    x = None
+    try:
+        w2.reconcile(take_over_active_lease=False)
+    except WorkerError as e:
+        x = e
+    C.check("a NULL lease expiry is active (it never lapses by itself)", (x and x.code, x and x.detail.get("reason")), ("capability_unavailable", "lease_active"))
+    C.check("  nothing sealed", (seal_file(w2), seal_rows(w2)), (False, []))
+    w.close()
+    w2.close()
+
+
+@case("I2 a LAPSED lease reconciles without any override; the explicit take-over is journaled")
+def _():
+    w = RW()
+    c = w.open("container", "i2")
+    w.create("container", "i2")
+    confirm(w)
+    lapse(w)
+    rep = w.reconcile(take_over_active_lease=False)
+    C.check("sealed once and settled", (len(seal_rows(w)), seal_file(w), w.state(c)[0], rep["complete"]), (1, True, "released", True))
+    C.check("no lease override was recorded", [e for e in w.ctl_journal() if e.get("ev") == "seal.written"][0].get("lease_override"), None)
+    w3 = RW()
+    c3 = w3.open("container", "i2c")
+    w3.create("container", "i2c")
+    confirm(w3)
+    rep3 = w3.reconcile()                                  # RW's env takes over the (active) lease explicitly
+    sw3 = [e for e in w3.ctl_journal() if e.get("ev") == "seal.written"][0]
+    C.check("the explicit take-over of an active lease works and is recorded in the seal anchor and the seal file",
+            (w3.state(c3)[0], sw3.get("lease_override"), json.load(open(os.path.join(w3.runs, w3.run, w3.attempt, "seal"))).get("lease_override")),
+            ("released", True, True))
+    w.close()
+    w3.close()
+
+
+@case("I3 the lease is RE-READ inside the seal step, under ops.lock: a lease that became active after the pre-check is not sealed over")
+def _():
+    w = RW()
+    c = w.open("container", "i3")
+    w.create("container", "i3")
+    confirm(w)
+    lapse(w)
+
+    class Reclaim:
+        def point(self, name):
+            if name == "before_seal_guard":            # after the pre-check said "lapsed", before the seal step reads it
+                set_lease(w, "2099-01-01T00:00:00Z")
+    w.fence_hooks = Reclaim()
+    x = None
+    try:
+        w.reconcile(take_over_active_lease=False)
+    except WorkerError as e:
+        x = e
+    C.check("refused in the seal step", (x and x.code, x and x.detail.get("reason")), ("capability_unavailable", "lease_active"))
+    C.check("nothing was sealed (no file, no row, no seal line) and nothing was sent",
+            (seal_file(w), seal_rows(w), [e for e in w.ctl_journal() if e.get("ev", "").startswith("seal")], len(deletes(w.fake))), (False, [], [], 0))
+    C.check("the lock was released (a later verifier is not blocked)", w.ctl_journal()[-1].get("ev"), "lock.released")
+    w.fence_hooks = None
+    lapse(w)
+    set_lease(w, "2000-01-01T00:00:00Z")
+    w.reconcile(take_over_active_lease=False)
+    C.check("once the lease has lapsed for real the next reconcile seals and converges", (len(seal_rows(w)), w.state(c)[0]), (1, "released"))
+    w.close()
+
+
+@case("I4 the worker consumes the store's READ-ONLY report: nothing to reconcile seals nothing; recover only reports; the worker is the one sealer")
+def _():
+    w = RW()
+    c = w.open("container", "i4")
+    w.create("container", "i4")
+    confirm(w)
+    lapse(w)
+    rep = recover(w, reconcile_resources=True, authorized_by="admin")
+    C.check("recover(reconcile_resources=True) names the attempt as requiring the worker and drops its old `reconciled` key",
+            ("reconciled" in rep["obligations"], [x["attempt_id"] for x in rep["obligations"]["requires_worker_reconciliation"]]),
+            (False, [w.attempt]))
+    store_rep = OB.reconcile_attempt(w.s, w.run, w.attempt, authorized_by="admin", request_id=uniq("rep"))
+    C.check("the store's report says the worker must reconcile, and sealed nothing",
+            (store_rep["requires_worker_reconciliation"], store_rep["protocol"], store_rep["lease"]["state"], seal_rows(w), seal_file(w)),
+            (True, "forgeworker.reconcile_attempt", "lapsed", [], False))
+    out = w.reconcile(take_over_active_lease=False)
+    after = OB.reconcile_attempt(w.s, w.run, w.attempt, authorized_by="admin", request_id=uniq("rep"))
+    C.check("the worker's seal file and the store's seal row are one seal (the report shows it)",
+            (seal_file_id(w), after["seal"]["seal_id"], out["seal_id"]), (seal_file_id(w), seal_file_id(w), seal_file_id(w)))
+    C.check("and the attempt no longer requires reconciliation", (after["requires_worker_reconciliation"], after["outcome"]),
+            (False, "nothing_to_reconcile"))
+    n_files, n_rows = seal_file(w), len(seal_rows(w))
+    out2 = w.reconcile(take_over_active_lease=False)
+    C.check("an attempt with nothing left to reconcile seals nothing more and sends nothing", (out2["seal_id"], out2["rounds"], len(seal_rows(w)), n_rows, n_files),
+            (None, 0, 1, 1, True))
+    w.close()
+
+
+@case("I5 reconcile_attempt is non-interactive: no TTY, no prompt, no stdin (WF-009 invokes it unattended)")
+def _():
+    import re as _re
+    src_dir = os.path.join(T.SCRIPTS, "forgeworker")
+    hits = []
+    for fn in sorted(os.listdir(src_dir)):
+        if fn.endswith(".py"):
+            for i, ln in enumerate(open(os.path.join(src_dir, fn), encoding="utf-8"), 1):
+                code = ln.split("#", 1)[0]
+                if _re.search(r"\binput\s*\(|getpass|isatty|/dev/tty|termios|ttyname|sys\.stdin|readline\(\)", code) and "self.fp.readline" not in code:
+                    hits.append((fn, i, ln.strip()[:60]))
+    C.check("no forgeworker module reads a terminal or stdin", hits, [])
+    w = RW()
+    c = w.open("container", "i5")
+    w.create("container", "i5")
+    confirm(w)
+    cfg = {"repo": w.sw.repo, "state": w.state_dir, "runs": w.runs, "dr": "dr-1", "image": w.image, "run": w.run,
+           "attempt": w.attempt, "request_id": uniq("nt"), "crash_at": None, "after": 0, "store_hook": None,
+           "result": os.path.join(w.dir, uniq("nt") + ".json")}
+    env = {k: v for k, v in os.environ.items() if k not in ("TERM", "SSH_TTY", "TTY")}
+    p = subprocess.run([sys.executable, os.path.abspath(__file__), "--child", json.dumps(cfg)], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=env, timeout=300)
+    res = json.load(open(cfg["result"])) if os.path.exists(cfg["result"]) else {"no_result": True}
+    C.check("a detached child (no controlling terminal, stdin /dev/null, no TERM) reconciles to completion",
+            (p.returncode, res.get("ok"), res.get("complete"), w.state(c)[0], len(seal_rows(w))), (0, True, True, "released", 1))
+    w.close()
+
+
+@case("I6 C2 end to end through the real store: a tombstone whose create the daemon refused (the original landed) ends `unused`, the original released")
+def _():
+    w = RW()
+    c = w.open("container", "i6")
+    w.lose("container", "i6", how="reset")                           # an unknown create, nothing executed
+    box = {}
+
+    class Land:
+        def point(self, name):
+            if name == "tombstone.before_create":
+                cc = T.docker_client(w.fake.path, allow_unfenced=True)
+                cc.negotiate()
+                box["id"] = cc.container_create("i6", {"Image": w.image, "Labels": w.labels("n-i6")})["Id"]
+    w.quiesce_hooks = Land()
+    rep = w.reconcile()
+    tombs = w.tombstones()
+    C.check("the original was adopted (round 1) and removed by id (round 2): released", (w.state(c)[0], w.state(c)[2] == box["id"]), ("released", True))
+    C.check("the tombstone obligation is terminal `unused`, with the closed evidence recorded; it is not `removed`/`released`",
+            [(t["state"], t["barrier_ref"], t["object_id"]) for t in tombs], [("unused", None, None)])
+    ev = json.loads(tombs[0]["evidence"])
+    C.check("  evidence: tombstone_unused / create_refused_name_taken / the original's id / operations_concluded",
+            (ev["finding"][0], ev["finding"][1]["basis"], ev["finding"][1]["conflicting_id"], ev["finding"][1]["operations_concluded"]),
+            ("tombstone_unused", "create_refused_name_taken", box["id"], True))
+    C.check("  no tombstone object ever existed on the daemon, nothing but the original was deleted",
+            ([x for x in w.fake.containers.values() if (x.get("Labels") or {}).get("wf.role") == "tombstone"], [d["path"].split("/")[-1] for d in deletes(w.fake)][-1:]),
+            ([], [box["id"]]))
+    C.check("  the report is complete and lists no remaining tombstone", (rep["complete"], [o for o in rep["obligations"] if o.get("remaining")]), (True, []))
+    C.check("  a later reconcile finds nothing to do", (w.reconcile()["rounds"], len(seal_rows(w))), (0, 1))
+    w.close()
 
 
 # ═══ H. the inspector protocol, sleep/wake, continuity (plan §7.4, §8.5, §8.9) ═══════════════════════
