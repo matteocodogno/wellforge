@@ -1021,4 +1021,13 @@ Normative; where earlier text conflicts, this section wins. Source: maintainer d
 - **C3 Public journal API.** A minimal public fence journal operation replaces private-method use; it preserves event
   validation, attempt identity, fencing, ownership checks and transition restrictions, and cannot fabricate
   security-sensitive events.
+- **Implementation record (r1 part A, efe06e6; descriptive, within the approvals above).** §7.1 kind/state CHECKs and §7.2
+  include `unused` (tombstone only; `open`/`unknown` → `unused`, never from `held`). Evidence finding
+  `tombstone_unused` (verifier, reconcile mode) with closed `basis` ∈ {`create_refused_name_taken`, `create_never_sent`},
+  `guarded`, `journal_pos`, `operations_concluded: true`, and `conflicting_id` (= the guarded obligation's `object_id`,
+  guarded `held`/`released`) for the first basis; guarded `never_created`/`released` for the second. §7.3 adds triggers
+  `ob_unused`, `ob_unused_evidence`, `ob_unused_guard` and BEFORE INSERT/UPDATE replacement guards on the five v2 tables
+  and on obligation-carrying `tasks`/`attempts`/`runs` rows (abort code `conflict`). Store `reconcile_attempt` and
+  `recover(reconcile_resources=True)` return a read-only `requires_worker_reconciliation` report; the lease rule is
+  `lifecycle.lease_active` (NULL expiry or no evidence on a claimed/running task = active).
 
