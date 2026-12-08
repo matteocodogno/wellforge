@@ -1528,6 +1528,15 @@ jobs:
       # pinned definition (Dockerfile sha256, base digest, package set), RepoDigests, non-root numeric user, no credential-like
       # Env, shadowable Volumes, platform; one read only (no build, pull or create endpoint is called). Standard library only.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-images.test.py
+      # WF-008 T10: the client tar policy in both directions (plan 9.3; AC-6.6, AC-3.6) - links, devices, FIFOs, setuid, `..`, absolute and
+      # non-charset names, depth, owner, oversize/excess/duplicate entries, PAX smuggling, truncation and trailing data refused by an own
+      # reader; extraction through openat(O_NOFOLLOW|O_EXCL) with rollback; transfers only at the HEAD-checked exact mount point. Standard library only.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-tarpolicy.test.py
+      # WF-008 T10: source acquisition and provisioning (plan 9.1, 9.2; AC-6.1, AC-6.4, AC-3.5, AC-11.4) - REAL git on this runner against fixture
+      # repositories: the common dir (never a worktree), alternates/owner/chain refusals, depth 1, revision_unreachable, the tree scan, and
+      # canaries for every planted hook/fsmonitor/filter/includeIf/core.* and hostile process environment (with a positive control); the
+      # provisioning helper's exit codes; provisioning and disk monitoring against the fake daemon through a real fence.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-workspace.test.py
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
