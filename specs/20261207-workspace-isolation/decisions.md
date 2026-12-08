@@ -164,3 +164,12 @@ Maintainer approved A (round 1: all 3 medium + 9 low; A1 endpoint/peer verificat
 
 ## Checkpoint 1 · maintainer · 2026-12-08 — remediation round 2 of 2 (final)
 Approved scope N1, N2, N3 (preserve supported legacy client behavior incl. legitimate UPSERT; WF-007 tests unchanged), N4, N5 and the documentation amendments (plan §19.1, B2 on T8/T13). `take_over_active_lease` kept: default refuse, trusted-caller authorization, recorded in seal + journal, fencing/termination/reconciliation preserved, never immediate reassignment, no automatic fallback. Targeted verification reusing r1 evidence. Deletion of feat/guard-followups-t5, wf003-pilot-readiness, wf003-guard-observe, wf003-guard-fix-observe approved (maintainer runs it); audit/wf-001 kept. No further round, push or release.
+
+## Remediation r2 · backend-dev · 2026-12-08 (7b3d69f)
+- scope: `plans` is NOT guarded against REPLACE/UPSERT (N3 partial) — why: the unchanged WF-007 `forgerun-recovery.test.py` drops all `plans` triggers to damage a plan, which trips the v2 schema contract (`store_corrupted`) if a guard exists; the legacy `INSERT OR IGNORE INTO plans` also collides by design — where: migrations.py. Residual: a stored plan can still be rewritten with direct DB write access (outside the §2/M1 threat model), as before. ⚠ non-blocking debt for the maintainer
+- default: N3 guards raise SQLite's own `UNIQUE constraint failed: <table>.<cols>` text so a plain duplicate keeps byte-identical error text and `conflict` mapping — where: `migrations._unique`
+- default: N3 covers meta, journal, runtime_events, requests, executions, effects, historical runs, terminal attempts; `tasks` not guarded (no historical tasks; obligation-carrying tasks already guarded) — where: migrations.py
+- default: `Fence.read_journal_locked()` added (verifier only; reuses own hold or takes a bounded `ops.lock` hold) — why: N2 — where: fence.py
+- reinterpretation: WF-008 tests that assumed `unused` with a `held` guard moved to a `released` guard — why: N4 — where: forgerun-obligations*.test.py, forgeworker-quiesce.test.py
+- default: commit trailer names Sonnet 5.5 per the agent's attribution reminder — where: 7b3d69f
+- results: affected suites all 0 failed (fence 408, quiesce 233, reconcile 272, obligations 350, obligations-api 385, v1client 228, plus unchanged WF-007 suites); fence 408/0 in Linux uid 1000; each fix spot-mutated → new tests fail. Agent's quick check failed only on codex-plugin (yaml missing from its PATH: env fault); re-run by main loop with the repo venv on PATH.
