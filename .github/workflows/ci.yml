@@ -1490,6 +1490,23 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-reconcile.test.py
         env:
           WF_REQUIRE_STORE: "1"
+      # WF-008 T3: the closure second stage (plan 5.3) - own stdlib Mach-O/ELF load-command parsers over deterministic
+      # fixtures and the real interpreter, the path rule (owner, group/other-writable, symlinks followed, ACLs), library
+      # search order incl. every earlier directory, planted writable components (dylib dir, .pth, __pycache__,
+      # symlinked parent, loader environment) -> closure_unverified, an exec spy proving no inspected binary is
+      # executed, and the forge-worker.py FIRST stage (sys + posix only, real processes, nothing imported before it
+      # passes). Standard library only; the passing-path process tests need an interpreter whose own chain is clean
+      # (this runner's managed Python is root-owned) and say SKIPPED otherwise.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-closure.test.py
+      # WF-008 T3: node identity (plan 8.9, 5.1) - node.json with profile/service_uid/operator_uid, the identity layers and
+      # the binding check (copied node.json, other host, other OS install, VM disk), the trusted invocation boundary
+      # (euid 0, service uid admin/console/operator, scheduler and unattended on trusted-development), the real
+      # data-root evidence reader plugged into the T6 runtime, and the read-only doctor with store-rollback detection
+      # (journals naming attempts/obligations the store lacks, untracked running containers, a pre-r2 development v2
+      # store). The doctor section needs SQLite >= 3.51.3 (this managed Python): the variable makes it mandatory.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-node.test.py
+        env:
+          WF_REQUIRE_STORE: "1"
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
