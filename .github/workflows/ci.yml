@@ -1515,6 +1515,19 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-policy.test.py
         env:
           WF_REQUIRE_STORE: "1"
+      # WF-008 T9: credentials (plan 10, 8.3) - the grant name regex and denylist (host and image-side bootstrap pinned equal),
+      # the non-interactive resolver (env from the caller's mapping, bounded fd, TTY refused, hang -> credential_timeout,
+      # locked/expired/interactive-only via injected resolvers, no fallback, all-or-nothing), the T8 grant gate before any
+      # read, exposure records written before delivery (AC-17.1), delivery only inside the bootstrap hold against the fake
+      # daemon with a scan of argv, inspect, logs, run files, the store and exports for the synthetic values, redaction (best
+      # effort), and the real image-side bootstrap `python3 -I -S` end to end (Linux: this runner). Needs SQLite >= 3.51.3.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-credentials.test.py
+        env:
+          WF_REQUIRE_STORE: "1"
+      # WF-008 T9: worker image verification (plan 6.1; AC-5.3) against the fake daemon - Id, provenance file and labels, the
+      # pinned definition (Dockerfile sha256, base digest, package set), RepoDigests, non-root numeric user, no credential-like
+      # Env, shadowable Volumes, platform; one read only (no build, pull or create endpoint is called). Standard library only.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-images.test.py
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
