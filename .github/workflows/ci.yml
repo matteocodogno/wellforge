@@ -1507,6 +1507,14 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-node.test.py
         env:
           WF_REQUIRE_STORE: "1"
+      # WF-008 T8: the guarantee matrix as data (every U cell refused before any daemon request), the autonomous capability
+      # gate in code (unrestricted and grants refused on autonomous nodes, a registered verifier alone enabling nothing, no
+      # environment or flag bypass, scheduler refused on trusted-development), and negotiation: API version, the mandatory
+      # duplicate-network-name 409 probe with tracked temporary resources on a fenced executor and verified cleanup, and
+      # the store-schema check (a pre-r2 development v2 store is schema_unsupported). Needs SQLite >= 3.51.3.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-policy.test.py
+        env:
+          WF_REQUIRE_STORE: "1"
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
