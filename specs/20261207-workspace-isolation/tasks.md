@@ -64,7 +64,7 @@ Every suite that adds tests is wired into `scripts/check-all.sh` and a CI step o
   - touch: `wellforge-plugin/scripts/forgeworker/workspace.py`, `wellforge-plugin/scripts/forgeworker/tarpolicy.py`, `wellforge-plugin/scripts/forgeworker/helpers/**`, `wellforge-plugin/scripts/tests/forgeworker-workspace.test.py`, `wellforge-plugin/scripts/tests/forgeworker-tarpolicy.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: planted source hooks/fsmonitor/filters never run; the tar policy refuses links, devices, `..`, oversize and excess entries both ways; archive transfers use the HEAD-checked exact mount point; the disk threshold cancels
 
-- [ ] T11: `handoff.py` (byte-copy git objects, bundle + patch + reports built in the helper, host collection with `O_NOFOLLOW|O_NONBLOCK`) + quarantine seeded from the source + accepted-refs registry — refs: AC-6.2, AC-6.3, AC-6.5, AC-10.10 — deps: T10
+- [x] T11: `handoff.py` (byte-copy git objects, bundle + patch + reports built in the helper, host collection with `O_NOFOLLOW|O_NONBLOCK`) + quarantine seeded from the source + accepted-refs registry — refs: AC-6.2, AC-6.3, AC-6.5, AC-10.10 — deps: T10
   - touch: `wellforge-plugin/scripts/forgeworker/handoff.py`, `wellforge-plugin/scripts/forgeworker/quarantine.py`, `wellforge-plugin/scripts/tests/forgeworker-handoff.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: every E2/E11-A2 adversarial scenario is refused with canaries silent; required outputs collected before cleanup or cleanup refuses; quarantine refs deleted on rejection
 

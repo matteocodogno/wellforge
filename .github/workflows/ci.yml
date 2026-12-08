@@ -1537,6 +1537,12 @@ jobs:
       # canaries for every planted hook/fsmonitor/filter/includeIf/core.* and hostile process environment (with a positive control); the
       # provisioning helper's exit codes; provisioning and disk monitoring against the fake daemon through a real fence.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-workspace.test.py
+      # WF-008 T11: artifact handoff and quarantine (plan 9.3, 8.2; AC-6.2, AC-6.3, AC-6.5, AC-10.10) - REAL git: the bytes-only helper run as
+      # shipped against hostile worker repositories (canaries for every planted hook/filter/textconv/alias/fsmonitor/alternates, with a positive
+      # control; links, FIFOs, oversize, gitfile, alternates-only, unrelated tips refused); host collection through the fake daemon and a real
+      # fence with the client tar policy and the required-output ledger; the source-seeded quarantine (malicious bundles refused, ref deleted,
+      # accepted refs in the append-only registry, import under the fence guard).
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-handoff.test.py
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
