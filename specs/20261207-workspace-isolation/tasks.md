@@ -1,7 +1,7 @@
 ---
 spec: 20261207
 generated: 2026-12-07
-synced: 2026-12-07
+synced: 2026-12-08
 ---
 
 # Tasks: Workspace and worker isolation (WF-008)
@@ -17,6 +17,8 @@ WF-007 v2 amendment with its released-v1-client and direct-SQL suites, the Engin
 fence, the runtime and the quiescence layer, all verified against the fake Engine API server.
 After T7 the main loop runs QE and the owasp-reviewer on that slice and reports to the maintainer
 before T3 and T8–T17 start.
+
+**Checkpoint 1 remediation round 1 (2026-12-08, plan §19):** fixes the security findings and approved amendments A1–A4, B1, C1–C3 in the already-ticked T1, T2, T4–T7 files (their touch lists; `forgeworker/__init__.py` and `forgeworker/fs.py`/`procid.py` included), then re-runs QE + security on a new candidate. T3, T8–T17 stay blocked until the maintainer reviews it. B2 (mandatory duplicate-name probe at worker-backend initialization) is owned by T8/T13.
 
 Every suite that adds tests is wired into `scripts/check-all.sh` and a CI step on a managed Python
 (as WF-007 did) and must pass with `PYTHONDONTWRITEBYTECODE` unset (CI parity, WF-007 lesson).
