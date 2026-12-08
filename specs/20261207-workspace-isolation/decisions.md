@@ -257,3 +257,25 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - default: disk monitor — "exceeded" when known volumes alone exceed the threshold, else any unknown volume → "unavailable"; cancel callback called once, failure recorded in `.cancel_error`; 20 GiB / 30 s — where: workspace.DiskMonitor
 - results: tarpolicy 122/0, workspace 237/0 host; Linux uid 1000 122/0, 236/0; affected suites green; quick check passed on rerun; 37 mutants killed after test tightening; tarpolicy test-after.
 - note (main loop): the first quick run's `forgerun-location` failure ("one database in the tree": 3) — root cause: the WF-007 test counts every file named `runstate*` under `.git`, so WAL/SHM files left when 12 concurrent processes close at once (none wins the exclusive lock that removes the WAL) fail it under host load. A pre-existing WF-007 test race (file unchanged in behavior since 2.80.0), not a product defect; WAL/SHM beside the DB are normal SQLite state. Non-blocking; not fixed (WF-007 tests stay unchanged).
+
+## T11 · backend-dev · 2026-12-08 (5c5baa3)
+- reinterpretation: the quarantine is seeded by the hardened `file://` fetch of the authorized base from the control-plane-owned common dir (as provisioning does), not a literal byte copy of the source object store — why: plan §9.3/ADR/E2 say "seeded from the source's authorized base"; the byte copy applies to the worker-side handoff — where: quarantine.Quarantine.seed
+- scope: helper embedded in `handoff.py` as `HELPER_SOURCE`, run as `python3 -I -S -c <src> /ws /in /out /tmp "" <report>...` — why: `helpers/**` outside T11 touch — where: handoff.py
+- scope: nothing verified against a real image or daemon; the worker image's git/python paths are unverified until T14 — where: handoff.HELPER_SOURCE
+- assumption: git honours `uploadpack.packObjectsHook` only from protected config — where: test C5
+- default: helper exit 0 ok, 3 refused (`REFUSED`), else `backend_unavailable/helper_failed` — where: handoff.py
+- default: object copy takes only loose-object and `pack-<hex>.pack|idx` names, ≤ 8 MiB and 20000 files, skipping names present from the base bundle — where: handoff.HELPER_SOURCE
+- default: bundle `refs/wf/tip ^BASE` only if tip ≠ base; > 200 commits or unrelated tip refused; `rev-list --objects` so missing objects fail; host `fsckObjects` fetch is the object check — where: handoff.HELPER_SOURCE
+- default: uncommitted work from `ls-files` in the helper's own git dir with the worker tree as work tree (worker `.git` never read); regular files ≤ 1 MiB with safe names only, others to `rejected.txt`; patch > 4 MiB dropped and noted — where: handoff.HELPER_SOURCE
+- default: reports flattened to `out/reports/<path with / → _>`, ≤ 64 — where: handoff.report_flat
+- default: outputs `commits.bundle`, `uncommitted.patch`, `reports/*`, `rejected.txt`, `MANIFEST.sha256`, `REFUSED`; manifest must list exactly the collected files with matching hashes; any other name `handoff_rejected/unexpected_file` — where: handoff._finish
+- default: handoff dir `<runs root>/<run>/<attempt>/handoff/` (ledger + files); `collect` refuses after cleanup or when already collected — where: handoff.Ledger, collect
+- default: `worker_id` required; a worker container that still answers → `termination_unverified/worker_present` before any helper — where: handoff.collect
+- default: one quarantine repo per source common dir (`.quarantine/<24 hex>`); seed depth 1 by default — where: quarantine.py
+- default: quarantine ref `refs/wf-quarantine/<run8>/<attempt8>/out`; real ids in the registry — where: Quarantine.ref_of
+- default: path validation per commit (`diff-tree`), forbidden components refused even as deletions; path cap 20000 — where: quarantine._check_paths
+- default: rejection deletes the ref and proves it gone (`cleanup_incomplete/ref_not_deleted`); second admit of same run/attempt `already_admitted`; crash between ref creation and registry append leaves an unregistered ref blocking re-admission (residual for T13/WF-009 recovery) — where: quarantine._admit
+- default: `admit(..., guard)` runs the import via `Fence.guarded_call([], fn)` (no Docker op) — where: quarantine.admit
+- default: registry `registry.jsonl` 0600, O_APPEND|O_NOFOLLOW, flock, fsync + dir fsync; torn final line ignored, malformed middle line `fs_unsafe_path/bad_registry` — where: quarantine._record, accepted
+- default: helper container reuses `workspace._Run`/`container_config`, name `wf-hand-<run8>-<nonce>`, fresh nonce per handoff; only the helper container is discarded on failure — where: handoff.collect
+- results: handoff 280/0 host and Linux uid 1000 (Linux-only `_wipe` stale-offset bug found and fixed); tarpolicy 122, workspace 237 green; quick check rc=0; 20 mutants killed. TDD: test-after (implementation and suite written together; validated by mutation).
