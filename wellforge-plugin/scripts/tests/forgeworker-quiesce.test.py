@@ -1,0 +1,1282 @@
+#!/usr/bin/env python3
+"""forgeworker quiesce (WF-008 T7): plan §8.6 (settlement: nonce adoption, tombstones, removal by id, volume
+quarantine), §8.7 (barriers: node reboot, the barrier canary observed after the controller's death; tombstone
+retention; `tombstone_lost`), §8.8 (quarantine), §12 ACs 14.5 / 14.7 / 10.8 / 10.9 / 10.11, §14 (Nonce adoption,
+Tombstone races, Volumes, Barriers, Sleep/wake, Interruption rows).
+
+The unit under test is `Quiescer`: obligation rows go in (plain dicts shaped like the WF-007 rows), Settlements
+come out (a finding per obligation, never a state). The Docker daemon is the T4 fake, the fence and the runtime
+ledger are the real T5/T6 code, the controller is a real `Fence` in controller role whose requests the fake
+withholds, delays or resets. The store-bound end-to-end protocol is the reconcile suite.
+
+Deterministic by construction: clocks are injected (a lock wait advances a fake clock), faults are scripted on the
+fake daemon and held on barriers (events), the data-root evidence is an injected reader. No test sleeps.
+Standard library only (no SQLite needed). Run:
+  uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-quiesce.test.py
+"""
+import os
+import sys
+import tempfile
+import threading
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import forgeworker_testlib as T  # noqa: E402
+import fakedocker as FD  # noqa: E402
+
+from forgeworker import dockerapi as D  # noqa: E402
+from forgeworker import fence as F  # noqa: E402
+from forgeworker import quiesce as Q  # noqa: E402
+from forgeworker import runtime as R  # noqa: E402
+from forgeworker.clock import Deadline, FakeClock  # noqa: E402
+from forgeworker.errors import WorkerError  # noqa: E402
+
+C = T.Checker("forgeworker-quiesce")
+_wd = threading.Timer(900, lambda: (print("WATCHDOG: suite hung"), os._exit(3)))
+_wd.daemon = True
+_wd.start()
+
+ROOT = T.make_tmp()
+SOCKDIR = os.path.realpath(tempfile.mkdtemp(prefix="fq", dir="/tmp"))   # short: sun_path limit
+os.chmod(SOCKDIR, 0o700)
+_n = [0]
+FAKES = []
+FENCES = []
+
+
+def uniq(prefix="x"):
+    _n[0] += 1
+    return "%s%d" % (prefix, _n[0])
+
+
+def case(name):
+    def deco(fn):
+        print("# %s" % name)
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            C.failed += 1
+            print("  FAIL: %s raised %s: %s" % (name, type(e).__name__, e))
+            if os.environ.get("WF_TRACE"):
+                traceback.print_exc()
+        return fn
+    return deco
+
+
+def new_fake(**kw):
+    f = FD.FakeDocker(os.path.join(SOCKDIR, uniq("s")), **kw)
+    f.start()
+    FAKES.append(f)
+    return f
+
+
+def mutating(fake):
+    return [r for r in fake.seen() if r["method"] in ("POST", "PUT", "DELETE")]
+
+
+def deletes(fake):
+    return [r for r in fake.seen("DELETE")]
+
+
+class QW:
+    """One attempt's world: a fake daemon with a registered runtime, a controller fence, and a sealed verifier
+    fence. Obligation rows are plain dicts (no store); the tombstone opener appends to `self.rows`."""
+
+    def __init__(self):
+        self.dir = os.path.join(ROOT, uniq("q"))
+        os.makedirs(self.dir, mode=0o700)
+        self.state = os.path.join(self.dir, "state")
+        self.runs = os.path.join(self.dir, "runs")
+        os.makedirs(self.state, mode=0o700)
+        os.makedirs(self.runs, mode=0o700)
+        self.rid = uniq("rt-")
+        self.fake = new_fake(daemon_id=uniq("daemon-"))
+        self.image = self.fake.add_image()
+        self.clock = FakeClock()
+        self.t = [1_800_000_000.0]
+        self.dr = ["dr-1"]
+        self.kw = dict(clock=self.clock, sleeper=lambda s: self.clock.advance(1.0), wall=self._wall,
+                       allow_sticky=True, data_root_reader=lambda: self.dr[0])
+        self.rt = R.Runtime.register(self.state, self.rid, self.fake.path, canary_image=self.image,
+                                     authorized_by="admin", **self.kw)
+        self.run, self.attempt = "run-1", "att-1"
+        self.records = []
+        self.rows = []
+        self.ctl = None
+        self.vf = None
+        self.vc = None
+        self.seal_id = None
+        self.read_client = D.DockerClient(self.fake.path, clock=self.clock)
+        self.read_client.negotiate()
+        self.opened = []
+
+    def _wall(self):
+        self.t[0] += 1.0
+        return self.t[0]
+
+    # ── the controller (an in-process Fence in controller role) ───────────────────────────────
+    def controller(self):
+        f = F.Fence(self.runs, self.run, self.attempt, clock=self.clock, roles=F.ProcessRoles(),
+                    sleeper=lambda s: self.clock.advance(1.0), allow_sticky=True,
+                    lease_reader=lambda: F.LeaseStatus(True, 10 ** 6), binding_reader=lambda: "D1",
+                    node_digest="D1", daemon_epoch=lambda: "e1")
+        FENCES.append(f)
+        f.become_controller()
+        f.client = D.DockerClient(self.fake.path, clock=self.clock, timeouts=f.timeouts, **f.hooks())
+        f.client.negotiate()
+        self.ctl = f
+        return f
+
+    def labels(self, nonce, role="worker", **over):
+        d = {"wf.role": role, "wf.run": self.run, "wf.attempt": self.attempt, "wf.nonce": nonce,
+             "wf.runtime": self.rid}
+        d.update(over)
+        return d
+
+    def ctl_create(self, kind, name, nonce, labels=None):
+        """The controller's create under the fence (journal: may_execute with name and nonce, then the outcome)."""
+        f = self.ctl or self.controller()
+        lab = self.labels(nonce) if labels is None else labels
+        if kind == "container":
+            fn = lambda h: f.client.container_create(name, {"Image": self.image, "Labels": lab}, deadline=h.deadline)  # noqa: E731
+            op = "containers.create"
+        elif kind == "network":
+            fn = lambda h: f.client.network_create({"Name": name, "Labels": lab}, deadline=h.deadline)  # noqa: E731
+            op = "networks.create"
+        else:
+            fn = lambda h: f.client.volume_create({"Name": name, "Labels": lab}, deadline=h.deadline)  # noqa: E731
+            op = "volumes.create"
+        return f.guarded_call(op, fn, meta={"name": name, "nonce": nonce})
+
+    def foreign(self, name=None, labels=None):
+        """An object made behind everyone's back (test setup only)."""
+        c = D.DockerClient(self.fake.path, allow_unfenced=True)
+        c.negotiate()
+        return c.container_create(name or uniq("foreign"), {"Image": self.image, "Labels": labels or {}})["Id"]
+
+    # ── rows ──────────────────────────────────────────────────────────────────────────────────
+    def row(self, kind="container", name=None, nonce=None, state="open", object_id=None, ever_held=0, role="worker",
+            guards=None, revision=0):
+        name = name or uniq("n-")
+        r = {"obligation_id": uniq("o-"), "run_id": self.run, "task_id": "t-1", "attempt_id": self.attempt,
+             "node_id": "node-1", "runtime_id": self.rid, "daemon_id": self.fake.daemon_id,
+             "endpoint": "unix://" + self.fake.path, "kind": kind, "role": role, "name": name,
+             "nonce": nonce or "nonce-" + name, "guards": guards, "object_id": object_id, "ever_held": ever_held,
+             "state": state, "barrier_ref": None, "revision": revision, "evidence": None,
+             "opened_at": "2026-12-07T09:00:00Z", "updated_at": "2026-12-07T09:00:00Z"}
+        self.rows.append(r)
+        return r
+
+    def open_tomb(self, guarded, nonce):
+        """The tombstone opener: what `obligations.open(kind="tombstone", guards=...)` would insert."""
+        for r in self.rows:
+            if r["kind"] == "tombstone" and r["guards"] == guarded["obligation_id"]:
+                return r
+        t = self.row("tombstone", guarded["name"], nonce, role="tombstone", guards=guarded["obligation_id"])
+        self.opened.append(t["obligation_id"])
+        return t
+
+    def snapshot(self):
+        return {"attempt_id": self.attempt, "run_id": self.run, "task_id": "t-1",
+                "obligations": [dict(r) for r in self.rows],
+                "binding": {"node_binding_digest": "D1", "runtime_id": self.rid}, "seal": {"seal_id": self.seal_id},
+                "fence_counter": 1, "holder": "w"}
+
+    # ── the verifier ──────────────────────────────────────────────────────────────────────────
+    def verifier(self, dv=300, hooks=None, **fkw):
+        f = F.Fence(self.runs, self.run, self.attempt, clock=self.clock, roles=F.ProcessRoles(),
+                    sleeper=lambda s: self.clock.advance(1.0), allow_sticky=True,
+                    verifier_deadline=Deadline(self.clock, dv), seal_recorder=lambda *a: self.records.append(a),
+                    binding_reader=lambda: "D1", node_digest="D1",
+                    continuity=lambda: self.rt.require_continuity(self.read_client), hooks=hooks, **fkw)
+        FENCES.append(f)
+        self.seal_id = f.seal(sealed_by="v", authorized_by="admin")["seal_id"]
+        f.client = D.DockerClient(self.fake.path, clock=self.clock, timeouts=f.timeouts, **f.hooks())
+        f.client.negotiate()
+        self.vf = f
+        return f
+
+    def quiescer(self, controller=None, hooks=None, opener=None, **kw):
+        vf = self.vf or self.verifier()
+        return Q.Quiescer(self.rt, vf.client, fence=vf, journal=vf.read_journal, seal_id=self.seal_id,
+                          image=self.image, tombstone_opener=opener or self.open_tomb,
+                          controller_status=controller or (lambda: Q.ControllerStatus(dead=False, detail="alive")),
+                          hooks=hooks, deadline=vf.verifier_deadline, **kw)
+
+    def settle(self, **kw):
+        q = self.quiescer(**kw)
+        return {s.obligation_id: s for s in q.settle(self.snapshot())}
+
+    def get(self, kind, ident):
+        """A fresh read of one daemon object; None when the daemon answers 404."""
+        try:
+            return {"container": self.read_client.container_inspect, "network": self.read_client.network_inspect,
+                    "volume": self.read_client.volume_inspect}[kind](ident)
+        except D.DockerApiError as e:
+            if e.status == 404:
+                return None
+            raise
+
+
+def finding(s):
+    return None if s is None or s.finding is None else (s.finding[0], s.finding[1])
+
+
+# ═══ A. nonce adoption, removal by id, never_sent (plan §8.6) ════════════════════════════════════════
+@case("A1 uncertain create (executed, response withheld) + exactly one labelled object: adopted as present(id)")
+def _():
+    w = QW()
+    w.fake.script("POST", r"/containers/create", FD.withhold("close"))
+    c = w.row(name="a1", nonce="n-a1")
+    e = None
+    try:
+        w.ctl_create("container", "a1", "n-a1")
+    except WorkerError as ex:
+        e = ex
+    C.true("the controller saw an unknown outcome", e is not None)
+    cid = w.fake.names["a1"]
+    before = len(mutating(w.fake))
+    r = w.settle()
+    C.check("adopted: present(id) - the removal is the next round, after the store recorded the adoption",
+            finding(r[c["obligation_id"]]), ("present", cid))
+    C.check("nothing was removed or created by the adoption", len(mutating(w.fake)), before)
+    C.true("the object is still there", w.get("container", cid) is not None)
+    adopted = [x for x in w.vf.read_journal() if x.get("ev") == "adopted"]
+    C.check("the adoption is journaled with the id before anything acts on it",
+            [(x["name"], x["nonce"], x["object_id"]) for x in adopted], [("a1", "n-a1", cid)])
+
+
+@case("A2 a held obligation: removed by its recorded id (DELETE by id, never by name), verified 404 by id")
+def _():
+    w = QW()
+    w.ctl_create("container", "a2", "n-a2")
+    cid = w.fake.names["a2"]
+    c = w.row(name="a2", nonce="n-a2", state="held", object_id=cid, ever_held=1)
+    r = w.settle()
+    C.check("removed(id)", finding(r[c["obligation_id"]]), ("removed", cid))
+    C.check("the container is gone", w.get("container", cid), None)
+    d = deletes(w.fake)
+    C.check("one DELETE, addressed by the 64-hex id", [x["path"].rsplit("/", 1)[-1] for x in d], [cid])
+    C.check("the removal is a journaled may_execute with the object id and nonce",
+            [(x["op"], x["object_id"], x["nonce"], x["role"]) for x in w.vf.read_journal()
+             if x.get("ev") == "may_execute" and x.get("op") == "containers.remove"],
+            [("containers.remove", cid, "n-a2", "verifier")])
+    uc = D.DockerClient(w.fake.path, allow_unfenced=True)
+    uc.negotiate()
+    C.raises_exc("a delayed start of the removed id is a 404 (FE E12 T4)", D.DockerApiError,
+                 lambda: uc.container_start(cid))
+
+
+@case("A3 crash after the 201 and before confirm: the open obligation is removed by that object, ends released-able (removed(id) citing the 2xx)")
+def _():
+    w = QW()
+    c = w.row(name="a3", nonce="n-a3")          # still `open`: the controller crashed before `confirm`
+    w.ctl_create("container", "a3", "n-a3")
+    cid = w.fake.names["a3"]
+    r = w.settle()
+    s = r[c["obligation_id"]]
+    C.check("removed(id)", finding(s), ("removed", cid))
+    C.true("it cites the journal position of the create's 2xx outcome", isinstance(s.journal_pos, int))
+    j = w.vf.read_journal()
+    C.check("  the position is that outcome line", (j[s.journal_pos]["ev"], j[s.journal_pos]["op"], j[s.journal_pos]["outcome"]),
+            ("outcome", "containers.create", "ok"))
+    C.check("not never_sent / never_created", s.finding[0] in ("never_sent", "tombstone_established"), False)
+    C.check("the object is gone", w.get("container", cid), None)
+
+
+@case("A4 the same for a network")
+def _():
+    w = QW()
+    c = w.row("network", name="a4-net", nonce="n-a4")
+    nid = w.ctl_create("network", "a4-net", "n-a4")["Id"]
+    r = w.settle()
+    C.check("removed(id)", finding(r[c["obligation_id"]]), ("removed", nid))
+    C.check("gone by id", w.get("network", nid), None)
+    C.check("DELETE /networks/<id>", [x["path"].rsplit("/", 1)[-1] for x in deletes(w.fake)], [nid])
+
+
+@case("A5 never_sent: no may_execute and an anchored journal (never_created), for containers and networks, never for volumes")
+def _():
+    w = QW()
+    c = w.row(name="a5", nonce="n-a5")
+    n = w.row("network", name="a5-net", nonce="n-a5n")
+    before = len(mutating(w.fake))
+    r = w.settle()
+    C.check("container: never_sent", finding(r[c["obligation_id"]])[0], "never_sent")
+    C.check("network: never_sent", finding(r[n["obligation_id"]])[0], "never_sent")
+    C.true("with a journal position", isinstance(r[c["obligation_id"]].journal_pos, int))
+    C.check("no Docker request was made for them", len(mutating(w.fake)), before)
+
+
+@case("A6 never_sent needs a journal that can prove it: with a torn/corrupt line or no seal anchor the create is settled as unknown (tombstone), never never_sent")
+def _():
+    w = QW()
+    c = w.row(name="a6", nonce="n-a6")
+    w.ctl_create("container", "other", "n-other")
+    vf = w.verifier()
+    with open(os.path.join(w.runs, w.run, w.attempt, "ops.journal"), "ab") as f:
+        f.write(b'{"ev":"may_execute","op":"containers.cr')          # a torn tail: it could have been this create
+    res = w.quiescer().settle(w.snapshot())
+    C.check("a corrupt line: a tombstone, not never_sent", sorted((s.row["kind"], s.finding[0]) for s in res),
+            [("container", "tombstone_established"), ("tombstone", "created")])
+    w2 = QW()
+    c2 = w2.row(name="a6b", nonce="n-a6b")
+    w2.verifier()
+    jp = os.path.join(w2.runs, w2.run, w2.attempt, "ops.journal")
+    with open(jp, "wb") as f:
+        f.write(b"")                                                 # a journal with the seal lines gone
+    res2 = w2.quiescer().settle(w2.snapshot())
+    C.check("no seal anchor: a tombstone, not never_sent", sorted((s.row["kind"], s.finding[0]) for s in res2),
+            [("container", "tombstone_established"), ("tombstone", "created")])
+    C.check("no never_sent anywhere", [s.finding[0] for s in res + res2 if s.finding[0] == "never_sent"], [])
+    vf.close()
+
+
+@case("A7 foreign and look-alike objects: untouched, ownership_mismatch, never removed")
+def _():
+    # one world per case keeps the journal evidence exact: the controller's create FAILED (500, nothing executed)
+    # and a look-alike holds the name or carries the nonce
+    for label, mk in (("same name, no labels", lambda ww, r: ww.foreign(r["name"])),
+                      ("same name, other labels", lambda ww, r: ww.foreign(r["name"], {"wf.role": "worker", "wf.nonce": "zzz", "wf.run": "x"})),
+                      ("our nonce, other run", lambda ww, r: ww.foreign("else-1", ww.labels(r["nonce"], **{"wf.run": "other-run"}))),
+                      ("our nonce, other attempt", lambda ww, r: ww.foreign("else-2", ww.labels(r["nonce"], **{"wf.attempt": "other"})))):
+        ww = QW()
+        ww.fake.script("POST", r"/containers/create", FD.status(500))
+        row = ww.row(name="look-alike", nonce="n-look")
+        try:
+            ww.ctl_create("container", "look-alike", "n-look")
+        except Exception:  # noqa: BLE001
+            pass
+        fid = mk(ww, row)
+        before = len(mutating(ww.fake))
+        s = ww.settle()[row["obligation_id"]]
+        C.check("%s: inconclusive" % label, finding(s), ("inconclusive", "ownership_mismatch"))
+        C.check("  code", s.code, "ownership_mismatch")
+        C.check("  nothing sent to the daemon", len(mutating(ww.fake)), before)
+        C.true("  the foreign object is still there", ww.get("container", fid) is not None)
+
+
+@case("A12 an unknown obligation whose object id is recorded (continuity was lost) is removed by that id like a held one")
+def _():
+    w = QW()
+    w.ctl_create("container", "a12", "n-a12")
+    cid = w.fake.names["a12"]
+    r = w.row(name="a12", nonce="n-a12", state="unknown", object_id=cid, ever_held=1, revision=2)
+    s = w.settle()[r["obligation_id"]]
+    C.check("removed(id), cited by the recorded id", (finding(s), w.get("container", cid)), (("removed", cid), None))
+
+
+@case("A13 the post-removal read decides: an unreadable answer (500) is no conclusion, never 'gone'")
+def _():
+    w = QW()
+    w.ctl_create("container", "a13", "n-a13")
+    cid = w.fake.names["a13"]
+    r = w.row(name="a13", nonce="n-a13", state="held", object_id=cid, ever_held=1)
+    w.verifier()
+    w.fake.script("GET", r"/containers/" + cid + r"/json", FD.status(500), times=1, skip=1)    # the 1st read is the pre-check
+    s = w.quiescer().settle(w.snapshot())[0]
+    C.check("inconclusive", finding(s)[0], "inconclusive")
+    w.fake.script("GET", r"/containers/" + cid + r"/json", FD.status(500), times=20)
+    C.true("still not concluded while it cannot be read", w.quiescer().settle(w.snapshot())[0].finding[0] == "inconclusive")
+
+
+@case("A14 a create is matched by op, name AND nonce: another obligation's create of the same name does not make this one 'sent'")
+def _():
+    w = QW()
+    w.ctl_create("container", "shared-name", "n-other")               # somebody else's request, same name, other nonce
+    r = w.row(name="shared-name", nonce="n-mine")                     # this obligation never sent anything
+    s = w.settle()[r["obligation_id"]]
+    C.check("never_sent: the journal has no create of ITS nonce, whatever happened to the name", finding(s)[0], "never_sent")
+
+
+@case("A15 a same-run, same-attempt object under our name but another nonce is a look-alike, not ours; and a second object carrying our nonce in another run makes adoption ambiguous")
+def _():
+    w = QW()
+    w.fake.script("POST", r"/containers/create", FD.withhold("close"))
+    r = w.row(name="a15", nonce="n-a15")
+    try:
+        w.ctl_create("container", "a15", "n-a15")
+    except WorkerError:
+        pass
+    w.foreign("a15-twin", w.labels("n-a15", **{"wf.run": "other-run"}))      # carries OUR nonce, another run
+    s = w.settle()[r["obligation_id"]]
+    C.check("ambiguous: ownership_mismatch, nothing removed or adopted", (finding(s), deletes(w.fake)), (("inconclusive", "ownership_mismatch"), []))
+    w = QW()
+    r = w.row(name="a15b", nonce="n-a15b")
+    w.fake.script("POST", r"/containers/create", FD.status(500))
+    try:
+        w.ctl_create("container", "a15b", "n-a15b")
+    except Exception:  # noqa: BLE001
+        pass
+    w.foreign("a15b", w.labels("another-nonce"))                       # our run, our attempt, our name, OTHER nonce
+    s = w.settle()[r["obligation_id"]]
+    C.check("same run and attempt but another nonce: not ours", (finding(s), deletes(w.fake)), (("inconclusive", "ownership_mismatch"), []))
+
+
+@case("A12b an unknown obligation with a recorded id whose create the journal never saw (made behind the controller's back) is removed, never never_sent")
+def _():
+    w = QW()
+    cid = w.foreign("a12b", w.labels("n-a12b"))                       # ours by labels, but no may_execute in any journal
+    r = w.row(name="a12b", nonce="n-a12b", state="unknown", object_id=cid, ever_held=1, revision=2)
+    s = w.settle()[r["obligation_id"]]
+    C.check("removed(id): a recorded id outranks the journal's silence", (finding(s), w.get("container", cid)), (("removed", cid), None))
+
+
+@case("A8 a recorded id whose object is not ours (labels differ) is left alone")
+def _():
+    w = QW()
+    fid = w.foreign("not-ours", {"wf.role": "worker"})
+    c = w.row(name="a8", nonce="n-a8", state="held", object_id=fid, ever_held=1)
+    s = w.settle()[c["obligation_id"]]
+    C.check("inconclusive ownership_mismatch", (finding(s), s.code), (("inconclusive", "ownership_mismatch"), "ownership_mismatch"))
+    C.check("no DELETE", deletes(w.fake), [])
+    C.true("still there", w.get("container", fid) is not None)
+
+
+@case("A9 a list that cannot be trusted (malformed, oversize, reset) is no conclusion: no tombstone, no never_sent, nothing sent")
+def _():
+    for label, fault in (("malformed", FD.malformed_json()), ("oversize", FD.oversize_body(9 * 1024 * 1024)),
+                         ("reset", FD.reset_mid_response())):
+        w = QW()
+        w.fake.script("POST", r"/containers/create", FD.withhold("close"))
+        c = w.row(name="a9", nonce="n-a9")
+        try:
+            w.ctl_create("container", "a9", "n-a9")
+        except WorkerError:
+            pass
+        w.vf = None
+        w.verifier()
+        w.fake.script("GET", r"/containers/json", fault, times=2)
+        before = len(mutating(w.fake))
+        s = w.settle()[c["obligation_id"]]
+        C.check("%s list: inconclusive" % label, s.finding[0] if s.finding else None, "inconclusive")
+        C.check("  nothing sent (no tombstone from an unreadable list)", len(mutating(w.fake)), before)
+        C.check("  no tombstone obligation opened", w.opened, [])
+
+
+@case("A10 removal with an unknown outcome is settled by reading, then retried once; a daemon that keeps failing is no conclusion")
+def _():
+    w = QW()
+    w.ctl_create("container", "a10", "n-a10")
+    cid = w.fake.names["a10"]
+    c = w.row(name="a10", nonce="n-a10", state="held", object_id=cid, ever_held=1)
+    w.fake.script("DELETE", r"/containers/" + cid, FD.withhold("close"))      # executed, response lost
+    s = w.settle()[c["obligation_id"]]
+    C.check("executed + lost response: re-read shows 404 -> removed", finding(s), ("removed", cid))
+    C.check("exactly one DELETE was needed", len(deletes(w.fake)), 1)
+    w = QW()
+    w.ctl_create("container", "a10b", "n-a10b")
+    cid = w.fake.names["a10b"]
+    c = w.row(name="a10b", nonce="n-a10b", state="held", object_id=cid, ever_held=1)
+    w.fake.script("DELETE", r"/containers/" + cid, FD.status(500), times=1)    # error, not executed
+    s = w.settle()[c["obligation_id"]]
+    C.check("a 500 then a retry that works", finding(s), ("removed", cid))
+    C.check("two DELETEs", len(deletes(w.fake)), 2)
+    w = QW()
+    w.ctl_create("container", "a10c", "n-a10c")
+    cid = w.fake.names["a10c"]
+    c = w.row(name="a10c", nonce="n-a10c", state="held", object_id=cid, ever_held=1)
+    w.fake.script("DELETE", r"/containers/" + cid, FD.status(500), times=5)
+    s = w.settle()[c["obligation_id"]]
+    C.check("it keeps failing: inconclusive, the object is still there", (finding(s), w.get("container", cid) is not None),
+            (("inconclusive", "removal_unverified"), True))
+
+
+@case("A11 a 404 is not enough on its own: the daemon must still be the recorded one when the verification is concluded")
+def _():
+    w = QW()
+    w.ctl_create("container", "a11", "n-a11")
+    cid = w.fake.names["a11"]
+    c = w.row(name="a11", nonce="n-a11", state="held", object_id=cid, ever_held=1)
+
+    class Swap:
+        def point(self, name):
+            if name == "removed.before_verify":
+                w.fake.daemon_id = "another-daemon"          # the daemon was replaced between the DELETE and the read
+    s = w.settle(hooks=Swap())[c["obligation_id"]]
+    C.check("no conclusion from a 404 of another daemon", (finding(s)[0], s.code), ("inconclusive", "continuity_lost"))
+
+
+# ═══ B. tombstones: container and network (plan §8.6 table, FE E12) ═════════════════════════════════
+def lost_create(w, kind, name, nonce):
+    """The controller's create reached the daemon as bytes the daemon never executed (reset before the body):
+    an `unknown` outcome and nothing created."""
+    if kind == "container":
+        w.fake.script("POST", r"/containers/create", FD.reset_before_request_body())
+    else:
+        w.fake.script("POST", r"/networks/create", FD.reset_before_request_body())
+    try:
+        w.ctl_create(kind, name, nonce)
+    except WorkerError:
+        pass
+
+
+def late_original(w, kind, name, nonce):
+    """The original request, delivered late: the same create, once the tombstone exists."""
+    c = D.DockerClient(w.fake.path, allow_unfenced=True)
+    c.negotiate()
+    if kind == "container":
+        return c.container_create(name, {"Image": w.image, "Labels": w.labels(nonce)})
+    return c.network_create({"Name": name, "Labels": w.labels(nonce)})
+
+
+@case("B1 unknown create, nothing found: a tombstone with the same name; the original can never be created (409)")
+def _():
+    w = QW()
+    c = w.row(name="b1", nonce="n-b1")
+    lost_create(w, "container", "b1", "n-b1")
+    w.verifier()
+    res = w.quiescer().settle(w.snapshot())
+    C.check("two findings, the tombstone's first", [(s.row["kind"], s.finding[0]) for s in res],
+            [("tombstone", "created"), ("container", "tombstone_established")])
+    t = w.rows[-1]
+    tid = res[0].finding[1]
+    C.check("the tombstone obligation was opened by the verifier, guarding the original",
+            (t["kind"], t["guards"], t["name"], t["role"]), ("tombstone", c["obligation_id"], "b1", "tombstone"))
+    C.check("the guarded obligation cites that tombstone", res[1].finding, ("tombstone_established", t["obligation_id"]))
+    info = w.get("container", tid)
+    C.check("the tombstone holds the original's name", w.fake.names.get("b1"), tid)
+    C.check("labels: role tombstone, run, attempt and ITS OWN nonce",
+            {k: info["Config"]["Labels"].get(k) for k in ("wf.role", "wf.run", "wf.attempt", "wf.nonce")},
+            {"wf.role": "tombstone", "wf.run": w.run, "wf.attempt": w.attempt, "wf.nonce": t["nonce"]})
+    C.check("Cmd [true], pinned image, never started", (info["Config"]["Cmd"], info["Image"], info["State"]["Running"]),
+            (["true"], w.image, False))
+    hc = info["HostConfig"]
+    C.check("no mounts, no caps, no network", (hc.get("Binds"), hc.get("CapAdd"), hc.get("NetworkMode")), (None, None, "none"))
+    C.check("the pinned image was inspected just before the create",
+            [r["path"] for r in w.fake.seen("GET", r"/images/")][-1].endswith(w.image + "/json"), True)
+    e = None
+    try:
+        late_original(w, "container", "b1", "n-b1")
+    except D.DockerApiError as ex:
+        e = ex
+    C.check("the delayed original request is a 409", e.status if e else None, 409)
+    C.check("and no object of the original's nonce exists", [x for x in w.fake.containers.values()
+            if x["Labels"].get("wf.nonce") == "n-b1"], [])
+
+
+@case("B2 a network tombstone is Internal, labelled, never connected to any container; the original is a 409 too")
+def _():
+    w = QW()
+    c = w.row("network", name="b2-net", nonce="n-b2")
+    lost_create(w, "network", "b2-net", "n-b2")
+    w.verifier()
+    res = w.quiescer().settle(w.snapshot())
+    C.check("findings", [(s.row["kind"], s.finding[0]) for s in res],
+            [("tombstone", "created"), ("network", "tombstone_established")])
+    n = w.fake.networks[res[0].finding[1]]
+    C.check("Internal, role tombstone, no containers", (n["Internal"], n["Labels"]["wf.role"], n["Containers"], n["Name"]),
+            (True, "tombstone", {}, "b2-net"))
+    e = None
+    try:
+        late_original(w, "network", "b2-net", "n-b2")
+    except D.DockerApiError as ex:
+        e = ex
+    C.check("the delayed original network create is a 409", e.status if e else None, 409)
+
+
+@case("B3 a tombstone create whose answer is lost is found again by ITS nonce, never created twice")
+def _():
+    w = QW()
+    c = w.row(name="b3", nonce="n-b3")
+    lost_create(w, "container", "b3", "n-b3")
+    w.verifier()
+    w.fake.script("POST", r"/containers/create", FD.withhold("close"))
+    res = w.quiescer().settle(w.snapshot())
+    C.check("still established", [(s.row["kind"], s.finding[0]) for s in res],
+            [("tombstone", "created"), ("container", "tombstone_established")])
+    C.check("one container on the name", [x["Name"] for x in w.fake.containers.values() if x["Name"] == "/b3"], ["/b3"])
+
+
+@case("B4 an earlier tombstone (its obligation open, the create already done): the 409 is read by labels and adopted")
+def _():
+    w = QW()
+    c = w.row(name="b4", nonce="n-b4")
+    lost_create(w, "container", "b4", "n-b4")
+    w.verifier()
+    q = w.quiescer()
+    first = q.settle(w.snapshot())
+    tid = first[0].finding[1]
+    # the commit was rejected: both rows are still open
+    again = w.quiescer().settle(w.snapshot())
+    C.check("the same tombstone object is the answer", [(s.row["kind"], s.finding) for s in again],
+            [("tombstone", ("created", tid)), ("container", ("tombstone_established", w.rows[-1]["obligation_id"]))])
+    C.check("still exactly one tombstone obligation and one container", (len([r for r in w.rows if r["kind"] == "tombstone"]),
+            len([x for x in w.fake.containers.values() if x["Name"] == "/b4"])), (1, 1))
+
+
+@case("B5 the original appears between the adoption and the tombstone create: the 409 names the ORIGINAL, adopted for removal by id")
+def _():
+    w = QW()
+    c = w.row(name="b5", nonce="n-b5")
+    lost_create(w, "container", "b5", "n-b5")
+    w.verifier()
+    box = {}
+
+    class Land:
+        def point(self, name):
+            if name == "tombstone.before_create":
+                box["id"] = late_original(w, "container", "b5", "n-b5")["Id"]
+    res = w.quiescer(hooks=Land()).settle(w.snapshot())
+    guarded = [s for s in res if s.row["kind"] == "container"]
+    C.check("present(original id): adopted, removed in the next round", [s.finding for s in guarded], [("present", box["id"])])
+    C.check("no tombstone finding (the tombstone was never created)", [s for s in res if s.row["kind"] == "tombstone"], [])
+    C.check("the original is untouched", w.get("container", box["id"]) is not None, True)
+
+
+@case("B6 a foreign object that took the name after the check: tombstone_not_established, stays unknown, nothing removed")
+def _():
+    w = QW()
+    c = w.row(name="b6", nonce="n-b6")
+    lost_create(w, "container", "b6", "n-b6")
+    w.verifier()
+    box = {}
+
+    class Squat:
+        def point(self, name):
+            if name == "tombstone.before_create":
+                box["id"] = w.foreign("b6", {"owner": "somebody-else"})
+    res = w.quiescer(hooks=Squat()).settle(w.snapshot())
+    s = [x for x in res if x.row["kind"] == "container"][0]
+    C.check("inconclusive, code tombstone_not_established", (s.finding, s.code),
+            (("inconclusive", "tombstone_not_established"), "tombstone_not_established"))
+    C.check("the squatter is untouched, no DELETE", (w.get("container", box["id"]) is not None, deletes(w.fake)), (True, []))
+
+
+@case("B7 a missing pinned image (FE E12: the image must be local) and a failing daemon: tombstone_not_established, never never_created")
+def _():
+    w = QW()
+    c = w.row(name="b7", nonce="n-b7")
+    lost_create(w, "container", "b7", "n-b7")
+    w.verifier()
+    q = w.quiescer()
+    q.image = "sha256:" + "e" * 64
+    before = len(mutating(w.fake))
+    res = q.settle(w.snapshot())
+    s = [x for x in res if x.row["kind"] == "container"][0]
+    C.check("image missing", (s.finding, s.code), (("inconclusive", "tombstone_not_established"), "tombstone_not_established"))
+    C.check("no create was attempted", len(mutating(w.fake)), before)
+    w = QW()
+    c = w.row(name="b7b", nonce="n-b7b")
+    lost_create(w, "container", "b7b", "n-b7b")
+    w.verifier()
+    w.fake.script("POST", r"/containers/create", FD.status(500))
+    s = [x for x in w.quiescer().settle(w.snapshot()) if x.row["kind"] == "container"][0]
+    C.check("a daemon error: not established, stays unknown", (s.finding, s.code),
+            (("inconclusive", "tombstone_not_established"), "tombstone_not_established"))
+
+
+@case("B8 an existing held tombstone is re-verified, not re-created: the guarded obligation cites it")
+def _():
+    w = QW()
+    c = w.row(name="b8", nonce="n-b8")
+    lost_create(w, "container", "b8", "n-b8")
+    w.verifier()
+    first = w.quiescer().settle(w.snapshot())
+    t = w.rows[-1]
+    t.update(state="held", object_id=first[0].finding[1], ever_held=1, revision=1)
+    posts = len(w.fake.seen("POST"))
+    res = w.quiescer().settle(w.snapshot())
+    C.check("tombstone_established(tombstone), nothing created", ([(s.row["kind"], s.finding[0]) for s in res if s.row["kind"] == "container"],
+            len(w.fake.seen("POST")) - posts), ([("container", "tombstone_established")], 0))
+
+
+@case("B10 a tombstone that is held in the store but gone from the daemon is not cited as established: tombstone_lost, still unknown")
+def _():
+    w = QW()
+    c = w.row(name="b10", nonce="n-b10")
+    lost_create(w, "container", "b10", "n-b10")
+    w.verifier()
+    first = w.quiescer().settle(w.snapshot())
+    t = w.rows[-1]
+    t.update(state="held", object_id=first[0].finding[1], ever_held=1, revision=1)
+    cc = D.DockerClient(w.fake.path, allow_unfenced=True)
+    cc.negotiate()
+    cc.container_remove(t["object_id"])
+    res = w.quiescer().settle(w.snapshot())
+    g = [s for s in res if s.row["kind"] == "container"][0]
+    C.check("the guarded obligation stays unknown, flagged", (g.finding, "tombstone_lost" in g.flags), (("inconclusive", "tombstone_lost"), True))
+
+
+@case("B9 a tombstone whose guarded name is not the obligation's name: the tombstone is for the exact obligation only (nonce is its own)")
+def _():
+    w = QW()
+    a = w.row(name="b9", nonce="n-b9")
+    lost_create(w, "container", "b9", "n-b9")
+    w.verifier()
+    res = w.quiescer().settle(w.snapshot())
+    t = w.rows[-1]
+    C.check("the tombstone nonce is not the original's and is deterministic per obligation",
+            (t["nonce"] != "n-b9", t["nonce"] == Q.tombstone_nonce(a)), (True, True))
+
+
+# ═══ C. volumes: never tombstoned, quarantined, removed only once their create concluded (plan §8.6, §8.8) ═══
+def lost_volume_create(w, name, nonce):
+    w.fake.script("POST", r"/volumes/create", FD.reset_before_request_body())
+    try:
+        w.ctl_create("volume", name, nonce)
+    except WorkerError:
+        pass
+
+
+@case("C1 unknown volume create and nothing found: contained -> quarantined, never never_sent, never a tombstone")
+def _():
+    w = QW()
+    v = w.row("volume", name="c1-vol", nonce="n-c1")
+    lost_volume_create(w, "c1-vol", "n-c1")
+    s = w.settle()[v["obligation_id"]]
+    C.check("contained (no consumers)", finding(s), ("contained", []))
+    C.check("no tombstone obligation, nothing created", (w.opened, [r for r in w.fake.seen("POST") if "volumes" in r["path"]][-1:] and
+            len(w.fake.volumes)), ([], 1))   # only the runtime's sentinel exists
+
+
+@case("C2 a volume that was never sent but has an unknown consumer create: the consumer is settled first, then contained")
+def _():
+    w = QW()
+    v = w.row("volume", name="c2-vol", nonce="n-c2")
+    c = w.row(name="c2-consumer", nonce="n-c2c")
+    lost_create(w, "container", "c2-consumer", "n-c2c")
+    res = w.quiescer if False else None
+    s = w.settle()
+    C.check("the consumer got its tombstone", [x.finding[0] for x in s.values() if x.row["kind"] == "tombstone"], ["created"])
+    C.check("the volume is contained, naming its consumer, not never_sent", finding(s[v["obligation_id"]]),
+            ("contained", [c["obligation_id"]]))
+
+
+@case("C3 a consumer that cannot be settled keeps the volume blocking: no containment while something may mount it")
+def _():
+    w = QW()
+    v = w.row("volume", name="c3-vol", nonce="n-c3")
+    c = w.row(name="c3-consumer", nonce="n-c3c")
+    w.fake.script("POST", r"/containers/create", FD.status(500))
+    try:
+        w.ctl_create("container", "c3-consumer", "n-c3c")
+    except Exception:  # noqa: BLE001
+        pass
+    w.foreign("c3-consumer", {"owner": "x"})                       # a squatter holds the consumer's name
+    s = w.settle()
+    C.check("consumer: ownership_mismatch", finding(s[c["obligation_id"]]), ("inconclusive", "ownership_mismatch"))
+    C.check("volume: inconclusive consumers_unsettled", finding(s[v["obligation_id"]]), ("inconclusive", "consumers_unsettled"))
+
+
+@case("C4 the create landed (response lost): present(name@CreatedAt) adopted; once held, DELETE by name, verified 404")
+def _():
+    w = QW()
+    w.fake.script("POST", r"/volumes/create", FD.withhold("close"))
+    v = w.row("volume", name="c4-vol", nonce="n-c4")
+    try:
+        w.ctl_create("volume", "c4-vol", "n-c4")
+    except WorkerError:
+        pass
+    vol = w.fake.volumes["c4-vol"]
+    oid = "c4-vol@" + vol["CreatedAt"]
+    s = w.settle()[v["obligation_id"]]
+    C.check("present(id) first (the store records the adoption)", finding(s), ("present", oid))
+    C.check("not removed yet", "c4-vol" in w.fake.volumes, True)
+    v.update(state="held", object_id=oid, ever_held=1, revision=1)
+    s = w.settle()[v["obligation_id"]]
+    C.check("then removed(id)", finding(s), ("removed", oid))
+    C.check("gone, by a DELETE on the name", ("c4-vol" in w.fake.volumes, [x["path"].rsplit("/", 1)[-1] for x in deletes(w.fake)]), (False, ["c4-vol"]))
+
+
+@case("C5 a 2xx create (journal ok) with the volume present: removed(id) citing that outcome, even though the confirm never came")
+def _():
+    w = QW()
+    v = w.row("volume", name="c5-vol", nonce="n-c5")
+    w.ctl_create("volume", "c5-vol", "n-c5")
+    oid = "c5-vol@" + w.fake.volumes["c5-vol"]["CreatedAt"]
+    s = w.settle()[v["obligation_id"]]
+    C.check("removed(id)", finding(s), ("removed", oid))
+    j = w.vf.read_journal()
+    C.check("citing the create's 2xx outcome", (j[s.journal_pos]["ev"], j[s.journal_pos]["op"], j[s.journal_pos]["outcome"]),
+            ("outcome", "volumes.create", "ok"))
+
+
+@case("C6 a squatted volume name (not ours) is never removed; a recorded volume whose CreatedAt changed is not ours either")
+def _():
+    w = QW()
+    v = w.row("volume", name="c6-vol", nonce="n-c6")
+    lost_volume_create(w, "c6-vol", "n-c6")
+    c = D.DockerClient(w.fake.path, allow_unfenced=True)
+    c.negotiate()
+    c.volume_create({"Name": "c6-vol", "Labels": {"owner": "x"}})
+    s = w.settle()[v["obligation_id"]]
+    C.check("ownership_mismatch", (finding(s), deletes(w.fake)), (("inconclusive", "ownership_mismatch"), []))
+    w = QW()
+    w.ctl_create("volume", "c6b", "n-c6b")
+    held = w.row("volume", name="c6b", nonce="n-c6b", state="held", object_id="c6b@1999-01-01T00:00:00Z", ever_held=1)
+    s = w.settle()[held["obligation_id"]]
+    C.check("another lifetime of the name", (finding(s), deletes(w.fake)), (("inconclusive", "ownership_mismatch"), []))
+
+
+@case("C7 DELETE of a volume that is still in use is a 409: no conclusion")
+def _():
+    w = QW()
+    w.ctl_create("volume", "c7", "n-c7")
+    oid = "c7@" + w.fake.volumes["c7"]["CreatedAt"]
+    cc = D.DockerClient(w.fake.path, allow_unfenced=True)
+    cc.negotiate()
+    cc.container_create("user", {"Image": w.image, "HostConfig": {"Binds": ["c7:/data"]}})
+    held = w.row("volume", name="c7", nonce="n-c7", state="held", object_id=oid, ever_held=1)
+    s = w.settle()[held["obligation_id"]]
+    C.check("inconclusive volume_in_use", (finding(s), "c7" in w.fake.volumes), (("inconclusive", "removal_unverified"), True))
+
+
+@case("C8 a quarantined volume that appears late is removed (present + removed in one observation), no barrier needed")
+def _():
+    w = QW()
+    v = w.row("volume", name="c8", nonce="n-c8", state="quarantined", revision=1)
+    w.ctl_create("volume", "c8", "n-c8")                       # the delayed create finally landed
+    oid = "c8@" + w.fake.volumes["c8"]["CreatedAt"]
+    s = w.settle()[v["obligation_id"]]
+    C.check("removed(id)", finding(s), ("removed", oid))
+    C.check("gone", "c8" in w.fake.volumes, False)
+
+
+@case("C9 a quarantined volume that is absent stays quarantined until a barrier: no finding, no never_created from absence")
+def _():
+    w = QW()
+    v = w.row("volume", name="c9", nonce="n-c9", state="quarantined", revision=1)
+    w.ctl_create("container", "something", "n-s")              # a controller request exists in the journal
+    s = w.settle()[v["obligation_id"]]
+    C.check("no finding", s.finding, None)
+    C.check("awaiting a barrier", "awaiting_barrier" in s.flags, True)
+
+
+@case("C12 a HELD volume is not removed while a consumer may still mount it (unsettled), nor deleted on a 409")
+def _():
+    w = QW()
+    w.ctl_create("volume", "c12", "n-c12")
+    oid = "c12@" + w.fake.volumes["c12"]["CreatedAt"]
+    v = w.row("volume", name="c12", nonce="n-c12", state="held", object_id=oid, ever_held=1)
+    c = w.row(name="c12-consumer", nonce="n-c12c")
+    w.fake.script("POST", r"/containers/create", FD.status(500))
+    try:
+        w.ctl_create("container", "c12-consumer", "n-c12c")
+    except Exception:  # noqa: BLE001
+        pass
+    w.foreign("c12-consumer", {"owner": "x"})
+    s = w.settle()
+    C.check("the volume waits", (finding(s[v["obligation_id"]]), "c12" in w.fake.volumes), (("inconclusive", "consumers_unsettled"), True))
+
+
+# ═══ D. barriers and tombstone retention (plan §8.7) ═════════════════════════════════════════════════
+def held_tombstone(w, name="d"):
+    """A guarded container whose tombstone is `held` (as after the commit), the tombstone being a real object."""
+    g = w.row(name=name, nonce="n-" + name)
+    lost_create(w, "container", name, "n-" + name)
+    w.verifier()
+    res = w.quiescer().settle(w.snapshot())
+    t = w.rows[-1]
+    tid = res[0].finding[1]
+    t.update(state="held", object_id=tid, ever_held=1, revision=1)
+    g.update(state="never_created", revision=1)
+    return g, t, tid
+
+
+DEAD = lambda: Q.ControllerStatus(dead=True, detail="verified-dead")          # noqa: E731
+ALIVE = lambda: Q.ControllerStatus(dead=False, detail="alive")                # noqa: E731
+FROZEN = lambda: Q.ControllerStatus(dead=None, detail="unverifiable")         # noqa: E731
+
+
+def canary_lines(w):
+    return [e for e in w.vf.read_journal() if e.get("ev") == "barrier.canary"]
+
+
+@case("D1 a tombstone is retained (never timed out) until a proven barrier: nothing removed, however long it waits")
+def _():
+    w = QW()
+    g, t, tid = held_tombstone(w, "d1")
+    for status in (ALIVE, FROZEN):
+        w.clock.advance(100000)                                  # a long time passes: elapsed time proves nothing
+        w.vf = None
+        w.verifier()                                             # (a new verifier, with its own D_v, adopts the seal)
+        s = w.settle(controller=status)[t["obligation_id"]]
+        C.check("retained (no finding)", (s.finding, "awaiting_barrier" in s.flags), (None, True))
+    C.check("the tombstone object is still there; no DELETE", (w.get("container", tid) is not None, deletes(w.fake)), (True, []))
+    C.check("no barrier canary was recorded for a controller that is not verified dead", canary_lines(w), [])
+
+
+@case("D2 barrier (a): the node rebooted - every issuing controller's boot session is gone: the tombstone is removed by id with a barrier_ref")
+def _():
+    w = QW()
+    g, t, tid = held_tombstone(w, "d2")
+    s = w.settle(controller=lambda: Q.ControllerStatus(dead=True, boot_changed=True, detail="boot-old"))[t["obligation_id"]]
+    C.check("removed(tombstone id)", finding(s), ("removed", tid))
+    C.check("with a barrier_ref naming the reboot", (s.barrier_ref or "").startswith("node_reboot:"), True)
+    C.check("removed by id", ([x["path"].rsplit("/", 1)[-1] for x in deletes(w.fake)], w.get("container", tid)), ([tid], None))
+    C.check("the name is free again", "d2" in w.fake.names, False)
+
+
+@case("D3 barrier (b): the barrier canary, observed running after the controller was verified dead, exits 255 (daemon killed)")
+def _():
+    w = QW()
+    g, t, tid = held_tombstone(w, "d3")
+    s = w.settle(controller=DEAD)[t["obligation_id"]]
+    C.check("pass 1: no barrier yet", (s.finding, "awaiting_barrier" in s.flags), (None, True))
+    cur = w.rt.record["canary"]["id"]
+    C.check("the running epoch canary was journaled as the barrier canary", [e["canary"] for e in canary_lines(w)], [cur])
+    w.fake.restart("kill")                                     # the daemon is killed: the canary exits 255
+    s = w.settle(controller=DEAD)[t["obligation_id"]]
+    C.check("pass 2: barrier proven, tombstone removed by id", (finding(s), (s.barrier_ref or "").startswith("canary:")), (("removed", tid), True))
+    C.check("the tombstone is gone", w.get("container", tid), None)
+
+
+@case("D4 a graceful stop (exit 137) is not a barrier: requests may complete in the drain window; a fresh barrier canary is needed")
+def _():
+    w = QW()
+    g, t, tid = held_tombstone(w, "d4")
+    w.settle(controller=DEAD)
+    first = w.rt.record["canary"]["id"]
+    w.fake.restart("graceful")                                 # exit 137
+    s = w.settle(controller=DEAD)[t["obligation_id"]]
+    C.check("137: no barrier, tombstone retained", (s.finding, w.get("container", tid) is not None), (None, True))
+    ids = [e["canary"] for e in canary_lines(w)]
+    C.check("a NEW barrier canary was recorded (after the epoch change)", (len(ids), ids[0], ids[1] != first), (2, first, True))
+    w.fake.restart("kill")
+    s = w.settle(controller=DEAD)[t["obligation_id"]]
+    C.check("the new canary's 255 is a barrier", finding(s), ("removed", tid))
+
+
+@case("D5 a daemon restart between the controller's checks and its send: the pre-restart canary's 255 is NOT the barrier canary")
+def _():
+    w = QW()
+    g, t, tid = held_tombstone(w, "d5")
+    pre = w.rt.record["canary"]["id"]
+    w.fake.restart("kill")                                     # pre-restart canary exits 255 BEFORE the verifier looks
+    C.check("the pre-restart canary did exit 255", w.rt.canary_state(w.read_client, pre).exit_code, 255)
+    s = w.settle(controller=DEAD)[t["obligation_id"]]
+    C.check("no barrier from a canary the verifier never observed running", (s.finding, w.get("container", tid) is not None), (None, True))
+    ids = [e["canary"] for e in canary_lines(w)]
+    C.check("a fresh epoch was started and journaled as the barrier canary", (len(ids), ids[0] != pre), (1, True))
+    w.fake.restart("kill")
+    C.check("its own 255 is the barrier", finding(w.settle(controller=DEAD)[t["obligation_id"]]), ("removed", tid))
+
+
+@case("D6 a controller that is not verified dead (alive, SIGSTOPped, unverifiable) never yields a barrier, whatever the canary did")
+def _():
+    for status in (ALIVE, FROZEN):
+        w = QW()
+        g, t, tid = held_tombstone(w, "d6")
+        w.settle(controller=DEAD)                              # a barrier canary was recorded once the controller was dead...
+        w.fake.restart("kill")                                 # ...and exited 255
+        s = w.settle(controller=status)[t["obligation_id"]]    # ...but now the controller is not provably dead
+        C.check("retained", (s.finding, w.get("container", tid) is not None), (None, True))
+
+
+@case("D7 the canary must be observed running AFTER the controller's death: a 255 seen first, while it was alive, does not count")
+def _():
+    w = QW()
+    g, t, tid = held_tombstone(w, "d7")
+    w.settle(controller=ALIVE)                                 # controller alive: no canary is recorded
+    w.fake.restart("kill")
+    s = w.settle(controller=DEAD)[t["obligation_id"]]          # now dead; the current canary already exited 255 -> not recorded
+    C.check("no barrier", (s.finding, len(canary_lines(w))), (None, 1))
+    C.check("the recorded barrier canary is the NEW epoch's, not the one that exited", canary_lines(w)[0]["canary"] != None and
+            w.rt.canary_state(w.read_client, canary_lines(w)[0]["canary"]).running, True)
+
+
+@case("D8 tombstone_lost: pruned before a barrier -> flagged, stays held, blocks and unblocks nothing; an appearing original is untracked, never deleted")
+def _():
+    w = QW()
+    g, t, tid = held_tombstone(w, "d8")
+    cc = D.DockerClient(w.fake.path, allow_unfenced=True)
+    cc.negotiate()
+    cc.container_remove(tid)                                   # `docker prune`, forbidden on WellForge runtimes
+    s = w.settle(controller=ALIVE)[t["obligation_id"]]
+    C.check("flag tombstone_lost, no finding", (s.finding, "tombstone_lost" in s.flags), (None, True))
+    orig = cc.container_create("d8", {"Image": w.image, "Labels": w.labels("n-d8")})["Id"]   # the late original
+    s = w.settle(controller=ALIVE)[t["obligation_id"]]
+    C.check("untracked: reported, untouched", ("untracked:" + orig in s.flags, w.get("container", orig) is not None, deletes(w.fake)[-1:] and
+            [x["path"].rsplit("/", 1)[-1] for x in deletes(w.fake)] == [tid]), (True, True, True))
+    C.check("still no finding: nothing is released without a barrier", s.finding, None)
+
+
+@case("D9 a pruned tombstone after a barrier: the 404 by id plus the barrier releases it")
+def _():
+    w = QW()
+    g, t, tid = held_tombstone(w, "d9")
+    cc = D.DockerClient(w.fake.path, allow_unfenced=True)
+    cc.negotiate()
+    cc.container_remove(tid)
+    s = w.settle(controller=lambda: Q.ControllerStatus(dead=True, boot_changed=True, detail="b"))[t["obligation_id"]]
+    C.check("removed(id) with the barrier ref", (finding(s), bool(s.barrier_ref)), (("removed", tid), True))
+
+
+@case("D12 a NETWORK tombstone is released by id with the barrier too")
+def _():
+    w = QW()
+    g = w.row("network", name="d12", nonce="n-d12")
+    lost_create(w, "network", "d12", "n-d12")
+    w.verifier()
+    res = w.quiescer().settle(w.snapshot())
+    t = w.rows[-1]
+    tid = res[0].finding[1]
+    t.update(state="held", object_id=tid, ever_held=1, revision=1)
+    g.update(state="never_created", revision=1)
+    s = w.settle(controller=lambda: Q.ControllerStatus(dead=True, boot_changed=True, detail="b"))[t["obligation_id"]]
+    C.check("removed(id), network gone", (finding(s), w.get("network", tid), [x["path"].rsplit("/", 1)[-1] for x in deletes(w.fake)]), (("removed", tid), None, [tid]))
+
+
+@case("D10 quarantined volumes after a barrier: present -> removed; absent -> absent_after_barrier(ref), justified by the barrier, not by absence")
+def _():
+    w = QW()
+    va = w.row("volume", name="d10-absent", nonce="n-d10a", state="quarantined", revision=1)
+    vp = w.row("volume", name="d10-present", nonce="n-d10p", state="quarantined", revision=1)
+    w.ctl_create("volume", "d10-present", "n-d10p")
+    res = w.settle(controller=lambda: Q.ControllerStatus(dead=True, boot_changed=True, detail="boot-x"))
+    C.check("absent: absent_after_barrier(ref)", (res[va["obligation_id"]].finding[0], (res[va["obligation_id"]].finding[1] or "").startswith("node_reboot:")),
+            ("absent_after_barrier", True))
+    C.check("present: removed(id)", res[vp["obligation_id"]].finding[0], "removed")
+    w2 = QW()
+    v2 = w2.row("volume", name="d10b", nonce="n-d10b", state="quarantined", revision=1)
+    s = w2.settle(controller=ALIVE)[v2["obligation_id"]]
+    C.check("without a barrier: nothing", s.finding, None)
+
+
+@case("D11 a quarantined volume under barrier (b): it waits for the canary's 255, then resolves")
+def _():
+    w = QW()
+    v = w.row("volume", name="d11", nonce="n-d11", state="quarantined", revision=1)
+    w.settle(controller=DEAD)
+    s = w.settle(controller=DEAD)[v["obligation_id"]]
+    C.check("not yet", s.finding, None)
+    w.fake.restart("kill")
+    s = w.settle(controller=DEAD)[v["obligation_id"]]
+    C.check("absent_after_barrier", (s.finding[0], (s.finding[1] or "").startswith("canary:")), ("absent_after_barrier", True))
+
+
+# ═══ E. continuity, deadlines, sleep/wake, restarts and crashes (plan §8.5, §8.9; AC-10.8) ══════════════
+class Crash(BaseException):
+    """A process crash at a named point (nothing catches it; the hold and the lock are released as the kernel would)."""
+
+
+class At:
+    def __init__(self, name, action=None, after=0):
+        self.name, self.action, self.n, self.after = name, action or (lambda: (_ for _ in ()).throw(Crash(name))), 0, after
+
+    def point(self, name):
+        if name == self.name:
+            self.n += 1
+            if self.n > self.after:
+                self.action()
+
+
+def crash_then(w, hook_name, then, rows_fn=None):
+    """Pass 1 crashes at `hook_name`; returns pass 2's settlements (a fresh verifier on the same attempt)."""
+    q = w.quiescer(hooks=At(hook_name))
+    try:
+        q.settle(w.snapshot())
+    except Crash:
+        pass
+    w.vf = None
+    w.verifier()
+    return w.settle()
+
+
+@case("E1 continuity lost (another daemon behind the endpoint): every blocking obligation is inconclusive, nothing is sent or concluded")
+def _():
+    w = QW()
+    w.ctl_create("container", "e1", "n-e1")
+    cid = w.fake.names["e1"]
+    held = w.row(name="e1", nonce="n-e1", state="held", object_id=cid, ever_held=1)
+    v = w.row("volume", name="e1v", nonce="n-e1v", state="quarantined", revision=1)
+    w.verifier()
+    before = len(mutating(w.fake))
+    w.fake.daemon_id = "someone-else"
+    res = w.quiescer().settle(w.snapshot())
+    C.check("inconclusive continuity_lost for both", sorted((s.row["kind"], s.finding, s.code) for s in res),
+            [("container", ("inconclusive", "continuity_lost"), "continuity_lost"), ("volume", ("inconclusive", "continuity_lost"), "continuity_lost")])
+    C.check("not a single mutating request", len(mutating(w.fake)), before)
+
+
+@case("E2 a deadline D_v crossed (sleep/wake jump of the injected clock): the verifier stops BEFORE mutating, now and mid-pass")
+def _():
+    w = QW()
+    w.ctl_create("container", "e2a", "n-e2a")
+    w.ctl_create("container", "e2b", "n-e2b")
+    a = w.row(name="e2a", nonce="n-e2a", state="held", object_id=w.fake.names["e2a"], ever_held=1)
+    b = w.row(name="e2b", nonce="n-e2b", state="held", object_id=w.fake.names["e2b"], ever_held=1)
+    w.verifier(dv=100)
+    w.clock.advance(5000)                                       # the machine slept through D_v
+    before = len(mutating(w.fake))
+    res = w.quiescer().settle(w.snapshot())
+    C.check("no finding, no request", (res, len(mutating(w.fake)) - before), ([], 0))
+    w = QW()
+    w.ctl_create("container", "e2c", "n-e2c")
+    w.ctl_create("container", "e2d", "n-e2d")
+    a = w.row(name="e2c", nonce="n-e2c", state="held", object_id=w.fake.names["e2c"], ever_held=1)
+    b = w.row(name="e2d", nonce="n-e2d", state="held", object_id=w.fake.names["e2d"], ever_held=1)
+    w.verifier(dv=100)
+    res = w.quiescer(hooks=At("removed.before_verify", lambda: w.clock.advance(5000))).settle(w.snapshot())
+    C.check("the first obligation is judged, the second is not touched", ([s.row["obligation_id"] for s in res if s.finding and s.finding[0] == "removed"],
+            len(deletes(w.fake))), ([a["obligation_id"]], 1))
+    C.true("the second container is still there", w.get("container", w.fake.names["e2d"]) is not None)
+
+
+@case("E3 a jump inside the hold (after the checks, before the request): the fence refuses the request, nothing is sent")
+def _():
+    w = QW()
+    w.ctl_create("container", "e3", "n-e3")
+    cid = w.fake.names["e3"]
+    r = w.row(name="e3", nonce="n-e3", state="held", object_id=cid, ever_held=1)
+    w.verifier(dv=100, hooks=At("in_hold", lambda: w.clock.advance(5000)))
+    s = w.settle()[r["obligation_id"]]
+    C.check("inconclusive with code timeout, no DELETE", (finding(s)[0], s.code, len(deletes(w.fake))), ("inconclusive", "timeout", 0))
+
+
+@case("E4 the daemon is killed and restarted between the checks and the send: the removal still goes to the same daemon and is verified")
+def _():
+    w = QW()
+    w.ctl_create("container", "e4", "n-e4")
+    cid = w.fake.names["e4"]
+    r = w.row(name="e4", nonce="n-e4", state="held", object_id=cid, ever_held=1)
+    w.verifier(hooks=At("in_hold", lambda: w.fake.restart("kill")))
+    s = w.settle()[r["obligation_id"]]
+    C.check("removed(id) (same daemon ID and sentinel: continuity holds, only the epoch changed)", (finding(s), w.get("container", cid)), (("removed", cid), None))
+
+
+@case("E5 a crash after the tombstone obligation was opened but before its create: the next verifier reuses the obligation, makes ONE tombstone")
+def _():
+    w = QW()
+    g = w.row(name="e5", nonce="n-e5")
+    lost_create(w, "container", "e5", "n-e5")
+    w.verifier()
+    res = crash_then(w, "tombstone.opened", None)
+    C.check("converged: tombstone created, guarded established", sorted((s.row["kind"], s.finding[0]) for s in res.values()),
+            [("container", "tombstone_established"), ("tombstone", "created")])
+    C.check("one tombstone obligation, one container on the name", (len([r for r in w.rows if r["kind"] == "tombstone"]),
+            len([x for x in w.fake.containers.values() if x["Name"] == "/e5"])), (1, 1))
+
+
+@case("E6 a crash after the tombstone create and before the commit: the next verifier adopts the same tombstone (409), no second object")
+def _():
+    w = QW()
+    g = w.row(name="e6", nonce="n-e6")
+    lost_create(w, "container", "e6", "n-e6")
+    w.verifier()
+    res = crash_then(w, "tombstone.created", None)
+    tid = [s.finding[1] for s in res.values() if s.row["kind"] == "tombstone"][0]
+    C.check("the same single tombstone object", ([x["Id"] for x in w.fake.containers.values() if x["Name"] == "/e6"], ), ([tid],))
+    C.check("guarded established", [s.finding[0] for s in res.values() if s.row["kind"] == "container"], ["tombstone_established"])
+
+
+@case("E7 a crash after a removal (executed) and before the commit: the next verifier finds the id in the journal, sees 404, cites the 2xx")
+def _():
+    w = QW()
+    r = w.row(name="e7", nonce="n-e7")                         # open: the controller never confirmed
+    w.ctl_create("container", "e7", "n-e7")
+    cid = w.fake.names["e7"]
+    res = crash_then(w, "removed.before_verify", None)
+    s = res[r["obligation_id"]]
+    C.check("removed(id) with the create's 2xx cited, the object gone", (finding(s), isinstance(s.journal_pos, int), w.get("container", cid)),
+            (("removed", cid), True, None))
+
+
+@case("E8 the same crash for a volume (the DELETE executed, nothing committed)")
+def _():
+    w = QW()
+    v = w.row("volume", name="e8", nonce="n-e8")
+    w.ctl_create("volume", "e8", "n-e8")
+    oid = "e8@" + w.fake.volumes["e8"]["CreatedAt"]
+    res = crash_then(w, "removed.before_verify", None)
+    s = res[v["obligation_id"]]
+    C.check("the volume is gone; no id left on the daemon, but the journal names it: removed(id)", (finding(s), "e8" in w.fake.volumes),
+            (("removed", oid), False))
+
+
+@case("E9 adopted by an earlier verifier (journal names the id), unknown outcome, the object is gone now: created(id), removed the next round")
+def _():
+    w = QW()
+    w.fake.script("POST", r"/containers/create", FD.withhold("close"))
+    r = w.row(name="e9", nonce="n-e9")
+    try:
+        w.ctl_create("container", "e9", "n-e9")
+    except WorkerError:
+        pass
+    cid = w.fake.names["e9"]
+    first = w.settle()[r["obligation_id"]]
+    C.check("round 1: present(id)", finding(first), ("present", cid))
+    uc = D.DockerClient(w.fake.path, allow_unfenced=True)
+    uc.negotiate()
+    uc.container_remove(cid)                                    # the earlier verifier's removal that was never committed
+    w.vf = None
+    w.verifier()
+    s = w.settle()[r["obligation_id"]]
+    C.check("round 2: created(id) from the journal, not a tombstone", (finding(s), w.opened), (("created", cid), []))
+    r.update(state="held", object_id=cid, ever_held=1, revision=1)
+    C.check("round 3: removed(id) (404 by id)", finding(w.settle()[r["obligation_id"]]), ("removed", cid))
+
+
+# ═══ F. completeness for 0 / 1 / 20 / 21 / 100+ resources (AC-10.11, AC-10.9) ═════════════════════════
+@case("F1 N held containers + foreign look-alikes: every one removed by id, foreigns untouched, no truncated list ever concludes anything")
+def _():
+    for n in (0, 1, 20, 21, 100, 103):
+        w = QW()
+        ids = []
+        for i in range(n):
+            w.ctl_create("container", "f1-%d" % i, "n-f1-%d" % i)
+            ids.append(w.fake.names["f1-%d" % i])
+            w.row(name="f1-%d" % i, nonce="n-f1-%d" % i, state="held", object_id=ids[-1], ever_held=1)
+        look = [w.foreign("f1-look-%d" % i, w.labels("not-ours-%d" % i)) for i in range(3)]
+        look.append(w.foreign("plain", {}))
+        res = w.settle()
+        C.check("n=%d: one removed(id) per obligation" % n, sorted(s.finding[1] for s in res.values() if s.finding and s.finding[0] == "removed"), sorted(ids))
+        C.check("n=%d: all gone, foreign untouched" % n, ([i for i in ids if w.get("container", i)], [i for i in look if w.get("container", i)]), ([], look))
+        C.check("n=%d: exactly n DELETEs, each by an id of ours" % n, sorted(x["path"].rsplit("/", 1)[-1] for x in deletes(w.fake)), sorted(ids))
+
+
+@case("F2 N unknown creates (nothing found): N tombstones, one per obligation, converging on a second pass without duplicates")
+def _():
+    for n in (1, 21, 103):
+        w = QW()
+        for i in range(n):
+            w.row(name="f2-%d" % i, nonce="n-f2-%d" % i)
+        w.fake.script("POST", r"/containers/create", FD.reset_before_request_body(), times=n)
+        for i in range(n):
+            try:
+                w.ctl_create("container", "f2-%d" % i, "n-f2-%d" % i)
+            except WorkerError:
+                pass
+        w.verifier()
+        res = w.quiescer().settle(w.snapshot())
+        C.check("n=%d: a tombstone and an established finding each" % n, (len([s for s in res if s.finding[0] == "created"]),
+                len([s for s in res if s.finding[0] == "tombstone_established"])), (n, n))
+        again = w.quiescer().settle(w.snapshot())
+        C.check("n=%d: a second pass makes no second tombstone (409 -> adopted)" % n, (len([x for x in w.fake.containers.values() if x["Name"].startswith("/f2-")]),
+                len([r for r in w.rows if r["kind"] == "tombstone"])), (n, n))
+
+
+@case("F3 an unreadable list affects only its own obligation: the others converge, the unreadable one concludes nothing")
+def _():
+    w = QW()
+    for i in range(5):
+        w.fake.script("POST", r"/containers/create", FD.withhold("close"))
+        w.row(name="f3-%d" % i, nonce="n-f3-%d" % i)
+        try:
+            w.ctl_create("container", "f3-%d" % i, "n-f3-%d" % i)
+        except WorkerError:
+            pass
+    w.verifier()
+    w.fake.script("GET", r"/containers/json", FD.oversize_body(9 * 1024 * 1024), times=1)
+    res = w.quiescer().settle(w.snapshot())
+    kinds = sorted(s.finding[0] for s in res)
+    C.check("one inconclusive, four adopted", kinds, ["inconclusive"] + ["present"] * 4)
+
+
+# ── epilogue ──────────────────────────────────────────────────────────────────────────────────────
+def finish():
+    for f in FENCES:
+        try:
+            f.close()
+        except Exception:  # noqa: BLE001
+            pass
+    for f in FAKES:
+        f.stop()
+    T.cleanup(ROOT)
+    T.cleanup(SOCKDIR)
+    C.done()
+
+
+finish()
