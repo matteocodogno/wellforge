@@ -27,7 +27,7 @@ SOURCE_KINDS = ("env", "fd", "keychain", "command")
 # (a ticket, a console path) of at most 128 safe characters - never a value, never a URL with a query.
 REVOCATION_PATHS = ("provider_console", "provider_api", "expiry", "manual", "none")
 _REVOCATION_REF = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
-_GRANT = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+_GRANT = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
 MAX_SCOPE_NOTE = 256
 
 # What looks like a secret value (best effort, never a guarantee): refused in a record, redacted in a message.

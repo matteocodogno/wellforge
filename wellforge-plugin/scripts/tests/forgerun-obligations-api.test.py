@@ -853,6 +853,7 @@ C.check("the exposure's profile (in the row and the journal event) is the bindin
          json.loads(wp.s._conn.execute("SELECT data FROM journal WHERE type = 'credential.exposed'").fetchone()[0])["profile"]),
         ("trusted_development",) * 3)
 for desc, over, kind_ in (("a grant name that is not an env name", {"grant_name": "lowercase"}, ValueError),
+                          ("a grant name with a trailing newline", {"grant_name": "TOKEN\n"}, ValueError),
                           ("a lifetime outside static|expiring", {"declared_lifetime": "forever"}, ValueError),
                           ("a scope note over 256 characters", {"scope_note": "read only access " * 16}, ValueError),
                           ("an empty revocation path", {"declared_revocation": ""}, ValueError)):
