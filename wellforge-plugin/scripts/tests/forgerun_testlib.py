@@ -429,8 +429,9 @@ OB_COLS = ("obligation_id", "run_id", "task_id", "attempt_id", "node_id", "runti
            "barrier_ref", "revision", "evidence", "opened_at", "updated_at")
 
 
-def ob_insert(raw, k, obligation_id, **over):
-    """Insert one obligation row for the lease `k` (World.lease), `open` unless overridden."""
+def ob_insert(raw, k, obligation_id, verb="INSERT", suffix="", **over):
+    """Insert one obligation row for the lease `k` (World.lease), `open` unless overridden. `verb` is the
+    statement's head (`INSERT`, `INSERT OR REPLACE`, `REPLACE`): the replacement paths of plan 19 A4."""
     row = {"obligation_id": obligation_id, "run_id": k["run_id"], "task_id": k["task_id"],
            "attempt_id": k["attempt_id"], "node_id": NODE, "runtime_id": RUNTIME, "daemon_id": DAEMON,
            "endpoint": ENDPOINT, "kind": "container", "role": "worker", "name": "n-" + obligation_id,
@@ -438,8 +439,8 @@ def ob_insert(raw, k, obligation_id, **over):
            "state": "open", "barrier_ref": None, "revision": 0, "evidence": None,
            "opened_at": "2026-01-01T00:00:00.000000Z", "updated_at": "2026-01-01T00:00:00.000000Z"}
     row.update(over)
-    raw.execute("INSERT INTO resource_obligations (%s) VALUES (%s)" % (
-        ", ".join(OB_COLS), ", ".join("?" * len(OB_COLS))), [row[c] for c in OB_COLS])
+    raw.execute("%s INTO resource_obligations (%s) VALUES (%s)%s" % (
+        verb, ", ".join(OB_COLS), ", ".join("?" * len(OB_COLS)), suffix), [row[c] for c in OB_COLS])
     return row
 
 

@@ -292,5 +292,72 @@ v1.close()
 C.check("... and the store is untouched by it", s.replay()["identical"], True)
 s.close()
 
+# ══ 5. replacement paths through the released client's own connection (plan 19 A4, security #12) ══
+# INSERT OR REPLACE / REPLACE INTO / UPSERT delete a conflicting row without DELETE triggers unless the
+# connection set `recursive_triggers`, which the v1 client does not. Each statement text is executed on the
+# v1 connection BEFORE the migration (so it sits in the connection's statement cache, harmlessly: no
+# obligation exists yet) and again afterwards: the re-prepared statement must hit the BEFORE INSERT guards.
+repo = T.make_repo(ROOT, "replace")
+v1 = T.V1Client()
+v1.open(repo)
+run = v1.ok("create_run", request_id=rid(), feature="wf008-replace", command="implement", plan_path=T.PLAN_FILE)["run_id"]
+warm(v1, run)
+ka = lease_v1(v1, run, "a")
+REPLACEMENTS = (
+    ("INSERT OR REPLACE INTO tasks SELECT * FROM tasks WHERE task_id = ?", [ka["task_id"]], "conflict/tasks_no_replace_ob"),
+    ("REPLACE INTO tasks SELECT * FROM tasks WHERE task_id = ?", [ka["task_id"]], "conflict/tasks_no_replace_ob"),
+    ("INSERT OR REPLACE INTO attempts SELECT * FROM attempts WHERE attempt_id = ?", [ka["attempt_id"]], None),
+    ("INSERT OR REPLACE INTO runs SELECT * FROM runs WHERE run_id = ?", [run], "conflict/runs_no_replace_ob"),
+    ("INSERT INTO tasks (task_id, run_id, ref, ref_kind, state) VALUES (?, ?, 'a', 'task', 'pending') "
+     "ON CONFLICT DO UPDATE SET state = state", ["t-forged", run], "conflict/tasks_no_replace_ob"),
+)
+for text, args, _ in REPLACEMENTS:
+    C.check("before the migration the statement runs on the v1 connection: " + text[:48], "ok" in v1.sql(text, *args), True)
+s = Store.open(repo, clock=FakeClock())
+OB.bind_attempt(s, attempt_id=ka["attempt_id"], holder="w", token=ka["token"], node_id=T.NODE, node_binding_digest=DIG,
+                runtime_id=T.RUNTIME, profile="autonomous")
+ob = OB.open(s, holder="w", token=ka["token"], attempt_id=ka["attempt_id"], kind="container", role="worker",
+             name="res-replace", nonce="n" * 32, runtime_id=T.RUNTIME, daemon_id=T.DAEMON, endpoint=T.ENDPOINT)["obligation_id"]
+w = {"s": s}
+w["snap_before"] = snap(w)
+for text, args, want in REPLACEMENTS:
+    unchanged_after(w, "v1 (cached statement) " + text[:52], v1.sql(text, *args), want)
+FORGE = ("INSERT OR REPLACE INTO resource_obligations SELECT obligation_id, run_id, task_id, attempt_id, node_id, runtime_id, "
+         "daemon_id, endpoint, kind, role, name, nonce, guards, 'ctr-forged', 1, 'released', barrier_ref, revision + 1, "
+         "evidence, opened_at, updated_at FROM resource_obligations WHERE obligation_id = ?")
+unchanged_after(w, "v1 forging a release of a blocking obligation with INSERT OR REPLACE", v1.sql(FORGE, ob),
+                "conflict/ob_no_replace")
+r = v1.call("complete", request_id=rid(), outcome="succeeded", **{x: ka[x] for x in ("task_id", "holder", "token")})
+unchanged_after(w, "... so the v1 complete is still refused by the gate", r, "resource_obligation_open/g2_attempt_end")
+C.check("the store still replays identically", s.replay()["identical"], True)
+v1.close()
+s.close()
+
+# a plain sqlite3 connection opened before the migration, with a statement cached from the v1 days
+repo = T.make_repo(ROOT, "replace-raw")
+v1 = T.V1Client()
+v1.open(repo)
+run = v1.ok("create_run", request_id=rid(), feature="wf008-replace2", command="implement", plan_path=T.PLAN_FILE)["run_id"]
+kb = lease_v1(v1, run, "b")
+legacy = sqlite3.connect(os.path.join(repo, ".git", "wellforge", "run-state", "runstate.sqlite3"), isolation_level=None)
+legacy.execute("PRAGMA recursive_triggers = OFF")
+STMT = "INSERT OR REPLACE INTO tasks SELECT * FROM tasks WHERE task_id = ?"
+legacy.execute(STMT, (kb["task_id"],))
+s = Store.open(repo, clock=FakeClock())
+OB.bind_attempt(s, attempt_id=kb["attempt_id"], holder="w", token=kb["token"], node_id=T.NODE, node_binding_digest=DIG,
+                runtime_id=T.RUNTIME, profile="autonomous")
+OB.open(s, holder="w", token=kb["token"], attempt_id=kb["attempt_id"], kind="container", role="worker",
+        name="res-replace-raw", nonce="n" * 32, runtime_id=T.RUNTIME, daemon_id=T.DAEMON, endpoint=T.ENDPOINT)
+try:
+    legacy.execute(STMT, (kb["task_id"],))
+    got = "no error"
+except sqlite3.DatabaseError as exc:
+    got = str(exc)
+C.check("a legacy connection opened before the migration, same cached statement text, is refused by the guard",
+        got, "conflict/tasks_no_replace_ob")
+legacy.close()
+v1.close()
+s.close()
+
 T.cleanup(ROOT)
 C.done()

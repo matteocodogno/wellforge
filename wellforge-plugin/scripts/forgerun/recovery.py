@@ -169,8 +169,7 @@ def _scan(store, now, requested_plans):
         cands = []
         for t in _all(c, "SELECT * FROM tasks WHERE state IN ('claimed','running','recovery_required') "
                          "ORDER BY rowid"):
-            if t["state"] in ("claimed", "running") and \
-                    (t["lease_expires_at"] is None or now < t["lease_expires_at"]):
+            if t["state"] in ("claimed", "running") and lifecycle.lease_active(t, now):
                 continue
             attempt = _one(c, "SELECT * FROM attempts WHERE task_id = ? ORDER BY seq DESC LIMIT 1",
                            (t["task_id"],))
@@ -358,6 +357,12 @@ def _record(store, cand, asked, decision, request_id):
         moved = _changed(_view(c, t["task_id"]), seen)
         if moved:
             return moved
+        # plan 19 A3: the lease is read AGAIN here, in the transaction that moves the task, with this
+        # transaction's own `now`: whatever the scan saw, a lease that is in force now is not reassigned
+        live = _one(c, "SELECT state, lease_holder, lease_token, lease_expires_at FROM tasks WHERE task_id = ?",
+                    (t["task_id"],))
+        if live["state"] in ("claimed", "running") and lifecycle.lease_active(live, now):
+            return ["lease"]
         hooks.point("recovery_in_record")
         ev = dict(run_id=t["run_id"], task_id=t["task_id"], request_id=request_id)
         for ef in decision["effects"]:
@@ -446,54 +451,44 @@ def _check_requested(requested_plans):
     return dict(requested_plans)
 
 
-_OB_NON_TERMINAL = "o.state NOT IN ('released','never_created','retired')"
+_OB_NON_TERMINAL = "o.state NOT IN ('released','never_created','retired','unused')"
 
 
-def _obligation_phase(store, *, request_id, now, reconcile, authorized_by, reconcile_resources):
-    """Plan 7.5: one read scans every non-terminal obligation of every NATIVE run - open, waiting
-    (`recovery_required`, `needs_human`) and `closed` - whatever state its task is in. With resource
-    authorization (`reconcile=True`: `recover(reconcile_resources=True, authorized_by=...)`) each
-    attempt is reconciled by `obligations.reconcile_attempt` (seal, settle, commit under
-    revalidation), outside this read; otherwise they are only reported. Imported historical runs are
-    reported and never touched. It never reopens a run, never changes a run's state or `result`,
-    never resumes or dispatches. An attempt whose lease is still live is skipped: sealing it would
-    take a healthy worker's authority away."""
+def _obligation_phase(store, *, authorized_by, reconcile_resources):
+    """Plan 7.5 and 19 A2: one read scans every non-terminal obligation of every NATIVE run - open, waiting
+    (`recovery_required`, `needs_human`) and `closed` - whatever state its task is in, and IDENTIFIES the attempts
+    that need the worker's reconciliation (`requires_worker_reconciliation`, the report shape of
+    `obligations._worker_report`: machine-readable, so WF-009 can invoke the worker's
+    `reconcile_attempt` automatically). It never seals, never observes, never settles - not even with
+    `reconcile_resources=True`, which only records who authorized resource work (`authorized_by` in each entry):
+    the worker's fenced protocol (seal file under `ops.lock`, then the seal row) is the only sealing path for an
+    attempt that has managed-resource obligations. Imported historical runs are reported and never touched; a run
+    is never reopened, its state and `result` never changed. The lease of each attempt's task is read in this
+    transaction (`lifecycle.lease_active`: no expiry is active) and reported, never acted on."""
     from . import obligations
     with store._read() as c:
+        now = store.clock.now()
         rows = _all(c, "SELECT o.obligation_id, o.run_id, o.task_id, o.attempt_id, o.kind, o.state, "
-                       "r.kind AS run_kind, r.state AS run_state, t.state AS task_state, "
-                       "t.lease_expires_at AS lease_expires_at "
+                       "r.kind AS run_kind, r.state AS run_state, t.state AS task_state "
                        "FROM resource_obligations o JOIN runs r ON r.run_id = o.run_id "
                        "LEFT JOIN tasks t ON t.task_id = o.task_id WHERE " + _OB_NON_TERMINAL + " ORDER BY o.rowid")
-    out = {"reconcile_resources": reconcile_resources, "scanned": [], "historical": [], "reconciled": []}
-    attempts = {}
-    for r in rows:
-        if r["run_kind"] != "native":
-            out["historical"].append(r["obligation_id"])
-            continue
-        out["scanned"].append({"obligation_id": r["obligation_id"], "run_id": r["run_id"],
-                               "run_state": r["run_state"], "task_id": r["task_id"],
-                               "task_state": r["task_state"], "attempt_id": r["attempt_id"],
-                               "kind": r["kind"], "state": r["state"],
-                               "blocking": r["state"] in lifecycle.OB_BLOCKING and r["kind"] != "tombstone"})
-        attempts.setdefault(r["attempt_id"], r)
-    if not reconcile:
-        return out
-    for attempt_id, r in attempts.items():
-        entry = {"run_id": r["run_id"], "attempt_id": attempt_id}
-        live = r["task_state"] in ("claimed", "running") and r["lease_expires_at"] is not None \
-            and now < r["lease_expires_at"]
-        if live:
-            entry.update(outcome="skipped", reason="lease_live")
-        else:
-            try:
-                res = obligations.reconcile_attempt(
-                    store, r["run_id"], attempt_id, authorized_by=authorized_by,
-                    request_id="recover:%s:reconcile:%s" % (request_id, attempt_id))
-                entry.update(outcome="reconciled", seal_id=res["seal_id"], observation=res["observation"])
-            except StoreError as exc:
-                entry.update(outcome="error", code=exc.code, message=exc.message)
-        out["reconciled"].append(entry)
+        out = {"reconcile_resources": reconcile_resources, "scanned": [], "historical": [],
+               "requires_worker_reconciliation": []}
+        attempts = {}
+        for r in rows:
+            if r["run_kind"] != "native":
+                out["historical"].append(r["obligation_id"])
+                continue
+            out["scanned"].append({"obligation_id": r["obligation_id"], "run_id": r["run_id"],
+                                   "run_state": r["run_state"], "task_id": r["task_id"],
+                                   "task_state": r["task_state"], "attempt_id": r["attempt_id"],
+                                   "kind": r["kind"], "state": r["state"],
+                                   "blocking": r["state"] in lifecycle.OB_BLOCKING and r["kind"] != "tombstone"})
+            attempts.setdefault(r["attempt_id"], r)
+        who = authorized_by if reconcile_resources else None
+        for attempt_id in attempts:
+            out["requires_worker_reconciliation"].append(
+                obligations._worker_report(c, attempt_id, authorized_by=who, now=now))
     return out
 
 
@@ -511,10 +506,9 @@ def reconcile(store, *, request_id, session_probe, verifier, apply, probe_timeou
     requested = _check_requested(requested_plans)
     if reconcile_resources and not (isinstance(authorized_by, str) and authorized_by.strip()):
         raise ValueError("reconcile_resources=True needs authorized_by: who authorized touching resources")
-    # the obligation phase comes first (plan 7.5): what it settles is what the task phases then see
-    obligations_report = _obligation_phase(store, request_id=request_id, now=store.clock.now(),
-                                           reconcile=bool(reconcile_resources and apply),
-                                           authorized_by=authorized_by, reconcile_resources=bool(reconcile_resources))
+    # the obligation phase comes first (plan 7.5, 19 A2): it identifies, it settles nothing
+    obligations_report = _obligation_phase(store, authorized_by=authorized_by,
+                                           reconcile_resources=bool(reconcile_resources))
     now = store.clock.now()
     seen = _scan(store, now, requested)
     plans = seen["plans"]
@@ -607,8 +601,7 @@ def reconcile(store, *, request_id, session_probe, verifier, apply, probe_timeou
             else:
                 entry["outcome"] = "applied"
         report["tasks"].append(entry)
-    report["changed"] = any(e["outcome"] == "applied" for e in report["tasks"] + report["runs"]) \
-        or any(r["outcome"] == "reconciled" for r in obligations_report["reconciled"])
+    report["changed"] = any(e["outcome"] == "applied" for e in report["tasks"] + report["runs"])
     return report
 
 
@@ -728,7 +721,7 @@ def _resolve_task(store, c, now, request_id, task_id, resolved_by, decision, not
     lifecycle.check("task", task["state"], decision, ref=task_id)
     # G2 (an administrative end) and G4 (ready): a human decision never discharges a resource obligation
     store_mod._obligation_gate(c, "resolve", task_id=task_id, retired=decision == "ready")
-    if task["lease_expires_at"] is not None and now < task["lease_expires_at"]:
+    if lifecycle.lease_active(task, now):
         _refuse(task, decision, "task %r still holds a lease in force until %s; a person does not "
                 "override a live lease" % (task_id, task["lease_expires_at"]),
                 reason="lease_in_force", expires_at=task["lease_expires_at"])

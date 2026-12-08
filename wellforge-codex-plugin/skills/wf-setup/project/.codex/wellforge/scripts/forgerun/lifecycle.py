@@ -86,6 +86,26 @@ TRANSITIONS = {
 DEFAULT_LEASE_S = 900
 MAX_LEASE_S = 86400
 
+
+def lease_active(task, now):
+    """Plan 19 A3, the one rule for "is this task's lease in force": every reader (the recovery scan, the commit of
+    a transition, an observation's authority, `resolve`) asks this and no other. `task` carries `state`,
+    `lease_holder`, `lease_token`, `lease_expires_at`; `now` is read in the caller's own transaction.
+
+    * a lease without an expiration is ACTIVE - it never lapses by itself;
+    * a lease with some but not all of its evidence (holder, token, expiry) is ACTIVE: evidence that is
+      missing or incomplete never authorizes reassignment;
+    * a `claimed`/`running` task with no lease evidence at all is ACTIVE for the same reason; any other state with
+      none (a task a recovery pass made ready, a person's decision) holds no lease;
+    * otherwise the lease is active until `expires_at` (timestamps are fixed-width UTC, so strings compare)."""
+    holder, token, expires = task["lease_holder"], task["lease_token"], task["lease_expires_at"]
+    if holder is None and token is None and expires is None:
+        return task["state"] in ("claimed", "running")
+    if holder is None or token is None or expires is None:
+        return True
+    return now < expires
+
+
 # What the caller may complete an attempt with: the caller's task outcome (never harness_state).
 COMPLETE_OUTCOMES = ("succeeded", "failed", "cancelled")
 
@@ -125,15 +145,17 @@ TRANSITION_REASONS = {
 # ── managed-resource obligations (schema v2, plan.md 7.2) ────────────────────────────────────
 # Kept apart from ENTITIES: an obligation is not moved by a caller's decision; only a registered
 # inspector's finding moves it (obligations.py maps finding -> target), and the database re-checks.
-OB_STATES = ("open", "held", "unknown", "quarantined", "released", "never_created", "retired")
-OB_TERMINAL = frozenset({"released", "never_created", "retired"})
+OB_STATES = ("open", "held", "unknown", "quarantined", "released", "never_created", "retired", "unused")
+# `unused` (plan 19 C2) is a tombstone's own terminal state: the name reservation was never acquired and cannot
+# materialize through an outstanding operation. It is not `removed`/`released` (nothing existed to remove).
+OB_TERMINAL = frozenset({"released", "never_created", "retired", "unused"})
 # blocking = the resource may still exist and nobody verified it gone (kind != tombstone);
 # `quarantined` is contained and every tombstone is non-blocking, non-terminal.
 OB_BLOCKING = frozenset({"open", "held", "unknown"})
 OB_TRANSITIONS = {
-    "open": ("held", "unknown", "quarantined", "released", "never_created", "retired"),
+    "open": ("held", "unknown", "quarantined", "released", "never_created", "retired", "unused"),
     "held": ("unknown", "released", "retired"),
-    "unknown": ("held", "quarantined", "released", "never_created", "retired"),
+    "unknown": ("held", "quarantined", "released", "never_created", "retired", "unused"),
     "quarantined": ("unknown", "released", "never_created", "retired"),
 }
 OB_KINDS = ("volume", "container", "network", "tombstone", "host_process_group")

@@ -158,7 +158,7 @@ _PAIR_OK = " OR ".join("(OLD.state = '%s' AND NEW.state IN (%s))" % (f, ",".join
                        for f, ts in _ALLOWED_PAIRS)
 _IDENTITY = ("obligation_id", "run_id", "task_id", "attempt_id", "node_id", "runtime_id", "daemon_id",
              "endpoint", "kind", "role", "name", "nonce", "guards", "opened_at")
-_INV, _OPEN = "invalid_transition", "resource_obligation_open"
+_INV, _OPEN, _CONFLICT = "invalid_transition", "resource_obligation_open", "conflict"
 
 V2 = [
     """CREATE TABLE resource_obligations (
@@ -226,6 +226,18 @@ V2 = [
              "NEW.kind = 'tombstone' AND NEW.state = 'released' AND NEW.barrier_ref IS NULL", _INV),
     _trigger("ob_barrier_target", "UPDATE", "resource_obligations",
              "NEW.barrier_ref IS NOT OLD.barrier_ref AND NEW.state NOT IN ('never_created','released')", _INV),
+    # plan 19 C2: `unused` is a tombstone that was never acquired. The graph (open|unknown -> unused) is the shared
+    # `ob_graph`; these say what only a tombstone, never held, with that observation's evidence, may do. The
+    # evidence marker is the canonical-JSON text `"finding":["tombstone_unused",` that `obligations.observe`
+    # writes for that finding; the store's `_target` verifies the proof itself - this is the schema's backstop.
+    _trigger("ob_unused", "UPDATE", "resource_obligations",
+             "NEW.state = 'unused' AND (NEW.kind <> 'tombstone' OR NEW.ever_held <> 0 OR NEW.object_id IS NOT NULL)", _INV),
+    _trigger("ob_unused_evidence", "UPDATE", "resource_obligations",
+             "NEW.state = 'unused' AND (NEW.evidence IS NULL OR "
+             "instr(NEW.evidence, '\"finding\":[\"tombstone_unused\",') = 0)", _INV),
+    _trigger("ob_unused_guard", "UPDATE", "resource_obligations",
+             "NEW.state = 'unused' AND NOT EXISTS (SELECT 1 FROM resource_obligations g WHERE "
+             "g.obligation_id = NEW.guards AND g.state IN ('held','released','never_created'))", _INV),
     # 7.3 item 2: insert
     _trigger("ob_insert_initial", "INSERT", "resource_obligations",
              "NEW.state <> 'open' OR NEW.revision <> 0 OR NEW.object_id IS NOT NULL OR NEW.ever_held <> 0 "
@@ -245,6 +257,45 @@ V2 = [
              "NEW.kind = 'tombstone' AND (NOT EXISTS (SELECT 1 FROM attempt_seals s "
              "WHERE s.attempt_id = NEW.attempt_id) OR NOT EXISTS (SELECT 1 FROM resource_obligations g "
              "WHERE g.obligation_id = NEW.guards AND g.attempt_id = NEW.attempt_id))", _INV),
+] + [
+    # plan 19 A4: a replacement path (INSERT OR REPLACE, REPLACE INTO, UPDATE OR REPLACE, an UPSERT) deletes the
+    # conflicting row without firing DELETE triggers unless the connection set `recursive_triggers` - a PRAGMA
+    # the released v1 client does not set and a connection cannot be made to. BEFORE INSERT / BEFORE UPDATE
+    # triggers fire whatever the pragma says, so the guards refuse the statement when its key already names a
+    # row they protect. A plain duplicate insert fails here with the same `conflict` the UNIQUE constraint gave.
+    _trigger("ob_no_replace", "INSERT", "resource_obligations",
+             "EXISTS (SELECT 1 FROM resource_obligations x WHERE x.obligation_id = NEW.obligation_id "
+             "OR (NEW.kind <> 'tombstone' AND x.kind <> 'tombstone' AND x.runtime_id = NEW.runtime_id "
+             "AND x.name = NEW.name) "
+             "OR (NEW.kind = 'tombstone' AND x.kind = 'tombstone' AND x.guards = NEW.guards))", _CONFLICT),
+    _trigger("binding_no_replace", "INSERT", "attempt_bindings",
+             "EXISTS (SELECT 1 FROM attempt_bindings x WHERE x.attempt_id = NEW.attempt_id)", _CONFLICT),
+    _trigger("seal_no_replace", "INSERT", "attempt_seals",
+             "EXISTS (SELECT 1 FROM attempt_seals x WHERE x.attempt_id = NEW.attempt_id)", _CONFLICT),
+    _trigger("retirement_no_replace", "INSERT", "runtime_retirements",
+             "EXISTS (SELECT 1 FROM runtime_retirements x WHERE x.runtime_id = NEW.runtime_id)", _CONFLICT),
+    _trigger("exposure_no_replace", "INSERT", "credential_exposures",
+             "EXISTS (SELECT 1 FROM credential_exposures x WHERE x.exposure_id = NEW.exposure_id)", _CONFLICT),
+    # the rows an obligation hangs on: only those that carry an obligation are guarded, so WF-007's own
+    # behaviour for every other row (the plain UNIQUE failure) is exactly what it was
+    _trigger("tasks_no_replace_ob", "INSERT", "tasks",
+             "EXISTS (SELECT 1 FROM tasks t WHERE (t.task_id = NEW.task_id OR (t.run_id = NEW.run_id AND t.ref = NEW.ref)) "
+             "AND %s)" % _any_obligation("task_id", "t.task_id"), _CONFLICT),
+    _trigger("attempts_no_replace_ob", "INSERT", "attempts",
+             "EXISTS (SELECT 1 FROM attempts a WHERE (a.attempt_id = NEW.attempt_id OR "
+             "(a.task_id = NEW.task_id AND a.seq = NEW.seq)) AND %s)" % _any_obligation("attempt_id", "a.attempt_id"),
+             _CONFLICT),
+    _trigger("runs_no_replace_ob", "INSERT", "runs", _any_obligation("run_id", "NEW.run_id"), _CONFLICT),
+    _trigger("tasks_no_replace_ob_upd", "UPDATE OF task_id, run_id, ref", "tasks",
+             "EXISTS (SELECT 1 FROM tasks t WHERE t.task_id <> OLD.task_id AND (t.task_id = NEW.task_id OR "
+             "(t.run_id = NEW.run_id AND t.ref = NEW.ref)) AND %s)" % _any_obligation("task_id", "t.task_id"),
+             _CONFLICT),
+    _trigger("attempts_no_replace_ob_upd", "UPDATE OF attempt_id, task_id, seq", "attempts",
+             "EXISTS (SELECT 1 FROM attempts a WHERE a.attempt_id <> OLD.attempt_id AND (a.attempt_id = NEW.attempt_id "
+             "OR (a.task_id = NEW.task_id AND a.seq = NEW.seq)) AND %s)" % _any_obligation("attempt_id", "a.attempt_id"),
+             _CONFLICT),
+    _trigger("runs_no_replace_ob_upd", "UPDATE OF run_id", "runs",
+             "NEW.run_id IS NOT OLD.run_id AND %s" % _any_obligation("run_id", "NEW.run_id"), _CONFLICT),
 ] + [
     # 7.3 items 3 and 5: nothing is ever deleted; the audit tables are insert-only
     _trigger(rule, event, table, "1", _INV)

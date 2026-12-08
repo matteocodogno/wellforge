@@ -19,8 +19,51 @@ from .errors import StoreError
 MODES = ("confirm", "reconcile")
 EVIDENCE_CLASSES = ("decommissioned_by_control_plane", "state_destroyed_observed", "attested_loss")
 LIFETIMES = ("static", "expiring")
+# plan 19 / security #14: the exposure record's descriptive fields are closed, never free text. `source_kind` is
+# where the grant came from (plan 10.1: `env:VAR`, `fd:N`; keychain and command sources are named by the plan and
+# unsupported in WF-008 - a later amendment widens what a node can deliver, not what a record may say).
+SOURCE_KINDS = ("env", "fd", "keychain", "command")
+# `declared_revocation` is `<kind>` or `<kind>:<reference>`: how the grant is revoked, and an opaque reference
+# (a ticket, a console path) of at most 128 safe characters - never a value, never a URL with a query.
+REVOCATION_PATHS = ("provider_console", "provider_api", "expiry", "manual", "none")
+_REVOCATION_REF = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
 _GRANT = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 MAX_SCOPE_NOTE = 256
+
+# What looks like a secret value (best effort, never a guarantee): refused in a record, redacted in a message.
+_SECRET_SHAPES = tuple(re.compile(p) for p in (
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    r"\bAKIA[0-9A-Z]{16}\b",
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})",
+    r"\bsk-[A-Za-z0-9_-]{16,}",
+    r"\bxox[baprs]-[A-Za-z0-9-]{10,}",
+    r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+    r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}",
+    r"(?i)\b(?:api[_-]?key|token|secret|passw(?:or)?d|authorization)\b\s*[:=]\s*\S{6,}",
+    r"://[^/\s:@]+:[^/\s@]+@",
+    r"[A-Za-z0-9+/_=-]{40,}",
+))
+MAX_ERROR_MESSAGE = 200
+
+
+def _has_secret_shape(text):
+    return any(p.search(text) for p in _SECRET_SHAPES)
+
+
+def _bounded_message(text, limit=MAX_ERROR_MESSAGE):
+    """Text that is safe to hand back to a caller: secret shapes redacted first (so one cut by the bound is not
+    half-leaked), every non-printable character a space, runs of whitespace collapsed, at most `limit` characters."""
+    if not isinstance(text, str):
+        return ""
+    for p in _SECRET_SHAPES:
+        text = p.sub("[redacted]", text)
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _type_name(value):
+    return re.sub(r"[^A-Za-z0-9_.]", "_", type(value).__name__)[:80]
 
 OB_COLUMNS = ("obligation_id", "run_id", "task_id", "attempt_id", "node_id", "runtime_id", "daemon_id",
               "endpoint", "kind", "role", "name", "nonce", "guards", "object_id", "ever_held", "state",
@@ -260,7 +303,9 @@ def open(store, *, holder, token, attempt_id, kind, role, name, nonce, runtime_i
 
 # ── observe: read -> inspect (outside any transaction) -> commit under revalidation ─────────
 FINDINGS = ("created", "present", "removed", "never_sent", "tombstone_established", "contained",
-            "absent_after_barrier", "inconclusive")
+            "absent_after_barrier", "inconclusive", "tombstone_unused")
+# plan 19 C2: what a `tombstone_unused` finding must prove. Its argument is exactly these fields.
+UNUSED_BASES = ("create_refused_name_taken", "create_never_sent")
 # what a controller (read-only Docker calls, `confirm`) may report; settling findings are the verifier's
 CONTROLLER_FINDINGS = frozenset({"created", "present", "removed", "inconclusive"})
 
@@ -358,6 +403,11 @@ def _target(c, row, ob, name, arg, controller):
         if kind == "volume" or st == "quarantined":
             raise _Stale("finding_inapplicable")
         return "never_created", {}
+    if name == "tombstone_unused":
+        if kind != "tombstone" or st not in ("open", "unknown"):
+            raise _Stale("finding_inapplicable")
+        _unused_proof(c, row, arg)
+        return "unused", {}
     if name == "tombstone_established":
         if kind not in ("container", "network") or st == "quarantined":
             raise _Stale("finding_inapplicable")
@@ -377,12 +427,66 @@ def _target(c, row, ob, name, arg, controller):
     raise _Stale("finding_unknown")
 
 
+def _unused_proof(c, row, arg):
+    """Plan 19 C2: the evidence that a tombstone was NOT acquired and cannot materialize through an outstanding
+    operation, as the store can check it. `arg` is exactly
+
+        {"basis": "create_refused_name_taken" | "create_never_sent", "guarded": <the guarded obligation's id>,
+         "journal_pos": <int >= 0: the journal line that concluded the tombstone's create (the 409 outcome) or, for
+         create_never_sent, the seal anchor after which no create of it was issued>,
+         "operations_concluded": true,    # every may_execute the journal holds for the tombstone's create has an outcome
+         "conflicting_id": <str>}         # create_refused_name_taken only: the object the 409 named
+
+    `create_refused_name_taken`: the daemon answered the tombstone's create with 409 naming an object, and that
+    object is the guarded obligation's own recorded one (held, or released since): the name was taken by the
+    original, so the tombstone was refused, not created. `create_never_sent`: the guarded obligation is settled
+    without a resource (never_created) or released, and no create of the tombstone was ever sent. Either way the
+    verifier asserts `operations_concluded`: no request for the tombstone is still in flight that could create it
+    after the original's name is free. A malformed or unproven argument is `observation_stale`; nothing changes."""
+    keys = {"basis", "guarded", "journal_pos", "operations_concluded"}
+    if not isinstance(arg, dict):
+        raise _Stale("finding_invalid")
+    if arg.get("basis") not in UNUSED_BASES:
+        raise _Stale("finding_invalid")
+    if set(arg) != keys | ({"conflicting_id"} if arg["basis"] == "create_refused_name_taken" else set()):
+        raise _Stale("finding_invalid")
+    pos = arg["journal_pos"]
+    if isinstance(pos, bool) or not isinstance(pos, int) or pos < 0:
+        raise _Stale("finding_invalid")
+    if not isinstance(arg["guarded"], str) or not arg["guarded"]:
+        raise _Stale("finding_invalid")
+    if arg["operations_concluded"] is not True:
+        if arg["operations_concluded"] is False:
+            raise _Stale("operations_not_concluded")
+        raise _Stale("finding_invalid")
+    if arg["guarded"] != row["guards"]:
+        raise _Stale("guard_mismatch")
+    g = store_mod._one(c, "SELECT state, object_id, attempt_id FROM resource_obligations WHERE obligation_id = ?",
+                       (row["guards"],))
+    if g is None or g["attempt_id"] != row["attempt_id"]:
+        raise _Stale("guard_mismatch")
+    if arg["basis"] == "create_refused_name_taken":
+        cid = arg["conflicting_id"]
+        if not isinstance(cid, str) or not cid:
+            raise _Stale("finding_invalid")
+        if g["state"] not in ("held", "released"):
+            raise _Stale("guarded_not_settled")
+        if g["object_id"] != cid:
+            raise _Stale("conflicting_id_mismatch")
+    elif g["state"] not in ("never_created", "released"):
+        raise _Stale("guarded_not_settled")
+
+
 def _revalidate(store, c, now, a, task, binding, seal, retired, row, ob, authority, mode, current_digest):
     """Everything plan 7.4 item 3 lists, read in the commit transaction."""
     if row["state"] in lifecycle.OB_TERMINAL:
         raise _Stale("obligation_terminal")
     if row["revision"] != ob.based_on_revision:
         raise _Stale("revision_changed")
+    # a digest is a non-empty string on every side: `None in {x, None}` must never be an answer (security #6)
+    for digest in (ob.node_binding_digest, binding["node_binding_digest"]):
+        if not isinstance(digest, str) or not digest:
+            raise _Stale("node_binding_missing")
     if ob.node_binding_digest not in {binding["node_binding_digest"], current_digest}:
         raise _Stale("node_binding_changed")
     if ob.runtime_id != row["runtime_id"]:
@@ -398,7 +502,7 @@ def _revalidate(store, c, now, a, task, binding, seal, retired, row, ob, authori
             raise _Stale("attempt_sealed")
         live = (task["lease_holder"] == authority.holder and task["lease_token"] == authority.token
                 and a["fence_token"] == authority.token and task["state"] in ("claimed", "running")
-                and (task["lease_expires_at"] is None or now < task["lease_expires_at"]))
+                and lifecycle.lease_active(task, now))
         if not live:
             raise _Stale("lease_not_held")
     elif seal is None or seal["seal_id"] != authority.seal_id:
@@ -448,9 +552,15 @@ def observe(store, attempt_id, *, mode, authority, request_id, timeout_s=30, tim
     if how == "timeout":
         error = {"error": "timeout", "timeout_s": timeout_s}
     elif how == "raised":
-        error = {"error": type(value).__name__, "message": str(value)}
+        # the class and a bounded, sanitized message only (security #6): an inspector's exception text is
+        # whatever a Docker response, a path or a library put in it - it is never handed back raw
+        try:
+            text = str(value)
+        except Exception:  # noqa: BLE001 - an exception that cannot describe itself is still an error
+            text = ""
+        error = {"error": _type_name(value), "message": _bounded_message(text)}
     elif not (isinstance(value, (list, tuple)) and all(isinstance(x, Observation) for x in value)):
-        error = {"error": "invalid_answer", "got": repr(value)[:200]}
+        error = {"error": "invalid_answer", "got": _type_name(value)}
     if error is not None:
         report["inspector"] = error
         report["obligations"] = [{"obligation_id": o["obligation_id"], "outcome": "no_observation"} for o in live]
@@ -555,7 +665,7 @@ def retire_runtime(store, runtime_id, *, retirement_id, evidence_class, authoriz
                   "record, at) VALUES (?, ?, ?, ?, ?, ?)",
                   (runtime_id, retirement_id, evidence_class, authorized_by, record_json, now))
         affected = _rows(c, "SELECT * FROM resource_obligations WHERE runtime_id = ? AND state NOT IN "
-                            "('released','never_created','retired') ORDER BY rowid", (runtime_id,))
+                            "('released','never_created','retired','unused') ORDER BY rowid", (runtime_id,))
         hooks.point("mid_txn_after_state")
         store._journal(c, now, "runtime.retired",
                        {"runtime_id": runtime_id, "retirement_id": retirement_id, "evidence_class": evidence_class,
@@ -588,7 +698,12 @@ def record_credential_exposure(store, *, holder, token, attempt_id, worker_oblig
     """Record, before a grant is delivered, that this attempt's worker was given `grant_name`: names,
     the source kind, the caller-declared lifetime class (`static|expiring`), the declared revocation
     path and scope (free text, at most 256 characters), and the node `profile` - read from the
-    attempt's binding, never from the caller. Never a value. Insert-only and non-blocking: it
+    attempt's binding, never from the caller. Never a value: `scope_note` is free text for the SCOPE of the grant
+    ("repository contents, read-only") and must not contain a value - a note that looks like a secret (private
+    key, provider token shapes, JWT, bearer, `key=value`, credentials in a URL, a long opaque string) is refused
+    and nothing is recorded; the screen is best effort, not a guarantee, so callers never put a value there.
+    `source_kind` and `declared_revocation` are closed (`SOURCE_KINDS`, `REVOCATION_PATHS` with an optional
+    `:<reference>`), journaled as given. Insert-only and non-blocking: it
     describes a delivery, not an uncertain outcome; completion, cancellation, cleanup and retirement
     never resolve or erase it."""
     store_mod._text("request_id", request_id)
@@ -596,10 +711,17 @@ def record_credential_exposure(store, *, holder, token, attempt_id, worker_oblig
         raise ValueError("grant_name matches ^[A-Z][A-Z0-9_]{0,63}$")
     if declared_lifetime not in LIFETIMES:
         raise ValueError("declared_lifetime is one of %s" % ", ".join(LIFETIMES))
-    store_mod._text("source_kind", source_kind)
-    store_mod._text("declared_revocation", declared_revocation)
+    if source_kind not in SOURCE_KINDS:
+        raise ValueError("source_kind is one of %s" % ", ".join(SOURCE_KINDS))
+    kind_, _, ref = declared_revocation.partition(":") if isinstance(declared_revocation, str) else (None, "", "")
+    if kind_ not in REVOCATION_PATHS or (":" in declared_revocation and not _REVOCATION_REF.match(ref)):
+        raise ValueError("declared_revocation is one of %s, optionally followed by :<reference> of at most 128 "
+                         "characters from [A-Za-z0-9._/-]" % ", ".join(REVOCATION_PATHS))
     if not isinstance(scope_note, str) or not scope_note.strip() or len(scope_note) > MAX_SCOPE_NOTE:
         raise ValueError("scope_note is a non-empty string of at most %d characters" % MAX_SCOPE_NOTE)
+    if _has_secret_shape(scope_note):
+        raise ValueError("scope_note looks like it contains a secret value; it describes the scope of a grant and "
+                         "never contains a value (nothing was recorded)")
     payload = {"holder": holder, "token": token, "attempt_id": attempt_id,
                "worker_obligation_id": worker_obligation_id, "grant_name": grant_name,
                "source_kind": source_kind, "declared_lifetime": declared_lifetime,
@@ -653,33 +775,64 @@ def _native_attempt(c, run_id, attempt_id):
     return run, a
 
 
+WORKER_PROTOCOL = "forgeworker.reconcile_attempt"
+REQUIRES_WORKER_REASON = "managed_resource_obligations"
+
+
+def _worker_report(c, attempt_id, *, authorized_by, now):
+    """What the database side can say about one attempt's need for the worker's reconciliation (plan 19 A2), read in
+    the caller's transaction and never written. The machine-readable shape WF-009 acts on automatically:
+
+        {"run_id", "task_id", "attempt_id", "run_state", "task_state",
+         "outcome": "worker_reconciliation_required" | "nothing_to_reconcile",
+         "requires_worker_reconciliation": bool, "protocol": "forgeworker.reconcile_attempt",
+         "reason": "managed_resource_obligations",
+         "authorized_by": who asked (None: not asked under resource authorization),
+         "lease": {"state": "active" | "lapsed" | "none", "expires_at": ...},   # lifecycle.lease_active, now
+         "seal": None | {"seal_id", "sealed_by", "sealed_at"},     # a seal row exists only after the worker's seal file
+         "node_id", "runtime_id": the attempt binding's (None if unbound),
+         "obligations": [{"obligation_id", "kind", "state", "blocking"}]   # every non-terminal one
+         "blocking": [obligation ids that block complete/close]}
+
+    Sealing an attempt that has managed-resource obligations is the worker's: the seal file under `ops.lock`
+    first, then the seal row (`seal_attempt`), so the fence and the store agree on who may still act. This side
+    never seals, never observes, never settles."""
+    a = _attempt(c, attempt_id)
+    task = store_mod._one(c, "SELECT * FROM tasks WHERE task_id = ?", (a["task_id"],))
+    run = store_mod._one(c, "SELECT state FROM runs WHERE run_id = ?", (a["run_id"],))
+    binding, seal = _binding(c, attempt_id), _seal(c, attempt_id)
+    live = [r for r in _rows(c, "SELECT obligation_id, kind, state FROM resource_obligations WHERE attempt_id = ? "
+                                "ORDER BY rowid", (attempt_id,)) if r["state"] not in lifecycle.OB_TERMINAL]
+    evidence = any(task[col] is not None for col in ("lease_holder", "lease_token", "lease_expires_at"))
+    lease = "active" if lifecycle.lease_active(task, now) else ("lapsed" if evidence else "none")
+    rows = [{"obligation_id": r["obligation_id"], "kind": r["kind"], "state": r["state"],
+             "blocking": r["state"] in lifecycle.OB_BLOCKING and r["kind"] != "tombstone"} for r in live]
+    return {"run_id": a["run_id"], "task_id": a["task_id"], "attempt_id": attempt_id, "run_state": run["state"],
+            "task_state": task["state"],
+            "outcome": "worker_reconciliation_required" if rows else "nothing_to_reconcile",
+            "requires_worker_reconciliation": bool(rows), "protocol": WORKER_PROTOCOL,
+            "reason": REQUIRES_WORKER_REASON, "authorized_by": authorized_by,
+            "lease": {"state": lease, "expires_at": task["lease_expires_at"]},
+            "seal": None if seal is None else {"seal_id": seal["seal_id"], "sealed_by": seal["sealed_by"],
+                                               "sealed_at": seal["sealed_at"]},
+            "node_id": None if binding is None else binding["node_id"],
+            "runtime_id": None if binding is None else binding["runtime_id"],
+            "obligations": rows, "blocking": [r["obligation_id"] for r in rows if r["blocking"]]}
+
+
 def reconcile_attempt(store, run_id, attempt_id, *, authorized_by, request_id):
-    """Explicit, authorized and mutating (the verifier role, plan 7.5): seal the attempt if it is not
-    sealed, then settle its obligations through the registered inspector in `reconcile` mode,
-    committing under revalidation. Works for attempts of open, waiting and closed native runs and
-    never changes the run (M9). The lock, the seal file and the Docker settlement are the fence's and
-    the inspector's (T5-T7); here is the store's half. `inspector_unregistered` is raised BEFORE
-    anything is sealed."""
+    """Explicit and authorized, and read-only (plan 19 A2): the store NEVER seals an attempt that has managed-resource
+    obligations and never settles one. There is one sealing protocol - the worker's `reconcile_attempt` (seal file
+    under `ops.lock`, then `seal_attempt`) - and this reports what it must reconcile, in the shape
+    `_worker_report` documents, so an operator or WF-009 can invoke it. An attempt with no
+    non-terminal obligation reports `nothing_to_reconcile` (ordinary WF-007 attempts and effects are not touched).
+    Works for attempts of open, waiting and closed native runs (M9); an imported historical run is
+    `historical_readonly`. `request_id` is accepted for the caller's correlation; nothing is recorded under it."""
     store_mod._text("request_id", request_id)
     store_mod._text("authorized_by", authorized_by)
-    if _INSPECTOR[0] is None:
-        raise StoreError("inspector_unregistered", "no inspector is registered in this process; nothing "
-                         "was sealed or observed")
     with store._read() as c:
         _native_attempt(c, run_id, attempt_id)
-        seal = _seal(c, attempt_id)
-    if seal is None:
-        try:
-            seal_attempt(store, attempt_id=attempt_id, seal_id="seal-" + uuid.uuid4().hex,
-                         sealed_by=authorized_by, request_id=request_id + ":seal")
-        except StoreError as exc:
-            if exc.code != "conflict":
-                raise
-        with store._read() as c:  # a competing verifier may have sealed first: its seal stands
-            seal = _seal(c, attempt_id)
-    report = observe(store, attempt_id, mode="reconcile",
-                     authority=Verifier(seal["seal_id"], authorized_by), request_id=request_id + ":observe")
-    return {"run_id": run_id, "attempt_id": attempt_id, "seal_id": seal["seal_id"], "observation": report}
+        return _worker_report(c, attempt_id, authorized_by=authorized_by, now=store.clock.now())
 
 
 def inspect_attempt(store, run_id, attempt_id):
@@ -694,5 +847,5 @@ def list_obligations(store, *, include_terminal=False):
     """Read-only (`doctor --obligations`): the non-terminal obligations of every run, closed ones
     included (terminal ones too with `include_terminal`), oldest first."""
     with store._read() as c:
-        where = "" if include_terminal else " WHERE state NOT IN ('released','never_created','retired')"
+        where = "" if include_terminal else " WHERE state NOT IN ('released','never_created','retired','unused')"
         return _rows(c, "SELECT * FROM resource_obligations" + where + " ORDER BY rowid")

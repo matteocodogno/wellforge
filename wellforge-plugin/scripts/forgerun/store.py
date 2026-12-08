@@ -165,7 +165,7 @@ def _id_part(name, value):
     return part
 
 
-_TRIGGER_REFUSAL = re.compile(r"(invalid_transition|resource_obligation_open|attempt_sealed)/([a-z0-9_]+)")
+_TRIGGER_REFUSAL = re.compile(r"(invalid_transition|resource_obligation_open|attempt_sealed|conflict)/([a-z0-9_]+)")
 
 
 def _map_sql(exc):
@@ -183,6 +183,8 @@ def _map_sql(exc):
         if m.group(1) == "resource_obligation_open":
             return StoreError("resource_obligation_open", "the task or run holds a resource obligation "
                               "that is not released (%s)" % m.group(2), detail)
+        if m.group(1) == "conflict":  # a replacement of a guarded row (plan 19 A4): the UNIQUE failure's code
+            return StoreError("conflict", "already exists: refused by the schema (%s)" % m.group(2), detail)
         if m.group(1) == "attempt_sealed":
             return StoreError("attempt_sealed", "the attempt is sealed: no obligation is opened on it", detail)
         return StoreError("invalid_transition", "refused by the schema (%s)" % m.group(2), detail)
@@ -1190,8 +1192,11 @@ class Store:
         ask outside any transaction, record one task per transaction). It classifies and records;
         it never claims, resumes, cancels, dispatches or creates an attempt. `apply=False` is a
         dry run. See `recovery.py` for the probe, verifier and timer protocols. Before its task phases
-        it scans the managed-resource obligations of every native run (schema v2); it settles them
-        only with `reconcile_resources=True, authorized_by=...` (plan 7.5)."""
+        it scans the managed-resource obligations of every native run (schema v2) and reports, under
+        `report["obligations"]["requires_worker_reconciliation"]`, every attempt that needs the worker's
+        fenced `reconcile_attempt`. It never seals or settles them, with or without
+        `reconcile_resources=True, authorized_by=...` (which records who authorized resource work):
+        the worker protocol is the only sealing path for such attempts (plan 19 A2)."""
         from . import recovery
         return recovery.reconcile(self, request_id=request_id, session_probe=session_probe,
                                   verifier=verifier, apply=apply, probe_timeout_s=probe_timeout_s,

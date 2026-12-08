@@ -48,6 +48,9 @@ EQUIVALENT = {
                                     "is handled and terminal rows are rejected earlier (obligation_terminal)",
     "stale:finding_unknown#1": "dead branch: _finding rejects every name outside FINDINGS before _target runs",
     "stale:revision_changed#1": "unreachable under BEGIN IMMEDIATE: the row cannot change between the read and the UPDATE",
+    "stale:guard_mismatch#1": "the guarded row of a tombstone is always in the tombstone's own attempt (ob_insert_tombstone) and "
+                              "cannot be deleted: reachable only by a schema tamper the contract check already refuses; kept so a "
+                              "forged row cannot turn into a TypeError",
 }
 
 
@@ -169,12 +172,12 @@ def build():
     add("g5_close:task-scope", MIG, '_blocking("run_id", "NEW.run_id")', '_blocking("task_id", "NEW.run_id")')
     # the transition table (single source: lifecycle.OB_TRANSITIONS, used by the triggers and the API)
     add("graph:held->quarantined", LIF, '"held": ("unknown", "released", "retired"),', '"held": ("unknown", "released", "retired", "quarantined"),')
-    add("graph:open->released-removed", LIF, '"open": ("held", "unknown", "quarantined", "released", "never_created", "retired"),',
-        '"open": ("held", "unknown", "quarantined", "never_created", "retired"),')
+    add("graph:open->released-removed", LIF, '"open": ("held", "unknown", "quarantined", "released", "never_created", "retired", "unused"),',
+        '"open": ("held", "unknown", "quarantined", "never_created", "retired", "unused"),')
     add("graph:quarantined->held", LIF, '"quarantined": ("unknown", "released", "never_created", "retired"),',
         '"quarantined": ("held", "unknown", "released", "never_created", "retired"),')
-    add("graph:unknown->quarantined-removed", LIF, '"unknown": ("held", "quarantined", "released", "never_created", "retired"),',
-        '"unknown": ("held", "released", "never_created", "retired"),')
+    add("graph:unknown->quarantined-removed", LIF, '"unknown": ("held", "quarantined", "released", "never_created", "retired", "unused"),',
+        '"unknown": ("held", "released", "never_created", "retired", "unused"),')
     add("graph:held->retired-removed", LIF, '"held": ("unknown", "released", "retired"),', '"held": ("unknown", "released"),')
     add("graph:released-leaves", LIF, '"quarantined": ("unknown", "released", "never_created", "retired"),',
         '"quarantined": ("unknown", "released", "never_created", "retired"),\n    "released": ("held",),')
@@ -190,8 +193,8 @@ def build():
     add("store:revalidate-skipped", STO, "                self._revalidate(conn)\n", "")
     add("store:doctor-contract-skipped", STO, "    if ok_version:\n        try:\n            migrations.verify_contract(conn)",
         "    if False:\n        try:\n            migrations.verify_contract(conn)")
-    add("store:trigger-code-attempt_sealed-lost", STO, "(invalid_transition|resource_obligation_open|attempt_sealed)/", "(invalid_transition|resource_obligation_open)/")
-    add("store:trigger-code-open-lost", STO, "(invalid_transition|resource_obligation_open|attempt_sealed)/", "(invalid_transition|attempt_sealed)/")
+    add("store:trigger-code-attempt_sealed-lost", STO, "(invalid_transition|resource_obligation_open|attempt_sealed|conflict)/", "(invalid_transition|resource_obligation_open|conflict)/")
+    add("store:trigger-code-open-lost", STO, "(invalid_transition|resource_obligation_open|attempt_sealed|conflict)/", "(invalid_transition|attempt_sealed|conflict)/")
     # the API gates
     for nth, op in enumerate(("claim", "complete", "close_run")):
         add("api-gate:%s-removed" % op, STO, '_obligation_gate(c, "%s",' % op, '(lambda *a, **k: None)(c, "%s",' % op)
@@ -213,15 +216,13 @@ def build():
     add("recover:retired-ignored", REC, "AND o.kind <> 'tombstone') OR o.state = 'retired')", "AND o.kind <> 'tombstone') OR 0)")
     add("recover:cas-obligations-dropped", REC, '    out["obligations"] = [list(o) for o in obligations]\n', "")
     add("recover:ready-defense-removed", REC, 'store_mod._obligation_gate(c, "recover"', '(lambda *a, **k: None)(c, "recover"')
-    add("recover-phase:reconcile-without-authorization", REC, "    if not reconcile:\n        return out", "    if False:\n        return out")
-    add("recover-phase:live-lease-sealed", REC, "        if live:\n            entry.update(outcome=\"skipped\", reason=\"lease_live\")", "        if False:\n            entry.update(outcome=\"skipped\", reason=\"lease_live\")")
     add("recover-phase:historical-reconciled", REC, 'if r["run_kind"] != "native":', "if False:")
     add("recover-phase:native-only-open-runs", REC, '"LEFT JOIN tasks t ON t.task_id = o.task_id WHERE " + _OB_NON_TERMINAL',
         '"LEFT JOIN tasks t ON t.task_id = o.task_id WHERE r.state = \'open\' AND " + _OB_NON_TERMINAL')
     add("recover-phase:authorization-not-required", REC, 'if reconcile_resources and not (isinstance(authorized_by, str) and authorized_by.strip()):',
         "if False:")
-    add("recover-phase:after-tasks", REC, "    obligations_report = _obligation_phase(store, request_id=request_id, now=store.clock.now(),\n                                           reconcile=bool(reconcile_resources and apply),",
-        "    obligations_report = _obligation_phase(store, request_id=request_id, now=store.clock.now(),\n                                           reconcile=False,")
+    add("recover-phase:never-identifies", REC, 'obligations._worker_report(c, attempt_id, authorized_by=who, now=now)', '{"requires_worker_reconciliation": False}')
+    add("recover-phase:authorizer-always-echoed", REC, "who = authorized_by if reconcile_resources else None", "who = authorized_by")
     # obligations.py: every staleness reason and every precondition
     src = open(os.path.join(SCRIPTS, OBL), encoding="utf-8").read()
     for m in re.finditer(r'raise _Stale\("(\w+)"\)', src):
@@ -230,8 +231,9 @@ def build():
     for i, (old, new) in enumerate((
             ('task["lease_holder"] == authority.holder', "True"), ('task["lease_token"] == authority.token', "True"),
             ('a["fence_token"] == authority.token', "True"), ('task["state"] in ("claimed", "running")', "True"),
-            ('(task["lease_expires_at"] is None or now < task["lease_expires_at"])', "True"))):
-        add("controller-live:conjunct%d" % i, OBL, old, new)
+            ('lifecycle.lease_active(task, now)', "True"))):
+        add("controller-live:conjunct%d" % i, OBL, old, new, nth=0 if i == 4 else None)  # 4: the commit-time rule, not the report's
+    add("controller-live:lease-rule-dropped", OBL, "and lifecycle.lease_active(task, now))", ")")
     add("revalidate:current-digest-ignored", OBL, "{binding[\"node_binding_digest\"], current_digest}", "{binding[\"node_binding_digest\"]}")
     add("authority:controller-findings-unrestricted", OBL, "    if controller and name not in CONTROLLER_FINDINGS:", "    if False:")
     add("holder-check:removed", OBL, 'store._holder_check(c, a["task_id"], holder, token, operation, now, request_id)', "None")
@@ -265,7 +267,7 @@ def build():
     add("target:removed-quarantined-id", OBL, "        if st == \"quarantined\":  # present", "        if False:  # present")
     # retirement and exposures
     add("retire:class-validated", OBL, "    if evidence_class not in EVIDENCE_CLASSES:", "    if False:")
-    add("retire:obligations-retired", OBL, "WHERE runtime_id = ? AND state NOT IN \"\n                            \"('released','never_created','retired') ORDER BY rowid", "WHERE runtime_id = ? AND 0 AND state NOT IN \"\n                            \"('released','never_created','retired') ORDER BY rowid")
+    add("retire:obligations-retired", OBL, "WHERE runtime_id = ? AND state NOT IN \"\n                            \"('released','never_created','retired','unused') ORDER BY rowid", "WHERE runtime_id = ? AND 0 AND state NOT IN \"\n                            \"('released','never_created','retired','unused') ORDER BY rowid")
     add("observe:ob_check-removed", OBL, '                    lifecycle.ob_check(row["state"], to)\n', "")
     add("retire:ob_check-removed", OBL, '            lifecycle.ob_check(r["state"], "retired")\n', "")
     add("exposure:grant-name", OBL, "if not isinstance(grant_name, str) or not _GRANT.match(grant_name):", "if False:")
@@ -277,12 +279,11 @@ def build():
     add("exposure:obligation-of-attempt", OBL, "if worker_obligation_id is not None and store_mod._one(", "if False and store_mod._one(")
     add("exposure:holder-checked", OBL, '"record_credential_exposure", now, request_id)\n        binding', '"record_credential_exposure", now, request_id) if False else _attempt(c, attempt_id)\n        binding')
     # reconcile_attempt and the read-only operations
-    add("reconcile:unregistered-before-seal", OBL, "    if _INSPECTOR[0] is None:\n        raise StoreError(\"inspector_unregistered\", \"no inspector is registered in this process; nothing \"\n                         \"was sealed or observed\")",
-        "    if False:\n        pass")
     add("reconcile:historical", OBL, '    if run["kind"] == "historical":', "    if False:")
     add("reconcile:attempt-in-run", OBL, 'if a is None or a["run_id"] != run_id:', "if a is None:")
-    add("reconcile:sealed-by-authorizer", OBL, "sealed_by=authorized_by, request_id=request_id + \":seal\")", "sealed_by=\"someone\", request_id=request_id + \":seal\")")
-    add("list:terminal-filter", OBL, 'where = "" if include_terminal else " WHERE state NOT IN (\'released\',\'never_created\',\'retired\')"', 'where = ""')
+    add("list:terminal-filter", OBL, 'where = "" if include_terminal else " WHERE state NOT IN (\'released\',\'never_created\',\'retired\',\'unused\')"', 'where = ""')
+    add("list:unused-listed", OBL, "\'retired\',\'unused\')\"", "\'retired\')\"")
+    add("recover-phase:unused-scanned", REC, "o.state NOT IN ('released','never_created','retired','unused')", "o.state NOT IN ('released','never_created','retired')")
     # replay
     for h in ("obligation.opened", "obligation.observed", "attempt.bound", "attempt.sealed", "runtime.retired", "credential.exposed"):
         fn = {"obligation.opened": "_obligation_opened", "obligation.observed": "_obligation_observed",
@@ -298,6 +299,89 @@ def build():
     add("reason:recovery-set", LIF, '    "resource_unreconciled",\n})\nNEEDS_HUMAN_REASONS', "})\nNEEDS_HUMAN_REASONS", suites=["forgerun-lifecycle.test.py"] + MAIN[1:2])
     add("reason:needs-human-set", LIF, '"execution_status_unknown", "resource_unreconciled",', '"execution_status_unknown",', suites=["forgerun-lifecycle.test.py"] + MAIN[1:2])
     add("errors:code-set", "forgerun/errors.py", '"resource_obligation_open", "observation_stale", "inspector_unregistered", "attempt_sealed",', '"resource_obligation_open", "observation_stale", "inspector_unregistered",', suites=MAIN[1:2])
+
+    # ── remediation round 1 (plan 19): replacement guards, `unused`, the lease rule, A2, #6, #14 ──────────────
+    add("replace:ob-id-clause", MIG, '"EXISTS (SELECT 1 FROM resource_obligations x WHERE x.obligation_id = NEW.obligation_id "',
+        '"EXISTS (SELECT 1 FROM resource_obligations x WHERE 0 "')
+    add("replace:ob-name-clause", MIG, "AND x.name = NEW.name)", "AND 0)")
+    add("replace:ob-tombstone-guard-clause", MIG, "OR (NEW.kind = 'tombstone' AND x.kind = 'tombstone' AND x.guards = NEW.guards))", "OR 0)")
+    add("replace:tasks-id-clause", MIG, "WHERE (t.task_id = NEW.task_id OR (t.run_id = NEW.run_id AND t.ref = NEW.ref)) \"",
+        "WHERE ((t.run_id = NEW.run_id AND t.ref = NEW.ref)) \"")
+    add("replace:tasks-ref-clause", MIG, "WHERE (t.task_id = NEW.task_id OR (t.run_id = NEW.run_id AND t.ref = NEW.ref)) \"",
+        "WHERE (t.task_id = NEW.task_id) \"")
+    add("replace:attempts-seq-clause", MIG, "(a.task_id = NEW.task_id AND a.seq = NEW.seq)) AND %s)\" % _any_obligation(\"attempt_id\", \"a.attempt_id\"),\n             _CONFLICT),\n    _trigger(\"runs_no_replace_ob\"",
+        "0) AND %s)\" % _any_obligation(\"attempt_id\", \"a.attempt_id\"),\n             _CONFLICT),\n    _trigger(\"runs_no_replace_ob\"")
+    add("replace:tasks-upd-ref-clause", MIG, "\"(t.run_id = NEW.run_id AND t.ref = NEW.ref)) AND %s)\" % _any_obligation(\"task_id\", \"t.task_id\"),\n             _CONFLICT),\n    _trigger(\"attempts_no_replace_ob_upd\"",
+        "\"0) AND %s)\" % _any_obligation(\"task_id\", \"t.task_id\"),\n             _CONFLICT),\n    _trigger(\"attempts_no_replace_ob_upd\"")
+    add("replace:conflict-code-lost", STO, '        if m.group(1) == "conflict":', "        if False:")
+    # `unused` (C2)
+    add("graph:open->unused-removed", LIF, '"open": ("held", "unknown", "quarantined", "released", "never_created", "retired", "unused"),',
+        '"open": ("held", "unknown", "quarantined", "released", "never_created", "retired"),')
+    add("graph:unknown->unused-removed", LIF, '"unknown": ("held", "quarantined", "released", "never_created", "retired", "unused"),',
+        '"unknown": ("held", "quarantined", "released", "never_created", "retired"),')
+    add("lifecycle:unused-not-terminal", LIF, 'OB_TERMINAL = frozenset({"released", "never_created", "retired", "unused"})',
+        'OB_TERMINAL = frozenset({"released", "never_created", "retired"})')
+    add("unused:finding-branch-removed", OBL, '    if name == "tombstone_unused":', "    if False:")
+    add("unused:kind-state-applicability", OBL, '        if kind != "tombstone" or st not in ("open", "unknown"):', "        if False:")
+    add("unused:basis-not-checked", OBL, '    if arg.get("basis") not in UNUSED_BASES:', "    if False:")
+    add("unused:extra-fields-allowed", OBL, '    if set(arg) != keys | ({"conflicting_id"} if arg["basis"] == "create_refused_name_taken" else set()):',
+        "    if False:")
+    add("unused:operations-concluded-not-true", OBL, '    if arg["operations_concluded"] is not True:', "    if False:")
+    add("unused:journal-pos-bool-ok", OBL, "if isinstance(pos, bool) or not isinstance(pos, int) or pos < 0:", "if not isinstance(pos, int) or pos < 0:")
+    add("unused:journal-pos-negative-ok", OBL, "if isinstance(pos, bool) or not isinstance(pos, int) or pos < 0:", "if isinstance(pos, bool) or not isinstance(pos, int):")
+    add("unused:guard-settled-held-only", OBL, '        if g["state"] not in ("held", "released"):', '        if g["state"] not in ("held",):')
+    add("unused:never-sent-guard-state", OBL, '    elif g["state"] not in ("never_created", "released"):', "    elif False:")
+    add("unused:finding-allowed-for-controller", OBL, 'CONTROLLER_FINDINGS = frozenset({"created", "present", "removed", "inconclusive"})',
+        'CONTROLLER_FINDINGS = frozenset({"created", "present", "removed", "inconclusive", "tombstone_unused"})')
+    # the lease rule (A3), exercised through recovery and resolve as well as the observation commit
+    LEASE = MAIN + ["forgerun-leases.test.py", "forgerun-recovery.test.py"]
+    add("lease:claimed-without-evidence-inactive", LIF, '        return task["state"] in ("claimed", "running")', "        return False", suites=LEASE)
+    add("lease:incomplete-evidence-inactive", LIF, "    if holder is None or token is None or expires is None:\n        return True",
+        "    if holder is None or token is None or expires is None:\n        return False", suites=LEASE)
+    add("lease:no-expiry-lapses", LIF, "    if holder is None or token is None or expires is None:\n        return True",
+        "    if holder is None or token is None:\n        return True", suites=LEASE)
+    add("lease:never-active", LIF, "    return now < expires", "    return False", suites=LEASE)
+    add("lease:boundary-inclusive", LIF, "    return now < expires", "    return now <= expires", suites=LEASE)
+    add("lease:scan-ignores-rule", REC, 'if t["state"] in ("claimed", "running") and lifecycle.lease_active(t, now):',
+        'if t["state"] in ("claimed", "running") and (t["lease_expires_at"] is None or now < t["lease_expires_at"]):', suites=LEASE)
+    add("lease:record-reread-dropped", REC, 'if live["state"] in ("claimed", "running") and lifecycle.lease_active(live, now):', "if False:")
+    add("lease:resolve-ignores-rule", REC, "    if lifecycle.lease_active(task, now):\n        _refuse(task, decision,",
+        "    if task[\"lease_expires_at\"] is not None and now < task[\"lease_expires_at\"]:\n        _refuse(task, decision,", suites=LEASE)
+    # A2: nothing on the database side seals
+    add("a2:reconcile-attempt-seals", OBL, "        return _worker_report(c, attempt_id, authorized_by=authorized_by, now=store.clock.now())\n",
+        "        _r = _worker_report(c, attempt_id, authorized_by=authorized_by, now=store.clock.now())\n"
+        "    seal_attempt(store, attempt_id=attempt_id, seal_id=\"seal-x\", sealed_by=authorized_by, request_id=request_id + \":seal\")\n"
+        "    return _r\n")
+    add("a2:recover-seals", REC, "    now = store.clock.now()\n    seen = _scan(store, now, requested)",
+        "    from . import obligations as _o\n    for _e in obligations_report[\"requires_worker_reconciliation\"]:\n"
+        "        _o.seal_attempt(store, attempt_id=_e[\"attempt_id\"], seal_id=\"seal-x\", sealed_by=\"recovery\", request_id=\"r-\" + _e[\"attempt_id\"])\n"
+        "    now = store.clock.now()\n    seen = _scan(store, now, requested)")
+    add("a2:report-never-requires", OBL, '"requires_worker_reconciliation": bool(rows)', '"requires_worker_reconciliation": False')
+    add("a2:report-outcome-constant", OBL, '"outcome": "worker_reconciliation_required" if rows else "nothing_to_reconcile",', '"outcome": "worker_reconciliation_required",')
+    add("a2:report-terminal-listed", OBL, 'if r["state"] not in lifecycle.OB_TERMINAL]\n    evidence', "if True]\n    evidence")
+    add("a2:report-lease-always-lapsed", OBL, 'lease = "active" if lifecycle.lease_active(task, now) else ("lapsed" if evidence else "none")', 'lease = "lapsed"')
+    add("a2:report-seal-hidden", OBL, '"seal": None if seal is None else {"seal_id"', '"seal": None if True else {"seal_id"')
+    # security #6: digests; inspector failures
+    add("digest:empty-accepted", OBL, "        if not isinstance(digest, str) or not digest:", "        if False:")
+    add("error:message-unredacted", OBL, '        text = p.sub("[redacted]", text)', "        pass")
+    add("error:message-unbounded", OBL, '    return text if len(text) <= limit else text[:limit] + "..."', "    return text")
+    add("error:message-nonprintable", OBL, '"".join(ch if ch.isprintable() else " " for ch in text)', "text")
+    add("error:message-raw", OBL, '        error = {"error": _type_name(value), "message": _bounded_message(text)}', '        error = {"error": _type_name(value), "message": text}')
+    add("error:answer-content", OBL, '"got": _type_name(value)}', '"got": repr(value)[:200]}')
+    # security #14: what an exposure may record
+    add("exposure:source-kind-open", OBL, "    if source_kind not in SOURCE_KINDS:", "    if False:")
+    add("exposure:revocation-open", OBL, '    if kind_ not in REVOCATION_PATHS or (":" in declared_revocation and not _REVOCATION_REF.match(ref)):', "    if False:")
+    add("exposure:revocation-ref-open", OBL, 'or (":" in declared_revocation and not _REVOCATION_REF.match(ref)):', ":")
+    add("exposure:secret-screen-off", OBL, "    if _has_secret_shape(scope_note):", "    if False:")
+
+    def drop_shape(text, i):
+        m = re.search(r"_SECRET_SHAPES = tuple\(re\.compile\(p\) for p in \(\n(.*?)\n\)\)", text, re.S)
+        lines = m.group(1).split("\n")
+        assert len(lines) > i
+        del lines[i]
+        return text[:m.start(1)] + "\n".join(lines) + text[m.end(1):]
+    for i in range(10):
+        add_fn("exposure:secret-shape-%d-dropped" % i, OBL, lambda text, i=i: drop_shape(text, i))
 
 
 def run_suite(tree, suite):

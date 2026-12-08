@@ -120,9 +120,9 @@ T.ob_insert(R, K, oi, kind="volume", name="vol-a")
 R.execute("BEGIN")
 try:
     T.ob_insert(R, K, oid(), kind="volume", name="vol-a")
-    C.check("(runtime, name) is unique for non-tombstones", "ok", "UNIQUE constraint failed")
-except sqlite3.IntegrityError as exc:
-    C.check("(runtime, name) is unique for non-tombstones", "UNIQUE constraint failed" in str(exc), True)
+    C.check("(runtime, name) is unique for non-tombstones", "ok", rule("conflict", "ob_no_replace"))
+except sqlite3.IntegrityError as exc:  # the BEFORE INSERT guard (plan 19 A4) refuses first; the index is the backstop
+    C.check("(runtime, name) is unique for non-tombstones", str(exc), rule("conflict", "ob_no_replace"))
 finally:
     R.execute("ROLLBACK")
 
@@ -177,9 +177,9 @@ T.ob_insert(R, Ks, "tomb-ok", kind="tombstone", guards=guard, name="tomb-ok")
 R.execute("BEGIN")
 try:
     T.ob_insert(R, Ks, oid(), kind="tombstone", guards=guard, name="tomb-dup")
-    C.check("a guard has at most one tombstone", "ok", "UNIQUE constraint failed")
+    C.check("a guard has at most one tombstone", "ok", rule("conflict", "ob_no_replace"))
 except sqlite3.IntegrityError as exc:
-    C.check("a guard has at most one tombstone", "UNIQUE constraint failed" in str(exc), True)
+    C.check("a guard has at most one tombstone", str(exc), rule("conflict", "ob_no_replace"))
 finally:
     R.execute("ROLLBACK")
 
@@ -528,11 +528,237 @@ T.without_trigger(r, "g5_close", lambda: r.execute("UPDATE runs SET state = 'clo
 passes("G5: setting a closed run's state again is not a close", r,
        "UPDATE runs SET state = 'closed' WHERE run_id = ?", (w.run_id,))
 
+# ── plan 19 A4 / security #12: no replacement path deletes a row the guards protect ──────────
+# INSERT OR REPLACE, REPLACE INTO, UPDATE OR REPLACE and an UPSERT delete the conflicting row WITHOUT
+# running DELETE triggers unless `recursive_triggers` is on - and that is a per-connection PRAGMA the
+# released v1 client never sets. The guard is a BEFORE INSERT / BEFORE UPDATE trigger, which fires
+# whatever the pragma says.
+RECURSIVE = [0]
+
+
+def aborts_call(desc, raw, fn, want):
+    """With `recursive_triggers` off the guard of this section must be the one that refuses (exact rule); with it
+    on, the DELETE triggers fire too and may refuse first, so the statement need only abort."""
+    raw.execute("BEGIN")
+    try:
+        fn()
+    except sqlite3.DatabaseError as exc:
+        C.check(desc, str(exc) if not RECURSIVE[0] else want, want)
+    else:
+        C.check(desc, "no error", want)
+    finally:
+        raw.execute("ROLLBACK")
+
+
+def replace_world():
+    w, r, k, i = gate_world("held", kind="container")
+    r.execute("INSERT INTO credential_exposures (exposure_id, attempt_id, worker_obligation_id, grant_name, "
+              "source_kind, declared_lifetime, declared_revocation, scope_note, profile, recorded_at) "
+              "VALUES ('ex-1', ?, NULL, 'TOKEN', 'env', 'static', 'rotate', 'scope', 'autonomous', 'now')",
+              (k["attempt_id"],))
+    other = w.lease()
+    return w, r, k, i, other
+
+
+for recursive in (0, 1):
+    w, r, k, i, other = replace_world()
+    r.execute("PRAGMA recursive_triggers = %d" % recursive)
+    RECURSIVE[0] = recursive
+    tag = "recursive_triggers=%d: " % recursive
+    NR = rule("conflict", "ob_no_replace")
+    for verb in ("INSERT OR REPLACE", "REPLACE"):
+        aborts_call(tag + verb + " of an obligation id is refused", r,
+                    lambda: T.ob_insert(r, k, i, verb=verb, state="open"), NR)
+        aborts_call(tag + verb + " of an obligation with the same (runtime, name) is refused", r,
+                    lambda: T.ob_insert(r, k, "fresh-id", verb=verb, name=r.execute(
+                        "SELECT name FROM resource_obligations WHERE obligation_id = ?", (i,)).fetchone()[0]), NR)
+    aborts_call(tag + "INSERT OR REPLACE of an obligation id under another name is refused (the id alone is the key)", r,
+                lambda: T.ob_insert(r, k, i, verb="INSERT OR REPLACE", name="renamed-res"), NR)
+    aborts_call(tag + "an UPSERT (ON CONFLICT DO UPDATE) over an obligation is refused", r,
+                lambda: T.ob_insert(r, k, i, suffix=" ON CONFLICT (obligation_id) DO UPDATE SET state = 'open', "
+                                    "revision = 0"), NR)
+    aborts_call(tag + "an UPSERT on the (runtime, name) index is refused", r,
+                lambda: T.ob_insert(r, k, "fresh-id2", name=r.execute(
+                    "SELECT name FROM resource_obligations WHERE obligation_id = ?", (i,)).fetchone()[0],
+                    suffix=" ON CONFLICT DO UPDATE SET state = 'open'"), NR)
+    w.raw_seal(k["attempt_id"])  # from here the attempt is sealed (a tombstone needs it; the seal row is a key too)
+    aborts_call(tag + "INSERT OR REPLACE of a second tombstone of the same guarded obligation is refused", r,
+                lambda: (T.ob_insert(r, k, "tb1", kind="tombstone", guards=i, name="tn1"),
+                         T.ob_insert(r, k, "tb2", verb="INSERT OR REPLACE", kind="tombstone", guards=i, name="tn2")), NR)
+    aborts_any(tag + "UPDATE OR REPLACE cannot move an obligation onto another's identity", r,
+               "UPDATE OR REPLACE resource_obligations SET obligation_id = 'x' WHERE obligation_id = ?", (i,),
+               "invalid_transition")
+    for table, key, extra, want in (
+            ("attempt_bindings", "attempt_id", None, "binding_no_replace"),
+            ("attempt_seals", "attempt_id", None, "seal_no_replace"),
+            ("credential_exposures", "exposure_id", None, "exposure_no_replace")):
+        row0 = r.execute("SELECT * FROM %s LIMIT 1" % table).fetchone()
+        cols = [d[0] for d in r.execute("SELECT * FROM %s LIMIT 1" % table).description]
+        for verb in ("INSERT OR REPLACE", "REPLACE"):
+            aborts_call(tag + "%s into %s over its key is refused" % (verb, table), r,
+                        lambda: r.execute("%s INTO %s (%s) VALUES (%s)" % (verb, table, ", ".join(cols),
+                                                                         ", ".join("?" * len(cols))), tuple(row0)),
+                        rule("conflict", want))
+        aborts_call(tag + "an UPSERT into %s over its key is refused" % table, r,
+                    lambda: r.execute("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT DO UPDATE SET %s = %s" % (
+                        table, ", ".join(cols), ", ".join("?" * len(cols)), cols[1], cols[1]), tuple(row0)),
+                    rule("conflict", want))
+    row0 = r.execute("SELECT * FROM runtime_retirements").fetchone()
+    aborts_call(tag + "INSERT OR REPLACE into runtime_retirements over its key is refused", r,
+                lambda: r.execute("INSERT OR REPLACE INTO runtime_retirements VALUES (?, ?, ?, ?, ?, ?)", tuple(row0)),
+                rule("conflict", "retirement_no_replace"))
+    # the rows an obligation hangs on: tasks, attempts, runs (their DELETE triggers would not fire either)
+    trow = r.execute("SELECT * FROM tasks WHERE task_id = ?", (k["task_id"],)).fetchone()
+    tcols = [d[0] for d in r.execute("SELECT * FROM tasks LIMIT 1").description]
+    aborts_call(tag + "INSERT OR REPLACE of a task that carries an obligation is refused", r,
+                lambda: r.execute("INSERT OR REPLACE INTO tasks (%s) VALUES (%s)" % (
+                    ", ".join(tcols), ", ".join("?" * len(tcols))), tuple(trow)),
+                rule("conflict", "tasks_no_replace_ob"))
+    aborts_call(tag + "... under another ref (the task id alone is the key)", r,
+                lambda: r.execute("INSERT OR REPLACE INTO tasks (task_id, run_id, ref, ref_kind, state) "
+                                  "VALUES (?, ?, 'other-ref', 'task', 'pending')", (k["task_id"], w.run_id)),
+                rule("conflict", "tasks_no_replace_ob"))
+    aborts_call(tag + "... through (run, ref) with a new task id too", r,
+                lambda: r.execute("INSERT OR REPLACE INTO tasks (task_id, run_id, ref, ref_kind, state) "
+                                  "VALUES ('t-new', ?, ?, 'task', 'pending')", (trow["run_id"] if hasattr(trow, "keys") else trow[1], trow[2])),
+                rule("conflict", "tasks_no_replace_ob"))
+    aborts_call(tag + "UPDATE OR REPLACE of another task onto a task with an obligation is refused", r,
+                lambda: r.execute("UPDATE OR REPLACE tasks SET ref = ? WHERE task_id = ?", (trow[2], other["task_id"])),
+                rule("conflict", "tasks_no_replace_ob_upd"))
+    arow = r.execute("SELECT * FROM attempts WHERE attempt_id = ?", (k["attempt_id"],)).fetchone()
+    acols = [d[0] for d in r.execute("SELECT * FROM attempts LIMIT 1").description]
+    r.execute(UPD, ("released", "obj", 1, None, i))  # a settled obligation: G1 does not refuse a new attempt first
+    aborts_call(tag + "INSERT OR REPLACE of an attempt that carries an obligation is refused", r,
+                lambda: r.execute("INSERT OR REPLACE INTO attempts (%s) VALUES (%s)" % (
+                    ", ".join(acols), ", ".join("?" * len(acols))), tuple(arow)),
+                rule("conflict", "attempts_no_replace_ob"))
+    aborts_call(tag + "INSERT OR REPLACE of a new attempt id onto a (task, seq) that carries an obligation is refused", r,
+                lambda: r.execute("INSERT OR REPLACE INTO attempts (attempt_id, task_id, seq, fence_token, state, created_at) "
+                                  "VALUES ('att-other-id', ?, ?, 99, 'claimed', 'now')", (arow[1], arow[2])),
+                rule("conflict", "attempts_no_replace_ob"))
+    aborts_call(tag + "UPDATE OR REPLACE of another attempt onto one with an obligation is refused", r,
+                lambda: r.execute("UPDATE OR REPLACE attempts SET task_id = ?, seq = ? WHERE attempt_id = ?",
+                                  (arow[1], arow[2], other["attempt_id"])),
+                rule("conflict", "attempts_no_replace_ob_upd"))
+    rrow = r.execute("SELECT * FROM runs WHERE run_id = ?", (w.run_id,)).fetchone()
+    rcols = [d[0] for d in r.execute("SELECT * FROM runs LIMIT 1").description]
+    aborts_call(tag + "INSERT OR REPLACE of a run that carries an obligation is refused", r,
+                lambda: r.execute("INSERT OR REPLACE INTO runs (%s) VALUES (%s)" % (
+                    ", ".join(rcols), ", ".join("?" * len(rcols))), tuple(rrow)),
+                rule("conflict", "runs_no_replace_ob"))
+    run_b = w.s.create_run(request_id="rb-%d" % recursive, feature="wf008b", command="implement", plan_bytes=w.plan)["run_id"]
+    aborts_call(tag + "UPDATE OR REPLACE of another run onto one with an obligation is refused", r,
+                lambda: r.execute("UPDATE OR REPLACE runs SET run_id = ? WHERE run_id = ?", (w.run_id, run_b)),
+                rule("conflict", "runs_no_replace_ob_upd"))
+    # WF-007 behaviour of rows with NO obligation is untouched: an ordinary duplicate is the UNIQUE failure it was
+    bare = w.lease()
+    aborts_call(tag + "a duplicate task without any obligation still fails as the UNIQUE constraint it always did", r,
+                lambda: r.execute("INSERT INTO tasks (task_id, run_id, ref, ref_kind, state) VALUES (?, ?, 'zz', 'task', 'pending')",
+                                  (bare["task_id"], w.run_id)), "UNIQUE constraint failed: tasks.task_id")
+    r.close()
+
+# ── plan 19 C2: `unused`, the terminal state of a tombstone that was never acquired ──────────────
+import json  # noqa: E402
+
+UNUSED_EVIDENCE = json.dumps({"authority": {"kind": "verifier", "seal_id": "seal-1", "authorized_by": "ops"},
+                              "daemon_epoch": "e1", "finding": ["tombstone_unused", {
+                                  "basis": "create_refused_name_taken", "guarded": "g", "conflicting_id": "ctr-1",
+                                  "journal_pos": 7, "operations_concluded": True}],
+                              "journal_pos": 7, "mode": "reconcile"}, sort_keys=True, separators=(",", ":"))
+TO_UNUSED = ("UPDATE resource_obligations SET state = 'unused', revision = revision + 1, evidence = ? "
+             "WHERE obligation_id = 'tb'")
+
+
+def tomb_world(guard_state="held", tomb_state="open"):
+    """A sealed attempt whose guarded container obligation is in `guard_state`, with an `open` tombstone `tb` of it
+    (moved to `tomb_state` through legal updates)."""
+    w, r, k, g = gate_world(guard_state, kind="volume" if guard_state == "quarantined" else "container")
+    w.raw_seal(k["attempt_id"])
+    T.ob_insert(r, k, "tb", kind="tombstone", guards=g, name="tomb-name")
+    if tomb_state == "unknown":
+        r.execute(UPD, ("unknown", None, 0, None, "tb"))
+    elif tomb_state == "held":
+        r.execute(UPD, ("held", "tomb-c", 1, None, "tb"))
+    return w, r, k, g
+
+
+for guard_state in ("held", "released", "never_created"):
+    w, r, k, g = tomb_world(guard_state)
+    passes("an open tombstone becomes unused (guarded obligation %s), with its evidence" % guard_state, r, TO_UNUSED,
+           (UNUSED_EVIDENCE,))
+for guard_state in ("open", "unknown", "quarantined", "retired"):
+    w, r, k, g = tomb_world(guard_state)
+    aborts("a tombstone is not unused while its guarded obligation is %s" % guard_state, r, TO_UNUSED,
+           (UNUSED_EVIDENCE,), rule("invalid_transition", "ob_unused_guard"))
+w, r, k, g = tomb_world("held", "unknown")
+passes("an unknown tombstone that was never held becomes unused", r, TO_UNUSED, (UNUSED_EVIDENCE,))
+w, r, k, g = tomb_world("held", "held")
+aborts_any("a held tombstone exists on the daemon: it is not unused", r, TO_UNUSED, (UNUSED_EVIDENCE,),
+           "invalid_transition")
+w, r, k, g = tomb_world("held")
+aborts("unused needs the evidence of a tombstone_unused observation", r,
+       "UPDATE resource_obligations SET state = 'unused', revision = revision + 1 WHERE obligation_id = 'tb'", (),
+       rule("invalid_transition", "ob_unused_evidence"))
+aborts("... and evidence of another finding is not it", r, TO_UNUSED, (UNUSED_EVIDENCE.replace("tombstone_unused", "removed"),),
+       rule("invalid_transition", "ob_unused_evidence"))
+aborts_any("an unused tombstone cannot carry an object id", r,
+           "UPDATE resource_obligations SET state = 'unused', revision = revision + 1, evidence = ?, object_id = 'x', "
+           "ever_held = 1 WHERE obligation_id = 'tb'", (UNUSED_EVIDENCE,), "invalid_transition")
+gw, gr, gk, gg = gate_world("held", kind="container")
+aborts_any("only a tombstone can be unused (a held container obligation: the resource exists)", gr,
+           "UPDATE resource_obligations SET state = 'unused', revision = revision + 1, evidence = ? WHERE obligation_id = ?",
+           (UNUSED_EVIDENCE, gg), "invalid_transition")
+gw, gr, gk, gg = gate_world("open", kind="container")
+aborts_any("... nor an open one", gr,
+           "UPDATE resource_obligations SET state = 'unused', revision = revision + 1, evidence = ? WHERE obligation_id = ?",
+           (UNUSED_EVIDENCE, gg), "invalid_transition")
+gw, gr, gk, gg = gate_world("open", kind="volume")
+aborts_any("... nor a volume", gr,
+           "UPDATE resource_obligations SET state = 'unused', revision = revision + 1, evidence = ? WHERE obligation_id = ?",
+           (UNUSED_EVIDENCE, gg), "invalid_transition")
+w, r, k, g = tomb_world("held", "held")
+r.execute(UPD, ("unknown", "tomb-c", 1, None, "tb"))
+aborts("a tombstone that WAS held (then unknown) is not unused: ever_held stays 1", r, TO_UNUSED, (UNUSED_EVIDENCE,),
+       rule("invalid_transition", "ob_unused"))
+gw, gr, gk, gg = gate_world("held", kind="container")
+T.ob_insert(gr, gk, "cx", kind="container", guards=gg, name="cx-name")
+aborts("a non-tombstone is not unused even when its guards column names a settled obligation", gr,
+       "UPDATE resource_obligations SET state = 'unused', revision = revision + 1, evidence = ? WHERE obligation_id = 'cx'",
+       (UNUSED_EVIDENCE,), rule("invalid_transition", "ob_unused"))
+# terminal: nothing leaves `unused`, and the row keeps its identity and history
+w, r, k, g = tomb_world("held")
+r.execute(TO_UNUSED, (UNUSED_EVIDENCE,))
+for to in STATES + ("unused",):
+    aborts_any("unused -> %s is refused (terminal; the graph and the target's own rules both say so)" % to, r,
+               "UPDATE resource_obligations SET state = ?, revision = revision + 1 WHERE obligation_id = 'tb'", (to,),
+               "invalid_transition")
+aborts_any("an unused tombstone's identity cannot be rewritten", r,
+           "UPDATE resource_obligations SET name = 'x', revision = revision + 1 WHERE obligation_id = 'tb'", (),
+           "invalid_transition")
+C.check("the row is kept (no delete), unused, with its evidence and guard",
+        tuple(r.execute("SELECT state, guards, evidence IS NOT NULL, revision FROM resource_obligations WHERE obligation_id = 'tb'").fetchone()),
+        ("unused", g, 1, 1))
+aborts("an unused tombstone cannot be deleted", r, "DELETE FROM resource_obligations WHERE obligation_id = 'tb'", (),
+       rule("invalid_transition", "ob_no_delete"))
+# it touches no other obligation: the guarded one and its siblings are exactly as they were
+w, r, k, g = tomb_world("held")
+other_k = w.lease()
+w.raw_binding(other_k["attempt_id"])
+T.ob_insert(r, other_k, "sibling", kind="container")
+before_rows = [tuple(x) for x in r.execute("SELECT * FROM resource_obligations WHERE obligation_id <> 'tb' ORDER BY 1")]
+C.check("the transition changes exactly one row", r.execute(TO_UNUSED, (UNUSED_EVIDENCE,)).rowcount, 1)
+C.check("every other obligation is unchanged", [tuple(x) for x in r.execute(
+    "SELECT * FROM resource_obligations WHERE obligation_id <> 'tb' ORDER BY 1")], before_rows)
+passes("an unused tombstone blocks no gate: the attempt ends", r, "UPDATE attempts SET state = 'lost', "
+       "state_reason = 'session_not_found' WHERE attempt_id = ?", (k["attempt_id"],))
+
 V2_TRIGGERS = sorted([
     "ob_graph", "ob_revision", "ob_identity", "ob_object_id", "ob_ever_held", "ob_held_ever_held",
     "ob_released_object", "ob_never_created", "ob_never_created_barrier", "ob_quarantined", "ob_retired",
     "ob_tombstone_release", "ob_barrier_target", "ob_insert_initial", "ob_insert_binding", "ob_insert_live",
-    "ob_insert_sealed", "ob_insert_tombstone", "ob_no_delete", "binding_no_delete", "binding_no_update",
+    "ob_insert_sealed", "ob_insert_tombstone", "ob_unused", "ob_unused_evidence", "ob_unused_guard", "ob_no_delete", "ob_no_replace", "binding_no_replace", "seal_no_replace",
+    "retirement_no_replace", "exposure_no_replace", "tasks_no_replace_ob", "attempts_no_replace_ob", "runs_no_replace_ob",
+    "tasks_no_replace_ob_upd", "attempts_no_replace_ob_upd", "runs_no_replace_ob_upd", "binding_no_delete", "binding_no_update",
     "seal_no_delete", "seal_no_update", "retirement_no_delete", "retirement_no_update", "exposure_no_delete",
     "exposure_no_update", "tasks_no_delete_ob", "runs_no_delete_ob", "g1_claim_attempt", "g1_claim_task",
     "g2_attempt_end", "g2_task_end", "g3_lease", "g4_ready", "g5_close"])

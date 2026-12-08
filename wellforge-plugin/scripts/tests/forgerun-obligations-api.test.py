@@ -826,7 +826,7 @@ C.check("replay is identical after retirement, whole store and run by run",
 w, k, oid = setup("container")
 EXP = dict(holder=k["holder"], token=k["token"], attempt_id=k["attempt_id"], worker_obligation_id=oid,
            grant_name="ANTHROPIC_API_KEY", source_kind="env", declared_lifetime="expiring",
-           declared_revocation="rotate in the provider console", scope_note="repo contents, read-only",
+           declared_revocation="provider_console", scope_note="repo contents, read-only",
            request_id="exp-1")
 x = OB.record_credential_exposure(w.s, **EXP)
 C.check("an exposure is recorded with the attempt's profile (from the binding, not the caller)",
@@ -834,7 +834,7 @@ C.check("an exposure is recorded with the attempt's profile (from the binding, n
             "SELECT exposure_id, attempt_id, worker_obligation_id, grant_name, source_kind, declared_lifetime, "
             "declared_revocation, scope_note, profile FROM credential_exposures")],
         [(x["exposure_id"], k["attempt_id"], oid, "ANTHROPIC_API_KEY", "env", "expiring",
-          "rotate in the provider console", "repo contents, read-only", "autonomous")])
+          "provider_console", "repo contents, read-only", "autonomous")])
 C.check("the same request again returns the recorded result", OB.record_credential_exposure(w.s, **EXP), x)
 ev = w.s._conn.execute("SELECT run_id, task_id, attempt_id, data FROM journal WHERE type = 'credential.exposed'").fetchall()
 C.check("credential.exposed is journaled with the whole row and no value",
@@ -853,7 +853,7 @@ C.check("the exposure's profile (in the row and the journal event) is the bindin
         ("trusted_development",) * 3)
 for desc, over, kind_ in (("a grant name that is not an env name", {"grant_name": "lowercase"}, ValueError),
                           ("a lifetime outside static|expiring", {"declared_lifetime": "forever"}, ValueError),
-                          ("a scope note over 256 characters", {"scope_note": "x" * 257}, ValueError),
+                          ("a scope note over 256 characters", {"scope_note": "read only access " * 16}, ValueError),
                           ("an empty revocation path", {"declared_revocation": ""}, ValueError)):
     try:
         OB.record_credential_exposure(w.s, **dict(EXP, request_id=counter(), **over))
@@ -946,7 +946,7 @@ atomic("observe", w2, lambda: OB.observe(w2.s, k2["attempt_id"], mode="confirm",
                                          authority=OB.Controller(k2["holder"], k2["token"]), request_id="at-obs"))
 atomic("record_credential_exposure", w2, lambda: OB.record_credential_exposure(
     w2.s, holder=k2["holder"], token=k2["token"], attempt_id=k2["attempt_id"], worker_obligation_id=ob_at,
-    grant_name="CODEX_API_KEY", source_kind="env", declared_lifetime="static", declared_revocation="revoke in console",
+    grant_name="CODEX_API_KEY", source_kind="env", declared_lifetime="static", declared_revocation="provider_console",
     scope_note="read-only", request_id="at-exp"))
 atomic("seal_attempt", w2, lambda: OB.seal_attempt(w2.s, attempt_id=k2["attempt_id"], seal_id="at-seal",
                                                     sealed_by="ops", request_id="at-seal"))
@@ -984,8 +984,9 @@ C.check("a second pass leaves it where it is (unchanged)", (task_state(w, k), [t
         (("recovery_required", "resource_unreconciled"), ["unchanged"]))
 C.check("the pass reports the obligation it found", [(o["obligation_id"], o["state"], o["blocking"], o["run_state"])
                                                      for o in rep2["obligations"]["scanned"]], [(oid, "held", True, "open")])
-C.check("it did not reconcile (no authorization): nothing observed, no inspector call", (
-    rep2["obligations"]["reconciled"], rep2["obligations"]["reconcile_resources"]), ([], False))
+C.check("it did not reconcile (no authorization): nothing observed, no inspector call, the attempt identified for the worker", (
+    [(e["attempt_id"], e["requires_worker_reconciliation"]) for e in rep2["obligations"]["requires_worker_reconciliation"]],
+    rep2["obligations"]["reconcile_resources"]), ([(k["attempt_id"], True)], False))
 steps_calls = len(FAKE.calls)
 seal(w, k)
 FAKE.plan = lambda snap, m, a: [OB.Observation(oid, snap["obligations"][0]["revision"], DIG, T.RUNTIME, T.DAEMON,
@@ -1093,40 +1094,45 @@ for bad in ({"reconcile_resources": True}, {"reconcile_resources": True, "author
 FAKE.plan = lambda snap, m, a: [OB.Observation(
     o["obligation_id"], o["revision"], DIG, T.RUNTIME, T.DAEMON, T.ENDPOINT, "e",
     ("absent_after_barrier", "barrier-closed")) for o in snap["obligations"]
-    if o["state"] not in ("released", "never_created", "retired") and o["kind"] == "volume"] + [OB.Observation(
-    o["obligation_id"], o["revision"], DIG, T.RUNTIME, T.DAEMON, T.ENDPOINT, "e", ("created", "tomb-c"))
-    for o in snap["obligations"] if o["kind"] == "tombstone" and o["state"] == "open"]
+    if o["state"] not in ("released", "never_created", "retired", "unused") and o["kind"] == "volume"]
+n_calls = len(FAKE.calls)
+rows_before = [tuple(x) for x in w.s._conn.execute("SELECT * FROM resource_obligations ORDER BY rowid")]
 dry = recover(w, reconcile_resources=True, authorized_by="ops", apply=False)
-C.check("a dry run never reconciles", (dry["obligations"]["reconciled"], cols(w, oid)[0]), ([], "quarantined"))
+C.check("a dry run reports the closed run's attempt and changes nothing", (
+    [(e["run_id"], e["run_state"]) for e in dry["obligations"]["requires_worker_reconciliation"]], cols(w, oid)[0]),
+    ([(w.run_id, "closed")], "quarantined"))
 rep = recover(w, reconcile_resources=True, authorized_by="ops")
-rec = rep["obligations"]["reconciled"]
-C.check("an authorized pass reconciles the closed run's attempt", [(r["run_id"], r["attempt_id"], r["outcome"]) for r in rec],
-        [(w.run_id, k["attempt_id"], "reconciled")])
-C.check("... the volume is never_created with its barrier, the tombstone held", (cols(w, oid), cols(w, tomb)[0]),
-        (("never_created", 2, None, 0, "barrier-closed"), "held"))
+req = rep["obligations"]["requires_worker_reconciliation"]
+C.check("an authorized pass identifies the closed run's attempt for the worker (and does nothing else)",
+        [(r["run_id"], r["attempt_id"], r["outcome"], r["authorized_by"]) for r in req],
+        [(w.run_id, k["attempt_id"], "worker_reconciliation_required", "ops")])
+C.check("... no obligation moved, the inspector was never called",
+        ([tuple(x) for x in w.s._conn.execute("SELECT * FROM resource_obligations ORDER BY rowid")] == rows_before,
+         len(FAKE.calls) == n_calls), (True, True))
 C.check("... the run is still closed with the same result and closing time",
         (w.s.get_run(w.run_id)["state"], w.s.get_run(w.run_id)["result"], w.s.get_run(w.run_id)["closed_at"]),
         ("closed", before_run["result"], before_run["closed_at"]))
-C.check("... the seal records who authorized it", w.s._conn.execute(
-    "SELECT sealed_by FROM attempt_seals WHERE attempt_id = ?", (k["attempt_id"],)).fetchone()[0], "ops")
+C.check("... the seal is the one the worker protocol wrote before, not a recovery pass's", w.s._conn.execute(
+    "SELECT sealed_by, seal_id FROM attempt_seals WHERE attempt_id = ?", (k["attempt_id"],)).fetchone()[:],
+    ("ops", "seal-%s" % k["attempt_id"]))
 C.check("... and replay is identical", w.s.replay()["identical"], True)
 
-# a live lease is never sealed by recovery
+# a live lease is reported and never sealed by recovery
 w, k, oid = setup("container")
 rep = recover(w, reconcile_resources=True, authorized_by="ops")
-C.check("an attempt whose lease is live is reported, not reconciled",
-        ([r["outcome"] for r in rep["obligations"]["reconciled"]], rep["obligations"]["reconciled"][0].get("reason")),
-        (["skipped"], "lease_live"))
+C.check("an attempt whose lease is live is reported with lease=active",
+        [(r["outcome"], r["lease"]["state"]) for r in rep["obligations"]["requires_worker_reconciliation"]],
+        [("worker_reconciliation_required", "active")])
 C.check("... and it is not sealed", w.s._conn.execute("SELECT COUNT(*) FROM attempt_seals").fetchone()[0], 0)
 
-# no inspector error is reported, not raised
+# no inspector needed: nothing is observed here
 w, k, oid = lapsed(path=HELD)
 _inspector = OB._INSPECTOR[0]
 OB._unregister_for_tests()
 rep = recover(w, reconcile_resources=True, authorized_by="ops")
-C.check("without a registered inspector the pass reports it and still classifies the task",
-        ([(r["outcome"], r.get("code")) for r in rep["obligations"]["reconciled"]], task_state(w, k)),
-        ([("error", "inspector_unregistered")], ("recovery_required", "resource_unreconciled")))
+C.check("without a registered inspector the pass still identifies the attempt and classifies the task",
+        ([(r["outcome"], r["requires_worker_reconciliation"]) for r in rep["obligations"]["requires_worker_reconciliation"]],
+         task_state(w, k)), ([("worker_reconciliation_required", True)], ("recovery_required", "resource_unreconciled")))
 C.check("... and nothing was sealed", w.s._conn.execute("SELECT COUNT(*) FROM attempt_seals").fetchone()[0], 0)
 OB._INSPECTOR[0] = _inspector
 
@@ -1143,7 +1149,7 @@ ch.execute("INSERT INTO resource_obligations (obligation_id, run_id, task_id, at
 ch.close()
 repH = Wh.s.recover(request_id="rec-h", reconcile_resources=True, authorized_by="ops")
 C.check("an obligation of an imported historical run is reported as historical, never reconciled",
-        (repH["obligations"]["historical"], [r["run_id"] for r in repH["obligations"]["reconciled"]]), (["h1"], []))
+        (repH["obligations"]["historical"], [r["run_id"] for r in repH["obligations"]["requires_worker_reconciliation"]]), (["h1"], []))
 C.check("... and reconcile_attempt refuses it (historical_readonly)", code_of(lambda: OB.reconcile_attempt(
     Wh.s, imp, "a", authorized_by="ops", request_id="ra-h")), "historical_readonly")
 
@@ -1176,17 +1182,414 @@ run_other = w.s.create_run(request_id="ra-other", feature="wf008c", command="imp
 C.check("an attempt of another run is not_found for this run", code_of(lambda: OB.reconcile_attempt(
     w.s, run_other, k["attempt_id"], authorized_by="ops", request_id="ra-0c")), "not_found")
 r = OB.reconcile_attempt(w.s, w.run_id, k["attempt_id"], authorized_by="ops-person", request_id="ra-2")
-C.check("the seal it takes names who authorized it", w.s._conn.execute(
-    "SELECT sealed_by FROM attempt_seals WHERE attempt_id = ?", (k["attempt_id"],)).fetchone()[0], "ops-person")
-C.check("reconcile_attempt seals, settles and reports", (r["seal_id"].startswith("seal-"), cols(w, oid)[0],
-        r["observation"]["obligations"][0]["outcome"]), (True, "never_created", "applied"))
-C.check("the same request is idempotent", OB.reconcile_attempt(w.s, w.run_id, k["attempt_id"],
-                                                               authorized_by="ops-person", request_id="ra-2"), r)
+C.check("the store's reconcile_attempt only reports (plan 19 A2): no seal, nothing settled", (
+    r["outcome"], w.s._conn.execute("SELECT COUNT(*) FROM attempt_seals").fetchone()[0], cols(w, oid)[0]),
+    ("worker_reconciliation_required", 0, "open"))
+# what the worker's protocol does after its seal file: the seal row, then the settlement under the seal
+steps(w, k, oid, ("reconcile", ("never_sent", 4), {}))
+C.check("the settlement commits under the worker's seal, and the store then needs nothing more", (
+    cols(w, oid)[0], OB.reconcile_attempt(w.s, w.run_id, k["attempt_id"], authorized_by="ops-person",
+                                          request_id="ra-3")["outcome"]), ("never_created", "nothing_to_reconcile"))
 C.check("list_obligations no longer lists a terminal obligation; include_terminal does",
         ([o["obligation_id"] for o in OB.list_obligations(w.s)],
          [o["obligation_id"] for o in OB.list_obligations(w.s, include_terminal=True)]), ([], [oid]))
 C.check("the run is still open and was never reopened or closed by reconciliation",
         w.s.get_run(w.run_id)["state"], "open")
+
+# ══ plan 19 A2: one sealing protocol - the store never seals an attempt that has managed-resource obligations ═══
+def db_state(w):
+    return T.snapshot(w.s._conn)
+
+
+REPORT_KEYS = ["attempt_id", "authorized_by", "blocking", "lease", "node_id", "obligations", "outcome", "protocol",
+               "reason", "requires_worker_reconciliation", "run_id", "run_state", "runtime_id", "seal", "task_id",
+               "task_state"]
+w, k, oid = setup("container")
+before, n_calls = db_state(w), len(FAKE.calls)
+r = OB.reconcile_attempt(w.s, w.run_id, k["attempt_id"], authorized_by="ops-person", request_id=counter("ra"))
+C.check("the store's reconcile_attempt of an attempt with a managed-resource obligation reports that the worker must reconcile",
+        (sorted(r), r["outcome"], r["requires_worker_reconciliation"], r["protocol"], r["reason"]),
+        (REPORT_KEYS, "worker_reconciliation_required", True, "forgeworker.reconcile_attempt", "managed_resource_obligations"))
+C.check("... naming the obligations (machine-readable), the binding, the lease and who asked",
+        ([(o["obligation_id"], o["kind"], o["state"], o["blocking"]) for o in r["obligations"]], r["blocking"], r["runtime_id"],
+         r["node_id"], r["lease"]["state"], r["authorized_by"], r["seal"], r["task_state"], r["run_state"]),
+        ([(oid, "container", "open", True)], [oid], T.RUNTIME, T.NODE, "active", "ops-person", None, "running", "open"))
+C.check("... and sealed nothing, observed nothing, wrote nothing", (db_state(w) == before, len(FAKE.calls) == n_calls,
+        w.s._conn.execute("SELECT COUNT(*) FROM attempt_seals").fetchone()[0]), (True, True, 0))
+seal(w, k)  # the worker protocol's seal row (after its seal file)
+before = db_state(w)
+r = OB.reconcile_attempt(w.s, w.run_id, k["attempt_id"], authorized_by="ops-person", request_id=counter("ra"))
+C.check("an attempt the worker already sealed is reported with its seal, still not touched",
+        (r["outcome"], r["seal"]["seal_id"], r["seal"]["sealed_by"], db_state(w) == before, len(FAKE.calls) == n_calls),
+        ("worker_reconciliation_required", "seal-%s" % k["attempt_id"], "ops", True, True))
+steps(w, k, oid, ("reconcile", ("never_sent", 4), {}))
+r = OB.reconcile_attempt(w.s, w.run_id, k["attempt_id"], authorized_by="ops-person", request_id=counter("ra"))
+C.check("an attempt whose obligations are all settled needs nothing", (r["outcome"], r["requires_worker_reconciliation"],
+        r["obligations"], r["blocking"]), ("nothing_to_reconcile", False, [], []))
+Wn2 = T.World(ROOT, "plain-attempt")
+Kn2 = Wn2.lease()
+before = db_state(Wn2)
+r = OB.reconcile_attempt(Wn2.s, Wn2.run_id, Kn2["attempt_id"], authorized_by="ops", request_id="ra-plain")
+C.check("an ordinary attempt (no obligation: WF-007 behaviour) is not sealed or changed", (
+    r["outcome"], db_state(Wn2) == before, Wn2.s._conn.execute("SELECT COUNT(*) FROM attempt_seals").fetchone()[0]),
+    ("nothing_to_reconcile", True, 0))
+w, k, oid = setup("container")
+before = db_state(w)
+for bad in ("", "  "):
+    try:
+        OB.reconcile_attempt(w.s, w.run_id, k["attempt_id"], authorized_by=bad, request_id=counter("ra"))
+        C.check("authorized_by %r is still a usage error" % bad, "accepted", "ValueError")
+    except ValueError:
+        C.check("authorized_by %r is still a usage error" % bad, "ValueError", "ValueError")
+OB._unregister_for_tests()
+r = OB.reconcile_attempt(w.s, w.run_id, k["attempt_id"], authorized_by="ops", request_id=counter("ra"))
+OB._INSPECTOR[0] = FAKE
+C.check("the report needs no inspector (it observes nothing)", r["outcome"], "worker_reconciliation_required")
+import re as _re  # noqa: E402
+_pkg = os.path.dirname(OB.__file__)
+_callers = sorted(f for f in os.listdir(_pkg) if f.endswith(".py") and _re.search(
+    r"\bseal_attempt\(", open(os.path.join(_pkg, f), encoding="utf-8").read().replace("def seal_attempt(", "")))
+C.check("nothing in the forgerun package calls seal_attempt: only the worker's fenced protocol writes a seal row",
+        _callers, [])
+
+# recover(reconcile_resources=True) identifies, and never seals or observes
+for desc, lease_edit in (("a lapsed lease", None), ("a lease with no expiry (active)", "lease_expires_at = NULL")):
+    w, k, oid = lapsed(path=HELD)
+    if lease_edit:
+        c = w.raw()
+        c.execute("UPDATE tasks SET %s WHERE task_id = ?" % lease_edit, (k["task_id"],))
+        c.close()
+    n_calls = len(FAKE.calls)
+    rep = recover(w, reconcile_resources=True, authorized_by="ops")
+    ob = rep["obligations"]
+    want_lease = "active" if lease_edit else "lapsed"
+    C.check("recover(reconcile_resources=True) over %s sealed nothing and called no inspector" % desc,
+            (w.s._conn.execute("SELECT COUNT(*) FROM attempt_seals").fetchone()[0], len(FAKE.calls) - n_calls,
+             "reconciled" in ob), (0, 0, False))
+    C.check("... it identifies the attempt for the worker, machine-readable (%s)" % desc,
+            [(e["run_id"], e["attempt_id"], e["outcome"], e["requires_worker_reconciliation"], e["lease"]["state"],
+              e["authorized_by"], [o["obligation_id"] for o in e["obligations"]])
+             for e in ob["requires_worker_reconciliation"]],
+            [(w.run_id, k["attempt_id"], "worker_reconciliation_required", True, want_lease, "ops", [oid])])
+    C.check("... and the obligation is as it was", cols(w, oid)[:2], ("held", 1))
+rep = recover(w, reconcile_resources=True, authorized_by="ops", apply=False)
+C.check("a dry run reports the same attempts", [e["attempt_id"] for e in rep["obligations"]["requires_worker_reconciliation"]],
+        [k["attempt_id"]])
+rep = recover(w)
+C.check("without resource authorization the attempts are reported too, unauthorized",
+        [(e["attempt_id"], e["authorized_by"]) for e in rep["obligations"]["requires_worker_reconciliation"]],
+        [(k["attempt_id"], None)])
+rep = recover(w, authorized_by="ops")
+C.check("an authorizer given without reconcile_resources is not echoed as an authorization",
+        [e["authorized_by"] for e in rep["obligations"]["requires_worker_reconciliation"]], [None])
+w, k, oid = setup("container")
+rep = recover(w, reconcile_resources=True, authorized_by="ops")
+C.check("an attempt with a live lease is reported with lease=active, never sealed",
+        ([e["lease"]["state"] for e in rep["obligations"]["requires_worker_reconciliation"]],
+         w.s._conn.execute("SELECT COUNT(*) FROM attempt_seals").fetchone()[0]), (["active"], 0))
+
+# ══ plan 19 A3: lease semantics - no expiry is an active lease; incomplete evidence authorizes nothing ═══
+def lease_world(**lease):
+    """A world with one leased task and NO obligation; the lease columns overridden through a script
+    (the lease has lapsed in time: 1000 s after it was granted for 600 s)."""
+    _n[0] += 1
+    w = T.World(ROOT, "lease%d" % _n[0])
+    k = w.lease()
+    c = w.raw()
+    for col, val in lease.items():
+        c.execute("UPDATE tasks SET %s = ? WHERE task_id = ?" % col, (val, k["task_id"]))
+    c.close()
+    w.clock.advance(1000)
+    return w, k
+
+
+def only_task(w, k):
+    t = [x for x in w.s.get_run(w.run_id)["tasks"] if x["task_id"] == k["task_id"]][0]
+    return t["state"], t["state_reason"]
+
+
+w, k = lease_world()
+rep = recover(w)
+C.check("control: a lapsed lease with complete evidence is recovered (the recover path still works)",
+        (only_task(w, k)[0], [t["outcome"] for t in rep["tasks"]]), ("ready", ["applied"]))
+for desc, lease in (("no expiry", {"lease_expires_at": None}),
+                    ("no holder", {"lease_holder": None}),
+                    ("no token", {"lease_token": None}),
+                    ("no lease evidence at all", {"lease_holder": None, "lease_token": None, "lease_expires_at": None,
+                                                  "lease_acquired_at": None})):
+    w, k = lease_world(**lease)
+    rep = recover(w)
+    C.check("a claimed/running task with %s is not a recovery candidate: its lease is active" % desc,
+            (only_task(w, k), rep["scanned"]["candidates"], [t["outcome"] for t in rep["tasks"]]),
+            (("running", None), [], []))
+for decision in ("failed", "cancelled"):
+    w, k = lease_world(lease_expires_at=None)
+    c = w.raw()
+    c.execute("UPDATE tasks SET state = 'recovery_required', state_reason = 'lease_expired' WHERE task_id = ?", (k["task_id"],))
+    c.close()
+    e = refusal(lambda: w.s.resolve(request_id=counter("res"), resolved_by="alice", decision=decision, task_id=k["task_id"]))
+    C.check("a person cannot resolve(%s) a task whose lease has no expiry: it is not a lapsed lease" % decision,
+            (e.code, e.detail.get("reason")) if e else None, ("invalid_transition", "lease_in_force"))
+w, k = lease_world()
+c = w.raw()
+c.execute("UPDATE tasks SET state = 'recovery_required', state_reason = 'lease_expired' WHERE task_id = ?", (k["task_id"],))
+c.close()
+C.check("... while a lapsed lease with full evidence still resolves (control)", (code_of(lambda: w.s.resolve(
+    request_id=counter("res"), resolved_by="alice", decision="failed", task_id=k["task_id"])), only_task(w, k)[0]),
+    (None, "failed"))
+
+# the lease is read again in the transaction that moves the task: a clock that went back since the scan is no lapse
+w, k = lease_world()
+fresh_ts = w.clock.now()
+
+
+def clock_back():
+    w.clock.set("2026-01-01T00:00:30.000000Z")  # inside the 600 s lease again
+    hooks.clear()
+
+
+hooks.install("recovery_before_record", clock_back)
+rep = recover(w)
+hooks.clear()
+C.check("a lease that is active again when the transition commits is not reassigned (raced on the lease)",
+        ([(t["outcome"], t.get("changed")) for t in rep["tasks"]], only_task(w, k)),
+        ([("raced", ["lease"])], ("running", None)))
+w.clock.set(fresh_ts)
+rep = recover(w)
+C.check("... and the next pass, with the lease really lapsed, proceeds", only_task(w, k)[0], "ready")
+
+# the commit-time liveness rule and the recovery scan are one rule: no expiry is live in both
+w, k, oid = setup("container")
+c = w.raw()
+c.execute("UPDATE tasks SET lease_expires_at = NULL WHERE task_id = ?", (k["task_id"],))
+c.close()
+w.clock.advance(100000)
+e, _ = observe_with(w, k, oid, ("created", "c"))
+C.check("a controller whose lease has no expiry is live at commit", (e["outcome"], cols(w, oid)[0]), ("applied", "held"))
+
+# ══ security #6: a binding check that cannot pass on missing digests; inspector failures surface bounded ═
+for desc, digest in (("None (no current digest: None in {x, None})", None), ("an empty string", ""), ("a non-string", 7)):
+    w, k, oid = setup("container")
+    before = cols(w, oid)
+    e, _ = observe_with(w, k, oid, ("created", "c"), node_binding_digest=digest)
+    C.check("an observation carrying %s as its node binding digest is stale and changes nothing" % desc,
+            (e["outcome"], e.get("reason"), cols(w, oid)), ("rejected", "node_binding_missing", before))
+w, k, oid = setup("container")
+before = cols(w, oid)
+FAKE.plan = lambda snap, m, a: [OB.Observation(oid, 0, "", T.RUNTIME, T.DAEMON, T.ENDPOINT, "e", ("created", "c"))]
+rep = OB.observe(w.s, k["attempt_id"], mode="confirm", authority=OB.Controller(k["holder"], k["token"]),
+                 request_id=counter(), current_node_binding_digest="")
+C.check("... even when the caller's current digest is empty too", (rep["obligations"][0]["outcome"],
+        rep["obligations"][0].get("reason"), cols(w, oid)), ("rejected", "node_binding_missing", before))
+
+SECRET = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+long_msg = "docker unreachable: token=%s\nsecond line\x00\x1b[31m " % SECRET + "and so on " * 600
+w, k, oid = setup("container")
+
+
+def boom_secret(snap, m, a):
+    raise RuntimeError(long_msg)
+
+
+FAKE.plan = boom_secret
+rep = OB.observe(w.s, k["attempt_id"], mode="confirm", authority=OB.Controller(k["holder"], k["token"]), request_id=counter())
+err = rep["inspector"]
+C.check("an inspector exception is surfaced as its class and a bounded sanitized message only",
+        (sorted(err), err["error"], len(err["message"]) <= 240, SECRET in err["message"],
+         all(ch.isprintable() for ch in err["message"]), "docker unreachable" in err["message"]),
+        (["error", "message"], "RuntimeError", True, False, True, True))
+C.check("... the secret shape is redacted, not merely cut", "[redacted]" in err["message"], True)
+
+
+class Unprintable(Exception):
+    def __str__(self):
+        raise ValueError("no text")
+
+
+def boom2(snap, m, a):
+    raise Unprintable()
+
+
+FAKE.plan = boom2
+rep = OB.observe(w.s, k["attempt_id"], mode="confirm", authority=OB.Controller(k["holder"], k["token"]), request_id=counter())
+C.check("an exception whose text cannot be produced is still reported by class", (rep["inspector"]["error"],
+        rep["inspector"]["message"]), ("Unprintable", ""))
+FAKE.plan = lambda snap, m, a: {"secret": SECRET}
+rep = OB.observe(w.s, k["attempt_id"], mode="confirm", authority=OB.Controller(k["holder"], k["token"]), request_id=counter())
+C.check("an invalid answer is reported by its type, never by its content", (rep["inspector"],), ({"error": "invalid_answer", "got": "dict"},))
+
+# ══ security #14: what a credential exposure may record ═══════════════════════════════════════
+w, k, oid = setup("container")
+EXPX = dict(holder=k["holder"], token=k["token"], attempt_id=k["attempt_id"], worker_obligation_id=None,
+            grant_name="ANTHROPIC_API_KEY", source_kind="env", declared_lifetime="expiring",
+            declared_revocation="provider_console", scope_note="repo contents, read-only")
+C.check("the enums are exported for callers", (OB.SOURCE_KINDS, OB.REVOCATION_PATHS),
+        (("env", "fd", "keychain", "command"), ("provider_console", "provider_api", "expiry", "manual", "none")))
+for good in ({"source_kind": "fd"}, {"declared_revocation": "manual:ticket-4711"}, {"declared_revocation": "none"},
+             {"declared_revocation": "provider_api:v1/keys/revoke"}, {"scope_note": "read-only access to the repository"}):
+    try:
+        r = OB.record_credential_exposure(w.s, **dict(EXPX, request_id=counter(), **good))
+        C.check("an exposure with %r is recorded" % (good,), "exposure_id" in r, True)
+    except ValueError as exc:
+        C.check("an exposure with %r is recorded" % (good,), str(exc), "recorded")
+for desc, over in (
+        ("a free-text source kind", {"source_kind": "my secret vault"}),
+        ("an upper-case source kind", {"source_kind": "ENV"}),
+        ("a free-text revocation path", {"declared_revocation": "rotate in the provider console"}),
+        ("a revocation reference with a query string", {"declared_revocation": "manual:x?token=abc"}),
+        ("an oversized revocation reference", {"declared_revocation": "manual:" + "a" * 129}),
+        ("an unknown revocation kind", {"declared_revocation": "shout:loudly"}),
+        ("a GitHub token in the scope note", {"scope_note": "granted " + SECRET}),
+        ("a short GitHub token (below the opaque-string length)", {"scope_note": "granted ghp_abcdefghijklmnopqrstuvwx"}),
+        ("an AWS key id in the scope note", {"scope_note": "key AKIAIOSFODNN7EXAMPLE for s3"}),
+        ("a PEM header in the scope note", {"scope_note": "-----BEGIN RSA PRIVATE KEY----- MIIE"}),
+        ("a bearer token in the scope note", {"scope_note": "header Bearer abcdefghijklmnopqrstuvwxyz0123"}),
+        ("a Slack token in the scope note", {"scope_note": "bot xoxb-1234567890-abcdefghij"}),
+        ("a JWT in the scope note", {"scope_note": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop"}),
+        ("a key=value assignment in the scope note", {"scope_note": "password = hunter2hunter2"}),
+        ("an sk- key in the scope note", {"scope_note": "sk-ant-api03-abcdefghijklmnopqrstuvwx"}),
+        ("a long opaque string in the scope note", {"scope_note": "value " + "Zm9vYmFy" * 8}),
+        ("credentials in a URL in the scope note", {"scope_note": "https://user:pw12345@example.com/x"})):
+    try:
+        OB.record_credential_exposure(w.s, **dict(EXPX, request_id=counter(), **over))
+        C.check("%s is refused" % desc, "accepted", "ValueError")
+    except ValueError as exc:
+        C.check("%s is refused" % desc, (type(exc).__name__, SECRET in str(exc)), ("ValueError", False))
+C.check("a refused exposure wrote nothing beyond the accepted ones", w.s._conn.execute(
+    "SELECT COUNT(*) FROM credential_exposures").fetchone()[0], 5)
+C.check("... nor journaled anything", w.s._conn.execute(
+    "SELECT COUNT(*) FROM journal WHERE type = 'credential.exposed' AND data LIKE '%ghp_%'").fetchone()[0], 0)
+
+# ══ plan 19 C2: `unused`, the terminal state of a tombstone that was never acquired ═══════════
+def tomb_of(w, k, oid, name="tomb-u", seal_first=True):
+    if seal_first and _seal_missing(w, k):
+        seal(w, k)
+    return OB.open(w.s, kind="tombstone", role="t", name=name, nonce="t" * 32, guards=oid, attempt_id=k["attempt_id"],
+                   runtime_id=T.RUNTIME, daemon_id=T.DAEMON, endpoint=T.ENDPOINT, holder=None, token=None,
+                   authority=OB.Verifier("seal-%s" % k["attempt_id"], "ops"))["obligation_id"]
+
+
+def unused_arg(oid, **over):
+    arg = {"basis": "create_refused_name_taken", "guarded": oid, "conflicting_id": "ctr-1", "journal_pos": 7,
+           "operations_concluded": True}
+    arg.update(over)
+    return arg
+
+
+def unused_world(guard_path=HELD, **kw):
+    w, k, oid = setup("container")
+    if guard_path:
+        steps(w, k, oid, *guard_path)
+    return w, k, oid, tomb_of(w, k, oid, **kw)
+
+
+w, k, oid, tid = unused_world()
+before_guard, before_all = cols(w, oid), [tuple(x) for x in w.s._conn.execute(
+    "SELECT * FROM resource_obligations WHERE obligation_id <> ? ORDER BY 1", (tid,))]
+e, rep = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
+C.check("a verifier's tombstone_unused observation moves an open tombstone to unused",
+        (e["outcome"], e.get("from"), e.get("to"), e.get("revision")), ("applied", "open", "unused", 1))
+C.check("... identity kept: no object id, never held, the guard still named", (cols(w, tid), row(w, tid)["guards"]),
+        (("unused", 1, None, 0, None), oid))
+C.check("... and it touched no other obligation", [tuple(x) for x in w.s._conn.execute(
+    "SELECT * FROM resource_obligations WHERE obligation_id <> ? ORDER BY 1", (tid,))], before_all)
+ev = json.loads(row(w, tid)["evidence"])
+C.check("... the evidence is the finding with its proof, the mode and the authority",
+        (ev["finding"][0], ev["finding"][1]["basis"], ev["finding"][1]["conflicting_id"], ev["mode"],
+         ev["authority"]["kind"]), ("tombstone_unused", "create_refused_name_taken", "ctr-1", "reconcile", "verifier"))
+jev = w.s._conn.execute("SELECT data FROM journal WHERE type = 'obligation.observed' ORDER BY id DESC LIMIT 1").fetchone()[0]
+C.check("... journaled as obligation.observed open -> unused", (json.loads(jev)["from"], json.loads(jev)["to"]), ("open", "unused"))
+C.check("... and replay is identical", w.s.replay()["identical"], True)
+e, _ = observe_with(w, k, tid, ("removed", "x"), mode="reconcile")
+C.check("an unused tombstone takes no further observation (obligation_terminal)", (e["outcome"], e["reason"]),
+        ("rejected", "obligation_terminal"))
+C.check("list_obligations leaves it out; include_terminal lists it", (
+    tid in [o["obligation_id"] for o in OB.list_obligations(w.s)],
+    tid in [o["obligation_id"] for o in OB.list_obligations(w.s, include_terminal=True)]), (False, True))
+rep = recover(w)
+C.check("recovery does not scan it (terminal)", [o["obligation_id"] for o in rep["obligations"]["scanned"]], [oid])
+C.check("the store's worker-reconciliation report leaves it out too (only the guarded obligation remains)",
+        [o["obligation_id"] for o in OB.reconcile_attempt(w.s, w.run_id, k["attempt_id"], authorized_by="ops",
+                                                           request_id=counter("ra"))["obligations"]], [oid])
+OB.retire_runtime(w.s, T.RUNTIME, retirement_id="ret-u", evidence_class="attested_loss", authorized_by="admin",
+                  record={"x": 1}, request_id=counter("ret"))
+C.check("retirement leaves an unused tombstone unused (terminal; not retired, not removed)",
+        (row(w, tid)["state"], row(w, oid)["state"]), ("unused", "retired"))
+
+for desc, arg_fn, reason in (
+        ("a conflicting id other than the guarded object's", lambda o: unused_arg(o, conflicting_id="ctr-2"),
+         "conflicting_id_mismatch"),
+        ("no conflicting id", lambda o: {k_: v for k_, v in unused_arg(o).items() if k_ != "conflicting_id"},
+         "finding_invalid"),
+        ("operations not concluded", lambda o: unused_arg(o, operations_concluded=False), "operations_not_concluded"),
+        ("operations_concluded missing", lambda o: {k_: v for k_, v in unused_arg(o).items() if k_ != "operations_concluded"},
+         "finding_invalid"),
+        ("another obligation named as the guarded one", lambda o: unused_arg("obl-other"), "guard_mismatch"),
+        ("an unknown basis", lambda o: unused_arg(o, basis="because"), "finding_invalid"),
+        ("a boolean journal position", lambda o: unused_arg(o, journal_pos=True), "finding_invalid"),
+        ("a negative journal position", lambda o: unused_arg(o, journal_pos=-1), "finding_invalid"),
+        ("an extra field", lambda o: unused_arg(o, note="x"), "finding_invalid"),
+        ("an unknown basis (without the extra field that would be refused anyway)",
+         lambda o: {k_: v for k_, v in unused_arg(o, basis="because").items() if k_ != "conflicting_id"}, "finding_invalid"),
+        ("a non-string guarded id", lambda o: unused_arg(o, guarded=7), "finding_invalid"),
+        ("an empty guarded id", lambda o: unused_arg(o, guarded=""), "finding_invalid"),
+        ("operations_concluded as a truthy non-boolean", lambda o: unused_arg(o, operations_concluded="yes"), "finding_invalid"),
+        ("a non-string conflicting id", lambda o: unused_arg(o, conflicting_id=5), "finding_invalid"),
+        ("an empty conflicting id", lambda o: unused_arg(o, conflicting_id=""), "finding_invalid"),
+        ("a bare string for an argument", lambda o: "just trust me", "finding_invalid")):
+    w, k, oid, tid = unused_world()
+    e, _ = observe_with(w, k, tid, ("tombstone_unused", arg_fn(oid)), mode="reconcile")
+    C.check("unused is refused with %s" % desc, (e["outcome"], e.get("reason"), row(w, tid)["state"]),
+            ("rejected", reason, "open"))
+
+w, k, oid, tid = unused_world(guard_path=None)
+e, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
+C.check("unused is refused while the guarded obligation is still open (guarded_not_settled)",
+        (e["outcome"], e.get("reason"), row(w, tid)["state"]), ("rejected", "guarded_not_settled", "open"))
+w, k, oid, tid = unused_world(guard_path=UNK_HELD)
+e, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
+C.check("... or unknown", (e["outcome"], e.get("reason")), ("rejected", "guarded_not_settled"))
+w, k, oid, tid = unused_world(guard_path=HELD)
+e, _ = observe_with(w, k, tid, ("tombstone_unused", {"basis": "create_never_sent", "guarded": oid, "journal_pos": 4,
+                                                      "operations_concluded": True}), mode="reconcile")
+C.check("create_never_sent needs the guarded obligation settled without a resource: held is not that",
+        (e["outcome"], e.get("reason")), ("rejected", "guarded_not_settled"))
+w, k, oid, tid = unused_world(guard_path=HELD + [("confirm", ("removed", "ctr-1"), {})])
+e, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
+C.check("create_refused_name_taken also holds once the original has been released (its recorded object is still the one named)",
+        (e["outcome"], row(w, tid)["state"], cols(w, oid)[0]), ("applied", "unused", "released"))
+w, k, oid, tid = unused_world(guard_path=None)
+steps(w, k, oid, ("reconcile", ("never_sent", 4), {}))
+e, _ = observe_with(w, k, tid, ("tombstone_unused", {"basis": "create_never_sent", "guarded": oid, "journal_pos": 4,
+                                                      "operations_concluded": True}), mode="reconcile")
+C.check("create_never_sent with the guarded obligation never_created: unused", (e["outcome"], row(w, tid)["state"]),
+        ("applied", "unused"))
+w, k, oid, tid = unused_world(guard_path=None)
+steps(w, k, oid, ("reconcile", ("never_sent", 4), {}))
+e, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
+C.check("create_refused_name_taken needs the guarded obligation held or released with that object: never_created is neither",
+        (e["outcome"], e.get("reason")), ("rejected", "guarded_not_settled"))
+
+w, k, oid, tid = unused_world(guard_path=HELD)
+steps(w, k, tid, ("reconcile", ("created", "tomb-1"), {}))
+e, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
+C.check("a held tombstone exists: unused is refused (finding_inapplicable)", (e["outcome"], e.get("reason"), row(w, tid)["state"]),
+        ("rejected", "finding_inapplicable", "held"))
+w, k, oid, tid = unused_world(guard_path=HELD)
+steps(w, k, tid, ("reconcile", ("inconclusive", "timeout"), {}))
+e, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
+C.check("an unknown tombstone that was never held may be unused", (e["outcome"], row(w, tid)["state"]), ("applied", "unused"))
+w, k, oid = setup("container")
+e, _ = observe_with(w, k, oid, ("tombstone_unused", unused_arg(oid)), mode="confirm")
+C.check("a controller cannot report it (finding_not_allowed)", (e["outcome"], e.get("reason")), ("rejected", "finding_not_allowed"))
+seal(w, k)
+e, _ = observe_with(w, k, oid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
+C.check("a resource obligation is never unused (finding_inapplicable)", (e["outcome"], e.get("reason"), row(w, oid)["state"]),
+        ("rejected", "finding_inapplicable", "open"))
+w, k, oid, tid = unused_world(guard_path=HELD)
+_, _ = observe_with(w, k, tid, ("tombstone_unused", unused_arg(oid)), mode="reconcile")
+C.check("the guarded obligation is as it was, and the attempt can still be reconciled through it",
+        cols(w, oid), ("held", 1, "ctr-1", 1, None))
 
 T.cleanup(ROOT)
 C.done()
