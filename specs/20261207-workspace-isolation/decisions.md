@@ -306,3 +306,23 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - default: `LaunchSpecInvalid(ValueError)` with `reason`, not a WorkerError — where: `base.py`
 - default: probe judges seccomp `2`, no-new-privs `1`, AppArmor not unconfined when enabled; mount allowlist /proc, /sys, /dev, three /etc files, /, /tmp + declared + shadowed; pid 1 must be docker-init/tini — to be tuned by T14 — where: `judge`
 - results: backends 529/0 host; Linux python:3.13-slim uid 1000 505/0 (SQLite 3.46 → negotiation section skipped there; covered on host and CI); policy, workspace, handoff, fence, credentials green; quick check passed (one real failure fixed: literal harness name in the tripwire test); 41 mutants, 39 killed + 2 equivalent. TDD: red-first for base/host; container test-after, mutation-validated.
+
+## T13 · backend-dev · 2026-12-09 (e3e5397)
+- reinterpretation: AC-7.2's "canary" is not used for host workers (no daemon); the (pid, start time) pairs witness covers Linux, macOS stays unverified — where: cancel.py
+- scope: the `host` backend is not wired into run.py (refused `capability_unavailable/backend_not_wired`, tested); host cancellation/verification implemented in cancel.py — ⚠ main loop: plan §8.4/§8.10 and AC-7.2 require host runs with `host_process_group` obligations; tracked as follow-up task T13a — where: run.py, cancel.py
+- scope: `host_process_group` obligations neither opened nor settled by T13 (T7 deferred them too) — ⚠ T13a — where: run.py, reconcile.py
+- scope: docs/ADRs/README/site untouched (T15) — where: n/a
+- scope: T13 ticked in tasks.md on the caller's request — where: tasks.md
+- assumption: set_dumpable and RLIMIT_CORE are applied in the controller process before any credential is resolved — where: run.py harden
+- default: cancellation is a durable request ledger (`<attempt>/cancel/request.json`, `progress.json`); first request stands, a requester never signals, the controller polls each wait slice (≤ 5 s latency); TERM → grace 10 s → KILL → verify — where: cancel.py, run.py _wait
+- default: verified termination required before any removal, handoff or cleanup; unverified → `termination_unverified`, everything left for `reconcile_attempt` — where: run.py
+- default: anonymous volumes are not obligations (no labels); removed with their container (`v=1`), a leftover blocks as `cleanup_incomplete` — where: run.py Tracker
+- default: the 409 probe's temporary network is created through a wrapper adding run/attempt/runtime/nonce labels so its obligation can be confirmed and released — where: run.py _LabelledProbe
+- default: the tracker opens an obligation on `intend` and confirms on `created`/`removed`; exposure records written when the worker's obligation opens, before the create — where: run.py Tracker
+- default: a failure before any worker is intended runs automatic cleanup and declares missing required outputs absent with the reason — where: run.py _abort_cleanup
+- default: `cleanup` runs as a controller (needs a live lease); after lease lapse only `reconcile_attempt` acts — where: run.py, forge-worker.py
+- default: run/cleanup take `--request FILE` (no credential values; env grants named, fd grants refused across the process boundary); request file in an owner-only scratch dir, deleted afterwards — where: run.py spawn_controller
+- default: a controller that dies without a result → `controller_died`; no automatic reconcile — where: run.py run_attempt
+- default: wiring seam `run.Env` only from library callers, never the command line — where: run.py, forge-worker.py
+- default: `controller_main`/`spawn_controller` accept `Env.own_group=False` for in-process tests; production uses defaults — where: run.py
+- results: run 166/0 + cli 30/0 host; Linux uid 1000 run 167/0, cli 32/0, closure 162/0; quick check rc=0; 11 mutants caught. Only trusted-development + `none` ran end to end (fake daemon). TDD: test-after (modules before suites), validated by suites (~10 real defects fixed) and mutants.

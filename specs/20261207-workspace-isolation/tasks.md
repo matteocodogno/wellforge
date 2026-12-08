@@ -77,6 +77,10 @@ Every suite that adds tests is wired into `scripts/check-all.sh` and a CI step o
   - done when: staged cancellation verified; termination uncertainty blocks release; cleanup idempotent and owned-only; CLI ≡ library
   - also (plan §19 B2): the duplicate-network-name 409 capability check is mandatory at worker-backend initialization — tracked temporary resources, fenced, verified cleanup, refused when unsupported
 
+- [ ] T13a: Host backend end to end — wire `HostBackend` into `run.py` (trusted development, `unrestricted` only), open a `host_process_group` obligation before the leader starts, confirm it, cancel per §8.4 (`killpg` of the identity-verified leader, (pid, start time) pairs; macOS unverified remainder → `unknown`, blocks release), and settle `host_process_group` obligations in the verifier per §8.10 (inspector finding from process identity; never from absence alone) — refs: AC-7.2, AC-2.5, AC-9.1, AC-1.4 — deps: T13
+  - touch: `wellforge-plugin/scripts/forgeworker/run.py`, `wellforge-plugin/scripts/forgeworker/cancel.py`, `wellforge-plugin/scripts/forgeworker/backends/host.py`, `wellforge-plugin/scripts/forgeworker/inspector.py`, `wellforge-plugin/scripts/forgeworker/quiesce.py`, `wellforge-plugin/scripts/forgeworker/reconcile.py`, `wellforge-plugin/scripts/tests/forgeworker-run.test.py`, `wellforge-plugin/scripts/tests/forgeworker-reconcile.test.py`, `wellforge-plugin/scripts/tests/forgeworker-quiesce.test.py`
+  - done when: a trusted-development host run completes through `run.py` and its `host_process_group` obligation ends `released` only on a verified-gone process group; a surviving child or macOS remainder keeps it `unknown` and blocks release; a controller crash converges through `reconcile_attempt`; no `released` from absence alone
+
 - [ ] T14: Real-Docker CI (Linux rootless + rootful, mandatory, never skipped) and the macOS Lima rootless verification checklist with provenance — refs: AC-10.1, AC-10.2, AC-10.3, AC-10.4, AC-10.5, AC-10.6, AC-10.13, AC-10.14, AC-12.5, AC-12.6 — deps: T13
   - touch: `.github/workflows/ci.yml`, `wellforge-plugin/scripts/tests/forgeworker-docker.test.py`, `docs/WORKER-ISOLATION-MACOS-CHECKLIST.md`, `scripts/check-all.sh`
   - done when: the Docker suite passes on both Linux modes in CI with provenance recorded; missing Docker fails the job; the Lima checklist is executed locally and recorded
@@ -89,7 +93,7 @@ Every suite that adds tests is wired into `scripts/check-all.sh` and a CI step o
   - touch: `adapters/deterministic.py`, `wellforge-codex-plugin/**`, `scripts/tests/forgeworker-install.test.py`, `groma/**`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `codex-plugin.test.py` and the install test pass; `mise run groma -- view` maps every forgeworker path
 
-- [ ] T17: All gates green, spec status → done — refs: all ACs — deps: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16
+- [ ] T17: All gates green, spec status → done — refs: all ACs — deps: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T13a, T14, T15, T16
   - touch: `specs/20261207-workspace-isolation/*`
   - done when: the relevant full checks pass; QE verdict PASS; eval PASS ≥ 80; `/wellforge:done` passes its gate and sets `status: done`
 
