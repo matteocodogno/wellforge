@@ -54,6 +54,7 @@ Every suite that adds tests is wired into `scripts/check-all.sh` and a CI step o
 - [ ] T8: `policy.py` (guarantee matrix as data, negotiation) + `authz.py` (autonomous capability gate in code; scheduler refused on trusted-development nodes) — refs: AC-1.1, AC-1.2, AC-1.3, AC-4.1, AC-4.4, AC-4.5, AC-4.6, AC-16.2 — deps: T3, T7
   - touch: `wellforge-plugin/scripts/forgeworker/policy.py`, `wellforge-plugin/scripts/forgeworker/authz.py`, `wellforge-plugin/scripts/tests/forgeworker-policy.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: every U cell is refused with zero mutating requests; `unrestricted` and grants refused on autonomous nodes; a registered verifier alone does not enable them; synthetic-credential tests have no production bypass
+  - also (plan §19 B2): the duplicate-network-name 409 capability check is mandatory at worker-backend initialization — tracked temporary resources, fenced, verified cleanup, refused when unsupported
 
 - [ ] T9: `credentials.py` (grants allowlist/denylist, name regex, resolver env/fd with injected failure modes), `bootstrap.py` (image-side, `-I -S`, bounded stdin), best-effort redaction, credential exposure records, image definition + `images.py` verification (no build command) — refs: AC-3.1, AC-3.2, AC-3.3, AC-3.4, AC-3.7, AC-3.8, AC-3.9, AC-12.1, AC-12.2, AC-12.3, AC-12.4, AC-5.3, AC-14.6, AC-17.1 — deps: T8
   - touch: `wellforge-plugin/scripts/forgeworker/credentials.py`, `wellforge-plugin/scripts/forgeworker/images.py`, `adapters/worker-image/**`, `wellforge-plugin/scripts/tests/forgeworker-credentials.test.py`, `wellforge-plugin/scripts/tests/forgeworker-images.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
@@ -74,6 +75,7 @@ Every suite that adds tests is wired into `scripts/check-all.sh` and a CI step o
 - [ ] T13: Cancellation, cleanup, `run.py` (dedicated controller process per attempt), CLI `forge-worker.py` (thin) — refs: AC-7.1, AC-7.2, AC-7.3, AC-7.4, AC-7.5, AC-10.7, AC-10.12 — deps: T12
   - touch: `wellforge-plugin/scripts/forgeworker/cancel.py`, `wellforge-plugin/scripts/forgeworker/cleanup.py`, `wellforge-plugin/scripts/forgeworker/run.py`, `wellforge-plugin/scripts/forge-worker.py`, `wellforge-plugin/scripts/tests/forgeworker-run.test.py`, `wellforge-plugin/scripts/tests/forgeworker-cli.test.py`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: staged cancellation verified; termination uncertainty blocks release; cleanup idempotent and owned-only; CLI ≡ library
+  - also (plan §19 B2): the duplicate-network-name 409 capability check is mandatory at worker-backend initialization — tracked temporary resources, fenced, verified cleanup, refused when unsupported
 
 - [ ] T14: Real-Docker CI (Linux rootless + rootful, mandatory, never skipped) and the macOS Lima rootless verification checklist with provenance — refs: AC-10.1, AC-10.2, AC-10.3, AC-10.4, AC-10.5, AC-10.6, AC-10.13, AC-10.14, AC-12.5, AC-12.6 — deps: T13
   - touch: `.github/workflows/ci.yml`, `wellforge-plugin/scripts/tests/forgeworker-docker.test.py`, `docs/WORKER-ISOLATION-MACOS-CHECKLIST.md`, `scripts/check-all.sh`

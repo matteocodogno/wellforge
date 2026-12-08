@@ -1041,3 +1041,22 @@ Normative; where earlier text conflicts, this section wins. Source: maintainer d
   grown own-attempt journal fails explicitly (`too_large`), nothing is truncated. Not verified on real runtimes: Lima's
   forwarded socket peer, a rootful Linux `dockerd` peer (CI smoke), real-daemon canary 255/137.
 
+### 19.1 Remediation round 2 of 2 (approved by the maintainer 2026-12-08; final round for checkpoint 1)
+
+- **C1 clarification.** Socket unavailability (ENOENT/ECONNREFUSED) or another daemon ID only makes the endpoint
+  "not answering"; it never independently establishes permanent loss. `attested_loss` additionally requires the
+  administrative authorization and the decommissioning evidence of §7.7.
+- **Active-lease takeover (`take_over_active_lease`).** Refused by default. Allowed only with explicit authorization
+  from a trusted caller (§5.1); the override is recorded in the seal file and the journal anchor. Fencing, verified
+  controller termination and resource reconciliation remain required. Takeover authorization never permits immediate
+  reassignment of the attempt, and ordinary recovery never falls back to takeover automatically. WF-009/WF-010 provide
+  the authorization mechanism.
+- **Scope of round 2:** N1 (an unreadable journal always blocks the affected attempt; no mtime-based exclusion), N2
+  (the `tombstone_unused` proof is re-read under `ops.lock`), N3 (REPLACE/UPSERT-replacement protection for the
+  WF-007 v1 tables, historical runs and terminal attempts, preserving supported legacy client behavior incl.
+  legitimate UPSERT; existing WF-007 tests unchanged), N4 (`unused` only when the guarded obligation is `released` or
+  `never_created`), N5 (secret-shape screening of the `declared_revocation` reference). Deferred: `journal_event`
+  semantic checks, strict-chunk private-method test, QE gaps Q1/Q2, raw text in `runtime._observe`, mode-0660 socket.
+- **Residual (§15).** One unexplained ~36-minute hang of the dockerapi suite under heavy parallel load during r1
+  (blocked socket read), not reproduced in ~1000 runs nor by QE; a 900 s watchdog dumps all threads if it recurs.
+
