@@ -1030,4 +1030,14 @@ Normative; where earlier text conflicts, this section wins. Source: maintainer d
   and on obligation-carrying `tasks`/`attempts`/`runs` rows (abort code `conflict`). Store `reconcile_attempt` and
   `recover(reconcile_resources=True)` return a read-only `requires_worker_reconciliation` report; the lease rule is
   `lifecycle.lease_active` (NULL expiry or no evidence on a claimed/running task = active).
+- **Residual limitations recorded by remediation r1 part B (58966bf; extends §15).** Volume DELETE has no conditional
+  form: labels are re-read immediately before the DELETE, a swap in that window remains. `killpg` takes a number: with a
+  pidfd the window is two syscalls, without one (macOS) it runs from the identity re-read to `killpg`. Peer identity:
+  the kernel uid is authoritative, pid/exe best-effort; a uid-only allowlist entry trusts any process of that uid; the
+  connect-by-path TOCTOU is closed by kernel peer credentials plus before/after socket identity. The registry's
+  unreadable-journal exclusion trusts mtime (a same-uid actor can forge journals anyway). A crash between a tombstone
+  create's `may_execute` and its outcome leaves that tombstone `open` forever (non-blocking), never wrongly `unused`.
+  The seal step's lease read (under `ops.lock`) and the `attempt_seals` insert are separate transactions. An externally
+  grown own-attempt journal fails explicitly (`too_large`), nothing is truncated. Not verified on real runtimes: Lima's
+  forwarded socket peer, a rootful Linux `dockerd` peer (CI smoke), real-daemon canary 255/137.
 

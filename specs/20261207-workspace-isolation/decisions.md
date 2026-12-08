@@ -140,3 +140,24 @@ Maintainer approved A (round 1: all 3 medium + 9 low; A1 endpoint/peer verificat
 - default: secret screening refuses the whole exposure record; inspector error messages are redacted (class + ≤200 chars) — where: obligations._SECRET_SHAPES
 - default: commit trailer names Sonnet 5.5 per the agent's attribution reminder — where: efe06e6
 - results: all forgerun suites green host + Linux root/uid 1000; forgeworker-runtime 1 expected failure (revocation value) left to part B; 318 mutants, all survivors fixed or documented equivalent; Codex package regenerated.
+
+## Remediation r1 part B · backend-dev · 2026-12-08 (58966bf)
+- reinterpretation: allowlist entry is `{uid, exe?}`; registration requires `trusted_peers` and records `peers`, `observed_peer`, `requested_socket`; `runtime.json` without valid `peers` is `bad_record` (re-register) — why: explicit recorded allowlist (A1); format never released — where: runtime.py
+- reinterpretation: attested_loss never consults the sentinel; only ENOENT/ECONNREFUSED or another daemon ID is "no"; T6 tests pinning the old acceptance rewritten — why: §19 C1 — where: Runtime._endpoint_answers, forgeworker-runtime.test.py
+- reinterpretation: `tombstone_unused` proven only from the fence journal (all tombstone creates concluded as 409; `adopted` after the refusal; guarded held/released; or never-sent with the seal anchor) — why: C2 contract — where: quiesce._unused_proof, _tombstone_path
+- scope: `Env.take_over_active_lease` (default False): an active lease (no expiry counts as active) is refused with `capability_unavailable/lease_active`; the override is recorded in the seal file and anchor — why: §19 does not say what to do when active; refuse is the safe default — where: reconcile.py, Fence.seal  ⚠ maintainer to confirm
+- scope: `DockerClient` requires an `EndpointPolicy` (no default); `endpoint=None` is `unverifiable/no_endpoint_policy` — where: dockerapi.py
+- scope: `forgeworker/__init__.py` now exports all modules — where: `__init__.py`
+- scope: dockerapi suite gets a 900 s watchdog with an all-thread dump after one unexplained 36-min hang under heavy parallel load (not reproduced in ~1000 runs) — where: forgeworker-dockerapi.test.py
+- assumption: legacy store-only seals (no seal file) stay refused as `seal_not_adoptable` — note (main loop): schema v2 and the store-sealing `recover` were never released, so no such seals exist outside test databases — where: reconcile.reconcile_attempt
+- default: socket path resolved once at registration with `realpath`; endpoint `unix://<real path>`; later connects never follow links — where: Runtime.register
+- default: peer refusal is `DockerEndpointRefused` (`backend_unavailable`, reason `endpoint_refused`, `detail.why`) — where: dockerapi.py
+- default: `check_continuity` treats a client whose allowlist differs from the recorded one as `endpoint_changed` — where: runtime.py
+- default: `canary_unverified` added when the canary state cannot be read — where: Runtime.check_continuity
+- default: a guarded call without a continuity hook is `unverifiable/no_continuity_hook` — where: Fence._checks
+- default: journals refuse new records past `MAX_JOURNAL - 1 MiB` (`fs_unsafe_path/journal_full`); closing records may use the reserve; a failed `may_execute` append marks nothing as sent — where: Fence._append, Runtime._append, `_before_send`
+- default: registry streams every journal up to 256 MiB; unreadable journals skipped only when mtime precedes the target's start by > 2 s, else `lock_owner_unidentified` naming them — where: fence.JournalRegistry, procid.start_epoch
+- default: private files need no group/other bits and one link (`max_nlink=2` for the seal reader) — where: fs.open_file_at
+- default: `Fence.journal_event` accepts only `adopted` and `barrier.canary` with exact fields, stamped by the fence; outcome lines carry `conflict_id` for a 409 — where: fence.py
+- default: seal step re-reads the lease through the store's read-only report under `ops.lock`; adopted seal file with lost anchor gets `seal.written{adopted:true}` — where: reconcile._lease_guard, Fence.seal
+- results: host all suites 0 failed (base 273, dockerapi 346/353 real smoke, fence 407, runtime 352, quiesce 230, reconcile 272; forgerun all green); Linux root/uid 1000 all green; 20× clean host + Linux; quick check rc=0; ~80 mutants, all killed after test tightening. Real Docker Desktop peer: uid 501, exe com.docker.backend — verified read-only.
