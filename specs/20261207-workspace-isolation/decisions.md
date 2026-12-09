@@ -421,3 +421,9 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - evidence: rootful job green; rootless 192/1 with graceful canary 137 and hard 255 observed on the GitHub runner
 - reinterpretation: AC-10.3 "no host mount in mountinfo" excludes the daemon's own data root (rootless: under the service user's HOME), which names overlay layers and volume backing directories; any other host-path match still fails — why: that is the daemon's storage, not a host path given to the worker — where: forgeworker-docker.test.py mount_leaks
 - default: Linux-layer fixtures in the node suite pass allow_sticky=True like every other fixture there — why: the temp root on Linux CI is sticky /tmp; reproduced on macOS with TMPDIR=/tmp — where: forgeworker-node.test.py
+
+## T14 ticked · main loop · 2026-12-09 — CI run 48285329759 on a6bb2fb, all jobs green
+- evidence: forgeworker real Docker (Linux, rootless dockerd as the runner user): 193 passed, 0 failed — Docker 29.10.1, API 1.57, Ubuntu 24.04.5, kernel 7.0.0-1018-aws, overlayfs, cgroup v2 systemd, rootless; socket peer uid=1001 exe=/usr/bin/dockerd, socket mode 0600; canary graceful 137, hard 255 — job 148238351004
+- evidence: forgeworker real Docker (Linux, rootful dockerd): 193 passed, 0 failed — Docker 28.0.4, API 1.48, Ubuntu 24.04.5, kernel 7.0.0-1018-aws, overlay2, cgroup v2 systemd, apparmor; socket peer uid=0 pid=1 exe=None (systemd socket activation), socket root-owned 0660 via the §19.2 trusted group; canary graceful 137, hard 255 — job 148238351549
+- evidence: the exit-255 hard-stop mapping is now observed on Docker 29.10.1 (Lima, rootless CI) and 28.0.4 (rootful CI)
+- default: the T15 docs and the ADR pin test still say the CI result is pending; they are updated with this evidence before T15 is ticked
