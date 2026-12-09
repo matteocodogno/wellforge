@@ -1214,9 +1214,13 @@ def _():
                 print("#   victim result: %s" % open(vres).read()[:1500])
             raise
         C.check("the victim's credential arrived through the real bootstrap, and only as its environment value", (vout["token_ok"], vout["token_len"] > 0), (True, True))
+        # The socket's own directory is listed only when it is specific to this machine's Docker setup (rootless: /run/user/<uid>). Where the
+        # socket sits directly in a standard FHS directory (rootful: /run, reached as /var/run) that directory exists in every image, so listing
+        # it could only fail on a path that proves nothing; the socket itself (SOCK, /var/run/docker.sock, /run/docker.sock) stays listed.
+        SOCK_DIR_PATHS = [] if os.path.dirname(SOCK) in ("/", "/run", "/var/run", "/tmp", "/var/tmp") else [os.path.dirname(SOCK)]
         host_paths = [os.path.expanduser("~"), os.path.expanduser("~/.ssh"), os.path.expanduser("~/.gitconfig"), os.path.expanduser("~/.docker"),
                       os.path.expanduser("~/.aws"), os.path.expanduser("~/.config"), victim.repo, os.path.join(victim.repo, ".git"), attacker.repo,
-                      os.path.join(attacker.repo, ".git"), victim.dir, attacker.dir, STATE, ROOT, SOCK, os.path.dirname(SOCK), "/var/run/docker.sock",
+                      os.path.join(attacker.repo, ".git"), victim.dir, attacker.dir, STATE, ROOT, SOCK, *SOCK_DIR_PATHS, "/var/run/docker.sock",
                       "/run/docker.sock", "/run/user", "/var/lib/docker", "/etc/docker", "/Users", "/Volumes", "/host", "/mnt/host"]
         aspec = attacker.spec(argv=["/usr/local/bin/python3", "-c", ATTACK, json.dumps({"marker": marker, "secret": secret, "token": token, "port": port, "targets": NET_TARGETS,
                                                                                          "host_paths": host_paths, "store_hint": os.path.basename(attacker.dir)})])
