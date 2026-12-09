@@ -1,5 +1,19 @@
 # Security review — WF-008 final (production tier)
 
+## Re-check after T17 fix round 1 (ed9eed2, fix 9da912e) — 2026-12-09
+
+**Verdict: PASS WITH NOTES** — S-1 and S-2 closed; 0 critical · 0 high · 0 medium · 2 new low (`verdicts.security: "PASS"`, notes below). S-3..S-7 stay deferred.
+
+- **S-1 closed.** `node.gate` (`forgeworker/node.py:577-587`): missing `node.json` → euid-0 refusal only; otherwise `load` → `check_invocation(session="controller")` → `check_binding` when requested. `run.reconcile` gates at `run.py:835`; a missing node then raises in `node_mod.load` (836-837), so reconcile and `--take-over-active-lease` need a provisioned node and pass the invocation check; takeover is used only after the gate (845-846). `run.request_cancel` gates with `binding=False` at `run.py:857` before any filesystem work. CLI `cancel` has a required `--state-dir` (`forge-worker.py:220`, passed at 415); `_gate` (311-316) is a thin wrapper over `node.gate`.
+- **S-2 closed.** `node.provision` (`node.py:455-467`), inside `_locked` and before `_write`: on an existing readable `autonomous_isolated` node, `profile != autonomous_isolated` → `capability_unavailable`/`autonomous_profile_downgrade`; changed `service_uid`/`operator_uid` → `identity_mismatch`/`autonomous_identity_change`; nothing written on refusal. CLI `node reprovision` runs `_gate` first (`forge-worker.py:343`).
+- Codex copies of `forge-worker.py`, `forgeworker/node.py`, `forgeworker/run.py` are byte-identical to the source.
+- **N-1 (low, A01)** `cancel`'s gate depends on the caller-supplied `--state-dir`: a non-service, non-root uid pointing it at an empty directory gets only the euid-0 check. Limited: the ledger write still passes the owner-only checks on `runs_root` (owned by the service uid). Same class as S-3; the fix did not make it worse. Optional: verify that `state_dir` is the node owning `runs_root`.
+- **N-2 (low, A04)** The S-2 guard is a policy guard, not a boundary against a malicious service uid: it owns `node.json`, so it can corrupt or delete it and call library `provision`, where the downgrade rule then does not apply. The CLI cannot reach that path (`_gate` refuses an unreadable node). Same class as S-3 (state owned by the identity it constrains).
+
+---
+
+## Original review at 28ee3b4
+
 - Candidate: 28ee3b4 (delta ed0f915..28ee3b4: T3, T8–T16, CLI parity, F-1, T14 product fixes, shipped layer, CI jobs)
 - Reviewer: wellforge:owasp-reviewer, read-only static review, 2026-12-09
 - Out of scope (maintainer-accepted): deferred checkpoint-1 items, plans/tasks REPLACE limitation, test-only unfenced tombstone path, pre-round-2 dev v2 databases, checkpoint 1
