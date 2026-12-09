@@ -457,3 +457,14 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - default: `run.reconcile` and `run.inspect_attempt` share `_gated` and `_verifier_env` (behaviour-preserving refactor) — why: one gate and wiring — where: run.py
 - main loop: the eval's AC-3.1 point (image `Config.Env` names visible to a non-bootstrap worker) is not a defect: AC-3.1 restricts the HOST environment; the image's own ENV is not host-derived. PLAN.md Phase 56 and the WF-008 follow-up list (S-3..S-7, N-1, N-2, QE N1, retire observers, `check` success path) updated by the main loop.
 - maintainer decision 2026-12-09 (plan §19.5): for authorized `unrestricted` on trusted-development only, a preflight hit is a completed TCP connection or HTTP response; RST and timeout are not hits and never proof of isolation; probe execution failures stay explicit; autonomous untrusted cloud execution stays disabled until WF-008C.
+
+## T17 fix round 2 · preflight (§19.5) · devops + backend-dev · 2026-12-09 (d237866, 9e6ea54, d26a259)
+- scope: any probe value outside connected/refused/timeout/unreachable/unresolved (e.g. `error:N`) raises `unverifiable` — why: the maintainer required unexpected probe execution failures to stay explicit; before, such a value was a silent non-hit — where: `container.py` `preflight_hits`, `PROBE_RESULTS`
+- default: non-hit observations are exposed as `ContainerBackend.preflight_observed` and `preflight_observations()`; `preflight()` still returns the hits list — why: no change to the `policy.negotiate`/`authz` contract — where: `container.py`
+- reinterpretation: "or an HTTP response" needs no code: `probe_script.py` only opens TCP connections — where: `preflight_hits`
+- default: U1 locates the worker as the attempt's only container and checks `preflight_observed` — where: forgeworker-docker.test.py U1
+- scope: C13 tests `connected` and each of `refused`/`timeout` for every target; C14 adds `error:N` → `unverifiable` at backend level — where: forgeworker-backends.test.py
+- scope: the ADR profile-table row "Any positive answer refuses" (line ~102) was also corrected to §19.5 — why: it contradicted the amendment — where: docs/adr/20261207-container-backend-profile.md
+- evidence: Docker Desktop 28.5.1 (development-only, trusted_development): U1 21/0, full real-Docker suite 202/0; gateway and host.docker.internal :2375/:2376 `refused` (not hits), Lima host, metadata and fd00:ec2::254 timeout/unresolved/unreachable; the authorized worker reached 1.1.1.1:443 and 8.8.8.8:53 with empty PortBindings
+- main loop: the T8 default "connection or refusal = answer" (T8 section) is superseded by plan §19.5; the T14 scope line "the unrestricted preflight against a real bridge was not run" is superseded by U1
+- side effect (diagnosis): `python:3-slim` was re-pulled on Docker Desktop; the previous image is now untagged and was left in place
