@@ -427,3 +427,11 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - evidence: forgeworker real Docker (Linux, rootful dockerd): 193 passed, 0 failed — Docker 28.0.4, API 1.48, Ubuntu 24.04.5, kernel 7.0.0-1018-aws, overlay2, cgroup v2 systemd, apparmor; socket peer uid=0 pid=1 exe=None (systemd socket activation), socket root-owned 0660 via the §19.2 trusted group; canary graceful 137, hard 255 — job 148238351549
 - evidence: the exit-255 hard-stop mapping is now observed on Docker 29.10.1 (Lima, rootless CI) and 28.0.4 (rootful CI)
 - default: the T15 docs and the ADR pin test still say the CI result is pending; they are updated with this evidence before T15 is ticked
+
+## T15 CI evidence · backend-dev · 2026-12-09 (4f9e41a) — T15 and T16 ticked by the main loop
+- default: ADR status lines read "T14 real-Docker CI green, run 48285329759" — why: cite the run id where a status line cites evidence; the pin test asserts it — where: docs/adr/*.md
+- scope: site/index.html, the skill, PLUGIN-MIGRATIONS and the Codex copies unchanged — why: they carry no CI result or Docker-version claim — where: n/a
+- default: the evidence is pinned to wording naming the run id and Docker versions, so a future run needs a deliberate test edit — why: evidence must not drift silently — where: scripts/tests/forgeworker-adr.test.py
+- assumption: the "§19.3 evidence note" label is new; plan.md had no §19.3 — why: a one-line appended note, approved body untouched — where: plan.md
+- default: the Lima 193/0 run stays the per-release macOS checklist result, stated separately from CI — why: keeps "no macOS CI run" true — where: README, FEATURES, ADRs, checklist
+- scope: the feasibility-evidence paragraph in the reference-deployment ADR is unchanged — why: historical feasibility record, not the T14 result — where: docs/adr/20261207-reference-deployment.md
