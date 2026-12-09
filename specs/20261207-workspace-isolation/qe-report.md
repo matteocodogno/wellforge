@@ -1,0 +1,110 @@
+# QE report - WF-008 final (T17 gate), production tier
+
+Candidate: **28ee3b4** on `wf008-workspace-isolation` (= f06156c + the checkpoint-1 r2 report rename). Suites were run from `git archive 28ee3b4` in /tmp (immutable copy) with the repo `.venv` (Python 3.13.18, SQLite 3.54.1, `WF_REQUIRE_STORE=1`, `PYTHONDONTWRITEBYTECODE` unset). Branch HEAD moved to 6d73782 during this pass (`security-report.md` only; `git diff 28ee3b4..6d73782` = that one file). Checks that need a real git repo were run in the worktree at 6d73782 and are labelled so. This report adds one file besides itself: `wellforge-plugin/scripts/tests/forgeworker-qe-invocation.repro.py`.
+
+## QE verdict: FAIL (production mode, measured at 28ee3b4)
+
+Two blocking defects (D1, D2), both reproduced by a test I wrote; both are the two medium findings of `security-report.md` (REVIEW REQUIRED), confirmed independently. Everything else passes or is accepted non-blocking debt.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| Candidate integrity | CI evidence applies to this code | `git diff --stat a6bb2fb..28ee3b4` outside `docs/` and `specs/`: only `AGENTS.md`, `README.md`, `scripts/tests/forgeworker-adr.test.py`. No product code after a6bb2fb | ok |
+| Real-Docker CI (cited, not re-run) | both jobs mandatory, 0 failed | `gh run view 48285329759`: head a6bb2fb, conclusion success, 60 jobs, only 3 skipped by design (Homebrew advisory, prompt evals, release guard). Rootless (job 148238351004) and rootful (job 148238351549) logs each end `forgeworker-docker: 193 passed, 0 failed` | ok |
+| Lima rootless | recorded | `docs/WORKER-ISOLATION-MACOS-CHECKLIST.md` "Recorded runs": Lima 2.3.0 vz, Docker 29.10.1, 193 passed / 0 failed, canary 137 graceful / 255 hard, daemon id unchanged, epoch changed | ok (cited) |
+| Docker Desktop | dev-only | not run here (not needed: CI + Lima exist; Desktop proves nothing for the reference profile). No Docker objects created by this pass | n/a |
+| forgeworker suites (host) | 0 failed | backends 539, base 306, cli 87, closure 173, credentials 556, dockerapi 356, fence 408, handoff 280, images 118, node 154, policy 189, quiesce 282, reconcile 290, run 254, runtime 356, tarpolicy 122, workspace 240 - all 0 failed (own run, sequential, rc=0 each) | ok |
+| forgerun suites (host) | 0 failed | cli 195, concurrency 51, crash 317, db 93, effects 407, export 95, idempotency 257, import 191, leases 217, lifecycle 113, location 150, migrations 41, obligations-api 386, obligations 350, recovery 487, replay 85, store 170, v1client 228 - all 0 failed | ok |
+| ADR / install / codex tests | 0 failed | forgeworker-adr 478/0, forgeworker-install 38/0, codex-plugin 25/0, codex-hooks 104/0; `check-docs-drift` 26/0 | ok |
+| `check-all.sh --quick` (archive, repo venv on PATH) | rc 0 | RC!=0: see below. All guards, hooks, python suites, forgerun/forgeworker suites, adapter smokes, harness, workflow, mirrors green **except** the rows listed next | see rows |
+| quick: `forgeworker-dockerapi.test.py` | ok | **FAILED rc=3** once (900 s watchdog, suite hung); 8 + 60 + 300 isolated reruns (1 to 16 parallel) all 0 failed, plus my own full-suite run 356/0 | non-blocking debt N1 (not reproduced) |
+| quick: check-docs-formula, wellforge.test.sh, release.test.sh, shellcheck (via mise) | ok | FAILED in the archive only: an archive is not a git repo (`git clone` of it exits 128). **Environment fault**, re-run in the worktree (real git): formula 7/0, wellforge CLI 67/0, release 45/0, shellcheck (same file set and severity as check-all, via `mise x shellcheck@latest`) no findings | ok (env fault) |
+| quick: skipped rows | n/a | subdir-changes (needs copier/uvx), subdir-release/isolation (mise+copier), root-render etc. (`--quick`), generated-gates (`--quick`), prompt evals (costs money, off by default), real Docker (`WF_DOCKER_SOCKET` unset: "not a verification") | not run locally; generated-gates, scaffold and CLI jobs are green in CI run 48285329759 |
+| Full `mise run check` (non-quick) | feasible? | **not run**: its extra rows are the scaffolded-project gates, untouched by WF-008, green in CI on a6bb2fb | not run (CI-covered) |
+| Lint / type-check / dependency audit / coverage | project config | this repo has no Python lint, type or coverage gate for the plugin scripts; `forgeworker`/`forgerun` are stdlib-only (no dependency to audit). `ast.parse` of every shipped module ok | n/a |
+| Security floor (secret scan) | none | diff `303562b..28ee3b4` scanned for key shapes: 3 hits, all synthetic fixtures in `forgeworker-credentials.test.py` (AKIA...EXAMPLE, truncated PEM header, fake Slack token) | ok |
+| T1, T2, T4-T7 reuse | unchanged code or re-run | `git diff a06eafb..28ee3b4` changed checkpoint-1 files: `dockerapi.py` (F-1 trusted group, attach close), `fs.py` (F-1), `procid.py` (poll-based pidfd), `quiesce.py`/`inspector.py`/`reconcile.py` (host process groups), `runtime.py` (`trusted_group`), `forgerun/obligations.py` (`_GRANT` `\Z`). Diffs read; every one of those suites was re-run above at 28ee3b4 and is green. r2 evidence (QE r2 PASS at d69f3e5) therefore stands for the rest | ok |
+| Test-only unfenced tombstone path is not a production path | verify | `inspector.observe` in `reconcile` mode raises `attempt_sealed/seal_mismatch` when `ctx.fence is None`; the only other `Quiescer(fence=None)` is `reconcile.inspect_attempt`, whose `inspect()` never calls `_settle_tombstone` / `_unused_proof` and whose `_mutate`/`_journal_event` refuse. Production `reconcile_attempt` builds its Context with the live fence (`reconcile.py:257`) | ok |
+| Pre-round-2 dev v2 databases refused | refused, untouched | `policy` negotiation raises `schema_unsupported/dev_schema_outdated` (policy suite green); not migrated, accepted | ok |
+| Trusted-invocation gate on every CLI entry point (AC-16.3) | all entry points | `reconcile`, `reconcile --take-over-active-lease`, `cancel`: euid 0 accepted, no check (repro 1+2 below) | **FAIL (D1)** |
+| Autonomous capability gate cannot be downgraded (AC-16.2, AC-1.3, ADR) | no production bypass | `node reprovision` by the service uid turns an autonomous node into `trusted_development` (repro 3 below) | **FAIL (D2)** |
+
+## Defects (blocking)
+
+**D1 - `reconcile` and `cancel` skip the trusted-invocation check (AC-16.3; plan 5.1 "the library and CLI refuse euid 0"; plan 19.1 takeover "only with explicit authorization from a trusted caller").** Confirms security S-1.
+Root cause: `forge-worker.py` `dispatch` calls `_admin` (which runs `_gate` -> `node.check_invocation`) for `runtime`/`image`/`node` only. `run.reconcile` (`run.py` ~828) only loads the node and runs `check_binding`; `run.request_cancel` loads no node. `run`/`cleanup` reach `check_session` through `policy.negotiate`; these two do not.
+Repro: `WF_REQUIRE_STORE=1 .venv/bin/python wellforge-plugin/scripts/tests/forgeworker-qe-invocation.repro.py`. At 28ee3b4: S-1a `cancel` as euid 0 -> `ok true`, request written (want `identity_mismatch/euid_0`); S-1b `reconcile` as euid 0 plain and with `--take-over-active-lease` -> rc 0, `ok true` (want rc 1 `identity_mismatch/euid_0`). Placements checked: `cancel`, `reconcile`, `reconcile --take-over-active-lease` all affected; `run`, `cleanup`, `runtime *`, `image verify`, `node reprovision` refuse euid 0 (CLI suite F8-F12, run via policy for run/cleanup). Not new since a fix: present since T13.
+
+**D2 - the service identity of an autonomous node can reprovision it down to `trusted_development` (AC-16.2 "no production bypass", AC-1.3, ADR autonomous-capability-gate "no flag ... disables the gate").** Confirms security S-2.
+Root cause: `node reprovision` is gated only by `check_invocation` (euid == recorded service uid on an autonomous node) and `node.provision(replace=True)` accepts any `profile`, `service_uid`, `operator_uid`; `--authorized-by` is free text.
+Repro: same file, S-2: autonomous node (service uid = caller), `node reprovision --profile trusted_development` -> rc 0, `node.json` profile `trusted_development`, new node uuid (want refusal, file unchanged). The maintainer may reclassify D2 as WF-008B scope; strictly as written in AC-16.2 and the ADR it is a bypass inside the shipped CLI, so QE holds it blocking.
+
+The repro file is deliberately not `*.test.py` (check-all globs `forgeworker-*.test.py`; `check-docs-drift` requires every `*.test.py` to be run by `ci.yml`). Result at 28ee3b4: **1 passed, 5 failed** (the 1 pass is a precondition). After the fix: rename to `forgeworker-qe-invocation.test.py`, add a `ci.yml` step next to `forgeworker-cli`. Both repros were seen to fail on the unfixed code; the passing precondition (S-2 setup) and the CLI suite's euid-0 refusals for the admin commands act as the positive control.
+
+## Per-AC table
+
+Legend: U/F suites = the host runs above (fake Engine API, real git, real processes); D = real Docker CI run 48285329759 (rootless 29.10.1 + rootful 28.0.4, 193/0 each); L = Lima; Doc = `forgeworker-adr` (478/0) plus document review. "ok" = executed check behind it.
+
+| AC | Result | Evidence |
+|---|---|---|
+| 1.1 two backends, matrix as data | ok | policy 189/0 (matrix data), adr pin |
+| 1.2 isolated -> container only if every capability; never falls back to host | ok | policy, backends, run; real: D A3, M1 (missing Docker and every unsupported policy refused, nothing launched) |
+| 1.3 host needs `trusted_host`, trusted-development only, refused on autonomous | ok in the library; **see D2** for the CLI downgrade path | backends 539/0, policy |
+| 1.4 library and CLI expose the same operations | ok, with note | cli 87/0 compares CLI vs library for check, doctor, cancel, reconcile, controller, run, cleanup, runtime register/retire/cleanup, image verify, node reprovision. Library-only: initial `node.provision` (WF-008B, documented) and read-only `inspect_attempt`. Noted, not an AC failure |
+| 2.1-2.8 ownership, acquisition = reservation, no published ports, one active attempt, effect intents, lease, nonce-named objects with post-create verification | ok | fence 408, quiesce 282, reconcile 290, backends, obligations 350/386, workspace; D C1, D1, D2 (squat/collisions, PortBindings empty), L |
+| 3.1-3.9 env allowlist, grants, no SSH/credential helpers, no `.worktreeinclude`, secret file names, symlinks, no value anywhere, limits documented, stand-in harness | ok | credentials 556/0 (incl. real `python3 -I -S bootstrap.py` where run), workspace 240, images 118, handoff 280; D B1, B2, E0. 3.9 verified with the stand-in only (real harness auth is the WF-008B gate, stated) |
+| 4.1, 4.4, 4.5 (rev), 4.6 policies represented; allowlist refused; unrestricted only on dev nodes with authorization; host accepts only unrestricted | ok in the library | policy 189/0, backends; **D2 undermines the profile the gate reads** |
+| 4.2, 4.3, 4.7 `none`, `run-local` by reachability with positive controls; pod; no cross-run reachability | ok | backends; D F1, F2, B3 (L for the same) |
+| 4.8 docs for cloud-connected harnesses | ok | forgeworker-adr (honesty pins) |
+| 5.1, 5.2, 5.6 profile verified from inside; no socket/HOME/common dir/store | ok | backends (judge), D B1, B2, C1, E0 |
+| 5.3 image identity and provenance | ok | images 118/0; D B1 |
+| 5.4, 5.5 trusted endpoint only; no Docker option from worker content | ok | dockerapi 356/0, runtime 356/0 (A1 peer allowlist, F-1 group rule: each of 5 conditions has its own refusal, per security "checked and found sound" and runtime/base/dockerapi tests); D A1, A2 |
+| 5.7 project-image contract documented | ok | adr pin |
+| 5.8 Lima: no host mounts, only the socket | ok | L recorded run (`mounts: null`, `--mount-none`) |
+| 6.1-6.6 private workspace, handoff contract, required outputs, authorized revision only, no worker code executed, exact mount point + tar policy | ok | workspace 240, tarpolicy 122, handoff 280; D H1, H2, H3, E0 |
+| 7.1 staged cancellation | ok | run 254, cli; D G1 |
+| 7.2 host groups, (pid,start) pairs, macOS unverified remainder blocks | ok | run, reconcile, quiesce (host_process_group); macOS remainder is `unknown` by design |
+| 7.3-7.5 owned-only, idempotent, complete cleanup; crash convergence | ok | quiesce, reconcile, run; D K1 (0/1/20/21/100), K2, G2 |
+| 7.6 no restart policy; no start across epochs | ok | runtime, backends; D I1 (graceful 137, hard 255 on Docker 29.10.1 and 28.0.4; L) |
+| 8.1, 8.2 owner-only dirs, descriptor-based checks | ok | base 306/0, fs checks in all suites |
+| 9.1, 9.2, 9.3 per-property analysis, WF-009 contracts, adapter tripwire | ok | backends (tripwire), adr pin |
+| 10.1-10.14 adversarial verification, real Docker suite mandatory in CI | ok | D 193/0 x2 (sections A-M list, each named in the job log), L; 10.13 jobs are mandatory (`WF_REQUIRE_DOCKER=1`), a missing daemon fails |
+| 11.1-11.4 docs, packaging, Codex regenerated, Groma, disk monitoring | ok | adr 478/0, install 38/0, codex-plugin 25/0, docs-drift 26/0; D G3 (disk threshold cancels, `disk_quota_exceeded`) |
+| 12.1-12.6 unattended path, resolver semantics, failure modes, harness credentials, Docker usable non-interactively | ok | credentials 556/0, cli (no TTY, stdin /dev/null, watchdog), D A3 |
+| 13.1-13.7 schema v2, transitions, gates G1-G5, inspector-only changes, recovery scan, released-v1 client, WF-007 suites on v2 | ok | obligations 350, obligations-api 386, v1client 228, migrations 41, recovery 487, all 14 other forgerun suites; WF-007-era assertions unchanged except those listed in decisions (AC-13.7 amendment) |
+| 14.1-14.7 fence, role model, clocks, quiescence, credential hold, scoped uncertainty | ok | fence 408, quiesce 282, reconcile 290; D G1, G2, I1 |
+| 15.1 node identity layers, rollback detection | ok | node 154/0, doctor in cli; macOS sources verified on arm64 (Intel and real sleep/wake not) |
+| 15.2 continuity | ok | runtime 356/0; D A2, I1; L |
+| 15.3 retirement | ok, with note | runtime suite; CLI `runtime retire` reaches only `attested_loss` (see Notes) |
+| 16.1 closure checks | ok, with note | closure 173/0 (planted writable components refused, exec spy), install 38/0; success path of the real first stage not tested on a protected install (see Notes) |
+| 16.2 autonomous capability gate in code | **FAIL** | gate itself ok (policy 189/0, authz); bypass via D2 |
+| 16.3 trusted invocation boundary | **FAIL** | D1 (reconcile, cancel); admin commands and run/cleanup ok |
+| 17.1 exposure records before delivery, never discharged | ok | credentials, obligations-api, retirement tests |
+
+## Notes you asked about
+
+- **`runtime retire` from the CLI reaches only `attested_loss`** (no production Observers; classes 1 and 2 are refused as `evidence_unverifiable`). Does **not** fail an AC: AC-15.3 requires administrative authorization, an evidence class, a durable audit and a non-interactive command, all present; no AC requires a production observer. It is documented in the ADR (runtime-retirement 2026-12-09 entry) and decisions. Debt for WF-008B/WF-009. Note S-3 (a missing `node.json` weakens `retire`'s gate and writes an empty `node_binding` into the audit row) is the related low finding.
+- **`forge-worker check` success path untested outside a protected installation.** The CLI suite calls `dispatch` by path (the first stage runs before it in production); the install test accepts "ok or the first stage's own refusal" on a dev host; the mise Python fails the first stage on this host by design (decisions T3). So no test shows `check` exiting 0 through the real `-I -S` entry on a protected interpreter, and `closure.py`'s passing-path process tests print SKIPPED where no clean interpreter exists (here they ran: closure 173/0). Does **not** fail AC-16.1 (the AC is detection of planted components, covered by planted fixtures); the success path belongs to the protected installation of WF-008B. Non-blocking debt.
+
+## Non-blocking debt (accepted or recorded, none fails an AC)
+
+- **N1 dockerapi suite hang, now with a stack.** Under `check-all --quick` the suite hit its 900 s watchdog once (rc 3). `faulthandler` dump from the check log: main thread in `AttachSession.iter_frames` -> `recv_into` (test line 576, the first attach case), and the fake daemon's server thread in `fakedocker._hijack` line 817, `conn.recv(65536)`, waiting for the client's stdin EOF. The product's attach read is unbounded in time by design (plan 6); the fake's `recv` has no timeout, so one missed EOF hangs the pair. Same signature as the residual recorded in plan 19.1 (r1, ~36 min, not reproduced). Not reproduced here in 368 isolated runs (up to 16 parallel) plus the 356/0 sequential run; an AF_UNIX `sendall` + `shutdown(SHUT_WR)` microbenchmark (20,000 iterations, 4 threads) lost no EOF. I did not establish whether the EOF was never delivered or `close_stdin` swallowed an `OSError` (it does `except OSError: pass`). Suggested follow-up for a dev agent: a bounded `recv` in the fake (turning a hang into a failure with a message) and have `close_stdin` record rather than swallow. No retry, skip or longer timeout was applied.
+- **N2** decisions.md T14 says "no unit test pins `AttachSession.close`": the dockerapi suite now has one (the socketpair test after case E, "closing a session whose reader thread is blocked in recv"). The decisions line is stale.
+- **N3** security lows S-3 .. S-7 (deferred by the maintainer's directive): node-less admin gate shortcut for retire/cleanup/image verify; CI apt key check reads the first `fpr` only; floating action tags; `images.py` `^...$` regex accepts a trailing newline (the same class as b2c57b0's `_GRANT` fix); `env:` grant refs not name-screened.
+- **N4** unverified on real runtimes, as recorded: Intel macOS, real sleep/wake, macOS host process groups (always `unknown`, blocks release by design), Docker Desktop barrier section (never restarted by design), `unrestricted` preflight against a real bridge, run-local pods/services beyond F2/B3.
+- **N5** library-only operations: initial `node.provision`, `inspect_attempt` (see AC-1.4).
+
+## Environment faults (kept apart from defects)
+
+- Running the repo's checks from `git archive` (not a git repo) makes `check-docs-formula`, `wellforge.test.sh`, `release.test.sh` and the mise shellcheck row fail; they pass in the worktree (see table). Nothing to fix in the product.
+- Pre-existing leaked processes from earlier sessions (python children of the host-backend tests, about 11h50m old at the time of this pass, pids 5043..5818) and `forgeworker-test-*` directories in the user temp dir. They are not mine and were not touched (no pkill). They suggest some suite leaves children behind when a run is killed.
+
+## Tests added
+
+`wellforge-plugin/scripts/tests/forgeworker-qe-invocation.repro.py` (reproduction of D1 and D2, 1 passed / 5 failed at 28ee3b4). No product code changed. No other file modified apart from this report.
+
+## Recommendations
+
+- Dev agent: fix D1 (run the §5.1 check before `reconcile` and `cancel`; refuse `--take-over-active-lease` unless the gate passed against an existing `node.json`) and D2 (refuse CLI reprovision that changes `profile` away from `autonomous_isolated` or changes `service_uid`/`operator_uid` on an existing autonomous node, or require a distinct admin identity); then rename the repro to `.test.py` and wire it in `ci.yml` and `check-all.sh`; regenerate the Codex package (the shipped `forge-worker.py` is a copy); re-run QE for the two defects only (targeted), plus the security reviewer on that diff.
+- owasp-reviewer: already run (security-report.md, REVIEW REQUIRED); a re-check of the D1/D2 fix is warranted (auth boundary).
+- The maintainer decides whether D2 is WF-008 or WF-008B scope; QE holds it blocking against AC-16.2 as written.
+- T17 stays unticked.
