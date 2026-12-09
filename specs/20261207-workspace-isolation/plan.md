@@ -130,7 +130,7 @@ the autonomous gate (M6).
 
 | Item | macOS Lima rootless (autonomous reference) | Linux rootless (autonomous reference) | Linux rootful, dedicated host (accepted, root-equivalent) | Docker Desktop (dev only) | `host` backend (dev only) |
 |---|---|---|---|---|---|
-| Control-plane identity | 008B: `_wellforge`, non-admin, no GUI; 008: euid == configured uid, refuses root (`identity_mismatch`) | 008B: system user + linger; 008: same | 008B: user in `docker` group; 008: same + "root-equivalent" label | none (operator) | none (operator) |
+| Control-plane identity | 008B: `_wellforge`, non-admin, no GUI; 008: euid == configured uid, refuses root (`identity_mismatch`) | 008B: system user + linger; 008: same | 008B: user in `docker` group; 008: same + "root-equivalent" label (socket: recorded trusted group, §19.2) | none (operator) | none (operator) |
 | Protected install + standalone Python + service definition | 008B installs (root- or service-owned) and launches it (absolute interpreter, `-I -S`, empty env); 008: first stage + closure detection §5.3 | same | same | not required | not required |
 | Runtime install + profile | 008B: Lima ≥ 2.2, `vz`, `--mount-none`, socket-only forward; 008: static read of instance config + self-test (AC-5.8) | 008B: rootless dockerd, cgroup delegation; 008: self-test (limits from cgroup files) | 008B: dockerd; 008: self-test | 008: endpoint + ID check only | n/a |
 | Boot start | 008B: Lima `autostart --condition=boot --user` (UNVERIFIED, FE B1) | 008B: systemd user unit + linger | 008B: systemd | not before login (FE B7) | n/a |
@@ -991,7 +991,7 @@ Normative; where earlier text conflicts, this section wins. Source: maintainer d
   resolved socket path, ownership, permissions, parent directories, peer identity (`LOCAL_PEERCRED` / `SO_PEERCRED`)
   and daemon continuity, bound to the actual connection used for Docker operations. Trusted local proxies (Docker
   Desktop, Lima) are an explicit, recorded peer allowlist, not "root or the daemon". Unverifiable or inconsistent
-  endpoints are refused; required continuity checks are never silently skipped.
+  endpoints are refused; required continuity checks are never silently skipped. (Linux rootful 0660 socket exception: §19.2.)
 - **A2 One sealing protocol.** For attempts with managed-resource obligations there is one authoritative fenced sealing
   protocol (seal file under `ops.lock`, then the WF-007 seal row). Database-side recovery (`recover`,
   store `reconcile_attempt`) identifies attempts requiring worker reconciliation and never seals them itself; the
@@ -1060,3 +1060,25 @@ Normative; where earlier text conflicts, this section wins. Source: maintainer d
 - **Residual (§15).** One unexplained ~36-minute hang of the dockerapi suite under heavy parallel load during r1
   (blocked socket read), not reproduced in ~1000 runs nor by QE; a 900 s watchdog dumps all threads if it recurs.
 
+### 19.2 F-1 amendment (approved 2026-12-09)
+
+A rootful `dockerd` creates its socket `root:docker` 0660, which A1's owner-only rule refused (T14 finding F-1). A1 stays
+the default; one narrow exception is added for the **Linux rootful profile only**. A group-writable socket is accepted
+only when **all** hold, each refusal being `fs_unsafe_path` with its own `reason`:
+
+1. the socket is owned by uid 0 (`group_owner`) and its mode is exactly 0660 (`group_mode`; any other-writable mode is
+   `mode`), on Linux (`group_unsupported`: a macOS ACL is not inspected, so the trusted-group path is simply unavailable there);
+2. its gid equals the **trusted group recorded in the protected node `EndpointPolicy`** (`trusted_group = {gid, uids}`,
+   persisted in `runtime.json` next to `peers`; none configured means 0600-only, as before) (`group_mismatch`);
+3. no POSIX ACL (`system.posix_acl_access|default` xattr; unreadable xattrs refuse) (`acl`);
+4. **every principal with effective access belongs to the TCB**: the group's member set from the group database
+   (supplementary `gr_mem` plus accounts whose primary gid is that gid) is a subset of `trusted_group.uids`, the uids an
+   administrator recorded (`group_member`); an unreadable or inconsistent database (gid unknown, unknown member) refuses
+   (`group_db`). Limit: `getpwall` sees what NSS enumerates; a directory service that hides accounts is outside the check;
+5. the connected peer, read from the kernel on that very connection, is uid 0 (`peer_uid_not_root`), on top of the
+   existing peer allowlist.
+
+Nothing chmods a socket and the control plane never runs as root. Docker group membership is root-equivalent: the
+recorded TCB is the accepted trust boundary. Persistent, non-interactive socket provisioning for rootless and Lima remains
+WF-008B. Tests: unit (base, dockerapi, runtime suites) and the rootful CI job, which records the socket's group and
+{root, runner uid} as the TCB.
