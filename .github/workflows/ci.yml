@@ -1657,7 +1657,11 @@ jobs:
           # the barrier section: a graceful restart (canary exit 137) and a SIGKILL of the daemon (canary exit 255), both through systemd
           WF_DOCKER_BARRIERS: "1"
           WF_DOCKER_RESTART_CMD: sudo systemctl restart docker
-          WF_DOCKER_KILL_CMD: sudo systemctl kill --signal=SIGKILL docker.service && sudo systemctl reset-failed docker.service docker.socket; sudo systemctl start docker
+          # A hard stop of the whole stack, as a host or VM stop would be: SIGKILL dockerd, containerd (its shims with it) and every container scope at
+          # once, then start the stack again. Killing docker.service alone left containerd and the containers alive, and dockerd's restart then stopped
+          # the canary itself (exit 137, which the plan never treats as a barrier, 8.7; observed in the first CI run, run 48258425649); only a process that is
+          # gone before dockerd comes back is recorded as 255.
+          WF_DOCKER_KILL_CMD: sudo systemctl kill --signal=SIGKILL docker.service containerd.service 'docker-*.scope'; sudo systemctl reset-failed docker.service containerd.service docker.socket; sudo systemctl start containerd docker
         run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
 
   forgeworker-docker-rootless:
@@ -1670,7 +1674,17 @@ jobs:
       - name: Install a rootless dockerd for the runner user (cgroup v2 controllers delegated)
         run: |
           set -eux
+          # The runner ships its Docker from packages.microsoft.com (moby), which has no docker-ce-rootless-extras (the first CI run: "no installation
+          # candidate"). Add Docker's own apt repository for the runner's release codename, with its signing key fetched over https, checked against
+          # the published fingerprint and referenced only by this one source (signed-by). No pipe to a shell. Only the extras package comes from it:
+          # dockerd and the docker CLI stay the runner's.
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker-apt-key.asc
+          test "$(gpg --show-keys --with-colons /tmp/docker-apt-key.asc | awk -F: '$1=="fpr"{print $10; exit}')" = 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+          sudo install -m 0644 /tmp/docker-apt-key.asc /etc/apt/keyrings/docker.asc
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker-ce.list
           sudo apt-get update
+          apt-cache policy docker-ce-rootless-extras
           sudo apt-get install -y --no-install-recommends docker-ce-rootless-extras uidmap slirp4netns dbus-user-session
           # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; rootlesskit needs them
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
