@@ -1,3 +1,19 @@
+# Re-verification at 660ca0c (0376deb) - 2026-12-09
+
+## QE verdict: PASS (production mode, measured at 660ca0c)
+
+D3 is closed. `git diff 6ed9321..660ca0c --stat` touches only `forgeworker-docker.test.py` (+10/-3 test code) and docs/spec files (PLAN.md, decisions.md, security-report.md, qe-report.md); no product code changed, so the 6ed9321 evidence for every other check (ACs 4.5, 4.6, 7.2, 1.4, all forgeworker/forgerun/adr/install/codex/docs-drift suites at 0 failed, `check-all --quick` rc 0, no orphans) is reused unchanged.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| Real-Docker suite on the fixed test | 0 failed | local Docker Desktop 28.5.1 (dev-only) at 0376deb: 202/0 (earlier this day); CI: rootless Docker 29.10.1 197/0, rootful Docker 28.0.4 197/0, including the U1 autonomous branch | OK |
+| CI on the candidate code | success | run 48324160305, head 0376deb (660ca0c adds only this report), completed, success, 60 jobs, 0 failed, 3 by-design skips (Homebrew advisory, prompt evals, release guard) | OK |
+| Diff scope 6ed9321..660ca0c | test + docs only | confirmed: 5 files, one test file, four spec/docs files | OK |
+
+Defects: none open (D3 closed: root cause was the real-Docker suite still sending host requests with `runtime_id`/`image` and a wrong U1 reason assertion; the product was correct). Non-blocking items N1-N4 and the owasp-reviewer recommendation from the section below stand. Nothing pushed, T17 not ticked.
+
+---
+
 # Re-verification after T17 fix round 2 (6ed9321) - 2026-12-09
 
 ## QE verdict: FAIL (production mode, measured at 6ed9321)
