@@ -363,3 +363,14 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - scope: run-local pods, services and the `unrestricted` preflight were exercised only through the pod self-test and F2; the unrestricted preflight against a real bridge was not run — why: dev-only cell, budget — where: forgeworker-docker.test.py
 - assumption: the handoff `required` convention (collected name `reports/<flattened path>`) is intended — why: matches the helper's flattening; the fake suites used unflattened names — where: handoff.collect, suite H1/H2
 - scope: no unit test pins `AttachSession.close` against a mutation that drops the shutdown — why: budget; the real hang is the evidence — where: forgeworker-dockerapi.test.py
+
+## F-1 · backend-dev · 2026-12-09 (ea7f6c7, ac5a338) — maintainer-approved narrow A1 amendment (plan §19.2)
+- default: the group path accepts exactly mode 0660 (no other-readable or 0620 variants), uid 0 owner, Linux only — why: the narrowest reading of the approved rule — where: fs.check_socket_path
+- default: ACL detection is by `system.posix_acl_*` xattr, and it runs only on the group path; the owner-only 0600 path is unchanged — why: other rules were to stay unchanged; the check is path-based and the identity check at connect covers swaps — where: fs._acl_present
+- default: the trusted-group path is Linux only; macOS refuses (`group_unsupported`) — why: the minimal honest choice, since macOS ACLs are not inspected — where: fs.check_socket_path, plan 19.2
+- assumption: members are enumerated with `grp.gr_mem` plus `pwd.getpwall()` primary-gid matches; accounts an NSS directory hides are outside the check — why: stdlib offers nothing stronger; the limit is stated in plan 19.2 — where: fs.group_member_uids
+- default: `trusted_group` is stored as `{gid, uids}` in `runtime.json`, compared at registration and continuity, and a runtime without it reads as none — why: old records stay valid and the policy is bound to the recorded endpoint — where: runtime.py
+- default: the rootful suite and CI record {0, runner euid} plus an optional `WF_DOCKER_TCB_UIDS` as the TCB, and the socket's own gid — why: no hard-coded gid, and any extra group member makes CI fail visibly — where: forgeworker-docker.test.py
+- scope: the stand-in has no barrier section and is not CI — why: no restart hook in the stand-in — where: report
+- scope: T14 left unticked; no docs, ADRs or README touched — why: as instructed — where: tasks.md, T15
+- main loop: cli 32/0, reconcile 290/0, run 254/0 re-run with the repo .venv (Python 3.13.18, SQLite 3.54.1) — the agent had skipped them on an older SQLite.
