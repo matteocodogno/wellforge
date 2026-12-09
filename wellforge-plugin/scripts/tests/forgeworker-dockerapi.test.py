@@ -606,6 +606,33 @@ s4.close_stdin()
 e = err_of(lambda: list(s4.iter_frames()))
 C.check("output beyond max_output stops the stream (too large)", is_transport(e, "DockerResponseTooLarge", "output_too_large"), True)
 s4.close()
+# T14 (real daemon): closing a session whose reader thread is blocked in recv must not wait for the worker to speak (the controller of an
+# unverified termination never exited, because the buffered reader's lock was held by the pump thread)
+import threading  # noqa: E402
+_a, _b = socket.socketpair()
+_fp = _a.makefile("rb")
+
+
+class _R:
+    sock, resp = _a, type("Resp", (), {"fp": _fp})()
+
+    def close(self):
+        _fp.close()
+        _a.close()
+
+
+_sess = D.AttachSession(_R(), False, 1 << 20, None)
+_got = []
+_t = threading.Thread(target=lambda: _got.append(err_of(lambda: _sess.read_frame())), daemon=True)
+_t.start()
+time.sleep(0.2)
+_c = threading.Thread(target=_sess.close, daemon=True)
+_c.start()
+_c.join(10)
+C.check("close returns while a reader is blocked in recv (the socket is shut down first)", _c.is_alive(), False)
+_t.join(10)
+C.check("  and the blocked reader is released", _t.is_alive(), False)
+_b.close()
 f.attach_output[W] = b"raw tty bytes"
 s5 = c.container_attach(W, tty=True)
 s5.close_stdin()

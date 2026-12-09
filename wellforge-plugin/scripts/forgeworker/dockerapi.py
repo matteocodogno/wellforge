@@ -1246,6 +1246,13 @@ class AttachSession:
 
     def close(self):
         if self._reply is not None:
+            # A reader thread blocked in recv holds the buffered reader's lock: closing the file object first would wait for it for as long as
+            # the worker lives (real daemon, T14: a controller that gave up on an unverified termination never exited). Shutting the socket
+            # down wakes the reader with EOF; then the objects are closed.
+            try:
+                self._sock.shutdown(socket.SHUT_RDWR)
+            except (OSError, AttributeError):
+                pass
             self._reply.close()
             self._reply = None
 
