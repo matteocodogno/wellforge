@@ -334,6 +334,8 @@ else:
         C.check("Linux OS installation == /etc/machine-id", rd.os_install(), open("/etc/machine-id").read().strip())
     C.check("Linux boot session == /proc/sys/kernel/random/boot_id", rd.boot_session(), open("/proc/sys/kernel/random/boot_id").read().strip())
 # Linux reader on a fixture tree (runs on every platform)
+# The fixture tree lives under the temp root, which on Linux CI is the sticky world-writable /tmp: allow_sticky=True
+# as every other fixture in this file passes (the sticky-chain rules themselves are pinned in the fs suite).
 lt = new_state()
 proc = os.path.join(lt, "proc")
 os.makedirs(os.path.join(proc, "sys", "kernel", "random"))
@@ -345,17 +347,17 @@ with open(hostf, "w") as f:
 with open(mid, "w") as f:
     f.write("abcdef0123456789\n")
 os.chmod(hostf, 0o600)
-lr = N.LinuxLayers(proc=proc, host_uuid_file=hostf, machine_id_file=mid, owners={0, EUID})
+lr = N.LinuxLayers(proc=proc, host_uuid_file=hostf, machine_id_file=mid, owners={0, EUID}, allow_sticky=True)
 C.check("Linux reader (fixture): host, install, boot", (lr.physical_host(), lr.os_install(), lr.boot_session()),
         ("HOST-UUID", "abcdef0123456789", "11111111-2222-3333-4444-555555555555"))
-C.check("Linux: the DMI copy missing -> unverifiable", code(N.LinuxLayers(proc=proc, host_uuid_file=hostf + ".no", machine_id_file=mid, owners={0, EUID}).physical_host)[0], "unverifiable")
+C.check("Linux: the DMI copy missing -> unverifiable", code(N.LinuxLayers(proc=proc, host_uuid_file=hostf + ".no", machine_id_file=mid, owners={0, EUID}, allow_sticky=True).physical_host)[0], "unverifiable")
 os.chmod(hostf, 0o666)
 C.check("Linux: a writable DMI copy -> refused (fs_unsafe_path)", code(lr.physical_host)[0], "fs_unsafe_path")
 os.chmod(hostf, 0o600)
 with open(mid, "w") as f:
     f.write("\n")
 C.check("Linux: an empty machine-id -> unverifiable", code(lr.os_install)[0], "unverifiable")
-C.check("Linux: no boot_id -> unverifiable", code(N.LinuxLayers(proc=os.path.join(lt, "noproc"), host_uuid_file=hostf, machine_id_file=mid, owners={0, EUID}).boot_session)[0], "unverifiable")
+C.check("Linux: no boot_id -> unverifiable", code(N.LinuxLayers(proc=os.path.join(lt, "noproc"), host_uuid_file=hostf, machine_id_file=mid, owners={0, EUID}, allow_sticky=True).boot_session)[0], "unverifiable")
 
 # ── 5. the clocks (§8.5, verified on this host) ───────────────────────────────────────────────────
 print("# clocks")
