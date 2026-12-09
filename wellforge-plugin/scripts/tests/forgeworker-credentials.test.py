@@ -661,8 +661,8 @@ if HAVE_STORE:
         sess.close()
         got = [r for r in rig.fake.seen("POST", "attach")]
         C.check("one attach", len(got), 1)
-        C.check("stdin is exactly the grants object", json.loads(got[0]["stdin_received"].decode()), {"TOKEN_A": SECRET, "TOKEN_B": SECRET_B})
-        C.check("  and at most 64 KiB", len(got[0]["stdin_received"]) <= 65536, True)
+        C.check("stdin is exactly the grants object", json.loads(rig.fake.stdin_of(got[0]).decode()), {"TOKEN_A": SECRET, "TOKEN_B": SECRET_B})
+        C.check("  and at most 64 KiB", len(rig.fake.stdin_of(got[0])) <= 65536, True)
         C.check("the order of mutating ops: attach, start", [(r["method"], r["path"].rsplit("/", 1)[-1]) for r in rig.mutating() if r["path"].endswith(("attach", "start"))],
                 [("POST", "attach"), ("POST", "start")])
         evs = [json.loads(l) for l in open(os.path.join(rig.fence.path, "ops.journal"), "rb").read().splitlines() if l]

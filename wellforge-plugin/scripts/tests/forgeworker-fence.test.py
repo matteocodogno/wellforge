@@ -798,7 +798,7 @@ def _():
     st = r["steps"][0]
     C.check("the stream was read after the hold", st.get("frames"),
             [["stdout", "got:" + json.dumps({"TOKEN_A": SECRET})], ["stderr", "bye"]])
-    C.check("the daemon received exactly the grants object", e.fake.seen("POST", "attach")[0]["stdin_received"].decode(),
+    C.check("the daemon received exactly the grants object", e.fake.stdin_of(e.fake.seen("POST", "attach")[0]).decode(),
             json.dumps({"TOKEN_A": SECRET}))
     evs = e.evs()
     i = evs.index("may_execute")
@@ -821,7 +821,7 @@ def _():
     cid = make_container(e)
     r = e.run_child(fake_clock=True, **bootstrap_cfg(e, cid, advance_after_start=31))
     C.check("the write is refused with timeout", [s.get("error") for s in r["steps"]], ["timeout"])
-    C.check("the daemon received no stdin byte", [x["stdin_received"] for x in e.fake.seen("POST", "attach")], [b""])
+    C.check("the daemon received no stdin byte", [e.fake.stdin_of(x) for x in e.fake.seen("POST", "attach")], [b""])
     C.check("no grants_written line", "grants_written" in e.evs(), False)
     C.check("the lock was released", lock_is_free(os.path.join(e.adir, "ops.lock")), True)
 
@@ -832,7 +832,7 @@ def _():
     cid = make_container(e)
     r = e.run_child(fake_clock=True, **bootstrap_cfg(e, cid, advance_after_start=31, attach_deadline_long=True))
     C.check("refused by the fence (timeout)", [s.get("error") for s in r["steps"]], ["timeout"])
-    C.check("  no stdin byte", [x["stdin_received"] for x in e.fake.seen("POST", "attach")], [b""])
+    C.check("  no stdin byte", [e.fake.stdin_of(x) for x in e.fake.seen("POST", "attach")], [b""])
 
 
 @case("H3 a changed daemon_epoch refuses the bootstrap before any request")
@@ -852,7 +852,7 @@ def _():
     e.fake.script("POST", r"/start$", FD.status(500))
     r = e.run_child(**bootstrap_cfg(e, cid))
     C.check("start failed", [s.get("error") for s in r["steps"]], ["DockerApiError"])
-    C.check("no stdin byte reached the daemon", [x["stdin_received"] for x in e.fake.seen("POST", "attach")], [b""])
+    C.check("no stdin byte reached the daemon", [e.fake.stdin_of(x) for x in e.fake.seen("POST", "attach")], [b""])
     outs = [(x["op"], x["outcome"]) for x in e.journal() if x["ev"] == "outcome"]
     C.check("attach ok, start error", outs, [("containers.attach", "ok"), ("containers.start", "error")])
     C.check("no grants_written", "grants_written" in e.evs(), False)
@@ -864,7 +864,7 @@ def _():
     cid = make_container(e)
     r = e.run_child(**bootstrap_cfg(e, cid, write_after=True))
     C.check("write after the hold", r["steps"][0].get("late_write"), "FenceViolation")
-    C.check("the daemon's stdin is exactly the one grants object", e.fake.seen("POST", "attach")[0]["stdin_received"].decode(),
+    C.check("the daemon's stdin is exactly the one grants object", e.fake.stdin_of(e.fake.seen("POST", "attach")[0]).decode(),
             json.dumps({"TOKEN_A": SECRET}))
     e = Env()
     f = controller(e)
@@ -896,7 +896,7 @@ def _():
     r = DR.read_result(res)
     C.check("the next request (start) is refused by the seal recheck", [s.get("error") for s in r["steps"]], ["attempt_sealed"])
     C.check("  the daemon never saw a start", e.fake.seen("POST", "/start"), [])
-    C.check("no stdin byte", [x["stdin_received"] for x in e.fake.seen("POST", "attach")], [b""])
+    C.check("no stdin byte", [e.fake.stdin_of(x) for x in e.fake.seen("POST", "attach")], [b""])
     e = Env()
     cid = make_container(e)
     p, res = e.spawn(bootstrap_cfg(e, cid, pause_after_start="mid2"), new_session=True)
@@ -909,7 +909,7 @@ def _():
     r = DR.read_result(res)
     C.check("a seal after start: the credential write itself is refused", [s.get("error") for s in r["steps"]], ["attempt_sealed"])
     C.check("  start did go (this is the write guard, not the request guard)", len(e.fake.seen("POST", "/start")), 1)
-    C.check("  no stdin byte", [x["stdin_received"] for x in e.fake.seen("POST", "attach")], [b""])
+    C.check("  no stdin byte", [e.fake.stdin_of(x) for x in e.fake.seen("POST", "attach")], [b""])
 
 
 # ═══ I. lock and directory identity (plan §8.1; AC-14.3) ══════════════════════════════════
