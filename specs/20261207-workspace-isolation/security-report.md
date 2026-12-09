@@ -1,0 +1,40 @@
+# Security review — WF-008 final (production tier)
+
+- Candidate: 28ee3b4 (delta ed0f915..28ee3b4: T3, T8–T16, CLI parity, F-1, T14 product fixes, shipped layer, CI jobs)
+- Reviewer: wellforge:owasp-reviewer, read-only static review, 2026-12-09
+- Out of scope (maintainer-accepted): deferred checkpoint-1 items, plans/tasks REPLACE limitation, test-only unfenced tombstone path, pre-round-2 dev v2 databases, checkpoint 1
+
+**Verdict: REVIEW REQUIRED** — 0 critical · 0 high · 2 medium · 5 low (`verdicts.security: "FAIL"` until the mediums are fixed)
+
+## Blocking (medium)
+
+### S-1 [A01/A04] `reconcile` and `cancel` skip the §5.1 trusted-invocation gate, including `--take-over-active-lease`
+- Where: `wellforge-plugin/scripts/forge-worker.py:419-425` (dispatch), `forgeworker/run.py:828-863` (`reconcile`, `request_cancel`), `forgeworker/reconcile.py:85-147`; the Codex copy is identical.
+- Admin commands call `_gate` (`forge-worker.py:310`); `run`/`cleanup` reach `check_session` via `policy.negotiate` (`run.py:456`, `run.py:628`). `reconcile` only loads the node and runs `check_binding` (`run.py:835-836`); `request_cancel` does not load the node. Plan §19.1 allows takeover "only with explicit authorization from a trusted caller (§5.1)"; `node.check_invocation` refuses euid 0 everywhere and requires the service uid on an autonomous node.
+- Scenario: `sudo forge-worker.py reconcile … --take-over-active-lease` — euid 0 accepted (owners default {euid, 0}), the active lease is overridden, a live controller's attempt is sealed, root-owned seal/journal files land in the service uid's private attempt directories, the attempt is stuck; the only authorization evidence is the free-text `--authorized-by`.
+- Fix: run the admin gate before `reconcile` and `request_cancel` (add `--state-dir` to `cancel` or derive it); refuse `--take-over-active-lease` unless the gate passed against an existing `node.json`; CLI tests that euid 0 and a non-service uid are refused.
+
+### S-2 [A01/A04] `node reprovision` lets the service identity downgrade an autonomous node to `trusted_development`
+- Where: `forge-worker.py:297-307` (`--profile` free), `forge-worker.py:346-352`, `node.py:430-465`.
+- On an existing autonomous node the gate only requires euid == recorded `service_uid` (the unattended control plane itself); `node.provision(replace=True)` accepts any profile/service_uid/operator_uid/interpreter; `--authorized-by` is unverified. Contradicts ADR 20261209-autonomous-capability-gate ("no flag, environment variable or configuration key disables the gate").
+- Scenario: automation holding the service uid runs `node reprovision --profile trusted_development --service-uid <x> --authorized-by anything`, then runs on the host backend / `unrestricted` / unverified grants.
+- Fix: refuse any CLI reprovision that, on an existing autonomous node, changes `profile` away from `autonomous_isolated` or changes `service_uid`/`operator_uid` (a WF-008B provisioning action outside the service identity), or require the recorded operator identity with a distinct admin session check.
+
+## Non-blocking debt (low / info) — deferred per the maintainer's directive
+
+- **S-3 [A07/A05, low]** A missing `node.json` downgrades the admin gate to "not euid 0" for `runtime retire`, `runtime cleanup` and `image verify` too (`forge-worker.py:316-318`); a retire then writes `node_binding=""` into the audit row (`runtime.py:927`). Needs write access to the protected state dir. Follow-up: limit the shortcut to `runtime register` and `node reprovision`.
+- **S-4 [A08/A06, low]** CI Docker apt key check reads only the first `fpr` line while `signed-by=` trusts every key in the file; fixed `/tmp/docker-apt-key.asc` path checked then installed. Fingerprint 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 matches Docker's published key. Follow-up: `mktemp`, require exactly one `pub:`, install from that file.
+- **S-5 [A08, low]** Actions pinned by floating major tag (repo-wide convention); the new jobs use sudo. Follow-up: pin by commit SHA. Worker image base is digest-pinned.
+- **S-6 [A03, low]** `images.py:32-35` regexes use `^…$` with `.match` (trailing `\n` accepted), reachable via `image verify` / `--repo-digest`; harmless today (Id URL-quoted, `info["Id"] != image_id` refuses). Follow-up: `fullmatch`.
+- **S-7 [A02, low]** `env:` grant source refs are not screened in `run._child_environ` (`run.py:755-764`); `LD_*`/`DYLD_*`/`PYTHON*` are caught by the first stage, `PATH`/`TMPDIR`/`SSL_*` would pass. Trusted caller. Follow-up: apply `credentials.name_problem` to the ref.
+- **Info [A08]** Image provenance compares package names, not versions; labels are self-attested; the Dockerfile expands `WF_PACKAGES` unquoted (administrator-supplied). Already stated as not a reproducible-build claim; keep it in WF-008B.
+- **Info** F-1 residuals, documented: under systemd socket activation SO_PEERCRED names systemd (pid 1, exe None), so a `UID:/exe` entry for dockerd is refused and a uid-only entry trusts the socket's creator — daemon-ID continuity is the real identity check; the group check sees only what NSS enumerates; CAP_SETGID/CAP_DAC_OVERRIDE holders are root-equivalent TCB.
+
+## Checked and found sound
+- F-1 trusted-group rule: each §19.2 condition has its own refusal; other-writable always refuses; Linux-only, uid 0, gid-equal, exactly 0660, no ACL (unreadable ACL xattrs refuse); members via `gr_mem` + primary gid, any gap refuses; peer uid 0 from the kernel on the connected socket before any byte is sent; `trusted_group` persisted, validated and compared at continuity and registration resume; nothing chmods. TOCTOU bounded by root-owned non-writable ancestors, before/after (dev, ino) and kernel peer credentials.
+- `AttachSession.close()`: shutdown before close is correct.
+- Tar/handoff: strict ustar reader (links, devices, FIFOs, GNU long names, sparse refused; PAX whitelisted and bounded; charset, `..`, absolute and non-ASCII names refused; owner pinned; setuid/sticky refused; duplicates, depth, counts, totals, trailing data bounded); `openat` + `O_NOFOLLOW|O_EXCL` extraction with rollback; git env built from nothing, hooks/fsmonitor/attributes off, `protocol.allow=never` except file; quarantine via `bundle verify` and a fetch limited to `refs/wf/tip`.
+- Credentials: names only in argv; stdin delivery with `PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0`, size bound, deadline, TTY refusal; bootstrap rebuilds env from an allowlist with `fullmatch`; request files 0600 in 0700 dirs with no values; `fd:` refused for the controller.
+- Shipped copy: only `*.py` of forgerun/forgeworker plus `forge-worker.py`; `diff -rq` clean; no tests, fixtures, `.bin`, fakedocker or `__pycache__` in the Codex tree.
+- CLI input validation: `_peer`, `_group`, `_platform` validate; argparse exits 2, no prompt, no stdin; `--confirm-runtime` guards retire; `trusted_group` re-validated.
+- CI: `permissions: contents: read`, no secrets in the new jobs, no pipe to shell, mandatory `WF_REQUIRE_DOCKER=1`/`WF_REQUIRE_STORE=1`; socket chmod is in the CI step, not the library.
