@@ -319,6 +319,26 @@ else
   skip "forgerun-install.test.py" "no SQLite >= 3.51.3 Python with pyyaml and no uv for a managed Python"
 fi
 
+# The shipped worker-isolation layer (WF-008 T16): renders forgeworker + forge-worker.py through the Codex
+# generator and the other adapters' ship(), imports the library and runs the CLI from the copy. The Codex
+# generator needs pyyaml; nothing here needs SQLite, so any python3 + pyyaml, or uv, will do.
+forgeworker_install_py() {
+  if python3 -c 'import yaml' >/dev/null 2>&1; then
+    python3 "$@"
+  elif have uv; then
+    uv run --quiet --with pyyaml python "$@"
+  else
+    return 127
+  fi
+}
+[ -f scripts/tests/forgeworker-install.test.py ] \
+  || { skip "forgeworker-install.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
+if python3 -c 'import yaml' >/dev/null 2>&1 || have uv; then
+  run "forgeworker-install.test.py" forgeworker_install_py scripts/tests/forgeworker-install.test.py
+else
+  skip "forgeworker-install.test.py" "no python3 with pyyaml and no uv"
+fi
+
 # ── 3b. the adapter smoke tests ─────────────────────────────────────────────────────
 # Not under any tests/ directory, so no glob above reaches them — and that is precisely why
 # they were missing from the first version of this file. CI runs them (the `adapter-smoke`

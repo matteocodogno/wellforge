@@ -19,6 +19,7 @@ this directory.
 | `wellforge/scripts/workflow.py` | generated prompts and skills |
 | `wellforge/scripts/schema_subset.py` | generated prompts and skills |
 | `wellforge/scripts/forge-run.py` | generated prompts and skills |
+| `wellforge/scripts/forge-worker.py` | generated prompts and skills |
 | `wellforge/scripts/guard-preflight.sh` | generated prompts and skills |
 | `wellforge/config/security-triggers.yml` | generated prompts and skills |
 | `wellforge/config/rigor-budgets.yml` | generated prompts and skills |
@@ -36,6 +37,7 @@ this directory.
 | `wellforge/config/workflows/compiled/production.plan.json` | generated prompts and skills |
 | `wellforge/PLUGIN-MIGRATIONS.md` | generated prompts and skills |
 | `wellforge/scripts/forgerun/` | generated prompts and skills |
+| `wellforge/scripts/forgeworker/` | generated prompts and skills |
 
 `forge-state.py` loads `run-report.py` from this same directory at runtime — they are one
 unit, so do not prune either.
@@ -44,6 +46,11 @@ unit, so do not prune either.
 needs a Python whose linked SQLite is >= 3.51.3 (`forge-run.py doctor` says whether it is). Its
 store is `<git-common-dir>/wellforge/run-state/runstate.sqlite3`: a private (0700) directory inside
 `.git`, shared by every worktree and never committed.
+
+`forge-worker.py` (the worker-isolation CLI) imports the `forgeworker/` package from this same
+directory. It is meant to run from a protected installation under `-I -S` with an empty environment;
+its first stage refuses (exit 3, `closure_unverified`) when the interpreter or these directories are
+not root-owned and not group/other-writable, and that refusal is not a fault of the copy.
 
 `workflow.py` loads `schema_subset.py` and `forge-state.py` from here. Its `validate` exits 3
 (incomplete) here, because `agents/` is not shipped, so it never compiles; the compiled plans under

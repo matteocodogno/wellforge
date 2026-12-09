@@ -27,3 +27,5 @@ Copies forge-state, run-report, security-triggers and their YAML configs into th
 | [adapters/deterministic.py](../../../../../../adapters/deterministic.py) | [wellforge-plugin/scripts/schema_subset.py](../../../../../../wellforge-plugin/scripts/schema_subset.py) | Ships into adapter output | File copy |
 | [adapters/deterministic.py](../../../../../../adapters/deterministic.py) | [wellforge-plugin/scripts/forge-run.py](../../../../../../wellforge-plugin/scripts/forge-run.py) | Ships | File copy |
 | [adapters/deterministic.py](../../../../../../adapters/deterministic.py) | [wellforge-plugin/scripts/forgerun/store.py](../../../../../../wellforge-plugin/scripts/forgerun/store.py) | Ships package of | File copy |
+| [adapters/deterministic.py](../../../../../../adapters/deterministic.py) | [wellforge-plugin/scripts/forge-worker.py](../../../../../../wellforge-plugin/scripts/forge-worker.py) | Ships | File copy |
+| [adapters/deterministic.py](../../../../../../adapters/deterministic.py) | [wellforge-plugin/scripts/forgeworker/run.py](../../../../../../wellforge-plugin/scripts/forgeworker/run.py) | Ships package of | File copy |

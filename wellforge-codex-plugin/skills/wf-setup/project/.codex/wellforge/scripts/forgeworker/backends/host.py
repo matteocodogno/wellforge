@@ -1,0 +1,212 @@
+"""The `host` backend: trusted development only, no isolation claim (WF-008 T12; plan.md §3, §4, §5.1, §5.5, §12 AC-1.3, AC-2.5, AC-4.6).
+
+It launches the worker as a child of the control-plane process on the operator's own machine. It declares NO enforced property
+(`enforced == frozenset()`): the worker reads every file and socket of the operator uid, and nothing here changes that. What it does is
+build the environment explicitly (an allowlist plus the grants; nothing inherited), run the child in its own session and group with
+stdin `/dev/null`, and terminate by the verified group signal of `procid`. It exists only on a trusted-development node, with
+`trusted_host=True`, and never as a fallback for the container backend.
+
+Termination (I6): the verified group kill, then the group is probed. Linux: the group being gone is the verification (a worker that
+`setsid`s out of its group is undetected here and stated in the report; the controller's (pid, start time) pairs of `cancel.TreeWitness`
+catch it). macOS: the remainder cannot be verified, so the report is NOT verified and blocks release (plan §3 guarantee matrix).
+
+Obligation (T13a, plan §7.1, §8.4): `launch` reports `track("intend", "host_process_group", name, None)` BEFORE the leader starts (an
+exception there aborts the launch: no process without its obligation) and `track("created", ..., identity)` after it (pid, start time,
+boot session). If recording the start fails the group is killed and the launch fails: a worker nobody recorded is not left running.
+
+Standard library only.
+"""
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import os
+import secrets
+import signal
+import subprocess
+import sys
+
+from .. import fs, procid
+from ..errors import WorkerError
+from . import base
+
+HOST_PATH = "/usr/local/bin:/usr/bin:/bin"
+WORKER_LABEL = "trusted_development"
+HOST_KIND = "host_process_group"
+GRACE_S = 10
+
+
+@dataclasses.dataclass(frozen=True)
+class HostWorkspace:
+    """Issued by `HostBackend.issue_workspace`: a verified, owner-controlled directory the worker runs in."""
+    token: str
+    path: str
+
+
+@dataclasses.dataclass(frozen=True)
+class HostHandle(base.WorkerHandle):
+    pid: int
+
+
+class _Proc:
+    def __init__(self, popen, identity, directory, output, workspace):
+        self.popen, self.identity, self.dir, self.output, self.workspace = popen, identity, directory, output, workspace
+
+
+class HostBackend(base.ExecutionBackend):
+    name = "host"
+
+    def __init__(self, *, run_id, attempt_id, scratch_root, trusted_host=False, profile=None, lease_budget=None, euid=None, track=None, platform=None, **fs_kw):
+        super().__init__()
+        if trusted_host is not True:
+            raise WorkerError("host_not_trusted", "the host backend needs trusted_host=True", {})
+        if profile != WORKER_LABEL:
+            raise WorkerError("capability_unavailable", "the host backend exists only on trusted-development nodes",
+                              {"reason": "host_on_autonomous", "profile": profile})
+        if (os.geteuid() if euid is None else euid) == 0:
+            raise WorkerError("identity_mismatch", "the host backend refuses to run as root", {"reason": "root"})
+        self.run_id, self.attempt_id, self.label = run_id, attempt_id, WORKER_LABEL
+        self._fs = dict(fs_kw)
+        os.close(fs.open_dir_chain(scratch_root, private_leaf=True, **self._fs))
+        self.scratch_root = scratch_root
+        self._budget = lease_budget
+        self.track = track or (lambda *a: None)
+        self._platform = sys.platform if platform is None else platform      # a test models another platform's verification (T13a)
+        self._workspaces = {}
+        self._procs = {}
+
+    # ── workspaces ───────────────────────────────────────────────────────────────────────────
+    def issue_workspace(self, path):
+        """A `HostWorkspace` for an existing directory owned by this uid (and root's chain), not group/other-writable."""
+        if path == "/":
+            raise WorkerError("fs_unsafe_path", "the root directory is not a workspace", {"reason": "workspace_root"})
+        os.close(fs.open_dir_chain(path, **self._fs))
+        ws = HostWorkspace(secrets.token_hex(16), path)
+        self._workspaces[ws.token] = ws
+        return ws
+
+    def _workspace(self, ws):
+        if not isinstance(ws, HostWorkspace) or self._workspaces.get(ws.token) != ws:
+            raise WorkerError("ownership_mismatch", "this backend did not issue that workspace", {"reason": "foreign_workspace"})
+        return ws
+
+    def _workdir(self, ws, rel):
+        top = os.path.realpath(ws.path)
+        target = os.path.realpath(os.path.join(top, rel))
+        if target != top and not target.startswith(top + os.sep):
+            raise WorkerError("fs_unsafe_path", "the workdir resolves outside the workspace", {"reason": "workdir_escape"})
+        if not os.path.isdir(target):
+            raise WorkerError("fs_unsafe_path", "the workdir does not exist", {"reason": "workdir_missing"})
+        return target
+
+    # ── contract ─────────────────────────────────────────────────────────────────────────────
+    def live(self):
+        return [self._issued[t] for t, p in self._procs.items() if p.popen.poll() is None]
+
+    def launch(self, spec, workspace, grants, policy_name, limits=None):
+        if policy_name != "unrestricted":
+            raise WorkerError("network_policy_unsupported", "the host backend accepts only `unrestricted`", {"policy": policy_name})
+        ws = self._workspace(workspace)
+        budget = self._budget() if callable(self._budget) else self._budget
+        base.check_launch(spec, grants, budget, limits)
+        for t, p in self._procs.items():
+            if p.workspace == ws.token and p.popen.poll() is None:
+                raise WorkerError("capability_unavailable", "this workspace already has an active worker", {"reason": "workspace_busy"})
+        cwd = self._workdir(ws, spec.workdir)
+        token = secrets.token_hex(16)
+        directory = os.path.join(self.scratch_root, "wrk-" + token[:16])
+        fd = fs.open_dir_chain(directory, create_missing=True, private_leaf=True, **self._fs)
+        os.close(fd)
+        home, tmp = os.path.join(directory, "home"), os.path.join(directory, "tmp")
+        for d in (home, tmp):
+            os.close(fs.open_dir_chain(d, create_missing=True, private_leaf=True, **self._fs))
+        env = {"PATH": HOST_PATH, "LANG": "C.UTF-8", "TZ": "UTC", "HOME": home, "TMPDIR": tmp}
+        if grants is not None and grants.names:
+            # the values leave the Prepared only here, into the child's environment (the host backend's delivery, plan §3 "env vars only")
+            env.update(json.loads(grants._payload().decode("ascii")))
+        out = os.path.join(directory, "output.log")
+        name = "wf-wrk-%s-%s" % (hashlib.sha256(self.run_id.encode()).hexdigest()[:8], token)
+        self.track("intend", HOST_KIND, name, None)              # the obligation exists before the leader can (plan §7.6)
+        ofd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            popen = subprocess.Popen(list(spec.argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=ofd, stderr=subprocess.STDOUT,
+                                     close_fds=True, start_new_session=True)
+        finally:
+            os.close(ofd)
+        try:
+            ident = procid.identity_of(popen.pid)
+        except Exception:
+            _kill_quietly(popen)
+            raise
+        try:
+            self.track("created", HOST_KIND, name, ident)
+        except BaseException:
+            _kill_quietly(popen)
+            raise
+        handle = HostHandle(backend=self.name, token=token, run=self.run_id, attempt=self.attempt_id, label=self.label, pid=popen.pid)
+        self._issued[token] = handle
+        self._procs[token] = _Proc(popen, ident, directory, out, ws.token)
+        return handle
+
+    def _rec(self, handle):
+        return self._procs[self._own(handle).token]
+
+    def identity(self, handle):
+        """The recorded `ProcessIdentity` of the worker's leader (pid, start time, boot session; its own group)."""
+        return self._rec(handle).identity
+
+    def output_path(self, handle):
+        return self._rec(handle).output
+
+    def wait(self, handle, timeout_s):
+        rec = self._rec(handle)
+        try:
+            rc = rec.popen.wait(timeout_s)
+        except subprocess.TimeoutExpired:
+            raise WorkerError("timeout", "the worker is still running after %s s" % timeout_s, {}) from None
+        return base.ExitInfo(exit_code=rc if rc >= 0 else 128 - rc, signaled=rc < 0)
+
+    def inspect(self, handle):
+        rec = self._rec(handle)
+        rc = rec.popen.poll()
+        if rc is None:
+            return base.WorkerState("running", detail={"pid": rec.popen.pid})
+        return base.WorkerState("exited", exit_code=rc if rc >= 0 else 128 - rc)
+
+    def cancel(self, handle, sig=signal.SIGKILL):
+        rec = self._rec(handle)
+        already = rec.popen.poll() is not None
+        detail = {"already_exited": already}
+        if not already:
+            res = procid.signal_group_verified(rec.identity, sig)
+            detail["signal"] = {"sent": res.sent, "reason": res.reason}
+            try:
+                rec.popen.wait(GRACE_S)
+            except subprocess.TimeoutExpired:
+                return base.CancelReport(False, "termination_unverified", dict(detail, reason="leader_still_running"))
+        gone = _group_gone(rec.popen.pid)
+        detail["group_gone"] = gone
+        if not gone:
+            return base.CancelReport(False, "termination_unverified", dict(detail, reason="remainder_alive"))
+        if self._platform == "darwin":
+            return base.CancelReport(False, "termination_unverified", dict(detail, reason="remainder_unverified"))
+        return base.CancelReport(True, None, dict(detail, caveat="setsid_escape_undetected"))
+
+
+def _group_gone(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def _kill_quietly(popen):
+    try:
+        os.killpg(popen.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    popen.wait()

@@ -256,8 +256,18 @@ def e_references(out, adapter):
 
     # A file that exists but cannot run is the same failure one step later.
     for script in sorted(glob.glob(os.path.join(root, "scripts", "*.py"))):
-        r = subprocess.run([sys.executable, script, "--help"],
-                           capture_output=True, text=True, cwd=root)
+        if os.path.basename(script) == "forge-worker.py":
+            # WF-008: its contract is an absolute interpreter, -I -S and an empty environment; its first
+            # stage runs before anything else and refuses (exit 3, closure_unverified) wherever the
+            # interpreter or directories are not a protected installation. That refusal, as JSON, is the
+            # CLI answering from the generated tree; a traceback or any other exit is the failure.
+            r = subprocess.run([sys.executable, "-I", "-S", script, "--help"],
+                               capture_output=True, text=True, cwd=root, env={})
+            if r.returncode == 3 and '"closure_unverified"' in r.stdout and "Traceback" not in r.stderr:
+                continue
+        else:
+            r = subprocess.run([sys.executable, script, "--help"],
+                               capture_output=True, text=True, cwd=root)
         if r.returncode != 0:
             tail = (r.stderr or r.stdout).strip().splitlines()
             problems.append(f"{root_rel}/scripts/{os.path.basename(script)} --help exited "

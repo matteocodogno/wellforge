@@ -41,10 +41,13 @@ SCRIPTS = ("forge-state.py", "run-report.py", "security-triggers.py",
            "workflow.py", "schema_subset.py",
            # WF-007: the run-state CLI. It imports the `forgerun` package (PACKAGES) from its own
            # directory, so the two ship together.
-           "forge-run.py")
+           "forge-run.py",
+           # WF-008: the worker-isolation CLI. It imports the `forgeworker` package (PACKAGES) from
+           # its own directory, so the two ship together.
+           "forge-worker.py")
 
 # Python packages under scripts/, copied as directory trees (only *.py; no __pycache__).
-PACKAGES = ("forgerun",)
+PACKAGES = ("forgerun", "forgeworker")
 
 # Plugin-root files the prompts cite as $WF/<name>.
 ROOT_FILES = ("PLUGIN-MIGRATIONS.md",)
@@ -216,6 +219,11 @@ unit, so do not prune either.
 needs a Python whose linked SQLite is >= 3.51.3 (`forge-run.py doctor` says whether it is). Its
 store is `<git-common-dir>/wellforge/run-state/runstate.sqlite3`: a private (0700) directory inside
 `.git`, shared by every worktree and never committed.
+
+`forge-worker.py` (the worker-isolation CLI) imports the `forgeworker/` package from this same
+directory. It is meant to run from a protected installation under `-I -S` with an empty environment;
+its first stage refuses (exit 3, `closure_unverified`) when the interpreter or these directories are
+not root-owned and not group/other-writable, and that refusal is not a fault of the copy.
 
 `workflow.py` loads `schema_subset.py` and `forge-state.py` from here. Its `validate` exits 3
 (incomplete) here, because `agents/` is not shipped, so it never compiles; the compiled plans under

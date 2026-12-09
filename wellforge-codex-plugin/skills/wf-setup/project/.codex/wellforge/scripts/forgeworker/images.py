@@ -1,0 +1,192 @@
+"""Worker image verification (WF-008 T9; plan.md §6.1, §12 AC-5.3, §14 "Image verification").
+
+Building or pulling an image is a PROVISIONING operation (an administrator, WF-008B, any tool, never on the run path). It writes
+a build-provenance record as `org.wellforge.provenance.*` image labels and as a protected file `<node state dir>/images/
+sha256-<hex>.json`. This module only VERIFIES a local image against that record and the pinned definition
+(`adapters/worker-image/definition.json`): it makes one read (`GET /images/<Id>/json`) and never calls a build, pull, create,
+tag, load or remove endpoint, and never executes the image. A mismatch is `image_unverified` with a `reason`; a pass is not a
+reproducible-build claim: identity plus provenance (plan §6.1, §ACam).
+
+Checks: the answering Id equals the requested (recorded) Id; the provenance file is protected, names this Id, has exactly
+the recorded fields and equals the definition (Dockerfile sha256, base image digest, package names); the labels equal the
+file; a pulled image's pinned digest is in `RepoDigests`; `Config.User` is a numeric non-root user; `Config.Env` has no
+credential-like name; every `Config.Volumes` path is shadowable (§9.1); the platform equals the daemon's.
+
+Standard library only (and `fs`, for the protected file read).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass
+
+from . import fs
+from .errors import WorkerError
+
+PROVENANCE_PREFIX = "org.wellforge.provenance."
+FIELDS = ("dockerfile_sha256", "base_image_digest", "packages", "build_time", "builder_node_id")
+RECORD_KEYS = frozenset(FIELDS) | {"image_id"}
+MAX_PROVENANCE = 64 * 1024
+MAX_VOLUMES = 16
+_IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+_NUMERIC_USER = re.compile(r"^([1-9][0-9]*)(:[0-9]+)?$")
+_CRED_TOKENS = frozenset({"TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "CREDENTIALS",
+                          "AUTH", "APIKEY"})
+_CRED_PAIRS = frozenset({("API", "KEY"), ("PRIVATE", "KEY"), ("ACCESS", "KEY"), ("SECRET", "KEY")})
+
+
+@dataclass(frozen=True)
+class Definition:
+    """The pinned definition of the worker image (adapters/worker-image/definition.json)."""
+    dockerfile_sha256: str
+    base_image: str
+    base_image_digest: str
+    packages: tuple
+
+
+@dataclass(frozen=True)
+class VerifiedImage:
+    image_id: str
+    user: str
+    volumes: tuple            # paths the caller must shadow with tmpfs (§9.1)
+    provenance: dict
+    env_names: tuple = ()     # the NAMES of the image's own `Config.Env` (values are never carried): what the self-test must not call a leak
+
+
+def _unverified(reason, message, **detail):
+    return WorkerError("image_unverified", message, dict(detail, reason=reason))
+
+
+def load_definition(path):
+    with open(path, "rb") as f:
+        d = json.loads(f.read().decode("utf-8"))
+    if d.get("schema") != 1:
+        raise ValueError("unsupported worker image definition schema")
+    return Definition(dockerfile_sha256=d["dockerfile_sha256"], base_image=d["base_image"],
+                      base_image_digest=d["base_image_digest"], packages=tuple(d["packages"]))
+
+
+def labels_for(prov):
+    """The labels provisioning writes (and verification expects) for a provenance record."""
+    return {PROVENANCE_PREFIX + k.replace("_", "-"):
+            ",".join(sorted(prov[k])) if k == "packages" else prov[k] for k in FIELDS}
+
+
+def provenance_path(state_dir, image_id):
+    if not isinstance(image_id, str) or not _IMAGE_ID.match(image_id):
+        raise ValueError("an image Id is sha256:<64 hex>")
+    return os.path.join(state_dir, "images", "sha256-%s.json" % image_id.split(":", 1)[1])
+
+
+def _pkg_names(pkgs):
+    return sorted(p.split("=", 1)[0] for p in pkgs)
+
+
+def _read_record(state_dir, image_id, owners, allow_sticky):
+    images_dir = os.path.join(state_dir, "images")
+    name = os.path.basename(provenance_path(state_dir, image_id))
+    try:
+        dfd = fs.open_dir_chain(images_dir, private_leaf=True, owners=owners, allow_sticky=allow_sticky)
+    except WorkerError as e:
+        if e.code == "fs_unsafe_path" and e.detail.get("reason") == "missing":
+            raise _unverified("provenance_missing", "no provenance directory for the image") from None
+        raise _unverified("provenance_unsafe", "the provenance directory is not protected", fs_reason=e.detail.get("reason")) from None
+    except OSError:
+        raise _unverified("provenance_missing", "no provenance directory for the image") from None
+    try:
+        try:
+            data = fs.read_file_at(dfd, name, MAX_PROVENANCE, owners=owners)
+        except WorkerError as e:
+            if e.detail.get("reason") == "missing":
+                raise _unverified("provenance_missing", "no provenance record for the image") from None
+            raise _unverified("provenance_unsafe", "the provenance record is not a protected owner-only file",
+                              fs_reason=e.detail.get("reason")) from None
+        except OSError:
+            raise _unverified("provenance_unsafe", "the provenance record could not be read safely") from None
+    finally:
+        os.close(dfd)
+    try:
+        rec = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise _unverified("provenance_invalid", "the provenance record is not valid JSON") from None
+    if not isinstance(rec, dict) or set(rec) != RECORD_KEYS:
+        raise _unverified("provenance_invalid", "the provenance record has missing or unknown fields")
+    if not (isinstance(rec["dockerfile_sha256"], str) and _SHA.match(rec["dockerfile_sha256"])
+            and isinstance(rec["base_image_digest"], str) and _DIGEST.match(rec["base_image_digest"])
+            and isinstance(rec["packages"], list) and rec["packages"]
+            and all(isinstance(p, str) and re.match(r"^[a-z0-9][a-z0-9+.-]*=[^\s,=]+$", p) for p in rec["packages"])
+            and all(isinstance(rec[k], str) and rec[k].strip() and len(rec[k]) <= 256 for k in ("build_time", "builder_node_id"))
+            and isinstance(rec["image_id"], str)):
+        raise _unverified("provenance_invalid", "a provenance field is malformed or empty")
+    if rec["image_id"] != image_id:
+        raise _unverified("provenance_mismatch", "the provenance record names another image")
+    return rec
+
+
+def _credential_like(name):
+    tokens = [t for t in re.split(r"[^A-Za-z0-9]+", name.upper()) if t]
+    pairs = set(zip(tokens, tokens[1:]))
+    return bool(set(tokens) & _CRED_TOKENS) or bool(pairs & _CRED_PAIRS)
+
+
+def _check_config(cfg):
+    user = cfg.get("User")
+    if not isinstance(user, str) or not _NUMERIC_USER.match(user):
+        raise _unverified("user_not_nonroot", "Config.User must be a numeric non-root user (names are not resolved)")
+    if user.partition(":")[2] not in ("",) and int(user.partition(":")[2]) == 0:
+        raise _unverified("user_not_nonroot", "Config.User must not carry the root group")
+    env = cfg.get("Env") or []
+    if not isinstance(env, list):
+        raise _unverified("env_credential", "Config.Env is malformed")
+    bad = sorted({str(e).split("=", 1)[0] for e in env if _credential_like(str(e).split("=", 1)[0])})
+    if bad:
+        raise _unverified("env_credential", "Config.Env has credential-like variable names (no credentials in an image)", names=bad[:8])
+    vols = cfg.get("Volumes") or {}
+    if not isinstance(vols, dict) or len(vols) > MAX_VOLUMES:
+        raise _unverified("volume_unshadowable", "Config.Volumes is malformed or declares more than %d paths" % MAX_VOLUMES)
+    for v in vols:
+        if (not isinstance(v, str) or not v.startswith("/") or v == "/" or len(v) > 4096 or "\0" in v
+                or os.path.normpath(v) != v):
+            raise _unverified("volume_unshadowable", "a Config.Volumes path is not an absolute normalized path")
+    return user, tuple(sorted(vols))
+
+
+def verify(client, image_id, *, definition, state_dir, platform, repo_digest=None, owners=None, allow_sticky=False, deadline=None):
+    """Verify the local image `image_id` (the recorded Id). Returns `VerifiedImage` or raises `image_unverified`.
+    `platform` is the daemon's `(os, architecture)` (required); `repo_digest` is the pinned digest of a pulled image."""
+    if platform is None or len(platform) != 2:
+        raise ValueError("the daemon platform (os, architecture) is required")
+    if definition.dockerfile_sha256 is None or definition.base_image_digest is None or not definition.packages:
+        raise ValueError("an unpinned definition cannot verify an image")
+    if repo_digest is not None and not _DIGEST.match(repo_digest):
+        raise ValueError("a pinned digest is sha256:<64 hex>")
+    if not isinstance(image_id, str) or not _IMAGE_ID.match(image_id):
+        raise _unverified("bad_image_id", "an image is identified by its Id, sha256:<64 hex>")
+    try:
+        info = client.image_inspect(image_id, deadline=deadline)
+    except Exception as e:  # noqa: BLE001
+        if getattr(e, "status", None) == 404:
+            raise _unverified("image_missing", "the daemon has no such image: nothing is pulled or built") from None
+        raise
+    if info.get("Id") != image_id:
+        raise _unverified("id_mismatch", "the daemon answered for another image Id")
+    rec = _read_record(state_dir, image_id, owners, allow_sticky)
+    prov = {k: rec[k] for k in FIELDS}
+    if (prov["dockerfile_sha256"] != definition.dockerfile_sha256 or prov["base_image_digest"] != definition.base_image_digest
+            or _pkg_names(prov["packages"]) != sorted(definition.packages)):
+        raise _unverified("definition_mismatch", "the provenance record differs from the pinned definition")
+    cfg = info.get("Config") if isinstance(info.get("Config"), dict) else {}
+    labels = {k: v for k, v in (cfg.get("Labels") or {}).items() if str(k).startswith(PROVENANCE_PREFIX)}
+    if labels != labels_for(prov):
+        raise _unverified("label_mismatch", "the image's provenance labels differ from the provenance record")
+    if repo_digest is not None and not any(str(d).partition("@")[2] == repo_digest for d in (info.get("RepoDigests") or [])):
+        raise _unverified("repo_digest_missing", "the pinned digest is not among the image's RepoDigests")
+    user, volumes = _check_config(cfg)
+    if (info.get("Os"), info.get("Architecture")) != tuple(platform):
+        raise _unverified("platform_mismatch", "the image platform is not the daemon's",
+                          image=[info.get("Os"), info.get("Architecture")], daemon=list(platform))
+    env_names = tuple(sorted(str(e).split("=", 1)[0] for e in (cfg.get("Env") or [])))
+    return VerifiedImage(image_id, user, volumes, prov, env_names)
