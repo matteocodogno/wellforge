@@ -1623,10 +1623,9 @@ jobs:
   # socket peer identity, Python and SQLite versions, PYTHONDONTWRITEBYTECODE) and runs with bytecode writing ON (the WF-007 CI-parity lesson:
   # no PYTHONDONTWRITEBYTECODE anywhere in these jobs; the suite fails if it is set). macOS (Lima rootless) is the per-release checklist
   # docs/WORKER-ISOLATION-MACOS-CHECKLIST.md; Docker Desktop is development-only and never runs here.
-  # KNOWN RED UNTIL A MAINTAINER DECISION (T14 finding F-1, specs/20261207-workspace-isolation/decisions.md): a rootful dockerd's socket is root:docker
-  # 0660 and a non-root service identity can only reach it through that group bit, while `fs.check_socket_path` (plan 19 A1) refuses any
-  # group/other-writable socket - so the rootful profile of plan 4 cannot connect at all. The job is kept mandatory and unmodified so the
-  # contradiction stays visible; the library is not relaxed here (that would change an approved contract).
+  # Rootful: dockerd's socket is root:docker 0660. The suite records the socket's group and {root, the runner uid} as the trusted computing base in the
+  # node's endpoint policy (plan 19.2, F-1); the library accepts the 0660 socket only for that group with no ACL, every group member in the
+  # record, and a peer of uid 0. Nothing here changes the socket's mode.
   forgeworker-docker-rootful:
     name: forgeworker real Docker (Linux, rootful dockerd)
     runs-on: ubuntu-24.04

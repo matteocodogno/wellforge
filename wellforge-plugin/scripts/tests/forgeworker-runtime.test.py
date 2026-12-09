@@ -243,6 +243,20 @@ def _():
     C.check("  none of them left a daemon mutation", len(mutating(fake)), 0)
 
 
+@case("A1g (plan 19.2) the trusted group is recorded with the allowlist, rebuilt into the ledger's policy, and part of the endpoint identity")
+def _():
+    tg = {"gid": 4242, "uids": [0, os.geteuid()]}
+    w = W(trusted_group=tg)                                   # an owner-only fake socket: the default path, the group only recorded
+    C.check("the record carries the trusted group", w.rt.record["trusted_group"], tg)
+    C.check("the ledger's policy rebuilds it", w.rt.endpoint_policy().group_record(), tg)
+    w.rt.close()
+    w2 = W()
+    C.check("no trusted group: recorded as none", (w2.rt.record["trusted_group"], w2.rt.endpoint_policy().trusted_group), (None, None))
+    C.check("a client without the recorded group is not the recorded endpoint",
+            (lambda r: (r.state, r.reasons))(w.open().check_continuity(w.client())), ("unknown", ("endpoint_changed",)))
+    w2.rt.close()
+
+
 @case("A1d the ledger's clients are bound to the recorded endpoint: another policy, a changed chain, a swapped socket")
 def _():
     w = W()

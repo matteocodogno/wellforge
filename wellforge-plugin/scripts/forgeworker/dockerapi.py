@@ -245,6 +245,29 @@ def peer_credentials(sock):
     return PeerInfo(uid, pid, procid.exe_path(pid) if pid else None)
 
 
+@dataclasses.dataclass(frozen=True)
+class TrustedGroup:
+    """The group an administrator trusts to reach a root-owned 0660 socket (Linux rootful, plan 19.2): its gid and the uids
+    (`uids`, the trusted computing base) that may be its members. Group membership grants root-equivalent access."""
+    gid: int
+    uids: tuple
+
+    def __post_init__(self):
+        ok = lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0  # noqa: E731
+        if not ok(self.gid) or not isinstance(self.uids, (tuple, list, frozenset, set)) or not all(ok(u) for u in self.uids):
+            raise ValueError("a trusted group needs a gid and integer uids: %r %r" % (self.gid, self.uids))
+        object.__setattr__(self, "uids", tuple(sorted(set(self.uids))))
+
+    def to_dict(self):
+        return {"gid": self.gid, "uids": list(self.uids)}
+
+    @classmethod
+    def from_dict(cls, d):
+        if not isinstance(d, dict) or set(d) != {"gid", "uids"} or not isinstance(d["uids"], list):
+            raise ValueError("a trusted group is {gid, uids}: %r" % (d,))
+        return cls(d["gid"], d["uids"])
+
+
 class EndpointPolicy:
     """What a connection to the Docker socket must satisfy before a byte is sent (plan §19 A1):
 
@@ -252,9 +275,13 @@ class EndpointPolicy:
     * `owners`: uids allowed to own the socket and its ancestors (default: the effective uid and root: the
       descriptor-walk rules of `fs.check_socket_path`); `allow_sticky`: a sticky world-writable ancestor (`/tmp`).
     * `peer_reader(sock) -> PeerInfo`: the kernel's answer (default `peer_credentials`; tests inject).
+    * `trusted_group` (`TrustedGroup`, default none: the socket must be owner-only): plan 19.2. With it, a root-owned
+      0660 socket of that gid is accepted (see `fs.check_socket_path`) and the connected peer must then be uid 0.
+      `group_reader`, `xattr_lister`, `platform` are test seams of that check.
     """
 
-    def __init__(self, peers, *, owners=None, allow_sticky=False, peer_reader=None):
+    def __init__(self, peers, *, owners=None, allow_sticky=False, peer_reader=None, trusted_group=None,
+                 group_reader=None, xattr_lister=None, platform=None):
         peers = [p if isinstance(p, TrustedPeer) else TrustedPeer.from_dict(p) for p in (peers or ())]
         if not peers:
             raise ValueError("an endpoint policy needs at least one trusted peer")
@@ -262,6 +289,21 @@ class EndpointPolicy:
         self.owners = None if owners is None else frozenset(owners)
         self.allow_sticky = bool(allow_sticky)
         self.peer_reader = peer_reader or peer_credentials
+        if isinstance(trusted_group, dict):
+            trusted_group = TrustedGroup.from_dict(trusted_group)
+        if trusted_group is not None and not isinstance(trusted_group, TrustedGroup):
+            raise ValueError("trusted_group is a TrustedGroup: %r" % (trusted_group,))
+        self.trusted_group = trusted_group
+        self._seams = {"group_reader": group_reader, "xattr_lister": xattr_lister, "platform": platform}
+
+    def group_record(self):
+        return None if self.trusted_group is None else self.trusted_group.to_dict()
+
+    def check_socket(self, path):
+        """`fs.check_socket_path` under this policy; True when the trusted-group exception was used."""
+        g = self.trusted_group
+        return fs.check_socket_path(path, owners=self.owners, allow_sticky=self.allow_sticky,
+                                    trusted_gid=g and g.gid, tcb_uids=g.uids if g else (), **self._seams)
 
     def peer_records(self):
         """The allowlist as plain data, sorted: what the ledger records and compares."""
@@ -400,7 +442,7 @@ class _Conn(http.client.HTTPConnection):
     def connect(self):
         pol = self._policy
         try:
-            fs.check_socket_path(self._path, owners=pol.owners, allow_sticky=pol.allow_sticky)   # ancestors, owner, mode
+            group_access = pol.check_socket(self._path)   # ancestors, owner, mode (plan 19.2: or the trusted group)
             check_socket(self._path)
         except WorkerError as e:
             if e.detail.get("reason") == "missing":      # the daemon is down: its socket is gone
@@ -438,6 +480,9 @@ class _Conn(http.client.HTTPConnection):
             if not ok:
                 raise DockerEndpointRefused("the docker socket's peer is not on the trusted-peer list (%s)" % why,
                                             why=why, detail={"peer": peer.to_dict()})
+            if group_access and peer.uid != 0:       # plan 19.2: group access is root-equivalent only if root answers
+                raise DockerEndpointRefused("a group-accessible socket must be answered by uid 0", why="peer_uid_not_root",
+                                            detail={"peer": peer.to_dict()})
         except BaseException:
             s.close()
             raise
@@ -553,7 +598,7 @@ class DockerClient:
             raise WorkerError("unverifiable", "a docker client needs an EndpointPolicy: the endpoint and its peer are "
                               "always verified (plan §19 A1)", {"reason": "no_endpoint_policy"})
         check_socket(socket_path)
-        fs.check_socket_path(socket_path, owners=endpoint.owners, allow_sticky=endpoint.allow_sticky)
+        endpoint.check_socket(socket_path)
         self.socket_path = socket_path
         self.endpoint = endpoint
         self.last_peer = None

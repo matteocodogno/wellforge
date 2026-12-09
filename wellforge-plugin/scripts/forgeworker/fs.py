@@ -258,9 +258,41 @@ def write_file_durable(dir_fd, name, data, mode=0o600):
     fsync_dir(dir_fd)
 
 
-def check_socket_path(path, *, owners=None, allow_sticky=False):
+def group_member_uids(gid):
+    """Every uid with effective access through group `gid`: the supplementary members (`gr_mem`) plus the accounts
+    whose primary gid it is. Any gap in the group database is an error, never a smaller set (plan 19.2)."""
+    import grp
+    import pwd
+    try:
+        grp.getgrgid(gid)
+        uids = {pwd.getpwnam(n).pw_uid for n in grp.getgrgid(gid).gr_mem}
+        uids.update(p.pw_uid for p in pwd.getpwall() if p.pw_gid == gid)
+    except (KeyError, OSError, ImportError) as e:
+        raise _unsafe("group_db", "the group database cannot be read for gid %d: %s" % (gid, e)) from None
+    return uids
+
+
+_ACL_XATTRS = ("system.posix_acl_access", "system.posix_acl_default")
+
+
+def _acl_present(path, lister):
+    try:
+        names = (lister or (lambda p: os.listxattr(p, follow_symlinks=False)))(path)
+    except OSError as e:
+        if e.errno in (errno.ENOTSUP, errno.ENODATA):
+            return False                      # no extended attributes on this filesystem: no ACL
+        raise _unsafe("acl", "extended attributes of the socket cannot be read: %s" % e, path, path) from None
+    return any(n in _ACL_XATTRS for n in names)
+
+
+def check_socket_path(path, *, owners=None, allow_sticky=False, trusted_gid=None, tcb_uids=(), group_reader=None,
+                      xattr_lister=None, platform=None):
     """A Unix socket path is trusted when its parent chain is (`open_dir_chain`) and the leaf is a
-    socket (not a link) owned by `owners`, not group/other-writable."""
+    socket (not a link) owned by `owners`, not group/other-writable.
+
+    One exception (plan 19.2, F-1): a root-owned socket of group `trusted_gid` with mode 0660 (no other bits), no
+    POSIX ACL, on Linux, whose group's every member (supplementary and primary-gid) is in `tcb_uids`. Returns True
+    when that exception was used (the caller must then also verify the connected peer is uid 0), else False."""
     parts = _split(path)
     if not parts:
         raise _unsafe("not_socket", "not a socket", path)
@@ -280,5 +312,24 @@ def check_socket_path(path, *, owners=None, allow_sticky=False):
         raise _unsafe("not_socket", "not a socket", path, path)
     if st.st_uid not in owners:
         raise _unsafe("owner", "socket owned by uid %d" % st.st_uid, path, path)
-    if st.st_mode & 0o022:
-        raise _unsafe("mode", "socket is group/other-writable (mode %04o)" % (st.st_mode & 0o7777), path, path)
+    if not st.st_mode & 0o022:
+        return False
+    mode = "socket is group/other-writable (mode %04o)" % (st.st_mode & 0o7777)
+    if st.st_mode & 0o002 or trusted_gid is None:
+        raise _unsafe("mode", mode, path, path)
+    if not (platform or sys.platform).startswith("linux"):
+        raise _unsafe("group_unsupported", mode + "; a trusted group is Linux only", path, path)
+    if st.st_uid != 0:
+        raise _unsafe("group_owner", mode + "; the socket is not owned by root", path, path)
+    if st.st_gid != trusted_gid:
+        raise _unsafe("group_mismatch", mode + "; gid %d is not the trusted group" % st.st_gid, path, path)
+    if st.st_mode & 0o7777 != 0o660:
+        raise _unsafe("group_mode", mode + "; only 0660 is accepted for a trusted group", path, path)
+    if _acl_present(path, xattr_lister):
+        raise _unsafe("acl", "the socket carries a POSIX ACL", path, path)
+    members = (group_reader or group_member_uids)(trusted_gid)
+    extra = sorted(set(members) - set(tcb_uids))
+    if extra:
+        raise _unsafe("group_member", "uids %s have access through group %d but are not recorded as trusted" % (extra, trusted_gid),
+                      path, path)
+    return True

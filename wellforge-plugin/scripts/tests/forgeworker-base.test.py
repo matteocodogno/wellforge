@@ -4,6 +4,7 @@
 Covers AC-8.1, AC-8.2 (fs), AC-14.4 (process identity / PID reuse), plan §5.2, §5.4, §8.5, §8.9.
 Run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-base.test.py
 """
+import errno
 import os
 import re
 import sys
@@ -461,6 +462,52 @@ os.chmod(sdir, 0o777)
 C.raises("a socket in a world-writable directory is refused", "fs_unsafe_path",
          lambda: fs.check_socket_path(spath, allow_sticky=True))
 os.chmod(sdir, 0o700)
+
+# plan 19.2 (F-1): a root-owned 0660 socket of a recorded trusted group, only under every condition
+GID, TCB = 4242, (0, os.geteuid())
+leaf = os.path.basename(spath)
+
+
+def _eio(p):
+    raise OSError(errno.EIO, "io")
+
+
+def _enotsup(p):
+    raise OSError(errno.ENOTSUP, "not supported")
+
+
+def grp_check(lister=None, uid=0, gid=GID, mode=0o660, trusted=GID, tcb=TCB, members=(os.geteuid(),), xattrs=(), platform="linux", reader=None):
+    def rd(g):
+        if members is None:
+            raise WorkerError("fs_unsafe_path", "no group db", {"reason": "group_db"})
+        return set(members)
+    with T.fake_leaf_stat(leaf, uid=uid, gid=gid, mode=mode):
+        return fs.check_socket_path(spath, allow_sticky=True, trusted_gid=trusted, tcb_uids=tcb, group_reader=reader or rd,
+                                    xattr_lister=lister or (lambda p: list(xattrs)), platform=platform)
+
+
+C.check("19.2: root-owned 0660, trusted gid, members within the TCB, no ACL: accepted (group path used)", grp_check(), True)
+C.check("19.2: members may be empty", grp_check(members=()), True)
+C.check("19.2: an owner-only socket stays on the default path (False)", fs.check_socket_path(spath, allow_sticky=True, trusted_gid=GID, tcb_uids=TCB), False)
+for label, kw, why in (
+        ("no trusted group configured", dict(trusted=None), "mode"),
+        ("gid is not the trusted one", dict(gid=GID + 1), "group_mismatch"),
+        ("owned by a non-root user (0660)", dict(uid=os.geteuid()), "group_owner"),
+        ("an untrusted supplementary member", dict(members=(os.geteuid(), 7777)), "group_member"),
+        ("a primary-gid member outside the TCB", dict(members=(8888,)), "group_member"),
+        ("the group database is unreadable", dict(members=None), "group_db"),
+        ("a POSIX ACL (access)", dict(xattrs=["user.x", "system.posix_acl_access"]), "acl"),
+        ("a POSIX ACL (default)", dict(xattrs=["system.posix_acl_default"]), "acl"),
+        ("world-writable 0662", dict(mode=0o662), "mode"),
+        ("world-writable 0666", dict(mode=0o666), "mode"),
+        ("world-readable 0664", dict(mode=0o664), "group_mode"),
+        ("0620", dict(mode=0o620), "group_mode"),
+        ("macOS (the trusted group is Linux only)", dict(platform="darwin"), "group_unsupported")):
+    e = C.raises("19.2 refused: " + label, "fs_unsafe_path", lambda kw=kw: grp_check(**kw))
+    C.check("  reason %s" % why, reason(e), why)
+e = C.raises("19.2 refused: xattrs unreadable", "fs_unsafe_path", lambda: grp_check(lister=_eio))
+C.check("  reason acl", reason(e), "acl")
+C.check("19.2: no xattr support (ENOTSUP) means no ACL", grp_check(lister=_enotsup), True)
 srv.close()
 
 # ── procid: process identity, PID-reuse protection, verified signalling (plan §5.2, AC-14.4) ──

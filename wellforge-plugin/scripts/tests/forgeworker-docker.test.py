@@ -16,6 +16,8 @@ Environment (all of it is selection; nothing here weakens a refusal):
   WF_DOCKER_LABEL      free text copied into the provenance (e.g. "CI stand-in: docker:dind", "CI ubuntu-24.04").
   WF_DOCKER_RESTART_CMD / WF_DOCKER_KILL_CMD   shell commands that restart the daemon gracefully / hard (SIGKILL). The barrier section runs
                        where one is given; with WF_REQUIRE_DOCKER and WF_DOCKER_BARRIERS=1 it must run.
+  WF_DOCKER_TCB_UIDS   comma-separated extra uids recorded as the trusted computing base of the rootful socket's group (plan 19.2; root and the
+                       service identity are always recorded). Any group member outside the record makes the library refuse the socket.
   WF_DOCKER_KEEP_IMAGE=1  keep the built worker image (a developer loop); default: removed at the end.
 
 The suite builds the worker image itself as TEST SETUP (the Engine API `/build`, no CLI, no registry push): provisioning is WF-008B, and
@@ -492,15 +494,20 @@ def reason_of(fn):
 OPERATOR = None if NODE_PROFILE == "trusted_development" else EUID + 1      # an autonomous node records the (other) uid of its operator
 NODE = N.provision(STATE, profile=NODE_PROFILE, service_uid=EUID, operator_uid=OPERATOR, interpreter="/opt/wf/bin/python3", reader=Layers(),
                    owners=None, allow_sticky=True)
-RT_KW = dict(allow_sticky=True, data_root_reader=lambda: DR, trusted_peers=PEERS)
+# plan 19.2 (F-1): a rootful dockerd's socket is root:<group> 0660. The administrator's node policy names that group and the uids that may be in it
+# (root, this service identity, and WF_DOCKER_TCB_UIDS: comma-separated extras); the library accepts the mode only under every 19.2 condition and
+# only for a peer of uid 0. Nothing here chmods the socket. Every other profile has the default owner-only rule.
+TRUSTED_GROUP = ({"gid": os.stat(SOCK).st_gid, "uids": sorted({0, EUID} | {int(u) for u in os.environ.get("WF_DOCKER_TCB_UIDS", "").split(",") if u})}
+                 if DECLARED == "linux-rootful" else None)
+RT_KW = dict(allow_sticky=True, data_root_reader=lambda: DR, trusted_peers=PEERS, trusted_group=TRUSTED_GROUP)
 try:
     RT = R.Runtime.register(STATE, RT_ID, SOCK, canary_image=IMAGE["id"], authorized_by="admin", **RT_KW)
 except WorkerError as e:
     st = os.stat(SOCK)
-    print("  FAIL: the library refuses this daemon's socket: %s %s (socket %s mode %s uid %s). A dockerd creates its socket 0660; the endpoint check "
-          "(fs.check_socket_path, plan 19 A1) refuses a group/other-writable socket, so the deployment must restrict it to its owner - and a ROOTFUL daemon's "
-          "socket cannot be both root-owned 0600 and reachable by a non-root service identity (T14 finding F-1)." % (e.code, json.dumps(e.detail, default=str)[:300],
-                                                                                                                   SOCK, oct(st.st_mode & 0o7777), st.st_uid))
+    print("  FAIL: the library refuses this daemon's socket: %s %s (socket %s mode %s uid %s gid %s). A dockerd creates its socket 0660; the endpoint check "
+          "(fs.check_socket_path, plan 19 A1) refuses a group/other-writable socket unless it is root-owned 0660 of the trusted group recorded in the node "
+          "policy (plan 19.2, rootful only; this run: %r) - otherwise the deployment must restrict it to its owner."
+          % (e.code, json.dumps(e.detail, default=str)[:300], SOCK, oct(st.st_mode & 0o7777), st.st_uid, st.st_gid, TRUSTED_GROUP))
     C.failed += 1
     sweep_leftovers()
     T.cleanup(ROOT)
@@ -806,7 +813,7 @@ def side_state(socket_path, tag, profile=None):
     peers = [{"uid": seen.uid, "exe": seen.exe}]
     rid = "t14-%s-%s" % (SUITE, tag)
     RUNTIMES.append(rid)
-    R.Runtime.register(st, rid, socket_path, canary_image=IMAGE["id"], authorized_by="admin", allow_sticky=True, data_root_reader=lambda: DR, trusted_peers=peers).close()
+    R.Runtime.register(st, rid, socket_path, canary_image=IMAGE["id"], authorized_by="admin", allow_sticky=True, data_root_reader=lambda: DR, trusted_peers=peers, trusted_group=TRUSTED_GROUP).close()
     return st, rid, peers
 
 
@@ -829,7 +836,7 @@ def rig_mine(rig, kind):
 def _():
     C.check("the kernel-reported peer uid is the socket owner's (the daemon, or the trusted proxy that forwards to it)", PEER.uid, os.stat(SOCK).st_uid)
     print("#   peer identity (the allowlist this socket needs): uid=%s exe=%s pid=%s" % (PEER.uid, PEER.exe, PEER.pid))
-    pol = D.EndpointPolicy([D.TrustedPeer(PEER.uid, PEER.exe)], allow_sticky=True)
+    pol = D.EndpointPolicy([D.TrustedPeer(PEER.uid, PEER.exe)], allow_sticky=True, trusted_group=TRUSTED_GROUP)
     c = D.DockerClient(SOCK, endpoint=pol)
     C.check("ping through the verified endpoint", c.ping(), True)
     C.check("the connection recorded the verified peer", (c.last_peer.uid, c.last_peer.exe), (PEER.uid, PEER.exe))
@@ -840,7 +847,7 @@ def _():
             # a daemon whose executable the kernel cannot show us (another user's /proc/<pid>/exe): an entry that NEEDS an exe is unverifiable, never admitted
             why = "peer_unverifiable"
         try:
-            D.DockerClient(SOCK, endpoint=D.EndpointPolicy(peers, allow_sticky=True))._call("ping", versioned=False)
+            D.DockerClient(SOCK, endpoint=D.EndpointPolicy(peers, allow_sticky=True, trusted_group=TRUSTED_GROUP))._call("ping", versioned=False)
             got = ("no error", None)
         except WorkerError as e:
             got = (e.detail.get("reason"), e.detail.get("why"))

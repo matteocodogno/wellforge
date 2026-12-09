@@ -827,7 +827,7 @@ nostick = T.peer_policy(allow_sticky=False)
 if os.stat("/tmp").st_mode & 0o1000 and os.path.realpath(ROOT).startswith(("/tmp", "/private/tmp")):
     e = C.raises("init: a world-writable (sticky) ancestor is refused unless the policy allows sticky", "fs_unsafe_path",
                  lambda: D.DockerClient(f.path, endpoint=nostick))
-    C.check("  reason mode", e and e.detail.get("reason"), "mode")
+    C.check("  reason mode", e and e and e.detail.get("reason"), "mode")
 wd = os.path.join(ROOT, "wd")
 os.mkdir(wd, 0o700)
 g = FD.FakeDocker(os.path.join(wd, "d.sock"))
@@ -923,6 +923,33 @@ C.check("a uid-only entry does not need the pid or the exe", T.docker_client(f.p
 pol = T.peer_policy(peers=[D.TrustedPeer(uid=EUID + 1)], peer_reader=reader_of(D.PeerInfo(uid=0, pid=1, exe="/sbin/launchd")))
 e = err_of(lambda: T.docker_client(f.path, endpoint=pol, allow_unfenced=True)._call("ping", versioned=False))
 C.check("root is NOT trusted unless listed (no 'root or the daemon' rule)", e.detail.get("why"), "peer_uid_not_allowed")
+
+# plan 19.2 (F-1): a root-owned 0660 socket of a recorded trusted group, bound to the connection (peer uid 0)
+TG = D.TrustedGroup(4242, [0, EUID])
+leaf = os.path.basename(f.path)
+ROOT_PEER = reader_of(D.PeerInfo(uid=0, pid=1, exe=None))
+
+
+def grp_policy(peer, group=TG, **kw):
+    return T.peer_policy(peers=[D.TrustedPeer(uid=0), D.TrustedPeer(uid=EUID)], peer_reader=peer, trusted_group=group, platform="linux",
+                         group_reader=kw.pop("members", lambda g: {EUID}), xattr_lister=lambda p: [], **kw)
+
+
+with T.fake_leaf_stat(leaf, uid=0, gid=4242, mode=0o660):
+    C.check("19.2: root-owned 0660 of the trusted gid, peer uid 0: connects", T.docker_client(f.path, endpoint=grp_policy(ROOT_PEER)).ping(), True)
+    e = err_of(lambda: T.docker_client(f.path, endpoint=grp_policy(reader_of(D.PeerInfo(uid=EUID, pid=1, exe=None))), allow_unfenced=True)
+               ._call("ping", versioned=False))
+    C.check("19.2: the same socket answered by a non-root peer is refused (peer_uid_not_root)", e and e.detail.get("why"), "peer_uid_not_root")
+    e = err_of(lambda: T.docker_client(f.path, endpoint=grp_policy(ROOT_PEER, group=None)))
+    C.check("19.2: no trusted group in the policy: refused (mode)", e.detail.get("reason"), "mode")
+    e = err_of(lambda: T.docker_client(f.path, endpoint=grp_policy(ROOT_PEER, members=lambda g: {EUID, 31337})))
+    C.check("19.2: an untrusted group member: refused (group_member)", e and e.detail.get("reason"), "group_member")
+with T.fake_leaf_stat(leaf, uid=0, gid=4242, mode=0o600):
+    C.check("19.2: an owner-only socket still accepts a non-root peer (the trusted-group peer rule does not apply)",
+            T.docker_client(f.path, endpoint=grp_policy(reader_of(D.PeerInfo(uid=EUID, pid=1, exe=None)))).ping(), True)
+C.raises_exc("19.2: a trusted group needs integer ids", ValueError, lambda: D.TrustedGroup("4242", [0]))
+C.check("19.2: TrustedGroup round-trips through the record form", D.TrustedGroup.from_dict(TG.to_dict()), TG)
+C.raises_exc("19.2: a malformed group record is refused", ValueError, lambda: D.TrustedGroup.from_dict({"gid": 1}))
 
 # the kernel's own answer, on a real unix socket (macOS LOCAL_PEERCRED/LOCAL_PEERPID, Linux SO_PEERCRED)
 ps_path = os.path.join(ROOT, "peer.sock")

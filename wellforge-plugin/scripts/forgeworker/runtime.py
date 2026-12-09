@@ -160,7 +160,7 @@ class _Hold:
 # ═══ the runtime ═══════════════════════════════════════════════════════════════════════════════════
 class Runtime:
     def __init__(self, state_dir, runtime_id, *, create=False, clock=None, timeouts=None, wall=None, sleeper=None,
-                 owners=None, allow_sticky=False, data_root_reader=None, token=None, trusted_peers=None):
+                 owners=None, allow_sticky=False, data_root_reader=None, token=None, trusted_peers=None, trusted_group=None):
         if not isinstance(runtime_id, str) or not _ID.match(runtime_id):
             raise _unsafe("bad_id", "runtime id is not one safe path component: %r" % (runtime_id,), component=runtime_id)
         self.state_dir, self.runtime_id = state_dir, runtime_id
@@ -245,7 +245,7 @@ class Runtime:
         # by the administrator's own call; every later connection verifies the real path and never follows a link
         real = os.path.realpath(socket_path)
         policy = dockerapi.EndpointPolicy(kw["trusted_peers"], owners=kw.get("owners"),
-                                          allow_sticky=kw.get("allow_sticky", False))
+                                          allow_sticky=kw.get("allow_sticky", False), trusted_group=kw.get("trusted_group"))
         probe = dockerapi.DockerClient(real, endpoint=policy, clock=clock, timeouts=timeouts)
         daemon_id = cls._probe_daemon_id(probe)
         observed = probe.last_peer
@@ -256,7 +256,8 @@ class Runtime:
             rt._node_fd = node_fd
             try:
                 rt._register("unix://" + real, real, daemon_id, evidence, canary_image, authorized_by,
-                             peers=policy.peer_records(), observed_peer=observed.to_dict(), requested=socket_path)
+                             peers=policy.peer_records(), observed_peer=observed.to_dict(), requested=socket_path,
+                             trusted_group=policy.group_record())
             except BaseException:
                 rt.close()
                 raise
@@ -565,7 +566,8 @@ class Runtime:
         """The endpoint policy this runtime's connections obey: the allowlist RECORDED at registration (never a
         caller's argument), with this ledger's owners and sticky rule for the chain (plan §19 A1)."""
         rec = rec or self._read_record()
-        return dockerapi.EndpointPolicy(rec["peers"], owners=self._owners, allow_sticky=self._sticky)
+        return dockerapi.EndpointPolicy(rec["peers"], owners=self._owners, allow_sticky=self._sticky,
+                                        trusted_group=rec.get("trusted_group"))
 
     def client(self):
         """The ledger's own Docker client for its recorded endpoint: every mutation goes through the hold
@@ -591,7 +593,7 @@ class Runtime:
 
     # ── registration ─────────────────────────────────────────────────────────────────────────────
     def _register(self, endpoint, socket_path, daemon_id, evidence, canary_image, authorized_by, *, peers, observed_peer,
-                  requested):
+                  requested, trusted_group=None):
         with self._hold([], allow=None, purpose="register") as h:
             try:
                 rec = _parse_record(fs.read_file_at(self._dirfd, "runtime.json", MAX_RECORD, owners=self._owners))
@@ -601,7 +603,8 @@ class Runtime:
                 nonce = self._token()
                 rec = {"v": 1, "runtime_id": self.runtime_id, "state": "registering", "endpoint": endpoint,
                        "daemon_id": daemon_id, "data_root": evidence, "authorized_by": authorized_by,
-                       "peers": peers, "observed_peer": observed_peer, "requested_socket": requested,
+                       "peers": peers, "trusted_group": trusted_group, "observed_peer": observed_peer,
+                       "requested_socket": requested,
                        "sentinel": {"name": SENTINEL_PREFIX + nonce, "nonce": nonce, "created_at": None, "driver": None},
                        "canary": None, "epochs": [], "pending_canary": None, "retirement": None,
                        "registered_at": self._wall()}
@@ -611,7 +614,8 @@ class Runtime:
                               "peer": observed_peer})
             else:
                 if (rec["state"] != "registering" or rec["daemon_id"] != daemon_id or rec["endpoint"] != endpoint
-                        or rec["data_root"] != evidence or rec["peers"] != peers):
+                        or rec["data_root"] != evidence or rec["peers"] != peers
+                        or rec.get("trusted_group") != trusted_group):
                     raise WorkerError("ownership_mismatch", "the half-done registration is for another daemon or endpoint",
                                       {"reason": "registration_mismatch"})
         client = self.client()
@@ -736,7 +740,8 @@ class Runtime:
         policy = getattr(client, "endpoint", None)
         if ("unix://" + getattr(client, "socket_path", "") != rec["endpoint"]
                 or not isinstance(policy, dockerapi.EndpointPolicy)
-                or policy.peer_records() != sorted(rec["peers"], key=lambda d: (d["uid"], d["exe"] or ""))):
+                or policy.peer_records() != sorted(rec["peers"], key=lambda d: (d["uid"], d["exe"] or ""))
+                or policy.group_record() != rec.get("trusted_group")):
             return Continuity("unknown", ("endpoint_changed",))      # a client that is not THE recorded endpoint
         daemon_ok = False
         daemon_id = None
@@ -1160,6 +1165,12 @@ def _parse_record(data):
             not isinstance(p, dict) or set(p) != {"uid", "exe"} or isinstance(p["uid"], bool) or not isinstance(p["uid"], int)
             or not (p["exe"] is None or isinstance(p["exe"], str)) for p in peers):
         raise _unsafe("bad_record", "runtime.json records no valid trusted-peer allowlist (plan §19 A1): re-register")
+    tg = rec.get("trusted_group")
+    if tg is not None:
+        try:
+            dockerapi.TrustedGroup.from_dict(tg)
+        except ValueError:
+            raise _unsafe("bad_record", "runtime.json records an invalid trusted group (plan 19.2): re-register") from None
     if rec["state"] != "registering" and not isinstance(rec.get("canary"), dict):
         raise _unsafe("bad_record", "an active runtime has a canary")
     if rec["state"] == "retired" and not isinstance(rec.get("retirement"), dict):

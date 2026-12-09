@@ -100,3 +100,33 @@ def docker_client(path, **kw):
 def trusted_peers():
     """The explicit allowlist a test registers a runtime with: this process's uid (the fake daemon is in-process)."""
     return [{"uid": os.geteuid()}]
+
+
+class fake_leaf_stat:
+    """Context manager: the directory-relative `os.lstat(name, dir_fd=...)` of one socket leaf reports another owner, group and
+    mode (what `fs.check_socket_path` reads), so a root-owned 0660 `dockerd` socket can be examined without being root.
+    Nothing on disk changes; `os.lstat(path)` without a dir_fd (the connection identity check) is untouched."""
+
+    def __init__(self, name, uid=None, gid=None, mode=None):
+        self.name, self.uid, self.gid, self.mode = name, uid, gid, mode
+
+    def __enter__(self):
+        self._real = real = os.lstat
+
+        def lstat(path, *a, **k):
+            st = real(path, *a, **k)
+            if k.get("dir_fd") is None or os.fspath(path) != self.name:
+                return st
+            f = list(st)
+            if self.mode is not None:
+                f[0] = (st.st_mode & ~0o7777) | self.mode
+            if self.uid is not None:
+                f[4] = self.uid
+            if self.gid is not None:
+                f[5] = self.gid
+            return os.stat_result(f)
+        os.lstat = lstat
+        return self
+
+    def __exit__(self, *exc):
+        os.lstat = self._real
