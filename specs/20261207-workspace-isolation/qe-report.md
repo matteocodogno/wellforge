@@ -1,3 +1,53 @@
+# Re-verification after T17 fix round 2 (6ed9321) - 2026-12-09
+
+## QE verdict: FAIL (production mode, measured at 6ed9321)
+
+All three round-2 fixes are verified against their ACs and every non-Docker suite is green, but the real-Docker suite `forgeworker-docker.test.py` fails at 6ed9321 and CI run 48321876580 (head 6ed9321, workflow_dispatch) concluded failure on exactly that. Both real-Docker jobs (rootful, rootless) are red: 183 passed, 3 failed each. A test-only fix, 0376deb, already exists after the candidate; it is not the candidate and was checked only as supplementary evidence (below).
+
+Suites ran from `git archive 6ed9321` in a fresh /tmp dir with the repo `.venv` (Python 3.13.18, SQLite 3.54.1, `WF_REQUIRE_STORE=1`). `check-all.sh --quick` ran in the real worktree.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| AC-4.6 / AC-7.2 host run without Docker (659d1c0) | host attempt: no runtime, WF-007 binding, fence, `host_process_group` settlement; container paths unchanged | `forgeworker-run` 281/0: host request with neither field round-trips; a host request naming `runtime_id` or `image` refused; a container request lacking either refused; both sim platforms: attempt bound with the `host:local` marker, one `host_process_group` obligation `host:local/host:none/host:`, no runtime state anywhere on the node, cancel through the verified group kill, cleanup opens no runtime, reconcile of a dead host controller seals under the ops lock (K9); `forgeworker-reconcile` 299/0, `-quiesce` 282/0, `-fence` 408/0, `-backends` 571/0 unchanged for containers. Code read: `open_session` host branch passes `continuity=None, epoch=None`, so a Docker mutation fails `no_continuity_hook`; `Quiescer`/`Inspector` treat `runtime is None` as inconclusive for non-host rows | OK |
+| AC-1.4 CLI `inspect` and dev `node provision` (a1ffa36) | CLI == library, same gate, read-only | `forgeworker-cli` 111/0: F15 inspect prints exactly what `reconcile.inspect_attempt` returns, exit 0, store/seal/journal/Docker requests unchanged; gate refusals (euid 0, no node.json, unknown attempt); host attempt inspected with no daemon; provision CLI == library, record on disk, second provision refused, euid 0 `identity_mismatch`, autonomous refused with a closed-set code, usage exit 2 with nothing created | OK |
+| AC-4.5 `unrestricted` preflight, plan 19.5 (d237866, 9e6ea54, d26a259) | only a completed TCP connection is a hit; RST/timeout never a hit nor proof; probe failures explicit | `forgeworker-backends` 571/0 (C13 connected vs refused/timeout per target, C14 `error:N` -> `unverifiable`), `forgeworker-preflight` 24/0. Real daemon, Docker Desktop 28.5.1, dev-only (`WF_DOCKER_PROFILE=docker-desktop`, label "QE local Docker Desktop (dev only)"): U1 passes | OK |
+| Real-Docker suite `forgeworker-docker.test.py` at 6ed9321 | 0 failed | local Docker Desktop: 189 passed, 2 failed (A3, M1). CI rootful and rootless jobs: 183 passed, 3 failed (A3, M1, U1 autonomous branch) | FAIL |
+| forgeworker suites (backends 571, base 306, cli 111, closure 173, credentials 556, dockerapi 356, fence 408, handoff 280, images 118, node 154, policy 189, preflight 24, qe-invocation 35, quiesce 282, reconcile 299, run 281, runtime 356, tarpolicy 122, workspace 240) | 0 failed | all 0 failed (docker suite: see the row above; skipped without a socket) | OK |
+| forgerun suites (cli 195, concurrency 51, crash 317, db 93, effects 407, export 95, idempotency 257, import 191, leases 217, lifecycle 113, location 150, migrations 41, obligations-api 386, obligations 350, recovery 487, replay 85, store 170, v1client 228) | 0 failed | all 0 failed | OK |
+| adr / install / codex / docs-drift | 0 failed | forgeworker-adr 506/0, forgeworker-install 38/0, forgerun-adr 96/0, forgerun-install 20/0, codex-plugin 25/0, codex-hooks 104/0, check-docs-drift 26/0 | OK |
+| `check-all.sh --quick` (worktree, 6ed9321 code, repo venv on PATH) | rc 0 | final run rc 0, "all run checks passed, 7 skipped". The first run failed `forgeworker-handoff` (279 passed, 1 failed) - see Non-blocking N3. The skips are the same 7 as the previous pass (copier/uvx subdir checks, `--quick` gates, prompt evals, real Docker with `WF_DOCKER_SOCKET` unset) and are not passes | OK (after one flake) |
+| CI on the candidate | success | run 48321876580 on 6ed9321: completed, failure; jobs "forgeworker real Docker (Linux, rootful dockerd)" (148366327441) and "(Linux, rootless dockerd as the runner user)" (148366326646) failed, every other job success or skipped | FAIL |
+| Orphan processes | none left | `ps` after the runs: only processes that were already running before I started (a codex-hooks guard shell, the remote-control tmux, VS Code helpers, an http.server on 8765, all older than this session); no `*.test.py`, `forge-worker` or `check-all` process. The first background `check-all` was killed by the tool timeout mid-suite (my error, not a product issue) and left nothing behind. Docker Desktop: no container, network or image of mine remains (the 9 existing containers and the bridge networks predate this run). `__pycache__` removed from the worktree | OK |
+
+## Defects
+
+D3 (new since the fix: introduced by 659d1c0 and a1ffa36, which changed behavior the real-Docker suite depends on, and the suite was last green before them). `forgeworker-docker.test.py` still builds host requests that carry `runtime_id` and `image`, which `RunRequest.from_data` now refuses by design (decisions.md round 2: "the host refuses both"). Root cause is in the test, not the product; the product behavior matches the decision and the spec.
+- A3 "missing Docker is refused, distinctly... never a fallback to the host (AC-10.5, AC-12.5)" raised `ValueError: a host run carries no runtime_id and no image` (test line ~905, `rig2.request(backend="host", trusted_host=True)`).
+- M1 "every unsupported policy, backend and image is refused with ITS OWN code" raised the same ValueError (test line ~1697, the "host backend without the host gates" row).
+- U1 autonomous-node branch (CI only; the local Docker Desktop node is trusted_development so it does not run): wanted `('capability_unavailable', 'unrestricted_on_autonomous')` from negotiation, got `('capability_unavailable', None)`. The refusal comes from the guarantee matrix, which carries no reason; the test assertion was wrong.
+- Repro: `WF_DOCKER_SOCKET=$HOME/.docker/run/docker.sock WF_DOCKER_PROFILE=docker-desktop WF_REQUIRE_STORE=1 .venv/bin/python wellforge-plugin/scripts/tests/forgeworker-docker.test.py` from `git archive 6ed9321` -> 189 passed, 2 failed.
+- The earlier note in decisions.md that the full real-Docker suite was "202/0" on Docker Desktop was therefore measured before 659d1c0/a1ffa36 landed, or on a tree with the test already adjusted; it does not describe 6ed9321.
+
+Supplementary, not the candidate: commit 0376deb ("test(forgeworker): host requests in the real-Docker suite carry no runtime; U1 autonomous asserts the matrix refusal") changes only `forgeworker-docker.test.py`, PLAN.md, decisions.md and security-report.md. From `git archive 0376deb`, same local Docker Desktop run: 202 passed, 0 failed, rc 0. Its CI result is not known to me; the autonomous U1 branch and the rootful/rootless profiles can only be confirmed by a CI run on that commit. A re-verification of 0376deb (or whatever the head is) is the next step; no product code needs to change for D3.
+
+## Non-blocking
+
+- N1 dockerapi fake-daemon hang under load: not reproduced (dockerapi 356/0 in this pass); deferred by the maintainer.
+- N2 Security lows S-3..S-7 deferred per decisions.md.
+- N3 `forgeworker-handoff` failed once inside the first `check-all --quick` (279 passed, 1 failed; the failing line is not in the summary output, which prints only the section comments). It passed 280/0 standalone from the archive, 6 more times in the worktree, and in the second full `check-all` (rc 0). `handoff.py` and its test are untouched by `ffc0372..6ed9321`. Treat as an intermittent under load, same class as N1; cannot be attributed further without the failing line. Recommend the next owner keep an eye on it and have check-all print failing lines.
+- N4 `check-all.sh` does not show the failing check line of a suite in "Failing output" (only comment lines), which cost a diagnosis step here.
+- A host run's `HOST_IDENTITY` markers (`host:local`, `host:none`, `host:`) are a documented node-local convention, not a schema change; fine, but an `owasp-reviewer` pass on `run.py`/`reconcile.py` host path is still recommended before release (the fix touches the node binding and attempt-binding boundary).
+
+## Environment faults
+
+None. D3 reproduces on the integrated tree locally and in CI.
+
+Blocked: none. T17 is not ticked here; nothing pushed.
+
+Tests added this pass: none (no test code of mine; the existing suites were used).
+
+---
+
 # Re-verification after T17 fix round 1 (ed9eed2) - 2026-12-09
 
 ## QE verdict: PASS (production mode, measured at ed9eed2)
