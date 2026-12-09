@@ -184,6 +184,20 @@ schedules or retries (WF-009). It needs a Python whose linked SQLite is **3.51.3
 macOS system Python and distro Pythons are refused with `sqlite_unsupported`. Design and limits:
 `docs/adr/20261206-*.md`, [Features](docs/FEATURES.md).
 
+**Worker isolation (WF-008).** `forgeworker`, a standard-library Python package with the CLI
+`wellforge-plugin/scripts/forge-worker.py`, runs a worker either on the host (trusted development only,
+no isolation claim) or in a container over a verified Docker socket: a private run-owned volume from
+one authorized commit, a fixed worker profile, the `none` or `run-local` network policy, credentials only as
+named grants on a bootstrap's stdin, outputs through a bytes-only helper and a quarantine, every Docker
+mutation journaled before it is sent, resources tracked as WF-007 obligations and released only on
+verified state. Unavailable combinations are refused before anything is created. It is additive:
+nothing existing changes. Honest limits: the container guarantees hold only on an autonomous node
+that WF-008B provisions (WF-008 checks and fails closed), Docker Desktop is development-only, a macOS
+`host` run ends `termination_unverified` except across a reboot, a cloud-connected harness is
+unavailable until WF-008C, and the Linux rootful and rootless CI jobs are still pending (a macOS Lima
+rootless run passed 193/0). Design and limits: `docs/adr/20261207-*.md`, `docs/adr/20261209-*.md`,
+[Features](docs/FEATURES.md).
+
 ## Documentation
 
 | Doc | For |

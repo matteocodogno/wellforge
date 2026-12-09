@@ -1439,6 +1439,10 @@ jobs:
       # topic removed must fail) and every error code in forgerun/errors.py documented. Stdlib only,
       # no SQLite needed: errors.py is loaded by path.
       - run: python3 scripts/tests/forgerun-adr.test.py
+      # WF-008 T15: the fifteen worker-isolation ADRs pinned to their required topics, an index line each, every
+      # error code of forgeworker/errors.py documented, and the documents' limitation statements (a mutated copy
+      # with one item removed must fail). Stdlib only, no SQLite.
+      - run: python3 scripts/tests/forgeworker-adr.test.py
       # WF-008 T1: the worker-isolation base modules (errors pinned to plan §5.4, sleep-inclusive deadline
       # clock, descriptor-based fs hardening, process identity and PID-reuse protection). Standard
       # library only, no SQLite, bytecode writing left on (the WF-007 CI-parity lesson).

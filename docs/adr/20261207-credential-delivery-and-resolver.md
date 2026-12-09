@@ -1,7 +1,7 @@
 # 20261207 — Credentials Reach a Worker Only by Named Grant, Delivered on Stdin; v1 Resolves `env` and `fd` Only
 
 **Date:** 2026-12-07  
-**Status:** Proposed (consolidated WF-008 plan in review)  
+**Status:** Accepted (implemented 2026-12-09 for WF-008, T1-T13a; real-runtime CI verification of T14 is pending and is not claimed here)  
 **Deciders:** WellForge maintainer (WF-008 owner; the maintainer set decisions M1–M9 on 2026-12-07, see History)  
 **Project:** wellforge (`specs/20261207-workspace-isolation/`). Planned files: `wellforge-plugin/scripts/forgeworker/credentials.py` and `adapters/worker-image/bootstrap.py`
 
@@ -217,8 +217,19 @@ The control plane resolves each grant from a named source under a timeout, all-o
 
 None. No regulatory or data-residency constraint is stated for this decision.
 
+## Amended 2026-12-09 (final implementation)
+
+- **Pipeline** (`credentials.py`): `prepare` (the grant gate runs before any value is read; resolution is all-or-nothing) then `record_exposures` then `deliver`, which refuses unless every grant has an exposure receipt. A `Prepared` holds values in process memory only, refuses `repr`, pickling and dict conversion, and persists nothing. Python cannot wipe a `str`, so memory clearing is best effort.
+- **Names and sources.** Grant names match `^[A-Z][A-Z0-9_]{0,63}$`; the denylist is exact names (`PATH`, `HOME`, `NODE_OPTIONS`, `BASH_ENV`, CA-bundle variables, and so on), prefixes (`LD_`, `DYLD_`, `PYTHON`, `DOCKER_`, `GIT_`, `SSH_`, `OTEL_`, `PIP_`, `UV_`, `NPM_CONFIG_`) and suffixes (`_BASE_URL`, `_PROXY`, `_INDEX_URL`, `_REGISTRY`, `_CA_BUNDLE`), compared case-folded; `adapters/worker-image/bootstrap.py` carries the same lists and the suite pins them equal. Sources are `env` (read from the caller-supplied mapping, never `os.environ`) and `fd` (bounded, deadline, refuses a TTY); keychain and command sources are `credential_source_unsupported`. A payload is at most 64 KiB and a value at most 16 KiB.
+- **Hardening before resolution.** `RLIMIT_CORE=0` and, on Linux, `PR_SET_DUMPABLE=0` are applied in the controller process before any credential is resolved (and again by the image bootstrap before it reads stdin). macOS has no equivalent of `PR_SET_DUMPABLE`; this is stated.
+- **Across the process boundary.** `run` and `cleanup` take `--request FILE` in an owner-only scratch directory, deleted afterwards. It carries no credential values: `env` grants are named and read by the controller from its own environment, `fd` grants are refused across the boundary.
+- **The autonomous gate** is `authz.check_grants`: a registered authorization verifier (necessary, not sufficient), prerequisites verified now, and a policy of `none` or `run-local` whose enforcement was verified. There is no bypass. The consequence is that **a cloud-connected harness cannot receive its API credential in WF-008** (no model egress under `none`/`run-local`, `unrestricted` never qualifies); it is refused with `network_policy_unsupported` or `capability_unavailable` until WF-008C. See `docs/adr/20261209-autonomous-capability-gate.md`.
+- **Exposure records** are written before delivery, names only (source kind, declared lifetime class, declared revocation path, scope note) and screened for secret shapes. WF-008 revokes no credential and reverses no external operation; container termination is not revocation (WF-008B/WF-009, governance WF-010).
+- **Redaction** of exact granted values in what WellForge displays or exports is best effort and not a guarantee: encoded, split or transformed values evade it. Host-backend output is copied from the scratch log to `<attempt>/output.log`, capped at 8 MiB and redacted.
+
 ## History
 
+- **2026-12-09 - rewritten to the final code (T15).** Rewritten to the final `credentials` and `authz` modules, the request-file boundary and the hardening order.
 - **2026-12-07 — aligned to the fourth-review amendments.** `profile` and `scope_note` recorded in each `credential_exposures` row (`plan.md §7.1`); the scope-note open point is closed by that column and removed from Limitations.
 - **2026-12-07 — aligned to the consistency-pass plan.** `RLIMIT_CORE=0` and Linux `PR_SET_DUMPABLE=0` restored (control plane and bootstrap); best-effort redaction restored as a non-guarantee (`plan.md §10.8`); name pattern `^[A-Z][A-Z0-9_]{0,63}$` added; the resolver error set completed with `credential_expired` and `credential_interactive_only`; `creation_daemon_epoch` and `daemon_epoch` terms used; the cloud-harness consequence stated (grants only under `none`/`run-local` until WF-008C); the claim that harness API credentials need "rotation is manual" was removed because the plan does not state it; the open points closed by the plan were removed; line citations removed.
 - **2026-12-07 — consolidated into `specs/20261207-workspace-isolation/plan.md` (normative; status Proposed, consolidated WF-008 plan in review).** The body now states the design of `plan.md §10` and `plan.md §8.3`. Superseded text was removed:

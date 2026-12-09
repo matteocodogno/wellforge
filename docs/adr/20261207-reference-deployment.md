@@ -1,7 +1,7 @@
 # 20261207 — Reference Deployment: Two Node Profiles, a Protected Control-Plane Identity, and Verified Closure for macOS (Lima) and Linux Hosts
 
 **Date:** 2026-12-07  
-**Status:** Proposed (consolidated WF-008 plan in review)  
+**Status:** Accepted (implemented 2026-12-09 for WF-008, T1-T13a; real-runtime CI verification of T14 is pending and is not claimed here)  
 **Deciders:** WellForge maintainers (WF-008 owner; the maintainer set decisions M1–M9 on 2026-12-07, see History)  
 **Project:** wellforge (WF-008 workspace and credential isolation, `specs/20261207-workspace-isolation/`)
 
@@ -96,7 +96,7 @@ Sources for the rows: `plan.md §4`, `plan.md §8.9` (node layers), `plan.md §5
 | State-file identity | (dev, ino, birthtime) of `node.json`, recorded at provisioning. Detects file-level copies (Migration Assistant, Time Machine, rsync) | (dev, ino) | a block-level clone of the state file is not detected |
 | Physical host | IOPlatformUUID (`ioreg`, read-only) | DMI `product_uuid`, copied by 008B into a root-owned readable file. Absent → `unverifiable` | VM-assigned on Linux VMs |
 | OS installation | APFS volume UUID of `/` (read-only query; tool choice UNVERIFIED, T3) | `/etc/machine-id` (copyable) | yes on Linux |
-| `node_boot_session` | `kern.boottime` and boot session UUID (sysctl; name UNVERIFIED, T3) | `/proc/sys/kernel/random/boot_id` | no |
+| `node_boot_session` | `kern.bootsessionuuid` only (`kern.boottime` is diagnostic and never establishes a boot epoch; plan 19 B1) | `/proc/sys/kernel/random/boot_id` | no |
 | Virtual machine (Lima) | instance disk identity (dev, ino under `LIMA_HOME`) bound to the host layer | n/a | block clone keeps it |
 | Daemon | daemon ID, endpoint and per-runtime sentinel volume nonce | same | data-root clone keeps all three |
 | `daemon_epoch` | id of the running epoch canary (started, `sleep`, no restart policy, runtime-ledger object) | same | — |
@@ -228,8 +228,20 @@ The four limitations this ADR carried at its previous revision are resolved by t
 
 None. No regulatory or data-residency constraint is stated for this decision.
 
+## Amended 2026-12-09 (final implementation)
+
+- **Roles of the three layers.** WF-008 ships checks and fail-closed refusals. WF-008B provisions: the service identity, the protected installation with its standalone interpreter, the service definition, the runtime install and autostart, `node.json`, worker images and machine credentials. WF-008 does not install anything.
+- **`node.json`** (`forgeworker/node.py`, protected, owner-only) is the only source of the profile (`trusted_development` or `autonomous_isolated`), `service_uid`, `operator_uid`, the recorded identity layers and the absolute interpreter and git paths. `node.provision` creates it once (reprovisioning needs `authorized_by`, mints a new node uuid and never transfers attempts or obligations). The binding check runs before every operation; a mismatch is `node_identity_mismatch` (`wrong_node` for an attempt bound to another node). Details: `docs/adr/20261209-node-identity-layers.md`.
+- **Closure** is detection, not proof; the root of trust is the protected installation. See `docs/adr/20261209-protected-standalone-python.md`.
+- **Docker socket, per profile.** The endpoint rule is owner-only by default. For the **Linux rootful** profile a root-owned 0660 socket is accepted only for a trusted group recorded in the node's endpoint policy (plan 19.2): **Docker group membership is root-equivalent**, so the recorded group members are part of the trusted computing base, and the rootful profile is accepted only on a dedicated host. For **rootless Linux and Lima** the socket must be owner-only; **persistent, non-interactive socket provisioning for them (the mode of the rootless daemon's socket, Lima's forwarded socket) is WF-008B's responsibility**: the CI rootless job and the Lima checklist set the mode to 0600 explicitly as a stand-in and a production deployment must do the equivalent. `docs/adr/20261209-docker-endpoint-verification.md`.
+- **What is verified where.** `doctor` and every autonomous negotiation run the closure, identity and continuity checks; a check that cannot run without interaction or root is `unverifiable` and fails the gate. The library entry points for runtime registration (`Runtime.register`), retirement and cleanup, image verification and node provisioning are libraries, not yet service commands.
+- **Known limitations, stated plainly.** Docker Desktop is development-only. On macOS a `host` run ends `termination_unverified` except across a reboot. macOS boot-before-login, service identity under Virtualization.framework, FileVault and Lima `autostart --condition=boot` are UNVERIFIED until WF-008B. Real unattended harness authentication (AC-3.9) is a WF-008B gate; a cloud-connected harness is unavailable until WF-008C. Block-level clones of a node or daemon data root and store rollbacks that include the runs root are undetected. Accepted residuals are listed in `plan.md` sections 15, 19 and 19.1.
+
+**Real-runtime verification status (2026-12-09).** The library suites run against a fake Engine API server, real `git` and real processes. Real-daemon evidence so far: the T14 suite (`wellforge-plugin/scripts/tests/forgeworker-docker.test.py`) ran 193 passed / 0 failed on a macOS Lima rootless instance, ran against Docker Desktop (development-only; it proves nothing about the reference profiles) and ran against local Docker-in-Docker stand-ins. The two mandatory CI jobs `forgeworker-docker-rootful` and `forgeworker-docker-rootless` are running on GitHub and their result is **pending**: nothing here claims they passed. The macOS Lima checklist (`docs/WORKER-ISOLATION-MACOS-CHECKLIST.md`) is run per release.
+
 ## History
 
+- **2026-12-09 - rewritten to the final code (T15).** Aligned to the final node, closure and endpoint code, the F-1 trusted-group rule for the rootful profile and the real-runtime verification status.
 - **2026-12-07 — aligned to the fourth-review amendments.** Store-rollback detection added (§3 item 8 and §5); `operator_uid` added to `node.json`; `identity_mismatch` refusals for admin, console and operator uids; the scheduler refused on trusted-development nodes; barrier (b) restated with the barrier canary observed after the controller is verified dead; line citations unchanged.
 - **2026-12-07 — aligned to the consistency-pass plan.** Gate table rows restated, including condition (c) and the cloud-connected row (unavailable until WF-008C); `identity_mismatch` separated from `host_not_trusted`; the closure section now states the first stage (before any import, `sys` and `posix` only, exit 3) and the second stage (static, read-only, never executes an inspected binary) with the root of trust as the protected installation launched by its service definition; the git exec-path tree is taken from `node.json`, not discovered by running git; the image provenance files were added to the closure; the operator rule (S-D3) was added to §2; `node.json` `profile` documented; `node_boot_session` and `daemon_epoch` terms used, with barrier (a) and barrier (b) restated per `plan.md §8.7`; the four open limitations were closed; line citations removed.
 - **2026-12-07 — consolidated into `specs/20261207-workspace-isolation/plan.md` (normative; status Proposed, consolidated WF-008 plan in review).** The body now states the design of `plan.md` only. Superseded text was removed:

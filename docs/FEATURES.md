@@ -445,6 +445,45 @@ SQLite is **3.51.3 or later** (macOS system and distro Pythons are refused with
 `docs/adr/20261206-*.md` (four ADRs); phase record: `docs/plans/PLAN.md` Phase 55. It ships to the
 Codex, Copilot and OpenCode layers beside the other scripts.
 
+**Worker isolation (WF-008).** WF-007's fencing protects store operations only; this is the layer
+that stops a stale or hostile worker from touching files, branches, credentials and services.
+`wellforge-plugin/scripts/forgeworker/` (standard library only) and its thin CLI `forge-worker.py`
+(`check`, `doctor`, `run`, `cleanup`, `cancel`, `reconcile`; every command is one library call, output
+is one JSON object, exit 0/1/2/3) add two execution backends: **`container`**, over a stdlib Docker
+Engine API client whose endpoint is verified on the connection actually used (socket chain, identity
+across the connect, kernel peer credentials against a recorded allowlist), and **`host`**, for trusted
+development only with no isolation claim. A container worker gets a private run-owned volume
+provisioned from one authorized commit (no bind mount, no worktree, no `.git` of yours), a fixed worker
+profile verified from inside the container (non-root, no capabilities, read-only root, resource
+limits), the `none` or `run-local` (pod) network policy, and nothing inherited from your environment;
+credentials reach it only as named grants resolved from `env` or `fd` and written once to the image
+bootstrap's stdin. Its outputs return through a bytes-only helper, a client tar policy and a quarantine
+repository seeded from the source: nothing is merged, pushed or checked out. Every Docker mutation is
+journaled before it is sent, under a per-attempt lock and seal; a lost reply is settled by nonce
+adoption, a same-name tombstone and barriers (a reboot, or a dead controller plus the epoch canary
+exiting 255), never by elapsed time. Resources a run created are **obligations** in a WF-007 schema-v2
+store (database triggers hold against the released v1 client), released only on verified state.
+Cancellation is staged (request, SIGTERM, grace, SIGKILL, verification) and removal waits for verified
+termination. Guarantees are a matrix of enforced, not-enforced and unavailable cells; an unavailable
+request is refused before anything is created. **Limits, stated plainly:** the container guarantees hold
+only on an *autonomous* node profile (`node.json`), which WF-008B provisions: WF-008 checks and fails
+closed, it installs nothing. Docker Desktop is development-only. On macOS a `host` run ends
+`termination_unverified` (and blocks release) except across a reboot. Credential grants are accepted
+only under enforced `none`/`run-local`, so a cloud-connected harness (model-API egress) is unavailable
+until WF-008C; WF-008 revokes no credential, worker-output redaction is best effort, and volumes are
+monitored, not capped. A rootful Linux Docker socket (`root:docker` 0660) is accepted only for a
+trusted group recorded in the node's endpoint policy, whose members are root-equivalent (the rootful
+profile is for a dedicated host); persistent socket provisioning for rootless and Lima is WF-008B. The
+closure checks are misconfiguration detection rooted in a protected installation that does not exist
+until WF-008B; block-level clones of a node and store rollbacks that include the runs root are
+undetected. Verification so far: library suites against a fake Engine API server, real `git` and real
+processes; the real-Docker suite passed 193/0 on a macOS Lima rootless instance and ran against Docker
+Desktop and local Docker-in-Docker stand-ins; the mandatory Linux rootful and rootless CI jobs are
+**pending**, and the Lima checklist is run per release. **Nothing existing changes:** no command,
+hook or trace uses it, and the new store contract (schema v2) only adds to WF-007. Decisions:
+`docs/adr/20261207-*.md` (seven, rewritten to the code) and `docs/adr/20261209-*.md` (eight); phase
+record: `docs/plans/PLAN.md` Phase 56.
+
 ## 6. Project lifecycle
 
 Generated projects are not snapshots — they follow the template:

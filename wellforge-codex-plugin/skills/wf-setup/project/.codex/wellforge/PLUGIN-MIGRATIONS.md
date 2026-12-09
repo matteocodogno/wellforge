@@ -32,6 +32,31 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.81.0 — worker and workspace isolation (WF-008)
+
+**Additive library and CLI; nothing to migrate.** The plugin gains `scripts/forgeworker/` (a
+standard-library Python package) and `scripts/forge-worker.py` (a command line over it), and the
+WF-007 run-state store moves from schema v1 to **v2** (specs/20261207-workspace-isolation).
+- **No existing behaviour changes.** No command, hook, guard, skill flow or `.forge/runs/` trace is
+  different; nothing in `implement`, `orchestrate`, `eval` or `spike` calls the new code. A project
+  set up by an older plugin is neither wrong, incomplete nor noisier under this one.
+- **WF-007 store v2 (automatic, forward-only).** The first `forge-run.py` or `forge-worker.py`
+  command that opens an existing v1 store migrates it to v2 in one transaction (new obligation tables,
+  triggers; every v1 row and the released v1 client's behaviour are preserved, and an interrupted
+  migration leaves a usable v1 store). Back the store up first if it matters (`sqlite3 .backup`).
+  A store that is already newer is refused (`schema_unsupported`); nothing is downgraded.
+- **Development-only v2 databases.** WF-007 schema v2 was never released. A v2 database created
+  by an earlier development build (before remediation round 2) is **not** silently treated as upgraded
+  and is **not** destroyed: `doctor` and the worker negotiation refuse it as `schema_unsupported`
+  (reason `dev_schema_outdated`) and leave it untouched. There is no automatic repair; recreate that
+  store. Stores created by 2.80.0 are v1 and migrate normally.
+- **New CLI, nothing required.** `forge-worker.py` (`check`, `doctor`, `run`, `cleanup`, `cancel`,
+  `reconcile`) only does anything when you run it. The container backend needs a Docker daemon and a
+  node provisioned by the deployment feature (WF-008B); on a development machine the `host` backend
+  runs with no isolation claim. Python >= 3.9 for `forgeworker`; the store it talks to keeps the
+  SQLite >= 3.51.3 rule of 2.80.0.
+- **Project-side action:** none.
+
 ## 2.80.0 — durable run state (WF-007)
 
 **Additive library and CLI; nothing to migrate.** The plugin gains `scripts/forgerun/` (a

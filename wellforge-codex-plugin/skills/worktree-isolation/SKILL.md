@@ -319,6 +319,31 @@ editing application code, and it never justifies a "pre-existing breakage" verdi
   you, which is the deliberate escape hatch — an agent must never reach for it to get past a
   refusal.
 
+## Interactive versus unattended — what a worktree does and does not give you
+
+Everything above is about **parallel agents you dispatch, on a machine you are sitting at**. A
+worktree isolates the checkout and nothing else, and the preflight is how you stop two agents sharing
+the rest. It is **not a sandbox**: an agent in a worktree runs as your user, can read your home
+directory, your credential stores and your sockets, and can reach the network. That is the trusted,
+interactive case, and it stays available.
+
+Unattended execution is a different promise, and WF-008 (`forgeworker`, `forge-worker.py`) is where it
+lives. Do not borrow its words for a worktree:
+
+| | Interactive (worktree, `host` backend) | Unattended (autonomous node, `container` backend) |
+|---|---|---|
+| Workspace | your checkout or a worktree of it | a private run-owned volume provisioned from one committed revision; uncommitted files do not exist there |
+| Credentials | whatever your user can reach (enumerate, carry in) | none inherited; only named grants delivered on a bootstrap's stdin, and only under enforced `none`/`run-local` |
+| Network | yours | `none` or a run-local pod; anything else is refused, not degraded |
+| Cancel | process group; on macOS the remainder cannot be verified (the run ends `termination_unverified`, which blocks release) | verified termination by recorded container id, then cleanup |
+| Guarantee | this skill's preflight; no isolation claim | the guarantee matrix of `docs/adr/20261207-container-backend-profile.md`; **only on a node provisioned as autonomous** (WF-008B), otherwise refused before anything starts |
+
+Two rules follow. **Never describe a worktree batch as isolated from the host** — it is isolated from
+its siblings, by the dispositions above. **Never run an unattended or untrusted worker through the
+`host` backend**: it refuses on autonomous nodes, and on a development machine it makes no isolation
+claim. Docker Desktop is a development runtime, not an autonomous one, and a cloud-connected harness
+(model-API egress with its credential) cannot run isolated until controlled egress (WF-008C) exists.
+
 ## Fallback and recording
 
 - **Fallback.** If worktree isolation is unavailable (older Claude Code, the option rejected), or
