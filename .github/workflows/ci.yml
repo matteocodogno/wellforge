@@ -1615,6 +1615,109 @@ jobs:
       # either skips a project's gates on a change that needed them, or runs them for nothing.
       - run: uv run --with pyyaml --with copier python scripts/tests/subdir-changes.test.py
 
+  # WF-008 T14: the worker-isolation library against a REAL Docker daemon (plan 4, 14 rows D; AC-10.1-10.6, AC-10.13, AC-10.14, AC-12.5).
+  # Two jobs, both MANDATORY and never skipped: a rootful dockerd (accepted, root-equivalent) and a rootless dockerd as an unprivileged user
+  # (the Linux autonomous reference). WF_REQUIRE_DOCKER=1 makes a missing socket, an unreachable daemon, an old SQLite or a barrier section that
+  # could not run FAIL the job - there is no skip path. The suite builds the test worker image itself (setup: provisioning is WF-008B and the
+  # product never builds), prints its provenance (daemon version, API, rootless or rootful, kernel, storage driver, cgroup version, image ids,
+  # socket peer identity, Python and SQLite versions, PYTHONDONTWRITEBYTECODE) and runs with bytecode writing ON (the WF-007 CI-parity lesson:
+  # no PYTHONDONTWRITEBYTECODE anywhere in these jobs; the suite fails if it is set). macOS (Lima rootless) is the per-release checklist
+  # docs/WORKER-ISOLATION-MACOS-CHECKLIST.md; Docker Desktop is development-only and never runs here.
+  # KNOWN RED UNTIL A MAINTAINER DECISION (T14 finding F-1, specs/20261207-workspace-isolation/decisions.md): a rootful dockerd's socket is root:docker
+  # 0660 and a non-root service identity can only reach it through that group bit, while `fs.check_socket_path` (plan 19 A1) refuses any
+  # group/other-writable socket - so the rootful profile of plan 4 cannot connect at all. The job is kept mandatory and unmodified so the
+  # contradiction stays visible; the library is not relaxed here (that would change an approved contract).
+  forgeworker-docker-rootful:
+    name: forgeworker real Docker (Linux, rootful dockerd)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: What this job runs against
+        run: |
+          set -eu
+          uname -a
+          grep PRETTY_NAME /etc/os-release
+          id
+          docker version
+          docker info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}'
+          docker buildx version
+          ls -l /var/run/docker.sock
+          test -z "${PYTHONDONTWRITEBYTECODE:-}"
+      - name: forgeworker-docker.test.py (rootful)
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_SOCKET: /var/run/docker.sock
+          WF_DOCKER_PROFILE: linux-rootful
+          WF_DOCKER_LABEL: GitHub-hosted ubuntu-24.04, rootful dockerd (CI)
+          # the barrier section: a graceful restart (canary exit 137) and a SIGKILL of the daemon (canary exit 255), both through systemd
+          WF_DOCKER_BARRIERS: "1"
+          WF_DOCKER_RESTART_CMD: sudo systemctl restart docker
+          WF_DOCKER_KILL_CMD: sudo systemctl kill --signal=SIGKILL docker.service && sudo systemctl reset-failed docker.service docker.socket; sudo systemctl start docker
+        run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
+
+  forgeworker-docker-rootless:
+    name: forgeworker real Docker (Linux, rootless dockerd as the runner user)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: Install a rootless dockerd for the runner user (cgroup v2 controllers delegated)
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends docker-ce-rootless-extras uidmap slirp4netns dbus-user-session
+          # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; rootlesskit needs them
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # the memory, pids and cpu controllers must be delegated to user units BEFORE the user manager starts: the suite checks the limits from inside
+          sudo mkdir -p /etc/systemd/system/user@.service.d
+          printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/delegate.conf
+          sudo systemctl daemon-reload
+          grep -q "^$(id -un):" /etc/subuid || echo "$(id -un):200000:65536" | sudo tee -a /etc/subuid
+          grep -q "^$(id -un):" /etc/subgid || echo "$(id -un):200000:65536" | sudo tee -a /etc/subgid
+          # one daemon at a time: the rootful one is stopped so the socket under test is unambiguous
+          sudo systemctl disable --now docker.service docker.socket
+          sudo rm -f /var/run/docker.sock
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for _ in $(seq 60); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          dockerd-rootless-setuptool.sh install
+          for _ in $(seq 60); do [ -S "$XDG_RUNTIME_DIR/docker.sock" ] && break; sleep 1; done
+          # dockerd creates its socket 0660; the library's endpoint check refuses a group/other-writable socket (fs.check_socket_path), so the
+          # deployment (here: this step; in production WF-008B) restricts it to its owner. Every restart below re-applies it.
+          chmod 0600 "$XDG_RUNTIME_DIR/docker.sock"
+      - name: What this job runs against
+        run: |
+          set -eu
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          uname -a
+          grep PRETTY_NAME /etc/os-release
+          id
+          docker --host "unix://$XDG_RUNTIME_DIR/docker.sock" version
+          docker --host "unix://$XDG_RUNTIME_DIR/docker.sock" info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}'
+          docker --host "unix://$XDG_RUNTIME_DIR/docker.sock" info --format '{{.SecurityOptions}}' | grep -q rootless
+          cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers
+          ls -l "$XDG_RUNTIME_DIR/docker.sock"
+          test -z "${PYTHONDONTWRITEBYTECODE:-}"
+      - name: forgeworker-docker.test.py (rootless)
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_PROFILE: linux-rootless
+          WF_DOCKER_LABEL: GitHub-hosted ubuntu-24.04, rootless dockerd as the runner user (CI)
+          WF_DOCKER_BARRIERS: "1"
+        run: |
+          set -eu
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          export WF_DOCKER_SOCKET="$XDG_RUNTIME_DIR/docker.sock"
+          sock_ready='for _ in $(seq 180); do docker --host "unix://$XDG_RUNTIME_DIR/docker.sock" version >/dev/null 2>&1 && chmod 0600 "$XDG_RUNTIME_DIR/docker.sock" && break; sleep 1; done'
+          export WF_DOCKER_RESTART_CMD="systemctl --user restart docker; $sock_ready"
+          export WF_DOCKER_KILL_CMD="systemctl --user kill --signal=SIGKILL docker.service; systemctl --user start docker; $sock_ready"
+          uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
+
   # Adapter outputs. Both generators print a healthy summary whether or not what they wrote
   # is usable — they count files, and every failure in this class is invisible in a count:
   # 44 zero-byte skill files reported as "44 skill files", two links that resolved in the
@@ -2020,6 +2123,8 @@ jobs:
       - mutation-selftest-jvm
       - mutation-selftest-python
       - mutation-selftest-go
+      - forgeworker-docker-rootful
+      - forgeworker-docker-rootless
       - subdir-release
       - subdir-isolation
       - skill-examples

@@ -274,14 +274,23 @@ forgeworker_py() {
 # (each WF-008 task appends its suite here). The real-daemon smoke of forgeworker-dockerapi is opt-in:
 # it runs only with WF_DOCKER_SMOKE_SOCKET set (CI sets it) and otherwise prints "SKIPPED: not a
 # verification" - the fake-server tests of that suite always run.
-for t in forgeworker-base forgeworker-dockerapi forgeworker-fence forgeworker-runtime forgeworker-quiesce forgeworker-reconcile forgeworker-node forgeworker-closure forgeworker-policy forgeworker-credentials forgeworker-images forgeworker-tarpolicy forgeworker-workspace forgeworker-handoff forgeworker-backends forgeworker-run forgeworker-cli; do
+for t in forgeworker-base forgeworker-dockerapi forgeworker-fence forgeworker-runtime forgeworker-quiesce forgeworker-reconcile forgeworker-node forgeworker-closure forgeworker-policy forgeworker-credentials forgeworker-images forgeworker-tarpolicy forgeworker-workspace forgeworker-handoff forgeworker-backends forgeworker-run forgeworker-cli forgeworker-docker; do
   [ -f "wellforge-plugin/scripts/tests/$t.test.py" ] \
     || { skip "$t.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
 done
 if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1 || have uv; then
   for t in wellforge-plugin/scripts/tests/forgeworker-*.test.py; do
+    # The real-Docker suite (WF-008 T14) needs an endpoint this script cannot invent: it is run below, or reported as skipped. It is NEVER
+    # recorded as a pass without a daemon (the suite itself prints "not a verification" and exits 0 when WF_DOCKER_SOCKET is unset, which
+    # `run` would count as ok): CI runs it in two mandatory jobs (Linux rootful and rootless) with WF_REQUIRE_DOCKER=1.
+    [ "$(basename "$t")" = forgeworker-docker.test.py ] && continue
     run "$(basename "$t")" forgeworker_py "$t"
   done
+  if [ -n "${WF_DOCKER_SOCKET:-}" ]; then
+    run "forgeworker-docker.test.py (real daemon: ${WF_DOCKER_PROFILE:-undeclared profile})" forgeworker_py wellforge-plugin/scripts/tests/forgeworker-docker.test.py
+  else
+    skip "forgeworker-docker.test.py (real Docker)" "WF_DOCKER_SOCKET is not set: NOT a verification of real-runtime isolation; CI runs it on Linux rootful and rootless, locally see docs/WORKER-ISOLATION-MACOS-CHECKLIST.md"
+  fi
 else
   skip "worker-isolation suites (forgeworker-*)" "no python3 >= 3.9 and no uv for a managed Python"
 fi
