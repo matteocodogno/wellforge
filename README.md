@@ -194,8 +194,7 @@ verified state. Unavailable combinations are refused before anything is created.
 nothing existing changes. Honest limits: the container guarantees hold only on an autonomous node
 that WF-008B provisions (WF-008 checks and fails closed), Docker Desktop is development-only, a macOS
 `host` run ends `termination_unverified` except across a reboot, a cloud-connected harness is
-unavailable until WF-008C, and the Linux rootful and rootless CI jobs are still pending (a macOS Lima
-rootless run passed 193/0). Design and limits: `docs/adr/20261207-*.md`, `docs/adr/20261209-*.md`,
+unavailable until WF-008C, and the real-Docker suite passed 193/0 in both mandatory Linux CI jobs (CI run 48285329759: rootless on Docker 29.10.1, rootful on Docker 28.0.4) and on a macOS Lima rootless run; Docker Desktop and Docker-in-Docker stand-ins are not CI, and no CI run covers WF-008B provisioning or macOS. Design and limits: `docs/adr/20261207-*.md`, `docs/adr/20261209-*.md`,
 [Features](docs/FEATURES.md).
 
 ## Documentation

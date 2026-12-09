@@ -1,7 +1,7 @@
 # 20261207 — Execution Backends Own Process Launch; Adapters Produce a LaunchSpec
 
 **Date:** 2026-12-07  
-**Status:** Accepted (implemented 2026-12-09 for WF-008, T1-T13a; real-runtime CI verification of T14 is pending and is not claimed here)  
+**Status:** Accepted (implemented 2026-12-09 for WF-008, T1-T13a; T14 real-Docker CI green, run 48285329759)  
 **Deciders:** WellForge maintainers (WF-008 owner; WF-005 owner must concur, because the change sits beside the runtime interface)  
 **Project:** wellforge (`wellforge-plugin/scripts/forgeworker/backends/`, beside `adapters/runtime/wellforge_harness/`; the WF-005 contract files are not changed)
 
@@ -132,7 +132,7 @@ A passing tripwire is evidence that the supported path has not regressed. It is 
 - **The `host` backend** (trusted development only, no isolation claim) runs through `run._drive_host` with a `host_process_group` obligation. It has no artifact handoff: a run with `required` or `expected_artifacts` is refused (`capability_unavailable`, reason `host_handoff_unsupported`) before anything is created, and its workspace is a `git checkout` of the authorized commit under the scratch root. Termination is verified on Linux by the group and the recorded (pid, start time) pairs; **on macOS a host run ends `termination_unverified` (obligation `unknown`) except across a reboot**, and that blocks release. A host run still needs the node's registered Docker runtime (the store binding and fence continuity are runtime-centric).
 - **Tripwire.** The "adapter never launches" test remains detection, not prevention, as above.
 
-**Real-runtime verification status (2026-12-09).** The library suites run against a fake Engine API server, real `git` and real processes. Real-daemon evidence so far: the T14 suite (`wellforge-plugin/scripts/tests/forgeworker-docker.test.py`) ran 193 passed / 0 failed on a macOS Lima rootless instance, ran against Docker Desktop (development-only; it proves nothing about the reference profiles) and ran against local Docker-in-Docker stand-ins. The two mandatory CI jobs `forgeworker-docker-rootful` and `forgeworker-docker-rootless` are running on GitHub and their result is **pending**: nothing here claims they passed. The macOS Lima checklist (`docs/WORKER-ISOLATION-MACOS-CHECKLIST.md`) is run per release.
+**Real-runtime verification status (2026-12-09).** The library suites run against a fake Engine API server, real `git` and real processes. Real-daemon evidence so far: the T14 suite (`wellforge-plugin/scripts/tests/forgeworker-docker.test.py`) ran 193 passed / 0 failed on a macOS Lima rootless instance, ran against Docker Desktop (development-only; it proves nothing about the reference profiles) and ran against local Docker-in-Docker stand-ins. The two mandatory CI jobs `forgeworker-docker-rootful` and `forgeworker-docker-rootless` passed in GitHub Actions run 48285329759 (commit a6bb2fb): rootless dockerd as the runner user, Docker 29.10.1, 193 passed / 0 failed; rootful dockerd, Docker 28.0.4, 193 passed / 0 failed, its socket accepted through the plan 19.2 trusted group (peer uid 0, pid 1: systemd socket activation); the epoch canary exits 137 on a graceful stop and 255 on a hard stop on both. Docker Desktop is development-only and the Docker-in-Docker runs are local stand-ins; neither is CI evidence. There is no macOS CI run (the Lima rootless 193/0 run is the per-release checklist), and no CI run covers WF-008B provisioning. The macOS Lima checklist (`docs/WORKER-ISOLATION-MACOS-CHECKLIST.md`) is run per release.
 
 ## History
 

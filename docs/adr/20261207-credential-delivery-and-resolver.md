@@ -1,7 +1,7 @@
 # 20261207 — Credentials Reach a Worker Only by Named Grant, Delivered on Stdin; v1 Resolves `env` and `fd` Only
 
 **Date:** 2026-12-07  
-**Status:** Accepted (implemented 2026-12-09 for WF-008, T1-T13a; real-runtime CI verification of T14 is pending and is not claimed here)  
+**Status:** Accepted (implemented 2026-12-09 for WF-008, T1-T13a; T14 real-Docker CI green, run 48285329759)  
 **Deciders:** WellForge maintainer (WF-008 owner; the maintainer set decisions M1–M9 on 2026-12-07, see History)  
 **Project:** wellforge (`specs/20261207-workspace-isolation/`). Planned files: `wellforge-plugin/scripts/forgeworker/credentials.py` and `adapters/worker-image/bootstrap.py`
 

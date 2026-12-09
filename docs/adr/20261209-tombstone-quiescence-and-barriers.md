@@ -1,7 +1,7 @@
 # 20261209 - Uncertainty About a Create Ends by Nonce Adoption, a Tombstone or a Barrier, Never by Elapsed Time
 
 **Date:** 2026-12-09  
-**Status:** Accepted (implemented 2026-12-09 for WF-008; real-runtime CI verification of T14 is pending and is not claimed here)  
+**Status:** Accepted (implemented 2026-12-09 for WF-008; T14 real-Docker CI green, run 48285329759)  
 **Deciders:** WellForge maintainer (WF-008 owner; plan `specs/20261207-workspace-isolation/plan.md`, approved 2026-12-07, amended 2026-12-08 and 2026-12-09)  
 **Project:** wellforge (`wellforge-plugin/scripts/forgeworker/quiesce.py`, `fence.py`, `runtime.py`)
 
@@ -45,11 +45,11 @@ Every release rests on an observation of the daemon by recorded identity or on a
 
 **Negative:** uncertainty persists until a reboot or a verified barrier; `docker prune` and manual removal of WellForge-labelled objects are forbidden on WellForge runtimes; a pruned tombstone is `tombstone_lost`, detected and not prevented.
 
-**Limitations:** the 255 mapping is verified on Docker 29.10.1 only and on a runtime where it is not observed barrier (b) is unavailable; bytes held by an untracked fd or a snapshot-restored host can arrive after a barrier; a delayed volume create can leave an empty orphan with our nonce name; a macOS pid-reuse race exists between verification and `kill`.
+**Limitations:** the 255 mapping is verified on Docker 29.10.1 and 28.0.4 only and on a runtime where it is not observed barrier (b) is unavailable; bytes held by an untracked fd or a snapshot-restored host can arrive after a barrier; a delayed volume create can leave an empty orphan with our nonce name; a macOS pid-reuse race exists between verification and `kill`.
 
 ## History
 
-- **2026-12-09.** Written from plan.md section 8.6, 8.7, 8.8, 15, 19 C2 and the final code (T15). Barrier (b) depends on the daemon's exit-255 mapping verified on Docker 29.10.1 only.
+- **2026-12-09.** Written from plan.md section 8.6, 8.7, 8.8, 15, 19 C2 and the final code (T15). Barrier (b) depends on the daemon's exit-255 mapping verified on Docker 29.10.1 and 28.0.4 only (CI run 48285329759).
 
 ---
 

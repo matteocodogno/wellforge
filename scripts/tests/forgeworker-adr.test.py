@@ -15,7 +15,9 @@ here, and a mutated copy of each text with one item removed must fail (the suite
   codes       every code in forgeworker/errors.py is documented in the ADRs; no code is invented
   honesty     FEATURES, README, PLAN, the site, the worktree-isolation skill and PLUGIN-MIGRATIONS state the
               limits (autonomous-node only, Docker Desktop development-only, macOS host run unverified,
-              no cloud-connected harness before WF-008C, T14 CI pending) and claim no CI pass
+              no cloud-connected harness before WF-008C) and state the T14 CI evidence (run 48285329759, both results with
+              their Docker versions) without overclaiming: no macOS CI run, no CI for WF-008B provisioning,
+              Docker Desktop and Docker-in-Docker as stand-ins
   wired       check-all.sh and ci.yml run this suite
   mutants     removing any one item from a copy of its text makes the check fail
 
@@ -64,7 +66,10 @@ TOPICS = {
         ("images verified never built", r"Images are verified, never built"),
         ("Docker Desktop development-only", r"Docker Desktop is development-only"),
         ("unrestricted preflight not run on a real bridge", r"exercised against the fake daemon only"),
-        ("T14 CI pending", r"are running on GitHub and their result is \*\*pending\*\*"),
+        ("T14 CI evidence", r"run 48285329759 \(commit a6bb2fb\)[\s\S]{0,260}Docker 29\.10\.1, 193 passed / 0 failed[\s\S]{0,260}Docker 28\.0\.4, 193 passed / 0 failed"),
+        ("canary exits on both", r"canary exits 137 on a graceful stop and 255 on a hard stop on both"),
+        ("stand-ins are not CI", r"Docker-in-Docker runs are local stand-ins; neither is CI"),
+        ("no macOS CI nor WF-008B CI", r"no macOS CI run[\s\S]{0,160}no CI run covers WF-008B provisioning"),
     ],
     "abstraction": [
         ("one controller process per attempt", r"dedicated controller[\s\S]*one attempt|One attempt, one controller process"),
@@ -117,7 +122,10 @@ TOPICS = {
         ("rootful only on a dedicated host", r"accepted only on a dedicated host"),
         ("macOS limits", r"macOS boot-before-login[\s\S]*UNVERIFIED until WF-008B"),
         ("Docker Desktop development-only", r"Docker Desktop is development-only"),
-        ("T14 CI pending", r"are running on GitHub and their result is \*\*pending\*\*"),
+        ("T14 CI evidence", r"run 48285329759 \(commit a6bb2fb\)[\s\S]{0,260}Docker 29\.10\.1, 193 passed / 0 failed[\s\S]{0,260}Docker 28\.0\.4, 193 passed / 0 failed"),
+        ("canary exits on both", r"canary exits 137 on a graceful stop and 255 on a hard stop on both"),
+        ("stand-ins are not CI", r"Docker-in-Docker runs are local stand-ins; neither is CI"),
+        ("no macOS CI nor WF-008B CI", r"no macOS CI run[\s\S]{0,160}no CI run covers WF-008B provisioning"),
         ("block clones undetected", r"Block-level clones of a node or daemon data root[\s\S]*undetected"),
     ],
     "gates": [
@@ -139,7 +147,7 @@ TOPICS = {
         ("elapsed time rejected", r"Option B - Elapsed-time settle window \(rejected\)"),
         ("graceful-stop codes rejected", r"Option C - Graceful-stop exit codes as barriers \(rejected\)"),
         ("frozen controller residual", r"frozen controller\*\* keeps its tombstones"),
-        ("255 verified on one Docker version", r"Docker 29\.10\.1 only"),
+        ("255 verified on exactly two Docker versions", r"Docker 29\.10\.1 and 28\.0\.4 only"),
     ],
     "retirement": [
         ("three evidence classes", r"`decommissioned_by_control_plane`[\s\S]*`state_destroyed_observed`[\s\S]*`attested_loss`"),
@@ -182,6 +190,8 @@ TOPICS = {
         ("docker group is root-equivalent", r"Docker group membership is root-equivalent"),
         ("macOS group path unavailable", r"on macOS the trusted-group path is simply unavailable"),
         ("socket provisioning is WF-008B", r"Persistent, non-interactive socket provisioning for rootless Linux and Lima is WF-008B's responsibility"),
+        ("socket activation: peer is the socket's creator", r"`SO_PEERCRED` on the connection names the creator of the listening socket \(systemd, uid 0, pid 1\)[\s\S]{0,120}authenticates who created the socket, not which process serves it"),
+        ("socket activation: root already in the TCB", r"root is already in the trusted computing base"),
         ("root-or-daemon rejected", r"Option B - Accept a socket owned by \"root or the daemon\" \(rejected\)"),
         ("relaxing the rule rejected", r"Option C - Relax the owner-only rule for any 0660 socket \(rejected\)"),
         ("chmod rejected", r"Option D - chmod the socket from the control plane \(rejected\)"),
@@ -198,7 +208,9 @@ DOCS = {
         ("nothing revoked", r"WF-008 revokes no credential"),
         ("docker group root-equivalent", r"members are root-equivalent"),
         ("socket provisioning is WF-008B", r"persistent socket provisioning for rootless and Lima is WF-008B"),
-        ("CI pending", r"CI jobs are\s+\*\*pending\*\*"),
+        ("T14 CI evidence", r"CI run 48285329759:\s+rootless dockerd on Docker 29\.10\.1, rootful dockerd on Docker 28\.0\.4"),
+        ("stand-ins are not CI", r"Docker-in-Docker runs are stand-ins, not CI|Docker-in-Docker runs are stand-ins"),
+        ("no macOS or WF-008B CI", r"there is no macOS CI run and none covers WF-008B provisioning"),
         ("nothing existing changes", r"\*\*Nothing existing changes:\*\* no command,\s+hook or trace uses it"),
     ],
     "README.md": [
@@ -206,10 +218,13 @@ DOCS = {
         ("Docker Desktop development-only", r"Docker Desktop is development-only"),
         ("macOS host run unverified", r"`host` run ends `termination_unverified` except across a reboot"),
         ("no cloud-connected harness", r"cloud-connected harness is\s+unavailable until WF-008C"),
-        ("CI pending", r"CI jobs are still pending"),
+        ("T14 CI evidence", r"CI run 48285329759: rootless on Docker 29\.10\.1, rootful on Docker 28\.0\.4"),
+        ("no macOS or WF-008B CI", r"no CI run covers WF-008B provisioning or macOS"),
     ],
     "docs/plans/PLAN.md": [
-        ("T14 CI pending", r"\*\*The CI result is pending\*\*"),
+        ("T14 CI evidence", r"CI run 48285329759 on a6bb2fb: rootless dockerd on Docker 29\.10\.1, rootful dockerd on Docker 28\.0\.4"),
+        ("stand-ins are not CI", r"stand-ins, not CI; no CI run covers macOS or WF-008B"),
+        ("255 mapping on both versions", r"verified on Docker 29\.10\.1 and 28\.0\.4 only"),
         ("Docker Desktop development-only", r"Docker Desktop is development-only"),
         ("closure rooted in a missing install", r"rooted in a protected installation WF-008B has not built"),
         ("no cloud-connected harness", r"A cloud-connected harness is unavailable"),
@@ -240,13 +255,22 @@ DOCS = {
         ("worker isolation command", r"\*\*Worker isolation \(WF-008\):\*\*"),
         ("docker suite is opt-in and never a pass", r"never a pass"),
         ("WF-008B and C are open work", r"WF-008B: autonomous deployment[\s\S]*WF-008C: controlled egress"),
+        ("T14 CI evidence", r"Linux rootful \(Docker 28\.0\.4\) and rootless \(Docker 29\.10\.1\), both 193/0 in run 48285329759"),
+        ("stand-ins are not CI", r"Docker-in-Docker runs are stand-ins, not CI"),
+    ],
+    "docs/WORKER-ISOLATION-MACOS-CHECKLIST.md": [
+        ("T14 CI evidence", r"both 193 passed / 0 failed in CI run 48285329759 \(rootless Docker 29\.10\.1, rootful Docker 28\.0\.4\)"),
+        ("no macOS CI", r"No CI run exists for macOS"),
     ],
 }
 
-# Phrases no document may contain: they would claim a result nobody has (T14 CI pending) or an isolation the matrix
-# marks N or U.
+# Phrases no document may contain: they would claim a result nobody has (a macOS CI run, CI evidence for WF-008B
+# provisioning, a Docker Desktop or Docker-in-Docker CI pass) or an isolation the matrix marks N or U. The real CI
+# result (run 48285329759, rootful and rootless) is pinned positively above, not forbidden.
 FORBIDDEN = [
-    ("a CI pass nobody has", r"(rootful|rootless)[^.\n]{0,60}(CI|job)[^.\n]{0,40}\b(passed|green|succeeded)\b"),
+    ("a macOS CI run", r"macOS (CI|GitHub)[^.\n]{0,40}\b(passed|green|succeeded)\b"),
+    ("CI evidence for WF-008B provisioning", r"(CI|job)[^.\n]{0,60}WF-008B provisioning[^.\n]{0,30}\b(passed|green|succeeded|verified)\b|WF-008B[^.\n]{0,60}\b(CI|job)[^.\n]{0,30}\b(passed|green|succeeded)\b"),
+    ("Docker Desktop or Docker-in-Docker as CI evidence", r"(Docker Desktop|Docker-in-Docker)[^.\n]{0,60}\b(CI|job)[^.\n]{0,30}\b(passed|green|succeeded)\b"),
     ("Docker Desktop as an autonomous runtime", r"Docker Desktop[^.\n]{0,40}\bis (an? )?autonomous"),
     ("the host backend as isolated", r"`host` backend (?:is|provides|gives|offers) (?!no )[^.\n]{0,30}\b(?:isolated|isolation|sandboxed)\b"),
 ]
@@ -291,8 +315,9 @@ check(on_disk == sorted(ADRS.values()), "the ADR set on disk equals the pinned s
 # -- structure ------------------------------------------------------------------------------------------------
 for key, text in texts.items():
     check(re.search(r"^\*\*Status:\*\* Accepted", text, re.M) is not None, "%s ADR is Accepted" % key)
-    check("pending" in text.split("**Status:**", 1)[-1].split("\n", 1)[0] and "not claimed" in text.split("**Status:**", 1)[-1].split("\n", 1)[0],
-          "%s ADR status says the T14 CI result is pending and not claimed" % key)
+    status = text.split("**Status:**", 1)[-1].split("\n", 1)[0]
+    check("pending" not in status.lower() and "T14 real-Docker CI green, run 48285329759" in status,
+          "%s ADR status cites the T14 CI run and no longer says pending" % key, status)
     check(re.search(r"^## Failure shape$", text, re.M) is not None, "%s ADR keeps its failure-shape section" % key)
     if key == "abstraction":
         continue  # this ADR predates the options section: it states the contract and its open questions instead
@@ -372,7 +397,8 @@ for rel, items in DOCS.items():
         check(label in missing(items, without(docs[rel], rx)),
               "mutant: removing %r from %s is detected" % (label, rel))
 for label, rx in FORBIDDEN:
-    planted = "Planted: the rootful CI job passed. The `host` backend is isolated. Docker Desktop is an autonomous runtime.\n"
+    planted = ("Planted: the macOS CI run passed. The CI job proved WF-008B provisioning passed. The Docker Desktop CI job passed. "
+               "The `host` backend is isolated. Docker Desktop is an autonomous runtime.\n")
     check(re.search(rx, planted, re.I) is not None, "mutant: the forbidden-phrase check %r can fire" % label)
 
 if failed:

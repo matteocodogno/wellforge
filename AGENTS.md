@@ -23,8 +23,8 @@ CI quality gates (`.github/workflows/` + `gates/`). What it does and why:
   store it talks to needs the SQLite rule above). Suites: `wellforge-plugin/scripts/tests/forgeworker-*.test.py`
   (fake Engine API server, real git, real processes), `scripts/tests/forgeworker-adr.test.py` (the WF-008 ADRs and the docs'
   limitation statements pinned), and the real-daemon suite `forgeworker-docker.test.py`, which `check-all.sh` runs only with
-  `WF_DOCKER_SOCKET` set (otherwise reported SKIPPED, never a pass; CI runs it on Linux rootful and rootless, macOS per
-  release: `docs/WORKER-ISOLATION-MACOS-CHECKLIST.md`). Docker Desktop is development-only.
+  `WF_DOCKER_SOCKET` set (otherwise reported SKIPPED, never a pass; CI runs it on Linux rootful (Docker 28.0.4) and rootless (Docker 29.10.1), both 193/0 in run 48285329759; macOS per
+  release: `docs/WORKER-ISOLATION-MACOS-CHECKLIST.md`). Docker Desktop is development-only; Docker-in-Docker runs are stand-ins, not CI.
 - **Prompt evals (paid):** `mise run check -- --with-evals` (full, records `LAST-RUN`), or only
   what changed: `mise run check -- --eval-case '<glob>' --eval-runs 1`.
 - **Scaffold from the working tree:** `uvx copier copy --defaults --trust --vcs-ref HEAD .

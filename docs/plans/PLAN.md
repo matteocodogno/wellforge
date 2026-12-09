@@ -969,10 +969,12 @@ hook or `.forge/runs/` trace changes behaviour, and no command uses it yet.
   provisioning, the client tar policy, the bytes-only handoff and the quarantine registry; the `host` and
   `container` backends; staged cancellation, owned-only cleanup, one attempt per dedicated controller process,
   the CLI; host process-group obligations.
-- ◐ **T14 — real Docker.** The suite `forgeworker-docker.test.py` passed 193/0 on a macOS Lima rootless instance,
-  ran against Docker Desktop (development-only) and local Docker-in-Docker stand-ins; the mandatory Linux rootful
-  and rootless CI jobs have run into the F-1 finding (a rootful socket is `root:docker` 0660), resolved by the
-  narrow trusted-group amendment of plan 19.2. **The CI result is pending**; the Lima checklist is run per release.
+- ☑ **T14 — real Docker.** The suite `forgeworker-docker.test.py` passed 193/0 in both mandatory Linux CI jobs
+  (CI run 48285329759 on a6bb2fb: rootless dockerd on Docker 29.10.1, rootful dockerd on Docker 28.0.4 through the
+  narrow trusted-group amendment of plan 19.2, which resolved the F-1 finding that a rootful socket is `root:docker`
+  0660; canary exits 137 graceful and 255 hard on both) and 193/0 on a macOS Lima rootless instance. Docker Desktop
+  (development-only) and local Docker-in-Docker runs are stand-ins, not CI; no CI run covers macOS or WF-008B
+  provisioning. The Lima checklist is run per release.
 - ◐ **T15 — docs and ADRs.** The seven WF-008 ADRs rewritten to the code, eight new ones, the pin test
   `scripts/tests/forgeworker-adr.test.py`, AGENTS.md, README, FEATURES, the site, PLUGIN-MIGRATIONS 2.81.0 and the
   worktree-isolation skill (interactive versus unattended guarantees).
@@ -993,7 +995,7 @@ verified on the connection used, with a recorded trusted group (root-equivalent)
 - A cloud-connected harness is unavailable: grants only under enforced `none`/`run-local`, so no model-API egress
   (until WF-008C). WF-008 revokes no credential; redaction is best effort; volumes are monitored, not capped.
 - Accepted residuals: block-level clones and store rollbacks including the runs root are undetected; a frozen
-  controller keeps tombstones until a reboot; the exit-255 barrier mapping is verified on Docker 29.10.1 only;
+  controller keeps tombstones until a reboot; the exit-255 barrier mapping is verified on Docker 29.10.1 and 28.0.4 only;
   worker-derived git packs are parsed on the host after the helper's fsck; same-uid compromise on
   trusted-development nodes; `plans` and non-obligation `tasks` are not REPLACE-guarded (`plan.md` sections 15, 19, 19.1).
 

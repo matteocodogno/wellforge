@@ -1,7 +1,7 @@
 # 20261209 - The Docker Endpoint Is Verified on the Connection Used, With a Recorded Peer Allowlist and a Recorded Trusted Group for Rootful Linux
 
 **Date:** 2026-12-09  
-**Status:** Accepted (implemented 2026-12-09 for WF-008; real-runtime CI verification of T14 is pending and is not claimed here)  
+**Status:** Accepted (implemented 2026-12-09 for WF-008; T14 real-Docker CI green, run 48285329759)  
 **Deciders:** WellForge maintainer (WF-008 owner; plan `specs/20261207-workspace-isolation/plan.md`, approved 2026-12-07, amended 2026-12-08 and 2026-12-09)  
 **Project:** wellforge (`wellforge-plugin/scripts/forgeworker/dockerapi.py`, `fs.py`, `runtime.py`)
 
@@ -49,6 +49,8 @@ A trust decision made about a path rather than about the connection, or about a 
 ## Consequences
 
 **Positive:** a swapped, redirected or foreign socket is refused before the first byte; the rootful profile has an explicit, minimal, tested exception.
+
+**Socket activation (observed in CI run 48285329759).** On the rootful runner systemd creates and owns the listening socket, so `SO_PEERCRED` on the connection names the creator of the listening socket (systemd, uid 0, pid 1), not the process that serves it. The peer check therefore authenticates who created the socket, not which process serves it; root is already in the trusted computing base, so this adds no principal, but it must not be read as proof of the serving process.
 
 **Negative / limitations:** the connect-by-path race is closed by kernel peer credentials plus before/after socket identity, not by the path; a uid-only allowlist entry trusts any process of that uid; on macOS the trusted-group path is simply unavailable; rootful membership checks depend on what NSS enumerates; the only real peer verified read-only before T14 is Docker Desktop (uid 501, `com.docker.backend`); the Lima and rootful peers are exercised by the T14 suite, whose CI result is pending.
 

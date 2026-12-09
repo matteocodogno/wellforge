@@ -1,7 +1,7 @@
 # 20261209 - A Node Is Bound by Layered Identity; Reprovisioning Never Transfers Attempts
 
 **Date:** 2026-12-09  
-**Status:** Accepted (implemented 2026-12-09 for WF-008; real-runtime CI verification of T14 is pending and is not claimed here)  
+**Status:** Accepted (implemented 2026-12-09 for WF-008; T14 real-Docker CI green, run 48285329759)  
 **Deciders:** WellForge maintainer (WF-008 owner; plan `specs/20261207-workspace-isolation/plan.md`, approved 2026-12-07, amended 2026-12-08 and 2026-12-09)  
 **Project:** wellforge (`wellforge-plugin/scripts/forgeworker/node.py`, `runtime.py`)
 

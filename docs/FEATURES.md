@@ -477,9 +477,11 @@ profile is for a dedicated host); persistent socket provisioning for rootless an
 closure checks are misconfiguration detection rooted in a protected installation that does not exist
 until WF-008B; block-level clones of a node and store rollbacks that include the runs root are
 undetected. Verification so far: library suites against a fake Engine API server, real `git` and real
-processes; the real-Docker suite passed 193/0 on a macOS Lima rootless instance and ran against Docker
-Desktop and local Docker-in-Docker stand-ins; the mandatory Linux rootful and rootless CI jobs are
-**pending**, and the Lima checklist is run per release. **Nothing existing changes:** no command,
+processes; the real-Docker suite passed 193/0 in both mandatory Linux CI jobs (CI run 48285329759:
+rootless dockerd on Docker 29.10.1, rootful dockerd on Docker 28.0.4 through the trusted group; exit-255 hard-stop
+mapping observed on both) and 193/0 on a macOS Lima rootless instance. Docker Desktop (development-only) and local
+Docker-in-Docker runs are stand-ins, not CI; there is no macOS CI run and none covers WF-008B provisioning. The Lima
+checklist is run per release. **Nothing existing changes:** no command,
 hook or trace uses it, and the new store contract (schema v2) only adds to WF-007. Decisions:
 `docs/adr/20261207-*.md` (seven, rewritten to the code) and `docs/adr/20261209-*.md` (eight); phase
 record: `docs/plans/PLAN.md` Phase 56.

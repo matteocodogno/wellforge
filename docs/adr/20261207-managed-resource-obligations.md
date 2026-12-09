@@ -1,7 +1,7 @@
 # 20261207 — Managed-Resource Obligations Are Not Effects; Only Verified State Releases Them
 
 **Date:** 2026-12-07  
-**Status:** Accepted (implemented 2026-12-09 for WF-008, T1-T13a; real-runtime CI verification of T14 is pending and is not claimed here)  
+**Status:** Accepted (implemented 2026-12-09 for WF-008, T1-T13a; T14 real-Docker CI green, run 48285329759)  
 **Deciders:** WellForge maintainer (approver of D5 and of the M1–M9 decisions); WF-007 store owner; WF-008 plan owner  
 **Project:** wellforge (`specs/20261207-workspace-isolation/`, `wellforge-plugin/scripts/forgerun/`)
 

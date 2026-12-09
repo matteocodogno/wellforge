@@ -1082,3 +1082,5 @@ Nothing chmods a socket and the control plane never runs as root. Docker group m
 recorded TCB is the accepted trust boundary. Persistent, non-interactive socket provisioning for rootless and Lima remains
 WF-008B. Tests: unit (base, dockerapi, runtime suites) and the rootful CI job, which records the socket's group and
 {root, runner uid} as the TCB.
+
+> **§19.3 evidence note (2026-12-09, appended; the approved text above is unchanged).** The exit-255 hard-stop mapping stated as "verified on Docker 29.10.1 only" is observed on Docker 29.10.1 (rootless) and 28.0.4 (rootful), CI run 48285329759 on a6bb2fb.

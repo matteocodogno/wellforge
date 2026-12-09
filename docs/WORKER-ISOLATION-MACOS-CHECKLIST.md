@@ -4,7 +4,7 @@ WF-008 (`specs/20261207-workspace-isolation`, T14; plan §4, §14 row L; AC-10.1
 (Apple Silicon: Mac Studio, Mac mini) is a **Lima** VM (`vz`) running a **rootless** Docker daemon, with **no host mounts** and **only the Docker
 socket forwarded**. CI cannot run a macOS VM, so this checklist is the macOS half of the real-Docker verification: it is run **per release** on a
 Mac, and its result is recorded in the section "Recorded runs" below. Linux (rootful and rootless) is the mandatory CI job pair
-(`forgeworker-docker-rootful`, `forgeworker-docker-rootless` in `.github/workflows/ci.yml`).
+(`forgeworker-docker-rootful`, `forgeworker-docker-rootless` in `.github/workflows/ci.yml`), both 193 passed / 0 failed in CI run 48285329759 (rootless Docker 29.10.1, rootful Docker 28.0.4). No CI run exists for macOS.
 
 Docker Desktop is a **development-only** runtime (plan §4): it is never an autonomous profile and a Desktop run proves nothing about the reference.
 
