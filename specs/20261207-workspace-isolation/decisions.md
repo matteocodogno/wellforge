@@ -374,3 +374,17 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - scope: the stand-in has no barrier section and is not CI — why: no restart hook in the stand-in — where: report
 - scope: T14 left unticked; no docs, ADRs or README touched — why: as instructed — where: tasks.md, T15
 - main loop: cli 32/0, reconcile 290/0, run 254/0 re-run with the repo .venv (Python 3.13.18, SQLite 3.54.1) — the agent had skipped them on an older SQLite.
+
+## T15 · backend-dev · 2026-12-09 (59d8572) — not ticked: dep T14 unticked
+- scope: Existing ADRs were amended in place (status, stale lines fixed, a "final implementation" section) rather than rewritten from scratch — why: the bodies already cite the approved plan and most of the rationale is still accurate — where: `docs/adr/20261207-*.md`
+- reinterpretation: New ADRs use `20261209-` paths, not the `20261207-` paths in the plan §18 table — why: the dispatch asked for today's date for new ADRs — where: `docs/adr/20261209-*.md`
+- scope: Added an eighth new ADR, `20261209-docker-endpoint-verification.md`, not in the §18 table, to hold A1 and the F-1 trusted-group rule — why: A1 is a decision with a rejected alternative — where: `docs/adr/20261209-docker-endpoint-verification.md`
+- default: The existing ADRs are marked "Accepted (implemented 2026-12-09 ...; T14 CI pending and not claimed)" — why: the plan is approved and the code is in, but real-runtime CI is not — where: ADR status lines
+- reinterpretation: Docs list the CLI as `check`, `doctor`, `run`, `cleanup`, `cancel`, `reconcile`; runtime register/retire, node provisioning and image verify are called library entry points — why: describe the code, not plan §7.7 and §8.9 — where: ADRs, FEATURES, AGENTS.md (main loop: this is an AC-1.4 gap in T13, not plan drift; CLI parity is being added, see the CLI-parity entry)
+- default: PLUGIN-MIGRATIONS entry is `2.81.0` — why: next minor after plugin 2.80.0; the version bump itself is not done here — where: `wellforge-plugin/PLUGIN-MIGRATIONS.md`
+- default: PLUGIN-MIGRATIONS says an existing v1 store migrates to v2 automatically on first open, and dev v2 DBs from before round 2 are refused as `schema_unsupported` (reason `dev_schema_outdated`), left untouched and not destroyed — why: matches `Store.open`/`ensure_schema` and `doctor.check_store_schema` — where: PLUGIN-MIGRATIONS
+- scope: `20261207-execution-backend-abstraction.md` is exempt from the pin test's "options section" and "rejected alternative" check — why: it states a contract, no rejected alternative to invent — where: `scripts/tests/forgeworker-adr.test.py`
+- scope: PLAN.md Phase 56 marks T14 and T15 as in progress and T16-T17 as todo — why: T14 CI is pending and T15 is not ticked — where: `docs/plans/PLAN.md`
+- default: The Codex package was regenerated because the skill changed — why: the generator rule — where: `wellforge-codex-plugin/**`
+- default: The `ci.yml` step was added next to `forgerun-adr` in the existing job — why: check-all is not run in CI — where: `.github/workflows/ci.yml`
+- main loop: the ADR pin test pins "CI result pending" in status lines and forbids claiming a CI pass; once both Docker CI jobs pass, those statements and the pin must be updated together with the evidence.
