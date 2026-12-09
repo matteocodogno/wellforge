@@ -326,3 +326,19 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - default: wiring seam `run.Env` only from library callers, never the command line — where: run.py, forge-worker.py
 - default: `controller_main`/`spawn_controller` accept `Env.own_group=False` for in-process tests; production uses defaults — where: run.py
 - results: run 166/0 + cli 30/0 host; Linux uid 1000 run 167/0, cli 32/0, closure 162/0; quick check rc=0; 11 mutants caught. Only trusted-development + `none` ran end to end (fake daemon). TDD: test-after (modules before suites), validated by suites (~10 real defects fixed) and mutants.
+
+## T13a · backend-dev · 2026-12-09 (4ed2d28)
+- reinterpretation: host `created` object id is `hpg1/<boot>/<pid>/<start>`; leader identity and (pid, start time) pairs go into an owner-only `<attempt>/cancel/tree.json` the verifier adopts after a crash — why: findings carry one id string — where: quiesce.py, cancel.py
+- scope: no host canary (no daemon); pairs witness + session scan are the verification, a changed boot session is the barrier — where: `quiesce.host_group_verdict`
+- scope: host backend has no artifact handoff; runs with `required`/`expected_artifacts` refused (`capability_unavailable/host_handoff_unsupported`) before anything is created; host workspace is a `git checkout` of the authorized commit under the scratch root, left in place — where: `run._drive_host`, `_host_checkout`
+- scope: host runs still need the node's registered Docker runtime (store binding and fence continuity are runtime-centric); a Docker-less dev host cannot run or reconcile a host attempt yet — follow-up candidate — where: `run.open_session`, `reconcile._pre_checks`
+- scope: T13a ticked on the caller's request — where: tasks.md
+- assumption: docs for this behaviour belong to T15 — where: T15
+- default: the verifier signals a live group once with identity-verified SIGKILL `killpg`, then re-verifies; survivor → `unknown`, no retry loop — where: `quiesce.settle_host_group`
+- default: open host obligation with no recorded identity → `inconclusive`/`unknown`, never `never_sent` — where: `quiesce.settle_host_group`
+- default: Linux session-scan members conservatively counted alive (reused leader pid excluded) — where: `quiesce.host_group_verdict`
+- default: controller snapshots the tree each wait slice (5 s), persisted when it grows; a child escaping and the worker exiting within one slice is missed; a crash before any snapshot has only the leader and session scan (undetected setsid escape, stated) — where: `run._wait`, `cancel.TreeWitness`
+- default: output copied from the scratch log to `<attempt>/output.log`, capped 8 MiB, redacted — where: `run._host_output`
+- default: status `termination_unverified` whenever a host obligation still blocks after the run (always on macOS except across a boot, per plan §3) — where: `run._drive_host`
+- default: test seams `host_platform`, `host_lister`, `host_members` on `run.Env`/`reconcile.Env`, `platform` kwarg on `HostBackend` — where: run.py, reconcile.py, host.py
+- results: host run 254, reconcile 290, quiesce 283, backends 529, cli 32, base 273, policy 189 (0 failed); Linux uid 1000 all green except backends 522/1 (C9 `KeyError: 'stdin_received'`, identical on pristine HEAD — under investigation by the main loop); quick check rc=0; 16 mutants caught. Found: `procid.SignalOps.pidfd_exited` uses `select` (ValueError for fd > 1023); worked around with a poll-based `HostSignalOps` in quiesce.py; procid itself still affected — follow-up.
