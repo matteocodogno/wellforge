@@ -778,6 +778,25 @@ def _():
     rig.close()
 
 
+@case("E7b a volume of ANOTHER ATTEMPT of the same run (same run label, forced nonce) is ownership_mismatch too, and is never removed (T14: a real daemon answers a duplicate create 201 with the existing volume)")
+def _():
+    rig = Rig()
+    src = rig.source()
+    nonce = "b" * 32
+    run8 = W.run8_of("run-wf10")
+    squat = T.docker_client(rig.fake.path, allow_unfenced=True)
+    squat.negotiate()
+    for kind in ("ws", "in", "out"):
+        squat.volume_create({"Name": "wf-%s-%s-%s" % (kind, run8, nonce), "Labels": {"wf.run": "run-wf10", "wf.nonce": nonce, "wf.attempt": "attempt-of-somebody-else", "wf.kind": kind}})
+    got = rc(lambda: W.provision(rig.fence, src, image=rig.image, nonce=nonce, tmpdir=ROOT, attempts=1))
+    C.check("refused as ownership_mismatch although run and nonce labels match", got[0], "ownership_mismatch")
+    C.check("no container was created", rig.fake.seen("POST", r"/containers/create"), [])
+    C.check("the other attempt's three volumes are still there (a foreign object is never removed)", sorted(rig.fake.volumes),
+            sorted("wf-%s-%s-%s" % (k, run8, nonce) for k in ("ws", "in", "out")))
+    src.close()
+    rig.close()
+
+
 @case("E8 a sealed attempt refuses before any mutating request (the fence, not a courtesy)")
 def _():
     rig = Rig()

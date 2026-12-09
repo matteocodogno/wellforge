@@ -374,8 +374,11 @@ class _Run:
         except (dockerapi.DockerApiError, dockerapi.DockerTransportError):
             self.track("unknown", "volume", name, None)
             raise
-        if made.get("Name") != name or (made.get("Labels") or {}).get("wf.nonce") != self.nonce or (made.get("Labels") or {}).get("wf.run") != labels["wf.run"]:
-            raise _fail("ownership_mismatch", "volume_labels", "the volume %s exists with labels that are not this run's" % name, name=name)
+        # EVERY label this attempt sent must come back unchanged: a real daemon answers a duplicate `volumes.create` 201 with the EXISTING volume and
+        # does not apply the new labels (T14, real daemon), so a volume of another attempt of the same run (same run label, forced nonce) must not pass
+        got = made.get("Labels") or {}
+        if made.get("Name") != name or any(got.get(k) != v for k, v in labels.items()):
+            raise _fail("ownership_mismatch", "volume_labels", "the volume %s exists with labels that are not this attempt's" % name, name=name)
         self.volumes[name] = {"name": name, "created_at": made.get("CreatedAt"), "kind": kind}
         self.track("created", "volume", name, name)
         return self.volumes[name]
