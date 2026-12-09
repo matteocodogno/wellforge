@@ -435,3 +435,13 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - assumption: the "§19.3 evidence note" label is new; plan.md had no §19.3 — why: a one-line appended note, approved body untouched — where: plan.md
 - default: the Lima 193/0 run stays the per-release macOS checklist result, stated separately from CI — why: keeps "no macOS CI run" true — where: README, FEATURES, ADRs, checklist
 - scope: the feasibility-evidence paragraph in the reference-deployment ADR is unchanged — why: historical feasibility record, not the T14 result — where: docs/adr/20261207-reference-deployment.md
+
+## T17 fix round 1 of 2 · backend-dev · 2026-12-09 (9da912e) — QE D1/D2 = security S-1/S-2
+- reinterpretation: `cancel` checks only the trusted invocation, not the node binding; a missing `node.json` falls back to the euid-0-only refusal — why: cancel only records a request file; the binding check needs identity layers cancel does not otherwise read; residual risk is the deferred S-3 class — where: forgeworker/run.py `request_cancel`
+- default: `cancel` locates the node with a required `--state-dir`, the same flag `reconcile` takes — why: minimal argument, matches `reconcile` — where: forge-worker.py, run.request_cancel (signature change)
+- default: the gate is one shared helper, `node.gate`, with the CLI `_gate` as a thin wrapper — why: library and CLI agree (AC-1.4) — where: forgeworker/node.py
+- scope: the downgrade rule applies only when the existing node is `autonomous_isolated` and readable; an unreadable old `node.json` still reprovisions as before — why: only recovery path for a corrupt file; the CLI gate already refuses an unreadable node — where: node.provision
+- default: refusal codes `capability_unavailable`/`autonomous_profile_downgrade` and `identity_mismatch`/`autonomous_identity_change` — why: closed set, existing semantics — where: node.provision
+- scope: dev → autonomous reprovision stays allowed — why: the plan forbids downgrading, not upgrading — where: forgeworker-qe-invocation.test.py
+- main loop: QE N2 — the T14 line "no unit test pins `AttachSession.close`" is stale; a socketpair test in the dockerapi suite now pins it.
+- main loop: deferred per maintainer directive: security lows S-3..S-7, QE N1 (one dockerapi fake-daemon hang under load, not reproduced in 368 reruns; plan §19.1 residual).
