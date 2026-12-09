@@ -1,3 +1,43 @@
+# Re-verification after T17 fix round 1 (ed9eed2) - 2026-12-09
+
+## QE verdict: PASS (production mode, measured at ed9eed2)
+
+D1 and D2 are fixed and no regression was found. Suites ran from `git archive ed9eed2` in a fresh /tmp dir with the repo `.venv` (Python 3.13.18, SQLite 3.54.1, `WF_REQUIRE_STORE=1`). `check-all.sh --quick` ran in the real worktree (the archive is not a git repo). Everything else in the original report below is reused unchanged. `git diff 28ee3b4..ed9eed2` touches product code only in `forge-worker.py`, `forgeworker/node.py` and `forgeworker/run.py` (plus their Codex mirrors), so the earlier evidence for the other modules stands.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| D1 reconcile/cancel trusted-invocation gate (AC-16.3) | euid 0 refused on every entry point | `forgeworker-qe-invocation.test.py` 35/0: cancel (euid 0 and non-service uid refused, service uid ok), reconcile plain and `--take-over-active-lease` refused with `identity_mismatch/euid_0` before anything is read or sealed. Code read: `node.gate` is the single helper used by CLI `_gate`, `run.reconcile` and `run.request_cancel` | ✓ |
+| D2 no autonomous downgrade/identity change (AC-16.2, AC-1.3) | refused, `node.json` unchanged | same suite: autonomous -> `trusted_development` refused (`capability_unavailable/autonomous_profile_downgrade`); changed service/operator uid refused (`identity_mismatch/autonomous_identity_change`); same-identity reprovision ok with a new node uuid and the old one kept in history; dev node -> autonomous still allowed | ✓ |
+| New test fails on the unfixed code | must fail when broken | the same test file against `git archive 28ee3b4` code stops at the first D1a check and never reaches a summary line (new `request_cancel` signature/gate absent). Not a vacuous test | ✓ |
+| qe-invocation | 0 failed | 35 passed, 0 failed | ✓ |
+| cli | 0 failed | 87 passed, 0 failed | ✓ |
+| run | 0 failed | 254 passed, 0 failed | ✓ |
+| reconcile | 0 failed | 290 passed, 0 failed | ✓ |
+| node | 0 failed | 154 passed, 0 failed | ✓ |
+| policy | 0 failed | 189 passed, 0 failed | ✓ |
+| runtime | 0 failed | 356 passed, 0 failed | ✓ |
+| install | 0 failed | 38 passed, 0 failed | ✓ |
+| adr | 0 failed | 478 passed, 0 failed | ✓ |
+| codex-plugin / codex-hooks | 0 failed | 25/0 and 104/0 | ✓ |
+| docs-drift | 0 failed | 26 passed, 0 failed | ✓ |
+| `check-all.sh --quick` (worktree, repo venv on PATH, ed9eed2) | rc 0 | rc 0, "all run checks passed, 7 skipped". Skips (not passes): subdir-changes, subdir-release, subdir-isolation (need copier/uvx), root-render etc. and generated-gates (`--quick`), prompt evals (cost), real Docker (`WF_DOCKER_SOCKET` unset). The `dockerapi` suite passed inside it (N1 hang did not recur). Full run takes about 14 min | ✓ |
+| CI on the candidate | success | run 48300847398, head ed9eed29..., conclusion success, 60 jobs, 0 failed, only the 3 by-design skips (Homebrew advisory, prompt evals, release guard). Real Docker rootful and rootless jobs both success. Finished before this report was written | ✓ |
+
+Defects: none open. D1 and D2 closed.
+
+Non-blocking (carried, not new):
+- N1 dockerapi fake-daemon hang under load: not reproduced (passed in check-all and in CI); deferred by the maintainer.
+- Security lows S-3..S-7 deferred per decisions.md. Accepted residual from the fix: `cancel` checks only the trusted invocation, not the node binding, and a missing `node.json` falls back to the euid-0 refusal (decisions.md reinterpretation, S-3 class).
+- CLI change: `cancel` now requires `--state-dir`. Docs and the CLI suite are updated (adr, cli, docs-drift green).
+
+Environment faults: none in this pass. The worktree has an uncommitted modification to `security-report.md` that is not mine (14 added lines); I left it out of my commit.
+
+Blocked: none. T17 is not ticked here (caller's decision). An `owasp-reviewer` re-pass on the node.py/run.py diff is recommended before release, since the fix touches an auth boundary; the original S-1/S-2 reviewer should confirm closure.
+
+Tests added this pass: none (the fix's own `forgeworker-qe-invocation.test.py` was reviewed and used). Not pushed.
+
+---
+
 # QE report - WF-008 final (T17 gate), production tier
 
 Candidate: **28ee3b4** on `wf008-workspace-isolation` (= f06156c + the checkpoint-1 r2 report rename). Suites were run from `git archive 28ee3b4` in /tmp (immutable copy) with the repo `.venv` (Python 3.13.18, SQLite 3.54.1, `WF_REQUIRE_STORE=1`, `PYTHONDONTWRITEBYTECODE` unset). Branch HEAD moved to 6d73782 during this pass (`security-report.md` only; `git diff 28ee3b4..6d73782` = that one file). Checks that need a real git repo were run in the worktree at 6d73782 and are labelled so. This report adds one file besides itself: `wellforge-plugin/scripts/tests/forgeworker-qe-invocation.repro.py`.
