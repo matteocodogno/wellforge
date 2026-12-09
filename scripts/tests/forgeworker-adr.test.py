@@ -65,7 +65,7 @@ TOPICS = {
         ("profile verified from inside", r"verified from inside the container"),
         ("images verified never built", r"Images are verified, never built"),
         ("Docker Desktop development-only", r"Docker Desktop is development-only"),
-        ("unrestricted preflight not run on a real bridge", r"exercised against the fake daemon only"),
+        ("unrestricted preflight: connection-only hit, real-bridge run", r"successful connection only[\s\S]*ran against a real bridge on Docker Desktop[\s\S]*CI evidence is pending"),
         ("T14 CI evidence", r"run 48285329759 \(commit a6bb2fb\)[\s\S]{0,260}Docker 29\.10\.1, 193 passed / 0 failed[\s\S]{0,260}Docker 28\.0\.4, 193 passed / 0 failed"),
         ("canary exits on both", r"canary exits 137 on a graceful stop and 255 on a hard stop on both"),
         ("stand-ins are not CI", r"Docker-in-Docker runs are local stand-ins; neither is CI"),

@@ -1223,7 +1223,7 @@ def _():
 
 
 # ── C13. unrestricted: the run-owned bridge and its preflight ────────────────────────────────────────
-@case("C13 unrestricted: a run-owned bridge (never the default, never --internal), a preflight from a container on it; any answer refuses and removes the bridge")
+@case("C13 unrestricted: a run-owned bridge (never the default, never --internal), a preflight from a container on it; only a successful connection refuses and removes the bridge (plan 19.5)")
 def _():
     rig = CRig()
     C.check("a clean preflight returns no hits", rig.be.preflight(), [])
@@ -1249,20 +1249,28 @@ def _():
     C.check("tracked: network intend/created/removed", [(e[0], e[1]) for e in rig.events if e[1] == "network"], [("intend", "network"), ("created", "network"), ("removed", "network")])
     rig.close()
     for target in CB.PREFLIGHT_TARGETS + (("172.17.0.1", 2375),):
-        for answer in ("connected", "refused"):
+        k = Kernel()
+        k.answers = {"%s:%s" % target: "connected"}
+        rig = CRig(kernel=k)
+        hits = rig.be.preflight()
+        C.check("%s:%s answers connected -> a hit, refused" % target, hits, ["%s:%s" % target])
+        C.check("  the bridge and the probe are removed", (rig.fake.networks, rig.fake.containers), ({}, {}))
+        C.check("  and a launch is refused", reason_of(lambda: launch(rig, "unrestricted"))[0], "unverifiable")
+        rig.close()
+        for answer in ("refused", "timeout"):
             k = Kernel()
             k.answers = {"%s:%s" % target: answer}
             rig = CRig(kernel=k)
             hits = rig.be.preflight()
-            C.check("%s:%s answers %s -> refused" % (target + (answer,)), hits, ["%s:%s" % target])
-            C.check("  the bridge and the probe are removed", (rig.fake.networks, rig.fake.containers), ({}, {}))
-            C.check("  and a launch is refused", reason_of(lambda: launch(rig, "unrestricted"))[0], "unverifiable")
+            C.check("%s:%s answers %s -> no hit (plan 19.5)" % (target + (answer,)), hits, [])
+            C.check("  the bridge is kept, the probe is removed", (len(rig.fake.networks), rig.fake.containers), (1, {}))
+            C.check("  and the launch is allowed (authorized, trusted development)", launch(rig, "unrestricted")[0].network, "bridge")
             rig.close()
     k = Kernel()
     k.answers = {"host.docker.internal:2375": "timeout", "169.254.169.254:80": "unresolved"}
     rig = CRig(kernel=k)
     C.check("release_bridge removes an abandoned preflight's bridge, verified", (rig.be.release_bridge(), rig.fake.networks, rig.be.pending()), ([], {}, []))
-    C.check("a timeout or an unresolvable name is not an answer (and absence is never isolation: the profile stays reduced)", rig.be.preflight(), [])
+    C.check("a timeout or an unresolvable name is not a hit (and absence is never isolation: the profile stays reduced)", rig.be.preflight(), [])
     rig.close()
 
 
@@ -1284,6 +1292,12 @@ def _():
         C.check("%s -> unverifiable (never a pass)" % desc, reason_of(rig.be.preflight)[0], "unverifiable")
         C.check("  nothing left", (rig.fake.networks, rig.fake.containers), ({}, {}))
         rig.close()
+    k = Kernel()
+    k.answers = {"host.docker.internal:2375": "error:13"}
+    rig = CRig(kernel=k)
+    C.check("an unclassified value (error:N) -> unverifiable, never a pass", reason_of(rig.be.preflight)[0], "unverifiable")
+    C.check("  nothing left", (rig.fake.networks, rig.fake.containers), ({}, {}))
+    rig.close()
     k = Kernel()
     k.exit_code = 1
     rig = CRig(kernel=k)
