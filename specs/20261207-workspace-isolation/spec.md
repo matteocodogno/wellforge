@@ -1,7 +1,8 @@
 ---
 id: 20261207
 slug: workspace-isolation
-status: in-progress
+status: done
+done: 2026-12-09
 approved: 2026-12-07
 approved_by: maintainer (subject to the clarifications incorporated below)
 rigor: production
