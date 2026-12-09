@@ -17,14 +17,17 @@ stage, node identity, store rollback; the store is NOT resolved through git here
 (`forgeworker.run.run_attempt`: one attempt in a dedicated controller process), `cleanup --request FILE` (the same, cleanup only),
 `cancel --state-dir DIR --runs-root DIR --run R --attempt A --by WHO --reason TEXT` (`run.request_cancel`: records the request, signals nothing),
 `reconcile --state-dir D --runs-root D --repo D --run R --attempt A --authorized-by WHO --request-id ID
-[--take-over-active-lease]` (`run.reconcile`: the verifier), and `controller` (internal: what `run`/`cleanup` start).
-`reconcile` and `cancel` (`node.gate`) and the administrative commands (plan §4, §6.1, §7.7, §8.9) run the trusted-invocation check (`node.check_invocation`: euid 0 refused, the
+[--take-over-active-lease]` (`run.reconcile`: the verifier), `inspect --state-dir D --runs-root D --repo D --run R --attempt A`
+(`run.inspect_attempt`: read-only, no lock, no seal, no write), and `controller` (internal: what `run`/`cleanup` start).
+`reconcile`, `cancel` and `inspect` (`node.gate`) and the administrative commands (plan §4, §6.1, §7.7, §8.9) run the trusted-invocation check (`node.check_invocation`: euid 0 refused, the
 service identity on an autonomous node) and the node binding check first: `runtime register RUNTIME_ID --state-dir D --socket PATH
 --canary-image sha256:ID --authorized-by WHO --trusted-peer UID[:EXE]... [--trusted-group GID:UID,UID] [--data-root PATH]`
 (`Runtime.register`), `runtime retire RUNTIME_ID --state-dir D --authorized-by WHO --evidence-class C --evidence-ref REF
 --confirm-runtime RUNTIME_ID [--repo D]...` (`Runtime.retire`), `runtime cleanup RUNTIME_ID --state-dir D --authorized-by WHO
 [--repo D]...` (`Runtime.cleanup`), `image verify IMAGE_ID --state-dir D --runtime-id R --definition FILE --platform OS/ARCH
-[--repo-digest sha256:D]` (`images.verify`), and `node reprovision --state-dir D --authorized-by WHO --profile P --service-uid U
+[--repo-digest sha256:D]` (`images.verify`), `node provision --state-dir D --profile trusted_development --service-uid U [--operator-uid U] --interpreter PATH [--git PATH]
+[--git-exec-path PATH] [--vm-disk PATH]` (`node.provision`: the first `node.json` of a trusted-development node; an autonomous node is
+WF-008B's and is refused), and `node reprovision --state-dir D --authorized-by WHO --profile P --service-uid U
 [--operator-uid U] --interpreter PATH [--git PATH] [--git-exec-path PATH] [--vm-disk PATH]` (`node.provision(replace=True)`).
 No value on the command line is a secret; the observers of retirement classes 1 and 2 are a library seam the command line does not
 supply, so those classes are refused (`evidence_unverifiable`) here and `attested_loss` is the CLI-reachable class.
@@ -233,6 +236,12 @@ def _parser():
     v.add_argument("--request-id", required=True)
     v.add_argument("--take-over-active-lease", action="store_true",
                    help="explicitly take over an attempt whose lease is still active (recorded; never the default)")
+    i = sub.add_parser("inspect", help="read-only: what the daemon holds for one attempt's obligations (forgeworker.reconcile.inspect_attempt)")
+    i.add_argument("--state-dir", required=True)
+    i.add_argument("--runs-root", required=True)
+    i.add_argument("--repo", required=True, help="the repository whose WF-007 store holds the run")
+    i.add_argument("--run", required=True)
+    i.add_argument("--attempt", required=True)
     _admin_parsers(sub, _Parser)
     return ap
 
@@ -296,6 +305,15 @@ def _admin_parsers(sub, parser_class):
     i.add_argument("--platform", required=True, type=_platform, help="the daemon's OS/ARCH")
     i.add_argument("--repo-digest", help="the pinned digest of a pulled image")
     nd = sub.add_parser("node", help="node identity commands").add_subparsers(dest="action", required=True, parser_class=parser_class)
+    p = nd.add_parser("provision", help="create node.json for a trusted-development node, once (node.provision); an autonomous node is WF-008B's")
+    p.add_argument("--state-dir", required=True)
+    p.add_argument("--profile", required=True)
+    p.add_argument("--service-uid", required=True, type=int)
+    p.add_argument("--operator-uid", type=int)
+    p.add_argument("--interpreter", required=True)
+    p.add_argument("--git")
+    p.add_argument("--git-exec-path")
+    p.add_argument("--vm-disk")
     n = nd.add_parser("reprovision", help="mint a new node uuid and binding; never transfers attempts (node.provision replace=True)")
     n.add_argument("--state-dir", required=True)
     n.add_argument("--authorized-by", required=True)
@@ -336,14 +354,19 @@ def _admin(args, env, run_mod):
     """Map one administrative command onto its library call and return its JSON result (`ok` is true when the call returned)."""
     import dataclasses
     from forgeworker import node as node_mod
+    from forgeworker.errors import WorkerError
     from forgeworker import runtime as runtime_mod
     from forgeworker import images
     if args.cmd == "node":
+        reprovision = args.action == "reprovision"
+        if not reprovision and args.profile == "autonomous_isolated":       # WF-008B provisions autonomous nodes; this is the development path
+            raise WorkerError("capability_unavailable", "an autonomous node is provisioned by WF-008B, not by this command",
+                              {"reason": "autonomous_provisioning_is_wf008b"})
         _gate(args.state_dir, env, binding=False)
         node = node_mod.provision(args.state_dir, profile=args.profile, service_uid=args.service_uid, operator_uid=args.operator_uid,
                                   interpreter=args.interpreter, git=args.git, git_exec_path=args.git_exec_path, reader=env.layers,
-                                  vm_disk=args.vm_disk, replace=True, authorized_by=args.authorized_by, owners=env.owners,
-                                  allow_sticky=env.allow_sticky)
+                                  vm_disk=args.vm_disk, replace=reprovision, authorized_by=args.authorized_by if reprovision else None,
+                                  owners=env.owners, allow_sticky=env.allow_sticky)
         return {"ok": True, "node": node.record}
     node, digest = _gate(args.state_dir, env, binding=args.action != "register")
     kw = _rt_kw(env)
@@ -411,6 +434,9 @@ def dispatch(argv, env=None, stdout=None):
                 res = run_mod.run_attempt(req, mode=args.cmd, timeout=args.timeout, env=env)
         elif args.cmd in ("runtime", "image", "node"):
             res = _admin(args, env or run_mod.Env(), run_mod)
+        elif args.cmd == "inspect":
+            res = run_mod.inspect_attempt(args.state_dir, args.runs_root, args.repo, args.run, args.attempt, env=env)
+            res["ok"] = True
         elif args.cmd == "cancel":
             res = run_mod.request_cancel(args.state_dir, args.runs_root, args.run, args.attempt, by=args.by, reason=args.reason, env=env)
             res["ok"] = True

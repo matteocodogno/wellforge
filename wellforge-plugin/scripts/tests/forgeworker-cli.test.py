@@ -579,6 +579,86 @@ def _():
     C.check("the same cancel and reconcile through both", outs[1], outs[0])
 
 
+def FT_count(rig):
+    """The store's journal rows: any write of any kind adds one."""
+    return RT.FT.raw_conn(rig.store).execute("SELECT count(*) FROM journal").fetchone()[0]
+
+
+@case("F15 inspect: the CLI is reconcile.inspect_attempt (same report, exit 0) and it is read-only - no seal, no store write, no journal line, no mutating Docker request; the identity gate applies (AC-1.4, plan §7.5, §5.2 inspector)")
+def _():
+    rig = Rig()
+    rig.fake.worker_code = 0
+    rc, _res = rig.run_child(rig.request(), crash_at="after_provision")
+    env = aenv(rig, data_root_reader=lambda: rig.dr)
+    run, att = rig.k["run_id"], rig.k["attempt_id"]
+    argv = ["inspect", "--state-dir", rig.state, "--runs-root", rig.runs, "--repo", rig.repo, "--run", run, "--attempt", att]
+
+    def world():
+        return (FT_count(rig), rig.journal(), OB.inspect_attempt(rig.store, run, att)["seal"], [r["path"] for r in rig.fake.requests if r["method"] != "GET"],
+                sorted((r["obligation_id"], r["state"], r["revision"]) for r in rig.obligations()))
+    before = world()
+    lib = RUN.inspect_attempt(rig.state, rig.runs, rig.repo, run, att, env=env)
+    rc, out = cli(argv, env=env)
+    C.check("the CLI prints exactly what the library returned (plus ok), exit 0", (rc, out), (0, dict(norm(lib), ok=True)))
+    C.check("the report is the attempt's: unsealed, every obligation listed, the daemon continuous", (out["sealed"], out["continuity"]["state"], len(out["obligations"]) >= 1), (False, "continuous", True))
+    C.check("read-only: store rows and revisions, seal, ops journal and the daemon's mutating requests are exactly as before", world(), before)
+    for label, kw, want in (("euid 0 is refused (identity_mismatch)", {"euid": 0}, (1, "identity_mismatch")),):
+        rc, out = cli(argv, env=aenv(rig, data_root_reader=lambda: rig.dr, **kw))
+        C.check(label, (rc, out["ok"], out["error"]["code"]), (want[0], False, want[1]))
+    rc, out = cli(["inspect", "--state-dir", fresh_state(), "--runs-root", rig.runs, "--repo", rig.repo, "--run", run, "--attempt", att], env=env)
+    C.check("a state dir with no node.json is a refusal, not an inspection", (rc, out["ok"]), (1, False))
+    rc, out = cli(argv[:-2] + ["--attempt", "no-such-attempt"], env=env)
+    C.check("an unknown attempt is the library's refusal (1)", (rc, out["ok"]), (1, False))
+    for label, bad in (("no --attempt", argv[:-2]), ("no --repo", argv[:5] + argv[7:])):
+        C.check("usage: %s -> exit 2, nothing on stdout" % label, usage(bad), (2, ""))
+    hrig = RT.HostRig(sim=RT.MODES[-1] == "sim", docker=False)
+    hrig.run_child(hrig.host_request("plain"), sim=hrig.sim)
+    henv = aenv(hrig)
+    hargv = ["inspect", "--state-dir", hrig.state, "--runs-root", hrig.runs, "--repo", hrig.repo, "--run", hrig.k["run_id"], "--attempt", hrig.k["attempt_id"]]
+    hlib = RUN.inspect_attempt(hrig.state, hrig.runs, hrig.repo, hrig.k["run_id"], hrig.k["attempt_id"], env=henv)
+    rc, out = cli(hargv, env=henv)
+    C.check("a host attempt on a Docker-less node: the same through both, no daemon continuity applies", (rc, out, hlib["continuity"]), (0, dict(norm(hlib), ok=True), None))
+    rig.close()
+    hrig.close()
+
+
+@case("F16 node provision: the CLI is node.provision for a trusted-development node (same record, same refusals, node.json is the printed record); an autonomous profile is WF-008B's and is refused; euid 0 is refused; usage is exit 2")
+def _():
+    outs = []
+    for via in ("library", "cli"):
+        st = fresh_state()
+        if via == "library":
+            nd = NODE.provision(st, profile="trusted_development", service_uid=EUID, interpreter="/opt/wf/bin/python3", git="/usr/bin/git", git_exec_path="/usr/lib/git-core",
+                                reader=Layers(), owners={0, EUID}, allow_sticky=True)
+            rec, rc = nd.record, 0
+        else:
+            rc, out = cli(["node", "provision", "--state-dir", st, "--profile", "trusted_development", "--service-uid", str(EUID), "--interpreter", "/opt/wf/bin/python3",
+                           "--git", "/usr/bin/git", "--git-exec-path", "/usr/lib/git-core"], env=aenv())
+            rec = out["node"]
+        on_disk = json.load(open(os.path.join(st, "node.json")))
+        C.check("%s: node.json on disk is the record" % via, on_disk["node_uuid"], rec["node_uuid"])
+        keep = {k: v for k, v in rec.items() if k not in ("node_uuid", "layers")}
+        outs.append((rc, keep, rec["layers"]["physical_host"], rec["layers"]["os_install"], rec["previous_node_uuids"]))
+        if via == "cli":
+            again = cli(["node", "provision", "--state-dir", st, "--profile", "trusted_development", "--service-uid", str(EUID), "--interpreter", "/x"], env=aenv())
+            C.check("a second provision is the library's refusal: a node is provisioned once (the first record stands)",
+                    (cli_refusal(*again)[:3], cli_refusal(*again)[3], json.load(open(os.path.join(st, "node.json")))["node_uuid"]), ((1, False, "fs_unsafe_path"), "exists", rec["node_uuid"]))
+    C.check("the same provisioning through both", outs[1], outs[0])
+    C.check("  a trusted-development node, no runtimes, no history", (outs[0][1]["profile"], outs[0][1]["runtimes"], outs[0][4]), ("trusted_development", [], []))
+    base = ["node", "provision", "--state-dir", None, "--profile", "autonomous_isolated", "--service-uid", str(EUID), "--operator-uid", "9", "--interpreter", "/x"]
+    st = fresh_state()
+    base[3] = st
+    rc, out = cli(base, env=aenv())
+    C.check("an autonomous profile is refused with a closed-set code (WF-008B provisions autonomous nodes); nothing is created",
+            (cli_refusal(rc, out), os.path.lexists(os.path.join(st, "node.json"))), ((1, False, "capability_unavailable", "autonomous_provisioning_is_wf008b"), False))
+    rc, out = cli(base[:5] + ["trusted_development"] + base[6:], env=aenv(euid=0))
+    C.check("euid 0: identity_mismatch, nothing created", (cli_refusal(rc, out)[:3], os.path.lexists(os.path.join(st, "node.json"))), ((1, False, "identity_mismatch"), False))
+    rc, out = cli(base[:5] + ["bogus"] + base[6:], env=aenv())
+    C.check("an unknown profile is the library's ValueError: usage (2), nothing created", (rc, os.path.lexists(os.path.join(st, "node.json"))), (2, False))
+    for label, bad in (("no --profile", base[:4] + base[6:]), ("no --interpreter", base[:-2]), ("a non-numeric service uid", base[:6] + ["--service-uid", "svc", "--interpreter", "/x"]), ("no verb", ["node"])):
+        C.check("usage: %s -> exit 2, nothing on stdout" % label, usage(bad), (2, ""))
+
+
 for f in RT.FAKES:
     f.stop()
 for p_ in RT.CHILDREN:

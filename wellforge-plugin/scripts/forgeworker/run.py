@@ -842,6 +842,26 @@ def controller_entry(request_path, result_path, mode="run", env=None):
 
 
 # ── the verifier (library entry of `forge-worker reconcile`) ──────────────────────────────────────
+def _gated(state_dir, env, kw):
+    """The trusted-invocation and node binding checks (plan §5.1, §8.9) in front of an operation on an attempt: `(node, digest)`. An attempt
+    operation needs a provisioned node (it is what authorizes a takeover and what the attempt is bound to): none is a refusal."""
+    node, digest = node_mod.gate(state_dir, euid=env.euid, accounts=env.accounts, console=env.console, layers=env.layers, **kw)
+    if node is None:
+        node_mod.load(state_dir, **kw)
+    return node, digest
+
+
+def _verifier_env(state_dir, runs_root, repo, env, digest, kw, **extra):
+    """The `reconcile.Env` of a verifier or an inspector process on this node."""
+    from . import reconcile as rc
+    clock = env.clock or MonotonicClock()
+    return rc.Env(runs_root=runs_root, open_runtime=lambda rid: runtime_mod.Runtime.open(state_dir, rid, clock=clock, sleeper=env.sleeper,
+                                                                                        data_root_reader=env.data_root_reader, **kw, **env.runtime_kw),
+                  node_digest=digest, store_factory=lambda: (env.store_open or _open_store)(repo), clock=clock, timeouts=env.timeouts,
+                  sleeper=env.sleeper, roles=env.roles, reader=env.reader, fence_hooks=env.fence_hooks, host_platform=env.host_platform,
+                  host_members=env.host_members, **kw, **extra)
+
+
 def reconcile(state_dir, runs_root, repo, run_id, attempt_id, *, authorized_by, request_id, take_over_active_lease=False, env=None):
     """`reconcile.reconcile_attempt` wired for this node: the process is the attempt's verifier (one attempt per process, plan §5.2).
     `take_over_active_lease` is the explicit, recorded override of an active lease (plan §19.1): never the default, never
@@ -849,19 +869,27 @@ def reconcile(state_dir, runs_root, repo, run_id, attempt_id, *, authorized_by, 
     from . import reconcile as rc
     env = env or Env()
     kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
-    node, digest = node_mod.gate(state_dir, euid=env.euid, accounts=env.accounts, console=env.console, layers=env.layers, **kw)
-    if node is None:                                    # reconcile needs a provisioned node (also what authorizes a takeover)
-        node_mod.load(state_dir, **kw)
+    _node, digest = _gated(state_dir, env, kw)
     store = (env.store_open or _open_store)(repo)
-    clock = env.clock or MonotonicClock()
     try:
         ins = process_inspector(env)
-        renv = rc.Env(runs_root=runs_root, open_runtime=lambda rid: runtime_mod.Runtime.open(state_dir, rid, clock=clock, sleeper=env.sleeper,
-                                                                                            data_root_reader=env.data_root_reader, **kw, **env.runtime_kw),
-                      node_digest=digest, store_factory=lambda: (env.store_open or _open_store)(repo), clock=clock, timeouts=env.timeouts,
-                      sleeper=env.sleeper, roles=env.roles, reader=env.reader, fence_hooks=env.fence_hooks,
-                      take_over_active_lease=take_over_active_lease, host_platform=env.host_platform, host_members=env.host_members, **kw)
+        renv = _verifier_env(state_dir, runs_root, repo, env, digest, kw, take_over_active_lease=take_over_active_lease)
         return rc.reconcile_attempt(store, run_id, attempt_id, authorized_by=authorized_by, request_id=request_id, env=renv, inspector=ins)
+    finally:
+        store.close()
+
+
+def inspect_attempt(state_dir, runs_root, repo, run_id, attempt_id, *, env=None):
+    """`reconcile.inspect_attempt` wired for this node (library entry of `forge-worker inspect`): the read-only `inspector` role of plan
+    §5.2 - no lock, no seal, no tombstone, no store write, no mutating request. It is gated like every operation on an attempt (euid 0
+    refused, the service identity on an autonomous node, the node binding: plan §5.1, §8.9)."""
+    from . import reconcile as rc
+    env = env or Env()
+    kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
+    _node, digest = _gated(state_dir, env, kw)
+    store = (env.store_open or _open_store)(repo)
+    try:
+        return rc.inspect_attempt(store, run_id, attempt_id, env=_verifier_env(state_dir, runs_root, repo, env, digest, kw))
     finally:
         store.close()
 

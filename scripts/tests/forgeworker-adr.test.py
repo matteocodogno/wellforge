@@ -73,8 +73,9 @@ TOPICS = {
     ],
     "abstraction": [
         ("one controller process per attempt", r"dedicated controller[\s\S]*one attempt|One attempt, one controller process"),
-        ("real command line", r"`check`, `doctor`, `run --request FILE`, `cleanup --request FILE`, `cancel`, `reconcile`, the administrative `runtime register\|retire\|cleanup`, `image verify` and `node reprovision`"),
+        ("real command line", r"`check`, `doctor`, `run --request FILE`, `cleanup --request FILE`, `cancel`, `reconcile`, `inspect`, the administrative `runtime register\|retire\|cleanup`, `image verify`, `node provision` and `node reprovision`"),
         ("runtime and image operations are commands (AC-1.4)", r"Runtime registration, retirement and cleanup, image verification and node reprovisioning are commands too"),
+        ("inspect and dev node provision are commands (AC-1.4)", r"`inspect` is the read-only `inspector` role[\s\S]*`node provision` is `node\.provision` for a `trusted_development` node[\s\S]*`autonomous_provisioning_is_wf008b`"),
         ("observer classes are not CLI-reachable", r"only `attested_loss` is reachable[\s\S]*`evidence_unverifiable`"),
         ("host has no handoff", r"host_handoff_unsupported"),
         ("macOS host run unverified", r"on macOS a host run ends `termination_unverified`"),
