@@ -342,3 +342,9 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - default: status `termination_unverified` whenever a host obligation still blocks after the run (always on macOS except across a boot, per plan §3) — where: `run._drive_host`
 - default: test seams `host_platform`, `host_lister`, `host_members` on `run.Env`/`reconcile.Env`, `platform` kwarg on `HostBackend` — where: run.py, reconcile.py, host.py
 - results: host run 254, reconcile 290, quiesce 283, backends 529, cli 32, base 273, policy 189 (0 failed); Linux uid 1000 all green except backends 522/1 (C9 `KeyError: 'stdin_received'`, identical on pristine HEAD — under investigation by the main loop); quick check rc=0; 16 mutants caught. Found: `procid.SignalOps.pidfd_exited` uses `select` (ValueError for fd > 1023); worked around with a poll-based `HostSignalOps` in quiesce.py; procid itself still affected — follow-up.
+
+## Fix · backend-dev · 2026-12-09 (2b1e357) + main loop
+- default: `procid.SignalOps.pidfd_exited` uses `poll`; any poll error or `POLLERR`/`POLLNVAL` raises `unverifiable` (never guesses exited/alive); quiesce's `HostSignalOps` workaround removed — where: procid.py, quiesce.py
+- reinterpretation: the above-1023 pidfd coverage moved from quiesce H4 to a real-pidfd case in forgeworker-base (Linux; skipped with reason on macOS) plus a closed-fd case on all platforms — where: forgeworker-base.test.py
+- scope: backends C9 `KeyError: 'stdin_received'` root cause = test/fake race (the fake records attach stdin only after EOF on its server thread; `launch()` can return first); product correct. Fix: `FakeDocker.stdin_of(entry, timeout)`; 8/8 container runs green. The main loop moved the same positive reads in fence, credentials and dockerapi suites to `stdin_of` — where: tests/fakedocker.py, forgeworker-*.test.py
+- process: the agent used a bare `git stash push`/`pop` (against the shared-stack rule); the stash list was verified empty afterwards.
