@@ -388,3 +388,22 @@ Checkpoint 1 approved (QE PASS a06eafb, security PASS WITH NOTES r2). All docume
 - default: The Codex package was regenerated because the skill changed — why: the generator rule — where: `wellforge-codex-plugin/**`
 - default: The `ci.yml` step was added next to `forgerun-adr` in the existing job — why: check-all is not run in CI — where: `.github/workflows/ci.yml`
 - main loop: the ADR pin test pins "CI result pending" in status lines and forbids claiming a CI pass; once both Docker CI jobs pass, those statements and the pin must be updated together with the evidence.
+
+## T14 CI fixes · devops · 2026-12-09 (19fa377, c89dc96, 0d5bcc9 cherry-picked) — after CI run 48258425649
+- default: the socket's directory is excluded from the host-path list only when it is `/`, `/run`, `/var/run`, `/tmp` or `/var/tmp`; any other directory stays listed — why: those exist in every image; `/run/user/<uid>` is still a meaningful leak signal — where: forgeworker-docker.test.py (C1)
+- reinterpretation: the hard-stop command also SIGKILLs `docker-*.scope` units, beyond docker.service and containerd.service — why: only a container process gone before dockerd returns is recorded as 255 — where: ci.yml (WF_DOCKER_KILL_CMD)
+- assumption: Docker's apt signing key fingerprint is 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 — why: the agent could not run gpg; main loop checked it against Docker's published fingerprint; a wrong value fails the step loudly — where: ci.yml (rootless install step)
+- default: only `docker-ce-rootless-extras` comes from the Docker repo; dockerd and the CLI stay the runner's moby — why: minimal change — where: ci.yml
+- default: the dockerapi real-daemon smoke records a trusted group only when the socket is root-owned with group bits — why: mirrors the docker suite's rootful condition — where: forgeworker-dockerapi.test.py (smoke)
+- assumption: with systemd socket activation SO_PEERCRED names systemd (uid 0, pid 1), not dockerd; the peer check authenticates who created the listening socket (root, already TCB), not which process serves it — why: observed on the rootful runner — where: forgeworker-dockerapi.test.py, docker suite A1
+- evidence: on the GitHub rootful runner, SIGKILL of dockerd alone leaves containerd and the canary alive; dockerd's restart then stops the canary with 137, which correctly is not a barrier (plan §8.7) — where: run 48258425649, ci.yml comment
+
+## CLI parity (AC-1.4) · backend-dev · 2026-12-09 (81e42e3) — gap in T13 closed
+- default: the `_gate` helper runs `node.check_invocation(session="controller")` and `check_binding` before every admin command; for `runtime register` and `node reprovision` a missing `node.json` only gets the euid-0 refusal, an unreadable one refuses — why: plan §5.1, §8.9 — where: forge-worker.py `_gate`
+- default: `node reprovision` skips the binding check — why: it is the recovery path for a binding mismatch — where: forge-worker.py `_admin`
+- reinterpretation: the CLI supplies no `Observers`, so retirement classes `state_destroyed_observed` and `decommissioned_by_control_plane` are refused as `evidence_unverifiable`; `attested_loss` is the CLI-reachable class — why: no production observer implementation exists and none may be invented — where: `runtime retire`, ADR runtime-retirement, ADR execution-backend-abstraction
+- default: data-root evidence comes from `--data-root PATH` via `node.identity_reader`; `env.data_root_reader` takes precedence; with neither the library refuses `no_data_root_reader` — why: argument mapping only — where: `runtime register`
+- default: `--trusted-peer UID[:/abs/exe]` repeatable, `--trusted-group GID:UID,UID`, `--platform OS/ARCH`, `--repo` repeatable — why: minimal shapes of the library arguments — where: forge-worker.py parsers
+- default: `node reprovision` requires explicit `--profile`, `--service-uid`, `--interpreter`, not copied from the old record — why: copying would be new logic — where: `node reprovision`
+- default: `image verify` needs `--runtime-id`, `--definition`, `--platform` — why: the library needs a client, a definition and the daemon platform — where: `image verify`
+- scope: initial node provisioning stays a library call (WF-008B) — why: the plan names only `reprovision` as a command — where: docs
