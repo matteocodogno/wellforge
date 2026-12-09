@@ -796,6 +796,30 @@ def _():
 
 
 # ── C2. the probe script ─────────────────────────────────────────────────────────────────────────────
+@case("C1b judge, as the REAL daemon shows a container (T14): its read-only init mount, the verified image's own env names and DOWN fallback tunnel devices are not problems; nothing else is relaxed")
+def _():
+    obs = honest()
+    init_ro = {"mp": "/usr/sbin/docker-init", "opts": "ro,relatime", "fstype": "overlay", "source": "overlay"}
+    C.check("the daemon's docker-init mount, read-only, at its exact path", problems(dict(obs, mounts=obs["mounts"] + [init_ro])), [])
+    C.check("the same path read-write is a stray mount", problems(dict(obs, mounts=obs["mounts"] + [dict(init_ro, opts="rw,relatime")])), ["mounts"])
+    C.check("another path is a stray mount", problems(dict(obs, mounts=obs["mounts"] + [dict(init_ro, mp="/usr/sbin/docker-init2")])), ["mounts"])
+    leaked = dict(obs, env=obs["env"] + ["PYTHON_VERSION", "PYTHON_SHA256"])
+    C.check("a reserved-prefix name nobody declared is a leak", problems(leaked), ["env"])
+    C.check("the image's own names (from its verified Config.Env) are not", problems(leaked, image_env=("PYTHON_VERSION", "PYTHON_SHA256")), [])
+    C.check("a credential-like name is a leak even when the image claims it", problems(dict(obs, env=obs["env"] + ["API_TOKEN"]), image_env=("API_TOKEN",)), ["env"])
+    C.check("an undeclared host variable is still a leak next to the image's names", problems(dict(leaked, env=leaked["env"] + ["PYTHONPATH"]), image_env=("PYTHON_VERSION", "PYTHON_SHA256")), ["env"])
+    src = CB.probe_source()
+    ns = {"__name__": "probe"}
+    exec(compile(src.rsplit("\nmain()", 1)[0], "probe_script", "exec"), ns)          # the functions, without running main()
+    files = {"/proc/net/dev": "h1\nh2\n  lo: 1\n tunl0: 0\n  gre0: 0\n eth0: 0\n", "/sys/class/net/lo/flags": "0x9\n", "/sys/class/net/tunl0/flags": "0x80\n",
+             "/sys/class/net/gre0/flags": "0x80\n", "/sys/class/net/eth0/flags": "0x1003\n"}
+    ns["read"] = lambda path, limit=0: files.get(path)
+    C.check("only interfaces that are UP are reported (a DOWN fallback tunnel device carries nothing)", ns["ifaces"](), ["eth0", "lo"])
+    C.check("all of them are available for the record", ns["ifaces"](False), ["eth0", "gre0", "lo", "tunl0"])
+    del files["/sys/class/net/gre0/flags"]
+    C.check("an interface whose flags cannot be read counts as up (fail closed)", ns["ifaces"](), ["eth0", "gre0", "lo"])
+
+
 @case("C2 the shipped probe script: self-contained, no terminal or secrets, a JSON report with the challenge; unobservable facts fail the judge")
 def _():
     src = CB.probe_source()

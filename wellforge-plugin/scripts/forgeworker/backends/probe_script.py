@@ -84,11 +84,26 @@ def tmp_facts():
     return {"mode": st.st_mode & 0o7777, "uid": st.st_uid, "gid": st.st_gid, "size": vfs.f_blocks * vfs.f_frsize}
 
 
-def ifaces():
+def ifaces(up_only=True):
+    """The interfaces that can carry traffic: every interface of `/proc/net/dev` unless `/sys/class/net/<name>/flags` is readable and shows
+    IFF_UP clear (an unreadable flag counts as up: fail closed). A kernel creates DOWN fallback tunnel devices (`tunl0`, `gre0`, `sit0`...) in every
+    new network namespace once the modules are loaded - observed on Docker Desktop's kernel (T14); without CAP_NET_ADMIN they stay down."""
     names = []
     for line in (read("/proc/net/dev") or "").splitlines()[2:]:
         names.append(line.split(":", 1)[0].strip())
-    return sorted(n for n in names if n)
+    names = sorted(n for n in names if n)
+    if not up_only:
+        return names
+    out = []
+    for n in names:
+        flags = (read("/sys/class/net/%s/flags" % n, 64) or "").strip()
+        try:
+            down = not (int(flags, 16) & 1)
+        except ValueError:
+            down = False
+        if not down:
+            out.append(n)
+    return out
 
 
 def gateway():
@@ -154,7 +169,7 @@ def observe(params):
            "apparmor": {"enabled": (read("/sys/module/apparmor/parameters/enabled") or "").strip() or None,
                         "current": (read("/proc/self/attr/current", 4096) or "").strip("\0\n ") or None}}
     srv, port = listener(0)
-    net = {"ifaces": ifaces(), "loopback": probe("127.0.0.1", port), "pod": None, "probes": {}}
+    net = {"ifaces": ifaces(), "ifaces_all": ifaces(False), "loopback": probe("127.0.0.1", port), "pod": None, "probes": {}}
     srv.close()
     if params.get("pod_port"):
         net["pod"] = probe("127.0.0.1", params["pod_port"])

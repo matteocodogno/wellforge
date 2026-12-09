@@ -53,6 +53,7 @@ class VerifiedImage:
     user: str
     volumes: tuple            # paths the caller must shadow with tmpfs (§9.1)
     provenance: dict
+    env_names: tuple = ()     # the NAMES of the image's own `Config.Env` (values are never carried): what the self-test must not call a leak
 
 
 def _unverified(reason, message, **detail):
@@ -187,4 +188,5 @@ def verify(client, image_id, *, definition, state_dir, platform, repo_digest=Non
     if (info.get("Os"), info.get("Architecture")) != tuple(platform):
         raise _unverified("platform_mismatch", "the image platform is not the daemon's",
                           image=[info.get("Os"), info.get("Architecture")], daemon=list(platform))
-    return VerifiedImage(image_id, user, volumes, prov)
+    env_names = tuple(sorted(str(e).split("=", 1)[0] for e in (cfg.get("Env") or [])))
+    return VerifiedImage(image_id, user, volumes, prov, env_names)

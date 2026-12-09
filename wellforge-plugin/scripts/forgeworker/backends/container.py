@@ -49,6 +49,9 @@ SANDBOX_PIDS = 16
 WORKER_ENV = ("PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "TZ=UTC", "HOME=/tmp/wf-home", "TMPDIR=/tmp")
 POLICIES = ("none", "run-local", "unrestricted")
 HOME_MOUNTS = ("/etc/hostname", "/etc/hosts", "/etc/resolv.conf")
+# The daemon bind-mounts its own static `docker-init` (the `Init: true` of the profile) read-only into every container: observed at
+# /usr/sbin/docker-init on Docker 28 (T14, real daemon). Only these exact paths, only read-only.
+INIT_MOUNTS = ("/usr/sbin/docker-init", "/sbin/docker-init")
 SYSTEM_MOUNT_PREFIXES = ("/proc", "/sys", "/dev")
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
 _ENVNAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
@@ -131,6 +134,7 @@ class Expect:
     pids: object = None                # override of limits.pids (the sandbox's 16)
     mounts: tuple = ()                 # the mount points the profile declares (besides /tmp)
     targets: tuple = FORBIDDEN_TARGETS
+    image_env: tuple = ()              # the NAMES in the verified image's own `Config.Env` (the daemon merges them into every container)
 
 
 def _hexzero(v):
@@ -186,7 +190,7 @@ def judge(obs, expect):
         bad("mounts", "not observed")
     else:
         declared = set(expect.mounts) | {"/", "/tmp"}
-        stray = [m.get("mp") for m in mounts if m.get("mp") not in declared and m.get("mp") not in HOME_MOUNTS
+        stray = [m.get("mp") for m in mounts if m.get("mp") not in declared and m.get("mp") not in HOME_MOUNTS and not _init_mount(m)
                  and not str(m.get("mp")).startswith(tuple(p + "/" for p in SYSTEM_MOUNT_PREFIXES)) and m.get("mp") not in SYSTEM_MOUNT_PREFIXES]
         sock = [m.get("mp") for m in mounts if "docker.sock" in str(m.get("mp")) or "docker.sock" in str(m.get("source"))]
         if stray or sock:
@@ -213,7 +217,8 @@ def judge(obs, expect):
     if not isinstance(env, list):
         bad("env", "not observed")
     else:
-        leaked = [n for n in env if isinstance(n, str) and (images._credential_like(n) or n.upper().startswith(credentials.RESERVED_PREFIXES))]
+        own = set(expect.image_env)           # names the verified image itself defines (e.g. PYTHON_VERSION): the daemon merges them, the host did not leak them
+        leaked = [n for n in env if isinstance(n, str) and (images._credential_like(n) or (n not in own and n.upper().startswith(credentials.RESERVED_PREFIXES)))]
         if leaked:
             bad("env", leaked[:8])
     pid1 = str(_get(obs, "pid1") or "").split(" ")[0].rsplit("/", 1)[-1]
@@ -236,6 +241,10 @@ def judge(obs, expect):
                 if probes.get(key) not in ("unreachable", "unresolved"):
                     bad("net_forbidden", {key: probes.get(key)})
     return out
+
+
+def _init_mount(m):
+    return m.get("mp") in INIT_MOUNTS and "ro" in str(m.get("opts", "")).split(",")
 
 
 def _cpu_ok(text, cpus):
@@ -556,7 +565,7 @@ class ContainerBackend(base.ExecutionBackend):
 
     def _expect(self, **kw):
         """What the profile declares: the image's `Config.Volumes` are shadowed by tmpfs mounts, so they are expected mount points."""
-        return Expect(mounts=tuple(self.image.volumes), **kw)
+        return Expect(mounts=tuple(self.image.volumes), image_env=tuple(getattr(self.image, "env_names", ())), **kw)
 
     def _new_res(self, nonce=None):
         return _Res(self, nonce or secrets.token_hex(16))
