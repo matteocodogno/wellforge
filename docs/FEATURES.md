@@ -452,7 +452,8 @@ that stops a stale or hostile worker from touching files, branches, credentials 
 is one JSON object, exit 0/1/2/3) add two execution backends: **`container`**, over a stdlib Docker
 Engine API client whose endpoint is verified on the connection actually used (socket chain, identity
 across the connect, kernel peer credentials against a recorded allowlist), and **`host`**, for trusted
-development only with no isolation claim. A container worker gets a private run-owned volume
+development only with no isolation claim, which needs no Docker runtime, socket or image (a
+trusted-development node with no runtime registered runs, cancels, cleans up and reconciles it). A container worker gets a private run-owned volume
 provisioned from one authorized commit (no bind mount, no worktree, no `.git` of yours), a fixed worker
 profile verified from inside the container (non-root, no capabilities, read-only root, resource
 limits), the `none` or `run-local` (pod) network policy, and nothing inherited from your environment;

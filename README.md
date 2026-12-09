@@ -186,7 +186,7 @@ macOS system Python and distro Pythons are refused with `sqlite_unsupported`. De
 
 **Worker isolation (WF-008).** `forgeworker`, a standard-library Python package with the CLI
 `wellforge-plugin/scripts/forge-worker.py`, runs a worker either on the host (trusted development only,
-no isolation claim) or in a container over a verified Docker socket: a private run-owned volume from
+no isolation claim; it needs no Docker runtime, socket or image) or in a container over a verified Docker socket: a private run-owned volume from
 one authorized commit, a fixed worker profile, the `none` or `run-local` network policy, credentials only as
 named grants on a bootstrap's stdin, outputs through a bytes-only helper and a quarantine, every Docker
 mutation journaled before it is sent, resources tracked as WF-007 obligations and released only on

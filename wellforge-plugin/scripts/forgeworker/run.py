@@ -31,6 +31,9 @@ obligation is `released` only when the inspector can prove the group gone (`quie
 leader, every recorded pair and the session are gone; macOS - never, except across a boot, because its remainder cannot be scanned,
 plan §3); anything else is `unknown` and the run reports `termination_unverified`. The host has no handoff: a run that requires
 outputs is refused. Its workspace is a checkout of the authorized commit under the scratch root, left in place.
+**It needs no Docker** (plan §4: runtime registration n/a): the request carries no `runtime_id` and no `image`, no runtime is opened, the
+attempt is bound to `host.HOST_IDENTITY` where a container attempt is bound to its runtime, and its fence (node binding, `ops.lock`, seal,
+journal, controller registration) holds no continuity or epoch source, so it can never send a Docker mutation.
 
 **Not done here** (stated): `unrestricted` bridge cleanup beyond the backend's own, and real-Docker verification (T14).
 """
@@ -70,9 +73,10 @@ def _fail(code, reason, message, **detail):
 # ── the request (plain data, never a credential value) ─────────────────────────────────────────────
 _FIELDS = {
     "run_id": str, "task_id": str, "attempt_id": str, "holder": str, "token": int, "repo": str, "sha": str, "state_dir": str,
-    "runtime_id": str, "image": dict, "spec": dict,
+    "spec": dict,
 }
 _OPTIONAL = {
+    "runtime_id": (str, type(None)), "image": (dict, type(None)),           # the container backend's (required there); a host run carries neither
     "runs_root": str, "scratch_root": str, "depth": (int, type(None)), "backend": str, "network_policy": str, "trusted_host": bool,
     "authorization": (dict, type(None)), "authorized_by": (str, type(None)), "grants": list, "grant_notes": dict, "required": list,
     "limits": (dict, type(None)), "unattended": bool, "grace_s": (int, float), "disk_threshold": (int, type(None)),
@@ -89,9 +93,9 @@ class RunRequest:
     repo: str
     sha: str
     state_dir: str
-    runtime_id: str
-    image: dict
     spec: dict
+    runtime_id: object = None
+    image: object = None
     runs_root: object = None
     scratch_root: object = None
     depth: object = 1
@@ -123,6 +127,13 @@ class RunRequest:
             if k in data and not isinstance(data[k], t):
                 raise ValueError("request field %s has the wrong type" % k)
         kw = dict(data)
+        if kw.get("backend", "container") == "host":
+            if kw.get("runtime_id") is not None or kw.get("image") is not None:
+                raise ValueError("a host run carries no runtime_id and no image: it uses no Docker runtime (plan §4)")
+        else:
+            for k, t in (("runtime_id", str), ("image", dict)):
+                if not isinstance(kw.get(k), t):
+                    raise ValueError("request field %s is required (%s)" % (k, t.__name__))
         for k in ("grants", "required"):
             if k in kw:
                 if not all(isinstance(x, str) for x in kw[k]):
@@ -343,25 +354,31 @@ def open_session(req, env):
     try:
         stack.callback(c.store.close)
         c.inspector = process_inspector(env)
-        c.runtime = runtime_mod.Runtime.open(req.state_dir, req.runtime_id, clock=c.clock, timeouts=c.timeouts, sleeper=c.sleeper,
-                                             data_root_reader=env.data_root_reader, **kw, **env.runtime_kw)
-        stack.callback(c.runtime.close)
-        c.read_client = _client(c.runtime, c.clock, c.timeouts)
+        hosted = req.backend == "host"
+        if hosted:       # a host attempt has no runtime, daemon or endpoint (plan §4): the fence still binds, locks, seals and journals, but it
+            # holds no continuity or epoch source, so it refuses (`no_continuity_hook`) any Docker mutation a host attempt could ever attempt
+            c.runtime, c.read_client, continuity, epoch = host.HOST_IDENTITY, None, None, None
+        else:
+            c.runtime = runtime_mod.Runtime.open(req.state_dir, req.runtime_id, clock=c.clock, timeouts=c.timeouts, sleeper=c.sleeper,
+                                                 data_root_reader=env.data_root_reader, **kw, **env.runtime_kw)
+            stack.callback(c.runtime.close)
+            c.read_client = _client(c.runtime, c.clock, c.timeouts)
+            continuity, epoch = (lambda: c.runtime.require_continuity(c.read_client)), (lambda: c.runtime.current_epoch(c.read_client))
         c.fence = fence_mod.Fence(
             req.runs(), req.run_id, req.attempt_id, clock=c.clock, timeouts=c.timeouts, roles=env.roles, reader=env.reader,
             sleeper=c.sleeper, hooks=env.fence_hooks, lease_reader=fence_mod.store_lease_reader(c.store, req.run_id, req.task_id, req.holder, req.token),
             binding_reader=fence_mod.store_binding_reader(c.store, req.attempt_id), node_digest=c.digest,
-            continuity=lambda: c.runtime.require_continuity(c.read_client), daemon_epoch=lambda: c.runtime.current_epoch(c.read_client), **kw)
+            continuity=continuity, daemon_epoch=epoch, **kw)
         stack.callback(c.fence.close)
         c.fence.become_controller()
-        c.fence.client = _client(c.runtime, c.clock, c.timeouts, **c.fence.hooks())
+        c.fence.client = None if hosted else _client(c.runtime, c.clock, c.timeouts, **c.fence.hooks())
         c.ledger = handoff.Ledger(c.fence.path, **kw)
         c.cancels = cancel_mod.CancelLedger(c.fence.path, **kw)
         _bind(c)
         c.tracker = Tracker(c)
         c.host_live, c.witness = {}, None
         c.host = quiesce.HostEvidence(reader=env.reader, platform=env.host_platform, session_members=env.host_members, tree=c.cancels.tree, live=c.host_live)
-        stack.enter_context(c.inspector.bind(req.attempt_id, INS.Context(runtime=c.runtime, client=c.read_client, host=c.host)))
+        stack.enter_context(c.inspector.bind(req.attempt_id, INS.Context(runtime=None if hosted else c.runtime, client=c.read_client, host=c.host)))
         yield c
     finally:
         stack.close()
@@ -376,7 +393,7 @@ def _bind(c):
     from forgerun import obligations as OB
     if OB.inspect_attempt(c.store, c.req.run_id, c.req.attempt_id)["binding"] is None:
         OB.bind_attempt(c.store, attempt_id=c.req.attempt_id, holder=c.req.holder, token=c.req.token, node_id=c.node.uuid,
-                        node_binding_digest=c.digest, runtime_id=c.req.runtime_id, profile=c.node.profile,
+                        node_binding_digest=c.digest, runtime_id=c.runtime.runtime_id, profile=c.node.profile,
                         request_id="bind:%s" % c.req.attempt_id)
 
 

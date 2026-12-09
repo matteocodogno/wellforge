@@ -568,6 +568,8 @@ class Quiescer:
         return self.deadline is not None and self.deadline.expired()
 
     def _continuity(self):
+        if self.runtime is None:          # a host attempt (no runtime): nothing it holds is a daemon object, so none can be called continuous
+            raise WorkerError("unverifiable", "this attempt has no Docker runtime: no daemon object can be settled", {"reason": "no_runtime"})
         self.runtime.require_continuity(self._read_client())
 
     def _read_client(self):

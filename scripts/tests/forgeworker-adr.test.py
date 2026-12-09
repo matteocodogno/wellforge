@@ -78,6 +78,7 @@ TOPICS = {
         ("observer classes are not CLI-reachable", r"only `attested_loss` is reachable[\s\S]*`evidence_unverifiable`"),
         ("host has no handoff", r"host_handoff_unsupported"),
         ("macOS host run unverified", r"on macOS a host run ends `termination_unverified`"),
+        ("a host run needs no Docker runtime", r"A host run needs no Docker runtime, socket or image[\s\S]*`host:local`[\s\S]*`no_continuity_hook`[\s\S]*Container attempts are unchanged"),
     ],
     "fencing": [
         ("one sealing protocol", r"`reconcile\.reconcile_attempt`[\s\S]*requires_worker_reconciliation"),
@@ -204,6 +205,7 @@ DOCS = {
         ("autonomous node only", r"hold\s+only on an \*autonomous\* node profile"),
         ("Docker Desktop development-only", r"Docker Desktop is development-only"),
         ("macOS host run unverified", r"On macOS a `host` run ends\s+`termination_unverified`"),
+        ("a host run needs no Docker runtime", r"`host`\*\*, for trusted\s+development only with no isolation claim, which needs no Docker runtime, socket or image"),
         ("no cloud-connected harness", r"cloud-connected harness \(model-API egress\) is unavailable\s+until WF-008C"),
         ("nothing revoked", r"WF-008 revokes no credential"),
         ("docker group root-equivalent", r"members are root-equivalent"),
@@ -217,6 +219,7 @@ DOCS = {
         ("autonomous node only", r"guarantees hold only on an autonomous node"),
         ("Docker Desktop development-only", r"Docker Desktop is development-only"),
         ("macOS host run unverified", r"`host` run ends `termination_unverified` except across a reboot"),
+        ("a host run needs no Docker runtime", r"no isolation claim; it needs no Docker runtime, socket or image"),
         ("no cloud-connected harness", r"cloud-connected harness is\s+unavailable until WF-008C"),
         ("T14 CI evidence", r"CI run 48285329759: rootless on Docker 29\.10\.1, rootful on Docker 28\.0\.4"),
         ("no macOS or WF-008B CI", r"no CI run covers WF-008B provisioning or macOS"),
@@ -272,6 +275,7 @@ FORBIDDEN = [
     ("CI evidence for WF-008B provisioning", r"(CI|job)[^.\n]{0,60}WF-008B provisioning[^.\n]{0,30}\b(passed|green|succeeded|verified)\b|WF-008B[^.\n]{0,60}\b(CI|job)[^.\n]{0,30}\b(passed|green|succeeded)\b"),
     ("Docker Desktop or Docker-in-Docker as CI evidence", r"(Docker Desktop|Docker-in-Docker)[^.\n]{0,60}\b(CI|job)[^.\n]{0,30}\b(passed|green|succeeded)\b"),
     ("Docker Desktop as an autonomous runtime", r"Docker Desktop[^.\n]{0,40}\bis (an? )?autonomous"),
+    ("a host run that needs a Docker runtime", r"host run (?:still )?(?:needs|requires) (?!no\b)[^.\n]{0,40}runtime"),
     ("the host backend as isolated", r"`host` backend (?:is|provides|gives|offers) (?!no )[^.\n]{0,30}\b(?:isolated|isolation|sandboxed)\b"),
 ]
 
@@ -398,7 +402,7 @@ for rel, items in DOCS.items():
               "mutant: removing %r from %s is detected" % (label, rel))
 for label, rx in FORBIDDEN:
     planted = ("Planted: the macOS CI run passed. The CI job proved WF-008B provisioning passed. The Docker Desktop CI job passed. "
-               "The `host` backend is isolated. Docker Desktop is an autonomous runtime.\n")
+               "The `host` backend is isolated. Docker Desktop is an autonomous runtime. A host run still needs the node's registered Docker runtime.\n")
     check(re.search(rx, planted, re.I) is not None, "mutant: the forbidden-phrase check %r can fire" % label)
 
 if failed:

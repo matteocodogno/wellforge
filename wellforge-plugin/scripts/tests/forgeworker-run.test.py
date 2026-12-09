@@ -289,21 +289,24 @@ class EFake(FD.FakeDocker):
 class Rig:
     """One attempt: a fake daemon, a registered runtime, a node, a real store with a claimed task, a source repository with one commit."""
 
-    def __init__(self, profile="trusted_development", fake=None, slice_s=0.2, **fk):
+    def __init__(self, profile="trusted_development", fake=None, slice_s=0.2, docker=True, **fk):
         self.dir = os.path.join(ROOT, uniq("r"))
         os.makedirs(self.dir, mode=0o700)
         self.state, self.runs = os.path.join(self.dir, "state"), os.path.join(self.dir, "runs")
         os.makedirs(self.state, mode=0o700)
         os.makedirs(self.runs, mode=0o700)
-        self.fake = fake or EFake(os.path.join(SOCKDIR, uniq("s")), daemon_id=uniq("daemon-"), **fk)
-        if fake is None:
-            self.fake.start()
-            FAKES.append(self.fake)
-        self.image = self.fake.add_image()
-        self.rid = uniq("rt-")
         self.dr = "dr-1"
         self.kw = dict(clock=FakeClock(), sleeper=lambda s: None, allow_sticky=True, data_root_reader=lambda: self.dr, trusted_peers=T.trusted_peers())
-        self.rt = R.Runtime.register(self.state, self.rid, self.fake.path, canary_image=self.image, authorized_by="admin", **self.kw)
+        if docker:
+            self.fake = fake or EFake(os.path.join(SOCKDIR, uniq("s")), daemon_id=uniq("daemon-"), **fk)
+            if fake is None:
+                self.fake.start()
+                FAKES.append(self.fake)
+            self.image = self.fake.add_image()
+            self.rid = uniq("rt-")
+            self.rt = R.Runtime.register(self.state, self.rid, self.fake.path, canary_image=self.image, authorized_by="admin", **self.kw)
+        else:                                  # a Docker-less node: no daemon, no socket, no registered runtime (plan §4, "host backend: n/a")
+            self.fake = self.image = self.rid = self.rt = None
         self.node = N.provision(self.state, profile=profile, service_uid=EUID, operator_uid=None, interpreter="/opt/wf/bin/python3", reader=Layers(),
                                 owners={0, EUID}, allow_sticky=True)
         self.world = FT.World(os.path.join(self.dir, "store"), "w")
@@ -354,6 +357,8 @@ class Rig:
 
     def empty(self):
         f = self.fake
+        if f is None:
+            return {}
         return {n: v for n, v in (("containers", {k: x for k, x in f.containers.items() if not x["Name"].startswith("/wf-canary")}), ("volumes", {k: x for k, x in f.volumes.items() if not k.startswith("wf-sentinel")}),
                                   ("networks", f.networks)) if v}
 
@@ -867,7 +872,7 @@ class HostRig(Rig):
             args += [self.paths[n] for n in ("ready", "go", "hold", "pid")]
         spec = self.spec(argv=[sys.executable, "-c", HOST_SRC] + args, timeout_s=120)
         spec.update(kw.pop("spec", {}))
-        d = dict(backend="host", network_policy="unrestricted", trusted_host=True, authorization=WHO, spec=spec)
+        d = dict(backend="host", network_policy="unrestricted", trusted_host=True, authorization=WHO, spec=spec, runtime_id=None, image=None)   # a host run carries no runtime and no image
         d.update(kw)
         return self.request(**d)
 
@@ -1048,6 +1053,90 @@ def _():
         got = (res["error"]["code"], res["error"]["detail"].get("reason") if res["error"]["code"] == "capability_unavailable" else None)
         C.check("%s: refused (%s), no host obligation, nothing launched" % (why, code), (res["error"]["code"] == code or got[1] == code, rig.host_rows(), res["status"] in ("failed", "refused")), (True, [], True))
     rig.close()
+
+
+HOST_ID = ("host:local", "host:none", "host:")      # `backends.host.HOST_IDENTITY`: what the store's NOT NULL runtime columns hold for a host attempt
+
+
+def no_runtime_state(rig):
+    """The node of a Docker-less rig holds no runtime ledger at all (nothing was ever registered, nothing was created by a run)."""
+    return not os.path.lexists(os.path.join(rig.state, "runtimes"))
+
+
+@case("K7 a host run needs no Docker: a trusted-development node with NO registered runtime and NO daemon runs, binds, settles and reconciles (plan §4 'host: n/a', spec 'Docker is not mandatory for trusted modes')")
+def _():
+    for sim in MODES:
+        rig = HostRig(sim=sim == "sim", docker=False)
+        rc, res = rig.run_child(rig.host_request("obligation"), sim=rig.sim)
+        want = "released" if settles(rig.sim) else "unknown"
+        C.check("[%s] the run reached the worker and reported its exit (no refusal for a missing runtime)" % sim, (res["status"] in ("completed", "termination_unverified"), res["exit"]["exit_code"]), (True, 0))
+        b = OB.inspect_attempt(rig.store, rig.k["run_id"], rig.k["attempt_id"])["binding"]
+        C.check("[%s] the attempt is bound to the node binding, with the host marker where a container attempt records its runtime" % sim, (b["runtime_id"], b["profile"]), (HOST_ID[0], "trusted_development"))
+        rows = rig.host_rows()
+        C.check("[%s] one host_process_group obligation carrying the host marker, %s" % (sim, want), ([(r["runtime_id"], r["daemon_id"], r["endpoint"]) for r in rows], rows[0]["state"]), ([HOST_ID], want))
+        C.check("[%s] nothing of a runtime exists on the node and no Docker object could have been touched" % sim, (no_runtime_state(rig), rig.empty()), (True, {}))
+        rep = rig.reconcile_host()
+        C.check("[%s] the verifier reconciles it with no runtime: complete only where the group is provable gone" % sim, (rep["complete"], rig.host_rows()[0]["state"]), (want == "released", want))
+        rig.close()
+
+
+@case("K8 cancellation and cleanup of a host attempt on a Docker-less node: the cancel request reaches the controller, the group is killed and verified, cleanup converges")
+def _():
+    for sim in MODES:
+        rig = HostRig(sim=sim == "sim", docker=False)
+        p, resf = rig.spawn(rig.host_request("hold", grace_s=0.2), sim=rig.sim, slice=0.05)
+        rig.wait_ready()
+        r = RUN.request_cancel(rig.state, rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="operator", reason="stop", env=RUN.Env(allow_sticky=True, layers=Layers(), accounts=Accts(), console=Console(), euid=EUID))
+        C.check("[%s] the request is recorded and the controller is alive" % sim, (r["state"] is not None, r["controller_alive"]), (True, True))
+        C.check("[%s] the controller finishes" % sim, p.wait(120), 0)
+        res = json.load(open(resf))
+        want = "released" if settles(rig.sim) else "unknown"
+        C.check("[%s] cancelled through the verified group kill; %s" % (sim, want), (res["cancel"]["stages"] != [], rig.host_rows()[0]["state"]), (True, want))
+        rc, cres = rig.run_child(rig.host_request("plain"), mode="cleanup", sim=rig.sim)
+        C.check("[%s] cleanup of the attempt opens no runtime and is %s" % (sim, "complete" if want == "released" else "incomplete: the group still blocks"), (cres["status"], cres["ok"], no_runtime_state(rig)),
+                ("completed", True, True) if want == "released" else ("cleanup_incomplete", False, True))
+        rig.close()
+
+
+@case("K9 a host controller that dies is reconciled with no runtime registered: sealed under the ops lock, the group verified, the store's seal recorded (AC-7.2, plan §8.10)")
+def _():
+    for sim in MODES:
+        for point, kill in (("after_launch", True), ("before_wait", False)):
+            rig = HostRig(sim=sim == "sim", docker=False)
+            rc, res = rig.run_child(rig.host_request("hold"), sim=rig.sim, crash_at=point, kill=kill)
+            rep = rig.reconcile_host()
+            want = "released" if settles(rig.sim) else "unknown"
+            C.check("[%s] %s: sealed (one seal id, in the store), the group %s" % (sim, point, want), (rep["seal_id"] is not None, OB.inspect_attempt(rig.store, rig.k["run_id"], rig.k["attempt_id"])["seal"]["seal_id"] == rep["seal_id"], rig.host_rows()[0]["state"]),
+                    (True, True, want))
+            rig.close()
+
+
+@case("K10 a host request carries no runtime and no image; a container request must carry both (the request names the backend's world, never a Docker option for the host)")
+def _():
+    rig = HostRig(docker=False)
+    host = rig.host_request("plain").to_data()
+    C.check("a host request with neither is valid and round-trips", RUN.RunRequest.from_data(host).to_data(), host)
+    for field, value in (("runtime_id", "rt-1"), ("image", {"image_id": "sha256:" + "a" * 64})):
+        bad = dict(host, **{field: value})
+        e = None
+        try:
+            RUN.RunRequest.from_data(bad)
+        except ValueError as ex:
+            e = str(ex)
+        C.check("a host request naming %s is refused" % field, e is not None and "host" in e, True)
+    rig2 = Rig()
+    cont = rig2.request().to_data()
+    for field in ("runtime_id", "image"):
+        bad = dict(cont)
+        bad.pop(field)
+        e = None
+        try:
+            RUN.RunRequest.from_data(bad)
+        except ValueError as ex:
+            e = str(ex)
+        C.check("a container request without %s is refused" % field, e is not None and field in e, True)
+    rig.close()
+    rig2.close()
 
 
 # ═══ D. cleanup: owned-only, idempotent, complete, refuses before the outputs ═════════════════════════════

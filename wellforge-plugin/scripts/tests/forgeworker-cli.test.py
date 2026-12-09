@@ -551,6 +551,34 @@ def _():
     C.check("no flag carries a credential value (token, secret, password, key)", sorted(f for f in flags if any(w in f for w in ("token", "secret", "password", "key", "credential"))), [])
 
 
+@case("F14 a host attempt on a node with no registered runtime and no daemon: cancel and reconcile through the CLI are the library's (same report, same exit), after a real controller crash")
+def _():
+    outs = []
+    for via in ("library", "cli"):
+        rig = RT.HostRig(sim=RT.MODES[-1] == "sim", docker=False)
+        rc, _res = rig.run_child(rig.host_request("hold"), crash_at="after_launch", kill=True, sim=rig.sim)
+        rig.world.clock.advance(100000)
+        OB._unregister_for_tests()
+        env = RUN.Env(allow_sticky=True, layers=Layers(), clock=FakeClock(), sleeper=lambda s: None, data_root_reader=lambda: rig.dr, euid=EUID, accounts=Accts(), console=Console(),
+                      store_open=lambda repo: Store.open(repo, clock=rig.world.clock), roles=F.ProcessRoles(), runtime_kw={}, **(RT.SIM if rig.sim else {}))
+        cancel_argv = ["cancel", "--state-dir", rig.state, "--runs-root", rig.runs, "--run", rig.k["run_id"], "--attempt", rig.k["attempt_id"], "--by", "op", "--reason", "stop"]
+        argv = ["reconcile", "--state-dir", rig.state, "--runs-root", rig.runs, "--repo", rig.repo, "--run", rig.k["run_id"], "--attempt", rig.k["attempt_id"],
+                "--authorized-by", "admin", "--request-id", uniq("rid")]
+        if via == "cli":
+            crc, cout = cli(cancel_argv, env=env)
+            rc, out = cli(argv, env=env)
+        else:
+            cout = RUN.request_cancel(rig.state, rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="op", reason="stop", env=env)
+            cout["ok"], crc = True, 0
+            out = RUN.reconcile(rig.state, rig.runs, rig.repo, rig.k["run_id"], rig.k["attempt_id"], authorized_by="admin", request_id=uniq("rid"), env=env)
+            rc = 0 if out["complete"] else 1
+        want = "released" if RT.settles(rig.sim) else "unknown"
+        outs.append((crc, cout["state"] is not None, rc, out["complete"], [(r["kind"], r["state"]) for r in rig.obligations()], RT.no_runtime_state(rig)))
+        C.check("%s: the group's obligation is %s with no runtime anywhere" % (via, want), (rig.host_rows()[0]["state"], RT.no_runtime_state(rig)), (want, True))
+        rig.close()
+    C.check("the same cancel and reconcile through both", outs[1], outs[0])
+
+
 for f in RT.FAKES:
     f.stop()
 for p_ in RT.CHILDREN:

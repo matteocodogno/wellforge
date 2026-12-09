@@ -469,6 +469,22 @@ def _():
 reap()
 
 
+@case("B9 the host backend needs no Docker runtime: its store identity is a node-local marker no registered runtime can carry, and the backend tracks its worker with no daemon, no client and no fence")
+def _():
+    from forgeworker import runtime as R
+    ident = H.HOST_IDENTITY
+    C.check("the marker fills the store's three NOT NULL columns with non-empty text", all(isinstance(v, str) and v.strip() for v in (ident.runtime_id, ident.daemon_id, ident.endpoint)), True)
+    C.check("it is not a registrable runtime id (a runtime id is one safe path component without a colon)", reason_of(lambda: R.Runtime(ROOT, ident.runtime_id)), ("fs_unsafe_path", "bad_id"))
+    events = []
+    be = host_backend(run_id="run-b9", attempt_id="att-b9", track=lambda *a: events.append(a[:3]))
+    h = be.launch(py("print('no docker here')"), be.issue_workspace(mkdir_private("ws")), None, "unrestricted")
+    C.check("launch and exit need nothing but the process: the obligation events came from the backend alone", ([e[0] for e in events], be.wait(h, 30).exit_code), (["intend", "created"], 0))
+    be.cancel(h)
+
+
+
+
+
 
 # ═══ C. the container backend against the fake daemon, through a REAL fence ═══════════════════════════
 DELETE = object()

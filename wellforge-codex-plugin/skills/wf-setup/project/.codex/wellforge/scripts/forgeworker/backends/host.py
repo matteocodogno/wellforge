@@ -38,6 +38,20 @@ GRACE_S = 10
 
 
 @dataclasses.dataclass(frozen=True)
+class HostIdentity:
+    """What the WF-007 store records for a host attempt where a container attempt records its Docker runtime (`attempt_bindings.runtime_id`;
+    `resource_obligations.runtime_id`, `daemon_id`, `endpoint`: NOT NULL columns of the approved schema, plan §7.1). The host has no runtime,
+    no daemon and no endpoint (plan §4: runtime registration n/a); this node-local marker fills the columns and nothing else. It cannot name
+    a registered runtime (`runtime._ID` forbids the colon), so a host attempt can never be mistaken for, or reconciled as, a container one."""
+    runtime_id: str = "host:local"
+    daemon_id: str = "host:none"
+    endpoint: str = "host:"
+
+
+HOST_IDENTITY = HostIdentity()
+
+
+@dataclasses.dataclass(frozen=True)
 class HostWorkspace:
     """Issued by `HostBackend.issue_workspace`: a verified, owner-controlled directory the worker runs in."""
     token: str

@@ -36,6 +36,7 @@ from forgeworker import quiesce as Q  # noqa: E402
 from forgeworker import reconcile as RC  # noqa: E402
 from forgeworker import procid  # noqa: E402
 from forgeworker import runtime as R  # noqa: E402
+from forgeworker.backends import host as HB  # noqa: E402
 from forgeworker.clock import FakeClock  # noqa: E402
 from forgeworker.errors import WorkerError  # noqa: E402
 
@@ -161,35 +162,42 @@ class RW:
     """One attempt in a real WF-007 store, bound to a registered runtime on a fake daemon. `register=True`
     installs a fresh inspector (the registry is once per process: tests reset it, never production code)."""
 
-    def __init__(self, dv=300):
+    def __init__(self, dv=300, host=False):
+        self.host = host                       # a host attempt on a node with no registered runtime and no daemon (plan §4: host registration n/a)
         self.dir = os.path.join(ROOT, uniq("r"))
         os.makedirs(self.dir, mode=0o700)
         self.state_dir = os.path.join(self.dir, "state")
         self.runs = os.path.join(self.dir, "runs")
         os.makedirs(self.state_dir, mode=0o700)
         os.makedirs(self.runs, mode=0o700)
-        self.rid = uniq("rt-")
-        self.fake = new_fake(daemon_id=uniq("daemon-"))
-        self.image = self.fake.add_image()
         self.clock = FakeClock()
         self.t = [1_800_000_000.0]
         self.dr = ["dr-1"]
         self.boot = [None]
         self.kw = dict(clock=self.clock, sleeper=lambda s: self.clock.advance(1.0), wall=self._wall,
                        allow_sticky=True, data_root_reader=lambda: self.dr[0], trusted_peers=T.trusted_peers())
-        self.rt = R.Runtime.register(self.state_dir, self.rid, self.fake.path, canary_image=self.image,
-                                     authorized_by="admin", **self.kw)
+        if host:
+            self.fake, self.image, self.rt = None, None, HB.HOST_IDENTITY
+            self.rid = self.rt.runtime_id
+        else:
+            self.rid = uniq("rt-")
+            self.fake = new_fake(daemon_id=uniq("daemon-"))
+            self.image = self.fake.add_image()
+            self.rt = R.Runtime.register(self.state_dir, self.rid, self.fake.path, canary_image=self.image,
+                                         authorized_by="admin", **self.kw)
         self.sw = FT.World(os.path.join(self.dir, "store"), "w")
         self.s = self.sw.s
         self.k = self.sw.lease(dur=86400)
         self.run, self.attempt = self.k["run_id"], self.k["attempt_id"]
         OB.bind_attempt(self.s, attempt_id=self.attempt, holder=self.k["holder"], token=self.k["token"], node_id="node-1",
-                        node_binding_digest=FT.DIGEST, runtime_id=self.rid, profile="autonomous_isolated",
+                        node_binding_digest=FT.DIGEST, runtime_id=self.rid, profile="trusted_development" if host else "autonomous_isolated",
                         request_id=uniq("bind"))
         self.ctl = None
         self.dv = dv
-        self.read_client = T.docker_client(self.fake.path, clock=self.clock)
-        self.read_client.negotiate()
+        self.read_client = None
+        if not host:
+            self.read_client = T.docker_client(self.fake.path, clock=self.clock)
+            self.read_client.negotiate()
         self.stores = []
         self.procs = {}                      # pid -> (Popen, dies_of_SIGTERM)
         self.signal_ops = KillOps(self)
@@ -279,13 +287,17 @@ class RW:
         return s
 
     def env(self, **over):
-        kw = dict(runs_root=self.runs, open_runtime=lambda rid: R.Runtime.open(self.state_dir, rid, **self.kw),
+        kw = dict(runs_root=self.runs, open_runtime=lambda rid: R.Runtime.open(self.state_dir, rid, **self.kw) if not self.host else self._no_runtime(rid),
                   node_digest=FT.DIGEST, store_factory=self.store_factory, clock=self.clock, sleeper=lambda s: self.clock.advance(1.0),
                   roles=F.ProcessRoles(), allow_sticky=True, fence_hooks=self.fence_hooks, hooks=self.quiesce_hooks,
                   deadline_s=self.dv, image=lambda rt: self.image, reader=None, signal_ops=self.signal_ops,
                   take_over_active_lease=True)
         kw.update(over)
         return RC.Env(**kw)
+
+    @staticmethod
+    def _no_runtime(rid):
+        raise AssertionError("a host attempt opened runtime %r" % (rid,))
 
     def reconcile(self, request_id=None, authorized_by="admin", env=None, **over):
         return RC.reconcile_attempt(self.s, self.run, self.attempt, authorized_by=authorized_by,
@@ -1593,6 +1605,48 @@ def _():
     w.reconcile(host_platform=sys.platform)
     C.check("the container was removed by id as always", (w.state(c)[0], [x for x in w.fake.containers.values() if x["Name"] == "/i8c"]), ("released", []))
     C.check("the host group was settled on the same pass", (p.poll() is not None, w.state(h)[0] in ("released", "unknown")), (True, True))
+    w.close()
+
+
+@case("J9 a host attempt is reconciled with NO runtime: no runtime is opened, no daemon is asked; the seal, the controller check and the group settlement are the same (plan §4 host n/a, §8.10, AC-7.2)")
+def _():
+    w = RW(host=True)
+    oid = w.open("host_process_group", HOST_NAME)
+    p, ident, _c = host_worker(w)
+    host_tree(w, ident)
+    rep = w.reconcile(host_platform=sys.platform)             # `open_runtime` of this world fails the test if it is called
+    expect = "released" if sys.platform.startswith("linux") else "unknown"
+    C.check("sealed (one seal, in the store and in the report), the worker group killed and settled", (rep["seal_id"] is not None, FT.ob_state(w.sw.raw(), oid)[0], p.poll() is not None, rep["inspector"]), (True, expect, True, None))
+    C.check("complete only where released", (rep["complete"], rep["blocking"]), (expect == "released", [] if expect == "released" else [oid]))
+    C.check("the obligation carries the host marker, not a runtime", (w.obligations()[oid]["runtime_id"], w.obligations()[oid]["daemon_id"], w.obligations()[oid]["endpoint"]), (HB.HOST_IDENTITY.runtime_id, HB.HOST_IDENTITY.daemon_id, HB.HOST_IDENTITY.endpoint))
+    w.close()
+
+
+@case("J10 a host attempt is still bound to ITS node: another node binding is refused (wrong_node) before anything is sealed; an unregistered inspector seals nothing")
+def _():
+    w = RW(host=True)
+    w.open("host_process_group", HOST_NAME)
+    e = C.raises("wrong_node", "wrong_node", lambda: w.reconcile(node_digest="another-node-binding"))
+    C.check("nothing was sealed", OB.inspect_attempt(w.s, w.run, w.attempt)["seal"], None)
+    code = None
+    try:
+        RC.reconcile_attempt(w.s, w.run, w.attempt, authorized_by="admin", request_id=uniq("rec"), env=w.env(), inspector=INS.Inspector())
+    except Exception as ex:  # noqa: BLE001
+        code = getattr(ex, "code", type(ex).__name__)
+    C.check("an inspector that is not the registered one is refused", code, "inspector_unregistered")
+    C.check("still nothing sealed", OB.inspect_attempt(w.s, w.run, w.attempt)["seal"], None)
+    w.close()
+
+
+@case("J11 inspect_attempt of a host attempt needs no runtime either and stays read-only: no seal, no store write, no lock file, continuity not applicable")
+def _():
+    w = RW(host=True)
+    oid = w.open("host_process_group", HOST_NAME)
+    before = FT.raw_conn(w.s).execute("SELECT count(*) FROM journal").fetchone()[0]
+    rep = RC.inspect_attempt(w.s, w.run, w.attempt, env=w.env())
+    after = FT.raw_conn(w.s).execute("SELECT count(*) FROM journal").fetchone()[0]
+    C.check("the obligation is reported, the daemon is not applicable", ([(o["obligation_id"], o["kind"], o["object"]) for o in rep["obligations"]], rep["continuity"], rep["sealed"]), ([(oid, "host_process_group", None)], None, False))
+    C.check("no store write, no seal row, no attempt directory created", (before, OB.inspect_attempt(w.s, w.run, w.attempt)["seal"], os.path.lexists(os.path.join(w.runs, w.run, w.attempt))), (after, None, False))
     w.close()
 
 

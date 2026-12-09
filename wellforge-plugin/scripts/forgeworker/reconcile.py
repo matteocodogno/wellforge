@@ -6,7 +6,8 @@ closed: the run is never reopened or changed) it:
 0. asks the store for its READ-ONLY report (`forgerun.obligations.reconcile_attempt`, plan §19 A2): an attempt with no
    non-terminal obligation "requires no worker reconciliation" and nothing is sealed; this module is the ONLY sealer
    of an attempt that has managed-resource obligations (the store and `recover` only report);
-1. checks the node binding, that the runtime is not retired, that a registered inspector exists, the verifier
+1. checks the node binding, that the runtime is not retired (a host attempt, bound to `backends.host.HOST_IDENTITY`, has no runtime: none
+   is opened, retired or continued, and it is settled from process identity alone), that a registered inspector exists, the verifier
    deadline D_v and the task's lease (an ACTIVE lease - `lifecycle.lease_active`: no expiry is active - is refused
    unless the caller took it over explicitly, `Env.take_over_active_lease`) - all BEFORE anything is sealed;
 2. seals the attempt (`Fence.seal`: under `ops.lock`, the lease RE-READ inside the step, durable file, then the WF-007
@@ -36,6 +37,7 @@ from . import cancel as cancel_mod
 from . import fence as fence_mod
 from . import inspector as INS
 from . import procid, quiesce
+from .backends import host as host_backend
 from .clock import Deadline, MonotonicClock, Timeouts
 from .dockerapi import DockerClient
 from .errors import WorkerError
@@ -82,10 +84,20 @@ def _client(env, runtime, clock, timeouts, **hooks):
     return c
 
 
+def _is_host(binding):
+    """A host attempt (plan §4: no runtime registration): bound to the host marker, not to a registered Docker runtime."""
+    return binding["runtime_id"] == host_backend.HOST_IDENTITY.runtime_id
+
+
 def _pre_checks(snap, env, clock, timeouts):
+    """`(runtime, binding)`; the runtime is None for a host attempt, which has none to open, retire or continue."""
     binding = snap["binding"]
     if binding is None:
         raise WorkerError("unverifiable", "the attempt has obligations but no node binding", {"reason": "attempt_unbound"})
+    if _is_host(binding):
+        if env.node_digest != binding["node_binding_digest"]:
+            raise WorkerError("wrong_node", "the attempt is bound to another node binding", {"bound": binding["node_binding_digest"]})
+        return None, binding
     runtime = env.open_runtime(binding["runtime_id"])
     try:
         rec = runtime.record
@@ -132,14 +144,14 @@ def reconcile_attempt(store, run_id, attempt_id, *, authorized_by, request_id, e
                 raise WorkerError("attempt_sealed", "the attempt is sealed in the store (%s) without a matching seal file: it "
                                   "was sealed by a pass that did not hold the attempt's lock, and is not adopted"
                                   % store_seal["seal_id"], {"reason": "seal_not_adoptable", "store_seal": store_seal["seal_id"]})
-        read_client = _client(env, runtime, clock, timeouts)
+        read_client = None if runtime is None else _client(env, runtime, clock, timeouts)
         fence = fence_mod.Fence(
             env.runs_root, run_id, attempt_id, clock=clock, timeouts=timeouts, roles=env.roles, reader=env.reader,
             registry=env.registry, sleeper=env.sleeper, hooks=env.fence_hooks, owners=env.owners,
             allow_sticky=env.allow_sticky, verifier_deadline=deadline,
             seal_recorder=fence_mod.store_seal_recorder(store),
             binding_reader=lambda: binding["node_binding_digest"], node_digest=env.node_digest,
-            continuity=lambda: runtime.require_continuity(read_client))
+            continuity=None if runtime is None else (lambda: runtime.require_continuity(read_client)))
         try:
             return _settle(store, snap, binding, env, runtime, fence, deadline, clock, timeouts, authorized_by,
                            request_id, inspector, _lease_guard(store, run_id, attempt_id, authorized_by, request_id,
@@ -147,7 +159,8 @@ def reconcile_attempt(store, run_id, attempt_id, *, authorized_by, request_id, e
         finally:
             fence.close()
     finally:
-        runtime.close()
+        if runtime is not None:
+            runtime.close()
 
 
 def _lease_active(lease):
@@ -251,9 +264,9 @@ def _settle(store, snap, binding, env, runtime, fence, deadline, clock, timeouts
     from forgerun import obligations as OB
     seal = _seal(fence, env, deadline, timeouts, authorized_by, lease_guard)
     cs = verify_controller(fence, env, deadline, timeouts)
-    client = _client(env, runtime, clock, timeouts, **fence.hooks())
+    client = None if runtime is None else _client(env, runtime, clock, timeouts, **fence.hooks())
     authority = OB.Verifier(seal["seal_id"], authorized_by)
-    image = env.image(runtime) if env.image else runtime.record.get("canary_image")
+    image = None if runtime is None else (env.image(runtime) if env.image else runtime.record.get("canary_image"))
     ctx = INS.Context(runtime=runtime, client=client, journal=fence.read_journal, fence=fence, seal_id=seal["seal_id"],
                       image=image, tombstone_opener=_tombstone_opener(env, authority) if env.store_factory else None,
                       controller_status=lambda: cs, hooks=env.hooks, deadline=deadline, host=_host_evidence(env, fence))
@@ -308,21 +321,22 @@ def inspect_attempt(store, run_id, attempt_id, *, env):
     if binding is None or not [r for r in snap["obligations"]]:
         return {"run_id": run_id, "attempt_id": attempt_id, "sealed": snap["seal"] is not None, "obligations": [],
                 "barrier": None, "continuity": None}
-    runtime = env.open_runtime(binding["runtime_id"])
+    runtime = None if _is_host(binding) else env.open_runtime(binding["runtime_id"])
     try:
-        client = _client(env, runtime, clock, timeouts)
+        client = None if runtime is None else _client(env, runtime, clock, timeouts)
         entries_fn = lambda: quiesce.read_attempt_journal(env.runs_root, run_id, attempt_id, owners=env.owners,  # noqa: E731
                                                            allow_sticky=env.allow_sticky)
         q = quiesce.Quiescer(runtime, client, fence=None, journal=entries_fn,
                              seal_id=(snap["seal"] or {}).get("seal_id"),
                              controller_status=lambda: quiesce.identity_status(entries_fn(), env.reader))
         try:
-            cont = runtime.check_continuity(client)
-            continuity = {"state": cont.state, "reasons": list(cont.reasons)}
+            cont = None if runtime is None else runtime.check_continuity(client)
+            continuity = None if cont is None else {"state": cont.state, "reasons": list(cont.reasons)}
         except WorkerError as e:
             continuity = {"state": "unknown", "reasons": [e.code]}
         res = q.inspect(snap)
         res.update(run_id=run_id, attempt_id=attempt_id, sealed=snap["seal"] is not None, continuity=continuity)
         return res
     finally:
-        runtime.close()
+        if runtime is not None:
+            runtime.close()

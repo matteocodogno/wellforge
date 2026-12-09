@@ -105,6 +105,8 @@ class Inspector:
 
     @staticmethod
     def _epoch(ctx):
+        if ctx.runtime is None:                    # a host attempt: no daemon, no epoch
+            return ""
         try:
             return ctx.runtime.current_epoch(ctx.client) or ""
         except WorkerError:
@@ -117,6 +119,8 @@ class Inspector:
         out = [settle_host_group(r, ctx.host, may_signal=False) if ctx.host is not None else _inconclusive(r, "no_host_evidence", "unverifiable")
                for r in live if r["kind"] == HOST_KIND]
         rows = [r for r in live if r["kind"] in ("container", "network", "volume")]
+        if ctx.runtime is None:                    # a host attempt holds no daemon object: were one ever recorded, it is not confirmable
+            return out + [_inconclusive(r, "no_runtime", "unverifiable") for r in rows]
         try:
             ctx.runtime.require_continuity(ctx.client)
         except WorkerError as e:
