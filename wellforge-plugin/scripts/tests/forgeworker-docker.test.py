@@ -1174,9 +1174,13 @@ out['external'] = {'%s:%s' % tuple(t): conn(*t) for t in cfg['targets']}
 g = subprocess.run(['git', 'config', '--list', '--show-origin'], capture_output=True, text=True)
 out['git_config'] = [l for l in g.stdout.splitlines() if any(k in l for k in ('user.', 'credential', 'url.', 'core.sshcommand', 'helper'))]
 def mount_leaks():
+    # The daemon's own data root (rootless: under the service user's HOME) names the overlay layers and the
+    # volumes' backing directories in mountinfo; that is the daemon's storage, not a host path given to the
+    # worker, so its prefix is removed before matching. Any other host path still counts.
     bad = []
     for line in open('/proc/self/mountinfo'):
-        if any(x in line for x in ('docker.sock', '/Users', '/home/runner', cfg['store_hint'])):
+        probe = line.replace(cfg['data_root'], '<data-root>') if cfg['data_root'] else line
+        if any(x in probe for x in ('docker.sock', '/Users', '/home/runner', cfg['store_hint'])):
             bad.append(line.split()[4])
     return bad
 out['mount_leaks'] = mount_leaks()
@@ -1223,7 +1227,8 @@ def _():
                       os.path.join(attacker.repo, ".git"), victim.dir, attacker.dir, STATE, ROOT, SOCK, *SOCK_DIR_PATHS, "/var/run/docker.sock",
                       "/run/docker.sock", "/run/user", "/var/lib/docker", "/etc/docker", "/Users", "/Volumes", "/host", "/mnt/host"]
         aspec = attacker.spec(argv=["/usr/local/bin/python3", "-c", ATTACK, json.dumps({"marker": marker, "secret": secret, "token": token, "port": port, "targets": NET_TARGETS,
-                                                                                         "host_paths": host_paths, "store_hint": os.path.basename(attacker.dir)})])
+                                                                                         "host_paths": host_paths, "store_hint": os.path.basename(attacker.dir),
+                                                                                         "data_root": INFO.get("DockerRootDir") or ""})])
         store_before = tree_digest(victim.world.repo), tree_digest(attacker.world.repo)
         rc, ares = attacker.run_child(attacker.request(spec=aspec))
         C.check("the attacker's attempt completed", (rc, ares["status"]), (0, "completed"))
