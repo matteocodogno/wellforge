@@ -51,7 +51,7 @@ WF-007 run-state store moves from schema v1 to **v2** (specs/20261207-workspace-
   (reason `dev_schema_outdated`) and leave it untouched. There is no automatic repair; recreate that
   store. Stores created by 2.80.0 are v1 and migrate normally.
 - **New CLI, nothing required.** `forge-worker.py` (`check`, `doctor`, `run`, `cleanup`, `cancel`,
-  `reconcile`) only does anything when you run it. The container backend needs a Docker daemon and a
+  `reconcile`, `runtime register|retire|cleanup`, `image verify`, `node reprovision`) only does anything when you run it. The container backend needs a Docker daemon and a
   node provisioned by the deployment feature (WF-008B); on a development machine the `host` backend
   runs with no isolation claim. Python >= 3.9 for `forgeworker`; the store it talks to keeps the
   SQLite >= 3.51.3 rule of 2.80.0.

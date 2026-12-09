@@ -19,7 +19,7 @@ CI quality gates (`.github/workflows/` + `gates/`). What it does and why:
   and to `errors.py`). They need a Python whose linked SQLite is >= 3.51.3 (the mise-pinned
   `.venv` linked 3.54.1 when measured; `check-all.sh` falls back to a uv-managed 3.13).
 - **Worker isolation (WF-008):** `python3 wellforge-plugin/scripts/forge-worker.py <cmd>` (`check`, `doctor`, `run`, `cleanup`,
-  `cancel`, `reconcile`; `--help` per command) over the `forgeworker` package, standard library only (any Python >= 3.9; the
+  `cancel`, `reconcile`, `runtime register|retire|cleanup`, `image verify`, `node reprovision`; `--help` per command) over the `forgeworker` package, standard library only (any Python >= 3.9; the
   store it talks to needs the SQLite rule above). Suites: `wellforge-plugin/scripts/tests/forgeworker-*.test.py`
   (fake Engine API server, real git, real processes), `scripts/tests/forgeworker-adr.test.py` (the WF-008 ADRs and the docs'
   limitation statements pinned), and the real-daemon suite `forgeworker-docker.test.py`, which `check-all.sh` runs only with

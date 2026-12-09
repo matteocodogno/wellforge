@@ -68,8 +68,9 @@ TOPICS = {
     ],
     "abstraction": [
         ("one controller process per attempt", r"dedicated controller[\s\S]*one attempt|One attempt, one controller process"),
-        ("real command line", r"`check`, `doctor`, `run --request FILE`, `cleanup --request FILE`, `cancel`, `reconcile`"),
-        ("runtime and image calls are library calls", r"Runtime registration, runtime retirement, node provisioning and image verification are library calls"),
+        ("real command line", r"`check`, `doctor`, `run --request FILE`, `cleanup --request FILE`, `cancel`, `reconcile`, the administrative `runtime register\|retire\|cleanup`, `image verify` and `node reprovision`"),
+        ("runtime and image operations are commands (AC-1.4)", r"Runtime registration, retirement and cleanup, image verification and node reprovisioning are commands too"),
+        ("observer classes are not CLI-reachable", r"only `attested_loss` is reachable[\s\S]*`evidence_unverifiable`"),
         ("host has no handoff", r"host_handoff_unsupported"),
         ("macOS host run unverified", r"on macOS a host run ends `termination_unverified`"),
     ],

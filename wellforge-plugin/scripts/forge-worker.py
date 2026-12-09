@@ -18,6 +18,16 @@ stage, node identity, store rollback; the store is NOT resolved through git here
 `cancel --runs-root DIR --run R --attempt A --by WHO --reason TEXT` (`run.request_cancel`: records the request, signals nothing),
 `reconcile --state-dir D --runs-root D --repo D --run R --attempt A --authorized-by WHO --request-id ID
 [--take-over-active-lease]` (`run.reconcile`: the verifier), and `controller` (internal: what `run`/`cleanup` start).
+The administrative commands (plan §4, §6.1, §7.7, §8.9) run the trusted-invocation check (`node.check_invocation`: euid 0 refused, the
+service identity on an autonomous node) and the node binding check first: `runtime register RUNTIME_ID --state-dir D --socket PATH
+--canary-image sha256:ID --authorized-by WHO --trusted-peer UID[:EXE]... [--trusted-group GID:UID,UID] [--data-root PATH]`
+(`Runtime.register`), `runtime retire RUNTIME_ID --state-dir D --authorized-by WHO --evidence-class C --evidence-ref REF
+--confirm-runtime RUNTIME_ID [--repo D]...` (`Runtime.retire`), `runtime cleanup RUNTIME_ID --state-dir D --authorized-by WHO
+[--repo D]...` (`Runtime.cleanup`), `image verify IMAGE_ID --state-dir D --runtime-id R --definition FILE --platform OS/ARCH
+[--repo-digest sha256:D]` (`images.verify`), and `node reprovision --state-dir D --authorized-by WHO --profile P --service-uid U
+[--operator-uid U] --interpreter PATH [--git PATH] [--git-exec-path PATH] [--vm-disk PATH]` (`node.provision(replace=True)`).
+No value on the command line is a secret; the observers of retirement classes 1 and 2 are a library seam the command line does not
+supply, so those classes are refused (`evidence_unverifiable`) here and `attested_loss` is the CLI-reachable class.
 Fully non-interactive: no terminal, no prompt, stdin is never read; a missing argument or an unreadable request is usage (2),
 never a wait. Output is one JSON object on stdout. Exit codes: 0 ok | 1 refused or not ok | 2 usage | 3 closure not verified.
 """
@@ -222,7 +232,157 @@ def _parser():
     v.add_argument("--request-id", required=True)
     v.add_argument("--take-over-active-lease", action="store_true",
                    help="explicitly take over an attempt whose lease is still active (recorded; never the default)")
+    _admin_parsers(sub, _Parser)
     return ap
+
+
+def _peer(text):
+    import argparse
+    uid, _, exe = text.partition(":")
+    if not uid.isdigit() or (exe and not exe.startswith("/")):
+        raise argparse.ArgumentTypeError("a trusted peer is UID or UID:/absolute/exe, not %r" % text)
+    return {"uid": int(uid), "exe": exe or None}
+
+
+def _group(text):
+    import argparse
+    gid, sep, uids = text.partition(":")
+    parts = [u for u in uids.split(",") if u]
+    if not sep or not gid.isdigit() or not all(u.isdigit() for u in parts):
+        raise argparse.ArgumentTypeError("a trusted group is GID:UID,UID,... not %r" % text)
+    return {"gid": int(gid), "uids": [int(u) for u in parts]}
+
+
+def _platform(text):
+    import argparse
+    os_, sep, arch = text.partition("/")
+    if not sep or not os_ or not arch or "/" in arch:
+        raise argparse.ArgumentTypeError("a platform is OS/ARCH, not %r" % text)
+    return (os_, arch)
+
+
+def _admin_parsers(sub, parser_class):
+    """`runtime register|retire|cleanup`, `image verify`, `node reprovision`: argument mapping only (see the module doc)."""
+    rt = sub.add_parser("runtime", help="administrative runtime ledger commands").add_subparsers(dest="action", required=True, parser_class=parser_class)
+    g = rt.add_parser("register", help="record the daemon behind a socket, create its sentinel, start its canary (Runtime.register)")
+    g.add_argument("runtime_id")
+    g.add_argument("--state-dir", required=True)
+    g.add_argument("--socket", required=True, help="the Docker socket path")
+    g.add_argument("--canary-image", required=True, help="sha256:<Id> of the canary image")
+    g.add_argument("--authorized-by", required=True)
+    g.add_argument("--trusted-peer", action="append", type=_peer, default=[], help="UID or UID:/exe of an allowed socket peer (repeatable)")
+    g.add_argument("--trusted-group", type=_group, help="GID:UID,UID the trusted group and its trusted members (plan §19.2)")
+    g.add_argument("--data-root", help="the absolute path whose identity is the data-root evidence")
+    t = rt.add_parser("retire", help="retire a runtime on evidence (Runtime.retire)")
+    t.add_argument("runtime_id")
+    t.add_argument("--state-dir", required=True)
+    t.add_argument("--authorized-by", required=True)
+    t.add_argument("--evidence-class", required=True)
+    t.add_argument("--evidence-ref", required=True)
+    t.add_argument("--confirm-runtime", required=True, help="repeat the runtime id")
+    t.add_argument("--repo", action="append", default=[], help="a repository whose WF-007 store gets the audit row (repeatable)")
+    c = rt.add_parser("cleanup", help="administrative cleanup of a retired runtime that still answers (Runtime.cleanup)")
+    c.add_argument("runtime_id")
+    c.add_argument("--state-dir", required=True)
+    c.add_argument("--authorized-by", required=True)
+    c.add_argument("--repo", action="append", default=[], help="a repository whose WF-007 store lists the obligations (repeatable)")
+    im = sub.add_parser("image", help="worker image commands").add_subparsers(dest="action", required=True, parser_class=parser_class)
+    i = im.add_parser("verify", help="verify a local image against its provenance record (images.verify)")
+    i.add_argument("image_id")
+    i.add_argument("--state-dir", required=True)
+    i.add_argument("--runtime-id", required=True, help="the registered runtime whose daemon holds the image")
+    i.add_argument("--definition", required=True, help="the pinned definition file (adapters/worker-image/definition.json)")
+    i.add_argument("--platform", required=True, type=_platform, help="the daemon's OS/ARCH")
+    i.add_argument("--repo-digest", help="the pinned digest of a pulled image")
+    nd = sub.add_parser("node", help="node identity commands").add_subparsers(dest="action", required=True, parser_class=parser_class)
+    n = nd.add_parser("reprovision", help="mint a new node uuid and binding; never transfers attempts (node.provision replace=True)")
+    n.add_argument("--state-dir", required=True)
+    n.add_argument("--authorized-by", required=True)
+    n.add_argument("--profile", required=True)
+    n.add_argument("--service-uid", required=True, type=int)
+    n.add_argument("--operator-uid", type=int)
+    n.add_argument("--interpreter", required=True)
+    n.add_argument("--git")
+    n.add_argument("--git-exec-path")
+    n.add_argument("--vm-disk")
+
+
+def _gate(state_dir, env, binding=True):
+    """The trusted-invocation check (plan §5.1) and the node binding check (§8.9) before an administrative operation. A node
+    that does not exist yet (the first registration) has only euid 0 to refuse; one that exists but cannot be read refuses."""
+    import os
+    from forgeworker import node as node_mod
+    kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
+    if not os.path.lexists(os.path.join(state_dir, node_mod.NODE_FILE)):
+        node_mod.check_invocation({"profile": "trusted_development"}, euid=env.euid)
+        return None, ""
+    node = node_mod.load(state_dir, **kw)
+    node_mod.check_invocation(node, euid=env.euid, accounts=env.accounts, console=env.console, session="controller")
+    return node, (node.check_binding(env.layers) if binding else "")
+
+
+def _rt_kw(env):
+    return dict(owners=env.owners, allow_sticky=env.allow_sticky, clock=env.clock, timeouts=env.timeouts, sleeper=env.sleeper, **env.runtime_kw)
+
+
+def _stores(repos, env, run_mod):
+    opened = []
+    try:
+        for repo in repos:
+            opened.append((env.store_open or run_mod._open_store)(repo))
+    except BaseException:
+        for s in opened:
+            s.close()
+        raise
+    return opened
+
+
+def _admin(args, env, run_mod):
+    """Map one administrative command onto its library call and return its JSON result (`ok` is true when the call returned)."""
+    import dataclasses
+    from forgeworker import node as node_mod
+    from forgeworker import runtime as runtime_mod
+    from forgeworker import images
+    if args.cmd == "node":
+        _gate(args.state_dir, env, binding=False)
+        node = node_mod.provision(args.state_dir, profile=args.profile, service_uid=args.service_uid, operator_uid=args.operator_uid,
+                                  interpreter=args.interpreter, git=args.git, git_exec_path=args.git_exec_path, reader=env.layers,
+                                  vm_disk=args.vm_disk, replace=True, authorized_by=args.authorized_by, owners=env.owners,
+                                  allow_sticky=env.allow_sticky)
+        return {"ok": True, "node": node.record}
+    node, digest = _gate(args.state_dir, env, binding=args.action != "register")
+    kw = _rt_kw(env)
+    if args.cmd == "image":
+        rt = runtime_mod.Runtime.open(args.state_dir, args.runtime_id, **kw)
+        try:
+            vi = images.verify(rt.client(), args.image_id, definition=images.load_definition(args.definition), state_dir=args.state_dir,
+                               platform=args.platform, repo_digest=args.repo_digest, owners=env.owners, allow_sticky=env.allow_sticky)
+        finally:
+            rt.close()
+        return {"ok": True, "image": dataclasses.asdict(vi)}
+    if args.action == "register":
+        reader = env.data_root_reader or (node_mod.identity_reader(args.data_root) if args.data_root else None)
+        rt = runtime_mod.Runtime.register(args.state_dir, args.runtime_id, args.socket, canary_image=args.canary_image,
+                                          authorized_by=args.authorized_by, data_root_reader=reader, trusted_peers=args.trusted_peer,
+                                          trusted_group=args.trusted_group, **kw)
+        try:
+            return {"ok": True, "runtime": rt.record}
+        finally:
+            rt.close()
+    rt = runtime_mod.Runtime.open(args.state_dir, args.runtime_id, **kw)
+    stores = _stores(args.repo, env, run_mod)
+    try:
+        if args.action == "retire":
+            res = rt.retire(authorized_by=args.authorized_by, evidence_class=args.evidence_class, evidence_ref=args.evidence_ref,
+                            confirm_runtime=args.confirm_runtime, stores=stores, observers=None, node_binding=digest, uid=env.euid)
+        else:
+            res = rt.cleanup(authorized_by=args.authorized_by, stores=stores)
+    finally:
+        for s in stores:
+            s.close()
+        rt.close()
+    res["ok"] = True
+    return res
 
 
 def _emit(obj, out):
@@ -254,6 +414,8 @@ def dispatch(argv, env=None, stdout=None):
                 with open(args.request, "r", encoding="utf-8") as f:
                     req = run_mod.RunRequest.from_data(json.load(f))
                 res = run_mod.run_attempt(req, mode=args.cmd, timeout=args.timeout, env=env)
+        elif args.cmd in ("runtime", "image", "node"):
+            res = _admin(args, env or run_mod.Env(), run_mod)
         elif args.cmd == "cancel":
             res = run_mod.request_cancel(args.runs_root, args.run, args.attempt, by=args.by, reason=args.reason, env=env)
             res["ok"] = True

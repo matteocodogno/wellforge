@@ -266,6 +266,291 @@ def _():
     rig.close()
 
 
+def usage(argv):
+    """The exit code of a command line that does not parse (and what it printed on stdout)."""
+    old, out = sys.stderr, io.StringIO()
+    sys.stderr = io.StringIO()
+    try:
+        try:
+            rc = FWM.dispatch(argv, stdout=out)
+        except SystemExit as e:
+            rc = e.code
+    finally:
+        sys.stderr = old
+    return rc, out.getvalue()
+
+
+def aenv(rig=None, **kw):
+    """The wiring the administrative commands get in these cases (a library caller's, never the command line's)."""
+    d = dict(allow_sticky=True, layers=Layers(), accounts=Accts(), console=Console(), euid=EUID, clock=FakeClock(), sleeper=lambda s: None, runtime_kw={})
+    if rig is not None:
+        d.update(store_open=lambda repo, rig=rig: Store.open(repo, clock=rig.world.clock))
+    d.update(kw)
+    return RUN.Env(**d)
+
+
+def lib_refusal(fn):
+    try:
+        fn()
+    except WorkerError as e:
+        return e.code, e.detail.get("reason")
+    return None, None
+
+
+def cli_refusal(rc, out):
+    return (rc, out["ok"], out["error"]["code"], (out["error"]["detail"] or {}).get("reason"))
+
+
+from forgeworker.errors import WorkerError  # noqa: E402
+from forgeworker import node as NODE  # noqa: E402
+from forgeworker import runtime as RTM  # noqa: E402
+
+
+def fresh_state():
+    st = os.path.join(ROOT, uniq("st"))
+    os.makedirs(st, mode=0o700)
+    return st
+
+
+def fresh_fake(did=None):
+    f = RT.EFake(os.path.join(RT.SOCKDIR, uniq("s")), daemon_id=did or uniq("daemon-"))
+    f.start()
+    RT.FAKES.append(f)
+    return f, f.add_image()
+
+
+def reg_view(rec):
+    return {k: rec[k] for k in ("state", "daemon_id", "peers", "trusted_group", "canary_image", "runtime_id") if k in rec}
+
+
+@case("F8 runtime register: the CLI is Runtime.register (same record, same refusals); the allowlist, trusted group and data root are arguments; usage and euid 0 are refused")
+def _():
+    dr = os.path.join(ROOT, uniq("dr"))
+    os.makedirs(dr, mode=0o700)
+    seen = []
+    for via in ("library", "cli"):
+        st = fresh_state()
+        fake, img = fresh_fake("daemon-f8")
+        if via == "library":
+            rt = RTM.Runtime.register(st, "rt-f8", fake.path, canary_image=img, authorized_by="admin", clock=FakeClock(), sleeper=lambda s: None, allow_sticky=True,
+                                      data_root_reader=NODE.identity_reader(dr), trusted_peers=[{"uid": EUID, "exe": None}], trusted_group={"gid": 4242, "uids": [0, EUID]})
+            rec, rc = rt.record, 0
+            rt.close()
+        else:
+            rc, out = cli(["runtime", "register", "rt-f8", "--state-dir", st, "--socket", fake.path, "--canary-image", img, "--authorized-by", "admin",
+                           "--trusted-peer", str(EUID), "--trusted-group", "4242:0,%d" % EUID, "--data-root", dr], env=aenv())
+            rec = out["runtime"]
+            C.check("ok true", out["ok"], True)
+        seen.append((rc, reg_view(rec), sorted(os.listdir(os.path.join(st, "runtimes", "rt-f8")))))
+        fake_ref = (fake, img, st)
+    C.check("the CLI registered exactly what the library registers (record, ledger files)", seen[1], seen[0])
+    C.check("  the trusted group went into the runtime's EndpointPolicy record (plan 19.2)", seen[1][1]["trusted_group"], {"gid": 4242, "uids": [0, EUID]})
+    fake, img, st = fake_ref
+    rc, out = cli(["runtime", "register", "rt-f8", "--state-dir", st, "--socket", fake.path, "--canary-image", img, "--authorized-by", "admin", "--trusted-peer", str(EUID),
+                   "--data-root", dr], env=aenv())
+    C.check("the same runtime id again: the library's refusal (ownership_mismatch), exit 1", cli_refusal(rc, out)[:3], (1, False, "ownership_mismatch"))
+    st2 = fresh_state()
+    rc, out = cli(["runtime", "register", "rt-x", "--state-dir", st2, "--socket", fake.path, "--canary-image", img, "--authorized-by", "admin", "--data-root", dr], env=aenv())
+    C.check("no trusted peer: the library's refusal, never skipped", cli_refusal(rc, out), (1, False, "unverifiable", "no_trusted_peers"))
+    rc, out = cli(["runtime", "register", "rt-x", "--state-dir", st2, "--socket", fake.path, "--canary-image", img, "--authorized-by", "admin", "--trusted-peer", str(EUID)], env=aenv())
+    C.check("no data-root evidence: the library's refusal", cli_refusal(rc, out), (1, False, "unverifiable", "no_data_root_reader"))
+    rc, out = cli(["runtime", "register", "rt-x", "--state-dir", st2, "--socket", fake.path, "--canary-image", img, "--authorized-by", "admin", "--trusted-peer", str(EUID),
+                   "--data-root", dr], env=aenv(euid=0))
+    C.check("euid 0: identity_mismatch (the trusted-invocation check), nothing registered", (cli_refusal(rc, out), os.path.exists(os.path.join(st2, "runtimes"))),
+            ((1, False, "identity_mismatch", "euid_0"), False))
+    base = ["runtime", "register", "rt-x", "--state-dir", st2, "--socket", fake.path, "--canary-image", img, "--authorized-by", "admin"]
+    for label, argv in (("no socket", ["runtime", "register", "rt-x", "--state-dir", st2, "--canary-image", img, "--authorized-by", "admin"]),
+                        ("a peer that is not a uid", base + ["--trusted-peer", "root"]), ("a relative peer exe", base + ["--trusted-peer", "5:bin/x"]),
+                        ("a malformed group", base + ["--trusted-group", "7"]), ("no verb", ["runtime"]), ("no authority", base[:-2])):
+        C.check("usage: %s -> exit 2, nothing on stdout" % label, usage(argv), (2, ""))
+    rc, out = cli(base + ["--trusted-peer", str(EUID), "--data-root", dr, "--canary-image", "busybox:latest"], env=aenv())
+    C.check("a canary that is not sha256:<Id> is the library's ValueError: usage (2), nothing registered", (rc, out, os.path.exists(os.path.join(st2, "runtimes"))), (2, None, False))
+
+
+IMG_PROV = {"dockerfile_sha256": "a" * 64, "base_image_digest": "sha256:" + "b" * 64, "packages": ["ca-certificates=20230311", "git=1:2.39.5-0+deb12u1"],
+            "build_time": "2026-12-08T10:00:00Z", "builder_node_id": "node-synthetic-1"}
+IMG_DEFN = IM.Definition(dockerfile_sha256=IMG_PROV["dockerfile_sha256"], base_image="python:3.12-slim", base_image_digest=IMG_PROV["base_image_digest"],
+                         packages=("ca-certificates", "git"))
+
+
+def image_world(rig, label_user="10001:10001"):
+    """A provisioned image on the rig's daemon: the record file and the labels, as WF-008B writes them."""
+    cfg = {"User": label_user, "Env": ["PATH=/usr/bin"], "Volumes": None, "Labels": IM.labels_for(IMG_PROV)}
+    iid = rig.fake.add_image(Config=cfg, RepoDigests=[])
+    os.makedirs(os.path.join(rig.state, "images"), mode=0o700, exist_ok=True)
+    fd = os.open(IM.provenance_path(rig.state, iid), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, json.dumps(dict(IMG_PROV, image_id=iid)).encode())
+    os.close(fd)
+    return iid
+
+
+@case("F9 image verify: the CLI is images.verify on the runtime's client (same VerifiedImage, same refusals); the Id, definition, platform and digest are arguments")
+def _():
+    rig = Rig()
+    defn = os.path.join(rig.dir, "definition.json")
+    with open(defn, "w") as f:
+        json.dump({"schema": 1, "dockerfile_sha256": IMG_DEFN.dockerfile_sha256, "base_image": IMG_DEFN.base_image, "base_image_digest": IMG_DEFN.base_image_digest,
+                   "packages": list(IMG_DEFN.packages)}, f)
+    iid = image_world(rig)
+    base = ["image", "verify", iid, "--state-dir", rig.state, "--runtime-id", rig.rid, "--definition", defn]
+    c = T.docker_client(rig.fake.path)
+    c.negotiate()
+    lib = IM.verify(c, iid, definition=IMG_DEFN, state_dir=rig.state, platform=("linux", "arm64"), owners=None, allow_sticky=True)
+    rc, out = cli(base + ["--platform", "linux/arm64"], env=aenv())
+    import dataclasses
+    C.check("the same VerifiedImage as images.verify, exit 0", (rc, out), (0, {"ok": True, "image": norm(dataclasses.asdict(lib))}))
+    rc, out = cli(base + ["--platform", "linux/amd64"], env=aenv())
+    C.check("another platform: the library's image_unverified (platform_mismatch), exit 1",
+            (cli_refusal(rc, out), lib_refusal(lambda: IM.verify(c, iid, definition=IMG_DEFN, state_dir=rig.state, platform=("linux", "amd64"), allow_sticky=True))),
+            ((1, False, "image_unverified", "platform_mismatch"), ("image_unverified", "platform_mismatch")))
+    other = "sha256:" + "0" * 64
+    rc, out = cli(["image", "verify", other] + base[3:] + ["--platform", "linux/arm64"], env=aenv())
+    C.check("an Id the daemon does not hold: image_unverified, exit 1", cli_refusal(rc, out)[:3], (1, False, "image_unverified"))
+    rc, out = cli(["image", "verify", "latest"] + base[3:] + ["--platform", "linux/arm64"], env=aenv())
+    C.check("a tag is not an Id: image_unverified (bad_image_id)", cli_refusal(rc, out), (1, False, "image_unverified", "bad_image_id"))
+    rc, out = cli(base + ["--platform", "linux/arm64"], env=aenv(euid=0))
+    C.check("euid 0: identity_mismatch before any daemon call", cli_refusal(rc, out)[:3], (1, False, "identity_mismatch"))
+    for label, argv in (("no platform", base), ("a platform without an arch", base + ["--platform", "linux"]), ("no Id", ["image", "verify", "--state-dir", rig.state])):
+        C.check("usage: %s -> exit 2, nothing on stdout" % label, usage(argv), (2, ""))
+    rc, out = cli(base + ["--platform", "linux/arm64", "--repo-digest", "not-a-digest"], env=aenv())
+    C.check("a malformed pinned digest is the library's ValueError: usage (2)", rc, 2)
+    rig.close()
+
+
+@case("F10 runtime retire: the CLI is Runtime.retire (attested_loss with the daemon gone; the audit row in each --repo store); refusals are the library's; observer classes are not CLI-reachable")
+def _():
+    res = []
+    for via in ("library", "cli"):
+        rig = Rig()
+        rig.fake.stop()
+        if via == "library":
+            rt = RTM.Runtime.open(rig.state, rig.rid, **rig.kw)
+            out = rt.retire(authorized_by="admin", evidence_class="attested_loss", evidence_ref="ticket-1", confirm_runtime=rig.rid, stores=[rig.store],
+                            node_binding=rig.node.check_binding(Layers()), uid=EUID)
+            rt.close()
+            rc = 0
+        else:
+            OB._unregister_for_tests()
+            rc, out = cli(["runtime", "retire", rig.rid, "--state-dir", rig.state, "--authorized-by", "admin", "--evidence-class", "attested_loss", "--evidence-ref", "ticket-1",
+                           "--confirm-runtime", rig.rid, "--repo", rig.repo], env=aenv(rig))
+        rec = json.load(open(os.path.join(rig.state, "runtimes", rig.rid, "runtime.json")))
+        res.append((rc, out["evidence_class"], len(out["stores"]), out["remaining_uncertainties"], rec["state"], rec["retirement"]["authorized_by"], rec["retirement"]["node_binding"] != ""))
+        rig.close()
+    C.check("the same retirement through both (state retired, one store row, the uncertainties printed, the node binding recorded)", res[1], res[0])
+    rig = Rig()
+    ev = ["--state-dir", rig.state, "--authorized-by", "admin", "--evidence-ref", "t"]
+    rc, out = cli(["runtime", "retire", rig.rid] + ev + ["--evidence-class", "attested_loss", "--confirm-runtime", rig.rid], env=aenv(rig))
+    rt = RTM.Runtime.open(rig.state, rig.rid, **rig.kw)
+    want = lib_refusal(lambda: rt.retire(authorized_by="admin", evidence_class="attested_loss", evidence_ref="t", confirm_runtime=rig.rid))
+    rt.close()
+    C.check("a runtime that still answers is not attested lost: the library's refusal, exit 1, still active",
+            (cli_refusal(rc, out), want, json.load(open(os.path.join(rig.state, "runtimes", rig.rid, "runtime.json")))["state"]),
+            ((1, False, "retirement_refused", "runtime_answers"), ("retirement_refused", "runtime_answers"), "active"))
+    rc, out = cli(["runtime", "retire", rig.rid] + ev + ["--evidence-class", "state_destroyed_observed", "--confirm-runtime", rig.rid], env=aenv(rig))
+    C.check("classes 1 and 2 need observers the command line cannot supply: evidence_unverifiable, nothing retired", cli_refusal(rc, out), (1, False, "retirement_refused", "evidence_unverifiable"))
+    rc, out = cli(["runtime", "retire", rig.rid] + ev + ["--evidence-class", "attested_loss", "--confirm-runtime", "rt-other"], env=aenv(rig))
+    C.check("the confirmation must repeat the runtime id", cli_refusal(rc, out), (1, False, "retirement_refused", "confirmation_mismatch"))
+    rc, out = cli(["runtime", "retire", rig.rid] + ev + ["--evidence-class", "a_human_said_so", "--confirm-runtime", rig.rid], env=aenv(rig))
+    C.check("a class outside the closed set", cli_refusal(rc, out), (1, False, "retirement_refused", "no_evidence_class"))
+    rc, out = cli(["runtime", "retire", rig.rid] + ev + ["--evidence-class", "attested_loss", "--confirm-runtime", rig.rid], env=aenv(rig, euid=0))
+    C.check("euid 0: identity_mismatch", cli_refusal(rc, out)[:3], (1, False, "identity_mismatch"))
+    rc, out = cli(["runtime", "retire", "rt-unknown"] + ev + ["--evidence-class", "attested_loss", "--confirm-runtime", "rt-unknown"], env=aenv(rig))
+    C.check("an unknown runtime: fs_unsafe_path", cli_refusal(rc, out)[:3], (1, False, "fs_unsafe_path"))
+    for label, argv in (("no confirmation", ["runtime", "retire", rig.rid] + ev + ["--evidence-class", "attested_loss"]), ("no class", ["runtime", "retire", rig.rid] + ev + ["--confirm-runtime", rig.rid]),
+                        ("no runtime id", ["runtime", "retire", "--state-dir", rig.state])):
+        C.check("usage: %s -> exit 2, nothing on stdout" % label, usage(argv), (2, ""))
+    rig.close()
+
+
+@case("F11 runtime cleanup: the CLI is Runtime.cleanup (same report); only a retired runtime is cleaned; the identity gate applies")
+def _():
+    reports = []
+    for via in ("library", "cli"):
+        rig = Rig()
+        rt = RTM.Runtime.open(rig.state, rig.rid, **rig.kw)
+        rt.retire(authorized_by="admin", evidence_class="state_destroyed_observed", evidence_ref="t", confirm_runtime=rig.rid, stores=[rig.store],
+                  observers=RTM.Observers(processes=lambda: [], persistent_state=lambda: None))
+        if via == "library":
+            rep = rt.cleanup(authorized_by="admin", stores=[rig.store])
+            rc = 0
+        else:
+            OB._unregister_for_tests()
+            rc, rep = cli(["runtime", "cleanup", rig.rid, "--state-dir", rig.state, "--authorized-by", "admin", "--repo", rig.repo], env=aenv(rig))
+        rt.close()
+        reports.append((rc, rep["complete"], rep["entries"], sorted(set(rep) - {"ok", "runtime_id", "daemon_id"})))
+        rig.close()
+    C.check("the same cleanup report through both (complete, nothing to remove), exit 0", reports[1], reports[0])
+    rig = Rig()
+    rc, out = cli(["runtime", "cleanup", rig.rid, "--state-dir", rig.state, "--authorized-by", "admin"], env=aenv(rig))
+    C.check("a runtime that is not retired: the library's refusal, exit 1", cli_refusal(rc, out), (1, False, "retirement_refused", "not_retired"))
+    rc, out = cli(["runtime", "cleanup", rig.rid, "--state-dir", rig.state, "--authorized-by", "admin"], env=aenv(rig, euid=0))
+    C.check("euid 0: identity_mismatch", cli_refusal(rc, out)[:3], (1, False, "identity_mismatch"))
+    rc, out = cli(["runtime", "cleanup", rig.rid, "--state-dir", rig.state, "--authorized-by", " "], env=aenv(rig))
+    C.check("a blank authority: the library's refusal", cli_refusal(rc, out), (1, False, "retirement_refused", "missing_authorized_by"))
+    for label, argv in (("no authority", ["runtime", "cleanup", rig.rid, "--state-dir", rig.state]), ("no state dir", ["runtime", "cleanup", rig.rid, "--authorized-by", "x"])):
+        C.check("usage: %s -> exit 2, nothing on stdout" % label, usage(argv), (2, ""))
+    rig.close()
+
+
+@case("F12 node reprovision: the CLI is node.provision(replace=True) (a new uuid, the old kept as history, reprovisioned_by); refusals are the library's; euid 0 and a corrupt node are refused")
+def _():
+    outs = []
+    for via in ("library", "cli"):
+        rig = Rig()
+        old = rig.node.uuid
+        if via == "library":
+            nd = NODE.provision(rig.state, profile="trusted_development", service_uid=EUID, interpreter="/opt/wf/bin/python3", reader=Layers(), owners={0, EUID},
+                                allow_sticky=True, replace=True, authorized_by="admin")
+            rec, rc = nd.record, 0
+        else:
+            rc, out = cli(["node", "reprovision", "--state-dir", rig.state, "--authorized-by", "admin", "--profile", "trusted_development", "--service-uid", str(EUID),
+                           "--interpreter", "/opt/wf/bin/python3"], env=aenv())
+            rec = out["node"]
+        outs.append((rc, rec["node_uuid"] != old, rec["previous_node_uuids"] == [old], rec["reprovisioned_by"], rec["profile"], rec["runtimes"], rec["interpreter"]))
+        on_disk = json.load(open(os.path.join(rig.state, "node.json")))
+        C.check("%s: node.json on disk is the printed record" % via, on_disk["node_uuid"], rec["node_uuid"])
+        rig.close()
+    C.check("the same reprovisioning through both", outs[1], outs[0])
+    rig = Rig()
+    base = ["node", "reprovision", "--state-dir", rig.state, "--authorized-by", "admin", "--profile", "trusted_development", "--service-uid", str(EUID), "--interpreter", "/x"]
+    before = open(os.path.join(rig.state, "node.json")).read()
+    rc, out = cli(base, env=aenv(euid=0))
+    C.check("euid 0: identity_mismatch, node.json untouched", (cli_refusal(rc, out)[:3], open(os.path.join(rig.state, "node.json")).read() == before), ((1, False, "identity_mismatch"), True))
+    rc, out = cli(base[:6] + ["--profile", "autonomous_isolated"] + base[8:], env=aenv())
+    C.check("an autonomous node without an operator uid is the library's ValueError: usage (2), node.json untouched", (rc, open(os.path.join(rig.state, "node.json")).read() == before), (2, True))
+    rc, out = cli(base[:6] + ["--profile", "bogus"] + base[8:], env=aenv())
+    C.check("an unknown profile is the library's ValueError: usage (2)", rc, 2)
+    for label, argv in (("no authority", base[:4] + base[6:]), ("a non-numeric service uid", base[:8] + ["--service-uid", "svc", "--interpreter", "/x"]), ("no verb", ["node"])):
+        C.check("usage: %s -> exit 2, nothing on stdout" % label, usage(argv), (2, ""))
+    open(os.path.join(rig.state, "node.json"), "w").write("{broken")
+    rc, out = cli(base, env=aenv())
+    C.check("a node.json that exists but cannot be read refuses (nothing is overwritten on a guess)", (rc, out["ok"]), (1, False))
+    rig.close()
+
+
+@case("F13 the administrative commands as real processes: stdin /dev/null, no terminal, no prompt; a missing node or runtime is a JSON refusal (1); no secret is an argument")
+def _():
+    env = {"PATH": "/usr/bin:/bin"}
+    st = fresh_state()
+    cases = [(["runtime", "retire", "rt-x", "--state-dir", st, "--authorized-by", "a", "--evidence-class", "attested_loss", "--evidence-ref", "r", "--confirm-runtime", "rt-x"], 1),
+             (["runtime", "cleanup", "rt-x", "--state-dir", st, "--authorized-by", "a"], 1),
+             (["image", "verify", "sha256:" + "0" * 64, "--state-dir", st, "--runtime-id", "rt-x", "--definition", "/nope", "--platform", "linux/arm64"], 1),
+             (["node", "reprovision", "--state-dir", st, "--authorized-by", "a", "--profile", "bogus", "--service-uid", "1", "--interpreter", "/x"], 2),
+             (["runtime", "register"], 2)]
+    for argv, want in cases:
+        try:
+            p = subprocess.run([sys.executable, os.path.abspath(__file__), "--cli", json.dumps(argv)], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=60)
+            got = (p.returncode, "[y/N]" in p.stdout + p.stderr or "Password" in p.stdout + p.stderr)
+        except subprocess.TimeoutExpired:
+            got = ("hung", None)
+        C.check("%s -> exit %d, no prompt" % (" ".join(argv[:2]), want), got, (want, False))
+    flags = set()
+    for sp in FWM._parser()._subparsers._group_actions[0].choices.values():
+        for a in sp._actions:
+            flags.update(a.option_strings)
+    C.check("no flag carries a credential value (token, secret, password, key)", sorted(f for f in flags if any(w in f for w in ("token", "secret", "password", "key", "credential"))), [])
+
+
 for f in RT.FAKES:
     f.stop()
 for p_ in RT.CHILDREN:

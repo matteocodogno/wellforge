@@ -43,7 +43,7 @@ Unavailability read as decommissioning, or a person's say-so read as evidence th
 
 ## History
 
-- **2026-12-09.** Written from plan.md section 7.7, 19 C1 and the final code (T15). Retirement is a library call (`Runtime.retire`, `Runtime.cleanup`), not yet a service command.
+- **2026-12-09.** Written from plan.md section 7.7, 19 C1 and the final code (T15). Retirement and cleanup are the library calls `Runtime.retire` and `Runtime.cleanup`, and also the commands `forge-worker runtime retire` and `runtime cleanup` (argument mapping only; the command line supplies no observers, so classes 1 and 2 are refused there as `evidence_unverifiable` and `attested_loss` is the reachable class).
 
 ---
 
