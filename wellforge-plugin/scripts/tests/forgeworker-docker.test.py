@@ -93,6 +93,7 @@ from forgeworker import fence as F  # noqa: E402
 from forgeworker import fs  # noqa: E402
 from forgeworker import images as IM  # noqa: E402
 from forgeworker import node as N  # noqa: E402
+from forgeworker import policy as POL  # noqa: E402
 from forgeworker import run as RUN  # noqa: E402
 from forgeworker import runtime as R  # noqa: E402
 from forgeworker import workspace as W  # noqa: E402
@@ -1710,6 +1711,109 @@ def _():
     rc, res = r.run_child(r.request(), environ={}, child_vars={"DOCKER_HOST": "tcp://127.0.0.1:9", "DOCKER_CONTEXT": "nonexistent", "DOCKER_CONFIG": "/nonexistent"})
     C.check("DOCKER_HOST, DOCKER_CONTEXT and DOCKER_CONFIG in the controller's environment influence nothing: the recorded endpoint is the only one", (res["status"], res["ok"]),
             ("completed", True))
+
+
+# ═══ U. `unrestricted` end to end on the REAL daemon: authorization record, preflight on a real run bridge, egress, no host ports (AC-4.5; plan §11, §12) ═══
+UNRESTRICTED_AUTH = {"authorized_by": "t17", "scope": "real-docker suite", "time": "2026-12-09T00:00:00Z"}
+
+
+def negotiate_unrestricted(brig, store_rig, authorization):
+    """The product's own negotiation for container x unrestricted on THIS suite's node, with the backend's real hooks (continuity, the real
+    preflight on a real run-owned bridge, the 409 probe). Returns the Negotiated record or raises the WorkerError."""
+    hooks = brig.be.negotiation_hooks()
+    labels = {"wf.run": brig.run, "wf.attempt": brig.attempt, "wf.runtime": RT_ID}
+    hooks["probe_executor"] = RUN._LabelledProbe(hooks["probe_executor"], labels)
+    conn = RUN._store_conn(store_rig.world.s)
+    try:
+        return POL.negotiate(NODE, POL.Request(backend="container", network_policy="unrestricted", authorization=authorization), store=conn,
+                             run_id=brig.run, attempt_id=brig.attempt, session="controller", euid=EUID, accounts=Accts(), console=Console(), **hooks)
+    finally:
+        conn.close()
+
+
+@case("U1 `unrestricted`: trusted development gets a run-owned bridge after a clean preflight, reaches the outside (positive control), publishes no host port, records the authorization; "
+      "without the record it is refused; an autonomous node refuses it whatever the record says")
+def _():
+    brig, srig = BRig(), Rig("u1")
+    try:
+        if NODE_PROFILE != "trusted_development":
+            # plan §11 / M7: `unrestricted` is development-only; on an autonomous node it is refused whatever the authorization, before anything is created
+            code = reason_of(lambda: negotiate_unrestricted(brig, srig, UNRESTRICTED_AUTH))
+            print("#   autonomous node, authorized unrestricted -> %s" % (code,))
+            C.check("autonomous node + a valid authorization record: refused `capability_unavailable` (unrestricted_on_autonomous), the record is not a substitute", code,
+                    ("capability_unavailable", "unrestricted_on_autonomous"))
+            code = reason_of(lambda: negotiate_unrestricted(brig, srig, None))
+            C.check("autonomous node, no record: still `capability_unavailable` (the profile refusal comes first)", code[0], "capability_unavailable")
+            code = reason_of(lambda: brig.launch("print(1)", "unrestricted"))
+            C.check("the backend itself, labelled autonomous, refuses to launch `unrestricted` even when called directly", code, ("capability_unavailable", "unrestricted_on_autonomous"))
+            C.check("nothing was created on the daemon: no bridge, no container", (brig.mine("networks"), brig.mine("containers")), ([], []))
+            return
+        internet, sibling_ok, _ip, _port, done = env_control()
+        try:
+            # negative control first: the record is missing -> refused with the plan's code, before any preflight bridge exists
+            code = reason_of(lambda: negotiate_unrestricted(brig, srig, None))
+            print("#   trusted development, no authorization record -> %s" % (code,))
+            C.check("without the authorization record the refusal is `unrestricted_not_authorized` (plan §3 row; the autonomous refusal is capability_unavailable)", code[0], "unrestricted_not_authorized")
+            code = reason_of(lambda: negotiate_unrestricted(brig, srig, {"authorized_by": "t17", "scope": " ", "time": "x"}))
+            C.check("a blank field makes the record invalid: still `unrestricted_not_authorized`", code[0], "unrestricted_not_authorized")
+            C.check("the refusals created no bridge and no container (the preflight never ran)", (brig.mine("networks"), brig.mine("containers"), brig.be.pending()), ([], [], []))
+            code = reason_of(lambda: brig.launch("print(1)", "unrestricted"))
+            C.check("launch without a clean preflight is refused `unverifiable`: authorization alone never gives a bridge", code[0], "unverifiable")
+            # the authorized attempt: negotiation runs the REAL preflight on a REAL run-owned bridge
+            try:
+                neg = negotiate_unrestricted(brig, srig, UNRESTRICTED_AUTH)
+            except WorkerError as e:
+                print("#   the authorized negotiation was refused: %s %s" % (e.code, json.dumps(e.detail, default=str)[:600]))
+                raise
+            print("#   negotiated: status=%s label=%s checks=%s" % (neg.status, neg.label, list(neg.checks)))
+            C.check("negotiated available on the trusted-development node, with the unrestricted gate and the 409 probe passed",
+                    (neg.status, neg.label, "unrestricted" in neg.checks, "network_probe" in neg.checks, "continuity" in neg.checks),
+                    ("available", "trusted_development", True, True, True))
+            C.check("the authorization record is recorded as given (evidence, not proof)", neg.authorization, UNRESTRICTED_AUTH)
+            C.check("the guarantees are the reduced `unrestricted` column: no outbound or cross-run guarantee is claimed",
+                    (neg.guarantees["no_outbound_network"], neg.guarantees["no_other_run_services"]), ("N", "N"))
+            print("#   preflight non-hit observations (silence, not isolation): %s" % json.dumps(brig.be.preflight_observed, sort_keys=True))
+            C.check("the preflight recorded what did not answer as observations, never as a connection", [k for k, v in brig.be.preflight_observed.items() if v == "connected"], [])
+            pend = brig.be.pending()
+            C.check("the clean preflight left exactly one run-owned bridge for the worker, and no leftover probe container", (len(pend), brig.mine("containers")), (1, []))
+            net_id = pend[0][2]
+            netinfo = RAW.json("GET", "/networks/%s" % net_id)
+            print("#   bridge %s: driver=%s internal=%s labels=%s" % (pend[0][1], netinfo.get("Driver"), netinfo.get("Internal"), sorted((netinfo.get("Labels") or {}))))
+            C.check("the bridge is a user-defined bridge: not the default `bridge`, not `--internal`, owned by this run",
+                    (netinfo.get("Driver"), bool(netinfo.get("Internal")), netinfo.get("Name") != "bridge", (netinfo.get("Labels") or {}).get("wf.run")),
+                    ("bridge", False, True, brig.run))
+            cfg = {"targets": [list(t) for t in CB.EXTERNAL_TARGETS + CB.DENYLIST_TARGETS]}
+            h = brig.launch(None, "unrestricted", spec_=brig.spec(None, argv=["/usr/local/bin/python3", "-c", NETPROBE, json.dumps(cfg)]))
+            C.check("the handle says the worker is on a run bridge", h.network, "bridge")
+            workers = [i for k, n, i in brig.be.resources(h) if k == "container"]
+            C.check("the attempt holds exactly one container: the worker", len(workers), 1)
+            worker = workers[0]
+            ci = RAW.json("GET", "/containers/%s/json" % worker)
+            C.check("the worker joined the preflighted bridge (by id), not the default bridge", (ci["HostConfig"]["NetworkMode"], list(ci["NetworkSettings"]["Networks"])),
+                    (net_id, [pend[0][1]]))
+            ports = (ci["HostConfig"].get("PortBindings"), {k: v for k, v in (ci["NetworkSettings"].get("Ports") or {}).items() if v})
+            print("#   worker PortBindings=%r published=%r" % ports)
+            C.check("no host PortBindings, nothing published to the host (also asserted by the backend at creation)", (not ports[0], ports[1]), (True, {}))
+            C.check("the worker ran", brig.be.wait(h, 120).exit_code, 0)
+            rep = last_json(brig.logs(h))
+            print("#   unrestricted worker: %s" % json.dumps(rep))
+            C.check("control: a container on a normal bridge reaches the outside (without it the egress check proves nothing)", internet, True if REQUIRE else internet)
+            ext = {"%s:%s" % t: rep["targets"]["%s:%s" % t] for t in CB.EXTERNAL_TARGETS}
+            if internet:
+                C.check("positive control: the unrestricted worker reaches an external destination (1.1.1.1:443 connected)", ext["1.1.1.1:443"], "connected")
+            C.check("the worker has a network interface beyond loopback (it is not a `none` network)", sorted(set(rep["up"]) - {"lo"}) != [], True)
+            C.check("none of the preflight's denylisted destinations answers from the worker either (the preflight verdict held)",
+                    [k for t in CB.DENYLIST_TARGETS for k in ["%s:%s" % t] if rep["targets"].get(k, "").startswith("connected")], [])
+            C.check("the bridge is consumed by the worker: no pending preflight bridge remains", brig.be.pending(), [])
+            left = brig.be.discard(h)
+            C.check("discard removes the worker, the bridge and the volumes: nothing of the run remains", (left, brig.mine("containers"), brig.mine("networks")), ([], [], []))
+        finally:
+            done()
+    finally:
+        try:
+            brig.be.release_bridge()
+        finally:
+            brig.clean()
 
 
 # ═══ I. barriers: what the REAL daemon does to the epoch canary across a restart (plan §8.7, §8.9; decisions: canary 255/137 UNVERIFIED) ═══
