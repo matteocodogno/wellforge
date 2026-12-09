@@ -333,12 +333,6 @@ class KillOps(procid.SignalOps):
             entry[0].wait(30)
 
 
-class PollKillOps(KillOps):
-    """`KillOps` with the verifier's own descriptor-safe liveness poll: this suite holds far more than 1024 descriptors by the time it
-    reaches the host cases, and `procid.SignalOps.pidfd_exited` (select) refuses descriptor numbers that high."""
-    pidfd_exited = staticmethod(Q._pidfd_exited)
-
-
 class BootReader:
     """The real process reader with another node boot session (a reboot, as the verifier sees it)."""
 
@@ -1436,7 +1430,7 @@ HOST_PROCS = []
 
 
 def host_signals(w):
-    w.signal_ops = PollKillOps(w)
+    w.signal_ops = KillOps(w)
     return w.signal_ops
 
 

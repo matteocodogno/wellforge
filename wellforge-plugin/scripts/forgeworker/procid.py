@@ -381,8 +381,19 @@ class SignalOps:
     @staticmethod
     def pidfd_exited(fd):
         """True once the process behind a pidfd has terminated (the descriptor turns readable)."""
-        r, _, _ = select.select([fd], [], [], 0)
-        return bool(r)
+        # `poll`, not `select`: select raises ValueError for descriptor numbers above FD_SETSIZE (1023), which a busy verifier reaches
+        try:
+            p = select.poll()
+            p.register(fd, select.POLLIN)
+            events = p.poll(0)
+        except (OSError, ValueError, OverflowError, TypeError) as e:
+            raise _unverifiable("cannot poll the pidfd: %s" % e) from None
+        for _, ev in events:
+            if ev & (select.POLLERR | select.POLLNVAL):
+                raise _unverifiable("the pidfd is not pollable (revents 0x%x)" % ev)
+            if ev & select.POLLIN:
+                return True
+        return False
 
 
 class SignalResult:

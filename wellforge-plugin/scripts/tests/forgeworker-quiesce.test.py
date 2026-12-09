@@ -1731,18 +1731,6 @@ def _():
             raise PermissionError(1, "not permitted")
     r = Q.settle_host_group(hrow(oid=oid), hev(rd, ops=Refusing(rd)), may_signal=True)
     C.check("inconclusive(signal_failed)", (r.finding, r.code), (("inconclusive", "signal_failed"), "termination_unverified"))
-    big = []
-    try:
-        import resource
-        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
-        big = [os.open(os.devnull, os.O_RDONLY) for _ in range(min(1100, max(0, soft - 64)))]
-    except OSError:
-        pass
-    r_, w_ = os.pipe()
-    os.close(w_)                                   # EOF: readable
-    C.check("the default pidfd liveness poll answers for a readable descriptor (above FD_SETSIZE where the limit allows: select would raise)", Q._pidfd_exited(r_), True)
-    for fd in big + [r_]:
-        os.close(fd)
 
 
 @case("H5 Quiescer.settle: host rows settle without the daemon (a lost continuity does not touch them) and next to Docker rows; a quiescer with no host evidence is inconclusive")

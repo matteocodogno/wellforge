@@ -35,7 +35,6 @@ import dataclasses
 import hashlib
 import os
 import re
-import select
 import signal
 import sys
 import time
@@ -139,19 +138,6 @@ def parse_host_group_id(oid):
     return procid.ProcessIdentity(int(parts[2]), parts[3], parts[1], int(parts[2]))
 
 
-def _pidfd_exited(fd):
-    """True once the process behind a pidfd has terminated. `poll`, not `procid`'s `select`: a verifier holding more than 1024
-    descriptors would fail `select` with `ValueError` (FD_SETSIZE) on a perfectly good pidfd."""
-    p = select.poll()
-    p.register(fd, select.POLLIN)
-    return bool(p.poll(0))
-
-
-class HostSignalOps(procid.SignalOps):
-    """`procid.SignalOps` with the descriptor-number-safe liveness poll: what the verifier signals a host group with by default."""
-    pidfd_exited = staticmethod(_pidfd_exited)
-
-
 class HostEvidence:
     """What a settler may know about one host worker, injected so a test can model any world. `reader` the `procid` reader;
     `session_members(sid)` the pids of a session (None where the platform cannot list one: Linux only); `platform`
@@ -167,7 +153,7 @@ class HostEvidence:
             session_members = _linux_session_members
         self.session_members = session_members
         self.tree, self.live = tree, live if live is not None else {}
-        self.signal_ops, self.sleeper, self.polls = signal_ops if signal_ops is not None else HostSignalOps, sleeper or time.sleep, polls
+        self.signal_ops, self.sleeper, self.polls = signal_ops if signal_ops is not None else procid.SignalOps, sleeper or time.sleep, polls
 
     def recorded(self, row):
         """The tree record of THIS obligation's worker, or None (a record of another worker is not evidence about this one)."""

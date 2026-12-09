@@ -1038,7 +1038,7 @@ def _():
     C.check("command: the image's bootstrap, then the harness argv", cfg["Cmd"], list(CR.BOOTSTRAP_PREFIX) + list(sp.argv))
     C.check("stdin is open for the bootstrap only", (cfg["OpenStdin"], cfg["StdinOnce"], cfg["AttachStdin"]), (True, True, True))
     attach = rig.fake.seen("POST", r"/attach$")[0]
-    C.check("the one JSON object arrived on the attach stream", json.loads(attach["stdin_received"]), {"API_TOKEN": "granted-synthetic-secret-77"})
+    C.check("the one JSON object arrived on the attach stream", json.loads(rig.fake.stdin_of(attach)), {"API_TOKEN": "granted-synthetic-secret-77"})
     C.check("bootstrap hold: attach then start, journaled", [e["op"] for e in rig.journal()], ["containers.create", "containers.attach", "containers.start"])
     C.check("grants_written names only", [e["names"] for e in rig.fence.read_journal() if e.get("ev") == "grants_written"], [["API_TOKEN"]])
     where = {"configs": json.dumps(rig.fake.configs), "journal": json.dumps(rig.fence.read_journal()), "events": repr(rig.events), "handle": repr(h),

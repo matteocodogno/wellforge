@@ -681,6 +681,10 @@ C.true("the docstring states the residual race honestly",
 real_ops = procid.SignalOps
 C.check("the real SignalOps knows the own-group and the liveness syscalls",
         (callable(real_ops.getpgrp), callable(real_ops.pidfd_exited)), (True, True))
+_bad = os.open(os.devnull, os.O_RDONLY)
+os.close(_bad)
+C.raises_exc("a descriptor the poll cannot answer for (closed) is unverifiable, never 'exited' or 'alive'", WorkerError,
+             lambda: procid.SignalOps.pidfd_exited(_bad))
 if procid.SignalOps.pidfd_open is not None and sys.platform.startswith("linux"):
     import subprocess as _sp
     ch = _sp.Popen([sys.executable, "-c", "import os,time; os.setsid(); time.sleep(30)"])
@@ -693,6 +697,36 @@ if procid.SignalOps.pidfd_open is not None and sys.platform.startswith("linux"):
         os.close(pfd)
     finally:
         ch.kill()
+    # descriptor numbers above FD_SETSIZE (1023): select() raises ValueError on them, poll() does not
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    want = 2100
+    ch = _sp.Popen([sys.executable, "-c", "import os,time; os.setsid(); time.sleep(30)"])
+    hi = None
+    try:
+        if hard != resource.RLIM_INFINITY and hard < want:
+            print("  skip: high pidfd (hard RLIMIT_NOFILE %d < %d)" % (hard, want))
+        else:
+            if soft != resource.RLIM_INFINITY and soft < want:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+            try:
+                pfd = os.pidfd_open(ch.pid)
+                hi = os.dup2(pfd, 1500)
+                os.close(pfd)
+                C.check("high pidfd: the descriptor number is above FD_SETSIZE", hi > 1023, True)
+                C.check("high pidfd: a live process is not exited (select would raise ValueError)", procid.SignalOps.pidfd_exited(hi), False)
+                ch.kill()
+                ch.wait()
+                C.check("high pidfd: an exited process is", procid.SignalOps.pidfd_exited(hi), True)
+            finally:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    finally:
+        ch.kill()
+        ch.wait()
+        if hi is not None:
+            os.close(hi)
+else:
+    print("  skip: real pidfd cases (no pidfd_open on %s)" % sys.platform)
 
 # readers: pure parsers first
 def stat_line(comm, start="987654", state="S"):

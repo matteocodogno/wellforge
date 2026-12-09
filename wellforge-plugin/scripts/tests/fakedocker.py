@@ -36,6 +36,7 @@ import socket
 import struct
 import tarfile
 import threading
+import time
 import urllib.parse
 
 REASONS = {101: "UPGRADED", 200: "OK", 201: "Created", 204: "No Content", 304: "Not Modified",
@@ -209,6 +210,17 @@ class FakeDocker:
         with self.lock:
             return [r for r in self.requests if (method is None or r["method"] == method)
                     and (rx is None or rx.search(r["path"]))]
+
+    def stdin_of(self, entry, timeout=5.0):
+        """The bytes the daemon read from a hijacked attach, once the client has shut its write side. The server thread records
+        them only after it sees EOF, which can land a moment AFTER the client's next request (the start) has returned: a test
+        that indexes `entry["stdin_received"]` straight away races that thread. Raises if no EOF arrives within `timeout`."""
+        end = time.monotonic() + timeout
+        while "stdin_received" not in entry:
+            if time.monotonic() >= end:
+                raise TimeoutError("the attach stdin was not closed within %.1f s" % timeout)
+            time.sleep(0.001)
+        return entry["stdin_received"]
 
     def executed(self, method=None, regex=None):
         return [r for r in self.seen(method, regex) if r["executed"]]
