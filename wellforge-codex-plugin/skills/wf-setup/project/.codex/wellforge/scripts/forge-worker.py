@@ -15,10 +15,10 @@ Commands (each maps 1:1 to a forgeworker library call; the CLI holds no logic of
 `check` (the first stage alone), `doctor --state-dir DIR [--runs-root DIR] [--store-path FILE] [--obligations]` (read-only second
 stage, node identity, store rollback; the store is NOT resolved through git here: pass `--store-path`), `run --request FILE`
 (`forgeworker.run.run_attempt`: one attempt in a dedicated controller process), `cleanup --request FILE` (the same, cleanup only),
-`cancel --runs-root DIR --run R --attempt A --by WHO --reason TEXT` (`run.request_cancel`: records the request, signals nothing),
+`cancel --state-dir DIR --runs-root DIR --run R --attempt A --by WHO --reason TEXT` (`run.request_cancel`: records the request, signals nothing),
 `reconcile --state-dir D --runs-root D --repo D --run R --attempt A --authorized-by WHO --request-id ID
 [--take-over-active-lease]` (`run.reconcile`: the verifier), and `controller` (internal: what `run`/`cleanup` start).
-The administrative commands (plan §4, §6.1, §7.7, §8.9) run the trusted-invocation check (`node.check_invocation`: euid 0 refused, the
+`reconcile` and `cancel` (`node.gate`) and the administrative commands (plan §4, §6.1, §7.7, §8.9) run the trusted-invocation check (`node.check_invocation`: euid 0 refused, the
 service identity on an autonomous node) and the node binding check first: `runtime register RUNTIME_ID --state-dir D --socket PATH
 --canary-image sha256:ID --authorized-by WHO --trusted-peer UID[:EXE]... [--trusted-group GID:UID,UID] [--data-root PATH]`
 (`Runtime.register`), `runtime retire RUNTIME_ID --state-dir D --authorized-by WHO --evidence-class C --evidence-ref REF
@@ -217,6 +217,7 @@ def _parser():
     c.add_argument("--request", required=True)
     c.add_argument("--result", required=True)
     k = sub.add_parser("cancel", help="record a cancellation request for an attempt (signals nothing; the controller acts)")
+    k.add_argument("--state-dir", required=True, help="the node state directory (holds node.json: the trusted-invocation check reads it)")
     k.add_argument("--runs-root", required=True)
     k.add_argument("--run", required=True)
     k.add_argument("--attempt", required=True)
@@ -308,17 +309,11 @@ def _admin_parsers(sub, parser_class):
 
 
 def _gate(state_dir, env, binding=True):
-    """The trusted-invocation check (plan §5.1) and the node binding check (§8.9) before an administrative operation. A node
-    that does not exist yet (the first registration) has only euid 0 to refuse; one that exists but cannot be read refuses."""
-    import os
+    """The trusted-invocation check (plan §5.1) and the node binding check (§8.9) before an administrative operation: `node.gate`,
+    the same one `run.reconcile` and `run.request_cancel` run."""
     from forgeworker import node as node_mod
-    kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
-    if not os.path.lexists(os.path.join(state_dir, node_mod.NODE_FILE)):
-        node_mod.check_invocation({"profile": "trusted_development"}, euid=env.euid)
-        return None, ""
-    node = node_mod.load(state_dir, **kw)
-    node_mod.check_invocation(node, euid=env.euid, accounts=env.accounts, console=env.console, session="controller")
-    return node, (node.check_binding(env.layers) if binding else "")
+    return node_mod.gate(state_dir, euid=env.euid, accounts=env.accounts, console=env.console, layers=env.layers, owners=env.owners,
+                         allow_sticky=env.allow_sticky, binding=binding)
 
 
 def _rt_kw(env):
@@ -417,7 +412,7 @@ def dispatch(argv, env=None, stdout=None):
         elif args.cmd in ("runtime", "image", "node"):
             res = _admin(args, env or run_mod.Env(), run_mod)
         elif args.cmd == "cancel":
-            res = run_mod.request_cancel(args.runs_root, args.run, args.attempt, by=args.by, reason=args.reason, env=env)
+            res = run_mod.request_cancel(args.state_dir, args.runs_root, args.run, args.attempt, by=args.by, reason=args.reason, env=env)
             res["ok"] = True
         else:
             res = run_mod.reconcile(args.state_dir, args.runs_root, args.repo, args.run, args.attempt, authorized_by=args.authorized_by,

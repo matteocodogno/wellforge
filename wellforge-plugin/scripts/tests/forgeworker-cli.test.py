@@ -117,12 +117,12 @@ def _():
         d = os.path.join(rig.runs, "run-f2", "att-%d" % i)
         os.close(__import__("forgeworker.fs", fromlist=["x"]).open_dir_chain(d, create_missing=True, private_leaf=True, allow_sticky=True))
         dirs.append(d)
-    lib = RUN.request_cancel(rig.runs, "run-f2", "att-0", by="op", reason="why", env=RUN.Env(allow_sticky=True))
-    rc, out = cli(["cancel", "--runs-root", rig.runs, "--run", "run-f2", "--attempt", "att-1", "--by", "op", "--reason", "why"], env=RUN.Env(allow_sticky=True))
+    lib = RUN.request_cancel(rig.state, rig.runs, "run-f2", "att-0", by="op", reason="why", env=RUN.Env(allow_sticky=True))
+    rc, out = cli(["cancel", "--state-dir", rig.state, "--runs-root", rig.runs, "--run", "run-f2", "--attempt", "att-1", "--by", "op", "--reason", "why"], env=RUN.Env(allow_sticky=True))
     strip = lambda d: dict({k: v for k, v in d.items() if k != "request"}, request={k: v for k, v in d["request"].items() if k != "at"})    # noqa: E731
     C.check("same state, same request, first, controller_alive", strip(out), dict(strip(norm(lib)), ok=True))
     C.check("exit 0", rc, 0)
-    rc, out = cli(["cancel", "--runs-root", rig.runs, "--run", "run-f2", "--attempt", "no-such", "--by", "op", "--reason", "why"], env=RUN.Env(allow_sticky=True))
+    rc, out = cli(["cancel", "--state-dir", rig.state, "--runs-root", rig.runs, "--run", "run-f2", "--attempt", "no-such", "--by", "op", "--reason", "why"], env=RUN.Env(allow_sticky=True))
     C.check("a missing attempt: exit 1, fs_unsafe_path, nothing created", (rc, out["ok"], out["error"]["code"], os.path.exists(os.path.join(rig.runs, "run-f2", "no-such"))), (1, False, "fs_unsafe_path", False))
     rig.close()
 
@@ -223,7 +223,7 @@ def _():
 def _():
     env = {"PATH": "/usr/bin:/bin"}
     cases = [(["check"], 0), (["bogus"], 2), (["run", "--request", os.path.join(ROOT, "nope.json")], 2),
-             (["cancel", "--runs-root", ROOT, "--run", "r", "--attempt", "a", "--by", "x", "--reason", "y"], 1),
+             (["cancel", "--state-dir", os.path.join(ROOT, "no-state"), "--runs-root", ROOT, "--run", "r", "--attempt", "a", "--by", "x", "--reason", "y"], 1),
              (["reconcile", "--state-dir", os.path.join(ROOT, "no-state"), "--runs-root", ROOT, "--repo", ROOT, "--run", "r", "--attempt", "a", "--authorized-by", "x", "--request-id", "q"], 1)]
     for argv, want in cases:
         try:

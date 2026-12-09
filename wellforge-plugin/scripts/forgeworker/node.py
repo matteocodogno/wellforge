@@ -455,7 +455,16 @@ def provision(state_dir, *, profile, service_uid, operator_uid=None, interpreter
                 old = _read(dfd, state_dir, owners)
                 previous = [old["node_uuid"]] + list(old["previous_node_uuids"])
             except WorkerError:
-                previous = []
+                old, previous = None, []
+            if old is not None and old["profile"] == "autonomous_isolated":
+                # §19.4 T17 fix note: the identity that runs an autonomous node cannot reprovision it into another profile or
+                # another identity; that is a WF-008B provisioning action outside the service identity (AC-16.2, AC-1.3).
+                if profile != "autonomous_isolated":
+                    raise WorkerError("capability_unavailable", "an autonomous node cannot be reprovisioned to another profile",
+                                      {"reason": "autonomous_profile_downgrade", "from": old["profile"], "to": profile})
+                if service_uid != old["service_uid"] or operator_uid != old["operator_uid"]:
+                    raise WorkerError("identity_mismatch", "reprovisioning cannot change the service or operator uid of an autonomous node",
+                                      {"reason": "autonomous_identity_change"})
         record = {"version": VERSION, "node_uuid": str(uuid.uuid4()), "profile": profile, "service_uid": service_uid,
                   "operator_uid": operator_uid, "layers": layers, "interpreter": interpreter, "git": git,
                   "git_exec_path": git_exec_path, "runtimes": [], "previous_node_uuids": previous}
@@ -563,6 +572,19 @@ def check_invocation(node, *, euid=None, accounts=None, console=None, session="c
     if svc in (console or SystemConsole()).owners():
         raise WorkerError("identity_mismatch", "the service uid owns a console or GUI session", {"reason": "service_uid_console"})
     return None
+
+
+def gate(state_dir, *, euid=None, accounts=None, console=None, layers=None, owners=None, allow_sticky=False, binding=True):
+    """The trusted-invocation check (plan §5.1) and, with `binding`, the node binding check (§8.9) in front of an operation that
+    reaches the node's state: one gate for the administrative commands, `reconcile` and `cancel`, library and CLI alike (AC-16.3).
+    A node that does not exist yet (the first registration) has only euid 0 to refuse; one that exists but cannot be read refuses.
+    Returns `(node or None, binding digest or "")`."""
+    if not os.path.lexists(os.path.join(state_dir, NODE_FILE)):
+        check_invocation({"profile": "trusted_development"}, euid=euid)
+        return None, ""
+    node = load(state_dir, owners=owners, allow_sticky=allow_sticky)
+    check_invocation(node, euid=euid, accounts=accounts, console=console, session="controller")
+    return node, (node.check_binding(layers) if binding else "")
 
 
 def check_clock(clock=None):

@@ -555,9 +555,9 @@ def _():
     # wait for the worker to be running: the first poll of /wait by the controller
     rig.fake.script("POST", r"/containers/[0-9a-f]+/kill", FD.status(204), times=1)          # the daemon acknowledges the TERM and the worker ignores it
     rig.wait_worker_running()
-    r = RUN.request_cancel(rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="operator", reason="user asked", env=RUN.Env(allow_sticky=True))
+    r = RUN.request_cancel(rig.state, rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="operator", reason="user asked", env=RUN.Env(allow_sticky=True))
     C.check("the request is recorded, first, and the controller is alive", (r["state"], r["first"], r["controller_alive"], r["request"]["by"]), ("requested", True, True, "operator"))
-    again = RUN.request_cancel(rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="someone else", reason="again", env=RUN.Env(allow_sticky=True))
+    again = RUN.request_cancel(rig.state, rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="someone else", reason="again", env=RUN.Env(allow_sticky=True))
     C.check("the first request stands", (again["first"], again["request"]["by"]), (False, "operator"))
     C.check("the controller finishes", p.wait(120), 0)
     res = json.load(open(resf))
@@ -575,7 +575,7 @@ def _():
     rig.fake.script("POST", r"/containers/[0-9a-f]+/kill", FD.status(500), times=1000)
     p, resf = rig.spawn(rig.request(), slice=0.1)
     rig.wait_worker_running()
-    RUN.request_cancel(rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="operator", reason="stop", env=RUN.Env(allow_sticky=True))
+    RUN.request_cancel(rig.state, rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="operator", reason="stop", env=RUN.Env(allow_sticky=True))
     C.check("the controller finishes with a result (it does not hang, it does not guess)", p.wait(120), 0)
     res = json.load(open(resf))
     C.check("termination_unverified, not ok", (res["ok"], res["status"], res["error"]["code"]), (False, "termination_unverified", "termination_unverified"))
@@ -664,7 +664,7 @@ def _():
     with open(os.path.join(base, "cancel", "request.json"), "w") as f:
         f.write("{torn")
     C.check("a torn record is refused, not read as a request", reason_of(led.requested), ("fs_unsafe_path", "bad_cancel_record"))
-    C.check("a request for an attempt that does not exist is refused, never created", (reason_of(lambda: RUN.request_cancel(os.path.join(ROOT, "nope"), "r", "a", by="x", reason="y", env=RUN.Env(allow_sticky=True)))[0]), "fs_unsafe_path")
+    C.check("a request for an attempt that does not exist is refused, never created", (reason_of(lambda: RUN.request_cancel(os.path.join(ROOT, "no-node"), os.path.join(ROOT, "nope"), "r", "a", by="x", reason="y", env=RUN.Env(allow_sticky=True)))[0]), "fs_unsafe_path")
     C.raises_exc("by is required", ValueError, lambda: led.request("", "r"))
 
 
@@ -972,7 +972,7 @@ def _():
             rig = HostRig(sim=sim == "sim")
             p, resf = rig.spawn(rig.host_request("hold_escape" if escape else "hold", grace_s=0.2), sim=rig.sim, slice=0.05)
             rig.wait_ready()
-            RUN.request_cancel(rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="operator", reason="stop", env=RUN.Env(allow_sticky=True))
+            RUN.request_cancel(rig.state, rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="operator", reason="stop", env=RUN.Env(allow_sticky=True))
             C.check("[%s/escape=%s] the controller finishes" % (sim, escape), p.wait(120), 0)
             res = json.load(open(resf))
             led = CN.CancelLedger(os.path.join(rig.runs, rig.k["run_id"], rig.k["attempt_id"]), allow_sticky=True)

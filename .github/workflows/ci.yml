@@ -1569,6 +1569,10 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-cli.test.py
         env:
           WF_REQUIRE_STORE: "1"
+      # WF-008 T17 fix round 1: reconcile and cancel run the trusted-invocation check (AC-16.3); an autonomous node cannot be reprovisioned down (AC-16.2).
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-qe-invocation.test.py
+        env:
+          WF_REQUIRE_STORE: "1"
       # WF-008 T16: the shipped layout. Renders forgeworker + forge-worker.py through the Codex generator and the
       # OpenCode/Copilot ship(), asserts the file set equals the source set (no __pycache__, test or fixture),
       # imports every submodule from the copy and runs `check`/`--help` from it. The generator needs pyyaml.

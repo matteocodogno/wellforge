@@ -1256,7 +1256,7 @@ def _():
         wk = [c for c in RAW.list("containers", {"label": ["wf.run=%s" % victim.k["run_id"], "wf.kind=wrk"]})]
         C.check("the victim's worker and its detached descendants are alive before the cancellation", (len(wk), wk[0]["State"] if wk else None), (1, "running"))
         C.check("the container runs the init, the worker and the detached children (setsid double fork), as the worker itself counted them", vout["procs"] >= 4, True)
-        req = RUN.request_cancel(victim.runs, victim.k["run_id"], victim.k["attempt_id"], by="t14", reason="the suite's real cancellation", env=RUN.Env(allow_sticky=True))
+        req = RUN.request_cancel(victim.state, victim.runs, victim.k["run_id"], victim.k["attempt_id"], by="t14", reason="the suite's real cancellation", env=RUN.Env(allow_sticky=True))
         C.check("the cancellation request is recorded for the live controller, signalling nothing itself", (req.get("state"), req.get("controller_alive")), (req.get("state"), True))
         p.wait(240)
         with open(vres) as f:
@@ -1481,7 +1481,7 @@ def _():
     p, resf = rig.spawn(rig.request(spec=rig.spec(argv=SLEEPER), grace_s=1), slice=0.3, dump_after=90)
     try:
         wait_until(lambda: rig.output() and "up" in rig.output(), 240, "the worker")
-        RUN.request_cancel(rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="t14", reason="stop", env=RUN.Env(allow_sticky=True))
+        RUN.request_cancel(rig.state, rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="t14", reason="stop", env=RUN.Env(allow_sticky=True))
         C.check("the controller finishes with a result (no hang, no guess)", p.wait(240), 0)
         res = json.load(open(resf))
         C.check("termination_unverified, not ok", (res["ok"], res["status"], res["error"]["code"]), (False, "termination_unverified", "termination_unverified"))

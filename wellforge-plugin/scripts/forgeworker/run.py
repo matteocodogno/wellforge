@@ -832,8 +832,9 @@ def reconcile(state_dir, runs_root, repo, run_id, attempt_id, *, authorized_by, 
     from . import reconcile as rc
     env = env or Env()
     kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
-    node = node_mod.load(state_dir, **kw)
-    digest = node.check_binding(env.layers)
+    node, digest = node_mod.gate(state_dir, euid=env.euid, accounts=env.accounts, console=env.console, layers=env.layers, **kw)
+    if node is None:                                    # reconcile needs a provisioned node (also what authorizes a takeover)
+        node_mod.load(state_dir, **kw)
     store = (env.store_open or _open_store)(repo)
     clock = env.clock or MonotonicClock()
     try:
@@ -848,11 +849,12 @@ def reconcile(state_dir, runs_root, repo, run_id, attempt_id, *, authorized_by, 
         store.close()
 
 
-def request_cancel(runs_root, run_id, attempt_id, *, by, reason, env=None):
+def request_cancel(state_dir, runs_root, run_id, attempt_id, *, by, reason, env=None):
     """Record a cancellation request for an attempt (library entry of `forge-worker cancel`). Signals nothing. Reports whether the
     attempt's controller is alive: if it is not, only `reconcile_attempt` can act on the attempt."""
     env = env or Env()
     kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
+    node_mod.gate(state_dir, euid=env.euid, accounts=env.accounts, console=env.console, binding=False, **kw)      # trusted invocation (§5.1)
     adir = os.path.join(runs_root, run_id, attempt_id)
     os.close(fs.open_dir_chain(adir, private_leaf=True, **kw))          # an attempt that does not exist is refused, never created
     led = cancel_mod.CancelLedger(adir, **kw)

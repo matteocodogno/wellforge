@@ -1084,3 +1084,5 @@ WF-008B. Tests: unit (base, dockerapi, runtime suites) and the rootful CI job, w
 {root, runner uid} as the TCB.
 
 > **§19.3 evidence note (2026-12-09, appended; the approved text above is unchanged).** The exit-255 hard-stop mapping stated as "verified on Docker 29.10.1 only" is observed on Docker 29.10.1 (rootless) and 28.0.4 (rootful), CI run 48285329759 on a6bb2fb.
+
+> **§19.4 T17 fix note (2026-12-09, appended; the approved text above is unchanged).** Final QE and security review found that `reconcile` and `cancel` skipped the §5.1 trusted-invocation check (D1/S-1) and that `node.provision(replace=True)` let the service identity of an autonomous node change its profile or uid (D2/S-2). Fixed in code: `node.gate` (the check the administrative commands use) now runs in `run.reconcile` and `run.request_cancel` (`cancel` takes `--state-dir`); reprovisioning an existing `autonomous_isolated` node refuses a change of `profile`, `service_uid` or `operator_uid`. Such changes are WF-008B provisioning actions outside the service identity.
