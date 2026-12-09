@@ -547,6 +547,10 @@ class Rig:
                  repo=self.repo, sha=self.sha, state_dir=self.state, runtime_id=self.rt_id, runs_root=self.runs, scratch_root=os.path.join(self.dir, "scratch"),
                  image=image_req(), spec=self.spec(), required=[], backend="container", network_policy="none")
         d.update(kw)
+        if d.get("backend") == "host":
+            # a host run names no Docker runtime and no image (plan §4; RunRequest refuses both for `host`)
+            d.pop("runtime_id", None)
+            d.pop("image", None)
         return RUN.RunRequest.from_data(d)
 
     def spawn(self, req, **cfg):
@@ -1740,8 +1744,10 @@ def _():
             # plan §11 / M7: `unrestricted` is development-only; on an autonomous node it is refused whatever the authorization, before anything is created
             code = reason_of(lambda: negotiate_unrestricted(brig, srig, UNRESTRICTED_AUTH))
             print("#   autonomous node, authorized unrestricted -> %s" % (code,))
-            C.check("autonomous node + a valid authorization record: refused `capability_unavailable` (unrestricted_on_autonomous), the record is not a substitute", code,
-                    ("capability_unavailable", "unrestricted_on_autonomous"))
+            # negotiation refuses at the guarantee matrix (policy.MATRIX: container x unrestricted on autonomous), which carries no
+            # reason; the backend's own refusal below carries `unrestricted_on_autonomous`
+            C.check("autonomous node + a valid authorization record: refused `capability_unavailable` by the guarantee matrix, the record is not a substitute", code[0],
+                    "capability_unavailable")
             code = reason_of(lambda: negotiate_unrestricted(brig, srig, None))
             C.check("autonomous node, no record: still `capability_unavailable` (the profile refusal comes first)", code[0], "capability_unavailable")
             code = reason_of(lambda: brig.launch("print(1)", "unrestricted"))

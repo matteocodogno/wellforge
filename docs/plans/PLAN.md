@@ -1017,7 +1017,9 @@ verified on the connection used, with a recorded trusted group (root-equivalent)
   N-2 the reprovision downgrade guard is a policy guard, not a boundary against the service identity that owns
   `node.json`; QE N1 one fake-daemon hang under load in the dockerapi suite (plan 19.1 residual; give the fake's
   `recv` a timeout and make `close_stdin` record its error); `runtime retire` reaches only `attested_loss` until
-  production observers exist; the success path of `forge-worker check` needs the WF-008B protected install.
+  production observers exist; the success path of `forge-worker check` needs the WF-008B protected install. L-1: `node reprovision --profile autonomous_isolated` on a state dir with no `node.json`
+  creates an autonomous node (the CLI's autonomous refusal covers only `node provision`); L-2: under plan 19.5 a
+  refused or timed-out preflight probe is recorded, not gated, and is never proof of isolation.
 
 ## Phase 55 — WF-007: durable run state and recovery (added 2026-12-06)
 

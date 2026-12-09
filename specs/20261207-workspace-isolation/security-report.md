@@ -1,5 +1,18 @@
 # Security review — WF-008 final (production tier)
 
+## Re-check after T17 fix round 2 (6ed9321) — 2026-12-09
+
+**Verdict: PASS WITH NOTES** — 0 critical · 0 high · 0 medium · 2 new low (`verdicts.security: "PASS"`). S-3..S-7, N-1, N-2 stay deferred.
+
+- Host attempts cannot touch Docker or bypass the fence: no runtime or client is opened (`run.py:357-361`, `fence.client = None` at 376-377); the fence keeps node binding, `ops.lock`, seal, journal and controller registration (371-374); a mutating role with no continuity hook raises `unverifiable`/`no_continuity_hook` (`fence.py:952-956`); quiescer `no_runtime` (`quiesce.py:570-572`), inspector marks daemon rows unverifiable (`inspector.py:107-124`); reconcile never calls `require_continuity` for a host attempt (`reconcile.py:146-164, 266-270, 323-341`). Daemon rows on a host-bound attempt are never judged released.
+- A container request cannot be treated as host: `RunRequest.from_data` (`run.py:130-136`) refuses runtime/image on host and requires both otherwise; unknown backends refused (553-556); the marker contains `:`, which `runtime._ID` forbids (`runtime.py:94, 164, 236`).
+- `inspect` is gated like `reconcile` (`run.py` `_gated` → `node.gate`), read-only, no lock, no seal (`reconcile.py:~331`; CLI `forge-worker.py:436-438`).
+- §19.5 does not leak: `preflight_hits`/`preflight_observations` are reached only from `ContainerBackend.preflight` (`container.py:659-661`) via the `("container","unrestricted")` trusted-development cell (`policy.py:60`); autonomous still `capability_unavailable` (`policy.py:61`); `judge`/`FORBIDDEN_TARGETS` unchanged for none/run-local (`container.py:603, 635`); missing probe or unclassified value → `unverifiable` (`container.py:267-271`); only `connected` is a hit (274).
+- Codex copies identical to the source (`diff -rq`); CI/check-all only add the preflight suite.
+- **L-1 (low, new)** `node reprovision --profile autonomous_isolated` bypasses the CLI's "no autonomous provisioning" refusal (`forge-worker.py:359-362`): on a state dir with no `node.json`, `_gate` refuses only euid 0 (`node.py:582-584`) and `provision(replace=True)` creates an autonomous node from nothing. Dev → autonomous upgrade is a recorded decision; create-from-nothing is not. Run-time autonomous gates (closure, selftest, matrix) still apply and the service identity cannot reprovision. The docstring/decisions claim "the CLI refuses autonomous provisioning" is therefore not fully true. Follow-up: refuse autonomous `reprovision` when `node.json` is absent.
+- **L-2 (low, informational)** under §19.5 an RST or timeout to the metadata endpoint or the Docker API ports is a non-hit; `preflight_observed` records it, nothing gates on it. Approved semantics — "no hit" is not "isolated".
+- Info: `_bind` does not compare `req.runtime_id` with an existing binding; an attempt-id collision between host and container would leave daemon rows `unverifiable` (fail closed). A host request on an autonomous node binds `host:local` before the matrix refuses it (harmless).
+
 ## Re-check after T17 fix round 1 (ed9eed2, fix 9da912e) — 2026-12-09
 
 **Verdict: PASS WITH NOTES** — S-1 and S-2 closed; 0 critical · 0 high · 0 medium · 2 new low (`verdicts.security: "PASS"`, notes below). S-3..S-7 stay deferred.
