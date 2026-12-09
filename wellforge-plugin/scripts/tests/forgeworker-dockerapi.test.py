@@ -1052,22 +1052,34 @@ else:
     probe.connect(real)
     obs = D.peer_credentials(probe)      # what the KERNEL says answers on this socket (plan §19 A1)
     probe.close()
-    print("  real daemon peer (kernel-reported): uid=%s pid=%s exe=%s; socket owner uid=%s" % (obs.uid, obs.pid, obs.exe, os.stat(real).st_uid))
-    C.check("real daemon: the kernel names a peer with a uid and an executable", (isinstance(obs.uid, int), isinstance(obs.exe, str)), (True, True))
-    real_policy = D.EndpointPolicy([D.TrustedPeer(obs.uid, obs.exe)])        # allow_sticky False: the real chain is strict
+    st_real = os.stat(real)
+    print("  real daemon peer (kernel-reported): uid=%s pid=%s exe=%s; socket owner uid=%s gid=%s mode=%s" % (obs.uid, obs.pid, obs.exe, st_real.st_uid, st_real.st_gid, oct(st_real.st_mode & 0o7777)))
+    # The allowlist is exactly the kernel-reported peer. With socket activation (docker.socket) the listener was created by systemd, so the kernel
+    # names pid 1 (uid 0), not dockerd; a reader that is not root cannot read root's exe, so `exe` is None. A uid-only entry is then all the
+    # kernel lets anyone verify, and an entry that REQUIRES an exe is unverifiable and refused (the docker suite's A1 does the same).
+    C.check("real daemon: the kernel names a peer: a uid and a pid, and an exe where /proc lets this reader see it", (isinstance(obs.uid, int), isinstance(obs.pid, int), obs.exe is None or isinstance(obs.exe, str)), (True, True, True))
+    # A rootful dockerd's socket is root:<group> 0660 (plan 19.2, F-1): the node policy records that group and the uids that may be in it
+    # ({root, this uid} plus WF_DOCKER_TCB_UIDS), exactly as the docker suite does; a socket that is owner-only needs no group.
+    tcb = None
+    if st_real.st_uid == 0 and st_real.st_mode & 0o070:
+        tcb = D.TrustedGroup(st_real.st_gid, {0, os.geteuid()} | {int(u) for u in os.environ.get("WF_DOCKER_TCB_UIDS", "").split(",") if u})
+    print("  trusted group recorded for the policy: %s" % (tcb.to_dict() if tcb else None))
+    real_policy = D.EndpointPolicy([D.TrustedPeer(obs.uid, obs.exe)], trusted_group=tcb)        # allow_sticky False: the real chain is strict
     rc = D.DockerClient(real, endpoint=real_policy)
-    C.check("real daemon: ping through the verified endpoint (chain + owner + peer uid and exe)", rc.ping(), True)
+    C.check("real daemon: ping through the verified endpoint (chain + owner/group + peer uid and exe)", rc.ping(), True)
     nd = rc.negotiate()
     print("  real daemon API %s (min %s), Docker %s" % (nd["ApiVersion"], nd["MinAPIVersion"], nd["Version"]))
     inf = rc.info()
     C.true("real daemon: /info has an ID", isinstance(inf["ID"], str) and inf["ID"])
     C.check("real daemon: the connection recorded the verified peer", (rc.last_peer.uid, rc.last_peer.exe), (obs.uid, obs.exe))
-    wrong = D.DockerClient(real, endpoint=D.EndpointPolicy([D.TrustedPeer(obs.uid + 1)]))
+    wrong = D.DockerClient(real, endpoint=D.EndpointPolicy([D.TrustedPeer(obs.uid + 1)], trusted_group=tcb))
     e = err_of(lambda: wrong._call("ping", versioned=False))
     C.check("real daemon: another uid on the allowlist refuses (peer_uid_not_allowed)", (reason(e), e.detail.get("why")), ("endpoint_refused", "peer_uid_not_allowed"))
-    wrong = D.DockerClient(real, endpoint=D.EndpointPolicy([D.TrustedPeer(obs.uid, "/nonexistent/not-the-daemon")]))
+    wrong = D.DockerClient(real, endpoint=D.EndpointPolicy([D.TrustedPeer(obs.uid, "/nonexistent/not-the-daemon")], trusted_group=tcb))
     e = err_of(lambda: wrong._call("ping", versioned=False))
-    C.check("real daemon: the right uid but another executable refuses (peer_exe_mismatch)", (reason(e), e.detail.get("why")), ("endpoint_refused", "peer_exe_mismatch"))
+    # an exe the kernel does not show this reader cannot be compared: an entry that needs one is refused as unverifiable, never admitted
+    C.check("real daemon: the right uid but another executable refuses (peer_exe_mismatch; peer_unverifiable when the exe is not readable)", (reason(e), e.detail.get("why")),
+            ("endpoint_refused", "peer_exe_mismatch" if obs.exe is not None else "peer_unverifiable"))
     C.check("real daemon: a read-only client (no hook needed) cannot mutate", err_of(lambda: rc.volume_create({"Name": "wf-smoke-never"})).__class__.__name__, "UnfencedMutation")
 
 for g in ALL_FAKES:
