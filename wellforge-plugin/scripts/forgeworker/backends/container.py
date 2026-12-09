@@ -62,6 +62,7 @@ DENYLIST_TARGETS = (("169.254.169.254", 80), ("fd00:ec2::254", 80), ("192.168.5.
                     ("host.docker.internal", 2376), ("host.lima.internal", 2375), ("host.lima.internal", 2376))
 EXTERNAL_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 53))
 FORBIDDEN_TARGETS = EXTERNAL_TARGETS + DENYLIST_TARGETS          # none / run-local: every one must fail
+PROBE_RESULTS = ("connected", "refused", "timeout", "unreachable", "unresolved")
 PREFLIGHT_TARGETS = DENYLIST_TARGETS                             # unrestricted: the public internet is allowed, these must not answer
 
 # The only credential-LOOKING service settings: `trust` authentication for disposable synthetic data (plan §11). A password is never one.
@@ -264,7 +265,18 @@ def preflight_hits(obs, targets=PREFLIGHT_TARGETS):
     missing = ["%s:%s" % t for t in tuple(targets) + ((gw, 2375), (gw, 2376)) if "%s:%s" % t not in probes]
     if missing:
         raise WorkerError("unverifiable", "the preflight did not report %d probe(s)" % len(missing), {"check": "preflight", "missing": missing[:8]})
-    return sorted(k for k, v in probes.items() if v in ("connected", "refused"))
+    odd = sorted(k for k, v in probes.items() if v not in PROBE_RESULTS)
+    if odd:                 # an unexpected probe failure (an errno the probe cannot classify, a malformed value) is explicit, never a quiet non-hit
+        raise WorkerError("unverifiable", "the preflight probe failed unexpectedly for %d destination(s)" % len(odd), {"check": "preflight", "failed": odd[:8]})
+    # plan 19.5: only a successful TCP connection answers. A refusal (RST), a timeout, an unreachable or unresolved destination is NOT a hit, and is
+    # NOT proof of isolation either: it is recorded in `preflight_observations`. (`judge` for none/run-local is unchanged: there a refusal still fails.)
+    return sorted(k for k, v in probes.items() if v == "connected")
+
+
+def preflight_observations(obs):
+    """The non-hit outcomes of the preflight (`{destination: refused|timeout|unreachable|unresolved}`): evidence of silence, never of isolation."""
+    probes = _get(obs, "net", "probes")
+    return {k: v for k, v in sorted(probes.items()) if v != "connected"} if isinstance(probes, dict) else {}
 
 
 # ── services (AC-4.7) ───────────────────────────────────────────────────────────────────────────────────
@@ -511,6 +523,7 @@ class ContainerBackend(base.ExecutionBackend):
         self.host_cpus = host_cpus
         self._launched = {}
         self._bridge = None
+        self.preflight_observed = {}
 
     # ── what policy.negotiate needs (T8) ─────────────────────────────────────────────────────────────
     def negotiation_hooks(self):
@@ -643,7 +656,9 @@ class ContainerBackend(base.ExecutionBackend):
             cfg = profile_config(self.image.image_id, labels=self.labels, net=nid, shadow=self.image.volumes, pids=base.Limits().pids,
                                  cmd=self._probe_cmd("preflight", challenge, {"targets": PREFLIGHT_TARGETS, "gateway": True}))
             cid = res.container("pre", cfg, role="preflight")
-            hits = preflight_hits(self._probe(res, cid, "preflight", challenge))
+            report = self._probe(res, cid, "preflight", challenge)
+            hits = preflight_hits(report)
+            self.preflight_observed = preflight_observations(report)
         except BaseException as e:
             left = res.discard()
             if isinstance(e, WorkerError):
