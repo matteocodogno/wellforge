@@ -23,9 +23,16 @@ collected or cleaned up, the obligations stay `held`, and the attempt is for `re
 leaves its obligations as they are; the result says which obligations still block. The task itself is never completed here:
 that, and the lease, belong to the caller (WF-009); this returns what a caller needs to decide.
 
-**Not done here** (stated): `host` backend runs (the host worker's cancellation and verification are `cancel.py`; its
-`host_process_group` obligations have no inspector finding yet and stay blocking, plan §8.4/T7), `unrestricted` bridge
-cleanup beyond the backend's own, and real-Docker verification (T14).
+**The host backend** (T13a; trusted development, `unrestricted`, authorized only - the matrix refuses every other cell): the worker is a
+child process group of the controller (`backends/host.py`). Its `host_process_group` obligation is opened by the `Tracker` on the
+backend's `intend` event, before the leader starts; the leader's identity (pid, start time, boot session) and the (pid, start time)
+pairs of its tree are recorded durably (`<attempt>/cancel/tree.json`) and confirmed through the inspector's `created` finding. The
+obligation is `released` only when the inspector can prove the group gone (`quiesce.host_group_verdict`: Linux, same boot - the
+leader, every recorded pair and the session are gone; macOS - never, except across a boot, because its remainder cannot be scanned,
+plan §3); anything else is `unknown` and the run reports `termination_unverified`. The host has no handoff: a run that requires
+outputs is refused. Its workspace is a checkout of the authorized commit under the scratch root, left in place.
+
+**Not done here** (stated): `unrestricted` bridge cleanup beyond the backend's own, and real-Docker verification (T14).
 """
 from __future__ import annotations
 
@@ -45,7 +52,8 @@ from . import cleanup as cleanup_mod
 from . import credentials, dockerapi, fs, handoff, images, node as node_mod, policy, quarantine, runtime as runtime_mod, workspace
 from . import fence as fence_mod
 from . import inspector as INS
-from .backends import base, container
+from . import quiesce
+from .backends import base, container, host
 from .clock import Deadline, MonotonicClock, Timeouts
 from .errors import WorkerError
 
@@ -166,6 +174,9 @@ class Env:
     disk_interval_s: float = 30.0
     harden: bool = True
     own_group: bool = True               # False only for a test that plays the controller inside its own process
+    host_platform: object = None          # `sys.platform` as far as host process groups go (tests model Linux on macOS)
+    host_lister: object = None            # `leader pid -> [pid]`: the tree scan of the host worker (None: the platform's own)
+    host_members: object = None           # `sid -> [pid]`: the session scan of a host process group (None: the platform's own)
     runtime_kw: dict = dataclasses.field(default_factory=dict)
 
     def point(self, name):
@@ -229,11 +240,28 @@ class Tracker:
 
     def __call__(self, event, kind, name, ident):
         self.events.append((event, kind, name, ident))
+        if kind == host.HOST_KIND:
+            return self._host(event, name, ident)
         if kind not in ("volume", "container", "network"):
             return
         if event == "intend":
             self.open(kind, name)
         elif event in ("created", "removed"):
+            self.observe()
+
+    def _host(self, event, name, ident):
+        """`intend` opens the obligation (before the leader starts); `created` records the leader's identity durably (the tree record the
+        verifier reads), starts the tree witness, and confirms through the inspector."""
+        if event == "intend":
+            self.open(host.HOST_KIND, name)
+        elif event == "created":
+            c = self.ctx
+            c.host_live[name] = ident
+            c.cancels.write_tree(name, ident, [(ident.pid, ident.start_time)])
+            c.witness = cancel_mod.TreeWitness(ident, lister=c.env.host_lister, sink=lambda pairs: c.cancels.write_tree(name, ident, pairs))
+            c.witness.snapshot()
+            self.observe()
+        elif event == "removed":
             self.observe()
 
     def open(self, kind, name):
@@ -331,7 +359,9 @@ def open_session(req, env):
         c.cancels = cancel_mod.CancelLedger(c.fence.path, **kw)
         _bind(c)
         c.tracker = Tracker(c)
-        stack.enter_context(c.inspector.bind(req.attempt_id, INS.Context(runtime=c.runtime, client=c.read_client)))
+        c.host_live, c.witness = {}, None
+        c.host = quiesce.HostEvidence(reader=env.reader, platform=env.host_platform, session_members=env.host_members, tree=c.cancels.tree, live=c.host_live)
+        stack.enter_context(c.inspector.bind(req.attempt_id, INS.Context(runtime=c.runtime, client=c.read_client, host=c.host)))
         yield c
     finally:
         stack.close()
@@ -503,8 +533,10 @@ def _meta(c):
 def _drive(c):
     req, env = c.req, c.env
     spec = req.launch_spec()
+    if req.backend == "host":
+        return _drive_host(c, spec)
     if req.backend != "container":
-        raise _fail("capability_unavailable", "backend_not_wired", "run.py drives the container backend; the host backend's cancellation is cancel.py")
+        raise _fail("capability_unavailable", "backend_not_wired", "run.py drives the container and host backends only")
     img = _verify_image(c)
     backend = container.ContainerBackend(
         c.fence, image=img, epoch=lambda: c.runtime.current_epoch(c.read_client), label=c.node.profile, lease_budget=c.timeouts.lease,
@@ -587,6 +619,106 @@ def _drive(c):
     return _result(c, status, ok=done and error is None, cleanup=rep, error=error, output_bytes=pump.bytes, **out)
 
 
+# ── the host backend (T13a) ───────────────────────────────────────────────────────────────────────
+def _negotiate_host(c, req):
+    conn = _store_conn(c.store)
+    try:
+        return policy.negotiate(c.node, policy.Request(backend=req.backend, network_policy=req.network_policy, trusted_host=req.trusted_host,
+                                                       authorization=req.authorization, grants=tuple(g.partition("=")[0] for g in req.grants)),
+                                store=conn, registry=c.env.authz_registry, run_id=req.run_id, attempt_id=req.attempt_id, session="controller",
+                                unattended=req.unattended, euid=c.env.euid, accounts=c.env.accounts, console=c.env.console)
+    finally:
+        conn.close()
+
+
+def _host_checkout(c, source, workspace_root):
+    """The authorized commit as a working tree in an owner-only directory: `git checkout` of `refs/wf/base` from the scratch repository
+    (hardened environment, no hook, filter or config of the source). The directory outlives the run (the host has no handoff)."""
+    req, env = c.req, c.env
+    kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
+    path = os.path.join(workspace_root, "ws-%s" % secrets.token_hex(8))
+    os.close(fs.open_dir_chain(path, create_missing=True, private_leaf=True, **kw))
+    git = workspace.git_executable(None, **kw)
+    # `repo.git` is the scratch repository `workspace.acquire_source` creates inside `source.scratch`
+    workspace._git(git, ["--git-dir", os.path.join(source.scratch, "repo.git"), "--work-tree", path, "checkout", "-q", "-f", "refs/wf/base", "--", "."],
+                   cwd=path)
+    return path
+
+
+def _host_output(c, backend, handle, prepared):
+    """The worker's combined output, capped and redacted (best effort, plan §10.8), to `<attempt>/output.log` like the container's."""
+    redactor = prepared.redactor() if prepared else None
+    with open(backend.output_path(handle), "rb") as f:
+        data = f.read(OUTPUT_MAX)
+    if redactor is not None:
+        data = redactor.redact(data)
+    fd = os.open(os.path.join(c.fence.path, "output.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    return len(data)
+
+
+def _drive_host(c, spec):
+    req, env = c.req, c.env
+    if req.required or spec.expected_artifacts:
+        raise _fail("capability_unavailable", "host_handoff_unsupported", "the host backend has no artifact handoff: a run that requires outputs "
+                    "needs the container backend")
+    kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
+    host_scratch = os.path.join(req.scratch(), "host")
+    os.close(fs.open_dir_chain(host_scratch, create_missing=True, private_leaf=True, **kw))
+    backend = host.HostBackend(run_id=req.run_id, attempt_id=req.attempt_id, scratch_root=host_scratch,
+                               trusted_host=req.trusted_host, profile=c.node.profile, lease_budget=c.timeouts.lease, euid=env.euid,
+                               track=c.tracker, platform=env.host_platform, **kw)
+    c.backend = backend
+    neg = _negotiate_host(c, req)
+    env.point("after_negotiate")
+    out = {"negotiated": {"backend": neg.backend, "network_policy": neg.network_policy, "status": neg.status, "checks": list(neg.checks)}}
+    source = workspace.acquire_source(req.repo, req.sha, req.scratch(), depth=req.depth, **kw)
+    try:
+        ws_path = _host_checkout(c, source, req.scratch())
+    finally:
+        source.close()
+    ws = backend.issue_workspace(ws_path)
+    out["workspace"] = ws_path
+    prepared = None
+    if req.grants:
+        prepared = credentials.prepare(list(req.grants), declared=spec.required_credential_names, profile=c.node.profile,
+                                       network_policy=req.network_policy, run_id=req.run_id, attempt_id=req.attempt_id,
+                                       environ=env.environ if env.environ is not None else os.environ, authorization=req.authorization,
+                                       registry=env.authz_registry, prerequisites_verified=True, enforcement_verified=False)
+        notes = _notes(req)
+        c.tracker.on_worker = lambda oid: credentials.record_exposures(
+            c.store, prepared, holder=req.holder, token=req.token, attempt_id=req.attempt_id, worker_obligation_id=oid, notes=notes,
+            request_prefix="exp:%s" % req.attempt_id)
+    missing = sorted(set(spec.required_credential_names) - set(prepared.names if prepared else ()))
+    if missing:
+        raise _fail("credential_unavailable", "required_not_granted", "declared credential(s) not granted: %s" % ", ".join(missing), missing=missing)
+    env.point("before_launch")
+    c.launched = True
+    handle = backend.launch(spec, ws, prepared, req.network_policy, base.Limits(**req.limits) if req.limits else None)
+    env.point("after_launch")
+    exit_info, cancelled = _wait(c, backend, handle, spec, None)
+    env.point("after_exit")
+    out["exit"] = None if exit_info is None else dataclasses.asdict(exit_info)
+    if cancelled:
+        out["cancel"] = cancel_mod.Canceller(backend, handle, c.cancels, clock=c.clock, sleeper=c.sleeper, grace_s=req.grace_s,
+                                             poll_s=min(0.5, max(0.01, req.grace_s / 4)), witness=c.witness).execute()
+        env.point("after_cancel")
+    try:
+        out["output_bytes"] = _host_output(c, backend, handle, prepared)
+    except OSError as e:
+        out["output_error"] = type(e).__name__
+    c.tracker.observe()                              # the inspector judges the group: released only on a verified-gone group
+    blocking = _blocking(c)
+    if blocking:
+        return _result(c, "termination_unverified", error={"code": "termination_unverified", "message": "the host worker's process group is not verified "
+                       "gone (a surviving member, or a remainder this platform cannot scan): its obligation blocks release", "detail": {
+                           "cancel": out.get("cancel", {}).get("survivors")}}, **out)
+    return _result(c, "cancelled" if cancelled else "completed", ok=True, **out)
+
+
 def _wait(c, backend, handle, spec, monitor):
     """Wait on the worker in slices; between slices look for a cancellation request, the disk monitor and the lease budget.
     Returns `(ExitInfo or None, cancelled)`."""
@@ -600,7 +732,7 @@ def _wait(c, backend, handle, spec, monitor):
         if budget.expired():
             c.cancels.request("controller", "timeout")
             return None, True
-        if nxt.expired():
+        if monitor is not None and nxt.expired():
             try:
                 monitor.poll_once()
             except Exception:  # noqa: BLE001 - a failed poll is `unavailable`, never an answer
@@ -608,6 +740,10 @@ def _wait(c, backend, handle, spec, monitor):
             nxt = Deadline(c.clock, env.disk_interval_s)
             if c.cancels.requested() is not None:
                 return None, True
+        witness = getattr(c, "witness", None)
+        if witness is not None:                    # a host worker's tree, recorded again each slice: a child that escapes later is still a pair
+            witness.snapshot()
+            env.point("wait_slice")
         try:
             return backend.wait(handle, env.slice_s), False
         except WorkerError as e:
@@ -706,7 +842,7 @@ def reconcile(state_dir, runs_root, repo, run_id, attempt_id, *, authorized_by, 
                                                                                             data_root_reader=env.data_root_reader, **kw, **env.runtime_kw),
                       node_digest=digest, store_factory=lambda: (env.store_open or _open_store)(repo), clock=clock, timeouts=env.timeouts,
                       sleeper=env.sleeper, roles=env.roles, reader=env.reader, fence_hooks=env.fence_hooks,
-                      take_over_active_lease=take_over_active_lease, **kw)
+                      take_over_active_lease=take_over_active_lease, host_platform=env.host_platform, host_members=env.host_members, **kw)
         return rc.reconcile_attempt(store, run_id, attempt_id, authorized_by=authorized_by, request_id=request_id, env=renv, inspector=ins)
     finally:
         store.close()

@@ -26,7 +26,7 @@ import threading
 
 from . import dockerapi
 from .errors import WorkerError
-from .quiesce import Quiescer, Settlement, _inconclusive, _labels_of, _ours, adopt, volume_object_id
+from .quiesce import HOST_KIND, Quiescer, Settlement, _inconclusive, settle_host_group, _labels_of, _ours, adopt, volume_object_id
 
 
 @dataclasses.dataclass
@@ -41,6 +41,7 @@ class Context:
     image: object = None
     tombstone_opener: object = None
     controller_status: object = None
+    host: object = None                  # `quiesce.HostEvidence` (host process groups); None = none can be settled
     hooks: object = None
     deadline: object = None
     results: dict = dataclasses.field(default_factory=dict)       # obligation_id -> Settlement (last reconcile pass)
@@ -84,7 +85,7 @@ class Inspector:
                                   {"reason": "seal_mismatch"})
             q = Quiescer(ctx.runtime, ctx.client, fence=ctx.fence, journal=ctx.journal, seal_id=ctx.seal_id,
                          image=ctx.image, tombstone_opener=ctx.tombstone_opener, controller_status=ctx.controller_status,
-                         hooks=ctx.hooks, deadline=ctx.deadline)
+                         hooks=ctx.hooks, deadline=ctx.deadline, host=ctx.host)
             settlements = q.settle(snapshot)
         else:
             settlements = self._confirm(snapshot, ctx)
@@ -111,13 +112,15 @@ class Inspector:
 
     # ── confirm (controller) ─────────────────────────────────────────────────────────────────
     def _confirm(self, snapshot, ctx):
-        rows = [r for r in snapshot["obligations"] if r["state"] in ("open", "held", "unknown")
-                and r["kind"] in ("container", "network", "volume")]
+        live = [r for r in snapshot["obligations"] if r["state"] in ("open", "held", "unknown")]
+        # a host process group is judged from process identity, never from the daemon: its continuity is not Docker's
+        out = [settle_host_group(r, ctx.host, may_signal=False) if ctx.host is not None else _inconclusive(r, "no_host_evidence", "unverifiable")
+               for r in live if r["kind"] == HOST_KIND]
+        rows = [r for r in live if r["kind"] in ("container", "network", "volume")]
         try:
             ctx.runtime.require_continuity(ctx.client)
         except WorkerError as e:
-            return [_inconclusive(r, "continuity_lost", "continuity_lost") for r in rows]
-        out = []
+            return out + [_inconclusive(r, "continuity_lost", "continuity_lost") for r in rows]
         for r in rows:
             try:
                 s = self._confirm_one(r, ctx.client)

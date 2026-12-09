@@ -7,14 +7,19 @@ stdin `/dev/null`, and terminate by the verified group signal of `procid`. It ex
 `trusted_host=True`, and never as a fallback for the container backend.
 
 Termination (I6): the verified group kill, then the group is probed. Linux: the group being gone is the verification (a worker that
-`setsid`s out of its group is undetected and stated in the report). macOS: the remainder cannot be verified, so the report is NOT verified and
-blocks release (plan §3 guarantee matrix). The (pid, start time) pairs and the canary of AC-7.2 belong to T13.
+`setsid`s out of its group is undetected here and stated in the report; the controller's (pid, start time) pairs of `cancel.TreeWitness`
+catch it). macOS: the remainder cannot be verified, so the report is NOT verified and blocks release (plan §3 guarantee matrix).
+
+Obligation (T13a, plan §7.1, §8.4): `launch` reports `track("intend", "host_process_group", name, None)` BEFORE the leader starts (an
+exception there aborts the launch: no process without its obligation) and `track("created", ..., identity)` after it (pid, start time,
+boot session). If recording the start fails the group is killed and the launch fails: a worker nobody recorded is not left running.
 
 Standard library only.
 """
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import secrets
@@ -28,6 +33,7 @@ from . import base
 
 HOST_PATH = "/usr/local/bin:/usr/bin:/bin"
 WORKER_LABEL = "trusted_development"
+HOST_KIND = "host_process_group"
 GRACE_S = 10
 
 
@@ -51,7 +57,7 @@ class _Proc:
 class HostBackend(base.ExecutionBackend):
     name = "host"
 
-    def __init__(self, *, run_id, attempt_id, scratch_root, trusted_host=False, profile=None, lease_budget=None, euid=None, **fs_kw):
+    def __init__(self, *, run_id, attempt_id, scratch_root, trusted_host=False, profile=None, lease_budget=None, euid=None, track=None, platform=None, **fs_kw):
         super().__init__()
         if trusted_host is not True:
             raise WorkerError("host_not_trusted", "the host backend needs trusted_host=True", {})
@@ -65,6 +71,8 @@ class HostBackend(base.ExecutionBackend):
         os.close(fs.open_dir_chain(scratch_root, private_leaf=True, **self._fs))
         self.scratch_root = scratch_root
         self._budget = lease_budget
+        self.track = track or (lambda *a: None)
+        self._platform = sys.platform if platform is None else platform      # a test models another platform's verification (T13a)
         self._workspaces = {}
         self._procs = {}
 
@@ -118,6 +126,8 @@ class HostBackend(base.ExecutionBackend):
             # the values leave the Prepared only here, into the child's environment (the host backend's delivery, plan §3 "env vars only")
             env.update(json.loads(grants._payload().decode("ascii")))
         out = os.path.join(directory, "output.log")
+        name = "wf-wrk-%s-%s" % (hashlib.sha256(self.run_id.encode()).hexdigest()[:8], token)
+        self.track("intend", HOST_KIND, name, None)              # the obligation exists before the leader can (plan §7.6)
         ofd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
             popen = subprocess.Popen(list(spec.argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=ofd, stderr=subprocess.STDOUT,
@@ -129,6 +139,11 @@ class HostBackend(base.ExecutionBackend):
         except Exception:
             _kill_quietly(popen)
             raise
+        try:
+            self.track("created", HOST_KIND, name, ident)
+        except BaseException:
+            _kill_quietly(popen)
+            raise
         handle = HostHandle(backend=self.name, token=token, run=self.run_id, attempt=self.attempt_id, label=self.label, pid=popen.pid)
         self._issued[token] = handle
         self._procs[token] = _Proc(popen, ident, directory, out, ws.token)
@@ -136,6 +151,10 @@ class HostBackend(base.ExecutionBackend):
 
     def _rec(self, handle):
         return self._procs[self._own(handle).token]
+
+    def identity(self, handle):
+        """The recorded `ProcessIdentity` of the worker's leader (pid, start time, boot session; its own group)."""
+        return self._rec(handle).identity
 
     def output_path(self, handle):
         return self._rec(handle).output
@@ -170,7 +189,7 @@ class HostBackend(base.ExecutionBackend):
         detail["group_gone"] = gone
         if not gone:
             return base.CancelReport(False, "termination_unverified", dict(detail, reason="remainder_alive"))
-        if sys.platform == "darwin":
+        if self._platform == "darwin":
             return base.CancelReport(False, "termination_unverified", dict(detail, reason="remainder_unverified"))
         return base.CancelReport(True, None, dict(detail, caveat="setsid_escape_undetected"))
 

@@ -32,6 +32,7 @@ from __future__ import annotations
 import dataclasses
 import signal
 
+from . import cancel as cancel_mod
 from . import fence as fence_mod
 from . import inspector as INS
 from . import procid, quiesce
@@ -65,6 +66,8 @@ class Env:
     observe_timeout_s: object = None
     timer: object = None
     rounds: int = 6
+    host_platform: object = None          # `sys.platform` as far as host process groups are concerned (tests model macOS on Linux)
+    host_members: object = None           # `sid -> [pid]` session scan for host process groups (None: the platform's own)
     take_over_active_lease: bool = False
 
 
@@ -235,6 +238,14 @@ def _tombstone_opener(env, authority):
     return opener
 
 
+def _host_evidence(env, fence):
+    """What the verifier may know of a host worker (plan §8.10 step 4): the attempt's durable tree record (leader identity and
+    (pid, start time) pairs), the node's process reader, and the signalling syscalls it is wired with."""
+    ledger = cancel_mod.CancelLedger(fence.path, owners=env.owners, allow_sticky=env.allow_sticky)
+    return quiesce.HostEvidence(reader=env.reader, platform=env.host_platform, session_members=env.host_members, tree=ledger.tree,
+                                signal_ops=env.signal_ops)
+
+
 def _settle(store, snap, binding, env, runtime, fence, deadline, clock, timeouts, authorized_by, request_id, inspector,
             lease_guard):
     from forgerun import obligations as OB
@@ -245,7 +256,7 @@ def _settle(store, snap, binding, env, runtime, fence, deadline, clock, timeouts
     image = env.image(runtime) if env.image else runtime.record.get("canary_image")
     ctx = INS.Context(runtime=runtime, client=client, journal=fence.read_journal, fence=fence, seal_id=seal["seal_id"],
                       image=image, tombstone_opener=_tombstone_opener(env, authority) if env.store_factory else None,
-                      controller_status=lambda: cs, hooks=env.hooks, deadline=deadline)
+                      controller_status=lambda: cs, hooks=env.hooks, deadline=deadline, host=_host_evidence(env, fence))
     rounds, inspector_error = 0, None
     timeout_s = env.observe_timeout_s or max(1.0, min(deadline.remaining(), 3600.0))
     with inspector.bind(snap["attempt_id"], ctx):

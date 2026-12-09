@@ -28,6 +28,7 @@ import forgeworker_testlib as T  # noqa: E402
 import fakedocker as FD  # noqa: E402
 import forgeworker_driver as DR  # noqa: E402
 
+from forgeworker import cancel as CN  # noqa: E402
 from forgeworker import dockerapi as D  # noqa: E402
 from forgeworker import fence as F  # noqa: E402
 from forgeworker import inspector as INS  # noqa: E402
@@ -330,6 +331,12 @@ class KillOps(procid.SignalOps):
         entry = self.w.procs.get(pgid)
         if entry is not None and entry[1]:
             entry[0].wait(30)
+
+
+class PollKillOps(KillOps):
+    """`KillOps` with the verifier's own descriptor-safe liveness poll: this suite holds far more than 1024 descriptors by the time it
+    reaches the host cases, and `procid.SignalOps.pidfd_exited` (select) refuses descriptor numbers that high."""
+    pidfd_exited = staticmethod(Q._pidfd_exited)
 
 
 class BootReader:
@@ -738,14 +745,14 @@ def _():
     w.close()
 
 
-@case("C7 an obligation kind this task does not settle (host_process_group) is neither settled nor inspected: it stays blocking, reported")
+@case("C7 a host_process_group is settled from process identity (T13a), not from the daemon: with no identity recorded it is unknown and blocking; inspection asks the daemon nothing about it")
 def _():
     w = RW()
     h = w.open("host_process_group", "c7-hpg")
     before = len(w.fake.seen())
     rep = w.reconcile()
-    C.check("still open, remaining: no observation", ([o["state"] for o in rep["obligations"]], [o.get("remaining") for o in rep["obligations"]]),
-            (["open"], ["no_observation"]))
+    C.check("unknown (the inspector could not conclude), remaining: unverifiable", ([o["state"] for o in rep["obligations"]], [o.get("remaining") for o in rep["obligations"]]),
+            (["unknown"], ["unverifiable"]))
     ins = RC.inspect_attempt(w.s, w.run, w.attempt, env=w.env())
     C.check("inspection reports nothing about it and asked the daemon nothing about it", ([o["object"] for o in ins["obligations"]],
             [r["path"] for r in w.fake.seen()[before:] if "containers/json" in r["path"] or "networks" in r["path"]]), ([None], []))
@@ -1420,9 +1427,186 @@ def _():
     w.close()
 
 
+# ═══ J. host process groups (T13a; plan §7.2, §8.4, §8.10, AC-7.2): the verifier from process identity, never from absence ═══
+HOST_NAME = "wf-wrk-hhhhhhhh-n"
+LEAD_SRC = "import subprocess,sys\nc=subprocess.Popen([sys.executable,'-c','import sys;sys.stdin.read()'],stdin=%d,start_new_session=True)\nprint(c.pid,flush=True)\nsys.stdin.read()\n"
+LEAD_PLAIN = "import sys\nprint(0,flush=True)\nsys.stdin.read()\n"
+HOST_FDS = []
+HOST_PROCS = []
+
+
+def host_signals(w):
+    w.signal_ops = PollKillOps(w)
+    return w.signal_ops
+
+
+def host_worker(w, escape=False):
+    """A REAL worker: a leader of its own session and group that blocks on its stdin (no timer). With `escape`, it first starts a child that
+    calls setsid (its own session and group) and prints its pid. Returns (popen, leader identity, escaped child's pid or None)."""
+    # the escaped child reads a pipe whose write end THIS process holds, so it does not see EOF when its leader dies
+    host_signals(w)
+    r, wfd = os.pipe()
+    HOST_FDS.append(wfd)
+    src = LEAD_SRC % r if escape else LEAD_PLAIN
+    p = subprocess.Popen([sys.executable, "-c", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True, close_fds=True, pass_fds=(r,))
+    os.close(r)
+    HOST_PROCS.append(p)
+    child = int(p.stdout.readline())              # blocks until the leader has started its child: deterministic
+    w.procs[p.pid] = (p, True)                    # KillOps blocks until a signalled group leader is reaped
+    return p, procid.identity_of(p.pid), child
+
+
+def host_tree(w, ident, pairs=None, name=HOST_NAME):
+    CN.CancelLedger(os.path.join(w.runs, w.run, w.attempt), allow_sticky=True).write_tree(name, ident, pairs or [(ident.pid, ident.start_time)])
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def wait_gone(pid, limit=30.0):
+    """The pid is not a process any more (an orphan is reaped by init/launchd, not by us): poll on an Event, bounded."""
+    import time
+    end, ev = time.monotonic() + limit, threading.Event()
+    while alive(pid):
+        if time.monotonic() > end:
+            return False
+        ev.wait(0.01)
+    return True
+
+
+def host_confirm(w, live):
+    ctx = INS.Context(runtime=w.rt, client=w.read_client, host=Q.HostEvidence(live=live, tree=lambda: None))
+    with w.ins.bind(w.attempt, ctx):
+        return OB.observe(w.s, w.attempt, mode="confirm", authority=OB.Controller(w.k["holder"], w.k["token"]), request_id=uniq("conf"))
+
+
+@case("J1 confirm (the controller): created(id) from the leader it started -> held; present while it runs; removed only when the group is proven gone -> released")
+def _():
+    w = RW()
+    oid = w.open("host_process_group", HOST_NAME)
+    p, ident, _c = host_worker(w)
+    host_confirm(w, {HOST_NAME: ident})
+    C.check("held, the identity (boot, pid, start time) recorded as the object id", (w.state(oid)[0], w.obligations()[oid]["object_id"]), ("held", Q.host_group_id(ident)))
+    host_confirm(w, {HOST_NAME: ident})
+    C.check("the leader is running: present, still held, still blocking", (w.state(oid)[0], oid in [r for r in w.obligations() if w.state(r)[0] in ("open", "held", "unknown")]), ("held", True))
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait(30)
+    host_confirm(w, {HOST_NAME: ident})
+    expect = "released" if sys.platform.startswith("linux") else "unknown"
+    C.check("the leader reaped: released where the group can be proven gone (Linux), unknown on macOS (the remainder cannot be scanned)", w.state(oid)[0], expect)
+    w.close()
+
+
+@case("J2 confirm never settles from nothing: an open obligation with no recorded identity is unknown (not released, not never_created); a held one never leaves `held` for `released` while a recorded child lives")
+def _():
+    w = RW()
+    oid = w.open("host_process_group", HOST_NAME)
+    host_confirm(w, {})
+    C.check("no identity recorded: unknown", w.state(oid)[0], "unknown")
+    w.close()
+
+
+@case("J3 reconcile_attempt kills a live host group (verified killpg of the recorded leader) and releases it; the second round settles what the first adopted")
+def _():
+    w = RW()
+    oid = w.open("host_process_group", HOST_NAME)
+    p, ident, _c = host_worker(w)
+    host_tree(w, ident)                              # the controller died after the launch was recorded and before `confirm`
+    rep = w.reconcile(host_platform=sys.platform)
+    C.check("the inspector answered (no error)", rep["inspector"], None)
+    expect = "released" if sys.platform.startswith("linux") else "unknown"
+    C.check("the worker is dead (the signal was verified-killpg of its group, the leader reaped)", (p.poll() is not None, w.state(oid)[0], rep["rounds"] >= 2), (True, expect, True))
+    C.check("the obligation's identity is the one recorded", w.obligations()[oid]["object_id"], Q.host_group_id(ident))
+    C.check("complete only where released", (rep["complete"], rep["blocking"]), (expect == "released", [] if expect == "released" else [oid]))
+    w.close()
+
+
+@case("J4 a recorded child that outlives the group kill (it escaped via setsid) keeps the obligation unknown and blocking; once it is gone the next reconcile releases (Linux)")
+def _():
+    w = RW()
+    oid = w.open("host_process_group", HOST_NAME)
+    p, ident, child = host_worker(w, escape=True)
+    host_tree(w, ident, [(ident.pid, ident.start_time), (child, procid.default_reader().start_time(child))])
+    rep = w.reconcile(host_platform=sys.platform)
+    C.check("the escaped child is alive: unknown, blocking, never released, whatever the platform", (alive(child), w.state(oid)[0], rep["complete"], rep["blocking"]), (True, "unknown", False, [oid]))
+    C.check("the report says why", [o["remaining"] for o in rep["obligations"] if o["obligation_id"] == oid], ["termination_unverified"])
+    os.kill(child, signal.SIGKILL)
+    C.true("its (foreign) parent reaps it: wait for the pid to be free (bounded poll on the init process, not a timing assumption)", wait_gone(child))
+    rep2 = w.reconcile(host_platform=sys.platform)
+    expect = "released" if sys.platform.startswith("linux") else "unknown"
+    C.check("the child gone: released where the remainder can be scanned (Linux); macOS stays unknown", (alive(child), w.state(oid)[0]), (False, expect))
+    w.close()
+
+
+@case("J5 macOS remainder: with the leader gone and no recorded survivor the platform cannot prove the group gone - unknown, blocks; a changed boot session is the barrier that releases")
+def _():
+    w = RW()
+    oid = w.open("host_process_group", HOST_NAME)
+    p, ident, _c = host_worker(w)
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait(30)
+    host_tree(w, ident)
+    rep = w.reconcile(host_platform="darwin")
+    C.check("platform darwin: unknown, blocking", (w.state(oid)[0], rep["blocking"]), ("unknown", [oid]))
+    br = BootReader()
+    br.boot = "another-boot-session"
+    rep = w.reconcile(host_platform="darwin", reader=br)
+    C.check("another boot session: every process of the old boot is dead - released", w.state(oid)[0], "released")
+    w.close()
+
+
+@case("J6 no identity, no release: a host obligation the controller never recorded (no tree record) stays unknown and blocking - absence proves nothing")
+def _():
+    w = RW()
+    oid = w.open("host_process_group", HOST_NAME)
+    rep = w.reconcile(host_platform=sys.platform)
+    C.check("unknown, blocking, not never_created, not released", (w.state(oid)[0], rep["complete"], rep["blocking"]), ("unknown", False, [oid]))
+    w.close()
+
+
+@case("J7 PID reuse: a recorded leader whose pid now belongs to ANOTHER process (another start time) is neither present nor signalled; the unrelated process is untouched")
+def _():
+    w = RW()
+    oid = w.open("host_process_group", HOST_NAME)
+    host_signals(w)
+    other = subprocess.Popen([sys.executable, "-c", "import sys;sys.stdin.read()"], stdin=subprocess.PIPE, start_new_session=True)
+    HOST_PROCS.append(other)
+    real = procid.identity_of(other.pid)
+    stale = procid.ProcessIdentity(real.pid, real.start_time + "0", real.boot_session, real.pid)       # the recorded process had another start time
+    host_tree(w, stale)
+    w.signal_ops.sent.clear()
+    rep = w.reconcile(host_platform=sys.platform)
+    expect = "released" if sys.platform.startswith("linux") else "unknown"
+    C.check("nothing was signalled, the unrelated process lives; the group of the stale identity is gone (Linux) or unverifiable (macOS)", (w.signal_ops.sent, other.poll() is None, w.state(oid)[0]), ([], True, expect))
+    other.kill()
+    other.wait(30)
+    w.close()
+
+
+@case("J8 settlement is for host rows only: the verifier does not touch Docker objects for a host-only attempt, and a Docker row beside a host row keeps its own settlement")
+def _():
+    w = RW()
+    h = w.open("host_process_group", HOST_NAME)
+    c = w.open("container", "i8c")
+    w.create("container", "i8c")
+    p, ident, _c = host_worker(w)
+    host_tree(w, ident)
+    w.reconcile(host_platform=sys.platform)
+    C.check("the container was removed by id as always", (w.state(c)[0], [x for x in w.fake.containers.values() if x["Name"] == "/i8c"]), ("released", []))
+    C.check("the host group was settled on the same pass", (p.poll() is not None, w.state(h)[0] in ("released", "unknown")), (True, True))
+    w.close()
+
+
 # ── epilogue ──────────────────────────────────────────────────────────────────────────────────────
 def finish():
-    for p in CHILDREN:
+    for fd in HOST_FDS:
+        os.close(fd)
+    for p in CHILDREN + HOST_PROCS:
         if p.poll() is None:
             p.kill()
         try:

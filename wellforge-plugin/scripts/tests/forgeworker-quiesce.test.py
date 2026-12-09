@@ -27,6 +27,7 @@ import forgeworker_testlib as T  # noqa: E402
 import fakedocker as FD  # noqa: E402
 
 from forgeworker import dockerapi as D  # noqa: E402
+from forgeworker import procid  # noqa: E402
 from forgeworker import fence as F  # noqa: E402
 from forgeworker import quiesce as Q  # noqa: E402
 from forgeworker import runtime as R  # noqa: E402
@@ -1571,6 +1572,193 @@ def _():
     res = w.quiescer().settle(w.snapshot())
     kinds = sorted(s.finding[0] for s in res)
     C.check("one inconclusive, four adopted", kinds, ["inconclusive"] + ["present"] * 4)
+
+
+# ═══ H. host process groups (plan §3, §7.2, §8.4, §8.10; AC-7.2) ═══════════════════════════════════════
+class HReader:
+    """A process table: pid -> (start time, pgid); one boot session. `boot` changes to model a reboot."""
+
+    def __init__(self, boot="boot-1", **procs):
+        self.boot, self.procs = boot, {int(k[1:]): v for k, v in procs.items()}
+
+    def boot_session(self):
+        return self.boot
+
+    def start_time(self, pid):
+        if pid not in self.procs:
+            raise ProcessLookupError(pid)
+        return self.procs[pid][0]
+
+    def pgid(self, pid):
+        if pid not in self.procs:
+            raise ProcessLookupError(pid)
+        return self.procs[pid][1]
+
+
+class HOps:
+    """The signalling syscalls for `procid.signal_group_verified`: a killpg removes the group's members from the table (those in `survive` stay)."""
+    pidfd_open = None
+    pidfd_send_signal = None
+
+    def __init__(self, rd, survive=()):
+        self.rd, self.survive, self.sent = rd, set(survive), []
+
+    @staticmethod
+    def getpgrp():
+        return 1
+
+    @staticmethod
+    def close(fd):
+        pass
+
+    @staticmethod
+    def pidfd_exited(fd):
+        return False
+
+    def killpg(self, pgid, sig):
+        self.sent.append((pgid, int(sig)))
+        for pid in [p for p, (_s, g) in self.rd.procs.items() if g == pgid and p not in self.survive]:
+            del self.rd.procs[pid]
+
+    kill = killpg
+
+
+LEAD = procid.ProcessIdentity(500, "5000", "boot-1", 500)
+
+
+def hrow(state="held", oid=None, name="wf-wrk-abcd1234-n1"):
+    return {"obligation_id": "o-h", "run_id": "run-1", "attempt_id": "att-1", "kind": "host_process_group", "role": "worker", "name": name,
+            "nonce": "n1", "state": state, "object_id": oid, "revision": 1, "runtime_id": "rt", "daemon_id": "d", "endpoint": "e", "ever_held": int(bool(oid))}
+
+
+def hev(rd, members=(), platform="linux", tree=None, live=None, ops=None):
+    return Q.HostEvidence(reader=rd, session_members=lambda sid: list(members), platform=platform, tree=lambda: tree, live=live or {}, signal_ops=ops,
+                          sleeper=lambda s: None)
+
+
+@case("H1 the identity of a host process group is recorded as `hpg1/<boot>/<pid>/<start>` and parsed back exactly; anything else is refused")
+def _():
+    oid = Q.host_group_id(LEAD)
+    C.check("the recorded id", oid, "hpg1/boot-1/500/5000")
+    C.check("it parses to the same leader identity (its own group)", Q.parse_host_group_id(oid), LEAD)
+    for bad in (None, "", "hpg1/b/5/6/7", "hpg2/b/5/6", "hpg1/b/x/6", "hpg1/b/0/6", "hpg1/b/-4/6", "hpg1//5/6", "hpg1/b/5/", "abc"):
+        C.check("refused: %r" % (bad,), Q.parse_host_group_id(bad), None)
+
+
+@case("H2 the verdict: gone only on proof - a changed boot session, or (Linux) the leader gone AND every recorded pair gone AND no session member left")
+def _():
+    v = lambda rd, ev=None, **k: Q.host_group_verdict(LEAD, k.get("pairs"), hev(rd, k.get("members", ()), k.get("platform", "linux")))[:2]  # noqa: E731
+    C.check("leader alive: alive", v(HReader(p500=("5000", 500))), ("alive", "leader_alive"))
+    C.check("everything gone on this boot (Linux): gone", v(HReader()), ("gone", "gone"))
+    C.check("the leader's pid reused by another process: that process is NOT the leader, not alive; the group is gone", v(HReader(p500=("9999", 500))), ("gone", "reused"))
+    C.check("a recorded child still alive (same pid AND start time): alive, even though the leader is gone", v(HReader(p501=("5010", 500)), pairs=[[501, "5010"]]), ("alive", "member_alive"))
+    C.check("a recorded child whose pid was reused (another start time) is not alive", v(HReader(p501=("7777", 501)), pairs=[[501, "5010"]]), ("gone", "gone"))
+    C.check("an escaped child (own session) that was recorded is alive: keeps the group from being gone", v(HReader(p502=("5020", 502)), pairs=[[502, "5020"]]), ("alive", "member_alive"))
+    C.check("a session member the pairs never saw (Linux scan) is alive", v(HReader(p503=("5030", 500)), members=[503]), ("alive", "session_member_alive"))
+    C.check("the leader's own pid in the session scan after a reuse is not a member", v(HReader(p500=("9999", 500)), members=[500]), ("gone", "reused"))
+    C.check("macOS: the leader gone proves nothing about the rest: unverifiable (remainder_unverified)", v(HReader(), platform="darwin"), ("unverifiable", "remainder_unverified"))
+    C.check("macOS, a recorded child alive is still reported alive", v(HReader(p501=("5010", 500)), pairs=[[501, "5010"]], platform="darwin"), ("alive", "member_alive"))
+    C.check("a platform the scan does not exist for: unverifiable", v(HReader(), platform="plan9"), ("unverifiable", "remainder_unverified"))
+    C.check("a changed boot session is a barrier: gone (every process of that boot is dead), whatever the platform", v(HReader(boot="boot-2", p500=("5000", 500)), platform="darwin"), ("gone", "other_boot"))
+    C.check("... and the pids of the other boot are not even looked at", v(HReader(boot="boot-2", p501=("5010", 500)), pairs=[[501, "5010"]]), ("gone", "other_boot"))
+
+    class Broken(HReader):
+        def start_time(self, pid):
+            raise WorkerError("unverifiable", "cannot read", {})
+    C.check("an unreadable process fact is unverifiable, never gone", v(Broken()), ("unverifiable", "identity_unverifiable"))
+    ev = Q.HostEvidence(reader=HReader(), session_members=lambda sid: (_ for _ in ()).throw(OSError("proc")), platform="linux", tree=lambda: None)
+    C.check("a session scan that fails is unverifiable, never gone", Q.host_group_verdict(LEAD, None, ev)[:2], ("unverifiable", "scan_failed"))
+
+
+@case("H3 settlement findings: created(id) from what the launch recorded, removed only on a proven-gone group, present while the leader runs, inconclusive otherwise - never never_sent")
+def _():
+    oid = Q.host_group_id(LEAD)
+    s = lambda row, ev, **k: Q.settle_host_group(row, ev, **k)  # noqa: E731
+    r = s(hrow("open"), hev(HReader(), live={"wf-wrk-abcd1234-n1": LEAD}))
+    C.check("open + the identity of the started leader: created(id)", r.finding, ("created", oid))
+    tree = {"name": "wf-wrk-abcd1234-n1", "leader": LEAD.to_dict(), "pairs": [[500, "5000"]]}
+    C.check("open + only the durable tree record (the controller died before confirm): created(id) from the record", s(hrow("open"), hev(HReader(), tree=tree)).finding, ("created", oid))
+    C.check("a tree record of another worker is not this obligation's", s(hrow("open"), hev(HReader(), tree=dict(tree, name="other"))).finding[0], "inconclusive")
+    C.check("open and nothing recorded: inconclusive (the launch may or may not have happened) - never never_sent, never removed", (s(hrow("open"), hev(HReader())).finding, s(hrow("unknown"), hev(HReader())).code),
+            (("inconclusive", "identity_unrecorded"), "unverifiable"))
+    C.check("held, everything gone on this boot: removed(id)", s(hrow(oid=oid), hev(HReader(), tree=tree)).finding, ("removed", oid))
+    C.check("held, the leader runs, a controller (no signalling): present(id)", s(hrow(oid=oid), hev(HReader(p500=("5000", 500)))).finding, ("present", oid))
+    C.check("held, a recorded child survives: inconclusive(member_alive) - unknown, blocks", s(hrow(oid=oid), hev(HReader(p501=("5010", 500)), tree=dict(tree, pairs=[[501, "5010"]]))).finding, ("inconclusive", "member_alive"))
+    C.check("held, macOS, leader gone: inconclusive(remainder_unverified)", s(hrow(oid=oid), hev(HReader(), platform="darwin")).finding, ("inconclusive", "remainder_unverified"))
+    C.check("held, another boot: removed(id) (the barrier)", s(hrow(oid=oid), hev(HReader(boot="boot-2"), platform="darwin")).finding, ("removed", oid))
+    C.check("an unknown row with a recorded id is settled like a held one", s(hrow("unknown", oid), hev(HReader())).finding, ("removed", oid))
+    C.check("a malformed recorded id is no conclusion", s(hrow(oid="junk"), hev(HReader())).finding, ("inconclusive", "bad_object_id"))
+    names = set()
+    for st, o in (("open", None), ("held", oid), ("unknown", oid)):
+        for rd in (HReader(), HReader(p500=("5000", 500)), HReader(boot="b2"), HReader(p501=("1", 500))):
+            names.add(s(hrow(st, o), hev(rd, platform="darwin", live={"wf-wrk-abcd1234-n1": LEAD})).finding[0])
+    C.check("whatever the world: the findings are only created / present / removed / inconclusive", sorted(names), ["created", "inconclusive", "present", "removed"])
+
+
+@case("H4 the verifier signals a live leader's group (identity-verified killpg, SIGKILL) and re-verifies; what survives the signal is unknown; a controller never signals")
+def _():
+    oid = Q.host_group_id(LEAD)
+    rd = HReader(p500=("5000", 500), p501=("5010", 500))
+    ops = HOps(rd)
+    r = Q.settle_host_group(hrow(oid=oid), hev(rd, ops=ops), may_signal=True)
+    C.check("one killpg to the leader's group, then everything is gone: removed(id)", (ops.sent, r.finding), ([(500, int(__import__("signal").SIGKILL))], ("removed", oid)))
+    rd = HReader(p500=("5000", 500))
+    ops = HOps(rd)
+    Q.settle_host_group(hrow(oid=oid), hev(rd, ops=ops), may_signal=False)
+    C.check("a controller's confirm never signals", ops.sent, [])
+    rd = HReader(p500=("5000", 500), p501=("5010", 500))
+    ops = HOps(rd, survive=[500])
+    r = Q.settle_host_group(hrow(oid=oid), hev(rd, ops=ops), may_signal=True)
+    C.check("a leader that survives the signal: inconclusive (leader_alive_after_signal), not gone, not retried in a loop", (r.finding, len(ops.sent)), (("inconclusive", "leader_alive_after_signal"), 1))
+    rd = HReader(p500=("9999", 500))                   # the pid was reused: the recorded leader is gone, the reused process is NOT signalled
+    ops = HOps(rd)
+    r = Q.settle_host_group(hrow(oid=oid), hev(rd, ops=ops), may_signal=True)
+    C.check("a reused leader pid is never signalled (identity mismatch sends nothing)", (ops.sent, r.finding), ([], ("removed", oid)))
+    rd = HReader(p500=("5000", 500), p777=("7770", 777))
+    ops = HOps(rd)
+    tree = {"name": "wf-wrk-abcd1234-n1", "leader": LEAD.to_dict(), "pairs": [[500, "5000"], [777, "7770"]]}
+    r = Q.settle_host_group(hrow(oid=oid), hev(rd, ops=ops, tree=tree), may_signal=True)
+    C.check("an escaped child (its own session) outlives the group kill: unknown with the member named, never released", (r.finding, r.flags), (("inconclusive", "member_alive"), ("members:777",)))
+
+
+@case("H4b a signal that cannot be sent (EPERM, an unusable descriptor) concludes nothing: inconclusive(signal_failed), the verifier does not crash")
+def _():
+    oid = Q.host_group_id(LEAD)
+    rd = HReader(p500=("5000", 500))
+
+    class Refusing(HOps):
+        def killpg(self, pgid, sig):
+            raise PermissionError(1, "not permitted")
+    r = Q.settle_host_group(hrow(oid=oid), hev(rd, ops=Refusing(rd)), may_signal=True)
+    C.check("inconclusive(signal_failed)", (r.finding, r.code), (("inconclusive", "signal_failed"), "termination_unverified"))
+    big = []
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        big = [os.open(os.devnull, os.O_RDONLY) for _ in range(min(1100, max(0, soft - 64)))]
+    except OSError:
+        pass
+    r_, w_ = os.pipe()
+    os.close(w_)                                   # EOF: readable
+    C.check("the default pidfd liveness poll answers for a readable descriptor (above FD_SETSIZE where the limit allows: select would raise)", Q._pidfd_exited(r_), True)
+    for fd in big + [r_]:
+        os.close(fd)
+
+
+@case("H5 Quiescer.settle: host rows settle without the daemon (a lost continuity does not touch them) and next to Docker rows; a quiescer with no host evidence is inconclusive")
+def _():
+    w = QW()
+    h = w.row(kind="host_process_group", name="wf-wrk-abcd1234-n1", nonce="n1", state="held", object_id=Q.host_group_id(LEAD), ever_held=1)
+    c = w.row(name="h5c", nonce="n-h5c")
+    w.verifier()
+    w.dr[0] = "dr-other"                               # the daemon's data root changed: continuity is lost for every Docker object
+    before = len(mutating(w.fake))
+    r = w.settle(host=hev(HReader()))
+    C.check("the host group is released-able (removed) although the daemon's continuity is lost", finding(r[h["obligation_id"]]), ("removed", Q.host_group_id(LEAD)))
+    C.check("the container obligation is inconclusive on the same pass", finding(r[c["obligation_id"]])[0], "inconclusive")
+    C.check("no Docker mutation happened on that pass", len(mutating(w.fake)) - before, 0)
+    r = w.settle()
+    C.check("no host evidence wired: inconclusive, never a guess", finding(r[h["obligation_id"]]), ("inconclusive", "no_host_evidence"))
 
 
 # ── epilogue ──────────────────────────────────────────────────────────────────────────────────────

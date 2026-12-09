@@ -20,6 +20,11 @@ What this module never does:
   `may_execute` first (every mutation is a `Fence.guarded_call` of the verifier);
 * trust a 404 from a daemon that is not provably the recorded one: continuity is re-checked after the read.
 
+Host process groups (`host_process_group` obligations, T13a) are settled by `settle_host_group` from process identity, never
+from absence alone: `removed` needs the recorded boot session changed (a barrier) or, on the same boot, the leader's
+(pid, start time) gone AND every recorded (pid, start time) pair gone AND (Linux) no process left in the leader's session. A
+macOS remainder cannot be scanned, so it is `inconclusive`: the obligation is `unknown` and blocks release (plan §3, §8.4).
+
 Interfaces it relies on (T5/T6, unchanged): `Fence` (verifier role, sealed: `guarded_call`, `read_journal`,
 the journal event writer used for `adopted` and `barrier.canary`), `Runtime` (`meta`, `current_epoch`,
 `rotate_epoch`, `canary_state`, `require_continuity`) and the `LABEL_*` scheme.
@@ -30,6 +35,10 @@ import dataclasses
 import hashlib
 import os
 import re
+import select
+import signal
+import sys
+import time
 
 from . import dockerapi, fs, procid
 from .errors import WorkerError
@@ -106,6 +115,161 @@ class _NoHooks:
 
 def _inconclusive(row, reason, code=None, **kw):
     return Settlement(row["obligation_id"], row, ("inconclusive", reason), code=code or reason, reason=reason, **kw)
+
+
+
+# ═══ host process groups (plan §3, §7.2, §8.4, §8.10; AC-7.2) ═══════════════════════════════════════
+HOST_KIND = "host_process_group"
+_HOST_ID = "hpg1"
+_SIGKILL = signal.SIGKILL
+
+
+def host_group_id(ident):
+    """The object id recorded through the `created` finding: the leader's boot session, pid and start time (a pid alone proves nothing)."""
+    return "%s/%s/%d/%s" % (_HOST_ID, ident.boot_session, ident.pid, ident.start_time)
+
+
+def parse_host_group_id(oid):
+    """The leader `ProcessIdentity` (its own process group) of a recorded id, or None for anything that is not exactly `host_group_id`'s."""
+    if not isinstance(oid, str):
+        return None
+    parts = oid.split("/")
+    if len(parts) != 4 or parts[0] != _HOST_ID or not parts[1] or not parts[3] or not parts[2].isdigit() or int(parts[2]) <= 1:
+        return None
+    return procid.ProcessIdentity(int(parts[2]), parts[3], parts[1], int(parts[2]))
+
+
+def _pidfd_exited(fd):
+    """True once the process behind a pidfd has terminated. `poll`, not `procid`'s `select`: a verifier holding more than 1024
+    descriptors would fail `select` with `ValueError` (FD_SETSIZE) on a perfectly good pidfd."""
+    p = select.poll()
+    p.register(fd, select.POLLIN)
+    return bool(p.poll(0))
+
+
+class HostSignalOps(procid.SignalOps):
+    """`procid.SignalOps` with the descriptor-number-safe liveness poll: what the verifier signals a host group with by default."""
+    pidfd_exited = staticmethod(_pidfd_exited)
+
+
+class HostEvidence:
+    """What a settler may know about one host worker, injected so a test can model any world. `reader` the `procid` reader;
+    `session_members(sid)` the pids of a session (None where the platform cannot list one: Linux only); `platform`
+    (`sys.platform`); `tree()` the durable tree record of the attempt (`cancel.CancelLedger.tree`: name, leader identity, the
+    (pid, start time) pairs) or None; `live` name -> `ProcessIdentity` of a leader this very controller started; `signal_ops` /
+    `sleeper` for the verifier's one group signal."""
+
+    def __init__(self, *, reader=None, session_members=None, platform=None, tree=None, live=None, signal_ops=None, sleeper=None, polls=40):
+        self.platform = sys.platform if platform is None else platform
+        self.reader = reader
+        if session_members is None and self.platform.startswith("linux"):
+            from .cancel import _linux_session_members
+            session_members = _linux_session_members
+        self.session_members = session_members
+        self.tree, self.live = tree, live if live is not None else {}
+        self.signal_ops, self.sleeper, self.polls = signal_ops if signal_ops is not None else HostSignalOps, sleeper or time.sleep, polls
+
+    def recorded(self, row):
+        """The tree record of THIS obligation's worker, or None (a record of another worker is not evidence about this one)."""
+        rec = self.tree() if self.tree is not None else None
+        return rec if isinstance(rec, dict) and rec.get("name") == row["name"] else None
+
+    def leader_of(self, row):
+        """The leader identity the launch recorded for this obligation (in memory, else the durable record), or None."""
+        ident = self.live.get(row["name"])
+        if ident is not None:
+            return ident
+        rec = self.recorded(row)
+        if rec is None:
+            return None
+        try:
+            return procid.ProcessIdentity.from_dict(rec["leader"])
+        except (KeyError, ValueError):
+            return None
+
+    def pairs(self, row):
+        rec = self.recorded(row)
+        out = []
+        for p in (rec or {}).get("pairs") or ():
+            if isinstance(p, (list, tuple)) and len(p) == 2 and isinstance(p[0], int) and isinstance(p[1], str):
+                out.append((p[0], p[1]))
+        return out
+
+
+def host_group_verdict(ident, pairs, ev):
+    """`(state, reason, members)`: `gone` only on proof, `alive`, or `unverifiable` (never a guess). A changed boot session is a
+    barrier (every process of that boot is dead). On the same boot the leader is gone when its pid is free or now another process
+    (a reused pid is NOT the leader: a different start time); then every recorded pair must be gone (same pid AND start time =
+    alive; a reused pid is not) and, where the platform can list a session, no process may be left in the leader's session."""
+    reader = ev.reader if ev.reader is not None else procid.default_reader()
+    try:
+        state = procid.check_identity(ident, reader)
+    except WorkerError:
+        return "unverifiable", "identity_unverifiable", []
+    if state == "other_boot":
+        return "gone", "other_boot", []
+    if state == "match":
+        return "alive", "leader_alive", [ident.pid]
+    alive = []
+    for pid, start in pairs or ():
+        if pid == ident.pid:
+            continue                                  # the leader's pid: already judged by its identity
+        try:
+            if reader.start_time(pid) == start:
+                alive.append(pid)
+        except ProcessLookupError:
+            continue
+        except WorkerError:
+            return "unverifiable", "identity_unverifiable", []
+    if alive:
+        return "alive", "member_alive", sorted(alive)
+    if ev.session_members is None or not ev.platform.startswith("linux"):
+        return "unverifiable", "remainder_unverified", []
+    try:
+        left = sorted(p for p in ev.session_members(ident.pid) if p != ident.pid)
+    except OSError:
+        return "unverifiable", "scan_failed", []
+    if left:
+        return "alive", "session_member_alive", left
+    return "gone", state, []
+
+
+def settle_host_group(row, ev, *, may_signal=False):
+    """One `host_process_group` obligation -> a `Settlement` (finding `created` / `present` / `removed` / `inconclusive`, never
+    `never_sent` / `never_created`: the absence of a record proves nothing about a process). `may_signal` is the verifier's:
+    a live leader's group is signalled once (SIGKILL, identity-verified `killpg`) and judged again; a controller never signals
+    here (its `Canceller` does)."""
+    oid = row["object_id"]
+    ident = parse_host_group_id(oid) if oid else None
+    if oid and ident is None:
+        return _inconclusive(row, "bad_object_id", "ownership_mismatch")
+    if ident is None:
+        leader = ev.leader_of(row)
+        if leader is None:
+            return _inconclusive(row, "identity_unrecorded", "unverifiable")
+        return Settlement(row["obligation_id"], row, ("created", host_group_id(leader)))
+    pairs = ev.pairs(row)
+    state, reason, members = host_group_verdict(ident, pairs, ev)
+    if state == "alive" and reason == "leader_alive" and may_signal:
+        try:
+            res = procid.signal_group_verified(ident, _SIGKILL, ev.reader, ops=ev.signal_ops)
+        except (OSError, ValueError, WorkerError) as e:           # a signal that could not be sent concludes nothing
+            return _inconclusive(row, "signal_failed", "termination_unverified", flags=("signal:%s" % type(e).__name__,))
+        for _ in range(ev.polls):
+            state, reason, members = host_group_verdict(ident, pairs, ev)
+            if reason != "leader_alive":
+                break
+            ev.sleeper(0.05)
+        if reason == "leader_alive":
+            return _inconclusive(row, "leader_alive_after_signal", "termination_unverified", flags=("signal:%s" % res.reason,))
+    if state == "gone":
+        return Settlement(row["obligation_id"], row, ("removed", oid))
+    if state == "alive" and reason == "leader_alive":
+        return Settlement(row["obligation_id"], row, ("present", oid))
+    flags = ("members:" + ",".join(str(m) for m in members),) if members else ()
+    if state == "alive":
+        return _inconclusive(row, "member_alive", "termination_unverified", flags=flags)
+    return _inconclusive(row, reason, "termination_unverified")
 
 
 # ── the attempt journal (read-only) ─────────────────────────────────────────────────────────────
@@ -297,8 +461,9 @@ class Quiescer:
     crash/jump points (tests); `deadline` the verifier's D_v."""
 
     def __init__(self, runtime, client, *, fence=None, journal=None, seal_id=None, image=None, tombstone_opener=None,
-                 controller_status=None, hooks=None, deadline=None, reader=None):
+                 controller_status=None, hooks=None, deadline=None, reader=None, host=None):
         self.runtime, self.client, self.fence = runtime, client, fence
+        self.host = host
         self._journal_fn = journal
         self.seal_id = seal_id
         self.image = image
@@ -324,12 +489,15 @@ class Quiescer:
         self._barrier, self._cs = None, None
         live = [r for r in rows if r["state"] not in _terminal()]
         out = []
+        for r in live:                  # a host process group is not a daemon object: no daemon continuity is asked about it
+            if r["kind"] == HOST_KIND:
+                out.extend(self._guard(r, self._settle_host))
         try:
             self._continuity()
         except WorkerError as e:
             reasons = ",".join(e.detail.get("reasons") or [e.code])
-            return [_inconclusive(r, "continuity_lost", "continuity_lost", flags=("reasons:" + reasons,))
-                    for r in live if r["kind"] != "tombstone"]
+            return out + [_inconclusive(r, "continuity_lost", "continuity_lost", flags=("reasons:" + reasons,))
+                          for r in live if r["kind"] not in ("tombstone", HOST_KIND)]
         objects = [r for r in live if r["kind"] in ("container", "network")]
         volumes = [r for r in live if r["kind"] == "volume"]
         for r in objects:
@@ -346,6 +514,11 @@ class Quiescer:
                     return out
                 out.extend(self._guard(r, self._settle_tombstone))
         return out
+
+    def _settle_host(self, row):
+        if self.host is None:
+            return _inconclusive(row, "no_host_evidence", "unverifiable")
+        return settle_host_group(row, self.host, may_signal=self.fence is not None)
 
     # ── read-only inspection (plan §7.5): no lock, no seal, no tombstone, no Docker mutation ──────
     def inspect(self, snapshot):

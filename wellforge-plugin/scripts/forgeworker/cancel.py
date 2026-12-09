@@ -37,6 +37,7 @@ MAX_RECORD = 64 * 1024
 DIR = "cancel"
 REQUEST = "request.json"
 PROGRESS = "progress.json"
+TREE = "tree.json"
 REASON_MAX = 300
 
 
@@ -124,6 +125,20 @@ class CancelLedger:
         finally:
             os.close(fd)
 
+    def write_tree(self, name, leader, pairs):
+        """The host worker's tree record (`tree.json`, replaced atomically): the obligation `name`, the leader's `ProcessIdentity` and
+        the (pid, start time) pairs of every process seen in its tree. The verifier of a sealed attempt reads it; it is evidence for
+        `host_process_group` settlement, not a cancellation (`state()` ignores it)."""
+        rec = {"name": name, "leader": leader.to_dict(), "pairs": [[int(p), str(t)] for p, t in pairs]}
+        fd = self._dir(True)
+        try:
+            fs.write_file_durable(fd, TREE, json.dumps(rec, sort_keys=True).encode())
+        finally:
+            os.close(fd)
+
+    def tree(self):
+        return self._read(TREE)
+
     def state(self):
         """`none | requested | signalled | verified | unverified` from what is on disk."""
         if self.requested() is None:
@@ -168,13 +183,45 @@ def _linux_session_members(session, proc="/proc"):
     return out
 
 
-class TreeWitness:
-    """(pid, start time) pairs of the host worker's session, recorded before the signal and re-checked after it."""
+def _linux_tree_members(leader, proc="/proc"):
+    """The leader's session AND every descendant of the leader (by parent pid): a child that called `setsid` left the session but is
+    still its descendant until its parent dies, which is when this must be recorded."""
+    table = {}
+    for name in os.listdir(proc):
+        if not name.isdigit():
+            continue
+        try:
+            with open("%s/%s/stat" % (proc, name), "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        i = text.rfind(")")
+        rest = text[i + 1:].split() if i >= 0 else []
+        if len(rest) >= 4 and rest[1].isdigit() and rest[3].lstrip("-").isdigit():
+            table[int(name)] = (int(rest[1]), int(rest[3]))
+    found = {pid for pid, (_pp, sid) in table.items() if sid == leader}
+    if leader in table:
+        found.add(leader)
+    grew = True
+    while grew:
+        grew = False
+        for pid, (ppid, _sid) in table.items():
+            if pid not in found and ppid in found:
+                found.add(pid)
+                grew = True
+    return sorted(found)
 
-    def __init__(self, leader, *, lister=None, reader=None):
+
+class TreeWitness:
+    """(pid, start time) pairs of the host worker's tree, accumulated over every snapshot (a child that later escaped the session
+    stays recorded) and re-checked after the signal. `sink(pairs)` is called with the full list whenever it grew (the controller
+    persists it so a verifier can use it after a crash)."""
+
+    def __init__(self, leader, *, lister=None, reader=None, sink=None):
         self.leader = leader
         self._lister = lister
         self._reader = reader
+        self._sink = sink
         self.pairs = None
 
     def snapshot(self):
@@ -182,17 +229,22 @@ class TreeWitness:
         if lister is None:
             import sys
             if not sys.platform.startswith("linux"):
-                self.pairs = None
-                return None
-            lister = _linux_session_members
+                return None if self.pairs is None else list(self.pairs)
+            lister = _linux_tree_members
         reader = self._reader or procid.default_reader()
-        pairs = []
+        pairs = list(self.pairs or ())
+        grew = self.pairs is None
         for pid in lister(self.leader.pid):
             try:
-                pairs.append((pid, reader.start_time(pid)))
+                pair = (pid, reader.start_time(pid))
             except ProcessLookupError:
                 continue
+            if pair not in pairs:
+                pairs.append(pair)
+                grew = True
         self.pairs = pairs
+        if grew and self._sink is not None:
+            self._sink(list(pairs))
         return list(pairs)
 
     def survivors(self):

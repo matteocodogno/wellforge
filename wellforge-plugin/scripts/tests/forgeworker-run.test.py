@@ -13,6 +13,7 @@ fake's container driver waits on a condition variable, never on a timer the test
 * D  cleanup: owned-only, idempotent, complete for 0/1/20/21/100+, refuses before the outputs are collected
 * E  crashes of the controller at named points converge through the verifier's `reconcile_attempt`
 * F  the CLI is the library: same results and codes for each subcommand, and it never prompts or hangs
+* K  the host backend end to end (T13a): `host_process_group` obligation opened before the leader starts, cancellation per plan §8.4, verified-gone settlement, crashes
 
 Verified against a REAL Docker daemon: nothing (T14).
 Run: .venv/bin/python wellforge-plugin/scripts/tests/forgeworker-run.test.py   (WF_REQUIRE_STORE=1 in CI)
@@ -128,20 +129,59 @@ def good_out(report=b"qe ok\n"):
     return tar_of(files)
 
 
+def _ps(*cols):
+    out = subprocess.run(["ps", "-A", "-o", ",".join(c + "=" for c in cols)], capture_output=True, text=True).stdout
+    return [tuple(int(x) for x in line.split()) for line in out.splitlines() if line.strip()]
+
+
+def sim_lister(leader):
+    """Linux semantics on a host without /proc (macOS): the leader, its process group and every descendant, by `ps` - what `cancel._linux_tree_members` reads from /proc."""
+    table = {pid: (ppid, pgid) for pid, ppid, pgid in _ps("pid", "ppid", "pgid")}
+    found = {pid for pid, (_pp, pg) in table.items() if pg == leader} | ({leader} if leader in table else set())
+    grew = True
+    while grew:
+        grew = False
+        for pid, (pp, _pg) in table.items():
+            if pid not in found and pp in found:
+                found.add(pid)
+                grew = True
+    return sorted(found)
+
+
+def sim_members(sid):
+    """The processes of the leader's session (its group, for a worker that leads both)."""
+    return sorted(pid for pid, _pp, pg in _ps("pid", "ppid", "pgid") if pg == sid)
+
+
+SIM = dict(host_platform="linux", host_lister=sim_lister, host_members=sim_members)
+LINUX_REAL = sys.platform.startswith("linux")
+MODES = ("real",) if LINUX_REAL else ("real", "sim")       # `sim`: Linux semantics on macOS through `ps`; `real`: this platform as it is
+
+
 def child_env(cfg):
     class Die:
         def __init__(self):
             self.n = {}
+            self.seen_ready = False
 
         def point(self, name):
             self.n[name] = self.n.get(name, 0) + 1
+            rel = cfg.get("release")
+            if rel and name == "wait_slice":          # release the worker only once a snapshot taken AFTER it started its child has seen that child
+                if self.seen_ready:
+                    with open(rel["go"], "w") as f:
+                        f.write("go")
+                    cfg["release"] = None
+                elif os.path.exists(rel["ready"]):
+                    self.seen_ready = True
             if cfg.get("crash_at") == name and self.n[name] > cfg.get("after", 0):
                 if cfg.get("kill"):
                     os.kill(os.getpid(), signal.SIGKILL)
                 os._exit(77)
     img = cfg["image"]
     die = Die()
-    return RUN.Env(fence_hooks=die, owners=None, allow_sticky=True, layers=Layers(), accounts=Accts(), console=Console(), euid=EUID,
+    sim = SIM if cfg.get("sim") else {}
+    return RUN.Env(fence_hooks=die, owners=None, allow_sticky=True, layers=Layers(), accounts=Accts(), console=Console(), euid=EUID, **sim,
                    data_root_reader=lambda: cfg["dr"], store_open=lambda repo: Store.open(repo, clock=StoreClock()),
                    image_verify=lambda client, req: IM.VerifiedImage(image_id=img, user="10001:10001", volumes=(), provenance={}),
                    closure_check=lambda: True, environ=cfg.get("environ") or {}, slice_s=cfg.get("slice", 0.2),
@@ -648,6 +688,55 @@ def _():
     C.check("no snapshot, no claim: unknowable", CN.TreeWitness(procid.ProcessIdentity(10, "100", "b", 10), lister=lambda s: [], reader=rd).survivors(), None)
 
 
+@case("C5b the witness accumulates across snapshots (a child that escaped its session is still a recorded pair), reports growth to its sink, and the ledger keeps the tree record (AC-7.2)")
+def _():
+    class Reader:
+        def __init__(self):
+            self.alive = {10: "100", 11: "110"}
+
+        def start_time(self, pid):
+            if pid not in self.alive:
+                raise ProcessLookupError(pid)
+            return self.alive[pid]
+    rd, seen = Reader(), []
+    listed = [[10, 11]]
+    w = CN.TreeWitness(procid.ProcessIdentity(10, "100", "b", 10), lister=lambda sid: list(listed[0]), reader=rd, sink=lambda pairs: seen.append(list(pairs)))
+    w.snapshot()
+    rd.alive[12] = "120"
+    listed[0] = [10, 12]                      # 11 left the listing (it escaped the session / exited); 12 is new
+    w.snapshot()
+    w.snapshot()                              # nothing new: the sink is not called again
+    C.check("the pairs are the union of every snapshot; the sink saw each growth once", (w.pairs, len(seen)), ([(10, "100"), (11, "110"), (12, "120")], 2))
+    del rd.alive[10], rd.alive[12]
+    C.check("11 escaped the listing and is still recorded: it is a survivor", w.survivors(), [{"pid": 11, "start_time": "110"}])
+    base = os.path.join(ROOT, uniq("cl"))
+    os.makedirs(base, mode=0o700)
+    led = CN.CancelLedger(base, allow_sticky=True)
+    C.check("no tree record yet", led.tree(), None)
+    leader = procid.ProcessIdentity(10, "100", "b", 10)
+    led.write_tree("wf-wrk-x-1", leader, [(10, "100"), (11, "110")])
+    t = led.tree()
+    C.check("the tree record keeps the name, the leader identity and the pairs (owner-only file)", (t["name"], procid.ProcessIdentity.from_dict(t["leader"]), t["pairs"], T.mode(os.path.join(base, "cancel", "tree.json"))),
+            ("wf-wrk-x-1", leader, [[10, "100"], [11, "110"]], 0o600))
+    C.check("a tree record does not make a cancellation: the state stays none", led.state(), "none")
+    with open(os.path.join(base, "cancel", "tree.json"), "w") as f:
+        f.write("{torn")
+    C.check("a torn tree record is refused, never read as empty", reason_of(led.tree), ("fs_unsafe_path", "bad_cancel_record"))
+
+
+@case("C5c the Linux tree listing finds the session AND the descendants of the leader (a child that called setsid is still a descendant)")
+def _():
+    proc = os.path.join(ROOT, uniq("proc"))
+    os.makedirs(proc)
+    table = {100: (1, 100), 101: (100, 100), 102: (101, 102), 103: (1, 103), 104: (103, 103), 105: (1, 100)}   # pid: (ppid, sid)
+    for pid, (ppid, sid) in table.items():
+        os.makedirs(os.path.join(proc, str(pid)))
+        with open(os.path.join(proc, str(pid), "stat"), "w") as f:
+            f.write("%d (a b) c) S %d %d %d 0 0 0 0 0 0 0 0 0 0 0 0 0 0 5 0\n" % (pid, ppid, sid, sid))
+    C.check("session members of 100: the leader, its child, and the orphan that kept the session (105)", sorted(CN._linux_session_members(100, proc)), [100, 101, 105])
+    C.check("tree of 100: session members plus the descendant that left the session (102 via 101); 103/104 are unrelated", sorted(CN._linux_tree_members(100, proc)), [100, 101, 102, 105])
+
+
 @case("C6 the disk monitor cancels: a volume over its threshold records the request (reason disk_quota_exceeded) and the controller cancels, verified")
 def _():
     rig = Rig()
@@ -724,21 +813,240 @@ def _():
     rig.close()
 
 
-@case("B8 the host backend is not wired into run.py (scope): refused before anything is created, distinct code, nothing leaks")
-def _():
-    rig = Rig()
-    rc, res = rig.run_child(rig.request(backend="host", network_policy="unrestricted", trusted_host=True))
-    C.check("capability_unavailable / backend_not_wired, no mutating request of the attempt", (res["status"], res["error"]["code"], res["error"]["detail"]["reason"],
-            [e["op"] for e in rig.journal() if e.get("ev") == "may_execute"]), ("failed", "capability_unavailable", "backend_not_wired", []))
-    rig.close()
-
-
 @case("B9 a launch refused before any worker was created (limits outside the bounds) leaves nothing behind: no worker obligation exists, so the controller cleans up")
 def _():
     rig = Rig()
     rc, res = rig.run_child(rig.request(limits={"pids": 10 ** 9}))
     C.check("failed with the launch refusal, cleaned up, nothing blocks", (res["status"], res["error"]["code"], res["cleanup"]["complete"], rig.empty(), rig.blocking()),
             ("failed", "LaunchSpecInvalid", True, {}, []))
+    rig.close()
+
+
+# ═══ K. the host backend end to end (T13a; plan §3, §7.2, §8.4, §8.10; AC-7.2, AC-2.5, AC-9.1, AC-1.4) ═══════════════════════
+HOST_SRC = r"""
+import os, subprocess, sys
+mode = sys.argv[1]
+if mode == "plain":
+    print("hello from the host worker")
+    sys.exit(0)
+if mode == "env":
+    print("token=" + os.environ["API_TOKEN"])
+    sys.exit(0)
+if mode == "obligation":
+    import sqlite3
+    c = sqlite3.connect("file:%s?mode=ro" % sys.argv[2], uri=True)
+    print("OBLIGATIONS", sorted(r[0] for r in c.execute("SELECT state FROM resource_obligations WHERE kind = 'host_process_group'")))
+    sys.exit(0)
+ready, go, hold, pidf = sys.argv[2:6]
+if mode in ("escape", "hold_escape"):
+    child = subprocess.Popen([sys.executable, "-c", "import sys;open(sys.argv[1]).read()", hold], start_new_session=True)
+    open(pidf, "w").write(str(child.pid))
+open(ready, "w").write("ready")
+open(go).read()                        # blocks until released (escape) or until the controller kills this worker (hold, hold_escape)
+sys.exit(0)
+"""
+
+
+class HostRig(Rig):
+    """A `Rig` whose attempt runs on the host backend: a real worker process, FIFOs for every synchronization (a blocking open, never a timer)."""
+
+    def __init__(self, sim=False, **kw):
+        super().__init__(**kw)
+        self.sim = sim
+        self.sync = os.path.join(self.dir, "sync")
+        os.makedirs(self.sync, mode=0o700)
+        self.paths = {n: os.path.join(self.sync, n) for n in ("ready", "go", "hold", "pid", "ran")}
+        for n in ("go", "hold"):
+            os.mkfifo(self.paths[n], 0o600)
+
+    def host_request(self, mode="plain", **kw):
+        args = [mode]
+        if mode == "obligation":
+            args.append(self.store.location.path)
+        elif mode != "plain":
+            args += [self.paths[n] for n in ("ready", "go", "hold", "pid")]
+        spec = self.spec(argv=[sys.executable, "-c", HOST_SRC] + args, timeout_s=120)
+        spec.update(kw.pop("spec", {}))
+        d = dict(backend="host", network_policy="unrestricted", trusted_host=True, authorization=WHO, spec=spec)
+        d.update(kw)
+        return self.request(**d)
+
+    def release_hold(self):
+        """Let the escaped child (blocked on `hold`) finish: open its FIFO for writing and close it (the reader sees EOF)."""
+        fd = os.open(self.paths["hold"], os.O_WRONLY)
+        os.close(fd)
+
+    def child_pid(self):
+        with open(self.paths["pid"]) as f:
+            return int(f.read())
+
+    def wait_ready(self):
+        """Block until the worker says it runs (and has started its child): a blocking read of a file the worker creates after the FIFO handshake."""
+        import time
+        end = time.monotonic() + 60
+        ev = threading.Event()
+        while not os.path.exists(self.paths["ready"]):
+            if time.monotonic() > end:
+                raise TimeoutError("the worker never reported ready")
+            ev.wait(0.01)
+
+    def host_rows(self):
+        return [r for r in self.obligations() if r["kind"] == "host_process_group"]
+
+    def reconcile_host(self, **kw):
+        return self.reconcile(**(SIM if self.sim else {}), **kw)
+
+    def close(self):
+        for n in ("pid",):
+            try:
+                os.kill(self.child_pid(), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+        super().close()
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def wait_gone(pid, limit=30.0):
+    import time
+    end, ev = time.monotonic() + limit, threading.Event()
+    while alive(pid):
+        if time.monotonic() > end:
+            return False
+        ev.wait(0.01)
+    return True
+
+
+def settles(sim):
+    """Whether this platform (or the simulation) can prove a host group gone: Linux, or the Linux semantics simulated through `ps`."""
+    return LINUX_REAL or sim
+
+
+@case("K1 a host run completes through run.py: the obligation exists before the worker runs, the exit is reported, the output is captured; released ONLY where the group is proven gone")
+def _():
+    for sim in MODES:
+        rig = HostRig(sim=sim == "sim")
+        rc, res = rig.run_child(rig.host_request("obligation"), sim=rig.sim)
+        out = open(os.path.join(rig.runs, rig.k["run_id"], rig.k["attempt_id"], "output.log"), "rb").read().decode()
+        C.check("[%s] the worker (a real process) saw its own obligation in the store, state open or held, before it ran its first line" % sim, re.search(r"OBLIGATIONS \['(open|held)'\]", out) is not None, True)
+        rows = rig.host_rows()
+        C.check("[%s] exactly one host_process_group obligation, role worker, identity recorded as boot/pid/start" % sim, ([(r["role"], bool(re.fullmatch(r"hpg1/[^/]+/\d+/[^/]+", r["object_id"] or ""))) for r in rows]), [("worker", True)])
+        want = "released" if settles(rig.sim) else "unknown"
+        C.check("[%s] the obligation is %s (released only on a verified-gone group)" % (sim, want), (rows[0]["state"], res["exit"]["exit_code"]), (want, 0))
+        C.check("[%s] result: %s" % (sim, "completed, ok, nothing blocks" if want == "released" else "termination_unverified, blocking"), (res["ok"], res["status"], bool(res["blocking"])),
+                (True, "completed", False) if want == "released" else (False, "termination_unverified", True))
+        C.check("[%s] no Docker object was created for a host run (no worker container, no volume, no probe)" % sim, rig.empty(), {})
+        rig.close()
+
+
+@case("K2 a run completing while an escaped child (own session) lives: unknown and blocking, never released; once the child is gone the verifier releases")
+def _():
+    for sim in MODES:
+        rig = HostRig(sim=sim == "sim")
+        rc, res = rig.run_child(rig.host_request("escape"), sim=rig.sim, release={"ready": rig.paths["ready"], "go": rig.paths["go"]}, slice=0.05)
+        child = rig.child_pid()
+        C.check("[%s] the worker exited 0 and its child lives" % sim, (res["exit"]["exit_code"], alive(child)), (0, True))
+        rows = rig.host_rows()
+        C.check("[%s] unknown (the recorded child survives), the run reports it and blocks" % sim, (rows[0]["state"], res["status"], res["ok"], res["blocking"] == [rows[0]["obligation_id"]]),
+                ("unknown", "termination_unverified", False, True))
+        rep = rig.reconcile_host()
+        C.check("[%s] the verifier cannot release it either while the child lives" % sim, (rig.host_rows()[0]["state"], rep["complete"], alive(child)), ("unknown", False, True))
+        os.kill(child, signal.SIGKILL)
+        C.true("the child is reaped", wait_gone(child))
+        rep = rig.reconcile_host()
+        want = "released" if settles(rig.sim) else "unknown"
+        C.check("[%s] the child gone: %s" % (sim, want), (rig.host_rows()[0]["state"], rep["complete"]), (want, want == "released"))
+        rig.close()
+
+
+@case("K3 cancellation (plan §8.4): TERM, KILL of the verified leader group, (pid, start time) pairs re-checked: an escaped child keeps it unknown; no escape = verified where the group is provable")
+def _():
+    for sim in MODES:
+        for escape in (False, True):
+            rig = HostRig(sim=sim == "sim")
+            p, resf = rig.spawn(rig.host_request("hold_escape" if escape else "hold", grace_s=0.2), sim=rig.sim, slice=0.05)
+            rig.wait_ready()
+            RUN.request_cancel(rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="operator", reason="stop", env=RUN.Env(allow_sticky=True))
+            C.check("[%s/escape=%s] the controller finishes" % (sim, escape), p.wait(120), 0)
+            res = json.load(open(resf))
+            led = CN.CancelLedger(os.path.join(rig.runs, rig.k["run_id"], rig.k["attempt_id"]), allow_sticky=True)
+            row = rig.host_rows()[0]
+            tree = led.tree()
+            C.check("[%s/escape=%s] the tree record names the obligation and holds the leader and the pairs" % (sim, escape), (tree["name"], tree["leader"]["pid"], len(tree["pairs"]) >= 1), (row["name"], tree["leader"]["pid"], True))
+            if escape:
+                child = rig.child_pid()
+                C.check("[%s/escape] the child is a recorded pair and survives the group kill" % sim, ([pp for pp in tree["pairs"] if pp[0] == child] != [] or not settles(rig.sim), alive(child)), (True, True))
+                if settles(rig.sim):
+                    C.check("[%s/escape] unverified: survivors named, obligation unknown, blocking" % sim, (res["status"], res["ok"], [x["pid"] for x in res["cancel"]["survivors"]], row["state"], bool(res["blocking"])),
+                            ("termination_unverified", False, [child], "unknown", True))
+                else:
+                    C.check("[real/escape] macOS cannot see the child: the remainder is unverified: unknown, blocking", (res["status"], row["state"]), ("termination_unverified", "unknown"))
+            elif settles(rig.sim):
+                C.check("[%s] verified: cancelled, ok, released, nothing blocks" % sim, (res["status"], res["ok"], res["cancel"]["verified"], row["state"], res["blocking"]), ("cancelled", True, True, "released", []))
+            else:
+                C.check("[real] macOS: the signal was verified but the remainder is not: unverified, unknown, blocks release", (res["status"], res["cancel"]["verified"], row["state"], bool(res["blocking"])),
+                        ("termination_unverified", False, "unknown", True))
+            C.check("[%s/escape=%s] the leader is dead in every case (a verified group kill)" % (sim, escape), alive(tree["leader"]["pid"]), False)
+            rig.close()
+
+
+@case("K4 the controller dies at named points (a real process): reconcile_attempt converges - the worker group is killed and verified, released only where provable; nothing runs afterwards")
+def _():
+    for sim in MODES:
+        for point, kill in (("after_negotiate", False), ("before_launch", False), ("after_launch", False), ("after_launch", True), ("before_wait", False), ("after_exit", False)):
+            rig = HostRig(sim=sim == "sim")
+            mode = "plain" if point == "after_exit" else "hold"
+            rc, res = rig.run_child(rig.host_request(mode), sim=rig.sim, crash_at=point, kill=kill)
+            C.check("[%s] %s%s: the controller died there" % (sim, point, " (SIGKILL)" if kill else ""), (rc, res), (-signal.SIGKILL if kill else 77, None))
+            rows = rig.host_rows()
+            rep = rig.reconcile_host()
+            rows = rig.host_rows()
+            if not rows:
+                C.check("[%s] %s: no obligation was ever opened: nothing to settle, nothing blocks" % (sim, point), (rep["complete"], rig.blocking()), (True, []))
+            else:
+                want = "released" if settles(rig.sim) else "unknown"
+                C.check("[%s] %s: converged to %s" % (sim, point, want), (rows[0]["state"], rep["complete"]), (want, want == "released"))
+                tree = CN.CancelLedger(os.path.join(rig.runs, rig.k["run_id"], rig.k["attempt_id"]), allow_sticky=True).tree()
+                C.check("[%s] %s: the recorded leader is dead" % (sim, point), (tree is not None and alive(tree["leader"]["pid"])), False)
+            rig.close()
+
+
+@case("K6 a host worker's grant travels as an environment value only: it is redacted from the captured output and is in no store row, journal line or result; its exposure is recorded against the worker obligation")
+def _():
+    rig = HostRig()
+    secret = "synthetic-host-credential-%s" % uniq("v")
+    req = rig.host_request("env", spec={"required_credential_names": ["API_TOKEN"], "stdin_protocol": "bootstrap"}, grants=["API_TOKEN=env:SRC_TOKEN"],
+                           grant_notes={"API_TOKEN": {"declared_lifetime": "static", "declared_revocation": "manual", "scope_note": "synthetic test credential"}})
+    rc, res = rig.run_child(req, environ={"SRC_TOKEN": secret}, sim=False)
+    C.check("the worker ran and exited 0", (res["exit"]["exit_code"], res["error"]["code"] if res["status"] != "completed" else None), (0, "termination_unverified") if not settles(False) else (0, None))
+    out = open(os.path.join(rig.runs, req.run_id, req.attempt_id, "output.log"), "rb").read().decode("utf-8", "replace")
+    C.check("the worker saw the value (it printed it); the captured output has the mark, not the value", (secret in out, "token=[REDACTED:API_TOKEN]" in out), (False, True))
+    blobs = {"journal": open(os.path.join(rig.runs, req.run_id, req.attempt_id, "ops.journal")).read(), "result": json.dumps(res),
+             "store": json.dumps([dict(r) for r in rig.obligations()], default=str) + "".join(str(r) for r in FT.raw_conn(rig.store).execute("SELECT data FROM journal").fetchall()),
+             "tree": open(os.path.join(rig.runs, req.run_id, req.attempt_id, "cancel", "tree.json")).read()}
+    C.check("the value is in none of the control plane's records", [k for k, v in blobs.items() if secret in v], [])
+    ex = FT.raw_conn(rig.store).execute("SELECT grant_name, worker_obligation_id FROM credential_exposures").fetchall()
+    C.check("one exposure record, bound to the host worker obligation", [(r[0], r[1]) for r in ex], [("API_TOKEN", rig.host_rows()[0]["obligation_id"])])
+    rig.close()
+
+
+@case("K5 refusals happen before anything is created or launched: no handoff on the host, a Docker network policy, a missing authorization - no obligation, no process")
+def _():
+    rig = HostRig()
+    for why, kw, code in (("outputs required (the host has no handoff)", {"required": ["reports/qe.md"]}, "host_handoff_unsupported"),
+                          ("declared artifacts (the host has no handoff)", {"spec": {"expected_artifacts": ["reports/qe.md"]}}, "host_handoff_unsupported"),
+                          ("network policy none is a container policy", {"network_policy": "none"}, "network_policy_unsupported"),
+                          ("`unrestricted` without the authorization record", {"authorization": None}, "unrestricted_not_authorized"),
+                          ("trusted_host false", {"trusted_host": False}, "host_not_trusted")):
+        rc, res = rig.run_child(rig.host_request("plain", **kw))
+        got = (res["error"]["code"], res["error"]["detail"].get("reason") if res["error"]["code"] == "capability_unavailable" else None)
+        C.check("%s: refused (%s), no host obligation, nothing launched" % (why, code), (res["error"]["code"] == code or got[1] == code, rig.host_rows(), res["status"] in ("failed", "refused")), (True, [], True))
     rig.close()
 
 
