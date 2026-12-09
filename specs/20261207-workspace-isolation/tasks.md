@@ -93,7 +93,7 @@ Every suite that adds tests is wired into `scripts/check-all.sh` and a CI step o
   - touch: `adapters/deterministic.py`, `wellforge-codex-plugin/**`, `scripts/tests/forgeworker-install.test.py`, `groma/**`, `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: `codex-plugin.test.py` and the install test pass; `mise run groma -- view` maps every forgeworker path
 
-- [ ] T17: All gates green, spec status → done — refs: all ACs — deps: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T13a, T14, T15, T16
+- [x] T17: All gates green, spec status → done — refs: all ACs — deps: T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T13a, T14, T15, T16
   - touch: `specs/20261207-workspace-isolation/*`
   - done when: the relevant full checks pass; QE verdict PASS; eval PASS ≥ 80; `/wellforge:done` passes its gate and sets `status: done`
 
