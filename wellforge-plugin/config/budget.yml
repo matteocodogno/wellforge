@@ -99,7 +99,12 @@ session_injection:
   # pairwise); their bodies' brownfield checks hand `go.mod` over. Net +207 rather than +371.
   # Routing measured by the route-go-add-endpoint eval added with it — not run (API credit),
   # like the rust and django ones.
-  max_chars: 21376
+  #
+  # 2026-12-10: 21,376 → 21,328 (-48), with the native profile's `reviewer` agent (116 chars).
+  # Paid for, not raised: the reviewer is spawned BY NAME (orchestrate's native pipeline), so it
+  # carries no trigger phrases, and `evaluator` (592 → 428) lost text its body and its callers
+  # already state (the QE contrast, how it is invoked). The ceiling follows the total down.
+  max_chars: 21328
 
   # Estimated tokens = chars / 4. Stated, not implied: the true count is tokenizer-specific
   # (Claude 4.7+ uses a different one than earlier models), so the CHARACTER count is what

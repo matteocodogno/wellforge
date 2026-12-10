@@ -1,11 +1,8 @@
 ---
 name: reviewer
 description: >
-  Independent code reviewer for the native execution profile (WF-024). Reviews one
-  revision of a change in a separate context from the agent that wrote it: correctness,
-  security, architecture fit, tests, and whether each acceptance criterion is met. Read-only;
-  returns a structured REVIEW block the main loop records verbatim. Trigger phrases:
-  "review this change", "independent review", "act as reviewer".
+  Native-profile independent reviewer: judges one revision in a separate context, read-only;
+  ends with a REVIEW block.
 tools:
   - Read
   - Glob

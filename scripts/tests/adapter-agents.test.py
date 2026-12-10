@@ -130,9 +130,9 @@ def canon():
 
 # ── the registry itself ──────────────────────────────────────────────────────────────────
 @case
-def canonical_lists_eleven_agents_and_the_commands():
+def canonical_lists_twelve_agents_and_the_commands():
     c = canonical_module()
-    assert len(c.agents(str(PLUGIN))) == 11, c.agents(str(PLUGIN))
+    assert len(c.agents(str(PLUGIN))) == 12, c.agents(str(PLUGIN))
     assert c.agents(str(PLUGIN)) == sorted(p.stem for p in (PLUGIN / "agents").glob("*.md"))
     assert c.commands(str(PLUGIN)) == sorted(p.stem for p in (PLUGIN / "commands").glob("*.md"))
     assert "doctor" in c.commands(str(PLUGIN))
@@ -278,7 +278,7 @@ def agent_set_equals_canonical():
             generate(adapter, tmp / adapter)
             got = sorted(agent_artifacts(adapter, tmp / adapter))
             assert got == names, f"{adapter}: {sorted(set(got) ^ set(names))}"
-            assert len(got) == 11
+            assert len(got) == 12
         generate("codex", tmp / "pkg", package=True)
         assert sorted(package_agents(tmp / "pkg")) == names
     finally:

@@ -83,10 +83,10 @@ with tempfile.TemporaryDirectory() as tmp:
         sys.exit(1)
 
     # FEATURES.md agent count.
-    expect_failure("'Ten agents' with eleven in agents/ fails", base, "says 'Ten agents'",
-                   lambda r: edit(r, "docs/FEATURES.md", "Eleven agents with crisp",
-                                  "Ten agents with crisp"))
-    expect_failure("a new agent file without the count raised fails", base, "agents/ has 12",
+    expect_failure("'Eleven agents' with twelve in agents/ fails", base, "says 'Eleven agents'",
+                   lambda r: edit(r, "docs/FEATURES.md", "Twelve agents with crisp",
+                                  "Eleven agents with crisp"))
+    expect_failure("a new agent file without the count raised fails", base, "agents/ has 13",
                    lambda r: shutil.copy(os.path.join(r, "wellforge-plugin", "agents", "scout.md"),
                                          os.path.join(r, "wellforge-plugin", "agents", "extra.md")))
 
