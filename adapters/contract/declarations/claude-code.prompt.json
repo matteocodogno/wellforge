@@ -421,7 +421,7 @@
         {
           "kind": "file",
           "path": "wellforge-plugin/agents/evaluator.md",
-          "lines": "96",
+          "lines": "94",
           "quote": "read the feature's run traces in `.forge/runs/*.json`"
         }
       ],
