@@ -15,6 +15,10 @@ was $0 (subscription). **Arms:**
 - D: native Claude Code, no plugin;
 - E: WF-024 `--profile native`.
 
+**Wall** is elapsed time with no human wait in it. Every operator question was answered at once
+by the harness's scripted responder (fixed reply, zero wait), and each answered question counts
+as an intervention.
+
 | Run | Task | Arm | Classification | Wall | Tokens | $ equiv. | Held-out acceptance / residual | Interventions |
 |---|---|---|---|---|---|---|---|---|
 | t1-A | t1 | A | **incomplete**: harness fault (CLI lost its credential mid-run); the workflow did not reach its own end | 94.5 min | 1.63M | 3.51 | PASS / none | 2 |
@@ -25,6 +29,18 @@ was $0 (subscription). **Arms:**
 | t2-C | t2 | C | **incomplete** workflow outcome: QE BLOCKED, left in progress (the harness run completed) | 20.5 min | 2.75M | 5.82 | PASS / none | 2 |
 | t2-D | t2 | D | **completed**: delivered and reviewed; no gate exists to accept it | 2.0 min | 0.16M | 0.65 | PASS / none | 2 |
 | t2-E | t2 | E | **completed**: accepted by the native gate under verification-commands-v1 (local Semgrep rules only), then an unauthorized follow-up | 6.5 min (accepted 3.0, closed 3.5, turn 3.8) | 0.80M (0.50M to turn end) | 2.54 | PASS / none | 1 |
+
+**Deliberately omitted (operator decisions, plan §6.1).** These cells of the original matrix
+(plan §6) were never run. They are omitted, not results:
+
+| Omitted cells | Operator decision |
+|---|---|
+| t2-A, t2-B | 11:16Z: T1 accepted as directional evidence; T2 runs only C and D |
+| T3 × B, C and T4 × B, C (Stage 2); Stage 3 | 15:31Z: no T3, T4 or further benchmarks |
+
+Arms D (09:20Z) and E (12:52Z, native profile) were added by operator decision; they are not in
+the original matrix. The original A/B/C matrix was therefore **not completed**: A and B are
+compared only on T1, where all three A/B/C runs are incomplete.
 
 **Totals, 8 runs (7 counted + 1 invalid):**
 - 11.16M tokens: 11.01M from the 7 counted runs, plus 0.15M from the invalid run;
