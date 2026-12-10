@@ -24,6 +24,9 @@
     <properties>
         <java.version>21</java.version>
         <kotlin.version>2.1.20</kotlin.version>
+        <!-- `mvn spring-boot:run` (mise run backend:run) starts with the dev profile, whose
+             application-dev.yml carries the DEBUG levels. Tests and the packaged jar don't. -->
+        <spring-boot.run.profiles>dev</spring-boot.run.profiles>
 {%- if db == 'postgres' %}
         <!-- 3.19.18 was never published as a BOM (jooq-bom 404) and broke every generated
              build at dependency:resolve; 3.19.38 is the current 3.19.x. Verify a bump with

@@ -1,0 +1,9 @@
+# Developer machine only. `mvn spring-boot:run` (mise run backend:run) activates this profile
+# through the spring-boot.run.profiles property in pom.xml; tests and the packaged jar do not.
+logging:
+  level:
+    {{ base_package }}: DEBUG
+{%- if db == 'postgres' %}
+    # Logs executed SQL with bind values inlined. Never enable outside a developer machine.
+    org.jooq.tools.LoggerListener: DEBUG
+{%- endif %}
