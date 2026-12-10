@@ -32,7 +32,9 @@ read 46 times by subagents. 64 full `check --quick` runs in the WF-008 window.
   strings), `budgets` (object; keys `fix_rounds`, `review_rounds`, `benchmark_runs`:
   integer ≥ 0; `usd`, `tokens`, `benchmark_tokens`: number ≥ 0; no other keys).
   `risk` is a lifecycle field for drift (raising it is not drift); `envelope` is not
-  (a changed authorization re-syncs tasks, visibly).
+  (a changed authorization re-syncs tasks, visibly). The post-spec guard refuses widening
+  the envelope (a new `preauthorized` item, a raised or removed budget, adding or removing
+  the block on an existing spec) and fails closed when it cannot compare (R-B4).
 - **Materiality** (canonical text: `skills/spec-driven/SKILL.md` § Governance; the
   commands link it): the four classes of AC-1.2. Delegated decisions go to decisions.md.
   A question in a material class is recorded as a pending decision and the run continues.
@@ -42,6 +44,9 @@ read 46 times by subagents. 64 full `check --quick` runs in the WF-008 window.
   - section `## Pending decisions`, one line each, not a checkbox:
     `- Q1 (open): <question> — class: <material class> — blocks: T4, T5`
     `- Q1 (answered 2026-12-10): <question> — answer: <one line>`
+  - Fail closed (R-B3): a `- Qn` line elsewhere, or with a state other than `(open)` /
+    `(answered …)`, reads as open and is a problem; a `Qn` named in an edge but not defined
+    fails the gate. Legacy `deps:` prose is ignored; ranges `T1–T5` expand.
   - A `Qn` in `deps:` blocks the start; in `completes-after:` only completion. `blocks:`
     names the tasks for the reader; the edges are what forge-state uses, and a `blocks:`
     task without the matching edge is reported as a problem.
@@ -72,32 +77,41 @@ read 46 times by subagents. 64 full `check --quick` runs in the WF-008 window.
     qe:       { not_inputs: { trace: "...", other-specs: "...", roadmap: "..." } }
     security: { not_inputs: { trace: "...", other-specs: "...", roadmap: "..." } }
   ```
-  Each `not_inputs` entry carries its reason. The feature's own spec directory (spec,
-  plan, tasks, decisions, context) is an input to every kind; so are tests, docs/adr,
+  Each `not_inputs` entry carries its reason. `own-outputs` (the feature's eval, QE and
+  security reports) is a non-input of every kind, and an own-directory edit classified
+  `lifecycle` by `_classify` (only checkboxes or lifecycle frontmatter changed) is too —
+  otherwise ticking the closing task after the eval would stale the eval forever (R-B1).
+  Otherwise the feature's own spec directory (spec, plan, task text, decisions) is an
+  input to every kind; so are tests, docs/adr,
   README, site, agent instructions, dependencies and config. `other-specs` never matches
   the feature's own directory.
 - **Recording**: eval-report.md frontmatter gains `revision:` (full sha judged) and
-  `environment:` (rubric version). Trace `verdicts` stays PASS/FAIL; a new optional trace
+  `environment:`. Every kind records an environment id (R-B7): `<plugin version>` plus,
+  for eval, `/<rubric version>`; the current id comes from the running plugin's
+  plugin.json and the resolved rubric. Missing, `unknown`, or not computable → stale. Trace `verdicts` stays PASS/FAIL; a new optional trace
   key `evidence: {qe|security|eval: {revision, environment, policy, scope}}`.
 - **Applicability** (`forge-state.py evidence_applies(kind, record, feature, root)`):
   stale unless `revision` resolves (`git cat-file -e`), `policy` equals the current
-  version, `environment` equals the current one when the kind has one, and every path in
-  `git diff --name-only <revision> HEAD` plus dirty paths is in a `not_inputs` class.
+  version, `environment` equals the current one, and every path in
+  `git diff --no-renames --name-only <revision> HEAD` plus dirty paths (status with
+  `--no-renames`) is in a `not_inputs` class (R-B6: a rename lists both paths).
   Returns `{applies, changed_inputs[:20], reason}`.
 - **Gate**: with `enabled: false` the eval-staleness condition stays legacy and the
   output carries `evidence_shadow` (new result + agreement flag). With `enabled: true`:
   eval freshness = `evidence_applies(eval)` when eval-report has `revision`, else legacy
   (old reports keep working, conservatively); QE/security evidence with a `revision` must
-  apply; evidence without one is judged as today. `scope: targeted` never satisfies the
-  gate.
+  apply; evidence without one is judged as today. The gate reads the NEWEST verdict of
+  any scope and needs PASS and `scope: full`; a missing scope counts as full only in a
+  trace started before the policy's `enabled_since` date (R-B2).
 - **Replay test** (T5): legacy vs new on synthetic repos and on this repository's
   WF-005…WF-008 eval commits; assertion: whenever legacy says stale, new says stale
   unless every changed path is in a declared non-input class; list the cases where new
   is stricter (expected: spec/plan edits after the eval).
 - **PERF-11**: `verdicts.eval` comes from eval-report.md (verdict, score, revision) when
   present; traces become `history` (all entries, ordered). The trace score is the last
-  evaluator entry, not the first. If a trace eval FAIL is newer than eval-report.md's
-  last change, the gate fails ("newer eval FAIL in run X").
+  evaluator entry, not the first. A trace eval FAIL fails the gate unless the report's
+  `revision` strictly descends from the FAIL's revision; without both revisions, unless
+  the report changed after the FAIL run finished (R-N1).
 - **Process** (QE agent, `skills/rigor-tiers` § Routing a QE FAIL, `systematic-debugging`):
   fix rounds run the failing checks plus the touched modules' tests (`scope: targeted`),
   then one final full gate (`scope: full`). Generated-artifact drift (e.g. the Codex
@@ -110,7 +124,8 @@ read 46 times by subagents. 64 full `check --quick` runs in the WF-008 window.
   gate configs, guard hooks, forgerun/forgeworker) plus "any security-trigger path rule".
 - forge-state `risk: {declared, derived, effective, assessed, reasons}`; derived from the
   union of tasks' `touch:` via `security-triggers.py`'s matcher (imported) and
-  `critical_paths`. `touch: unknown` → `assessed: false`, effective ≥ standard.
+  `critical_paths`. `touch: unknown`, or a missing/empty `touch:` (R-B5) →
+  `assessed: false`, effective ≥ standard.
 - `hooks/scripts/post-spec-guard.sh`: refuse `risk` lowering (absent counts as standard).
 - What risk changes (rigor-tiers § Risk, one table): design reviews (0/0/1), effort cue
   (low: moderate; standard: per tier; critical: full + owasp at frontier), mid-feature
@@ -183,3 +198,8 @@ read 46 times by subagents. 64 full `check --quick` runs in the WF-008 window.
 
 YES: changes the done gate and the spec guard (governance controls). One independent
 design review (risk critical) on this plan; owasp review at the end as usual.
+
+## 10. Design review (the one review, 2026-12-10)
+
+Seven blocking findings (B1–B7) and one non-blocking (N1), all accepted and folded into
+§2–§4 above where marked R-…; none changes an AC. Findings text: decisions.md.

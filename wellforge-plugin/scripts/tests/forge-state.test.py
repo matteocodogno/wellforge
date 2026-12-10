@@ -999,12 +999,81 @@ check("subdirectory: the CLI reads the project's own specs/",
       [f["slug"] for f in env.get("features", [])], ["001-x"])
 shutil.rmtree(top, ignore_errors=True)
 
+# ── WF-024 P1: start vs completion dependencies, pending decisions ──────────
+def sched_of(body):
+    d = tempfile.mkdtemp(); p = os.path.join(d, "tasks.md")
+    open(p, "w").write("---\nspec: 001\n---\n\n" + body)
+    try:
+        return fs.schedule(fs.parse_tasks(p), fs.parse_questions(p)), fs.count_tasks(p)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+_s, _c = sched_of(
+    "- [x] T1: a — refs: AC-1 — deps: none\n"
+    "- [ ] T2: b — refs: AC-1 — deps: T1 — completes-after: T3\n"
+    "- [ ] T3: c — refs: AC-1 — deps: T1, Q1\n"
+    "- [ ] T4: d — refs: AC-1 — deps: T1\n"
+    "  - completes-after: Q1\n"
+    "\n## Pending decisions\n"
+    "- Q1 (open): socket mode for rootful? — class: security-exception — blocks: T3, T4\n")
+check("P1: a completes-after blocker does not block the start", "T2" in _s["startable"], True)
+check("P1: a completes-after blocker is listed for completion", _s["waiting_completion"].get("T2"), ["T3"])
+check("P1: an open question blocks only the tasks naming it in deps", _s["waiting_start"].get("T3"), ["Q1"])
+check("P1: a question in completes-after (continuation line) lets the task start", "T4" in _s["startable"], True)
+check("P1: independent task stays startable", "T4" in _s["startable"] and "T2" in _s["startable"], True)
+check("P1: open questions are listed", _s["open_questions"], ["Q1"])
+check("P1: an open question fails the gate", any("Q1 is open" in g for g in _s["gate"]), True)
+check("P1: pending-decision lines are not counted as tasks", _c["total"], 4)
+check("P1: consistent blocks: produce no problem", _s["problems"], [])
+
+_s, _ = sched_of("- [x] T1: a — refs: AC-1 — deps: none\n- [x] T2: b — refs: AC-1 — deps: T1 — completes-after: T3\n"
+                 "- [ ] T3: c — refs: AC-1 — deps: T1\n")
+check("P1: a checked task whose completes-after blocker is open fails the gate",
+      any("T2 is checked but completes-after T3" in g for g in _s["gate"]), True)
+
+_s, _ = sched_of("- [x] T1: a — refs: AC-1 — deps: Q1\n\n## Pending decisions\n"
+                 "- Q1 (answered 2026-12-10): socket mode? — answer: 0660 for trusted group — blocks: T1\n")
+check("P1: an answered question blocks nothing and passes the gate", (_s["gate"], _s["open_questions"]), ([], []))
+
+for label, body in (("typo'd state", "## Pending decisions\n- Q1 (Opne): x — blocks: T1\n"),
+                    ("misspelled heading", "## Pending decision\n- Q1 (answered 2026-12-10): x — blocks: T1\n"),
+                    ("missing state", "## Pending decisions\n- Q1: x — blocks: T1\n")):
+    _s, _ = sched_of("- [x] T1: a — refs: AC-1 — deps: Q1\n\n" + body)
+    check(f"P1 fail-closed: a {label} reads as open and fails the gate",
+          ("Q1" in _s["open_questions"], bool(_s["gate"]), bool(_s["problems"])), (True, True, True))
+
+_s, _ = sched_of("- [x] T1: a — refs: AC-1 — deps: Q7\n")
+check("P1 fail-closed: an undefined question in deps fails the gate",
+      any("Q7" in g and "not defined" in g for g in _s["gate"]), True)
+
+_s, _ = sched_of("- [ ] T1: a — refs: AC-1 — deps: none\n\n## Pending decisions\n- Q1 (open): x — blocks: T1\n")
+check("P1: blocks: without the matching edge is a problem", any("no deps/completes-after edge" in p for p in _s["problems"]), True)
+
+_s, _ = sched_of("- [x] T1: a — refs: AC-1 — deps: none\n- [x] T2: b — refs: AC-1 — deps: none\n"
+                 "- [x] T3: c — refs: AC-1 — deps: none\n"
+                 "- [ ] T6: d — refs: AC-1 — deps: T1–T3 (shared ci.yml), fix round 2\n")
+check("P1 compat: legacy prose and ranges in deps are read as ids, prose ignored",
+      (_s["startable"], _s["problems"]), (["T6"], []))
+check("P1 compat: a legacy task without completes-after keeps the old meaning",
+      _s["waiting_completion"], {})
+
+r = repo()
+feature(r, "009-q", {"id": "009", "slug": "q", "status": "in-progress", "rigor": "mvp"})
+open(os.path.join(r, "specs", "009-q", "tasks.md"), "w").write(
+    "---\nspec: 009\n---\n\n- [x] T1: a — refs: AC-1 — deps: Q1\n\n## Pending decisions\n- Q1 (open): x — blocks: T1\n")
+trace(r, "009-q", verdicts={"qe": "PASS"})
+commit(r)
+_g = one(state(r), "009-q")["done_gate"]
+check("P1: the done gate refuses while a pending decision is open",
+      (_g["passes"], any("pending decision Q1" in f for f in _g["failing"])), (False, True))
+shutil.rmtree(r, ignore_errors=True)
+
 # ── --explain-gate is the single definition the docs quote ───────────────────
 out = subprocess.run([sys.executable, SCRIPT, "--explain-gate"],
                      capture_output=True, text=True)
 check("--explain-gate exits 0", out.returncode, 0)
 for needed in ("verdicts.qe == PASS", "verdicts.security == PASS", "eval is not stale",
-               "no drift", "tasks.md exists"):
+               "no drift", "tasks.md exists", "no open pending decision", "completes-after satisfied"):
     check(f"--explain-gate lists `{needed}`", needed in out.stdout, True)
 
 print(f"\nforge-state: {passed} passed, {failed} failed")

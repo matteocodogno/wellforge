@@ -106,6 +106,27 @@ mkdir -p "$REPO/specs/003-low"
 printf -- '---\nid: 003\nslug: low\nstatus: draft\nrisk: low\n---\n\n# Low\n' > "$REPO/specs/003-low/spec.md"
 run 0 "a new spec at risk low is allowed" "$REPO/specs/003-low/spec.md"
 
+# 6c. envelope (WF-024): only ever narrower; unreadable = refused
+envspec() {  # envspec <preauthorized-item-or-empty> <usd>
+  { echo "---"; echo "id: 001"; echo "slug: x"; echo "status: in-progress"; echo "rigor: production"
+    echo "envelope:"; echo "  preauthorized:"; echo "    - push branch x"
+    [ -n "$1" ] && echo "    - $1"
+    echo "  budgets:"; echo "    usd: $2"; echo "    fix_rounds: 2"
+    echo "---"; echo; echo "# X"; } > "$REPO/specs/001-x/spec.md"
+}
+new_project; envspec "" 100; commit_all; envspec "deploy to prod" 100
+run 2 "envelope: adding a preauthorized operation is blocked"
+new_project; envspec "" 100; commit_all; envspec "" 150
+run 2 "envelope: raising a budget is blocked"
+new_project; envspec "" 100; commit_all; envspec "" 50
+run 0 "envelope: lowering a budget is allowed"
+new_project; envspec "" 100; commit_all; spec in-progress production
+run 2 "envelope: removing the envelope is blocked"
+new_project; spec in-progress production; commit_all; envspec "" 100
+run 2 "envelope: adding one to an existing spec is blocked (operator edit)"
+new_project; envspec "" 100; commit_all; envspec "" "[unclosed"
+run 2 "envelope: unparseable YAML is refused (fails closed)"
+
 # 7. done → superseded (a sanctioned retirement)
 new_project; spec "done"; tasks 1 1; qe_pass; commit_all
 { echo "---"; echo "id: 001"; echo "slug: x"; echo "status: superseded"

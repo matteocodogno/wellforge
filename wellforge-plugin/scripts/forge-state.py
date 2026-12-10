@@ -161,7 +161,7 @@ def count_tasks(path):
 # done gate. The done gate itself never reads this: it always needs every task, closing included.
 CLOSING_PHRASE = re.compile(r"\ball gates green\b.*?(?:→|->)\s*done\b", re.I)
 _TASK_ID = re.compile(r"^\*{0,2}(T?\d+[a-z]?)\*{0,2}\s*[:.]", re.I)
-_FIELD = re.compile(r"^\s*(?:-\s*)?(touch|refs|deps|done when)\s*:\s*(.*)$", re.I)
+_FIELD = re.compile(r"^\s*(?:-\s*)?(touch|refs|deps|completes-after|done when)\s*:\s*(.*)$", re.I)
 
 
 def parse_tasks(path):
@@ -177,18 +177,147 @@ def parse_tasks(path):
         if m:
             text = line[m.end():].strip()
             head, sep, tail = text.partition(" — refs:")
-            ref_text = tail.split(" — deps:")[0].strip() if sep else ""
+            ref_text = re.split(r" — (?:deps|completes-after):", tail)[0].strip() if sep else ""
             idm = _TASK_ID.match(head)
             tasks.append({"id": idm.group(1) if idm else None,
                           "title": head[idm.end():].strip() if idm else head.strip(),
-                          "checked": m.group(1).lower() == "x", "refs": ref_text, "touch": None})
+                          "checked": m.group(1).lower() == "x", "refs": ref_text, "touch": None,
+                          "deps": _edge_ids(_inline_field(text, "deps")),
+                          "completes_after": _edge_ids(_inline_field(text, "completes-after"))})
             continue
         fm = _FIELD.match(line) if tasks and line[:1] in (" ", "\t") else None
+        if fm and fm.group(1).lower() in ("deps", "completes-after"):
+            key = "deps" if fm.group(1).lower() == "deps" else "completes_after"
+            tasks[-1][key] = tasks[-1][key] + _edge_ids(fm.group(2))
+            continue
         if fm and fm.group(1).lower() == "touch":
             # every `touch:` line counts, never just the last one
             prev = tasks[-1]["touch"]
             tasks[-1]["touch"] = fm.group(2) if prev is None else f"{prev}, {fm.group(2)}"
     return tasks
+
+
+# ── start vs completion dependencies, pending decisions (WF-024 P1) ──────────────
+# `deps:` blocks the START of a task (unchanged meaning). `completes-after:` lets a task be
+# worked on but not ticked until its blockers are done. An id is a task (`T3`) or a pending
+# decision (`Q1`) from the `## Pending decisions` section; an open question therefore blocks
+# exactly the tasks that name it, and independent work continues.
+_QUESTION = re.compile(r"^\s*-\s*(Q\d+)\s*\((open|answered[^)]*)\)\s*:\s*(.*)$", re.I)
+
+
+def _inline_field(text, name):
+    m = re.search(r" — " + re.escape(name) + r":\s*(.*?)(?= — [a-z-]+:|$)", text, re.I)
+    return m.group(1) if m else ""
+
+
+def _edge_ids(value):
+    """The task/decision ids a `deps:`/`completes-after:` value names, in order.
+
+    Older task lists wrote prose here ("T1–T5", "T3 (shared check-all.sh)", "fix round 2"),
+    so only id-shaped tokens are edges: `T3`, `3`, `T13a`, `Q1`, and ranges `T1–T5` /
+    `T1-T5`, which expand. Prose is ignored, exactly as it always was."""
+    out = []
+    text = value or ""
+    for m in re.finditer(r"\b(T?)(\d+)\s*[–-]\s*T?(\d+)\b|\b(T\d+[a-z]?|Q\d+)\b", text, re.I):
+        if m.group(2):
+            lo, hi = int(m.group(2)), int(m.group(3))
+            if 0 < hi - lo <= 200:
+                out += [f"T{i}" for i in range(lo, hi + 1)]
+            continue
+        out.append(m.group(4).upper())
+    return [i[0].upper() + i[1:] for i in out]
+
+
+def parse_questions(path):
+    """`## Pending decisions` → [{id, open, text, blocks, malformed}]. Not checkbox lines, so they
+    are never counted as tasks.
+
+    Fails closed: any `- Qn …` line that is not exactly `(open)` or `(answered …)` under that
+    heading — a typo'd state, a misspelled heading, a question written elsewhere — is read as
+    OPEN and reported, so a malformed line can never satisfy "no open question"."""
+    if not os.path.exists(path):
+        return []
+    out, inside = [], False
+    body = open(path, encoding="utf-8", errors="replace").read()
+    if body.startswith("---"):
+        body = body.split("---", 2)[-1]
+    for line in body.splitlines():
+        if line.startswith("## "):
+            inside = line[3:].strip().lower() == "pending decisions"
+            continue
+        if not re.match(r"^\s*-\s*Q\d+\b", line):
+            continue
+        m = _QUESTION.match(line)
+        state = m.group(2).lower() if m else ""
+        ok = inside and m is not None and (state == "open" or re.match(r"answered\b", state))
+        if not ok:
+            qid = re.match(r"^\s*-\s*(Q\d+)", line).group(1).upper()
+            out.append({"id": qid, "open": True, "text": line.strip()[:80], "blocks": [],
+                        "malformed": "not under `## Pending decisions`" if not inside
+                        else "state is not `(open)` or `(answered <date>)`"})
+            continue
+        blocks = _inline_field(" — " + m.group(3), "blocks")
+        out.append({"id": m.group(1).upper(), "open": state == "open",
+                    "text": re.split(r" — [a-z-]+:", m.group(3))[0].strip(),
+                    "blocks": _edge_ids(blocks), "malformed": None})
+    return out
+
+
+def schedule(tasks, questions):
+    """What may start, what may only finish later, and what the done gate must refuse."""
+    tids = {t["id"].upper() for t in tasks if t.get("id")}
+    qids = {q["id"] for q in questions}
+    done = {t["id"].upper() for t in tasks if t.get("id") and t["checked"]}
+    done |= {q["id"] for q in questions if not q["open"]}
+    problems, gate = [], []
+    startable, waiting_start, waiting_completion = [], {}, {}
+
+    def unmet(ids, who, field):
+        bad = []
+        for i in ids:
+            if i not in tids and i not in qids:
+                problems.append(f"{who}: {field} names {i!r}, which is neither a task nor a pending decision")
+                bad.append(i)
+                if i.startswith("Q"):
+                    gate.append(f"{who} depends on {i}, which is not defined under `## Pending decisions` "
+                                f"(an undefined decision counts as open)")
+            elif i not in done:
+                bad.append(i)
+        return bad
+
+    for t in tasks:
+        tid = (t.get("id") or "").upper()
+        if not tid:
+            continue
+        start = unmet(t.get("deps", []), tid, "deps")
+        finish = unmet(t.get("completes_after", []), tid, "completes-after")
+        if t["checked"]:
+            if finish:
+                gate.append(f"{tid} is checked but completes-after {', '.join(finish)} is not done")
+            open_q = [i for i in t.get("deps", []) if i in qids and i not in done]
+            if open_q:
+                gate.append(f"{tid} is checked but depends on open decision {', '.join(open_q)}")
+            continue
+        if start:
+            waiting_start[tid] = start
+        else:
+            startable.append(tid)
+        if finish:
+            waiting_completion[tid] = finish
+    for q in questions:
+        if q.get("malformed"):
+            problems.append(f"{q['id']}: {q['malformed']} — read as open")
+        edges = {(t.get("id") or "").upper() for t in tasks
+                 if q["id"] in t.get("deps", []) or q["id"] in t.get("completes_after", [])}
+        for b in q["blocks"]:
+            if b not in edges:
+                problems.append(f"{q['id']} says it blocks {b}, but {b} has no deps/completes-after edge to it")
+        if q["open"]:
+            gate.append(f"pending decision {q['id']} is open: {q['text'][:80]}")
+    return {"startable": startable, "waiting_start": waiting_start,
+            "waiting_completion": waiting_completion,
+            "open_questions": [q["id"] for q in questions if q["open"]],
+            "problems": problems, "gate": gate}
 
 
 def _touch_paths(touch):
@@ -307,7 +436,11 @@ def dirty_paths(repo):
         return _DIRTY_CACHE[repo]
     out = set()
     try:
-        r = subprocess.run(["git", "-C", repo, "status", "--porcelain", "-z", "--untracked-files=all"],
+        r = subprocess.run(["git", "-C", repo, "status", "--porcelain", "-z", "--untracked-files=all",
+                            # a rename entry carries its source path WITHOUT a status prefix, so
+                            # slicing [3:] mangled it; without rename detection every path of a
+                            # move is listed as itself (WF-024 design review B6)
+                            "--no-renames"],
                            capture_output=True, text=True, timeout=10)
         # Porcelain paths are relative to the REPOSITORY ROOT; every caller asks about a path
         # relative to `repo`, the project. They differ when the project is a subdirectory of
@@ -791,6 +924,8 @@ GATE_CONDITIONS = [
     ("eval-report.md verdict PASS", "production", "a FAIL or absent verdict is not a pass"),
     ("eval is not stale",          "production", "an eval that predates the last code change judged a different tree"),
     ("no drift",                   "every tier", "spec/plan BODY newer than tasks.md; lifecycle frontmatter edits are not drift"),
+    ("no open pending decision",   "every tier", "an open operator question in tasks.md means a material decision is still unmade"),
+    ("completes-after satisfied",  "every tier", "a task may start before its completes-after blockers finish, never be ticked before them"),
 ]
 
 
@@ -809,7 +944,7 @@ def explain_gate():
     return 0
 
 
-def done_gate(kind, tier, tasks, verdicts, has_eval_report, eval_fm, drift, eval_stale=None):
+def done_gate(kind, tier, tasks, verdicts, has_eval_report, eval_fm, drift, eval_stale=None, sched=None):
     """The tier-aware gate from /wellforge:done, computed once so four commands agree."""
     failing = []
     if kind == "spike":
@@ -844,6 +979,7 @@ def done_gate(kind, tier, tasks, verdicts, has_eval_report, eval_fm, drift, eval
                 f"code change ({eval_stale.get('code_at')}) — re-run /wellforge:eval")
     if drift.get("drifted"):
         failing.append(f"drift: {drift['reason']} — re-sync with /wellforge:tasks")
+    failing += (sched or {}).get("gate", [])
     return {"tier": tier, "passes": not failing, "failing": failing,
             "eval_stale": eval_stale}
 
@@ -921,6 +1057,8 @@ def build(specs_dir, runs_dir, feature_filter, root):
 
         tier, tier_from = resolve_tier(fm, root)
         tasks = count_tasks(os.path.join(d, "tasks.md"))
+        parsed = parse_tasks(os.path.join(d, "tasks.md"))
+        sched = schedule(parsed, parse_questions(os.path.join(d, "tasks.md")))
         drift = compute_drift(d, root)
         runs = [r for r in all_runs if (r.get("feature") or "") == slug]
         verdicts = latest_verdicts(runs, rr)
@@ -937,18 +1075,19 @@ def build(specs_dir, runs_dir, feature_filter, root):
                 "eval_report": eval_fm is not None,
             },
             "tasks": {"total": tasks["total"], "checked": tasks["checked"],
-                      **official_eval_state(parse_tasks(os.path.join(d, "tasks.md")), tasks["total"],
+                      **official_eval_state(parsed, tasks["total"],
                                             tasks["checked"], _rel(d, root) or "", root)},
             "drift": drift,
+            "schedule": {k: v for k, v in sched.items() if k != "gate"},
             "verdicts": verdicts,
             "done_gate": done_gate(kind, tier, tasks, verdicts, eval_fm is not None, eval_fm, drift,
-                                   _eval_staleness(d, root, specs_dir, eval_fm is not None)),
+                                   _eval_staleness(d, root, specs_dir, eval_fm is not None), sched),
             "superseded_by": (fm or {}).get("superseded_by"),
             "archive_reason": (fm or {}).get("archive_reason"),
             "created": (fm or {}).get("created"),
             "last_activity": last_activity(d, root)[0],
             "runs": len(runs),
-            "problems": problems + verdict_problems(verdicts),
+            "problems": problems + verdict_problems(verdicts) + sched["problems"],
         })
     return {"version": SCHEMA_VERSION,
             "generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
