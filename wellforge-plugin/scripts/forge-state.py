@@ -501,11 +501,16 @@ def _split_frontmatter(text):
 def _fm_fields(fm_text):
     """Top-level `key: value` pairs. Line-based on purpose: this runs without pyyaml (the
     script degrades to a warning when pyyaml is missing) and must not start needing it."""
-    out = {}
+    out, last = {}, None
     for line in fm_text.splitlines():
         m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$", line)
         if m:
-            out[m.group(1)] = m.group(2).strip()
+            last = m.group(1)
+            out[last] = m.group(2).strip()
+        elif last and line[:1] in (" ", "\t", "-") and line.strip():
+            # a nested block (`envelope:` → preauthorized/budgets) belongs to its key; without
+            # this a change inside it compared equal and read as no change at all (WF-024)
+            out[last] += "\n" + line.rstrip()
     return out
 
 
@@ -870,17 +875,251 @@ def latest_verdicts(runs, rr):
     out = {"qe": {"verdict": None, "at": None, "run_id": None},
            "security": {"verdict": None, "at": None, "run_id": None},
            "eval": {"verdict": None, "at": None, "run_id": None, "score": None}}
+    history = []
     for r in sorted(runs, key=lambda r: r.get("finished") or r.get("started") or ""):
         v = r.get("verdicts") or {}
+        ev = r.get("evidence") if isinstance(r.get("evidence"), dict) else {}
         when = r.get("finished") or r.get("started")
-        if v.get("qe"):
-            out["qe"] = {"verdict": v["qe"], "at": when, "run_id": r.get("run_id")}
-        if v.get("security"):
-            out["security"] = {"verdict": v["security"], "at": when, "run_id": r.get("run_id")}
+        for kind in ("qe", "security"):
+            if v.get(kind):
+                out[kind] = {"verdict": v[kind], "at": when, "run_id": r.get("run_id"),
+                             "started": r.get("started"),
+                             "evidence": ev.get(kind) if isinstance(ev.get(kind), dict) else None}
         if v.get("eval"):
-            score = next((a.get("score") for a in r.get("agents", []) if a.get("score") is not None), None)
-            out["eval"] = {"verdict": v["eval"], "at": when, "run_id": r.get("run_id"), "score": score}
+            # the LAST evaluator entry's score: a run that re-evaluated after a FAIL carries
+            # both, and the first one is the superseded score (PERF-11)
+            scores = [a.get("score") for a in r.get("agents", []) or [] if isinstance(a, dict)
+                      and a.get("score") is not None]
+            entry = {"verdict": v["eval"], "at": when, "run_id": r.get("run_id"),
+                     "score": scores[-1] if scores else None,
+                     "revision": (ev.get("eval") if isinstance(ev.get("eval"), dict) else {}).get("revision")}
+            history.append(entry)
+            out["eval"] = dict(entry)
+    out["eval"]["history"] = history
     return out
+
+
+# ── revision-bound verification evidence (WF-024 P2) ─────────────────────────────
+# Evidence (a QE, security or eval verdict) records the revision it judged, its environment
+# id and the policy version. It still applies at HEAD only if every path changed since that
+# revision is a declared non-input of its kind (config/evidence-policy.yml). Unmatched paths
+# are inputs; anything undecidable is stale. With `enabled: false` the gate keeps the legacy
+# rule and reports this one as a shadow.
+_PLUGIN_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+EVIDENCE_KINDS = ("qe", "security", "eval")
+
+
+def evidence_policy():
+    try:
+        import yaml
+        pol = yaml.safe_load(open(os.path.join(_PLUGIN_DIR, "config", "evidence-policy.yml"))) or {}
+    except Exception:  # noqa: BLE001
+        return None
+    return pol if pol.get("version") else None
+
+
+def _glob_re(pattern):
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out += "(?:.*/)?"; i += 3
+        elif pattern.startswith("**", i):
+            out += ".*"; i += 2
+        elif pattern[i] == "*":
+            out += "[^/]*"; i += 1
+        elif pattern[i] == "?":
+            out += "[^/]"; i += 1
+        else:
+            out += re.escape(pattern[i]); i += 1
+    return re.compile(out + r"\Z")
+
+
+def plugin_version():
+    try:
+        return json.load(open(os.path.join(_PLUGIN_DIR, ".claude-plugin", "plugin.json"))).get("version")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def rubric_version(root):
+    """The rubric the evaluator resolves (agents/evaluator.md order): project gates/, then CI's
+    .wellforge-gates/ checkout, then the plugin's bundled copy."""
+    for p in (os.path.join(root, "gates", "configs", "eval-rubric.yml"),
+              os.path.join(root, ".wellforge-gates", "configs", "eval-rubric.yml"),
+              os.path.join(_PLUGIN_DIR, "config", "eval-rubric.yml")):
+        if os.path.exists(p):
+            m = re.search(r"^version:\s*['\"]?([^'\"\s#]+)", open(p, encoding="utf-8").read(), re.M)
+            return m.group(1) if m else None
+    return None
+
+
+def current_environment(kind, root):
+    """The environment id a NEW record of this kind would carry; None when not computable."""
+    pv = plugin_version()
+    if not pv:
+        return None
+    if kind == "eval":
+        rv = rubric_version(root)
+        return f"{pv}/{rv}" if rv else None
+    return pv
+
+
+def _git(root, *args):
+    try:
+        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=20)
+    except Exception:  # noqa: BLE001
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _changed_since(root, rev):
+    """Every path changed since `rev` (committed or not), relative to the PROJECT root; a path
+    outside the project (subdirectory projects) keeps a `../` prefix so it matches no class.
+    None when git cannot answer."""
+    top = (_git(root, "rev-parse", "--show-toplevel") or "").strip()
+    committed = _git(top or root, "diff", "--no-renames", "--name-only", rev, "HEAD", "--")
+    status = _git(top or root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+    if not top or committed is None or status is None:
+        return None
+    paths = set(committed.splitlines())
+    for entry in status.split("\0"):
+        if len(entry) > 3:
+            paths.add(entry[3:])
+    prefix = os.path.relpath(os.path.realpath(root), os.path.realpath(top))
+    prefix = "" if prefix == "." else prefix.rstrip("/") + "/"
+    return sorted((p[len(prefix):] if p.startswith(prefix) else "../" + p) for p in paths if p)
+
+
+_BOOKKEEPING_FIELDS = LIFECYCLE_FIELDS | {"synced"}
+
+
+def _bookkeeping_only(old, new):
+    """True when two versions of a spec-dir artifact differ only in lifecycle frontmatter or in
+    task checkboxes (ticking T10 after the eval must not stale the eval, design review B1)."""
+    if old is None or new is None:
+        return False
+    fo, bo = _split_frontmatter(old)
+    fn, bn = _split_frontmatter(new)
+    tick = re.compile(r"^(\s*-\s*\[)[xX ](\])", re.M)
+    if tick.sub(r"\1 \2", bo) != tick.sub(r"\1 \2", bn):
+        return False
+    a, b = _fm_fields(fo), _fm_fields(fn)
+    return {k for k in set(a) | set(b) if a.get(k) != b.get(k)} <= _BOOKKEEPING_FIELDS
+
+
+def classify_path(path, feature_rel, pol):
+    """The policy class of a project-relative path, or None (= an input to every kind)."""
+    own = feature_rel.rstrip("/") + "/"
+    for name, spec in (pol.get("classes") or {}).items():
+        for pat in spec.get("paths") or []:
+            pat = pat.replace("{feature}", feature_rel.rstrip("/"))
+            if _glob_re(pat).match(path):
+                if name == "other-specs" and path.startswith(own):
+                    continue                       # the feature's own directory is never "other"
+                return name
+    return None
+
+
+def evidence_applies(kind, rec, feature_rel, root, pol=None):
+    """{applies, reason, changed_inputs}. Conservative: any doubt is `applies: False`."""
+    pol = pol if pol is not None else evidence_policy()
+    def no(reason, changed=()):
+        return {"applies": False, "reason": reason, "changed_inputs": list(changed)[:20]}
+    if not pol:
+        return no("evidence-policy.yml unreadable")
+    if not rec or not rec.get("revision"):
+        return no("no revision recorded")
+    if not isinstance(rec["revision"], str) or not re.fullmatch(r"[0-9a-f]{7,64}", rec["revision"]):
+        return no("revision is not a quoted hex sha (an unquoted YAML sha can load as a number)")
+    rev = rec["revision"]
+    if _git(root, "cat-file", "-e", rev + "^{commit}") is None:
+        return no(f"revision {rev[:12]} does not resolve")
+    if rec.get("policy") != pol.get("version"):
+        return no(f"policy {rec.get('policy')!r} is not the current {pol.get('version')!r}")
+    env_now = current_environment(kind, root)
+    if not rec.get("environment") or rec.get("environment") == "unknown" or env_now is None:
+        return no("environment unknown or not computable")
+    if str(rec["environment"]) != env_now:
+        return no(f"environment changed: {rec['environment']} → {env_now}")
+    changed = _changed_since(root, rev)
+    if changed is None:
+        return no("git could not list the changes since the revision")
+    not_inputs = ((pol.get("kinds") or {}).get(kind) or {}).get("not_inputs") or {}
+    own = feature_rel.rstrip("/") + "/"
+    inputs = []
+    for p in changed:
+        cls = classify_path(p, feature_rel, pol)
+        if cls in not_inputs:
+            continue
+        if p.startswith(own):
+            ap = os.path.join(root, p)
+            now = open(ap, encoding="utf-8", errors="replace").read() if os.path.exists(ap) else None
+            if _bookkeeping_only(_show(root, rev, p), now):
+                continue
+        inputs.append(p)
+    if inputs:
+        return no(f"{len(inputs)} input path(s) changed since {rev[:12]}", inputs)
+    return {"applies": True, "reason": f"no input changed since {rev[:12]}", "changed_inputs": []}
+
+
+def _is_ancestor(root, a, b):
+    try:
+        r = subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", a, b],
+                           capture_output=True, timeout=10)
+        return r.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def evidence_state(feature_rel, root, verdicts, eval_fm, eval_changed_at, pol):
+    """The WF-024 evidence checks for one feature → {enabled, policy, failing[], shadow{}}.
+
+    `failing` is enforced only when the policy is enabled; `shadow` always carries what the
+    new rule would decide, so the migration can be compared against the legacy gate first."""
+    enabled = bool(pol and pol.get("enabled"))
+    since = str((pol or {}).get("enabled_since") or "")
+    failing, shadow = [], {}
+    for kind in ("qe", "security"):
+        v = verdicts.get(kind) or {}
+        if not v.get("verdict"):
+            continue
+        rec = v.get("evidence")
+        if rec:
+            if (rec.get("scope") or "full") != "full":
+                failing.append(f"{kind} verdict (run {v.get('run_id')}) is targeted, not a full run")
+            ea = evidence_applies(kind, rec, feature_rel, root, pol)
+            shadow[kind] = ea
+            if not ea["applies"]:
+                failing.append(f"{kind} evidence no longer applies: {ea['reason']}"
+                               + (f" ({', '.join(ea['changed_inputs'][:5])})" if ea["changed_inputs"] else ""))
+        else:
+            shadow[kind] = {"applies": None, "reason": "no evidence record (legacy trace)"}
+            if since and (v.get("started") or "") >= since:
+                failing.append(f"{kind} verdict (run {v.get('run_id')}) has no evidence record, required "
+                               f"for runs since {since} — treat it as targeted")
+    if eval_fm and eval_fm.get("revision"):
+        rec = {"revision": eval_fm.get("revision"), "environment": eval_fm.get("environment"),
+               "policy": eval_fm.get("policy")}
+        ea = evidence_applies("eval", rec, feature_rel, root, pol)
+        shadow["eval"] = ea
+    else:
+        shadow["eval"] = {"applies": None, "reason": "eval-report.md has no revision (legacy rule applies)"}
+    # A newer trace eval FAIL is never hidden behind an older report PASS (always enforced).
+    newest_fail = next((h for h in reversed(verdicts.get("eval", {}).get("history", []))
+                        if h.get("verdict") == "FAIL"), None)
+    trace_fail = None
+    if newest_fail and eval_fm and eval_fm.get("verdict") == "PASS":
+        rep_rev, fail_rev = eval_fm.get("revision"), newest_fail.get("revision")
+        if rep_rev and fail_rev:
+            if rep_rev == fail_rev or not _is_ancestor(root, fail_rev, rep_rev):
+                trace_fail = newest_fail
+        elif not eval_changed_at or (newest_fail.get("at") or "") > eval_changed_at:
+            trace_fail = newest_fail
+    if trace_fail:
+        failing.append(f"a newer eval FAIL (run {trace_fail.get('run_id')}) is not superseded by "
+                       f"eval-report.md's PASS — re-run /wellforge:eval")
+    return {"enabled": enabled, "policy": (pol or {}).get("version"), "failing": failing,
+            "trace_fail": bool(trace_fail), "shadow": shadow}
 
 
 # ── change risk (WF-024) ─────────────────────────────────────────────────────────
@@ -1019,7 +1258,8 @@ def explain_gate():
     return 0
 
 
-def done_gate(kind, tier, tasks, verdicts, has_eval_report, eval_fm, drift, eval_stale=None, sched=None):
+def done_gate(kind, tier, tasks, verdicts, has_eval_report, eval_fm, drift, eval_stale=None, sched=None,
+              evidence=None):
     """The tier-aware gate from /wellforge:done, computed once so four commands agree."""
     failing = []
     if kind == "spike":
@@ -1046,6 +1286,12 @@ def done_gate(kind, tier, tasks, verdicts, has_eval_report, eval_fm, drift, eval
             failing.append("no eval-report.md (needs a PASS)")
         elif (eval_fm or {}).get("verdict") != "PASS":
             failing.append(f"eval-report.md verdict is {(eval_fm or {}).get('verdict') or 'absent'} (needs PASS)")
+        elif (evidence or {}).get("enabled") and eval_fm.get("revision"):
+            ea = (evidence.get("shadow") or {}).get("eval") or {}
+            if not ea.get("applies"):
+                failing.append(f"eval is stale: {ea.get('reason')}"
+                               + (f" ({', '.join(ea.get('changed_inputs', [])[:5])})" if ea.get("changed_inputs") else "")
+                               + " — re-run /wellforge:eval")
         elif eval_stale and eval_stale.get("stale"):
             # done.md has listed this condition for as long as it has existed, and nothing
             # computed it — so a PASS from before a rewrite counted as a PASS.
@@ -1055,8 +1301,15 @@ def done_gate(kind, tier, tasks, verdicts, has_eval_report, eval_fm, drift, eval
     if drift.get("drifted"):
         failing.append(f"drift: {drift['reason']} — re-sync with /wellforge:tasks")
     failing += (sched or {}).get("gate", [])
+    ev = evidence or {}
+    if ev.get("trace_fail") or ev.get("enabled"):
+        # a newer trace FAIL always blocks; the rest of the evidence rule only once enabled
+        failing += [f for f in ev.get("failing", []) if ev.get("enabled") or "newer eval FAIL" in f]
     return {"tier": tier, "passes": not failing, "failing": failing,
-            "eval_stale": eval_stale}
+            "eval_stale": eval_stale,
+            "evidence": {"enabled": ev.get("enabled", False), "policy": ev.get("policy"),
+                         "shadow": ev.get("shadow", {}),
+                         "shadow_failing": [] if ev.get("enabled") else ev.get("failing", [])}}
 
 
 # ── main ─────────────────────────────────────────────────────────────────────────
@@ -1101,6 +1354,7 @@ def build(specs_dir, runs_dir, feature_filter, root):
                         "fields are unknown (not absent). Re-run with: "
                         "uv run --with pyyaml python <this script>")
     features = []
+    ev_policy = evidence_policy()
 
     for d in sorted(glob.glob(os.path.join(specs_dir, "*/"))):
         slug = os.path.basename(d.rstrip("/"))
@@ -1137,6 +1391,15 @@ def build(specs_dir, runs_dir, feature_filter, root):
         drift = compute_drift(d, root)
         runs = [r for r in all_runs if (r.get("feature") or "") == slug]
         verdicts = latest_verdicts(runs, rr)
+        if eval_fm is not None:
+            # The done gate judges eval-report.md; status reports the same thing (PERF-11).
+            # Trace entries stay available as history.
+            verdicts["eval"] = {**verdicts["eval"], "verdict": eval_fm.get("verdict"),
+                                "score": eval_fm.get("score"), "revision": eval_fm.get("revision"),
+                                "source": "eval-report.md"}
+        ev_state = evidence_state(_rel(d, root) or "", root, verdicts, eval_fm,
+                                  last_change(os.path.join(d, "eval-report.md"), root)[0] if eval_fm else None,
+                                  ev_policy)
         status = (fm or {}).get("status")
 
         features.append({
@@ -1157,7 +1420,8 @@ def build(specs_dir, runs_dir, feature_filter, root):
             "schedule": {k: v for k, v in sched.items() if k != "gate"},
             "verdicts": verdicts,
             "done_gate": done_gate(kind, tier, tasks, verdicts, eval_fm is not None, eval_fm, drift,
-                                   _eval_staleness(d, root, specs_dir, eval_fm is not None), sched),
+                                   _eval_staleness(d, root, specs_dir, eval_fm is not None), sched,
+                                   ev_state),
             "superseded_by": (fm or {}).get("superseded_by"),
             "archive_reason": (fm or {}).get("archive_reason"),
             "created": (fm or {}).get("created"),

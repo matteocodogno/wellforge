@@ -1102,6 +1102,148 @@ _r = risk_of({"risk": "low"}, ["`billing/ledger.py`"], extra_policy="critical_pa
 check("risk: a project can ADD critical paths", _r["effective"], "critical")
 check("risk: the policy version is reported", risk_of({}, ["`a.txt`"])["policy"], "risk-v1")
 
+# ── WF-024 P2: revision-bound evidence ───────────────────────────────────────
+POL = fs.evidence_policy()
+check("evidence: the shipped policy loads", (POL or {}).get("version"), "evidence-v1")
+ENV_EVAL = fs.current_environment("eval", tempfile.gettempdir())
+ENV_QE = fs.current_environment("qe", tempfile.gettempdir())
+check("evidence: an environment id is computable for eval and qe", bool(ENV_EVAL and ENV_QE), True)
+
+def ev_repo():
+    r = repo()
+    os.makedirs(os.path.join(r, "src")); os.makedirs(os.path.join(r, "docs", "plans"))
+    open(os.path.join(r, "src", "app.py"), "w").write("x = 1\n")
+    open(os.path.join(r, "README.md"), "w").write("# r\n")
+    feature(r, "010-ev", {"id": "010", "slug": "ev", "status": "in-progress"}, tasks=[True, False])
+    feature(r, "011-other", {"id": "011", "slug": "other", "status": "draft"})
+    commit(r)
+    rev = subprocess.run(["git", "-C", r, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    return r, rev
+
+def applies(r, rev, kind="eval", **over):
+    rec = {"revision": rev, "environment": ENV_EVAL if kind == "eval" else ENV_QE, "policy": "evidence-v1"}
+    rec.update(over)
+    return fs.evidence_applies(kind, rec, "specs/010-ev", r, POL)
+
+def edit(r, rel, text, mode="w"):
+    p = os.path.join(r, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, mode).write(text)
+
+r, rev = ev_repo()
+check("evidence: nothing changed → applies", applies(r, rev)["applies"], True)
+for rel, label in ((".forge/runs/x.json", "a run trace"), ("specs/010-ev/eval-report.md", "its own eval report"),
+                   ("specs/010-ev/qe-report.md", "its own QE report"), ("specs/011-other/spec.md", "another feature's spec"),
+                   ("docs/plans/PLAN.md", "the roadmap")):
+    r, rev = ev_repo(); edit(r, rel, "changed\n"); commit(r)
+    check(f"evidence: {label} changed (declared non-input) → still applies", applies(r, rev)["applies"], True)
+for rel, label in (("src/app.py", "code"), ("README.md", "README"), ("tests/test_app.py", "a test"),
+                   ("specs/010-ev/decisions.md", "its own decisions.md"), ("docs/adr/x.md", "an ADR"),
+                   ("package.json", "a dependency manifest")):
+    r, rev = ev_repo(); edit(r, rel, "changed\n"); commit(r)
+    res = applies(r, rev)
+    check(f"evidence: {label} changed → stale, and named", (res["applies"], rel in res["changed_inputs"]), (False, True))
+r, rev = ev_repo()
+t = os.path.join(r, "specs", "010-ev", "tasks.md"); _txt = open(t).read(); open(t, "w").write(_txt.replace("- [ ] T2", "- [x] T2")); commit(r)
+check("evidence: ticking a task checkbox → still applies (B1)", applies(r, rev)["applies"], True)
+r, rev = ev_repo()
+open(t := os.path.join(r, "specs", "010-ev", "tasks.md"), "a").write("- [ ] T3: new task\n"); commit(r)
+check("evidence: adding a task → stale", applies(r, rev)["applies"], False)
+r, rev = ev_repo()
+sp = os.path.join(r, "specs", "010-ev", "spec.md"); _txt = open(sp).read(); open(sp, "w").write(_txt.replace("in-progress", "done")); commit(r)
+check("evidence: a lifecycle-only spec edit (status) → still applies", applies(r, rev)["applies"], True)
+r, rev = ev_repo()
+open(sp := os.path.join(r, "specs", "010-ev", "spec.md"), "a").write("\nNew requirement.\n"); commit(r)
+check("evidence: a spec body edit → stale (specifications are not harmless)", applies(r, rev)["applies"], False)
+r, rev = ev_repo()
+os.makedirs(os.path.join(r, "docs", "plans"), exist_ok=True)
+subprocess.run(["git", "-C", r, "mv", "src/app.py", "docs/plans/app.py"], check=True); commit(r)
+res = applies(r, rev)
+check("evidence: moving code into a non-input class → stale, source path named (B6)",
+      (res["applies"], "src/app.py" in res["changed_inputs"]), (False, True))
+r, rev = ev_repo(); edit(r, "src/app.py", "x = 2\n")
+check("evidence: an uncommitted code edit → stale", applies(r, rev)["applies"], False)
+r, rev = ev_repo(); edit(r, "src/new.py", "y = 1\n")
+check("evidence: an untracked new file → stale", applies(r, rev)["applies"], False)
+r, rev = ev_repo()
+check("evidence: another policy version → stale", applies(r, rev, policy="evidence-v0")["applies"], False)
+check("evidence: another environment → stale", applies(r, rev, environment="0.0.0/default-v1")["applies"], False)
+check("evidence: environment unknown → stale (B7)", applies(r, rev, environment="unknown")["applies"], False)
+check("evidence: environment missing → stale (B7)", applies(r, rev, environment=None)["applies"], False)
+check("evidence: an unresolvable revision → stale", applies(r, rev, revision="deadbeef" * 5)["applies"], False)
+check("evidence: an unquoted (numeric) revision → stale", applies(r, rev, revision=1234567)["applies"], False)
+check("evidence: the qe kind has its own environment (no rubric)", applies(r, rev, kind="qe")["applies"], True)
+check("evidence: no policy → stale", fs.evidence_applies("eval", {"revision": rev}, "specs/010-ev", r, {})["applies"], False)
+shutil.rmtree(r, ignore_errors=True)
+
+# Gate integration — enabled vs shadow, scope, PERF-11.
+_real_policy = fs.evidence_policy
+def gate_with(enabled, eval_rev=None, qe_ev=None, traces=(), started="2026-12-11T09:00:00Z", code_after=False,
+              report_verdict="PASS"):
+    pol = dict(POL); pol["enabled"] = enabled; pol["enabled_since"] = "2026-12-11"
+    fs.evidence_policy = lambda: pol
+    try:
+        r, rev = ev_repo()
+        efm = {"spec": "010", "verdict": report_verdict, "score": 85}
+        if eval_rev:
+            efm.update({"revision": f'"{rev if eval_rev == "HEAD" else eval_rev}"', "environment": f'"{ENV_EVAL}"',
+                        "policy": "evidence-v1"})
+        feature(r, "010-ev", {"id": "010", "slug": "ev", "status": "in-progress"}, tasks=[True, True], eval_fm=efm)
+        run = {"verdicts": {"qe": "PASS", "security": "PASS", "eval": "PASS"}, "at": started}
+        trace(r, "010-ev", **run)
+        if qe_ev is not None:
+            p = os.path.join(r, ".forge", "runs", "r-010-ev.json"); tr = json.load(open(p))
+            tr["evidence"] = {"qe": dict(qe_ev, revision=rev, environment=ENV_QE, policy="evidence-v1"),
+                              "security": dict(qe_ev, revision=rev, environment=ENV_QE, policy="evidence-v1")}
+            json.dump(tr, open(p, "w"))
+        for i, tr in enumerate(traces):
+            trace(r, "010-ev", run_id=f"r-x{i}", **tr)
+        commit(r)
+        if code_after:
+            time.sleep(1.05)          # the legacy rule compares commit times at 1 s resolution
+            edit(r, "src/app.py", "x = 3\n"); commit(r)
+        return one(state(r), "010-ev")
+    finally:
+        fs.evidence_policy = _real_policy
+
+_f = gate_with(True, eval_rev="HEAD", qe_ev={"scope": "full"})
+check("gate (enabled): eval and QE evidence at HEAD apply → passes", (_f["done_gate"]["passes"], _f["done_gate"]["failing"]), (True, []))
+_f = gate_with(True, eval_rev="HEAD", qe_ev={"scope": "full"}, code_after=True)
+check("gate (enabled): code changed after the evidence → eval stale and QE no longer applies",
+      (_f["done_gate"]["passes"], any("eval is stale" in x for x in _f["done_gate"]["failing"]),
+       any("qe evidence no longer applies" in x for x in _f["done_gate"]["failing"])), (False, True, True))
+_f = gate_with(True, eval_rev="HEAD", qe_ev={"scope": "targeted"})
+check("gate (enabled): a targeted QE verdict never satisfies the gate (AC-2.4)",
+      any("targeted" in x for x in _f["done_gate"]["failing"]), True)
+_f = gate_with(True, eval_rev="HEAD", qe_ev=None, started="2026-12-11T09:00:00Z")
+check("gate (enabled): a verdict without an evidence record since enabled_since counts as targeted (B2)",
+      any("no evidence record" in x for x in _f["done_gate"]["failing"]), True)
+_f = gate_with(True, eval_rev="HEAD", qe_ev=None, started="2026-12-01T09:00:00Z")
+check("gate (enabled): a legacy trace before enabled_since is judged as before", _f["done_gate"]["passes"], True)
+_f = gate_with(True, eval_rev=None, qe_ev=None, started="2026-12-01T09:00:00Z")
+check("gate (enabled): a report without revision keeps the legacy rule", _f["done_gate"]["passes"], True)
+_f = gate_with(False, eval_rev="HEAD", qe_ev={"scope": "full"}, code_after=True)
+check("gate (shadow): the legacy rule decides (stale by code change)",
+      any("eval is stale" in x and "predates" in x for x in _f["done_gate"]["failing"]), True)
+check("gate (shadow): the new rule's verdict is reported beside it",
+      (_f["done_gate"]["evidence"]["enabled"], _f["done_gate"]["evidence"]["shadow"]["eval"]["applies"]), (False, False))
+
+# PERF-11: one canonical eval result; a newer FAIL is never hidden.
+_f = gate_with(False, traces=[{"verdicts": {"eval": "FAIL"}, "at": "2026-09-01T09:00:00Z",
+                               "agents": [{"agent": "evaluator", "score": 70}]}])
+check("PERF-11: status reports eval-report.md's verdict and score", (_f["verdicts"]["eval"]["verdict"],
+      _f["verdicts"]["eval"]["score"], _f["verdicts"]["eval"]["source"]), ("PASS", 85, "eval-report.md"))
+check("PERF-11: the trace history is preserved", len(_f["verdicts"]["eval"]["history"]) >= 1, True)
+_f = gate_with(False, traces=[{"verdicts": {"eval": "FAIL"}, "at": "2099-01-01T00:00:00Z"}])
+check("PERF-11: a trace eval FAIL newer than the report blocks the gate",
+      any("newer eval FAIL" in x for x in _f["done_gate"]["failing"]), True)
+_t = fs.latest_verdicts([{"run_id": "a", "finished": "2026-01-01", "verdicts": {"eval": "PASS"},
+                          "agents": [{"agent": "evaluator", "score": 74.5}, {"agent": "evaluator", "score": 88.2}]}], None)
+check("PERF-11: a trace's score is its LAST evaluator entry", _t["eval"]["score"], 88.2)
+_t = fs.latest_verdicts([{"run_id": "a", "finished": "2026-01-01", "verdicts": {"qe": "PASS", "eval": "PASS"},
+                          "evidence": {"qe": "full", "eval": ["x"]}}], None)
+check("evidence: a malformed evidence record in a trace is ignored, not a crash",
+      (_t["qe"]["evidence"], _t["eval"]["revision"]), (None, None))
+
 # ── --explain-gate is the single definition the docs quote ───────────────────
 out = subprocess.run([sys.executable, SCRIPT, "--explain-gate"],
                      capture_output=True, text=True)

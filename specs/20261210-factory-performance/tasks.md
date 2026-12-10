@@ -18,7 +18,7 @@ one eval pass at the end. Design review (risk critical): one, on plan.md, in par
 - [x] T3: risk derivation — refs: AC-3.1, AC-3.2 — deps: T2
   - touch: `wellforge-plugin/config/risk-policy.yml`, `wellforge-plugin/scripts/forge-state.py`, `wellforge-plugin/scripts/tests/forge-state.test.py`
   - done when: fixtures for trigger match, critical path, unknown touch, declared-higher pass
-- [ ] T4: evidence policy, applicability, shadow gate, PERF-11 — refs: AC-2.1, AC-2.2, AC-2.4, AC-2.5 — deps: T3
+- [x] T4: evidence policy, applicability, shadow gate, PERF-11 — refs: AC-2.1, AC-2.2, AC-2.4, AC-2.5 — deps: T3
   - touch: `wellforge-plugin/config/evidence-policy.yml`, `wellforge-plugin/scripts/forge-state.py`, `wellforge-plugin/scripts/tests/forge-state.test.py`, `wellforge-plugin/scripts/run-report.py`
   - done when: temp-repo fixtures pass for every applicability rule; WF-008 shows 88.2 from eval-report.md; newer trace FAIL fails the gate
 - [ ] T5: replay legacy vs new rule, then enable — refs: AC-2.3 — deps: T4

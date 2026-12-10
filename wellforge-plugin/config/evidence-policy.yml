@@ -1,0 +1,54 @@
+# WellForge evidence-freshness policy (WF-024 P2) — when a QE, security or eval verdict still
+# applies after the tree moved on.
+#
+# A verdict records the revision it judged, its environment id (plugin version; for eval also
+# the rubric version) and this policy's version. forge-state.py `evidence_applies()` keeps it
+# only if: the revision resolves, policy and environment are unchanged, and EVERY path changed
+# since that revision (committed or not, renames listed as both paths) is in a class listed
+# under that kind's `not_inputs`. Unmatched paths are inputs to every kind. Anything undecidable
+# is stale. Two non-inputs are built in, for every kind, because they are the gate's own
+# bookkeeping: the feature's own reports (class own-outputs) and an edit to its own spec
+# directory that only ticks task checkboxes or changes lifecycle frontmatter.
+#
+# Documentation, specifications and tests are NOT assumed harmless: the feature's own spec,
+# plan, task text and decisions, docs/adr, README, site, agent instructions, dependencies and
+# configuration are all inputs. Add a class to `not_inputs` only with a reason that holds for
+# every project, and bump `version` — recorded evidence of the old version becomes stale.
+#
+# `enabled: false` = shadow mode: the done gate keeps the legacy rule (eval-report.md older
+# than the newest change outside specs/ and .forge/) and reports this rule beside it.
+# `enabled_since`: traces started on/after this date must carry an evidence record for each
+# QE/security verdict; without one the verdict counts as targeted (design review B2).
+version: evidence-v1
+enabled: false
+enabled_since: null
+
+classes:              # first match wins; {feature} = the feature's spec directory
+  trace:
+    paths: [".forge/**"]
+  own-outputs:
+    paths: ["{feature}/eval-report.md", "{feature}/qe-report*.md", "{feature}/security-report*.md"]
+  other-specs:
+    paths: ["specs/*/**"]          # never matches the feature's own directory
+  roadmap:
+    paths: ["docs/plans/**"]
+
+kinds:
+  eval:
+    not_inputs:
+      trace: "run traces are written after the verdict; the evaluator reads the ones that existed at its revision"
+      own-outputs: "the verdict's own report and its sibling verdict reports are outputs, not inputs"
+      other-specs: "another feature's spec directory is not part of this feature's diff or contracts"
+      roadmap: "docs/plans is the project roadmap, not a deliverable or contract of the feature"
+  qe:
+    not_inputs:
+      trace: "run traces are records of verification, not inputs to it"
+      own-outputs: "QE writes qe-report.md; the eval and security reports do not change what QE ran"
+      other-specs: "another feature's spec directory is not part of this feature's acceptance criteria"
+      roadmap: "docs/plans is the project roadmap, not a deliverable or contract of the feature"
+  security:
+    not_inputs:
+      trace: "run traces are records of verification, not inputs to it"
+      own-outputs: "the reports are outputs; the reviewed code is not in them"
+      other-specs: "another feature's spec directory is not reviewed code"
+      roadmap: "docs/plans is the project roadmap, not reviewed code"
