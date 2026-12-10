@@ -27,3 +27,7 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - scope: own-outputs widened to `eval-report*.md` — why: the replay showed archived prior reports (`eval-report-2-PASS-84.5.md`) counted as inputs; they are earlier verdicts, i.e. outputs — where: config/evidence-policy.yml
 - evidence: new rule stricter in 11 cases (own tasks/decisions/spec edits after an eval), laxer only on the declared roadmap class (1 synthetic case, 0 historical) — the gain from P2 is mechanical reuse and targeted rounds, not broad relaxation
 - default: `enabled_since: 2026-12-10`; the CI hooks job now checks out full history so the replay runs there too — where: evidence-policy.yml, ci.yml
+
+## T6 · main loop · 2026-12-10 — WF-008 packs: T9 2,353 / T12 2,306 / T14 1,589 words vs 25,279 for spec+plan+tasks
+- reinterpretation: "plan sections it cites" = sections whose heading names one of the task's ACs, plus explicit `§n` citations — why: WF-008 tasks cite ACs, and its plan headings carry AC ids; body mentions would pull the whole test-strategy table — where: context-pack.py
+- scope: ACs added by amendment as `**n.m**` table rows are quoted whole from the row — why: WF-008 AC-14.x/17.x live only there; dropping them would hide requirements — where: context-pack.py `us_row`

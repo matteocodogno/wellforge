@@ -24,7 +24,7 @@ one eval pass at the end. Design review (risk critical): one, on plan.md, in par
 - [x] T5: replay legacy vs new rule, then enable — refs: AC-2.3 — deps: T4
   - touch: `wellforge-plugin/scripts/tests/evidence-replay.test.py`, `wellforge-plugin/config/evidence-policy.yml`, `scripts/check-all.sh`
   - done when: replay test passes on synthetic + WF-005…WF-008 history and lists stricter cases; `enabled: true` committed after it
-- [ ] T6: context packs — refs: AC-4.1 — deps: T2
+- [x] T6: context packs — refs: AC-4.1 — deps: T2
   - touch: `wellforge-plugin/scripts/context-pack.py`, `wellforge-plugin/scripts/tests/context-pack.test.py`, `scripts/check-all.sh`
   - done when: context-pack.test.py passes on a real WF-008 task and fixtures
 - [ ] T7: workflow text — governance, canonical sources, compact decisions, risk table, targeted vs final verification, effort field — refs: AC-1.2, AC-1.5, AC-2.4, AC-4.2, AC-4.3, AC-4.4, AC-4.5 — deps: T5, T6
