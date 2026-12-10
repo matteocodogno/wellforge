@@ -340,7 +340,8 @@ can be accepted. What stays fixed is the guarantee, not the method.
    (absent = standard), `footprint:` (the repo-relative globs the work may change) and, when
    the operator gave one, `envelope:`. Present it once: the operator's approval of the
    criteria and the footprint is the authorization (it covers plan approval; keep an
-   explicit plan approval only when the operator asked for one). Then:
+   explicit plan approval only when the operator asked for one). Commit the spec on its own,
+   then:
 
    ```bash
    wfpy "$WF/scripts/native-gate.py" prepare --feature NNN-slug
@@ -354,7 +355,8 @@ can be accepted. What stays fixed is the guarantee, not the method.
      report the list **once** and stop as *incomplete*. Implement anyway only if the operator
      explicitly authorized implementation-only work. Never install tools, change sandbox or
      network settings, or ask for permissions to make a check runnable.
-   - exit 0 — commit the spec (`base:` is now recorded; it never moves).
+   - exit 0 — commit the recorded `base:` (it never moves). Work committed with or after the
+     spec but before `base:` is refused here and incomplete at verify.
 2. **Execute.** Implement inside the footprint with tests, running the inner loop as you go
    (the relevant tests, lint, typecheck, a focused integration check). Conventional
    commits, no merge commits. Changing the footprint, the profile, `base:` or lowering

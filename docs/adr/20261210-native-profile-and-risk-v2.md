@@ -104,13 +104,18 @@ profile to run.
 
 - Security review of the final candidate (2026-12-10) closed these paths to a wrongly
   accepted outcome:
-  - Work committed after the spec but before `prepare` recorded `base:` (or a base moved past
-    it) is refused or incomplete. `base` must also be an ancestor of the judged revision.
+  - The spec must be committed, in a commit of its own, before `base:`. Work committed with
+    it, after it but before `base:`, or under a spec that was never committed is refused at
+    prepare and incomplete at verify. A base moved past such work is caught the same way.
+    `base` must also be an ancestor of the judged revision.
+    - Cost: an unrelated commit between the spec and prepare is a false refusal. This fails
+      closed; the fix is to commit the spec again and prepare.
   - Diff paths are read NUL-separated, so a non-ASCII name is scanned rather than silently
     skipped. An unresolvable path is unassessed.
   - The gate's own definition is critical: `native-gate.py`, `workflow.py`,
     `verification-commands.yml`, `config/workflows/**`, `config/gates/**`, the reviewer agent,
-    `.github/workflows/**` and `.forge/` policy and manifest files.
+    `.github/workflows/**`, the trigger matcher, the stop hook, the Codex install
+    (`.codex/wellforge/**`) and `.forge/` policy and manifest files.
   - Only `.forge/runs/` and the feature's own markdown are bookkeeping.
   - `rigor` is part of the authorization.
   - The post-spec guard reads a column-0 footprint list.

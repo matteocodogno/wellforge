@@ -71,3 +71,9 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - scope: high and every medium fixed with regression tests; cheap lows fixed (base sha validation, `.txt` not documentation, review verdict template, `none —` items, `--`-prefixed changed lines, repo-relative footprint, harness run-id validation); the rest recorded as accepted debt in the ADR — where: forge-state, native-gate, risk-policy.yml, post-spec-guard.sh, harness.py
 - reinterpretation: "work predates the base" is judged from the spec's FIRST commit (exclusive) to base — work in the spec's own first commit is not caught — why: the first commit of a repository or fixture legitimately carries the code that predates the feature — where: forge-state `_predating_work`
 - default: wording corrected where docs claimed more than the code: a hand-typed record with the native-gate producer marker is not distinguished; the review's separate context is asserted, not verified — where: ADR, done.md, native-gate docstring, README, site
+
+## Finalization · security fix round 2 · main loop · 2026-12-10 (owasp re-review on a3cafff: REVIEW REQUIRED, 2 medium)
+- scope: N1 closed — the spec must be committed on its own before `base:`; an uncommitted spec, work in the spec's first commit, and work between it and base are refused/incomplete — where: forge-state `_predating_work`, orchestrate native step 1
+- scope: N2 closed — the trigger matcher, the stop hook and the Codex install (`.codex/wellforge/**`) are critical paths — where: risk-policy.yml (and its generated Codex mirror)
+- assumption: an unrelated commit between the spec and prepare is a false refusal; accepted as fail-closed, remedy is to recommit the spec and prepare — where: ADR
+- default: this is the 2nd and last fix round under the 2-round cap; a further finding ≥ medium escalates to the operator

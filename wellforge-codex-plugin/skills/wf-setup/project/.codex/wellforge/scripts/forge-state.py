@@ -1478,17 +1478,18 @@ def _predating_work(spec_path, root, base, at=None):
     if _git(root, "merge-base", "--is-ancestor", base, at or "HEAD") is None:
         return ["base is not an ancestor of the judged revision"]
     rel = _rel(spec_path, root)
+    order = ("commit the spec on its own first, then run prepare: work before the spec's commit "
+             "is the baseline, work after it is assessed")
     created = (_git(root, "log", "--diff-filter=A", "--format=%H", "--", rel) or "").split()
-    if not created:
-        return []
-    if _git(root, "merge-base", "--is-ancestor", created[-1], base) is None:
-        return []
-    out = _git(root, "diff", "-z", "--relative", "--no-renames", "--name-only", created[-1], base, "--")
-    if out is None:
-        return ["git could not list the work between the spec's first commit and base"]
+    if not created or _git(root, "merge-base", "--is-ancestor", created[-1], base) is None:
+        return [f"spec.md was not committed before base — {order}"]
     feature_rel = os.path.dirname(rel)
-    early = [p for p in out.split("\0") if p and not _bookkeeping_path(p, feature_rel)]
-    return [f"work predates the prepared base: {', '.join(early[:5])}"] if early else []
+    own = _git(root, "show", "-z", "--relative", "--no-renames", "--name-only", "--format=", created[-1])
+    out = _git(root, "diff", "-z", "--relative", "--no-renames", "--name-only", created[-1], base, "--")
+    if own is None or out is None:
+        return ["git could not list the work between the spec's first commit and base"]
+    early = [p for p in dict.fromkeys((own + "\0" + out).split("\0")) if p and not _bookkeeping_path(p, feature_rel)]
+    return [f"work predates the prepared base: {', '.join(early[:5])} — {order}"] if early else []
 
 
 def _authorization_changes(spec_path, fm, root):

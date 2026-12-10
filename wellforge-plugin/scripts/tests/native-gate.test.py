@@ -96,8 +96,9 @@ def project(**spec_kw):
     write(d, "api/src/routes/health.ts", "export const health = () => 'ok';\n")
     write(d, "api/src/legacy/old.ts", "// checks the bearer header before serving\nexport const old = 1;\n")
     write(d, ".gitignore", ".forge/\n")
+    commit(d, "chore: baseline")
     write(d, SPEC, spec_text(**spec_kw))
-    commit(d, "feat(greet): spec")
+    commit(d, "docs(greet): spec")
     return d
 
 
@@ -474,6 +475,54 @@ check("H1: a base moved past the work is not accepted", g["outcome"] != "accepte
 check("H1: it names the hidden work", any("predates the prepared base" in f or "authorization changed" in f
                                           for f in g["failing"]), True)
 cleanup(d)
+# N1 (re-review): the spec uncommitted, or committed together with the work, hides nothing
+d = project()
+sh(d, "rm", "--cached", "-q", SPEC)
+commit(d, "chore: untrack spec")
+implement(d, path="api/src/routes/auth.ts", text="export const password = 1;\n", msg="feat(api): early work")
+code, data, err = run("prepare", d)
+check("N1: work after the spec was untracked is still refused", code, 3)
+cleanup(d)
+d = project()
+write(d, "api/src/routes/auth.ts", "export const password = 1;\n")
+write(d, SPEC, open(os.path.join(d, SPEC)).read() + "\n")
+commit(d, "feat(api): spec and work together")
+sh(d, "rm", "--cached", "-q", SPEC)
+code, data, err = run("prepare", d)
+check("N1: prepare refuses when the spec is not committed (untracked again)", code, 3)
+cleanup(d)
+d = tempfile.mkdtemp(prefix="ng-")
+subprocess.run(["git", "init", "-q", "-b", "main", d], check=True, capture_output=True)
+for k, v in (("user.email", "t@t"), ("user.name", "T"), ("commit.gpgsign", "false")):
+    sh(d, "config", k, v)
+write(d, "api/stack.marker", "")
+write(d, ".gitignore", ".forge/\n")
+commit(d, "chore: baseline")
+write(d, "api/src/routes/auth.ts", "export const password = 1;\n")
+write(d, SPEC, spec_text())
+commit(d, "feat(api): spec and work in one commit")
+code, data, err = run("prepare", d)
+check("N1: work in the spec's own first commit is refused",
+      (code, any("predates the prepared base" in r for r in data.get("refusals", []))), (3, True))
+cleanup(d)
+d = tempfile.mkdtemp(prefix="ng-")
+subprocess.run(["git", "init", "-q", "-b", "main", d], check=True, capture_output=True)
+for k, v in (("user.email", "t@t"), ("user.name", "T"), ("commit.gpgsign", "false")):
+    sh(d, "config", k, v)
+write(d, "api/stack.marker", "")
+write(d, ".gitignore", ".forge/\n")
+commit(d, "chore: baseline")
+implement(d, path="api/src/routes/auth.ts", text="export const password = 1;\n", msg="feat(api): early work")
+write(d, SPEC, spec_text())
+code, data, err = run("prepare", d)
+check("N1: a never-committed spec refuses (the reviewer's reproduction)",
+      (code, any("not committed before base" in r for r in data.get("refusals", []))), (3, True))
+cleanup(d)
+pol_now = FS._risk_policy(REPO)
+for pth in (".codex/wellforge/scripts/native-gate.py", ".codex/wellforge/config/verification-commands.yml",
+            "wellforge-plugin/scripts/security-triggers.py", "wellforge-plugin/hooks/scripts/stop-verify.sh"):
+    check(f"N2: {pth} is critical", FS.classify_path_risk(pth, pol_now, None, None)[0], "critical")
+
 # M2: a non-ASCII path is assessed by content, not skipped as quoted
 d = prepared(footprint=("api/**",))
 implement(d, path="api/src/greet/résumé.ts", text="export const password = 1;\n")

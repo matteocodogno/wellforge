@@ -36,6 +36,9 @@ critical_paths:
   # the gate's own definition: changing what native verifies is itself critical (WF-024 review)
   - "**/config/gates/**"
   - "wellforge-plugin/scripts/native-gate.py"
+  - "**/scripts/security-triggers.py"
+  - "**/hooks/scripts/stop-verify.sh"
+  - "**/.codex/wellforge/**"
   - "wellforge-plugin/scripts/workflow.py"
   - "wellforge-plugin/config/verification-commands.yml"
   - "wellforge-plugin/config/workflows/**"

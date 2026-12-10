@@ -96,7 +96,7 @@ Key properties:
   `.forge/verification-policy.yml` (`required: [...]`, add-only) requires it. SAST runs CI's
   exact rulesets (WellForge rules + `p/typescript`) and records them; an unfetchable pack is
   `blocked`, so the outcome is incomplete. An unreadable risk policy is incomplete, never
-  "standard". Work committed between the spec and `base:` is refused, and lowering `rigor:` is
+  "standard". The spec is committed on its own before `prepare`; work committed with it or between it and `base:` is refused, and lowering `rigor:` is
   an authorization change. Changes to the gate's own definition (native-gate, verification
   commands, workflow definitions, gate configs, CI workflows, `.forge/` policies) are critical.
   A run ends at its outcome: follow-ups are suggestions, a new objective is a new

@@ -56,8 +56,9 @@ between "nothing to do" and "nobody wrote it down".
   native SAST check runs CI's rulesets including `p/typescript`, so it needs semgrep.dev; offline
   it is `blocked` and the native outcome is incomplete.
 - **Native authorization is stricter.**
-  - Run `native-gate.py prepare` right after committing the spec. Code committed between the
-    spec and `base:` is refused at prepare and incomplete at verify.
+  - Commit the spec on its own, then run `native-gate.py prepare`. An uncommitted spec, and
+    code committed with the spec or between it and `base:`, are refused at prepare and
+    incomplete at verify.
   - Lowering `rigor:` after prepare is an authorization change.
   - Changes to `.forge/` (other than `runs/`) and to code under the feature's spec directory
     are no longer ignored as bookkeeping.
