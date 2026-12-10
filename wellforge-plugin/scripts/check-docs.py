@@ -131,6 +131,15 @@ if os.path.exists(schema_path):
         if f"`{t}`" not in rt:
             fail.append(f"schema tier `{t}` is not documented in the rigor-tiers skill")
 
+    # WF-024: the risk axis — schema enum and the rigor-tiers "Risk" table name the same values.
+    risks = schema["$defs"].get("risk", {}).get("enum", [])
+    for r in ("low", "standard", "critical"):
+        if r not in risks:
+            fail.append(f"rigor-tiers documents risk `{r}` but the schema's enum omits it")
+    for r in risks:
+        if f"`{r}`" not in rt:
+            fail.append(f"schema risk `{r}` is not documented in the rigor-tiers skill")
+
 # ── the run-trace schema version, stated in one place and quoted in many ────────────
 # Four documents named a version and three were stale: implement/spike/orchestrate still
 # said v2 and the evaluator said v1, while the observability skill — the authority — was

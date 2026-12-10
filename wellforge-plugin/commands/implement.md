@@ -50,9 +50,15 @@ The argument is `[feature] [tasks]` — both optional, feature first.
 
 ## Step 2 — Order and dependency check
 
+- **Read the schedule, don't re-derive it**: `forge-state.py --json --feature <slug>` →
+  `schedule` (`startable`, `waiting_start`, `waiting_completion`, `open_questions`). A task in
+  `waiting_start` does not start; one in `waiting_completion` may be implemented but is not
+  ticked until its blockers clear. An open pending decision removes **only the tasks wired to
+  it** — everything else in the selection runs (spec-driven skill, *Governance*).
 - **Refuse to start a task with unchecked deps** that are not themselves in this run.
-  If the selection pulls in unmet deps, report them and offer to expand the set to
-  include them (user confirms) rather than silently widening scope.
+  If the selection pulls in unmet deps, report them and expand the set to include them when
+  they are inside the approved task list (that is delegated scope, not a question); ask only
+  when the expansion would leave it.
 - Build the **effective graph**, which is *not* just `deps:` — load the
   **worktree-isolation** skill and compute `deps:` ∪ **overlap of `touch:`**:
   - two tasks whose `touch:` lists share a path get an edge, even with no declared
@@ -71,9 +77,13 @@ The argument is `[feature] [tasks]` — both optional, feature first.
   this run. A red row goes to the user, not to an agent.
 - Set spec `status: in-progress` if it isn't already.
 - For each task, pick the agent by domain: `wellforge:frontend-dev`, `wellforge:backend-dev`, or `wellforge:devops`
-  (infra/CI tasks). Each agent receives ONLY the spec dir path and its task ID(s) —
-  it reads the ACs, contracts, and `done when:` itself — plus the resolved tier's **effort
-  cue** (rigor-tiers skill: moderate for `mvp`, full for `production`), prepended to its task.
+  (infra/CI tasks). Each agent receives the spec dir path, its task ID(s) and the task's
+  **context pack** — the output of `python3 "$WF/scripts/context-pack.py" <feature> <task>`
+  pasted into the dispatch (task, full AC text, cited plan sections, dependency state,
+  security invariants, `touch:` scope). It starts there, reads anything else it needs, and
+  never skips an AC. Plus the resolved tier's **effort cue** (rigor-tiers skill: moderate for
+  `mvp`, full for `production`; `risk.effective` adjusts it, rigor-tiers § Risk), prepended to
+  its task.
   **When terse is resolved on** (Step 0), also prepend the terse cue (**terse** skill,
   verbatim) to every dispatched agent's task, right beside the effort cue; when terse is
   resolved off (the default), do not prepend it.
@@ -100,6 +110,12 @@ The argument is `[feature] [tasks]` — both optional, feature first.
 - **Drift / blocker** from any agent pauses that track: surface the proposed amendment,
   route it to the owning agent (PO for spec, architect for plan), re-sync via
   `/wellforge:tasks`, then resume. Never let an agent silently work around a wrong spec.
+- **Ask the operator only what is material** (spec-driven skill, *Governance*: contract/AC
+  change, security exception, external effect outside `envelope.preauthorized`, budget
+  extension). Record it as `Qn (open)` in tasks.md with its blocked tasks wired, ask once, and
+  keep running every task it does not block. Everything else is decided, recorded in
+  decisions.md and not asked. External effects listed in the envelope are performed without
+  asking again.
 
 ### Parallel isolation (worktrees)
 
@@ -219,6 +235,12 @@ the cost of being wrong in that direction; an unreviewed auth change is the cost
   whenever the fix touched its scope (always at `production`), before the eval. A verdict on
   an older revision is stale and is not the one recorded: `revisions.qe` /
   `revisions.security` hold the FINAL `REV`, and the verdict beside each is the one given on it.
+- **Targeted, then full** (rigor-tiers § Routing a QE FAIL): inside a fix round QE re-runs the
+  failing checks and the touched modules' tests (`scope: targeted`); the last QE run on the
+  final `REV` runs every gate (`scope: full`). Only `full` evidence closes a feature.
+- **Reuse before re-running.** Before re-running a verdict, ask the gate: `forge-state.py
+  --json` → `done_gate.evidence.shadow.<kind>.applies`. `true` means no input changed since
+  its revision (config/evidence-policy.yml) and it is reused; anything else re-runs it.
 
 ## Step 5 — Report
 
@@ -239,7 +261,11 @@ the cost of being wrong in that direction; an unreviewed auth change is the cost
 Write a run trace per the **observability** skill (load it): capture `started` at the
 start of this run and, now, write `.forge/runs/<run_id>.json` (schema `wellforge-run/v3`)
 with every dispatched agent + outcome, any drift events (resolved or not), the QE verdict,
-`revisions` (the sha QE and the security review both judged — `REV`), and `result`
+`revisions` (the sha QE and the security review both judged — `REV`), `evidence` (per verdict
+kind: `{revision: REV, environment: <plugin version>, policy: <evidence-policy version>,
+scope: targeted|full}` — required for runs since the policy's `enabled_since`, else the
+verdict counts as targeted), each agent's `model` and `effort` (`unknown` when the harness
+does not report it), and `result`
 (completed / escalated / partial). Record the isolation mode used, any
 collision events, and any environment faults (per the observability skill's `worktree` /
 `collision_events` / `env_faults` fields) — including, when a batch fell back to sequential,

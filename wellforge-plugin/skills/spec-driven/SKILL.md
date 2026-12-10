@@ -131,7 +131,12 @@ id: 002
 slug: csv-export
 status: draft
 rigor: production   # production (default) | mvp | spike — see the rigor-tiers skill
+risk: standard      # low | standard (default) | critical — change risk, a separate axis (rigor-tiers § Risk)
 created: 2026-06-04
+envelope:           # optional — what the operator authorized up front (§ Governance)
+  preauthorized:
+    - push branch feat/csv-export and dispatch CI on it
+  budgets: { fix_rounds: 2, review_rounds: 0, usd: 20 }
 ---
 
 # CSV export for reports
@@ -200,11 +205,27 @@ synced: 2026-06-11        # last re-sync against the spec (see the drift rule)
 - [ ] T1: <imperative title> — refs: US-1, AC-1.1 — deps: none
   - touch: `backend/src/.../ReportExporter.kt`, `backend/src/db/migrations/*`
   - done when: <objective check, e.g. "integration test X passes">
-- [ ] T2: ... — deps: T1
+- [ ] T2: ... — deps: T1, Q1 — completes-after: T4
 - [ ] T3: All gates green, spec status → done — refs: all ACs — deps: T1, T2
   - touch: `specs/002-csv-export/*`
   - done when: <the relevant full checks pass; QE PASS; eval PASS; `/wellforge:done` closes the spec>
 ```
+
+**Start vs completion dependencies.** `deps:` blocks the task from STARTING (its meaning has
+not changed). `completes-after:` lets it start, but it may not be ticked until those ids are
+done — use it when work is independent and only its sign-off waits (a CI result, another
+task's evidence). Ids are tasks (`T4`) or pending decisions (`Q1`); prose in either field is
+ignored, `T1–T5` expands. A pending decision is not a checkbox:
+
+```markdown
+## Pending decisions
+- Q1 (open): accept 0660 on the rootful socket? — class: security exception — blocks: T2
+- Q2 (answered 2026-12-10): which registry? — answer: ghcr.io — blocks: T5
+```
+
+`forge-state.py` reports `schedule` (startable tasks, what waits on what) and the done gate
+fails while any decision is open, while a checked task's `completes-after:` is unmet, and on a
+malformed or undefined `Qn` — read as open, never skipped.
 
 The last task is the **closing task**, and its shape is fixed: the title phrase
 `all gates green … → done`, `refs: all ACs` (exactly), and a `touch:` confined to the feature's
@@ -280,6 +301,13 @@ It is drift: amend the spec/plan and re-sync tasks — do not quietly edit the c
 none — the task named every value
 ```
 
+**Compact rule (WF-024).** Record every **reinterpretation**, **assumption** and **scope**
+decision. Record a **default** only when it touches a contract, security, scope or a later
+decision; routine defaults (names, file layout, fixture shapes) are one summary line,
+`- default: routine — <what kinds> (<count>)`, or omitted. The record exists so a reviewer
+can find the choices that matter; 220 routine defaults in one feature buried them. Existing
+records are never rewritten.
+
 The four kinds, and only these: **default** (picked a value where the text was silent),
 **scope** (left something out or deferred it), **reinterpretation** (read a requirement one
 way when another reading was possible), **assumption** (took something as true without
@@ -288,6 +316,44 @@ records that line too, so an empty section reads as a statement, not an omission
 A `reinterpretation` of an AC is drift-adjacent: if the other reading is the one the user
 meant, it is drift, routed as such. No frontmatter — the file has no lifecycle and is not a
 gate input.
+
+## Governance — authorize once, ask only what is material
+
+The operator authorizes a feature up front: its spec (objectives, constraints, ACs), its
+`risk:` and its `envelope:` (external operations it may perform without asking, and budgets).
+Inside that, every ordinary implementation choice and in-scope remediation is **delegated**:
+the agent decides, records it (decisions.md, compact rule) and continues.
+
+Four classes are **material** and always go to the operator — fixed here, not configurable:
+
+1. a change to a contract or an acceptance criterion (drift — spec/plan amendment);
+2. a security exception (accepting a weaker control than the spec/plan states);
+3. an external effect not listed in `envelope.preauthorized` (push, deploy, publish, spend);
+4. a budget extension (more fix rounds, review rounds, money or tokens than the envelope).
+
+A material question becomes a `Qn (open)` entry under `## Pending decisions` with the tasks it
+blocks wired as `deps:` (cannot start) or `completes-after:` (cannot finish); **every other task
+keeps going**. One question, asked once, with the evidence and a recommendation. Anything not
+in the four classes is not asked — asking is the expensive path. When unsure whether something
+is material, it is: ask.
+
+The agent never widens its own authorization: the post-spec guard refuses lowering `risk:` and
+widening `envelope:` (a new preauthorized operation, a raised or removed budget) — an operator
+who means to do either edits the file by hand.
+
+## Canonical sources — one place per requirement or decision
+
+- The **spec** states requirements and ACs; the **plan** states the design. Neither copies the
+  other: the plan cites `AC-n.m`, the spec does not restate design.
+- An **ADR** only for a decision that constrains other features; it states the decision and
+  the rejected alternative and points at the plan section (`plan.md §3`) instead of copying it.
+- Review responses and revisions amend the plan **in place** (mark the change, e.g. `R-B1`);
+  history, experiments and superseded drafts go to separate files with `normative: false` in
+  their frontmatter. Those are retrievable, never loaded by default, never normative.
+- Dev agents start from a **context pack** (`scripts/context-pack.py <feature> <task>`): the
+  task, the full text of its ACs, the plan sections it cites or whose headings name its ACs,
+  dependency state, security invariants and its `touch:` scope. They read anything else they
+  need; they never skip an AC.
 
 ## Workflow gates
 

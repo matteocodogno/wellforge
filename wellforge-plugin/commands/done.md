@@ -134,6 +134,8 @@ script checks, not a second implementation to run:
 | eval-report.md verdict PASS    | production  | a FAIL or absent verdict is not a pass |
 | eval is not stale              | production  | an eval that predates the last code change judged a different tree |
 | no drift                       | every tier  | spec/plan BODY newer than tasks.md; lifecycle frontmatter edits are not drift |
+| no open pending decision       | every tier  | an open operator question in tasks.md means a material decision is still unmade |
+| completes-after satisfied      | every tier  | a task may start before its completes-after blockers finish, never be ticked before them |
 <!-- wellforge-workflow:done-gate:end -->
 
 > **This table is generated.** It is the output of
@@ -168,6 +170,16 @@ Notes the table cannot carry:
 - **Staleness** compares `eval-report.md`'s timestamp against the newest change to code —
   everything outside `specs/` and `.forge/` — using git, or mtime for files with uncommitted
   changes. An eval that predates the last code change judged a different tree.
+  **Since WF-024** an `eval-report.md` that carries `revision`, `environment` and `policy`
+  frontmatter is judged by `config/evidence-policy.yml` instead: it still applies only if
+  the sha resolves, policy and environment are unchanged, and every path changed since is a
+  declared non-input of `eval`. QE and security verdicts follow the same rule from the
+  trace's `evidence` record (required since the policy's `enabled_since`), and only
+  `scope: full` evidence counts — a targeted remediation pass never closes a feature. A
+  newer applicable FAIL always wins over an older PASS.
+- **Pending decisions and `completes-after:`** — an open `Qn` under `## Pending decisions`
+  in tasks.md, or a checked task whose `completes-after:` blocker is unchecked, fails the
+  gate. Answer the question (`Qn (answered <date>)`) or finish the blocker; never delete it.
 - **`spike`** — `done_gate.passes` is `null` by design: a spike closes through its
   `brief.md`, not tasks/QE/eval, and no script can read whether a finding answers a
   question. The condition is that `## Findings` is filled and the spike's question answered.

@@ -31,3 +31,8 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 ## T6 · main loop · 2026-12-10 — WF-008 packs: T9 2,353 / T12 2,306 / T14 1,589 words vs 25,279 for spec+plan+tasks
 - reinterpretation: "plan sections it cites" = sections whose heading names one of the task's ACs, plus explicit `§n` citations — why: WF-008 tasks cite ACs, and its plan headings carry AC ids; body mentions would pull the whole test-strategy table — where: context-pack.py
 - scope: ACs added by amendment as `**n.m**` table rows are quoted whole from the row — why: WF-008 AC-14.x/17.x live only there; dropping them would hide requirements — where: context-pack.py `us_row`
+
+## T7 · main loop · 2026-12-10 — workflow text; done-gate table and compiled plans regenerated
+- reinterpretation: AC-1.2's fixed material classes are stated once (spec-driven *Governance*) and referenced by implement/orchestrate — why: one authoritative source (AC-4.3) — where: skills/spec-driven/SKILL.md
+- scope: compiled workflow plans and goldens were stale since T2's two new gate rows; regenerated here, and workflow-compat gained one violation fixture per new row — where: config/workflows/compiled/*, scripts/tests/workflow-compat.test.py
+- default: the routine-defaults summary line is `- default: routine — <kinds> (<count>)`; the decisions hook still only requires the block header, so old and new reports both pass — where: agents/*-dev.md, devops.md

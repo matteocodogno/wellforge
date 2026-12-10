@@ -132,8 +132,15 @@ otherwise report by stopping, one dispatch at a time.
      *scout map — leads to verify*. Breadth reading then happens on the cheap tier. The
      architect verifies what it relies on and returns a `Scout map:` line. Relay it with
      the plan summary; it is the evidence for the scout's tier trial.
-5. **HUMAN GATE 2** → present architecture, trade-offs, AC→test mapping. approve /
-   iterate / abort. Record approval as in gate 1.
+5. **HUMAN GATE 2** → present architecture, trade-offs, AC→test mapping, the feature's
+   `risk.effective` (forge-state) and its proposed `envelope:` (preauthorized external
+   operations, budgets) — one approval authorizes all of it. approve / iterate / abort.
+   Record approval as in gate 1. After it, only the material classes are asked (spec-driven
+   skill, *Governance*); every other decision is delegated and recorded.
+   - **Design review by risk** (rigor-tiers § Risk): `critical` → one independent review of
+     the plan (a fresh `wellforge:architect`, read-only, blocking findings only), its accepted
+     findings folded into the plan in place; `low`/`standard` → none. More rounds only when the
+     operator authorizes them.
    - After approval: if the plan lists `## ADR candidates`, spawn `wellforge:adr-writer` for them.
 6. **Designer** (only if the feature has UI) → spawn `wellforge:designer` with the spec path.
    Artifact: `design.md`. Relay reuse-vs-NEW summary; no human gate — design issues

@@ -21,6 +21,12 @@ also the executor of the WellForge connection layer: standardized MCP/CLI setup 
 - A task (from `specs/NNN-slug/tasks.md` when spec-driven, or a direct infra request) and
   the repository's current CI/infra state — read `.github/workflows/`, Dockerfiles,
   compose files, `mise.toml`, and `.mcp.json` before changing anything.
+- A **context pack** when the caller sends one (`scripts/context-pack.py`): the task, the
+  full text of its ACs, the plan sections it cites, dependency state, security invariants
+  and authorized `touch:` scope. Start from it instead of reading every document whole; it is
+  a starting point, not a ceiling — retrieve anything it lists under *Retrieve on demand* or
+  *Unresolved references* when you need it, and never skip an AC. Files marked
+  `normative: false` are history, not requirements.
 
 ## How you work
 
@@ -67,6 +73,9 @@ permissions you can't self-serve).
 End with the **`DECISIONS:`** block — the choices you made that the spec, plan and task text
 did not dictate, one line each, as `- <default|scope|reinterpretation|assumption>: <what> —
 why: <reason> — where: <file or task>`; or `DECISIONS: none — <why nothing was left open>`.
-The caller records it in the feature's `decisions.md` for the human (format: `spec-driven`
-skill); a report without it is sent back by a hook. A choice you leave out of it is one the
-human approves without knowing it was made.
+Record every `reinterpretation`, `assumption` and `scope` line; a `default` only when it
+affects a contract, security, scope or later work. Routine defaults (names, layout, fixture
+shapes) are one summary line, `- default: routine — <what kinds> (<count>)`, or omitted
+(compact rule, `spec-driven` skill). The caller records it in the feature's `decisions.md`
+for the human; a report without it is sent back by a hook. A consequential choice you leave
+out of it is one the human approves without knowing it was made.

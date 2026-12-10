@@ -41,7 +41,9 @@
       "eval-report.md exists",
       "eval-report.md verdict PASS",
       "eval is not stale",
-      "no drift"
+      "no drift",
+      "no open pending decision",
+      "completes-after satisfied"
     ],
     "step": "close"
   },
@@ -296,7 +298,7 @@
     "shared_by": []
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "fe1de1a1512dd1e6f3728101703ce2f779ea2b4863c35bf14e0a934a4f26f2a6",
+  "plan_sha256": "75c302a1670d7f1d7e266e1bba692441ecdf9fb19b770449d9cf508b43f3efe5",
   "sources": [
     {
       "id": "catalogue",
@@ -306,12 +308,12 @@
     {
       "id": "frontmatter-schema",
       "path": "config/spec-frontmatter.schema.json",
-      "sha256": "57fa66ef8f5aeb7f0869d2195e0ab9e892ca0e3042c172d03b09d40ad4131dd2"
+      "sha256": "b80c48bcab3b62e313972c4e96255592e02b5ab6cf2e3877047ef4daee88843c"
     },
     {
       "id": "gate-conditions",
       "path": "scripts/forge-state.py",
-      "sha256": "e05c2a0c65e1928741ed95a194e92f4004f50eb6742d92a8d9bca78871f4b3fa",
+      "sha256": "929bb62b18ad6bf73c2a7d788e09cbbf3cb1d9a57af8109c952a9b77f329db27",
       "symbol": "GATE_CONDITIONS"
     },
     {

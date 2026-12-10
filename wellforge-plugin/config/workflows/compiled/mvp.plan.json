@@ -58,6 +58,14 @@
       {
         "applies_at": "every tier",
         "condition": "no drift"
+      },
+      {
+        "applies_at": "every tier",
+        "condition": "no open pending decision"
+      },
+      {
+        "applies_at": "every tier",
+        "condition": "completes-after satisfied"
       }
     ],
     "machine_checked": true,
@@ -396,7 +404,7 @@
     ]
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "311a3cf24acc7c74fd8c72e9736d60b225bee005218a093b0c20d45e687b5be2",
+  "plan_sha256": "54c1a973112d364ac9b3634bc492fad2092cf6b42ef7c21703e32e37021a52e9",
   "sources": [
     {
       "id": "agent:backend-dev",
@@ -442,12 +450,12 @@
     {
       "id": "frontmatter-schema",
       "path": "config/spec-frontmatter.schema.json",
-      "sha256": "57fa66ef8f5aeb7f0869d2195e0ab9e892ca0e3042c172d03b09d40ad4131dd2"
+      "sha256": "b80c48bcab3b62e313972c4e96255592e02b5ab6cf2e3877047ef4daee88843c"
     },
     {
       "id": "gate-conditions",
       "path": "scripts/forge-state.py",
-      "sha256": "e05c2a0c65e1928741ed95a194e92f4004f50eb6742d92a8d9bca78871f4b3fa",
+      "sha256": "929bb62b18ad6bf73c2a7d788e09cbbf3cb1d9a57af8109c952a9b77f329db27",
       "symbol": "GATE_CONDITIONS"
     },
     {

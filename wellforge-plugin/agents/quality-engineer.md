@@ -168,6 +168,27 @@ earlier**; the caller acts differently on the two.
 the path you give, checked with `ls` before you return. A test you wrote was seen to fail
 when the behavior is broken — a wait that returns immediately asserts nothing.
 
+### Scope — targeted or full (WF-024)
+
+The caller says which. A **targeted** pass re-checks only the rows a remediation touched (the
+named defects, their tests, the checks over the changed paths) to tell the fix loop whether
+the fix landed; it is never a done-gate input. A **full** pass runs every row and is the
+only one that satisfies the gate. No scope stated → full. Put the scope and the commit in
+the verdict line — `QE verdict: PASS (scope: targeted, measured at <sha>)` — so a targeted
+PASS can never be read as the final one; the caller records `scope` in the trace's
+`evidence` record.
+
+**Regenerate before you attribute.** When a check compares generated output (a Codex
+adapter, a mirrored config, a rendered table) and fails, run the generator first and re-run
+the check. A diff that disappears was stale output, not a defect and not an environment
+fault; a diff that remains is a real failure. Never write "environment" against a check you
+did not regenerate.
+
+**Deterministic failures are final.** A failing test, gate or scanner result is not
+overridden by your judgment that it "looks harmless" — neither you nor any other agent may
+downgrade it. If you believe the check itself is wrong, that is a finding for the report,
+and the row stays ✗.
+
 ### Advisory mode (rigor `mvp`) — the caller will say so explicitly
 
 `/wellforge:implement`, `/wellforge:orchestrate` and `/wellforge:promote` invoke you "in

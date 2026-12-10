@@ -809,6 +809,8 @@ VIOLATIONS = {
     "eval-report.md verdict PASS": _eval_fail,
     "eval is not stale": _eval_stale,
     "no drift": _drift,
+    "no open pending decision": lambda i: i.update(sched={"gate": ["open pending decision Q1 — answer it"]}),
+    "completes-after satisfied": lambda i: i.update(sched={"gate": ["T2 is checked but its completes-after T3 is not"]}),
 }
 
 

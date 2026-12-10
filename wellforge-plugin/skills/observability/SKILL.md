@@ -54,7 +54,7 @@ keep them committed unless the team chooses otherwise. `.events.jsonl` is gitign
   "finished": "2026-06-24T10:52:13Z",
   "agents": [
     { "agent": "backend-dev", "tasks": ["T2","T3"], "outcome": "completed", "commits": ["abc1234"], "worktree": "forge/be-t2" },
-    { "agent": "quality-engineer", "outcome": "PASS" },
+    { "agent": "quality-engineer", "outcome": "PASS", "model": "<model id>", "effort": "high" },
     { "agent": "evaluator", "outcome": "PASS", "score": 86 }
   ],
   "drift_events": [
@@ -69,6 +69,9 @@ keep them committed unless the team chooses otherwise. `.events.jsonl` is gitign
   "verdicts": { "qe": "PASS", "security": "PASS", "eval": "PASS" },
   "fix_rounds": { "used": 1, "cap": 2, "extensions": [] },
   "revisions": { "qe": "9f2c1ab", "security": "9f2c1ab", "eval": "9f2c1ab" },
+  "evidence": {
+    "qe": { "revision": "9f2c1ab…", "environment": "2.80.0", "policy": "evidence-v1", "scope": "full" }
+  },
   "security": { "matched_rules": ["**/auth/**", "token"], "dispatched": true, "notes": [] },
   "result": "completed | escalated | partial",
   "tokens": null,
@@ -141,8 +144,16 @@ keep them committed unless the team chooses otherwise. `.events.jsonl` is gitign
 - **`revisions`** (additive, schema id unchanged) names the git sha each verdict judged. QE
   and the security review of one batch run in parallel and name the **same** sha (`REV=$(git
   rev-parse HEAD)`, taken once after integration); `eval` names the sha the evaluator saw.
-  Omit a key whose verdict did not run. Nothing invalidates a verdict automatically when the
-  sha moves on yet — that is a follow-up; the field only makes the mismatch visible.
+  Omit a key whose verdict did not run.
+- **`evidence`** (additive, WF-024) is the record the done gate uses to decide whether a
+  verdict still applies at HEAD, one entry per kind (`qe`, `security`): `revision` = the
+  full sha judged, quoted; `environment` = the plugin version (`forge-state.py
+  current_environment`); `policy` = the `config/evidence-policy.yml` version; `scope` =
+  `full` or `targeted`. The verdict applies only if the sha resolves, policy and environment
+  match, and every path changed since is a non-input of that kind; only `scope: full`
+  satisfies the gate. Required on traces started on or after the policy's `enabled_since`;
+  older traces fall back to the legacy rule. A newer applicable FAIL is never hidden behind
+  an older PASS. The eval's record lives in `eval-report.md` frontmatter instead.
 - **Every earlier schema stays readable.** v2 added `plugin_version`, v3 added
   `verdicts.security`; no field ever changed meaning. Consumers accept v1, v2 and v3 and
   treat a missing field as unknown — never as an error, never as a reason to skip a run.
@@ -153,6 +164,11 @@ keep them committed unless the team chooses otherwise. `.events.jsonl` is gitign
   recorded `production` produced less verification than the spec's standard, and an
   evaluator reading trajectory evidence needs to see that rather than infer it from missing
   agents. See [`rigor-tiers`](../rigor-tiers/SKILL.md) — the flag is allowed, unannounced use of it is not.
+- **`agents[].model` / `agents[].effort`** (additive, WF-024) record what each agent ran on
+  — the model the harness reported and the effort cue it was dispatched with — or
+  `"unknown"` when not available. Routing comes from `config/model-routing.yml`; a run that
+  deliberately varies routing is an experiment and says so in its own trace, never mixed
+  into a process comparison.
 - **`agent_type` is what makes cost attributable.** Events are matched to runs by time
   window first, then by `agent_type` when several windows overlap. Time alone is not an
   identity: a parallel batch has overlapping windows by construction, so a per-window sum
