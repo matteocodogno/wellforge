@@ -30,7 +30,7 @@ one eval pass at the end. Design review (risk critical): one, on plan.md, in par
 - [x] T7: workflow text — governance, canonical sources, compact decisions, risk table, targeted vs final verification, effort field — refs: AC-1.2, AC-1.5, AC-2.4, AC-4.2, AC-4.3, AC-4.4, AC-4.5 — deps: T5, T6
   - touch: `wellforge-plugin/skills/**`, `wellforge-plugin/commands/**`, `wellforge-plugin/agents/**`, `wellforge-plugin/scripts/run-report.py`
   - done when: check-docs and the contract tests pass; implement.md dispatches with a context pack
-- [ ] T8: docs, ADR, migration note, Codex regeneration — refs: AC-5.2 — deps: T7
+- [x] T8: docs, ADR, migration note, Codex regeneration — refs: AC-5.2 — deps: T7
   - touch: `docs/**`, `README.md`, `site/index.html`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `wellforge-codex-plugin/**`, `AGENTS.md`
   - done when: `mise run check -- --quick` green with copier on PATH
 - [ ] T9: progressive benchmark Stage 1–2 and report — refs: AC-5.1 — deps: T8

@@ -112,11 +112,13 @@ def prepare(rid, siblings):
                  "/private/tmp/claude-501/-Users-hermes-claude-workspace", f"{BENCH}/_heldout",
                  f"{BENCH}/_src", f"{BENCH}/_probe", f"{BENCH}/_probehome", f"{BENCH}/results"]
     deny_dirs += [run_dir(s) for s in siblings if s != rid]
+    deny_dirs += [f"{BENCH}/{x}" for x in os.listdir(BENCH)
+                  if x not in (rid, "_tools") and f"{BENCH}/{x}" not in deny_dirs]
     settings = {
         "env": {"HOME": f"{d}/home", "PATH": PATH, "CI": "1"},
         "sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
                     "autoAllowBashIfSandboxed": True,
-                    "filesystem": {"denyRead": deny_dirs},
+                    "filesystem": {"denyRead": deny_dirs, "allowWrite": [f"{d}/home"]},
                     "network": {"allowedDomains": [], "deniedDomains": ["*"], "allowLocalBinding": True}},
         "permissions": {"deny": [f"{tool}(/{p}/**)" for p in deny_dirs for tool in ("Read", "Edit", "Write",
                                                                                     "Grep", "Glob")]
@@ -165,7 +167,7 @@ def one_invocation(d, meta, text, resume, guard, state):
     if resume:
         args += ["--resume", resume]
     env = dict(os.environ, ENABLE_CLAUDEAI_MCP_SERVERS="false")
-    log = open(f"{d}/stream.jsonl", "a")
+    log = open(f"{d}/stream.jsonl", "a", buffering=1)
     t0 = time.time()
     p = subprocess.Popen(args, cwd=f"{d}/repo", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=log, text=True, env=env, start_new_session=True)
