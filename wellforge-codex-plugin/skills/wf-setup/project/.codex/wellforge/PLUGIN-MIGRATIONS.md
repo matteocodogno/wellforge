@@ -62,6 +62,11 @@ between "nothing to do" and "nobody wrote it down".
   - Lowering `rigor:` after prepare is an authorization change.
   - Changes to `.forge/` (other than `runs/`) and to code under the feature's spec directory
     are no longer ignored as bookkeeping.
+- **Evidence scope (R-B2, automatic).** A QE/security evidence record with no `scope` counts as a
+  full run only when its trace started before the evidence policy's `enabled_since`; a newer one
+  fails the gate until QE (or the security review) is re-run and records `scope: full`.
+- **Run traces:** `agents[].effort` (optional, `unknown` when the harness did not report it) beside
+  `agents[].model`; `run-report.py --json` lists both per agent as `agent_profiles`.
 - **Security-trigger matching fix (automatic).** Path rules for dot-directories now match.
   Before, `.github/x` was normalised to `github/x`, so a project's `.forge/risk-policy.yml`
   entries or trigger patterns under a dot-directory never fired. A change under such a path

@@ -26,6 +26,13 @@ def check(desc, got, want):
         print(f"  FAIL: {desc}\n        got:  {got!r}\n        want: {want!r}")
 
 
+# ── a real numbered heading: WF-024 T4 (plan `## 9. Security`) ─────────────────────────────
+wf24 = "20261210-factory-performance"
+if os.path.isdir(os.path.join(ROOT, "specs", wf24)):
+    text, _u = cp.build(ROOT, wf24, "T4")
+    check("WF-024 T4: plan §9 Security is in the pack (AC-4.1)", "## 9. Security" in text, True)
+    check("WF-024 T4: no 'no Security section' placeholder", "no Security / Invariants section" in text, False)
+
 # ── a real task: WF-008 T9 ─────────────────────────────────────────────────────
 wf8 = "20261207-workspace-isolation"
 if os.path.isdir(os.path.join(ROOT, "specs", wf8)):
@@ -110,6 +117,15 @@ check("fixture: a missing AC is listed as unresolved, not dropped", any("AC-9.9"
 check("fixture: deps show T1 done and Q1 open with its question", "T1 (done)" in text and "Q1 (OPEN — which store?)" in text, True)
 check("fixture: completes-after is shown separately", "completes-after (completion): T3 (not done)" in text, True)
 check("fixture: spec and plan security sections are both included", "tokens never logged" in text and "YES — tokens." in text, True)
+_plan = os.path.join(d, "plan.md")
+_orig = open(_plan).read()
+open(_plan, "w").write(_orig.replace("\n## Security\n", "\n## 9. Security\n"))
+_t9, _ = cp.build(r, "020-x", "T2")
+check("AC-4.1: a numbered plan Security heading (## 9. Security) is included", "YES — tokens." in _t9, True)
+open(_plan, "w").write(_orig.replace("\n## Security\n", "\n## 9 Securityless notes\n"))
+_t9, _ = cp.build(r, "020-x", "T2")
+check("AC-4.1: a heading that only starts with the word is not taken as Security", "YES — tokens." in _t9, False)
+open(_plan, "w").write(_orig)
 check("fixture: non-normative history is listed, marked, not loaded",
       ("history.md (normative: false" in text, "old plans" in text), (True, False))
 check("fixture: the overview heading is offered for retrieval", "- 1. Overview" in text, True)

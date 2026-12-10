@@ -86,7 +86,7 @@ Key properties:
   `profile: full | native` (spec frontmatter > `.forge/manifest.json` > `full`). Native runs
   PREPARE → EXECUTE → VERIFY → DELIVER with the main loop as the only builder and
   `scripts/native-gate.py` as the judge: `prepare` (refuses a critical or unknown footprint,
-  records `base:`, readiness of every mandatory check — reported once, never auto-installed),
+  records `base:`, outputs the goal and the effective (policy-derived) risk, readiness of every mandatory check — reported once, never auto-installed),
   `record-review` (one `reviewer` pass in a separate context: AC → proof, blocking findings,
   OWASP coverage for HTTP surfaces) and `verify` (risk from the diff's paths and changed lines,
   scope, authorization, mandatory checks run or reused by revision/environment/policy/toolchain;

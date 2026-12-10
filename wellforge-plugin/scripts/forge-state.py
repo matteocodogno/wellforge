@@ -946,7 +946,7 @@ def rubric_version(root):
     """The rubric the evaluator resolves (agents/evaluator.md order): project gates/, then CI's
     .wellforge-gates/ checkout, then the plugin's bundled copy."""
     for p in (os.path.join(root, "gates", "configs", "eval-rubric.yml"),
-              os.path.join(root, ".wellforge-gates", "configs", "eval-rubric.yml"),
+              os.path.join(root, ".wellforge-gates", "gates", "configs", "eval-rubric.yml"),
               os.path.join(_PLUGIN_DIR, "config", "eval-rubric.yml")):
         if os.path.exists(p):
             m = re.search(r"^version:\s*['\"]?([^'\"\s#]+)", open(p, encoding="utf-8").read(), re.M)
@@ -1091,7 +1091,12 @@ def evidence_state(feature_rel, root, verdicts, eval_fm, eval_changed_at, pol):
             continue
         rec = v.get("evidence")
         if rec:
-            if (rec.get("scope") or "full") != "full":
+            scope = rec.get("scope")
+            if scope is None and not (since and (v.get("started") or "") < since):
+                # R-B2: a missing scope counts as full only in a trace started before enabled_since
+                failing.append(f"{kind} verdict (run {v.get('run_id')}) records no scope; a missing scope "
+                               f"counts as full only for runs started before {since or 'the policy'}")
+            elif (scope or "full") != "full":
                 failing.append(f"{kind} verdict (run {v.get('run_id')}) is targeted, not a full run")
             ea = evidence_applies(kind, rec, feature_rel, root, pol)
             shadow[kind] = ea

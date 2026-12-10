@@ -390,7 +390,7 @@
     ]
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "6243098be406e6a8ea3c0f7aec684950078768f39fb501331ae67f5637d99ae7",
+  "plan_sha256": "973b08de6ab3e2bbceae20f8e8ad5df805f0217992b57eda185252b9cdb2f410",
   "profile": "native",
   "sources": [
     {
@@ -402,7 +402,7 @@
     {
       "id": "catalogue",
       "path": "config/workflows/catalogue.json",
-      "sha256": "e9f0d092ca99470d84d5ecc0a7caebf094c8ea83f9649fd2998e30ba221f435d"
+      "sha256": "e7af413b14550faa384daf16d5a54966ce7e23269aa6a36fcfe6e72c175f0d81"
     },
     {
       "id": "frontmatter-schema",

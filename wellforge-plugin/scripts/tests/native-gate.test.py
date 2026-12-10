@@ -601,6 +601,35 @@ code, data, err = review(d, blocking=["none — but the input is not validated"]
 check("low: 'none — but X' is a blocking item (PASS becomes FAIL)", data.get("verdict"), "FAIL")
 cleanup(d)
 
+# AC-6.2 (eval finding): prepare outputs the authorized goal and the EFFECTIVE risk under the policy
+d = project(risk="low", footprint=("api/src/routes/**",))
+code, data, err = run("prepare", d)
+check("AC-6.2: prepare outputs the goal (the spec title when no ## Goal section)",
+      data.get("goal"), {"text": "Greet", "from": "title"})
+check("AC-6.2: the effective risk is policy-derived, not the declared one",
+      ((data.get("risk") or {}).get("declared"), (data.get("risk") or {}).get("effective")), ("low", "standard"))
+cleanup(d)
+d = project()
+write(d, SPEC, open(os.path.join(d, SPEC)).read().replace("# Greet\n", "# Greet\n\n## Goal\n\nSay hello\nto a named caller.\n"))
+commit(d, "docs(greet): goal")
+code, data, err = run("prepare", d)
+check("AC-6.2: a ## Goal section is the goal", data.get("goal"), {"text": "Say hello to a named caller.", "from": "## Goal"})
+cleanup(d)
+# AC-4.5: the review trace records model and effort as given, "unknown" otherwise (never inferred)
+d = prepared()
+implement(d)
+review(d)
+tr = [r for r in NG.runs_of(d, SLUG) if (r.get("native") or {}).get("review") or r.get("verdicts", {}).get("review")][-1]
+check("AC-4.5: an unreported model/effort is recorded as unknown",
+      (tr["agents"][0]["model"], tr["agents"][0]["effort"]), ("unknown", "unknown"))
+fp = os.path.join(d, ".forge", "review.txt")
+code, _x, _e = run("record-review", d, "--file", fp, "--context", "agent-r2", "--model", "claude-sonnet-5-5",
+                   "--effort", "medium")
+tr = [r for r in NG.runs_of(d, SLUG) if r.get("verdicts", {}).get("review")][-1]
+check("AC-4.5: a reported model/effort is recorded as reported",
+      (tr["agents"][0]["model"], tr["agents"][0]["effort"]), ("claude-sonnet-5-5", "medium"))
+cleanup(d)
+
 # a project policy is a mandatory requirement too (not only CI); it can only add checks
 d = project()
 write(d, ".forge/verification-policy.yml", "required: [mutation]\n")

@@ -83,3 +83,13 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - scope: security-triggers `_norm` drops only a literal `./` prefix (and a leading `/`); leading dots are kept, so `.github/workflows/**`, `.forge/*` policy/manifest and `.codex/wellforge/**` rules match; `../` handling is unchanged (never stripped by the new code; previously stripped as characters — outside-project paths keep their prefix, as `_changed_since` documents)
 - default: regression tests call the production matcher (`real_risk`), and assert it loaded; positive cases (incl. critical-over-surface precedence), negative cases (ordinary paths, undotted look-alikes, `.forge/runs/`), prepare refusing those footprints, and a diff touching them never accepted — where: native-gate.test.py
 - scope: no other change in this round
+
+## Finalization · eval remediation (operator-authorized budget extension) · main loop · 2026-12-10
+- scope: the operator authorized ONE final remediation round for the eval FAIL (62.7, AC floor missed) at 76506ef; spec, ACs, rubric and thresholds unchanged; the failed eval stays in the trace history
+- AC-4.1 → context-pack.py matches numbered plan Security headings (`## 9. Security`) → context-pack.test.py: fixture `## 9. Security` included, `## 9 Securityless` excluded, WF-024 T4 pack carries plan §9
+- AC-4.5 → `agents[].model`/`agents[].effort` in the native review trace from `record-review --model/--effort` (else "unknown", never inferred); run-report `agent_profiles` → run-report.test.py (CLI, recorded vs unknown), native-gate.test.py (unknown default, reported values)
+- AC-6.2 → prepare outputs `goal` (`## Goal` section, else the title; none → refused) and `risk.effective` (policy-derived) → native-gate.test.py (title goal, Goal section, declared low → effective standard)
+- R-B2 → a missing evidence scope counts as full only for traces started before enabled_since → forge-state.test.py (after: failing; before: passes)
+- rubric path → `rubric_version` reads `.wellforge-gates/gates/configs/` (the CI checkout path evaluator.md names)
+- wording → catalogue.json security substitution states the risk-v2 rule; README states which CI requirement is detected (a mutation workflow)
+- supersede → forge-state.test.py: a report at a later revision supersedes an older trace FAIL; a FAIL at the same or a later revision still blocks

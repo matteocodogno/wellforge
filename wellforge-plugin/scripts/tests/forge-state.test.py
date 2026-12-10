@@ -1251,6 +1251,30 @@ check("gate (shadow): the legacy rule decides (stale by code change)",
 check("gate (shadow): the new rule's verdict is reported beside it",
       (_f["done_gate"]["evidence"]["enabled"], _f["done_gate"]["evidence"]["shadow"]["eval"]["applies"]), (False, False))
 
+# R-B2 (eval finding): a missing scope counts as full ONLY for traces started before enabled_since
+_f = gate_with(True, eval_rev="HEAD", qe_ev={}, started="2026-12-11T09:00:00Z")
+check("R-B2: an evidence record without scope after enabled_since does not count as full",
+      any("records no scope" in x for x in _f["done_gate"]["failing"]), True)
+_f = gate_with(True, eval_rev="HEAD", qe_ev={}, started="2026-12-01T09:00:00Z")
+check("R-B2: the same record started before enabled_since counts as full", _f["done_gate"]["passes"], True)
+
+# PERF-11 supersede direction (eval finding): a report at a LATER revision supersedes an older trace FAIL
+r, rev1 = ev_repo()
+edit(r, "src/app.py", "x = 9\n"); commit(r)
+rev2 = subprocess.run(["git", "-C", r, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+_pol = dict(POL); _pol["enabled"] = True
+def _st(fail_rev, rep_rev):
+    hist = [{"verdict": "FAIL", "revision": fail_rev, "at": "2099-01-01T00:00:00Z", "run_id": "f"}]
+    return fs.evidence_state("specs/010-ev", r, {"eval": {"history": hist}},
+                             {"verdict": "PASS", "revision": rep_rev}, None, _pol)["failing"]
+check("PERF-11: a report at a later revision supersedes an older trace FAIL",
+      any("newer eval FAIL" in x for x in _st(rev1, rev2)), False)
+check("PERF-11: a FAIL at the report's own revision still blocks",
+      any("newer eval FAIL" in x for x in _st(rev2, rev2)), True)
+check("PERF-11: a FAIL at a later revision than the report still blocks",
+      any("newer eval FAIL" in x for x in _st(rev2, rev1)), True)
+shutil.rmtree(r, ignore_errors=True)
+
 # PERF-11: one canonical eval result; a newer FAIL is never hidden.
 _f = gate_with(False, traces=[{"verdicts": {"eval": "FAIL"}, "at": "2026-09-01T09:00:00Z",
                                "agents": [{"agent": "evaluator", "score": 70}]}])

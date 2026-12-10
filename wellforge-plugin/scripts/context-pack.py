@@ -229,7 +229,7 @@ def build(root, feature, tid):
 
     out.append("\n## Security invariants\n")
     found = False
-    for lines, name, pat in ((spec_lines, "spec.md", r"security|invariant"), (plan_lines, "plan.md", r"^security\b")):
+    for lines, name, pat in ((spec_lines, "spec.md", r"security|invariant"), (plan_lines, "plan.md", r"^(?:\d+(?:\.\d+)*\.?\s+)?security\b")):
         for lvl, title, s, e in sections(lines):
             if lvl == 2 and re.search(pat, title, re.I):
                 out.append(f"_(from {name})_")

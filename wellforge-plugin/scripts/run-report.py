@@ -299,6 +299,15 @@ def _agent_name(agent_type):
     return (agent_type or "").split(":")[-1].lower()
 
 
+def agent_profiles(run):
+    """[{agent, model, effort}] for a trace's agents (AC-4.5). What the trace did not record is
+    the string "unknown": never inferred from an agent's definition, never left out."""
+    def val(v):
+        return v if isinstance(v, str) and v.strip() else "unknown"
+    return [{"agent": a.get("agent"), "model": val(a.get("model")), "effort": val(a.get("effort"))}
+            for a in (run.get("agents") or []) if isinstance(a, dict) and a.get("agent")]
+
+
 def rework(runs, attributed=None):
     """Rework rounds per feature and per agent — the evidence model-routing.yml asks for.
 
@@ -623,6 +632,7 @@ def main():
             "run_id": r.get("run_id"), "command": r.get("command"), "feature": r.get("feature"),
             "rigor": r.get("rigor"), "rigor_recorded": r.get("rigor_recorded"),
             "result": r.get("result"), "agents": [a.get("agent") for a in r.get("agents", [])],
+            "agent_profiles": agent_profiles(r),
             "verdicts": r.get("verdicts", {}), "drift_open": len(drift_open),
             "input_tokens": ti, "output_tokens": to, "est_cost_usd": cost, "events": n,
             "cost_rates_exact": exact,

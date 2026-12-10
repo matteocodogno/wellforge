@@ -370,8 +370,12 @@ can be accepted. What stays fixed is the guarantee, not the method.
 
    ```bash
    wfpy "$WF/scripts/native-gate.py" record-review --feature NNN-slug \
-     --file <saved reply> --context <the reviewer's agent id>
+     --file <saved reply> --context <the reviewer's agent id> \
+     [--model <model the harness reported>] [--effort <effort the harness reported>]
    ```
+
+   Pass `--model`/`--effort` only with what the harness actually reported; omitted, the trace
+   records `unknown` (never a value inferred from the agent's definition).
 
    A FAIL (or a PASS with blocking findings) → fix the blocking findings, commit, review
    again. Fix and review rounds share the tier's 2-round cap (the native definition's retry

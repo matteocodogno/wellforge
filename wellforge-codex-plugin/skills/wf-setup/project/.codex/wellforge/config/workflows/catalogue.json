@@ -167,7 +167,7 @@
         { "id": "qe", "kind": "verdict", "by": ["review", "tests"],
           "why": "No quality-engineer stage: the gate runs the deterministic checks itself, and one independent review checks the acceptance criteria against the tests." },
         { "id": "security", "kind": "verdict", "by": ["review"],
-          "why": "Native runs only work whose footprint and diff match no security trigger; the independent review covers security, and every security check stays blocking." },
+          "why": "Native runs only low- and standard-risk work: a footprint or diff matching a critical path, critical content or any security trigger other than an ordinary HTTP surface (routes, handlers, middleware, controllers) is refused or escalated; the independent review covers the relevant OWASP risks, and every security check stays blocking." },
         { "id": "eval", "kind": "verdict", "by": ["review", "tests"],
           "why": "Authorized migration: no general-purpose LM judge for native low- and standard-risk work. Verifiable acceptance criteria, deterministic checks, one independent review and revision-bound evidence replace it." },
         { "id": "plan-approval", "kind": "human-gate", "by": ["spec-approval"],

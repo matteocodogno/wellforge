@@ -80,6 +80,21 @@ def load_commands():
 
 
 # ── feature ─────────────────────────────────────────────────────────────────────────────────────
+def spec_goal(spec_path):
+    """The authorized goal (AC-6.2): the spec's `## Goal` section (its first paragraph), else its
+    `# title`. None when the spec states neither."""
+    try:
+        text = open(spec_path, encoding="utf-8").read()
+    except OSError:
+        return None
+    body = FS._split_frontmatter(text)[1] if text.startswith("---") else text
+    m = re.search(r"^##\s+Goal\s*$\n+(.+?)(?:\n\s*\n|\n#|\Z)", body, re.M | re.S)
+    if m:
+        return {"text": " ".join(m.group(1).split()), "from": "## Goal"}
+    t = re.search(r"^#\s+(.+?)\s*$", body, re.M)
+    return {"text": t.group(1), "from": "title"} if t else None
+
+
 def find_feature(root, token):
     hits = [d for d in sorted(glob.glob(os.path.join(root, "specs", "*", "spec.md")))
             if token in os.path.basename(os.path.dirname(d))]
@@ -358,6 +373,9 @@ def cmd_prepare(args):
                         f"authorization outside native ({'; '.join(a['reasons'][:3])})")
     if not a["acs"]:
         refusals.append("spec.md lists no acceptance criteria (- AC-n: ...)")
+    goal = spec_goal(spec)
+    if not goal:
+        refusals.append("spec.md states no goal (a `## Goal` section or a `# title`)")
     if any(g.startswith("/") or ".." in g.split("/") for g in a["footprint"] or []):
         refusals.append("footprint must be repo-relative globs (no absolute paths, no '..')")
     head_now = git(root, "rev-parse", "HEAD")
@@ -369,8 +387,8 @@ def cmd_prepare(args):
         refusals.append("the native workflow definition is unreadable")
     elif obligations.get("policy_error"):
         refusals.append("project verification policy: " + obligations["policy_error"])
-    result = {"feature": slug, "tier": tier, "profile": profile, "risk": {"declared": a["declared"],
-              "footprint": a["footprint_risk"], "security_surface": a["security_surface"], "policy": a["policy"],
+    result = {"feature": slug, "goal": goal, "tier": tier, "profile": profile,
+              "risk": {"effective": risk_now, "declared": a["declared"], "footprint": a["footprint_risk"], "security_surface": a["security_surface"], "policy": a["policy"],
               "reasons": a["reasons"][:6]}, "acs": a["acs"], "footprint": a["footprint"]}
     if refusals:
         result.update(outcome="refused", refusals=refusals)
@@ -468,7 +486,8 @@ def cmd_record_review(args):
                                 "policy": (pol or {}).get("version"), "scope": "full", "context": args.context}},
         "review": {"acs": rec["acs"], "blocking": rec["blocking"], "notes": rec["notes"],
                    "security": rec["security"], "implementer": "main-loop"},
-        "agents": [{"agent": "reviewer", "outcome": rec["verdict"].lower(), "context": args.context}],
+        "agents": [{"agent": "reviewer", "outcome": rec["verdict"].lower(), "context": args.context,
+                    "model": args.model or "unknown", "effort": args.effort or "unknown"}],
         "result": "completed"}, started)
     print(json.dumps({"run_id": trace["run_id"], "verdict": rec["verdict"], "revision": full,
                       "acs": sorted(rec["acs"]), "blocking": rec["blocking"]}, indent=2))
@@ -579,6 +598,8 @@ def main(argv=None):
         if name == "record-review":
             p.add_argument("--file", required=True, help="the reviewer's output, ending with its REVIEW: block")
             p.add_argument("--context", required=True, help="the reviewer's separate context id (agent or session id)")
+            p.add_argument("--model", help="the reviewer's model as the harness reported it (else recorded as unknown)")
+            p.add_argument("--effort", help="the reviewer's reasoning effort as reported (else recorded as unknown)")
     args = ap.parse_args(argv)
     try:
         import yaml  # noqa: F401

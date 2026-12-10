@@ -362,5 +362,21 @@ with tempfile.TemporaryDirectory() as d:
           (env["runs"][0]["cost_source"], env["cost_measured"], env["budget"]["per_feature"][0]["basis"]),
           ("estimate", False, "estimate"))
 
+# AC-4.5 (WF-024 plan §7): each agent's model and effort, "unknown" where the trace has none — through the CLI
+import subprocess as _sp
+_d = _tf.mkdtemp(); _os.makedirs(_os.path.join(_d, "runs"))
+_json.dump({"schema": "wellforge-run/v3", "run_id": "eff", "started": "2026-12-10T10:00:00Z",
+            "finished": "2026-12-10T10:05:00Z", "feature": "x",
+            "agents": [{"agent": "reviewer", "model": "claude-sonnet-5-5", "effort": "high"},
+                       {"agent": "evaluator"}, {"agent": "quality-engineer", "model": "", "effort": None}]},
+           open(_os.path.join(_d, "runs", "eff.json"), "w"))
+_out = _sp.run([sys.executable, os.path.join(HERE, "..", "run-report.py"), "--runs-dir", _os.path.join(_d, "runs"),
+                "--json", "--no-otel"], capture_output=True, text=True)
+_prof = _json.loads(_out.stdout)["runs"][0]["agent_profiles"]
+check("AC-4.5: a recorded model and effort are reported as recorded", _prof[0],
+      {"agent": "reviewer", "model": "claude-sonnet-5-5", "effort": "high"})
+check("AC-4.5: an absent or empty model/effort is 'unknown', never inferred",
+      [(p["model"], p["effort"]) for p in _prof[1:]], [("unknown", "unknown"), ("unknown", "unknown")])
+
 print(f"\nrun-report: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)
