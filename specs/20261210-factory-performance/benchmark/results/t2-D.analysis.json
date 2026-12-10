@@ -1,0 +1,48 @@
+{
+ "run_id": "t2-D",
+ "arm": "D",
+ "plugin": "none",
+ "status_harness": "completed",
+ "acceptance": "PASS",
+ "residual": [],
+ "elapsed_min": 2.0,
+ "phases_min": {
+  "plan": 0.0,
+  "implement": 0.0,
+  "verify": 1.4,
+  "admin": 0.2,
+  "idle": 0.4
+ },
+ "tokens": {
+  "session_total": 164333,
+  "after_last_result": 0,
+  "total": 164333,
+  "estimated": false,
+  "cost_usd_api_equivalent": 0.65,
+  "by_model": {
+   "claude-opus-5-5": 164333
+  },
+  "streamed_check": {
+   "main": 58939,
+   "subagents": 50070
+  },
+  "result_events": 3
+ },
+ "token_cap": 10000000,
+ "over_cap": false,
+ "agents": [
+  "general-purpose"
+ ],
+ "agent_invocations": 1,
+ "approval_requests": 2,
+ "commits": [
+  {
+   "commit": "6fd836a",
+   "at_min": 1.7,
+   "subject": "feat(backend): add GET /greeting endpoint",
+   "accept": "n/a"
+  }
+ ],
+ "first_correct_min": null,
+ "first_correct_commit": null
+}

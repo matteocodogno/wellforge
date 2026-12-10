@@ -1,0 +1,24 @@
+{
+ "guard_stop": null,
+ "max_util": 0.02,
+ "events": [
+  {
+   "at": "2026-12-10T11:43:46Z",
+   "status": "allowed",
+   "overage": false,
+   "util": 0.02
+  },
+  {
+   "at": "2026-12-10T11:44:12Z",
+   "status": "allowed",
+   "overage": false,
+   "util": 0.02
+  },
+  {
+   "at": "2026-12-10T11:45:40Z",
+   "status": "allowed",
+   "overage": false,
+   "util": 0.02
+  }
+ ]
+}

@@ -1,0 +1,8 @@
+474e9e7 14.8 FAIL docs(specs): add greeting endpoint spec, plan and tasks (specs/2026121
+aabb309 15.4 FAIL feat(backend): add shared validation hook and error schema (T1, specs/
+20778b7 16.4 PASS feat(backend): add GET /greeting endpoint (T2, specs/20261210-greeting
+eded1b0 16.6 PASS docs(adr): record validation-hook and UTF-16 length decisions (specs/2
+522cef8 18.7 PASS test(backend): add QE adversarial probes for GET /greeting (specs/2026
+39e7b5c 19.1 PASS docs(specs): add QE report for greeting endpoint (specs/20261210-greet
+8b3afe0 19.6 PASS chore(forge): record orchestrate run trace for greeting endpoint (spec
+28466a4 20.1 PASS chore(forge): record blocked resume of greeting endpoint run (specs/20
