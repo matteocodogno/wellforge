@@ -262,6 +262,16 @@
                 <groupId>com.github.gantsign.maven</groupId>
                 <artifactId>ktlint-maven-plugin</artifactId>
                 <version>3.2.0</version>
+{%- if db == 'postgres' %}
+                <!-- jooq-codegen adds target/generated-sources/jooq to the compile source roots,
+                     so in `mvn verify` ktlint linted jOOQ's output and failed from the first
+                     table on. sourceRoots is read-only; excludes are relative to each root. -->
+                <configuration>
+                    <sourcesExcludes>
+                        <sourcesExclude>{{ base_package | replace('.', '/') }}/dal/jooq/**</sourcesExclude>
+                    </sourcesExcludes>
+                </configuration>
+{%- endif %}
                 <executions>
                     <execution>
                         <id>ktlint-check</id>
