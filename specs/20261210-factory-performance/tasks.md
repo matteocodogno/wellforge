@@ -45,7 +45,7 @@ one eval pass at the end. Design review (risk critical): one, on plan.md, in par
 - [x] T14: native path — orchestrate --profile native, reviewer agent, done for native, docs — refs: AC-6.2, AC-6.4 — deps: T12
   - touch: `wellforge-plugin/commands/**`, `wellforge-plugin/agents/reviewer.md`, `wellforge-plugin/skills/**`, `wellforge-plugin/config/model-routing.yml`, `docs/**`, `README.md`, `site/index.html`, `wellforge-plugin/PLUGIN-MIGRATIONS.md`, `AGENTS.md`, `adapters/**`, `wellforge-codex-plugin/**`
   - done when: quick check green, adapters regenerated
-- [ ] T15: T1-E and T2-E validation — refs: AC-6.8 — deps: T14
+- [x] T15: T1-E and T2-E validation — refs: AC-6.8 — deps: T14
   - touch: `specs/20261210-factory-performance/benchmark/**`
   - done when: results recorded incl. external security checks on T2-D output
 - [ ] T9: progressive benchmark Stage 1–2 and report — refs: AC-5.1 — deps: T8

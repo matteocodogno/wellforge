@@ -52,3 +52,9 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - scope: the user's "Gitleaks" is served by betterleaks 1.9.0 — the gate's own pinned secret scanner (security-floor.yml); Semgrep runs the pinned local WellForge rules only (the p/typescript registry pack is not fetched; recorded as `ruleset`) — where: verification-commands.yml
 - scope: the reviewer agent's description written to the floor and `evaluator` trimmed so the session-injection ratchet goes DOWN (21,376 → 21,328) — where: budget.yml
 - default: routine — helper names, exit codes (0/1/2, 3 refused, 4 not ready), trace naming (4)
+
+## T15 · main loop · 2026-12-10 — T1-E smoke + T2-E (run 8/16)
+- default: T2-E prompt = C's upfront-authorization form with "native profile" — why: same operator simulation, the envelope covers spec approval — where: harness.py ARM_TEXT["E"]
+- scope: network for E = registry.npmjs.org only, for the whole session (the sandbox cannot scope a domain to one command); the agent used it only through the gate's audit — where: harness.py
+- reinterpretation: the follow-up feature E ran after the simulated "Approved. Continue." is reported but excluded from the comparable numbers — why: the operator simulation, not the request, caused it
+- scope: the done-feature-reopens defect T2-E found is fixed (close-commit assessment), not deferred — why: profile-aware completion is in US-6's scope
