@@ -342,6 +342,8 @@ def cmd_prepare(args):
     if tier not in nprof.get("tiers", []):
         refusals.append(f"the native profile does not run tier {tier}")
     a = FS.native_assessment(spec, fm, root, rel)
+    # before implementation there is no base yet: the diff half of the assessment is not a reason
+    a["reasons"] = [r for r in a["reasons"] if "no resolvable base" not in r]
     if not a["footprint"] or not a["footprint_assessed"]:
         refusals.append("footprint missing, empty or unknown: unknown impact never earns reduced verification")
     risk_now = max(a["declared"], a["footprint_risk"], key=FS.RISK_RANK.get)

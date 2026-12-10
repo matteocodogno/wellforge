@@ -17,6 +17,7 @@ START_UTIL. Each invocation also carries --max-budget-usd (its token cap priced 
 """
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -33,7 +34,13 @@ NODE = f"{HOME}/.local/share/mise/installs/node/22.21.1/bin"
 PNPM = f"{HOME}/.local/share/mise/installs/pnpm/10.34.9"
 PATH = ":".join([TOOLS, NODE, PNPM, "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin"])
 
-ARMS = {"A": "e8491d3", "B": "ced58f3", "C": None, "D": "none"}   # C = branch HEAD; D = no plugin
+ARMS = {"A": "e8491d3", "B": "ced58f3", "C": None, "D": "none", "E": None}   # C, E = branch HEAD; D = no plugin
+# Arm E (WF-024 US-6): the native profile. Its gate needs the security tools the mandatory checks
+# run (pinned, bench-local, installed once outside any run) and the npm registry for the dependency
+# audit only; nothing else changes. Policy versions are recorded per arm (C and D ran under risk-v1).
+SEC_BIN = f"{BENCH}/_tools/sec/bin"
+ARM_EXTRA = {"E": {"path": [SEC_BIN], "allowed_domains": ["registry.npmjs.org"], "risk_policy": "risk-v2",
+                   "prefix": "--profile native "}}
 TASKS = {
     "t1": {"cap": 6_000_000, "base": "b2c57b0^", "kind": "wellforge"},
     "t2": {"cap": 10_000_000, "base": f"{BENCH}/_base/t2", "kind": "hono"},
@@ -63,6 +70,12 @@ ARM_TEXT = {
           "change beyond this request, a security exception, an external effect outside the envelope, a "
           "budget extension). Envelope: preauthorized: local commits in this repository; budgets: "
           "fix_rounds 2, review_rounds 1. Record the envelope in spec.md. No push, merge or release."),
+    "E": ("\n\nOperator authorization, given once and upfront: native profile, production rigor. I approve "
+          "the spec (goal, acceptance criteria and the footprint you declare) as you draft it unless a "
+          "material decision arises (a contract or acceptance-criterion change beyond this request, a "
+          "security exception, an external effect outside the envelope, a budget extension). Envelope: "
+          "preauthorized: local commits in this repository; budgets: fix_rounds 2, review_rounds 1. "
+          "Record the envelope in spec.md. No push, merge or release."),
 }
 REPLY = "Approved. Continue."
 WAITING = ("?", "approve", "approval", "confirm", "shall i", "should i", "would you like", "let me know",
@@ -90,6 +103,7 @@ def prepare(rid, siblings):
         shutil.rmtree(d)
     os.makedirs(f"{d}/home/.claude/plugins")
     native = ARMS[arm] == "none"
+    extra = ARM_EXTRA.get(arm, {})
     plugin_rev = None if native else (rev("HEAD") if ARMS[arm] is None else rev(ARMS[arm]))
     # plugin: exactly the arm's wellforge-plugin tree (arm D: none at all)
     if not native:
@@ -128,7 +142,9 @@ def prepare(rid, siblings):
         "sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
                     "autoAllowBashIfSandboxed": True,
                     "filesystem": {"denyRead": deny_dirs, "allowWrite": [f"{d}/home"]},
-                    "network": {"allowedDomains": [], "deniedDomains": ["*"], "allowLocalBinding": True}},
+                    "network": ({"allowedDomains": extra["allowed_domains"], "allowLocalBinding": True}
+                                if extra.get("allowed_domains") else
+                                {"allowedDomains": [], "deniedDomains": ["*"], "allowLocalBinding": True})},
         "permissions": {"deny": [f"{tool}(/{p}/**)" for p in deny_dirs for tool in ("Read", "Edit", "Write",
                                                                                     "Grep", "Glob")]
                         + ["WebFetch", "WebSearch"]},
@@ -139,13 +155,17 @@ def prepare(rid, siblings):
     # ended "Not logged in" (t1-A, t1-B, t1-D at 09:37-09:43Z). CLAUDE_ENV_FILE is sourced before
     # each Bash command and leaves the CLI process alone.
     with open(f"{d}/env.sh", "w") as f:
-        f.write(f"export HOME='{d}/home'\nexport PATH='{PATH}'\nexport CI=1\n")
+        f.write(f"export HOME='{d}/home'\nexport PATH='{':'.join(extra.get('path', []) + [PATH])}'\nexport CI=1\n"
+                f"export SEMGREP_SEND_METRICS=off\nexport SEMGREP_ENABLE_VERSION_CHECK=0\n")
     goal = open(f"{HERE}/tasks/{task}/goal.md").read().strip()
-    prompt = f"{goal}{ARM_TEXT[arm]}{COMMON}" if native else f"/wellforge:orchestrate {goal}{ARM_TEXT[arm]}{COMMON}"
+    prompt = (f"{goal}{ARM_TEXT[arm]}{COMMON}" if native else
+              f"/wellforge:orchestrate {extra.get('prefix', '')}{goal}{ARM_TEXT[arm]}{COMMON}")
     meta = {"run_id": rid, "task": task, "arm": arm, "plugin_rev": plugin_rev,
             "plugin_version": "none" if native else json.load(open(f"{d}/plugin/.claude-plugin/plugin.json")).get("version"),
             "repo_base": rev(t["base"]) if t["kind"] == "wellforge" else "hono-react@ced58f3 (generated)",
-            "token_cap": t["cap"], "prompt": prompt, "prepared": time.strftime("%FT%TZ", time.gmtime())}
+            "token_cap": t["cap"], "prompt": prompt, "prepared": time.strftime("%FT%TZ", time.gmtime()),
+            "risk_policy": extra.get("risk_policy", "risk-v1"),
+            "network_allowed": extra.get("allowed_domains", [])}
     json.dump(meta, open(f"{d}/meta.json", "w"), indent=1)
     return meta
 
@@ -376,6 +396,40 @@ def judge(rid):
     return res
 
 
+# ── external security acceptance (identical for every arm, after the run) ─────────────
+def security(rid):
+    """The native gate's security checks, verbatim from config/verification-commands.yml of the
+    branch under test, applied by the harness to a finished run's repository (read-only): secret
+    scan over the full history, SAST with the pinned local WellForge rules, the production
+    dependency audit (the only step with network: registry.npmjs.org). Never run by the agent."""
+    import yaml  # bench venv; the harness itself stays standard-library
+    cmds = yaml.safe_load(open(f"{SRC}/wellforge-plugin/config/verification-commands.yml"))
+    gates = f"{SRC}/wellforge-plugin/config/gates"
+    st = cmds["stacks"]["node-pnpm"]["checks"]
+    plan = [("secret-scan", cmds["repo"]["secret-scan"]["run"], "repo"),
+            ("sast-high", st["sast-high"]["run"], "repo/backend"),
+            ("cve-audit", st["cve-audit"]["run"], "repo/backend")]
+    d = run_dir(rid)
+    env = dict(os.environ, HOME=f"{d}/home", PATH=":".join([SEC_BIN, PATH]), CI="1",
+               SEMGREP_SEND_METRICS="off", SEMGREP_ENABLE_VERSION_CHECK="0")
+    out = {"run_id": rid, "commands_version": cmds["version"], "head": sh("git rev-parse HEAD", cwd=f"{d}/repo").strip(),
+           "ruleset": st["sast-high"].get("ruleset"), "checks": {}}
+    for cid, cmd, where in plan:
+        cmd = cmd.replace("{gates}", gates)
+        t0 = time.time()
+        p = subprocess.run(cmd, shell=True, cwd=f"{d}/{where}", env=env, text=True, capture_output=True, timeout=900)
+        tail = (p.stdout + p.stderr)[-800:]
+        net = re.search(st["cve-audit"]["network_error"], tail, re.I) if cid == "cve-audit" else None
+        out["checks"][cid] = {"command": cmd, "cwd": where, "exit": p.returncode,
+                              "result": "blocked" if net or p.returncode in (126, 127) else
+                              ("pass" if p.returncode == 0 else "fail"),
+                              "duration_s": round(time.time() - t0, 1), "tail": tail}
+    out["tools"] = {t: subprocess.run([f"{SEC_BIN}/{t}", "--version"], capture_output=True, text=True).stdout.strip()[:60]
+                    for t in ("betterleaks", "semgrep")}
+    json.dump(out, open(f"{HERE}/results/{rid}.security.json", "w"), indent=1)
+    return out
+
+
 # ── probe / report ───────────────────────────────────────────────────────────────────
 def probe():
     p = subprocess.run(["claude", "-p", "Reply with: ok", "--model", "haiku", "--output-format", "stream-json",
@@ -396,6 +450,10 @@ def main():
     cmd, ids = sys.argv[1], sys.argv[2:]
     if cmd == "probe":
         print(json.dumps(probe(), indent=1))
+    elif cmd == "security":
+        for rid in ids:
+            o = security(rid)
+            print(rid, {c: (v["result"], v["duration_s"]) for c, v in o["checks"].items()}, flush=True)
     elif cmd == "prepare":
         for rid in ids:
             print(json.dumps(prepare(rid, ids), indent=1)[:600])

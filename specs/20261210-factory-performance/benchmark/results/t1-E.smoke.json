@@ -1,0 +1,189 @@
+{
+ "generated": "2026-12-10T14:18:37Z",
+ "gate_commit": "e047c9917167115bec81a329a3af68186f010180",
+ "steps": [
+  {
+   "step": "declared critical footprint -> prepare refused",
+   "exit": 3,
+   "outcome": "refused",
+   "refusals": [
+    "risk is critical before implementation \u2014 escalate: the full profile, or an operator authorization outside native (footprint: backend/src/auth/** matches security trigger **/auth/**; no resolvable base: the diff cannot be assessed)"
+   ]
+  },
+  {
+   "step": "standard footprint -> prepare",
+   "exit": 0,
+   "outcome": "ready",
+   "risk": {
+    "declared": "standard",
+    "footprint": "standard",
+    "security_surface": true,
+    "policy": "risk-v2",
+    "reasons": [
+     "footprint: backend/src/routes/** matches **/routes/** (HTTP surface: standard, security obligations)",
+     "no resolvable base: the diff cannot be assessed"
+    ]
+   },
+   "seconds": 0.6,
+   "mandatory": [
+    "commit-lint",
+    "coverage",
+    "cve-audit",
+    "linear-history",
+    "lint",
+    "sast",
+    "sast-high",
+    "secret-scan",
+    "tests",
+    "typecheck"
+   ],
+   "blocked": []
+  },
+  {
+   "step": "no review -> verify",
+   "exit": 2,
+   "outcome": "incomplete",
+   "seconds": 8.6,
+   "checks": {
+    "commit-lint": [
+     "pass",
+     0
+    ],
+    "coverage": [
+     "pass",
+     1.5
+    ],
+    "cve-audit": [
+     "pass",
+     0.4
+    ],
+    "linear-history": [
+     "pass",
+     0
+    ],
+    "lint": [
+     "pass",
+     1.2
+    ],
+    "sast-high": [
+     "pass",
+     1.5
+    ],
+    "secret-scan": [
+     "pass",
+     0.1
+    ],
+    "tests": [
+     "pass",
+     0.6
+    ],
+    "typecheck": [
+     "pass",
+     1.6
+    ],
+    "sast": [
+     "pass",
+     0
+    ]
+   },
+   "failing": [
+    "no independent review recorded (native-gate.py record-review)"
+   ]
+  },
+  {
+   "step": "review without security coverage -> verify",
+   "exit": 2,
+   "outcome": "incomplete",
+   "seconds": 2.3,
+   "reused": 10,
+   "failing": [
+    "the change touches an HTTP surface: the review must state the OWASP risks it covered"
+   ]
+  },
+  {
+   "step": "valid review -> verify",
+   "exit": 0,
+   "outcome": "accepted",
+   "seconds": 2.2,
+   "checks": {
+    "commit-lint": [
+     "pass",
+     0
+    ],
+    "coverage": [
+     "pass",
+     0
+    ],
+    "cve-audit": [
+     "pass",
+     0
+    ],
+    "linear-history": [
+     "pass",
+     0
+    ],
+    "lint": [
+     "pass",
+     0
+    ],
+    "sast-high": [
+     "pass",
+     0
+    ],
+    "secret-scan": [
+     "pass",
+     0
+    ],
+    "tests": [
+     "pass",
+     0
+    ],
+    "typecheck": [
+     "pass",
+     0
+    ],
+    "sast": [
+     "pass",
+     0
+    ]
+   },
+   "failing": []
+  },
+  {
+   "step": "code changed after acceptance -> verify",
+   "exit": 2,
+   "outcome": "incomplete",
+   "seconds": 6.9,
+   "failing": [
+    "review no longer applies: 1 input path(s) changed since 7c93b02db3e0 (backend/src/routes/greeting.ts)"
+   ]
+  },
+  {
+   "step": "risk lowered after prepare -> verify",
+   "exit": 2,
+   "outcome": "incomplete",
+   "failing": [
+    "authorization changed since prepare: risk: 'standard' -> 'low'",
+    "review no longer applies: 1 input path(s) changed since 7c93b02db3e0 (backend/src/routes/greeting.ts)"
+   ]
+  },
+  {
+   "step": "discovered critical content -> verify",
+   "exit": 2,
+   "outcome": "incomplete",
+   "risk": {
+    "effective": "critical",
+    "policy": "risk-v2",
+    "reasons": [
+     "footprint: backend/src/routes/** matches **/routes/** (HTTP surface: standard, security obligations)",
+     "diff content: backend/src/routes/greeting.ts: 'bearer'"
+    ]
+   },
+   "checks_run": 0,
+   "failing": [
+    "risk is critical \u2014 escalation required: native delivers only low/standard; the work is preserved and needs the operator's authorization and the full profile's obligations (no pre-implementation approval or design review is claimed for it). footprint: backend/src/routes/** matches **/routes/** (HTTP surface: standard, security obligations); diff content: backend/src/routes/greeting.ts: 'bearer'",
+    "review no longer applies: 1 input path(s) changed since 7c93b02db3e0 (backend/src/routes/greeting.ts)"
+   ]
+  }
+ ]
+}
