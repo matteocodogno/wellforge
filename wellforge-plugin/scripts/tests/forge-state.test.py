@@ -1300,5 +1300,34 @@ for needed in ("verdicts.qe == PASS", "verdicts.security == PASS", "eval is not 
                "no drift", "tasks.md exists", "no open pending decision", "completes-after satisfied"):
     check(f"--explain-gate lists `{needed}`", needed in out.stdout, True)
 
+# ── rubric_version (eval remediation 4): the rubric the evaluator resolves, in its order ──────────
+print("rubric_version: project gates/, then CI's .wellforge-gates/, then the bundled copy")
+_rv = tempfile.mkdtemp()
+def _rubric(rel, text):
+    p = os.path.join(_rv, rel, "gates", "configs", "eval-rubric.yml") if rel else os.path.join(_rv, "gates", "configs", "eval-rubric.yml")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, "w", encoding="utf-8").write(text)
+    return p
+_bundled = open(os.path.join(os.path.dirname(SCRIPT), "..", "config", "eval-rubric.yml"), encoding="utf-8").read()
+_bundled_v = next(l.split(":", 1)[1].split("#")[0].strip().strip("'\"") for l in _bundled.splitlines() if l.startswith("version:"))
+check("rubric_version: no project or CI rubric -> the bundled copy's version", fs.rubric_version(_rv), _bundled_v)
+_rubric(".wellforge-gates", "version: ci-v3\n")
+check("rubric_version: CI's .wellforge-gates/ checkout before the bundled copy", fs.rubric_version(_rv), "ci-v3")
+_proj = _rubric(None, 'version: "proj-v9"  # pinned\n')
+check("rubric_version: the project's gates/ wins; quotes and comments stripped", fs.rubric_version(_rv), "proj-v9")
+check("rubric_version: the eval environment carries it", fs.current_environment("eval", _rv),
+      f"{fs.plugin_version()}/proj-v9")
+open(_proj, "w", encoding="utf-8").write("weights: {}\n")
+check("rubric_version: the first rubric found has no version -> None (never a later file's)", fs.rubric_version(_rv), None)
+check("rubric_version: no rubric version -> no eval environment (not computable)", fs.current_environment("eval", _rv), None)
+_saved = fs._PLUGIN_DIR
+try:
+    fs._PLUGIN_DIR = tempfile.mkdtemp()
+    _empty = tempfile.mkdtemp()
+    check("rubric_version: no rubric anywhere -> None", fs.rubric_version(_empty), None)
+finally:
+    fs._PLUGIN_DIR = _saved
+shutil.rmtree(_rv, ignore_errors=True)
+
 print(f"\nforge-state: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

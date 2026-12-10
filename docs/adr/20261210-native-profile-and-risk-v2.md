@@ -21,35 +21,27 @@ profile to run.
 
 ## Decision
 
-- **A third axis, `profile`, beside rigor and risk.** `full` (the existing pipelines, still the
-  default) or `native`. Native definitions live in `config/workflows/native/` and are validated
-  against the full definitions. A native set that weakens a full-profile mode without a declared
-  substitution is rejected (`profile-weakens`). Native runs only mvp/production, low/standard.
-- **Lifecycle PREPARE → EXECUTE → VERIFY → DELIVER.** The coding agent plans and builds on its own.
-  `scripts/native-gate.py` decides:
-  - `prepare` refuses critical or unknown footprints before implementation, records `base:` and
-    checks that every mandatory check can execute;
-  - `record-review` records one independent review from a separate context;
-  - `verify` recomputes risk from the actual diff, checks scope and authorization, runs or
-    validly reuses each mandatory check, and returns exactly one outcome: accepted,
-    remediation-required or incomplete.
-- **No LM-judge at native low/standard.** The approved migration replaces the mandatory eval
-  with verifiable ACs, deterministic checks, one independent review bound to the delivered
-  revision (every AC mapped to a proof, OWASP coverage for HTTP surfaces), security checks and
-  revision-bound evidence. Eval stays mandatory in the full profile and for critical risk.
-- **risk-v2.** Ordinary routes, handlers, middleware and controllers derive STANDARD with
-  security obligations. Every other trigger, every critical path, and any changed line (added or
-  removed) matching `critical_content` (auth, secrets, sessions, permissions, crypto, payments,
-  DDL, process execution) stays CRITICAL and wins. Projects may add critical entries, never
-  standard surfaces. Unknown, binary or unassessable impact is never low.
-- **The gate trusts only its own records.** Check results come only from `producer: native-gate`
-  traces, bound to revision, environment, policy and toolchain. An agent-written PASS satisfies
-  nothing. Records are reused only while no input changed. A check that cannot run is
-  `blocked`, which means incomplete, never a pass or "not applicable".
-- **Authorization cannot widen.** `profile`, `base`, `footprint`, `envelope` and declared
-  `risk` are compared with the committed prepared spec. The post-spec guard refuses widening by
-  edit, and the gate re-checks it for writes the hook cannot see. Narrowing and raising are
-  allowed.
+The normative definition is in the feature's plan, not here:
+- [plan §11 Native profile](../../specs/20261210-factory-performance/plan.md#11-native-profile-us-6-amendment-2026-12-10)
+  covers definitions, gate, trust and guards;
+- `wellforge-plugin/config/risk-policy.yml` (`version: risk-v2`, with its header) covers risk;
+- spec US-6 holds the acceptance criteria.
+
+This ADR records the cross-feature decision, the alternatives rejected and the consequences
+(AC-4.3). Where it and the plan differ, the plan wins.
+
+- **A third axis, `profile`, beside rigor and risk:** `full` stays the default, and `native` is
+  opt-in. Native definitions, their validation against the full set and the authorized
+  relaxations are defined in plan §11 *Definitions*. Native runs only at mvp/production with
+  low/standard risk.
+- **Lifecycle PREPARE → EXECUTE → VERIFY → DELIVER.** The coding agent plans and builds on its
+  own. A deterministic gate, `scripts/native-gate.py` (plan §11 *Gate*), decides the outcome.
+- **No LM-judge at native low/standard.** The eval, QE and security verdicts are replaced by
+  the AC-6.4 obligations. Eval stays mandatory in the full profile and for critical risk.
+- **risk-v2.** Ordinary HTTP surfaces derive standard. Every other trigger, every critical
+  path and any critical content stays critical and wins (`config/risk-policy.yml`).
+- **The gate trusts only its own records, and authorization cannot widen** (plan §11 *Trust*
+  and *Guards*). The limits of that trust are stated under Consequences.
 
 ## Rejected alternatives
 

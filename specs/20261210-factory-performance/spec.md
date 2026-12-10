@@ -98,10 +98,22 @@ that nothing is re-run without cause and nothing stale is trusted.
   otherwise); model-routing.yml is reused, routing experiments stay separate.
 
 ### US-5: Measured improvement
-- AC-5.1: A progressive benchmark (plan §6) compares A (e8491d3), B (ced58f3) and C on
-  replayed historical tasks with held-out acceptance tests, equal per-task budgets,
-  no access to future history, and reports elapsed time excluding human wait, tokens,
-  interventions, acceptance and residual defects, including capped and failed runs.
+- AC-5.1 (amended 2026-12-10 by operator decision; plan §6 *Amendments*): A progressive benchmark
+  (plan §6) runs the operator-approved scope: T1 × A, B, C, D; T2 × C, D, E; the T1-E smoke. It
+  uses replayed historical tasks with held-out acceptance tests, equal per-task budgets and no
+  access to future history.
+  - It reports every executed run with: elapsed time excluding human wait, tokens,
+    interventions, acceptance, residual defects, and a classification (completed, incomplete,
+    invalid). Capped, failed and invalid runs are included.
+  - Cells of the original matrix that were deliberately omitted are listed as omitted, never as
+    results.
+  - It does not claim the original A/B/C matrix was completed, statistical significance, or a
+    met token target.
+  - *Original wording (approved 2026-12-10, kept as history):* "A progressive benchmark
+    (plan §6) compares A (e8491d3), B (ced58f3) and C on replayed historical tasks with
+    held-out acceptance tests, equal per-task budgets, no access to future history, and reports
+    elapsed time excluding human wait, tokens, interventions, acceptance and residual defects,
+    including capped and failed runs."
 - AC-5.2: Mandatory correctness and security gates are unchanged and green; WF-007 and
   WF-008 suites, both real-Docker CI jobs and the Codex adapter stay green.
 

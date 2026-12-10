@@ -468,6 +468,29 @@ def security_invariant_tests():
             check_true(f"{tier}: {cid} removed from the definition is rejected", code == 1 and lines, lines)
 
 
+# ══ the full profile's `tests` check (eval remediation 4): kept only because the catalogue requires it ══
+def full_profile_tests_check_tests():
+    print("full profile: `tests` is unmodelled, required by the catalogue, and changes no full-profile behaviour")
+    for tier in ("spike", "mvp", "production"):
+        check(f"{tier}: the full definition leaves `tests` unmodelled", real_documents()[tier]["policy"].get("tests"), "unmodelled")
+        docs = real_documents()
+        docs[tier]["policy"].pop("tests")
+        code, lines, _ = _run_docs(docs, "validate")
+        check_true(f"{tier}: dropping the `tests` policy is rejected (policy-missing: a catalogue check)",
+                   code == 1 and any(": policy-missing at " in l and "'tests'" in l for l in lines), lines)
+        docs = real_documents()
+        docs[tier]["policy"].pop("tests")
+        docs[tier]["verifications"] = [v for v in docs[tier]["verifications"] if v["id"] != "tests"]
+        code, lines, _ = _run_docs(docs, "validate")
+        check_true(f"{tier}: removing `tests` from the definition entirely is still rejected", code == 1 and lines, lines)
+        gate = next(g for g in plan_of(tier)["gates"] if g["id"] == "tests")
+        check(f"{tier}: the compiled `tests` gate blocks nothing and is never advisory",
+              (gate["enforcement"], gate["effect"]["blocks"], gate["effect"]["fix_loop"], gate["effect"]["pass_only"]),
+              ("unmodelled", [], False, False))
+    check("native/production: the native gate makes `tests` blocking (unchanged)",
+          real_documents()["native/production"]["policy"].get("tests"), "blocking")
+
+
 # ══ capability derivation (AC-2.3: the one mapping from an agent file to capabilities) ═════════════════
 def capability_tests():
     print("capability derivation: agent_capabilities() and the tool map")
@@ -954,6 +977,7 @@ def compile_tests():
 def main():
     plan_rule_tests()
     security_invariant_tests()
+    full_profile_tests_check_tests()
     capability_tests()
     compile_tests()
     print(f"\n{passed} passed, {failed} failed")

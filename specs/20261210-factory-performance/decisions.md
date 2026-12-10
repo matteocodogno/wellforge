@@ -93,3 +93,21 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - rubric path → `rubric_version` reads `.wellforge-gates/gates/configs/` (the CI checkout path evaluator.md names)
 - wording → catalogue.json security substitution states the risk-v2 rule; README states which CI requirement is detected (a mutation workflow)
 - supersede → forge-state.test.py: a report at a later revision supersedes an older trace FAIL; a FAIL at the same or a later revision still blocks
+
+## Finalization · eval remediation 2 (operator-authorized budget extension) · main loop · 2026-12-10
+- scope: after eval FAIL 78.2 at b1d1710 (spec fidelity at its floor), the operator authorized one more round, limited to the confirmed findings. No benchmarks; rubric, weights and thresholds unchanged. Both failed evals (62.7 at 76506ef, 78.2 at b1d1710) stay in git and in `.forge/runs/`. Fix rounds used: 5 against a cap of 2; the last 3 are operator extensions.
+- benchmark scope → operator decisions made at 09:20, 11:16, 12:52 and 15:31Z:
+  - D was added on T1;
+  - T2 ran only C and D, then E;
+  - T3 and T4 were stopped.
+  They are now recorded in plan §6.1 *Amendments*, beside the unchanged original §6. AC-5.1 is amended, with its original wording kept. The amendment lists runs as completed, incomplete, invalid or deliberately omitted, and keeps the missed token target and the comparability limits. It does not claim the original A/B/C matrix. Re-sync: T9's text and done-when.
+- native ADR (AC-4.3) → the Decision section no longer restates plan §11. It points at plan §11 and `config/risk-policy.yml`, and the plan wins where they differ. Plan §4 gains a one-line risk-v2 amendment pointer; its risk-v1 text is kept as history.
+- full-profile `tests: unmodelled` → kept, because it is required: removing it, with or without the verification, fails `policy-missing`, since `tests` is a catalogue check (a WF-024 addition for native). It preserves full-profile behaviour: the compiled spike/mvp/production gates differ from ced58f3 only by this one added unmodelled gate, which blocks nothing (checked once against ced58f3's compiled plans). → workflow.test.py `full_profile_tests_check_tests` (+13).
+- goal validation → AC-6.2 requires prepare to resolve the authorized goal, not a title.
+  - The goal comes from `## Goal` (its first non-empty paragraph), else from the spec heading. A spec with a Goal section and no title is accepted.
+  - An empty Goal section no longer borrows the next section's text (a defect; it took `## User stories …` as the goal).
+  - A spec stating no goal is still refused, and gets no base, because prepare cannot resolve the goal.
+  → native-gate.test.py (+4); the Codex copy was regenerated.
+- rubric_version → forge-state.test.py (+7): resolution order project `gates/`, then `.wellforge-gates/`, then the bundled copy; quotes and comments stripped; first-found file without a version gives None, never a later file's; no rubric gives None; the eval environment carries it.
+- evidence integrity → the six WF-024 verification traces since 16:15Z now carry observed start and finish times from the session transcript (dispatch to hand-back), with the earlier values kept under `corrections`. security-b1d1710 had used the candidate's commit time as its start, and two others had estimated times. `agents[].model` and `.effort` are `unknown` because the harness reported neither. The 76506ef eval trace's `effort: full` was the evidence scope, not an effort, and now reads `unknown`. CI wording: the 3 skipped jobs are Homebrew formula (advisory), prompt evals (paid, optional) and release guard (tag-only). None is required, and the required real-Docker and Codex jobs are listed separately.
+- evidence classification (evidence-v1) → every changed path is an input to QE, security and eval: the spec, plan, tasks, decisions, ADR, native-gate.py (with its Codex copy) and tests. All three verdicts are re-run on the new candidate; only `.forge/runs/` edits are non-inputs. The full suite is not repeated locally, because CI at the candidate runs every suite (check-docs requires each test file in ci.yml) plus real Docker. Focused suites run locally.

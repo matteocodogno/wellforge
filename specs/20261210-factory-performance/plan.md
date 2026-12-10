@@ -130,6 +130,11 @@ read 46 times by subagents. 64 full `check --quick` runs in the WF-008 window.
 - What risk changes (rigor-tiers § Risk, one table): design reviews (0/0/1), effort cue
   (low: moderate; standard: per tier; critical: full + owasp at frontier), mid-feature
   checkpoints only at critical and only when authorized. Mandatory gates: unchanged.
+- *Amendment 2026-12-10 (operator decision, US-6).* Superseded in part by **risk-v2**: ordinary
+  HTTP surfaces derive standard, while every other trigger, critical path or critical content
+  stays critical. The normative source is `config/risk-policy.yml`; the decision is recorded in
+  ADR `docs/adr/20261210-native-profile-and-risk-v2.md`. The text above is risk-v1, kept as
+  history.
 
 ## 5. P3 — context packs and compact records
 
@@ -169,6 +174,40 @@ read 46 times by subagents. 64 full `check --quick` runs in the WF-008 window.
   zero wait). Acceptance: the held-out tests, run by the harness, never by the agent.
 - Report: per run time, tokens, interventions, acceptance, residual defects, cap/fail
   status; no significance claims.
+
+### 6.1 Amendments (operator decisions, 2026-12-10)
+
+The design above is the original approved plan, kept unchanged. The operator changed the
+executed scope in three decisions, each made after the evidence before it. The record of every
+run is `benchmark/benchmark.md`.
+
+| When (UTC) | Operator decision | Effect on the matrix |
+|---|---|---|
+| 09:20 | After interim T1 results: add **D** (native Claude Code, no plugin: plan, approval, implement, test, review) on T1 before any T2 run. Let the running A and B finish within their limits, with no budget extension or restart | Arm D added |
+| 11:16 | T1 accepted as **directional evidence, not a conclusive controlled benchmark**. Run only **T2-C and T2-D**, sequentially | T2 × A, B **omitted** |
+| 12:52 | Native-profile directive (spec US-6): validate with **T2-E** (`--profile native`) and **T1-E** (enforcement tests plus one execution smoke, AC-6.8) | Arm E added (T2 run, T1 smoke) |
+| 15:31 | Native and T2-E accepted as directional evidence. **No T3, T4 or further benchmarks** | Stage 2 (T3–T4 × B, C) and Stage 3 **omitted** |
+
+Executed scope, by classification (benchmark.md):
+
+| Classification | Runs |
+|---|---|
+| Completed | t1-D, t2-D, t2-E |
+| Incomplete | t1-A, t1-B (harness credential fault), t1-C (token cap), t2-C (QE BLOCKED) |
+| Invalid | t1-D-auth-fault (credential failure at start; rerun as t1-D) |
+| Outside the run budget | t1-E deterministic smoke; read-only external security checks |
+| Deliberately omitted | t2-A, t2-B, all of T3 and T4 |
+
+8 of 16 runs were used: 11.16M of 150M tokens, $0 of confirmed charges ($26.61 API-equivalent).
+
+What this does not establish, kept from the results:
+- The original matrix was not completed. A and B were compared only on T1, where all three
+  A/B/C runs are incomplete.
+- There is one run per arm (no variance), on two small tasks, and no critical or larger work.
+- T2-E met the time target (1.8× D to gate acceptance, target ≤2×) and **missed the token
+  target** (3.1× D).
+- T2-E's "accepted" holds only under the local Semgrep ruleset (t2e-summary.md).
+- The T2 arms ran under different risk policies (C and D risk-v1, E risk-v2).
 
 ## 7. Test strategy
 

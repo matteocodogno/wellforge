@@ -81,16 +81,21 @@ def load_commands():
 
 # ── feature ─────────────────────────────────────────────────────────────────────────────────────
 def spec_goal(spec_path):
-    """The authorized goal (AC-6.2): the spec's `## Goal` section (its first paragraph), else its
-    `# title`. None when the spec states neither."""
+    """The authorized goal (AC-6.2: prepare resolves the goal) is what the committed, operator-
+    approved spec states it to be. Read from its `## Goal` section (first paragraph), else from
+    the spec's heading, the goal line of the spec-driven format. Neither is required on its own;
+    None only when the spec states no goal at all, which prepare cannot resolve and so refuses.
+    An empty `## Goal` section states nothing; it never borrows the next section's text."""
     try:
         text = open(spec_path, encoding="utf-8").read()
     except OSError:
         return None
     body = FS._split_frontmatter(text)[1] if text.startswith("---") else text
-    m = re.search(r"^##\s+Goal\s*$\n+(.+?)(?:\n\s*\n|\n#|\Z)", body, re.M | re.S)
+    m = re.search(r"^##\s+Goal\s*$(.*?)(?=^#{1,6}\s|\Z)", body, re.M | re.S)
     if m:
-        return {"text": " ".join(m.group(1).split()), "from": "## Goal"}
+        para = next((p for p in re.split(r"\n\s*\n", m.group(1)) if p.strip()), "")
+        if para.strip():
+            return {"text": " ".join(para.split()), "from": "## Goal"}
     t = re.search(r"^#\s+(.+?)\s*$", body, re.M)
     return {"text": t.group(1), "from": "title"} if t else None
 
@@ -375,7 +380,7 @@ def cmd_prepare(args):
         refusals.append("spec.md lists no acceptance criteria (- AC-n: ...)")
     goal = spec_goal(spec)
     if not goal:
-        refusals.append("spec.md states no goal (a `## Goal` section or a `# title`)")
+        refusals.append("spec.md states no goal: prepare cannot resolve the authorized goal (AC-6.2); state it in a `## Goal` section or the spec heading")
     if any(g.startswith("/") or ".." in g.split("/") for g in a["footprint"] or []):
         refusals.append("footprint must be repo-relative globs (no absolute paths, no '..')")
     head_now = git(root, "rev-parse", "HEAD")
