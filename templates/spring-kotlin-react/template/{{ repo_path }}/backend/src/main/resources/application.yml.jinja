@@ -27,9 +27,15 @@ spring:
     sql-dialect: POSTGRES
 {%- endif %}
 
+# Quiet in every profile that ships. The DEBUG levels live in application-dev.yml, which only
+# `mvn spring-boot:run` (mise run backend:run) activates.
+{%- if db == 'postgres' %}
+# At DEBUG, jOOQ's LoggerListener logs each executed statement with its bind values inlined and
+# a preview of the rows fetched: whatever personal data the service stores ends up in the log.
+{%- endif %}
 logging:
   level:
-    {{ base_package }}: DEBUG
+    {{ base_package }}: INFO
 {%- if db == 'postgres' %}
-    org.jooq.tools.LoggerListener: DEBUG
+    org.jooq.tools.LoggerListener: WARN
 {%- endif %}

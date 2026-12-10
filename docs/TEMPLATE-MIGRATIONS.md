@@ -23,6 +23,22 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v1.1.3 — spring-kotlin-react no longer logs SQL bind values outside `spring-boot:run`
+
+**Action: check where your service's logs went** (spring-kotlin-react only). Until this
+version the base `application.yml` set `<base_package>: DEBUG` and, with `db=postgres`,
+`org.jooq.tools.LoggerListener: DEBUG`. The template has no other profile, so every launch
+(tests, the packaged jar, a deployed container) logged each executed statement with its
+bind values inlined, plus a preview of the rows fetched. If a deployed instance ran on those
+defaults, its logs may hold the personal data the service stores. Review their retention.
+
+After `copier update`: the base profile logs at `INFO` (`LoggerListener: WARN`). The DEBUG
+levels move to a new `backend/src/main/resources/application-dev.yml`, and
+`spring-boot.run.profiles=dev` in `backend/pom.xml` keeps them for `mvn spring-boot:run` /
+`mise run backend:run`. If you edited the `logging:` block, or already have an
+`application-dev.yml` or a `spring-boot.run.profiles`, copier shows a conflict: keep your own
+profile and make sure the base levels end up quiet.
+
 ## v1.1.2 — new projects pin `gates-v23`: the template-drift heartbeat runs at all
 
 **Action: move `gates_ref` to `gates-v23`** (`copier update --data gates_ref=gates-v23`, or
