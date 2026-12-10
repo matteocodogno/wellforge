@@ -1340,6 +1340,10 @@ jobs:
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/evidence-replay.test.py
       # WF-024: per-task context packs carry every referenced AC and plan section in full.
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/context-pack.test.py
+      # WF-024 US-6: the native profile's gate. A critical footprint cannot enter, discovered
+      # critical impact cannot close, risk cannot be lowered, an agent-written PASS satisfies
+      # nothing, and changed inputs void evidence — each proven on a throwaway repository.
+      - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/native-gate.test.py
       # Which paths pull in a security review. Glob matching looks right and silently
       # misses `migrations/001.sql` when the pattern says `**/` — a miss nobody sees.
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/security-triggers.test.py

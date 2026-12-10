@@ -182,9 +182,9 @@ schemas and the compiled plans ship to the Copilot, OpenCode and Codex layers, w
 
 ## 2. Multi-agent team
 
-Eleven agents with crisp role boundaries — each has explicit inputs, one artifact, and a
-"must NOT" list that prevents role bleed (seven role agents, the LM-judge evaluator, and
-three specialists):
+Twelve agents with crisp role boundaries — each has explicit inputs, one artifact, and a
+"must NOT" list that prevents role bleed (seven role agents, the LM-judge evaluator, three
+specialists, and the native profile's independent reviewer):
 
 | Agent | Produces | Hard boundary |
 |---|---|---|
@@ -199,6 +199,7 @@ three specialists):
 | `owasp-reviewer` (specialist) | OWASP Top 10 review (jOOQ/Drizzle/React-aware) | scheduled in parallel with QE when the plan flags the feature security-sensitive, or on QE recommendation |
 | `adr-writer` (specialist) | MADR-format ADRs | invoked by caller on architect's OR a dev agent's ADR candidates |
 | `scout` (specialist) | cited codebase map, read-only, cheap tier | spawned before the architect (plan, orchestrate, improve-architecture); its map is leads the architect verifies |
+| `reviewer` (native profile) | one `REVIEW:` block: verdict, AC → proof, blocking findings, OWASP coverage | read-only, separate context from the implementer, one revision; never fixes — `native-gate.py record-review` records it (§ native profile) |
 
 Agents run non-interactively: they cannot ask the user anything (questions become
 `## Open questions`) and can never set `approved` — approval physically lives in the

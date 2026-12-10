@@ -1,0 +1,57 @@
+# How the native gate (scripts/native-gate.py, WF-024 US-6) executes a catalogue check locally.
+#
+# WHICH checks are mandatory is not decided here: that is the native workflow definition's policy
+# (config/workflows/native/<tier>.json) plus the repository's own requirements.
+# This file only says HOW to run a check, mirroring the CI gates (.github/workflows/quality-*.yml
+# and security-floor.yml) so a local PASS means what the CI gate means. A check with no command
+# for the repository's stack is BLOCKED, never "not applicable": unknown is not a pass.
+#
+# `stacks` run once per service directory the change touches (a directory holding all `detect`
+# files); `repo` checks run once at the project root. `{gates}` is the plugin's config/gates
+# (byte copies of gates/configs, kept in sync by scripts/workflow-sync.py). `tools` must be on
+# PATH; `network: true` checks get a readiness probe, and a network refusal is BLOCKED, never a
+# FAIL or a PASS. `needs_script` = a package.json script that must exist, else BLOCKED.
+# Changing a command or threshold here is a reviewed PR, like a gate threshold.
+version: verification-commands-v1
+
+stacks:
+  node-pnpm:
+    detect: [package.json, pnpm-lock.yaml]
+    tools: [node, pnpm]
+    checks:
+      lint:
+        run: pnpm run lint
+        needs_script: lint
+      typecheck:
+        run: pnpm run typecheck
+        needs_script: typecheck
+      build:
+        run: pnpm run build
+        needs_script: build
+      tests:
+        run: pnpm exec vitest run
+      coverage:                     # quality-node.yml: COVERAGE_LINES 80, COVERAGE_BRANCHES 70 at production
+        run: pnpm exec vitest run --coverage --coverage.thresholds.lines=80 --coverage.thresholds.branches=70
+      cve-audit:                    # quality-node.yml: AUDIT_LEVEL high
+        run: pnpm audit --prod --audit-level high
+        network: true
+        network_error: "ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ERR_PNPM_AUDIT_BAD_RESPONSE|403 Forbidden|blocked by network|getaddrinfo|socket hang up"
+      sast-high:                    # quality-node.yml runs the WellForge rules + p/typescript; the registry
+        run: semgrep scan --metrics=off --disable-version-check --config {gates}/semgrep/wellforge.yml --error --severity ERROR --quiet .
+        tools: [semgrep]            # pack is not fetched locally (network), recorded as `ruleset`
+        ruleset: "gates/configs/semgrep/wellforge.yml (local; p/typescript registry pack not fetched)"
+      sast:
+        same_as: sast-high          # CI's semgrep step blocks on ERROR severity only; one run serves both
+      mutation:                     # quality-mutation.yml: Stryker on changed files; needs the registry
+        run: npx --yes @stryker-mutator/core@8 run --incremental
+        network: true
+        network_error: "ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|403|blocked by network|getaddrinfo"
+
+repo:
+  secret-scan:                      # security-floor.yml: betterleaks over the full history
+    run: betterleaks git . --redact --no-banner --config {gates}/betterleaks.toml
+    tools: [betterleaks]
+  linear-history:
+    builtin: linear-history         # no merge commit in base..HEAD
+  commit-lint:
+    builtin: commit-lint            # Conventional Commits subjects in base..HEAD (gates/scripts/check-commit-msg.py types)

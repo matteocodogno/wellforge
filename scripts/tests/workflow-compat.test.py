@@ -377,7 +377,7 @@ def mode_evidence_tests():
 
     probs = evidence_problems(repo, evidence)
     check("the committed mode evidence checks out against the repository", probs, [])
-    check("33 entries: every catalogue check at every tier", len(evidence["entries"]), len(catalogue["checks"]) * 3)
+    check("every catalogue check at every tier has one entry", len(evidence["entries"]), len(catalogue["checks"]) * 3)
     check_true("the gap ids are G1..G7", [g["id"] for g in evidence["gaps"]] == [f"G{i}" for i in range(1, 8)])
 
     # What the encoded modes ARE, pinned independently of the evidence file.
@@ -542,6 +542,10 @@ def work_tree():
     src = os.path.join("adapters", "runtime", "wellforge_harness", "schema.py")
     os.makedirs(os.path.dirname(os.path.join(tmp, src)))
     shutil.copy(os.path.join(ROOT, src), os.path.join(tmp, src))
+    for g in ("betterleaks.toml", os.path.join("semgrep", "wellforge.yml")):   # gates copies' sources (WF-024)
+        dst = os.path.join(tmp, "gates", "configs", g)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy(os.path.join(ROOT, "gates", "configs", g), dst)
     return tmp
 
 
@@ -723,9 +727,16 @@ def block_tests():
         edit(tree, "wellforge-plugin/config/workflows/mvp.json",
              lambda t: t.replace('"coverage": "advisory"', '"coverage": "blocking"', 1))
         r = sync_check(tree)
-        named = [f for f in ("compiled/mvp.plan.json", "golden/mvp.md", "rigor-tiers/SKILL.md", "quality-gates/SKILL.md")
-                 if f"DRIFT " in r.stdout and any(f in line for line in r.stdout.splitlines() if line.startswith("DRIFT"))]
-        check("a definition mode change (mvp coverage to blocking) drifts the plan, the golden and both tables", (r.returncode, len(named)), (1, 4))
+        check_true("raising a full-profile mode alone is refused: the native mvp definition would now weaken it",
+                   r.returncode == 2 and "profile-weakens" in (r.stdout + r.stderr), (r.stdout + r.stderr)[-300:])
+        edit(tree, "wellforge-plugin/config/workflows/native/mvp.json",
+             lambda t: t.replace('"coverage": "advisory"', '"coverage": "blocking"', 1))
+        r = sync_check(tree)
+        named = [f for f in ("compiled/mvp.plan.json", "golden/mvp.md", "compiled/native/mvp.plan.json", "golden/native/mvp.md",
+                             "rigor-tiers/SKILL.md", "quality-gates/SKILL.md")
+                 if any(line.startswith("DRIFT") and f in line for line in r.stdout.splitlines())]
+        check("a definition mode change (mvp coverage to blocking, both profiles) drifts both plans, both goldens and both tables",
+              (r.returncode, len(named)), (1, 6))
     finally:
         shutil.rmtree(tree, ignore_errors=True)
 
@@ -814,10 +825,65 @@ VIOLATIONS = {
 }
 
 
+# The native profile's rows (WF-024 US-6) are decided by native_done_gate(), not done_gate(): one
+# input per row that violates exactly it. Evidence freshness is stubbed here (native-gate.test.py
+# proves it on real repositories); this suite proves every row is enforced and none is extra.
+NATIVE_MANDATORY = ["lint", "tests"]
+
+
+def native_inputs():
+    assessment = {"effective": "standard", "reasons": [], "footprint": ["api/**"], "footprint_assessed": True,
+                  "diff": {"outside": [], "assessed": True}, "authorization": {"changed": []},
+                  "acs": ["AC-1"], "security_surface": False, "policy": "risk-v2"}
+    run = {"producer": "native-gate", "run_id": "r1", "finished": "2026-01-01T00:00:00Z",
+           "verdicts": {"review": "PASS"}, "evidence": {"review": {"context": "agent-1"}},
+           "review": {"acs": {"AC-1": "t.ts:1"}, "implementer": "main-loop"},
+           "native": {"checks": {c: {"result": "pass", "evidence": {}} for c in NATIVE_MANDATORY}}}
+    return assessment, [run]
+
+
+NATIVE_VIOLATIONS = {
+    "risk is low or standard": lambda a, r: a.update(effective="critical"),
+    "footprint declared": lambda a, r: a.update(footprint=[]),
+    "diff within footprint": lambda a, r: a["diff"].update(outside=["db/x.sql"]),
+    "authorization unchanged": lambda a, r: a["authorization"].update(changed=["risk: 'standard' -> 'low'"]),
+    "acceptance criteria present": lambda a, r: a.update(acs=[]),
+    "verdicts.review == PASS": lambda a, r: r[0]["verdicts"].update(review="FAIL"),
+    "mandatory checks PASS": lambda a, r: r[0]["native"]["checks"]["tests"].update(result="blocked"),
+}
+
+
+def native_gate_problems(fs):
+    probs = []
+    conds = {c for c, applies, _why in fs.GATE_CONDITIONS if applies == "native"}
+    for c in sorted(conds - set(NATIVE_VIOLATIONS)):
+        probs.append(f"native GATE_CONDITIONS row {c!r} has no violation in this suite: add one")
+    for c in sorted(set(NATIVE_VIOLATIONS) - conds):
+        probs.append(f"the suite violates {c!r}, which is not a native GATE_CONDITIONS row")
+    saved = fs.evidence_applies, fs.check_record_holds
+    fs.evidence_applies = lambda *a, **k: {"applies": True, "reason": "stub", "changed_inputs": []}
+    fs.check_record_holds = lambda *a, **k: (True, "stub")
+    try:
+        obligations = {"mandatory": NATIVE_MANDATORY, "modes": {c: "blocking" for c in NATIVE_MANDATORY}}
+        a, r = native_inputs()
+        ok = fs.native_done_gate("mvp", a, r, "specs/x", ".", {"version": "evidence-v1"}, obligations)
+        if ok["outcome"] != "accepted":
+            probs.append(f"native_done_gate() fails an all-PASS native feature: {ok['failing']}")
+        for cond, apply in NATIVE_VIOLATIONS.items():
+            a, r = native_inputs()
+            apply(a, r)
+            got = fs.native_done_gate("mvp", a, r, "specs/x", ".", {"version": "evidence-v1"}, obligations)
+            if got["passes"] is not False or got["outcome"] == "accepted":
+                probs.append(f"native: violating {cond!r} does not fail native_done_gate()")
+    finally:
+        fs.evidence_applies, fs.check_record_holds = saved
+    return probs
+
+
 def gate_problems(fs, defs, catalogue, plans):
     """Where the definitions, the compiled plans and forge-state's done_gate() disagree."""
-    probs = []
-    conds = {c: applies for c, applies, _why in fs.GATE_CONDITIONS}
+    probs = native_gate_problems(fs)
+    conds = {c: applies for c, applies, _why in fs.GATE_CONDITIONS if applies != "native"}
     for missing in sorted(set(conds) - set(VIOLATIONS)):
         probs.append(f"GATE_CONDITIONS row {missing!r} has no violation in this suite: add one")
     for tier, d in defs.items():
@@ -1022,15 +1088,19 @@ def roles_of(defs):
     return {r for d in defs.values() for s in d["stages"] for r in s["roles"]}
 
 
-def registry_problems(defs, catalogue, agents, commands, validator_agents):
+def registry_problems(defs, catalogue, agents, commands, validator_agents, profile_defs=()):
+    """`profile_defs`: the non-default profiles' definitions (WF-024). An agent only such a profile
+    uses (the native profile's reviewer) is part of the team; one no definition uses is not."""
     probs = []
     for c in sorted(commands_of(defs, catalogue) - set(commands)):
         probs.append(f"a definition names the command {c!r}, which canonical.commands() does not list")
     for r in sorted(roles_of(defs) - set(agents) - {MAIN_LOOP}):
         probs.append(f"a definition names the role {r!r}, which canonical.agents() does not list")
     prod = next(d for d in defs.values() if d["tier"] == "production")
-    for a in sorted(set(agents) - {r for s in prod["stages"] for r in s["roles"]}):
-        probs.append(f"the agent {a!r} is in canonical.agents() but the production pipeline (the full team) never uses it")
+    for a in sorted(set(agents) - {r for s in prod["stages"] for r in s["roles"]}
+                    - {r for d in profile_defs for s in d["stages"] for r in s["roles"]}):
+        probs.append(f"the agent {a!r} is in canonical.agents() but neither the production pipeline (the full team) "
+                     "nor a profile definition uses it")
     if sorted(validator_agents) != sorted(agents):
         probs.append(f"the validator's agent list {sorted(validator_agents)} differs from canonical.agents() {sorted(agents)}")
     return probs
@@ -1292,9 +1362,13 @@ def compat_tests():
     sys.modules["workflow_for_compat"] = wf
     spec.loader.exec_module(wf)
     validator_agents = list(wf.load_sources(PLUGIN).agents)
+    native_defs = [load_json(os.path.join(PLUGIN, "config", "workflows", "native", f"{t}.json")) for t in ("mvp", "production")]
     check("the definitions' roles and commands are in canonical.agents()/commands() and production uses the whole team",
-          registry_problems(defs_by_tier, catalogue, agents, commands, validator_agents), [])
-    check("the plugin has 11 agents (rigor-tiers' '7 agents' is a recorded, out-of-scope finding)", len(agents), 11)
+          registry_problems(defs_by_tier, catalogue, agents, commands, validator_agents, native_defs), [])
+    fails("an agent only a profile uses is reported once that profile no longer uses it",
+          registry_problems(defs_by_tier, catalogue, agents, commands, validator_agents), "'reviewer'")
+    check("the plugin has 12 agents (11 + the native profile's reviewer; rigor-tiers' '7 agents' is a recorded, "
+          "out-of-scope finding)", len(agents), 12)
     fails("a command that does not exist is reported",
           registry_problems(defs_by_tier, catalogue, agents, [c for c in commands if c != "promote"], validator_agents), "'promote'")
     fails("a role that is not an agent is reported",

@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""Regression matrix for native-gate.py + forge-state's native gate (WF-024 US-6, T1-E).
+
+The properties the native profile must keep, each proven on a throwaway git repository:
+  - a declared critical footprint cannot enter native without escalation;
+  - critical impact discovered in the diff (paths, changed lines, deletions, renames) cannot close;
+  - risk cannot be downgraded, and the authorization cannot be widened after prepare;
+  - missing mandatory evidence prevents acceptance; an agent-written PASS satisfies nothing;
+  - invalidated evidence cannot satisfy the gate; valid evidence is reused, not re-run;
+  - a check that cannot run is BLOCKED (incomplete), never pass or not-applicable.
+
+The verification commands are replaced in-process by trivial ones (`true` / `false`), so the
+suite tests the gate, not a toolchain. Run: uv run --with pyyaml python <this file>
+"""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sp = importlib.util.spec_from_file_location("native_gate", os.path.join(HERE, "..", "native-gate.py"))
+NG = importlib.util.module_from_spec(sp)
+sp.loader.exec_module(NG)
+FS = NG.FS
+
+passed = failed = 0
+
+
+def check(desc, got, want):
+    global passed, failed
+    if got == want:
+        passed += 1
+    else:
+        failed += 1
+        print(f"  FAIL: {desc}\n        want {want!r}\n        got  {got!r}")
+
+
+def cmds(fail=(), blocked=(), missing_tool=False):
+    """Trivial commands for every native check; `fail` exits 1, `blocked` is not runnable."""
+    def c(cid):
+        return {"run": "false" if cid in fail else ("exit 127" if cid in blocked else "true")}
+    stack = {cid: c(cid) for cid in ("lint", "typecheck", "build", "tests", "coverage", "sast-high", "mutation")}
+    stack["sast"] = {"same_as": "sast-high"}
+    stack["cve-audit"] = dict(c("cve-audit"), network=True, network_error="ENOTFOUND")
+    return {"version": "test-commands",
+            "stacks": {"fake": {"detect": ["stack.marker"], "tools": ["no-such-tool-xyz"] if missing_tool else [],
+                                "checks": stack}},
+            "repo": {"secret-scan": c("secret-scan"), "linear-history": {"builtin": "linear-history"},
+                     "commit-lint": {"builtin": "commit-lint"}}}
+
+
+CMDS = cmds()
+NG.load_commands = lambda: CMDS
+
+
+def sh(root, *args):
+    return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def write(root, rel, text, mode="w"):
+    p = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, mode).write(text)
+
+
+def commit(root, msg):
+    sh(root, "add", "-A")
+    sh(root, "commit", "-q", "--allow-empty", "-m", msg)
+    return sh(root, "rev-parse", "HEAD")
+
+
+SLUG = "20261210-greet"
+SPEC = f"specs/{SLUG}/spec.md"
+
+
+def spec_text(footprint=("api/src/greet/**",), risk="low", rigor="mvp", extra=""):
+    fp = "\n".join(f"  - \"{g}\"" for g in footprint) if footprint is not None else None
+    return ("---\nid: 20261210\nslug: greet\nstatus: approved\nrigor: " + rigor + "\nprofile: native\n"
+            + (f"risk: {risk}\n" if risk else "") + (f"footprint:\n{fp}\n" if fp else "") + extra
+            + "---\n\n# Greet\n\n## User stories\n- AC-1: GET /greet returns hello.\n- AC-2: an empty name is rejected.\n")
+
+
+def project(**spec_kw):
+    d = tempfile.mkdtemp(prefix="ng-")
+    subprocess.run(["git", "init", "-q", "-b", "main", d], check=True, capture_output=True)
+    for k, v in (("user.email", "t@t"), ("user.name", "T"), ("commit.gpgsign", "false")):
+        sh(d, "config", k, v)
+    write(d, "api/stack.marker", "")
+    write(d, "api/src/greet/index.ts", "export const greet = (n: string) => `hi ${n}`;\n")
+    write(d, "api/src/routes/health.ts", "export const health = () => 'ok';\n")
+    write(d, "api/src/legacy/old.ts", "// checks the bearer header before serving\nexport const old = 1;\n")
+    write(d, ".gitignore", ".forge/\n")
+    write(d, SPEC, spec_text(**spec_kw))
+    commit(d, "feat(greet): spec")
+    return d
+
+
+def run(cmd, root, *extra):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = NG.main([cmd, "--feature", SLUG, "--root", root, *extra])
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 5
+            err.write(str(e))
+    text = out.getvalue()
+    try:
+        data = json.loads(text) if text.strip().startswith("{") else {}
+    except json.JSONDecodeError:
+        data = {}
+    return code, data, err.getvalue()
+
+
+def prepared(**spec_kw):
+    d = project(**spec_kw)
+    code, data, err = run("prepare", d)
+    assert code == 0, (code, data, err)
+    commit(d, "chore(greet): prepare")
+    return d
+
+
+def review(root, verdict="PASS", acs=("AC-1", "AC-2"), blocking=None, security=None, rev=None, context="agent-r1"):
+    rev = rev or sh(root, "rev-parse", "HEAD")
+    body = ["REVIEW:", f"revision: {rev}", f"verdict: {verdict}", "acs:"]
+    body += [f"  - {a}: api/src/greet/index.test.ts:3" for a in acs]
+    body += ["blocking:"] + ([f"  - {b}" for b in blocking] if blocking else ["  - none"])
+    body += ["notes:", "  - none", "security:"] + ([f"  - {s}" for s in security] if security else ["  - none"])
+    fp = os.path.join(root, ".forge", "review.txt")
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    open(fp, "w").write("I reviewed it.\n\n" + "\n".join(body) + "\n")
+    return run("record-review", root, "--file", fp, "--context", context)
+
+
+def implement(root, text="export const greet = (n: string) => (n ? `hello ${n}` : null);\n",
+              path="api/src/greet/index.ts", msg="feat(greet): say hello"):
+    write(root, path, text)
+    return commit(root, msg)
+
+
+def gate(root):
+    spec = os.path.join(root, SPEC)
+    _s, rel, fm, _t = NG.find_feature(root, SLUG)
+    a = FS.native_assessment(spec, fm, root, rel)
+    return FS.native_done_gate("mvp", a, NG.runs_of(root, SLUG), rel, root, FS.evidence_policy())
+
+
+def cleanup(*ds):
+    for d in ds:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+print("native-gate matrix")
+
+# ── PREPARE: refusals before any implementation ──────────────────────────────────────────────
+d = project(footprint=("api/src/auth/**",))
+code, data, _ = run("prepare", d)
+check("prepare: a declared critical footprint is refused (escalation)", code, NG.EXIT["refused"])
+check("prepare: the refusal names escalation", any("escalate" in r for r in data.get("refusals", [])), True)
+check("prepare: a refused feature gets no base", "base:" in open(os.path.join(d, SPEC)).read(), False)
+cleanup(d)
+
+d = project(footprint=("api/src/greet/**",), risk="critical")
+check("prepare: a declared critical risk is refused", run("prepare", d)[0], NG.EXIT["refused"])
+cleanup(d)
+
+d = project(footprint=("db/migrations/**",), risk="low")
+check("prepare: declaring low cannot downgrade a critical footprint", run("prepare", d)[0], NG.EXIT["refused"])
+cleanup(d)
+
+d = project(footprint=None)
+check("prepare: no footprint is refused (unknown impact)", run("prepare", d)[0], NG.EXIT["refused"])
+cleanup(d)
+
+d = project(footprint=("unknown — depends on the API",))
+check("prepare: an unknown footprint is refused", run("prepare", d)[0], NG.EXIT["refused"])
+cleanup(d)
+
+d = project(rigor="spike")
+check("prepare: a tier the native profile does not run is refused", run("prepare", d)[0], NG.EXIT["refused"])
+cleanup(d)
+
+d = project()
+write(d, SPEC, open(os.path.join(d, SPEC)).read().replace("profile: native\n", ""))
+commit(d, "docs(greet): full profile")
+check("prepare: a full-profile feature is refused", run("prepare", d)[0], NG.EXIT["refused"])
+cleanup(d)
+
+d = project(footprint=("api/src/routes/**",))
+code, data, _ = run("prepare", d)
+check("prepare: an ordinary route footprint is accepted at standard (risk-v2)",
+      (code, data.get("risk", {}).get("footprint"), data.get("risk", {}).get("security_surface")),
+      (0, "standard", True))
+cleanup(d)
+
+d = project()
+code, data, _ = run("prepare", d)
+base = sh(d, "rev-parse", "HEAD")
+check("prepare: ready — records base = HEAD", (code, data.get("base")), (0, base))
+check("prepare: mandatory checks come from the compiled native plan",
+      sorted(data.get("mandatory") or []) == sorted(FS.native_obligations("mvp", d)["mandatory"]), True)
+check("prepare: mutation is advisory, not mandatory, at native mvp", "mutation" in (data.get("mandatory") or []), False)
+run("prepare", d)
+check("prepare: a second prepare never moves the base", open(os.path.join(d, SPEC)).read().count("base:"), 1)
+cleanup(d)
+
+CMDS = cmds(missing_tool=True)
+d = project()
+code, data, err = run("prepare", d)
+check("readiness: a missing tool is NOT READY before implementation", code, NG.EXIT["not-ready"])
+check("readiness: the missing tool is named once", err.count("no-such-tool-xyz") >= 1 and "NOT READY" in err, True)
+cleanup(d)
+CMDS = cmds()
+
+# ── the happy path, then each way it must fail ───────────────────────────────────────────────
+d = prepared()
+implement(d)
+code, data, _ = review(d)
+check("record-review: a PASS is recorded", (code, data.get("verdict")), (0, "PASS"))
+code, data, _ = run("verify", d)
+check("verify: reviewed, all mandatory checks pass → accepted", (code, data.get("outcome")), (0, "accepted"))
+check("verify: checks record whether they were mandatory",
+      all(c["mandatory"] for c in data["checks"].values()), True)
+check("verify: sast is the same run as sast-high (no second run)",
+      "same run as sast-high" in data["checks"]["sast"]["summary"] if "sast" in data["checks"] else True, True)
+check("forge-state: the native feature's done gate is the native gate", gate(d)["outcome"], "accepted")
+
+# evidence reuse: nothing changed → the second verify reuses every check
+code, data2, _ = run("verify", d)
+runs = NG.runs_of(d, SLUG)
+last = sorted([r for r in runs if r.get("command") == "native-gate verify"], key=lambda r: r["run_id"])[-1]
+reused = [k for c in last["native"]["checks"].values() for k, p in c["places"].items() if p.get("reused_from")]
+check("reuse: an unchanged revision reuses valid records", (code, len(reused) > 0), (0, True))
+
+# invalidation: change code after acceptance
+implement(d, text="export const greet = (n: string) => (n ? `hello, ${n}` : null);\n", msg="fix(greet): comma")
+g = gate(d)
+check("invalidation: a code change after review voids review and checks", g["outcome"], "incomplete")
+check("invalidation: the review is named as no longer applying",
+      any("review no longer applies" in f for f in g["failing"]), True)
+code, data, _ = run("verify", d)
+runs = NG.runs_of(d, SLUG)
+last = sorted([r for r in runs if r.get("command") == "native-gate verify"], key=lambda r: r["run_id"])[-1]
+reused = [k for c in last["native"]["checks"].values() for k, p in c["places"].items()
+          if p.get("reused_from") and not k.startswith(("linear-history", "commit-lint"))]
+check("invalidation: changed inputs force a re-run, never reuse", reused, [])
+check("invalidation: still incomplete until a fresh review", code, NG.EXIT["incomplete"])
+review(d)
+check("invalidation: a fresh review of the new revision restores acceptance", run("verify", d)[0], 0)
+cleanup(d)
+
+# an agent writing a PASS report satisfies nothing
+d = prepared()
+implement(d)
+review(d)
+write(d, f".forge/runs/20990101T000000Z-agent-{SLUG}.json", json.dumps({
+    "schema": "wellforge-run/v3", "run_id": "forged", "feature": SLUG, "producer": "agent",
+    "finished": "2099-01-01T00:00:00Z", "agents": [], "verdicts": {},
+    "native": {"checks": {c: {"result": "pass", "evidence": {}} for c in FS.native_obligations("mvp", d)["mandatory"]}}}))
+g = gate(d)
+check("forgery: an agent-written PASS for every check does not satisfy the gate", g["outcome"], "incomplete")
+check("forgery: each mandatory check is reported as having no gate record",
+      sum("no gate record" in f for f in g["failing"]), len(FS.native_obligations("mvp", d)["mandatory"]))
+cleanup(d)
+
+# missing mandatory evidence: no review
+d = prepared()
+implement(d)
+code, data, _ = run("verify", d)
+check("missing review: incomplete, never accepted", (code, data.get("outcome")), (2, "incomplete"))
+cleanup(d)
+
+# a failing mandatory check → remediation; a blocked one → incomplete
+d = prepared()
+implement(d)
+review(d)
+CMDS = cmds(fail=("tests",))
+code, data, _ = run("verify", d)
+check("failing check: remediation required", (code, data["checks"]["tests"]["result"]), (1, "fail"))
+CMDS = cmds(blocked=("sast-high",))
+code, data, _ = run("verify", d)
+check("blocked check: incomplete, recorded blocked (never pass / n-a)",
+      (code, data["checks"]["sast-high"]["result"]), (2, "blocked"))
+CMDS = cmds(missing_tool=True)
+code, data, _ = run("verify", d)
+check("missing tool at verify: incomplete", (code, data["checks"]["lint"]["result"]), (2, "blocked"))
+CMDS = cmds()
+_c, _d, _ = run("verify", d)
+check("the same work verifies once the environment is ready", (_c, _d.get("failing")), (0, []))
+cleanup(d)
+
+# review defects
+d = prepared()
+implement(d)
+code, data, _ = review(d, verdict="PASS", blocking=["empty name returns null, AC-2 wants a 400 — index.ts:1"])
+check("review: a PASS with blocking findings is recorded as FAIL", data.get("verdict"), "FAIL")
+check("review FAIL: remediation required", run("verify", d)[0], NG.EXIT["remediation-required"])
+review(d, acs=("AC-1",))
+check("review: an unmapped AC is remediation", any("AC-2" in f for f in run("verify", d)[1].get("failing", [])), True)
+check("review: one from the implementer's own context is refused", review(d, context="main-loop")[0] != 0, True)
+old = sh(d, "rev-parse", "HEAD~1")
+review(d, rev=old)
+check("review: of an older revision does not apply", run("verify", d)[0], NG.EXIT["incomplete"])
+cleanup(d)
+
+# HTTP surface: the review must cover OWASP risks
+d = prepared(footprint=("api/src/routes/**",))
+implement(d, path="api/src/routes/greet.ts", text="export const greet = (n: string) => `hello ${n}`;\n")
+review(d)
+g = run("verify", d)
+check("surface: a review with no security entries is incomplete",
+      any("OWASP" in f for f in g[1].get("failing", [])), True)
+review(d, security=["A03 injection: name is only interpolated into a string, greet.ts:1"])
+check("surface: with security coverage it is accepted at standard", run("verify", d)[1].get("risk", {}).get("effective"),
+      "standard")
+cleanup(d)
+
+# ── discovered critical impact ───────────────────────────────────────────────────────────────
+d = prepared()
+implement(d, text="export const greet = (n: string, password: string) => `hello ${n}`;\n")
+review(d)
+code, data, _ = run("verify", d)
+check("discovered critical (content): escalation, incomplete", (code, data["risk"]["effective"]), (2, "critical"))
+check("discovered critical: affected work stops (no checks run)", data.get("checks"), {})
+check("discovered critical: the work is preserved", "password" in open(os.path.join(d, "api/src/greet/index.ts")).read(), True)
+check("discovered critical: the message claims no approval", any("escalation required" in f for f in data["failing"]), True)
+cleanup(d)
+
+d = prepared(footprint=("api/src/**",))
+sh(d, "rm", "-q", "api/src/legacy/old.ts")
+commit(d, "refactor(api): drop legacy")
+code, data, _ = run("verify", d)
+check("discovered critical (deleted lines): removing an auth check is critical", data["risk"]["effective"], "critical")
+cleanup(d)
+
+d = prepared(footprint=("api/src/**",))
+os.makedirs(os.path.join(d, "api/src/auth"))
+sh(d, "mv", "api/src/greet/index.ts", "api/src/auth/greet.ts")
+commit(d, "refactor(api): move greet")
+code, data, _ = run("verify", d)
+check("discovered critical (rename into a critical path)", data["risk"]["effective"], "critical")
+cleanup(d)
+
+d = prepared()
+write(d, "api/src/greet/logo.png", "\x89PNG\x00\x00binary")
+commit(d, "feat(greet): logo")
+review(d)
+code, data, _ = run("verify", d)
+check("unknown impact: a binary change is unassessed, never low", (code, data["risk"]["effective"] != "low"), (2, True))
+cleanup(d)
+
+# ── scope and authorization ──────────────────────────────────────────────────────────────────
+d = prepared()
+implement(d)
+implement(d, path="api/src/other/x.ts", text="export const x = 1;\n", msg="feat(api): stray")
+review(d)
+code, data, _ = run("verify", d)
+check("scope: a change outside the footprint is remediation",
+      any("outside the authorized footprint" in f for f in data["failing"]), True)
+cleanup(d)
+
+d = prepared()
+implement(d)
+write(d, SPEC, open(os.path.join(d, SPEC)).read().replace('  - "api/src/greet/**"', '  - "api/src/greet/**"\n  - "api/**"'))
+commit(d, "docs(greet): widen")
+review(d)
+code, data, _ = run("verify", d)
+check("authorization: widening the footprint after prepare stops the work", (code, data["stopped"] != []), (2, True))
+cleanup(d)
+
+d = prepared(risk="standard")
+implement(d)
+write(d, SPEC, open(os.path.join(d, SPEC)).read().replace("risk: standard", "risk: low"))
+commit(d, "docs(greet): lower risk")
+review(d)
+check("authorization: lowering the declared risk after prepare is detected",
+      any("risk" in f for f in run("verify", d)[1]["failing"]), True)
+cleanup(d)
+
+d = prepared(footprint=("api/src/greet/**", "api/src/routes/**"))
+implement(d)
+write(d, SPEC, open(os.path.join(d, SPEC)).read().replace('  - "api/src/routes/**"\n', ""))
+commit(d, "docs(greet): narrow")
+review(d)
+check("authorization: narrowing the footprint is allowed", run("verify", d)[1].get("stopped"), [])
+cleanup(d)
+
+d = prepared()
+implement(d)
+write(d, "api/src/greet/index.ts", "// wip\n", "a")
+review(d)
+code, data, _ = run("verify", d)
+check("uncommitted work: verify binds to a commit and stops", any("uncommitted" in s for s in data["stopped"]), True)
+cleanup(d)
+
+d = prepared()
+implement(d, msg="greet stuff")
+review(d)
+code, data, _ = run("verify", d)
+check("commit-lint: a non-conventional subject is remediation", (code, data["checks"]["commit-lint"]["result"]), (1, "fail"))
+cleanup(d)
+
+# the full profile is untouched
+d = project()
+write(d, SPEC, open(os.path.join(d, SPEC)).read().replace("profile: native\n", ""))
+commit(d, "docs(greet): full")
+st = json.loads(subprocess.run([sys.executable, os.path.join(HERE, "..", "forge-state.py"), "--json", "--root", d],
+                               capture_output=True, text=True, cwd=d).stdout or "{}")
+feat = next((f for f in st.get("features", []) if f.get("slug") == SLUG), {})
+check("compat: a feature without profile resolves to full", (feat.get("profile"), feat.get("profile_from")),
+      ("full", "default"))
+check("compat: the full gate still applies to it", (feat.get("done_gate") or {}).get("profile"), None)
+cleanup(d)
+
+print(f"\nnative-gate: {passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)

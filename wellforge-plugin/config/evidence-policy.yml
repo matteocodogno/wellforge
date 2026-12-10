@@ -52,3 +52,19 @@ kinds:
       own-outputs: "the reports are outputs; the reviewed code is not in them"
       other-specs: "another feature's spec directory is not reviewed code"
       roadmap: "docs/plans is the project roadmap, not reviewed code"
+  # WF-024 US-6 (native profile). Added kinds, existing kinds unchanged, so evidence-v1 holds.
+  # `checks`: a deterministic check the native gate ran itself; it also records its toolchain
+  # (command, tool versions, gate configs) and is stale when that changes. `review`: the one
+  # independent review, bound to the revision it read.
+  checks:
+    not_inputs:
+      trace: "run traces are records of verification, not inputs to it"
+      own-outputs: "the feature's reports are outputs; no check reads them"
+      other-specs: "another feature's spec directory is not part of this feature's change"
+      roadmap: "docs/plans is the project roadmap, not a deliverable of the feature"
+  review:
+    not_inputs:
+      trace: "run traces are written after the review; they are not the reviewed change"
+      own-outputs: "the reports are outputs; the reviewed code is not in them"
+      other-specs: "another feature's spec directory is not part of the reviewed change"
+      roadmap: "docs/plans is the project roadmap, not reviewed code"

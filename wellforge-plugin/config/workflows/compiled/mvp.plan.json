@@ -433,7 +433,7 @@
     ]
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "5c185ca4a5aa6316d85dad0c7c24736e251a5eaf2de559651f2251bded35f5f1",
+  "plan_sha256": "178905c50acde6e8d4389e98b817cbcfa007fab03b59744540289f2269aeac11",
   "sources": [
     {
       "id": "agent:backend-dev",
@@ -484,7 +484,7 @@
     {
       "id": "gate-conditions",
       "path": "scripts/forge-state.py",
-      "sha256": "958e7c5a817bf2974ec5f4f45744558f6f61e4f83f4b6cd3df9f1914dfa8f23b",
+      "sha256": "35f99b43087aaaa7428cb2f61ec7f0fd58e1b316435d24bfbdfea6c57c515813",
       "symbol": "GATE_CONDITIONS"
     },
     {

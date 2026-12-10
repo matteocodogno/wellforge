@@ -1100,7 +1100,31 @@ _r = risk_of({}, ["`src/ui/Button.tsx`"])
 check("risk: an omitted declaration stays standard (backward compatible)", (_r["declared"], _r["effective"]), ("standard", "standard"))
 _r = risk_of({"risk": "low"}, ["`billing/ledger.py`"], extra_policy="critical_paths:\n  - \"billing/**\"\n")
 check("risk: a project can ADD critical paths", _r["effective"], "critical")
-check("risk: the policy version is reported", risk_of({}, ["`a.txt`"])["policy"], "risk-v1")
+check("risk: the policy version is reported", risk_of({}, ["`a.txt`"])["policy"], "risk-v2")
+
+# risk-v2 (operator decision 2026-12-10): an ordinary HTTP surface is STANDARD with security
+# obligations; every other trigger, critical path and content hit stays CRITICAL and wins.
+_r = risk_of({"risk": "low"}, ["`api/src/routes/greeting.ts`"])
+check("risk-v2: an ordinary route is standard, flagged as a security surface",
+      (_r["effective"], _r.get("security_surface")), ("standard", True))
+_r = risk_of({"risk": "low"}, ["`api/src/handlers/x.ts`", "`api/src/middleware/log.ts`"])
+check("risk-v2: handlers and non-security middleware are standard", _r["effective"], "standard")
+_r = risk_of({}, ["`api/src/routes/auth.ts`"])
+check("risk-v2: a route that is also an auth trigger is critical (critical wins)", _r["effective"], "critical")
+_r = risk_of({}, ["`api/src/middleware/session.ts`"])
+check("risk-v2: session middleware stays critical", _r["effective"], "critical")
+_r = risk_of({}, ["`api/src/routes/greeting.ts`", "`db/migrations/001.sql`"])
+check("risk-v2: one critical path in the set makes it critical", _r["effective"], "critical")
+_r = risk_of({"risk": "critical"}, ["`api/src/routes/greeting.ts`"])
+check("risk-v2: a surface never lowers a critical declaration", _r["effective"], "critical")
+_r = risk_of({"risk": "low"}, ["`src/auth/login.ts`"],
+             extra_policy="standard_surface_rules:\n  - \"**/auth/**\"\n  - \"**/*auth*\"\n")
+check("risk-v2: a project cannot downgrade a trigger by adding a standard surface", _r["effective"], "critical")
+_r = risk_of({"risk": "low"}, ["`api/src/routes/greeting.ts`"],
+             extra_policy="standard_surface_rules: []\ncritical_paths:\n  - \"**/routes/**\"\n")
+check("risk-v2: a project can make a surface critical, not remove one", _r["effective"], "critical")
+_r = risk_of({"risk": "low"}, ["`src/x.ts`"], extra_policy="critical_content:\n  - \"([\"\n")
+check("risk-v2: an invalid project regex fails closed (never low)", _r["effective"] != "low", True)
 
 # ── WF-024 P2: revision-bound evidence ───────────────────────────────────────
 POL = fs.evidence_policy()

@@ -1,17 +1,30 @@
 # WellForge change-risk policy (WF-024) — the derived half of `risk:`.
 #
 # A feature's effective risk is the HIGHER of its declared `risk:` (spec frontmatter, absent =
-# standard) and the risk derived here from the union of its tasks' `touch:` paths:
-#   critical — a path matches a security-trigger rule (config/security-triggers.yml) or one of
-#              the critical_paths below (the controls that decide what "verified" means);
-#   standard — the assessment is incomplete: a task with `touch: unknown`, or no/empty touch:;
-#   low      — every task declared its footprint and nothing matched.
-# Unknown never becomes low. Risk changes process ceremony (design reviews, effort, checkpoints:
-# skills/rigor-tiers § Risk), never which gates are mandatory.
+# standard) and the risk derived here — from the tasks' `touch:` paths (full profile), from the
+# declared `footprint:` before implementation and from the actual diff after it (native profile):
+#   critical — a path matches a critical_paths entry, or a security-trigger rule
+#              (config/security-triggers.yml) that is NOT a standard surface below, or a changed
+#              line matches critical_content. Critical always wins over a surface match:
+#              `routes/auth.ts` matches the routes surface AND the `auth` trigger, and is critical;
+#   standard — a path matches only standard_surface_rules (an ordinary HTTP surface: it keeps
+#              blocking SAST, the secret scan, the dependency audit and an independent review
+#              that covers the relevant OWASP risks), or the assessment is incomplete
+#              (`touch: unknown`, no/empty touch:, an unreadable or binary changed file);
+#   low      — every path declared and assessed, and nothing matched.
+# Unknown never becomes low, and a filename alone never makes a change non-critical: the diff's
+# own lines are checked against critical_content. Risk changes process ceremony (full profile)
+# and eligibility for the native profile (low and standard only), never which full-profile gates
+# are mandatory.
 #
-# A project may ADD paths in .forge/risk-policy.yml (`critical_paths:`); it cannot remove these.
-# Changing this file is a reviewed PR, like a gate threshold.
-version: risk-v1
+# A project may ADD critical_paths and critical_content in .forge/risk-policy.yml; it cannot
+# remove an entry here or add a standard surface. Changing this file is a reviewed PR, like a
+# gate threshold — it is itself one of the critical_paths.
+#
+# History: risk-v1 (2026-12-10) made every security-trigger match critical. risk-v2 (operator
+# decision 2026-12-10, WF-024 US-6) splits trigger severity as above. Assessments record the
+# version that produced them.
+version: risk-v2
 security_triggers: true
 critical_paths:
   - "wellforge-plugin/scripts/forge-state.py"
@@ -22,3 +35,26 @@ critical_paths:
   - "gates/**"
   - "**/forgerun/**"
   - "**/forgeworker/**"
+
+# Security-trigger rules (verbatim from security-triggers.yml `patterns`) that mark an ordinary
+# HTTP surface. Matching ONLY these keeps a path at standard; any other trigger on the same path
+# (a path_contains word such as auth, token, session, permission) makes it critical.
+standard_surface_rules:
+  - "**/routes/**"
+  - "**/handlers/**"
+  - "**/middleware/**"
+  - "**/*Controller*.kt"
+  - "**/*Controller*.java"
+
+# Case-insensitive regexes over the changed lines of the diff (added AND removed: deleting an
+# authorization check is as critical as adding one). Deliberately broad: a false positive costs
+# a native run (it escalates to the full profile); a false negative costs an unreviewed change.
+critical_content:
+  - '\b(authenticat\w*|authori[sz]\w*|oauth\w*|openid|jwt|jwk\w*|bearer|saml)\b'
+  - '\b(passw(or)?d\w*|passphrase|secret\w*|credential\w*|api[_-]?keys?|private[_-]?keys?|tokens?|access[_-]?token|refresh[_-]?token)\b'
+  - '\b(sessions?|cookies?|csrf|xsrf|cors)\b'
+  - '\b(permissions?|rbac|abac|acl|is[_-]?admin|roles?|privileges?|access[_-]?control)\b'
+  - '\b(crypto\w*|bcrypt|argon2|scrypt|pbkdf2|hmac|encrypt\w*|decrypt\w*|cipher\w*|signature|signing[_-]?key)\b'
+  - '\b(payments?|refunds?|invoices?|card[_-]?number|iban|billing)\b'
+  - '\b(create|alter|drop|truncate)\s+(table|index|column|schema|database|user|role)\b'
+  - '\b(child_process|subprocess|os\.system|Runtime\.getRuntime|ProcessBuilder|eval\s*\(|new\s+Function\s*\()'

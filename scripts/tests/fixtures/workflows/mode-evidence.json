@@ -46,14 +46,13 @@
     },
     {
       "id": "G4",
-      "title": "No test-pass check",
-      "why": "No source states a tier mode for a test-pass check, so none is in the catalogue.",
+      "title": "No full-profile mode for a test-pass check",
+      "why": "No source states a tier mode for a test-pass check in the full profile. The catalogue carries `tests` since WF-024 (the native profile makes it blocking in its own definitions); at spike/mvp/production it stays unmodelled, and no id named `test-pass` exists.",
       "evidence": [
         {
           "kind": "catalogue-lacks",
           "ids": [
-            "test-pass",
-            "tests"
+            "test-pass"
           ]
         }
       ]
@@ -470,6 +469,30 @@
           "step_regex": "^Build\\b"
         }
       ]
+    },
+    {
+      "check": "tests",
+      "tier": "spike",
+      "mode": "unmodelled",
+      "gap": "G4",
+      "why": "Added to the catalogue by WF-024 for the native profile. In the full profile tests run inside the coverage step, which carries the mode; no source states a separate mode for a test pass at this tier.",
+      "evidence": []
+    },
+    {
+      "check": "tests",
+      "tier": "mvp",
+      "mode": "unmodelled",
+      "gap": "G4",
+      "why": "Added to the catalogue by WF-024 for the native profile. In the full profile tests run inside the coverage step, which carries the mode; no source states a separate mode for a test pass at this tier.",
+      "evidence": []
+    },
+    {
+      "check": "tests",
+      "tier": "production",
+      "mode": "unmodelled",
+      "gap": "G4",
+      "why": "Added to the catalogue by WF-024 for the native profile. In the full profile tests run inside the coverage step, which carries the mode; no source states a separate mode for a test pass at this tier.",
+      "evidence": []
     },
     {
       "check": "sast-high",

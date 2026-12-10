@@ -139,7 +139,7 @@ script checks, not a second implementation to run:
 | risk is low or standard        | native      | declared, footprint and actual-diff risk; critical work belongs to the full profile |
 | footprint declared             | native      | unknown impact never earns reduced verification |
 | diff within footprint          | native      | every added, modified, deleted or renamed path is inside the authorized footprint |
-| authorization unchanged        | native      | base, footprint, profile and envelope as prepared; widening them is the operator's call |
+| authorization unchanged        | native      | base, footprint, profile, envelope and declared risk as prepared; widening them or lowering the risk is the operator's call |
 | acceptance criteria present    | native      | verification needs criteria it can check |
 | verdicts.review == PASS        | native      | one independent review in a separate context, bound to the delivered revision, every AC mapped |
 | mandatory checks PASS          | native      | run or validly reused by the gate itself; blocked or missing is never a pass |

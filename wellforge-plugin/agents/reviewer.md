@@ -46,6 +46,11 @@ change from git.
 6. If the change touches authentication, authorization, secrets, payments, personal data or
    infrastructure, say so in a blocking finding: that is critical risk, and the native
    profile does not deliver it.
+7. If the change touches an HTTP surface (a route, handler, middleware or controller), review
+   it against the OWASP Top 10 risks that apply — injection, broken access control on the new
+   path, input validation, error and information exposure, security misconfiguration — and
+   list each one you checked under `security:`. The gate refuses a review of an HTTP surface
+   with no `security:` entries.
 
 Blocking = a defect, an unmet or unproven criterion, a security issue of medium severity or
 above, or a scope violation. Everything else is a note. Do not pad either list.
@@ -62,6 +67,8 @@ blocking:
   - <finding, path:line> (or: none)
 notes:
   - <non-blocking observation> (or: none)
+security:
+  - <OWASP risk checked>: <what you verified, path:line> (or: none — no HTTP surface)
 ```
 
 `verdict: PASS` only when `blocking` is `none` and every criterion has a proof. The main loop

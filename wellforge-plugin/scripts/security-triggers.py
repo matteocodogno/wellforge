@@ -61,6 +61,26 @@ def match_path(path, cfg):
     return None
 
 
+def match_all(path, cfg):
+    """Every rule that matches this path (match_path returns only the first). Risk-v2 needs all
+    of them: a path that matches a standard surface AND a critical trigger is critical."""
+    p = _norm(path)
+    out = []
+    for pattern in cfg.get("patterns") or []:
+        pat = pattern.lower()
+        if pat.startswith("**/"):
+            tail = pat[3:]
+            if fnmatch.fnmatch(p, tail) or fnmatch.fnmatch(p, "*/" + tail) or fnmatch.fnmatch(p, pat):
+                out.append({"kind": "glob", "rule": pattern})
+                continue
+        if fnmatch.fnmatch(p, pat):
+            out.append({"kind": "glob", "rule": pattern})
+    for needle in cfg.get("path_contains") or []:
+        if needle.lower() in p:
+            out.append({"kind": "path_contains", "rule": needle})
+    return out
+
+
 def git_changed(base, repo="."):
     """(files, error). Files changed against the batch's base.
 
