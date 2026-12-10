@@ -208,8 +208,16 @@ envelope_block() {
     infm==1 && on {print}'
 }
 OLD_ENV=$(envelope_block "$BEFORE"); NEW_ENV=$(envelope_block "$AFTER")
+# The native profile's authorization (WF-024 US-6): profile:, base: and the footprint: block.
+native_block() {
+  printf '%s' "$1" | awk 'BEGIN{infm=0} /^---[[:space:]]*$/ {infm++; if (infm>1) exit; next}
+    infm==1 && /^(profile|base):/ {print; on=0; next}
+    infm==1 && /^footprint:/ {on=1; print; next} infm==1 && on && /^[^[:space:]#]/ {on=0}
+    infm==1 && on {print}'
+}
+OLD_NAT=$(native_block "$BEFORE"); NEW_NAT=$(native_block "$AFTER")
 [ "$OLD_STATUS" = "$NEW_STATUS" ] && [ "$OLD_RIGOR" = "$NEW_RIGOR" ] && [ "$OLD_RISK" = "$NEW_RISK" ] \
-  && [ "$OLD_ENV" = "$NEW_ENV" ] && exit 0   # nothing we police changed
+  && [ "$OLD_ENV" = "$NEW_ENV" ] && [ "$OLD_NAT" = "$NEW_NAT" ] && exit 0   # nothing we police changed
 
 refuse() {
   echo "BLOCKED by post-spec-guard: $1" >&2
@@ -304,6 +312,50 @@ PYENV
       "The envelope is the operator's authorization; the agent working inside it cannot extend it." \
       "  - ask the operator (a budget extension or an external effect outside the envelope is a material decision)" \
       "  - narrowing it is always allowed;  an operator who means to widen it edits the file by hand"
+  fi
+fi
+
+# ── 1d. the native profile's authorization may only narrow (WF-024 US-6) ────────
+# `profile: native` lets the coding agent work between `native-gate.py prepare` and `verify`
+# with a reduced, deterministic verification set; `footprint:` is what it may change and
+# `base:` is where the diff is measured from. The agent must not be able to grant itself any
+# of them: moving an existing spec from full (or unset) to native, moving or removing `base:`,
+# and adding a footprint entry are refused; native -> full and dropping a footprint entry are
+# allowed (they only raise verification or narrow scope). Unreadable = refused (fails closed).
+# forge-state's native gate re-checks the same fields against the committed prepared spec, so
+# an edit this hook cannot see (a shell write) still leaves the feature INCOMPLETE.
+if [ -n "$BEFORE" ] && [ "$OLD_NAT" != "$NEW_NAT" ]; then
+  WHY=$(OLD_NAT="$OLD_NAT" NEW_NAT="$NEW_NAT" python3 - <<'PYNAT' 2>/dev/null || echo "the native authorization could not be compared (python3 with pyyaml is required)"
+import os, yaml
+def load(t):
+    d = yaml.safe_load(t) if t.strip() else {}
+    if not isinstance(d, (dict, type(None))):
+        raise SystemExit(1)
+    return d or {}
+old, new = load(os.environ["OLD_NAT"]), load(os.environ["NEW_NAT"])
+op, np_ = old.get("profile") or "full", new.get("profile") or "full"
+if np_ == "native" and op != "native":
+    print(f"profile moved {op} -> native on an existing spec"); raise SystemExit(0)
+if np_ not in ("full", "native"):
+    print(f"'{np_}' is not a profile (full, native)"); raise SystemExit(0)
+ob, nb = old.get("base"), new.get("base")
+if ob is not None and str(nb) != str(ob):
+    print(f"base moved {ob} -> {nb}" if nb is not None else "base removed"); raise SystemExit(0)
+of, nf = old.get("footprint"), new.get("footprint")
+of = [of] if isinstance(of, str) else (of or [])
+nf = [nf] if isinstance(nf, str) else (nf or [])
+if not isinstance(of, list) or not isinstance(nf, list):
+    raise SystemExit(1)
+added = [str(x) for x in nf if x not in of]
+if added and (of or ob is not None):
+    print("footprint widened: " + "; ".join(added)); raise SystemExit(0)
+PYNAT
+)
+  if [ -n "$WHY" ]; then
+    refuse "native authorization widened in $REL: $WHY" \
+      "profile, base and footprint are the operator's authorization for the native profile; the agent cannot extend them." \
+      "  - need more paths or a different profile: ask the operator (it changes what verification the work gets)" \
+      "  - native -> full and dropping a footprint entry are always allowed;  an operator who means to widen edits by hand"
   fi
 fi
 

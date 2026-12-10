@@ -127,6 +127,38 @@ run 2 "envelope: adding one to an existing spec is blocked (operator edit)"
 new_project; envspec "" 100; commit_all; envspec "" "[unclosed"
 run 2 "envelope: unparseable YAML is refused (fails closed)"
 
+# 6d. native profile authorization (WF-024 US-6): profile, base, footprint only ever narrower
+natspec() {  # natspec <profile-or-empty> <base-or-empty> <footprint entries...>
+  local prof="$1" base="$2"; shift 2
+  { echo "---"; echo "id: 001"; echo "slug: x"; echo "status: in-progress"; echo "rigor: mvp"
+    [ -n "$prof" ] && echo "profile: $prof"
+    [ -n "$base" ] && echo "base: \"$base\""
+    if [ $# -gt 0 ]; then echo "footprint:"; for f in "$@"; do echo "  - \"$f\""; done; fi
+    echo "---"; echo; echo "# X"; } > "$REPO/specs/001-x/spec.md"
+}
+new_project; natspec "" "" "api/**"; commit_all; natspec native "" "api/**"
+run 2 "native: full (unset) -> native on an existing spec is blocked"
+new_project; natspec full "" "api/**"; commit_all; natspec native "" "api/**"
+run 2 "native: full -> native is blocked"
+new_project; natspec native abc1234 "api/**"; commit_all; natspec full abc1234 "api/**"
+run 0 "native: native -> full is allowed (more verification)"
+new_project; natspec native abc1234 "api/**"; commit_all; natspec native def5678 "api/**"
+run 2 "native: moving base is blocked"
+new_project; natspec native abc1234 "api/**"; commit_all; natspec native "" "api/**"
+run 2 "native: removing base is blocked"
+new_project; natspec native "" "api/**"; commit_all; natspec native abc1234 "api/**"
+run 0 "native: recording base where there was none is allowed (prepare)"
+new_project; natspec native abc1234 "api/greet/**"; commit_all; natspec native abc1234 "api/greet/**" "db/**"
+run 2 "native: widening the footprint is blocked"
+new_project; natspec native abc1234 "api/greet/**" "api/x/**"; commit_all; natspec native abc1234 "api/greet/**"
+run 0 "native: narrowing the footprint is allowed"
+new_project; natspec native abc1234 "api/**"; commit_all; natspec weird abc1234 "api/**"
+run 2 "native: an unknown profile is blocked"
+new_project; commit_all 2>/dev/null || true
+mkdir -p "$REPO/specs/004-nat"
+printf -- '---\nid: 004\nslug: nat\nstatus: draft\nprofile: native\nfootprint:\n  - "api/**"\n---\n\n# N\n' > "$REPO/specs/004-nat/spec.md"
+run 0 "native: a new spec created native is allowed (the operator's request)" "$REPO/specs/004-nat/spec.md"
+
 # 7. done → superseded (a sanctioned retirement)
 new_project; spec "done"; tasks 1 1; qe_pass; commit_all
 { echo "---"; echo "id: 001"; echo "slug: x"; echo "status: superseded"
