@@ -1,0 +1,185 @@
+---
+spec: 20261210
+status: approved
+approved: 2026-12-10
+---
+
+# Plan: factory performance (WF-024)
+
+The spec is the requirement source; this file is the only design source. No section is
+repeated in an ADR: the one ADR (`docs/adr/20261210-revision-bound-evidence.md`) records
+only the gate-migration decision and points here.
+
+## 1. Evidence (Phase A, 2026-12-10, accepted)
+
+| WF-008A wall time 61.1 h | share |
+|---|---|
+| design before code (4 reviews, 3 plan revisions) | 15% |
+| first-pass implementation | ~24% |
+| checkpoint-1 QE + 2 remediation rounds + approvals | 28% (10.3 h of it confirmed or inferred operator wait) |
+| real-runtime verification, CI, final rounds, eval | 22% (CI itself 47 min) |
+| acceptance → merge | 10% |
+
+Operator waits: confirmed from the transcript (F-1 5.3 h, preflight 0.45 h, acceptance
+5.4 h) vs inferred from commit gaps on 12-07/12-08 (~14 h). Tokens per task (input-
+equivalent): WF-006 2.6M, WF-007 6.3M, WF-008 17M. Normative corpus 146k words; plan.md
+read 46 times by subagents. 64 full `check --quick` runs in the WF-008 window.
+
+## 2. P1 — envelope, materiality, non-blocking questions
+
+- **Frontmatter** (`config/spec-frontmatter.schema.json`, `skills/spec-driven`):
+  `risk` enum `low|standard|critical`; `envelope` object: `preauthorized` (array of
+  strings), `budgets` (object; keys `fix_rounds`, `review_rounds`, `benchmark_runs`:
+  integer ≥ 0; `usd`, `tokens`, `benchmark_tokens`: number ≥ 0; no other keys).
+  `risk` is a lifecycle field for drift (raising it is not drift); `envelope` is not
+  (a changed authorization re-syncs tasks, visibly).
+- **Materiality** (canonical text: `skills/spec-driven/SKILL.md` § Governance; the
+  commands link it): the four classes of AC-1.2. Delegated decisions go to decisions.md.
+  A question in a material class is recorded as a pending decision and the run continues.
+- **tasks.md grammar** (parse in `forge-state.py`):
+  - task line: `- [ ] T3: title — refs: … — deps: T1, Q1 — completes-after: T2`
+    (`completes-after` optional; ids are `T…` or `Q…`).
+  - section `## Pending decisions`, one line each, not a checkbox:
+    `- Q1 (open): <question> — class: <material class> — blocks: T4, T5`
+    `- Q1 (answered 2026-12-10): <question> — answer: <one line>`
+  - A `Qn` in `deps:` blocks the start; in `completes-after:` only completion. `blocks:`
+    names the tasks for the reader; the edges are what forge-state uses, and a `blocks:`
+    task without the matching edge is reported as a problem.
+- **forge-state** feature output gains `schedule`:
+  `{startable: [ids], waiting_start: {id: [blockers]}, waiting_completion: {id: [blockers]},
+  open_questions: [ids], problems: [str]}`. Done-gate conditions added: "no open
+  question" (every tier) and "completes-after satisfied" (every tier: a checked task
+  whose completes-after blocker is unchecked or open fails).
+- **implement/orchestrate**: Step 2 reads `schedule`; an open question removes only the
+  tasks it blocks from the batch; completion-blocked tasks may be implemented and are
+  checked only when the blocker clears. No new scheduler.
+- **Design review** (`skills/rigor-tiers` § Risk): count by effective risk (AC-1.5).
+
+## 3. P2 — revision-bound evidence
+
+- **Policy** `wellforge-plugin/config/evidence-policy.yml`:
+  ```yaml
+  version: evidence-v1
+  enabled: false            # shadow until T5 proves the replay; T5 flips it
+  classes:                  # first match wins; unmatched = input to every kind
+    trace:        { paths: [".forge/**"] }
+    own-outputs:  { paths: ["{feature}/eval-report.md", "{feature}/qe-report*.md",
+                            "{feature}/security-report*.md"] }
+    other-specs:  { paths: ["specs/*/**"] }          # after own-outputs; own dir excluded
+    roadmap:      { paths: ["docs/plans/**"] }
+  kinds:
+    eval:     { not_inputs: { trace: "...", own-outputs: "...", other-specs: "...", roadmap: "..." } }
+    qe:       { not_inputs: { trace: "...", other-specs: "...", roadmap: "..." } }
+    security: { not_inputs: { trace: "...", other-specs: "...", roadmap: "..." } }
+  ```
+  Each `not_inputs` entry carries its reason. The feature's own spec directory (spec,
+  plan, tasks, decisions, context) is an input to every kind; so are tests, docs/adr,
+  README, site, agent instructions, dependencies and config. `other-specs` never matches
+  the feature's own directory.
+- **Recording**: eval-report.md frontmatter gains `revision:` (full sha judged) and
+  `environment:` (rubric version). Trace `verdicts` stays PASS/FAIL; a new optional trace
+  key `evidence: {qe|security|eval: {revision, environment, policy, scope}}`.
+- **Applicability** (`forge-state.py evidence_applies(kind, record, feature, root)`):
+  stale unless `revision` resolves (`git cat-file -e`), `policy` equals the current
+  version, `environment` equals the current one when the kind has one, and every path in
+  `git diff --name-only <revision> HEAD` plus dirty paths is in a `not_inputs` class.
+  Returns `{applies, changed_inputs[:20], reason}`.
+- **Gate**: with `enabled: false` the eval-staleness condition stays legacy and the
+  output carries `evidence_shadow` (new result + agreement flag). With `enabled: true`:
+  eval freshness = `evidence_applies(eval)` when eval-report has `revision`, else legacy
+  (old reports keep working, conservatively); QE/security evidence with a `revision` must
+  apply; evidence without one is judged as today. `scope: targeted` never satisfies the
+  gate.
+- **Replay test** (T5): legacy vs new on synthetic repos and on this repository's
+  WF-005…WF-008 eval commits; assertion: whenever legacy says stale, new says stale
+  unless every changed path is in a declared non-input class; list the cases where new
+  is stricter (expected: spec/plan edits after the eval).
+- **PERF-11**: `verdicts.eval` comes from eval-report.md (verdict, score, revision) when
+  present; traces become `history` (all entries, ordered). The trace score is the last
+  evaluator entry, not the first. If a trace eval FAIL is newer than eval-report.md's
+  last change, the gate fails ("newer eval FAIL in run X").
+- **Process** (QE agent, `skills/rigor-tiers` § Routing a QE FAIL, `systematic-debugging`):
+  fix rounds run the failing checks plus the touched modules' tests (`scope: targeted`),
+  then one final full gate (`scope: full`). Generated-artifact drift (e.g. the Codex
+  package) is regenerated and re-run before any environment attribution. No heuristic
+  override of a deterministic failure.
+
+## 4. Risk axis
+
+- `config/risk-policy.yml` (`version: risk-v1`): `critical_paths` globs (the done gate,
+  gate configs, guard hooks, forgerun/forgeworker) plus "any security-trigger path rule".
+- forge-state `risk: {declared, derived, effective, assessed, reasons}`; derived from the
+  union of tasks' `touch:` via `security-triggers.py`'s matcher (imported) and
+  `critical_paths`. `touch: unknown` → `assessed: false`, effective ≥ standard.
+- `hooks/scripts/post-spec-guard.sh`: refuse `risk` lowering (absent counts as standard).
+- What risk changes (rigor-tiers § Risk, one table): design reviews (0/0/1), effort cue
+  (low: moderate; standard: per tier; critical: full + owasp at frontier), mid-feature
+  checkpoints only at critical and only when authorized. Mandatory gates: unchanged.
+
+## 5. P3 — context packs and compact records
+
+- `wellforge-plugin/scripts/context-pack.py <feature> <task>` (stdlib + forge-state's
+  parser via importlib): sections Task, Acceptance criteria (full text of each `AC-x.y`
+  in refs, continuation lines included), Plan sections (every `§n[.m]` in the task text →
+  that heading's section of plan.md), Dependencies (deps / completes-after / questions
+  with state), Security invariants (spec `## Security`/`Invariants` and plan
+  `## Security` sections, if any), Authorized scope (touch:), Retrieve on demand (other
+  headings of spec/plan, ADRs named in the plan, `normative: false` files listed as
+  non-normative). Missing AC id → listed under "Unresolved references", exit 0.
+- `commands/implement.md` / `orchestrate.md`: pass the pack in the dispatch prompt;
+  agents (`backend-dev`, `frontend-dev`, `devops`) read it first, retrieve more on
+  demand, never skip an AC.
+- `skills/spec-driven`: § Canonical sources (one source per requirement/decision; ADR
+  only for cross-feature decisions; history/feasibility files carry `normative: false`);
+  § decisions.md compact rule (AC-4.4). Agent prompts updated to match.
+- Observability: `agents[].model` (exists) and new optional `agents[].effort`
+  (string; `unknown` when not reported). `run-report.py` accepts it.
+
+## 6. Benchmark (progressive, after implementation)
+
+- Arms: A = plugin at `e8491d3` (era process: plain command), B = `ced58f3` + the
+  WF-series operator directive preamble (checkpoints, reviews, approvals), C = WF-024
+  branch + an envelope. A process comparison, not a plugin-only one. The exact plugin
+  version of the operai reference run is unknown.
+- Corpus (each from a fresh single-commit repo built with `git archive <base>`, held-out
+  tests removed, no other refs): 1 bug fix `b2c57b0`; 2 low-risk feature in the
+  `hono-react` preset; 3 WF-002 follow-ups subset; 4 F-1 trusted-group socket check.
+- Same model, harness (`claude -p --plugin-dir`), budgets per task across arms:
+  6M / 10M / 22M / 28M input-equivalent tokens (cache read 0.1×, write 1.25×, output 5×,
+  priced with `config/model-pricing.yml`); 2 h wall per run. Stage 1: tasks 1–2 × A,B,C
+  (max 48M); Stage 2: tasks 3–4 × B,C (max 100M); Stage 3 only within what remains.
+  Hard stops: 150M aggregate, 16 runs, USD 100 of confirmed charges — if charges cannot be
+  established, only confirmed included usage, else stop before paid execution.
+- Interventions: questions attempted in headless mode are counted (scripted responder,
+  zero wait). Acceptance: the held-out tests, run by the harness, never by the agent.
+- Report: per run time, tokens, interventions, acceptance, residual defects, cap/fail
+  status; no significance claims.
+
+## 7. Test strategy
+
+| AC | test |
+|---|---|
+| 1.1, 3.1 | forge-state.test.py schema cases; check-docs enum sync |
+| 1.2, 1.5, 4.3, 4.4 | check-docs / grep contract tests on skill + command text |
+| 1.3, 1.4 | forge-state.test.py: schedule fixtures (deps vs completes-after, Q open/answered, mismatched blocks) |
+| 2.1–2.4 | forge-state.test.py: evidence fixtures in temp git repos; replay test (T5) |
+| 2.5 | forge-state.test.py: report PASS + older trace FAIL; trace FAIL newer than report; score = last |
+| 3.2 | forge-state.test.py: trigger/critical path/unknown fixtures |
+| 3.3 | post-spec-guard.test.sh: lowering refused, raising/adding allowed |
+| 4.1, 4.2 | context-pack.test.py: real WF-008 task + fixtures (missing AC, § refs, unknown touch) |
+| 4.5 | run-report tests accept `effort` |
+| 5.1 | benchmark report |
+| 5.2 | `mise run check -- --quick`, Codex regeneration, CI on the branch when authorized |
+
+## 8. Risks
+
+- Evidence relaxation hides a real input → mitigated by unmatched = input, reasons per
+  class, shadow + replay before enabling, policy version binding.
+- Materiality misclassified → the four classes are fixed text; anything unclear is asked.
+- Context pack omits a requirement → referenced items are copied in full, unresolved ids
+  listed, full documents always retrievable.
+
+## 9. Security
+
+YES: changes the done gate and the spec guard (governance controls). One independent
+design review (risk critical) on this plan; owasp review at the end as usual.
