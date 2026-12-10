@@ -1,6 +1,6 @@
 ---
 description: Orchestrate the full agent team on a goal (spec → plan → tasks → implementation → QE verdict)
-argument-hint: <goal> [--mode spike|mvp|production] [--ledger <path>] [--terse|--no-terse] — feature request, bug report, refactor, infra change, or redesign of an existing screen or URL
+argument-hint: <goal> [--mode spike|mvp|production] [--profile full|native] [--ledger <path>] [--terse|--no-terse] — feature request, bug report, refactor, infra change, or redesign of an existing screen or URL
 ---
 
 Drive the WellForge agent team end-to-end on this goal, following the **spec-driven** skill
@@ -19,6 +19,12 @@ cue itself. Then pick the pipeline:
   token unchanged — spike resolves its own terse default. Run that and stop.
 - **`mvp`** → the **mvp** pipeline (one gate, mid agents only, no architect/designer/eval).
 - **`production`** (default) → the full **feature** pipeline as written.
+
+Then the **profile** (how the work is performed — a third axis beside rigor and risk):
+`--profile` > the spec's `profile:` > `.forge/manifest.json` `profile` > `full`. **`full`**
+(the default) runs the pipelines below unchanged. **`native`** runs the **native** pipeline
+instead — only at `mvp` or `production` and only for low/standard risk; at `spike` the
+profile is irrelevant (the spike procedure already runs in the main loop).
 
 bugfix / refactor / infra / redesign flows below are tier-independent (always
 production-shaped) — a spike doesn't need orchestration, and infra/refactor/redesign carry
@@ -321,6 +327,74 @@ contract and disk-based artifacts, fewer stages. **Never spawn the frontier agen
    *and* `done: <date>`; don't flip the status here. End with the
    rigor-tiers visibility reminder: "rigor: mvp — coverage advisory, not yet production;
    `/wellforge:promote NNN-slug --to production` to graduate (adds plan, full coverage, eval)."
+
+## Pipeline: native  (profile `native` — the agent works, the gate decides)
+
+PREPARE → EXECUTE → VERIFY → DELIVER. No PO, architect, designer, QE or evaluator stage and
+no plan.md, tasks.md, ADR or narrative report: the coding agent (this main loop) plans and
+builds on its own; `scripts/native-gate.py` decides, deterministically, whether the result
+can be accepted. What stays fixed is the guarantee, not the method.
+
+1. **Prepare.** Write (or reuse) a short `specs/NNN-slug/spec.md`: the goal, verifiable
+   criteria as `- AC-n: ...` lines, and frontmatter `profile: native`, `rigor:`, `risk:`
+   (absent = standard), `footprint:` (the repo-relative globs the work may change) and, when
+   the operator gave one, `envelope:`. Present it once: the operator's approval of the
+   criteria and the footprint is the authorization (it covers plan approval; keep an
+   explicit plan approval only when the operator asked for one). Then:
+
+   ```bash
+   wfpy "$WF/scripts/native-gate.py" prepare --feature NNN-slug
+   ```
+
+   - exit **3** (refused) — a critical declared or footprint risk, an unknown footprint, a
+     tier native does not run: **stop before implementing**. Report the refusal; critical
+     work runs the full profile (`--profile full`) or needs the operator's explicit
+     escalation. Do not reword the footprint to get past it.
+   - exit **4** (not ready) — a mandatory check cannot run here (tool, script or network):
+     report the list **once** and stop as *incomplete*. Implement anyway only if the operator
+     explicitly authorized implementation-only work. Never install tools, change sandbox or
+     network settings, or ask for permissions to make a check runnable.
+   - exit 0 — commit the spec (`base:` is now recorded; it never moves).
+2. **Execute.** Implement inside the footprint with tests, running the inner loop as you go
+   (the relevant tests, lint, typecheck, a focused integration check). Conventional
+   commits, no merge commits. Changing the footprint, the profile, `base:` or lowering
+   `risk:` is the operator's call — the post-spec guard refuses it and the gate re-checks it.
+3. **Independent review.** Spawn **`wellforge:reviewer`** with the spec path and the base —
+   nothing else; it pins the revision and reads the diff itself. Save its full reply and
+   record it:
+
+   ```bash
+   wfpy "$WF/scripts/native-gate.py" record-review --feature NNN-slug \
+     --file <saved reply> --context <the reviewer's agent id>
+   ```
+
+   A FAIL (or a PASS with blocking findings) → fix the blocking findings, commit, review
+   again. Fix and review rounds share the tier's 2-round cap (the native definition's retry
+   budget); past it, stop and report.
+4. **Verify.**
+
+   ```bash
+   wfpy "$WF/scripts/native-gate.py" verify --feature NNN-slug [--also mutation]
+   ```
+
+   It recomputes risk from the actual diff (new, modified, deleted, renamed paths and their
+   changed lines), checks scope and authorization, validates the review, runs every
+   mandatory check that has no valid record and reuses the ones whose evidence still holds.
+   Mutation is advisory at native low/standard risk: add `--also mutation` only when the
+   change justifies it (it is recorded as discretionary); a repository whose CI requires
+   mutation makes it mandatory on its own. Exit **0** accepted · **1** remediation required
+   (fix, review the new revision, verify again, same round cap) · **2** incomplete.
+   **Critical impact discovered here** → stop the affected work, keep the changes, and report
+   that it needs the operator's authorization and the full profile's obligations. Never
+   describe it as approved or design-reviewed: it was not.
+5. **Deliver exactly one outcome.** *Accepted* → run the **`/wellforge:done` procedure**; its
+   gate is the native gate for this feature. *Remediation required* or *Incomplete* → report
+   the gate's failing lines verbatim and stop. Never claim completion while mandatory evidence
+   is missing, and never write a check result or a review yourself — the gate trusts only the
+   records `native-gate.py` writes.
+
+Run traces: `native-gate.py` writes one per prepare, review and verify. Add the orchestrate
+trace as usual with `command: orchestrate` and `profile: native`.
 
 ## Pipeline: bugfix
 

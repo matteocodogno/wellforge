@@ -46,7 +46,10 @@ SCRIPTS = ("forge-state.py", "run-report.py", "security-triggers.py",
            # its own directory, so the two ship together.
            "forge-worker.py",
            # WF-024: per-task context packs (imports forge-state.py from its own directory).
-           "context-pack.py")
+           "context-pack.py",
+           # WF-024 US-6: the native profile's gate (imports forge-state.py and run-report.py
+           # from its own directory; reads config/verification-commands.yml and config/gates/).
+           "native-gate.py")
 
 # Python packages under scripts/, copied as directory trees (only *.py; no __pycache__).
 PACKAGES = ("forgerun", "forgeworker")
@@ -66,7 +69,13 @@ CONFIGS = ("security-triggers.yml", "rigor-budgets.yml", "model-pricing.yml",
            "workflows/catalogue.json", "workflows/spike.json", "workflows/mvp.json",
            "workflows/production.json",
            "workflows/compiled/spike.plan.json", "workflows/compiled/mvp.plan.json",
-           "workflows/compiled/production.plan.json")
+           "workflows/compiled/production.plan.json",
+           # WF-024 US-6: the native profile — its definitions (forge-state reads the mandatory
+           # checks from them), their compiled plans, how each check runs locally, and the gate
+           # configs those commands use (byte copies of gates/configs, synced by workflow-sync).
+           "workflows/native/mvp.json", "workflows/native/production.json",
+           "workflows/compiled/native/mvp.plan.json", "workflows/compiled/native/production.plan.json",
+           "verification-commands.yml", "gates/betterleaks.toml", "gates/semgrep/wellforge.yml")
 
 # The Claude-only preamble, as commands/*.md carry it. Matched loosely (the comment wording
 # changes more often than the code) but anchored on both assignments, so a partial match
@@ -229,6 +238,10 @@ store is `<git-common-dir>/wellforge/run-state/runstate.sqlite3`: a private (070
 directory. It is meant to run from a protected installation under `-I -S` with an empty environment;
 its first stage refuses (exit 3, `closure_unverified`) when the interpreter or these directories are
 not root-owned and not group/other-writable, and that refusal is not a fault of the copy.
+
+`native-gate.py` (the native profile's prepare / record-review / verify) loads `forge-state.py` and
+`run-report.py` from here and runs checks with `config/verification-commands.yml` and
+`config/gates/`. It never installs a tool: a missing one is reported as blocked.
 
 `workflow.py` loads `schema_subset.py` and `forge-state.py` from here. Its `validate` exits 3
 (incomplete) here, because `agents/` is not shipped, so it never compiles; the compiled plans under

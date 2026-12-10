@@ -137,6 +137,13 @@ script checks, not a second implementation to run:
 | no drift                       | every tier  | spec/plan BODY newer than tasks.md; lifecycle frontmatter edits are not drift |
 | no open pending decision       | every tier  | an open operator question in tasks.md means a material decision is still unmade |
 | completes-after satisfied      | every tier  | a task may start before its completes-after blockers finish, never be ticked before them |
+| risk is low or standard        | native      | declared, footprint and actual-diff risk; critical work belongs to the full profile |
+| footprint declared             | native      | unknown impact never earns reduced verification |
+| diff within footprint          | native      | every added, modified, deleted or renamed path is inside the authorized footprint |
+| authorization unchanged        | native      | base, footprint, profile, envelope and declared risk as prepared; widening them or lowering the risk is the operator's call |
+| acceptance criteria present    | native      | verification needs criteria it can check |
+| verdicts.review == PASS        | native      | one independent review in a separate context, bound to the delivered revision, every AC mapped |
+| mandatory checks PASS          | native      | run or validly reused by the gate itself; blocked or missing is never a pass |
 <!-- wellforge-workflow:done-gate:end -->
 
 > **This table is generated.** It is the output of
@@ -150,6 +157,15 @@ script checks, not a second implementation to run:
 > block is drift-checked.
 
 Notes the table cannot carry:
+
+- **`native` in *Applies at* is a profile, not a tier.** A feature whose `profile:` resolves
+  to `native` (WF-024) is gated by those rows instead of the task/QE/eval rows: there is no
+  tasks.md, QE verdict or LM-judge eval to require. `done_gate` then carries `outcome`
+  (`accepted` / `remediation-required` / `incomplete`); only `accepted` passes. The records it
+  reads are written by `scripts/native-gate.py` alone — an agent-written check result or
+  review is ignored, and one whose inputs changed since its revision no longer counts. A
+  feature whose actual diff turned out critical stays `incomplete` here: it needs the
+  operator's authorization and the full profile's obligations, never a close.
 
 - **A lifecycle frontmatter edit is never drift.** `status`, `done`, `approved`,
   `superseded_by`, `archive_reason`, `rigor` and `plugin` record where the feature *is*,

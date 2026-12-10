@@ -224,6 +224,15 @@
         "pass",
         "fail"
       ]
+    },
+    {
+      "id": "tests",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
     }
   ],
   "policy": {
@@ -237,7 +246,8 @@
     "sast-high": "unmodelled",
     "sast": "unmodelled",
     "coverage": "unmodelled",
-    "mutation": "unmodelled"
+    "mutation": "unmodelled",
+    "tests": "unmodelled"
   },
   "retry": {
     "fix_round_cap": 0,

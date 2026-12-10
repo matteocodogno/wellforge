@@ -82,6 +82,24 @@ Key properties:
   older PASS. The rule shipped in shadow mode and was enabled only after a replay proved it never
   laxer than the legacy rule outside the declared classes. Decision:
   `docs/adr/20261210-revision-bound-evidence.md`.
+- **Native execution profile (WF-024, opt-in).** A third axis beside rigor and risk:
+  `profile: full | native` (spec frontmatter > `.forge/manifest.json` > `full`). Native runs
+  PREPARE → EXECUTE → VERIFY → DELIVER with the main loop as the only builder and
+  `scripts/native-gate.py` as the judge: `prepare` (refuses a critical or unknown footprint,
+  records `base:`, readiness of every mandatory check — reported once, never auto-installed),
+  `record-review` (one `reviewer` pass in a separate context: AC → proof, blocking findings,
+  OWASP coverage for HTTP surfaces) and `verify` (risk from the diff's paths and changed lines,
+  scope, authorization, mandatory checks run or reused by revision/environment/policy/toolchain;
+  outcome accepted / remediation-required / incomplete). The LM-judge eval is replaced at
+  low/standard risk by those deterministic guarantees and stays mandatory in the full profile.
+  Mutation is advisory at native unless the repository's CI requires it. Native definitions
+  (`config/workflows/native/`) are validated against the full ones — a weaker mode without a
+  declared substitution is rejected. Decision: `docs/adr/20261210-native-profile-and-risk-v2.md`.
+- **risk-v2 (WF-024).** Ordinary routes, handlers, middleware and controllers are STANDARD with
+  security obligations; every other security trigger, every critical path and any changed line
+  matching `critical_content` (auth, secrets, sessions, permissions, crypto, payments, DDL,
+  process execution — added or removed) is CRITICAL and wins. Projects may only add critical
+  entries; unknown or binary impact is never low.
 - **Context packs (WF-024).** `scripts/context-pack.py <feature> <task>` prints what a dev
   agent needs for one task — the task, the full text of its ACs, the plan sections naming them,
   dependency state, security invariants, `touch:` scope — and lists everything else to retrieve

@@ -46,7 +46,7 @@ Generated from the workflow definitions in `config/workflows/` (`workflow/0.1`, 
 | Artifacts | `brief.md` | `spec.md`, `tasks.md` | `spec.md`, `plan.md`, `design.md`, `tasks.md`, `eval-report.md` |
 | Blocking checks | `secret-scan`, `cve-audit`, `linear-history`, `commit-lint` | `secret-scan`, `cve-audit`, `linear-history`, `commit-lint`, `lint`, `typecheck`, `sast-high` | `secret-scan`, `cve-audit`, `linear-history`, `commit-lint`, `lint`, `typecheck`, `sast-high`, `sast`, `coverage`, `mutation` |
 | Advisory checks | `lint`, `typecheck`, `build` | `coverage`, `mutation` | none |
-| Unmodelled checks | `sast-high`, `sast`, `coverage`, `mutation` | `build`, `sast` | `build` |
+| Unmodelled checks | `sast-high`, `sast`, `coverage`, `mutation`, `tests` | `build`, `sast`, `tests` | `build`, `tests` |
 | Security review | none | on a trigger match; the done gate ignores the verdict (WF-010) | every batch; the verdict blocks the done gate |
 | Eval (LM-judge) | off | off | official eval; the verdict blocks the done gate |
 | Fix rounds | none, debugging limit 3 | 2 per feature, debugging limit 3 | 2 per feature, debugging limit 3 |
@@ -99,10 +99,13 @@ advisor, so at `mvp` the dev agents get it too.
 CHANGE can hurt. A `production` project does not need maximum ceremony for a low-risk change,
 and an `mvp` can still touch an auth path. Values: `low | standard | critical`; absent =
 `standard`. Effective risk is the higher of the declared value and the one `forge-state.py`
-derives (`risk.effective`): **critical** when a task's `touch:` matches a security-trigger rule
-or a `critical_paths` glob of `config/risk-policy.yml`; never below **standard** when any task
-has `touch: unknown` or no `touch:` (an unassessed change is not a low-risk one). The post-spec
-guard refuses lowering `risk:` by edit.
+derives (`risk.effective`, policy **risk-v2**): **critical** when a task's `touch:` matches a
+`critical_paths` glob of `config/risk-policy.yml` or a security-trigger rule that is not an
+ordinary HTTP surface, or (native profile) a changed line matches `critical_content`;
+**standard** for a change whose only trigger is a route, handler, middleware or controller (it
+keeps SAST, the secret scan, the audit and an OWASP-aware review); never below **standard** when
+any task has `touch: unknown` or no `touch:` (an unassessed change is not a low-risk one).
+Critical always wins. The post-spec guard refuses lowering `risk:` by edit.
 
 | | `low` | `standard` | `critical` |
 |---|---|---|---|
@@ -115,6 +118,19 @@ guard refuses lowering `risk:` by edit.
 A review budget never licenses ignoring a blocking finding: a blocking finding is fixed or
 becomes a pending decision for the operator. Risk changes how much process runs, never which
 gates must pass.
+
+## Profile — a third axis: how the work is performed (WF-024)
+
+`profile: full` (the default: the pipelines this skill describes) or `profile: native`
+(`$wf-orchestrate --profile native`): the coding agent plans and builds on its own, and
+`scripts/native-gate.py` decides — `prepare` before any code, `record-review` for one
+independent `wf-reviewer` pass, `verify` for the outcome (accepted / remediation required /
+incomplete). Native runs at `mvp` and `production` for **low/standard** risk only; critical
+work is refused at prepare and, if discovered in the diff, stops as incomplete pending the
+operator and the full profile. Its mandatory checks come from the native definitions; the
+LM-judge eval is replaced by deterministic checks + the review + revision-bound evidence, and
+mutation is advisory unless the repository's CI requires it. Precedence: the spec's
+`profile:` > `.forge/manifest.json` `profile` > `full`.
 
 ## Effort cue — how hard to think, gated by tier
 

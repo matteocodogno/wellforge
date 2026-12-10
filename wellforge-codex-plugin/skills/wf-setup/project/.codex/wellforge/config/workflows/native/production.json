@@ -1,0 +1,328 @@
+{
+  "workflow": "workflow/0.1",
+  "tier": "production",
+  "profile": "native",
+  "summary": "Native execution: the coding agent works on its own between a machine-readable preparation and a deterministic verification; one independent review; the gate decides the outcome. Production guarantees without the full pipeline's stages.",
+  "entry_commands": [
+    "orchestrate"
+  ],
+  "budget": "tiers.production",
+  "stages": [
+    {
+      "id": "prepare",
+      "kind": "author",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "orchestrate",
+      "needs": [],
+      "when": "always",
+      "reads": [],
+      "writes": [
+        "spec.md"
+      ],
+      "capabilities": [
+        "read",
+        "search",
+        "write",
+        "execute"
+      ],
+      "note": "Resolves goal, acceptance criteria, footprint, rigor, effective risk, envelope, budget, the mandatory checks and their readiness. A critical or unknown footprint is refused here, before implementation."
+    },
+    {
+      "id": "execute",
+      "kind": "author",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "orchestrate",
+      "needs": [
+        "spec-approval"
+      ],
+      "when": "always",
+      "reads": [
+        "spec.md"
+      ],
+      "writes": [
+        "code",
+        "tests"
+      ],
+      "capabilities": [
+        "read",
+        "search",
+        "write",
+        "execute"
+      ],
+      "sets": {
+        "artifact": "spec.md",
+        "status": "in-progress"
+      },
+      "note": "The coding agent plans concisely, implements, runs the relevant tests and fixes what the review blocks on. Other agents are optional capabilities, never stages."
+    },
+    {
+      "id": "review",
+      "kind": "review",
+      "roles": [
+        "reviewer"
+      ],
+      "command": "orchestrate",
+      "needs": [
+        "execute"
+      ],
+      "when": "always",
+      "reads": [
+        "spec.md",
+        "code",
+        "tests"
+      ],
+      "writes": [],
+      "capabilities": [
+        "read",
+        "search",
+        "execute"
+      ],
+      "reviews": [
+        "execute"
+      ],
+      "note": "One independent review in a separate context, bound to the revision it read, mapping every acceptance criterion to evidence."
+    },
+    {
+      "id": "verify",
+      "kind": "check",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "orchestrate",
+      "needs": [
+        "review"
+      ],
+      "when": "always",
+      "reads": [
+        "spec.md",
+        "code",
+        "tests"
+      ],
+      "writes": [
+        "run-trace"
+      ],
+      "capabilities": [
+        "read",
+        "search",
+        "write",
+        "execute"
+      ],
+      "note": "The gate, not the agent: recomputes risk from the diff, checks scope and authorization, validates the review and runs every missing or invalidated mandatory check. One outcome: accepted, remediation required, or incomplete."
+    },
+    {
+      "id": "close",
+      "kind": "close",
+      "roles": [
+        "main-loop"
+      ],
+      "command": "done",
+      "needs": [
+        "verify"
+      ],
+      "when": "always",
+      "reads": [
+        "spec.md"
+      ],
+      "writes": [
+        "spec.md"
+      ],
+      "capabilities": [
+        "read",
+        "write"
+      ],
+      "sets": {
+        "artifact": "spec.md",
+        "status": "done"
+      }
+    }
+  ],
+  "human_gates": [
+    {
+      "id": "spec-approval",
+      "after": "prepare",
+      "artifact": "spec.md",
+      "sets": {
+        "artifact": "spec.md",
+        "status": "approved"
+      },
+      "recorded_by": "main-loop",
+      "asks": "user"
+    }
+  ],
+  "verifications": [
+    {
+      "id": "secret-scan",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "cve-audit",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "linear-history",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "commit-lint",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "lint",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "typecheck",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "build",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "sast-high",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "sast",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "coverage",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "mutation",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "tests",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
+      "id": "review",
+      "kind": "verdict",
+      "produced_by": "review",
+      "outcomes": [
+        "pass",
+        "fail",
+        "absent"
+      ],
+      "done_condition": "verdicts.review == PASS",
+      "evidence": {
+        "revision": "execute",
+        "invalidated_by": [
+          "revision-change"
+        ]
+      }
+    }
+  ],
+  "policy": {
+    "secret-scan": "blocking",
+    "cve-audit": "blocking",
+    "linear-history": "blocking",
+    "commit-lint": "blocking",
+    "lint": "blocking",
+    "typecheck": "blocking",
+    "build": "unmodelled",
+    "sast-high": "blocking",
+    "sast": "blocking",
+    "coverage": "blocking",
+    "mutation": "advisory",
+    "tests": "blocking",
+    "review": "blocking"
+  },
+  "retry": {
+    "fix_round_cap": 2,
+    "scope": "feature",
+    "debug_attempt_limit": 3,
+    "extension": {
+      "granted_by": "user",
+      "rounds_per_grant": 1,
+      "recorded_in": "fix_rounds.extensions[]"
+    },
+    "escalation_exits": [
+      "one-more-round",
+      "split",
+      "stop"
+    ],
+    "shared_by": [
+      "review",
+      "verify"
+    ]
+  },
+  "done_gate": {
+    "command": "done",
+    "machine_checked": true
+  },
+  "graduation": null,
+  "decisions": [
+    {
+      "id": "K10",
+      "text": "The native profile keeps every check the default profile blocks on at this tier, except the relaxations catalogue.json lists as authorized; the gate executes the checks instead of trusting a report of them."
+    }
+  ]
+}

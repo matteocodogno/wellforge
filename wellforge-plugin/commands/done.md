@@ -157,6 +157,15 @@ script checks, not a second implementation to run:
 
 Notes the table cannot carry:
 
+- **`native` in *Applies at* is a profile, not a tier.** A feature whose `profile:` resolves
+  to `native` (WF-024) is gated by those rows instead of the task/QE/eval rows: there is no
+  tasks.md, QE verdict or LM-judge eval to require. `done_gate` then carries `outcome`
+  (`accepted` / `remediation-required` / `incomplete`); only `accepted` passes. The records it
+  reads are written by `scripts/native-gate.py` alone — an agent-written check result or
+  review is ignored, and one whose inputs changed since its revision no longer counts. A
+  feature whose actual diff turned out critical stays `incomplete` here: it needs the
+  operator's authorization and the full profile's obligations, never a close.
+
 - **A lifecycle frontmatter edit is never drift.** `status`, `done`, `approved`,
   `superseded_by`, `archive_reason`, `rigor` and `plugin` record where the feature *is*,
   not what it asks for. This matters here more than anywhere: THIS command writes

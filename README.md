@@ -210,6 +210,19 @@ ACs, cited plan sections, dependencies, security invariants and file scope inste
 corpus. Mandatory gates are unchanged at every tier. Design and limits:
 `docs/adr/20261210-revision-bound-evidence.md`, `specs/20261210-factory-performance/`.
 
+**Native execution profile (WF-024, opt-in).** `profile: native` (or `/wellforge:orchestrate
+--profile native`) lets the coding agent plan and build on its own between two deterministic
+steps: `scripts/native-gate.py prepare` refuses critical or unknown footprints before any code
+and checks the mandatory tools can run; `verify` recomputes risk from the actual diff, checks
+scope and authorization, validates one independent `reviewer` pass bound to the delivered
+revision, runs or reuses (only while its inputs are unchanged) every mandatory check, and
+returns exactly one outcome: accepted, remediation required, or incomplete. No PO/architect/QE/
+eval stages or plan/tasks artefacts; the guarantees are the same checks. Low/standard risk only;
+risk-v2 keeps ordinary routes at standard (with SAST, secret scan, audit and an OWASP-aware
+review) and auth, secrets, payments, crypto, migrations and critical paths at critical, by path
+and by changed line. `full` stays the default. Design and limits:
+`docs/adr/20261210-native-profile-and-risk-v2.md`.
+
 ## Documentation
 
 | Doc | For |

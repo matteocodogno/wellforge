@@ -433,7 +433,7 @@
     ]
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "178905c50acde6e8d4389e98b817cbcfa007fab03b59744540289f2269aeac11",
+  "plan_sha256": "7dba1e58aca54972843c54691cf27f908985215e624d167b5a84309d04e64afc",
   "sources": [
     {
       "id": "agent:backend-dev",
@@ -479,7 +479,7 @@
     {
       "id": "frontmatter-schema",
       "path": "config/spec-frontmatter.schema.json",
-      "sha256": "b80c48bcab3b62e313972c4e96255592e02b5ab6cf2e3877047ef4daee88843c"
+      "sha256": "6c36be870b3a3f7abd7aa355cf5781d66730e88c98241c9bb2a89dbe9e8d686c"
     },
     {
       "id": "gate-conditions",

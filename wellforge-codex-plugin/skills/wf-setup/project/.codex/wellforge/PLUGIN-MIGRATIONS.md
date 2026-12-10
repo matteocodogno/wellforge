@@ -43,8 +43,14 @@ between "nothing to do" and "nobody wrote it down".
   older plugin fails the gate with "has no evidence record" — **re-run QE (and the security
   review at production) once**. Eval reports without `revision:` keep the legacy staleness rule
   until the next `/wellforge:eval`.
-- **Optional:** `.forge/risk-policy.yml` with `critical_paths:` adds project paths that make a
-  change critical risk.
+- **Optional:** `.forge/risk-policy.yml` with `critical_paths:` (and `critical_content:` regexes)
+  adds project paths or changed-line patterns that make a change critical risk.
+- **risk-v2 (automatic).** A change touching only ordinary routes/handlers/middleware/controllers
+  now derives `standard` (it was `critical` under risk-v1); every other security trigger, critical
+  path and critical changed line stays `critical`. The full profile's mandatory gates are
+  unchanged at every tier — risk changes ceremony and native eligibility only.
+- **Native profile (opt-in, nothing to run).** `profile:`, `footprint:` and `base:` are new optional
+  spec frontmatter fields; absent means the full profile, exactly as before.
 
 ## 2.81.0 — worker and workspace isolation (WF-008)
 

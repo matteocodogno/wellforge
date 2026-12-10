@@ -327,7 +327,7 @@
     "shared_by": []
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "c5df0726e899fc2995ec584d1e0eaf80f8294fccaf7e067c228e70783ece0d1e",
+  "plan_sha256": "82e49030b4322fa5ebe644c4cdfd128c544c22d5f099cc9bdd574e2913e1de12",
   "sources": [
     {
       "id": "catalogue",
@@ -337,7 +337,7 @@
     {
       "id": "frontmatter-schema",
       "path": "config/spec-frontmatter.schema.json",
-      "sha256": "b80c48bcab3b62e313972c4e96255592e02b5ab6cf2e3877047ef4daee88843c"
+      "sha256": "6c36be870b3a3f7abd7aa355cf5781d66730e88c98241c9bb2a89dbe9e8d686c"
     },
     {
       "id": "gate-conditions",

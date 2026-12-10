@@ -21,6 +21,7 @@ this directory.
 | `wellforge/scripts/forge-run.py` | generated prompts and skills |
 | `wellforge/scripts/forge-worker.py` | generated prompts and skills |
 | `wellforge/scripts/context-pack.py` | generated prompts and skills |
+| `wellforge/scripts/native-gate.py` | generated prompts and skills |
 | `wellforge/scripts/guard-preflight.sh` | generated prompts and skills |
 | `wellforge/config/security-triggers.yml` | generated prompts and skills |
 | `wellforge/config/rigor-budgets.yml` | generated prompts and skills |
@@ -38,6 +39,13 @@ this directory.
 | `wellforge/config/workflows/compiled/spike.plan.json` | generated prompts and skills |
 | `wellforge/config/workflows/compiled/mvp.plan.json` | generated prompts and skills |
 | `wellforge/config/workflows/compiled/production.plan.json` | generated prompts and skills |
+| `wellforge/config/workflows/native/mvp.json` | generated prompts and skills |
+| `wellforge/config/workflows/native/production.json` | generated prompts and skills |
+| `wellforge/config/workflows/compiled/native/mvp.plan.json` | generated prompts and skills |
+| `wellforge/config/workflows/compiled/native/production.plan.json` | generated prompts and skills |
+| `wellforge/config/verification-commands.yml` | generated prompts and skills |
+| `wellforge/config/gates/betterleaks.toml` | generated prompts and skills |
+| `wellforge/config/gates/semgrep/wellforge.yml` | generated prompts and skills |
 | `wellforge/PLUGIN-MIGRATIONS.md` | generated prompts and skills |
 | `wellforge/scripts/forgerun/` | generated prompts and skills |
 | `wellforge/scripts/forgeworker/` | generated prompts and skills |
@@ -54,6 +62,10 @@ store is `<git-common-dir>/wellforge/run-state/runstate.sqlite3`: a private (070
 directory. It is meant to run from a protected installation under `-I -S` with an empty environment;
 its first stage refuses (exit 3, `closure_unverified`) when the interpreter or these directories are
 not root-owned and not group/other-writable, and that refusal is not a fault of the copy.
+
+`native-gate.py` (the native profile's prepare / record-review / verify) loads `forge-state.py` and
+`run-report.py` from here and runs checks with `config/verification-commands.yml` and
+`config/gates/`. It never installs a tool: a missing one is reported as blocked.
 
 `workflow.py` loads `schema_subset.py` and `forge-state.py` from here. Its `validate` exits 3
 (incomplete) here, because `agents/` is not shipped, so it never compiles; the compiled plans under
