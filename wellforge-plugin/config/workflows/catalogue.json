@@ -102,6 +102,14 @@
       "security": false,
       "blocking_from": "production",
       "source": "wellforge-plugin/skills/rigor-tiers/SKILL.md"
+    },
+    {
+      "id": "tests",
+      "label": "The project's test suite passes (unit and focused integration tests). Blocking where a definition makes it blocking; no source states a tier",
+      "floor": false,
+      "security": false,
+      "blocking_from": null,
+      "source": "specs/20261210-factory-performance/spec.md"
     }
   ],
   "lifecycle_exits": [
@@ -142,11 +150,31 @@
     },
     {
       "id": "K2",
-      "text": "No smoke-test or test-pass check is modelled: no source states a tier mode for either, so they are recorded as gaps for WF-010 rather than encoded as advisory."
+      "text": "No smoke-test check is modelled. The test-pass check (tests) is modelled since WF-024 with no blocking tier: the default profile leaves it unmodelled, recorded as a gap for WF-010, and the native profile makes it blocking because its gate runs it."
     },
     {
       "id": "K9",
       "text": "The extra human gates of the refactor, redesign and infra goal types are recorded here as data and are not counted in a tier's gate count."
     }
-  ]
+  ],
+  "profiles": {
+    "default": "full",
+    "native": {
+      "tiers": ["mvp", "production"],
+      "risks": ["low", "standard"],
+      "authorized_by": "Operator decision of 2026-12-10, WF-024 US-6 (specs/20261210-factory-performance/spec.md): the coding harness plans, implements, tests and obtains review; the gate verifies the outcome.",
+      "substitutions": [
+        { "id": "qe", "kind": "verdict", "by": ["review", "tests"],
+          "why": "No quality-engineer stage: the gate runs the deterministic checks itself, and one independent review checks the acceptance criteria against the tests." },
+        { "id": "security", "kind": "verdict", "by": ["review"],
+          "why": "Native runs only work whose footprint and diff match no security trigger; the independent review covers security, and every security check stays blocking." },
+        { "id": "eval", "kind": "verdict", "by": ["review", "tests"],
+          "why": "Authorized migration: no general-purpose LM judge for native low- and standard-risk work. Verifiable acceptance criteria, deterministic checks, one independent review and revision-bound evidence replace it." },
+        { "id": "plan-approval", "kind": "human-gate", "by": ["spec-approval"],
+          "why": "Native writes no plan.md: the approval of goal, acceptance criteria and footprint (or the operator's envelope given up front) covers the agent's concise plan; an explicit plan approval stays available when the operator asks for it." },
+        { "id": "mutation", "kind": "check", "mode": "advisory",
+          "why": "Risk-adaptive: mutation testing is not a default delivery requirement for native work. It is mandatory where the repository's own policy requires it, and chosen by the agent when the changed behaviour justifies it." }
+      ]
+    }
+  }
 }

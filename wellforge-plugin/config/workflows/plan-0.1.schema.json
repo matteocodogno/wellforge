@@ -12,6 +12,7 @@
   "properties": {
     "plan": { "const": "workflow-plan/0.1", "x-stability": "0.x - not stable" },
     "tier": { "$ref": "#/$defs/name" },
+    "profile": { "$ref": "#/$defs/name", "description": "Present only for a non-default execution profile (WF-024)." },
     "definition": {
       "type": "object",
       "required": ["schema", "path", "sha256"],

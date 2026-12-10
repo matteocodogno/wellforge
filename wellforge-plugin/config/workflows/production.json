@@ -462,6 +462,15 @@
       ]
     },
     {
+      "id": "tests",
+      "kind": "check",
+      "produced_by": "verify",
+      "outcomes": [
+        "pass",
+        "fail"
+      ]
+    },
+    {
       "id": "qe",
       "kind": "verdict",
       "produced_by": "verify",
@@ -526,6 +535,7 @@
     "sast": "blocking",
     "coverage": "blocking",
     "mutation": "blocking",
+    "tests": "unmodelled",
     "qe": "blocking",
     "security": "blocking",
     "eval": "blocking"

@@ -1,4 +1,4 @@
-validation: complete — execution-ready plan: compiled/mvp.plan.json sha256:54c1a973112d364ac9b3634bc492fad2092cf6b42ef7c21703e32e37021a52e9
+validation: complete — execution-ready plan: compiled/mvp.plan.json sha256:5c185ca4a5aa6316d85dad0c7c24736e251a5eaf2de559651f2251bded35f5f1
 
 # mvp pipeline (workflow/0.1)
 
@@ -44,6 +44,7 @@ specify → ◆ spec-approval → tasks → implement → (security-review ∥ v
 | sast | unmodelled | no | yes | production | assumes nothing |
 | coverage | advisory | no | no | production |  |
 | mutation | advisory | no | no | production |  |
+| tests | unmodelled | no | no | none | assumes nothing |
 
 ## Verdicts
 

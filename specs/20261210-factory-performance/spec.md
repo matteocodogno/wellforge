@@ -105,6 +105,38 @@ that nothing is re-run without cause and nothing stale is trusted.
 - AC-5.2: Mandatory correctness and security gates are unchanged and green; WF-007 and
   WF-008 suites, both real-Docker CI jobs and the Codex adapter stay green.
 
+### US-6: Native execution profile and deterministic governance (amendment 2026-12-10)
+Operator decision after T1/T2 (benchmark/results/t2-summary.md): WellForge governs outcomes; the
+coding harness owns ordinary planning, implementation, testing, review and delegation.
+- AC-6.1: A `profile` axis (`full` default, `native`) separate from rigor and risk; native is
+  declared by definitions in the existing workflow format, validated and compiled by
+  workflow.py against the full set; no new orchestrator. Existing workflows and in-flight
+  features are unchanged.
+- AC-6.2: Native lifecycle PREPARE → EXECUTE → VERIFY → DELIVER. Prepare resolves goal, ACs,
+  footprint, rigor, effective risk, envelope, budget, mandatory checks and their readiness,
+  machine-readably; a known critical or unknown footprint is refused before implementation.
+- AC-6.3: Verify recomputes risk from the actual diff (new, modified, deleted, renamed paths),
+  checks scope and authorization against what was prepared, validates the independent
+  review (separate context, revision-bound, every AC covered), executes missing mandatory
+  checks itself and reuses only gate-produced evidence that still applies. Outcome is exactly
+  one of accepted / remediation required / incomplete; nothing unavailable counts as PASS.
+- AC-6.4: For native at low/standard risk (any tier) the mandatory LM-judge eval, QE verdict
+  and separate security review are replaced by: verifiable ACs, deterministic checks,
+  one independent review, security and architecture checks, revision-bound evidence. Full
+  profile and critical risk keep their obligations; workflow.py enforces the migrated
+  policy (a native definition may relax only what catalogue.json lists as authorized).
+- AC-6.5: Risk-adaptive verification: mutation testing is not mandatory in native unless the
+  repository requires it; every check is recorded as mandatory, discretionary, not
+  applicable, or blocked, with its duration.
+- AC-6.6: Blocked mandatory verification is reported once and ends the run incomplete, with
+  work and evidence preserved; no tool install, sandbox or network change by the agent.
+- AC-6.7: The implementing agent cannot lower risk, change profile from full to native,
+  move the base or widen the footprint (post-spec guard); discovered critical impact stops
+  native delivery and never claims a pre-implementation approval that did not happen.
+- AC-6.8: Validation: T2-E (native profile on the T2 feature) and T1-E (enforcement tests +
+  one execution smoke), within the WF-024 budget; adapters regenerated; quick check green.
+
 ## Non-goals
 - WF-008B/C, WF-009 scheduler, WF-010–WF-013 policy engine; new services, databases,
-  dependencies; changing which gates are mandatory at any tier.
+  dependencies; changing which gates are mandatory at any tier (except the operator-authorized
+  native-profile migration of US-6, which keeps the full profile unchanged).

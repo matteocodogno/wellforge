@@ -1,4 +1,4 @@
-validation: complete — execution-ready plan: compiled/production.plan.json sha256:e898422b5318187d79b887b49d92d47fa88dd097fa04ccad7f5c62ee24249469
+validation: complete — execution-ready plan: compiled/production.plan.json sha256:7c53642039a1f273f279bed1f71db2b9981fa7949f1781c909f3b30a17407be8
 
 # production pipeline (workflow/0.1)
 
@@ -50,6 +50,7 @@ specify → ◆ spec-approval → scout → plan → ◆ plan-approval → (adr 
 | sast | blocking | no | yes | production |  |
 | coverage | blocking | no | no | production |  |
 | mutation | blocking | no | no | production |  |
+| tests | unmodelled | no | no | none | assumes nothing |
 
 ## Verdicts
 

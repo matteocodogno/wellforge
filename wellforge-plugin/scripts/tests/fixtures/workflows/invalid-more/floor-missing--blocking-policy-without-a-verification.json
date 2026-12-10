@@ -8,7 +8,7 @@
     }
   ],
   "expect": [
-    "mvp.json: unknown-ref at $.policy.secret-scan: 'secret-scan' is not a verification id (expected one of: build, commit-lint, coverage, cve-audit, linear-history, lint, mutation, qe, sast, sast-high, security, typecheck)",
+    "mvp.json: unknown-ref at $.policy.secret-scan: 'secret-scan' is not a verification id (expected one of: build, commit-lint, coverage, cve-audit, linear-history, lint, mutation, qe, sast, sast-high, security, tests, typecheck)",
     "mvp.json: policy-missing at $.verifications: verification 'secret-scan' has no policy (expected policy.secret-scan)",
     "mvp.json: floor-missing at $.verifications: tier 'mvp' has no blocking security-floor check 'secret-scan' (expected verification 'secret-scan' with policy 'blocking')"
   ]

@@ -9,6 +9,6 @@
     }
   ],
   "expect": [
-    "mvp.json: closed-schema at $.bogus: unknown key 'bogus' (expected one of: budget, decisions, done_gate, entry_commands, excluded_model_tiers, graduation, human_gates, policy, retry, stages, summary, tier, verifications, workflow)"
+    "mvp.json: closed-schema at $.bogus: unknown key 'bogus' (expected one of: budget, decisions, done_gate, entry_commands, excluded_model_tiers, graduation, human_gates, policy, profile, retry, stages, summary, tier, verifications, workflow)"
   ]
 }

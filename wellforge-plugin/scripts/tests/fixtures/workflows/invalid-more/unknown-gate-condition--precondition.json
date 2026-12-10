@@ -9,6 +9,6 @@
     }
   ],
   "expect": [
-    "production.json: unknown-gate-condition at $.stages[9].preconditions[0].condition: 'every task finished' is not a done-gate condition (expected one of: tasks.md exists, every task checked, tasks.md has >0 tasks, verdicts.qe == PASS, verdicts.security == PASS, eval-report.md exists, eval-report.md verdict PASS, eval is not stale, no drift, no open pending decision, completes-after satisfied)"
+    "production.json: unknown-gate-condition at $.stages[9].preconditions[0].condition: 'every task finished' is not a done-gate condition (expected one of: tasks.md exists, every task checked, tasks.md has >0 tasks, verdicts.qe == PASS, verdicts.security == PASS, eval-report.md exists, eval-report.md verdict PASS, eval is not stale, no drift, no open pending decision, completes-after satisfied, risk is low or standard, footprint declared, diff within footprint, authorization unchanged, acceptance criteria present, verdicts.review == PASS, mandatory checks PASS)"
   ]
 }

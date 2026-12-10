@@ -1,4 +1,4 @@
-validation: complete — execution-ready plan: compiled/spike.plan.json sha256:75c302a1670d7f1d7e266e1bba692441ecdf9fb19b770449d9cf508b43f3efe5
+validation: complete — execution-ready plan: compiled/spike.plan.json sha256:eea7048b4aef0676c28556bb048c47bae851fbe8306f416deb49aeab749415f7
 
 # spike pipeline (workflow/0.1)
 
@@ -40,6 +40,7 @@ None: the human reviews the result.
 | sast | unmodelled | no | yes | production | assumes nothing |
 | coverage | unmodelled | no | no | production | assumes nothing |
 | mutation | unmodelled | no | no | production | assumes nothing |
+| tests | unmodelled | no | no | none | assumes nothing |
 
 ## Verdicts
 

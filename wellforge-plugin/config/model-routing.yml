@@ -31,6 +31,7 @@ agents:
   devops:           { tier: mid, why: "CI/infra wiring, largely deterministic" }
   quality-engineer: { tier: mid, why: "runs gates + writes tests (test-gen is paper's cheaper tier); judgment backstopped by the eval" }
   adr-writer:       { tier: cheap, why: "documents a decision already made, from a caller's brief — template filling; the first agent on cheap (2.60.0), check /usage before moving others" }
+  reviewer:         { tier: mid, why: "independent code review for the native profile (WF-024); the gate runs the deterministic checks, the review judges what they cannot" }
   owasp-reviewer:   { tier: mid, why: "OWASP checklist review; OVERRIDE to frontier for regulated/high-risk projects (PII, public sector, financial)" }
   scout:            { tier: cheap, why: "read-only codebase map as cited facts, verified by the architect who consumes it — breadth reading moved off frontier; a trial, see below" }
 

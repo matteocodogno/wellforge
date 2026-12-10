@@ -1,0 +1,14 @@
+{
+  "rule": "profile-weakens",
+  "target": "native/mvp",
+  "patch": [
+    {
+      "op": "replace",
+      "path": "/policy/tests",
+      "value": "advisory"
+    }
+  ],
+  "expect": [
+    "mvp.json: profile-weakens at $.policy.tests: 'qe' is substituted by 'tests', which is not a blocking verification here (expected verification 'tests' with policy 'blocking')"
+  ]
+}

@@ -26,7 +26,7 @@
   "definition": {
     "path": "config/workflows/spike.json",
     "schema": "workflow/0.1",
-    "sha256": "ec288128ab50239c2990786d68cba6c3c69ab54de07d3c80017abbbf646d63a4"
+    "sha256": "1d9c665020559da9869eca4c6f8738ebb641655eddb5048e4373b0633e881bf3"
   },
   "done_gate": {
     "closes_on": "brief.md ## Findings",
@@ -43,7 +43,14 @@
       "eval is not stale",
       "no drift",
       "no open pending decision",
-      "completes-after satisfied"
+      "completes-after satisfied",
+      "risk is low or standard",
+      "footprint declared",
+      "diff within footprint",
+      "authorization unchanged",
+      "acceptance criteria present",
+      "verdicts.review == PASS",
+      "mandatory checks PASS"
     ],
     "step": "close"
   },
@@ -283,6 +290,28 @@
         "floor": false,
         "security": false
       }
+    },
+    {
+      "effect": {
+        "assume": "nothing",
+        "blocks": [],
+        "fails": null,
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "unmodelled",
+      "id": "tests",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "verify",
+      "rule": {
+        "blocking_from": null,
+        "floor": false,
+        "security": false
+      }
     }
   ],
   "graduation": {
@@ -298,12 +327,12 @@
     "shared_by": []
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "75c302a1670d7f1d7e266e1bba692441ecdf9fb19b770449d9cf508b43f3efe5",
+  "plan_sha256": "eea7048b4aef0676c28556bb048c47bae851fbe8306f416deb49aeab749415f7",
   "sources": [
     {
       "id": "catalogue",
       "path": "config/workflows/catalogue.json",
-      "sha256": "30e9b157cebae78b3063f9f3663c80e76e687e8434cba130d77e1d1525ff5f27"
+      "sha256": "e9f0d092ca99470d84d5ecc0a7caebf094c8ea83f9649fd2998e30ba221f435d"
     },
     {
       "id": "frontmatter-schema",
@@ -313,7 +342,7 @@
     {
       "id": "gate-conditions",
       "path": "scripts/forge-state.py",
-      "sha256": "929bb62b18ad6bf73c2a7d788e09cbbf3cb1d9a57af8109c952a9b77f329db27",
+      "sha256": "958e7c5a817bf2974ec5f4f45744558f6f61e4f83f4b6cd3df9f1914dfa8f23b",
       "symbol": "GATE_CONDITIONS"
     },
     {
@@ -502,7 +531,7 @@
   "tier": "spike",
   "validation": {
     "complete": true,
-    "rules": 35,
+    "rules": 36,
     "validator": "workflow.py"
   }
 }

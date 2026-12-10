@@ -1245,6 +1245,14 @@ GATE_CONDITIONS = [
     ("no drift",                   "every tier", "spec/plan BODY newer than tasks.md; lifecycle frontmatter edits are not drift"),
     ("no open pending decision",   "every tier", "an open operator question in tasks.md means a material decision is still unmade"),
     ("completes-after satisfied",  "every tier", "a task may start before its completes-after blockers finish, never be ticked before them"),
+    # The native profile (WF-024 US-6) closes on these instead: no tasks.md, QE, security review or eval.
+    ("risk is low or standard",    "native",     "declared, footprint and actual-diff risk; critical work belongs to the full profile"),
+    ("footprint declared",         "native",     "unknown impact never earns reduced verification"),
+    ("diff within footprint",      "native",     "every added, modified, deleted or renamed path is inside the authorized footprint"),
+    ("authorization unchanged",    "native",     "base, footprint, profile and envelope as prepared; widening them is the operator's call"),
+    ("acceptance criteria present", "native",    "verification needs criteria it can check"),
+    ("verdicts.review == PASS",    "native",     "one independent review in a separate context, bound to the delivered revision, every AC mapped"),
+    ("mandatory checks PASS",      "native",     "run or validly reused by the gate itself; blocked or missing is never a pass"),
 ]
 
 

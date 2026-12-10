@@ -125,6 +125,8 @@ def real_documents():
     docs = {"catalogue": json.load(open(os.path.join(DEFS, "catalogue.json"), encoding="utf-8"))}
     for tier in ("spike", "mvp", "production"):
         docs[tier] = json.load(open(os.path.join(DEFS, f"{tier}.json"), encoding="utf-8"))
+    for tier in ("mvp", "production"):      # the native profile (WF-024), target "native/<tier>"
+        docs[f"native/{tier}"] = json.load(open(os.path.join(DEFS, "native", f"{tier}.json"), encoding="utf-8"))
     return docs
 
 
@@ -137,6 +139,7 @@ def write_set(dest, docs):
         if doc is None:
             continue
         fname = "catalogue.json" if name == "catalogue" else f"{name}.json"
+        os.makedirs(os.path.dirname(os.path.join(dest, fname)), exist_ok=True)
         with open(os.path.join(dest, fname), "w", encoding="utf-8") as fh:
             json.dump(doc, fh, indent=2)
             fh.write("\n")
@@ -165,7 +168,8 @@ def validate_fixture(fx):
     """(exit code, rejection lines, stdout) of `workflow.py validate` over the patched set."""
     with tempfile.TemporaryDirectory() as tmp:
         write_set(tmp, apply_fixture(fx))
-        code, out, err = run_cli("validate", "--definitions", tmp)
+        prof = fx["target"].split("/")[0] if "/" in fx["target"] else None
+        code, out, err = run_cli("validate", "--definitions", tmp, *(("--profile", prof) if prof else ()))
     lines = []
     for line in out.splitlines():
         if not line.strip():
@@ -194,7 +198,7 @@ def plan_rule_tests():
     print("plan rules: the fixture set equals `workflow.py rules`")
     invalid, valid = load_fixtures("invalid"), load_fixtures("valid")
     rules = [r for r, _ in W.RULES]
-    check("there are 35 plan rules", len(rules), 35)
+    check("there are 36 plan rules", len(rules), 36)
     check("rules are unique", len(set(rules)), len(rules))
     check("invalid fixture stems == rule ids (exactly one per rule)", sorted(invalid), sorted(rules))
     check("the rules command lists every rule",
@@ -882,7 +886,9 @@ def compile_tests():
         with tempfile.TemporaryDirectory() as tmp:
             defs_dir, out = os.path.join(tmp, "defs"), os.path.join(tmp, "out")
             write_set(defs_dir, apply_fixture(fx))
-            code, o, e = run_cli("compile", "--all", "--definitions", defs_dir, "--out", out)
+            prof = fx["target"].split("/")[0] if "/" in fx["target"] else None
+            code, o, e = run_cli("compile", "--all", "--definitions", defs_dir, "--out", out,
+                                 *(("--profile", prof) if prof else ()))
             check(f"{name}: compile exits 1", code, 1)
             check(f"{name}: nothing written", os.path.exists(out), False)
             check(f"{name}: no plan on stdout", "workflow-plan/0.1" in o, False)

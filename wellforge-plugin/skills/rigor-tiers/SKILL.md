@@ -46,7 +46,7 @@ Generated from the workflow definitions in `config/workflows/` (`workflow/0.1`, 
 | Artifacts | `brief.md` | `spec.md`, `tasks.md` | `spec.md`, `plan.md`, `design.md`, `tasks.md`, `eval-report.md` |
 | Blocking checks | `secret-scan`, `cve-audit`, `linear-history`, `commit-lint` | `secret-scan`, `cve-audit`, `linear-history`, `commit-lint`, `lint`, `typecheck`, `sast-high` | `secret-scan`, `cve-audit`, `linear-history`, `commit-lint`, `lint`, `typecheck`, `sast-high`, `sast`, `coverage`, `mutation` |
 | Advisory checks | `lint`, `typecheck`, `build` | `coverage`, `mutation` | none |
-| Unmodelled checks | `sast-high`, `sast`, `coverage`, `mutation` | `build`, `sast` | `build` |
+| Unmodelled checks | `sast-high`, `sast`, `coverage`, `mutation`, `tests` | `build`, `sast`, `tests` | `build`, `tests` |
 | Security review | none | on a trigger match; the done gate ignores the verdict (WF-010) | every batch; the verdict blocks the done gate |
 | Eval (LM-judge) | off | off | official eval; the verdict blocks the done gate |
 | Fix rounds | none, debugging limit 3 | 2 per feature, debugging limit 3 | 2 per feature, debugging limit 3 |

@@ -12,6 +12,7 @@
   "properties": {
     "workflow": { "const": "workflow/0.1", "x-stability": "0.x - not stable" },
     "tier": { "$ref": "#/$defs/name", "description": "A rigor tier; the set and its order come from spec-frontmatter.schema.json $defs.rigor." },
+    "profile": { "$ref": "#/$defs/name", "description": "The execution profile (WF-024): how the work is performed, separate from rigor (the delivery guarantees) and risk (the impact). Absent means the catalogue's default profile. A definition of another profile lives in config/workflows/<profile>/ and is validated against the default profile's definition of the same tier." },
     "summary": { "$ref": "#/$defs/text" },
     "entry_commands": {
       "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/name" },
@@ -276,7 +277,42 @@
             "additionalProperties": false
           }
         },
-        "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" } }
+        "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" } },
+        "profiles": { "$ref": "#/$defs/profiles" }
+      },
+      "additionalProperties": false
+    },
+
+    "profiles": {
+      "type": "object",
+      "description": "Execution profiles (WF-024). `default` names the profile of a feature that declares none; every other key is a profile whose definitions live in config/workflows/<key>/. A profile may relax the default profile's definition of the same tier only by a substitution listed here, each one an explicit operator authorization.",
+      "required": ["default"],
+      "properties": { "default": { "$ref": "#/$defs/id" } },
+      "additionalProperties": { "$ref": "#/$defs/profile" }
+    },
+
+    "profile": {
+      "type": "object",
+      "required": ["tiers", "risks", "authorized_by", "substitutions"],
+      "properties": {
+        "tiers": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/name" }, "description": "The rigor tiers this profile may run; each has a definition in the profile's directory." },
+        "risks": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/name" }, "description": "The change-risk levels (spec-frontmatter.schema.json $defs.risk) this profile may run. Anything else belongs to the default profile." },
+        "authorized_by": { "$ref": "#/$defs/text" },
+        "substitutions": { "type": "array", "items": { "$ref": "#/$defs/substitution" } }
+      },
+      "additionalProperties": false
+    },
+
+    "substitution": {
+      "type": "object",
+      "description": "One authorized relaxation of the default profile: a verdict or human gate replaced `by` others the profile must carry blocking, or a check held at `mode` instead of its default-profile mode. A security check is never substitutable.",
+      "required": ["id", "kind", "why"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["verdict", "check", "human-gate"] },
+        "by": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id" } },
+        "mode": { "$ref": "#/$defs/mode" },
+        "why": { "$ref": "#/$defs/text" }
       },
       "additionalProperties": false
     },

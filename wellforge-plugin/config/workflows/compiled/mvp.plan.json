@@ -35,7 +35,7 @@
   "definition": {
     "path": "config/workflows/mvp.json",
     "schema": "workflow/0.1",
-    "sha256": "b680cd9bcd848535d17e85708d3702aac8a7068205c00961babda6c766170229"
+    "sha256": "3ab092c4d50c57fb2dab923f4bb77e8f49dff5eeebe1685e9f96e8659ff3e929"
   },
   "done_gate": {
     "conditions": [
@@ -73,7 +73,14 @@
       "verdicts.security == PASS",
       "eval-report.md exists",
       "eval-report.md verdict PASS",
-      "eval is not stale"
+      "eval is not stale",
+      "risk is low or standard",
+      "footprint declared",
+      "diff within footprint",
+      "authorization unchanged",
+      "acceptance criteria present",
+      "verdicts.review == PASS",
+      "mandatory checks PASS"
     ],
     "step": "close"
   },
@@ -315,6 +322,28 @@
       }
     },
     {
+      "effect": {
+        "assume": "nothing",
+        "blocks": [],
+        "fails": null,
+        "fix_loop": false,
+        "pass_only": false
+      },
+      "enforcement": "unmodelled",
+      "id": "tests",
+      "kind": "check",
+      "outcomes": [
+        "pass",
+        "fail"
+      ],
+      "produced_by": "verify",
+      "rule": {
+        "blocking_from": null,
+        "floor": false,
+        "security": false
+      }
+    },
+    {
       "done_condition": {
         "applies_at": "every tier",
         "condition": "verdicts.qe == PASS"
@@ -404,7 +433,7 @@
     ]
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "54c1a973112d364ac9b3634bc492fad2092cf6b42ef7c21703e32e37021a52e9",
+  "plan_sha256": "5c185ca4a5aa6316d85dad0c7c24736e251a5eaf2de559651f2251bded35f5f1",
   "sources": [
     {
       "id": "agent:backend-dev",
@@ -445,7 +474,7 @@
     {
       "id": "catalogue",
       "path": "config/workflows/catalogue.json",
-      "sha256": "30e9b157cebae78b3063f9f3663c80e76e687e8434cba130d77e1d1525ff5f27"
+      "sha256": "e9f0d092ca99470d84d5ecc0a7caebf094c8ea83f9649fd2998e30ba221f435d"
     },
     {
       "id": "frontmatter-schema",
@@ -455,13 +484,13 @@
     {
       "id": "gate-conditions",
       "path": "scripts/forge-state.py",
-      "sha256": "929bb62b18ad6bf73c2a7d788e09cbbf3cb1d9a57af8109c952a9b77f329db27",
+      "sha256": "958e7c5a817bf2974ec5f4f45744558f6f61e4f83f4b6cd3df9f1914dfa8f23b",
       "symbol": "GATE_CONDITIONS"
     },
     {
       "id": "model-routing",
       "path": "config/model-routing.yml",
-      "sha256": "76ea21684491703d4ddc3d5e46108d4d494c6a7694d1616301f42a529482b40a"
+      "sha256": "957b36c614bcc7c0971a8107409ecf3d59c1b2d20ed7b750c62c854680463c99"
     },
     {
       "id": "rigor-budgets",
@@ -779,7 +808,7 @@
   "tier": "mvp",
   "validation": {
     "complete": true,
-    "rules": 35,
+    "rules": 36,
     "validator": "workflow.py"
   }
 }

@@ -22,6 +22,6 @@
     }
   ],
   "expect": [
-    "mvp.json: unknown-check at $.verifications[13].id: 'fuzz' is a check verification with no catalogue entry (expected one of: secret-scan, cve-audit, linear-history, commit-lint, lint, typecheck, build, sast-high, sast, coverage, mutation)"
+    "mvp.json: unknown-check at $.verifications[14].id: 'fuzz' is a check verification with no catalogue entry (expected one of: secret-scan, cve-audit, linear-history, commit-lint, lint, typecheck, build, sast-high, sast, coverage, mutation, tests)"
   ]
 }

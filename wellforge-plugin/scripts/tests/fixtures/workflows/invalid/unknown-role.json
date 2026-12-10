@@ -9,6 +9,6 @@
     }
   ],
   "expect": [
-    "mvp.json: unknown-role at $.stages[4].roles[0]: 'ghost-agent' is not an agent in agents/ or 'main-loop' (expected one of: adr-writer, architect, backend-dev, designer, devops, evaluator, frontend-dev, main-loop, owasp-reviewer, product-owner, quality-engineer, scout)"
+    "mvp.json: unknown-role at $.stages[4].roles[0]: 'ghost-agent' is not an agent in agents/ or 'main-loop' (expected one of: adr-writer, architect, backend-dev, designer, devops, evaluator, frontend-dev, main-loop, owasp-reviewer, product-owner, quality-engineer, reviewer, scout)"
   ]
 }

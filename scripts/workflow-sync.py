@@ -89,6 +89,9 @@ def validator_copy(root):
 PLUGIN_REL = "wellforge-plugin"
 COMPILED_DIR = os.path.join(PLUGIN_REL, "config", "workflows", "compiled")
 TIERS = ("spike", "mvp", "production")
+# Non-default execution profiles (WF-024): (profile, tier) pairs, compiled and rendered from
+# config/workflows/<profile>/ and validated against the default definitions.
+PROFILE_TIERS = (("native", "mvp"), ("native", "production"))
 
 
 def _state(root):
@@ -118,6 +121,17 @@ def _state(root):
             if problems:
                 raise SourceError(f"{tier} plan does not validate against {wf.PLAN_SCHEMA_FILE}: {problems[0]}")
             plans[tier] = plan
+        pdefs = {}
+        for prof in sorted({p for p, _t in PROFILE_TIERS}):
+            _s, _c, pdefs[prof], base = wf.load_profile(definitions, prof)
+            for p2, tier in PROFILE_TIERS:
+                if p2 != prof:
+                    continue
+                plan = wf.compile_tier(tier, pdefs[prof], catalogue, sources, schema, base)
+                problems = wf.S.validate(plan, plan_schema)
+                if problems:
+                    raise SourceError(f"{prof}/{tier} plan does not validate against {wf.PLAN_SCHEMA_FILE}: {problems[0]}")
+                plans[f"{prof}/{tier}"] = plan
     except wf.Invalid as exc:
         lines = "\n  ".join(wf.format_problem(p) for p in exc.problems[:5])
         raise SourceError(f"cannot compile the plans: the definitions are rejected (run workflow.py validate):\n  {lines}")
@@ -125,7 +139,7 @@ def _state(root):
         raise SourceError(str(exc))
     except (wf.LoadError, wf.S.SchemaError) as exc:
         raise SourceError(f"cannot compile the plans: {exc}")
-    state = {"wf": wf, "catalogue": catalogue, "defs": defs, "sources": sources, "plans": plans}
+    state = {"wf": wf, "catalogue": catalogue, "defs": defs, "sources": sources, "plans": plans, "pdefs": pdefs}
     _STATE_CACHE[root] = state
     return state
 
@@ -146,12 +160,14 @@ def compiled_plan(tier):
 GOLDEN_DIR = os.path.join(PLUGIN_REL, "scripts", "tests", "fixtures", "workflows", "golden")
 
 
-def golden(tier):
+def golden(tier, profile=None):
     def build(root):
         st = _state(root)
         wf = st["wf"]
-        return wf.render_tier(tier, st["defs"], st["catalogue"], st["sources"], [],
-                              st["plans"][tier]["plan_sha256"]).encode("utf-8")
+        defs = st["pdefs"][profile] if profile else st["defs"]
+        key = f"{profile}/{tier}" if profile else tier
+        return wf.render_tier(tier, defs, st["catalogue"], st["sources"], [],
+                              st["plans"][key]["plan_sha256"]).encode("utf-8")
     return build
 
 
@@ -209,6 +225,9 @@ TARGETS = [
     ("validator", VALIDATOR_COPY, validator_copy),
 ] + [(f"compiled-{t}", os.path.join(COMPILED_DIR, f"{t}.plan.json"), compiled_plan(t)) for t in TIERS
 ] + [(f"golden-{t}", os.path.join(GOLDEN_DIR, f"{t}.md"), golden(t)) for t in TIERS
+] + [(f"compiled-{p}-{t}", os.path.join(COMPILED_DIR, p, f"{t}.plan.json"), compiled_plan(f"{p}/{t}"))
+     for p, t in PROFILE_TIERS
+] + [(f"golden-{p}-{t}", os.path.join(GOLDEN_DIR, p, f"{t}.md"), golden(t, p)) for p, t in PROFILE_TIERS
 ] + [(f"block-{name}", rel, block_target(name, rel, body)) for name, rel, body in BLOCKS]
 
 

@@ -14,6 +14,6 @@
     }
   ],
   "expect": [
-    "mvp.json: revision-mismatch at $.verifications[12].evidence.revision: 'qe' and 'security' run in parallel on different revisions 'implement' and 'verify' (expected one revision)"
+    "mvp.json: revision-mismatch at $.verifications[13].evidence.revision: 'qe' and 'security' run in parallel on different revisions 'implement' and 'verify' (expected one revision)"
   ]
 }

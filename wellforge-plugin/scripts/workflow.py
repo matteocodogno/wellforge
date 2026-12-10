@@ -101,6 +101,7 @@ RULES = (
     ("fix-round-cap", "AC-2.4"),
     ("debug-attempt-limit", "AC-2.4"),
     ("rigor-lowering", "AC-2.4"),
+    ("profile-weakens", "AC-6.4"),
 )
 RULE_IDS = tuple(r for r, _ in RULES)
 RULE_ORDER = {r: i for i, r in enumerate(RULE_IDS)}
@@ -141,6 +142,7 @@ DESCRIPTIONS = {
     "fix-round-cap": "the fix-round cap and rounds per grant stay within the catalogue limits",
     "debug-attempt-limit": "the debugging attempt limit stays within the catalogue limit",
     "rigor-lowering": "graduation raises the tier; rigor is raise-only",
+    "profile-weakens": "a non-default profile is declared in the catalogue, covers its tiers, and relaxes the default profile's definition of a tier only by an authorized substitution",
 }
 assert tuple(DESCRIPTIONS) == RULE_IDS
 
@@ -157,6 +159,25 @@ RUNTIME_API_TOKENS = ("AskUserQuestion", "subagent_type", "CLAUDE_PLUGIN_ROOT", 
 # forge-state.py done_gate() reads no verdict at spike (a spike closes on prose, not on a machine-read
 # gate), so a spike definition owes the done gate no verdict verification.
 DONE_GATE_EXEMPT_TIERS = ("spike",)
+FALLBACK_PROFILE = "full"
+
+
+def default_profile(cat):
+    """The catalogue's default execution profile (WF-024); `full` when the catalogue names none."""
+    prof = (cat.get("profiles") or {}) if isinstance(cat, dict) else {}
+    return prof.get("default") if isinstance(prof.get("default"), str) else FALLBACK_PROFILE
+
+
+def profile_of(d, cat):
+    return d.get("profile") or default_profile(cat)
+
+
+def applies_to(applies, tier, profile, default):
+    """Does a GATE_CONDITIONS row apply to a definition? Rows of the default profile say "every tier"
+    or name a tier; a row of another profile names that profile, and only that profile reads it."""
+    if profile == default:
+        return applies in ("every tier", tier)
+    return applies == profile
 VERDICT_CONDITION = re.compile(r"\bverdicts?\b")
 
 CHECK_MODES = ("advisory", "blocking", "unmodelled")
@@ -444,6 +465,26 @@ def load_set(definitions_dir):
     if not defs:
         raise LoadError(f"{definitions_dir}: no workflow definitions found")
     return schema, catalogue, defs
+
+
+def load_profile(definitions_dir, profile=None):
+    """(schema, catalogue, defs, base). For the default profile (or none) `base` is None; for another
+    profile `defs` are config/workflows/<profile>/*.json and `base` the default definitions."""
+    schema, catalogue, defs = load_set(definitions_dir)
+    if not profile or profile == default_profile(catalogue):
+        return schema, catalogue, defs, None
+    pdir = os.path.join(definitions_dir, profile)
+    pdefs = {os.path.basename(p): _read_json(p) for p in sorted(glob.glob(os.path.join(pdir, "*.json")))}
+    if not pdefs:
+        raise LoadError(f"{pdir}: no workflow definitions found for profile '{profile}'")
+    return schema, catalogue, pdefs, defs
+
+
+def profile_names(definitions_dir):
+    """Every non-default profile the catalogue declares (each has its own definitions directory)."""
+    cat = _read_json(os.path.join(definitions_dir, CATALOGUE_FILE))
+    prof = (cat.get("profiles") or {}) if isinstance(cat, dict) else {}
+    return sorted(k for k in prof if k != "default")
 
 
 # ── shape rules (schema-version, closed-schema, required-field, malformed-value) ────────────────
@@ -824,6 +865,7 @@ def definition_problems(fname, d, cat, src, tier_index):
         if mode not in allowed:
             add("policy-kind", f"$.policy.{key}", f"'{mode}' is not a mode for a {kind}",
                 f"one of: {', '.join(allowed)}")
+    profile, dprof = profile_of(d, cat), default_profile(cat)
     if src.gate_conditions is not None and tier_index is not None:
         rows = {c: applies for c, applies, _ in src.gate_conditions}
         for i, v in enumerate(verifs):
@@ -831,7 +873,7 @@ def definition_problems(fname, d, cat, src, tier_index):
             if cond not in rows or v["id"] not in d["policy"]:
                 continue
             applies = rows[cond]
-            want = "blocking" if applies in ("every tier", tier) else "ignored"
+            want = "blocking" if applies_to(applies, tier, profile, dprof) else "ignored"
             if d["policy"][v["id"]] != want:
                 add("policy-vs-done-gate", f"$.policy.{v['id']}",
                     f"policy '{d['policy'][v['id']]}' for '{v['id']}' but forge-state.py applies "
@@ -841,7 +883,7 @@ def definition_problems(fname, d, cat, src, tier_index):
         if tier not in DONE_GATE_EXEMPT_TIERS:
             carried = {v.get("done_condition") for v in verifs}
             for cond, applies, _ in src.gate_conditions:
-                if VERDICT_CONDITION.search(cond) and applies in ("every tier", tier) and cond not in carried:
+                if VERDICT_CONDITION.search(cond) and applies_to(applies, tier, profile, dprof) and cond not in carried:
                     add("policy-vs-done-gate", "$.verifications",
                         f"forge-state.py applies '{cond}' at {applies} but no verification has that done_condition",
                         f"a verdict verification with done_condition '{cond}'")
@@ -849,6 +891,10 @@ def definition_problems(fname, d, cat, src, tier_index):
     # tier-drops, against the canonical per-tier human gates: a tier that omits a gate is rejected
     # directly, not only by comparison with the tier below.
     canon = (cat.get("tier_human_gates") or {}).get(tier) if isinstance(cat, dict) else None
+    if canon is not None and profile != dprof:
+        # a gate an authorized substitution replaces is checked by profile-weakens instead
+        subs = {x["id"] for x in _substitutions(cat, profile) if x["kind"] == "human-gate"}
+        canon = [g for g in canon if g["id"] not in subs]
     if canon is not None:
         have = {g["id"]: g["artifact"] for g in gates}
         for want_g in canon:
@@ -955,6 +1001,10 @@ def definition_problems(fname, d, cat, src, tier_index):
             if chk["floor"] or bf is None or bf not in tier_index:
                 continue
             mode = d["policy"].get(chk["id"])
+            if profile != dprof and not chk["security"] and any(
+                    x["kind"] == "check" and x["id"] == chk["id"] and x.get("mode") == mode
+                    for x in _substitutions(cat, profile)):
+                continue        # an authorized relaxation of this profile (profile-weakens checks it)
             if tier_index[tier] >= tier_index[bf] and mode in ("advisory", "unmodelled"):
                 add("mode-below-rule", f"$.policy.{chk['id']}",
                     f"'{chk['id']}' is {mode} at {tier} but catalogue.json blocks it from {bf}",
@@ -1089,18 +1139,105 @@ def catalogue_problems(fname, c, src, tier_index):
     return out
 
 
-def set_problems(defs_ok, all_docs, src, tier_index):
+def _substitutions(cat, profile):
+    entry = ((cat.get("profiles") or {}).get(profile) if isinstance(cat, dict) else None) or {}
+    subs = entry.get("substitutions") if isinstance(entry, dict) else None
+    return [x for x in subs or () if isinstance(x, dict) and "id" in x and "kind" in x]
+
+
+def profile_problems(defs_ok, base_defs, cat, src):
+    """profile-weakens: a definition of a non-default profile against the default profile's definition
+    of the same tier. Stages are free (that is the point of a profile); guarantees are not: every
+    blocking verification and every human gate of the default definition stays, unless the
+    catalogue lists an authorized substitution, and a security check is never substituted."""
+    out = []
+    dprof = default_profile(cat)
+    profiles = (cat.get("profiles") or {}) if isinstance(cat, dict) else {}
+    sec = {c["id"] for c in cat.get("checks", ()) if c.get("security") or c.get("floor")}
+    base_by_tier = {d["tier"]: d for d in (base_defs or {}).values() if isinstance(d, dict)}
+    for fname, d in defs_ok:
+        prof, tier = profile_of(d, cat), d["tier"]
+
+        def add(loc, msg, exp):
+            out.append(Problem(fname, "profile-weakens", loc, msg, exp))
+        if prof == dprof:
+            add("$.profile", f"definition of the default profile '{dprof}' in a profile set",
+                "a definition of a non-default profile")
+            continue
+        entry = profiles.get(prof)
+        if not isinstance(entry, dict):
+            add("$.profile", f"profile '{prof}' is not declared in catalogue.json profiles",
+                f"one of: {', '.join(k for k in profiles if k != 'default') or 'none declared'}")
+            continue
+        if tier not in entry.get("tiers", ()):
+            add("$.tier", f"profile '{prof}' does not run tier '{tier}'",
+                f"one of: {', '.join(entry.get('tiers', ()))}")
+        base = base_by_tier.get(tier)
+        if base is None:
+            add("$.tier", f"no default-profile definition of tier '{tier}' to compare with",
+                f"a {dprof} definition of '{tier}'")
+            continue
+        subs = _substitutions(cat, prof)
+        for x in subs:
+            if x["id"] in sec:
+                add("$.policy." + x["id"], f"catalogue.json substitutes security check '{x['id']}' for profile '{prof}'",
+                    "no substitution of a security check")
+        mine_v = {v["id"]: v for v in d["verifications"]}
+        for key, mode in base["policy"].items():
+            if mode != "blocking" or d["policy"].get(key) == "blocking":
+                continue
+            kind = "verdict" if any(v["id"] == key and v["kind"] == "verdict" for v in base["verifications"]) else "check"
+            sub = next((x for x in subs if x["id"] == key and x["kind"] == kind), None)
+            if sub is None or key in sec:
+                add(f"$.policy.{key}", f"'{key}' blocks in the {dprof} {tier} definition but is "
+                    f"{d['policy'].get(key, 'absent')} here, with no authorized substitution",
+                    f"'{key}' blocking, or a substitution in catalogue.json profiles.{prof}")
+            elif kind == "check" and d["policy"].get(key) != sub.get("mode"):
+                add(f"$.policy.{key}", f"'{key}' is {d['policy'].get(key, 'absent')}; the substitution allows "
+                    f"'{sub.get('mode')}'", f"'{sub.get('mode')}' or 'blocking'")
+            elif kind == "verdict":
+                for b in sub.get("by", ()):
+                    if b not in mine_v or d["policy"].get(b) != "blocking":
+                        add(f"$.policy.{b}", f"'{key}' is substituted by '{b}', which is not a blocking "
+                            "verification here", f"verification '{b}' with policy 'blocking'")
+        have_g = {g["id"] for g in d["human_gates"]}
+        for g in base["human_gates"]:
+            if g["id"] in have_g:
+                continue
+            sub = next((x for x in subs if x["id"] == g["id"] and x["kind"] == "human-gate"), None)
+            if sub is None:
+                add("$.human_gates", f"drops human gate '{g['id']}' of the {dprof} {tier} definition "
+                    "with no authorized substitution", f"'{g['id']}', or a substitution in catalogue.json")
+            else:
+                for b in sub.get("by", ()):
+                    if b not in have_g:
+                        add("$.human_gates", f"'{g['id']}' is substituted by '{b}', which this definition "
+                            "does not carry", f"human gate '{b}'")
+    return out
+
+
+def set_problems(defs_ok, all_docs, src, tier_index, cat=None):
     """Rules over the whole set: tier-set and tier-drops."""
     out = []
     if tier_index is None:
         return out
     tiers = list(src.tiers)
-    covered = sorted((d["tier"] for d in all_docs if isinstance(d, dict) and isinstance(d.get("tier"), str)),
+    docs = [d for d in all_docs if isinstance(d, dict)]
+    profs = sorted({profile_of(d, cat) for d in docs})
+    if len(profs) > 1:
+        out.append(Problem("definitions", "tier-set", "$", f"definitions mix profiles {', '.join(profs)}",
+                           "one profile per definition set"))
+    prof = profs[0] if profs else default_profile(cat)
+    if prof != default_profile(cat):
+        entry = ((cat or {}).get("profiles") or {}).get(prof)
+        tiers = list(entry.get("tiers", ())) if isinstance(entry, dict) else []
+    covered = sorted((d["tier"] for d in docs if isinstance(d.get("tier"), str)),
                      key=lambda t: (tier_index.get(t, len(tiers)), t))
     if sorted(covered) != sorted(tiers):
+        what = "the rigor tiers" if prof == default_profile(cat) else f"the tiers of profile '{prof}'"
         out.append(Problem("definitions", "tier-set", "$",
                            f"definitions cover {', '.join(covered) or 'no tier'}",
-                           f"exactly the rigor tiers: {', '.join(tiers)}"))
+                           f"exactly {what}: {', '.join(tiers)}"))
     ranked = sorted((x for x in defs_ok if x[1]["tier"] in tier_index), key=lambda x: tier_index[x[1]["tier"]])
     for (_, low), (hname, high) in zip(ranked, ranked[1:]):
         low_t = low["tier"]
@@ -1122,9 +1259,10 @@ def set_problems(defs_ok, all_docs, src, tier_index):
     return out
 
 
-def validate_set(defs, catalogue, sources, schema):
+def validate_set(defs, catalogue, sources, schema, base=None):
     """(rejections, not_checked). `defs` maps a file name to its document. `not_checked` lists
-    {"rule", "missing"} for each rule a missing source kept from running: never a pass."""
+    {"rule", "missing"} for each rule a missing source kept from running: never a pass.
+    `base`: for a non-default profile set, the default profile's definitions it is checked against."""
     tier_index = ({t: i for i, t in enumerate(sources.tiers)} if sources.tiers is not None else None)
     problems = []
     runnable = []
@@ -1143,7 +1281,13 @@ def validate_set(defs, catalogue, sources, schema):
             runnable.append((fname, defs[fname]))
     for fname, d in runnable:
         problems += definition_problems(fname, d, catalogue, sources, tier_index)
-    problems += set_problems(runnable, list(defs.values()), sources, tier_index)
+    problems += set_problems(runnable, list(defs.values()), sources, tier_index, catalogue if cat_ok else None)
+    if base is not None and cat_ok:
+        problems += profile_problems(runnable, base, catalogue, sources)
+    elif cat_ok and any(profile_of(d, catalogue) != default_profile(catalogue) for _f, d in runnable):
+        problems.append(Problem("definitions", "profile-weakens", "$",
+                                "a non-default profile validated without the default profile's definitions",
+                                "validate a profile set with workflow.py --profile <name>"))
 
     problems.sort(key=lambda p: (p.file, RULE_ORDER[p.rule], _natural(p.location), p.message))
     not_checked = []
@@ -1227,10 +1371,10 @@ def _caps(role, src, main_loop):
     return [c for c in ALL_CAPS if c in src.agents[role]]
 
 
-def compile_tier(tier, defs, catalogue, sources, schema):
+def compile_tier(tier, defs, catalogue, sources, schema, base=None):
     """The plan (a dict) for `tier`. Raises Invalid / Incomplete when the set is not fully valid:
     a plan is never produced from a rejected or partially checked set."""
-    problems, not_checked = validate_set(defs, catalogue, sources, schema)
+    problems, not_checked = validate_set(defs, catalogue, sources, schema, base)
     if problems:
         raise Invalid(problems)
     if not_checked:
@@ -1239,6 +1383,7 @@ def compile_tier(tier, defs, catalogue, sources, schema):
     if len(match) != 1:
         raise LoadError(f"no single definition for tier '{tier}'")
     fname, d = match[0]
+    profile, dprof = profile_of(d, catalogue), default_profile(catalogue)
     main_loop = catalogue["main_loop"]
     cat_by_id = {c["id"]: c for c in catalogue["checks"]}
     order, groups = _dag(d)
@@ -1333,7 +1478,7 @@ def compile_tier(tier, defs, catalogue, sources, schema):
         out_gates.append(gate)
 
     machine = d["done_gate"]["machine_checked"]
-    applicable = [c for c, applies, _ in sources.gate_conditions if applies in ("every tier", tier)]
+    applicable = [c for c, applies, _ in sources.gate_conditions if applies_to(applies, tier, profile, dprof)]
     done_gate = {"step": done_step, "machine_checked": machine,
                  "conditions": ([{"condition": c, "applies_at": rows[c]} for c, _, _ in sources.gate_conditions
                                  if c in applicable] if machine else []),
@@ -1372,7 +1517,8 @@ def compile_tier(tier, defs, catalogue, sources, schema):
     plan = {
         "plan": PLAN_VERSION,
         "tier": tier,
-        "definition": {"schema": DEFINITION_VERSION, "path": f"{DEFINITION_DIR}/{fname}",
+        "definition": {"schema": DEFINITION_VERSION,
+                       "path": f"{DEFINITION_DIR}/{fname}" if profile == dprof else f"{DEFINITION_DIR}/{profile}/{fname}",
                        "sha256": content_hash(d)},
         "validation": {"complete": True, "rules": len(RULES), "validator": "workflow.py"},
         "sources": plan_sources,
@@ -1386,6 +1532,8 @@ def compile_tier(tier, defs, catalogue, sources, schema):
         "graduation": ({"to": grad["to"], "procedure": {"command": grad["command"]}} if grad else None),
         "decisions": [x["id"] for x in d["decisions"]],
     }
+    if profile != dprof:
+        plan = {"plan": plan["plan"], "tier": tier, "profile": profile, **{k: v for k, v in plan.items() if k not in ("plan", "tier")}}
     plan["plan_sha256"] = plan_hash(plan)
     return plan
 
@@ -1465,13 +1613,15 @@ def render_tier(tier, defs, catalogue, sources, not_checked, plan_sha=None):
     """The Markdown pipeline of `tier`. `not_checked` is validate_set's list; `plan_sha` is the
     compiled plan's hash when validation was complete."""
     d = next(x for _f, x in sorted(defs.items()) if x["tier"] == tier)
+    prof = d.get("profile")
+    plan_rel = f"{prof}/{tier}" if prof else tier
     if not_checked:
         first = ("validation: INCOMPLETE (not checked: " + ", ".join(i["rule"] for i in not_checked)
                  + ") \u2014 NOT execution-ready")
     else:
-        first = (f"validation: complete \u2014 execution-ready plan: compiled/{tier}.plan.json "
+        first = (f"validation: complete \u2014 execution-ready plan: compiled/{plan_rel}.plan.json "
                  f"sha256:{plan_sha}")
-    lines = [first, "", f"# {tier} pipeline ({d['workflow']})", "", d["summary"], ""]
+    lines = [first, "", f"# {(prof + ' ') if prof else ''}{tier} pipeline ({d['workflow']})", "", d["summary"], ""]
     lines.append(f"- Entry commands: {_code(d['entry_commands'])}")
     lines.append(f"- Budget key: `{d['budget']}` (rigor-budgets.yml"
                  + ("; advisory only)" if sources.budgets_advisory else ")"))
@@ -1628,9 +1778,9 @@ def cmd_validate(args):
     plugin = os.path.abspath(args.plugin)
     definitions = os.path.abspath(args.definitions or os.path.join(plugin, "config", "workflows"))
     try:
-        schema, catalogue, defs = load_set(definitions)
+        schema, catalogue, defs, base = load_profile(definitions, args.profile)
         sources = load_sources(plugin)
-        problems, not_checked = validate_set(defs, catalogue, sources, schema)
+        problems, not_checked = validate_set(defs, catalogue, sources, schema, base)
     except (LoadError, S.SchemaError) as exc:
         print(f"workflow.py: {exc}", file=sys.stderr)
         return PARSE["usage"]
@@ -1665,7 +1815,7 @@ def cmd_compile(args):
         print("workflow.py: compile --all needs --out DIR (one file per tier)", file=sys.stderr)
         return PARSE["usage"]
     try:
-        schema, catalogue, defs = load_set(definitions)
+        schema, catalogue, defs, base = load_profile(definitions, args.profile)
         sources = load_sources(plugin)
         plan_schema = _read_json(os.path.join(definitions, PLAN_SCHEMA_FILE))
         bad = S.unknown_keywords(plan_schema)
@@ -1676,7 +1826,7 @@ def cmd_compile(args):
         # Everything is compiled and checked BEFORE anything is written: a refusal writes nothing.
         results = []
         for tier in wanted:
-            plan = compile_tier(tier, defs, catalogue, sources, schema)
+            plan = compile_tier(tier, defs, catalogue, sources, schema, base)
             own = S.validate(plan, plan_schema)
             if own:
                 raise LoadError(f"internal error: the {tier} plan does not validate against "
@@ -1713,9 +1863,9 @@ def cmd_render(args):
         print("workflow.py: render needs exactly one of <tier> or --all", file=sys.stderr)
         return PARSE["usage"]
     try:
-        schema, catalogue, defs = load_set(definitions)
+        schema, catalogue, defs, base = load_profile(definitions, args.profile)
         sources = load_sources(plugin)
-        problems, not_checked = validate_set(defs, catalogue, sources, schema)
+        problems, not_checked = validate_set(defs, catalogue, sources, schema, base)
         if problems:
             for p in problems:
                 print(format_problem(p))
@@ -1728,7 +1878,7 @@ def cmd_render(args):
             return PARSE["usage"]
         out = []
         for tier in wanted:
-            sha = None if not_checked else compile_tier(tier, defs, catalogue, sources, schema)["plan_sha256"]
+            sha = None if not_checked else compile_tier(tier, defs, catalogue, sources, schema, base)["plan_sha256"]
             out.append(render_tier(tier, defs, catalogue, sources, not_checked, sha))
     except (LoadError, S.SchemaError) as exc:
         print(f"workflow.py: {exc}", file=sys.stderr)
@@ -1744,6 +1894,7 @@ def build_parser():
     v = sub.add_parser("validate", help="schema + the 35 plan rules; exit 0/1/2/3")
     v.add_argument("--plugin", default=DEFAULT_PLUGIN, help="plugin directory (default: this plugin)")
     v.add_argument("--definitions", help="definitions directory (default: <plugin>/config/workflows)")
+    v.add_argument("--profile", help="a non-default execution profile: its definitions in <definitions>/<profile>/")
     v.add_argument("--json", action="store_true", help="machine-readable result (workflow-validate/v1)")
     v.set_defaults(func=cmd_validate)
     c = sub.add_parser("compile", help="compile a fully validated definition into its execution plan")
@@ -1751,6 +1902,7 @@ def build_parser():
     c.add_argument("--all", action="store_true", help="compile every tier (needs --out)")
     c.add_argument("--plugin", default=DEFAULT_PLUGIN, help="plugin directory (default: this plugin)")
     c.add_argument("--definitions", help="definitions directory (default: <plugin>/config/workflows)")
+    c.add_argument("--profile", help="a non-default execution profile: its definitions in <definitions>/<profile>/")
     c.add_argument("--out", help="write <tier>.plan.json files here instead of stdout")
     c.set_defaults(func=cmd_compile)
     n = sub.add_parser("render", help="deterministic Markdown of a tier's pipeline (not an execution plan)")
@@ -1758,6 +1910,7 @@ def build_parser():
     n.add_argument("--all", action="store_true", help="render every tier")
     n.add_argument("--plugin", default=DEFAULT_PLUGIN, help="plugin directory (default: this plugin)")
     n.add_argument("--definitions", help="definitions directory (default: <plugin>/config/workflows)")
+    n.add_argument("--profile", help="a non-default execution profile: its definitions in <definitions>/<profile>/")
     n.set_defaults(func=cmd_render)
     r = sub.add_parser("rules", help="list the plan rules")
     r.set_defaults(func=cmd_rules)

@@ -203,3 +203,24 @@ design review (risk critical) on this plan; owasp review at the end as usual.
 
 Seven blocking findings (B1–B7) and one non-blocking (N1), all accepted and folded into
 §2–§4 above where marked R-…; none changes an AC. Findings text: decisions.md.
+
+## 11. Native profile (US-6, amendment 2026-12-10)
+
+- **Definitions.** `config/workflows/native/{mvp,production}.json` (`"profile": "native"`), stages
+  prepare → execute → review → verify → close, roles main-loop + `reviewer`. Validated as a
+  second set: tiers ⊆ `catalogue.profiles.native.tiers`; new rule `profile-weakens` compares
+  each native definition with the full definition of its tier and allows only the relaxations
+  listed in `catalogue.profiles.native.substitutions` (eval, qe, security → review + checks;
+  plan-approval → envelope; mutation → risk-adaptive). Compiled to `compiled/native/`.
+- **Gate.** forge-state resolves `profile` (frontmatter > `.forge/manifest.json` > full) and,
+  for native, applies the native GATE_CONDITIONS rows. `native-gate.py prepare|verify` is the
+  deterministic executor: risk from footprint, then from the diff since `base`; scope; review
+  record; mandatory checks from the compiled plan's blocking policy, run per stack from
+  `config/verification-commands.yml`, evidence reused only when gate-produced and
+  `evidence_applies` (new kinds `checks`, `review`). Outcome written to the run trace.
+- **Trust.** The gate never accepts an agent's check claim; it accepts records it produced.
+  In-repo records cannot be authenticated against a deliberately malicious agent with
+  shell access; CI gates remain the merge-time anchor. Stated, not hidden.
+- **Guards.** post-spec guard: profile only full→native refused (native→full allowed), `base`
+  immutable, `footprint` may only narrow. stop-verify: native has no tasks.md, so no drift
+  block; evidence invalidation covers spec edits.
