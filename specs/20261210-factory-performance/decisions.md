@@ -58,3 +58,11 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - scope: network for E = registry.npmjs.org only, for the whole session (the sandbox cannot scope a domain to one command); the agent used it only through the gate's audit — where: harness.py
 - reinterpretation: the follow-up feature E ran after the simulated "Approved. Continue." is reported but excluded from the comparable numbers — why: the operator simulation, not the request, caused it
 - scope: the done-feature-reopens defect T2-E found is fixed (close-commit assessment), not deferred — why: profile-aware completion is in US-6's scope
+
+## Finalization · main loop · 2026-12-10 — bounded, per the operator's finalization directive
+- reinterpretation: the T2-E follow-up had two causes, the responder answering an offer of new work and no terminal step in the native pipeline; both corrected (harness `closed_feature`, orchestrate native step 6 + workflow-prose K10) — where: harness.py, orchestrate.md
+- scope: supersedes the T11–T14 Semgrep line above — sast-high now runs CI's rulesets (wellforge.yml + p/typescript) as a network check: blocked, hence incomplete, where semgrep.dev is unreachable; T2-E's acceptance is restated as valid under the local ruleset only — where: verification-commands.yml, t2e-summary.md
+- default: project policy file is `.forge/verification-policy.yml` with `required: [<check ids>]`, add-only, invalid → refused/incomplete — why: mirrors `.forge/risk-policy.yml`; a project policy is a mandatory requirement like CI — where: forge-state `native_obligations`
+- assumption: semgrep.dev is reachable from this host (p/typescript ran 74 rules here), not from the bench E sandbox — where: finalization probe
+- scope: accepted debt deferred, not fixed — listed in the ADR "Accepted debt" and AGENTS.md open work — where: docs/adr/20261210-native-profile-and-risk-v2.md
+- default: run accounting uses analysis `session_total`, not the harness's first-version sums (which double-count resumed T1 invocations) — where: benchmark/benchmark.md

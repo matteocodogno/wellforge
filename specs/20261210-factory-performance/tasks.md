@@ -48,7 +48,7 @@ one eval pass at the end. Design review (risk critical): one, on plan.md, in par
 - [x] T15: T1-E and T2-E validation — refs: AC-6.8 — deps: T14
   - touch: `specs/20261210-factory-performance/benchmark/**`
   - done when: results recorded incl. external security checks on T2-D output
-- [ ] T9: progressive benchmark Stage 1–2 and report — refs: AC-5.1 — deps: T8
+- [x] T9: progressive benchmark Stage 1–2 and report — refs: AC-5.1 — deps: T8
   - touch: `specs/20261210-factory-performance/benchmark/**`
   - done when: benchmark.md reports every run (incl. capped/failed) within the budgets
 - [ ] T10: all gates green, spec status → done — refs: all ACs — deps: T9
