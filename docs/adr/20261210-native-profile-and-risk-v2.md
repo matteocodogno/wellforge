@@ -116,6 +116,11 @@ profile to run.
     `verification-commands.yml`, `config/workflows/**`, `config/gates/**`, the reviewer agent,
     `.github/workflows/**`, the trigger matcher, the stop hook, the Codex install
     (`.codex/wellforge/**`) and `.forge/` policy and manifest files.
+    - Before fix round 3, these dot-directory rules never matched: the trigger matcher's path
+      normalisation stripped leading dots as characters, turning `.github/x` into `github/x`.
+      It now drops only a literal `./` prefix. The regression tests use the production
+      matcher; with no matcher every path reads critical, which had made the earlier tests
+      vacuous.
   - Only `.forge/runs/` and the feature's own markdown are bookkeeping.
   - `rigor` is part of the authorization.
   - The post-spec guard reads a column-0 footprint list.

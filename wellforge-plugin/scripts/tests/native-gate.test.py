@@ -455,6 +455,46 @@ check("policy unreadable: the diff is not reported as assessed",
 cleanup(d)
 
 # ── security review findings (WF-024 finalization) ───────────────────────────────────────────
+# The PRODUCTION matcher, never st=None: with no matcher every path reads critical, which made the
+# first M3/N2 checks vacuous (round-2 review).
+REAL_ST = FS._security_triggers()
+REAL_CFG = REAL_ST.load_config() if REAL_ST else None
+check("real matcher: security-triggers.py and its config load", (REAL_ST is not None, REAL_CFG is not None), (True, True))
+
+
+def real_risk(pth):
+    return FS.classify_path_risk(pth, FS._risk_policy(REPO), REAL_CFG, REAL_ST)[0]
+
+
+# round 3: dot-directories are matched (security-triggers `_norm` stripped leading dots as characters)
+for pth in (".github/workflows/ci.yml", ".github/workflows/quality-node.yml", "./.github/workflows/ci.yml",
+            ".forge/manifest.json", ".forge/adoption.json", ".forge/risk-policy.yml",
+            ".forge/verification-policy.yml", ".codex/wellforge/scripts/native-gate.py",
+            ".codex/wellforge/scripts/forge-state.py", ".codex/wellforge/config/risk-policy.yml",
+            "api/src/routes/auth.ts"):                   # surface + trigger: critical wins
+    check(f"round 3: {pth} is critical (real matcher)", real_risk(pth), "critical")
+for pth, want in (("api/src/greet/index.ts", "none"), ("api/src/routes/health.ts", "surface"),
+                  ("github/workflows/ci.yml", "none"), ("forge/manifest.json", "none"),
+                  ("codex/wellforge/x.py", "none"), (".github/ISSUE_TEMPLATE/bug.md", "none"),
+                  (".forge/runs/r.json", "none"), ("docs/codex.md", "none")):
+    check(f"round 3 negative: {pth} is {want} (real matcher)", real_risk(pth), want)
+for fp in ((".github/workflows/**",), (".forge/manifest.json",), (".codex/wellforge/**",)):
+    d = project(footprint=fp)
+    code, data, err = run("prepare", d)
+    check(f"round 3: prepare refuses the critical footprint {fp[0]}", (code, data.get("outcome")), (3, "refused"))
+    cleanup(d)
+d = project(footprint=("api/**", ".github/**", ".codex/**"))
+code, data, err = run("prepare", d)       # not ready (no stack owns .github/.codex), base recorded
+check("round 3: a broad footprint is not refused up front (no protected file exists yet)", code in (0, 4), True)
+commit(d, "chore(greet): prepare")
+implement(d, path=".github/workflows/ci.yml", text="on: push\njobs: {}\n", msg="ci: change the workflow")
+implement(d, path=".codex/wellforge/config/x.yml", text="a: 1\n", msg="chore: change the gate copy")
+review(d)
+code, data, _ = run("verify", d)
+check("round 3: a diff touching protected paths is never accepted", (code, data["risk"]["effective"]), (2, "critical"))
+check("round 3: no gate check ran on it", data.get("checks"), {})
+cleanup(d)
+
 # H1: work committed after the spec but before prepare would be hidden behind a late base
 d = project()
 implement(d)
@@ -521,7 +561,7 @@ cleanup(d)
 pol_now = FS._risk_policy(REPO)
 for pth in (".codex/wellforge/scripts/native-gate.py", ".codex/wellforge/config/verification-commands.yml",
             "wellforge-plugin/scripts/security-triggers.py", "wellforge-plugin/hooks/scripts/stop-verify.sh"):
-    check(f"N2: {pth} is critical", FS.classify_path_risk(pth, pol_now, None, None)[0], "critical")
+    check(f"N2: {pth} is critical", real_risk(pth), "critical")
 
 # M2: a non-ASCII path is assessed by content, not skipped as quoted
 d = prepared(footprint=("api/**",))
@@ -535,7 +575,7 @@ pol = FS._risk_policy(REPO)
 for pth in ("wellforge-plugin/scripts/native-gate.py", "wellforge-plugin/config/verification-commands.yml",
             "wellforge-plugin/config/workflows/native/mvp.json", "wellforge-plugin/config/gates/betterleaks.toml",
             ".github/workflows/ci.yml", ".forge/manifest.json", ".forge/verification-policy.yml"):
-    check(f"M3: {pth} is critical", FS.classify_path_risk(pth, pol, None, None)[0], "critical")
+    check(f"M3: {pth} is critical", real_risk(pth), "critical")
 # M4: lowering rigor is an authorization change; .forge/ outside runs/ is not bookkeeping
 d = prepared(rigor="production")
 write(d, SPEC, open(os.path.join(d, SPEC)).read().replace("rigor: production", "rigor: mvp"))

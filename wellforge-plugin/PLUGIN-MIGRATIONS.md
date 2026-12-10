@@ -62,6 +62,10 @@ between "nothing to do" and "nobody wrote it down".
   - Lowering `rigor:` after prepare is an authorization change.
   - Changes to `.forge/` (other than `runs/`) and to code under the feature's spec directory
     are no longer ignored as bookkeeping.
+- **Security-trigger matching fix (automatic).** Path rules for dot-directories now match.
+  Before, `.github/x` was normalised to `github/x`, so a project's `.forge/risk-policy.yml`
+  entries or trigger patterns under a dot-directory never fired. A change under such a path
+  can now dispatch the security review or derive `critical` where it did not before.
 
 ## 2.81.0 — worker and workspace isolation (WF-008)
 

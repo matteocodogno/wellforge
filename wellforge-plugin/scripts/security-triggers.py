@@ -38,7 +38,13 @@ def load_config(path=None):
 
 
 def _norm(path):
-    return path.replace("\\", "/").lstrip("./").lower()
+    """Repo-relative, lower-case, `/`-separated. Only a literal `./` prefix (and a leading `/`) is
+    dropped: `lstrip("./")` stripped CHARACTERS, so `.github/x` became `github/x` and no rule for a
+    dot-directory (`.github/workflows/**`, `.forge/*`, `.codex/wellforge/**`) could ever match."""
+    p = path.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.lstrip("/").lower()
 
 
 def match_path(path, cfg):

@@ -77,3 +77,9 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - scope: N2 closed — the trigger matcher, the stop hook and the Codex install (`.codex/wellforge/**`) are critical paths — where: risk-policy.yml (and its generated Codex mirror)
 - assumption: an unrelated commit between the spec and prepare is a false refusal; accepted as fail-closed, remedy is to recommit the spec and prepare — where: ADR
 - default: this is the 2nd and last fix round under the 2-round cap; a further finding ≥ medium escalates to the operator
+
+## Finalization · security fix round 3 (operator-authorized extension) · main loop · 2026-12-10
+- scope: the operator explicitly granted ONE additional, narrowly scoped remediation round past the 2-round cap, for the open medium (N2, reopening the dot-path part of M3) from the owasp confirmation review on 3600e3d — where: this conversation, recorded here as `fix_rounds.extensions[]`
+- scope: security-triggers `_norm` drops only a literal `./` prefix (and a leading `/`); leading dots are kept, so `.github/workflows/**`, `.forge/*` policy/manifest and `.codex/wellforge/**` rules match; `../` handling is unchanged (never stripped by the new code; previously stripped as characters — outside-project paths keep their prefix, as `_changed_since` documents)
+- default: regression tests call the production matcher (`real_risk`), and assert it loaded; positive cases (incl. critical-over-surface precedence), negative cases (ordinary paths, undotted look-alikes, `.forge/runs/`), prepare refusing those footprints, and a diff touching them never accepted — where: native-gate.test.py
+- scope: no other change in this round
