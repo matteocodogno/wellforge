@@ -23,6 +23,15 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v1.1.3 — spring-kotlin-react: `mvn verify` no longer lints generated jOOQ code
+
+**Action: none.** spring-kotlin-react with `db=postgres` only. From the first table on,
+`mvn verify` failed in ktlint on `target/generated-sources/jooq`, because jooq-codegen adds
+that directory to the compile source roots. The mise tasks and the CI gate never hit it
+(they run ktlint standalone), so nothing you run through them changes. `copier update` adds a
+`sourcesExcludes` entry for `<base_package>/dal/jooq/**` to the ktlint plugin in
+`backend/pom.xml`. If you worked around it in the pom yourself, keep one of the two.
+
 ## v1.1.2 — new projects pin `gates-v23`: the template-drift heartbeat runs at all
 
 **Action: move `gates_ref` to `gates-v23`** (`copier update --data gates_ref=gates-v23`, or
