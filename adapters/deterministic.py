@@ -44,7 +44,9 @@ SCRIPTS = ("forge-state.py", "run-report.py", "security-triggers.py",
            "forge-run.py",
            # WF-008: the worker-isolation CLI. It imports the `forgeworker` package (PACKAGES) from
            # its own directory, so the two ship together.
-           "forge-worker.py")
+           "forge-worker.py",
+           # WF-024: per-task context packs (imports forge-state.py from its own directory).
+           "context-pack.py")
 
 # Python packages under scripts/, copied as directory trees (only *.py; no __pycache__).
 PACKAGES = ("forgerun", "forgeworker")
@@ -55,6 +57,9 @@ ROOT_FILES = ("PLUGIN-MIGRATIONS.md",)
 # Configs the prompts and skills cite by path.
 CONFIGS = ("security-triggers.yml", "rigor-budgets.yml", "model-pricing.yml",
            "spec-frontmatter.schema.json", "slop-signs.yml",
+           # WF-024: forge-state.py reads both; without them evidence reuse stays off and
+           # risk derivation reports `policy: null` (fail-safe, but not the same behaviour).
+           "evidence-policy.yml", "risk-policy.yml",
            # WF-006: the tier pipelines as data and their compiled, hashed execution plans.
            # Subdirectory entries are allowed: ship() creates the parent directory.
            "workflows/workflow-0.1.schema.json", "workflows/plan-0.1.schema.json",

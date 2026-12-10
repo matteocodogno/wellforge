@@ -945,6 +945,17 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 57 — WF-024: factory performance and workflow optimization (added 2026-12-10)
+
+Spec `specs/20261210-factory-performance/` (plan §1 holds the Phase A measurements: WF-008A 61.1 h,
+~40% operator wait, 6.5x tokens per task vs WF-006, context per turn 133k → 258k). Changes the
+process, not the gates: governance envelope and four fixed material classes, `completes-after:` and
+pending decisions, a `risk:` axis separate from rigor, revision-bound evidence (shadow, replay,
+then enabled; ADR `docs/adr/20261210-revision-bound-evidence.md`), PERF-11 (status and gate read the
+same eval result), context packs, compact decisions. A progressive benchmark (A e8491d3, B ced58f3, C
+WF-024) measures it as a process comparison, without significance claims. Out of scope: WF-008B/C,
+WF-009, WF-010-013.
+
 ## Phase 56 — WF-008: workspace and worker isolation (added 2026-12-09)
 
 Spec `specs/20261207-workspace-isolation/` (plan: `plan.md`, normative; decisions: `decisions.md`). Workers get

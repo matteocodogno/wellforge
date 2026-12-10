@@ -20,12 +20,15 @@ this directory.
 | `wellforge/scripts/schema_subset.py` | generated prompts and skills |
 | `wellforge/scripts/forge-run.py` | generated prompts and skills |
 | `wellforge/scripts/forge-worker.py` | generated prompts and skills |
+| `wellforge/scripts/context-pack.py` | generated prompts and skills |
 | `wellforge/scripts/guard-preflight.sh` | generated prompts and skills |
 | `wellforge/config/security-triggers.yml` | generated prompts and skills |
 | `wellforge/config/rigor-budgets.yml` | generated prompts and skills |
 | `wellforge/config/model-pricing.yml` | generated prompts and skills |
 | `wellforge/config/spec-frontmatter.schema.json` | generated prompts and skills |
 | `wellforge/config/slop-signs.yml` | generated prompts and skills |
+| `wellforge/config/evidence-policy.yml` | generated prompts and skills |
+| `wellforge/config/risk-policy.yml` | generated prompts and skills |
 | `wellforge/config/workflows/workflow-0.1.schema.json` | generated prompts and skills |
 | `wellforge/config/workflows/plan-0.1.schema.json` | generated prompts and skills |
 | `wellforge/config/workflows/catalogue.json` | generated prompts and skills |

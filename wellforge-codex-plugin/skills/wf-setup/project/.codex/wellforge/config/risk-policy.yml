@@ -1,0 +1,24 @@
+# WellForge change-risk policy (WF-024) — the derived half of `risk:`.
+#
+# A feature's effective risk is the HIGHER of its declared `risk:` (spec frontmatter, absent =
+# standard) and the risk derived here from the union of its tasks' `touch:` paths:
+#   critical — a path matches a security-trigger rule (config/security-triggers.yml) or one of
+#              the critical_paths below (the controls that decide what "verified" means);
+#   standard — the assessment is incomplete: a task with `touch: unknown`, or no/empty touch:;
+#   low      — every task declared its footprint and nothing matched.
+# Unknown never becomes low. Risk changes process ceremony (design reviews, effort, checkpoints:
+# skills/rigor-tiers § Risk), never which gates are mandatory.
+#
+# A project may ADD paths in .forge/risk-policy.yml (`critical_paths:`); it cannot remove these.
+# Changing this file is a reviewed PR, like a gate threshold.
+version: risk-v1
+security_triggers: true
+critical_paths:
+  - "wellforge-plugin/scripts/forge-state.py"
+  - "wellforge-plugin/hooks/scripts/*guard*"
+  - "wellforge-plugin/config/security-triggers.yml"
+  - "wellforge-plugin/config/evidence-policy.yml"
+  - "wellforge-plugin/config/risk-policy.yml"
+  - "gates/**"
+  - "**/forgerun/**"
+  - "**/forgeworker/**"

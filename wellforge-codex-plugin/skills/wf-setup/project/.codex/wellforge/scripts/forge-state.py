@@ -161,7 +161,7 @@ def count_tasks(path):
 # done gate. The done gate itself never reads this: it always needs every task, closing included.
 CLOSING_PHRASE = re.compile(r"\ball gates green\b.*?(?:→|->)\s*done\b", re.I)
 _TASK_ID = re.compile(r"^\*{0,2}(T?\d+[a-z]?)\*{0,2}\s*[:.]", re.I)
-_FIELD = re.compile(r"^\s*(?:-\s*)?(touch|refs|deps|done when)\s*:\s*(.*)$", re.I)
+_FIELD = re.compile(r"^\s*(?:-\s*)?(touch|refs|deps|completes-after|done when)\s*:\s*(.*)$", re.I)
 
 
 def parse_tasks(path):
@@ -177,18 +177,147 @@ def parse_tasks(path):
         if m:
             text = line[m.end():].strip()
             head, sep, tail = text.partition(" — refs:")
-            ref_text = tail.split(" — deps:")[0].strip() if sep else ""
+            ref_text = re.split(r" — (?:deps|completes-after):", tail)[0].strip() if sep else ""
             idm = _TASK_ID.match(head)
             tasks.append({"id": idm.group(1) if idm else None,
                           "title": head[idm.end():].strip() if idm else head.strip(),
-                          "checked": m.group(1).lower() == "x", "refs": ref_text, "touch": None})
+                          "checked": m.group(1).lower() == "x", "refs": ref_text, "touch": None,
+                          "deps": _edge_ids(_inline_field(text, "deps")),
+                          "completes_after": _edge_ids(_inline_field(text, "completes-after"))})
             continue
         fm = _FIELD.match(line) if tasks and line[:1] in (" ", "\t") else None
+        if fm and fm.group(1).lower() in ("deps", "completes-after"):
+            key = "deps" if fm.group(1).lower() == "deps" else "completes_after"
+            tasks[-1][key] = tasks[-1][key] + _edge_ids(fm.group(2))
+            continue
         if fm and fm.group(1).lower() == "touch":
             # every `touch:` line counts, never just the last one
             prev = tasks[-1]["touch"]
             tasks[-1]["touch"] = fm.group(2) if prev is None else f"{prev}, {fm.group(2)}"
     return tasks
+
+
+# ── start vs completion dependencies, pending decisions (WF-024 P1) ──────────────
+# `deps:` blocks the START of a task (unchanged meaning). `completes-after:` lets a task be
+# worked on but not ticked until its blockers are done. An id is a task (`T3`) or a pending
+# decision (`Q1`) from the `## Pending decisions` section; an open question therefore blocks
+# exactly the tasks that name it, and independent work continues.
+_QUESTION = re.compile(r"^\s*-\s*(Q\d+)\s*\((open|answered[^)]*)\)\s*:\s*(.*)$", re.I)
+
+
+def _inline_field(text, name):
+    m = re.search(r" — " + re.escape(name) + r":\s*(.*?)(?= — [a-z-]+:|$)", text, re.I)
+    return m.group(1) if m else ""
+
+
+def _edge_ids(value):
+    """The task/decision ids a `deps:`/`completes-after:` value names, in order.
+
+    Older task lists wrote prose here ("T1–T5", "T3 (shared check-all.sh)", "fix round 2"),
+    so only id-shaped tokens are edges: `T3`, `3`, `T13a`, `Q1`, and ranges `T1–T5` /
+    `T1-T5`, which expand. Prose is ignored, exactly as it always was."""
+    out = []
+    text = value or ""
+    for m in re.finditer(r"\b(T?)(\d+)\s*[–-]\s*T?(\d+)\b|\b(T\d+[a-z]?|Q\d+)\b", text, re.I):
+        if m.group(2):
+            lo, hi = int(m.group(2)), int(m.group(3))
+            if 0 < hi - lo <= 200:
+                out += [f"T{i}" for i in range(lo, hi + 1)]
+            continue
+        out.append(m.group(4).upper())
+    return [i[0].upper() + i[1:] for i in out]
+
+
+def parse_questions(path):
+    """`## Pending decisions` → [{id, open, text, blocks, malformed}]. Not checkbox lines, so they
+    are never counted as tasks.
+
+    Fails closed: any `- Qn …` line that is not exactly `(open)` or `(answered …)` under that
+    heading — a typo'd state, a misspelled heading, a question written elsewhere — is read as
+    OPEN and reported, so a malformed line can never satisfy "no open question"."""
+    if not os.path.exists(path):
+        return []
+    out, inside = [], False
+    body = open(path, encoding="utf-8", errors="replace").read()
+    if body.startswith("---"):
+        body = body.split("---", 2)[-1]
+    for line in body.splitlines():
+        if line.startswith("## "):
+            inside = line[3:].strip().lower() == "pending decisions"
+            continue
+        if not re.match(r"^\s*-\s*Q\d+\b", line):
+            continue
+        m = _QUESTION.match(line)
+        state = m.group(2).lower() if m else ""
+        ok = inside and m is not None and (state == "open" or re.match(r"answered\b", state))
+        if not ok:
+            qid = re.match(r"^\s*-\s*(Q\d+)", line).group(1).upper()
+            out.append({"id": qid, "open": True, "text": line.strip()[:80], "blocks": [],
+                        "malformed": "not under `## Pending decisions`" if not inside
+                        else "state is not `(open)` or `(answered <date>)`"})
+            continue
+        blocks = _inline_field(" — " + m.group(3), "blocks")
+        out.append({"id": m.group(1).upper(), "open": state == "open",
+                    "text": re.split(r" — [a-z-]+:", m.group(3))[0].strip(),
+                    "blocks": _edge_ids(blocks), "malformed": None})
+    return out
+
+
+def schedule(tasks, questions):
+    """What may start, what may only finish later, and what the done gate must refuse."""
+    tids = {t["id"].upper() for t in tasks if t.get("id")}
+    qids = {q["id"] for q in questions}
+    done = {t["id"].upper() for t in tasks if t.get("id") and t["checked"]}
+    done |= {q["id"] for q in questions if not q["open"]}
+    problems, gate = [], []
+    startable, waiting_start, waiting_completion = [], {}, {}
+
+    def unmet(ids, who, field):
+        bad = []
+        for i in ids:
+            if i not in tids and i not in qids:
+                problems.append(f"{who}: {field} names {i!r}, which is neither a task nor a pending decision")
+                bad.append(i)
+                if i.startswith("Q"):
+                    gate.append(f"{who} depends on {i}, which is not defined under `## Pending decisions` "
+                                f"(an undefined decision counts as open)")
+            elif i not in done:
+                bad.append(i)
+        return bad
+
+    for t in tasks:
+        tid = (t.get("id") or "").upper()
+        if not tid:
+            continue
+        start = unmet(t.get("deps", []), tid, "deps")
+        finish = unmet(t.get("completes_after", []), tid, "completes-after")
+        if t["checked"]:
+            if finish:
+                gate.append(f"{tid} is checked but completes-after {', '.join(finish)} is not done")
+            open_q = [i for i in t.get("deps", []) if i in qids and i not in done]
+            if open_q:
+                gate.append(f"{tid} is checked but depends on open decision {', '.join(open_q)}")
+            continue
+        if start:
+            waiting_start[tid] = start
+        else:
+            startable.append(tid)
+        if finish:
+            waiting_completion[tid] = finish
+    for q in questions:
+        if q.get("malformed"):
+            problems.append(f"{q['id']}: {q['malformed']} — read as open")
+        edges = {(t.get("id") or "").upper() for t in tasks
+                 if q["id"] in t.get("deps", []) or q["id"] in t.get("completes_after", [])}
+        for b in q["blocks"]:
+            if b not in edges:
+                problems.append(f"{q['id']} says it blocks {b}, but {b} has no deps/completes-after edge to it")
+        if q["open"]:
+            gate.append(f"pending decision {q['id']} is open: {q['text'][:80]}")
+    return {"startable": startable, "waiting_start": waiting_start,
+            "waiting_completion": waiting_completion,
+            "open_questions": [q["id"] for q in questions if q["open"]],
+            "problems": problems, "gate": gate}
 
 
 def _touch_paths(touch):
@@ -307,7 +436,11 @@ def dirty_paths(repo):
         return _DIRTY_CACHE[repo]
     out = set()
     try:
-        r = subprocess.run(["git", "-C", repo, "status", "--porcelain", "-z", "--untracked-files=all"],
+        r = subprocess.run(["git", "-C", repo, "status", "--porcelain", "-z", "--untracked-files=all",
+                            # a rename entry carries its source path WITHOUT a status prefix, so
+                            # slicing [3:] mangled it; without rename detection every path of a
+                            # move is listed as itself (WF-024 design review B6)
+                            "--no-renames"],
                            capture_output=True, text=True, timeout=10)
         # Porcelain paths are relative to the REPOSITORY ROOT; every caller asks about a path
         # relative to `repo`, the project. They differ when the project is a subdirectory of
@@ -354,7 +487,7 @@ def _is_dirty(path, repo):
 # must not read as drift. Anything else in the frontmatter (a changed `title`, say) is a
 # change to the spec and is treated exactly like a body change.
 LIFECYCLE_FIELDS = frozenset({"status", "done", "approved", "superseded_by",
-                              "archive_reason", "rigor", "plugin"})
+                              "archive_reason", "rigor", "risk", "plugin"})
 
 
 def _split_frontmatter(text):
@@ -368,11 +501,16 @@ def _split_frontmatter(text):
 def _fm_fields(fm_text):
     """Top-level `key: value` pairs. Line-based on purpose: this runs without pyyaml (the
     script degrades to a warning when pyyaml is missing) and must not start needing it."""
-    out = {}
+    out, last = {}, None
     for line in fm_text.splitlines():
         m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$", line)
         if m:
-            out[m.group(1)] = m.group(2).strip()
+            last = m.group(1)
+            out[last] = m.group(2).strip()
+        elif last and line[:1] in (" ", "\t", "-") and line.strip():
+            # a nested block (`envelope:` → preauthorized/budgets) belongs to its key; without
+            # this a change inside it compared equal and read as no change at all (WF-024)
+            out[last] += "\n" + line.rstrip()
     return out
 
 
@@ -737,17 +875,331 @@ def latest_verdicts(runs, rr):
     out = {"qe": {"verdict": None, "at": None, "run_id": None},
            "security": {"verdict": None, "at": None, "run_id": None},
            "eval": {"verdict": None, "at": None, "run_id": None, "score": None}}
+    history = []
     for r in sorted(runs, key=lambda r: r.get("finished") or r.get("started") or ""):
         v = r.get("verdicts") or {}
+        ev = r.get("evidence") if isinstance(r.get("evidence"), dict) else {}
         when = r.get("finished") or r.get("started")
-        if v.get("qe"):
-            out["qe"] = {"verdict": v["qe"], "at": when, "run_id": r.get("run_id")}
-        if v.get("security"):
-            out["security"] = {"verdict": v["security"], "at": when, "run_id": r.get("run_id")}
+        for kind in ("qe", "security"):
+            if v.get(kind):
+                out[kind] = {"verdict": v[kind], "at": when, "run_id": r.get("run_id"),
+                             "started": r.get("started"),
+                             "evidence": ev.get(kind) if isinstance(ev.get(kind), dict) else None}
         if v.get("eval"):
-            score = next((a.get("score") for a in r.get("agents", []) if a.get("score") is not None), None)
-            out["eval"] = {"verdict": v["eval"], "at": when, "run_id": r.get("run_id"), "score": score}
+            # the LAST evaluator entry's score: a run that re-evaluated after a FAIL carries
+            # both, and the first one is the superseded score (PERF-11)
+            scores = [a.get("score") for a in r.get("agents", []) or [] if isinstance(a, dict)
+                      and a.get("score") is not None]
+            entry = {"verdict": v["eval"], "at": when, "run_id": r.get("run_id"),
+                     "score": scores[-1] if scores else None,
+                     "revision": (ev.get("eval") if isinstance(ev.get("eval"), dict) else {}).get("revision")}
+            history.append(entry)
+            out["eval"] = dict(entry)
+    out["eval"]["history"] = history
     return out
+
+
+# ── revision-bound verification evidence (WF-024 P2) ─────────────────────────────
+# Evidence (a QE, security or eval verdict) records the revision it judged, its environment
+# id and the policy version. It still applies at HEAD only if every path changed since that
+# revision is a declared non-input of its kind (config/evidence-policy.yml). Unmatched paths
+# are inputs; anything undecidable is stale. With `enabled: false` the gate keeps the legacy
+# rule and reports this one as a shadow.
+_PLUGIN_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+EVIDENCE_KINDS = ("qe", "security", "eval")
+
+
+def evidence_policy():
+    try:
+        import yaml
+        pol = yaml.safe_load(open(os.path.join(_PLUGIN_DIR, "config", "evidence-policy.yml"))) or {}
+    except Exception:  # noqa: BLE001
+        return None
+    return pol if pol.get("version") else None
+
+
+def _glob_re(pattern):
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out += "(?:.*/)?"; i += 3
+        elif pattern.startswith("**", i):
+            out += ".*"; i += 2
+        elif pattern[i] == "*":
+            out += "[^/]*"; i += 1
+        elif pattern[i] == "?":
+            out += "[^/]"; i += 1
+        else:
+            out += re.escape(pattern[i]); i += 1
+    return re.compile(out + r"\Z")
+
+
+def plugin_version():
+    try:
+        return json.load(open(os.path.join(_PLUGIN_DIR, ".claude-plugin", "plugin.json"))).get("version")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def rubric_version(root):
+    """The rubric the evaluator resolves (agents/evaluator.md order): project gates/, then CI's
+    .wellforge-gates/ checkout, then the plugin's bundled copy."""
+    for p in (os.path.join(root, "gates", "configs", "eval-rubric.yml"),
+              os.path.join(root, ".wellforge-gates", "configs", "eval-rubric.yml"),
+              os.path.join(_PLUGIN_DIR, "config", "eval-rubric.yml")):
+        if os.path.exists(p):
+            m = re.search(r"^version:\s*['\"]?([^'\"\s#]+)", open(p, encoding="utf-8").read(), re.M)
+            return m.group(1) if m else None
+    return None
+
+
+def current_environment(kind, root):
+    """The environment id a NEW record of this kind would carry; None when not computable."""
+    pv = plugin_version()
+    if not pv:
+        return None
+    if kind == "eval":
+        rv = rubric_version(root)
+        return f"{pv}/{rv}" if rv else None
+    return pv
+
+
+def _git(root, *args):
+    try:
+        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=20)
+    except Exception:  # noqa: BLE001
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _changed_since(root, rev, at=None):
+    """Every path changed since `rev` (committed or not), relative to the PROJECT root; a path
+    outside the project (subdirectory projects) keeps a `../` prefix so it matches no class.
+    `at` replays a historical commit instead of HEAD + working tree (the T5 replay).
+    None when git cannot answer."""
+    top = (_git(root, "rev-parse", "--show-toplevel") or "").strip()
+    committed = _git(top or root, "diff", "--no-renames", "--name-only", rev, at or "HEAD", "--")
+    status = "" if at else _git(top or root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+    if not top or committed is None or status is None:
+        return None
+    paths = set(committed.splitlines())
+    for entry in status.split("\0"):
+        if len(entry) > 3:
+            paths.add(entry[3:])
+    prefix = os.path.relpath(os.path.realpath(root), os.path.realpath(top))
+    prefix = "" if prefix == "." else prefix.rstrip("/") + "/"
+    return sorted((p[len(prefix):] if p.startswith(prefix) else "../" + p) for p in paths if p)
+
+
+_BOOKKEEPING_FIELDS = LIFECYCLE_FIELDS | {"synced"}
+
+
+def _bookkeeping_only(old, new):
+    """True when two versions of a spec-dir artifact differ only in lifecycle frontmatter or in
+    task checkboxes (ticking T10 after the eval must not stale the eval, design review B1)."""
+    if old is None or new is None:
+        return False
+    fo, bo = _split_frontmatter(old)
+    fn, bn = _split_frontmatter(new)
+    tick = re.compile(r"^(\s*-\s*\[)[xX ](\])", re.M)
+    if tick.sub(r"\1 \2", bo) != tick.sub(r"\1 \2", bn):
+        return False
+    a, b = _fm_fields(fo), _fm_fields(fn)
+    return {k for k in set(a) | set(b) if a.get(k) != b.get(k)} <= _BOOKKEEPING_FIELDS
+
+
+def classify_path(path, feature_rel, pol):
+    """The policy class of a project-relative path, or None (= an input to every kind)."""
+    own = feature_rel.rstrip("/") + "/"
+    for name, spec in (pol.get("classes") or {}).items():
+        for pat in spec.get("paths") or []:
+            pat = pat.replace("{feature}", feature_rel.rstrip("/"))
+            if _glob_re(pat).match(path):
+                if name == "other-specs" and path.startswith(own):
+                    continue                       # the feature's own directory is never "other"
+                return name
+    return None
+
+
+def evidence_applies(kind, rec, feature_rel, root, pol=None, at=None):
+    """{applies, reason, changed_inputs}. Conservative: any doubt is `applies: False`.
+    `at`: judge against a historical commit instead of HEAD + working tree (replay only)."""
+    pol = pol if pol is not None else evidence_policy()
+    def no(reason, changed=()):
+        return {"applies": False, "reason": reason, "changed_inputs": list(changed)[:20]}
+    if not pol:
+        return no("evidence-policy.yml unreadable")
+    if not rec or not rec.get("revision"):
+        return no("no revision recorded")
+    if not isinstance(rec["revision"], str) or not re.fullmatch(r"[0-9a-f]{7,64}", rec["revision"]):
+        return no("revision is not a quoted hex sha (an unquoted YAML sha can load as a number)")
+    rev = rec["revision"]
+    if _git(root, "cat-file", "-e", rev + "^{commit}") is None:
+        return no(f"revision {rev[:12]} does not resolve")
+    if rec.get("policy") != pol.get("version"):
+        return no(f"policy {rec.get('policy')!r} is not the current {pol.get('version')!r}")
+    env_now = current_environment(kind, root)
+    if not rec.get("environment") or rec.get("environment") == "unknown" or env_now is None:
+        return no("environment unknown or not computable")
+    if str(rec["environment"]) != env_now:
+        return no(f"environment changed: {rec['environment']} → {env_now}")
+    changed = _changed_since(root, rev, at)
+    if changed is None:
+        return no("git could not list the changes since the revision")
+    not_inputs = ((pol.get("kinds") or {}).get(kind) or {}).get("not_inputs") or {}
+    own = feature_rel.rstrip("/") + "/"
+    inputs = []
+    for p in changed:
+        cls = classify_path(p, feature_rel, pol)
+        if cls in not_inputs:
+            continue
+        if p.startswith(own):
+            ap = os.path.join(root, p)
+            if at:
+                now = _show(root, at, p)
+            else:
+                now = open(ap, encoding="utf-8", errors="replace").read() if os.path.exists(ap) else None
+            if _bookkeeping_only(_show(root, rev, p), now):
+                continue
+        inputs.append(p)
+    if inputs:
+        return no(f"{len(inputs)} input path(s) changed since {rev[:12]}", inputs)
+    return {"applies": True, "reason": f"no input changed since {rev[:12]}", "changed_inputs": []}
+
+
+def _is_ancestor(root, a, b):
+    try:
+        r = subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", a, b],
+                           capture_output=True, timeout=10)
+        return r.returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def evidence_state(feature_rel, root, verdicts, eval_fm, eval_changed_at, pol):
+    """The WF-024 evidence checks for one feature → {enabled, policy, failing[], shadow{}}.
+
+    `failing` is enforced only when the policy is enabled; `shadow` always carries what the
+    new rule would decide, so the migration can be compared against the legacy gate first."""
+    enabled = bool(pol and pol.get("enabled"))
+    since = str((pol or {}).get("enabled_since") or "")
+    failing, shadow = [], {}
+    for kind in ("qe", "security"):
+        v = verdicts.get(kind) or {}
+        if not v.get("verdict"):
+            continue
+        rec = v.get("evidence")
+        if rec:
+            if (rec.get("scope") or "full") != "full":
+                failing.append(f"{kind} verdict (run {v.get('run_id')}) is targeted, not a full run")
+            ea = evidence_applies(kind, rec, feature_rel, root, pol)
+            shadow[kind] = ea
+            if not ea["applies"]:
+                failing.append(f"{kind} evidence no longer applies: {ea['reason']}"
+                               + (f" ({', '.join(ea['changed_inputs'][:5])})" if ea["changed_inputs"] else ""))
+        else:
+            shadow[kind] = {"applies": None, "reason": "no evidence record (legacy trace)"}
+            if since and (v.get("started") or "") >= since:
+                failing.append(f"{kind} verdict (run {v.get('run_id')}) has no evidence record, required "
+                               f"for runs since {since} — treat it as targeted")
+    if eval_fm and eval_fm.get("revision"):
+        rec = {"revision": eval_fm.get("revision"), "environment": eval_fm.get("environment"),
+               "policy": eval_fm.get("policy")}
+        ea = evidence_applies("eval", rec, feature_rel, root, pol)
+        shadow["eval"] = ea
+    else:
+        shadow["eval"] = {"applies": None, "reason": "eval-report.md has no revision (legacy rule applies)"}
+    # A newer trace eval FAIL is never hidden behind an older report PASS (always enforced).
+    newest_fail = next((h for h in reversed(verdicts.get("eval", {}).get("history", []))
+                        if h.get("verdict") == "FAIL"), None)
+    trace_fail = None
+    if newest_fail and eval_fm and eval_fm.get("verdict") == "PASS":
+        rep_rev, fail_rev = eval_fm.get("revision"), newest_fail.get("revision")
+        if rep_rev and fail_rev:
+            if rep_rev == fail_rev or not _is_ancestor(root, fail_rev, rep_rev):
+                trace_fail = newest_fail
+        elif not eval_changed_at or (newest_fail.get("at") or "") > eval_changed_at:
+            trace_fail = newest_fail
+    if trace_fail:
+        failing.append(f"a newer eval FAIL (run {trace_fail.get('run_id')}) is not superseded by "
+                       f"eval-report.md's PASS — re-run /wellforge:eval")
+    return {"enabled": enabled, "policy": (pol or {}).get("version"), "failing": failing,
+            "trace_fail": bool(trace_fail), "shadow": shadow}
+
+
+# ── change risk (WF-024) ─────────────────────────────────────────────────────────
+RISK_RANK = {"low": 1, "standard": 2, "critical": 3}
+
+
+def _risk_policy(root):
+    here = os.path.dirname(os.path.abspath(__file__))
+    pol = {"version": None, "security_triggers": True, "critical_paths": []}
+    try:
+        import yaml
+        base = yaml.safe_load(open(os.path.join(here, "..", "config", "risk-policy.yml"))) or {}
+        pol.update({k: base.get(k, pol[k]) for k in pol})
+        extra = os.path.join(root, ".forge", "risk-policy.yml")
+        if os.path.exists(extra):
+            pol["critical_paths"] = list(pol["critical_paths"]) + list(
+                (yaml.safe_load(open(extra)) or {}).get("critical_paths") or [])
+    except Exception:  # noqa: BLE001
+        pol["version"] = None
+    return pol
+
+
+def _security_triggers():
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        sp = importlib.util.spec_from_file_location("wf_security_triggers", os.path.join(here, "security-triggers.py"))
+        mod = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(mod)
+        return mod
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def compute_risk(fm, tasks, root):
+    """{declared, derived, effective, assessed, reasons, policy}. Effective = the higher of the
+    two; an incomplete assessment floors it at standard; nothing here can lower a declaration."""
+    declared = (fm or {}).get("risk") or "standard"
+    if declared not in RISK_RANK:
+        declared = "critical"                      # an unknown value never relaxes anything
+    pol = _risk_policy(root)
+    st = _security_triggers() if pol.get("security_triggers") else None
+    cfg = st.load_config() if st else None
+    crit = {"patterns": list(pol.get("critical_paths") or [])}
+    reasons, assessed, critical = [], pol["version"] is not None, False
+    if pol["version"] is None:
+        reasons.append("risk-policy.yml unreadable — assessment incomplete")
+    if pol.get("security_triggers") and cfg is None:
+        assessed = False
+        reasons.append("security-triggers.yml unreadable — assessment incomplete")
+    if not tasks:
+        assessed = False
+        reasons.append("no tasks — footprint unknown")
+    for t in tasks:
+        tid = t.get("id") or "?"
+        paths = _touch_paths(t.get("touch"))
+        if not paths or any(p.strip().lower().startswith("unknown") for p in paths):
+            assessed = False
+            reasons.append(f"{tid}: touch: missing, empty or unknown — assessment incomplete")
+            continue
+        for p in paths:
+            cands = [p] + (st.expand_touch(p, root) if st else [])
+            for c in cands:
+                hit = (st.match_path(c, cfg) if st and cfg else None) or (st.match_path(c, crit) if st else None)
+                if hit:
+                    critical = True
+                    reasons.append(f"{tid}: {c} matches {hit['rule']}")
+                    break
+            else:
+                continue
+            break
+    derived = "critical" if critical else ("low" if assessed else "standard")
+    effective = max(declared, derived, key=RISK_RANK.get)
+    return {"declared": declared, "declared_from": "frontmatter" if (fm or {}).get("risk") else "default",
+            "derived": derived, "effective": effective, "assessed": assessed,
+            "reasons": reasons[:12], "policy": pol["version"]}
 
 
 # ── tier + gate ──────────────────────────────────────────────────────────────────
@@ -791,6 +1243,8 @@ GATE_CONDITIONS = [
     ("eval-report.md verdict PASS", "production", "a FAIL or absent verdict is not a pass"),
     ("eval is not stale",          "production", "an eval that predates the last code change judged a different tree"),
     ("no drift",                   "every tier", "spec/plan BODY newer than tasks.md; lifecycle frontmatter edits are not drift"),
+    ("no open pending decision",   "every tier", "an open operator question in tasks.md means a material decision is still unmade"),
+    ("completes-after satisfied",  "every tier", "a task may start before its completes-after blockers finish, never be ticked before them"),
 ]
 
 
@@ -809,7 +1263,8 @@ def explain_gate():
     return 0
 
 
-def done_gate(kind, tier, tasks, verdicts, has_eval_report, eval_fm, drift, eval_stale=None):
+def done_gate(kind, tier, tasks, verdicts, has_eval_report, eval_fm, drift, eval_stale=None, sched=None,
+              evidence=None):
     """The tier-aware gate from /wellforge:done, computed once so four commands agree."""
     failing = []
     if kind == "spike":
@@ -836,6 +1291,12 @@ def done_gate(kind, tier, tasks, verdicts, has_eval_report, eval_fm, drift, eval
             failing.append("no eval-report.md (needs a PASS)")
         elif (eval_fm or {}).get("verdict") != "PASS":
             failing.append(f"eval-report.md verdict is {(eval_fm or {}).get('verdict') or 'absent'} (needs PASS)")
+        elif (evidence or {}).get("enabled") and eval_fm.get("revision"):
+            ea = (evidence.get("shadow") or {}).get("eval") or {}
+            if not ea.get("applies"):
+                failing.append(f"eval is stale: {ea.get('reason')}"
+                               + (f" ({', '.join(ea.get('changed_inputs', [])[:5])})" if ea.get("changed_inputs") else "")
+                               + " — re-run /wellforge:eval")
         elif eval_stale and eval_stale.get("stale"):
             # done.md has listed this condition for as long as it has existed, and nothing
             # computed it — so a PASS from before a rewrite counted as a PASS.
@@ -844,8 +1305,16 @@ def done_gate(kind, tier, tasks, verdicts, has_eval_report, eval_fm, drift, eval
                 f"code change ({eval_stale.get('code_at')}) — re-run /wellforge:eval")
     if drift.get("drifted"):
         failing.append(f"drift: {drift['reason']} — re-sync with /wellforge:tasks")
+    failing += (sched or {}).get("gate", [])
+    ev = evidence or {}
+    if ev.get("trace_fail") or ev.get("enabled"):
+        # a newer trace FAIL always blocks; the rest of the evidence rule only once enabled
+        failing += [f for f in ev.get("failing", []) if ev.get("enabled") or "newer eval FAIL" in f]
     return {"tier": tier, "passes": not failing, "failing": failing,
-            "eval_stale": eval_stale}
+            "eval_stale": eval_stale,
+            "evidence": {"enabled": ev.get("enabled", False), "policy": ev.get("policy"),
+                         "shadow": ev.get("shadow", {}),
+                         "shadow_failing": [] if ev.get("enabled") else ev.get("failing", [])}}
 
 
 # ── main ─────────────────────────────────────────────────────────────────────────
@@ -890,6 +1359,7 @@ def build(specs_dir, runs_dir, feature_filter, root):
                         "fields are unknown (not absent). Re-run with: "
                         "uv run --with pyyaml python <this script>")
     features = []
+    ev_policy = evidence_policy()
 
     for d in sorted(glob.glob(os.path.join(specs_dir, "*/"))):
         slug = os.path.basename(d.rstrip("/"))
@@ -921,14 +1391,26 @@ def build(specs_dir, runs_dir, feature_filter, root):
 
         tier, tier_from = resolve_tier(fm, root)
         tasks = count_tasks(os.path.join(d, "tasks.md"))
+        parsed = parse_tasks(os.path.join(d, "tasks.md"))
+        sched = schedule(parsed, parse_questions(os.path.join(d, "tasks.md")))
         drift = compute_drift(d, root)
         runs = [r for r in all_runs if (r.get("feature") or "") == slug]
         verdicts = latest_verdicts(runs, rr)
+        if eval_fm is not None:
+            # The done gate judges eval-report.md; status reports the same thing (PERF-11).
+            # Trace entries stay available as history.
+            verdicts["eval"] = {**verdicts["eval"], "verdict": eval_fm.get("verdict"),
+                                "score": eval_fm.get("score"), "revision": eval_fm.get("revision"),
+                                "source": "eval-report.md"}
+        ev_state = evidence_state(_rel(d, root) or "", root, verdicts, eval_fm,
+                                  last_change(os.path.join(d, "eval-report.md"), root)[0] if eval_fm else None,
+                                  ev_policy)
         status = (fm or {}).get("status")
 
         features.append({
             "slug": slug, "kind": kind, "status": status,
             "rigor": tier, "rigor_from": tier_from,
+            "risk": compute_risk(fm, parsed, root) if kind == "feature" else None,
             "terminal": status in ("done", "superseded", "archived"),
             "artifacts": {
                 "spec": spec_fm is not None, "brief": brief_fm is not None,
@@ -937,18 +1419,20 @@ def build(specs_dir, runs_dir, feature_filter, root):
                 "eval_report": eval_fm is not None,
             },
             "tasks": {"total": tasks["total"], "checked": tasks["checked"],
-                      **official_eval_state(parse_tasks(os.path.join(d, "tasks.md")), tasks["total"],
+                      **official_eval_state(parsed, tasks["total"],
                                             tasks["checked"], _rel(d, root) or "", root)},
             "drift": drift,
+            "schedule": {k: v for k, v in sched.items() if k != "gate"},
             "verdicts": verdicts,
             "done_gate": done_gate(kind, tier, tasks, verdicts, eval_fm is not None, eval_fm, drift,
-                                   _eval_staleness(d, root, specs_dir, eval_fm is not None)),
+                                   _eval_staleness(d, root, specs_dir, eval_fm is not None), sched,
+                                   ev_state),
             "superseded_by": (fm or {}).get("superseded_by"),
             "archive_reason": (fm or {}).get("archive_reason"),
             "created": (fm or {}).get("created"),
             "last_activity": last_activity(d, root)[0],
             "runs": len(runs),
-            "problems": problems + verdict_problems(verdicts),
+            "problems": problems + verdict_problems(verdicts) + sched["problems"],
         })
     return {"version": SCHEMA_VERSION,
             "generated": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

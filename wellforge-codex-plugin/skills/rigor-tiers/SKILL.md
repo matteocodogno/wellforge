@@ -93,6 +93,29 @@ advisor, so at `mvp` the dev agents get it too.
   decisions. At `production` the frontier agents already run, so the advisor is only the
   escalation route `model-routing.yml` describes, not a default.
 
+## Risk — a second axis, separate from rigor (WF-024)
+
+`rigor:` is delivery maturity (how much of the pipeline runs); `risk:` is how much this
+CHANGE can hurt. A `production` project does not need maximum ceremony for a low-risk change,
+and an `mvp` can still touch an auth path. Values: `low | standard | critical`; absent =
+`standard`. Effective risk is the higher of the declared value and the one `forge-state.py`
+derives (`risk.effective`): **critical** when a task's `touch:` matches a security-trigger rule
+or a `critical_paths` glob of `config/risk-policy.yml`; never below **standard** when any task
+has `touch: unknown` or no `touch:` (an unassessed change is not a low-risk one). The post-spec
+guard refuses lowering `risk:` by edit.
+
+| | `low` | `standard` | `critical` |
+|---|---|---|---|
+| Independent design review before tasks | none | none | **one**; more only if the operator authorizes them |
+| Effort cue for dev agents | the tier's, capped at moderate | the tier's | full, at every tier |
+| owasp-reviewer | as triggered (production: always) | as triggered | always, at frontier tier |
+| Mid-feature checkpoints | none | none | only if the envelope asks for one |
+| **Mandatory gates** (done gate, security floor) | **unchanged** | **unchanged** | **unchanged** |
+
+A review budget never licenses ignoring a blocking finding: a blocking finding is fixed or
+becomes a pending decision for the operator. Risk changes how much process runs, never which
+gates must pass.
+
 ## Effort cue — how hard to think, gated by tier
 
 Distinct from *which* model runs (routing) and *which* agents run (composition): the effort
@@ -237,6 +260,17 @@ everything to a dev:
 | Missing designed state or a11y requirement | `wf-designer` | Only when a `design.md` exists. |
 
 A fix round moves HEAD, so what re-runs after it follows the re-verify-after-a-fix-round rule in `$wf-implement`, `$wf-orchestrate` and `$wf-promote`: QE (and the security review when the fix touched its scope) re-run on the new revision before the eval, and the final revision is the one recorded.
+
+**Targeted rounds, one final gate (WF-024).** Inside a fix round, verify with the failing
+checks plus the tests of the modules the fix touched, and record that verdict with
+`scope: targeted`. When the last defect is fixed, run the full gate once and record
+`scope: full`. Only `full` evidence satisfies the done gate, and evidence is bound to the
+revision it judged (`config/evidence-policy.yml`): a verdict is reused only while every path
+changed since is a declared non-input — anything else, or any doubt, re-runs it. A
+deterministic failure (a red test, lint, a generated-artifact diff) is never overridden by
+judgment, heuristic or an LLM's opinion: it is fixed, or it is an environment fault proven as
+one. A generated artifact that differs from its generator's output (e.g. the Codex package) is
+regenerated and re-checked before anything is attributed to the environment.
 
 Then re-run QE. **Maximum 2 fix rounds**, then stop and escalate with the verdict table.
 

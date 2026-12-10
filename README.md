@@ -197,6 +197,19 @@ that WF-008B provisions (WF-008 checks and fails closed), Docker Desktop is deve
 unavailable until WF-008C, and the real-Docker suite passed 193/0 in both mandatory Linux CI jobs (CI run 48285329759: rootless on Docker 29.10.1, rootful on Docker 28.0.4) and on a macOS Lima rootless run; Docker Desktop and Docker-in-Docker stand-ins are not CI, and no CI run covers WF-008B provisioning or macOS. Design and limits: `docs/adr/20261207-*.md`, `docs/adr/20261209-*.md`,
 [Features](docs/FEATURES.md).
 
+**Factory performance (WF-024).** A feature is authorized once: `spec.md` may carry `risk:`
+(`low | standard | critical`, separate from `rigor:`, never lowered by edit) and an `envelope:`
+of preauthorized operations and budgets, and the agents ask the operator only about four fixed
+material classes (contract/AC change, security exception, external effect outside the envelope,
+budget extension). `tasks.md` gains `completes-after:` next to `deps:` and a `## Pending
+decisions` section whose open questions block only the tasks they name. Verification evidence
+records revision, environment, policy and scope; the done gate reuses it only when every path
+changed since is a declared non-input of that kind (`config/evidence-policy.yml`), and only
+full-scope evidence closes a feature. `scripts/context-pack.py` gives each dev agent its task,
+ACs, cited plan sections, dependencies, security invariants and file scope instead of the whole
+corpus. Mandatory gates are unchanged at every tier. Design and limits:
+`docs/adr/20261210-revision-bound-evidence.md`, `specs/20261210-factory-performance/`.
+
 ## Documentation
 
 | Doc | For |

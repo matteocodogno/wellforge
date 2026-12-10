@@ -14,6 +14,30 @@
       "description": "Rigor tier. Absent means production — the safe default every downstream gate assumes.",
       "enum": ["spike", "mvp", "production"]
     },
+    "risk": {
+      "description": "Change risk (WF-024), a separate axis from rigor. Absent means standard. Effective risk is the higher of this and the risk forge-state derives from the tasks' touch: paths; lowering it by edit is refused by the post-spec guard.",
+      "enum": ["low", "standard", "critical"]
+    },
+    "envelope": {
+      "description": "What the operator authorized up front (WF-024). Material decisions outside it still go to the operator: a contract or AC change, a security exception, an external effect not listed in preauthorized, a budget extension.",
+      "type": "object",
+      "properties": {
+        "preauthorized": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "budgets": {
+          "type": "object",
+          "properties": {
+            "fix_rounds": { "type": "integer", "minimum": 0 },
+            "review_rounds": { "type": "integer", "minimum": 0 },
+            "benchmark_runs": { "type": "integer", "minimum": 0 },
+            "usd": { "type": ["integer", "number"], "minimum": 0 },
+            "tokens": { "type": ["integer", "number"], "minimum": 0 },
+            "benchmark_tokens": { "type": ["integer", "number"], "minimum": 0 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "gatedStatus": {
       "description": "plan.md and design.md carry their own status, limited to these two.",
       "enum": ["draft", "approved"]
@@ -40,6 +64,8 @@
         "slug": { "$ref": "#/$defs/slug" },
         "status": { "$ref": "#/$defs/status" },
         "rigor": { "$ref": "#/$defs/rigor" },
+        "risk": { "$ref": "#/$defs/risk" },
+        "envelope": { "$ref": "#/$defs/envelope" },
         "created": { "$ref": "#/$defs/date" },
         "approved": { "$ref": "#/$defs/date" },
         "done": { "$ref": "#/$defs/date" },

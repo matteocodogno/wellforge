@@ -60,6 +60,34 @@ Key properties:
   prints the whole list when it closes the feature. The green checks say the work meets the
   spec; this list is the part of it nobody asked for, so the person closing the feature
   knows what they are accepting.
+- **Authorize once, ask only what is material (WF-024).** `spec.md` may carry `risk:`
+  (`low | standard | critical`, absent = standard; the post-spec guard refuses lowering it)
+  and an `envelope:` (`preauthorized` operations, `budgets`; an edit may only narrow it).
+  `forge-state.py` derives risk from `touch:` (a security trigger or a
+  `config/risk-policy.yml` critical path makes it critical; unknown touch forbids anything
+  below standard) and reports declared, derived and effective. Agents ask the operator only
+  about four fixed material classes; everything else is decided and recorded under the
+  compact `decisions.md` rule (reinterpretation, assumption and scope always; a default only
+  when consequential; routine defaults as one summary line). `tasks.md` gains
+  `completes-after:` (start allowed, tick blocked) and `## Pending decisions` (`Qn (open)`
+  blocks only the tasks that name it); `forge-state` reports startable and blocked tasks and
+  the done gate fails on an open question or an unsatisfied `completes-after:`. Design review
+  runs by risk: none at low/standard, one at critical, more only when authorized.
+- **Evidence reused only when it provably applies (WF-024).** QE and security traces carry an
+  `evidence` record (revision, environment, policy, `scope: targeted|full`); `eval-report.md`
+  carries the same in frontmatter. The gate reuses a verdict only if the sha resolves, policy
+  and environment match, and every path changed since is a declared non-input of that kind in
+  `config/evidence-policy.yml` (or a checkbox/lifecycle-only edit); anything undecidable is
+  stale, only full-scope evidence closes a feature, and a newer FAIL is never hidden behind an
+  older PASS. The rule shipped in shadow mode and was enabled only after a replay proved it never
+  laxer than the legacy rule outside the declared classes. Decision:
+  `docs/adr/20261210-revision-bound-evidence.md`.
+- **Context packs (WF-024).** `scripts/context-pack.py <feature> <task>` prints what a dev
+  agent needs for one task — the task, the full text of its ACs, the plan sections naming them,
+  dependency state, security invariants, `touch:` scope — and lists everything else to retrieve
+  on demand; nothing referenced is dropped (unresolved references are listed). Files marked
+  `normative: false` are history, not loaded by default. Traces record each agent's model and
+  effort.
 - **A shared domain language** (`domain-modeling` skill, `/wellforge:grill-me --docs`): the
   project glossary (`.claude/context/glossary.md`, injected into every session) is where a
   concept gets exactly one word. A new term is stress-tested against concrete edge cases —

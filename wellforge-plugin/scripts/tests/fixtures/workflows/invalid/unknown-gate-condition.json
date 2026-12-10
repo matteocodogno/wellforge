@@ -9,7 +9,7 @@
     }
   ],
   "expect": [
-    "mvp.json: unknown-gate-condition at $.verifications[11].done_condition: 'verdicts.qe == MAYBE' is not a done-gate condition (expected one of: tasks.md exists, every task checked, tasks.md has >0 tasks, verdicts.qe == PASS, verdicts.security == PASS, eval-report.md exists, eval-report.md verdict PASS, eval is not stale, no drift)",
+    "mvp.json: unknown-gate-condition at $.verifications[11].done_condition: 'verdicts.qe == MAYBE' is not a done-gate condition (expected one of: tasks.md exists, every task checked, tasks.md has >0 tasks, verdicts.qe == PASS, verdicts.security == PASS, eval-report.md exists, eval-report.md verdict PASS, eval is not stale, no drift, no open pending decision, completes-after satisfied)",
     "mvp.json: policy-vs-done-gate at $.verifications: forge-state.py applies 'verdicts.qe == PASS' at every tier but no verification has that done_condition (expected a verdict verification with done_condition 'verdicts.qe == PASS')"
   ]
 }

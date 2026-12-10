@@ -140,6 +140,11 @@ is allowed — on all of these conditions:
 6. **Leave the original alone.** Never move, rename, edit or delete the developer's
    gitignored file to reproduce or to "simulate CI"; work in a scratch copy if you must.
 
+**Generated output drifts before environments do.** When the failing check compares
+generated files (an adapter package, a mirrored config, a rendered table), regenerate them
+and re-run before calling anything an environment fault. If the diff disappears, the
+output was stale — commit the regeneration; if it remains, it is a real failure.
+
 Environment is a *conclusion you checked*, exactly like a root cause — not a shrug, and not a
 first guess either. The section at the end of this skill (**When there really is no root
 cause**) is about genuinely external causes; this one is about a difference you can find in

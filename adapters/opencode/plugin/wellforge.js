@@ -18,7 +18,7 @@ export const WellForge = async ({ $, client }) => {
   // scripts/tests/adapters-drift.test.py fails if this copy, the Copilot lefthook's or the
   // Claude Code Stop hook's ever differs from it. Declared INSIDE the plugin on purpose:
   // OpenCode treats every export of this module as a plugin.
-  const LIFECYCLE_FIELDS = ["status", "done", "approved", "superseded_by", "archive_reason", "rigor", "plugin"]
+  const LIFECYCLE_FIELDS = ["status", "done", "approved", "superseded_by", "archive_reason", "rigor", "plugin", "risk"]
   // A spec with its lifecycle frontmatter lines removed. Only lines inside the leading
   // `---` block count: `status: done` typed into the body is a body change.
   const stripLifecycle = (text) => {

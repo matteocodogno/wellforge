@@ -70,7 +70,7 @@ CHANGED=$(
 # The rule and the field list are forge-state.py's (LIFECYCLE_FIELDS / change_class), kept
 # identical by case 18 of tests/stop-verify.test.sh: body identical, and only these
 # top-level frontmatter fields differ.
-LIFECYCLE_FIELDS="status|done|approved|superseded_by|archive_reason|rigor|plugin"
+LIFECYCLE_FIELDS="status|done|approved|superseded_by|archive_reason|rigor|plugin|risk"
 
 # Print a spec with its lifecycle frontmatter lines removed. Only lines INSIDE the leading
 # `---` block count: `status: done` typed into the body is a body change.

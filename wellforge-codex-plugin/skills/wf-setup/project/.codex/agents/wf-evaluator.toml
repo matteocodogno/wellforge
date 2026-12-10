@@ -95,8 +95,14 @@ evaluated: <date>
 rubric: default-v4            # the rubric's own version; or "eval.md (default-v4 + overrides)"
 score: <0–100>
 verdict: PASS | FAIL
+revision: "<full sha of the tree you judged>"     # QUOTED: an unquoted sha can load as a number
+environment: "<plugin version>/<rubric version>"  # e.g. "2.81.0/default-v4" (forge-state: current_environment)
+policy: evidence-v1           # config/evidence-policy.yml `version`
 ---
 # Eval report: <feature title>
+<!-- revision/environment/policy bind this verdict to what it judged (WF-024): the done gate
+     reuses it only while no input changed since `revision`; without them the legacy
+     "newer than the last code change" rule applies. -->
 
 | Dimension | Weight | Score (/5) | Floor | Weighted | Evidence |
 |---|---|---|---|---|---|

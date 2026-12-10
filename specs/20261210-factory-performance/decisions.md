@@ -36,3 +36,9 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - reinterpretation: AC-1.2's fixed material classes are stated once (spec-driven *Governance*) and referenced by implement/orchestrate — why: one authoritative source (AC-4.3) — where: skills/spec-driven/SKILL.md
 - scope: compiled workflow plans and goldens were stale since T2's two new gate rows; regenerated here, and workflow-compat gained one violation fixture per new row — where: config/workflows/compiled/*, scripts/tests/workflow-compat.test.py
 - default: the routine-defaults summary line is `- default: routine — <kinds> (<count>)`; the decisions hook still only requires the block header, so old and new reports both pass — where: agents/*-dev.md, devops.md
+
+## T8 · main loop · 2026-12-10 — docs, ADR, migration note, adapters
+- scope: the quick check found T1/T2 restatements that T1/T2 missed — `risk` in stop-verify.sh, the Copilot lefthook and the OpenCode plugin lifecycle lists; the two new gate conditions in the workflow rejection fixtures; a contract line reference in claude-code.prompt.json; the harness matrix render — fixed here — where: hooks, adapters, fixtures
+- scope: the adapters now ship `evidence-policy.yml`, `risk-policy.yml` and `context-pack.py` (adapters/deterministic.py) — why: forge-state.py reads both configs; without them Codex/Copilot/OpenCode would silently run with evidence reuse off — where: adapters/deterministic.py
+- default: migration entry filed under 2.82.0 (2.81.0 is WF-008's, unreleased); the release step may fold them — where: PLUGIN-MIGRATIONS.md
+- assumption: features in flight across the upgrade re-run QE/security once (no evidence record after enabled_since) — accepted as the conservative cost, stated in the migration note and the ADR

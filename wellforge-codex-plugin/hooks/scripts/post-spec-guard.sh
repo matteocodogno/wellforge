@@ -200,7 +200,16 @@ BEFORE=$(git -C "$PROJECT_DIR" show "HEAD:./$REL" 2>/dev/null || true)   # ./ �
 
 OLD_STATUS=$(field status "$BEFORE"); NEW_STATUS=$(field status "$AFTER")
 OLD_RIGOR=$(field rigor "$BEFORE");   NEW_RIGOR=$(field rigor "$AFTER")
-[ "$OLD_STATUS" = "$NEW_STATUS" ] && [ "$OLD_RIGOR" = "$NEW_RIGOR" ] && exit 0   # nothing we police changed
+OLD_RISK=$(field risk "$BEFORE");     NEW_RISK=$(field risk "$AFTER")
+# The `envelope:` block (WF-024): everything from that key to the next top-level key.
+envelope_block() {
+  printf '%s' "$1" | awk 'BEGIN{infm=0} /^---[[:space:]]*$/ {infm++; if (infm>1) exit; next}
+    infm==1 && /^envelope:/ {on=1; print; next} infm==1 && on && /^[^[:space:]#]/ {on=0}
+    infm==1 && on {print}'
+}
+OLD_ENV=$(envelope_block "$BEFORE"); NEW_ENV=$(envelope_block "$AFTER")
+[ "$OLD_STATUS" = "$NEW_STATUS" ] && [ "$OLD_RIGOR" = "$NEW_RIGOR" ] && [ "$OLD_RISK" = "$NEW_RISK" ] \
+  && [ "$OLD_ENV" = "$NEW_ENV" ] && exit 0   # nothing we police changed
 
 refuse() {
   echo "BLOCKED by post-spec-guard: $1" >&2
@@ -236,6 +245,65 @@ if [ -n "$BEFORE" ] && [ "$OLD_RIGOR" != "$NEW_RIGOR" ]; then
       "  - for one cheaper run:  /wellforge:implement $SLUG --mode $NEW_RIGOR   (announced, recorded, does not change rigor:)" \
       "  - for genuinely smaller work:  a new feature at that tier" \
       "  - promote is raise-only:  /wellforge:promote $SLUG --to <higher>"
+  fi
+fi
+
+# ── 1b. risk may only ever go UP (WF-024) ───────────────────────────────────────
+# `risk:` is the change-risk axis, separate from rigor. Absent means standard. The agent
+# implementing a feature must not be able to lower it — risk decides how much review the
+# work gets — so lowering is refused exactly like rigor. Raising is always allowed, and
+# creating a spec at `risk: low` lowers nothing. forge-state also never lets the declared
+# value go below the risk it derives from the tasks' touch: paths. A risk an operator
+# genuinely wants lower is edited by hand, outside the agent.
+risk_rank() { case "$1" in low) echo 1 ;; standard|"") echo 2 ;; critical) echo 3 ;; *) echo 0 ;; esac; }
+if [ -n "$BEFORE" ] && [ "$OLD_RISK" != "$NEW_RISK" ]; then
+  [ "$(risk_rank "$NEW_RISK")" -eq 0 ] && refuse "'$NEW_RISK' is not a risk level ($REL)" "Valid: low, standard, critical."
+  if [ "$(risk_rank "$NEW_RISK")" -lt "$(risk_rank "$OLD_RISK")" ]; then
+    refuse "risk lowered (${OLD_RISK:-unset → standard} -> ${NEW_RISK:-unset → standard}) in $REL" \
+      "Risk decides how much review the work gets; the agent doing the work cannot lower it." \
+      "  - raising is always allowed;  an operator who means to lower it edits the file by hand"
+  fi
+fi
+
+# ── 1c. the envelope may only narrow (WF-024) ───────────────────────────────────
+# `envelope:` is what the operator authorized up front. Adding a preauthorized external
+# operation or raising (or removing) a budget would let the agent grant itself the two
+# material decisions it must ask for: an external effect outside the envelope and a budget
+# extension. So widening is refused like lowering risk; narrowing is allowed; anything this
+# check cannot read (no python3/pyyaml, unparseable YAML) is refused — it fails CLOSED,
+# because "could not tell" must not read as "narrower". Creating a spec is unrestricted.
+if [ -n "$BEFORE" ] && [ "$OLD_ENV" != "$NEW_ENV" ]; then
+  WHY=$(OLD_ENV="$OLD_ENV" NEW_ENV="$NEW_ENV" python3 - <<'PYENV' 2>/dev/null || echo "the envelope could not be compared (python3 with pyyaml is required)"
+import os, yaml
+def load(t):
+    d = (yaml.safe_load(t) or {}).get("envelope") if t.strip() else None
+    if d is None:
+        return None
+    if not isinstance(d, dict):
+        raise SystemExit(1)
+    return d
+old, new = load(os.environ["OLD_ENV"]), load(os.environ["NEW_ENV"])
+if old is None:
+    print("an envelope was added to an existing spec") if new is not None else None
+    raise SystemExit(0)
+if new is None:
+    print("the envelope was removed (no limits is the widest envelope)"); raise SystemExit(0)
+added = set(new.get("preauthorized") or []) - set(old.get("preauthorized") or [])
+if added:
+    print("preauthorized gained: " + "; ".join(sorted(added))); raise SystemExit(0)
+ob, nb = old.get("budgets") or {}, new.get("budgets") or {}
+for k, v in ob.items():
+    if k not in nb:
+        print(f"budget {k} removed (unlimited)"); raise SystemExit(0)
+    if not isinstance(nb[k], (int, float)) or nb[k] > v:
+        print(f"budget {k} raised {v} -> {nb[k]}"); raise SystemExit(0)
+PYENV
+)
+  if [ -n "$WHY" ]; then
+    refuse "envelope widened in $REL: $WHY" \
+      "The envelope is the operator's authorization; the agent working inside it cannot extend it." \
+      "  - ask the operator (a budget extension or an external effect outside the envelope is a material decision)" \
+      "  - narrowing it is always allowed;  an operator who means to widen it edits the file by hand"
   fi
 fi
 

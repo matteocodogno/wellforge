@@ -32,6 +32,20 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.82.0 — factory performance (WF-024)
+
+**Nothing to run; one behaviour a feature in flight will notice.** (specs/20261210-factory-performance)
+- **Additive frontmatter and task grammar.** `risk:` and `envelope:` in spec.md, `completes-after:`
+  and `## Pending decisions` in tasks.md are optional; existing specs and `deps:` keep their meaning.
+- **Evidence-bound done gate (automatic, conservative).** QE and security verdicts from traces
+  started on or after 2026-12-10 need an `evidence` record (written by `/wellforge:implement` from
+  this version on). A feature in flight across the upgrade whose last QE/security run came from an
+  older plugin fails the gate with "has no evidence record" — **re-run QE (and the security
+  review at production) once**. Eval reports without `revision:` keep the legacy staleness rule
+  until the next `/wellforge:eval`.
+- **Optional:** `.forge/risk-policy.yml` with `critical_paths:` adds project paths that make a
+  change critical risk.
+
 ## 2.81.0 — worker and workspace isolation (WF-008)
 
 **Additive library and CLI; nothing to migrate.** The plugin gains `scripts/forgeworker/` (a
