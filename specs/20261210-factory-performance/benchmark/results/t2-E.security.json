@@ -1,0 +1,36 @@
+{
+ "run_id": "t2-E",
+ "commands_version": "verification-commands-v1",
+ "head": "71b0b5862685a5f752efe90c788d77957ccda57f",
+ "ruleset": "gates/configs/semgrep/wellforge.yml (local; p/typescript registry pack not fetched)",
+ "checks": {
+  "secret-scan": {
+   "command": "betterleaks git . --redact --no-banner --config /Users/hermes/claude-workspace/repos/wellforge-wf024/wellforge-plugin/config/gates/betterleaks.toml",
+   "cwd": "repo",
+   "exit": 0,
+   "result": "pass",
+   "duration_s": 0.1,
+   "tail": "\u001b[90m3:47PM\u001b[0m \u001b[32mINF\u001b[0m \u001b[1mscanned ~144567 bytes (144.57 KB) in 76.3ms\u001b[0m\n\u001b[90m3:47PM\u001b[0m \u001b[32mINF\u001b[0m \u001b[1mno leaks found\u001b[0m\n"
+  },
+  "sast-high": {
+   "command": "semgrep scan --metrics=off --disable-version-check --config /Users/hermes/claude-workspace/repos/wellforge-wf024/wellforge-plugin/config/gates/semgrep/wellforge.yml --error --severity ERROR --quiet .",
+   "cwd": "repo/backend",
+   "exit": 0,
+   "result": "pass",
+   "duration_s": 1.4,
+   "tail": ""
+  },
+  "cve-audit": {
+   "command": "pnpm audit --prod --audit-level high",
+   "cwd": "repo/backend",
+   "exit": 0,
+   "result": "pass",
+   "duration_s": 0.5,
+   "tail": "1 vulnerabilities found\nSeverity: 1 moderate\n"
+  }
+ },
+ "tools": {
+  "betterleaks": "betterleaks version 1.9.0",
+  "semgrep": "1.173.0"
+ }
+}

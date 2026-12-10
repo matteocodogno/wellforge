@@ -1,0 +1,80 @@
+{
+ "run_id": "t2-E",
+ "arm": "E",
+ "plugin": "2.80.0",
+ "status_harness": "completed",
+ "acceptance": "PASS",
+ "residual": [],
+ "elapsed_min": 6.5,
+ "phases_min": {
+  "plan": 0.6,
+  "implement": 0.3,
+  "verify": 2.2,
+  "admin": 2.9,
+  "idle": 0.5
+ },
+ "tokens": {
+  "session_total": 796015,
+  "after_last_result": 0,
+  "total": 796015,
+  "estimated": false,
+  "cost_usd_api_equivalent": 2.54,
+  "by_model": {
+   "claude-opus-5-5": 698149,
+   "claude-sonnet-5-5": 97866
+  },
+  "streamed_check": {
+   "main": 570729,
+   "subagents": 65831
+  },
+  "result_events": 3
+ },
+ "token_cap": 10000000,
+ "over_cap": false,
+ "agents": [
+  "reviewer",
+  "reviewer"
+ ],
+ "agent_invocations": 2,
+ "approval_requests": 1,
+ "commits": [
+  {
+   "commit": "b528fec",
+   "at_min": 1.0,
+   "subject": "docs(spec): add greeting endpoint spec (specs/20261210-greeting-endpoint)",
+   "accept": "n/a"
+  },
+  {
+   "commit": "06907fa",
+   "at_min": 1.7,
+   "subject": "feat(backend): add GET /greeting endpoint with trimmed, length-checked name",
+   "accept": "n/a"
+  },
+  {
+   "commit": "bd4f7f3",
+   "at_min": 3.5,
+   "subject": "chore(specs): close greeting endpoint feature with native gate records",
+   "accept": "n/a"
+  },
+  {
+   "commit": "68df9c7",
+   "at_min": 4.3,
+   "subject": "docs(spec): add greeting repeated-name follow-up spec (specs/20261210-greeting-repeated-name)",
+   "accept": "n/a"
+  },
+  {
+   "commit": "39c61de",
+   "at_min": 4.5,
+   "subject": "test(backend): pin 400 for a repeated greeting name parameter",
+   "accept": "n/a"
+  },
+  {
+   "commit": "71b0b58",
+   "at_min": 6.2,
+   "subject": "chore(specs): close greeting repeated-name follow-up with native gate records",
+   "accept": "n/a"
+  }
+ ],
+ "first_correct_min": null,
+ "first_correct_commit": null
+}

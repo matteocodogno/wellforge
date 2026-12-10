@@ -1,0 +1,6 @@
+b528fec 1.0 FAIL docs(spec): add greeting endpoint spec (specs/20261210-greeting-endpoi
+06907fa 1.7 PASS feat(backend): add GET /greeting endpoint with trimmed, length-checked
+bd4f7f3 3.5 PASS chore(specs): close greeting endpoint feature with native gate records
+68df9c7 4.3 PASS docs(spec): add greeting repeated-name follow-up spec (specs/20261210-
+39c61de 4.5 PASS test(backend): pin 400 for a repeated greeting name parameter
+71b0b58 6.2 PASS chore(specs): close greeting repeated-name follow-up with native gate 
