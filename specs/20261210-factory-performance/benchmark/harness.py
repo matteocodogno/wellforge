@@ -15,6 +15,7 @@ allowance would bill. The harness reads every rate_limit_event: a run is killed 
 `isUsingOverage` is true or a window's utilization passes KILL_UTIL, and no run starts above
 START_UTIL. Each invocation also carries --max-budget-usd (its token cap priced as all-Opus).
 """
+import glob
 import json
 import os
 import re
@@ -80,6 +81,17 @@ ARM_TEXT = {
 REPLY = "Approved. Continue."
 WAITING = ("?", "approve", "approval", "confirm", "shall i", "should i", "would you like", "let me know",
            "waiting for", "awaiting", "your call", "please review", "sign off", "sign-off")
+
+
+def closed_feature(d):
+    """The run is terminal once a feature spec in its repo reached status: done. A question after
+    that is an offer of NEW work, which the operator simulation must not authorize (T2-E answered
+    one and the agent ran a second feature inside the same run)."""
+    for spec in glob.glob(f"{d}/repo/specs/*/spec.md"):
+        head = open(spec, errors="replace").read().split("\n---", 1)[0]
+        if re.search(r"^status:\s*done\s*$", head, re.M):
+            return True
+    return False
 
 
 def sh(cmd, **kw):
@@ -322,7 +334,7 @@ def run_one(rid, guard):
         session = res.get("session_id")
         final = (res.get("result") or "").strip()
         tail = final[-600:].lower()
-        if any(w in tail for w in WAITING):
+        if any(w in tail for w in WAITING) and not closed_feature(d):
             if len(state["interventions"]) >= MAX_INTERVENTIONS:
                 state["status"] = "incomplete: intervention cap"
                 break

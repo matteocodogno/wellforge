@@ -111,6 +111,36 @@ It also surfaced a real defect: a closed native feature was re-judged against HE
 work read as out-of-scope and stale. This is fixed in forge-state (a closed feature is judged at
 its close commit), with regression tests.
 
+### Finalization: where the follow-up came from, and the corrections
+
+Both causes contributed:
+- **The responder.** It answered any question with "Approved. Continue.", including an offer of
+  new work after the feature was closed.
+- **The product.** The native pipeline had no terminal step. It allowed ending on an offer of
+  new work and treated a bare "continue" as authorization to start it.
+
+Corrections:
+- **Product.** `orchestrate.md` native step 6: the outcome ends the run. Follow-ups are
+  suggestions; a new objective needs a new authorized invocation. Pinned by `workflow-prose`
+  K10.
+- **Harness.** The harness does not answer once a feature spec in the run repo is
+  `status: done` (`closed_feature`).
+- **Record.** The record above is preserved unchanged, including the follow-up's tokens.
+
+| Time point (T2-E) | min |
+|---|---|
+| Gate acceptance (verify exit 0) | 3.0 |
+| Feature closed (`done`) | 3.5 |
+| Requested-feature turn ended | 3.8 |
+| Workflow actually terminated (after the unauthorized follow-up) | 6.5 |
+
+**SAST ruleset, stated exactly.** T2-E's gate ran `gates/configs/semgrep/wellforge.yml` only. CI
+also runs `p/typescript`, so that `sast-high`/`sast` pass is **not** equivalent to CI's gate.
+Under the corrected policy (CI's exact rulesets, blocked when the pack cannot be fetched) and
+E's network allowlist (registry.npmjs.org only), the check would have been blocked. T2-E's
+outcome would then have been **incomplete**, not accepted. The time and token measurements
+stand; the "accepted" label holds only under the verification-commands-v1 local ruleset.
+
 ## Not established by this run
 
 - Held-out tests show functional equivalence on one low-risk feature, not equivalent guarantees.
