@@ -972,13 +972,14 @@ def _git(root, *args):
     return r.stdout if r.returncode == 0 else None
 
 
-def _changed_since(root, rev):
+def _changed_since(root, rev, at=None):
     """Every path changed since `rev` (committed or not), relative to the PROJECT root; a path
     outside the project (subdirectory projects) keeps a `../` prefix so it matches no class.
+    `at` replays a historical commit instead of HEAD + working tree (the T5 replay).
     None when git cannot answer."""
     top = (_git(root, "rev-parse", "--show-toplevel") or "").strip()
-    committed = _git(top or root, "diff", "--no-renames", "--name-only", rev, "HEAD", "--")
-    status = _git(top or root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+    committed = _git(top or root, "diff", "--no-renames", "--name-only", rev, at or "HEAD", "--")
+    status = "" if at else _git(top or root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
     if not top or committed is None or status is None:
         return None
     paths = set(committed.splitlines())
@@ -1020,8 +1021,9 @@ def classify_path(path, feature_rel, pol):
     return None
 
 
-def evidence_applies(kind, rec, feature_rel, root, pol=None):
-    """{applies, reason, changed_inputs}. Conservative: any doubt is `applies: False`."""
+def evidence_applies(kind, rec, feature_rel, root, pol=None, at=None):
+    """{applies, reason, changed_inputs}. Conservative: any doubt is `applies: False`.
+    `at`: judge against a historical commit instead of HEAD + working tree (replay only)."""
     pol = pol if pol is not None else evidence_policy()
     def no(reason, changed=()):
         return {"applies": False, "reason": reason, "changed_inputs": list(changed)[:20]}
@@ -1041,7 +1043,7 @@ def evidence_applies(kind, rec, feature_rel, root, pol=None):
         return no("environment unknown or not computable")
     if str(rec["environment"]) != env_now:
         return no(f"environment changed: {rec['environment']} → {env_now}")
-    changed = _changed_since(root, rev)
+    changed = _changed_since(root, rev, at)
     if changed is None:
         return no("git could not list the changes since the revision")
     not_inputs = ((pol.get("kinds") or {}).get(kind) or {}).get("not_inputs") or {}
@@ -1053,7 +1055,10 @@ def evidence_applies(kind, rec, feature_rel, root, pol=None):
             continue
         if p.startswith(own):
             ap = os.path.join(root, p)
-            now = open(ap, encoding="utf-8", errors="replace").read() if os.path.exists(ap) else None
+            if at:
+                now = _show(root, at, p)
+            else:
+                now = open(ap, encoding="utf-8", errors="replace").read() if os.path.exists(ap) else None
             if _bookkeeping_only(_show(root, rev, p), now):
                 continue
         inputs.append(p)

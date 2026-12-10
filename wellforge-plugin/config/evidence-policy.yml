@@ -20,14 +20,14 @@
 # `enabled_since`: traces started on/after this date must carry an evidence record for each
 # QE/security verdict; without one the verdict counts as targeted (design review B2).
 version: evidence-v1
-enabled: false
-enabled_since: null
+enabled: true
+enabled_since: "2026-12-10"
 
 classes:              # first match wins; {feature} = the feature's spec directory
   trace:
     paths: [".forge/**"]
   own-outputs:
-    paths: ["{feature}/eval-report.md", "{feature}/qe-report*.md", "{feature}/security-report*.md"]
+    paths: ["{feature}/eval-report*.md", "{feature}/qe-report*.md", "{feature}/security-report*.md"]
   other-specs:
     paths: ["specs/*/**"]          # never matches the feature's own directory
   roadmap:

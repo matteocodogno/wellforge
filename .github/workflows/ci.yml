@@ -1276,6 +1276,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0           # evidence-replay.test.py replays this repo's eval history
       - run: wellforge-plugin/hooks/scripts/tests/pre-bash-guard.test.sh
       - run: wellforge-plugin/hooks/scripts/tests/pre-file-guard.test.sh
       # Degraded mode (WF-002): a guard that cannot read its input asks (interactive), denies
@@ -1333,6 +1335,11 @@ jobs:
       # state with the model. It is the one place that state is computed, so it is the one
       # place it can regress — every status, tier, drift case and verdict kind is pinned.
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/forge-state.test.py
+      # WF-024: the evidence-freshness rule may only be laxer than the legacy one on paths the
+      # policy declares non-inputs — proven on synthetic trees and on this repo's eval history.
+      - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/evidence-replay.test.py
+      # WF-024: per-task context packs carry every referenced AC and plan section in full.
+      - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/context-pack.test.py
       # Which paths pull in a security review. Glob matching looks right and silently
       # misses `migrations/001.sql` when the pattern says `**/` — a miss nobody sees.
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/security-triggers.test.py

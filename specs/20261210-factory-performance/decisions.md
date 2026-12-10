@@ -22,3 +22,8 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - scope: `_fm_fields` now folds nested frontmatter lines into their key, so a change inside `envelope:` is seen (it compared equal before) — where: forge-state.py
 - assumption: a newer trace eval FAIL blocks the gate even in shadow mode — why: AC-2.5 is not part of the gated migration, and it only ever adds a refusal — where: forge-state evidence_state
 - default: routine — helper names, glob translation, fixture layout (3)
+
+## T5 · main loop · 2026-12-10 — replay passed (203/0, 195 historical pairs); evidence-v1 enabled
+- scope: own-outputs widened to `eval-report*.md` — why: the replay showed archived prior reports (`eval-report-2-PASS-84.5.md`) counted as inputs; they are earlier verdicts, i.e. outputs — where: config/evidence-policy.yml
+- evidence: new rule stricter in 11 cases (own tasks/decisions/spec edits after an eval), laxer only on the declared roadmap class (1 synthetic case, 0 historical) — the gain from P2 is mechanical reuse and targeted rounds, not broad relaxation
+- default: `enabled_since: 2026-12-10`; the CI hooks job now checks out full history so the replay runs there too — where: evidence-policy.yml, ci.yml
