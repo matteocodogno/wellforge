@@ -122,6 +122,9 @@ def prepare(rid, siblings):
     deny_dirs += [f"{BENCH}/{x}" for x in os.listdir(BENCH)
                   if x not in (rid, "_tools") and f"{BENCH}/{x}" not in deny_dirs]
     settings = {
+        # the project's settings enable wellforge@wellforge from a marketplace: never in a run (arm C
+        # gets exactly its own plugin through --plugin-dir)
+        "enabledPlugins": {"wellforge@wellforge": False},
         "sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
                     "autoAllowBashIfSandboxed": True,
                     "filesystem": {"denyRead": deny_dirs, "allowWrite": [f"{d}/home"]},
@@ -173,7 +176,9 @@ class Guard:
 def one_invocation(d, meta, text, resume, guard, state):
     args = ["claude", "-p", text, "--model", "opus"] + \
         (["--plugin-dir", f"{d}/plugin"] if os.path.isdir(f"{d}/plugin") else []) + [
-            "--output-format", "stream-json", "--verbose", "--setting-sources", "",
+            # project: the repo's CLAUDE.md/AGENTS.md and its safety settings load (with "" they did
+            # not, in every T1 arm); user settings, plugins and MCP stay out
+            "--output-format", "stream-json", "--verbose", "--setting-sources", "project",
             "--strict-mcp-config", "--settings", f"{d}/settings.json",
             "--permission-mode", "bypassPermissions", "--disallowedTools", "WebFetch", "WebSearch",
             "--max-budget-usd", f"{max(0.5, (meta['token_cap'] - state['ieq']) * OPUS_IN):.2f}"]
@@ -185,6 +190,20 @@ def one_invocation(d, meta, text, resume, guard, state):
     p = subprocess.Popen(args, cwd=f"{d}/repo", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=log, text=True, env=env, start_new_session=True)
     seen, result, why = {}, None, None
+    # the wall cap must fire during silence too (a long command emits nothing): a timer kills the
+    # process group; the stream loop below then ends
+    remaining = max(1, WALL_CAP - state["wall"])
+    fired = {"wall": False}
+
+    def _expire():
+        fired["wall"] = True
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    timer = threading.Timer(remaining, _expire)
+    timer.daemon = True
+    timer.start()
     for line in p.stdout:
         log.write(line)
         try:
@@ -224,6 +243,9 @@ def one_invocation(d, meta, text, resume, guard, state):
                 pass
             break
     p.wait()
+    timer.cancel()
+    if fired["wall"] and not why:
+        why = "wall cap (2 h)"
     log.close()
     state["wall"] += time.time() - t0
     if result:
