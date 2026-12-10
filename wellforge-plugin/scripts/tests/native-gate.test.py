@@ -404,6 +404,35 @@ code, data, _ = run("verify", d)
 check("commit-lint: a non-conventional subject is remediation", (code, data["checks"]["commit-lint"]["result"]), (1, "fail"))
 cleanup(d)
 
+# a closed feature is judged at its close commit, not against later work
+def build_gate(root):
+    st = json.loads(subprocess.run([sys.executable, os.path.join(HERE, "..", "forge-state.py"), "--json", "--root", root],
+                                   capture_output=True, text=True, cwd=root).stdout or "{}")
+    return next((f for f in st.get("features", []) if f.get("slug") == SLUG), {}).get("done_gate") or {}
+
+
+d = prepared()
+implement(d)
+review(d)
+run("verify", d)
+write(d, SPEC, open(os.path.join(d, SPEC)).read().replace("status: approved", "status: done\ndone: 2026-12-10"))
+commit(d, "chore(greet): close")
+check("closed: accepted at its close commit", build_gate(d).get("outcome"), "accepted")
+implement(d, path="api/src/other/later.ts", text="export const later = 1;\n", msg="feat(api): later work")
+implement(d, text="export const greet = (n: string) => (n ? `hey ${n}` : null);\n", msg="feat(greet): later change")
+check("closed: later work outside and inside the footprint does not reopen it", build_gate(d).get("outcome"), "accepted")
+cleanup(d)
+
+d = prepared()
+implement(d)
+implement(d, path="api/src/other/x.ts", text="export const x = 1;\n", msg="feat(api): stray before close")
+review(d)
+write(d, SPEC, open(os.path.join(d, SPEC)).read().replace("status: approved", "status: done\ndone: 2026-12-10"))
+commit(d, "chore(greet): close")
+check("closed: a scope violation before the close still shows at the close commit",
+      any("outside the authorized footprint" in f for f in build_gate(d).get("failing", [])), True)
+cleanup(d)
+
 # the full profile is untouched
 d = project()
 write(d, SPEC, open(os.path.join(d, SPEC)).read().replace("profile: native\n", ""))

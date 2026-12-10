@@ -1319,9 +1319,15 @@ def _bookkeeping_path(path, feature_rel):
     return path.startswith(own) or path.startswith(".forge/")
 
 
-def _diff_lines(root, base, path):
+def _diff_lines(root, base, path, at=None):
     """(changed lines, assessable). Added and removed lines of `path` since `base`, working tree
-    included; an untracked file counts whole. Binary or unreadable content is not assessable."""
+    included; an untracked file counts whole. Binary or unreadable content is not assessable.
+    `at`: the diff base..at instead (a closed feature is judged at its close commit)."""
+    if at:
+        out = _git(root, "diff", "--no-color", "--no-ext-diff", base, at, "--", path)
+        if out is None or re.search(r"^Binary files ", out, re.M):
+            return [], False
+        return [ln[1:] for ln in out.splitlines() if ln[:1] in "+-" and not ln.startswith(("+++", "---"))], True
     tracked = _git(root, "ls-files", "--error-unmatch", "--", path) is not None
     in_base = _git(root, "cat-file", "-e", f"{base}:{path}") is not None
     if tracked or in_base:
@@ -1342,8 +1348,9 @@ def _diff_lines(root, base, path):
     return data.decode("utf-8", "replace").splitlines(), True
 
 
-def native_assessment(spec_path, fm, root, feature_rel):
-    """The machine-checked facts the native gate decides on, recomputed at HEAD + working tree."""
+def native_assessment(spec_path, fm, root, feature_rel, at=None):
+    """The machine-checked facts the native gate decides on, recomputed at HEAD + working tree, or
+    at `at` (the close commit of a closed feature: later work is not this feature's change)."""
     pol = _risk_policy(root)
     st = _security_triggers() if pol.get("security_triggers") else None
     cfg = st.load_config() if st else None
@@ -1377,7 +1384,7 @@ def native_assessment(spec_path, fm, root, feature_rel):
     diff = {"paths": [], "outside": [], "level": "low", "assessed": True, "content_hits": [], "unassessed": []}
     if base and isinstance(base, str) and re.fullmatch(r"[0-9a-f]{7,64}", base) \
             and _git(root, "cat-file", "-e", base + "^{commit}") is not None:
-        changed = _changed_since(root, base)
+        changed = _changed_since(root, base, at)
         if changed is None:
             diff["assessed"] = False
             out["reasons"].append("git could not list the changes since base")
@@ -1397,7 +1404,7 @@ def native_assessment(spec_path, fm, root, feature_rel):
                 out["security_surface"] = True
                 if diff["level"] == "low":
                     diff["level"] = "standard"
-            lines, ok = _diff_lines(root, base, pth)
+            lines, ok = _diff_lines(root, base, pth, at)
             if not ok:
                 diff["unassessed"].append(pth)
                 continue
@@ -1420,6 +1427,7 @@ def native_assessment(spec_path, fm, root, feature_rel):
     out["diff"] = diff
     out["effective"] = max(declared, fp_level, diff["level"], key=RISK_RANK.get)
     out["authorization"] = _authorization_changes(spec_path, fm, root)
+    out["at"] = at
     return out
 
 
@@ -1456,12 +1464,24 @@ def _authorization_changes(spec_path, fm, root):
     return {"baseline": commit[0], "changed": changed}
 
 
+def close_commit(spec_path, root):
+    """The commit that closed a native feature: the first one whose spec.md says `status: done`.
+    None while the close is not committed (it is being judged now, at HEAD + working tree)."""
+    rel = _rel(spec_path, root)
+    log = _git(root, "log", "--reverse", "--format=%H", "-G", r"^status:[[:space:]]*done", "--", rel)
+    for sha in (log or "").split():
+        text = _show(root, sha, rel) or ""
+        if re.search(r"^status:\s*done\s*$", _split_frontmatter(text)[0], re.M):
+            return sha
+    return None
+
+
 def _run_order(r):
     """Newest last. Traces carry whole-second times; the run_id (a sortable stamp) breaks ties."""
     return (r.get("finished") or r.get("started") or "", str(r.get("run_id") or ""))
 
 
-def _review_record(runs, acs, assessment, feature_rel, root, pol):
+def _review_record(runs, acs, assessment, feature_rel, root, pol, at=None):
     """The newest independent-review record and whether it holds (failing, kind)."""
     rec = None
     for r in sorted(runs, key=_run_order):
@@ -1476,7 +1496,7 @@ def _review_record(runs, acs, assessment, feature_rel, root, pol):
     ctx = ev.get("context")
     if not ctx or ctx in ("main-loop", rv.get("implementer")):
         fails.append(("incomplete", f"review (run {rec.get('run_id')}) has no separate context recorded"))
-    ea = evidence_applies("review", ev, feature_rel, root, pol)
+    ea = evidence_applies("review", ev, feature_rel, root, pol, at)
     if not ea["applies"]:
         fails.append(("incomplete", f"review no longer applies: {ea['reason']}"
                       + (f" ({', '.join(ea['changed_inputs'][:5])})" if ea["changed_inputs"] else "")))
@@ -1505,10 +1525,10 @@ def _check_records(runs):
     return out
 
 
-def check_record_holds(c, feature_rel, root, pol, toolchain=None):
+def check_record_holds(c, feature_rel, root, pol, toolchain=None, at=None):
     """(holds, reason). A gate record satisfies a check only while its evidence still applies."""
     ev = c.get("evidence") or {}
-    ea = evidence_applies("checks", ev, feature_rel, root, pol)
+    ea = evidence_applies("checks", ev, feature_rel, root, pol, at)
     if not ea["applies"]:
         return False, ea["reason"]
     if toolchain is not None and c.get("toolchain") != toolchain:
@@ -1540,7 +1560,8 @@ def native_done_gate(tier, assessment, runs, feature_rel, root, pol, obligations
         fails.append(("incomplete", f"authorization changed since prepare: {ch}"))
     if not assessment["acs"]:
         fails.append(("incomplete", "spec.md lists no acceptance criteria (- AC-n: ...)"))
-    _rec, rfails = _review_record(runs, assessment["acs"], assessment, feature_rel, root, pol)
+    at = assessment.get("at")
+    _rec, rfails = _review_record(runs, assessment["acs"], assessment, feature_rel, root, pol, at)
     fails += rfails
     obligations = obligations if obligations is not None else native_obligations(tier, root)
     if obligations is None:
@@ -1553,7 +1574,7 @@ def native_done_gate(tier, assessment, runs, feature_rel, root, pol, obligations
                 fails.append(("incomplete", f"mandatory check {cid}: no gate record (run native-gate.py verify)"))
                 continue
             res = c.get("result")
-            holds, why = check_record_holds(c, feature_rel, root, pol)
+            holds, why = check_record_holds(c, feature_rel, root, pol, at=at)
             if not holds:
                 fails.append(("incomplete", f"mandatory check {cid}: evidence no longer applies ({why})"))
             elif res == "fail":
@@ -1784,7 +1805,8 @@ def build(specs_dir, runs_dir, feature_filter, root):
         profile, profile_from = resolve_profile(fm, root) if kind == "feature" else (None, None)
         native = None
         if profile == NATIVE:
-            assessment = native_assessment(os.path.join(d, "spec.md"), fm, root, _rel(d, root) or "")
+            assessment = native_assessment(os.path.join(d, "spec.md"), fm, root, _rel(d, root) or "",
+                                           close_commit(os.path.join(d, "spec.md"), root) if status == "done" else None)
             native = {"assessment": assessment,
                       "gate": native_done_gate(tier, assessment, runs, _rel(d, root) or "", root, ev_policy)}
 
