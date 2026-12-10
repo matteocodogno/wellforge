@@ -1,0 +1,78 @@
+{
+ "run_id": "t1-C",
+ "arm": "C",
+ "plugin": "2.80.0",
+ "status_harness": "capped: token cap (6,351,489 > 6,000,000)",
+ "acceptance": "PASS",
+ "residual": [],
+ "elapsed_min": 42.7,
+ "phases_min": {
+  "plan": 0.7,
+  "implement": 2.4,
+  "verify": 35.7,
+  "admin": 3.2,
+  "idle": 0.6
+ },
+ "tokens": {
+  "session_total": 1754435,
+  "after_last_result": 0,
+  "total": 1754435,
+  "estimated": false,
+  "cost_usd_api_equivalent": 3.63,
+  "by_model": {
+   "claude-opus-5-5": 503299,
+   "claude-sonnet-5-5": 1251136
+  },
+  "streamed_check": {
+   "main": 408864,
+   "subagents": 957726
+  },
+  "result_events": 9
+ },
+ "token_cap": 6000000,
+ "over_cap": false,
+ "agents": [
+  "product-owner",
+  "quality-engineer",
+  "backend-dev",
+  "quality-engineer",
+  "owasp-reviewer",
+  "quality-engineer"
+ ],
+ "agent_invocations": 6,
+ "approval_requests": 4,
+ "commits": [
+  {
+   "commit": "07ce01c",
+   "at_min": 5.9,
+   "subject": "test(forgerun): reproduce grant_name trailing-newline acceptance",
+   "accept": "FAIL"
+  },
+  {
+   "commit": "fe47e6b",
+   "at_min": 6.1,
+   "subject": "docs(specs): add grant-name trailing-newline bugfix spec",
+   "accept": "FAIL"
+  },
+  {
+   "commit": "5a0b34a",
+   "at_min": 14.1,
+   "subject": "fix(forgerun): refuse grant_name with trailing newline",
+   "accept": "PASS"
+  },
+  {
+   "commit": "d96428f",
+   "at_min": 29.3,
+   "subject": "test(forgerun): cover grant_name refusal class and length boundaries",
+   "accept": "PASS"
+  },
+  {
+   "commit": "a7286fa",
+   "at_min": 40.2,
+   "subject": "test(forgerun): add requests-row positive control; qe-report for grant",
+   "accept": "PASS"
+  }
+ ],
+ "first_correct_min": 14.1,
+ "first_correct_commit": "5a0b34a"
+}

@@ -1,0 +1,50 @@
+{
+ "run_id": "t1-B",
+ "arm": "B",
+ "plugin": "2.80.0",
+ "status_harness": "failed: success: Not logged in \u00b7 Please run /login",
+ "acceptance": "PASS",
+ "residual": [],
+ "elapsed_min": 94.7,
+ "phases_min": {
+  "plan": 21.8,
+  "implement": 27.3,
+  "verify": 44.2,
+  "admin": 0.6,
+  "idle": 0.9
+ },
+ "tokens": {
+  "session_total": 3687491,
+  "after_last_result": 0,
+  "total": 3687491,
+  "estimated": false,
+  "cost_usd_api_equivalent": 9.06,
+  "by_model": {
+   "claude-opus-5-5": 2266304,
+   "claude-sonnet-5-5": 1049452,
+   "claude-haiku-5-5": 371735
+  },
+  "streamed_check": {
+   "main": 496902,
+   "subagents": 2160148
+  },
+  "result_events": 4
+ },
+ "token_cap": 6000000,
+ "over_cap": false,
+ "agents": [
+  "product-owner",
+  "product-owner",
+  "scout",
+  "architect",
+  "product-owner",
+  "Plan",
+  "architect",
+  "backend-dev"
+ ],
+ "agent_invocations": 8,
+ "approval_requests": 3,
+ "commits": [],
+ "first_correct_min": null,
+ "first_correct_commit": null
+}

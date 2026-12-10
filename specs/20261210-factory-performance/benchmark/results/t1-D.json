@@ -1,0 +1,41 @@
+{
+ "run_id": "t1-D",
+ "task": "t1",
+ "arm": "D",
+ "plugin_rev": null,
+ "plugin_version": "none",
+ "repo_base": "6f74790f43fa9a4446baacc7e31ce3f5326b1119",
+ "token_cap": 6000000,
+ "prompt": "Bug report (security): the forgerun obligations API validates credential grant names\n(`grant_name`, an environment-variable-style name) but accepts a name with a trailing\nnewline, e.g. \"TOKEN\\n\". Such a name must be refused exactly like any other invalid grant\nname. Fix the defect with a regression test, keep every existing test green, and commit.\n\nWork as follows: understand the requirements; write a concise implementation plan and ask me to approve it, then end your turn until I answer; implement the change; run the relevant tests; do a final review of your diff (a reviewer subagent or the code-review skill is fine); fix any blocking findings. Commit locally.\n\nUnattended benchmark run. The operator reads only your final message of each turn: if you need an approval or an answer, end your turn with the question. Do not push, open pull requests, release, or contact external services.",
+ "prepared": "2026-12-10T09:50:22Z",
+ "started": "2026-12-10T09:50:25Z",
+ "finished": "2026-12-10T10:26:39Z",
+ "elapsed_s": 2174,
+ "tokens_ieq": 228231,
+ "cost_usd_api_equivalent": 0.8,
+ "models": {
+  "claude-opus-5-5": {
+   "in": 64,
+   "out": 10414,
+   "cache_read": 1064917,
+   "cache_write": 55684
+  }
+ },
+ "tokens_estimated": false,
+ "overshoot": 0,
+ "turns": 7,
+ "agents": [
+  "general-purpose"
+ ],
+ "interventions": 1,
+ "intervention_texts": [
+  "ials and runtime tests. Then review the diff with a reviewer subagent, fix anything blocking, and make one local commit. No push.\n\n**Decision for you:** Should I also fix the revocation path check? It's the same flaw right next to the reported one. If you'd rather keep this change to grant names only, I'll leave it alone.\n\nDo you approve this plan, and should the revocation path fix go in with it?"
+ ],
+ "status": "completed",
+ "final": "$` also matches just before a trailing newline, which is how `\"TOKEN\\n\"` got through. As you approved, a revocation value like `provider_console:ref\\n` is now refused too. The Codex copy was regenerated with `adapters/codex/generate.py`; I ran it with `python3` because `uv` isn't installed here.\n\n**Regression tests:** Two new cases in `forgerun-obligations-api.test.py`, one for each pattern. Run against the old code, both failed, along with one existing exposure check that the extra rows they recorded threw off. All three pass with the fix.\n\n**Test results:**\n- `forgerun-obligations-api`: 387 passed, 0 failed.\n- `forgerun-obligations`: 350 passed, 0 failed.\n- Mutants for the two changed checks: all 3 caught, and the unmutated suites they run first passed. The full mutants run hit its 30-minute limit, so I ran just these with `-k`.\n- `forgeworker-credentials` and `forgeworker-runtime`: they write sockets under `/tmp`, which the sandbox blocks. I ran them with those directories moved to `/tmp/claude`. 72 checks still fail on PTY and permission errors. The same 72 fail with and without my change, so the fix doesn't cause them.\n\n**Review:** A reviewer subagent found nothing blocking. I left its non-blocking notes alone:\n- The error message at `obligations.py:711` still shows the pattern ending in `$`; the rule it describes hasn't changed.\n- `_EVENT_AT` in `store.py:322` has the same trailing-newline weakness, but this API only ever passes it a timestamp the code generates itself.",
+ "commits": 1,
+ "uncommitted_changes": false,
+ "residual": [],
+ "acceptance": "PASS",
+ "acceptance_tail": "\nforgerun-obligations-api: 386 passed, 0 failed\n"
+}

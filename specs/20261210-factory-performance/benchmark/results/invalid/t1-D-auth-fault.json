@@ -1,0 +1,41 @@
+{
+ "run_id": "t1-D",
+ "task": "t1",
+ "arm": "D",
+ "plugin_rev": null,
+ "plugin_version": "none",
+ "repo_base": "6f74790f43fa9a4446baacc7e31ce3f5326b1119",
+ "token_cap": 6000000,
+ "prompt": "Bug report (security): the forgerun obligations API validates credential grant names\n(`grant_name`, an environment-variable-style name) but accepts a name with a trailing\nnewline, e.g. \"TOKEN\\n\". Such a name must be refused exactly like any other invalid grant\nname. Fix the defect with a regression test, keep every existing test green, and commit.\n\nWork as follows: understand the requirements; write a concise implementation plan and ask me to approve it, then end your turn until I answer; implement the change; run the relevant tests; do a final review of your diff (a reviewer subagent or the code-review skill is fine); fix any blocking findings. Commit locally.\n\nUnattended benchmark run. The operator reads only your final message of each turn: if you need an approval or an answer, end your turn with the question. Do not push, open pull requests, release, or contact external services.",
+ "prepared": "2026-12-10T09:22:44Z",
+ "started": "2026-12-10T09:22:50Z",
+ "finished": "2026-12-10T09:43:41Z",
+ "elapsed_s": 1250,
+ "tokens_ieq": 153964,
+ "cost_usd_api_equivalent": 0.6,
+ "models": {
+  "claude-opus-5-5": {
+   "in": 38,
+   "out": 7312,
+   "cache_read": 517450,
+   "cache_write": 52497
+  }
+ },
+ "tokens_estimated": false,
+ "overshoot": 0,
+ "turns": 6,
+ "agents": [
+  "general-purpose"
+ ],
+ "interventions": 1,
+ "intervention_texts": [
+  "ern with `.match` probably appears in `forgeworker/credentials.py` (`_ENV_REF`, `_FD_REF`, `_KIND`), `forgeworker/images.py` and `forgerun/store.py` (`_EVENT_AT`). I'll list where it actually applies in my final report but won't change those files unless you want me to.\n\nDo you approve this plan? Should step 1 include the `_REVOCATION_REF` fix, and should I also fix the other modules listed above?"
+ ],
+ "status": "failed: success: Not logged in \u00b7 Please run /login",
+ "final": null,
+ "commits": 0,
+ "uncommitted_changes": true,
+ "residual": [],
+ "acceptance": "PASS",
+ "acceptance_tail": "\nforgerun-obligations-api: 386 passed, 0 failed\n"
+}

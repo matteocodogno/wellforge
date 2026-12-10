@@ -1,0 +1,48 @@
+{
+ "run_id": "t1-D",
+ "arm": "D",
+ "plugin": "none",
+ "status_harness": "completed",
+ "acceptance": "PASS",
+ "residual": [],
+ "elapsed_min": 36.2,
+ "phases_min": {
+  "plan": 0.1,
+  "implement": 0.0,
+  "verify": 35.7,
+  "admin": 0.1,
+  "idle": 0.3
+ },
+ "tokens": {
+  "session_total": 228231,
+  "after_last_result": 0,
+  "total": 228231,
+  "estimated": false,
+  "cost_usd_api_equivalent": 0.8,
+  "by_model": {
+   "claude-opus-5-5": 228231
+  },
+  "streamed_check": {
+   "main": 146881,
+   "subagents": 31709
+  },
+  "result_events": 6
+ },
+ "token_cap": 6000000,
+ "over_cap": false,
+ "agents": [
+  "general-purpose"
+ ],
+ "agent_invocations": 1,
+ "approval_requests": 1,
+ "commits": [
+  {
+   "commit": "430a0ae",
+   "at_min": 36.0,
+   "subject": "fix(forgerun): refuse grant names and revocation refs with a trailing ",
+   "accept": "PASS"
+  }
+ ],
+ "first_correct_min": 36.0,
+ "first_correct_commit": "430a0ae"
+}

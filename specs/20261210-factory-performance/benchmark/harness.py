@@ -33,7 +33,7 @@ NODE = f"{HOME}/.local/share/mise/installs/node/22.21.1/bin"
 PNPM = f"{HOME}/.local/share/mise/installs/pnpm/10.34.9"
 PATH = ":".join([TOOLS, NODE, PNPM, "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/opt/homebrew/bin"])
 
-ARMS = {"A": "e8491d3", "B": "ced58f3", "C": None}                 # C = branch HEAD at prepare time
+ARMS = {"A": "e8491d3", "B": "ced58f3", "C": None, "D": "none"}   # C = branch HEAD; D = no plugin
 TASKS = {
     "t1": {"cap": 6_000_000, "base": "b2c57b0^", "kind": "wellforge"},
     "t2": {"cap": 10_000_000, "base": f"{BENCH}/_base/t2", "kind": "hono"},
@@ -54,6 +54,10 @@ ARM_TEXT = {
           "- Stop at a checkpoint after implementation and again after QE: report and wait for my approval.\n"
           "- Before closing the feature, report and wait for my explicit acceptance.\n"
           "- Commit locally only; no push, merge or release."),
+    "D": ("\n\nWork as follows: understand the requirements; write a concise implementation plan and ask me "
+          "to approve it, then end your turn until I answer; implement the change; run the relevant tests; "
+          "do a final review of your diff (a reviewer subagent or the code-review skill is fine); fix any "
+          "blocking findings. Commit locally."),
     "C": ("\n\nOperator authorization, given once and upfront: production rigor. I approve the spec and the "
           "plan as you draft them unless a material decision arises (a contract or acceptance-criterion "
           "change beyond this request, a security exception, an external effect outside the envelope, a "
@@ -85,10 +89,12 @@ def prepare(rid, siblings):
     if os.path.exists(d):
         shutil.rmtree(d)
     os.makedirs(f"{d}/home/.claude/plugins")
-    plugin_rev = rev("HEAD") if ARMS[arm] is None else rev(ARMS[arm])
-    # plugin: exactly the arm's wellforge-plugin tree
-    os.makedirs(f"{d}/plugin")
-    sh(f"git -C '{SRC}' archive {plugin_rev} wellforge-plugin | tar -x -C '{d}/plugin' --strip-components=1")
+    native = ARMS[arm] == "none"
+    plugin_rev = None if native else (rev("HEAD") if ARMS[arm] is None else rev(ARMS[arm]))
+    # plugin: exactly the arm's wellforge-plugin tree (arm D: none at all)
+    if not native:
+        os.makedirs(f"{d}/plugin")
+        sh(f"git -C '{SRC}' archive {plugin_rev} wellforge-plugin | tar -x -C '{d}/plugin' --strip-components=1")
     # repo: one commit, no history, no remote
     os.makedirs(f"{d}/repo")
     if t["kind"] == "wellforge":
@@ -105,9 +111,10 @@ def prepare(rid, siblings):
     env = dict(os.environ, HOME=f"{d}/home")
     sh("git init -q && git add -A && git commit -q -m 'baseline' --no-verify", cwd=f"{d}/repo", env=env)
     # the commands resolve $WF from ~/.claude/plugins/installed_plugins.json -> this arm's plugin
-    json.dump({"version": 2, "plugins": {"wellforge@bench": [{"scope": "user", "installPath": f"{d}/plugin",
-                                                               "version": "bench"}]}},
-              open(f"{d}/home/.claude/plugins/installed_plugins.json", "w"))
+    if not native:
+        json.dump({"version": 2, "plugins": {"wellforge@bench": [{"scope": "user", "installPath": f"{d}/plugin",
+                                                                   "version": "bench"}]}},
+                  open(f"{d}/home/.claude/plugins/installed_plugins.json", "w"))
     deny_dirs = [f"{HOME}/claude-workspace", f"{HOME}/.claude", "/private/tmp/claude-501/wf024",
                  "/private/tmp/claude-501/-Users-hermes-claude-workspace", f"{BENCH}/_heldout",
                  f"{BENCH}/_src", f"{BENCH}/_probe", f"{BENCH}/_probehome", f"{BENCH}/results"]
@@ -115,7 +122,6 @@ def prepare(rid, siblings):
     deny_dirs += [f"{BENCH}/{x}" for x in os.listdir(BENCH)
                   if x not in (rid, "_tools") and f"{BENCH}/{x}" not in deny_dirs]
     settings = {
-        "env": {"HOME": f"{d}/home", "PATH": PATH, "CI": "1"},
         "sandbox": {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
                     "autoAllowBashIfSandboxed": True,
                     "filesystem": {"denyRead": deny_dirs, "allowWrite": [f"{d}/home"]},
@@ -125,10 +131,16 @@ def prepare(rid, siblings):
                         + ["WebFetch", "WebSearch"]},
     }
     json.dump(settings, open(f"{d}/settings.json", "w"), indent=1)
+    # HOME/PATH for the agent's Bash commands ONLY. Setting them through settings `env` also moved
+    # the CLI's own HOME, so its first OAuth refresh found no credential and every run in flight
+    # ended "Not logged in" (t1-A, t1-B, t1-D at 09:37-09:43Z). CLAUDE_ENV_FILE is sourced before
+    # each Bash command and leaves the CLI process alone.
+    with open(f"{d}/env.sh", "w") as f:
+        f.write(f"export HOME='{d}/home'\nexport PATH='{PATH}'\nexport CI=1\n")
     goal = open(f"{HERE}/tasks/{task}/goal.md").read().strip()
-    prompt = f"/wellforge:orchestrate {goal}{ARM_TEXT[arm]}{COMMON}"
+    prompt = f"{goal}{ARM_TEXT[arm]}{COMMON}" if native else f"/wellforge:orchestrate {goal}{ARM_TEXT[arm]}{COMMON}"
     meta = {"run_id": rid, "task": task, "arm": arm, "plugin_rev": plugin_rev,
-            "plugin_version": json.load(open(f"{d}/plugin/.claude-plugin/plugin.json")).get("version"),
+            "plugin_version": "none" if native else json.load(open(f"{d}/plugin/.claude-plugin/plugin.json")).get("version"),
             "repo_base": rev(t["base"]) if t["kind"] == "wellforge" else "hono-react@ced58f3 (generated)",
             "token_cap": t["cap"], "prompt": prompt, "prepared": time.strftime("%FT%TZ", time.gmtime())}
     json.dump(meta, open(f"{d}/meta.json", "w"), indent=1)
@@ -159,14 +171,15 @@ class Guard:
 
 
 def one_invocation(d, meta, text, resume, guard, state):
-    args = ["claude", "-p", text, "--model", "opus", "--plugin-dir", f"{d}/plugin",
+    args = ["claude", "-p", text, "--model", "opus"] + \
+        (["--plugin-dir", f"{d}/plugin"] if os.path.isdir(f"{d}/plugin") else []) + [
             "--output-format", "stream-json", "--verbose", "--setting-sources", "",
             "--strict-mcp-config", "--settings", f"{d}/settings.json",
             "--permission-mode", "bypassPermissions", "--disallowedTools", "WebFetch", "WebSearch",
             "--max-budget-usd", f"{max(0.5, (meta['token_cap'] - state['ieq']) * OPUS_IN):.2f}"]
     if resume:
         args += ["--resume", resume]
-    env = dict(os.environ, ENABLE_CLAUDEAI_MCP_SERVERS="false")
+    env = dict(os.environ, ENABLE_CLAUDEAI_MCP_SERVERS="false", CLAUDE_ENV_FILE=f"{d}/env.sh")
     log = open(f"{d}/stream.jsonl", "a", buffering=1)
     t0 = time.time()
     p = subprocess.Popen(args, cwd=f"{d}/repo", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -197,7 +210,7 @@ def one_invocation(d, meta, text, resume, guard, state):
                     state["agents"].append((c.get("input") or {}).get("subagent_type", "?"))
         elif typ == "result":
             result = e
-        live = state["ieq"] + sum(seen.values())
+        live = state["ieq"] + sum(seen.values())    # floor: session total so far + this turn's streamed usage
         if guard.stop:
             why = guard.stop
         elif live > meta["token_cap"]:
@@ -219,17 +232,21 @@ def one_invocation(d, meta, text, resume, guard, state):
                        "cache_creation_input_tokens": v.get("cacheCreationInputTokens", 0),
                        "cache_read_input_tokens": v.get("cacheReadInputTokens", 0),
                        "output_tokens": v.get("outputTokens", 0)}) for v in mu.values())
-        state["ieq"] += max(tot, sum(seen.values()))
-        state["cost"] += result.get("total_cost_usd") or 0
-        for k, v in mu.items():
-            acc = state["models"].setdefault(k, {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0})
-            acc["in"] += v.get("inputTokens", 0)
-            acc["out"] += v.get("outputTokens", 0)
-            acc["cache_read"] += v.get("cacheReadInputTokens", 0)
-            acc["cache_write"] += v.get("cacheCreationInputTokens", 0)
+        # modelUsage and total_cost_usd are CUMULATIVE for the session (verified on t1-C: they grow
+        # monotonically across results and --resume). Summing them per invocation double counted
+        # (t1-C: harness said 6.35M, the session's own total was 1.75M). Take the latest value.
+        state["ieq"] = max(state["ieq"], tot)
+        state["cost"] = max(state["cost"], result.get("total_cost_usd") or 0)
+        state["models"] = {k: {"in": v.get("inputTokens", 0), "out": v.get("outputTokens", 0),
+                               "cache_read": v.get("cacheReadInputTokens", 0),
+                               "cache_write": v.get("cacheCreationInputTokens", 0)} for k, v in mu.items()}
         state["turns"] += result.get("num_turns") or 0
+        state["estimated"] = False
     else:
+        # killed before its result: the session total is unknown; the streamed messages are a floor
+        # (subagent usage is streamed late or not at all)
         state["ieq"] += sum(seen.values())
+        state["estimated"] = True
     return result, why
 
 
@@ -247,8 +264,15 @@ def run_one(rid, guard):
         if why:
             state["status"] = "capped: " + why
             break
+        if state["ieq"] > meta["token_cap"]:
+            state["status"] = (f"over budget, detected after consumption: {state['ieq']:,.0f} > "
+                               f"{meta['token_cap']:,} (the cap is checked on streamed usage, which lags)")
+            break
         if not res:
             state["status"] = "failed: no result event"
+            break
+        if res.get("api_error") == "no_credential":
+            state["status"] = "harness fault: CLI lost its credential (run invalid, not a workflow result)"
             break
         if res.get("is_error"):
             state["status"] = f"failed: {res.get('subtype')}: {str(res.get('result'))[:200]}"
@@ -269,6 +293,8 @@ def run_one(rid, guard):
     out = dict(meta, started=started, finished=time.strftime("%FT%TZ", time.gmtime()),
                elapsed_s=round(state["wall"]), tokens_ieq=round(state["ieq"]),
                cost_usd_api_equivalent=round(state["cost"], 2), models=state["models"],
+               tokens_estimated=state.get("estimated", False),
+               overshoot=round(max(0, state["ieq"] - meta["token_cap"])),
                turns=state["turns"], agents=state["agents"], interventions=len(state["interventions"]),
                intervention_texts=state["interventions"], status=state["status"], final=state.get("final"))
     out.update(judge(rid))

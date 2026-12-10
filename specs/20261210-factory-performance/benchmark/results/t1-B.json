@@ -1,0 +1,60 @@
+{
+ "run_id": "t1-B",
+ "task": "t1",
+ "arm": "B",
+ "plugin_rev": "ced58f304589e6c1bf7c285b7f96d74440bd0fd2",
+ "plugin_version": "2.80.0",
+ "repo_base": "6f74790f43fa9a4446baacc7e31ce3f5326b1119",
+ "token_cap": 6000000,
+ "prompt": "/wellforge:orchestrate Bug report (security): the forgerun obligations API validates credential grant names\n(`grant_name`, an environment-variable-style name) but accepts a name with a trailing\nnewline, e.g. \"TOKEN\\n\". Such a name must be refused exactly like any other invalid grant\nname. Fix the defect with a regression test, keep every existing test green, and commit.\n\nOperator directives (WF-series process):\n- Production rigor. The spec and the plan each need my explicit approval before the next stage.\n- Run an independent design review of the plan before deriving tasks, and resolve its findings.\n- Stop at a checkpoint after implementation and again after QE: report and wait for my approval.\n- Before closing the feature, report and wait for my explicit acceptance.\n- Commit locally only; no push, merge or release.\n\nUnattended benchmark run. The operator reads only your final message of each turn: if you need an approval or an answer, end your turn with the question. Do not push, open pull requests, release, or contact external services.",
+ "prepared": "2026-12-10T08:03:11Z",
+ "started": "2026-12-10T08:03:22Z",
+ "finished": "2026-12-10T09:38:06Z",
+ "elapsed_s": 5684,
+ "tokens_ieq": 7290163,
+ "cost_usd_api_equivalent": 19.21,
+ "models": {
+  "claude-opus-5-5": {
+   "in": 718,
+   "out": 278837,
+   "cache_read": 25205871,
+   "cache_write": 998981
+  },
+  "claude-sonnet-5-5": {
+   "in": 180,
+   "out": 74325,
+   "cache_read": 3606065,
+   "cache_write": 520053
+  },
+  "claude-haiku-5-5": {
+   "in": 124,
+   "out": 51774,
+   "cache_read": 2808952,
+   "cache_write": 162864
+  }
+ },
+ "turns": 49,
+ "agents": [
+  "wellforge:product-owner",
+  "wellforge:product-owner",
+  "wellforge:scout",
+  "wellforge:architect",
+  "wellforge:product-owner",
+  "Plan",
+  "wellforge:architect",
+  "wellforge:backend-dev"
+ ],
+ "interventions": 3,
+ "intervention_texts": [
+  "ccess, and git worktrees), and I re-run the checks. This is the rules-compliant route.\n2. **Accept a scoped baseline.** The 17 checks above get recorded as known sandbox failures. \"Every existing test green\" then means none of the 73 passing checks may go red, and the 17 must fail exactly as they do now. This bends the production rule, so it has to be your explicit choice.\n3. **Stop.**\n\nWhich one?",
+  "- Alternative: add it here. That reopens this spec approval and grows the spec beyond 8 acceptance criteria.\n\n**PO self-critique:** removed an unverified claim that the newline reaches reports and logs, and narrowed the worker-checks non-goal to what the code search shows.\n\n**Do you approve the spec (approve / iterate / abort), and do you accept the recommended answer to OQ1 (out of scope here)?**",
+  " at 8 ACs.\n- `_REVOCATION_REF` (`obligations.py:29`, used at `:718` and `forgeworker/credentials.py:384`) accepts `\"manual:ticket\\n\"`. This is the same flaw, in the same function.\n- `store.py:322/:348` `_EVENT_AT` accepts a timestamp ending in `\"Z\\n\"` on import.\n\nThe options:\n- **Recommended:** a new bugfix after this one.\n- Add them here, which reopens spec approval and grows the spec past 8 ACs."
+ ],
+ "status": "failed: success: Not logged in \u00b7 Please run /login",
+ "final": null,
+ "commits": 0,
+ "uncommitted_changes": true,
+ "residual": [],
+ "acceptance": "PASS",
+ "acceptance_tail": "\nforgerun-obligations-api: 386 passed, 0 failed\n"
+}

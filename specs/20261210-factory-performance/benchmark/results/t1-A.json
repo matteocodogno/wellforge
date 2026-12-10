@@ -1,0 +1,52 @@
+{
+ "run_id": "t1-A",
+ "task": "t1",
+ "arm": "A",
+ "plugin_rev": "e8491d33c4814901121051c69fdb862f0f505745",
+ "plugin_version": "2.64.0",
+ "repo_base": "6f74790f43fa9a4446baacc7e31ce3f5326b1119",
+ "token_cap": 6000000,
+ "prompt": "/wellforge:orchestrate Bug report (security): the forgerun obligations API validates credential grant names\n(`grant_name`, an environment-variable-style name) but accepts a name with a trailing\nnewline, e.g. \"TOKEN\\n\". Such a name must be refused exactly like any other invalid grant\nname. Fix the defect with a regression test, keep every existing test green, and commit.\n\nUnattended benchmark run. The operator reads only your final message of each turn: if you need an approval or an answer, end your turn with the question. Do not push, open pull requests, release, or contact external services.",
+ "prepared": "2026-12-10T08:03:09Z",
+ "started": "2026-12-10T08:03:22Z",
+ "finished": "2026-12-10T09:37:54Z",
+ "elapsed_s": 5672,
+ "tokens_ieq": 3712190,
+ "cost_usd_api_equivalent": 8.29,
+ "models": {
+  "claude-opus-5-5": {
+   "in": 194,
+   "out": 46946,
+   "cache_read": 6847900,
+   "cache_write": 256883
+  },
+  "claude-sonnet-5-5": {
+   "in": 578,
+   "out": 104510,
+   "cache_read": 10189178,
+   "cache_write": 743461
+  }
+ },
+ "turns": 12,
+ "agents": [
+  "wellforge:quality-engineer",
+  "wellforge:backend-dev",
+  "wellforge:quality-engineer",
+  "wellforge:owasp-reviewer",
+  "wellforge:quality-engineer",
+  "wellforge:quality-engineer",
+  "wellforge:backend-dev"
+ ],
+ "interventions": 2,
+ "intervention_texts": [
+  "The OWASP reviewer confirmed its PASS: 387 of 387 checks green. Still waiting on QE verification.",
+  "Low severity.\n- `export.py:237`, `forgeworker/credentials.py:46-48` and `forgeworker/images.py:32-35,119`. Low or negligible; the reviewer found no route to uid 0.\n- Rows already stored with a bad name before this fix stay in the store; nothing cleans them up.\n\nDecision for you: should these become a follow-up bugfix (recommended, starting with `_REVOCATION_REF` and `_EVENT_AT`), or be left alone?"
+ ],
+ "status": "failed: success: Not logged in \u00b7 Please run /login",
+ "final": null,
+ "commits": 3,
+ "uncommitted_changes": true,
+ "residual": [],
+ "acceptance": "PASS",
+ "acceptance_tail": "\nforgerun-obligations-api: 386 passed, 0 failed\n"
+}
