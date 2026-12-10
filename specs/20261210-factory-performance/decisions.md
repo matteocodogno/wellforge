@@ -42,3 +42,13 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - scope: the adapters now ship `evidence-policy.yml`, `risk-policy.yml` and `context-pack.py` (adapters/deterministic.py) — why: forge-state.py reads both configs; without them Codex/Copilot/OpenCode would silently run with evidence reuse off — where: adapters/deterministic.py
 - default: migration entry filed under 2.82.0 (2.81.0 is WF-008's, unreleased); the release step may fold them — where: PLUGIN-MIGRATIONS.md
 - assumption: features in flight across the upgrade re-run QE/security once (no evidence record after enabled_since) — accepted as the conservative cost, stated in the migration note and the ADR
+
+## T11–T14 · main loop · 2026-12-10 — native profile, risk-v2, native gate, guards, docs
+- reinterpretation: "no LM-judge at native low/standard" = native definitions carry no eval verdict; substitutions declared in the catalogue (eval → review + tests) and validated by workflow.py `profile-weakens` — why: operator-approved migration; a silent removal would be weakening — where: catalogue.json, workflow.py
+- default: native mandatory checks read from the validated native DEFINITION, not the compiled plan — why: WF-007's rule that no plugin script reads a compiled plan (workflow-compat AC-6.6) — where: forge-state.native_obligations
+- default: declared `risk:` is an authorization field (raising allowed, lowering = incomplete) — why: directive §4 "the agent cannot downgrade risk" — where: forge-state AUTH_FIELDS
+- scope: critical_content regexes apply to every changed line, documentation included — why: the operator ruled out filename-only non-critical conclusions; cost: false positives (C's ADRs mentioning "session" would escalate) — where: risk-policy.yml
+- assumption: in-repo `.forge/runs/` gate records cannot be authenticated against a forging agent; the gate ignores non-gate producers and CI remains the merge-time anchor — stated in ADR 20261210-native-profile-and-risk-v2
+- scope: the user's "Gitleaks" is served by betterleaks 1.9.0 — the gate's own pinned secret scanner (security-floor.yml); Semgrep runs the pinned local WellForge rules only (the p/typescript registry pack is not fetched; recorded as `ruleset`) — where: verification-commands.yml
+- scope: the reviewer agent's description written to the floor and `evaluator` trimmed so the session-injection ratchet goes DOWN (21,376 → 21,328) — where: budget.yml
+- default: routine — helper names, exit codes (0/1/2, 3 refused, 4 not ready), trace naming (4)
