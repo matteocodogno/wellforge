@@ -17,9 +17,10 @@ new_project() {
   mkdir -p "$REPO/specs/001-x" "$REPO/.forge/runs"
 }
 
-spec() {  # spec <status> [rigor]
-  local status="$1" rigor="${2:-production}"
+spec() {  # spec <status> [rigor] [risk]
+  local status="$1" rigor="${2:-production}" risk="${3:-}"
   { echo "---"; echo "id: 001"; echo "slug: x"; echo "status: $status"; echo "rigor: $rigor"
+    [ -n "$risk" ] && echo "risk: $risk"
     [ "$status" = "done" ] && echo "done: 2026-09-20"
     echo "---"; echo; echo "# X"; } > "$REPO/specs/001-x/spec.md"
 }
@@ -86,6 +87,24 @@ run 2 "rigor production → mvp is blocked"
 # 6. rigor raised
 new_project; spec in-progress mvp; commit_all; spec in-progress production
 run 0 "rigor mvp → production is allowed"
+
+# 6b. risk (WF-024): only ever up; absent = standard
+new_project; spec in-progress production critical; commit_all; spec in-progress production standard
+run 2 "risk critical → standard is blocked"
+new_project; spec in-progress production; commit_all; spec in-progress production low
+run 2 "risk unset (standard) → low is blocked"
+new_project; spec in-progress production critical; commit_all; spec in-progress production
+run 2 "removing risk: critical (back to standard) is blocked"
+new_project; spec in-progress production low; commit_all; spec in-progress production critical
+run 0 "risk low → critical is allowed"
+new_project; spec in-progress production; commit_all; spec in-progress production standard
+run 0 "risk unset → standard is allowed (same level)"
+new_project; spec in-progress production; commit_all; spec in-progress production extreme
+run 2 "an unknown risk level is blocked"
+new_project; commit_all 2>/dev/null || true
+mkdir -p "$REPO/specs/003-low"
+printf -- '---\nid: 003\nslug: low\nstatus: draft\nrisk: low\n---\n\n# Low\n' > "$REPO/specs/003-low/spec.md"
+run 0 "a new spec at risk low is allowed" "$REPO/specs/003-low/spec.md"
 
 # 7. done → superseded (a sanctioned retirement)
 new_project; spec "done"; tasks 1 1; qe_pass; commit_all

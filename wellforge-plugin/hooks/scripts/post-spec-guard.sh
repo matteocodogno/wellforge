@@ -200,7 +200,8 @@ BEFORE=$(git -C "$PROJECT_DIR" show "HEAD:./$REL" 2>/dev/null || true)   # ./ �
 
 OLD_STATUS=$(field status "$BEFORE"); NEW_STATUS=$(field status "$AFTER")
 OLD_RIGOR=$(field rigor "$BEFORE");   NEW_RIGOR=$(field rigor "$AFTER")
-[ "$OLD_STATUS" = "$NEW_STATUS" ] && [ "$OLD_RIGOR" = "$NEW_RIGOR" ] && exit 0   # nothing we police changed
+OLD_RISK=$(field risk "$BEFORE");     NEW_RISK=$(field risk "$AFTER")
+[ "$OLD_STATUS" = "$NEW_STATUS" ] && [ "$OLD_RIGOR" = "$NEW_RIGOR" ] && [ "$OLD_RISK" = "$NEW_RISK" ] && exit 0   # nothing we police changed
 
 refuse() {
   echo "BLOCKED by post-spec-guard: $1" >&2
@@ -236,6 +237,23 @@ if [ -n "$BEFORE" ] && [ "$OLD_RIGOR" != "$NEW_RIGOR" ]; then
       "  - for one cheaper run:  /wellforge:implement $SLUG --mode $NEW_RIGOR   (announced, recorded, does not change rigor:)" \
       "  - for genuinely smaller work:  a new feature at that tier" \
       "  - promote is raise-only:  /wellforge:promote $SLUG --to <higher>"
+  fi
+fi
+
+# ── 1b. risk may only ever go UP (WF-024) ───────────────────────────────────────
+# `risk:` is the change-risk axis, separate from rigor. Absent means standard. The agent
+# implementing a feature must not be able to lower it — risk decides how much review the
+# work gets — so lowering is refused exactly like rigor. Raising is always allowed, and
+# creating a spec at `risk: low` lowers nothing. forge-state also never lets the declared
+# value go below the risk it derives from the tasks' touch: paths. A risk an operator
+# genuinely wants lower is edited by hand, outside the agent.
+risk_rank() { case "$1" in low) echo 1 ;; standard|"") echo 2 ;; critical) echo 3 ;; *) echo 0 ;; esac; }
+if [ -n "$BEFORE" ] && [ "$OLD_RISK" != "$NEW_RISK" ]; then
+  [ "$(risk_rank "$NEW_RISK")" -eq 0 ] && refuse "'$NEW_RISK' is not a risk level ($REL)" "Valid: low, standard, critical."
+  if [ "$(risk_rank "$NEW_RISK")" -lt "$(risk_rank "$OLD_RISK")" ]; then
+    refuse "risk lowered (${OLD_RISK:-unset → standard} -> ${NEW_RISK:-unset → standard}) in $REL" \
+      "Risk decides how much review the work gets; the agent doing the work cannot lower it." \
+      "  - raising is always allowed;  an operator who means to lower it edits the file by hand"
   fi
 fi
 

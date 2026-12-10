@@ -354,7 +354,7 @@ def _is_dirty(path, repo):
 # must not read as drift. Anything else in the frontmatter (a changed `title`, say) is a
 # change to the spec and is treated exactly like a body change.
 LIFECYCLE_FIELDS = frozenset({"status", "done", "approved", "superseded_by",
-                              "archive_reason", "rigor", "plugin"})
+                              "archive_reason", "rigor", "risk", "plugin"})
 
 
 def _split_frontmatter(text):
