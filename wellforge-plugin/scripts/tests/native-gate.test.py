@@ -155,6 +155,7 @@ def cleanup(*ds):
         shutil.rmtree(d, ignore_errors=True)
 
 
+REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 print("native-gate matrix")
 
 # ── PREPARE: refusals before any implementation ──────────────────────────────────────────────
@@ -452,6 +453,65 @@ check("policy unreadable: the diff is not reported as assessed",
                            NG.find_feature(d, SLUG)[1])["diff"]["assessed"], False)
 cleanup(d)
 
+# ── security review findings (WF-024 finalization) ───────────────────────────────────────────
+# H1: work committed after the spec but before prepare would be hidden behind a late base
+d = project()
+implement(d)
+code, data, err = run("prepare", d)
+check("H1: late prepare refuses (work predates the base)",
+      (code, any("predates the prepared base" in r for r in data.get("refusals", []))), (3, True))
+cleanup(d)
+d = prepared()
+implement(d)
+review(d)
+head = sh(d, "rev-parse", "HEAD")
+old_base = FS._split_frontmatter(open(os.path.join(d, SPEC)).read())[0]
+write(d, SPEC, open(os.path.join(d, SPEC)).read().replace(
+    next(ln for ln in old_base.splitlines() if ln.startswith("base:")), f"base: {head}"))
+commit(d, "chore(greet): move base")
+g = gate(d)
+check("H1: a base moved past the work is not accepted", g["outcome"] != "accepted", True)
+check("H1: it names the hidden work", any("predates the prepared base" in f or "authorization changed" in f
+                                          for f in g["failing"]), True)
+cleanup(d)
+# M2: a non-ASCII path is assessed by content, not skipped as quoted
+d = prepared(footprint=("api/**",))
+implement(d, path="api/src/greet/résumé.ts", text="export const password = 1;\n")
+spec = os.path.join(d, SPEC)
+a = FS.native_assessment(spec, NG.find_feature(d, SLUG)[2], d, NG.find_feature(d, SLUG)[1])
+check("M2: non-ASCII path content is scanned (critical)", a["diff"]["level"], "critical")
+cleanup(d)
+# M3: the gate's own definition is critical
+pol = FS._risk_policy(REPO)
+for pth in ("wellforge-plugin/scripts/native-gate.py", "wellforge-plugin/config/verification-commands.yml",
+            "wellforge-plugin/config/workflows/native/mvp.json", "wellforge-plugin/config/gates/betterleaks.toml",
+            ".github/workflows/ci.yml", ".forge/manifest.json", ".forge/verification-policy.yml"):
+    check(f"M3: {pth} is critical", FS.classify_path_risk(pth, pol, None, None)[0], "critical")
+# M4: lowering rigor is an authorization change; .forge/ outside runs/ is not bookkeeping
+d = prepared(rigor="production")
+write(d, SPEC, open(os.path.join(d, SPEC)).read().replace("rigor: production", "rigor: mvp"))
+commit(d, "docs(greet): lower rigor")
+_s, rel, fm, _t = NG.find_feature(d, SLUG)
+check("M4: lowering rigor is an authorization change",
+      any(c.startswith("rigor:") for c in FS._authorization_changes(os.path.join(d, SPEC), fm, d)["changed"]), True)
+cleanup(d)
+check("M4: .forge/manifest.json is not bookkeeping", FS._bookkeeping_path(".forge/manifest.json", "specs/x"), False)
+check("M4: executable content in the feature dir is not bookkeeping",
+      FS._bookkeeping_path("specs/x/bench/run.py", "specs/x"), False)
+check("M4: run traces and the feature's markdown are bookkeeping",
+      (FS._bookkeeping_path(".forge/runs/r.json", "specs/x"), FS._bookkeeping_path("specs/x/spec.md", "specs/x")),
+      (True, True))
+# lows: removed "-- authorize" lines are content; review template / "none —" items
+check("low: a changed line starting with -- is content",
+      FS._hunk_lines("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +0,0 @@\n--- authorize admin\n"), ["-- authorize admin"])
+d = prepared()
+implement(d)
+code, _data, err = review(d, verdict="PASS | FAIL")
+check("low: an unedited verdict template is refused", code != 0, True)
+code, data, err = review(d, blocking=["none — but the input is not validated"])
+check("low: 'none — but X' is a blocking item (PASS becomes FAIL)", data.get("verdict"), "FAIL")
+cleanup(d)
+
 # a project policy is a mandatory requirement too (not only CI); it can only add checks
 d = project()
 write(d, ".forge/verification-policy.yml", "required: [mutation]\n")
@@ -465,7 +525,6 @@ cleanup(d)
 
 # the shipped SAST command runs exactly the rulesets CI's semgrep step runs (no local-only subset)
 import yaml  # noqa: E402  (the suite already needs pyyaml via forge-state)
-REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 ci = open(os.path.join(REPO, ".github", "workflows", "quality-node.yml")).read()
 step = ci[ci.index("semgrep==") : ci.index("\n\n", ci.index("semgrep=="))]
 ci_sets = sorted(os.path.basename(c) for c in re.findall(r"--config\s+\"?([^\s\"\\]+)", step))

@@ -152,6 +152,9 @@ new_project; natspec native abc1234 "api/greet/**"; commit_all; natspec native a
 run 2 "native: widening the footprint is blocked"
 new_project; natspec native abc1234 "api/greet/**" "api/x/**"; commit_all; natspec native abc1234 "api/greet/**"
 run 0 "native: narrowing the footprint is allowed"
+new_project; natspec native abc1234 "api/greet/**"; commit_all; natspec native abc1234 "api/greet/**" "db/**"
+sed -i.bak 's/^  - /- /' "$REPO/specs/001-x/spec.md" && rm -f "$REPO/specs/001-x/spec.md.bak"
+run 2 "native: widening a column-0 (PyYAML-style) footprint list is blocked"
 new_project; natspec native abc1234 "api/**"; commit_all; natspec weird abc1234 "api/**"
 run 2 "native: an unknown profile is blocked"
 new_project; commit_all 2>/dev/null || true

@@ -1,4 +1,4 @@
-validation: complete — execution-ready plan: compiled/spike.plan.json sha256:5c9f5f700947776995fb44031f7592bc3424c7cdd244c5a4f5f25443396c5656
+validation: complete — execution-ready plan: compiled/spike.plan.json sha256:22b028d97257ac7f2d4c17ce5aa6ede9d07a03d2bef865419daace88597b0326
 
 # spike pipeline (workflow/0.1)
 

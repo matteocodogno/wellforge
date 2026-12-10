@@ -96,7 +96,10 @@ Key properties:
   `.forge/verification-policy.yml` (`required: [...]`, add-only) requires it. SAST runs CI's
   exact rulesets (WellForge rules + `p/typescript`) and records them; an unfetchable pack is
   `blocked`, so the outcome is incomplete. An unreadable risk policy is incomplete, never
-  "standard". A run ends at its outcome: follow-ups are suggestions, a new objective is a new
+  "standard". Work committed between the spec and `base:` is refused, and lowering `rigor:` is
+  an authorization change. Changes to the gate's own definition (native-gate, verification
+  commands, workflow definitions, gate configs, CI workflows, `.forge/` policies) are critical.
+  A run ends at its outcome: follow-ups are suggestions, a new objective is a new
   invocation. Trust boundary: a forged narrative PASS is ignored, but the gate's own records
   are worker-writable, so the assurance assumes trusted execution; untrusted autonomous runs
   need a trusted CI or independent verifier (attestation is WF-010/WF-011). Native definitions

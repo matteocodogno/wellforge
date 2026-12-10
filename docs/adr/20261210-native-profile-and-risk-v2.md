@@ -68,9 +68,12 @@ profile to run.
 - **Trust boundary.** The gate's assurance holds only under trusted execution: the process that
   runs `native-gate.py` and the storage of `.forge/runs/` are not modified by the implementing
   agent. Two different things follow:
-  - *Detected:* a narrative PASS (a report, a hand-written record, a check result typed by the
-    agent) is ignored. Only records whose `producer` is `native-gate` count, and they are
-    re-bound to the revision, environment, policy and toolchain.
+  - *Detected:* a narrative PASS (a report, a summary, a check result stated by the agent or
+    written by another producer) is ignored. Only records whose `producer` is `native-gate`
+    count, and they are re-bound to the revision, environment, policy and toolchain. That
+    marker is a string: a record hand-typed with it is not distinguished (the next point).
+    The review's "separate context" is the agent id the caller passes; it is asserted, not
+    verified, and the reviewer's read-only role is enforced by its prompt (it has Bash).
   - *Not resisted:* the records are worker-writable files. An agent that deliberately edits or
     fabricates gate-owned records, or the gate script itself, is not stopped. Revision-bound
     local evidence is not tamper-resistant attestation, and this ADR claims none.
@@ -99,13 +102,37 @@ profile to run.
 - A native run ends at its outcome. Follow-ups are reported as suggestions; a new objective
   needs a new, separately authorized invocation (`commands/orchestrate.md`, step 6).
 
+- Security review of the final candidate (2026-12-10) closed these paths to a wrongly
+  accepted outcome:
+  - Work committed after the spec but before `prepare` recorded `base:` (or a base moved past
+    it) is refused or incomplete. `base` must also be an ancestor of the judged revision.
+  - Diff paths are read NUL-separated, so a non-ASCII name is scanned rather than silently
+    skipped. An unresolvable path is unassessed.
+  - The gate's own definition is critical: `native-gate.py`, `workflow.py`,
+    `verification-commands.yml`, `config/workflows/**`, `config/gates/**`, the reviewer agent,
+    `.github/workflows/**` and `.forge/` policy and manifest files.
+  - Only `.forge/runs/` and the feature's own markdown are bookkeeping.
+  - `rigor` is part of the authorization.
+  - The post-spec guard reads a column-0 footprint list.
+  - An unedited `PASS | FAIL` verdict, or a `none — but …` blocking item, is not a pass.
+
 ### Accepted debt (deferred, not fixed in WF-024)
 
 - Native token overhead: 3.1× direct Claude Code on T2-E (target ≤2×), mostly the main loop
   reading the pipeline prose and driving the gate. Next: measure on a larger feature, then trim
   the native prose and the prepare/verify output.
-- Risk false positives: `critical_content` matched a test identifier and ADR prose in T2-C.
-  Next: measure precision on real diffs; narrow the patterns, never exclude tests or docs.
+- Risk precision:
+  - False positives: `critical_content` matched a test identifier and ADR prose in T2-C.
+  - False negatives: `\b` misses camelCase compounds such as `verifyPassword`.
+
+  Next: measure both on real diffs and adjust the patterns. Never exclude tests or docs.
+- Remaining low review findings:
+  - `docs/**` code files count as documentation for check planning.
+  - The mutation check fetches an unpinned major version (`@8`).
+  - Check output tails are stored unredacted in `.forge/runs/`.
+  - The reviewer's read-only role is enforced by prompt only.
+  - The bench judge and security steps run agent code outside the sandbox. They now get a
+    scrubbed environment; a sandboxed judge is the fix.
 - Full-profile close-commit reporting: a closed full-profile feature is still judged against
   HEAD (native was fixed). Next: apply `close_commit` to the full gate's staleness and drift.
 - Telemetry and cost accounting: tokens and cost come from the bench harness, not the product.

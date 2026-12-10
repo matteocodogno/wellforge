@@ -24,8 +24,9 @@ verify    recomputes risk from the diff (added, modified, deleted and renamed pa
 
 What it does NOT do: install tools, change sandbox or network settings, or turn a check that
 cannot run into a pass or "not applicable". Trust boundary: records live in .forge/runs/ like
-every other trace. A narrative or hand-written PASS is detected and ignored (only records this
-script produced count), but the records and this script are worker-writable, so deliberate
+every other trace. A narrative PASS (a report, or a record from another producer) is ignored:
+only records marked as produced by this script count. That marker, the records and this script
+are worker-writable, so a hand-typed record and other deliberate
 modification of gate-owned evidence is NOT resisted. The guarantee holds under trusted
 execution only; untrusted autonomous runs need a trusted CI or independent verifier
 (protected provenance and attestation are WF-010/WF-011 requirements).
@@ -48,7 +49,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
 EXIT = {"accepted": 0, "remediation-required": 1, "incomplete": 2, "refused": 3, "not-ready": 4, "usage": 5}
 CHECK_TIMEOUT = int(os.environ.get("WF_NATIVE_CHECK_TIMEOUT", "1200"))
-DOC_PATH = re.compile(r"(\.md|\.txt|\.rst|\.adoc)$|^(docs|specs)/|(^|/)(LICENSE|CHANGELOG)[^/]*$", re.I)
+DOC_PATH = re.compile(r"(\.md|\.rst|\.adoc)$|^(docs|specs)/|(^|/)(LICENSE|CHANGELOG)[^/]*$", re.I)
 COMMIT_TYPES = ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"]
 SUBJECT = re.compile(rf"^({'|'.join(COMMIT_TYPES)})(\([\w .,/-]+\))?(!)?: .+")
 EXEMPT = re.compile(r"^(Merge |Revert |fixup!|squash!|amend!)")
@@ -285,7 +286,9 @@ def execute(spec, sdir, root, timeout=CHECK_TIMEOUT):
 
 def builtin(name, root):
     t0 = time.time()
-    fm_base = os.environ.get("WF_NATIVE_BASE")
+    fm_base = os.environ.get("WF_NATIVE_BASE") or ""
+    if not re.fullmatch(r"[0-9a-f]{7,64}", fm_base):
+        return {"result": "blocked", "summary": "base is not a commit sha", "duration_s": 0}
     rng = f"{fm_base}..HEAD"
     if name == "linear-history":
         merges = git(root, "rev-list", "--merges", rng)
@@ -355,6 +358,12 @@ def cmd_prepare(args):
                         f"authorization outside native ({'; '.join(a['reasons'][:3])})")
     if not a["acs"]:
         refusals.append("spec.md lists no acceptance criteria (- AC-n: ...)")
+    if any(g.startswith("/") or ".." in g.split("/") for g in a["footprint"] or []):
+        refusals.append("footprint must be repo-relative globs (no absolute paths, no '..')")
+    head_now = git(root, "rev-parse", "HEAD")
+    head_now = head_now.strip() if head_now else None
+    refusals += a.get("predates") or (FS._predating_work(spec, root, head_now) if head_now and not fm.get("base")
+                                      else [])
     obligations = FS.native_obligations(tier, root)
     if obligations is None:
         refusals.append("the native workflow definition is unreadable")
@@ -403,7 +412,7 @@ def cmd_prepare(args):
 
 
 # ── record-review ───────────────────────────────────────────────────────────────────────────────
-NONE = re.compile(r"^\(?(none|n/a|-)\)?(\b|$)", re.I)
+NONE = re.compile(r"^\(?(none|n/a|-)\)?\.?$", re.I)   # the whole item: "none — but X" is an item
 
 
 def parse_review(text):
@@ -419,7 +428,8 @@ def parse_review(text):
         if m:
             key, val = m.group(1), m.group(2).strip()
             if key in ("revision", "verdict"):
-                rec[key] = val.split()[0] if val else ""
+                # an unedited template ("PASS | FAIL") is no verdict
+                rec[key] = "" if "|" in val else (val.split()[0] if val else "")
             elif val and key != "acs" and not NONE.match(val):
                 rec[key].append(val)
             continue

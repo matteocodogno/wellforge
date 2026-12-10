@@ -480,7 +480,7 @@
     ]
   },
   "plan": "workflow-plan/0.1",
-  "plan_sha256": "d0a17d209bb8c9dfb26b2d5348b90c202df3dc1138954c3d52cecac0eb3eeef9",
+  "plan_sha256": "d9059f86c1c7527879a6a3f1be6dde151647a718e0c618bdea1a87ac989129f9",
   "sources": [
     {
       "id": "agent:adr-writer",
@@ -561,7 +561,7 @@
     {
       "id": "gate-conditions",
       "path": "scripts/forge-state.py",
-      "sha256": "47b37f3380e144459f7dad08203c560af5387759428b752b282417ea4b9498e0",
+      "sha256": "c5e6f689670f131b314b8de7974f6a4a871f15db07fca0d254d9bf4a1419dd90",
       "symbol": "GATE_CONDITIONS"
     },
     {

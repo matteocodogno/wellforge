@@ -55,6 +55,12 @@ between "nothing to do" and "nobody wrote it down".
   mandatory for native runs (add-only; an invalid file refuses rather than being ignored). The
   native SAST check runs CI's rulesets including `p/typescript`, so it needs semgrep.dev; offline
   it is `blocked` and the native outcome is incomplete.
+- **Native authorization is stricter.**
+  - Run `native-gate.py prepare` right after committing the spec. Code committed between the
+    spec and `base:` is refused at prepare and incomplete at verify.
+  - Lowering `rigor:` after prepare is an authorization change.
+  - Changes to `.forge/` (other than `runs/`) and to code under the feature's spec directory
+    are no longer ignored as bookkeeping.
 
 ## 2.81.0 — worker and workspace isolation (WF-008)
 

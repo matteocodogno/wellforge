@@ -204,7 +204,7 @@ OLD_RISK=$(field risk "$BEFORE");     NEW_RISK=$(field risk "$AFTER")
 # The `envelope:` block (WF-024): everything from that key to the next top-level key.
 envelope_block() {
   printf '%s' "$1" | awk 'BEGIN{infm=0} /^---[[:space:]]*$/ {infm++; if (infm>1) exit; next}
-    infm==1 && /^envelope:/ {on=1; print; next} infm==1 && on && /^[^[:space:]#]/ {on=0}
+    infm==1 && /^envelope:/ {on=1; print; next} infm==1 && on && /^[^[:space:]#-]/ {on=0}
     infm==1 && on {print}'
 }
 OLD_ENV=$(envelope_block "$BEFORE"); NEW_ENV=$(envelope_block "$AFTER")
@@ -212,7 +212,7 @@ OLD_ENV=$(envelope_block "$BEFORE"); NEW_ENV=$(envelope_block "$AFTER")
 native_block() {
   printf '%s' "$1" | awk 'BEGIN{infm=0} /^---[[:space:]]*$/ {infm++; if (infm>1) exit; next}
     infm==1 && /^(profile|base):/ {print; on=0; next}
-    infm==1 && /^footprint:/ {on=1; print; next} infm==1 && on && /^[^[:space:]#]/ {on=0}
+    infm==1 && /^footprint:/ {on=1; print; next} infm==1 && on && /^[^[:space:]#-]/ {on=0}
     infm==1 && on {print}'
 }
 OLD_NAT=$(native_block "$BEFORE"); NEW_NAT=$(native_block "$AFTER")

@@ -140,9 +140,9 @@ script checks, not a second implementation to run:
 | risk is low or standard        | native      | declared, footprint and actual-diff risk; critical work belongs to the full profile |
 | footprint declared             | native      | unknown impact, or an unreadable risk policy, never earns reduced verification |
 | diff within footprint          | native      | every added, modified, deleted or renamed path is inside the authorized footprint |
-| authorization unchanged        | native      | base, footprint, profile, envelope and declared risk as prepared; widening them or lowering the risk is the operator's call |
+| authorization unchanged        | native      | base, footprint, profile, envelope, declared risk and rigor as prepared, with no work committed between the spec and base; widening them or lowering risk or rigor is the operator's call |
 | acceptance criteria present    | native      | verification needs criteria it can check |
-| verdicts.review == PASS        | native      | one independent review in a separate context, bound to the delivered revision, every AC mapped |
+| verdicts.review == PASS        | native      | one review from a separate agent context (asserted by its id, not verified), bound to the delivered revision, every AC mapped |
 | mandatory checks PASS          | native      | run or validly reused by the gate itself; blocked or missing is never a pass |
 <!-- wellforge-workflow:done-gate:end -->
 
@@ -164,7 +164,7 @@ Notes the table cannot carry:
   (`accepted` / `remediation-required` / `incomplete`); only `accepted` passes. The records it
   reads are written by `scripts/native-gate.py` alone — an agent-written check result or
   review is ignored, and one whose inputs changed since its revision no longer counts. That
-  detects a forged report; it does not resist deliberate edits to the gate's own records,
+  ignores a narrative report of success; it does not resist deliberate edits to the gate's own records,
   which are worker-writable, so the guarantee assumes trusted execution (untrusted autonomous
   runs need a trusted CI or an independent verifier). A
   feature whose actual diff turned out critical stays `incomplete` here: it needs the

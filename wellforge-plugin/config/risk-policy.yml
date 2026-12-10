@@ -33,6 +33,17 @@ critical_paths:
   - "wellforge-plugin/config/evidence-policy.yml"
   - "wellforge-plugin/config/risk-policy.yml"
   - "gates/**"
+  # the gate's own definition: changing what native verifies is itself critical (WF-024 review)
+  - "**/config/gates/**"
+  - "wellforge-plugin/scripts/native-gate.py"
+  - "wellforge-plugin/scripts/workflow.py"
+  - "wellforge-plugin/config/verification-commands.yml"
+  - "wellforge-plugin/config/workflows/**"
+  - "wellforge-plugin/agents/reviewer.md"
+  - ".github/workflows/**"
+  - ".forge/*policy*.yml"
+  - ".forge/manifest.json"
+  - ".forge/adoption.json"
   - "**/forgerun/**"
   - "**/forgeworker/**"
 

@@ -103,7 +103,15 @@ def rev(spec):
 
 
 def run_dir(rid):
+    if not re.fullmatch(r"t[1-4]-[A-E]", rid):      # rid reaches rmtree: never a path
+        raise SystemExit(f"invalid run id {rid!r} (expected t<n>-<arm>)")
     return f"{BENCH}/{rid}"
+
+
+def scrubbed_env(d, path, **extra):
+    """Judge and security steps run agent-authored code (tests, configs) OUTSIDE the sandbox:
+    give them a minimal environment, never the host's (no tokens, no npm user config)."""
+    return dict(PATH=path, HOME=f"{d}/home", LANG="C.UTF-8", CI="1", NPM_CONFIG_USERCONFIG="/dev/null", **extra)
 
 
 # ── prepare ──────────────────────────────────────────────────────────────────────────
@@ -365,7 +373,7 @@ def judge(rid):
     if os.path.exists(acc):
         shutil.rmtree(acc)
     shutil.copytree(f"{d}/repo", acc, symlinks=True)
-    env = dict(os.environ, HOME=f"{d}/home", PATH=PATH)
+    env = scrubbed_env(d, PATH)
     commits = int(sh("git rev-list --count HEAD", cwd=acc, env=env).strip()) - 1
     dirty = bool(sh("git status --porcelain", cwd=acc, env=env).strip())
     res = {"commits": commits, "uncommitted_changes": dirty, "residual": []}
@@ -422,8 +430,7 @@ def security(rid):
             ("sast-high", st["sast-high"]["run"], "repo/backend"),
             ("cve-audit", st["cve-audit"]["run"], "repo/backend")]
     d = run_dir(rid)
-    env = dict(os.environ, HOME=f"{d}/home", PATH=":".join([SEC_BIN, PATH]), CI="1",
-               SEMGREP_SEND_METRICS="off", SEMGREP_ENABLE_VERSION_CHECK="0")
+    env = scrubbed_env(d, ":".join([SEC_BIN, PATH]), SEMGREP_SEND_METRICS="off", SEMGREP_ENABLE_VERSION_CHECK="0")
     out = {"run_id": rid, "commands_version": cmds["version"], "head": sh("git rev-parse HEAD", cwd=f"{d}/repo").strip(),
            "ruleset": st["sast-high"].get("ruleset"), "checks": {}}
     for cid, cmd, where in plan:

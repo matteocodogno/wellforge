@@ -66,3 +66,8 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - assumption: semgrep.dev is reachable from this host (p/typescript ran 74 rules here), not from the bench E sandbox — where: finalization probe
 - scope: accepted debt deferred, not fixed — listed in the ADR "Accepted debt" and AGENTS.md open work — where: docs/adr/20261210-native-profile-and-risk-v2.md
 - default: run accounting uses analysis `session_total`, not the harness's first-version sums (which double-count resumed T1 invocations) — where: benchmark/benchmark.md
+
+## Finalization · security fix round 1 · main loop · 2026-12-10 (owasp-reviewer on e55c3cb: REVIEW REQUIRED, 1 high, 5 medium, 7 low)
+- scope: high and every medium fixed with regression tests; cheap lows fixed (base sha validation, `.txt` not documentation, review verdict template, `none —` items, `--`-prefixed changed lines, repo-relative footprint, harness run-id validation); the rest recorded as accepted debt in the ADR — where: forge-state, native-gate, risk-policy.yml, post-spec-guard.sh, harness.py
+- reinterpretation: "work predates the base" is judged from the spec's FIRST commit (exclusive) to base — work in the spec's own first commit is not caught — why: the first commit of a repository or fixture legitimately carries the code that predates the feature — where: forge-state `_predating_work`
+- default: wording corrected where docs claimed more than the code: a hand-typed record with the native-gate producer marker is not distinguished; the review's separate context is asserted, not verified — where: ADR, done.md, native-gate docstring, README, site

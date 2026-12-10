@@ -979,11 +979,11 @@ def _changed_since(root, rev, at=None):
     `at` replays a historical commit instead of HEAD + working tree (the T5 replay).
     None when git cannot answer."""
     top = (_git(root, "rev-parse", "--show-toplevel") or "").strip()
-    committed = _git(top or root, "diff", "--no-renames", "--name-only", rev, at or "HEAD", "--")
+    committed = _git(top or root, "diff", "-z", "--no-renames", "--name-only", rev, at or "HEAD", "--")
     status = "" if at else _git(top or root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
     if not top or committed is None or status is None:
         return None
-    paths = set(committed.splitlines())
+    paths = {p for p in committed.split("\0") if p}
     for entry in status.split("\0"):
         if len(entry) > 3:
             paths.add(entry[3:])
@@ -1234,7 +1234,7 @@ def classify_path_risk(path, pol, cfg, st):
 # computed from the repository at HEAD: a recorded outcome is never trusted, only recomputed.
 NATIVE = "native"
 _AC_LINE = re.compile(r"^\s*[-*]\s*\**(AC-[A-Za-z0-9.\-]+)\**\s*[:.]", re.M)
-AUTH_FIELDS = ("profile", "base", "footprint", "envelope", "risk")
+AUTH_FIELDS = ("profile", "base", "footprint", "envelope", "risk", "rigor")
 
 
 def catalogue_profiles():
@@ -1329,7 +1329,23 @@ def _in_footprint(path, footprint):
 
 def _bookkeeping_path(path, feature_rel):
     own = feature_rel.rstrip("/") + "/"
-    return path.startswith(own) or path.startswith(".forge/")
+    if path.startswith(own):
+        return "/" not in path[len(own):] and path.endswith(".md")   # the feature's own artefacts
+    return path.startswith(".forge/runs/")
+
+
+def _hunk_lines(out):
+    """Added and removed lines of a unified diff, read only inside hunks: a changed line that
+    itself starts with `++` or `--` is content, not a file header."""
+    lines, in_hunk = [], False
+    for ln in out.splitlines():
+        if ln.startswith("diff --git "):
+            in_hunk = False
+        elif ln.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and ln[:1] in "+-":
+            lines.append(ln[1:])
+    return lines
 
 
 def _diff_lines(root, base, path, at=None):
@@ -1340,7 +1356,7 @@ def _diff_lines(root, base, path, at=None):
         out = _git(root, "diff", "--no-color", "--no-ext-diff", base, at, "--", path)
         if out is None or re.search(r"^Binary files ", out, re.M):
             return [], False
-        return [ln[1:] for ln in out.splitlines() if ln[:1] in "+-" and not ln.startswith(("+++", "---"))], True
+        return _hunk_lines(out), True
     tracked = _git(root, "ls-files", "--error-unmatch", "--", path) is not None
     in_base = _git(root, "cat-file", "-e", f"{base}:{path}") is not None
     if tracked or in_base:
@@ -1349,13 +1365,12 @@ def _diff_lines(root, base, path, at=None):
             return [], False
         if re.search(r"^Binary files ", out, re.M):
             return [], False
-        return [ln[1:] for ln in out.splitlines()
-                if ln[:1] in "+-" and not ln.startswith(("+++", "---"))], True
+        return _hunk_lines(out), True
     fp = os.path.join(root, path)
     try:
         data = open(fp, "rb").read()
     except OSError:
-        return [], not os.path.exists(fp)   # vanished untracked file: nothing to assess
+        return [], False                    # unresolvable path: never "assessed, nothing found"
     if b"\0" in data[:8192]:
         return [], False
     return data.decode("utf-8", "replace").splitlines(), True
@@ -1395,8 +1410,9 @@ def native_assessment(spec_path, fm, root, feature_rel, at=None):
     out["footprint_risk"], out["footprint_assessed"] = fp_level, fp_assessed
     # diff risk (after implementation)
     diff = {"paths": [], "outside": [], "level": "low", "assessed": True, "content_hits": [], "unassessed": []}
-    if base and isinstance(base, str) and re.fullmatch(r"[0-9a-f]{7,64}", base) \
-            and _git(root, "cat-file", "-e", base + "^{commit}") is not None:
+    base_ok = bool(base and isinstance(base, str) and re.fullmatch(r"[0-9a-f]{7,64}", base)
+                   and _git(root, "cat-file", "-e", base + "^{commit}") is not None)
+    if base_ok:
         changed = _changed_since(root, base, at)
         if changed is None:
             diff["assessed"] = False
@@ -1443,11 +1459,36 @@ def native_assessment(spec_path, fm, root, feature_rel, at=None):
         out["reasons"].append("risk policy or security-triggers config unreadable: critical impact not assessed")
         if diff["level"] == "low":
             diff["level"] = "standard"
+    out["predates"] = _predating_work(spec_path, root, base, at) if base_ok else []
     out["diff"] = diff
     out["effective"] = max(declared, fp_level, diff["level"], key=RISK_RANK.get)
     out["authorization"] = _authorization_changes(spec_path, fm, root)
     out["at"] = at
     return out
+
+
+_TIER_RANK = {"spike": 1, "mvp": 2, "production": 3}
+
+
+def _predating_work(spec_path, root, base, at=None):
+    """H1: work the prepared base hides. The base must be an ancestor of the judged revision, and
+    nothing but bookkeeping may change between the spec's first commit and the base — work
+    committed after the spec was written but before `prepare` recorded the base would otherwise be
+    invisible to risk, scope and checks."""
+    if _git(root, "merge-base", "--is-ancestor", base, at or "HEAD") is None:
+        return ["base is not an ancestor of the judged revision"]
+    rel = _rel(spec_path, root)
+    created = (_git(root, "log", "--diff-filter=A", "--format=%H", "--", rel) or "").split()
+    if not created:
+        return []
+    if _git(root, "merge-base", "--is-ancestor", created[-1], base) is None:
+        return []
+    out = _git(root, "diff", "-z", "--relative", "--no-renames", "--name-only", created[-1], base, "--")
+    if out is None:
+        return ["git could not list the work between the spec's first commit and base"]
+    feature_rel = os.path.dirname(rel)
+    early = [p for p in out.split("\0") if p and not _bookkeeping_path(p, feature_rel)]
+    return [f"work predates the prepared base: {', '.join(early[:5])}"] if early else []
 
 
 def _authorization_changes(spec_path, fm, root):
@@ -1479,6 +1520,8 @@ def _authorization_changes(spec_path, fm, root):
             continue
         if key == "risk" and RISK_RANK.get(b or "standard", 3) >= RISK_RANK.get(a or "standard", 3):
             continue                                   # raising the declared risk is always allowed
+        if key == "rigor" and _TIER_RANK.get(b or "production", 0) >= _TIER_RANK.get(a or "production", 9):
+            continue                                   # raising the tier is always allowed
         changed.append(f"{key}: {a!r} -> {b!r}")
     return {"baseline": commit[0], "changed": changed}
 
@@ -1578,6 +1621,8 @@ def native_done_gate(tier, assessment, runs, feature_rel, root, pol, obligations
                       f"footprint: {', '.join(assessment['diff']['outside'][:5])}"))
     if not assessment["diff"]["assessed"]:
         fails.append(("incomplete", "the diff could not be fully assessed"))
+    for p in assessment.get("predates") or []:
+        fails.append(("incomplete", p))
     for ch in assessment["authorization"]["changed"]:
         fails.append(("incomplete", f"authorization changed since prepare: {ch}"))
     if not assessment["acs"]:
@@ -1662,9 +1707,9 @@ GATE_CONDITIONS = [
     ("risk is low or standard",    "native",     "declared, footprint and actual-diff risk; critical work belongs to the full profile"),
     ("footprint declared",         "native",     "unknown impact, or an unreadable risk policy, never earns reduced verification"),
     ("diff within footprint",      "native",     "every added, modified, deleted or renamed path is inside the authorized footprint"),
-    ("authorization unchanged",    "native",     "base, footprint, profile, envelope and declared risk as prepared; widening them or lowering the risk is the operator's call"),
+    ("authorization unchanged",    "native",     "base, footprint, profile, envelope, declared risk and rigor as prepared, with no work committed between the spec and base; widening them or lowering risk or rigor is the operator's call"),
     ("acceptance criteria present", "native",    "verification needs criteria it can check"),
-    ("verdicts.review == PASS",    "native",     "one independent review in a separate context, bound to the delivered revision, every AC mapped"),
+    ("verdicts.review == PASS",    "native",     "one review from a separate agent context (asserted by its id, not verified), bound to the delivered revision, every AC mapped"),
     ("mandatory checks PASS",      "native",     "run or validly reused by the gate itself; blocked or missing is never a pass"),
 ]
 
