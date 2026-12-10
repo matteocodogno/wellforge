@@ -1068,6 +1068,40 @@ check("P1: the done gate refuses while a pending decision is open",
       (_g["passes"], any("pending decision Q1" in f for f in _g["failing"])), (False, True))
 shutil.rmtree(r, ignore_errors=True)
 
+# ── WF-024: change risk, derived from touch: paths ───────────────────────────
+def risk_of(fm, touches, extra_policy=None):
+    d = tempfile.mkdtemp()
+    if extra_policy:
+        os.makedirs(os.path.join(d, ".forge"))
+        open(os.path.join(d, ".forge", "risk-policy.yml"), "w").write(extra_policy)
+    tasks = [{"id": f"T{i+1}", "touch": t} for i, t in enumerate(touches)]
+    try:
+        return fs.compute_risk(fm, tasks, d)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+_r = risk_of({}, ["`src/auth/login.ts`"])
+check("risk: a security-trigger path derives critical", (_r["derived"], _r["effective"]), ("critical", "critical"))
+_r = risk_of({}, ["`gates/configs/eval-rubric.yml`"])
+check("risk: a critical path derives critical", _r["effective"], "critical")
+_r = risk_of({"risk": "low"}, ["`src/ui/Button.tsx`"])
+check("risk: declared low, fully assessed, nothing matched → low", (_r["effective"], _r["assessed"]), ("low", True))
+_r = risk_of({"risk": "low"}, ["unknown — depends on the spike"])
+check("risk: touch unknown never yields low", (_r["effective"], _r["assessed"]), ("standard", False))
+_r = risk_of({"risk": "low"}, [None])
+check("risk: a missing touch: is an incomplete assessment (B5)", (_r["effective"], _r["assessed"]), ("standard", False))
+_r = risk_of({"risk": "low"}, [""])
+check("risk: an empty touch: is an incomplete assessment", _r["effective"], "standard")
+_r = risk_of({"risk": "critical"}, ["`src/ui/Button.tsx`"])
+check("risk: a higher declaration wins over a lower derivation", (_r["derived"], _r["effective"]), ("low", "critical"))
+_r = risk_of({"risk": "extreme"}, ["`src/ui/Button.tsx`"])
+check("risk: an invalid declared value relaxes nothing (read as critical)", _r["effective"], "critical")
+_r = risk_of({}, ["`src/ui/Button.tsx`"])
+check("risk: an omitted declaration stays standard (backward compatible)", (_r["declared"], _r["effective"]), ("standard", "standard"))
+_r = risk_of({"risk": "low"}, ["`billing/ledger.py`"], extra_policy="critical_paths:\n  - \"billing/**\"\n")
+check("risk: a project can ADD critical paths", _r["effective"], "critical")
+check("risk: the policy version is reported", risk_of({}, ["`a.txt`"])["policy"], "risk-v1")
+
 # ── --explain-gate is the single definition the docs quote ───────────────────
 out = subprocess.run([sys.executable, SCRIPT, "--explain-gate"],
                      capture_output=True, text=True)

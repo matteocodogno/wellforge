@@ -883,6 +883,81 @@ def latest_verdicts(runs, rr):
     return out
 
 
+# ── change risk (WF-024) ─────────────────────────────────────────────────────────
+RISK_RANK = {"low": 1, "standard": 2, "critical": 3}
+
+
+def _risk_policy(root):
+    here = os.path.dirname(os.path.abspath(__file__))
+    pol = {"version": None, "security_triggers": True, "critical_paths": []}
+    try:
+        import yaml
+        base = yaml.safe_load(open(os.path.join(here, "..", "config", "risk-policy.yml"))) or {}
+        pol.update({k: base.get(k, pol[k]) for k in pol})
+        extra = os.path.join(root, ".forge", "risk-policy.yml")
+        if os.path.exists(extra):
+            pol["critical_paths"] = list(pol["critical_paths"]) + list(
+                (yaml.safe_load(open(extra)) or {}).get("critical_paths") or [])
+    except Exception:  # noqa: BLE001
+        pol["version"] = None
+    return pol
+
+
+def _security_triggers():
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        sp = importlib.util.spec_from_file_location("wf_security_triggers", os.path.join(here, "security-triggers.py"))
+        mod = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(mod)
+        return mod
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def compute_risk(fm, tasks, root):
+    """{declared, derived, effective, assessed, reasons, policy}. Effective = the higher of the
+    two; an incomplete assessment floors it at standard; nothing here can lower a declaration."""
+    declared = (fm or {}).get("risk") or "standard"
+    if declared not in RISK_RANK:
+        declared = "critical"                      # an unknown value never relaxes anything
+    pol = _risk_policy(root)
+    st = _security_triggers() if pol.get("security_triggers") else None
+    cfg = st.load_config() if st else None
+    crit = {"patterns": list(pol.get("critical_paths") or [])}
+    reasons, assessed, critical = [], pol["version"] is not None, False
+    if pol["version"] is None:
+        reasons.append("risk-policy.yml unreadable — assessment incomplete")
+    if pol.get("security_triggers") and cfg is None:
+        assessed = False
+        reasons.append("security-triggers.yml unreadable — assessment incomplete")
+    if not tasks:
+        assessed = False
+        reasons.append("no tasks — footprint unknown")
+    for t in tasks:
+        tid = t.get("id") or "?"
+        paths = _touch_paths(t.get("touch"))
+        if not paths or any(p.strip().lower().startswith("unknown") for p in paths):
+            assessed = False
+            reasons.append(f"{tid}: touch: missing, empty or unknown — assessment incomplete")
+            continue
+        for p in paths:
+            cands = [p] + (st.expand_touch(p, root) if st else [])
+            for c in cands:
+                hit = (st.match_path(c, cfg) if st and cfg else None) or (st.match_path(c, crit) if st else None)
+                if hit:
+                    critical = True
+                    reasons.append(f"{tid}: {c} matches {hit['rule']}")
+                    break
+            else:
+                continue
+            break
+    derived = "critical" if critical else ("low" if assessed else "standard")
+    effective = max(declared, derived, key=RISK_RANK.get)
+    return {"declared": declared, "declared_from": "frontmatter" if (fm or {}).get("risk") else "default",
+            "derived": derived, "effective": effective, "assessed": assessed,
+            "reasons": reasons[:12], "policy": pol["version"]}
+
+
 # ── tier + gate ──────────────────────────────────────────────────────────────────
 def project_default_tier(root):
     for name in ("manifest.json", "adoption.json"):
@@ -1067,6 +1142,7 @@ def build(specs_dir, runs_dir, feature_filter, root):
         features.append({
             "slug": slug, "kind": kind, "status": status,
             "rigor": tier, "rigor_from": tier_from,
+            "risk": compute_risk(fm, parsed, root) if kind == "feature" else None,
             "terminal": status in ("done", "superseded", "archived"),
             "artifacts": {
                 "spec": spec_fm is not None, "brief": brief_fm is not None,

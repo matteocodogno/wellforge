@@ -15,7 +15,7 @@ one eval pass at the end. Design review (risk critical): one, on plan.md, in par
 - [x] T2: start/completion dependencies, pending decisions, schedule and gate — refs: AC-1.3, AC-1.4 — deps: T1
   - touch: `wellforge-plugin/scripts/forge-state.py`, `wellforge-plugin/scripts/tests/forge-state.test.py`
   - done when: forge-state.test.py schedule fixtures pass (deps vs completes-after, open/answered Q, mismatched blocks, gate failures)
-- [ ] T3: risk derivation — refs: AC-3.1, AC-3.2 — deps: T2
+- [x] T3: risk derivation — refs: AC-3.1, AC-3.2 — deps: T2
   - touch: `wellforge-plugin/config/risk-policy.yml`, `wellforge-plugin/scripts/forge-state.py`, `wellforge-plugin/scripts/tests/forge-state.test.py`
   - done when: fixtures for trigger match, critical path, unknown touch, declared-higher pass
 - [ ] T4: evidence policy, applicability, shadow gate, PERF-11 — refs: AC-2.1, AC-2.2, AC-2.4, AC-2.5 — deps: T3
