@@ -196,6 +196,18 @@ def pin_k9(R):
 
 
 # ---------------------------------------------------------------------------------------------
+# K10 - a native run ends at its outcome: a follow-up is a suggestion, never more work in the run.
+# ---------------------------------------------------------------------------------------------
+def pin_k10(R):
+    step = section(R(P + "commands/orchestrate.md"), r"^## Pipeline: native", r"^## ")
+    t = flat(step)
+    return [f"orchestrate.md native pipeline: missing {p!r}" for p in
+            ("Then the run is over.", "do not start, specify or prepare further work",
+             "Report follow-ups as suggestions only",
+             "a new objective needs a new, separately authorized invocation") if p not in t]
+
+
+# ---------------------------------------------------------------------------------------------
 # K4 - security review in parallel with QE, on ONE immutable revision, before the eval (BEHAVIOUR).
 # ---------------------------------------------------------------------------------------------
 def section(text, start_re, end_re=r"^## |^### "):
@@ -603,7 +615,10 @@ CASES = [
           "goal_types": [{"id": "refactor", "extra_human_gates": []}]})}),
 ]
 
-PINS = {"K1": pin_k1, "K2": pin_k2, "K3": pin_k3, "K4": pin_k4, "K5": pin_k5, "K6": pin_k6, "K7": pin_k7, "K9": pin_k9,
+CASES.append(("K10", pin_k10, "the native pipeline drops its terminal rule",
+              mutate(P + "commands/orchestrate.md", "Report follow-ups as suggestions only",
+                     "Offer to implement follow-ups")))
+PINS = {"K1": pin_k1, "K2": pin_k2, "K3": pin_k3, "K4": pin_k4, "K5": pin_k5, "K6": pin_k6, "K7": pin_k7, "K9": pin_k9, "K10": pin_k10,
         "MIG": pin_migration}
 
 

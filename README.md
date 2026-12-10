@@ -220,7 +220,11 @@ returns exactly one outcome: accepted, remediation required, or incomplete. No P
 eval stages or plan/tasks artefacts; the guarantees are the same checks. Low/standard risk only;
 risk-v2 keeps ordinary routes at standard (with SAST, secret scan, audit and an OWASP-aware
 review) and auth, secrets, payments, crypto, migrations and critical paths at critical, by path
-and by changed line. `full` stays the default. Design and limits:
+and by changed line. `full` stays the default. Mandatory checks include CI's and the
+project's own policy (`.forge/verification-policy.yml`); SAST runs CI's exact rulesets or
+is blocked. The gate detects a forged narrative PASS; it does not resist deliberate edits to
+its own worker-writable records, so its assurance assumes trusted execution, and untrusted
+autonomous runs need a trusted CI or independent verifier. Design and limits:
 `docs/adr/20261210-native-profile-and-risk-v2.md`.
 
 ## Documentation

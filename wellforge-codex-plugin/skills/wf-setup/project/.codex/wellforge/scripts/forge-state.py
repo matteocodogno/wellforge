@@ -1285,10 +1285,23 @@ def native_obligations(tier, root):
                 break
         except OSError:
             continue
+    # project policy: an explicit, committed requirement binds like CI does, and can only ADD checks
+    policy_error = None
+    pp = os.path.join(root, ".forge", "verification-policy.yml")
+    if os.path.exists(pp):
+        try:
+            import yaml
+            req = (yaml.safe_load(open(pp)) or {}).get("required") or []
+            unknown = [c for c in req if c not in checks]
+            if not isinstance(req, list) or unknown:
+                raise ValueError(f"unknown check id(s): {', '.join(map(str, unknown))}")
+            repo_required += [c for c in req if c not in repo_required]
+        except Exception as e:  # noqa: BLE001
+            policy_error = f".forge/verification-policy.yml unreadable or invalid ({e})"
     for cid in repo_required:
         modes[cid] = "blocking"
     return {"modes": modes, "mandatory": sorted(c for c, m in modes.items() if m == "blocking"),
-            "repo_required": repo_required, "definition": os.path.relpath(path, _PLUGIN_DIR),
+            "repo_required": repo_required, "policy_error": policy_error, "definition": os.path.relpath(path, _PLUGIN_DIR),
             "definition_sha256": hashlib.sha256(raw).hexdigest()}
 
 
@@ -1424,6 +1437,12 @@ def native_assessment(spec_path, fm, root, feature_rel, at=None):
     else:
         diff["assessed"] = False
         out["reasons"].append("no resolvable base: the diff cannot be assessed")
+    if pol["version"] is None or (pol.get("security_triggers") and cfg is None):
+        # no policy means no critical patterns were applied: an empty hit list proves nothing
+        diff["assessed"] = False
+        out["reasons"].append("risk policy or security-triggers config unreadable: critical impact not assessed")
+        if diff["level"] == "low":
+            diff["level"] = "standard"
     out["diff"] = diff
     out["effective"] = max(declared, fp_level, diff["level"], key=RISK_RANK.get)
     out["authorization"] = _authorization_changes(spec_path, fm, root)
@@ -1549,6 +1568,9 @@ def native_done_gate(tier, assessment, runs, feature_rel, root, pol, obligations
                       f"only {'/'.join(allowed)}; the work is preserved and needs the operator's authorization "
                       "and the full profile's obligations (no pre-implementation approval or design review is "
                       "claimed for it). " + "; ".join(assessment["reasons"][:4])))
+    if assessment["policy"] is None:
+        fails.append(("incomplete", "the risk policy is unreadable: critical impact cannot be ruled out, and a "
+                      "non-low classification alone does not admit the work to the native policy"))
     if not assessment["footprint"] or not assessment["footprint_assessed"]:
         fails.append(("incomplete", "footprint not declared or not assessable"))
     if assessment["diff"]["outside"]:
@@ -1566,7 +1588,10 @@ def native_done_gate(tier, assessment, runs, feature_rel, root, pol, obligations
     obligations = obligations if obligations is not None else native_obligations(tier, root)
     if obligations is None:
         fails.append(("incomplete", "the native workflow definition is unreadable: mandatory checks unknown"))
-    else:
+    elif obligations.get("policy_error"):
+        fails.append(("incomplete", f"project verification policy: {obligations['policy_error']} — mandatory "
+                      "checks unknown"))
+    if obligations is not None:
         recs = _check_records(runs)
         for cid in obligations["mandatory"]:
             c = recs.get(cid)
@@ -1635,7 +1660,7 @@ GATE_CONDITIONS = [
     ("completes-after satisfied",  "every tier", "a task may start before its completes-after blockers finish, never be ticked before them"),
     # The native profile (WF-024 US-6) closes on these instead: no tasks.md, QE, security review or eval.
     ("risk is low or standard",    "native",     "declared, footprint and actual-diff risk; critical work belongs to the full profile"),
-    ("footprint declared",         "native",     "unknown impact never earns reduced verification"),
+    ("footprint declared",         "native",     "unknown impact, or an unreadable risk policy, never earns reduced verification"),
     ("diff within footprint",      "native",     "every added, modified, deleted or renamed path is inside the authorized footprint"),
     ("authorization unchanged",    "native",     "base, footprint, profile, envelope and declared risk as prepared; widening them or lowering the risk is the operator's call"),
     ("acceptance criteria present", "native",    "verification needs criteria it can check"),

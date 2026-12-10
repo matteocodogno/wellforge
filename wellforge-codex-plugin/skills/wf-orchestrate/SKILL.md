@@ -395,6 +395,10 @@ can be accepted. What stays fixed is the guarantee, not the method.
    the gate's failing lines verbatim and stop. Never claim completion while mandatory evidence
    is missing, and never write a check result or a review yourself — the gate trusts only the
    records `native-gate.py` writes.
+6. **Then the run is over.** The outcome ends it: do not start, specify or prepare further
+   work, and do not end on a question offering to. Report follow-ups as suggestions only; a
+   new objective needs a new, separately authorized invocation, even when the operator's next
+   reply is a bare "continue".
 
 Run traces: `native-gate.py` writes one per prepare, review and verify. Add the orchestrate
 trace as usual with `command: orchestrate` and `profile: native`.

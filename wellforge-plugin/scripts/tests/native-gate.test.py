@@ -17,6 +17,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -432,6 +433,49 @@ commit(d, "chore(greet): close")
 check("closed: a scope violation before the close still shows at the close commit",
       any("outside the authorized footprint" in f for f in build_gate(d).get("failing", [])), True)
 cleanup(d)
+
+# unreadable risk policy: unknown critical impact never enters the reduced policy as "standard"
+d = project()
+write(d, ".forge/risk-policy.yml", "critical_content: [unclosed\n")
+code, data, err = run("prepare", d)
+check("policy unreadable: prepare does not admit the work", code in (2, 3, 4), True)
+cleanup(d)
+d = prepared()
+implement(d)
+review(d)
+write(d, ".forge/risk-policy.yml", "critical_content: [unclosed\n")
+g = gate(d)
+check("policy unreadable: the gate is incomplete, not accepted", g["outcome"], "incomplete")
+check("policy unreadable: named as such", any("risk policy is unreadable" in f for f in g["failing"]), True)
+check("policy unreadable: the diff is not reported as assessed",
+      FS.native_assessment(os.path.join(d, SPEC), NG.find_feature(d, SLUG)[2], d,
+                           NG.find_feature(d, SLUG)[1])["diff"]["assessed"], False)
+cleanup(d)
+
+# a project policy is a mandatory requirement too (not only CI); it can only add checks
+d = project()
+write(d, ".forge/verification-policy.yml", "required: [mutation]\n")
+code, data, err = run("prepare", d)
+check("project policy: a required check becomes mandatory", "mutation" in (data.get("mandatory") or []), True)
+check("project policy: recorded as a repository requirement", "mutation" in (data.get("repo_required") or []), True)
+write(d, ".forge/verification-policy.yml", "required: [no-such-check]\n")
+code, data, err = run("prepare", d)
+check("project policy: an invalid policy refuses, it is not ignored", (code, data.get("outcome")), (3, "refused"))
+cleanup(d)
+
+# the shipped SAST command runs exactly the rulesets CI's semgrep step runs (no local-only subset)
+import yaml  # noqa: E402  (the suite already needs pyyaml via forge-state)
+REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+ci = open(os.path.join(REPO, ".github", "workflows", "quality-node.yml")).read()
+step = ci[ci.index("semgrep==") : ci.index("\n\n", ci.index("semgrep=="))]
+ci_sets = sorted(os.path.basename(c) for c in re.findall(r"--config\s+\"?([^\s\"\\]+)", step))
+vc = yaml.safe_load(open(os.path.join(HERE, "..", "..", "config", "verification-commands.yml")))
+sh_spec = vc["stacks"]["node-pnpm"]["checks"]["sast-high"]
+local_sets = sorted(os.path.basename(c) for c in re.findall(r"--config\s+(\S+)", sh_spec["run"]))
+check("sast ruleset: the local command runs CI's rulesets", local_sets, ci_sets)
+check("sast ruleset: the registry pack makes it a network check (blocked, not passed, offline)",
+      bool(sh_spec.get("network") and sh_spec.get("network_error")), True)
+check("sast ruleset: recorded verbatim", "p/typescript" in sh_spec.get("ruleset", ""), True)
 
 # the full profile is untouched
 d = project()

@@ -1,4 +1,4 @@
-validation: complete — execution-ready plan: compiled/mvp.plan.json sha256:7dba1e58aca54972843c54691cf27f908985215e624d167b5a84309d04e64afc
+validation: complete — execution-ready plan: compiled/mvp.plan.json sha256:f871c93e66dd263af447203c925a7d0be137861296b9baa271a21bbe1348c8c1
 
 # mvp pipeline (workflow/0.1)
 

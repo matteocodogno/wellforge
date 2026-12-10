@@ -36,10 +36,14 @@ stacks:
         run: pnpm audit --prod --audit-level high
         network: true
         network_error: "ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ERR_PNPM_AUDIT_BAD_RESPONSE|403 Forbidden|blocked by network|getaddrinfo|socket hang up"
-      sast-high:                    # quality-node.yml runs the WellForge rules + p/typescript; the registry
-        run: semgrep scan --metrics=off --disable-version-check --config {gates}/semgrep/wellforge.yml --error --severity ERROR --quiet .
-        tools: [semgrep]            # pack is not fetched locally (network), recorded as `ruleset`
-        ruleset: "gates/configs/semgrep/wellforge.yml (local; p/typescript registry pack not fetched)"
+      sast-high:                    # quality-node.yml's semgrep step, both rulesets: the WellForge rules AND the
+        # p/typescript registry pack. The pack is fetched from semgrep.dev; where that is not reachable the
+        # check is BLOCKED (incomplete), never a local-rules-only pass. The ruleset is recorded per run.
+        run: semgrep scan --metrics=off --disable-version-check --config {gates}/semgrep/wellforge.yml --config p/typescript --error --severity ERROR --quiet .
+        tools: [semgrep]
+        network: true
+        network_error: "Failed to download config|Max retries exceeded|NameResolutionError|ConnectionError|getaddrinfo|ETIMEDOUT|ECONNREFUSED|blocked by network|403 Forbidden"
+        ruleset: "gates/configs/semgrep/wellforge.yml + p/typescript (semgrep registry), ERROR severity"
       sast:
         same_as: sast-high          # CI's semgrep step blocks on ERROR severity only; one run serves both
       mutation:                     # quality-mutation.yml: Stryker on changed files; needs the registry

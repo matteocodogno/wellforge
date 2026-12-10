@@ -65,13 +65,51 @@ profile to run.
 
 - Native verification costs what the checks cost, not what the ceremony costs. Mutation is
   advisory at native low/standard unless the repository's CI requires it.
-- `.forge/runs/` records cannot be authenticated against an agent that deliberately forges files
-  in the sandbox. The gate ignores records it did not produce, but CI gates remain the merge-time
-  anchor. A final diff check detects scope or risk violations after the fact; it does not
-  prevent earlier actions. The execution-boundary protections (sandbox, guard hooks, WF-008
-  isolation) still do that.
+- **Trust boundary.** The gate's assurance holds only under trusted execution: the process that
+  runs `native-gate.py` and the storage of `.forge/runs/` are not modified by the implementing
+  agent. Two different things follow:
+  - *Detected:* a narrative PASS (a report, a hand-written record, a check result typed by the
+    agent) is ignored. Only records whose `producer` is `native-gate` count, and they are
+    re-bound to the revision, environment, policy and toolchain.
+  - *Not resisted:* the records are worker-writable files. An agent that deliberately edits or
+    fabricates gate-owned records, or the gate script itself, is not stopped. Revision-bound
+    local evidence is not tamper-resistant attestation, and this ADR claims none.
+  Untrusted autonomous execution must therefore not treat these records as authoritative
+  security evidence: where that guarantee is required, a trusted CI or an independently
+  controlled verifier enforces it (CI gates remain the merge-time anchor). Protected evidence
+  provenance and independent attestation are requirements recorded for WF-010/WF-011. A final
+  diff check detects scope or risk violations after the fact; it does not prevent earlier
+  actions. The execution-boundary protections (sandbox, guard hooks, WF-008 isolation) still
+  do that.
 - `critical_content` is deliberately broad: a false positive escalates a run to the full
   profile, and a false negative would let a change through without the review it needs. Its
   precision is not yet measured beyond the regression suite.
-- Semgrep runs the pinned local WellForge rules. CI also runs the `p/typescript` registry pack,
-  which a sandboxed local run does not fetch, so the gate records the ruleset used.
+- Semgrep runs exactly CI's rulesets: the WellForge rules **and** the `p/typescript` registry
+  pack, recorded as `ruleset` on every run. The pack is fetched from semgrep.dev; where that is
+  unreachable the check is `blocked`, so the outcome is incomplete, never a local-rules-only pass
+  claimed equivalent to CI. (T2-E's acceptance predates this: it ran the local rules only and is
+  reported as such.)
+- Mandatory requirements come from the native definition, the repository's CI (a mutation
+  workflow) **and** the project's own policy, `.forge/verification-policy.yml`
+  (`required: [<check ids>]`). A project policy can only add mandatory checks; an unreadable
+  or invalid one refuses at prepare and is incomplete at verify, never ignored.
+- An unreadable risk policy or security-triggers config means no critical pattern was applied.
+  The footprint and the diff then count as not assessed and the outcome is incomplete: unknown
+  critical impact never enters native merely because it was classified standard.
+- A native run ends at its outcome. Follow-ups are reported as suggestions; a new objective
+  needs a new, separately authorized invocation (`commands/orchestrate.md`, step 6).
+
+### Accepted debt (deferred, not fixed in WF-024)
+
+- Native token overhead: 3.1× direct Claude Code on T2-E (target ≤2×), mostly the main loop
+  reading the pipeline prose and driving the gate. Next: measure on a larger feature, then trim
+  the native prose and the prepare/verify output.
+- Risk false positives: `critical_content` matched a test identifier and ADR prose in T2-C.
+  Next: measure precision on real diffs; narrow the patterns, never exclude tests or docs.
+- Full-profile close-commit reporting: a closed full-profile feature is still judged against
+  HEAD (native was fixed). Next: apply `close_commit` to the full gate's staleness and drift.
+- Telemetry and cost accounting: tokens and cost come from the bench harness, not the product.
+  Next: per-run token and cost in `.forge/runs/` from the SubagentStop hook and the main loop.
+- Protected evidence provenance and independent attestation: WF-010/WF-011 (above).
+- Pre-consumption budget enforcement: the token cap is checked on streamed usage, so it stops a
+  run only after the overshoot. Next: a budget check before each agent dispatch.

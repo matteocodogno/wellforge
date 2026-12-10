@@ -23,9 +23,12 @@ verify    recomputes risk from the diff (added, modified, deleted and renamed pa
           1 remediation required, 2 incomplete.
 
 What it does NOT do: install tools, change sandbox or network settings, or turn a check that
-cannot run into a pass or "not applicable". Records live in .forge/runs/ like every other trace:
-they cannot be authenticated against an agent that deliberately forges files in the repository
-(CI gates remain the merge-time anchor); the gate never accepts a record it did not produce.
+cannot run into a pass or "not applicable". Trust boundary: records live in .forge/runs/ like
+every other trace. A narrative or hand-written PASS is detected and ignored (only records this
+script produced count), but the records and this script are worker-writable, so deliberate
+modification of gate-owned evidence is NOT resisted. The guarantee holds under trusted
+execution only; untrusted autonomous runs need a trusted CI or independent verifier
+(protected provenance and attestation are WF-010/WF-011 requirements).
 """
 import argparse
 import datetime
@@ -355,6 +358,8 @@ def cmd_prepare(args):
     obligations = FS.native_obligations(tier, root)
     if obligations is None:
         refusals.append("the native workflow definition is unreadable")
+    elif obligations.get("policy_error"):
+        refusals.append("project verification policy: " + obligations["policy_error"])
     result = {"feature": slug, "tier": tier, "profile": profile, "risk": {"declared": a["declared"],
               "footprint": a["footprint_risk"], "security_surface": a["security_surface"], "policy": a["policy"],
               "reasons": a["reasons"][:6]}, "acs": a["acs"], "footprint": a["footprint"]}

@@ -92,7 +92,14 @@ Key properties:
   scope, authorization, mandatory checks run or reused by revision/environment/policy/toolchain;
   outcome accepted / remediation-required / incomplete). The LM-judge eval is replaced at
   low/standard risk by those deterministic guarantees and stays mandatory in the full profile.
-  Mutation is advisory at native unless the repository's CI requires it. Native definitions
+  Mutation is advisory at native unless the repository's CI or the project's
+  `.forge/verification-policy.yml` (`required: [...]`, add-only) requires it. SAST runs CI's
+  exact rulesets (WellForge rules + `p/typescript`) and records them; an unfetchable pack is
+  `blocked`, so the outcome is incomplete. An unreadable risk policy is incomplete, never
+  "standard". A run ends at its outcome: follow-ups are suggestions, a new objective is a new
+  invocation. Trust boundary: a forged narrative PASS is ignored, but the gate's own records
+  are worker-writable, so the assurance assumes trusted execution; untrusted autonomous runs
+  need a trusted CI or independent verifier (attestation is WF-010/WF-011). Native definitions
   (`config/workflows/native/`) are validated against the full ones — a weaker mode without a
   declared substitution is rejected. Decision: `docs/adr/20261210-native-profile-and-risk-v2.md`.
 - **risk-v2 (WF-024).** Ordinary routes, handlers, middleware and controllers are STANDARD with

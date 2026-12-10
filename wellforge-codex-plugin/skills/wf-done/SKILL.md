@@ -138,7 +138,7 @@ script checks, not a second implementation to run:
 | no open pending decision       | every tier  | an open operator question in tasks.md means a material decision is still unmade |
 | completes-after satisfied      | every tier  | a task may start before its completes-after blockers finish, never be ticked before them |
 | risk is low or standard        | native      | declared, footprint and actual-diff risk; critical work belongs to the full profile |
-| footprint declared             | native      | unknown impact never earns reduced verification |
+| footprint declared             | native      | unknown impact, or an unreadable risk policy, never earns reduced verification |
 | diff within footprint          | native      | every added, modified, deleted or renamed path is inside the authorized footprint |
 | authorization unchanged        | native      | base, footprint, profile, envelope and declared risk as prepared; widening them or lowering the risk is the operator's call |
 | acceptance criteria present    | native      | verification needs criteria it can check |
@@ -163,7 +163,10 @@ Notes the table cannot carry:
   tasks.md, QE verdict or LM-judge eval to require. `done_gate` then carries `outcome`
   (`accepted` / `remediation-required` / `incomplete`); only `accepted` passes. The records it
   reads are written by `scripts/native-gate.py` alone — an agent-written check result or
-  review is ignored, and one whose inputs changed since its revision no longer counts. A
+  review is ignored, and one whose inputs changed since its revision no longer counts. That
+  detects a forged report; it does not resist deliberate edits to the gate's own records,
+  which are worker-writable, so the guarantee assumes trusted execution (untrusted autonomous
+  runs need a trusted CI or an independent verifier). A
   feature whose actual diff turned out critical stays `incomplete` here: it needs the
   operator's authorization and the full profile's obligations, never a close.
 

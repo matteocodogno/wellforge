@@ -51,6 +51,10 @@ between "nothing to do" and "nobody wrote it down".
   unchanged at every tier — risk changes ceremony and native eligibility only.
 - **Native profile (opt-in, nothing to run).** `profile:`, `footprint:` and `base:` are new optional
   spec frontmatter fields; absent means the full profile, exactly as before.
+- **Optional:** `.forge/verification-policy.yml` with `required: [<check ids>]` makes those checks
+  mandatory for native runs (add-only; an invalid file refuses rather than being ignored). The
+  native SAST check runs CI's rulesets including `p/typescript`, so it needs semgrep.dev; offline
+  it is `blocked` and the native outcome is incomplete.
 
 ## 2.81.0 — worker and workspace isolation (WF-008)
 
