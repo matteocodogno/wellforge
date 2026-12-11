@@ -359,6 +359,7 @@ The scenario tests drive the real components: store, `run_attempt` (host backend
 | Host termination on macOS is reported unverified by WF-008A (the remainder cannot be scanned), so every host attempt would go to reconcile | Check in T5. If it always reports unverified, recovery gives `needs_human`, and the live macOS run would be incomplete. In that case use the WF-008A `TreeWitness` result as it stands, and record the limit truthfully. **No weakening.** |
 | The Claude CLI ignores `CLAUDE_CONFIG_DIR` for auth | Checked 2026-12-11: `auth status` reports `loggedIn:false` in an isolated directory, so no ambient credential leaks in |
 | `--permission-prompts none` may block the native execute run | The live run reports `incomplete` rather than widening permissions |
+| **Compiled-plan double read (B-1, open, mandatory WF-008B integration blocker).** `request.submit` reads the plan once to derive tasks, edges, footprints, gates and the executability verdict, and `store.create_run(plan_path=...)` reads it again to validate and hash it. A write between the reads binds the run's `plan_sha256` to a plan the tasks were not derived from | Tolerated only under the trusted-development same-UID assumption. Fix before protected autonomous deployment: one bounded snapshot, validated once, passed as `plan_bytes` (see `docs/plans/PLAN.md`, WF-008B) |
 
 ## 15. Security
 

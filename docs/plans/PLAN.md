@@ -1098,6 +1098,32 @@ verified on the connection used, with a recorded trusted group (root-equivalent)
 - ☐ **WF-008B: autonomous deployment.** Service identity, the protected installation, runtime install and boot
   autostart, node provisioning, worker-image build/pull with provenance, persistent non-interactive Docker socket
   provisioning for rootless and Lima, boot recovery, real unattended harness authentication.
+  - **Mandatory integration blocker B-1 (from WF-009, recorded 2026-12-11): compiled-plan double read.**
+    Protected autonomous deployment must not ship until this is fixed and tested.
+    - *Where:* `wellforge-plugin/scripts/forgesched/request.py` `submit` step 5 opens and `json.loads` the
+      compiled plan without validating it. It derives the executability verdict, the tasks, edges, footprints,
+      retry classes, the `preauthorized` gate check and so the approval bindings from that copy
+      (`dispatch.build_tasks`). `_write` then calls `store.create_run(plan_path=path)`, which reads the file a
+      second time, validates it (`_validate_plan`) and records `plan_sha256` from the second read.
+    - *Invariant affected:* immutable plan identity and authorization binding. The run's recorded
+      `plan_sha256` must identify the exact plan from which every task, edge, footprint, gate and approval
+      binding of that run was derived, and that plan must have passed schema and integrity validation before
+      anything was derived from it. With two reads, a write between them (a same-UID process, a plugin
+      upgrade, a non-atomic copy) yields a run whose tasks come from unvalidated content A while the store and
+      every approval binding name plan B.
+    - *Why it is tolerated in WF-009 only:* in trusted development every process of the operator uid can
+      already write the plugin, the store and `repo.git` (the same-UID assumption,
+      `docs/adr/20261211-trusted-runner-session.md`). Under a protected installation and a separate service
+      identity that assumption is gone, and this window becomes a real integrity gap.
+    - *Proposed fix (single snapshot):* read the plan exactly once with the store's bounded, no-follow reader
+      (`_read_plan_file`); validate those bytes once with the existing WF-006 validator (`_validate_plan`,
+      no duplicated logic); derive tasks and the executability verdict from that validated object only; pass
+      the same bytes to `create_run(plan_bytes=raw)`; assert that the recorded `plan_sha256` equals the
+      snapshot's digest and include it in the request/approval binding. The compiled plans live in the
+      root-owned protected install. Keep the workflow-compat read-only exemption for `request.py`.
+    - *Done when:* a regression test swaps the plan file between the derivation and the store write and shows
+      the run is either consistent with the snapshot or refused, never mixed; and a test shows an invalid plan
+      is refused before any task is derived.
 - ☐ **WF-008C: controlled egress.** An enforced outbound policy; until then no cloud-connected isolated harness.
 - ☐ **WF-009 / WF-010.** The scheduler, the operator-to-service channel, automatic reconciliation, credential
   renewal and revocation, the authorization verifier and policy enforcement.
