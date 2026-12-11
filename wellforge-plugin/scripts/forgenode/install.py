@@ -363,16 +363,6 @@ def _definitions(layout, cfg, release, definitions):
     return definitions
 
 
-def _vm_disk(layout):
-    return "%s/%s/diffdisk" % (layout.lima_home, LIMA_INSTANCE) if layout.platform == "darwin" else None
-
-
-def _data_root_evidence(layout, cfg):
-    """What WF-008A's runtime registration binds as data-root evidence: the Lima instance disk (macOS), the rootless
-    Docker data root (Linux)."""
-    return _vm_disk(layout) if layout.platform == "darwin" else layout.home_dir + "/.local/share/docker"
-
-
 def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized_by=None, canary_image=None,
          runtime_id=RUNTIME_ID):
     """The ordered install steps (B8). Reads the bundle's `SHA256SUMS` and `release.json`; performs nothing."""
@@ -423,7 +413,7 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
     steps.append(Step("provision_node", state_dir=layout.state_dir, profile=PROFILE, service_uid=svc["uid"],
                       service_gid=svc["gid"], operator_uid=cfg["operator"]["uid"],
                       interpreter=layout.python(release["python_version"]), git=layout.git, git_exec_path=layout.git_exec_path,
-                      vm_disk=_vm_disk(layout), authorized_by=who))
+                      vm_disk=layout.vm_disk, authorized_by=who))
     defs_by_key = layout.service_definitions
     if plat == "darwin":
         steps.append(Step("load_service", key="lima_plist", path=defs_by_key["lima_plist"], label=LIMA_LABEL, scope="system",
@@ -435,7 +425,7 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
     steps.append(Step("register_runtime", python=layout.python(release["python_version"]),
                       script=layout.release_dir(rid) + "/wellforge/forge-worker.py", state_dir=layout.state_dir,
                       runtime_id=runtime_id, socket=cfg["runtime"]["socket"], canary_image=canary_image,
-                      authorized_by=who, data_root=_data_root_evidence(layout, cfg), uid=svc["uid"], gid=svc["gid"]))
+                      authorized_by=who, data_root=layout.runtime_data_root, uid=svc["uid"], gid=svc["gid"]))
     if plat == "linux":
         steps.append(Step("load_service", key="tmpfiles", path=defs_by_key["tmpfiles"], label=None, scope="tmpfiles",
                           platform=plat, ipc=layout.ipc_dir, **_own(ids, "service", "ops")))

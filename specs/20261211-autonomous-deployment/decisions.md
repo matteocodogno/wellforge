@@ -70,3 +70,16 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
   id ranges start at 1000000000, above shadow's default allocation, so they cannot overlap a login user's range. A pending
   or ready task blocks quiescence (plan §4: "every task/attempt terminal"); WF-009 may prefer a drain-only rule at T12.
   `deployment.json` survives an uninstall unless `--purge-state`, so a reinstall reuses the same ids (N12).
+- **A11.** `forge-node restart --when-idle` (plan §5.4) and the upgrade orchestration (plan §4 steps 2–5) need a drain
+  through WF-009's gateway, so they move to T12. Until then rotation and upgrade are manual: confirm quiescence with the
+  `lifecycle.py` rules, then stop and start the service through the service manager. `install` also takes the
+  canary as a worker-image Id that is already present in the runtime. Pulling the authorized worker image
+  (`images.pull`) before `register_runtime` waits on a published image (plan §12); without one, the window stops after
+  the runtime is up.
+- **A12 (T6).** Lost runtime continuity is a permanent refusal (`runtime_unavailable`, reason `continuity_lost`, exit 0),
+  not a transient one. Continuity is lost when the daemon id, the sentinel, the data-root evidence or the endpoint
+  changes. A restart cannot bring back a lost daemon identity, and retrying would hide a replaced runtime from the
+  operator. Only the reasons meaning "daemon not up yet" keep the bounded wait. `images.py` reaches the Docker API
+  through WF-008A's private `_Conn`, without editing it, because `DockerClient` deliberately has no pull. Its endpoint
+  and peer checks still run. A WF-008A refactor of `_Conn` must keep `forgenode-images.test.py` green. The runtime's
+  data-root evidence has exactly one definition, `Layout.runtime_data_root`, used by install and service.

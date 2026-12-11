@@ -134,4 +134,10 @@ C.raises("build refuses an OAuth slot", "slot_refused",
          lambda: CF.build(mac, ids, release_id=T.RELEASE_ID, authorized_by="t", slots=(("CLAUDE_CODE_OAUTH_TOKEN", "x"),)))
 
 T.cleanup(ROOT)
+# the runtime data-root evidence: ONE definition, registered by install and re-read by the service (T6 review)
+C.check("darwin runtime data root is the Lima instance disk", L.Layout("darwin").runtime_data_root,
+        "/Library/Application Support/WellForge/lima/wellforge-node/diffdisk")
+C.check("linux runtime data root is the rootless Docker data root", L.Layout("linux").runtime_data_root,
+        "/var/lib/wellforge/home/.local/share/docker")
+C.check("linux has no VM disk", L.Layout("linux").vm_disk, None)
 C.done()

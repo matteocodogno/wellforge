@@ -24,7 +24,7 @@ T11 and T12 are deferred: each needs its own authorization or the WF-009 merge. 
 - [x] T5: credential slots, Vault, sources, macOS bootstrap, credential CLI, D2 proof tooling — refs: AC-6, AC-7.1, AC-7.2 — deps: T1
   - touch: `wellforge-plugin/scripts/forgenode/secrets.py`, `wellforge-plugin/scripts/forgenode/bootstrap.py`, `wellforge-plugin/scripts/forgenode/proof.py`, `wellforge-plugin/scripts/tests/forgenode-secrets.test.py`, `wellforge-plugin/scripts/tests/forgenode-bootstrap.test.py`
   - done when: the Vault serves N attempts; the fake `security` covers each failure class within its bound; payload framing is bounded; the drop sequence is verified (as root in CI); leak scans find nothing
-- [ ] T6: service entrypoint, status, exit codes, image pull + provenance — refs: AC-4, AC-6, AC-8, AC-10 — deps: T1
+- [x] T6: service entrypoint, status, exit codes, image pull + provenance — refs: AC-4, AC-6, AC-8, AC-10 — deps: T1
   - touch: `wellforge-plugin/scripts/forgenode/service.py`, `wellforge-plugin/scripts/forgenode/images.py`, `wellforge-plugin/scripts/tests/forgenode-service.test.py`, `wellforge-plugin/scripts/tests/forgenode-images.test.py`
   - done when: the exit-code table holds under fault injection; the runtime wait is bounded; no dispatch or recovery happens in target `none`; a pull writes provenance that WF-008A `images.verify` accepts (fake engine)
 - [x] T7: deployment doctor and the cloud-execution pin — refs: AC-6, AC-10, AC-12 — deps: T1

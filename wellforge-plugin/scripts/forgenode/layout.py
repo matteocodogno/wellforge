@@ -166,6 +166,17 @@ class Layout:
         return self.data_root + "/lima" if self.platform == "darwin" else None
 
     @property
+    def vm_disk(self):
+        """The Lima instance disk (macOS): the VM identity layer WF-008A's node record binds."""
+        return "%s/%s/diffdisk" % (self.lima_home, LIMA_INSTANCE) if self.platform == "darwin" else None
+
+    @property
+    def runtime_data_root(self):
+        """The runtime's data-root evidence, registered with WF-008A at install and re-read by the service: the Lima
+        instance disk (macOS), the rootless Docker data root (Linux). One definition for both sides."""
+        return self.vm_disk if self.platform == "darwin" else self.home_dir + "/.local/share/docker"
+
+    @property
     def logs_dir(self):
         return self.data_root + "/logs" if self.platform == "darwin" else None
 
