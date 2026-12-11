@@ -1,0 +1,443 @@
+"""The Claude Code execution adapter (contract 0.2, WF-009 plan §10, D4).
+
+It plans the argv of one `claude -p` attempt, which the WF-008A worker runs, and decodes the
+attempt's captured stream-json output with the shared rules of `execution.build_decoded`. Like
+every execution adapter, `launch` and `decode` never spawn, signal or wait on a process: WF-008A
+is the attempt's one supervisor. Only `readiness` starts a process, the bounded, prompt-free
+`claude auth status` probe in `probe.py`, before any attempt exists.
+
+Credential modes:
+* `login`: the operator signed in once, through the official flow, into the runner's own config
+  dir (`CLAUDE_CONFIG_DIR=<dir> claude auth login --claudeai`). WellForge never reads, copies or
+  stores that credential; the launch only names the dir (`harness_config_dir`).
+* `api-key`: an explicitly authorized `ANTHROPIC_API_KEY`, delivered by a WF-008A `env:` grant.
+  The launch names the variable (`required_credential_names`), never its value, and adds `--bare`
+  so the CLI reads no OAuth login and no keychain.
+"""
+from __future__ import annotations
+
+import math
+import os
+import re
+import stat
+import uuid
+from typing import Any, Callable, Iterable, Mapping, Optional
+
+from .. import contract as _contract
+from ..errors import Unsupported
+from ..execution import (LaunchContext, LaunchPlan, Readiness, Decoded, build_decoded,
+                         decode_error, event, json_line, split_lines)
+from . import prompts as _prompts
+
+NAME = "claude-code"
+DECLARATION_PATH = f"{_contract.DECLARATIONS_DIR}/claude-code.execution.json"
+
+CREDENTIAL_MODES = ("login", "api-key")
+API_KEY_NAME = "ANTHROPIC_API_KEY"
+CONFIG_DIR_NAME = "CLAUDE_CONFIG_DIR"
+# The two native harness procedures, emulated by WellForge's prompts on top of `claude -p`. No
+# other procedure is executable here, so the full profile is plan_not_executable (D5).
+PROCEDURES = ("native-execute", "native-review")
+# `claude --help` 2.1.334: --effort <level> (low, medium, high, xhigh, max).
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# When the request names no tools. The reviewer is read-only by tool AND by permission mode.
+DEFAULT_TOOLS = {
+    "native-execute": ("Read", "Edit", "Write", "Glob", "Grep", "Bash"),
+    "native-review": ("Read", "Glob", "Grep", "Bash(git rev-parse:*)", "Bash(git log:*)",
+                      "Bash(git diff:*)", "Bash(git show:*)", "Bash(git status:*)"),
+}
+# acceptEdits for the coding agent (plan §10). The reviewer runs dontAsk: anything not on its
+# allowlist is denied, so it cannot edit even if it tried (DECISIONS: read-only is enforced).
+PERMISSION_MODES = {"native-execute": "acceptEdits", "native-review": "dontAsk"}
+SESSION_NAMESPACE = uuid.UUID("6f1d3c52-5b0e-4c0e-9a57-77656c6c666f")
+LOGIN_ACTION = "CLAUDE_CONFIG_DIR={dir} claude auth login --claudeai"
+
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_SAFE_ARG = re.compile(r"^[^\s\x00-\x1f-][^\x00-\x1f]*$")   # no leading dash, no control chars
+_ENV_VAR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+# The WF-008A head+tail truncation marker (forgeworker/run.py `truncation_marker`, A4): one line,
+# between the kept head and the kept tail.
+TRUNCATION_MARKER = re.compile(rb"(?:\A|\n)\[wellforge: output truncated: ([0-9]+) bytes omitted\]\n")
+
+
+def _abs(value, what):
+    if not isinstance(value, str) or not os.path.isabs(value) or "\0" in value:
+        raise ValueError(f"{what} must be an absolute path")
+    return os.path.normpath(value)
+
+
+class ClaudeCodeExecutionAdapter:
+    """Plans and decodes `claude -p` attempts. `claude`, `plugin_dir` and `config_dir` are
+    absolute paths; `config_dir` is the runner's `<state>/harness/claude-code`. `grants` are the
+    runner's WF-008A grant specs (`NAME=env:VAR`); only names and sources are read, never a value.
+    `probe` replaces the auth-status probe (a test seam); it gets (claude, config_dir, timeout_s)."""
+
+    name = NAME
+
+    def __init__(self, *, claude: str, plugin_dir: str, config_dir: str,
+                 credential_mode: str = "login", grants: Iterable[str] = (),
+                 timeout_s: int = 3600, probe_timeout_s: float = 20.0,
+                 probe: Optional[Callable[..., Any]] = None):
+        self.claude = _abs(claude, "claude")
+        self.plugin_dir = _abs(plugin_dir, "plugin_dir")
+        self.config_dir = _abs(config_dir, "config_dir")
+        if credential_mode not in CREDENTIAL_MODES:
+            raise ValueError(f"credential_mode must be one of {CREDENTIAL_MODES}")
+        self.credential_mode = credential_mode
+        if isinstance(grants, (str, bytes)):
+            raise TypeError("grants must be a sequence of grant specs, not one string")
+        self.grants = tuple(grants)
+        if not all(isinstance(g, str) for g in self.grants):
+            raise TypeError("grants must hold only str")
+        if isinstance(timeout_s, bool) or not isinstance(timeout_s, int) or timeout_s <= 0:
+            raise ValueError("timeout_s must be a positive int (WF-008A LaunchSpec)")
+        self.timeout_s = timeout_s
+        if isinstance(probe_timeout_s, bool) or not isinstance(probe_timeout_s, (int, float)) \
+                or not math.isfinite(probe_timeout_s) or probe_timeout_s <= 0:
+            raise ValueError("probe_timeout_s must be a finite number > 0")
+        self.probe_timeout_s = probe_timeout_s
+        self._probe = probe
+
+    # ── declaration and capabilities ─────────────────────────────────────────────────
+    def declaration(self):
+        return _contract.load_declaration(DECLARATION_PATH)
+
+    def capabilities(self) -> dict:
+        return {"procedures": {p: "emulated" for p in PROCEDURES}, "resume": "native",
+                "usage": "native", "cap_kind": "soft"}
+
+    # ── readiness: binary, never prompts ─────────────────────────────────────────────
+    def readiness(self, ctx: Optional[LaunchContext] = None) -> Readiness:
+        if not (os.path.isfile(self.claude) and os.access(self.claude, os.X_OK)):
+            return Readiness.fail("harness_unavailable",
+                                  f"install Claude Code so that {self.claude} is an executable "
+                                  "file, or configure the adapter's claude path")
+        if not os.path.isdir(self.plugin_dir):
+            return Readiness.fail("harness_unavailable",
+                                  f"put the pinned wellforge-plugin at {self.plugin_dir}, or "
+                                  "configure the adapter's plugin dir")
+        problem = self._config_dir_problem()
+        if problem:
+            return Readiness.fail("credential_unavailable", problem)
+        if self.credential_mode == "api-key":
+            if not self._api_key_granted():
+                return Readiness.fail("credential_unavailable",
+                                      f"configure the runner with the grant "
+                                      f"{API_KEY_NAME}=env:<VARIABLE> and set that variable in "
+                                      "the runner's environment")
+            return Readiness.ok()
+        return self._login_readiness()
+
+    def _config_dir_problem(self) -> Optional[str]:
+        d = self.config_dir
+        fix = f"mkdir -m 700 {d}, then run: {LOGIN_ACTION.format(dir=d)}" \
+            if self.credential_mode == "login" else f"mkdir -m 700 {d}"
+        try:
+            st = os.lstat(d)
+        except FileNotFoundError:
+            return fix
+        except OSError:
+            return f"make {d} an owner-only directory of the runner's user ({fix})"
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return f"replace {d} with a real directory, not a symlink or a file ({fix})"
+        if st.st_uid != os.geteuid():
+            return f"{d} must be owned by the runner's user: chown it, or recreate it ({fix})"
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            return f"chmod 700 {d}"
+        return None
+
+    def _api_key_granted(self) -> bool:
+        for g in self.grants:
+            name, sep, source = g.partition("=")
+            if sep and name == API_KEY_NAME and source.startswith("env:") \
+                    and _ENV_VAR.match(source[len("env:"):]):
+                return True
+        return False
+
+    def _login_readiness(self) -> Readiness:
+        if self._probe is not None:
+            status = self._probe(self.claude, self.config_dir, self.probe_timeout_s)
+        else:
+            from . import probe as _probe_mod
+            status = _probe_mod.auth_status(self.claude, self.config_dir,
+                                            timeout_s=self.probe_timeout_s)
+        state = getattr(status, "state", None)
+        cmd = f"CLAUDE_CONFIG_DIR={self.config_dir} claude auth status"
+        if state == "timeout":
+            return Readiness.fail("harness_unavailable",
+                                  f"`{cmd}` did not answer within {self.probe_timeout_s:g} s: "
+                                  "run it by hand and fix what blocks it")
+        if state != "ok":
+            return Readiness.fail("harness_unavailable",
+                                  f"`{cmd}` gave no readable status: run it by hand and fix what "
+                                  "it reports")
+        if status.logged_in is not True or status.auth_method in (None, "", "none"):
+            return Readiness.fail("credential_unavailable",
+                                  LOGIN_ACTION.format(dir=self.config_dir))
+        return Readiness.ok()
+
+    # ── launch ───────────────────────────────────────────────────────────────────────
+    def session_for(self, ctx: LaunchContext) -> str:
+        """The new session id an attempt asks for: stable for (run, task, attempt)."""
+        return str(uuid.uuid5(SESSION_NAMESPACE, f"{ctx.run_id}\0{ctx.task_id}\0{ctx.attempt_seq}"))
+
+    def launch(self, ctx: LaunchContext) -> LaunchPlan:
+        if not isinstance(ctx, LaunchContext):
+            raise TypeError("launch needs a LaunchContext")
+        if ctx.procedure not in PROCEDURES:
+            raise Unsupported(f"procedure {ctx.procedure}", adapter=NAME)
+        prompt = _prompts.build(ctx)
+        tools = ctx.tools or DEFAULT_TOOLS[ctx.procedure]
+        for t in tools:
+            if not _SAFE_ARG.match(t):
+                raise ValueError(f"tool {t!r} is not a tool name or permission rule")
+        argv = [self.claude, "-p", prompt,
+                "--output-format", "stream-json", "--verbose",
+                "--setting-sources", "project", "--strict-mcp-config",
+                "--plugin-dir", self.plugin_dir,
+                "--permission-mode", PERMISSION_MODES[ctx.procedure],
+                "--permission-prompts", "none",
+                "--allowed-tools", *tools]
+        if ctx.resume_session is not None:
+            if not _UUID.match(ctx.resume_session):
+                raise ValueError("resume_session must be a session UUID (never a name or a "
+                                 "search term)")
+            session = ctx.resume_session
+            argv += ["--resume", session]
+        else:
+            session = self.session_for(ctx)
+            argv += ["--session-id", session]
+        if ctx.model is not None:
+            if not _SAFE_ARG.match(ctx.model) or any(c.isspace() for c in ctx.model):
+                raise ValueError(f"model {ctx.model!r} is not a model name")
+            argv += ["--model", ctx.model]
+        if ctx.effort is not None:
+            if ctx.effort not in EFFORTS:
+                raise ValueError(f"effort must be one of {EFFORTS}")
+            argv += ["--effort", ctx.effort]
+        if ctx.budget_usd is not None:
+            if ctx.budget_usd <= 0:
+                raise ValueError("budget_usd must be > 0: a zero budget cannot run an attempt")
+            argv += ["--max-budget-usd", _money(ctx.budget_usd)]
+        if self.credential_mode == "api-key":
+            argv.append("--bare")
+            names = (API_KEY_NAME,)
+        else:
+            names = ()
+        return LaunchPlan(argv=tuple(argv), timeout_s=self.timeout_s,
+                          required_credential_names=names,
+                          harness_config_dir=(CONFIG_DIR_NAME, self.config_dir),
+                          session_id=session)
+
+    # ── decode ───────────────────────────────────────────────────────────────────────
+    def decode(self, chunks: Iterable[bytes], *, complete: bool,
+               resume_session: Optional[str] = None) -> Decoded:
+        events, state = [], {"session_id": None, "model": None}
+        for item in _lines(chunks, complete=complete):
+            if item[0] == "truncated":
+                events.append(event("log", {"kind": "truncated", "omitted_bytes": item[2],
+                                            "line": item[1]}))
+                continue
+            line_no, raw = item[1], item[2]
+            try:
+                events.extend(_typed(json_line(raw), state))
+            except ValueError as exc:
+                events.append(decode_error(line_no, str(exc)))
+        return build_decoded(events, complete=complete, resume_session=resume_session)
+
+
+def truncation(decoded: Decoded) -> Optional[int]:
+    """The bytes the capture omitted (the WF-008A head+tail cut), or None when it is whole."""
+    for e in decoded.events:
+        if e["type"] == "log" and e["data"].get("kind") == "truncated":
+            return e["data"]["omitted_bytes"]
+    return None
+
+
+def _money(value: float) -> str:
+    text = f"{value:.6f}".rstrip("0").rstrip(".")
+    if text in ("", "0"):
+        raise ValueError("budget_usd is below one millionth of a dollar")
+    return text
+
+
+# ── reading the capture ───────────────────────────────────────────────────────────────
+def _lines(chunks, *, complete):
+    """("line", line_no, bytes) for each whole line, and one ("truncated", line_no, omitted) at
+    a head+tail cut. The partial line on each side of the cut is dropped: the head's fragment
+    after its last newline, and the tail's fragment up to its first newline."""
+    buf = b"".join(bytes(c) for c in chunks)
+    m = TRUNCATION_MARKER.search(buf)
+    if m is None:
+        for n, raw in split_lines([buf], complete=complete):
+            yield ("line", n, raw)
+        return
+    head, tail = buf[:m.start()], buf[m.end():]
+    head = head[:head.rfind(b"\n") + 1]           # "" when the head holds no whole line
+    nl = tail.find(b"\n")
+    tail = tail[nl + 1:] if nl >= 0 else b""
+    n = 0
+    for _, raw in split_lines([head], complete=True):
+        n += 1
+        yield ("line", n, raw)
+    n += 1
+    yield ("truncated", n, int(m.group(1)))
+    for _, raw in split_lines([tail], complete=complete):
+        n += 1
+        yield ("line", n, raw)
+
+
+# ── stream-json → typed events ────────────────────────────────────────────────────────
+def _str_or_none(obj, key, what):
+    v = obj.get(key)
+    if v is not None and not isinstance(v, str):
+        raise ValueError(f"{what}.{key}: not a string")
+    return v
+
+
+def _count(v, what):
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        raise ValueError(f"{what}: not a non-negative integer")
+    return v
+
+
+def _cost(v, what):
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+        raise ValueError(f"{what}: not a finite non-negative number")
+    return v
+
+
+def _snapshot(session_id, model, figures, cost):
+    return {"session_id": session_id, "model": model, "scope": "unknown",
+            "cumulative_across_resume": True, **figures, "cost_usd": cost,
+            "cost_kind": None if cost is None else "estimate"}
+
+
+def _usage_events(obj, session_id, model) -> list:
+    """Cumulative snapshots from a result line: one per model of `modelUsage` (scope unknown),
+    else one from `usage`, else, with only `total_cost_usd`, one with null token figures."""
+    total = _cost(obj.get("total_cost_usd"), "result.total_cost_usd")
+    mu = obj.get("modelUsage")
+    if mu is not None and not isinstance(mu, dict):
+        raise ValueError("result.modelUsage: not an object")
+    if mu:
+        out = []
+        for name in sorted(mu):
+            u = mu[name]
+            if not isinstance(name, str) or not name or not isinstance(u, dict):
+                raise ValueError("result.modelUsage: not a {model: object} map")
+            w = f"result.modelUsage[{name!r}]"
+            out.append(event("usage", _snapshot(session_id, name, {
+                "input_tokens": _count(u.get("inputTokens"), f"{w}.inputTokens"),
+                "output_tokens": _count(u.get("outputTokens"), f"{w}.outputTokens"),
+                "cache_read_tokens": _count(u.get("cacheReadInputTokens"),
+                                            f"{w}.cacheReadInputTokens"),
+                "cache_write_tokens": _count(u.get("cacheCreationInputTokens"),
+                                             f"{w}.cacheCreationInputTokens"),
+            }, _cost(u.get("costUSD"), f"{w}.costUSD"))))
+        return out
+    u = obj.get("usage")
+    if u is not None and not isinstance(u, dict):
+        raise ValueError("result.usage: not an object")
+    if u:
+        return [event("usage", _snapshot(session_id, model or "unknown", {
+            "input_tokens": _count(u.get("input_tokens"), "result.usage.input_tokens"),
+            "output_tokens": _count(u.get("output_tokens"), "result.usage.output_tokens"),
+            "cache_read_tokens": _count(u.get("cache_read_input_tokens"),
+                                        "result.usage.cache_read_input_tokens"),
+            "cache_write_tokens": _count(u.get("cache_creation_input_tokens"),
+                                         "result.usage.cache_creation_input_tokens"),
+        }, total))]
+    if total is not None:
+        return [event("usage", _snapshot(session_id, model or "unknown", {
+            "input_tokens": None, "output_tokens": None, "cache_read_tokens": None,
+            "cache_write_tokens": None}, total))]
+    return []
+
+
+def _content(message, what):
+    c = message.get("content")
+    if c is None or isinstance(c, str):
+        return []
+    if not isinstance(c, list):
+        raise ValueError(f"{what}.message.content: not a list")
+    return [b for b in c if isinstance(b, dict)]
+
+
+def _typed(obj: Mapping[str, Any], state: dict) -> list:
+    """One stream-json line as typed events, carrying no text except the result's. Raises
+    ValueError: the line is then a decode_error."""
+    etype = obj.get("type")
+    if not isinstance(etype, str) or not etype:
+        raise ValueError("no event type")
+    if etype == "system":
+        subtype = _str_or_none(obj, "subtype", "system")
+        if subtype != "init":
+            return [event("log", {"kind": "system", "subtype": subtype})]
+        sid = obj.get("session_id")
+        if not isinstance(sid, str) or not sid:
+            raise ValueError("system.init: no session_id")
+        data = {"session_id": sid}
+        model = _str_or_none(obj, "model", "system.init")
+        if model:
+            data["model"] = model
+            state["model"] = model
+        effort = _str_or_none(obj, "effort", "system.init")
+        if effort:
+            data["effort"] = effort
+        if state["session_id"] is None:
+            state["session_id"] = sid
+        return [event("session_init", data)]
+    if etype in ("assistant", "user"):
+        message = obj.get("message")
+        if not isinstance(message, dict):
+            raise ValueError(f"{etype}: no message object")
+        parent = obj.get("parent_tool_use_id")
+        if parent is not None and not isinstance(parent, str):
+            raise ValueError(f"{etype}.parent_tool_use_id: not a string")
+        out = [event("message", {"role": etype, "subagent": parent is not None})]
+        for block in _content(message, etype):
+            if etype == "assistant" and block.get("type") == "tool_use":
+                name = block.get("name")
+                out.append(event("tool", {"phase": "use",
+                                          "name": name if isinstance(name, str) else None,
+                                          "tool_use_id": _str_or_none(block, "id", "tool_use"),
+                                          "subagent": parent is not None}))
+            elif etype == "user" and block.get("type") == "tool_result":
+                out.append(event("tool", {"phase": "result",
+                                          "tool_use_id": _str_or_none(block, "tool_use_id",
+                                                                      "tool_result"),
+                                          "is_error": block.get("is_error") is True,
+                                          "subagent": parent is not None}))
+        return out
+    if etype == "result":
+        is_error = obj.get("is_error")
+        if not isinstance(is_error, bool):
+            raise ValueError("result.is_error: not a boolean")
+        subtype = _str_or_none(obj, "subtype", "result")
+        sid = _str_or_none(obj, "session_id", "result")
+        if sid is not None and state["session_id"] is not None and sid != state["session_id"]:
+            raise ValueError("result.session_id is not the session the stream started")
+        session_id = state["session_id"] or sid
+        error = is_error or (subtype or "").startswith("error")
+        text = obj.get("result")
+        turns = obj.get("num_turns")
+        data = {"status": "error" if error else "success", "subtype": subtype,
+                "text": text if isinstance(text, str) else None,
+                "session_id": session_id,
+                "num_turns": turns if isinstance(turns, int) and not isinstance(turns, bool)
+                and turns >= 0 else None,
+                "total_cost_usd": _cost(obj.get("total_cost_usd"), "result.total_cost_usd"),
+                "cost_kind": "estimate"}
+        api_error = obj.get("api_error")
+        if isinstance(api_error, str) and api_error:
+            data["api_error"] = api_error[:128]
+        return _usage_events(obj, session_id, state["model"]) + [event("terminal", data)]
+    # Any other line type the CLI writes (rate_limit_event, stream_event, ...) is kept as a
+    # content-free log event, in order: it is readable, and it decides nothing.
+    return [event("log", {"kind": etype[:64]})]

@@ -679,12 +679,14 @@ def cli(root, *args):
 @case
 def declaration_set():
     """AC-2.1: one declaration per harness and kind: the four prompt adapters, plus the two test
-    doubles (the fake runtime adapter, and since 0.2.0 the fake execution adapter)."""
+    doubles (the fake runtime adapter, and since 0.2.0 the fake execution adapter), plus since
+    WF-009 T9 the Claude Code execution adapter."""
     names = [p.name for p in decl_files()]
     prompt = sorted(n for n in names if n.endswith(".prompt.json"))
     assert prompt == [f"{h}.prompt.json" for h in PROMPT_HARNESSES], prompt
     others = sorted(set(names) - set(prompt))
-    assert others in ([], ["fake.runtime.json"], ["fake.execution.json", "fake.runtime.json"]), others
+    assert others in ([], ["fake.runtime.json"], ["fake.execution.json", "fake.runtime.json"],
+                      ["claude-code.execution.json", "fake.execution.json", "fake.runtime.json"]), others
     for name, d in load_all().items():
         if name.endswith(".prompt.json"):
             assert d["kind"] == "prompt" and d["test_double"] is False, name

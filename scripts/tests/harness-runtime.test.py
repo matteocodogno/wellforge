@@ -317,9 +317,12 @@ def stdlib_only_no_network_imports():
                 assert top not in network, f"{f.name} imports {m}"
                 if top == "subprocess":
                     # exec_worker.py is the scripted PROCESS the fake execution adapter plans (it
-                    # runs git in its own workspace); no adapter module ever spawns one.
-                    assert f.name in ("prompt_suite.py", "exec_worker.py"), \
-                        f"{f.name} may not use subprocess"
+                    # runs git in its own workspace); claude_code/probe.py is the Claude Code
+                    # adapter's bounded `claude auth status` readiness probe (WF-009 T9), run
+                    # before any attempt exists. No launch or decode path ever spawns one.
+                    rel = f.relative_to(PKG).as_posix()
+                    assert f.name in ("prompt_suite.py", "exec_worker.py") \
+                        or rel == "claude_code/probe.py", f"{f.name} may not use subprocess"
     assert "json" in seen
 
 

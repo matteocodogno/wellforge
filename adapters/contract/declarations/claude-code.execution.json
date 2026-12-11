@@ -1,0 +1,392 @@
+{
+  "contract_version": "0.2.0",
+  "harness": "claude-code",
+  "display_name": "Claude Code (execution)",
+  "kind": "execution",
+  "test_double": false,
+  "harness_version": "Claude Code 2.1.334 (the CLI on the validation node, 2026-12-11); every flag checked against its --help",
+  "implementation": {
+    "kind": "module",
+    "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py"
+  },
+  "execution": {
+    "verification": "declared",
+    "cap_kind": "soft",
+    "procedures": {
+      "native-execute": "emulated",
+      "native-review": "emulated"
+    },
+    "resume": "native",
+    "usage": "native",
+    "note": "Headless `claude -p` with stream-json, launched by the WF-008A host backend. Only the native profile's two harness procedures, each a WellForge prompt on top of the CLI; every other procedure is not executable here, so a full-profile run is refused with plan_not_executable. Every value is declared until a live pass verifies it.",
+    "references": [
+      {
+        "kind": "file",
+        "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+        "lines": "40",
+        "quote": "PROCEDURES = (\"native-execute\", \"native-review\")"
+      }
+    ]
+  },
+  "capabilities": {
+    "start": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "An execution adapter never starts a process: launch only plans the `claude -p` argv.",
+      "fallback": "WF-008A launches the planned argv on the host backend and supervises it.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "185",
+          "quote": "def launch(self, ctx: LaunchContext) -> LaunchPlan:"
+        }
+      ]
+    },
+    "structured_output": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "`--output-format stream-json --verbose`: one JSON object per line; decode reads each one strictly into a typed event.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "196",
+          "quote": "\"--output-format\", \"stream-json\", \"--verbose\","
+        }
+      ]
+    },
+    "cancel": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No cancel operation: the adapter holds no process.",
+      "fallback": "WF-008A cancels the attempt and verifies the termination; the cut-short capture decodes as interrupted.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/contract/CONTRACT.md",
+          "lines": "576",
+          "quote": "There is no second supervisor"
+        }
+      ]
+    },
+    "timeout": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "The adapter only states timeout_s in the launch plan; it enforces nothing.",
+      "fallback": "WF-008A's deadline ends the process; the cut-short capture decodes as interrupted.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "228",
+          "quote": "return LaunchPlan(argv=tuple(argv), timeout_s=self.timeout_s,"
+        }
+      ]
+    },
+    "resume": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "A new attempt asks for `--session-id <uuid>`; a resumed one passes `--resume <uuid>` (a UUID only, never a name). Decode reports resume_failed when the stream answers under another session id.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "207",
+          "quote": "argv += [\"--resume\", session]"
+        }
+      ]
+    },
+    "checkpoint": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No checkpoint of the session or the workspace.",
+      "fallback": "The runner snapshots the workspace delivery after each attempt.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "3",
+          "quote": "It plans the argv of one `claude -p` attempt"
+        }
+      ]
+    },
+    "events": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "system/init, assistant, user and result lines become ordered, content-free events (seq 0..n-1); other line types are kept as content-free log events.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/execution.py",
+          "lines": "305",
+          "quote": "Sequence `events` (order preserved)"
+        }
+      ]
+    },
+    "errors": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "harness",
+      "limitation": "The result line carries `is_error` and a free-text `subtype` (for example error_max_turns), not a code from the closed set.",
+      "fallback": "The outcome is error and the runner classifies the attempt itself.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "427",
+          "quote": "error = is_error or (subtype or \"\").startswith(\"error\")"
+        }
+      ]
+    },
+    "isolation": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "The adapter does not isolate anything.",
+      "fallback": "WF-008A runs the attempt in its own workspace, fresh HOME and backend; the config dir is the runner's own.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/contract/CONTRACT.md",
+          "lines": "576",
+          "quote": "There is no second supervisor"
+        }
+      ]
+    },
+    "tool_permissions": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "`--allowed-tools` lists the request's tools (or a per-procedure default); `--permission-prompts none` denies anything that would prompt; the reviewer runs `--permission-mode dontAsk`, so it can use nothing outside its read-only list.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "200",
+          "quote": "\"--permission-prompts\", \"none\","
+        }
+      ]
+    },
+    "hooks.block": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "harness",
+      "limitation": "In login mode the pinned plugin's guard hooks load through `--plugin-dir`; in api-key mode `--bare` skips settings and plugin hooks.",
+      "fallback": "WF-008A's workspace and grants bound what the process can reach, and the runner's gate verifies the delivery.",
+      "guarantees": [
+        "guards-fail-closed"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "198",
+          "quote": "\"--plugin-dir\", self.plugin_dir,"
+        },
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "223-224",
+          "quote": "if self.credential_mode == \"api-key\": argv.append(\"--bare\")"
+        }
+      ]
+    },
+    "hooks.ask": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "Headless: nobody answers a question, so anything that would ask is denied (`--permission-prompts none`).",
+      "fallback": "Approvals are the scheduler's, before dispatch.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "200",
+          "quote": "\"--permission-prompts\", \"none\","
+        }
+      ]
+    },
+    "approval_modes": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "`--permission-mode acceptEdits` for native-execute and `dontAsk` for native-review; never bypassPermissions.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "51",
+          "quote": "PERMISSION_MODES = {\"native-execute\": \"acceptEdits\", \"native-review\": \"dontAsk\"}"
+        }
+      ]
+    },
+    "credentials": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "login: the CLI's own credential, provisioned by the operator into the runner's config dir and never read by WellForge; api-key: ANTHROPIC_API_KEY by a WF-008A env grant, named in the launch plan, with `--bare`. readiness runs `claude auth status` with no prompt.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "36",
+          "quote": "API_KEY_NAME = \"ANTHROPIC_API_KEY\""
+        },
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "53",
+          "quote": "LOGIN_ACTION = \"CLAUDE_CONFIG_DIR={dir} claude auth login --claudeai\""
+        }
+      ]
+    },
+    "usage": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The result line's modelUsage gives one cumulative snapshot per model (scope unknown), flagged cumulative_across_resume; total_cost_usd and costUSD are estimates. Deltas come from usage_delta.",
+      "guarantees": [
+        "usage-cumulative"
+      ],
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "317",
+          "quote": "\"cumulative_across_resume\": True,"
+        }
+      ]
+    },
+    "budget": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "harness",
+      "limitation": "`--max-budget-usd` is checked by the CLI after a turn, so a turn can overshoot it (cap_kind soft).",
+      "fallback": "The runner checks the summed deltas before each dispatch and never presents the cap as strict.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "222",
+          "quote": "argv += [\"--max-budget-usd\", _money(ctx.budget_usd)]"
+        }
+      ]
+    },
+    "context_injection": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "harness",
+      "limitation": "Only project settings load (`--setting-sources project`); in api-key mode `--bare` also skips CLAUDE.md auto-discovery.",
+      "fallback": "The prompt carries the objective and the criteria and tells the agent to read AGENTS.md and CLAUDE.md itself.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "197",
+          "quote": "\"--setting-sources\", \"project\", \"--strict-mcp-config\","
+        },
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/prompts.py",
+          "lines": "72",
+          "quote": "Read the repository's AGENTS.md and CLAUDE.md"
+        }
+      ]
+    },
+    "skills": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The pinned wellforge-plugin is loaded for the session only, through `--plugin-dir`; user plugins are not.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "198",
+          "quote": "\"--plugin-dir\", self.plugin_dir,"
+        }
+      ]
+    },
+    "mcp": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "`--strict-mcp-config` with no `--mcp-config`: no MCP server is loaded.",
+      "fallback": "The procedures run with the built-in tools only.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "197",
+          "quote": "\"--setting-sources\", \"project\", \"--strict-mcp-config\","
+        }
+      ]
+    },
+    "subagents.parallel": {
+      "level": "unknown",
+      "verification": "declared",
+      "provided_by": "none",
+      "settle": "a recorded session in which two subagents' tool calls interleave, decoded with their parent_tool_use_id",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "403",
+          "quote": "out = [event(\"message\", {\"role\": etype, \"subagent\": parent is not None})]"
+        }
+      ]
+    },
+    "artifacts": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "decode reports no artifacts.",
+      "fallback": "The runner collects the workspace delivery after the attempt.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "3",
+          "quote": "It plans the argv of one `claude -p` attempt"
+        }
+      ]
+    },
+    "result": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The outcome comes only from the one result line, the terminal event, last in the stream: error when is_error is set.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "418",
+          "quote": "if etype == \"result\":"
+        }
+      ]
+    },
+    "evaluation_evidence": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "decode keeps no evidence of its own and no transcript text.",
+      "fallback": "The runner keeps the delivery as evidence; the verdict comes from the native gate.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "3",
+          "quote": "It plans the argv of one `claude -p` attempt"
+        }
+      ]
+    }
+  }
+}
