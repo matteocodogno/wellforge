@@ -1056,9 +1056,14 @@ verified on the connection used, with a recorded trusted group (root-equivalent)
   trusted-development nodes; `plans` and non-obligation `tasks` are not REPLACE-guarded (`plan.md` sections 15, 19, 19.1).
 
 **Deferred, by design:**
-- ☐ **WF-008B: autonomous deployment.** Service identity, the protected installation, runtime install and boot
-  autostart, node provisioning, worker-image build/pull with provenance, persistent non-interactive Docker socket
+- ◐ **WF-008B: autonomous deployment.** Service identity, the protected installation, runtime install and boot
+  autostart, node provisioning, worker-image pull with provenance, persistent non-interactive Docker socket
   provisioning for rootless and Lima, boot recovery, real unattended harness authentication.
+  Status: in progress: independent implementation; real-host window and WF-009 integration pending
+  (`specs/20261211-autonomous-deployment/`, `forge-node.py` + `forgenode/`, ADR
+  `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`). Scope narrowed by the design approval:
+  images are pulled by authorized digest, never built; no real-host evidence and no Keychain caller-isolation
+  proof yet; the scheduler session and gateway wait for WF-009 (T12); authenticated model execution is WF-008C's.
 - ☐ **WF-008C: controlled egress.** An enforced outbound policy; until then no cloud-connected isolated harness.
 - ☐ **WF-009 / WF-010.** The scheduler, the operator-to-service channel, automatic reconciliation, credential
   renewal and revocation, the authorization verifier and policy enforcement.

@@ -305,7 +305,7 @@ fi
 # credential on this host, and none of it is real-host evidence (that is the provisioning window,
 # docs/NODE-PROVISIONING.md). forgenode-install's store section needs SQLite >= 3.51.3 and says
 # "SKIPPED: not a verification" without it. Named as well as globbed, as above.
-for t in forgenode-layout forgenode-bundle forgenode-identity forgenode-install forgenode-services forgenode-secrets forgenode-bootstrap forgenode-doctor forgenode-policy forgenode-cli; do
+for t in forgenode-layout forgenode-bundle forgenode-identity forgenode-install forgenode-services forgenode-secrets forgenode-bootstrap forgenode-doctor forgenode-policy forgenode-cli forgenode-service forgenode-images forgenode-docs; do
   [ -f "wellforge-plugin/scripts/tests/$t.test.py" ] \
     || { skip "$t.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
 done

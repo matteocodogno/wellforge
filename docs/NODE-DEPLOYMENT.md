@@ -1,0 +1,103 @@
+# Autonomous node deployment (`forge-node`, WF-008B)
+
+`forge-node` installs a WellForge node as a **persistent system service** under a dedicated service identity, so the
+WF-008A worker-isolation layer can run unattended. The design and its decisions are in
+`specs/20261211-autonomous-deployment/` (plan.md is normative) and
+`docs/adr/20261211-node-deployment-and-credential-bootstrap.md`. The real-host Mac Studio window is planned in
+`docs/NODE-PROVISIONING.md`.
+
+> **Status.** Independent implementation, tested against staging roots and fake system seams. Those tests are
+> **not real-host evidence**: nothing here has been installed on a real macOS host yet, and the Linux real install is
+> exercised only by the CI job. WF-008B is not done until the provisioning window and the WF-009 integration have run.
+
+## What gets installed
+
+| | macOS | Linux |
+|---|---|---|
+| Service identity | `_wellforge` (hidden system user, no shell, not admin) | `wellforge` (system user, `nologin`, subordinate ids for rootless Docker) |
+| Operator group | `_wellforge_ops` | `wellforge-ops` |
+| Code | `/Library/WellForge/releases/<release-id>/`, a pinned CPython under `python/<version>/`, Lima under `lima/<version>/` | `/opt/wellforge/…` |
+| Configuration (root, 0644) | `/Library/WellForge/etc/deployment.json`, `operators.json` | `/etc/wellforge/…` |
+| State (service, 0700) | `/Library/Application Support/WellForge/state` | `/var/lib/wellforge/state` |
+| Gateway IPC (service:ops, 0750) | `/Library/Application Support/WellForge/ipc` | `/run/wellforge` (tmpfiles, setgid 2750) |
+| Container runtime | Lima `vz` VM (4 vCPU, 6 GiB, 20 GiB) with rootless Docker in the guest, run as `_wellforge` | rootless `dockerd` as `wellforge`, a lingering user unit |
+| Service definitions | LaunchDaemons `dev.wellforge.lima`, `dev.wellforge.node` | `wellforge-node.service` (system), `wellforge-docker.service` (user) |
+| Credentials | System keychain items, service `dev.wellforge.node`, read by a root bootstrap that drops privileges | `systemd-creds` encrypted files in `/etc/wellforge/credentials`, `LoadCredentialEncrypted=` |
+
+The service identity runs the control plane **and** the container runtime: the runtime is the same identity, part of
+the trusted computing base (D1). A VM, hypervisor or rootlesskit escape is therefore a control-plane compromise. Workers
+never get the runtime socket, host mounts, privileged capabilities or the control-plane state.
+
+## Commands
+
+All commands are `python3.13 -I -S forge-node.py <command>`, run with the bundled interpreter. The first stage refuses
+anything else: no `-I -S`, any `PYTHON*`/`DYLD_*`/`LD_*` variable, or an interpreter/code path that is not root- or
+caller-owned and not group/other-writable.
+
+| Command | Who | Does |
+|---|---|---|
+| `check` | anyone | the first stage only |
+| `stage --out DIR` | operator, in a clone | builds the deterministic bundle (pinned, verified upstream artifacts; no image or toolchain build) |
+| `plan --bundle B --digest D --operator U --authorized-by T` | anyone | prints the exact privileged shell lines and install steps; performs nothing |
+| `install --bundle B --expect-digest D --operator U --authorized-by T --canary-image ID` | root, from `incoming/<digest>` only | identities, directories, release, configuration, definitions, runtime, node record, services |
+| `verify` | anyone | hashes, layout ownership/modes with parent chains, native closure, definitions, identities |
+| `credential set\|remove\|status NAME` | root | value from stdin or a no-echo prompt, never argv; `status` says present/absent only |
+| `doctor [--json]` | anyone | every check with a named action; the boot recovery class; the residual-risk notes |
+| `uninstall [--purge-state]` | root | removes everything; state kept unless `--purge-state`, which requires a quiescent store |
+
+Exit codes: 0 ok, 1 refused (a JSON `error` with a closed `code`, a message and an action), 2 usage. Credential values
+never appear in output, logs, status or errors; errors name slots only.
+
+## Credentials
+
+The reference slot is `ANTHROPIC_API_KEY` (purpose `harness:claude-code`); the model is provider-independent, a slot
+is a name plus a purpose. Personal OAuth tokens (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`) are refused. The
+service reads the declared slots once at start into an in-memory vault that is never consumed: each authorized run
+gets a fresh copy (an environment mapping or a fresh pipe), so a second run does not find an exhausted descriptor.
+Rotation is `credential set` and then a restart of the service once it is quiescent; revocation at the provider is the
+administrator's job.
+
+AC-7 is split: WF-008B covers protected provisioning (7.1), delivery to the authorized harness (7.2) and local harness
+readiness (7.3, `not_exercised` while the verified image has no harness). Authenticated model execution (7.4) is
+WF-008C. A local "auth status" is not evidence that a model API accepted a credential.
+
+## Service behaviour
+
+- **Recovery precedes dispatch.** The service reuses WF-007 and WF-008A recovery (fencing, unknown-effect handling,
+  managed-resource reconciliation); it adds no second recovery state machine. A changed boot id alone never proves that
+  remote resources or external effects are reconciled.
+- **No restart storm.** A deterministic refusal (configuration, missing prerequisite, first stage, identity) writes
+  `phase: refused` and exits **exit 0**, which neither launchd (`KeepAlive.SuccessfulExit=false`) nor systemd
+  (`Restart=on-failure`, `RestartPreventExitStatus=3 243`) restarts. A transient failure exits **75** and is retried every
+  30 s (`ThrottleInterval` / `RestartSec`). An internal error exits 70.
+- **Capability gate.** Only `none` and `run-local` are granted; `unrestricted` and egress are never written or accepted
+  by `forge-node` (cloud-connected execution is WF-008C).
+
+## Boot recovery classes
+
+| Class | When | Human |
+|---|---|---|
+| A | FileVault off, a planned `fdesetup authrestart`, Linux without interactive disk unlock | none |
+| B | FileVault on, macOS 26 Apple silicon with Remote Login: unlock over SSH in preboot (UNVERIFIED on the reference host; preboot has no Tailscale, so a LAN path is needed) | remote |
+| C | FileVault on and no network path in preboot | on site |
+
+`doctor` reports the class. WF-008B never changes FileVault and does not recommend disabling it.
+
+## Limitations (current)
+
+- **Real-host macOS evidence is pending** the authorized provisioning window (`docs/NODE-PROVISIONING.md`). Until then
+  every macOS claim is from staging tests.
+- **System keychain caller isolation is unproven** until the D2 proof runs on the host. If it fails, the keychain
+  mechanism is not adopted (no plaintext fallback); a root-only file keychain is the named alternative.
+- **Lima items UNVERIFIED** on a running VM: ssh over vsock, that no guest port other than the Docker socket is
+  forwarded, `_wellforge` as the guest user, the provision script, and `vz` start under a LaunchDaemon without a GUI
+  session.
+- **WF-009 integration pending:** the scheduler session, the gateway socket across uids (peer uid checked against
+  `operators.json`; group membership is transport only), draining for upgrade and `restart --when-idle` wait for WF-009
+  to merge. Until then the service starts no dispatcher (target `none`).
+- There is **no published worker image** yet, so `install` cannot complete runtime registration with a canary on a real
+  host; publishing one needs separate authorization.
+- **Upgrade** is manual and never automatic: it requires quiescence (WF-007 predicates, WF-009's `sched.lock`), refuses
+  an interpreter change and any rollback across the store schema's point of no return.
+- One node per host; no fleet management, no image building, no general toolchain provisioning.
+- Linux bundles are staged on Linux (the CI job publishes the digest).

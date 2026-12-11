@@ -544,6 +544,32 @@ hook or trace uses it, and the new store contract (schema v2) only adds to WF-00
 `docs/adr/20261207-*.md` (seven, rewritten to the code) and `docs/adr/20261209-*.md` (eight); phase
 record: `docs/plans/PLAN.md` Phase 56.
 
+**Node deployment (WF-008B, in progress).** WF-008 checks a node; this is the code that builds one, on
+a single macOS (Apple silicon) or Linux host. `wellforge-plugin/scripts/forgenode/` (standard library only)
+and its CLI `forge-node.py` (same `-I -S` first stage as `forge-worker.py`): `stage` builds a deterministic
+release bundle from committed sources and pinned upstream artifacts (standalone Python, Lima), whose
+digest must equal the one CI publishes for the same commit; `plan` prints the privileged commands and
+install steps and performs nothing; `install` (root, from a copy verified with system binaries) creates
+the service identity and ops group, the protected trees, `deployment.json` and the launchd/systemd
+definitions; `verify` and `doctor` are read-only (`doctor` reports readiness, boot-recovery class and
+the limits below); `uninstall` keeps state unless `--purge-state`; `credential set|remove|status` stores
+a slot (`ANTHROPIC_API_KEY` is the reference; personal OAuth tokens are refused) from a pipe or a no-echo
+prompt, never argv, in the macOS System Keychain or a systemd encrypted credential. On macOS a root
+`bootstrap` hands the slots to the `service` over a pipe and drops privileges; the service holds them in
+memory, verifies the WF-008A closure and node, waits (bounded) for its runtime and writes a status file.
+A permanent refusal exits 0 with `phase: refused`, a transient failure 75, so a service manager never
+restarts a refusal in a loop. **Limits, stated plainly:** no real-host macOS evidence exists yet — the
+provisioning of the Mac and the Keychain proof wait for a separately authorized window, and **Keychain
+caller isolation is unproven until that D2 proof passes** (if it fails, the fallback is a root-only file
+keychain, never a plaintext file). No cloud-connected execution (WF-008C). The WF-009 scheduler session
+and operator gateway are not integrated until WF-009 merges, so the service's only target is `none`: it
+dispatches and recovers nothing; restart-when-idle and upgrade are manual until then. There is no
+published worker image to pull by digest yet. The runtime shares the service identity (D1): a VM or
+rootlesskit escape is a control-plane compromise, a residual stated in the ADR and by `doctor`. FileVault
+is never changed. **Nothing existing changes:** it is opt-in and run by an administrator. Decision:
+`docs/adr/20261211-node-deployment-and-credential-bootstrap.md`; spec
+`specs/20261211-autonomous-deployment/`.
+
 ## 6. Project lifecycle
 
 Generated projects are not snapshots — they follow the template:
