@@ -623,7 +623,6 @@ def decide(store, cfg, args, caller_uid, decision):
         missing = [k for k in COMMAND_FIELDS[command] if k not in a]
         if missing:
             raise _invalid("args", "missing field(s) %s" % ", ".join(missing), missing=missing)
-        _str(a["request_id"], "request_id", pattern=_RID, max_len=128)
         for k in ("run_id", "task_id", "gate"):
             _str(a[k], k, max_len=200)
         for k in ("request_sha256", "scope_sha256"):

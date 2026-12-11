@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Mutation check for WF-009 T8 (specs/20261211-headless-runner plan §11, §17 R4a, R9): the retry policy
 (`policy.retry_eligible`, `policy.budget_allows`), the approval-binding checks in `request.decide`, the gateway's role
-check (`request.check_role`) and the footprint glob check (`policy.globs_overlap`) must be load-bearing - break one
-and a suite fails.
+check (`request.check_role`), the footprint glob check (`policy.globs_overlap`) and the delivery's security checks (the
+`.claude` guard, the `.forge` case refusal, `scan_tree`, wsinit's URL quoting; suite forgesched-delivery) must be load-bearing -
+break one and a suite fails.
 
 Not a `*.test.py` (the CI/check-all globs do not run it: it re-runs the suites per mutant). Run it by hand when one
 of those guards changes:
@@ -102,8 +103,8 @@ def build():
     add("decide:scope-digest-unchecked", REQ, '        for k in ("request_sha256", "scope_sha256"):\n            _str(a[k], k, pattern=_HEX64',
         '        for k in ("request_sha256",):\n            _str(a[k], k, pattern=_HEX64')
     add("decide:revision-pattern-dropped", REQ, '        _str(a["revision"], "revision", pattern=_FULL_SHA, max_len=64)', '        _str(a["revision"], "revision", max_len=64)')
-    add("decide:request-id-pattern-dropped", REQ, '        _str(a["request_id"], "request_id", pattern=_RID, max_len=128)\n        for k in ("run_id", "task_id", "gate"):',
-        '        for k in ("run_id", "task_id", "gate"):')
+    add("args:request-id-pattern-dropped", REQ, '        _str(args["request_id"], "request_id", pattern=_RID, max_len=128)', '        _str(args["request_id"], "request_id", max_len=128)')
+    add("args:request-id-not-checked", REQ, '    if "request_id" in args:          # a journal key', '    if False:          # a journal key')
     add("decide:command-inverted", REQ, '    command = "approve" if decision == "granted" else "reject"', '    command = "reject" if decision == "granted" else "approve"')
     add("decide:decider-not-caller", REQ, "revision=a[\"revision\"], decision=decision, decided_by_uid=caller_uid)", "revision=a[\"revision\"], decision=decision, decided_by_uid=0)")
     add("decide:gate-not-bound", REQ, "request_sha256=a[\"request_sha256\"], gate=a[\"gate\"], scope_sha256=a[\"scope_sha256\"],\n                                  revision=a[\"revision\"], decision=decision",
@@ -118,6 +119,17 @@ def build():
     add("role:reject-by-operator", REQ, '"approve": "approver", "reject": "approver"', '"approve": "approver", "reject": "operator"')
     add("role:cancel-by-anyone", REQ, '"cancel": "operator", "reconcile"', '"cancel": None, "reconcile"')
     add("role:any-role-enough", REQ, "    lacking = [r for r in need if r not in roles]", "    lacking = [r for r in need if not roles]")
+    # ── the delivery's security checks (security fix round 1: .claude, .forge case, scan_tree, wsinit's URL) ──
+    DEL, DELS = "forgesched/delivery.py", ["forgesched-delivery.test.py"]
+    add("delivery:claude-check-skipped", DEL, "        self._check_claude(scratch, g, tree, input_sha)\n", "", suites=DELS)
+    add("delivery:claude-compare-case-sensitive", DEL, 'if n.decode("utf-8", "surrogateescape").casefold() == ".claude"',
+        'if n.decode("utf-8", "surrogateescape") == ".claude"', suites=DELS)
+    add("delivery:claude-only-added", DEL, "        changed = claude(tree) ^ claude(input_sha + \"^{tree}\")", "        changed = claude(tree) - claude(input_sha + \"^{tree}\")", suites=DELS)
+    add("delivery:scan-skipped-at-finish", DEL, "        self._scan(scratch, g, tree)\n", "", suites=DELS)
+    add("delivery:scan-skipped-at-publish", DEL, "            self._scan(s, self.path, sha)", "            pass", suites=DELS)
+    add("delivery:forge-case-walk-dropped", DEL, 'if not rel and name.casefold() == ".forge":', "if False:", suites=DELS)
+    add("delivery:forge-case-import-dropped", DEL, 'e[3].decode("utf-8", "surrogateescape").casefold() == ".forge":', "False:", suites=DELS)
+    add("wsinit:url-unquoted", "forgesched/wsinit.py", '    return "file://" + "".join(out)', '    return "file://" + path', suites=DELS)
     # ── globs_overlap ─────────────────────────────────────────────────────────────────────────────
     add("glob:all-to-any", POL, "    return all(x == y for x, y in zip(pa, pb))", "    return any(x == y for x, y in zip(pa, pb))")
     add("glob:unusable-is-disjoint", POL, "    if pa is None or pb is None:\n        return True\n    return all", "    if pa is None or pb is None:\n        return False\n    return all")
