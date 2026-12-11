@@ -1745,6 +1745,39 @@ jobs:
           docker version
           docker buildx version
           ls -l /var/run/docker.sock
+      # The node's interpreter and host identity, provisioned the way WF-008B will (a root-owned installation), because this runner's own
+      # interpreters cannot be the node's: the uv-managed Python lives under /home/runner/work, which the first-stage path rule refuses
+      # (first CI run, 48842824696: "no interpreter ... passes WF-008A's first-stage closure check"). A root-owned copy of the same managed
+      # Python (same SQLite, so the store floor is met by the same build every other job here uses) goes to /opt, and the Linux host UUID
+      # copy WF-008A binds the node to (/etc/wellforge/product_uuid, root-owned, from DMI) is written. Both are verified below, not assumed.
+      - name: Provision the node's interpreter and host identity (root-owned)
+        run: |
+          set -eu
+          uv python install --managed-python 3.13
+          src=$(dirname "$(dirname "$(readlink -f "$(uv python find --managed-python 3.13)")")")
+          sudo rm -rf /opt/wf-node-python
+          sudo cp -a "$src" /opt/wf-node-python
+          sudo chown -R root:root /opt/wf-node-python
+          sudo chmod -R go-w /opt/wf-node-python
+          sudo install -d -m 0755 -o root -g root /etc/wellforge
+          if [ -r /sys/class/dmi/id/product_uuid ] || sudo test -r /sys/class/dmi/id/product_uuid; then
+            sudo cat /sys/class/dmi/id/product_uuid | sudo tee /etc/wellforge/product_uuid >/dev/null
+          else
+            cat /proc/sys/kernel/random/uuid | sudo tee /etc/wellforge/product_uuid >/dev/null
+          fi
+          sudo chown root:root /etc/wellforge/product_uuid
+          sudo chmod 0644 /etc/wellforge/product_uuid
+          test -s /etc/machine-id
+          echo "WF_NODE_PYTHON=/opt/wf-node-python/bin/python3.13" >> "$GITHUB_ENV"
+      - name: Verify the node interpreter (first-stage check, SQLite floor)
+        run: |
+          set -eu
+          py=/opt/wf-node-python/bin/python3.13
+          ls -ld /opt/wf-node-python /etc/wellforge/product_uuid
+          # the path rule judges every ancestor of the checkout too: print them, so a refusal names the directory and its mode
+          namei -m "$PWD/wellforge-plugin/scripts/forge-worker.py"
+          env -i PATH=/usr/bin:/bin "$py" -I -S wellforge-plugin/scripts/forge-worker.py check
+          env -i PATH=/usr/bin:/bin "$py" -I -S -c 'import sqlite3, sys; print(sys.version.split()[0], "sqlite", sqlite3.sqlite_version); assert tuple(map(int, sqlite3.sqlite_version.split("."))) >= (3, 51, 3)'
       - name: forgesched-scenarios.test.py (container on rootful dockerd, then host)
         env:
           WF_REQUIRE_DOCKER: "1"

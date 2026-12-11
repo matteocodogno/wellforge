@@ -118,22 +118,27 @@ def write_private(path, obj):
 
 def protected_interpreter():
     """A Python whose whole path passes WF-008A's first-stage closure check and whose SQLite the store accepts (the
-    node's interpreter: the controller, the verifier and wsinit run under it). Same search as forgesched-supervisor."""
+    node's interpreter: the controller, the verifier and wsinit run under it). Same search as forgesched-supervisor,
+    with `WF_NODE_PYTHON` first: a machine whose own interpreters sit in a directory the path rule refuses (a CI runner's
+    managed Python lives under a group-writable work directory) provisions a root-owned copy and names it here. Every
+    rejected candidate is printed with its reason, so a "cannot be provisioned" failure says why."""
     import glob
-    cands = [sys.executable] + sorted(glob.glob(os.path.expanduser(
-        "~/.local/share/uv/python/cpython-3.1[2-9]*/bin/python3.1[2-9]"))) + \
+    cands = ([os.environ["WF_NODE_PYTHON"]] if os.environ.get("WF_NODE_PYTHON") else []) + [sys.executable] + \
+        sorted(glob.glob(os.path.expanduser("~/.local/share/uv/python/cpython-3.1[2-9]*/bin/python3.1[2-9]"))) + \
         ["/usr/local/bin/python3", "/opt/homebrew/bin/python3", "/usr/bin/python3"]
     fw = os.path.join(SCRIPTS, "forge-worker.py")
     for c in cands:
         if not os.path.isfile(c):
             continue
-        r = subprocess.run([c, "-I", "-S", fw, "check"], capture_output=True, env={"PATH": "/usr/bin:/bin"})
+        r = subprocess.run([c, "-I", "-S", fw, "check"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
         if r.returncode != 0:
+            print("# interpreter %s rejected by the first-stage closure check: %s" % (c, (r.stdout or r.stderr).strip()[:300]))
             continue
         r = subprocess.run([c, "-I", "-S", "-c", "import sqlite3; print(sqlite3.sqlite_version)"], capture_output=True,
                            text=True, env={"PATH": "/usr/bin:/bin"})
         if r.returncode == 0 and tuple(int(x) for x in r.stdout.strip().split(".")) >= (3, 51, 3):
             return c
+        print("# interpreter %s rejected: SQLite %s (needs >= 3.51.3)" % (c, r.stdout.strip() or "unreadable"))
     return None
 
 
@@ -304,10 +309,15 @@ def serve_main(cfg_path):
     extra = {"claim_s": cfg.get("claim_s", 900), "renew_s": cfg.get("renew_s", 300),
              "standin_python": cfg["standin_python"],
              "diag": os.path.join(os.path.dirname(state), "diag-%s.jsonl" % os.path.basename(state))}
-    if cfg["backend"] == "container":
+    if cfg.get("ctl"):
+        # BOTH backends start their controller and verifier through the generated ctl.py. The shipped forge-worker.py runs
+        # with allow_sticky=False (production never anchors a chain of trust on a sticky directory), so on a machine whose
+        # scratch root sits under a sticky /tmp (Linux CI) a controller started from the bare script refuses the node's
+        # state path (fs_unsafe_path, "mode 1777"); ctl.py is the one place the fixture's allow_sticky is passed down.
         from forgeworker import run as RUN
         ctl, py, sticky_ = cfg["ctl"], cfg["interpreter"], cfg["allow_sticky"]
-        extra["container"] = {"runtime_id": cfg["runtime_id"], "image": cfg["image"]}
+        if cfg["backend"] == "container":
+            extra["container"] = {"runtime_id": cfg["runtime_id"], "image": cfg["image"]}
 
         def run_attempt(req, *, timeout=None, popen=None):
             kw = {"popen": popen} if popen is not None else {}
@@ -346,14 +356,16 @@ _spec.loader.exec_module(_fw)
 from forgeworker import run as RUN
 # The shipped forge-worker.py `controller` / `reconcile` entries with ONE fixture: the node's data-root evidence (WF-008B's
 # reader; forgeworker-docker.test.py supplies the same value). Everything else is the default production wiring.
-sys.exit(_fw.dispatch(sys.argv[1:], env=RUN.Env(allow_sticky=%(sticky)r, data_root_reader=lambda: %(dr)r)))
+sys.exit(_fw.dispatch(sys.argv[1:], env=RUN.Env(**%(envkw)s)))
 '''
 
 
 def write_ctl(path, *, data_root, allow_sticky):
+    # data_root=None (the host backend has no container data root): the default reader, nothing else overridden
+    envkw = "dict(allow_sticky=%r)" % (allow_sticky,) if data_root is None else \
+        "dict(allow_sticky=%r, data_root_reader=lambda: %r)" % (allow_sticky, data_root)
     with open(path, "w") as f:
-        f.write(CTL_TEMPLATE % {"scripts": SCRIPTS, "forge_worker": os.path.join(SCRIPTS, "forge-worker.py"),
-                                "sticky": allow_sticky, "dr": data_root})
+        f.write(CTL_TEMPLATE % {"scripts": SCRIPTS, "forge_worker": os.path.join(SCRIPTS, "forge-worker.py"), "envkw": envkw})
     os.chmod(path, 0o600)
     return path
 
@@ -469,7 +481,8 @@ class Rig:
                "claude_code": {"claude": os.path.join(self.root, "no-claude", "claude"), "plugin_dir": PLUGIN_DIR,
                                "config_dir": os.path.join(state, "harness", "claude-code")}}
         if self.backend == "host":
-            cfg.update(fake_python=self.py, standin_python=self.py)
+            cfg.update(fake_python=self.py, standin_python=self.py,
+                       ctl=write_ctl(os.path.join(self.root, "ctl.py"), data_root=None, allow_sticky=self.allow_sticky))
         else:
             cfg.update(fake_python=IMAGE_PYTHON, standin_python=IMAGE_PYTHON, known_paths=[IMAGE_PYTHON],
                        ctl=self.docker.ctl, runtime_id=self.docker.rt_id, image=self.docker.image_req())
@@ -623,6 +636,30 @@ def output_of(state, run_id, attempt_id):
             return f.read().decode("utf-8", "replace")
     except OSError:
         return ""
+
+
+def live_worker_output(state, backend, run_id, attempt_id, before=frozenset()):
+    """What the running worker has written so far, for the attempt. The container backend streams to `<attempt>/output.log`
+    while the worker runs. The host backend does NOT: its worker writes a raw file under `<state>/scratch/host/wrk-*/` and
+    the redacted copy lands in `<attempt>/output.log` only when the worker has ended (`run._host_output`, by design: nothing
+    unredacted is exposed under the attempt directory). So on the host the live signal is a raw file that did not exist
+    before the submit (`before`: the set `raw_outputs` returned then) and is not empty."""
+    if backend != "host":
+        return output_of(state, run_id, attempt_id)
+    for path in raw_outputs(state) - set(before):
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        if data:
+            return data.decode("utf-8", "replace")
+    return ""
+
+
+def raw_outputs(state):
+    import glob
+    return set(glob.glob(os.path.join(state, "scratch", "host", "*", "output.log")))
 
 
 # ═══ Docker: test setup only (the product never builds, pulls or lists foreign objects) ═════════════════════════

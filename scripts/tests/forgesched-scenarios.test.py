@@ -415,10 +415,12 @@ def s05_worker_death_timeout_cancel(ctx):
             (["failed", "succeeded"], "timeout_verified", "accepted"))
     C.check("s05b it ended at its stored absolute deadline, not before", a1["ended_at"] >= a1["deadline_utc"], True)
     # (c) operator cancel
+    before = S.raw_outputs(ctx.main)
     rc, rep = submit(ctx, rig.request("s05 cancel", tag="cancel", paths=("src/s05c/**",)))
     run = rep["run_id"]
     wait_live(ctx, run, "execute")
-    S.wait_for(lambda: S.output_of(ctx.main, run, wait_live(ctx, run, "execute")["attempt_id"]), 60, what="worker output")
+    S.wait_for(lambda: S.live_worker_output(ctx.main, rig.backend, run, wait_live(ctx, run, "execute")["attempt_id"], before), 60,
+               what="worker output")
     rc, rep = S.cli(ctx.main, "cancel", run)
     mid = ctx.R.view(run)
     C.check("s05c forge-sched.py cancel answers cancel_requested while the attempt is still running",
@@ -733,7 +735,8 @@ def s12_doctor(ctx):
     os.unlink(os.path.join(st, "runner.json"))
     S.write_private(os.path.join(st, "runner.json"), cfg)
     t0 = time.monotonic()
-    rc, d = S.cli(st, "doctor")
+    # the state dir sits under a sticky /tmp on Linux: the doctor, like serve (which the rig starts with allow_sticky), is told so
+    rc, d = S.cli(st, "doctor", *(["--allow-sticky"] if rig.allow_sticky else []))
     dt = time.monotonic() - t0
     by = {c["check"]: c for c in d.get("checks") or []}
     cc, fk = d.get("readiness", {}).get("claude-code") or {}, d.get("readiness", {}).get("fake") or {}
