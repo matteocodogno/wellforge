@@ -23,7 +23,11 @@ umask 022
 sudo -n true || { echo "refusing: passwordless sudo is required" >&2; exit 2; }
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-FNSRC="$REPO/wellforge-plugin/scripts/forge-node.py"
+# The first stage judges the script's parent chain too (no ACL, nothing group/other-writable), and the runner's checkout sits under
+# /home (which carries an ACL): stage from a copy of the checkout under a root-owned parent.
+sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /usr/local/wf-stage
+cp -a "$REPO" /usr/local/wf-stage/repo
+FNSRC="/usr/local/wf-stage/repo/wellforge-plugin/scripts/forge-node.py"
 WORK="$(mktemp -d "${RUNNER_TEMP:-/var/tmp}/forgenode-e2e.XXXXXX")"
 mkdir -p "$WORK/home"
 OP="$(id -un)"
@@ -35,6 +39,8 @@ group() { printf '::group::%s\n' "$*"; }
 endgroup() { printf '::endgroup::\n'; }
 ev() { printf 'E2E-EVIDENCE %s | %s | %s\n' "$1" "$2" "$3"; }
 fail() { FAILS+=("$1"); printf '::error::E2E FAIL: %s\n' "$1"; }
+# die MSG: a failure after which nothing later can mean anything
+die() { fail "$1"; printf 'E2E RESULT: aborted, %d check(s) FAILED\n' "${#FAILS[@]}"; exit 1; }
 # assert DESC cmd...   (the command's output is shown; its status decides)
 assert() { local d="$1"; shift; if "$@"; then say "PASS: $d"; else fail "$d"; return 1; fi; }
 # cleanenv cmd...      (what a first-stage-clean caller looks like: nothing inherited)
@@ -76,8 +82,8 @@ endgroup
 # ── 2. stage (non-privileged, clean interpreter) ─────────────────────────────────────────────────────
 group "2. stage a Linux bundle"
 BUNDLE="$WORK/bundle"
-assert "first stage passes with a clean environment" cleanenv /usr/bin/python3 -I -S -B "$FNSRC" check
-cleanenv /usr/bin/python3 -I -S -B "$FNSRC" stage --out "$BUNDLE" --cache "$WORK/cache" > "$WORK/stage.json" || { cat "$WORK/stage.json"; fail "stage"; }
+assert "first stage passes with a clean environment" cleanenv /usr/bin/python3 -I -S -B "$FNSRC" check || die "first stage"
+cleanenv /usr/bin/python3 -I -S -B "$FNSRC" stage --out "$BUNDLE" --cache "$WORK/cache" > "$WORK/stage.json" || { cat "$WORK/stage.json"; die "stage"; }
 head -c 1500 "$WORK/stage.json"; echo
 DIGEST="$(sha256sum "$BUNDLE/SHA256SUMS" | cut -c1-64)"
 ev AC-1 "bundle digest (linux x86_64, staged in this job)" "$DIGEST"
@@ -87,7 +93,7 @@ endgroup
 group "3. plan"
 AUTH="forgenode-linux-e2e CI run ${GITHUB_RUN_ID:-local}"
 cleanenv /usr/bin/python3 -I -S -B "$FNSRC" plan --bundle "$BUNDLE" --digest "$DIGEST" --operator "$OP" --authorized-by "$AUTH" \
-  --canary-image "$CANARY" "${SLOT_ARGS[@]}" > "$WORK/plan.json" || { cat "$WORK/plan.json"; fail "plan"; }
+  --canary-image "$CANARY" "${SLOT_ARGS[@]}" > "$WORK/plan.json" || { cat "$WORK/plan.json"; die "plan"; }
 python3 - "$WORK/plan.json" "$WORK/commands.txt" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1]))

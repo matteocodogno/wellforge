@@ -1590,36 +1590,69 @@ jobs:
       # OpenCode/Copilot ship(), asserts the file set equals the source set (no __pycache__, test or fixture),
       # imports every submodule from the copy and runs `check`/`--help` from it. The generator needs pyyaml.
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgeworker-install.test.py
+      # WF-008B: these suites build staging roots under the temp dir and check the whole parent chain like the product does,
+      # which refuses a sticky world-writable /tmp (mode 1777). macOS's per-user TMPDIR passes; on this runner the temp dir for
+      # them is a private directory under /opt (the same condition a production install enforces), not a weakened check.
+      - name: private temp dir for the forgenode suites
+        run: sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /opt/wf-tmp
       # WF-008B: the node-deployment suites (standard library only, staging roots and fake system seams; none of them is real-host
       # evidence: the real Linux install is the forgenode-linux-e2e job, the digests are forgenode-bundle-digest).
       # WF-008B T1: the single source of every path/owner/mode (both platforms, staging prefix), the slot rules, the closed error-code set pinned to plan 8.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-layout.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T2: the pinned manifest, safe extraction refusals, the deterministic bundle (no symlink, canonical modes, SHA256SUMS, digest), the dirty-source refusal.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-bundle.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T3: identity command plans (dscl/dseditgroup, useradd/groupadd/usermod), first free id pair, reuse only with the configured ids, conflict refusals.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-identity.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T3: install/verify/uninstall as data on a staging root (step order, idempotence, tamper classes, quiescence). Its WF-007 store section is reported SKIPPED under an older SQLite.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-install.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T4: service definitions (launchd plists, systemd units, tmpfiles), the exit-code mapping in each, byte-for-byte rendering, injection refusals.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-services.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T5: payload framing, the Vault served N times, the credential CLI never putting a value in argv, the D2 leak scan.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-secrets.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T5: the macOS bootstrap against recording fakes (each security failure class, drop order, double fork). Not root here: the one real drop is run by forgenode-linux-e2e.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-bootstrap.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T6: the service entrypoint (exit codes, status file, bounded runtime wait, target none).
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-service.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T6: pull by authorized digest and the WF-008A provenance record, against the fake Engine API.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-images.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T7: every doctor check reports ok/fail/unverifiable on a staging layout; unit exit 243 maps to credential_unavailable.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-doctor.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T7: the cloud-execution pin (no unrestricted/egress in any code path or config) and the import graph (nothing imports forgenode).
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-policy.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T8: the first stage is a byte-for-byte copy of forge-worker.py's, usage and refusal exit codes, doctor on a host with no installation.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-cli.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B forgenode-proof: the D2 proof host driver (plan 5.3); fakes only, never touches the host.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-proof.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-008B T10: the node-deployment docs are pinned to the code (generated provisioning commands, limitation statements).
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-docs.test.py
+        env:
+          TMPDIR: /opt/wf-tmp
       # WF-006: every derived artifact (the validator copy, the compiled plans, the goldens and the
       # generated prose blocks) equals its regeneration. Repair: `python3 scripts/workflow-sync.py sync`.
       - run: uv run --with pyyaml python scripts/workflow-sync.py check
@@ -1811,8 +1844,12 @@ jobs:
         run: |
           set -euo pipefail
           uname -a
+          # The first stage also judges the script's own parent chain (no group/other-writable directory, no ACL): the runner's
+          # checkout sits under /home (ACL on Linux) or /Users, so stage from a copy of the checkout in a root-owned parent.
+          sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /usr/local/wf-stage
+          cp -R "$GITHUB_WORKSPACE" /usr/local/wf-stage/repo
+          FN=/usr/local/wf-stage/repo/wellforge-plugin/scripts/forge-node.py
           # the first requirement: a root-owned interpreter. Try the system candidates in order; the first stage decides.
-          FN=wellforge-plugin/scripts/forge-node.py
           PYBIN=""
           for cand in /Library/Developer/CommandLineTools/usr/bin/python3 /usr/bin/python3; do
             [ -x "$cand" ] || continue
