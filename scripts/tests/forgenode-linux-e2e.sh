@@ -51,6 +51,21 @@ jget() { python3 -c 'import json,sys; d=json.load(sys.stdin)
 for k in sys.argv[1].split("."): d=d[k]
 print(d)' "$1"; }
 
+# On any failure, show what an engineer would look at first (no value can be in these: they never reach a journal, see step 14).
+diag() {
+  [ "${#FAILS[@]}" -ne 0 ] || return 0
+  printf '::group::DIAGNOSTICS (some check failed)\n'
+  for u in wellforge-node.service "user@${WF_UID:-0}.service"; do sudo systemctl status "$u" --no-pager -l 2>&1 | head -25; done
+  sudo systemctl --user --machine=wellforge@.host status wellforge-docker.service --no-pager -l 2>&1 | head -25
+  sudo journalctl -u wellforge-node.service --no-pager -n 60 2>&1 | tail -60
+  [ -n "${WF_UID:-}" ] && sudo journalctl "_UID=$WF_UID" --no-pager -n 120 2>&1 | tail -120
+  sudo journalctl -u "user@${WF_UID:-0}.service" --no-pager -n 40 2>&1 | tail -40
+  sudo cat /run/wellforge/status.json 2>&1 | head -30
+  sudo ls -lA /run/wellforge /var/lib/wellforge /var/lib/wellforge/state /etc/wellforge /opt/wellforge 2>&1 | head -60
+  printf '::endgroup::\n'
+}
+trap diag EXIT
+
 # Synthetic values (random, never exported, never in argv or output).
 PROOF_VALUE="wf-synthetic-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 API_VALUE="wf-synthetic-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
