@@ -179,6 +179,25 @@ C.check("the run deadline passed: nothing", P.ready_set([E], [], BIG, now=LATER)
 C.check("a budget callable saying no: nothing", P.ready_set([E], [], BIG, now=NOW, budget_ok=lambda r: False), [])
 C.check("eligible() names its reason", [P.eligible(by[k], E, NOW)[1] for k in ("g1", "g3", "g7")],
         ["task_not_ready", "start_prerequisite", "approval"])
+# the close task is offered only once its completion prerequisites (gate:<producer>) succeeded: it would otherwise
+# hold the run's footprint and starve the very gate it waits for
+CL = run("run-cl", "2026-12-11T05:00:00.000000Z", [
+    task("c1", "record", state="succeeded"),
+    task("c2", "gate:ci", edges=[("c1", "start")], paths=("src/**",)),
+    dict(task("c3", "close", edges=[("c1", "start"), ("c2", "completion")], paths=("src/**",)),
+         spec={"kind": "close", "footprint": {"paths": ["src/**"], "resources": []}}),
+    dict(task("c4", "verify", edges=[("c1", "start"), ("c2", "completion")], paths=("src/**",)),
+         spec={"kind": "gate", "footprint": {"paths": ["docs/**"], "resources": []}}),
+], ORDER)
+byc = {t["task_id"]: t for t in CL["tasks"]}
+C.check("close with a pending completion prerequisite: not eligible (completion_prerequisite); gate:ci is offered",
+        (P.eligible(byc["c3"], CL, NOW), sorted(t["task_id"] for t in P.ready_set([CL], [], BIG, now=NOW))),
+        ((False, "completion_prerequisite"), ["c2", "c4"]))
+C.check("... a non-close task with the same completion edge still starts (completion edges hold only its delivery)",
+        P.eligible(byc["c4"], CL, NOW)[0], True)
+CL_OK = dict(CL, tasks=[dict(t, state="succeeded") if t["task_id"] == "c2" else t for t in CL["tasks"]])
+C.check("... and close is offered once the gate succeeded",
+        P.eligible({t["task_id"]: t for t in CL_OK["tasks"]}["c3"], CL_OK, NOW), (True, None))
 C.check("without the supervisor's retry context the scheduler's default prior-attempt answer is no (R4a)",
         P.no_retry_context(task={}, run={}), (False, "retry_context_unavailable"))
 
@@ -348,6 +367,29 @@ SCH6 = S.Scheduler(STORE, CF.Config(**dict(CFG.__dict__, concurrency=50, run_con
                    retry_eligible=lambda **kw: (True, "test"))
 SCH6.tick()
 C.check("with a policy that allows it, the retry is dispatched", (R7["run_id"], "prepare") in ok_pol.sent, True)
+# an attempt that ends and is re-queued before the next tick (a synchronous dispatch, or a fast thread) is `ready`
+# again with a newer attempt: it must leave the in-flight set and be offered again
+R8 = submit(["q8/**"])
+t8 = R8["tasks"]["prepare"]["task_id"]
+fast = []
+
+
+def fail_and_requeue(t):
+    fast.append(t["task_id"])
+    if t["task_id"] == t8 and fast.count(t8) == 1:
+        succeed(t8, outcome="failed")
+        STORE.requeue(request_id="rq-8", task_id=t8, eligible=True, policy_reason="test: retry")
+    return True
+
+
+SCH7 = S.Scheduler(STORE, CF.Config(**dict(CFG.__dict__, concurrency=50, run_concurrency=50)), fail_and_requeue,
+                   CLOCK, retry_eligible=lambda **kw: (True, "test"))
+SCH7.tick()
+SCH7.tick()
+C.check("a task that failed and was re-queued between two ticks is offered again (a newer attempt clears it from "
+        "the in-flight set)", fast.count(t8), 2)
+SCH7.tick()
+C.check("... and once dispatched again (no newer attempt) it stays in flight: not handed out twice", fast.count(t8), 2)
 CLOCK.advance(10 * 86400)
 late = Rec()
 S.Scheduler(STORE, CFG, late.dispatch, CLOCK).tick()

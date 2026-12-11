@@ -462,6 +462,287 @@ w2, rep2, sup2, t2 = one(adapter_script=spend, budgets={"token_ceiling": 15})
 C.check("token budget: 15 of 15 used: refused", sup2.budget_ok(w2.store.run_view(rep2["run_id"])), False)
 C.check("cap_kind comes from the adapter (the fake declares soft)", w.store.run_view(rep["run_id"])["budget"]["cap_kind"], "soft")
 
+# ══ 8. the native pipeline (T10) ══════════════════════════════════════════════════════════════
+print("# 8. native pipeline")
+import re  # noqa: E402
+
+REVIEW_OK = "Looks fine.\n\nREVIEW:\nrevision: %s\nverdict: PASS\nacs:\n- AC-1: met\nblocking: none\n"
+SEEN_CTX = []
+
+
+def native_script(review=REVIEW_OK, execute=None):
+    def s(ctx):
+        SEEN_CTX.append(ctx)
+        if ctx.procedure == "native-review":
+            m = re.search(r"Review revision ([0-9a-f]{40})", ctx.objective)
+            text = review % m.group(1) if "%s" in review else review
+            return [{"do": "init"}, {"do": "final", "text": text}, {"do": "result", "status": "success"}]
+        return execute or [{"do": "init"}, {"do": "write", "path": "src/a.py", "text": "x = %d\n" % len(SEEN_CTX)},
+                           {"do": "usage", "input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0,
+                            "cache_write_tokens": 0, "cost_usd": 0.001},
+                           {"do": "final", "text": "done"}, {"do": "result", "status": "success"}]
+    return s
+
+
+# a stand-in for `native-gate.py prepare` (the real one needs the project's check tooling): records `base:` in the
+# spec like prepare does, writes a trace under .forge/runs, exits with the given code
+def prep_standin(code=0):
+    return [sys.executable, "-c",
+            "import subprocess,os,sys\nh=subprocess.check_output(['git','rev-parse','HEAD']).decode().strip()\n"
+            "p='specs/0001-demo/spec.md'\ns=open(p).read()\nopen(p,'w').write(s.replace('---\\nid: 1','---\\nbase: '+h+'\\nid: 1',1))\n"
+            "os.makedirs('.forge/runs',exist_ok=True)\nopen('.forge/runs/prepare-standin.json','w').write('{}')\nsys.exit(%d)" % code]
+
+
+def verify_standin(code):
+    return [sys.executable, "-c", "import sys,os\nprint('{\"outcome\": %d, \"failing\": [\"tests: 1 failed\"], "
+                                  "\"input\": %%r}' %% sorted(os.listdir('.forge/runs')))\nsys.exit(%d)" % (code, code)]
+
+
+def gates(verify_codes=(0,), prepare=0, real_prepare=False):
+    codes = list(verify_codes)
+
+    def s(req):
+        argv = req.spec["argv"]
+        if SV.NATIVE_GATE not in argv:
+            return None
+        proc = argv[argv.index(SV.NATIVE_GATE) + 1]
+        if proc == "prepare":
+            return None if real_prepare else {"_argv": prep_standin(prepare)}
+        return {"_argv": verify_standin(codes.pop(0) if len(codes) > 1 else codes[0])}
+    return s
+
+
+def drive(w, sup, rep, ticks=40):
+    sch = S.Scheduler(w.store, w.cfg, sup.dispatch, w.clock, before_tick=sup.maintain, **sup.scheduler_kwargs())
+    for _ in range(ticks):
+        sch.tick()
+        if w.store.run_view(rep["run_id"])["state"] != "open":
+            break
+    return w.store.run_view(rep["run_id"])
+
+
+def states(v):
+    return [(t["ref"], t["state"]) for t in v["tasks"]]
+
+
+def reason(w, rep):
+    ev = facts(w, rep["run_id"], "lifecycle")
+    return ev[-1]["events"][0]["state_reason"] if ev else None
+
+
+w = world()
+ad, ct = L.fake_adapters(script=native_script())
+rep = w.submit(ad)
+h = L.HostDouble(w, script=gates())
+sup = w.supervisor(ad, ct, run_attempt=h)
+v = drive(w, sup, rep)
+C.check("native happy path: every task succeeded, the run closed accepted (result completed)",
+        (states(v), v["state"], v["result"], reason(w, rep)),
+        ([("prepare", "succeeded"), ("spec-approval", "succeeded"), ("execute", "succeeded"), ("review", "succeeded"),
+          ("verify", "succeeded"), ("close", "succeeded")], "closed", "completed", "accepted"))
+argv = h.calls[0].spec["argv"]
+first = [c for c in h.calls if SV.NATIVE_GATE in c.spec["argv"]][0]
+C.check("prepare is a gate attempt: wsinit, then <python> -I native-gate.py prepare --feature <slug> --root .",
+        list(first.spec["argv"][9:]), [sup.gate_python, "-I", SV.NATIVE_GATE, "prepare",
+                                                                "--feature", "0001-demo", "--root", "."])
+deliv = {t["ref"]: (t["attempts"][-1]["delivery"] or {}) for t in v["tasks"]}
+C.check("prepare's delivery (the spec base: write) moved the head; execute's moved it again",
+        (deliv["prepare"]["delivery_outcome"], deliv["prepare"]["input_sha"] == w.base,
+         deliv["execute"]["input_sha"] == deliv["prepare"]["output_sha"],
+         v["head"]["head_sha"] == deliv["execute"]["output_sha"]), ("accepted", True, True, True))
+C.check("... and the spec at the head records base: (the input commit of prepare)",
+        ("base: %s" % w.base) in w.run_repo.read_blob(v["head"]["head_sha"], "specs/0001-demo/spec.md").decode(), True)
+C.check("review: delivery discarded, the head unchanged, the review session recorded",
+        (deliv["review"]["delivery_outcome"], deliv["review"]["output_sha"], json.loads(deliv["review"]["detail"])["review"]),
+        ("discarded", None, "review.md"))
+C.check("... its final text is evidence review.md", sup.read_evidence(rep["run_id"])["review.md"].decode().startswith("Looks fine."),
+        True)
+C.check("verify: the runner ran record-review itself first (exit 0)", [e[2] for e in sup.events if e[0] == "record_review"], [0])
+vcall = [c for c in h.calls if SV.NATIVE_GATE in c.spec["argv"]][-1]
+C.check("verify ran on the head overlaid with the evidence (an ephemeral commit, not the head)",
+        (vcall.sha != v["head"]["head_sha"], deliv["verify"]["input_sha"] == vcall.sha,
+         L.git(w.run_repo.path, "rev-parse", vcall.sha + "^") == v["head"]["head_sha"]), (True, True, True))
+ov = L.git(w.run_repo.path, "ls-tree", "--name-only", vcall.sha, ".forge/runs/")
+C.check("... the overlay carries the review record written by record-review and prepare's trace",
+        ("prepare-standin.json" in ov, any("review" in n for n in ov.splitlines())), (True, True))
+C.check("close published the head as refs/heads/wf/<run>",
+        L.git(w.run_repo.path, "rev-parse", "refs/heads/wf/" + rep["run_id"]), v["head"]["head_sha"])
+summ = facts(w, rep["run_id"], "attempt_summary")
+C.check("one attempt_summary per attempt", sorted(s["attempt_id"] for s in summ),
+        sorted(a["attempt_id"] for t in v["tasks"] for a in t["attempts"]))
+ex = next(s for s in summ if s["ref"] == "execute")
+C.check("attempt_summary: ids, procedure, adapter, backend, outcomes, model reported vs requested, usage and cost",
+        (ex["procedure"], ex["adapter"], ex["backend"], ex["outcome"], ex["harness_outcome"], ex["delivery_outcome"],
+         ex["exit_code"], ex["model"], ex["usage"]["tokens"], ex["cost"]["estimate"], ex["cost"]["actual"]),
+        ("native-execute", "fake", "host", "succeeded", "success", "accepted", 0,
+         {"reported": "fake-model", "requested": None}, 15, 0.001, None))
+blob = json.dumps(summ)
+C.check("attempt_summary holds no prompt and no transcript text", ("make it so" in blob, "Looks fine" in blob,
+                                                                     "REVIEW:" in blob), (False, False, False))
+# remediation: verify asks once, the round passes
+w = world()
+SEEN_CTX.clear()
+ad, ct = L.fake_adapters(script=native_script())
+rep = w.submit(ad, budgets={"max_remediation": 2})
+h = L.HostDouble(w, script=gates(verify_codes=(1, 0)))
+sup = w.supervisor(ad, ct, run_attempt=h)
+v = drive(w, sup, rep)
+C.check("remediation: verify exit 1 inserts execute#r1, review#r1, verify#r1; the round passes; accepted",
+        (states(v)[-3:], [t["ref"] for t in v["tasks"]][-3:], reason(w, rep)),
+        ([("execute#r1", "succeeded"), ("review#r1", "succeeded"), ("verify#r1", "succeeded")],
+         ["execute#r1", "review#r1", "verify#r1"], "accepted"))
+by = {t["ref"]: t for t in v["tasks"]}
+C.check("... remediation_of names the originals", [by[r]["spec"]["remediation_of"] for r in ("execute#r1", "review#r1", "verify#r1")],
+        [by[r]["task_id"] for r in ("execute", "review", "verify")])
+C.check("... close waited for verify#r1 (a start edge was added before verify completed)",
+        by["verify#r1"]["task_id"] in [e["prereq_task_id"] for e in by["close"]["edges"]], True)
+rem = [c for c in SEEN_CTX if c.procedure == "native-execute"][-1]
+C.check("... the verify findings are in the remediation prompt", "tests: 1 failed" in rem.objective, True)
+C.check("... the first verify is recorded as asking for remediation", detail_of(w, by["verify"]["attempts"][0]["attempt_id"])
+        ["gate_verdict"], "remediation")
+# the bound: max_remediation 1 and verify keeps asking
+w = world()
+ad, ct = L.fake_adapters(script=native_script())
+rep = w.submit(ad, budgets={"max_remediation": 1})
+h = L.HostDouble(w, script=gates(verify_codes=(1,)))
+sup = w.supervisor(ad, ct, run_attempt=h)
+v = drive(w, sup, rep)
+by = {t["ref"]: t for t in v["tasks"]}
+C.check("remediation bound: one round, then verify#r1 asks again -> incomplete (rounds exhausted), close cancelled",
+        ([r for r in by if "#r" in r], by["verify#r1"]["state"], by["close"]["state"], reason(w, rep), v["result"]),
+        (["execute#r1", "review#r1", "verify#r1"], "failed", "cancelled", "incomplete", "partial"))
+C.check("... AC-1.2: the harness succeeded and the execute delivery was accepted, yet the run is incomplete",
+        ((by["execute#r1"]["attempts"][-1]["delivery"] or {}).get("harness_outcome"),
+         (by["execute#r1"]["attempts"][-1]["delivery"] or {}).get("delivery_outcome"), reason(w, rep)),
+        ("success", "accepted", "incomplete"))
+# verify incomplete (exit 2), prepare refused (exit 3), the REAL prepare not ready (exit 4), record-review refused
+for label, script, kw, want_states, want_reason in (
+        ("verify exit 2", gates(verify_codes=(2,)), {}, ("verify", "failed"), "incomplete"),
+        ("prepare exit 3 (refused)", gates(prepare=3), {}, ("prepare", "failed"), "rejected"),
+        ("the real native-gate prepare: not ready here (exit 4)", gates(real_prepare=True), {}, ("prepare", "failed"),
+         "incomplete")):
+    w = world()
+    ad, ct = L.fake_adapters(script=native_script())
+    rep = w.submit(ad)
+    h = L.HostDouble(w, script=script)
+    sup = w.supervisor(ad, ct, run_attempt=h)
+    v = drive(w, sup, rep)
+    by = {t["ref"]: t for t in v["tasks"]}
+    C.check("%s: %s %s, the run closed %s" % (label, want_states[0], want_states[1], want_reason),
+            ((want_states[0], by[want_states[0]]["state"]), reason(w, rep), v["state"]), (want_states, want_reason, "closed"))
+    C.check("... never retried (a gate verdict is not a transient)", len(by[want_states[0]]["attempts"]), 1)
+    if "real" in label:
+        C.check("... the real gate's exit code reached the mapping", h.calls[0] is not None and
+                sup.last_result["exit"]["exit_code"], 4)
+        C.check("... the head did not move", v["head"]["head_sha"], w.base)
+    if "exit 3" in label:
+        C.check("... a refused prepare closes the run escalated", v["result"], "escalated")
+w = world()
+ad, ct = L.fake_adapters(script=native_script(review="I looked at it. No verdict block here."))
+rep = w.submit(ad)
+h = L.HostDouble(w, script=gates())
+sup = w.supervisor(ad, ct, run_attempt=h)
+v = drive(w, sup, rep)
+by = {t["ref"]: t for t in v["tasks"]}
+C.check("record-review refuses a review with no REVIEW block: verify incomplete without launching anything",
+        ([e[2] for e in sup.events if e[0] == "record_review"] != [0], by["verify"]["state"],
+         detail_of(w, by["verify"]["attempts"][0]["attempt_id"])["gate_verdict"],
+         len([c for c in h.calls if SV.NATIVE_GATE in c.spec["argv"]]), reason(w, rep)),
+        (True, "failed", "incomplete", 1, "incomplete"))
+
+# ══ 9. the full profile, gate:ci, head CAS ════════════════════════════════════════════════════
+print("# 9. full profile")
+w = world()
+procs = []
+
+
+def full_script(ctx):
+    procs.append(ctx.procedure)
+    return [{"do": "init"}, {"do": "write", "path": "src/%s.txt" % len(procs), "text": ctx.procedure},
+            {"do": "final", "text": "ok"}, {"do": "result", "status": "success"}]
+
+
+ad, ct = L.fake_adapters(script=full_script)
+rep = w.submit(ad, profile="full", rigor="mvp")
+h = L.HostDouble(w)
+sup = w.supervisor(ad, ct, run_attempt=h)
+v = drive(w, sup, rep)
+by = {t["ref"]: t for t in v["tasks"]}
+C.check("full profile (mvp plan): every stage a harness attempt with procedure = its command; gate:ci runs the "
+        "adapter procedure ci; the run closes accepted",
+        ([(r, by[r]["spec"]["kind"], by[r]["spec"]["procedure"], by[r]["state"]) for r in ("specify", "implement", "gate:ci", "close")],
+         sorted(set(procs)), reason(w, rep)),
+        ([("specify", "harness", "spec", "succeeded"), ("implement", "harness", "implement", "succeeded"),
+          ("gate:ci", "gate", "ci", "succeeded"), ("close", "close", "done", "succeeded")], ["ci", "implement", "spec", "tasks"],
+         "accepted"))
+C.check("close started only after gate:ci succeeded (completion edge)",
+        by["close"]["attempts"][0]["created_at"] >= by["gate:ci"]["attempts"][-1]["ended_at"], True)
+C.check("gate:ci does not move the head; the stages do", ((by["gate:ci"]["attempts"][-1]["delivery"] or {}).get("delivery_outcome"),
+                                                         v["head"]["head_sha"] == by["record"]["attempts"][-1]["delivery"]["output_sha"]),
+        ("discarded", True))
+# gate:ci fails for good: close never starts, the run is incomplete
+def ci_worker_fails(req):
+    argv = list(req.spec["argv"])
+    if argv[argv.index("--procedure") + 1] == "ci":
+        return {"status": "failed", "blocking": [], "_run": True}
+    return None
+
+
+w = world()
+ad, ct = L.fake_adapters(script=full_script)
+rep = w.submit(ad, profile="full", rigor="mvp")
+sup = w.supervisor(ad, ct, run_attempt=L.HostDouble(w, script=ci_worker_fails))
+v = drive(w, sup, rep)
+by = {t["ref"]: t for t in v["tasks"]}
+C.check("gate:ci failing (worker_failed_verified) on every attempt: retried up to max_attempts, then incomplete; "
+        "close never ran",
+        ([a["state"] for a in by["gate:ci"]["attempts"]], by["close"]["state"], by["close"]["attempts"], reason(w, rep)),
+        (["failed", "failed"], "cancelled", [], "incomplete"))
+w = world()
+
+
+def ci_errors(ctx):
+    if ctx.procedure == "ci":
+        return [{"do": "init"}, {"do": "result", "status": "error", "error": "red"}]
+    return full_script(ctx)
+
+
+ad, ct = L.fake_adapters(script=ci_errors)
+rep = w.submit(ad, profile="full", rigor="mvp")
+sup = w.supervisor(ad, ct, run_attempt=L.HostDouble(w))
+v = drive(w, sup, rep)
+by = {t["ref"]: t for t in v["tasks"]}
+C.check("gate:ci whose harness reports error (harness_transient): not a gate retry class, so one attempt; "
+        "the run is incomplete and close never ran",
+        ([a["state"] for a in by["gate:ci"]["attempts"]], [e[3] for e in sup.events if e[0] == "retry"],
+         by["close"]["attempts"], reason(w, rep)),
+        (["failed"], ["class_not_allowed_for_task:harness_transient"], [], "incomplete"))
+# the head compare-and-set: the head moved under a running attempt
+w = world()
+ad, ct = L.fake_adapters(script=SUCCESS)
+rep = native_run(w, ad)
+h = L.HostDouble(w)
+sup = w.supervisor(ad, ct, run_attempt=h)
+# move the head to another commit of repo.git between the input read and the delivery
+w.commit_src({"docs/other.md": "x"})
+w.run_repo.fetch_base(w.src, w.base)
+other_sha = w.base
+
+
+def intrude(req):
+    s2 = Store.open(w.run_repo.path, clock=w.clock)
+    s2.cas_run_head(request_id="intruder", run_id=req.run_id, expected_sha=req.sha, new_sha=other_sha)
+    s2.close()
+    return None
+
+
+h.script = intrude
+sup.dispatch(task_of(w, rep, "execute"))
+t = task_of(w, rep, "execute")
+C.check("head CAS: a head moved under the attempt is never overwritten - delivery rejected (head_moved), head kept",
+        (t["attempts"][0]["delivery"]["delivery_outcome"], json.loads(t["attempts"][0]["delivery"]["detail"]).get("why"),
+         w.store.run_view(rep["run_id"])["head"]["head_sha"]), ("rejected", "head_moved", other_sha))
+
 # ══ 7. the real host backend on this machine (smoke) ══════════════════════════════════════════
 print("# 7. real host smoke (%s)" % sys.platform)
 

@@ -169,11 +169,15 @@ class Scheduler:
         return out
 
     def _settle_inflight(self, views, live):
-        """Forget in-flight tasks the store now shows claimed, running or finished (or gone)."""
+        """Forget in-flight tasks the store now shows claimed, running or finished (or gone), or with an attempt
+        newer than the one dispatched (an attempt that ended and was requeued between two ticks is `ready` again:
+        without this it would stay in flight, and never be offered again)."""
         state = {t["task_id"]: t["state"] for v in views for t in v["tasks"]}
+        seen = {t["task_id"]: len(t.get("attempts") or []) for v in views for t in v["tasks"]}
         live_ids = {a["task_id"] for a in live}
         for tid in list(self._inflight):
-            if tid in live_ids or state.get(tid) not in policy.RUNNABLE:
+            if tid in live_ids or state.get(tid) not in policy.RUNNABLE \
+                    or seen.get(tid, 0) > self._inflight[tid].get("attempts", 0):
                 del self._inflight[tid]
 
     def plan(self):
@@ -204,7 +208,8 @@ class Scheduler:
             if self.dispatch is None:
                 continue
             fp = (t.get("spec") or {}).get("footprint")
-            self._inflight[t["task_id"]] = {"run_id": t["run_id"], "task_id": t["task_id"], "footprint": fp}
+            self._inflight[t["task_id"]] = {"run_id": t["run_id"], "task_id": t["task_id"], "footprint": fp,
+                                            "attempts": len(t.get("attempts") or [])}
             try:
                 accepted = self.dispatch(t)
             except Exception:

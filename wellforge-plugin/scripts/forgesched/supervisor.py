@@ -125,6 +125,18 @@ def _epoch(ts):
     return parse_ts(ts).timestamp()
 
 
+class _GateIncomplete(Exception):
+    """A native gate that cannot be run on what the run holds (no review, record-review refused): incomplete."""
+
+    def __init__(self, why):
+        super().__init__(why)
+        self.why = why
+
+
+# native-gate.py exit codes (its EXIT table) -> what the runner makes of them, per procedure
+GATE_EXIT = {"accepted": 0, "remediation": 1, "incomplete": 2, "refused": 3, "not_ready": 4, "usage": 5}
+
+
 class _Attempt:
     """What one attempt is: ids, lease, input, deadline, and what was observed."""
 
@@ -142,7 +154,7 @@ class Supervisor:
                  scratch_root=None, run_attempt=None, request_cancel=None, verifier=None, gate_runner=None,
                  python=None, plugin_dir=PLUGIN_DIR, uid=None, open_store=None, threaded=False, claim_s=CLAIM_S,
                  renew_s=RENEW_S, lease_margin_s=LEASE_MARGIN_S, container=None, min_attempt=None, billing=None,
-                 controller_python=None):
+                 controller_python=None, gate_python=None):
         self.store, self.cfg, self.adapters = store, cfg, dict(adapters or {})
         self.contracts = dict(contracts or {})
         self.repo = run_repo
@@ -156,6 +168,8 @@ class Supervisor:
             os.close(_fs.open_dir_chain(d, create_missing=True, private_leaf=True, **self.kw))
         self.controller_python = controller_python or self._node_interpreter() or sys.executable
         self.python = python or self.controller_python
+        # native-gate.py needs the plugin's own dependencies (pyyaml): the runner's interpreter, `-I` without `-S`
+        self.gate_python = gate_python or sys.executable
         self.plugin_dir = plugin_dir
         self.uid = os.geteuid() if uid is None else uid
         self.holder = "runner:%d:%d:%s" % (self.uid, os.getpid(), uuid.uuid4().hex[:8])
@@ -438,7 +452,14 @@ class Supervisor:
                 self._live.pop(a.attempt_id, None)
 
     def _prepare(self, store, view, task):
-        """Pipeline hook before a claim (T10: native gates, completion edges). None: nothing to prepare."""
+        """Before a claim: a task with completion prerequisites (the close task after a `gate:<producer>`, R6) is
+        declined while one is unfinished or failed - its delivery could not be accepted (AC-3.2); `maintain` closes
+        the run incomplete when one failed. None: nothing to prepare."""
+        if any(e.get("kind") == "completion" for e in task.get("edges") or []):
+            by_id = {t["task_id"]: t for t in view["tasks"]}
+            if policy.completion_state(task, by_id) != "clear":
+                self.events.append(("completion_wait", task["task_id"]))
+                return False
         return None
 
     def _deadline(self, store, view):
@@ -511,10 +532,24 @@ class Supervisor:
                                  "harness_config": plan.harness_config_dir, "session_id": plan.session_id}
 
     def _objective(self, store, a, req):
-        return req.get("objective") or ""
+        """The prompt's objective: the request's, plus what this procedure needs to know - the revision a review
+        must name, and for a remediation round the verify findings it must address."""
+        text = req.get("objective") or ""
+        proc = a.spec.get("procedure")
+        if proc == "native-review":
+            text += "\n\nReview revision %s. End with a REVIEW: block naming that revision." % a.input_sha
+        if a.spec.get("remediation_of") and proc == "native-execute":
+            findings = self.read_evidence(a.run_id).get("verify-findings.txt")
+            if findings:
+                text += "\n\nThe last verify asked for remediation. Its findings:\n%s" % findings.decode("utf-8", "replace")[:8000]
+        return text
 
     def _argv(self, store, a, input_sha):
-        """The attempt's argv and launch info (T10 overrides the native gates)."""
+        """The attempt's argv and launch info: `native-gate.py <procedure>` for a native gate task, the adapter's
+        launch for everything else (a full-profile `gate:<producer>` runs adapter procedure `<producer>`)."""
+        if self.native_gate(a):
+            return [self.gate_python, "-I", NATIVE_GATE, a.spec.get("procedure"), "--feature", self.feature_slug(a.view),
+                    "--root", "."], {"gate": a.spec.get("procedure")}
         return self._launch(store, a)
 
     def _request(self, store, a, input_sha, argv, info):
@@ -552,6 +587,12 @@ class Supervisor:
 
     def _attempt(self, store, a):
         a.input_sha = self._input_sha(store, a)
+        try:
+            if self.native_gate(a):
+                a.input_sha = self._gate_input(store, a, a.input_sha)
+        except _GateIncomplete as e:
+            return self._finish(store, a, "failed", "gate_incomplete", harness="not_run", delivery="discarded",
+                                launched=False, extra={"gate_verdict": "incomplete", "why": e.why})
         try:
             argv, info = self._argv(store, a, a.input_sha)
             data = self._request(store, a, a.input_sha, argv, info)
@@ -733,8 +774,44 @@ class Supervisor:
             self.events.append(("fact_refused", kind, getattr(e, "code", type(e).__name__)))
 
     def _summary(self, store, a, outcome, detail):
-        """The per-attempt record (T10 fills it: `attempt_summary`)."""
-        return None
+        """One `attempt_summary` fact per attempt (plan §12): ids, procedure, adapter, backend, times, exit, harness and
+        delivery outcomes, model/effort (reported, else unknown; and requested), this attempt's usage deltas and
+        costs, retry and reconcile references. Never a prompt, a transcript or an environment value."""
+        req = (a.view.get("request") or {}).get("request") or {}
+        h = req.get("harness") or {}
+        d = getattr(a, "decoded", None)
+        name = h.get("adapter") if not self.native_gate(a) else None
+        mine = []
+        if name:
+            all_rows = accounting.run_rows(store.run_view(a.run_id))
+            deltas = accounting.per_turn_deltas(all_rows, self.usage_delta_of(name))
+            mine = [(r, dl, note) for r, dl, note in deltas if r.get("attempt_id") == a.attempt_id]
+        tot = accounting.totals(mine, billing=self.billing.get(name, "metered")) if mine else None
+        data = {
+            "attempt_id": a.attempt_id, "task_id": a.task_id, "run_id": a.run_id, "ref": a.ref, "seq": a.seq,
+            "procedure": a.spec.get("procedure"), "kind": a.spec.get("kind"), "adapter": name,
+            "backend": (req.get("envelope") or {}).get("backend"),
+            "claimed_at": a.claimed_at, "started_at": a.started_at, "ended_at": a.ended_at or self._now(store),
+            "deadline_utc": getattr(a, "deadline", None), "exit_code": getattr(a, "exit", None),
+            "status": (getattr(a, "result", None) or {}).get("status"), "outcome": outcome,
+            "class": detail.get("class"), "harness_outcome": detail.get("harness_outcome"),
+            "delivery_outcome": detail.get("delivery_outcome"), "gate_verdict": detail.get("gate_verdict"),
+            "model": {"reported": getattr(d, "model", None) or "unknown", "requested": h.get("model")},
+            "effort": {"reported": getattr(d, "effort", None) or "unknown", "requested": h.get("effort")},
+            "session_id": getattr(d, "session_id", None),
+            "usage": None if tot is None else {
+                "tokens": tot["tokens"],
+                "scopes": {sc: {f: v[f] for f in accounting.FIGURES} for sc, v in tot["scopes"].items()},
+                "missing": sorted({m for v in tot["scopes"].values() for m in v["missing"]})},
+            "cost": None if tot is None else {"estimate": tot["cost"]["estimate"], "actual": tot["cost"]["actual"],
+                                              "actual_reason": tot["actual_reason"]},
+            "usage_rows": len(mine),
+            "handoff": detail.get("handoff"),
+            "retry_of": [x["attempt_id"] for x in (a.task.get("attempts") or [])],
+            "reconcile": "recovery" if detail.get("handoff") else None,
+        }
+        self._fact(store, a.run_id, "attempt_summary", "attempt-summary:%s:%s" % (a.attempt_id, outcome or "handoff"),
+                   data)
 
     # ── hand-off ─────────────────────────────────────────────────────────────────────────────────────
     def _handoff(self, store, a, why):
@@ -832,6 +909,10 @@ class Supervisor:
             return "accepted"
         if any(a["state"] == "rejected" for t in tasks for a in t["approvals"]):
             return "rejected"
+        for t in tasks:
+            if t["state"] == "failed" and t["attempts"] and \
+                    self._completion_detail(store, t["attempts"][-1]["attempt_id"]).get("gate_verdict") == "rejected":
+                return "rejected"
         if any(t["state"] in ("failed", "cancelled") for t in tasks):
             return "incomplete"
         left = [t for t in tasks if t["state"] in ("pending", "ready")]
@@ -952,6 +1033,8 @@ class Supervisor:
             self._decode_and_record(store, a, res, complete=True)
             self._discard_workspace(res)
             return self._finish_cancelled(store, a, harness="completed_after_cancel")
+        if self.native_gate(a):
+            return self._completed_gate(store, a, res)
         return self._completed_harness(store, a, res)
 
     def _completed_harness(self, store, a, res):
@@ -961,6 +1044,17 @@ class Supervisor:
             self._discard_workspace(res)
             return self._finish(store, a, "failed", harness_class(outcome), harness=outcome, delivery="rejected",
                                 launched=True, retry=True)
+        if a.spec.get("procedure") == "native-review":
+            # the review's text is evidence (review.md); its workspace is never delivered (plan §7)
+            text = getattr(d, "final_text", None)
+            if not isinstance(text, str) or not text.strip():
+                self._discard_workspace(res)
+                return self._finish(store, a, "failed", "harness_transient", harness="no_review_text",
+                                    delivery="rejected", launched=True, retry=True)
+            self.write_evidence(a.run_id, {"review.md": text.encode("utf-8")})
+            return self._deliver(store, a, res, harness=outcome,
+                                 extra={"review_session": getattr(d, "session_id", None), "review": "review.md",
+                                        "reviewed": a.input_sha})
         return self._deliver(store, a, res, harness=outcome)
 
     def _deliver(self, store, a, res, *, harness, delivery_override=None, extra=None):
@@ -1053,6 +1147,133 @@ class Supervisor:
         ws = (res or {}).get("workspace")
         if ws and os.path.isabs(ws) and os.path.realpath(ws).startswith(os.path.realpath(self.scratch_root) + os.sep):
             shutil.rmtree(ws, ignore_errors=True)
+
+    # ── the native pipeline (plan §6, §7; R8) ────────────────────────────────────────────────────────
+    def native_gate(self, a):
+        """A native-profile gate task (prepare, verify): the runner runs `native-gate.py`, not an adapter."""
+        return a.spec.get("kind") == "gate" and (a.view.get("request") or {}).get("profile") == "native"
+
+    @staticmethod
+    def feature_slug(view):
+        return os.path.basename((((view.get("request") or {}).get("request") or {}).get("feature") or "").rstrip("/"))
+
+    def _last_review(self, store, run_id):
+        """(review session id, reviewed revision) of the run's latest succeeded native-review attempt, or None."""
+        import json
+        rows = _query(store, "SELECT d.detail FROM deliveries d JOIN attempts a ON a.attempt_id = d.attempt_id "
+                             "JOIN task_specs s ON s.task_id = a.task_id JOIN tasks t ON t.task_id = a.task_id "
+                             "WHERE t.run_id = ? AND s.procedure = 'native-review' AND a.state = 'succeeded' "
+                             "ORDER BY d.recorded_at DESC, d.rowid DESC LIMIT 1", (run_id,))
+        if not rows:
+            return None
+        det = json.loads(rows[0]["detail"] or "{}")
+        return (det.get("review_session"), det.get("reviewed")) if det.get("review_session") else None
+
+    def _gate_input(self, store, a, head):
+        """The input commit of a native gate attempt. `prepare`: the head. `verify`: first the runner itself runs
+        `native-gate.py record-review` on a scratch checkout of the head with the review's own session as
+        `--context` (a refusal is incomplete), then the verify input is the head overlaid with the run's evidence
+        (`RunRepo.overlay_input`: `.forge/runs/*`, never published)."""
+        if a.spec.get("procedure") != "verify":
+            return head
+        rv = self._last_review(store, a.run_id)
+        if rv is None:
+            raise _GateIncomplete("no_review: the run has no succeeded native-review to record")
+        session, reviewed = rv
+        review = os.path.join(self.evidence_dir(a.run_id), "review.md")
+        if not os.path.isfile(review):
+            raise _GateIncomplete("no_review_text")
+        checkout = self.repo.scratch_checkout(head)
+        try:
+            argv = [self.gate_python, "-I", NATIVE_GATE, "record-review", "--feature", self.feature_slug(a.view),
+                    "--file", review, "--context", session, "--root", "."]
+            rc, out = self.gate_runner(argv, checkout)
+            self.events.append(("record_review", a.task_id, rc))
+            if rc != 0:
+                raise _GateIncomplete("record_review_failed: exit %s" % rc)
+            from .delivery import collect_evidence
+            ev = collect_evidence(checkout)
+            if ev:
+                self.write_evidence(a.run_id, ev)
+        finally:
+            shutil.rmtree(checkout, ignore_errors=True)
+        files = {n: b for n, b in self.read_evidence(a.run_id).items() if n.endswith(".json")}
+        if not files:
+            raise _GateIncomplete("no_evidence")
+        return self.repo.overlay_input(head, files)
+
+    def _completed_gate(self, store, a, res):
+        """A native gate attempt that ran: its exit code is the gate's verdict (module docstring)."""
+        proc, code = a.spec.get("procedure"), a.exit
+        ws = (res or {}).get("workspace")
+        if ws:
+            try:
+                self._collect_evidence(a, ws)
+            except Exception as e:  # noqa: BLE001 - hostile evidence is not carried; the verdict still stands
+                self.events.append(("evidence_refused", a.task_id, getattr(e, "reason", type(e).__name__)))
+        harness = "gate:%s" % code
+        if proc == "prepare":
+            if code == GATE_EXIT["accepted"]:
+                return self._deliver(store, a, res, harness=harness, extra={"gate_verdict": "accepted"})
+            verdict, cls = {GATE_EXIT["refused"]: ("rejected", "gate_rejected"),
+                            GATE_EXIT["not_ready"]: ("incomplete", "gate_incomplete"),
+                            GATE_EXIT["usage"]: ("incomplete", "policy_violation")}.get(code, (None, "worker_failed_verified"))
+            self._discard_workspace(res)
+            return self._finish(store, a, "failed", cls, harness=harness, delivery="rejected", launched=True,
+                                retry=True, extra={"gate_verdict": verdict})
+        # verify
+        if code == GATE_EXIT["accepted"]:
+            return self._deliver(store, a, res, harness=harness, extra={"gate_verdict": "accepted"})
+        if code == GATE_EXIT["remediation"]:
+            out = self.read_output(a) or b""
+            self.write_evidence(a.run_id, {"verify-findings.txt": out[-16000:]})
+            added = self._remediate(store, a)
+            if added:
+                self._discard_workspace(res)
+                return self._finish(store, a, "succeeded", None, harness=harness, delivery="discarded", launched=True,
+                                    extra={"gate_verdict": "remediation", "remediation": added})
+            self._discard_workspace(res)
+            return self._finish(store, a, "failed", "gate_incomplete", harness=harness, delivery="discarded",
+                                launched=True, extra={"gate_verdict": "incomplete", "why": "remediation_rounds_exhausted"})
+        if code == GATE_EXIT["incomplete"]:
+            self._discard_workspace(res)
+            return self._finish(store, a, "failed", "gate_incomplete", harness=harness, delivery="discarded",
+                                launched=True, extra={"gate_verdict": "incomplete"})
+        self._discard_workspace(res)
+        return self._finish(store, a, "failed", "worker_failed_verified", harness=harness, delivery="discarded",
+                            launched=True, retry=True, extra={"gate_verdict": None})
+
+    def _remediate(self, store, a):
+        """Insert one remediation round - `execute#rN`, `review#rN`, `verify#rN` (`remediation_of` the originals),
+        chained by start edges, and `close` after `verify#rN` - BEFORE the verify that asked for it completes, so the
+        close can never start in between. None when `max_remediation` rounds were already inserted."""
+        view = store.run_view(a.run_id)
+        by_ref = {t["ref"]: t for t in view["tasks"]}
+        n = 1 + sum(1 for r in by_ref if r.startswith("verify#r"))
+        if n > ((view.get("budget") or {}).get("max_remediation") or 0):
+            return None
+        close = next((t for t in view["tasks"] if (t.get("spec") or {}).get("kind") == "close"), None)
+        if close is None or close["state"] != "pending":
+            return None
+        made, prev = {}, a.task_id
+        for base_ref in ("execute", "review", "verify"):
+            orig = by_ref.get(base_ref)
+            if orig is None:
+                return None
+            ref = "%s#r%d" % (base_ref, n)
+            tid = store.add_task(request_id=self._rid("remediate", a.run_id, ref), run_id=a.run_id, ref=ref,
+                                 ref_kind="task")["task_id"]
+            sp = orig["spec"]
+            store.add_task_spec(request_id=self._rid("remediate-spec", a.run_id, ref), task_id=tid, kind=sp["kind"],
+                                procedure=sp["procedure"], footprint=sp["footprint"], retry_class=sp["retry_class"],
+                                max_attempts=sp["max_attempts"], remediation_of=orig["task_id"])
+            store.add_edge(request_id=self._rid("remediate-edge", a.run_id, ref), run_id=a.run_id, task_id=tid,
+                           prereq_task_id=prev, kind="start")
+            made[ref], prev = tid, tid
+        store.add_edge(request_id=self._rid("remediate-close", a.run_id, n), run_id=a.run_id, task_id=close["task_id"],
+                       prereq_task_id=prev, kind="start")
+        self.events.append(("remediation", a.run_id, n))
+        return made
 
     def _default_gate_runner(self, argv, cwd):
         r = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=1800,

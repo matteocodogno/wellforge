@@ -39,7 +39,7 @@ from wellforge_harness.fake import FakeExecutionAdapter  # noqa: E402
 
 GITENV = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_DATE="1700000000 +0000",
               GIT_COMMITTER_DATE="1700000000 +0000")
-SPEC = ("---\nid: 1\nrisk: low\nrigor: production\nfootprint:\n  - src/**\n  - docs/**\n---\n\n# Demo\n\n"
+SPEC = ("---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - src/**\n  - docs/**\n---\n\n# Demo\n\n"
         "## Goal\n\nDo it.\n\n- AC-1: done\n")
 
 
@@ -171,6 +171,15 @@ class HostDouble:
                 if out is not None:
                     with open(os.path.join(adir, "output.log"), "wb") as f:
                         f.write(out)
+                argv = res.pop("_argv", None)
+                if argv is not None:                 # run this stand-in instead of the planned command (after wsinit)
+                    full = list(req.spec["argv"])
+                    real = self._run(req, adir, popen, argv=full[:full.index("--") + 1] + list(argv))
+                    for k, v in real.items():
+                        res.setdefault(k, v)
+                    if res.get("status") != "completed" and real.get("workspace"):
+                        shutil.rmtree(real["workspace"], ignore_errors=True)
+                        res.pop("workspace", None)
                 if res.pop("_run", False):
                     real = self._run(req, adir, popen)
                     res.setdefault("exit", real.get("exit"))
@@ -183,14 +192,14 @@ class HostDouble:
                 return res
         return self._run(req, adir, popen)
 
-    def _run(self, req, adir, popen):
+    def _run(self, req, adir, popen, argv=None):
         os.makedirs(req.scratch_root, 0o700, exist_ok=True)
         ws = tempfile.mkdtemp(prefix="ws-", dir=req.scratch_root)
         self.workspaces.append(ws)
         arch = subprocess.run(["git", "--git-dir", req.repo, "archive", "--format=tar", req.sha], capture_output=True,
                               check=True, env=GITENV)
         subprocess.run(["tar", "-x", "-C", ws], input=arch.stdout, check=True)
-        argv = list(req.spec["argv"])
+        argv = list(argv or req.spec["argv"])
         with open(os.path.join(adir, "output.log"), "ab") as out:
             p = (popen or subprocess.Popen)(argv, cwd=ws, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})

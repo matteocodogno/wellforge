@@ -1459,9 +1459,14 @@ jobs:
       # re-runs this suite per mutant, by hand), then the attempt supervisor on a real store, real git and the fake
       # adapter: bind ordering, deadlines, the WF-008A result-mapping table (run_attempt is a mapping double there),
       # recovery hand-off, cancel (R12), budgets, and one real host-backend attempt through run_attempt (macOS:
-      # termination_unverified -> reconcile -> needs_human; Linux: completed).
+      # termination_unverified -> reconcile -> needs_human; Linux: completed). T10 adds the native pipeline (prepare and
+      # verify gate attempts, review evidence, the real record-review, remediation rounds, close) and the full profile.
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-policy.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-supervisor.test.py
+      # WF-009 T10: accounting (per-turn deltas across a resumed session, several models and scopes, missing usage,
+      # estimate vs actual, included billing) and export hygiene: a run whose worker printed a secret, a token and
+      # transcript text exports (export_jsonl, export_trace) none of them.
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-accounting.test.py
       # WF-007 T10: the shipped layout. Generates the Codex per-project layout and runs forge-run.py
       # (doctor, info, run create/show) from it, asserting `forgerun` resolves to the generated copy
       # and the package is byte-identical to the plugin's. The generator needs pyyaml.

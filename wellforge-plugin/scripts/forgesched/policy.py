@@ -128,6 +128,11 @@ def eligible(task, run, now, budget_ok=None):
     by_id = {t["task_id"]: t for t in run.get("tasks") or []}
     if not start_clear(task, by_id):
         return False, "start_prerequisite"
+    if (task.get("spec") or {}).get("kind") == "close" and completion_blocked(task, by_id):
+        # the close task has no work of its own to overlap with: it is offered only once every completion
+        # prerequisite (a `gate:<producer>`, R6) succeeded - otherwise it would hold the run's footprint and starve
+        # the very gate it waits for
+        return False, "completion_prerequisite"
     if not approvals_granted(task):
         return False, "approval"
     if not budget_remains(run, now, budget_ok):

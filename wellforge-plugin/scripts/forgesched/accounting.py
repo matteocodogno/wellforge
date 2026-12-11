@@ -37,14 +37,16 @@ def snapshot_of_row(row):
 
 
 def run_rows(view):
-    """Every usage row of a run view in the order it was observed: attempt creation order, then row order."""
+    """Every usage row of a run view in the order it was observed: attempt creation order, then row order. Attempts
+    created at the same instant keep the run's task order and, within a task, their `seq` (a resumed session's later
+    attempt must come after the earlier one, or its delta is taken backwards); never a random id."""
     out = []
     attempts = []
-    for t in view.get("tasks") or []:
+    for ti, t in enumerate(view.get("tasks") or []):
         for a in t.get("attempts") or []:
-            attempts.append((a.get("created_at") or "", a.get("attempt_id") or "", a))
-    attempts.sort(key=lambda x: (x[0], x[1]))
-    for _c, _i, a in attempts:
+            attempts.append(((a.get("created_at") or "", ti, a.get("seq") or 0), a))
+    attempts.sort(key=lambda x: x[0])
+    for _k, a in attempts:
         for r in a.get("usage") or []:
             out.append(dict(r, attempt_id=a.get("attempt_id")))
     return out
