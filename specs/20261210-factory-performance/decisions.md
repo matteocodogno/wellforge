@@ -112,3 +112,20 @@ summarized. Disagree with one? It is drift: amend the spec/plan and re-sync task
 - evidence integrity → the six WF-024 verification traces since 16:15Z now carry observed start and finish times from the session transcript (dispatch to hand-back), with the earlier values kept under `corrections`. security-b1d1710 had used the candidate's commit time as its start, and two others had estimated times. `agents[].model` and `.effort` are `unknown` because the harness reported neither. The 76506ef eval trace's `effort: full` was the evidence scope, not an effort, and now reads `unknown`. CI wording: the 3 skipped jobs are Homebrew formula (advisory), prompt evals (paid, optional) and release guard (tag-only). None is required, and the required real-Docker and Codex jobs are listed separately.
 - evidence classification (evidence-v1) → every changed path is an input to QE, security and eval: the spec, plan, tasks, decisions, ADR, native-gate.py (with its Codex copy) and tests. All three verdicts are re-run on the new candidate; only `.forge/runs/` edits are non-inputs. The full suite is not repeated locally, because CI at the candidate runs every suite (check-docs requires each test file in ci.yml) plus real Docker. Focused suites run locally.
 - QE at a117268 → FAIL on AC-5.1 only (27/28 PASS). The amended criterion requires two things that benchmark.md did not carry: a list of the omitted cells (it was only in plan §6.1), and a statement that wall time excludes human wait. Both gaps predate this round. The fix, within this round's authorized item 1, is benchmark.md only: an omitted-cells table with the operator decision for each, the D/E additions, the not-completed A/B/C matrix, and the zero-wait responder (harness.py replies at once with its fixed text). The QE FAIL report is kept as its own commit.
+
+## External security maintenance exception (operator-authorized) · main loop · 2026-12-11
+Separate from the WF-024 evaluation remediation findings. It is not a WF-024 regression.
+- what: CI at 888b7ad failed `generated-gates (go-service)`. govulncheck in the generated project reported two newly published Go standard-library advisories, both fixed in go1.27.5:
+  - GO-2026-7052 (`net/http/internal/http2`);
+  - GO-2026-7038 (`encoding/json`).
+  The go-service template had not changed since main (ced58f3), and the delta from the last green run was markdown only. The cause is the advisory database moving, not the branch.
+- change: commit b8a4cd3, on its own and cherry-pickable onto main (the five files are identical there). It bumps the Go pin from 1.27.4 to 1.27.5 in the template's `mise.toml`, `go.mod` and AGENTS.md toolchain row, and in the go-service eval fixture stack. Nothing else changes: no dependency updates, suppressions or check changes. `docs/plans/PLAN.md`'s "Go 1.27.4" is a historical prototype measurement, left as written.
+- verified locally at b8a4cd3, mirroring CI's generated-gates job. The project was generated with copier at HEAD, and tools came from a scratch mise data directory, not a global install, with `GOTOOLCHAIN=local`:
+  - `go version go1.27.5`;
+  - install, lint, test and build passed;
+  - coverage 95.1%;
+  - `mise run audit` reported "No vulnerabilities found";
+  - `test:integration` (Testcontainers) passed;
+  - the built binary (`go1.27.5`) ran against a throwaway Postgres 16: `/health` returned 200 with database up, and `/openapi.json` returned 200.
+- follow-up at release, not done here: a `docs/TEMPLATE-MIGRATIONS.md` entry under the next template version. There is no project-side action beyond `mise install` picking up the new pin.
+- evidence: the templates and the fixture are inputs under evidence-v1, so QE, security and eval are re-run at the final candidate. CI must pass there.
