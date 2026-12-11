@@ -99,5 +99,23 @@ else:
     C.check("doctor on an uninstalled host: not ok (1), named actions, no prompt",
             (r.returncode, b"NOT ok" in r.stdout, b"->" in r.stdout), (1, True, True))
 
+    # regression (CI run 48868191530): run from a protected tree as root, forge-node wrote __pycache__ into it and the installer's own
+    # bundle re-check then refused the extra files. Run a copy and look for bytecode afterwards.
+    import shutil
+    COPY = os.path.join(ROOT, "copy")
+    os.mkdir(COPY, 0o755)
+    for name in ("forge-node.py", "forgenode", "forgeworker", "forgerun"):
+        src = os.path.join(SCRIPTS, name)
+        dst = os.path.join(COPY, name)
+        (shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__")) if os.path.isdir(src) else shutil.copy2(src, dst))
+    r = subprocess.run([PY, "-I", "-S", os.path.join(COPY, "forge-node.py"), "doctor"], env={}, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, timeout=60)
+    found = [d for d, _n, _f in os.walk(COPY) if os.path.basename(d) == "__pycache__"]
+    C.check("a run writes no bytecode into the tree it runs from (the copy has no __pycache__)", (r.returncode, found), (1, []))
+
+# the same rule, statically (for hosts where no interpreter passes the first stage)
+C.true("main() sets sys.dont_write_bytecode before importing anything of ours",
+       0 <= open(NODE).read().index("sys.dont_write_bytecode = True") < open(NODE).read().index("from forgenode import cli"))
+
 T.cleanup(ROOT)
 C.done()

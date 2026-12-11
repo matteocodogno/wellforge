@@ -169,6 +169,10 @@ _SERVICE_MODES = ("bootstrap", "service")
 
 
 def main(argv=None):
+    # Never write bytecode: this runs as root from the protected trees (the incoming copy, the installed release), where a
+    # __pycache__ is an extra file that the installer's own bundle re-check and `verify` then refuse (found by the first real
+    # Linux install, T9). Set before the first import of anything outside sys/posix.
+    sys.dont_write_bytecode = True
     argv = sys.argv[1:] if argv is None else argv
     script = __file__ if __file__.startswith("/") else _fs_norm(posix.getcwd() + "/" + __file__)
     real_script = _fs_real(script, posix.lstat, posix.readlink)
