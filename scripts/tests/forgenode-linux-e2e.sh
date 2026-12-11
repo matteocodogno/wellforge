@@ -157,8 +157,8 @@ assert "install exit 0" test "$RC1" = 0
 ev AC-2 "service identity created by install" "$(getent passwd wellforge | cut -d: -f1,3,4,6,7) | groups: $(id -nG wellforge) | ops group: $(getent group wellforge-ops)"
 ev AC-2 "subordinate id range" "$(grep '^wellforge:' /etc/subuid /etc/subgid | tr '\n' ' ')"
 ev AC-1 "install outcome (stops at the runtime, node service not loaded)" "exit $RC1; wellforge-node.service: $(sudo systemctl is-enabled wellforge-node.service 2>&1 | head -1)/$(sudo systemctl is-active wellforge-node.service 2>&1 | head -1)"
-wfdocker() { sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
-  DOCKER_HOST="unix:///run/user/$WF_UID/docker.sock" docker "$@"; }
+wfdocker() { (cd / && sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
+  DOCKER_HOST="unix:///run/user/$WF_UID/docker.sock" docker "$@"); }
 SOCK="/run/user/$WF_UID/docker.sock"
 sudo systemctl status "user@$WF_UID.service" --no-pager -l | head -12 || true
 uctl status wellforge-docker.service --no-pager -l 2>&1 | head -25 || true
@@ -178,7 +178,7 @@ say "canary Id in the node's daemon: $CANARY"
 if ! [[ "$CANARY" =~ ^sha256:[0-9a-f]{64}$ ]]; then die "canary Id is not sha256:<64 hex>: $CANARY"; fi
 ev AC-7.2 "canary image in the node's daemon (TEST FIXTURE: the pinned python base pulled with the docker CLI as the service user; no worker image is published)" "$CANARY"
 say "--- forge-node image pull as the service user: a plain base image has no WF-008A provenance labels, so it must be refused"
-sudo -u wellforge "$PY" -I -S -B "$FNS" image pull "$BASE_REF" 2>&1 | tee "$WORK/pull.out" > /dev/null; PRC=${PIPESTATUS[0]}
+(cd / && sudo -u wellforge "$PY" -I -S -B "$FNS" image pull "$BASE_REF") 2>&1 | tee "$WORK/pull.out" > /dev/null; PRC=${PIPESTATUS[0]}
 head -c 1200 "$WORK/pull.out"
 if [ "$PRC" != 0 ] && grep -q '"code": "artifact_unverified"' "$WORK/pull.out"; then
   ev AC-7.2 "image pull of an image without provenance labels, as the service user" "refused: exit $PRC, $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["error"]; print(d["code"], d.get("detail",{}).get("reason"))' "$WORK/pull.out" 2>/dev/null)"

@@ -113,7 +113,10 @@ NotifyAccess=all
 Delegate=yes
 KillMode=mixed
 Environment=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+Environment=HOME=%h
 Environment=XDG_RUNTIME_DIR=%t
+Environment=XDG_CONFIG_HOME=%h/.config
+Environment=XDG_DATA_HOME=%h/.local/share
 ExecStart=/usr/bin/dockerd-rootless.sh
 ExecStartPost=/usr/bin/chmod 0600 %t/docker.sock
 Restart=on-failure
@@ -232,7 +235,8 @@ C.check("parse: ExecStart", pu["Service"]["ExecStart"][0].split(),
 C.check("parse(docker unit)", S.parse(U_DOCKER, dl[U_DOCKER]), {
     "Unit": {"Description": ["WellForge rootless Docker daemon (WF-008B)"], "ConditionUser": ["wellforge"]},
     "Service": {"Type": ["notify"], "NotifyAccess": ["all"], "Delegate": ["yes"], "KillMode": ["mixed"],
-                "Environment": ["PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "XDG_RUNTIME_DIR=%t"], "ExecStart": ["/usr/bin/dockerd-rootless.sh"],
+                "Environment": ["PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=%h", "XDG_RUNTIME_DIR=%t", "XDG_CONFIG_HOME=%h/.config",
+                                "XDG_DATA_HOME=%h/.local/share"], "ExecStart": ["/usr/bin/dockerd-rootless.sh"],
                 "ExecStartPost": ["/usr/bin/chmod 0600 %t/docker.sock"], "Restart": ["on-failure"], "RestartSec": ["30"]},
     "Install": {"WantedBy": ["default.target"]}})
 C.check("parse(tmpfiles)", S.parse(U_TMP, dl[U_TMP]),

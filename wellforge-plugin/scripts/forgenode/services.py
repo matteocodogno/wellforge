@@ -163,9 +163,11 @@ def _linux(prod, cfg, python_version):
         # container limits from cgroup files and rootless dockerd can only enforce them in a delegated subtree.
         ("Service", [("Type", "notify"), ("NotifyAccess", "all"), ("Delegate", "yes"), ("KillMode", "mixed"),
                      ("Environment", "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
-                     # the user manager's own runtime dir, whatever an inherited environment says: on the CI runner the manager's
-                     # environment carried the runner's XDG_RUNTIME_DIR (/run/user/1001) and dockerd-rootless.sh refused it
-                     ("Environment", "XDG_RUNTIME_DIR=%t"),
+                     # The service user's own directories, whatever an inherited environment says: on the CI runner the manager's
+                     # environment carried the RUNNER's XDG_RUNTIME_DIR (/run/user/1001) and config home (/home/runner/.config), which
+                     # dockerd-rootless.sh and dockerd refused or could not read. %t = the manager's runtime dir, %h = the account's home.
+                     ("Environment", "HOME=%h"), ("Environment", "XDG_RUNTIME_DIR=%t"),
+                     ("Environment", "XDG_CONFIG_HOME=%h/.config"), ("Environment", "XDG_DATA_HOME=%h/.local/share"),
                      ("ExecStart", _exec_arg(DOCKERD_ROOTLESS, "ExecStart")),
                      # dockerd creates its socket 0660 and WF-008A refuses a group-writable runtime socket (fs.check_socket_path):
                      # the unit restricts it to its owner on every start (%t = the user's XDG_RUNTIME_DIR; found by the first real
