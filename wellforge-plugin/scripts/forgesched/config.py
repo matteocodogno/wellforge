@@ -216,29 +216,10 @@ def load(state_dir, *, allow_sticky=False):
     return Config(state_dir=state_dir, operators=ops, allow_sticky=allow_sticky, **fields)
 
 
-def build_adapters(cfg):
-    """{name: execution adapter} for the adapters `runner.json` configures. One that cannot be built is
-    absent, which a submit naming it reports as `harness_unavailable` (never a fallback to another)."""
-    out, problems = {}, {}
-    runtime = os.path.join(os.path.dirname(os.path.dirname(_SCRIPTS)), "adapters", "runtime")
-    if os.path.isdir(runtime) and runtime not in sys.path:
-        sys.path.insert(0, runtime)
-    for name, s in cfg.adapters.items():
-        try:
-            if name == "fake":
-                from wellforge_harness.fake import FakeExecutionAdapter
-                kw = {"python": s["python"]}
-                if "worker" in s:
-                    kw["worker"] = s["worker"]
-                if "timeout_s" in s:
-                    kw["timeout_s"] = s["timeout_s"]
-                out[name] = FakeExecutionAdapter(**kw)
-            else:
-                from wellforge_harness.claude_code import ClaudeCodeExecutionAdapter
-                kw = {k: s[k] for k in ("claude", "plugin_dir", "config_dir", "credential_mode", "grants")}
-                if "timeout_s" in s:
-                    kw["timeout_s"] = s["timeout_s"]
-                out[name] = ClaudeCodeExecutionAdapter(**kw)
-        except Exception as e:  # noqa: BLE001 - an adapter that cannot be built is unavailable, never a pass
-            problems[name] = "%s: %s" % (type(e).__name__, e)
-    return out, problems
+def adapter_wiring_problems(cfg):
+    """{name: why} for every adapter runner.json configures. The execution adapters live in the repository's
+    `adapters/runtime` package, which the shipped plugin does not carry and must not reference (the
+    harness-runtime guard: the test double is never offered to users). Building them for `serve` is left to
+    the task that wires attempt execution (T8/T11); until then every configured adapter is reported
+    unavailable, and a submit naming it is refused `harness_unavailable`, never run through a fallback."""
+    return {name: "execution adapters are not wired into serve yet (T8/T11)" for name in sorted(cfg.adapters)}

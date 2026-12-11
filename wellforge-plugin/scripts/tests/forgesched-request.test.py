@@ -603,8 +603,8 @@ os.unlink(os.path.join(st, "operators.json"))
 C.check("a missing operators file", cfg_err(lambda: CF.load(st, allow_sticky=STICKY)), "config_missing")
 C.check("defaults: concurrency 2, run bound <= node bound, host backend", (CFG.concurrency, CFG.run_concurrency,
                                                                           CFG.backends), (2, 2, ("host",)))
-ads, probs = CF.build_adapters(CFG)
-C.check("build_adapters builds the configured fake adapter", (sorted(ads), probs), (["fake"], {}))
+C.check("configured adapters are reported unwired until T8/T11 (no adapter is built from shipped code)",
+        sorted(CF.adapter_wiring_problems(CFG)), ["fake"])
 
 STORE.close()
 shutil.rmtree(ROOT, ignore_errors=True)

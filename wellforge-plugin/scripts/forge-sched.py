@@ -98,7 +98,7 @@ def cmd_serve(args):
         store = _open_store(cfg)
         store.journal_node(request_id="ownership:" + own.token, kind="ownership",
                            data=dict(own.record(), event="acquired", state_dir=state))
-        adapters, problems = CF.build_adapters(cfg)
+        adapters, problems = {}, CF.adapter_wiring_problems(cfg)
         sched = SC.Scheduler(store, cfg, dispatch=None)   # T8 injects the attempt supervisor
         gw = GW.Gateway(cfg, lambda: _open_store(cfg), adapters, spec_reader=_spec_reader(cfg),
                         on_cancel=sched.request_cancel, on_reconcile=sched.request_reconcile, wake=sched.wake)
@@ -192,16 +192,8 @@ def cmd_doctor(args):
         from forgeworker import node as N
         check("runner session on this node", lambda: AZ.check_session(
             N.load(cfg.node_state, allow_sticky=cfg.allow_sticky), session="runner") or "allowed")
-        adapters, problems = CF.build_adapters(cfg)
-        for name, problem in problems.items():
+        for name, problem in CF.adapter_wiring_problems(cfg).items():
             readiness[name] = {"ready": False, "code": "harness_unavailable", "action": problem}
-        for name, a in sorted(adapters.items()):
-            try:
-                r = a.readiness(None)
-                readiness[name] = {"ready": r.ready, "code": r.code, "action": r.action,
-                                   "cap_kind": (a.capabilities() or {}).get("cap_kind")}
-            except Exception as e:  # noqa: BLE001
-                readiness[name] = {"ready": False, "code": "harness_unavailable", "action": str(e)[:300]}
     ok = all(c["ok"] for c in checks)
     out({"ok": ok, "command": "doctor", "state": state, "checks": checks, "readiness": readiness,
          "verification": sorted(cfg.verification) if cfg else [], "trust": TRUST_STATEMENT})

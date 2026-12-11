@@ -397,7 +397,9 @@ try:
     C.check("doctor prints the explicit same-UID trust statement", d.get("trust"), TRUST_STATEMENT)
     C.check("doctor checks the state dir and the socket",
             [c["ok"] for c in d["checks"] if c["check"].startswith(("state dir", "gateway socket"))], [True, True])
-    C.check("doctor reports adapter readiness", d["readiness"].get("fake", {}).get("ready"), True)
+    C.check("doctor reports adapter readiness: the configured fake adapter is not wired into serve yet",
+            (d["readiness"].get("fake", {}).get("ready"), d["readiness"].get("fake", {}).get("code")),
+            (False, "harness_unavailable"))
     C.check("doctor: no node record, so the runner session check fails (and doctor exits 1)",
             ([c["ok"] for c in d["checks"] if c["check"].startswith("runner session")], r.returncode), ([False], 1))
     r = subprocess.run([sys.executable, cli, "ping", "--state", os.path.join(ROOT, "nowhere")] + STICKY_FLAG, capture_output=True,
