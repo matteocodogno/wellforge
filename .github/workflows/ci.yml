@@ -1451,9 +1451,9 @@ jobs:
       # submit pipeline on a real store and real git, the gateway on a real Unix socket with the kernel's peer uid,
       # the scheduler's ready set and footprint overlap, and the single-owner lock with real `serve` processes.
       # forge-state.py reads the spec frontmatter, so these add pyyaml.
-      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-request.test.py
-      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-gateway.test.py
-      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-scheduler.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-request.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-gateway.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-scheduler.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-ownership.test.py
       # WF-007 T10: the shipped layout. Generates the Codex per-project layout and runs forge-run.py
       # (doctor, info, run create/show) from it, asserting `forgerun` resolves to the generated copy

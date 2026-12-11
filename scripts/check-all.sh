@@ -309,12 +309,14 @@ fi
 # forge-state.py (pyyaml), so it runs on forgerun's runner. Named as well as globbed, like the
 # suites above, so a deleted or renamed one fails instead of quietly shrinking the sweep.
 FORGESCHED_SUITES="forgesched-request forgesched-gateway forgesched-scheduler forgesched-ownership forgesched-delivery"
+# The suites that drive the execution adapters live in scripts/tests (never shipped: the plugin must not
+# reference adapters/runtime); the others in wellforge-plugin/scripts/tests.
 for t in $FORGESCHED_SUITES; do
-  [ -f "wellforge-plugin/scripts/tests/$t.test.py" ] \
+  [ -f "wellforge-plugin/scripts/tests/$t.test.py" ] || [ -f "scripts/tests/$t.test.py" ] \
     || { skip "$t.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
 done
 if python3 -c 'import sqlite3,sys; sys.exit(0 if sqlite3.sqlite_version_info >= (3, 51, 3) else 1)' >/dev/null 2>&1 || have uv; then
-  for t in wellforge-plugin/scripts/tests/forgesched-*.test.py; do
+  for t in wellforge-plugin/scripts/tests/forgesched-*.test.py scripts/tests/forgesched-*.test.py; do
     run "$(basename "$t")" forgerun_py "$t"
   done
 else

@@ -20,9 +20,11 @@ import sys
 import tempfile
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SCRIPTS = os.path.dirname(HERE)
-REPO_ROOT = os.path.dirname(os.path.dirname(SCRIPTS))
+# Lives in scripts/tests (not shipped): it drives the execution adapters in adapters/runtime, which the
+# shipped plugin never references (harness-runtime.test.py `fake_is_never_offered_to_users`).
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SCRIPTS = os.path.join(REPO_ROOT, "wellforge-plugin", "scripts")
+HERE = os.path.join(SCRIPTS, "tests")
 for p in (SCRIPTS, HERE, os.path.join(REPO_ROOT, "adapters", "runtime")):
     if p not in sys.path:
         sys.path.insert(0, p)
