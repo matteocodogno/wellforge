@@ -31,8 +31,8 @@ T11 and T12 are deferred: each needs its own authorization or the WF-009 merge. 
   - touch: `wellforge-plugin/scripts/forgenode/doctor.py`, `wellforge-plugin/scripts/tests/forgenode-doctor.test.py`, `wellforge-plugin/scripts/tests/forgenode-policy.test.py`
   - done when: every check reports ok/fail/unverifiable on staging fixtures; the policy pin fails on an injected `unrestricted`
 - [ ] T8: CLI, first stage, suite registration, Codex regeneration — refs: AC-1, AC-9 — deps: T2, T3, T4, T5, T6, T7
-  - touch: `wellforge-plugin/scripts/forge-node.py`, `wellforge-plugin/scripts/tests/forgenode-cli.test.py`, `scripts/check-all.sh`, `wellforge-codex-plugin/**`
-  - done when: `mise run check -- --quick` is green; the first stage refuses `-I`/`-S` absence and `DYLD_*`
+  - touch: `wellforge-plugin/scripts/forge-node.py`, `wellforge-plugin/scripts/forgenode/cli.py`, `wellforge-plugin/scripts/forgenode/config.py` (`build`), `wellforge-plugin/scripts/tests/forgenode-cli.test.py`, `wellforge-plugin/scripts/tests/forgenode-layout.test.py`, `scripts/check-all.sh`, `wellforge-codex-plugin/**`
+  - done when: `mise run check -- --quick` is green; the first stage refuses `-I`/`-S` absence and `DYLD_*`/`LD_*`/`PYTHON*` variables
 - [ ] T9: Linux real-install CI job — refs: AC-1, AC-2, AC-3, AC-4, AC-5, AC-7.1, AC-7.2 — deps: T8
   - touch: `.github/workflows/ci.yml`, `scripts/tests/forgenode-linux-e2e.sh`
   - done when: the job is green on the branch: install, doctor ok, restart and refusal behaviour observed, session-end survival, `systemd-creds` round trip, leak scan, uninstall

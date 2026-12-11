@@ -174,3 +174,25 @@ def load(path, *, owners=(0,), allow_sticky=False):
     except (UnicodeDecodeError, ValueError):
         raise _bad("the configuration is not JSON") from None
     return validate(rec)
+
+
+DEFAULT_SLOTS = (("ANTHROPIC_API_KEY", "harness:claude-code"),)
+DEFAULT_RUNTIME_WAIT_S = 300
+
+
+def build(layout, ids, *, release_id, authorized_by, slots=DEFAULT_SLOTS, wait_s=DEFAULT_RUNTIME_WAIT_S):
+    """The deployment configuration from resolved identities (`identity.resolve_ids`) and the bundle's release id.
+    Validated before it is returned: the installer never writes an unvalidated configuration."""
+    rec = {
+        "schema": CONFIG_SCHEMA,
+        "platform": layout.platform,
+        "service": dict(ids["service"]),
+        "ops": dict(ids["ops"]),
+        "operator": dict(ids["operator"]),
+        "release_id": release_id,
+        "credentials": [{"name": n, "purpose": p} for n, p in slots],
+        "runtime": {"socket": layout.docker_socket(ids["service"]["uid"]), "wait_s": int(wait_s)},
+        "target": "none",
+        "authorized_by": authorized_by,
+    }
+    return validate(rec)

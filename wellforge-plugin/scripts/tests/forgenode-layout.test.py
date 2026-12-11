@@ -125,5 +125,13 @@ C.raises("symlink leaf refused", "install_unsafe", lambda: CF.load(os.path.join(
 C.raises("foreign owner refused", "install_unsafe", lambda: CF.load(p, owners=(0,)) if os.geteuid() != 0 else CF.load(p, owners=(12345,)))
 C.raises("missing refused", "install_unsafe", lambda: CF.load(os.path.join(cfgdir, "none.json"), owners=own))
 
+# build(): from resolved ids, validated, socket from the layout
+ids = {"service": {"user": "_wellforge", "uid": 401, "gid": 401}, "ops": {"group": "_wellforge_ops", "gid": 402},
+       "operator": {"user": "operator", "uid": 501}}
+b = CF.build(mac, ids, release_id=T.RELEASE_ID, authorized_by="test")
+C.check("build equals the sample", b, T.sample_config())
+C.raises("build refuses an OAuth slot", "slot_refused",
+         lambda: CF.build(mac, ids, release_id=T.RELEASE_ID, authorized_by="t", slots=(("CLAUDE_CODE_OAUTH_TOKEN", "x"),)))
+
 T.cleanup(ROOT)
 C.done()
