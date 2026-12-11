@@ -94,6 +94,20 @@ All accept `--root DIR` before the subcommand. Exit 0 ok, 1 invalid or drift, 2 
 `uv run --with pyyaml python scripts/tests/harness-matrix.test.py`; both run in CI and
 `check-all.sh`.
 
+## CI-only: the protected runtime installation (Linux)
+
+The forgesched scenarios run WF-008A's real controllers, whose first-stage path rule refuses any ancestor that is not root-owned,
+group/other-writable or carries an ACL. A GitHub-hosted runner's checkout (`/home/runner/work`, an ACL on `/home`) and `/opt`
+(group-writable) fail it, and no permission there is changed. So the runtime is **staged once**, then verified, then executed:
+
+| Script | What |
+|---|---|
+| `stage-wellforge-runtime.sh` | copies the interpreter to `/usr/lib/wf-node-python` and the runtime (`wellforge-plugin` without its tests, `adapters/runtime`, `adapters/worker-image`, a pinned pyyaml) to `/usr/lib/wellforge`: root:root, go-w, ACLs stripped on the copy only, bytecode compiled by root, plus the `/etc/wellforge/product_uuid` host identity. `sudo` for the copy only; refuses root and refuses anything but an ephemeral CI runner (`GITHUB_ACTIONS=true`, or `WF_ALLOW_PRIVILEGED_STAGING=1` on a disposable machine) |
+| `check-interpreter-closure.py` | read-only verification of the whole installation (every entry, resolved symlink, ancestor, owner, mode, ACL, `ldd` closure, every imported module under `-I -S`, nothing resolving into the checkout), then WF-008A's `forge-worker.py check` from the staged path |
+
+The scenarios then run with `WF_RUNTIME_ROOT=/usr/lib/wellforge` and `WF_NODE_PYTHON=...`: every process they start imports from the
+staged tree, and the harness fails if any module resolves back into the checkout. Unset (a developer machine), they run from the checkout as before.
+
 ## Org-ops scripts
 
 Fleet-level tooling — run from a checkout of this repo (they read its `vX.Y.Z` tags to know the

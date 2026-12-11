@@ -1745,63 +1745,53 @@ jobs:
           docker version
           docker buildx version
           ls -l /var/run/docker.sock
-      # The node's interpreter and host identity, provisioned the way WF-008B will (a root-owned installation), because this runner's own
-      # interpreters cannot be the node's: the uv-managed Python lives under /home/runner/work, which the first-stage path rule refuses
-      # (first CI run, 48842824696: "no interpreter ... passes WF-008A's first-stage closure check"). A root-owned copy of the same managed
-      # Python (same SQLite, so the store floor is met by the same build every other job here uses) goes to /usr/lib/wf-node-python, and
-      # the Linux host UUID copy WF-008A binds the node to (/etc/wellforge/product_uuid, root-owned, from DMI) is written. The first
-      # attempt put the copy in /opt (round 2, run 48868852232: "/opt: group_other_writable" - the runner image leaves /opt group-writable
-      # with an ACL). /opt's permissions are NOT changed and no product check is relaxed: the interpreter moves to a directory whose whole
-      # chain is root-owned and not group/other-writable (/, /usr, /usr/lib), and the step below proves that chain instead of assuming it.
-      - name: Provision the node's interpreter and host identity (root-owned, protected location)
+      # ENVIRONMENT PROVISIONING (not a product change). WF-008A's first-stage path rule judges every ancestor of the script, the
+      # interpreter and every sys.path entry it runs: root- or euid-owned, not group/other-writable, no ACL. This runner fails it
+      # at /home (an ACL; first CI run with a checkout-resident `forge-worker.py check`, 48879059086: "/home: acl") and at /opt
+      # (group-writable plus an ACL; 48868852232). Neither directory's permissions are touched, no check is relaxed. Instead of
+      # fixing one prerequisite per CI run, the WHOLE runtime the scenarios execute is staged once into root-owned installation
+      # paths whose chain is root-owned all the way up (/, /usr, /usr/lib): the interpreter (/usr/lib/wf-node-python), the runtime
+      # (/usr/lib/wellforge: wellforge-plugin without its tests, adapters/runtime, adapters/worker-image; pyyaml is pinned into the
+      # interpreter copy's own site-packages) and the host
+      # identity (/etc/wellforge/product_uuid). sudo is used for the staging copy only, on this ephemeral runner; the scheduler and
+      # the scenarios run as the unprivileged runner user. The tests, the rigs and every writable workspace stay in the checkout
+      # and in temp dirs. The harness executes everything from the staged copy (WF_RUNTIME_ROOT) and FAILS if any process resolves
+      # a module back into the checkout.
+      - name: Stage the runtime into the protected installation (root-owned, ephemeral runner only)
+        run: bash scripts/stage-wellforge-runtime.sh
+      # Explicit preflight, before any scenario, over the WHOLE installation: every file, directory and symlink of the interpreter
+      # and of the runtime (root-owned, not group/other-writable, no ACL, no setuid, symlinks resolved and confined), every
+      # ancestor, every module the staged interpreter actually imports (-I -S, from a non-checkout cwd), every native library
+      # (ldd), nothing resolving into this checkout; then WF-008A's own readiness check, unchanged, from the STAGED path as the
+      # unprivileged user. The namei/getfacl lines make a refusal name the directory and its mode in the log.
+      - name: Preflight - verify the whole installation closure, then WF-008A readiness (staged path)
         run: |
           set -eu
-          uv python install --managed-python 3.13
-          src=$(dirname "$(dirname "$(readlink -f "$(uv python find --managed-python 3.13)")")")
-          dst=/usr/lib/wf-node-python
-          sudo rm -rf "$dst"
-          sudo cp -a "$src" "$dst"
-          sudo chown -R root:root "$dst"
-          sudo chmod -R go-w "$dst"
-          # the copy may inherit default ACLs from its parent: strip them from the copied tree only (never from a shared directory)
-          sudo setfacl -b -R "$dst"
-          sudo install -d -m 0755 -o root -g root /etc/wellforge
-          if [ -r /sys/class/dmi/id/product_uuid ] || sudo test -r /sys/class/dmi/id/product_uuid; then
-            sudo cat /sys/class/dmi/id/product_uuid | sudo tee /etc/wellforge/product_uuid >/dev/null
-          else
-            cat /proc/sys/kernel/random/uuid | sudo tee /etc/wellforge/product_uuid >/dev/null
-          fi
-          sudo chown root:root /etc/wellforge/product_uuid
-          sudo chmod 0644 /etc/wellforge/product_uuid
-          test -s /etc/machine-id
-          echo "WF_NODE_PYTHON=$dst/bin/python3.13" >> "$GITHUB_ENV"
-      # Explicit preflight, before any scenario: (1) the whole interpreter dependency closure - the tree, every symlink's resolved target,
-      # the shared libraries the interpreter and its extension modules link - must be root-owned, not group/other-writable, free of extra
-      # ACL entries, with every ancestor directory the same; (2) WF-008A's own readiness check (forge-worker.py check) and the SQLite floor.
-      - name: Preflight - verify the interpreter dependency closure, then WF-008A readiness
-        run: |
-          set -eu
+          test "$(id -u)" != 0
+          # who reaps orphans matters to the host-backend termination proof (a killed worker's leader must leave /proc): informational
+          echo "pid 1: $(ps -p 1 -o comm= || true); subreaper-free ancestry expected"
           py=/usr/lib/wf-node-python/bin/python3.13
-          real=$(readlink -f "$py")
-          echo "interpreter: $py -> $real"
-          for p in "$py" "$real" /usr/lib/wf-node-python/lib /usr/lib/wf-node-python/lib/python3.13 /usr/lib/wf-node-python/lib/python3.13/lib-dynload /etc/wellforge/product_uuid; do
-            [ -e "$p" ] || continue
+          rt=/usr/lib/wellforge
+          for p in "$py" "$(readlink -f "$py")" "$rt/wellforge-plugin/scripts/forge-worker.py" /usr/lib/wf-node-python/lib/python3.13/site-packages /etc/wellforge/product_uuid /etc/machine-id; do
             r=$(readlink -f "$p")
             echo "--- namei -m $r"; namei -m "$r"
             echo "--- getfacl $r"; getfacl -p "$r"
           done
-          /usr/bin/python3 -I scripts/check-interpreter-closure.py /usr/lib/wf-node-python "$py"
-          # the path rule judges every ancestor of the checkout too: print them, so a refusal names the directory and its mode
-          namei -m "$PWD/wellforge-plugin/scripts/forge-worker.py"
-          # WF-008A's own first-stage readiness check, unchanged, under the node interpreter
-          env -i PATH=/usr/bin:/bin "$py" -I -S wellforge-plugin/scripts/forge-worker.py check
+          echo "--- the checkout's own ancestors (informational: nothing runs from here)"; namei -m "$PWD/wellforge-plugin/scripts/forge-worker.py"
+          /usr/bin/python3 -I scripts/check-interpreter-closure.py /usr/lib/wf-node-python "$py" --runtime-root "$rt" \
+            --forbid "$(readlink -f "$GITHUB_WORKSPACE")" --identity-file /etc/wellforge/product_uuid --identity-file /etc/machine-id \
+            --readiness --skip-import provision
+          # WF-008A's first-stage readiness check itself, printed, from the staged path (the script above ran it too)
+          env -i PATH=/usr/bin:/bin "$py" -I -S "$rt/wellforge-plugin/scripts/forge-worker.py" check
           env -i PATH=/usr/bin:/bin "$py" -I -S -c 'import sqlite3, sys; print(sys.version.split()[0], "sqlite", sqlite3.sqlite_version); assert tuple(map(int, sqlite3.sqlite_version.split("."))) >= (3, 51, 3)'
       - name: forgesched-scenarios.test.py (container on rootful dockerd, then host)
         env:
           WF_REQUIRE_DOCKER: "1"
           WF_DOCKER_SOCKET: /var/run/docker.sock
           WF_DOCKER_PROFILE: linux-rootful
-        run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-scenarios.test.py
+          # WF_RUNTIME_ROOT and WF_NODE_PYTHON come from the staging step (GITHUB_ENV): the scenarios execute the staged install only.
+          # No `--with pyyaml`: pyyaml is the staged interpreter's own; the harness fails if any module resolves from the checkout.
+        run: uv run --managed-python --python 3.13 python scripts/tests/forgesched-scenarios.test.py
 
   forgeworker-docker-rootless:
     name: forgeworker real Docker (Linux, rootless dockerd as the runner user)
