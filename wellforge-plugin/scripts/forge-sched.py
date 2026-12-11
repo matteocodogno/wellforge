@@ -184,7 +184,18 @@ def _decision(args, command):
                                    "gate": args.gate, "request_id": args.request_id or uuid.uuid4().hex})
 
 
+HOST_TERMINATION_LIMIT = ("macOS: the host backend cannot prove that a worker's process group has terminated (WF-008A); "
+                          "a host attempt here ends termination_unverified and its task waits for a person (needs_human), "
+                          "so use the container backend for runs that must conclude unattended")
+
+
 def cmd_doctor(args):
+    """Report, never prompt and never change anything: the interpreter and its SQLite, the state dir, runner.json and
+    the operators file, the gateway socket, the node (profile, interpreter) and whether a `runner` session is allowed
+    on it, every configured adapter's readiness with the operator's action, the same-UID trust statement, and the
+    platform's limitations (macOS: host termination is unverifiable)."""
+    import platform
+    import sqlite3
     state = _state(args)
     checks = []
 
@@ -195,11 +206,19 @@ def cmd_doctor(args):
             checks.append({"check": name, "ok": True, "detail": detail})
             return value
         except SchedError as e:
-            checks.append({"check": name, "ok": False, "error": e.code, "detail": e.message})
+            checks.append({"check": name, "ok": False, "error": e.code, "detail": e.message,
+                           **({"action": e.detail["action"]} if e.detail.get("action") else {})})
         except Exception as e:  # noqa: BLE001 - doctor reports, it never raises
-            checks.append({"check": name, "ok": False, "error": type(e).__name__, "detail": str(e)[:300]})
+            checks.append({"check": name, "ok": False, "error": getattr(e, "code", type(e).__name__),
+                           "detail": str(getattr(e, "message", e))[:300]})
         return None
 
+    def sqlite_ok():
+        from forgerun import db as DB
+        DB.check_runtime()
+        return "Python %s, SQLite %s" % (platform.python_version(), sqlite3.sqlite_version)
+    interpreter = {"python": sys.executable, "version": platform.python_version(), "sqlite": sqlite3.sqlite_version}
+    check("interpreter links SQLite >= 3.51.3 (the run store)", sqlite_ok)
     check("state dir owner-only (0700) on a trusted chain",
           lambda: CF.check_state_dir(state, allow_sticky=args.allow_sticky))
     cfg = check("runner.json and operators file", lambda: CF.load(state, allow_sticky=args.allow_sticky))
@@ -208,17 +227,39 @@ def cmd_doctor(args):
         check("gateway socket 0600 and ours", lambda: GW.verify_place(state, sock, allow_sticky=args.allow_sticky))
     else:
         checks.append({"check": "gateway socket", "ok": True, "detail": "absent (no scheduler is serving)"})
-    readiness = {}
+    readiness, node = {}, None
     if cfg is not None:
         from forgeworker import authz as AZ
         from forgeworker import node as N
-        check("runner session on this node", lambda: AZ.check_session(
-            N.load(cfg.node_state, allow_sticky=cfg.allow_sticky), session="runner") or "allowed")
-        for name, problem in CF.adapter_wiring_problems(cfg).items():
-            readiness[name] = {"ready": False, "code": "harness_unavailable", "action": problem}
+        nd = check("node record (node.json)", lambda: N.load(cfg.node_state, allow_sticky=cfg.allow_sticky))
+        node = {"node_state": cfg.node_state, "backends": list(cfg.backends), "profile": None, "interpreter": None,
+                "runner_session": "unknown (no node record)"}
+        if nd is not None:
+            node.update(profile=nd.profile, interpreter=nd.interpreter)
+            if check("runner session on this node", lambda: AZ.check_session(nd, session="runner") or "allowed"):
+                node["runner_session"] = "allowed"
+            else:
+                node["runner_session"] = "refused: %s" % checks[-1].get("error")
+        else:
+            checks.append({"check": "runner session on this node", "ok": False, "error": "node_unavailable",
+                           "detail": "no readable node record at %s: provision the node first" % cfg.node_state})
+        adapters, _contracts, refused = CF.load_adapters(cfg)
+        for name, problem in refused.items():
+            readiness[name] = {"ready": False, "code": problem["code"], "action": problem["action"]}
+        for name, adapter in sorted(adapters.items()):
+            try:
+                r = adapter.readiness(None)    # binary and provisioning only: an adapter's readiness never prompts
+                readiness[name] = {"ready": bool(r.ready), "code": r.code, "action": r.action}
+            except Exception as e:  # noqa: BLE001
+                readiness[name] = {"ready": False, "code": "harness_unavailable",
+                                   "action": "adapter readiness failed (%s): check its runner.json settings"
+                                             % type(e).__name__}
+    limitations = [HOST_TERMINATION_LIMIT] if sys.platform == "darwin" else []
     ok = all(c["ok"] for c in checks)
-    out({"ok": ok, "command": "doctor", "state": state, "checks": checks, "readiness": readiness,
-         "verification": sorted(cfg.verification) if cfg else [], "trust": TRUST_STATEMENT})
+    out({"ok": ok, "command": "doctor", "state": state, "platform": "%s %s" % (platform.system(), platform.machine()),
+         "interpreter": interpreter, "node": node, "checks": checks, "readiness": readiness,
+         "verification": sorted(cfg.verification) if cfg else [], "trust": TRUST_STATEMENT,
+         "limitations": limitations})
     return EXIT_OK if ok else EXIT_REFUSED
 
 
