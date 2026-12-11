@@ -82,8 +82,9 @@ for fname in ("store.py", "recovery.py", "importer.py"):
         emitted |= set(re.findall(r"_journal\(\s*c\s*,[^\"]*?\"([a-z_]+\.[a-z_]+)\"", f.read()))
 C.true("the scan finds the producers' event types", len(emitted) >= 20)
 written = {r[0] for r in conn.execute("SELECT DISTINCT type FROM journal")}
-C.check("the scenario writes every event type the package can write", sorted(emitted - written), [])
-C.check("every event type has a replay handler", sorted(emitted - set(replay.HANDLERS)), [])
+# schema v3's events (WF-009) are written and replayed by forgerun-v3.test.py, not by this scenario
+C.check("the scenario writes every event type the package can write", sorted(emitted - written - set(replay.V3_HANDLERS)), [])
+C.check("every event type has a replay handler", sorted(emitted - set(replay.HANDLERS) - set(replay.V3_HANDLERS)), [])
 C.check("no handler for an event nobody writes", sorted(set(replay.HANDLERS) - emitted), [])
 
 # ══ a store produced by every API path replays identically (AC-7.1) ═══════════════════════════

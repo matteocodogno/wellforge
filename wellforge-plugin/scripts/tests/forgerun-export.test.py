@@ -87,7 +87,7 @@ raw = read(p1)
 rows = lines(p1)
 plan_sha = conn.execute("SELECT plan_sha256 FROM runs WHERE run_id = ?", (RUN,)).fetchone()[0]
 C.check("the header names the format, the store schema, the run, its plan and its kind", rows[0],
-        {"format": "wellforge-runlog/0.1", "schema_version": 2, "run_id": RUN, "plan_sha256": plan_sha,
+        {"format": "wellforge-runlog/0.1", "schema_version": 3, "run_id": RUN, "plan_sha256": plan_sha,
          "kind": "native"})
 C.check("every line is canonical JSON", [x.decode("utf-8") == canonical.dumps(json.loads(x))
                                           for x in raw.splitlines()].count(False), 0)

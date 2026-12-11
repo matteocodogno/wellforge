@@ -18,6 +18,7 @@ sys.path.insert(0, HERE)
 import forgerun_testlib as T  # noqa: E402
 
 T.need_supported_sqlite()
+from forgerun import migrations  # noqa: E402
 
 C = T.Checker("forgerun-obligations")
 ROOT = T.make_tmp()
@@ -70,7 +71,7 @@ W = T.World(ROOT, "base")
 R = W.raw()
 have = {r[0] for r in R.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 C.check("a new store has the five v2 tables", sorted(have & set(T.V2_TABLES)), sorted(T.V2_TABLES))
-C.check("a new store is at schema version 2", R.execute("PRAGMA user_version").fetchone()[0], 2)
+C.check("a new store is at schema version 3 (v2 and the additive v3)", R.execute("PRAGMA user_version").fetchone()[0], 3)
 TRIGGERS = {r[0] for r in R.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
 
 K = W.lease()  # task running, attempt running
@@ -769,7 +770,7 @@ V2_TRIGGERS = sorted([
     "requests_no_replace_upd", "executions_no_replace_upd", "executions_no_replace_attempt_upd", "effects_no_replace_upd",
     "runs_no_replace_historical_upd", "attempts_no_replace_terminal_upd", "attempts_no_replace_terminal_seq_upd"])
 C.check("the store has exactly the v2 triggers (plan 7.3), by name", sorted(
-    t for t in TRIGGERS if t not in ("journal_no_update", "journal_no_delete", "plans_no_update", "plans_no_delete",
+    t for t in TRIGGERS - {n for k, n in migrations.V3_OBJECTS if k == "trigger"} if t not in ("journal_no_update", "journal_no_delete", "plans_no_update", "plans_no_delete",
                                      "runtime_events_no_update", "runtime_events_no_delete", "runs_native_needs_plan",
                                      "runs_binding_immutable", "runs_historical_no_update", "runs_historical_no_delete",
                                      "attempts_terminal_immutable", "attempts_no_delete")), V2_TRIGGERS)

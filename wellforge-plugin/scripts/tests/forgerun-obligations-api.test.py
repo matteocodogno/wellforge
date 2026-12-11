@@ -64,12 +64,12 @@ C.check("a trigger altered in place (same name) is detected: store_corrupted", c
 W = T.World(ROOT, "reval3")
 W.task()
 ext = W.raw()
-ext.execute("PRAGMA user_version = 3")
-C.check("a store whose user_version is no longer 2 is refused by the next write: schema_unsupported",
+ext.execute("PRAGMA user_version = 4")
+C.check("a store whose user_version is no longer 3 is refused by the next write: schema_unsupported",
         code_of(lambda: W.task()), "schema_unsupported")
-ext.execute("PRAGMA user_version = 1")
-C.check("... and a downgraded user_version too", code_of(lambda: W.task()), "schema_unsupported")
 ext.execute("PRAGMA user_version = 2")
+C.check("... and a downgraded user_version too", code_of(lambda: W.task()), "schema_unsupported")
+ext.execute("PRAGMA user_version = 3")
 C.check("restored, writes work again", code_of(lambda: W.task()), None)
 
 W = T.World(ROOT, "reval4")

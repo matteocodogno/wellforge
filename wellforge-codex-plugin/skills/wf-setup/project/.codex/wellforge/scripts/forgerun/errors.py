@@ -13,6 +13,8 @@ CODES = frozenset({
     "store_relocated",
     # schema v2 (WF-008 T2, plan.md 7.3/7.4): managed-resource obligations
     "resource_obligation_open", "observation_stale", "inspector_unregistered", "attempt_sealed",
+    # schema v3 (WF-009, plan 3-4): approval bindings and the run DAG
+    "approval_stale", "approval_conflict", "approval_mismatch", "request_conflict", "dependency_cycle",
 })
 
 # Codes that mean "the store itself is unavailable" (CLI exit code 3).

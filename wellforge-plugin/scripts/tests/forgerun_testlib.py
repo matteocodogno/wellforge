@@ -454,6 +454,7 @@ def ob_state(raw, obligation_id):
 
 # ── the released v1 client (plugin-v2.80.0), as a separate process ───────────────────────
 V1_ROOT = os.path.join(HERE, "fixtures", "forgerun-v1")
+V2_ROOT = os.path.join(HERE, "fixtures", "forgerun-v2")  # the last schema-v2 client (WF-009 base 2391cc9)
 
 
 class V1Client:
@@ -462,8 +463,8 @@ class V1Client:
     its prepared statements are the ones the migration must not outlive. Every request is one JSON
     line; a reply is `{"ok": v}`, `{"error": code}`, `{"exception": type}`, or `{"died": rc}`."""
 
-    def __init__(self):
-        self.p = subprocess.Popen([sys.executable, "-I", os.path.join(V1_ROOT, "driver.py"), V1_ROOT],
+    def __init__(self, root=V1_ROOT):
+        self.p = subprocess.Popen([sys.executable, "-I", os.path.join(root, "driver.py"), root],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True)
 
@@ -507,6 +508,13 @@ class V1Client:
                 f.close()
             except OSError:
                 pass
+
+
+class V2Client(V1Client):
+    """The same driver over the schema-v2 client (fixtures/forgerun-v2)."""
+
+    def __init__(self):
+        super().__init__(V2_ROOT)
 
 
 def v1_populate(v1, tag="m"):
@@ -558,5 +566,17 @@ def v2_snapshot(conn):
     """Every v1 table and every v2 table, whole (what a refused v1 operation must leave unchanged)."""
     out = snapshot(conn)
     for t in V2_TABLES:
+        out[t] = [tuple(r) for r in conn.execute("SELECT * FROM %s ORDER BY rowid" % t)]
+    return out
+
+
+V3_TABLES = ("run_requests", "task_specs", "task_edges", "approvals", "budgets", "attempt_deadlines",
+             "usage_snapshots", "deliveries", "run_heads", "node_journal")
+
+
+def v3_snapshot(conn):
+    """Every v1, v2 and v3 table, whole (meta included): what a refused write must leave unchanged."""
+    out = v2_snapshot(conn)
+    for t in V3_TABLES:
         out[t] = [tuple(r) for r in conn.execute("SELECT * FROM %s ORDER BY rowid" % t)]
     return out

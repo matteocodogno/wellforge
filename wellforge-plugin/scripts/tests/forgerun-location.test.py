@@ -486,7 +486,7 @@ c.execute("PRAGMA user_version = 99")
 c.close()
 before_bytes = open(p8, "rb").read()
 e = C.raises("a newer schema -> schema_unsupported", "schema_unsupported", lambda: Store.open(repo8))
-C.check("the refusal names both versions", (e.detail["store_version"], e.detail["client_version"]), (99, 2))
+C.check("the refusal names both versions", (e.detail["store_version"], e.detail["client_version"]), (99, 3))
 C.check("the newer store was not written", open(p8, "rb").read(), before_bytes)
 C.check("no other database was created for a newer schema", len(T.find_dbs(os.path.join(repo8, ".git"))) , 1)
 

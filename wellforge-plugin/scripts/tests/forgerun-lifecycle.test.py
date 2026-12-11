@@ -29,13 +29,15 @@ EXPECT_STATES = {
 EXPECT_ALLOWED = {
     "run": {("open", "closed"), ("open", "recovery_required"),
             ("recovery_required", "needs_human"), ("recovery_required", "closed"),
-            ("needs_human", "open"), ("needs_human", "closed")},
+            ("needs_human", "open"), ("needs_human", "closed"),
+            ("recovery_required", "open")},  # schema v3 (WF-009): reopen_run, never resolve
     "task": {("pending", "claimed"), ("pending", "cancelled"), ("ready", "claimed"), ("claimed", "running"),
              ("running", "succeeded"), ("running", "failed"), ("running", "cancelled"),
              ("claimed", "recovery_required"), ("running", "recovery_required"),
              ("recovery_required", "ready"), ("recovery_required", "needs_human"),
              ("recovery_required", "failed"), ("recovery_required", "cancelled"),
-             ("needs_human", "ready"), ("needs_human", "failed"), ("needs_human", "cancelled")},
+             ("needs_human", "ready"), ("needs_human", "failed"), ("needs_human", "cancelled"),
+             ("failed", "ready"), ("ready", "cancelled")},  # schema v3 (WF-009): requeue, cancel_queued
     "attempt": {("claimed", "running"), ("running", "succeeded"), ("running", "failed"),
                 ("running", "cancelled"), ("claimed", "abandoned"), ("running", "abandoned"),
                 ("claimed", "lost"), ("running", "lost")},
@@ -57,7 +59,12 @@ NEEDS_HUMAN = {"effect_outcome_unknown", "execution_status_unknown", "plan_missi
 
 
 # a reason that belongs to ONE transition, not to every move into the target state (AC-6.8)
-EXPECT_TRANSITION_REASONS = {("task", "pending", "cancelled"): {"abandoned_unstarted"}}
+EXPECT_TRANSITION_REASONS = {("task", "pending", "cancelled"): {"abandoned_unstarted"},
+                             # schema v3 (WF-009): each new move carries its own reason
+                             ("task", "failed", "ready"): {"retry"}, ("task", "ready", "cancelled"): {"cancelled_queued"},
+                             ("run", "recovery_required", "open"): {"reconciled"}}
+# the one row that leaves a terminal state: a policy-controlled re-queue (WF-009), which creates no attempt
+EXPECT_TERMINAL_EXITS = {"run": [], "task": [("failed", "ready")], "attempt": []}
 
 
 def refused(entity, frm, to, reason=None):
@@ -99,8 +106,8 @@ for ent in lifecycle.ENTITIES:
             [p for p in lifecycle.TRANSITIONS[ent]
              if p[0] not in EXPECT_STATES[ent] or p[1] not in EXPECT_STATES[ent]], [])
     # terminal states have no way out (AC-3.2 / AC-3.5: attempts never leave a terminal state)
-    C.check("%s: no row leaves a terminal state" % ent,
-            [p for p in lifecycle.TRANSITIONS[ent] if p[0] in EXPECT_TERMINAL[ent]], [])
+    C.check("%s: no row leaves a terminal state but the requeue" % ent,
+            sorted(p for p in lifecycle.TRANSITIONS[ent] if p[0] in EXPECT_TERMINAL[ent]), EXPECT_TERMINAL_EXITS[ent])
     # every non-initial state is reachable from the initial state
     seen, todo = {lifecycle.INITIAL[ent]}, [lifecycle.INITIAL[ent]]
     while todo:
@@ -113,13 +120,16 @@ for ent in lifecycle.ENTITIES:
 
 C.check("a terminal task cannot move to running (no retry in WF-007)",
         refused("task", "failed", "running"), "invalid_transition")
-C.check("a terminal task cannot be re-claimed", refused("task", "failed", "ready"), "invalid_transition")
+C.check("a terminal task cannot be re-claimed", refused("task", "failed", "claimed"), "invalid_transition")
+C.check("a failed task is made ready only with the requeue reason", (refused("task", "failed", "ready"),
+        refused("task", "failed", "ready", "retry"), lifecycle.TRANSITIONS["task"][("failed", "ready")]),
+        ("invalid_transition", None, "requeue"))
 C.check("a terminal attempt cannot be reopened",
         refused("attempt", "failed", "running"), "invalid_transition")
 C.check("a lost attempt stays lost", refused("attempt", "lost", "abandoned", "session_ended_without_outcome"),
         "invalid_transition")
-C.check("ready is entered only from recovery or a human decision",
-        sorted(f for f, t in EXPECT_ALLOWED["task"] if t == "ready"), ["needs_human", "recovery_required"])
+C.check("ready is entered only from recovery, a human decision or the requeue",
+        sorted(f for f, t in EXPECT_ALLOWED["task"] if t == "ready"), ["failed", "needs_human", "recovery_required"])
 C.check("a new attempt (claim) starts only from pending or ready",
         sorted(f for f, t in EXPECT_ALLOWED["task"] if t == "claimed"), ["pending", "ready"])
 C.check("an unknown state is refused", refused("task", "bogus", "ready"), "invalid_transition")
@@ -146,7 +156,7 @@ C.check("a reason on a target that takes none is refused",
         refused("task", "pending", "claimed", "lease_expired"), "invalid_transition")
 C.check("a run closes without a reason", refused("run", "open", "closed"), None)
 # AC-6.8: abandoning a never-started task is its own transition with its own closed reason
-C.check("per-transition reasons are data: exactly pending -> cancelled",
+C.check("per-transition reasons are data: pending -> cancelled and the three v3 moves",
         {k: set(v) for k, v in lifecycle.TRANSITION_REASONS.items()}, EXPECT_TRANSITION_REASONS)
 C.check("pending -> cancelled with abandoned_unstarted is legal",
         refused("task", "pending", "cancelled", "abandoned_unstarted"), None)
@@ -161,7 +171,7 @@ C.check("the reason is not a free pass: running -> cancelled and recovery_requir
         (None, None, "invalid_transition", "invalid_transition"))
 C.check("only a task that never started is abandoned: no other state reaches cancelled by abandonment",
         sorted(f for (f, t), op in lifecycle.TRANSITIONS["task"].items()
-               if t == "cancelled" and op == "resolve" and (("task", f, t) in lifecycle.TRANSITION_REASONS)),
+               if t == "cancelled" and "resolve" in op.split("|") and (("task", f, t) in lifecycle.TRANSITION_REASONS)),
         ["pending"])
 C.check("an administrative run close is escalated or partial, never completed",
         list(lifecycle.ADMIN_CLOSE_RESULTS), ["escalated", "partial"])
@@ -172,11 +182,12 @@ C.check("recovery_required is left by recovery (ready, needs_human) or a person 
         {t: lifecycle.TRANSITIONS["task"][("recovery_required", t)]
          for f, t in EXPECT_ALLOWED["task"] if f == "recovery_required"},
         {"ready": "recover", "needs_human": "recover", "failed": "resolve", "cancelled": "resolve"})
-C.check("a run leaves recovery_required by recovery (needs_human) or a person ending it (closed); "
-        "it leaves needs_human only by a person",
+C.check("a run leaves recovery_required by recovery (needs_human), reopen_run after reconciliation (open) or a "
+        "person ending it (closed); it leaves needs_human only by a person",
         {(f, t): lifecycle.TRANSITIONS["run"][(f, t)] for f, t in EXPECT_ALLOWED["run"]
          if f in ("recovery_required", "needs_human")},
         {("recovery_required", "needs_human"): "recover", ("recovery_required", "closed"): "resolve",
+         ("recovery_required", "open"): "reopen_run",
          ("needs_human", "open"): "resolve", ("needs_human", "closed"): "resolve"})
 
 # ── reconciliation precedes execution: no direct human bypass (fix round 2; AC-4.3, AC-6.4, AC-6.6) ──
@@ -187,16 +198,17 @@ C.check("a person cannot make a recovery_required task ready (only recover can)"
 C.check("the table gives a person no row from recovery_required into an execution-eligible state",
         sorted(t for (f, t), op in lifecycle.TRANSITIONS["task"].items()
                if f == "recovery_required" and t in ("ready", "claimed") and "resolve" in op), [])
-C.check("a recovery_required run cannot be reopened by anyone: no row reaches open from there",
+C.check("a recovery_required run is reopened only by reopen_run, with its reason (never by resolve)",
         (lifecycle.allowed("run", "recovery_required", "open"),
-         refused("run", "recovery_required", "open"), refused("run", "recovery_required", "open")),
-        (False, "invalid_transition", "invalid_transition"))
-C.check("a run is reopened only from needs_human, by a person",
+         refused("run", "recovery_required", "open"), refused("run", "recovery_required", "open", "reconciled"),
+         lifecycle.TRANSITIONS["run"][("recovery_required", "open")]),
+        (True, "invalid_transition", None, "reopen_run"))
+C.check("a run is reopened from needs_human by a person, from recovery_required by reopen_run only",
         sorted((f, op) for (f, t), op in lifecycle.TRANSITIONS["run"].items() if t == "open" and f != "open"),
-        [("needs_human", "resolve")])
-C.check("a task is made ready by recover (from recovery_required) or by a person from needs_human only",
+        [("needs_human", "resolve"), ("recovery_required", "reopen_run")])
+C.check("a task is made ready by recover, by a person from needs_human, or by the requeue from failed",
         sorted((f, op) for (f, t), op in lifecycle.TRANSITIONS["task"].items() if t == "ready"),
-        [("needs_human", "resolve"), ("recovery_required", "recover")])
+        [("failed", "requeue"), ("needs_human", "resolve"), ("recovery_required", "recover")])
 C.check("a person's exits from recovery_required end the entity: failed, cancelled, closed",
         sorted(t for (f, t), op in lifecycle.TRANSITIONS["task"].items()
                if f == "recovery_required" and op == "resolve")
@@ -210,7 +222,8 @@ C.true("no attempt or task state is named after the harness",
 C.check("run results are the v3 vocabulary", list(lifecycle.RUN_RESULTS), ["completed", "escalated", "partial"])
 C.check("trace fact kinds", list(lifecycle.FACT_KINDS),
         ["verdict", "fix_round", "extension", "eval_attempt", "agent", "revision", "lifecycle",
-         "drift_event", "env_fault"])
+         "drift_event", "env_fault", "attempt_summary", "cancel_requested", "termination_verified", "reconciled",
+         "delivery", "approval", "refusal"])
 try:
     lifecycle.check("task", "failed", "ready")
 except StoreError as e:

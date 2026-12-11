@@ -1,4 +1,4 @@
-"""Ordered, forward-only, transactional migrations (AC-2.4) and schema v1.
+"""Ordered, forward-only, transactional migrations (AC-2.4): schema v1, v2 (WF-008) and v3 (WF-009).
 
 `ensure_schema()`: a store already at SCHEMA_VERSION is not written. A newer store is
 refused (`schema_unsupported`) with no write. An older one is migrated inside one
@@ -390,9 +390,148 @@ V2 = [
 
 
 _OBJECT_NAME = re.compile(r"^CREATE (?:UNIQUE )?(TABLE|INDEX|TRIGGER) (\w+)")
-# every table, index and trigger the v2 step creates, by (type, name): the set the contract covers
-V2_OBJECTS = tuple((m.group(1).lower(), m.group(2)) for m in
-                   (_OBJECT_NAME.match(" ".join(step.split())) for step in V2 if isinstance(step, str)) if m)
+
+
+def _objects(steps):
+    """Every table, index and trigger a migration step creates, by (type, name): the set a contract covers."""
+    return tuple((m.group(1).lower(), m.group(2)) for m in
+                 (_OBJECT_NAME.match(" ".join(step.split())) for step in steps if isinstance(step, str)) if m)
+
+
+V2_OBJECTS = _objects(V2)
+
+
+# ── schema v3: the headless runner's state (WF-009, plan 3 and 17 R11) ──
+# Additive: eight tables beside WF-007's, nothing of v1 or v2 is altered. The rules the plan names are
+# guards here (immutable request, task rows and edges; append-only usage and node journal; a decided
+# approval and a settled delivery never change) and the same tamper-evidence caveat applies (M1).
+def _in(values):
+    return ",".join("'%s'" % v for v in values)
+
+
+def _immutable(table, stem):
+    return [_trigger(stem + "_no_update", "UPDATE", table, "1", _INV),
+            _trigger(stem + "_no_delete", "DELETE", table, "1", _INV)]
+
+
+def _no_replace(table, stem, key):
+    return _trigger(stem + "_no_replace", "INSERT", table,
+                    "EXISTS (SELECT 1 FROM %s x WHERE x.%s = NEW.%s)" % (table, key, key), _CONFLICT)
+
+
+_APPROVAL_BINDING = ("approval_id", "run_id", "task_id", "request_sha256", "gate", "scope_sha256", "revision",
+                     "opened_at")
+_DELIVERY_IDENTITY = ("delivery_id", "task_id", "attempt_id", "input_sha", "recorded_at")
+
+V3 = [
+    """CREATE TABLE run_requests (
+  run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
+  request_sha256 TEXT NOT NULL, request_json TEXT NOT NULL, caller_uid INTEGER NOT NULL,
+  profile TEXT NOT NULL CHECK (profile IN (%s)), base_sha TEXT NOT NULL,
+  effective_risk TEXT NOT NULL CHECK (effective_risk IN (%s)), created_at TEXT NOT NULL)"""
+    % (_in(lifecycle.PROFILES), _in(lifecycle.RISKS)),
+    """CREATE TABLE task_specs (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(task_id),
+  kind TEXT NOT NULL CHECK (kind IN (%s)), procedure TEXT,
+  footprint_json TEXT NOT NULL, retry_class_json TEXT NOT NULL,
+  max_attempts INTEGER NOT NULL DEFAULT %d CHECK (max_attempts BETWEEN %d AND %d),
+  remediation_of TEXT REFERENCES tasks(task_id))"""
+    % ((_in(lifecycle.TASK_KINDS), lifecycle.DEFAULT_MAX_ATTEMPTS) + lifecycle.MAX_ATTEMPTS),
+    """CREATE TABLE task_edges (
+  edge_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(run_id),
+  task_id TEXT NOT NULL REFERENCES tasks(task_id), prereq_task_id TEXT NOT NULL REFERENCES tasks(task_id),
+  kind TEXT NOT NULL CHECK (kind IN (%s)), CHECK (task_id <> prereq_task_id),
+  UNIQUE (task_id, prereq_task_id))""" % _in(lifecycle.EDGE_KINDS),
+    "CREATE INDEX task_edges_by_run ON task_edges (run_id)",
+    "CREATE INDEX task_edges_by_prereq ON task_edges (prereq_task_id)",
+    """CREATE TABLE approvals (
+  approval_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(run_id),
+  task_id TEXT NOT NULL REFERENCES tasks(task_id),
+  request_sha256 TEXT NOT NULL, gate TEXT NOT NULL, scope_sha256 TEXT NOT NULL, revision TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN (%s)),
+  decided_by_uid INTEGER, decided_at TEXT, request_id TEXT, opened_at TEXT NOT NULL)"""
+    % _in(lifecycle.APPROVAL_STATES),
+    "CREATE UNIQUE INDEX approvals_pending ON approvals (run_id, task_id) WHERE state = 'pending'",
+    "CREATE INDEX approvals_by_task ON approvals (task_id)",
+    """CREATE TABLE budgets (
+  run_id TEXT PRIMARY KEY REFERENCES runs(run_id), run_deadline_utc TEXT, attempt_timeout_s INTEGER,
+  max_remediation INTEGER NOT NULL DEFAULT 1 CHECK (max_remediation BETWEEN %d AND %d),
+  cost_ceiling_usd REAL, token_ceiling INTEGER,
+  cap_kind TEXT NOT NULL CHECK (cap_kind IN (%s)))""" % (lifecycle.MAX_REMEDIATION + (_in(lifecycle.CAP_KINDS),)),
+    """CREATE TABLE attempt_deadlines (
+  attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id), deadline_utc TEXT NOT NULL)""",
+    """CREATE TABLE usage_snapshots (
+  snapshot_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(attempt_id),
+  session_id TEXT, model TEXT, scope TEXT NOT NULL CHECK (scope IN (%s)),
+  input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER,
+  cost_usd REAL, cost_kind TEXT CHECK (cost_kind IS NULL OR cost_kind IN (%s)),
+  cumulative_across_resume INTEGER NOT NULL CHECK (cumulative_across_resume IN (0, 1)),
+  observed_at TEXT NOT NULL, missing_reason TEXT)""" % (_in(lifecycle.USAGE_SCOPES), _in(lifecycle.COST_KINDS)),
+    "CREATE INDEX usage_snapshots_by_attempt ON usage_snapshots (attempt_id)",
+    """CREATE TABLE deliveries (
+  delivery_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(task_id),
+  attempt_id TEXT NOT NULL UNIQUE REFERENCES attempts(attempt_id),
+  input_sha TEXT NOT NULL, output_sha TEXT, harness_outcome TEXT NOT NULL,
+  delivery_outcome TEXT NOT NULL CHECK (delivery_outcome IN (%s)), detail TEXT,
+  recorded_at TEXT NOT NULL, settled_at TEXT)""" % _in(lifecycle.DELIVERY_OUTCOMES),
+    """CREATE TABLE run_heads (
+  run_id TEXT PRIMARY KEY REFERENCES runs(run_id), head_sha TEXT NOT NULL, moved_at TEXT NOT NULL)""",
+    """CREATE TABLE node_journal (
+  entry_id TEXT PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN (%s)),
+  data TEXT NOT NULL, request_id TEXT NOT NULL)""" % _in(lifecycle.NODE_KINDS),
+    "CREATE INDEX node_journal_by_at ON node_journal (at)",
+]
+V3 += (
+    # immutable records (plan 3): the request, the task_specs rows and the edges; usage and the node journal are
+    # append-only - nothing in any of them is updated or deleted, and a replacement path cannot delete a row
+    _immutable("run_requests", "run_request") + _immutable("task_specs", "task_spec")
+    + _immutable("task_edges", "task_edge") + _immutable("usage_snapshots", "usage")
+    + _immutable("node_journal", "node_journal")
+    + [_no_replace("run_requests", "run_request", "run_id"), _no_replace("task_specs", "task_spec", "task_id"),
+       _no_replace("task_edges", "task_edge", "edge_id"), _no_replace("usage_snapshots", "usage", "snapshot_id"),
+       _no_replace("node_journal", "node_journal", "entry_id"),
+       _no_replace("approvals", "approval", "approval_id"), _no_replace("budgets", "budget", "run_id"),
+       _no_replace("attempt_deadlines", "deadline", "attempt_id"),
+       _no_replace("deliveries", "delivery", "delivery_id"), _no_replace("run_heads", "run_head", "run_id")]
+    + [
+        # an edge joins two tasks of its own run
+        _trigger("task_edge_same_run", "INSERT", "task_edges",
+                 "NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = NEW.task_id AND t.run_id = NEW.run_id) OR "
+                 "NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id = NEW.prereq_task_id AND t.run_id = NEW.run_id)",
+                 _INV),
+        # approvals: opened pending (or granted, preauthorized at submit, with its decider); a decision moves a
+        # pending row once, never its binding; a decided row is never changed or removed
+        _trigger("approval_insert", "INSERT", "approvals",
+                 "NOT ((NEW.state = 'pending' AND NEW.decided_by_uid IS NULL AND NEW.decided_at IS NULL) OR "
+                 "(NEW.state = 'granted' AND NEW.decided_by_uid IS NOT NULL AND NEW.decided_at IS NOT NULL))", _INV),
+        _trigger("approval_decided_immutable", "UPDATE", "approvals", "OLD.state <> 'pending'", _INV),
+        _trigger("approval_binding", "UPDATE", "approvals",
+                 " OR ".join("NEW.%s IS NOT OLD.%s" % (c, c) for c in _APPROVAL_BINDING), _INV),
+        _trigger("approval_decision", "UPDATE", "approvals",
+                 "NEW.state = 'pending' OR NEW.decided_at IS NULL OR "
+                 "(NEW.state IN ('granted','rejected') AND NEW.decided_by_uid IS NULL)", _INV),
+        _trigger("approval_no_delete", "DELETE", "approvals", "1", _INV),
+        # a delivery is settled once (pending -> a final outcome); what it delivered never changes
+        _trigger("delivery_settled_immutable", "UPDATE", "deliveries", "OLD.delivery_outcome <> 'pending'", _INV),
+        _trigger("delivery_identity", "UPDATE", "deliveries",
+                 " OR ".join("NEW.%s IS NOT OLD.%s" % (c, c) for c in _DELIVERY_IDENTITY), _INV),
+        _trigger("delivery_no_delete", "DELETE", "deliveries", "1", _INV),
+        # the run head and the deadlines are never removed; a deadline is absolute and never moved
+        _trigger("run_head_no_delete", "DELETE", "run_heads", "1", _INV),
+        _trigger("run_head_identity", "UPDATE", "run_heads", "NEW.run_id IS NOT OLD.run_id", _INV),
+        _trigger("deadline_no_update", "UPDATE", "attempt_deadlines", "1", _INV),
+        _trigger("deadline_no_delete", "DELETE", "attempt_deadlines", "1", _INV),
+        _trigger("budget_no_delete", "DELETE", "budgets", "1", _INV),
+    ]
+)
+V3_OBJECTS = _objects(V3)
+
+
+def _digest(conn, objects):
+    have = {(r[0], r[1]): tuple(r) for r in conn.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
+    rows = [have.get(key) or (key[0], key[1], None, None) for key in sorted(objects)]
+    return hashlib.sha256(repr(rows).encode("utf-8")).hexdigest()
 
 
 def contract(conn):
@@ -402,33 +541,43 @@ def contract(conn):
     in place changes it (store_corrupted). It covers v2's objects only - WF-007's own schema is not
     its business. Tamper-evidence, not protection: a principal who may alter the schema may alter
     `meta` as well (plan 7.3, M1)."""
-    have = {(r[0], r[1]): tuple(r) for r in conn.execute(
-        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
-    rows = [have.get(key) or (key[0], key[1], None, None) for key in sorted(V2_OBJECTS)]
-    return hashlib.sha256(repr(rows).encode("utf-8")).hexdigest()
+    return _digest(conn, V2_OBJECTS)
+
+
+def contract_v3(conn):
+    """The same digest over the v3 objects (`meta.schema_contract_v3`), compared the same way."""
+    return _digest(conn, V3_OBJECTS)
+
+
+_CONTRACTS = (("schema_contract", "v2", contract), ("schema_contract_v3", "v3", contract_v3))
 
 
 def verify_contract(conn):
-    """`store_corrupted` unless the v2 schema objects are exactly what the v2 migration recorded. Run inside a
-    write transaction whenever `PRAGMA schema_version` moved since the last verification, and by
+    """`store_corrupted` unless the v2 and v3 schema objects are exactly what their migrations recorded. Run
+    inside a write transaction whenever `PRAGMA schema_version` moved since the last verification, and by
     `doctor`. Detects a trigger dropped or altered in place, a table replaced, a stray object; it is
     not protection against a principal who may rewrite `meta` as well (plan 7.3, M1)."""
-    row = conn.execute("SELECT value FROM meta WHERE key = 'schema_contract'").fetchone()
-    now = contract(conn)
-    if row is None or row[0] != now:
-        raise StoreError("store_corrupted",
-                         "the store's v2 schema (tables, indexes, triggers) is not what the v2 migration "
-                         "recorded: a guard may have been dropped or altered",
-                         {"recorded": None if row is None else row[0], "found": now})
+    for key, label, fn in _CONTRACTS:
+        row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        now = fn(conn)
+        if row is None or row[0] != now:
+            raise StoreError("store_corrupted",
+                             "the store's %s schema (tables, indexes, triggers) is not what the %s migration "
+                             "recorded: a guard may have been dropped or altered" % (label, label),
+                             {"recorded": None if row is None else row[0], "found": now, "contract": label})
 
 
 def _v2_contract(conn, ctx):
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_contract', ?)", (contract(conn),))
 
 
+def _v3_contract(conn, ctx):
+    conn.execute("INSERT INTO meta (key, value) VALUES ('schema_contract_v3', ?)", (contract_v3(conn),))
+
+
 # (version, [sql statement | callable(conn, ctx)]) — append only, never edit a shipped step.
-MIGRATIONS = [(1, V1 + [_v1_meta]), (2, V2 + [_v2_contract])]
-SCHEMA_VERSION = 2
+MIGRATIONS = [(1, V1 + [_v1_meta]), (2, V2 + [_v2_contract]), (3, V3 + [_v3_contract])]
+SCHEMA_VERSION = 3
 
 
 def user_version(conn):

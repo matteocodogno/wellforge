@@ -76,7 +76,7 @@ def blocked_world(name, tasks=("a",), effects=(), kinds=None):
     warm(v1, run)
     ks = {t: lease_v1(v1, run, t, effect=t in effects) for t in tasks}
     s = Store.open(repo, clock=FakeClock())  # the migration, under the v1 client's open connection
-    assert s.migrated and s.info()["schema_version"] == 2
+    assert s.migrated and s.info()["schema_version"] == 3
     obs = {}
     for t, k in ks.items():
         OB.bind_attempt(s, attempt_id=k["attempt_id"], holder="w", token=k["token"], node_id=T.NODE,
@@ -246,8 +246,8 @@ C.check("the migration commits while v1's snapshot is open", s.migrated, True)
 C.check("the snapshot still sees schema 1 and no v2 table",
         (v1.version()["ok"], v1.sql("SELECT COUNT(*) FROM sqlite_master WHERE name = 'resource_obligations'")["ok"][0][0],
          v1.sql("SELECT COUNT(*) FROM runs")["ok"][0][0]), (1, 0, rows))
-C.check("after the snapshot ends v1 sees schema 2", ("ok" in v1.sql("COMMIT"), v1.version()["ok"],
-        v1.sql("SELECT COUNT(*) FROM sqlite_master WHERE name = 'resource_obligations'")["ok"][0][0]), (True, 2, 1))
+C.check("after the snapshot ends v1 sees the current schema (3)", ("ok" in v1.sql("COMMIT"), v1.version()["ok"],
+        v1.sql("SELECT COUNT(*) FROM sqlite_master WHERE name = 'resource_obligations'")["ok"][0][0]), (True, 3, 1))
 C.check("v1's own write from (a) survived the migration", v1.sql("SELECT value FROM meta WHERE key = 'probe'")["ok"],
         [["v1-wrote-this"]])
 # (c) interleaved write transactions after the migration: v1 and v2 each commit, neither loses a row

@@ -31,8 +31,14 @@ V1_MATERIALIZED = ("runs", "tasks", "attempts", "executions", "effects", "reques
 # the result, so a store that never opened an obligation replays to exactly the v1 shape (AC-13.7)
 V2_MATERIALIZED = ("resource_obligations", "attempt_bindings", "attempt_seals", "runtime_retirements",
                    "credential_exposures")
-MATERIALIZED = V1_MATERIALIZED + V2_MATERIALIZED
-PK = {"runs": "run_id", "tasks": "task_id", "attempts": "attempt_id", "executions": "execution_id",
+# schema v3 (WF-009): the same rule - an empty v3 table is left out, so a store that never used one replays as before
+V3_MATERIALIZED = ("run_requests", "task_specs", "task_edges", "approvals", "budgets", "attempt_deadlines",
+                   "usage_snapshots", "deliveries", "run_heads", "node_journal")
+MATERIALIZED = V1_MATERIALIZED + V2_MATERIALIZED + V3_MATERIALIZED
+PK = {"run_requests": "run_id", "task_specs": "task_id", "task_edges": "edge_id", "approvals": "approval_id",
+      "budgets": "run_id", "attempt_deadlines": "attempt_id", "usage_snapshots": "snapshot_id",
+      "deliveries": "delivery_id", "run_heads": "run_id", "node_journal": "entry_id",
+      "runs": "run_id", "tasks": "task_id", "attempts": "attempt_id", "executions": "execution_id",
       "effects": "effect_id", "requests": "request_id", "resource_obligations": "obligation_id",
       "attempt_bindings": "attempt_id", "attempt_seals": "attempt_id", "runtime_retirements": "runtime_id",
       "credential_exposures": "exposure_id"}
@@ -365,6 +371,91 @@ def _credential_exposed(x, ev, d):
           ":declared_lifetime, :declared_revocation, :scope_note, :profile, :recorded_at)", d)
 
 
+# ── schema v3 (WF-009) ──────────────────────────────────────────────────────────────────────
+def _run_request_recorded(x, ev, d):
+    x.put("INSERT INTO run_requests (run_id, request_sha256, request_json, caller_uid, profile, base_sha, "
+          "effective_risk, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          (d["run_id"], d["request_sha256"], canonical.dumps(d["request"]), d["caller_uid"], d["profile"],
+           d["base_sha"], d["effective_risk"], d["created_at"]))
+
+
+def _task_spec_added(x, ev, d):
+    x.put("INSERT INTO task_specs (task_id, kind, procedure, footprint_json, retry_class_json, max_attempts, "
+          "remediation_of) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          (d["task_id"], d["kind"], d["procedure"], canonical.dumps(d["footprint"]), canonical.dumps(d["retry_class"]),
+           d["max_attempts"], d["remediation_of"]))
+
+
+def _task_edge_added(x, ev, d):
+    x.put("INSERT INTO task_edges (edge_id, run_id, task_id, prereq_task_id, kind) VALUES (?, ?, ?, ?, ?)",
+          (d["edge_id"], d["run_id"], d["task_id"], d["prereq_task_id"], d["kind"]))
+
+
+def _approval_opened(x, ev, d):
+    x.put("INSERT INTO approvals (approval_id, run_id, task_id, request_sha256, gate, scope_sha256, revision, state, "
+          "decided_by_uid, decided_at, request_id, opened_at) VALUES (:approval_id, :run_id, :task_id, "
+          ":request_sha256, :gate, :scope_sha256, :revision, :state, :decided_by_uid, :decided_at, :request_id, "
+          ":opened_at)", d)
+
+
+def _approval_decided(x, ev, d):
+    x.change("UPDATE approvals SET state = ?, decided_by_uid = ?, decided_at = ?, request_id = ? "
+             "WHERE approval_id = ? AND state = ?",
+             (d["to"], d["decided_by_uid"], d["decided_at"], d["request_id"], d["approval_id"], d["from"]),
+             "approval " + d["approval_id"])
+
+
+def _budget_set(x, ev, d):
+    x.put("INSERT INTO budgets (run_id, run_deadline_utc, attempt_timeout_s, max_remediation, cost_ceiling_usd, "
+          "token_ceiling, cap_kind) VALUES (:run_id, :run_deadline_utc, :attempt_timeout_s, :max_remediation, "
+          ":cost_ceiling_usd, :token_ceiling, :cap_kind)", d)
+
+
+def _deadline_set(x, ev, d):
+    x.put("INSERT INTO attempt_deadlines (attempt_id, deadline_utc) VALUES (?, ?)", (d["attempt_id"], d["deadline_utc"]))
+
+
+def _usage_recorded(x, ev, d):
+    x.put("INSERT INTO usage_snapshots (snapshot_id, attempt_id, session_id, model, scope, input, output, cache_read, "
+          "cache_write, cost_usd, cost_kind, cumulative_across_resume, observed_at, missing_reason) VALUES "
+          "(:snapshot_id, :attempt_id, :session_id, :model, :scope, :input, :output, :cache_read, :cache_write, "
+          ":cost_usd, :cost_kind, :cumulative_across_resume, :observed_at, :missing_reason)", d)
+
+
+def _delivery_recorded(x, ev, d):
+    x.put("INSERT INTO deliveries (delivery_id, task_id, attempt_id, input_sha, output_sha, harness_outcome, "
+          "delivery_outcome, detail, recorded_at, settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          (d["delivery_id"], d["task_id"], d["attempt_id"], d["input_sha"], d["output_sha"], d["harness_outcome"],
+           d["delivery_outcome"], None if d["detail"] is None else canonical.dumps(d["detail"]), d["recorded_at"],
+           d["settled_at"]))
+
+
+def _delivery_settled(x, ev, d):
+    x.change("UPDATE deliveries SET output_sha = ?, delivery_outcome = ?, detail = ?, settled_at = ? "
+             "WHERE delivery_id = ? AND delivery_outcome = ?",
+             (d["output_sha"], d["to"], None if d["detail"] is None else canonical.dumps(d["detail"]), d["settled_at"],
+              d["delivery_id"], d["from"]), "delivery " + d["delivery_id"])
+
+
+def _head_moved(x, ev, d):
+    if d["from"] is None:
+        x.put("INSERT INTO run_heads (run_id, head_sha, moved_at) VALUES (?, ?, ?)", (d["run_id"], d["to"], d["moved_at"]))
+    else:
+        x.change("UPDATE run_heads SET head_sha = ?, moved_at = ? WHERE run_id = ? AND head_sha = ?",
+                 (d["to"], d["moved_at"], d["run_id"], d["from"]), "the head of run " + d["run_id"])
+
+
+def _node_journaled(x, ev, d):
+    x.put("INSERT INTO node_journal (entry_id, at, kind, data, request_id) VALUES (?, ?, ?, ?, ?)",
+          (d["entry_id"], d["at"], d["kind"], canonical.dumps(d["data"]), d["request_id"]))
+
+
+def _task_moved(x, ev, d):
+    """requeue (failed -> ready, `retry`) and a queued cancel (-> cancelled): the reason is kept on the row."""
+    x.change("UPDATE tasks SET state = ?, state_reason = ? WHERE task_id = ? AND state = ?",
+             (d["to"], d["reason"], d["task_id"], d["from"]), "task " + d["task_id"])
+
+
 def _nothing(x, ev, d):
     """Facts and nothing else change no row: they are history, read by the trace export."""
 
@@ -404,6 +495,25 @@ V2_HANDLERS = {
     "credential.exposed": _credential_exposed,
 }
 
+# schema v3 (WF-009): the headless runner's state
+V3_HANDLERS = {
+    "run.request_recorded": _run_request_recorded,
+    "task.spec_added": _task_spec_added,
+    "task.edge_added": _task_edge_added,
+    "approval.opened": _approval_opened,
+    "approval.decided": _approval_decided,
+    "budget.set": _budget_set,
+    "attempt.deadline_set": _deadline_set,
+    "usage.recorded": _usage_recorded,
+    "delivery.recorded": _delivery_recorded,
+    "delivery.settled": _delivery_settled,
+    "run.head_moved": _head_moved,
+    "run.reopened": _run_state,
+    "node.journaled": _node_journaled,
+    "task.requeued": _task_moved,
+    "task.cancelled_queued": _task_moved,
+}
+
 
 _ALL = {"runs": "SELECT * FROM runs ORDER BY run_id", "tasks": "SELECT * FROM tasks ORDER BY task_id",
         "attempts": "SELECT * FROM attempts ORDER BY attempt_id",
@@ -415,6 +525,7 @@ _ALL = {"runs": "SELECT * FROM runs ORDER BY run_id", "tasks": "SELECT * FROM ta
         "attempt_seals": "SELECT * FROM attempt_seals ORDER BY attempt_id",
         "runtime_retirements": "SELECT * FROM runtime_retirements ORDER BY runtime_id",
         "credential_exposures": "SELECT * FROM credential_exposures ORDER BY exposure_id"}
+_ALL.update({t: "SELECT * FROM %s ORDER BY %s" % (t, PK[t]) for t in V3_MATERIALIZED})
 
 
 # ── applying records ────────────────────────────────────────────────────────────────────────
@@ -423,7 +534,7 @@ def apply(records):
     Returns {"tables": {table: [row dicts by key]}, "problems": [...], "events": n}."""
     x = _Run(records)
     for ev in records["journal"]:
-        handler = HANDLERS.get(ev["type"]) or V2_HANDLERS.get(ev["type"])
+        handler = HANDLERS.get(ev["type"]) or V2_HANDLERS.get(ev["type"]) or V3_HANDLERS.get(ev["type"])
         if handler is None:
             x.problem("unreplayable_event", ev, "no replay handler for event type %r" % ev["type"])
             continue
@@ -479,6 +590,21 @@ _SCOPE = {
     "credential_exposures": "SELECT * FROM credential_exposures WHERE attempt_id IN (SELECT attempt_id FROM "
                             "attempts WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?)) "
                             "ORDER BY exposure_id",
+    "run_requests": "SELECT * FROM run_requests WHERE run_id = ? ORDER BY run_id",
+    "task_specs": "SELECT * FROM task_specs WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?) "
+                  "ORDER BY task_id",
+    "task_edges": "SELECT * FROM task_edges WHERE run_id = ? ORDER BY edge_id",
+    "approvals": "SELECT * FROM approvals WHERE run_id = ? ORDER BY approval_id",
+    "budgets": "SELECT * FROM budgets WHERE run_id = ? ORDER BY run_id",
+    "attempt_deadlines": "SELECT * FROM attempt_deadlines WHERE attempt_id IN (SELECT attempt_id FROM attempts "
+                         "WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?)) ORDER BY attempt_id",
+    "usage_snapshots": "SELECT * FROM usage_snapshots WHERE attempt_id IN (SELECT attempt_id FROM attempts "
+                       "WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?)) ORDER BY snapshot_id",
+    "deliveries": "SELECT * FROM deliveries WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?) "
+                  "ORDER BY delivery_id",
+    "run_heads": "SELECT * FROM run_heads WHERE run_id = ? ORDER BY run_id",
+    # the node journal belongs to the node, not to a run: a run's own replay never carries it
+    "node_journal": "SELECT * FROM node_journal WHERE ? IS NULL ORDER BY entry_id",
 }
 def stored(conn, run_id=None):
     """The store's own materialized rows, one run's or all of them."""

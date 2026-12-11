@@ -183,7 +183,7 @@ finally:
     WF.plan_hash = orig
 src = open(os.path.join(PKG, "store.py"), encoding="utf-8").read()
 C.true("store.py does not restate the hash algorithm", "hashlib" not in src and "sha256" not in
-       src.replace("plan_sha256", ""))
+       src.replace("plan_sha256", "").replace("request_sha256", "").replace("scope_sha256", ""))
 
 # no pyyaml needed: a child where importing yaml fails creates a run
 child = subprocess.run(
@@ -428,7 +428,7 @@ for name, fn in (("add_task", lambda: s.add_task(request_id=rid(), run_id="hist-
                  ("record_fact", lambda: s.record_fact(request_id=rid(), run_id="hist-1", kind="agent", data={})),
                  ("close_run", lambda: s.close_run(request_id=rid(), run_id="hist-1", result="completed"))):
     C.raises("%s on a historical run" % name, "historical_readonly", fn)
-C.check("v1 schema carries the new trigger in place of a v2 step", (migrations.SCHEMA_VERSION, s.info()["schema_version"]), (2, 2))
+C.check("v1 schema carries the new trigger in place of a v2 step", (migrations.SCHEMA_VERSION, s.info()["schema_version"]), (3, 3))
 
 # ── request deduplication is the idempotency suite's (forgerun-idempotency.test.py) ──
 C.true("each successful mutation here left its request on file", count("requests") > 0)

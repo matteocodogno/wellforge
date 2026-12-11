@@ -463,11 +463,11 @@ v1c.close()
 
 
 def v1_rows():
-    """Every v1 table whole; `meta` without the one row the v2 migration adds (schema_contract)."""
+    """Every v1 table whole; `meta` without the rows the v2 and v3 migrations add (schema_contract, _v3)."""
     c = sqlite3.connect(mdb)
     try:
         return {t: [tuple(r) for r in c.execute("SELECT * FROM %s%s ORDER BY rowid" % (
-            t, " WHERE key <> 'schema_contract'" if t == "meta" else ""))] for t in V1_TABLES}
+            t, " WHERE key NOT IN ('schema_contract', 'schema_contract_v3')" if t == "meta" else ""))] for t in V1_TABLES}
     finally:
         c.close()
 
@@ -486,7 +486,7 @@ C.check("migration: a v1 client opens the store and finds every row as it was", 
 C.check("migration: and replays identically", v1c.ok("replay")["identical"], True)
 v1c.close()
 rc, out, err = D.run({"start": mrepo, "calls": [call("info")]})
-C.check("migration: the next open completes the migration", (rc, out["results"][0]["ok"]["schema_version"]), (0, 2))
+C.check("migration: the next open completes the migration", (rc, out["results"][0]["ok"]["schema_version"]), (0, 3))
 conn = sqlite3.connect(mdb)
 C.check("migration: with the v1 data untouched", v1_rows() == v1_before, True)
 C.check("migration: and the v2 step applied once (tables empty, contract recorded)",

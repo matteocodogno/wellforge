@@ -26,8 +26,9 @@ STATES = {
 
 INITIAL = {"run": "open", "task": "pending", "attempt": "claimed"}
 
-# Terminal = no row leaves it. A terminal attempt is never reopened; a terminal task is final in
-# WF-007 (a policy-controlled re-queue that creates a new attempt is WF-009's to add).
+# Terminal = no row leaves it. A terminal attempt is never reopened. A terminal task is final in
+# WF-007; schema v3 (WF-009) adds the one exception, `failed -> ready` by `requeue` under the
+# retry policy, which creates no attempt (the next `claim` does) and never touches a terminal one.
 TERMINAL = {
     "run": frozenset({"closed"}),
     "task": frozenset({"succeeded", "failed", "cancelled"}),
@@ -49,10 +50,12 @@ TRANSITIONS = {
         ("recovery_required", "closed"): "resolve",
         ("needs_human", "open"): "resolve",
         ("needs_human", "closed"): "resolve",
+        # schema v3 (WF-009): reconciliation done and every obligation settled; never `resolve`
+        ("recovery_required", "open"): "reopen_run",
     },
     "task": {
         ("pending", "claimed"): "claim",
-        ("pending", "cancelled"): "resolve",  # administrative: a run close abandons a never-started task
+        ("pending", "cancelled"): "resolve|cancel_queued",  # a never-started task: a run close or a queued cancel
         ("ready", "claimed"): "claim",
         ("claimed", "running"): "bind_execution",
         ("running", "succeeded"): "complete",
@@ -67,6 +70,10 @@ TRANSITIONS = {
         ("needs_human", "ready"): "resolve",
         ("needs_human", "failed"): "resolve",
         ("needs_human", "cancelled"): "resolve",
+        # schema v3 (WF-009): a policy-controlled re-queue (the next `claim` makes the new attempt) and
+        # the cancel of a queued task
+        ("failed", "ready"): "requeue",
+        ("ready", "cancelled"): "cancel_queued",
     },
     "attempt": {
         ("claimed", "running"): "bind_execution",
@@ -140,6 +147,10 @@ REASONS = {
 # Every other move into `cancelled` takes none.
 TRANSITION_REASONS = {
     ("task", "pending", "cancelled"): frozenset({"abandoned_unstarted"}),
+    # schema v3 (WF-009): each new move carries its own reason, so no other operation can make it
+    ("task", "failed", "ready"): frozenset({"retry"}),
+    ("task", "ready", "cancelled"): frozenset({"cancelled_queued"}),
+    ("run", "recovery_required", "open"): frozenset({"reconciled"}),
 }
 
 # ── managed-resource obligations (schema v2, plan.md 7.2) ────────────────────────────────────
@@ -172,7 +183,28 @@ def ob_check(frm, to):
 
 # Trace facts a run records (v3 export reads them back); closed so a typo is refused.
 FACT_KINDS = ("verdict", "fix_round", "extension", "eval_attempt", "agent", "revision",
-              "lifecycle", "drift_event", "env_fault")
+              "lifecycle", "drift_event", "env_fault",
+              # schema v3 (WF-009): the runner's per-attempt and cancel/delivery/approval record
+              "attempt_summary", "cancel_requested", "termination_verified", "reconciled",
+              "delivery", "approval", "refusal")
+
+# ── schema v3 (WF-009, plan 3) ──────────────────────────────
+# Node journal entries: what happens on the node outside any run (a submit refused before a run
+# exists, scheduler ownership, node events). Closed so a typo is refused.
+NODE_KINDS = ("refusal", "ownership", "node")
+TASK_KINDS = ("harness", "gate", "approval", "close")
+EDGE_KINDS = ("start", "completion")
+APPROVAL_STATES = ("pending", "granted", "rejected", "stale")
+APPROVAL_DECISIONS = ("granted", "rejected")
+DELIVERY_OUTCOMES = ("pending", "accepted", "incomplete", "rejected", "discarded")
+USAGE_SCOPES = ("main", "subagent", "unknown")
+COST_KINDS = ("estimate", "actual")
+CAP_KINDS = ("strict", "soft")
+PROFILES = ("full", "native")
+RISKS = ("low", "standard", "critical")
+MAX_ATTEMPTS = (1, 3)       # task_specs.max_attempts bounds; default 2
+DEFAULT_MAX_ATTEMPTS = 2
+MAX_REMEDIATION = (0, 2)    # budgets.max_remediation bounds; default 1
 
 
 def is_terminal(entity, state):

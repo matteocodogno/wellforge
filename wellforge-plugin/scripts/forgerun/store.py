@@ -382,6 +382,47 @@ def _object(name, value):
 
 
 
+# ── schema v3 argument checks ───────────────────────────────────────────────────────────────
+_HEX = re.compile(r"^[0-9a-f]+$")
+
+
+def _member(name, value, allowed):
+    if value not in allowed:
+        raise ValueError("%s must be one of %s" % (name, ", ".join(allowed)))
+    return value
+
+
+def _digest_hex(name, value):
+    if not isinstance(value, str) or len(value) != 64 or not _HEX.match(value):
+        raise ValueError("%s must be a lowercase hex digest of 64 characters" % name)
+    return value
+
+
+def _git_sha(name, value):
+    if not isinstance(value, str) or len(value) not in (40, 64) or not _HEX.match(value):
+        raise ValueError("%s must be a full lowercase hex object id (40 or 64)" % name)
+    return value
+
+
+def _ts(name, value):
+    try:
+        if not isinstance(value, str) or format_ts(parse_ts(value)) != value:
+            raise ValueError
+    except ValueError:
+        raise ValueError("%s must be a UTC timestamp like 2026-01-01T00:00:00.000000Z" % name)
+    return value
+
+
+def _spec_view(row):
+    """A row with the task spec's JSON columns parsed (`footprint`, `retry_class`)."""
+    for col, key in (("footprint_json", "footprint"), ("retry_class_json", "retry_class")):
+        if col in row:
+            text = row.pop(col)
+            row[key] = None if text is None else json.loads(text)
+    return row
+
+
+
 class Store:
     def __init__(self, conn, loc, clock, busy_timeout_ms, permissions):
         self._conn = conn
@@ -1215,6 +1256,702 @@ class Store:
         return recovery.resolve(self, request_id=request_id, resolved_by=resolved_by,
                                 decision=decision, note=note, task_id=task_id, run_id=run_id,
                                 effects=effects, result=result, attempt=attempt)
+
+    # ── schema v3: the headless runner's state (WF-009, plan 3 and 17) ──
+    # Each call is one `BEGIN IMMEDIATE` transaction, keyword-only, idempotent under `requests`, journaled
+    # with a replayable event. A guard is checked inside that transaction and a refusal writes nothing
+    # (the one exception, an approval found stale, records the staleness and then refuses).
+
+    def _v3_run(self, c, run_id, operation, *, open_only=False):
+        """The run row for a v3 write: `not_found` / `historical_readonly`; nothing is written to a closed
+        run (`run_closed`), and with `open_only` to any run that is not open (`run_not_open`)."""
+        run = self._run_for_update(c, run_id, operation)
+        if run["state"] == "closed" or (open_only and run["state"] != "open"):
+            reason = "run_closed" if run["state"] == "closed" else "run_not_open"
+            raise StoreError("invalid_transition", "run %r is %s; %s is refused" % (run_id, run["state"], operation),
+                             {"entity": "run", "id": run_id, "state": run["state"], "operation": operation,
+                              "reason": reason})
+        return run
+
+    @staticmethod
+    def _task_of_run(c, task_id, run_id):
+        _text("task_id", task_id)
+        task = _one(c, "SELECT * FROM tasks WHERE task_id = ?", (task_id,))
+        if task is None or task["run_id"] != run_id:
+            raise StoreError("not_found", "no task %r in run %r" % (task_id, run_id),
+                             {"task_id": task_id, "run_id": run_id})
+        return task
+
+    @staticmethod
+    def _head(c, run_id):
+        row = c.execute("SELECT head_sha FROM run_heads WHERE run_id = ?", (run_id,)).fetchone()
+        return None if row is None else row[0]
+
+    def record_run_request(self, *, request_id, run_id, request, request_sha256, caller_uid, profile, base_sha,
+                           effective_risk):
+        """Bind the authorized run request to an open native run, once (immutable). `request` is the request
+        object; `request_sha256` must be its canonical fingerprint (`canonical.fingerprint`)."""
+        _text("request_id", request_id)
+        body = _object("request", request)
+        _digest_hex("request_sha256", request_sha256)
+        if canonical.fingerprint(request) != request_sha256:
+            raise ValueError("request_sha256 is not the canonical fingerprint of request")
+        _int("caller_uid", caller_uid, 0, 2 ** 32 - 1)
+        _member("profile", profile, lifecycle.PROFILES)
+        _git_sha("base_sha", base_sha)
+        _member("effective_risk", effective_risk, lifecycle.RISKS)
+        payload = {"run_id": run_id, "request_sha256": request_sha256, "caller_uid": caller_uid,
+                   "profile": profile, "base_sha": base_sha, "effective_risk": effective_risk}
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "record_run_request", payload)
+            if seen is not None:
+                return seen
+            run = self._v3_run(c, run_id, "record_run_request", open_only=True)
+            now = self.clock.now()
+            c.execute("INSERT INTO run_requests (run_id, request_sha256, request_json, caller_uid, profile, base_sha, "
+                      "effective_risk, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (run["run_id"], request_sha256, body, caller_uid, profile, base_sha, effective_risk, now))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "run.request_recorded",
+                          dict(payload, request=request, created_at=now), run_id=run_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "record_run_request", fp,
+                                  {"run_id": run_id, "request_sha256": request_sha256})
+
+    def add_task_spec(self, *, request_id, task_id, kind, footprint, retry_class, procedure=None,
+                      max_attempts=lifecycle.DEFAULT_MAX_ATTEMPTS, remediation_of=None):
+        """The immutable execution spec of a pending task of an open run: kind, procedure, footprint (JSON
+        object), retry classes (JSON array), the attempt bound (1..3) and the task it remediates."""
+        _text("request_id", request_id)
+        _member("kind", kind, lifecycle.TASK_KINDS)
+        if procedure is not None:
+            _text("procedure", procedure)
+        footprint_json = _object("footprint", footprint)
+        if not isinstance(retry_class, list) or not all(isinstance(x, str) and x for x in retry_class):
+            raise ValueError("retry_class must be a list of non-empty strings")
+        _int("max_attempts", max_attempts, *lifecycle.MAX_ATTEMPTS)
+        payload = {"task_id": task_id, "kind": kind, "procedure": procedure, "footprint": footprint,
+                   "retry_class": retry_class, "max_attempts": max_attempts, "remediation_of": remediation_of}
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "add_task_spec", payload)
+            if seen is not None:
+                return seen
+            task = self._task_for_update(c, task_id, "add_task_spec")
+            self._v3_run(c, task["run_id"], "add_task_spec", open_only=True)
+            if task["state"] != "pending":
+                raise StoreError("invalid_transition", "task %r is %s; a spec is added to a pending task"
+                                 % (task_id, task["state"]),
+                                 {"entity": "task", "id": task_id, "state": task["state"], "operation": "add_task_spec"})
+            if remediation_of is not None:
+                self._task_of_run(c, remediation_of, task["run_id"])
+            now = self.clock.now()
+            c.execute("INSERT INTO task_specs (task_id, kind, procedure, footprint_json, retry_class_json, "
+                      "max_attempts, remediation_of) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                      (task_id, kind, procedure, footprint_json, canonical.dumps(retry_class), max_attempts,
+                       remediation_of))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "task.spec_added", payload, run_id=task["run_id"], task_id=task_id,
+                          request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "add_task_spec", fp, {"task_id": task_id, "kind": kind})
+
+    def add_edge(self, *, request_id, run_id, task_id, prereq_task_id, kind):
+        """`task_id` depends on `prereq_task_id` (both of this open run; the dependent still pending): a
+        `start` or `completion` edge, immutable. An edge that would close a cycle is `dependency_cycle`."""
+        _text("request_id", request_id)
+        _member("kind", kind, lifecycle.EDGE_KINDS)
+        payload = {"run_id": run_id, "task_id": task_id, "prereq_task_id": prereq_task_id, "kind": kind}
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "add_edge", payload)
+            if seen is not None:
+                return seen
+            self._v3_run(c, run_id, "add_edge", open_only=True)
+            task = self._task_of_run(c, task_id, run_id)
+            self._task_of_run(c, prereq_task_id, run_id)
+            if task["state"] != "pending":
+                raise StoreError("invalid_transition", "task %r is %s; edges are added to a pending task"
+                                 % (task_id, task["state"]),
+                                 {"entity": "task", "id": task_id, "state": task["state"], "operation": "add_edge"})
+            # acyclic at insert: the new edge closes a cycle iff the dependent is already a (transitive)
+            # prerequisite of its new prerequisite - or is that prerequisite itself
+            cycle = task_id == prereq_task_id or c.execute(
+                "WITH RECURSIVE up(t) AS (SELECT prereq_task_id FROM task_edges WHERE task_id = ? "
+                "UNION SELECT e.prereq_task_id FROM task_edges e JOIN up ON e.task_id = up.t) "
+                "SELECT 1 FROM up WHERE t = ? LIMIT 1", (prereq_task_id, task_id)).fetchone() is not None
+            if cycle:
+                raise StoreError("dependency_cycle", "an edge %s -> %s would close a dependency cycle"
+                                 % (task_id, prereq_task_id), payload)
+            now = self.clock.now()
+            edge_id = "%s<-%s" % (task_id, prereq_task_id)
+            c.execute("INSERT INTO task_edges (edge_id, run_id, task_id, prereq_task_id, kind) VALUES (?, ?, ?, ?, ?)",
+                      (edge_id, run_id, task_id, prereq_task_id, kind))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "task.edge_added", dict(payload, edge_id=edge_id), run_id=run_id, task_id=task_id,
+                          request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "add_edge", fp, {"edge_id": edge_id})
+
+    def open_approval(self, *, request_id, run_id, task_id, request_sha256, gate, scope_sha256, revision,
+                      granted_by_uid=None):
+        """Open the approval that guards `task_id`, bound to (run, task, request digest, gate, scope digest,
+        revision). `granted_by_uid` writes it `granted` at once (a gate preauthorized at submit). One pending
+        approval per (run, task): a pending one whose revision is no longer the run head is marked `stale`
+        first; any other pending one is `conflict`."""
+        _text("request_id", request_id)
+        _digest_hex("request_sha256", request_sha256)
+        _text("gate", gate)
+        _digest_hex("scope_sha256", scope_sha256)
+        _git_sha("revision", revision)
+        if granted_by_uid is not None:
+            _int("granted_by_uid", granted_by_uid, 0, 2 ** 32 - 1)
+        payload = {"run_id": run_id, "task_id": task_id, "request_sha256": request_sha256, "gate": gate,
+                   "scope_sha256": scope_sha256, "revision": revision, "granted_by_uid": granted_by_uid}
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "open_approval", payload)
+            if seen is not None:
+                return seen
+            self._v3_run(c, run_id, "open_approval", open_only=True)
+            self._task_of_run(c, task_id, run_id)
+            now = self.clock.now()
+            head = self._head(c, run_id)
+            pending = _one(c, "SELECT * FROM approvals WHERE run_id = ? AND task_id = ? AND state = 'pending'",
+                           (run_id, task_id))
+            if pending is not None:
+                if pending["revision"] == head:
+                    raise StoreError("conflict", "task %r already has a pending approval (%s)"
+                                     % (task_id, pending["approval_id"]),
+                                     {"run_id": run_id, "task_id": task_id, "approval_id": pending["approval_id"]})
+                self._approval_stale(c, pending, now, request_id, head)
+            approval_id = "approval-" + uuid.uuid4().hex
+            state = "pending" if granted_by_uid is None else "granted"
+            decided_at = None if granted_by_uid is None else now
+            row = {"approval_id": approval_id, "run_id": run_id, "task_id": task_id,
+                   "request_sha256": request_sha256, "gate": gate, "scope_sha256": scope_sha256,
+                   "revision": revision, "state": state, "decided_by_uid": granted_by_uid,
+                   "decided_at": decided_at, "request_id": None if granted_by_uid is None else request_id,
+                   "opened_at": now}
+            c.execute("INSERT INTO approvals (approval_id, run_id, task_id, request_sha256, gate, scope_sha256, "
+                      "revision, state, decided_by_uid, decided_at, request_id, opened_at) VALUES (:approval_id, "
+                      ":run_id, :task_id, :request_sha256, :gate, :scope_sha256, :revision, :state, :decided_by_uid, "
+                      ":decided_at, :request_id, :opened_at)", row)
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "approval.opened", row, run_id=run_id, task_id=task_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "open_approval", fp,
+                                  {"approval_id": approval_id, "state": state})
+
+    def _approval_stale(self, c, row, now, request_id, head):
+        c.execute("UPDATE approvals SET state = 'stale', decided_at = ? WHERE approval_id = ? AND state = 'pending'",
+                  (now, row["approval_id"]))
+        self._journal(c, now, "approval.decided",
+                      {"approval_id": row["approval_id"], "run_id": row["run_id"], "task_id": row["task_id"],
+                       "from": "pending", "to": "stale", "decided_by_uid": None, "decided_at": now,
+                       "request_id": None, "revision": row["revision"], "head": head},
+                      run_id=row["run_id"], task_id=row["task_id"], request_id=request_id)
+
+    def decide_approval(self, *, request_id, run_id, task_id, request_sha256, gate, scope_sha256, revision,
+                        decision, decided_by_uid):
+        """Grant or reject the approval guarding `task_id`. Accepted only on exact binding equality with the
+        approval row (run, task, request digest, gate, scope digest; else `approval_mismatch`) and only while
+        the revision is the current run head (else `approval_stale`; a pending row behind the head is marked
+        `stale`, recorded, then refused). A decided approval is never decided again: `approval_conflict`
+        (a replay under a new request id included). The same `request_id` with another binding is
+        `request_conflict`."""
+        _text("request_id", request_id)
+        _digest_hex("request_sha256", request_sha256)
+        _text("gate", gate)
+        _digest_hex("scope_sha256", scope_sha256)
+        _git_sha("revision", revision)
+        _member("decision", decision, lifecycle.APPROVAL_DECISIONS)
+        _int("decided_by_uid", decided_by_uid, 0, 2 ** 32 - 1)
+        binding = {"run_id": run_id, "task_id": task_id, "request_sha256": request_sha256, "gate": gate,
+                   "scope_sha256": scope_sha256, "revision": revision}
+        payload = dict(binding, decision=decision, decided_by_uid=decided_by_uid)
+        with self._write() as c:
+            try:
+                fp, seen = self._seen(c, request_id, "decide_approval", payload)
+            except StoreError as exc:
+                if exc.code != "conflict":
+                    raise
+                raise StoreError("request_conflict", "request %r was already used with a different binding or "
+                                 "decision" % request_id, exc.detail)
+            if seen is not None:
+                return seen
+            self._v3_run(c, run_id, "decide_approval")
+            self._task_of_run(c, task_id, run_id)
+            row = _one(c, "SELECT * FROM approvals WHERE run_id = ? AND task_id = ? ORDER BY opened_at DESC, "
+                          "rowid DESC LIMIT 1", (run_id, task_id))
+            if row is None:
+                raise StoreError("not_found", "task %r has no approval" % task_id,
+                                 {"run_id": run_id, "task_id": task_id})
+            differ = sorted(k for k in ("request_sha256", "gate", "scope_sha256") if row[k] != binding[k])
+            if differ:
+                raise StoreError("approval_mismatch", "the decision is not bound to approval %s (%s differ)"
+                                 % (row["approval_id"], ", ".join(differ)),
+                                 {"approval_id": row["approval_id"], "fields": differ})
+            detail = {"approval_id": row["approval_id"], "state": row["state"]}
+            if row["state"] == "stale":
+                raise StoreError("approval_stale", "approval %s is stale" % row["approval_id"], detail)
+            if row["state"] != "pending":
+                raise StoreError("approval_conflict", "approval %s is already %s; a decision is recorded once"
+                                 % (row["approval_id"], row["state"]),
+                                 dict(detail, decision=decision, replay=row["state"] == decision))
+            head = self._head(c, run_id)
+            now = self.clock.now()
+            if row["revision"] != head:  # the run moved on since the approval was asked for
+                self._approval_stale(c, row, now, request_id, head)
+                raise _CommitThenRaise(StoreError(
+                    "approval_stale", "approval %s was asked at revision %s; the run head is %s"
+                    % (row["approval_id"], row["revision"], head), dict(detail, state="stale", head=head)))
+            if revision != head:
+                raise StoreError("approval_stale", "the decision names revision %s; the run head is %s"
+                                 % (revision, head), dict(detail, head=head, revision=revision))
+            c.execute("UPDATE approvals SET state = ?, decided_by_uid = ?, decided_at = ?, request_id = ? "
+                      "WHERE approval_id = ? AND state = 'pending'",
+                      (decision, decided_by_uid, now, request_id, row["approval_id"]))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "approval.decided",
+                          {"approval_id": row["approval_id"], "run_id": run_id, "task_id": task_id, "from": "pending",
+                           "to": decision, "decided_by_uid": decided_by_uid, "decided_at": now,
+                           "request_id": request_id, "revision": revision, "head": head},
+                          run_id=run_id, task_id=task_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "decide_approval", fp,
+                                  {"approval_id": row["approval_id"], "state": decision, "decided_at": now})
+
+    def set_budget(self, *, request_id, run_id, cap_kind, run_deadline_utc=None, attempt_timeout_s=None,
+                   max_remediation=1, cost_ceiling_usd=None, token_ceiling=None):
+        """The run's budget, set once on an open run (a second, different one is `conflict`). Deadlines are
+        absolute UTC; `cap_kind` says whether the ceilings are a strict cap or a soft, post-turn check."""
+        _text("request_id", request_id)
+        _member("cap_kind", cap_kind, lifecycle.CAP_KINDS)
+        if run_deadline_utc is not None:
+            _ts("run_deadline_utc", run_deadline_utc)
+        if attempt_timeout_s is not None:
+            _int("attempt_timeout_s", attempt_timeout_s, 1, lifecycle.MAX_LEASE_S)
+        _int("max_remediation", max_remediation, *lifecycle.MAX_REMEDIATION)
+        if cost_ceiling_usd is not None and (isinstance(cost_ceiling_usd, bool) or not isinstance(
+                cost_ceiling_usd, (int, float)) or not 0 <= cost_ceiling_usd < float("inf")):
+            raise ValueError("cost_ceiling_usd must be a finite number >= 0")
+        if token_ceiling is not None:
+            _int("token_ceiling", token_ceiling, 0, 2 ** 62)
+        payload = {"run_id": run_id, "run_deadline_utc": run_deadline_utc, "attempt_timeout_s": attempt_timeout_s,
+                   "max_remediation": max_remediation, "cost_ceiling_usd": cost_ceiling_usd,
+                   "token_ceiling": token_ceiling, "cap_kind": cap_kind}
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "set_budget", payload)
+            if seen is not None:
+                return seen
+            self._v3_run(c, run_id, "set_budget", open_only=True)
+            if c.execute("SELECT 1 FROM budgets WHERE run_id = ?", (run_id,)).fetchone():
+                raise StoreError("conflict", "run %r already has a budget; it is set once" % run_id, {"run_id": run_id})
+            now = self.clock.now()
+            c.execute("INSERT INTO budgets (run_id, run_deadline_utc, attempt_timeout_s, max_remediation, "
+                      "cost_ceiling_usd, token_ceiling, cap_kind) VALUES (:run_id, :run_deadline_utc, "
+                      ":attempt_timeout_s, :max_remediation, :cost_ceiling_usd, :token_ceiling, :cap_kind)", payload)
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "budget.set", payload, run_id=run_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "set_budget", fp, {"run_id": run_id, "cap_kind": cap_kind})
+
+    def set_attempt_deadline(self, *, request_id, task_id, holder, token, deadline_utc):
+        """The holder's current attempt gets its absolute deadline, once (it survives a restart and never
+        moves). Never later than the run's deadline (`invalid_transition`, `beyond_run_deadline`)."""
+        _text("request_id", request_id)
+        _ts("deadline_utc", deadline_utc)
+        payload = {"task_id": task_id, "holder": holder, "token": token, "deadline_utc": deadline_utc}
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "set_attempt_deadline", payload)
+            if seen is not None:
+                return seen
+            now = self.clock.now()
+            task = self._holder_check(c, task_id, holder, token, "set_attempt_deadline", now, request_id)
+            attempt = _one(c, "SELECT attempt_id FROM attempts WHERE task_id = ? AND fence_token = ?", (task_id, token))
+            budget = _one(c, "SELECT run_deadline_utc FROM budgets WHERE run_id = ?", (task["run_id"],))
+            if budget is not None and budget["run_deadline_utc"] is not None \
+                    and deadline_utc > budget["run_deadline_utc"]:
+                raise StoreError("invalid_transition", "deadline %s is after the run's deadline %s"
+                                 % (deadline_utc, budget["run_deadline_utc"]),
+                                 {"entity": "attempt", "id": attempt["attempt_id"], "reason": "beyond_run_deadline",
+                                  "run_deadline_utc": budget["run_deadline_utc"]})
+            if c.execute("SELECT 1 FROM attempt_deadlines WHERE attempt_id = ?", (attempt["attempt_id"],)).fetchone():
+                raise StoreError("conflict", "attempt %s already has a deadline; it is set once" % attempt["attempt_id"],
+                                 {"attempt_id": attempt["attempt_id"]})
+            c.execute("INSERT INTO attempt_deadlines (attempt_id, deadline_utc) VALUES (?, ?)",
+                      (attempt["attempt_id"], deadline_utc))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "attempt.deadline_set",
+                          {"attempt_id": attempt["attempt_id"], "task_id": task_id, "deadline_utc": deadline_utc},
+                          run_id=task["run_id"], task_id=task_id, attempt_id=attempt["attempt_id"],
+                          request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "set_attempt_deadline", fp,
+                                  {"attempt_id": attempt["attempt_id"], "deadline_utc": deadline_utc})
+
+    _USAGE_COUNTS = ("input", "output", "cache_read", "cache_write")
+
+    def record_usage(self, *, request_id, attempt_id, scope, observed_at, cumulative_across_resume,
+                     session_id=None, model=None, input=None, output=None, cache_read=None, cache_write=None,
+                     cost_usd=None, cost_kind=None, missing_reason=None):
+        """Append one cumulative usage snapshot for (attempt, session, model), as the harness reported it.
+        Missing telemetry is null with a `missing_reason`; a cost has a `cost_kind` (estimate or actual).
+        Not fenced (like a runtime event, it may arrive after the attempt ended); refused on a closed run."""
+        _text("request_id", request_id)
+        _text("attempt_id", attempt_id)
+        _member("scope", scope, lifecycle.USAGE_SCOPES)
+        _ts("observed_at", observed_at)
+        if not isinstance(cumulative_across_resume, bool):
+            raise ValueError("cumulative_across_resume must be a bool")
+        for name, value in (("session_id", session_id), ("model", model), ("missing_reason", missing_reason)):
+            if value is not None:
+                _text(name, value)
+        counts = {"input": input, "output": output, "cache_read": cache_read, "cache_write": cache_write}
+        for name, value in counts.items():
+            if value is not None:
+                _int(name, value, 0, 2 ** 62)
+        if cost_usd is not None and (isinstance(cost_usd, bool) or not isinstance(cost_usd, (int, float))
+                                     or not 0 <= cost_usd < float("inf")):
+            raise ValueError("cost_usd must be a finite number >= 0")
+        if (cost_usd is None) != (cost_kind is None):
+            raise ValueError("cost_usd and cost_kind go together")
+        if cost_kind is not None:
+            _member("cost_kind", cost_kind, lifecycle.COST_KINDS)
+        if missing_reason is None and (cost_usd is None or any(v is None for v in counts.values())):
+            raise ValueError("missing telemetry is null with a missing_reason")
+        row = dict(counts, attempt_id=attempt_id, session_id=session_id, model=model, scope=scope,
+                   cost_usd=cost_usd, cost_kind=cost_kind, cumulative_across_resume=int(cumulative_across_resume),
+                   observed_at=observed_at, missing_reason=missing_reason)
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "record_usage", row)
+            if seen is not None:
+                return seen
+            att = _one(c, "SELECT a.attempt_id, a.task_id, t.run_id FROM attempts a JOIN tasks t ON "
+                          "t.task_id = a.task_id WHERE a.attempt_id = ?", (attempt_id,))
+            if att is None:
+                raise StoreError("not_found", "no attempt %r" % attempt_id, {"attempt_id": attempt_id})
+            self._v3_run(c, att["run_id"], "record_usage")
+            now = self.clock.now()
+            row["snapshot_id"] = "usage-" + uuid.uuid4().hex
+            c.execute("INSERT INTO usage_snapshots (snapshot_id, attempt_id, session_id, model, scope, input, output, "
+                      "cache_read, cache_write, cost_usd, cost_kind, cumulative_across_resume, observed_at, "
+                      "missing_reason) VALUES (:snapshot_id, :attempt_id, :session_id, :model, :scope, :input, "
+                      ":output, :cache_read, :cache_write, :cost_usd, :cost_kind, :cumulative_across_resume, "
+                      ":observed_at, :missing_reason)", row)
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "usage.recorded", row, run_id=att["run_id"], task_id=att["task_id"],
+                          attempt_id=attempt_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "record_usage", fp, {"snapshot_id": row["snapshot_id"]})
+
+    def record_delivery(self, *, request_id, attempt_id, input_sha, harness_outcome, delivery_outcome,
+                        output_sha=None, detail=None):
+        """Record what an attempt delivered, apart from the harness outcome (AC-1.2): one row per attempt,
+        `pending` until it is settled once to `accepted|incomplete|rejected|discarded`. The same record again
+        changes nothing; anything else on a settled (or differently recorded) delivery is `conflict`."""
+        _text("request_id", request_id)
+        _text("attempt_id", attempt_id)
+        _git_sha("input_sha", input_sha)
+        if output_sha is not None:
+            _git_sha("output_sha", output_sha)
+        _text("harness_outcome", harness_outcome)
+        _member("delivery_outcome", delivery_outcome, lifecycle.DELIVERY_OUTCOMES)
+        detail_json = None if detail is None else _object("detail", detail)
+        payload = {"attempt_id": attempt_id, "input_sha": input_sha, "output_sha": output_sha,
+                   "harness_outcome": harness_outcome, "delivery_outcome": delivery_outcome, "detail": detail}
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "record_delivery", payload)
+            if seen is not None:
+                return seen
+            att = _one(c, "SELECT a.attempt_id, a.task_id, t.run_id FROM attempts a JOIN tasks t ON "
+                          "t.task_id = a.task_id WHERE a.attempt_id = ?", (attempt_id,))
+            if att is None:
+                raise StoreError("not_found", "no attempt %r" % attempt_id, {"attempt_id": attempt_id})
+            self._v3_run(c, att["run_id"], "record_delivery")
+            now = self.clock.now()
+            have = _one(c, "SELECT * FROM deliveries WHERE attempt_id = ?", (attempt_id,))
+            ev = dict(run_id=att["run_id"], task_id=att["task_id"], attempt_id=attempt_id, request_id=request_id)
+            if have is None:
+                row = dict(payload, delivery_id="delivery-" + uuid.uuid4().hex, task_id=att["task_id"],
+                           detail=detail_json, recorded_at=now,
+                           settled_at=None if delivery_outcome == "pending" else now)
+                c.execute("INSERT INTO deliveries (delivery_id, task_id, attempt_id, input_sha, output_sha, "
+                          "harness_outcome, delivery_outcome, detail, recorded_at, settled_at) VALUES (:delivery_id, "
+                          ":task_id, :attempt_id, :input_sha, :output_sha, :harness_outcome, :delivery_outcome, "
+                          ":detail, :recorded_at, :settled_at)", row)
+                hooks.point("mid_txn_after_state")
+                self._journal(c, now, "delivery.recorded", dict(row, detail=detail), **ev)
+            else:
+                same = (have["input_sha"], have["harness_outcome"]) == (input_sha, harness_outcome) and \
+                    have["output_sha"] in (None, output_sha)
+                if same and (have["output_sha"], have["delivery_outcome"], have["detail"]) == \
+                        (output_sha, delivery_outcome, detail_json):
+                    return {"delivery_id": have["delivery_id"], "delivery_outcome": have["delivery_outcome"]}
+                if not same or have["delivery_outcome"] != "pending" or delivery_outcome == "pending":
+                    raise StoreError("conflict", "attempt %s already has a delivery (%s); it is settled once"
+                                     % (attempt_id, have["delivery_outcome"]),
+                                     {"attempt_id": attempt_id, "delivery_id": have["delivery_id"],
+                                      "delivery_outcome": have["delivery_outcome"]})
+                c.execute("UPDATE deliveries SET output_sha = ?, delivery_outcome = ?, detail = ?, settled_at = ? "
+                          "WHERE delivery_id = ? AND delivery_outcome = 'pending'",
+                          (output_sha, delivery_outcome, detail_json, now, have["delivery_id"]))
+                hooks.point("mid_txn_after_state")
+                self._journal(c, now, "delivery.settled",
+                              {"delivery_id": have["delivery_id"], "attempt_id": attempt_id, "from": "pending",
+                               "to": delivery_outcome, "output_sha": output_sha, "detail": detail,
+                               "settled_at": now}, **ev)
+                row = have
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "record_delivery", fp,
+                                  {"delivery_id": row["delivery_id"], "delivery_outcome": delivery_outcome})
+
+    def cas_run_head(self, *, request_id, run_id, expected_sha, new_sha):
+        """Move the run head by compare-and-set: from `expected_sha` (None: the run has no head yet) to
+        `new_sha`, on an open run. A head that is not `expected_sha` is `conflict` (`head_moved`)."""
+        _text("request_id", request_id)
+        if expected_sha is not None:
+            _git_sha("expected_sha", expected_sha)
+        _git_sha("new_sha", new_sha)
+        payload = {"run_id": run_id, "expected_sha": expected_sha, "new_sha": new_sha}
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "cas_run_head", payload)
+            if seen is not None:
+                return seen
+            self._v3_run(c, run_id, "cas_run_head", open_only=True)
+            head = self._head(c, run_id)
+            if head != expected_sha:
+                raise StoreError("conflict", "the head of run %r is %s, not %s" % (run_id, head, expected_sha),
+                                 {"run_id": run_id, "reason": "head_moved", "head": head, "expected": expected_sha})
+            now = self.clock.now()
+            if head is None:
+                c.execute("INSERT INTO run_heads (run_id, head_sha, moved_at) VALUES (?, ?, ?)", (run_id, new_sha, now))
+            else:
+                c.execute("UPDATE run_heads SET head_sha = ?, moved_at = ? WHERE run_id = ? AND head_sha = ?",
+                          (new_sha, now, run_id, head))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "run.head_moved", {"run_id": run_id, "from": head, "to": new_sha, "moved_at": now},
+                          run_id=run_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "cas_run_head", fp, {"run_id": run_id, "head_sha": new_sha})
+
+    def journal_node(self, *, request_id, kind, data):
+        """Append one node journal entry (a refusal before any run exists, scheduler ownership, a node
+        event): append-only and tied to no run."""
+        _text("request_id", request_id)
+        _member("kind", kind, lifecycle.NODE_KINDS)
+        _object("data", data)
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "journal_node", {"kind": kind, "data": data})
+            if seen is not None:
+                return seen
+            now = self.clock.now()
+            entry = {"entry_id": "node-" + uuid.uuid4().hex, "at": now, "kind": kind, "data": data,
+                     "request_id": request_id}
+            c.execute("INSERT INTO node_journal (entry_id, at, kind, data, request_id) VALUES (?, ?, ?, ?, ?)",
+                      (entry["entry_id"], now, kind, canonical.dumps(data), request_id))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "node.journaled", entry, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "journal_node", fp, {"entry_id": entry["entry_id"], "at": now})
+
+    def requeue(self, *, request_id, task_id, eligible, policy_reason):
+        """task `failed -> ready` (reason `retry`), the retry policy's verdict carried out. Refused unless,
+        in this transaction: the run is open; the task's last attempt is terminal; no effect of any attempt
+        of the task is `intended`/`unknown`; no obligation of the task is unsettled (blocking or retired);
+        the attempt count is below `task_specs.max_attempts`; and the caller passed `eligible=True` with
+        the policy's reason. It creates no attempt: the next `claim` does; a terminal attempt is never
+        touched."""
+        _text("request_id", request_id)
+        if not isinstance(eligible, bool):
+            raise ValueError("eligible must be a bool (the retry policy's verdict)")
+        _text("policy_reason", policy_reason)
+        payload = {"task_id": task_id, "eligible": eligible, "policy_reason": policy_reason}
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "requeue", payload)
+            if seen is not None:
+                return seen
+            task = self._task_for_update(c, task_id, "requeue")
+            self._v3_run(c, task["run_id"], "requeue", open_only=True)
+            lifecycle.check("task", task["state"], "ready", "retry", ref=task_id)
+
+            def refuse(reason, message, **more):
+                raise StoreError("invalid_transition", "requeue of task %r refused: %s" % (task_id, message),
+                                 dict({"entity": "task", "id": task_id, "from": task["state"], "to": "ready",
+                                       "reason": reason}, **more))
+            if not eligible:
+                refuse("not_eligible", "the retry policy did not allow it (%s)" % policy_reason,
+                       policy_reason=policy_reason)
+            last = _one(c, "SELECT attempt_id, seq, state FROM attempts WHERE task_id = ? ORDER BY seq DESC LIMIT 1",
+                        (task_id,))
+            if last is None or not lifecycle.is_terminal("attempt", last["state"]):
+                refuse("attempt_not_terminal", "its last attempt is not terminal (%s)"
+                       % (None if last is None else last["state"]), attempt=last)
+            unresolved, total, truncated = _unresolved_of_task(c, task_id)
+            if total:
+                refuse("effect_unresolved", "effects of its attempts are not decided (%s)"
+                       % _more([e["effect_id"] for e in unresolved], total),
+                       effects=unresolved, total=total, truncated=truncated)
+            _obligation_gate(c, "requeue", task_id=task_id, retired=True)
+            spec = _one(c, "SELECT max_attempts FROM task_specs WHERE task_id = ?", (task_id,))
+            if spec is None:
+                refuse("task_spec_missing", "it has no task spec (no attempt bound)")
+            count = c.execute("SELECT COUNT(*) FROM attempts WHERE task_id = ?", (task_id,)).fetchone()[0]
+            if count >= spec["max_attempts"]:
+                refuse("attempts_exhausted", "%d attempt(s) of at most %d" % (count, spec["max_attempts"]),
+                       attempts=count, max_attempts=spec["max_attempts"])
+            now = self.clock.now()
+            c.execute("UPDATE tasks SET state = 'ready', state_reason = 'retry' WHERE task_id = ? AND state = 'failed'",
+                      (task_id,))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "task.requeued",
+                          {"task_id": task_id, "run_id": task["run_id"], "from": "failed", "to": "ready",
+                           "reason": "retry", "policy_reason": policy_reason, "attempts": count,
+                           "max_attempts": spec["max_attempts"], "last_attempt_id": last["attempt_id"],
+                           "requeued_at": now},
+                          run_id=task["run_id"], task_id=task_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "requeue", fp,
+                                  {"task_id": task_id, "from": "failed", "to": "ready", "attempts": count})
+
+    def cancel_queued(self, *, request_id, task_id):
+        """Cancel a task that is queued and not running: `ready -> cancelled` (reason `cancelled_queued`), or
+        a `pending` task that never had an attempt (`pending -> cancelled`, `abandoned_unstarted`). Run open
+        or waiting, never closed; a task that ran or is in flight is refused."""
+        _text("request_id", request_id)
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "cancel_queued", {"task_id": task_id})
+            if seen is not None:
+                return seen
+            task = self._task_for_update(c, task_id, "cancel_queued")
+            self._v3_run(c, task["run_id"], "cancel_queued")
+            reason = {"ready": "cancelled_queued", "pending": "abandoned_unstarted"}.get(task["state"])
+            if reason is None:
+                raise StoreError("invalid_transition", "task %r is %s; only a queued task is cancelled here"
+                                 % (task_id, task["state"]),
+                                 {"entity": "task", "id": task_id, "from": task["state"], "to": "cancelled"})
+            if task["state"] == "pending" and c.execute("SELECT 1 FROM attempts WHERE task_id = ? LIMIT 1",
+                                                        (task_id,)).fetchone():
+                raise StoreError("invalid_transition", "pending task %r already has attempts; it is not unstarted"
+                                 % task_id, {"entity": "task", "id": task_id, "from": "pending", "to": "cancelled",
+                                             "reason": "attempts_exist"})
+            lifecycle.check("task", task["state"], "cancelled", reason, ref=task_id)
+            _obligation_gate(c, "cancel_queued", task_id=task_id)  # G2
+            now = self.clock.now()
+            c.execute("UPDATE tasks SET state = 'cancelled', state_reason = ? WHERE task_id = ? AND state = ?",
+                      (reason, task_id, task["state"]))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "task.cancelled_queued",
+                          {"task_id": task_id, "run_id": task["run_id"], "from": task["state"], "to": "cancelled",
+                           "reason": reason, "cancelled_at": now},
+                          run_id=task["run_id"], task_id=task_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "cancel_queued", fp,
+                                  {"task_id": task_id, "from": task["state"], "to": "cancelled", "reason": reason})
+
+    def reopen_run(self, *, request_id, run_id, reconciled_by):
+        """run `recovery_required -> open` (reason `reconciled`) once reconciliation is done. Refused unless,
+        in this transaction: no task of the run is `recovery_required`, no obligation of any attempt of the
+        run is unsettled (blocking), and the stored plan is usable. `resolve` never makes this move."""
+        _text("request_id", request_id)
+        _text("reconciled_by", reconciled_by)
+        with self._write() as c:
+            fp, seen = self._seen(c, request_id, "reopen_run", {"run_id": run_id, "reconciled_by": reconciled_by})
+            if seen is not None:
+                return seen
+            run = self._run_for_update(c, run_id, "reopen_run")
+            lifecycle.check("run", run["state"], "open", "reconciled", ref=run_id)
+            waiting, total, truncated = _bounded(c, "task_id, ref, state",
+                                                 "tasks WHERE run_id = ? AND state = 'recovery_required'",
+                                                 (run_id,), "rowid")
+            if total:
+                raise StoreError("invalid_transition", "run %r still has tasks waiting for reconciliation" % run_id,
+                                 {"entity": "run", "id": run_id, "from": run["state"], "to": "open",
+                                  "reason": "tasks_unreconciled", "tasks": waiting, "total": total,
+                                  "truncated": truncated})
+            _obligation_gate(c, "reopen_run", run_id=run_id)
+            from . import recovery
+            status = recovery._plan_status(c, run)
+            if status != "ok":
+                raise StoreError("plan_invalid", "run %r cannot be reopened: its stored plan is unusable (%s)"
+                                 % (run_id, status), {"run_id": run_id, "status": status, "reason": status})
+            now = self.clock.now()
+            c.execute("UPDATE runs SET state = 'open', state_reason = 'reconciled' WHERE run_id = ? "
+                      "AND state = 'recovery_required'", (run_id,))
+            hooks.point("mid_txn_after_state")
+            self._journal(c, now, "run.reopened",
+                          {"run_id": run_id, "from": run["state"], "to": "open", "reason": "reconciled",
+                           "reconciled_by": reconciled_by, "reopened_at": now}, run_id=run_id, request_id=request_id)
+            hooks.point("mid_txn_after_event")
+            return self._remember(c, request_id, "reopen_run", fp, {"run_id": run_id, "from": run["state"], "to": "open"})
+
+    # ── v3 read-only queries ────────────────────────────────────────────────────────────
+    def ready_tasks(self, run_id):
+        """The run's tasks that may be dispatched as far as the store can tell, in insertion order: the run is
+        open; the task is `pending` or `ready`; every `start` prerequisite has succeeded; and its latest
+        approval, if it has one, is granted. Bounds, budgets and footprints are the scheduler's. Read-only."""
+        _text("run_id", run_id)
+        with self._read() as c:
+            run = _one(c, "SELECT state FROM runs WHERE run_id = ?", (run_id,))
+            if run is None:
+                raise StoreError("not_found", "no run %r" % run_id, {"run_id": run_id})
+            if run["state"] != "open":
+                return []
+            return [_spec_view(r) for r in _all(c, (
+                "SELECT t.task_id, t.ref, t.state, t.state_reason, s.kind, s.procedure, s.footprint_json, "
+                "s.retry_class_json, s.max_attempts, s.remediation_of, "
+                "(SELECT COUNT(*) FROM attempts a WHERE a.task_id = t.task_id) AS attempts "
+                "FROM tasks t LEFT JOIN task_specs s ON s.task_id = t.task_id "
+                "WHERE t.run_id = ? AND t.state IN ('pending','ready') "
+                "AND NOT EXISTS (SELECT 1 FROM task_edges e JOIN tasks p ON p.task_id = e.prereq_task_id "
+                "WHERE e.task_id = t.task_id AND e.kind = 'start' AND p.state <> 'succeeded') "
+                "AND COALESCE((SELECT ap.state FROM approvals ap WHERE ap.task_id = t.task_id "
+                "ORDER BY ap.opened_at DESC, ap.rowid DESC LIMIT 1), 'granted') = 'granted' "
+                "ORDER BY t.rowid"), (run_id,))]
+
+    def live_attempts(self):
+        """Every attempt still `claimed`/`running` in the store, with its lease, deadline and footprint, ordered
+        by run creation then attempt creation. Read-only."""
+        with self._read() as c:
+            return [_spec_view(r) for r in _all(c, (
+                "SELECT a.attempt_id, a.task_id, t.run_id, t.ref, a.seq, a.fence_token, a.state, a.created_at, "
+                "t.lease_holder, t.lease_expires_at, d.deadline_utc, s.kind, s.procedure, s.footprint_json "
+                "FROM attempts a JOIN tasks t ON t.task_id = a.task_id JOIN runs r ON r.run_id = t.run_id "
+                "LEFT JOIN attempt_deadlines d ON d.attempt_id = a.attempt_id "
+                "LEFT JOIN task_specs s ON s.task_id = a.task_id "
+                "WHERE a.state IN ('claimed','running') ORDER BY r.created_at, r.run_id, a.created_at, a.attempt_id"))]
+
+    def run_view(self, run_id):
+        """One read snapshot of a run and its v3 state: the run row, request, budget, head, and per task its
+        spec, edges, attempts (with deadline and delivery), approvals and usage snapshots. Read-only."""
+        _text("run_id", run_id)
+        with self._read() as c:
+            run = _one(c, "SELECT * FROM runs WHERE run_id = ?", (run_id,))
+            if run is None:
+                raise StoreError("not_found", "no run %r" % run_id, {"run_id": run_id})
+            req = _one(c, "SELECT * FROM run_requests WHERE run_id = ?", (run_id,))
+            if req is not None:
+                req["request"] = json.loads(req.pop("request_json"))
+            run["request"] = req
+            run["budget"] = _one(c, "SELECT * FROM budgets WHERE run_id = ?", (run_id,))
+            run["head"] = _one(c, "SELECT head_sha, moved_at FROM run_heads WHERE run_id = ?", (run_id,))
+            tasks = []
+            for t in _all(c, "SELECT * FROM tasks WHERE run_id = ? ORDER BY rowid", (run_id,)):
+                spec = _one(c, "SELECT kind, procedure, footprint_json, retry_class_json, max_attempts, "
+                               "remediation_of FROM task_specs WHERE task_id = ?", (t["task_id"],))
+                t["spec"] = None if spec is None else _spec_view(spec)
+                t["edges"] = _all(c, "SELECT prereq_task_id, kind FROM task_edges WHERE task_id = ? ORDER BY rowid",
+                                  (t["task_id"],))
+                t["attempts"] = _all(c, "SELECT a.*, d.deadline_utc FROM attempts a LEFT JOIN attempt_deadlines d "
+                                        "ON d.attempt_id = a.attempt_id WHERE a.task_id = ? ORDER BY a.seq",
+                                     (t["task_id"],))
+                for a in t["attempts"]:
+                    a["delivery"] = _one(c, "SELECT * FROM deliveries WHERE attempt_id = ?", (a["attempt_id"],))
+                    a["usage"] = _all(c, "SELECT * FROM usage_snapshots WHERE attempt_id = ? ORDER BY rowid",
+                                      (a["attempt_id"],))
+                t["approvals"] = _all(c, "SELECT * FROM approvals WHERE task_id = ? ORDER BY opened_at, rowid",
+                                      (t["task_id"],))
+                tasks.append(t)
+            run["tasks"] = tasks
+        return run
 
     def replay(self, run_id=None):
         """Replay the journal (one run's, or the whole store's) into an empty in-memory database

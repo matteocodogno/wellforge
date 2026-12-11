@@ -214,7 +214,7 @@ conn.close()
 
 # ── AC-3.1: the package never reads or writes specs/ ─────────────────────────────────
 src = {n: open(os.path.join(PKG, n), encoding="utf-8").read() for n in sorted(os.listdir(PKG)) if n.endswith(".py")}
-C.check("no forgerun module mentions specs/", [n for n, t in src.items() if re.search(r"specs", t)], [])
+C.check("no forgerun module mentions specs/", [n for n, t in src.items() if re.search(r"\bspecs\b", t)], [])
 repo = T.make_repo(ROOT, "specrepo")
 before = T.tree_listing(os.path.join(repo, "specs"))
 before_bytes = open(os.path.join(repo, "specs", "keep.md"), "rb").read()
@@ -264,7 +264,7 @@ repo = T.make_repo(ROOT, "inforepo")
 with Store.open(repo) as s:
     info = s.info()
     C.check("info() keys", sorted(info)[:6], ["common_dir", "created_by", "path", "permissions", "repository_id", "schema_version"])
-    C.check("info() schema version and kind", (info["schema_version"], info["store_kind"]), (2, "git"))
+    C.check("info() schema version and kind", (info["schema_version"], info["store_kind"]), (3, "git"))
     rep = s.doctor()
     C.check("doctor on an open healthy store is ok", rep["ok"], True)
     C.check("doctor names every check", [c["name"] for c in rep["checks"]],

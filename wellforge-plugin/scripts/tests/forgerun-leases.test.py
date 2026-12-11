@@ -602,7 +602,7 @@ C.true("no sleeping in the library or the suite", ("time." + "sleep") not in src
        and ("time." + "sleep") not in open(__file__, encoding="utf-8").read())
 C.true("the lease code reads time only from the injected clock",
        not re.search(r"\b(?:datetime\.now|utcnow|time\.time|time\.monotonic)\(", src))
-C.check("a store with the default clock still works (SystemClock)", Store.open(repo).info()["schema_version"], 2)
+C.check("a store with the default clock still works (SystemClock)", Store.open(repo).info()["schema_version"], 3)
 
 s.close()
 T.cleanup(ROOT)
