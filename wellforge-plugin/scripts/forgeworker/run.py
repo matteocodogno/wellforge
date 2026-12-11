@@ -54,6 +54,7 @@ from . import cancel as cancel_mod
 from . import cleanup as cleanup_mod
 from . import credentials, dockerapi, fs, handoff, images, node as node_mod, policy, quarantine, runtime as runtime_mod, workspace
 from . import fence as fence_mod
+from . import egress as egress_mod
 from . import inspector as INS
 from . import quiesce
 from .backends import base, container, host
@@ -80,6 +81,7 @@ _OPTIONAL = {
     "runs_root": str, "scratch_root": str, "depth": (int, type(None)), "backend": str, "network_policy": str, "trusted_host": bool,
     "authorization": (dict, type(None)), "authorized_by": (str, type(None)), "grants": list, "grant_notes": dict, "required": list,
     "limits": (dict, type(None)), "unattended": bool, "grace_s": (int, float), "disk_threshold": (int, type(None)),
+    "egress_profile": (str, type(None)), "egress_image": (dict, type(None)),   # WF-008C: a catalogue profile NAME and the enforcement image
 }
 
 
@@ -111,6 +113,8 @@ class RunRequest:
     unattended: bool = False
     grace_s: float = 10.0
     disk_threshold: object = None
+    egress_profile: object = None
+    egress_image: object = None
 
     @classmethod
     def from_data(cls, data):
@@ -134,6 +138,11 @@ class RunRequest:
             for k, t in (("runtime_id", str), ("image", dict)):
                 if not isinstance(kw.get(k), t):
                     raise ValueError("request field %s is required (%s)" % (k, t.__name__))
+        egress = kw.get("network_policy") == "controlled-egress"
+        if egress != (kw.get("egress_profile") is not None) or egress != (kw.get("egress_image") is not None):
+            raise ValueError("egress_profile and egress_image are carried by, and only by, a controlled-egress run (WF-008C)")
+        if egress and kw.get("backend", "container") != "container":
+            raise ValueError("controlled-egress is a container run")
         for k in ("grants", "required"):
             if k in kw:
                 if not all(isinstance(x, str) for x in kw[k]):
@@ -177,6 +186,7 @@ class Env:
     store_open: object = None             # (repo) -> forgerun.Store
     inspector: object = None
     image_verify: object = None           # (client, request) -> images.VerifiedImage
+    egress_image_verify: object = None    # (client, request) -> images.VerifiedImage of the enforcement image (WF-008C)
     closure_check: object = None
     authz_registry: object = None
     fence_hooks: object = None
@@ -462,14 +472,39 @@ def _verify_image(c):
                          allow_sticky=c.env.allow_sticky)
 
 
+def _verify_egress_image(c, worker_img):
+    """The enforcement image (relay and forwarder), verified exactly as the worker image and never the same image (review finding 1)."""
+    if c.req.network_policy != "controlled-egress":
+        return None
+    if c.env.egress_image_verify is not None:
+        img = c.env.egress_image_verify(c.fence.client, c.req)
+    else:
+        im = c.req.egress_image
+        img = images.verify(c.fence.client, im["image_id"], definition=images.load_definition(im["definition"]), state_dir=c.req.state_dir,
+                            platform=tuple(im["platform"]), repo_digest=im.get("repo_digest"), owners=c.env.owners,
+                            allow_sticky=c.env.allow_sticky)
+    if img.image_id == worker_img.image_id:
+        raise _fail("unverifiable", "egress_image_is_worker_image", "the enforcement image must not be the worker image")
+    return img
+
+
+def _egress_resolve(c, req):
+    """The snapshot of the request's profile, read from the PROTECTED node catalogue (never from the request) and bound to this attempt."""
+    return lambda: egress_mod.resolve(req.state_dir, req.egress_profile, run_id=req.run_id, attempt_id=req.attempt_id,
+                                      runtime_id=req.runtime_id, owners=c.env.owners, allow_sticky=c.env.allow_sticky)
+
+
 def _negotiate(c, backend, req):
     hooks = backend.negotiation_hooks()
+    if req.network_policy == "controlled-egress":
+        hooks["egress_resolve"] = _egress_resolve(c, req)
     labels = {runtime_mod.LABEL_RUN: req.run_id, runtime_mod.LABEL_ATTEMPT: req.attempt_id, runtime_mod.LABEL_RUNTIME: req.runtime_id}
     hooks["probe_executor"] = _LabelledProbe(hooks["probe_executor"], labels)
     conn = _store_conn(c.store)
     try:
         return policy.negotiate(c.node, policy.Request(backend=req.backend, network_policy=req.network_policy, trusted_host=req.trusted_host,
-                                                       authorization=req.authorization, grants=tuple(g.partition("=")[0] for g in req.grants)),
+                                                       authorization=req.authorization, grants=tuple(g.partition("=")[0] for g in req.grants),
+                                                       egress_profile=req.egress_profile),
                                 store=conn, registry=c.env.authz_registry, run_id=req.run_id, attempt_id=req.attempt_id, session="controller",
                                 unattended=req.unattended, euid=c.env.euid, accounts=c.env.accounts, console=c.env.console, **hooks)
     finally:
@@ -555,14 +590,18 @@ def _drive(c):
     if req.backend != "container":
         raise _fail("capability_unavailable", "backend_not_wired", "run.py drives the container and host backends only")
     img = _verify_image(c)
+    egress_img = _verify_egress_image(c, img)
     backend = container.ContainerBackend(
         c.fence, image=img, epoch=lambda: c.runtime.current_epoch(c.read_client), label=c.node.profile, lease_budget=c.timeouts.lease,
         runtime_id=req.runtime_id, track=c.tracker, meta=_meta(c), closure_check=env.closure_check or (lambda: _closure_check(c)),
-        continuity_check=lambda: c.runtime.require_continuity(c.read_client))
+        continuity_check=lambda: c.runtime.require_continuity(c.read_client), egress_image=egress_img)
     c.backend = backend
     neg = _negotiate(c, backend, req)
     env.point("after_negotiate")
     out = {"negotiated": {"backend": neg.backend, "network_policy": neg.network_policy, "status": neg.status, "checks": list(neg.checks)}}
+    if neg.egress is not None:
+        out["negotiated"]["egress"] = {"profile": neg.egress.profile, "policy_digest": neg.egress.policy_digest,
+                                       "binding_digest": neg.egress.binding_digest, "hosts": list(neg.egress.hosts)}
     os.close(fs.open_dir_chain(req.scratch(), create_missing=True, private_leaf=True, owners=env.owners, allow_sticky=env.allow_sticky))
     source = workspace.acquire_source(req.repo, req.sha, req.scratch(), depth=req.depth, owners=env.owners, allow_sticky=env.allow_sticky)
     try:
@@ -577,7 +616,8 @@ def _drive(c):
                                        network_policy=req.network_policy, run_id=req.run_id, attempt_id=req.attempt_id,
                                        environ=env.environ if env.environ is not None else os.environ, authorization=req.authorization,
                                        registry=env.authz_registry, prerequisites_verified=True,
-                                       enforcement_verified=neg.status == "enforced")
+                                       enforcement_verified=neg.status == "enforced", egress=neg.egress,
+                                       egress_verified=policy.egress_verified(neg))
         notes = _notes(req)
         c.tracker.on_worker = lambda oid: credentials.record_exposures(
             c.store, prepared, holder=req.holder, token=req.token, attempt_id=req.attempt_id, worker_obligation_id=oid, notes=notes,
@@ -588,9 +628,13 @@ def _drive(c):
     env.point("before_launch")
     c.launched = True
     limits = base.Limits(**req.limits) if req.limits else None
-    handle = backend.launch(spec, ws, prepared, req.network_policy, limits)
+    handle = backend.launch(spec, ws, prepared, neg.network_policy, limits, egress=neg.egress)    # only the negotiated snapshot (finding 4)
     env.point("after_launch")
     pump = OutputPump(backend.output(handle), os.path.join(c.fence.path, "output.log"), prepared.redactor() if prepared else None).start()
+    elog = backend.egress_log(handle) if neg.egress is not None else None
+    epump = OutputPump(elog, os.path.join(c.fence.path, "egress.log"), prepared.redactor() if prepared else None).start() if elog else None
+    if epump is not None:
+        out["egress_log"] = "egress.log"
     monitor = workspace.DiskMonitor(c.read_client, ws.volume_names(), cancel=lambda err: c.cancels.request("disk-monitor", "disk_quota_exceeded"),
                                     **({"threshold": req.disk_threshold} if req.disk_threshold else {}), interval=env.disk_interval_s)
     exit_info, cancelled = _wait(c, backend, handle, spec, monitor)
@@ -606,6 +650,8 @@ def _drive(c):
             return _result(c, "termination_unverified", error={"code": "termination_unverified", "message": "the worker's termination was not verified: "
                            "nothing is removed, collected or cleaned up", "detail": {"stages": prog["stages"]}}, **out)
     pump.join()
+    if epump is not None:
+        epump.join(timeout=2)
     backend.close()
     left = backend.discard(handle)
     env.point("after_discard")
@@ -756,6 +802,15 @@ def _wait(c, backend, handle, spec, monitor):
                 pass
             nxt = Deadline(c.clock, env.disk_interval_s)
             if c.cancels.requested() is not None:
+                return None, True
+        health = getattr(backend, "health", None)
+        if health is not None:                     # WF-008C AC-5.2: a lost enforcement plane cancels the run; it never degrades to another path
+            try:
+                lost = health(handle)
+            except Exception:  # noqa: BLE001 - an unobservable plane is a lost one (fail closed)
+                lost = ["unobservable"]
+            if lost:
+                c.cancels.request("egress-health", "egress_enforcement_lost")
                 return None, True
         witness = getattr(c, "witness", None)
         if witness is not None:                    # a host worker's tree, recorded again each slice: a child that escapes later is still a pair

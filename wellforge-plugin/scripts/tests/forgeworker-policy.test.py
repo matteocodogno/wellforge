@@ -120,13 +120,14 @@ def ok(fn):
 # ══ A. the matrix as data (AC-1.1, §3) ═══════════════════════════════════════════════════════════════════════════
 print("# matrix data")
 C.check("exactly two backends", P.BACKENDS, ("host", "container"))
-C.check("policies represented (AC-4.1)", P.POLICIES, ("none", "run-local", "allowlist", "unrestricted"))
+C.check("policies represented (AC-4.1; WF-008C adds controlled-egress)", P.POLICIES, ("none", "run-local", "allowlist", "unrestricted", "controlled-egress"))
 C.check("profiles are the node's", P.PROFILES, N.PROFILES)
 C.check("host declares no enforced property (AC-1.1)", P.ENFORCED["host"], frozenset())
 C.check("container declares every property of the guarantee table", P.ENFORCED["container"], frozenset(P.GUARANTEES))
 C.check("eight guarantee properties", len(P.GUARANTEES), 8)
 for prop, row in P.GUARANTEES.items():
-    C.check("every property states all four columns: %s" % prop, sorted(row), ["container:none", "container:run-local", "container:unrestricted", "host"])
+    C.check("every property states all five columns: %s" % prop, sorted(row),
+            ["container:controlled-egress", "container:none", "container:run-local", "container:unrestricted", "host"])
 C.check("host: filesystem isolation is N", P.GUARANTEES["fs_isolation"]["host"], "N")
 C.check("container none: filesystem isolation is E", P.GUARANTEES["fs_isolation"]["container:none"], "E")
 C.check("unrestricted: no outbound path is N", P.GUARANTEES["no_outbound_network"]["container:unrestricted"], "N")
@@ -142,15 +143,17 @@ C.check("the U cells are exactly the plan's", U, sorted([
     ("host", "none", "trusted_development"), ("host", "none", "autonomous_isolated"),
     ("host", "run-local", "trusted_development"), ("host", "run-local", "autonomous_isolated"),
     ("host", "allowlist", "trusted_development"), ("host", "allowlist", "autonomous_isolated"),
+    ("host", "controlled-egress", "trusted_development"), ("host", "controlled-egress", "autonomous_isolated"),
     ("container", "unrestricted", "autonomous_isolated"),
     ("container", "allowlist", "trusted_development"), ("container", "allowlist", "autonomous_isolated")]))
-C.check("E cells are autonomous container none/run-local only", sorted((b, p, pr) for (b, p), cells in P.MATRIX.items()
+C.check("E cells are autonomous container none/run-local/controlled-egress only", sorted((b, p, pr) for (b, p), cells in P.MATRIX.items()
                                                                         for pr, c in cells.items() if c.status == "enforced"),
-        [("container", "none", "autonomous_isolated"), ("container", "run-local", "autonomous_isolated")])
+        [("container", "controlled-egress", "autonomous_isolated"), ("container", "none", "autonomous_isolated"),
+         ("container", "run-local", "autonomous_isolated")])
 CODES = {c.code for cells in P.MATRIX.values() for c in cells.values() if c.status == "unavailable"}
 C.check("U refusal codes", CODES, {"capability_unavailable", "network_policy_unsupported"})
 C.check("every U cell names its code per §3: host/none, run-local, allowlist -> network_policy_unsupported (AC-4.6)",
-        {P.MATRIX[("host", p)][pr].code for p in ("none", "run-local", "allowlist") for pr in P.PROFILES}, {"network_policy_unsupported"})
+        {P.MATRIX[("host", p)][pr].code for p in ("none", "run-local", "allowlist", "controlled-egress") for pr in P.PROFILES}, {"network_policy_unsupported"})
 C.check("autonomous host/unrestricted -> capability_unavailable (profile)", P.MATRIX[("host", "unrestricted")]["autonomous_isolated"].code, "capability_unavailable")
 C.check("autonomous container/unrestricted -> capability_unavailable (M7)", P.MATRIX[("container", "unrestricted")]["autonomous_isolated"].code, "capability_unavailable")
 C.check("container/allowlist -> network_policy_unsupported (AC-4.4)", {P.MATRIX[("container", "allowlist")][pr].code for pr in P.PROFILES}, {"network_policy_unsupported"})
@@ -307,6 +310,85 @@ out = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=Tru
 C.check("process registry: refused before, allowed after the test verifier, other grant refused, re-registration refused", out.stdout.split(),
         ["capability_unavailable", "None", "grant_not_authorized", "capability_unavailable"])
 C.check("importing authz registers nothing", Z.default_registry().verifier is None, True)
+
+
+# ══ D2. WF-008C: the egress authorization and the grant gate under controlled-egress (plan §5, AC-1.5, AC-4.4) ═══════
+print("# authz: controlled-egress")
+from forgeworker import egress as EG  # noqa: E402
+CAT = EG.parse_catalogue(json.dumps({"schema": EG.CATALOGUE_SCHEMA, "profiles": {
+    "anthropic": {"destinations": [{"host": "api.anthropic.com", "class": "model_provider"}]}}}).encode())
+SNAP = EG.snapshot(CAT, "anthropic", run_id="r1", attempt_id="a1", runtime_id="rt")
+OTHER = EG.snapshot(CAT, "anthropic", run_id="r1", attempt_id="a2", runtime_id="rt")
+C.check("check_egress: a snapshot of another attempt -> binding_mismatch (before anything is asked)",
+        code(lambda: Z.check_egress("trusted_development", OTHER, run_id="r1", attempt_id="a1", authorization=WHO)), ("egress_not_authorized", "binding_mismatch"))
+C.check("check_egress: trusted-dev without the record -> authorization_missing",
+        code(lambda: Z.check_egress("trusted_development", SNAP, run_id="r1", attempt_id="a1")), ("egress_not_authorized", "authorization_missing"))
+C.check("check_egress: trusted-dev with a blank record field -> authorization_missing",
+        code(lambda: Z.check_egress("trusted_development", SNAP, run_id="r1", attempt_id="a1", authorization=dict(WHO, scope=" "))), ("egress_not_authorized", "authorization_missing"))
+C.check("check_egress: trusted-dev with the record -> the record is returned", Z.check_egress("trusted_development", SNAP, run_id="r1", attempt_id="a1", authorization=WHO), WHO)
+ereg = Z.Registry()
+C.check("check_egress: autonomous, no egress verifier -> no_verifier (the rollout is off)",
+        code(lambda: Z.check_egress("autonomous_isolated", SNAP, registry=ereg, run_id="r1", attempt_id="a1")), ("egress_not_authorized", "no_verifier"))
+C.check("  ...an authorization record never replaces the verifier on an autonomous node",
+        code(lambda: Z.check_egress("autonomous_isolated", SNAP, registry=ereg, run_id="r1", attempt_id="a1", authorization=WHO)), ("egress_not_authorized", "no_verifier"))
+ereg.register(good)        # a GRANT verifier is not an egress verifier
+C.check("  ...nor does a registered grant verifier", code(lambda: Z.check_egress("autonomous_isolated", SNAP, registry=ereg, run_id="r1", attempt_id="a1")),
+        ("egress_not_authorized", "no_verifier"))
+for desc, v, want in (("answers False", Verifier(False), "not_approved"), ("answers a truthy non-True", Verifier(1), "not_approved"),
+                      ("answers None", Verifier(None), "not_approved"), ("raises", Verifier(fail=RuntimeError("x")), "verifier_error")):
+    r_ = Z.Registry()
+    r_.register_egress(v)
+    C.check("check_egress: an egress verifier that %s -> %s" % (desc, want), code(lambda: Z.check_egress("autonomous_isolated", SNAP, registry=r_, run_id="r1", attempt_id="a1")),
+            ("egress_not_authorized", want))
+ev = Verifier(True)
+r_ = Z.Registry()
+r_.register_egress(ev)
+C.check("check_egress: an egress verifier answering exactly True -> allowed", code(lambda: Z.check_egress("autonomous_isolated", SNAP, registry=r_, run_id="r1", attempt_id="a1")), (None, None))
+C.check("  it saw the profile, the POLICY digest, run and attempt: plain data, never a credential or a destination list", ev.calls[0],
+        {"profile": "anthropic", "policy_digest": SNAP.policy_digest, "run_id": "r1", "attempt_id": "a1"})
+C.check("the egress verifier slot cannot be filled with a non-callable", code(lambda: Z.Registry().register_egress("yes"))[0].split(":")[0], "TypeError")
+
+print("# authz: grants under controlled-egress")
+greg = Z.Registry()
+gv2 = Verifier(True)
+greg.register(gv2)
+for prof, extra in (("autonomous_isolated", {}), ("trusted_development", {"authorization": WHO})):
+    C.check("%s: grants under controlled-egress without a verified snapshot -> egress_unverified" % prof,
+            code(lambda: gate(prof, "controlled-egress", registry=greg, **extra)), ("capability_unavailable", "egress_unverified"))
+    C.check("%s: ...a snapshot without egress_verified -> egress_unverified" % prof,
+            code(lambda: gate(prof, "controlled-egress", registry=greg, egress=SNAP, **extra)), ("capability_unavailable", "egress_unverified"))
+    C.check("%s: ...a truthy non-True egress_verified -> egress_unverified" % prof,
+            code(lambda: gate(prof, "controlled-egress", registry=greg, egress=SNAP, egress_verified=1, **extra)), ("capability_unavailable", "egress_unverified"))
+    C.check("%s: ...egress_verified without a snapshot -> egress_unverified" % prof,
+            code(lambda: gate(prof, "controlled-egress", registry=greg, egress_verified=True, **extra)), ("capability_unavailable", "egress_unverified"))
+C.check("trusted-dev: the egress gate comes BEFORE the trusted-development branch (review finding 3)",
+        code(lambda: gate("trusted_development", "controlled-egress", registry=Z.Registry(), authorization=WHO)), ("capability_unavailable", "egress_unverified"))
+n0 = len(gv2.calls)
+C.check("autonomous: verified snapshot + verifier -> allowed", code(lambda: gate("autonomous_isolated", "controlled-egress", registry=greg, egress=SNAP, egress_verified=True)), (None, None))
+C.check("  the grant verifier also saw the egress profile and policy digest (review finding 7)", gv2.calls[n0],
+        {"name": "GH_TOKEN", "run_id": "r1", "attempt_id": "a1", "egress_profile": "anthropic", "policy_digest": SNAP.policy_digest})
+C.check("  under none the grant verifier's arguments are unchanged", (gate("autonomous_isolated", "none", registry=greg), sorted(gv2.calls[-1])),
+        (gate("autonomous_isolated", "none", registry=greg), ["attempt_id", "name", "run_id"]))
+C.check("trusted-dev: verified snapshot + record -> allowed", code(lambda: gate("trusted_development", "controlled-egress", egress=SNAP, egress_verified=True, authorization=WHO)), (None, None))
+C.check("no grants under controlled-egress: nothing to gate (the run still needs its own negotiation)", code(lambda: gate("autonomous_isolated", "controlled-egress", grants=(), registry=Z.Registry())),
+        (None, None))
+from forgeworker import credentials as CRD  # noqa: E402
+
+
+class _NoRead(dict):
+    def __getitem__(self, k):
+        raise AssertionError("a value was read")
+    get = __contains__ = __getitem__
+
+
+C.check("credentials.prepare under controlled-egress without the verified snapshot: refused BEFORE any value is read (AC-4.4)",
+        code(lambda: CRD.prepare(["GH_TOKEN=env:SRC"], declared=("GH_TOKEN",), profile="trusted_development", network_policy="controlled-egress", run_id="r1",
+                                 attempt_id="a1", environ=_NoRead(), authorization=WHO, prerequisites_verified=True)), ("capability_unavailable", "egress_unverified"))
+C.check("credentials.prepare with the verified snapshot resolves the value",
+        sorted(CRD.prepare(["GH_TOKEN=env:SRC"], declared=("GH_TOKEN",), profile="trusted_development", network_policy="controlled-egress", run_id="r1", attempt_id="a1",
+                           environ={"SRC": "synthetic"}, authorization=WHO, prerequisites_verified=True, egress=SNAP, egress_verified=True).names), ["GH_TOKEN"])
+C.check("the placeholder `allowlist` is still refused, never reinterpreted (D3)", code(lambda: gate("autonomous_isolated", "allowlist", registry=greg, egress=SNAP, egress_verified=True))[0],
+        "network_policy_unsupported")
 
 # ══ E. the duplicate-network-name probe (§6, §19 B2) ═══════════════════════════════════════════════════════════
 print("# 409 probe")
@@ -552,6 +634,78 @@ if HAVE_STORE:
     fg = fresh()
     r, _ = go(TD, P.Request(backend="container", network_policy="none", grants=("SYN_TOKEN",), authorization=WHO), fg, registry=Z.Registry())
     C.check("trusted-dev grants with a record -> allowed and the record is carried", r.authorization, WHO)
+
+    print("# negotiate: controlled-egress (WF-008C plan §5)")
+    order = []
+    esnap = EG.snapshot(CAT, "anthropic", run_id="r1", attempt_id="a1", runtime_id="rt")
+
+    def eresolve():
+        order.append("resolve")
+        return esnap
+
+    def eselftest(snap_):
+        order.append(("selftest", snap_.binding_digest))
+        return True
+    eargs = dict(run_id="r1", attempt_id="a1", egress_resolve=eresolve, egress_selftest=eselftest)
+    ereq = P.Request(backend="container", network_policy="controlled-egress", egress_profile="anthropic", authorization=WHO)
+    fe = fresh()
+    r, _ = go(TD, ereq, fe, **eargs)
+    C.check("trusted-dev container/controlled-egress negotiates: available, the snapshot carried", (r.status, r.network_policy, r.egress), ("available", "controlled-egress", esnap))
+    C.check("  checks: continuity, pod self-test, egress authorization, egress self-test", [c for c in r.checks if c.startswith(("egress", "pod", "contin"))],
+            ["continuity", "pod_selftest", "egress_authorization", "egress_selftest"])
+    C.check("  resolve, then the self-test of THAT snapshot", order, ["resolve", ("selftest", esnap.binding_digest)])
+    C.check("  egress_verified(neg) holds", P.egress_verified(r), True)
+    C.check("  the guarantee column is controlled-egress's", r.guarantees["no_outbound_network"].startswith("E for the connection target only"), True)
+    C.check("egress_verified of a non-egress negotiation is False", P.egress_verified(go(TD, P.Request(backend="container", network_policy="none"), fresh())[0]), False)
+    C.check("egress_verified of a plain object is False", P.egress_verified(object()), False)
+    for desc, req_, kw, want in (
+            ("controlled-egress without a profile", P.Request(backend="container", network_policy="controlled-egress", authorization=WHO), eargs,
+             ("network_policy_unsupported", "egress_profile_mismatch")),
+            ("a profile under run-local", P.Request(backend="container", network_policy="run-local", egress_profile="anthropic"), {}, ("network_policy_unsupported", "egress_profile_mismatch")),
+            ("the host backend", P.Request(backend="host", network_policy="controlled-egress", egress_profile="anthropic", trusted_host=True, authorization=WHO), eargs,
+             ("network_policy_unsupported", None)),
+            ("no resolver wired", ereq, dict(run_id="r1", attempt_id="a1", egress_selftest=eselftest), ("unverifiable", None)),
+            ("no egress self-test wired", ereq, dict(run_id="r1", attempt_id="a1", egress_resolve=eresolve), ("unverifiable", None)),
+            ("the trusted-dev record missing", P.Request(backend="container", network_policy="controlled-egress", egress_profile="anthropic"), eargs,
+             ("egress_not_authorized", "authorization_missing")),
+            ("a snapshot bound to another attempt", ereq, dict(eargs, egress_resolve=lambda: OTHER), ("egress_not_authorized", "binding_mismatch")),
+            ("a self-test that answers False", ereq, dict(eargs, egress_selftest=lambda s_: False), ("network_policy_unsupported", "egress_unverified")),
+            ("a self-test that answers a truthy non-True", ereq, dict(eargs, egress_selftest=lambda s_: 1), ("network_policy_unsupported", "egress_unverified")),
+            ("a self-test that raises", ereq, dict(eargs, egress_selftest=lambda s_: 1 / 0), ("unverifiable", None))):
+        fe = fresh()
+        C.check("controlled-egress refused: %s -> %s" % (desc, want), code(lambda: go(TD, req_, fe, **kw)), want)
+    fe = fresh()
+    order.clear()
+    C.check("a resolver refusal (unknown profile) stops before the self-test", (code(lambda: go(TD, ereq, fe, **dict(eargs, egress_resolve=lambda: EG.snapshot(
+        CAT, "nope", run_id="r1", attempt_id="a1", runtime_id="rt")))), order), (("network_policy_unsupported", "egress_profile_unknown"), []))
+    fe = fresh()
+    order.clear()
+    C.check("an authorization refusal stops before the self-test (nothing is built for an unauthorized policy)",
+            (code(lambda: go(TD, P.Request(backend="container", network_policy="controlled-egress", egress_profile="anthropic"), fe, **eargs))[0], order),
+            ("egress_not_authorized", ["resolve"]))
+    fe = fresh()
+    C.check("autonomous: no egress verifier -> egress_not_authorized (the autonomous rollout stays off)",
+            code(lambda: go(AUTO, P.Request(backend="container", network_policy="controlled-egress", egress_profile="anthropic"), fe, registry=Z.Registry(), **eargs)),
+            ("egress_not_authorized", "no_verifier"))
+    areg = Z.Registry()
+    areg.register_egress(Verifier(True))
+    fe = fresh()
+    r, _ = go(AUTO, P.Request(backend="container", network_policy="controlled-egress", egress_profile="anthropic"), fe, registry=areg, **eargs)
+    C.check("autonomous with an egress verifier: enforced, every check", (r.status, [c for c in r.checks if c in ("closure", "selftest", "pod_selftest", "egress_authorization",
+                                                                                                                "egress_selftest")]),
+            ("enforced", ["closure", "selftest", "pod_selftest", "egress_authorization", "egress_selftest"]))
+    fe = fresh()
+    C.check("autonomous + grants: the egress verifier alone does not enable grants (no grant verifier)",
+            code(lambda: go(AUTO, P.Request(backend="container", network_policy="controlled-egress", egress_profile="anthropic", grants=("SYN_TOKEN",)), fe, registry=areg, **eargs)),
+            ("capability_unavailable", "no_verifier"))
+    areg.register(Verifier(True))
+    fe = fresh()
+    r, _ = go(AUTO, P.Request(backend="container", network_policy="controlled-egress", egress_profile="anthropic", grants=("SYN_TOKEN",)), fe, registry=areg, **eargs)
+    C.check("autonomous + grants + both verifiers + the verified snapshot -> grants allowed", r.grants, ("SYN_TOKEN",))
+    fe = fresh()
+    C.check("a failing egress self-test refuses before the grant gate is reached",
+            code(lambda: go(AUTO, P.Request(backend="container", network_policy="controlled-egress", egress_profile="anthropic", grants=("SYN_TOKEN",)), fe, registry=areg,
+                            **dict(eargs, egress_selftest=lambda s_: False))), ("network_policy_unsupported", "egress_unverified"))
     conn.close()
 
 # ══ cleanup ═══════════════════════════════════════════════════════════════════════════════════════════════════

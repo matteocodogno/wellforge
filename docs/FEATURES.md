@@ -544,6 +544,23 @@ hook or trace uses it, and the new store contract (schema v2) only adds to WF-00
 `docs/adr/20261207-*.md` (seven, rewritten to the code) and `docs/adr/20261209-*.md` (eight); phase
 record: `docs/plans/PLAN.md` Phase 56.
 
+**Controlled egress (WF-008C, in progress: not done).** A new network policy, `controlled-egress`, for a
+cloud-connected harness that needs its model API. The worker stays in the WF-008A pod (loopback only, no
+interface); a trusted forwarder in the pod hands bytes over a private Unix socket to a per-run CONNECT relay,
+the only component with an external interface, on its own run bridge. The relay allows exactly the hosts of a
+named profile from the node's protected catalogue (`egress.json` in the node state directory): exact FQDNs,
+port 443, the TLS ClientHello SNI equal to the CONNECT host (missing SNI and ECH refused), one resolution, and
+a connection only to global addresses. It runs on a separate verified enforcement image with a hard lifetime.
+The policy is authorized by a trusted component (a registered egress verifier on an autonomous node; none
+exists, so it stays unavailable there) and verified from inside the run's own pod before any service, worker
+or credential exists; losing the relay cancels the run, it never falls back. `allowlist` stays refused and
+is never reinterpreted. **Limits:** only the connection target is authorized: data sent to an allowed host,
+misuse of a granted credential and domain fronting through the HTTP `Host` header are not prevented, and
+there is no TLS interception or DLP. Status: deterministic suites and the real-Docker section are on the
+WF-008C branch; Linux CI, the Lima window and the mandatory real-harness run are pending, so the statement
+above stands: a cloud-connected harness is unavailable until WF-008C is done. Decision:
+`docs/adr/20261211-controlled-egress-relay.md`; spec `specs/20261211-controlled-egress/`.
+
 ## 6. Project lifecycle
 
 Generated projects are not snapshots — they follow the template:

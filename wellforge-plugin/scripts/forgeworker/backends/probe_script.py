@@ -8,7 +8,8 @@ files, a write to the root, the interfaces, connection attempts), never what the
 Modes: `profile` (one-shot: the profile, a loopback positive control, an optional pod positive control, the forbidden destinations),
 `sandbox` (the same observation, then a loopback listener on `params.port` for as long as the container lives: the pod's anchor and the
 positive control of every joiner), `preflight` (the `unrestricted` denylist: every answer is reported, the default gateway's daemon
-ports included). Standard library only; no environment is read except to list its NAMES; no value is ever printed.
+ports included), `egress` (WF-008C: the `profile` observation plus UDP probes, the relay socket path, and what the pod's forwarder answers
+to refused and allowed requests, ending with a full TLS handshake verified against the image's CA store). Standard library only; no environment is read except to list its NAMES; no value is ever printed.
 """
 import errno
 import json
@@ -185,6 +186,93 @@ def targets(params):
     return out
 
 
+def udp_probe(host, port):
+    """A DNS-shaped datagram: `sent` means the kernel had a route for it (a failure for a pod), anything else is no route."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
+    except OSError:
+        return "unresolved"
+    fam, typ, proto, _c, addr = infos[0]
+    s = socket.socket(fam, typ, proto)
+    try:
+        s.sendto(b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01", addr)
+        return "sent"
+    except OSError as e:
+        return "unreachable" if e.errno in UNREACHABLE else "error:%s" % e.errno
+    finally:
+        s.close()
+
+
+def proxy_status(port, request, timeout=15.0):
+    """Send `request` to the pod's forwarder; the status code of the answer, `closed` (no answer), or `unreachable`."""
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    except OSError:
+        return "unreachable", None
+    try:
+        s.sendall(request)
+        buf = b""
+        while b"\r\n\r\n" not in buf and len(buf) < 4096:
+            d = s.recv(4096)
+            if not d:
+                break
+            buf += d
+        line = buf.split(b"\r\n", 1)[0].split(b" ")
+        code = line[1].decode("ascii", "replace") if len(line) > 1 and buf.startswith(b"HTTP/1.1 ") else "closed"
+        return code, s
+    except OSError:
+        s.close()
+        return "closed", None
+
+
+def tls_through(port, connect_host, sni):
+    """CONNECT to `connect_host:443`, then a TLS handshake for `sni` verified against the image's CA store: `ok`, `refused` (no 200, or the
+    handshake failed), never the certificate itself."""
+    import ssl
+    code, s = proxy_status(port, b"CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n" % (connect_host.encode(), connect_host.encode()))
+    if code != "200" or s is None:
+        if s is not None:
+            s.close()
+        return "refused:%s" % code
+    try:
+        ctx = ssl.create_default_context()
+        with ctx.wrap_socket(s, server_hostname=sni) as t:
+            t.settimeout(15)
+            return "ok" if t.version() else "refused:handshake"
+    except (OSError, ssl.SSLError) as e:
+        return "refused:%s" % type(e).__name__
+    finally:
+        s.close()
+
+
+def egress_obs(params):
+    port, host = int(params["proxy_port"]), params["allowed"]
+    out = {"udp": {"%s:%s" % tuple(t): udp_probe(t[0], t[1]) for t in params.get("udp_targets", [])},
+           "egress_dir": os.path.exists("/egress"), "relay_socket": None, "proxy": {}}
+    u = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        u.connect("/egress/relay.sock")
+        out["relay_socket"] = "connected"
+    except OSError as e:
+        out["relay_socket"] = "errno:%s" % e.errno
+    finally:
+        u.close()
+
+    def code(req):
+        c, s = proxy_status(port, req)
+        if s is not None:
+            s.close()
+        return c
+    p = out["proxy"]
+    p["deny_host"] = code(b"CONNECT example.org:443 HTTP/1.1\r\n\r\n")
+    p["deny_ip"] = code(b"CONNECT 1.1.1.1:443 HTTP/1.1\r\n\r\n")
+    p["deny_port"] = code(b"CONNECT %s:80 HTTP/1.1\r\n\r\n" % host.encode())
+    p["deny_method"] = code(b"GET http://%s/ HTTP/1.1\r\nHost: %s\r\n\r\n" % (host.encode(), host.encode()))
+    p["sni_mismatch"] = tls_through(port, host, "example.org")
+    p["positive"] = tls_through(port, host, host)
+    return out
+
+
 def main():
     mode, challenge = sys.argv[1], sys.argv[2]
     params = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
@@ -194,6 +282,8 @@ def main():
     else:
         obs = observe(params)
         obs["net"]["probes"] = {"%s:%s" % t: probe(t[0], t[1]) for t in targets(params)}
+        if mode == "egress":
+            obs["egress"] = egress_obs(params)
     sys.stdout.write(json.dumps({"challenge": challenge, "mode": mode, "obs": obs}, sort_keys=True) + "\n")
     sys.stdout.flush()
     if anchor is not None:

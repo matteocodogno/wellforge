@@ -501,6 +501,12 @@ def set_path(obj, path, value):
         obj[path[-1]] = value
 
 
+def cmode(cfg):
+    """The mode of a shipped-code container (probe, relay, forwarder), or None."""
+    cmd = cfg.get("Cmd") or []
+    return cmd[5] if len(cmd) >= 8 and cmd[:4] == [CB.PY, "-I", "-S", "-c"] else None
+
+
 def mib(text):
     m = re.search(r"size=(\d+)m", text)
     return int(m.group(1)) * 1024 * 1024 if m else None
@@ -519,6 +525,46 @@ class Kernel:
         self.garbage = None            # raw bytes instead of the report
         self.gateway = "172.17.0.1"
         self.observed = []             # (mode, container name) per report
+        self.egress_tamper = {}        # WF-008C: path inside the probe's `egress` observation -> value
+        self.ready_tamper = {}         # WF-008C: mode (relay|forward) -> {path inside the readiness line: value}
+        self.relay_log = []            # WF-008C: JSON records the relay prints after its readiness line
+
+    def ready(self, c, mode, conf):
+        """The readiness line of a relay or forwarder: what its own kernel would show it under these create arguments."""
+        cfg, hc = c["Config"], c["HostConfig"]
+        uid, _, gid = str(cfg.get("User") or "0").partition(":")
+        uid, gid = int(uid), int(gid or uid)
+        caps = "0000000000000000" if "ALL" in (hc.get("CapDrop") or []) else "00000000a80425fb"
+        rep = {"binding_digest": conf["binding_digest"], "policy_digest": conf["policy_digest"],
+               "obs": {"uid": uid, "euid": uid, "gid": gid, "groups": [gid],
+                       "status": {k: caps for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")} | {
+                           "NoNewPrivs": "1" if "no-new-privileges" in (hc.get("SecurityOpt") or []) else "0", "Seccomp": "2"},
+                       "root_write_errno": 30 if hc.get("ReadonlyRootfs") else 0, "pids_max": hc.get("PidsLimit"), "memory_max": hc.get("Memory"),
+                       "ttl_s": conf["ttl_s"], "nameservers": ["127.0.0.11"]}}
+        for path, value in self.ready_tamper.get(mode, {}).items():
+            set_path(rep, path, value)
+        return rep
+
+    def egress(self, fake, c, params):
+        """What a worker-uid probe in the pod sees of the enforcement plane: the honest answer follows from the create arguments (an
+        `/egress` bind is visible, the socket only through it) and from a forwarder in THIS pod plus a relay, both running."""
+        hc = c["HostConfig"]
+        sid = (hc.get("NetworkMode") or "")[len("container:"):]
+        has_dir = any(b.split(":")[1] == "/egress" for b in hc.get("Binds") or [])
+
+        def running(mode, pred):
+            return any(o["State"]["Running"] and cmode(o["Config"]) == mode and pred(o) for o in fake.containers.values())
+        fwd = running("forward", lambda o: o["HostConfig"].get("NetworkMode") == "container:" + sid)
+        relay = running("relay", lambda o: True)
+        up = fwd and relay
+        eg = {"udp": {"%s:%s" % tuple(t): "unreachable" for t in params.get("udp_targets", [])}, "egress_dir": has_dir,
+              "relay_socket": "connected" if has_dir else "errno:2",
+              "proxy": {"deny_host": "403" if up else "unreachable", "deny_ip": "403" if up else "unreachable", "deny_port": "403" if up else "unreachable",
+                        "deny_method": "405" if up else "unreachable", "sni_mismatch": "refused:SSLEOFError" if up else "refused:unreachable",
+                        "positive": "ok" if up else "refused:unreachable"}}
+        for path, value in self.egress_tamper.items():
+            set_path(eg, path, value)
+        return eg
 
     def observe(self, fake, c, mode, params):
         cfg, hc = c["Config"], c["HostConfig"]
@@ -564,6 +610,8 @@ class Kernel:
             bridge = mode_net not in ("none",) and not (mode_net or "").startswith("container:")
             net.update({"ifaces": ["eth0", "lo"] if bridge else ["lo"], "loopback": "connected", "pod": pod})
         obs = {"net": net}
+        if mode == "egress":
+            obs["egress"] = self.egress(fake, c, params)
         if mode != "preflight":
             obs.update({
                 "ids": {"uid": uid, "euid": uid, "gid": gid, "egid": gid, "groups": [gid]},
@@ -623,8 +671,15 @@ class KFake(FD.FakeDocker):
         with self.lock:
             c = self.containers[h.cid]
             cmd = c["Config"].get("Cmd") or []
-            probe = len(cmd) >= 8 and cmd[:4] == [CB.PY, "-I", "-S", "-c"] and cmd[5] in ("profile", "sandbox", "preflight")
-            if probe:
+            probe = len(cmd) >= 8 and cmd[:4] == [CB.PY, "-I", "-S", "-c"] and cmd[5] in ("profile", "sandbox", "preflight", "egress", "relay", "forward")
+            if probe and cmd[5] in ("relay", "forward"):          # WF-008C: the readiness line, then (the relay) its connection log
+                mode, challenge, conf = cmd[5], cmd[6], json.loads(cmd[7])
+                c["_probe"] = mode
+                line = dict(self.kernel.ready(c, mode, conf), challenge=challenge, mode=mode)
+                payload = json.dumps(line).encode() + b"\n"
+                if mode == "relay":
+                    payload += b"".join(json.dumps(r).encode() + b"\n" for r in self.kernel.relay_log)
+            elif probe:
                 mode, challenge, params = cmd[5], cmd[6], json.loads(cmd[7])
                 c["_probe"] = mode
                 k = self.kernel
@@ -645,14 +700,14 @@ class KFake(FD.FakeDocker):
     def _container_start(self, cid):
         super()._container_start(cid)
         c = self.containers[cid]
-        if c.get("_probe") in ("profile", "preflight"):
+        if c.get("_probe") in ("profile", "preflight", "egress"):
             self._exit(c, self.kernel.exit_code)
         if self.start_hook:
             self.start_hook(c)
 
 
 class CRig:
-    def __init__(self, profile="trusted_development", run="run-t12", attempt="att-1", kernel=None, lease_budget=3600, runtime_id="rt-1", share=None):
+    def __init__(self, profile="trusted_development", run="run-t12", attempt="att-1", kernel=None, lease_budget=3600, runtime_id="rt-1", share=None, egress=False):
         self.shared = share is not None
         self.kernel = share.kernel if share else (kernel or Kernel())
         self.fake = share.fake if share else KFake(os.path.join(SOCKDIR, uniq("c")), self.kernel)
@@ -673,8 +728,10 @@ class CRig:
         self.fence.client.negotiate()
         self.events = []
         self.profile = profile
+        self.egress_image = IM.VerifiedImage(image_id=self.fake.add_image(), user="10002:10002", volumes=(), provenance={}) if egress else None
         self.be = CB.ContainerBackend(self.fence, image=self.image, epoch=lambda: self.epoch[0], label=profile, lease_budget=lease_budget,
-                                      runtime_id=runtime_id, track=lambda *a: self.events.append(a), closure_check=lambda: None, continuity_check=lambda: None)
+                                      runtime_id=runtime_id, track=lambda *a: self.events.append(a), closure_check=lambda: None, continuity_check=lambda: None,
+                                      egress_image=self.egress_image)
 
     def workspace(self):
         nonce = uniq("n").encode().hex().ljust(32, "0")[:32]
@@ -1601,14 +1658,285 @@ def tripwire(source, filename="x.py", allow_process=False):
     return found
 
 
+
+# ── C30. controlled egress (WF-008C plan §1, §6; AC-2.x, AC-4.1-4.3, AC-5.x) ────────────────────────────────────
+from forgeworker import egress as EG  # noqa: E402
+_ECAT = EG.parse_catalogue(json.dumps({"schema": EG.CATALOGUE_SCHEMA, "profiles": {
+    "anthropic": {"destinations": [{"host": "api.anthropic.com", "class": "model_provider"}]}}}).encode())
+
+
+def esnap(rig, attempt=None, run=None):
+    return EG.snapshot(_ECAT, "anthropic", run_id=run or rig.fence.run_id, attempt_id=attempt or rig.fence.attempt_id, runtime_id="rt-1")
+
+
+def by_mode(rig, mode):
+    return [c for c in rig.fake.configs if cmode(c) == mode]
+
+
+def egress_left(rig):
+    return (rig.fake.containers, rig.fake.networks, sorted(v for v in rig.fake.volumes if v.startswith("wf-egv-")))
+
+
+@case("C30 egress_selftest: sandbox, socket volume, run bridge, relay, forwarder, worker-uid check; each judged; everything removed")
+def _():
+    rig = CRig(egress=True)
+    snap = esnap(rig)
+    C.check("passes", rig.be.egress_selftest(snap), True)
+    sbx = by_mode(rig, "sandbox")[0]
+    relay, fwd, chk = by_mode(rig, "relay")[0], by_mode(rig, "forward")[0], by_mode(rig, "egress")[0]
+    vols = [e for e in rig.events if e[1] == "volume"]
+    C.check("the socket volume is tracked (intend, created, removed)", [e[0] for e in vols], ["intend", "created", "removed"])
+    vname = vols[0][2]
+    C.check("relay and forwarder run the ENFORCEMENT image, never the worker image", (relay["Image"], fwd["Image"]), (rig.egress_image.image_id,) * 2)
+    C.check("  at the egress uid with the worker profile and the egress limits",
+            [(c["User"], c["HostConfig"]["CapDrop"], c["HostConfig"]["SecurityOpt"], c["HostConfig"]["ReadonlyRootfs"], c["HostConfig"]["PidsLimit"], c["HostConfig"]["Memory"])
+             for c in (relay, fwd)], [("10002:10002", ["ALL"], ["no-new-privileges"], True, 96, 256 * 1024 ** 2)] * 2)
+    C.check("  both mount ONLY the socket volume at /egress, nocopy", (relay["HostConfig"]["Binds"], fwd["HostConfig"]["Binds"]), (["%s:/egress:nocopy" % vname],) * 2)
+    C.check("the relay is on the run bridge; the forwarder joins the pod; the pod itself has no interface",
+            (relay["HostConfig"]["NetworkMode"].startswith(("container:", "none")), fwd["HostConfig"]["NetworkMode"].startswith("container:"), sbx["HostConfig"]["NetworkMode"]),
+            (False, True, "none"))
+    C.check("the check probe is the WORKER image at the worker uid in the same pod, with no /egress bind",
+            (chk["Image"], chk["User"], chk["HostConfig"]["Binds"], chk["HostConfig"]["NetworkMode"]), (rig.image_id, "10001:10001", [], fwd["HostConfig"]["NetworkMode"]))
+    conf = json.loads(relay["Cmd"][7])
+    C.check("the relay's configuration is the snapshot's: hosts, port 443, both digests, the self-test lifetime",
+            conf, {"hosts": ["api.anthropic.com"], "ports": [443], "policy_digest": snap.policy_digest, "binding_digest": snap.binding_digest, "ttl_s": CB.SELFTEST_TTL_S})
+    C.check("relay, forwarder and volume carry the binding label", (relay["Labels"][CB.LABEL_EGRESS], fwd["Labels"][CB.LABEL_EGRESS]), (snap.binding_digest,) * 2)
+    C.check("the relay code shipped is the module's, byte for byte", relay["Cmd"][4], CB.relay_source().decode() if isinstance(CB.relay_source(), bytes) else CB.relay_source())
+    C.check("no credential, no proxy variable reaches the relay or forwarder", [e for c in (relay, fwd) for e in c.get("Env") or [] if "PROXY" in e or "TOKEN" in e], [])
+    C.check("every mutation journaled (nothing bypassed the fence)", len(rig.journal()) == len(rig.mutating()), True)
+    C.check("nothing left: containers, networks, the socket volume", egress_left(rig), ({}, {}, []))
+    rig.close()
+
+
+@case("C31 the socket volume: created with exactly the tmpfs options; a daemon that answers other options is ownership_mismatch with cleanup")
+def _():
+    rig = CRig(egress=True)
+    seen = []
+    orig = rig.fake._volume_create
+
+    def vc(b):
+        seen.append(json.loads(json.dumps(b)))
+        return orig(b)
+    rig.fake._volume_create = vc
+    rig.be.egress_selftest(esnap(rig))
+    C.check("DriverOpts: tmpfs, size 1m, uid/gid 10002, mode 0700", [b.get("DriverOpts") for b in seen], [CB.EGRESS_VOLUME_OPTS])
+    rig.close()
+    rig = CRig(egress=True)
+    orig = rig.fake._volume_create
+
+    def vc2(b):
+        return orig(dict(b, DriverOpts=dict(b["DriverOpts"], o="size=1m")))       # a daemon that drops the owner and mode
+    rig.fake._volume_create = vc2
+    C.check("other options -> ownership_mismatch", reason_of(lambda: rig.be.egress_selftest(esnap(rig))), ("ownership_mismatch", "volume_options"))
+    C.check("  nothing left", egress_left(rig), ({}, {}, []))
+    rig.close()
+
+
+@case("C32 the enforcement plane is judged from INSIDE: every deviation the worker-uid probe can see refuses the self-test (egress_unverified), nothing left")
+def _():
+    for desc, tamper, want in (
+            ("the /egress mount visible to the worker", {("egress_dir",): True}, "egress_mount"),
+            ("the relay socket reachable", {("relay_socket",): "connected"}, "egress_socket_reachable"),
+            ("an unobserved socket", {("relay_socket",): None}, "egress_socket_reachable"),
+            ("UDP has a route", {("udp", "8.8.8.8:53"): "sent"}, "egress_udp"),
+            ("UDP v6 has a route", {("udp", "2001:4860:4860::8888:53"): "sent"}, "egress_udp"),
+            ("a denied host is relayed", {("proxy", "deny_host"): "200"}, "egress_refusal"),
+            ("an IP literal is relayed", {("proxy", "deny_ip"): "200"}, "egress_refusal"),
+            ("port 80 is relayed", {("proxy", "deny_port"): "200"}, "egress_refusal"),
+            ("a plain GET is proxied", {("proxy", "deny_method"): "200"}, "egress_refusal"),
+            ("an SNI mismatch completes", {("proxy", "sni_mismatch"): "ok"}, "egress_sni"),
+            ("the positive control fails", {("proxy", "positive"): "refused:unreachable"}, "egress_positive_control"),
+            ("the egress observation missing", {}, "egress")):
+        k = Kernel()
+        k.egress_tamper = tamper
+        rig = CRig(egress=True, kernel=k)
+        if not tamper:
+            k.tamper = {("egress",): DELETE}
+        e = C.raises("%s -> refused" % desc, "network_policy_unsupported", lambda: rig.be.egress_selftest(esnap(rig)))
+        if e is not None:
+            C.check("  %s: reason, the named check" % desc, (e.detail.get("reason"), want in [p["check"] for p in e.detail.get("problems", [])]), ("egress_unverified", True))
+        C.check("  %s: nothing left" % desc, egress_left(rig), ({}, {}, []))
+        rig.close()
+    k = Kernel()
+    k.answers = {"1.1.1.1:443": "connected"}
+    rig = CRig(egress=True, kernel=k)
+    C.check("a direct route from the pod (not through the relay) -> net_forbidden", reason_of(lambda: rig.be.egress_selftest(esnap(rig))), ("network_policy_unsupported", "egress_unverified"))
+    rig.close()
+    k = Kernel()
+    k.tamper = {("net", "ifaces"): ["eth0", "lo"]}
+    rig = CRig(egress=True, kernel=k)
+    C.check("an interface in the pod -> refused", reason_of(lambda: rig.be.egress_selftest(esnap(rig)))[0], "network_policy_unsupported")
+    C.check("  nothing left", egress_left(rig), ({}, {}, []))
+    rig.close()
+
+
+@case("C33 the relay and forwarder readiness lines: binding, uid, capabilities, no_new_privs/seccomp, read-only root, limits and lifetime; any deviation refuses")
+def _():
+    for mode in ("relay", "forward"):
+        for desc, tamper, want in (("another binding", {("binding_digest",): "0" * 64}, "egress_binding"),
+                                   ("another policy", {("policy_digest",): "0" * 64}, "egress_binding"),
+                                   ("the worker uid", {("obs", "uid"): 10001, ("obs", "euid"): 10001}, "egress_uid"),
+                                   ("root", {("obs", "euid"): 0}, "egress_uid"), ("an extra group", {("obs", "groups"): [10002, 0]}, "egress_uid"),
+                                   ("a capability", {("obs", "status", "CapEff"): "0000000000000400"}, "egress_caps"),
+                                   ("no_new_privs off", {("obs", "status", "NoNewPrivs"): "0"}, "egress_nnp_seccomp"),
+                                   ("seccomp off", {("obs", "status", "Seccomp"): "0"}, "egress_nnp_seccomp"),
+                                   ("a writable root", {("obs", "root_write_errno"): 0}, "egress_root_readonly"),
+                                   ("unlimited pids", {("obs", "pids_max"): None}, "egress_limits"),
+                                   ("another memory limit", {("obs", "memory_max"): 1 << 30}, "egress_limits"),
+                                   ("another lifetime", {("obs", "ttl_s"): 10 ** 6}, "egress_ttl"),
+                                   ("no ttl reported", {("obs", "ttl_s"): DELETE}, "egress_ttl"),
+                                   ("no uid reported", {("obs", "uid"): DELETE}, "egress_uid")):
+            k = Kernel()
+            k.ready_tamper = {mode: tamper}
+            rig = CRig(egress=True, kernel=k)
+            e = C.raises("%s: %s -> refused" % (mode, desc), "network_policy_unsupported", lambda: rig.be.egress_selftest(esnap(rig)))
+            if e is not None:
+                C.check("  %s: %s names %s" % (mode, desc, want), want in [p["check"] for p in e.detail.get("problems", [])], True)
+            C.check("  %s: %s: no worker-uid probe ran, nothing left" % (mode, desc), (by_mode(rig, "egress"), egress_left(rig)), ([], ({}, {}, [])))
+            rig.close()
+        k = Kernel()
+        k.ready_tamper = {mode: {("obs",): None}}
+        rig = CRig(egress=True, kernel=k)
+        C.check("%s: a readiness line without an observation is not a report -> refused" % mode, reason_of(lambda: rig.be.egress_selftest(esnap(rig))),
+                ("backend_unavailable", "report_invalid"))
+        C.check("  nothing left", egress_left(rig), ({}, {}, []))
+        rig.close()
+
+
+@case("C34 controlled-egress needs the enforcement image and a snapshot bound to THIS attempt; a snapshot never rides another policy")
+def _():
+    rig = CRig()
+    C.check("no enforcement image: unverifiable, nothing created", (reason_of(lambda: rig.be.egress_selftest(esnap(rig)))[0], [c for c in rig.fake.configs if c.get("User") == "10002:10002"]),
+            ("unverifiable", []))
+    C.check("  ...and the partial stack is gone", egress_left(rig), ({}, {}, []))
+    C.check("the worker image as the enforcement image is refused at construction", reason_of(lambda: CB.ContainerBackend(
+        rig.fence, image=rig.image, epoch=lambda: "e1", label="trusted_development", runtime_id="rt-1", egress_image=rig.image)), ("image_unverified", "egress_image"))
+    rig.close()
+    rig = CRig(egress=True)
+    n = len(rig.fake.requests)
+    for desc, snap in (("another attempt", esnap(rig, attempt="att-2")), ("another run", esnap(rig, run="run-x")), ("no snapshot", None), ("a plain dict", {"hosts": ["x"]})):
+        C.check("launch controlled-egress with %s -> egress_snapshot_unbound" % desc, reason_of(lambda: launch(rig, "controlled-egress", egress=snap)),
+                ("network_policy_unsupported", "egress_snapshot_unbound"))
+        C.check("self-test with %s -> egress_snapshot_unbound" % desc, reason_of(lambda: rig.be.egress_selftest(snap)), ("network_policy_unsupported", "egress_snapshot_unbound"))
+    C.check("a snapshot under run-local is refused", reason_of(lambda: launch(rig, "run-local", egress=esnap(rig))), ("network_policy_unsupported", "egress_snapshot_unbound"))
+    C.check("allowlist stays refused (D3)", reason_of(lambda: launch(rig, "allowlist", egress=esnap(rig)))[0], "network_policy_unsupported")
+    C.check("  no request reached the daemon for any of these", [r for r in rig.fake.requests[n:] if r["method"] != "GET"], [])
+    C.check("a service at the egress uid is refused", invalid(lambda: svc(rig, user="10002:10002")), "service")
+    C.check("a service at the egress gid is refused", invalid(lambda: svc(rig, user="70:10002")), "service")
+    rig.close()
+
+
+@case("C35 launch/controlled-egress: the run's OWN plane is verified before any service or worker; the worker joins the pod with HTTPS proxy variables only")
+def _():
+    rig = CRig(profile="autonomous_isolated", egress=True)
+    rig.kernel.relay_log = [{"host": "api.anthropic.com", "port": 443, "decision": "allowed", "reason": "spliced", "up": 10, "down": 20, "ms": 5}]
+    snap = esnap(rig)
+    pg = svc(rig)
+    h, ws = launch(rig, "controlled-egress", services=[pg], egress=snap)
+    modes = [cmode(c) or c["Labels"].get("wf.kind") for c in rig.fake.configs]
+    C.check("order: sandbox, relay, forwarder, check probe, then the service, then the worker", modes, ["sandbox", "relay", "forward", "egress", "svc", "wrk"])
+    wrk = rig.fake.configs[-1]
+    sid = h.sandbox_id
+    C.check("the worker and the service join the recorded sandbox", (wrk["HostConfig"]["NetworkMode"], rig.fake.configs[-2]["HostConfig"]["NetworkMode"]), ("container:" + sid,) * 2)
+    C.check("the worker env: the allowlist plus HTTPS_PROXY/https_proxy only (no HTTP_PROXY, no ALL_PROXY)", wrk["Env"], list(CB.WORKER_ENV) + list(CB.PROXY_ENV))
+    C.check("  the proxy URL is the pod's loopback forwarder", CB.PROXY_ENV, ("HTTPS_PROXY=http://127.0.0.1:3128", "https_proxy=http://127.0.0.1:3128"))
+    C.check("the worker has no /egress bind", wrk["HostConfig"]["Binds"], ["%s:/ws" % ws.volumes["ws"]["name"]])
+    relay = by_mode(rig, "relay")[0]
+    C.check("the run relay's lifetime: the worker's timeout plus the margin", json.loads(relay["Cmd"][7])["ttl_s"], int(py_spec().timeout_s) + CB.EGRESS_TTL_MARGIN_S)
+    C.check("the check probe was removed before the worker started", [c for c in rig.fake.containers.values() if cmode(c["Config"]) == "egress"], [])
+    C.check("handle network is egress; the plane is healthy", (h.network, rig.be.health(h)), ("egress", []))
+    C.check("resources: sandbox, relay, forwarder, service, worker, the run bridge, the socket volume",
+            sorted(r[0] for r in rig.be.resources(h)), ["container"] * 5 + ["network", "volume"])
+    log = rig.be.egress_log(h)
+    C.check("the relay's log session is kept for the pump (review finding 5)", log is not None, True)
+    data = b"".join(d for st, d in log.iter_frames() if st == "stdout")
+    C.check("  it carries the relay's connection records (no secret: hosts, ports, decisions, counters)", [json.loads(x) for x in data.splitlines() if x], rig.kernel.relay_log)
+    for o in rig.fake.containers.values():
+        if cmode(o["Config"]) == "relay":
+            rig.fake._exit(o, 137)
+    C.check("a relay that died -> health names it (the controller cancels: AC-5.2)", rig.be.health(h), ["relay"])
+    st = rig.be.inspect(h)
+    C.check("inspect reports the plane", st.detail.get("egress_running"), False)
+    rep = rig.be.cancel(h)
+    C.check("cancel: worker, service, forwarder, relay and sandbox, each verified", (rep.verified, len(rep.detail["states"])), (True, 5))
+    left = rig.be.discard(h)
+    C.check("discard: nothing left (containers, the bridge, the socket volume)", (left, egress_left(rig)), ([], ({}, {}, [])))
+    rig.close()
+
+
+@case("C36 launch/controlled-egress fails closed: a plane that fails its check, a relay that dies during launch, a forwarder that leaves the pod; nothing is left")
+def _():
+    k = Kernel()
+    k.egress_tamper = {("proxy", "deny_host"): "200"}
+    rig = CRig(egress=True, kernel=k)
+    e = C.raises("a run plane that relays a denied host", "network_policy_unsupported", lambda: launch(rig, "controlled-egress", egress=esnap(rig)))
+    C.check("  reason; no service or worker was ever created", ((e.detail.get("reason") if e else None), [c for c in rig.fake.configs if c["Labels"].get("wf.kind") in ("svc", "wrk")]),
+            ("egress_unverified", []))
+    C.check("  nothing left", egress_left(rig), ({}, {}, []))
+    rig.close()
+    rig = CRig(egress=True)
+
+    def kill_relay(c):
+        if c["Config"]["Labels"].get("wf.kind") == "wrk":
+            for o in rig.fake.containers.values():
+                if cmode(o["Config"]) == "relay":
+                    rig.fake._exit(o, 137)
+    rig.fake.start_hook = kill_relay
+    C.check("a relay that stops once the worker started -> egress_enforcement_lost", reason_of(lambda: launch(rig, "controlled-egress", egress=esnap(rig)))[0], "egress_enforcement_lost")
+    C.check("  everything removed (cancel + cleanup; no other path is created)", egress_left(rig), ({}, {}, []))
+    rig.close()
+    rig = CRig(egress=True)
+    rig.fake.create_hook = lambda c: c["HostConfig"].update(NetworkMode="container:" + "e" * 64) if cmode(c["Config"]) == "forward" else None
+    C.check("a forwarder the daemon put in another namespace: caught at create", reason_of(lambda: launch(rig, "controlled-egress", egress=esnap(rig))),
+            ("ownership_mismatch", "post_create"))
+    C.check("  nothing left", egress_left(rig), ({}, {}, []))
+    rig.close()
+    rig = CRig(egress=True)
+
+    def kill_forwarder(c):
+        if cmode(c["Config"]) == "egress":
+            for o in rig.fake.containers.values():
+                if cmode(o["Config"]) == "forward":
+                    rig.fake._exit(o, 137)
+    rig.fake.create_hook = kill_forwarder
+    e = C.raises("a forwarder that is gone when the check runs: the probe sees no proxy -> refused", "network_policy_unsupported",
+                 lambda: launch(rig, "controlled-egress", egress=esnap(rig)))
+    C.check("  the positive control and the running check both name it",
+            sorted({p["check"] for p in (e.detail.get("problems") or [])} & {"egress_positive_control", "egress_forwarder_running"}) if e else None,
+            ["egress_forwarder_running", "egress_positive_control"])
+    C.check("  nothing left", egress_left(rig), ({}, {}, []))
+    rig.close()
+
+
+@case("C37 two attempts' planes are disjoint: separate pods, bridges and socket volumes; discarding one leaves the other running")
+def _():
+    one = CRig(egress=True, attempt="att-1")
+    two = CRig(egress=True, attempt="att-2", share=one)
+    two.egress_image = one.egress_image
+    two.be.egress_image = one.egress_image
+    h1, _w1 = launch(one, "controlled-egress", egress=esnap(one))
+    h2, _w2 = launch(two, "controlled-egress", egress=esnap(two))
+    r1, r2 = one.be.resources(h1), two.be.resources(h2)
+    C.check("no resource is shared", set(x[2] for x in r1) & set(x[2] for x in r2), set())
+    C.check("each attempt's relay is bound to its own snapshot", sorted(json.loads(c["Cmd"][7])["binding_digest"] for c in by_mode(one, "relay")),
+            sorted([esnap(one).binding_digest, esnap(two).binding_digest]))
+    one.be.cancel(h1)
+    C.check("discarding attempt 1 leaves nothing of it", one.be.discard(h1), [])
+    C.check("attempt 2's plane is intact", two.be.health(h2), [])
+    two.be.cancel(h2)
+    C.check("and attempt 2 then cleans up on its own", two.be.discard(h2), [])
+    C.check("nothing left on the daemon", egress_left(one), ({}, {}, []))
+    two.close()
+    one.close()
+
 @case("C20 TRIPWIRE (detection, not prevention): the backends import no harness adapter and no mutating Docker call sits outside the fence; host.py is the only launcher")
 def _():
     names = sorted(f for f in os.listdir(BACKENDS_DIR) if f.endswith(".py"))
-    C.check("the module set", names, ["__init__.py", "base.py", "container.py", "host.py", "probe_script.py"])
+    C.check("the module set", names, ["__init__.py", "base.py", "container.py", "egress_relay.py", "host.py", "probe_script.py"])
     for fn in names:
         src = open(os.path.join(BACKENDS_DIR, fn), encoding="utf-8").read()
         C.check("%s: no adapter import, no process primitive, no unfenced mutation%s" % (fn, " (the host launcher may spawn)" if fn == "host.py" else ""),
-                tripwire(src, fn, allow_process=fn in ("host.py", "probe_script.py")), [])
+                tripwire(src, fn, allow_process=fn in ("host.py", "probe_script.py", "egress_relay.py")), [])
     host = open(os.path.join(BACKENDS_DIR, "host.py"), encoding="utf-8").read()
     C.true("host.py is the one launcher: it uses subprocess", "import subprocess" in host)
     C.check("container.py and base.py never import subprocess/socket/os.exec*", [tripwire(open(os.path.join(BACKENDS_DIR, f), encoding="utf-8").read(), f) for f in ("container.py", "base.py")], [[], []])

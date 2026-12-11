@@ -53,8 +53,14 @@ NEW = {
     "python": "20261209-protected-standalone-python.md",
     "endpoint": "20261209-docker-endpoint-verification.md",
 }
+# WF-008C (controlled egress): pinned like the others, but dated 2026-12-11 and with its own status rule (its CI evidence
+# is a later run; the status must say what is still pending until the real-harness acceptance, US-6).
+EGRESS = {
+    "egress": "20261211-controlled-egress-relay.md",
+}
 ADRS = dict(OLD)
 ADRS.update(NEW)
+ADRS.update(EGRESS)
 
 # (label, regex) - case-insensitive, searched in the text. Each pattern is specific enough that the removal of the
 # sentence it pins removes the match (the mutant check proves that).
@@ -198,6 +204,18 @@ TOPICS = {
         ("relaxing the rule rejected", r"Option C - Relax the owner-only rule for any 0660 socket \(rejected\)"),
         ("chmod rejected", r"Option D - chmod the socket from the control plane \(rejected\)"),
     ],
+    "egress": [
+        ("allowlist never reinterpreted", r"`allowlist` stays refused[\s\S]{0,80}never reinterpreted"),
+        ("relay is the only external interface", r"The relay is the only component with an external interface"),
+        ("proxy variables are not the boundary", r"Proxy variables are a convenience, never the boundary"),
+        ("SNI bound, ECH refused", r"SNI must equal the CONNECT host, and missing SNI or ECH is refused"),
+        ("domain fronting residual", r"Domain fronting through the HTTP `Host` header"),
+        ("data to authorized destinations residual", r"Data sent to an authorized destination\*\* is not prevented"),
+        ("separate enforcement image and lifetime", r"separate, verified enforcement image[\s\S]{0,200}`ttl_s`"),
+        ("first ClientHello only", r"Only the first ClientHello is inspected"),
+        ("firewall rejected", r"Option B - Firewall rules with DNS-pinned IP sets \(rejected\)"),
+        ("real harness mandatory", r"real-harness run \(US-6\) is mandatory before WF-008C is done"),
+    ],
 }
 
 # Documents that must state the limits. (label, regex) per file; the same mutant check applies.
@@ -312,7 +330,7 @@ for rel, text in docs.items():
     check(text != "", "%s exists" % rel)
 
 # -- every ADR file with the WF-008 dates is in the pin (a new ADR cannot slip in unpinned) -------------------------
-on_disk = sorted(n for n in os.listdir(ADR_DIR) if n.startswith("20261209-") or n in OLD.values())
+on_disk = sorted(n for n in os.listdir(ADR_DIR) if n.startswith("20261209-") or n in OLD.values() or n in EGRESS.values())
 check(on_disk == sorted(ADRS.values()), "the ADR set on disk equals the pinned set",
       "only on disk: %s; only pinned: %s" % (sorted(set(on_disk) - set(ADRS.values())),
                                              sorted(set(ADRS.values()) - set(on_disk))))
@@ -321,8 +339,11 @@ check(on_disk == sorted(ADRS.values()), "the ADR set on disk equals the pinned s
 for key, text in texts.items():
     check(re.search(r"^\*\*Status:\*\* Accepted", text, re.M) is not None, "%s ADR is Accepted" % key)
     status = text.split("**Status:**", 1)[-1].split("\n", 1)[0]
-    check("pending" not in status.lower() and "T14 real-Docker CI green, run 48285329759" in status,
-          "%s ADR status cites the T14 CI run and no longer says pending" % key, status)
+    if key in EGRESS:
+        check("pending" in status.lower() and "WF-008C" in status, "%s ADR status says what is still pending (WF-008C is not done)" % key, status)
+    else:
+        check("pending" not in status.lower() and "T14 real-Docker CI green, run 48285329759" in status,
+              "%s ADR status cites the T14 CI run and no longer says pending" % key, status)
     check(re.search(r"^## Failure shape$", text, re.M) is not None, "%s ADR keeps its failure-shape section" % key)
     if key == "abstraction":
         continue  # this ADR predates the options section: it states the contract and its open questions instead

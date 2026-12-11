@@ -1060,6 +1060,9 @@ verified on the connection used, with a recorded trusted group (root-equivalent)
   autostart, node provisioning, worker-image build/pull with provenance, persistent non-interactive Docker socket
   provisioning for rootless and Lima, boot recovery, real unattended harness authentication.
 - ☐ **WF-008C: controlled egress.** An enforced outbound policy; until then no cloud-connected isolated harness.
+  In progress on its own branch (`specs/20261211-controlled-egress/`, design approved 2026-12-11): the policy
+  contract, the relay, the backend, negotiation and the real-Docker section (T1–T7) are implemented; Linux CI,
+  the WF-008B/WF-009 integration (T8, T9), the Lima window and the mandatory real-harness run (T10) are open.
 - ☐ **WF-009 / WF-010.** The scheduler, the operator-to-service channel, automatic reconciliation, credential
   renewal and revocation, the authorization verifier and policy enforcement.
 - ☐ **WF-008 follow-ups (accepted, non-blocking).** Recorded in `specs/20261207-workspace-isolation/security-report.md`

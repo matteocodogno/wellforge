@@ -20,7 +20,7 @@ CODES = frozenset({
     "archive_rejected", "handoff_rejected", "required_output_missing", "termination_unverified",
     "ownership_mismatch", "tombstone_not_established", "lock_owner_unidentified", "verifier_busy",
     "attempt_sealed", "role_conflict", "retirement_refused", "cleanup_incomplete",
-    "fs_unsafe_path", "disk_quota_exceeded", "timeout",
+    "fs_unsafe_path", "disk_quota_exceeded", "timeout", "egress_not_authorized", "egress_enforcement_lost",
 })
 
 

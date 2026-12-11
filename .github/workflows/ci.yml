@@ -1586,6 +1586,10 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-qe-invocation.test.py
         env:
           WF_REQUIRE_STORE: "1"
+      # WF-008C: the controlled-egress contract and relay, deterministic: the protected catalogue, canonical hosts, the forbidden
+      # address table, real `ssl` ClientHellos and a hostile corpus, the relay over socketpairs and as real processes, and targeted
+      # mutants that must all be killed. Its real-daemon half is section X of forgeworker-docker.test.py (both jobs below).
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-egress.test.py
       # WF-008 T16: the shipped layout. Renders forgeworker + forge-worker.py through the Codex generator and the
       # OpenCode/Copilot ship(), asserts the file set equals the source set (no __pycache__, test or fixture),
       # imports every submodule from the copy and runs `check`/`--help` from it. The generator needs pyyaml.

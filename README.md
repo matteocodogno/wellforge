@@ -197,6 +197,13 @@ that WF-008B provisions (WF-008 checks and fails closed), Docker Desktop is deve
 unavailable until WF-008C, and the real-Docker suite passed 193/0 in both mandatory Linux CI jobs (CI run 48285329759: rootless on Docker 29.10.1, rootful on Docker 28.0.4) and on a macOS Lima rootless run; Docker Desktop and Docker-in-Docker stand-ins are not CI, and no CI run covers WF-008B provisioning or macOS. Design and limits: `docs/adr/20261207-*.md`, `docs/adr/20261209-*.md`,
 [Features](docs/FEATURES.md).
 
+**Controlled egress (WF-008C, in progress).** A `controlled-egress` network policy: the worker keeps a
+loopback-only pod, and a trusted per-run CONNECT relay on its own image is the only component with an
+external interface. It allows exactly the hosts of a named node profile, port 443, SNI bound to the
+host, global addresses only. Only the connection target is authorized: data sent to an allowed host and
+domain fronting are not prevented. It is not done (Linux CI, the Lima window and a real-harness run are
+pending), so the limit above still holds. Design: `docs/adr/20261211-controlled-egress-relay.md`.
+
 **Factory performance (WF-024).** A feature is authorized once: `spec.md` may carry `risk:`
 (`low | standard | critical`, separate from `rigor:`, never lowered by edit) and an `envelope:`
 of preauthorized operations and budgets, and the agents ask the operator only about four fixed

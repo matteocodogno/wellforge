@@ -342,12 +342,15 @@ class Prepared:
 
 
 def prepare(specs, *, declared, profile, network_policy, run_id, attempt_id, environ, fds=None, clock=None, timeout=10.0,
-            fault=None, expiries=None, registry=None, prerequisites_verified=False, enforcement_verified=False, authorization=None):
-    """Parse -> grant gate (T8, before any value is read) -> resolve all-or-nothing. Raises `WorkerError`; returns `Prepared`."""
+            fault=None, expiries=None, registry=None, prerequisites_verified=False, enforcement_verified=False, authorization=None,
+            egress=None, egress_verified=False):
+    """Parse -> grant gate (T8, before any value is read) -> resolve all-or-nothing. Raises `WorkerError`; returns `Prepared`.
+    Under controlled-egress the gate also needs the negotiated, verified snapshot (`egress`, `egress_verified`; WF-008C AC-4.4)."""
     grants = parse_grants(specs, declared=declared)
     authz.check_grants(profile, network_policy, tuple(g.name for g in grants), registry=registry, run_id=run_id,
                        attempt_id=attempt_id, prerequisites_verified=prerequisites_verified,
-                       enforcement_verified=enforcement_verified, authorization=authorization)
+                       enforcement_verified=enforcement_verified, authorization=authorization, egress=egress,
+                       egress_verified=egress_verified)
     values = Resolver(environ, fds=fds, clock=clock, timeout=timeout, fault=fault).resolve(grants, expiries=expiries) if grants else {}
     p = Prepared(grants, values)
     if len(p._payload()) > MAX_PAYLOAD:
@@ -356,13 +359,17 @@ def prepare(specs, *, declared, profile, network_policy, run_id, attempt_id, env
     return p
 
 
-def bootstrap_command(harness_argv, prepared=None):
-    """The container `Cmd`: the image's bootstrap (`-I -S`), `--`, then the harness. A granted value in argv is refused."""
+def bootstrap_command(harness_argv, prepared=None, *, egress_proxy=False):
+    """The container `Cmd`: the image's bootstrap (`-I -S`), `--`, then the harness. A granted value in argv is refused. `egress_proxy`
+    (controlled-egress only) adds the bootstrap's value-less `--egress-proxy` flag before `--` (WF-008C plan §6)."""
     if not isinstance(harness_argv, (list, tuple)) or not harness_argv or not all(isinstance(a, str) and a for a in harness_argv):
         raise ValueError("the harness command is a non-empty list of non-empty strings")
     if prepared is not None and any(prepared._contains(a) for a in harness_argv):
         raise ValueError("a granted value appears in the harness command line (names only; values travel on stdin)")
-    return list(BOOTSTRAP_PREFIX) + list(harness_argv)
+    prefix = list(BOOTSTRAP_PREFIX)
+    if egress_proxy:
+        prefix.insert(len(prefix) - 1, "--egress-proxy")
+    return prefix + list(harness_argv)
 
 
 # ── exposure records (plan 10.5; AC-17.1) ──────────────────────────────────────────────────────────

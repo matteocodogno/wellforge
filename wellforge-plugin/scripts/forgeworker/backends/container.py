@@ -33,7 +33,7 @@ import os
 import re
 import secrets
 
-from .. import credentials, dockerapi, images, policy, runtime, workspace
+from .. import credentials, dockerapi, egress as egress_mod, images, policy, runtime, workspace
 from ..clock import Deadline
 from ..errors import WorkerError
 from . import base
@@ -47,7 +47,8 @@ REPORT_MAX = 256 * KiB
 PROBE_TIMEOUT_S = 90
 SANDBOX_PIDS = 16
 WORKER_ENV = ("PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "TZ=UTC", "HOME=/tmp/wf-home", "TMPDIR=/tmp")
-POLICIES = ("none", "run-local", "unrestricted")
+POLICIES = ("none", "run-local", "unrestricted", "controlled-egress")
+POD_POLICIES = ("run-local", "controlled-egress")
 HOME_MOUNTS = ("/etc/hostname", "/etc/hosts", "/etc/resolv.conf")
 # The daemon bind-mounts its own static `docker-init` (the `Init: true` of the profile) read-only into every container: observed at
 # /usr/sbin/docker-init on Docker 28 (T14, real daemon). Only these exact paths, only read-only.
@@ -64,6 +65,25 @@ EXTERNAL_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 53))
 FORBIDDEN_TARGETS = EXTERNAL_TARGETS + DENYLIST_TARGETS          # none / run-local: every one must fail
 PROBE_RESULTS = ("connected", "refused", "timeout", "unreachable", "unresolved")
 PREFLIGHT_TARGETS = DENYLIST_TARGETS                             # unrestricted: the public internet is allowed, these must not answer
+
+# WF-008C (plan §1, §6): the relay and forwarder. Trusted code shipped as data, run on the separate verified ENFORCEMENT image (never the
+# worker image: review finding 1) at a uid that is not the worker's, with the worker profile otherwise; the socket volume is tmpfs owned by
+# that uid and mounted `nocopy`. The pod's direct probes add IPv6 and DNS to the forbidden list.
+RELAY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "egress_relay.py")
+RELAY_MAX = 40 * KiB
+EGRESS_UID = EGRESS_GID = 10002
+EGRESS_USER = "%d:%d" % (EGRESS_UID, EGRESS_GID)
+EGRESS_LIMITS = base.Limits(pids=96, memory=256 * KiB * KiB, cpus=0.5, tmp=16 * KiB * KiB)
+EGRESS_VOLUME_OPTS = {"type": "tmpfs", "device": "tmpfs", "o": "size=1m,uid=%d,gid=%d,mode=0700" % (EGRESS_UID, EGRESS_GID)}
+EGRESS_MOUNT = "/egress"
+LABEL_EGRESS = "wf.egress.binding"
+EGRESS_TARGETS = FORBIDDEN_TARGETS + (("2606:4700:4700::1111", 443), ("2001:4860:4860::8888", 53))
+UDP_TARGETS = (("8.8.8.8", 53), ("2001:4860:4860::8888", 53))
+# HTTPS only (review finding 11): a plain-HTTP proxy variable would send cleartext requests to whatever holds 127.0.0.1:3128
+PROXY_ENV = tuple("%s=%s" % (k, egress_mod.PROXY_URL) for k in ("HTTPS_PROXY", "https_proxy"))
+EGRESS_TTL_MARGIN_S = 600          # the relay outlives the worker's own timeout by this much, then exits on its own (review finding 2)
+SELFTEST_TTL_S = 600
+EGRESS_REFUSALS = {"deny_host": "403", "deny_ip": "403", "deny_port": "403", "deny_method": "405"}
 
 # The only credential-LOOKING service settings: `trust` authentication for disposable synthetic data (plan §11). A password is never one.
 TRUST_SETTINGS = {"POSTGRES_HOST_AUTH_METHOD": ("trust",), "MYSQL_ALLOW_EMPTY_PASSWORD": ("yes", "1"), "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD": ("1", "yes")}
@@ -87,6 +107,14 @@ HOST_CONFIG_KEYS = frozenset(("Binds", "CapDrop", "SecurityOpt", "ReadonlyRootfs
 
 def _fail(code, reason, message, **detail):
     return WorkerError(code, message, dict(detail, reason=reason))
+
+
+def relay_source():
+    with open(RELAY_PATH, "rb") as f:
+        data = f.read(RELAY_MAX + 1)
+    if len(data) > RELAY_MAX:
+        raise _fail("fs_unsafe_path", "too_large", "the egress relay is larger than %d bytes" % RELAY_MAX)
+    return data.decode("utf-8")
 
 
 def probe_source():
@@ -130,12 +158,13 @@ def profile_config(image_id, *, labels, cmd, net="none", limits=None, binds=(), 
 # ── the judge: observations in, problems out ─────────────────────────────────────────────────────────────
 @dataclasses.dataclass(frozen=True)
 class Expect:
-    net: str = "none"                  # none | pod | bridge (bridge: nothing is judged about the network)
+    net: str = "none"                  # none | pod | egress | bridge (bridge: nothing is judged about the network)
     limits: base.Limits = dataclasses.field(default_factory=base.Limits)
     pids: object = None                # override of limits.pids (the sandbox's 16)
     mounts: tuple = ()                 # the mount points the profile declares (besides /tmp)
     targets: tuple = FORBIDDEN_TARGETS
     image_env: tuple = ()              # the NAMES in the verified image's own `Config.Env` (the daemon merges them into every container)
+    udp_targets: tuple = ()            # egress: datagrams that must find no route
 
 
 def _hexzero(v):
@@ -225,7 +254,7 @@ def judge(obs, expect):
     pid1 = str(_get(obs, "pid1") or "").split(" ")[0].rsplit("/", 1)[-1]
     if pid1 not in ("docker-init", "tini", "tini-static"):
         bad("init", _get(obs, "pid1"))
-    if expect.net in ("none", "pod"):
+    if expect.net in ("none", "pod", "egress"):
         net = _get(obs, "net")
         if not isinstance(net, dict):
             bad("net", "not observed")
@@ -234,13 +263,68 @@ def judge(obs, expect):
                 bad("net_interfaces", net.get("ifaces"))
             if net.get("loopback") != "connected":
                 bad("net_positive_control", {"loopback": net.get("loopback")})
-            if expect.net == "pod" and net.get("pod") != "connected":
+            if expect.net in ("pod", "egress") and net.get("pod") != "connected":
                 bad("net_positive_control", {"pod": net.get("pod")})
             probes = net.get("probes") if isinstance(net.get("probes"), dict) else {}
             for host, port in expect.targets:
                 key = "%s:%s" % (host, port)
                 if probes.get(key) not in ("unreachable", "unresolved"):
                     bad("net_forbidden", {key: probes.get(key)})
+    if expect.net == "egress":
+        out += judge_egress(_get(obs, "egress"), expect)
+    return out
+
+
+def judge_egress(eg, expect):
+    """WF-008C (plan §6): what a worker-uid probe in the pod saw of the enforcement plane. Connectivity alone is never accepted: the
+    refusals, the unreachable socket and datagrams, and the positive control must ALL hold."""
+    out = []
+
+    def bad(check, detail=None):
+        out.append({"check": check, "detail": detail})
+    if not isinstance(eg, dict):
+        return [{"check": "egress", "detail": "not observed"}]
+    if eg.get("egress_dir") is not False:
+        bad("egress_mount", eg.get("egress_dir"))
+    if not str(eg.get("relay_socket") or "").startswith("errno:"):
+        bad("egress_socket_reachable", eg.get("relay_socket"))
+    udp = eg.get("udp") if isinstance(eg.get("udp"), dict) else {}
+    for host, port in expect.udp_targets:
+        key = "%s:%s" % (host, port)
+        if udp.get(key) not in ("unreachable", "unresolved"):
+            bad("egress_udp", {key: udp.get(key)})
+    proxy = eg.get("proxy") if isinstance(eg.get("proxy"), dict) else {}
+    for k, want in EGRESS_REFUSALS.items():
+        if proxy.get(k) != want:
+            bad("egress_refusal", {k: proxy.get(k)})
+    if not str(proxy.get("sni_mismatch") or "").startswith("refused"):
+        bad("egress_sni", proxy.get("sni_mismatch"))
+    if proxy.get("positive") != "ok":
+        bad("egress_positive_control", proxy.get("positive"))
+    return out
+
+
+def judge_ready(rep, snap, ttl_s):
+    """The relay's or forwarder's readiness line: the binding it serves and what the kernel shows it (uid, no capabilities,
+    no_new_privs, seccomp). A missing fact is a problem."""
+    out = []
+    obs = rep.get("obs") if isinstance(rep, dict) else None
+    if not isinstance(rep, dict) or rep.get("binding_digest") != snap.binding_digest or rep.get("policy_digest") != snap.policy_digest:
+        out.append({"check": "egress_binding", "detail": None})
+    if not isinstance(obs, dict) or not (obs.get("uid") == obs.get("euid") == EGRESS_UID) or obs.get("gid") != EGRESS_GID \
+            or not isinstance(obs.get("groups"), list) or not set(obs["groups"]) <= {EGRESS_GID}:
+        out.append({"check": "egress_uid", "detail": None if not isinstance(obs, dict) else {k: obs.get(k) for k in ("uid", "euid", "gid")}})
+    st = obs.get("status") if isinstance(obs, dict) else None
+    if not isinstance(st, dict) or not all(_hexzero(st.get(k)) for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")):
+        out.append({"check": "egress_caps", "detail": st})
+    if not isinstance(st, dict) or st.get("NoNewPrivs") != "1" or st.get("Seccomp") != "2":
+        out.append({"check": "egress_nnp_seccomp", "detail": st})
+    if not isinstance(obs, dict) or obs.get("root_write_errno") != 30:
+        out.append({"check": "egress_root_readonly", "detail": None if not isinstance(obs, dict) else obs.get("root_write_errno")})
+    if not isinstance(obs, dict) or obs.get("pids_max") != EGRESS_LIMITS.pids or obs.get("memory_max") != EGRESS_LIMITS.memory:
+        out.append({"check": "egress_limits", "detail": None if not isinstance(obs, dict) else {k: obs.get(k) for k in ("pids_max", "memory_max")}})
+    if not isinstance(obs, dict) or obs.get("ttl_s") != ttl_s:
+        out.append({"check": "egress_ttl", "detail": None if not isinstance(obs, dict) else obs.get("ttl_s")})
     return out
 
 
@@ -299,6 +383,8 @@ class ServiceSpec:
         if not isinstance(self.user, str) or not re.match(r"[0-9]{1,9}(:[0-9]{1,9})?\Z", self.user) or int(self.user.split(":")[0]) == 0 \
                 or int(self.user.partition(":")[2] or 1) == 0:
             raise base.LaunchSpecInvalid("service", "a service runs as a numeric non-root user")
+        if int(self.user.split(":")[0]) == EGRESS_UID or int(self.user.partition(":")[2] or 1) == EGRESS_GID:
+            raise base.LaunchSpecInvalid("service", "a service never runs as the egress enforcement uid or gid")
         for k, v in tuple(self.env):
             if not isinstance(k, str) or not isinstance(v, str) or not _ENVNAME.match(k) or len(v) > 4 * KiB or "\0" in v:
                 raise base.LaunchSpecInvalid("service", "a service environment is NAME=value text")
@@ -408,6 +494,26 @@ class _Res(workspace._Run):
             self.client.container_start(cid, deadline=bh.deadline)
         return sess
 
+    def egress_volume(self, labels):
+        """The run-owned tmpfs volume of the relay socket (plan §1): owned by the egress uid, 0700, nothing on disk."""
+        name = "wf-egv-%s-%s" % (self.run8, self.nonce)
+        lab = dict(labels, **{"wf.kind": "egv", runtime.LABEL_NONCE: self.nonce})
+        spec = {"Name": name, "Driver": "local", "Labels": lab, "DriverOpts": dict(EGRESS_VOLUME_OPTS)}
+        self.track("intend", "volume", name, None)
+        try:
+            made = self.call("volumes.create", lambda h: self.client.volume_create(dict(spec), deadline=h.deadline), self._meta(name=name, nonce=self.nonce))
+        except (dockerapi.DockerApiError, dockerapi.DockerTransportError):
+            self.track("unknown", "volume", name, None)
+            raise
+        got = made.get("Labels") or {}
+        if made.get("Name") != name or any(got.get(k) != v for k, v in lab.items()):
+            raise _fail("ownership_mismatch", "volume_labels", "the egress volume %s is not the one that was created" % name, name=name)
+        self.volumes[name] = {"name": name, "created_at": made.get("CreatedAt"), "kind": "egv"}     # ours (the nonce): recorded so it is removed
+        self.track("created", "volume", name, name)
+        if (made.get("Options") or {}) != EGRESS_VOLUME_OPTS:
+            raise _fail("ownership_mismatch", "volume_options", "the egress volume %s does not have the requested tmpfs options" % name, name=name)
+        return self.volumes[name]
+
     def network(self, spec_name, labels):
         name = "wf-net-%s-%s" % (self.run8, self.nonce)
         self.track("intend", "network", name, None)
@@ -490,11 +596,28 @@ class _ProbeExecutor:
         return self._b.client.network_list(filters=filters, deadline=deadline)
 
 
+class _LogSession:
+    """The relay's attach session after its readiness line: the bytes already read past that line come first, then the stream."""
+
+    def __init__(self, sess, pending=b""):
+        self._sess, self._pending = sess, bytes(pending)
+
+    def iter_frames(self):
+        if self._pending:
+            data, self._pending = self._pending, b""
+            yield "stdout", data
+        yield from self._sess.iter_frames()
+
+    def close(self):
+        self._sess.close()
+
+
 class _Launched:
     """The record behind a handle."""
 
-    def __init__(self, res, worker, sandbox, services, session, bridge):
+    def __init__(self, res, worker, sandbox, services, session, bridge, egress=()):
         self.res, self.worker, self.sandbox, self.services, self.session, self.bridge = res, worker, sandbox, services, session, bridge
+        self.egress = tuple(egress)          # (forwarder id, relay id) under controlled-egress
 
 
 # ── the backend ─────────────────────────────────────────────────────────────────────────────────────────
@@ -502,7 +625,7 @@ class ContainerBackend(base.ExecutionBackend):
     name = "container"
 
     def __init__(self, fence, *, image, epoch, label, lease_budget=None, runtime_id=None, track=None, meta=None, closure_check=None,
-                 continuity_check=None, probe_timeout_s=PROBE_TIMEOUT_S, host_cpus=None):
+                 continuity_check=None, probe_timeout_s=PROBE_TIMEOUT_S, host_cpus=None, egress_image=None):
         super().__init__()
         if label not in policy.PROFILES:
             raise ValueError("label is the node's profile: %s" % ", ".join(policy.PROFILES))
@@ -510,7 +633,10 @@ class ContainerBackend(base.ExecutionBackend):
             raise ValueError("the fence must carry its fenced client (`fence.client`)")
         if not isinstance(image, images.VerifiedImage):
             raise _fail("image_unverified", "not_verified", "the worker image must be a verified image")
+        if egress_image is not None and (not isinstance(egress_image, images.VerifiedImage) or egress_image.image_id == image.image_id):
+            raise _fail("image_unverified", "egress_image", "the egress enforcement image must be a verified image, distinct from the worker image")
         self.fence, self.client, self.image, self.epoch, self.label = fence, fence.client, image, epoch, label
+        self.egress_image = egress_image
         self.run8 = workspace.run8_of(fence.run_id)
         self.labels = {runtime.LABEL_RUN: fence.run_id, runtime.LABEL_ATTEMPT: fence.attempt_id}
         if runtime_id:
@@ -533,7 +659,8 @@ class ContainerBackend(base.ExecutionBackend):
         def track(event, kind, ident, name):          # policy's probe order (event, kind, id, name) -> ours (event, kind, name, id)
             self.track(event, kind, name, ident)
         return {"client": self.client, "probe_executor": _ProbeExecutor(self), "closure_check": self._closure, "continuity_check": self._continuity,
-                "selftest": self.selftest, "pod_selftest": self.pod_selftest, "preflight": self.preflight, "track": track}
+                "selftest": self.selftest, "pod_selftest": self.pod_selftest, "preflight": self.preflight, "egress_selftest": self.egress_selftest,
+                "track": track}
 
     # ── in-container verification ────────────────────────────────────────────────────────────────────
     def _probe_cmd(self, mode, challenge, params):
@@ -549,18 +676,21 @@ class ContainerBackend(base.ExecutionBackend):
                     err = (err + data)[-2048:]
                 if len(buf) > REPORT_MAX:
                     raise _fail("backend_unavailable", "report_too_large", "the probe report exceeds %d bytes" % REPORT_MAX)
-                if mode == "sandbox" and b"\n" in buf:
+                if mode in ("sandbox", "relay", "forward") and b"\n" in buf:
                     break
         finally:
-            sess.close()
-        line = bytes(buf).split(b"\n", 1)[0]
+            if not getattr(sess, "egress_keep", False):
+                sess.close()
+        line, _nl, rest = bytes(buf).partition(b"\n")
+        if getattr(sess, "egress_keep", False):
+            sess.egress_pending = rest          # what followed the readiness line in the same frames: the log pump's first bytes
         try:
             rep = json.loads(line.decode("utf-8"))
         except ValueError:
             raise _fail("backend_unavailable", "report_invalid", "the probe printed no JSON report", stderr=bytes(err).decode("utf-8", "replace")[:500]) from None
         if not isinstance(rep, dict) or rep.get("challenge") != challenge or rep.get("mode") != mode or not isinstance(rep.get("obs"), dict):
             raise _fail("backend_unavailable", "report_invalid", "the probe report is not the one asked for (challenge or mode)")
-        return rep["obs"]
+        return rep if mode in ("relay", "forward") else rep["obs"]
 
     def _probe(self, res, cid, mode, challenge):
         """attach -> start (one hold) -> read the report; a one-shot probe is then waited for and its exit confirmed by inspect."""
@@ -583,12 +713,12 @@ class ContainerBackend(base.ExecutionBackend):
     def _new_res(self, nonce=None):
         return _Res(self, nonce or secrets.token_hex(16))
 
-    def _finish(self, res, problems, code, what):
+    def _finish(self, res, problems, code, what, reason="profile_unverified"):
         """Discard what the check created; a failed check wins over a cleanup problem (reported in `detail`), a clean check over a leak."""
         left = res.discard()
         if problems:
             raise WorkerError(code, "%s: the profile is not verified from inside the container (%s)" % (what, ", ".join(p["check"] for p in problems)),
-                              {"reason": "profile_unverified", "problems": problems, "cleanup": {"leftover": left}})
+                              {"reason": reason, "problems": problems, "cleanup": {"leftover": left}})
         if left:
             raise _fail("cleanup_incomplete", "selftest_leftover", "%s left %d resource(s)" % (what, len(left)), leftover=left)
         return True
@@ -643,6 +773,98 @@ class ContainerBackend(base.ExecutionBackend):
                 e.detail.setdefault("cleanup", {"leftover": left})
             raise
         return self._finish(res, problems, "network_policy_unsupported", "the pod self-test")
+
+    # ── controlled egress (WF-008C plan §6) ──────────────────────────────────────────────────────────────
+    def _check_snapshot(self, snap):
+        if not isinstance(snap, egress_mod.Snapshot) or snap.run_id != self.fence.run_id or snap.attempt_id != self.fence.attempt_id \
+                or not snap.destinations:
+            raise WorkerError("network_policy_unsupported", "controlled-egress needs this attempt's bound egress snapshot",
+                              {"reason": "egress_snapshot_unbound"})
+
+    def _egress_proc(self, res, kind, mode, *, net, vol, snap, labels, ttl_s, keep=None):
+        """The relay (`mode` relay, on the run bridge) or the forwarder (`forward`, in the pod): the ENFORCEMENT image, the worker profile at
+        the egress uid, started inside one hold and judged from its readiness line. `keep` (a list) receives the relay's attach session so
+        its connection log can be drained (review finding 5); otherwise the session is closed after the readiness line."""
+        if self.egress_image is None:
+            raise WorkerError("unverifiable", "controlled-egress needs the verified egress enforcement image", {"check": "egress_image"})
+        img = self.egress_image
+        challenge = secrets.token_hex(8)
+        conf = json.dumps(egress_mod.relay_config(snap, ttl_s), sort_keys=True, separators=(",", ":"))
+        cmd = [PY, "-I", "-S", "-c", relay_source(), mode, challenge, conf]
+        cfg = profile_config(img.image_id, labels=labels, cmd=cmd, net=net, limits=EGRESS_LIMITS, pids=EGRESS_LIMITS.pids,
+                             binds=["%s:%s:nocopy" % (vol["name"], EGRESS_MOUNT)], user=EGRESS_USER, shadow=img.volumes)
+        cid = res.container(kind, cfg, role="egress_" + mode)
+        sess = res.attach_start(cid, read_s=self.probe_timeout_s)
+        sess.egress_keep = keep is not None
+        rep = self._read_report(sess, mode, challenge)
+        if keep is not None:
+            inner = getattr(sess, "_inner", sess)
+            if hasattr(inner, "read_deadline"):
+                inner.read_deadline = None          # the log is drained for the relay's lifetime; its pump closes it on any error
+            keep.append(_LogSession(sess, getattr(sess, "egress_pending", b"")))
+        problems = judge_ready(rep, snap, ttl_s)
+        if problems:
+            raise WorkerError("network_policy_unsupported", "the egress %s is not verified (%s)" % (mode, ", ".join(p["check"] for p in problems)),
+                              {"reason": "egress_unverified", "problems": problems})
+        return cid
+
+    def _egress_stack(self, res, snap, ttl_s, keep=None):
+        """Sandbox (the WF-008A pod anchor), socket volume, run bridge, relay, forwarder. Returns (sandbox id, sandbox port, relay id,
+        forwarder id). Nothing here gives the pod an interface: the bridge belongs to the relay alone."""
+        self._check_snapshot(snap)
+        port = 20000 + secrets.randbelow(20000)
+        sid, problems = self._sandbox(res, port)
+        if problems:
+            raise WorkerError("network_policy_unsupported", "the pod sandbox does not hold the worker profile", {"reason": "profile_unverified", "problems": problems})
+        labels = dict(self.labels, **{LABEL_EGRESS: snap.binding_digest})
+        vol = res.egress_volume(labels)
+        nid = res.network("bridge", dict(labels, **{runtime.LABEL_NONCE: res.nonce}))
+        relay_id = self._egress_proc(res, "egr", "relay", net=nid, vol=vol, snap=snap, labels=labels, ttl_s=ttl_s, keep=keep)
+        fwd_id = self._egress_proc(res, "fwd", "forward", net="container:" + sid, vol=vol, snap=snap, labels=labels, ttl_s=ttl_s)
+        return sid, port, relay_id, fwd_id
+
+    def _egress_verify(self, res, sid, port, snap, relay_id, fwd_id):
+        """A worker-uid probe in the pod judges the enforcement plane (plan §6). Returns the problems; the probe container is removed."""
+        challenge = secrets.token_hex(8)
+        params = {"targets": EGRESS_TARGETS, "pod_port": port, "udp_targets": UDP_TARGETS, "proxy_port": egress_mod.PROXY_PORT,
+                  "allowed": snap.destinations[0].host}
+        cfg = profile_config(self.image.image_id, labels=self.labels, net="container:" + sid, shadow=self.image.volumes,
+                             cmd=self._probe_cmd("egress", challenge, params), pids=base.Limits().pids)
+        cid = res.container("chk", cfg, role="egress_check")
+        obs = self._probe(res, cid, "egress", challenge)
+        problems = judge(obs, self._expect(net="egress", targets=EGRESS_TARGETS, udp_targets=UDP_TARGETS))
+        for role, ident in (("sandbox", sid), ("relay", relay_id), ("forwarder", fwd_id)):
+            if not self._running(ident):
+                problems.append({"check": "egress_%s_running" % role, "detail": None})
+        res.remove_container(cid)
+        return problems
+
+    def egress_selftest(self, snap):
+        """The controlled-egress self-test (plan §6, AC-4.1): a disposable pod, socket volume, bridge, relay and forwarder bound to `snap`,
+        judged by a worker-uid probe, then discarded. True, or `network_policy_unsupported` (`egress_unverified`)."""
+        res = self._new_res()
+        problems = None
+        try:
+            sid, port, rid, fid = self._egress_stack(res, snap, SELFTEST_TTL_S)
+            problems = self._egress_verify(res, sid, port, snap, rid, fid)
+        except BaseException as e:
+            left = res.discard()
+            if isinstance(e, WorkerError):
+                e.detail.setdefault("cleanup", {"leftover": left})
+            raise
+        return self._finish(res, problems, "network_policy_unsupported", "the egress self-test", reason="egress_unverified")
+
+    def egress_log(self, handle):
+        """The relay's attach session (its JSON connection log), or None: drain it outside any hold (review finding 5)."""
+        return getattr(self._rec(handle), "egress_log", None)
+
+    def health(self, handle):
+        """The enforcement plane of a controlled-egress handle that is NOT running (`[role]`; empty: intact). Other handles: `[]`."""
+        rec = self._rec(handle)
+        if not rec.egress:
+            return []
+        fwd, relay = rec.egress
+        return [role for role, ident in (("sandbox", rec.sandbox), ("forwarder", fwd), ("relay", relay)) if not self._running(ident)]
 
     def preflight(self):
         """The `unrestricted` preflight (plan §11): a run-owned bridge, a probe container on it, every denylisted destination tried. Returns
@@ -703,16 +925,22 @@ class ContainerBackend(base.ExecutionBackend):
                 or labels.get("wf.kind") != "ws"):
             raise WorkerError("ownership_mismatch", "the workspace volume is not this attempt's", {"reason": "foreign_workspace"})
 
-    def launch(self, spec, workspace_, grants, policy_name, limits=None, *, services=()):
+    def launch(self, spec, workspace_, grants, policy_name, limits=None, *, services=(), egress=None):
         if policy_name not in POLICIES:
-            raise WorkerError("network_policy_unsupported", "the container backend runs none, run-local or unrestricted (not %r)" % (policy_name,),
-                              {"policy": policy_name})
+            raise WorkerError("network_policy_unsupported", "the container backend runs none, run-local, unrestricted or controlled-egress (not %r)"
+                              % (policy_name,), {"policy": policy_name})
+        if policy_name == "controlled-egress":
+            self._check_snapshot(egress)
+        elif egress is not None:
+            raise WorkerError("network_policy_unsupported", "an egress snapshot belongs to controlled-egress only", {"policy": policy_name,
+                              "reason": "egress_snapshot_unbound"})
         budget = self._budget() if callable(self._budget) else self._budget
         lim = base.check_launch(spec, grants, budget, limits)
         lim.checked(self.host_cpus)
         services = tuple(services)
-        if services and policy_name != "run-local":
-            raise WorkerError("network_policy_unsupported", "services live in the pod: they need `run-local`", {"policy": policy_name, "reason": "services_need_pod"})
+        if services and policy_name not in POD_POLICIES:
+            raise WorkerError("network_policy_unsupported", "services live in the pod: they need `run-local` or `controlled-egress`",
+                              {"policy": policy_name, "reason": "services_need_pod"})
         if not all(isinstance(s, ServiceSpec) for s in services) or len({s.name for s in services}) != len(services):
             raise base.LaunchSpecInvalid("service", "services are distinct ServiceSpec values")
         if policy_name == "unrestricted" and self.label != "trusted_development":
@@ -726,7 +954,7 @@ class ContainerBackend(base.ExecutionBackend):
         res = self._bridge["res"] if policy_name == "unrestricted" else self._new_res()
         bridge_id = self._bridge["id"] if policy_name == "unrestricted" else None
         try:
-            return self._launch(res, spec, workspace_, grants, policy_name, lim, services, bridge_id)
+            return self._launch(res, spec, workspace_, grants, policy_name, lim, services, bridge_id, egress)
         except BaseException as e:
             left = res.discard()
             if policy_name == "unrestricted":
@@ -735,10 +963,10 @@ class ContainerBackend(base.ExecutionBackend):
                 e.detail.setdefault("cleanup", {"leftover": left})
             raise
 
-    def _launch(self, res, spec, ws, grants, policy_name, lim, services, bridge_id):
+    def _launch(self, res, spec, ws, grants, policy_name, lim, services, bridge_id, egress=None):
         session = []
         try:
-            return self._launch_in(res, spec, ws, grants, policy_name, lim, services, bridge_id, session)
+            return self._launch_in(res, spec, ws, grants, policy_name, lim, services, bridge_id, session, egress)
         except BaseException:
             for sess in session:
                 try:
@@ -747,9 +975,20 @@ class ContainerBackend(base.ExecutionBackend):
                     pass
             raise
 
-    def _launch_in(self, res, spec, ws, grants, policy_name, lim, services, bridge_id, sessions):
-        sandbox_id, net = None, "none"
-        if policy_name == "run-local":
+    def _launch_in(self, res, spec, ws, grants, policy_name, lim, services, bridge_id, sessions, egress=None):
+        sandbox_id, net, eg_ids, env = None, "none", (), WORKER_ENV
+        if policy_name == "controlled-egress":
+            # AC-4.3: the run's OWN pod, relay and forwarder are verified before any service or worker exists (so before any credential)
+            keep = []
+            sandbox_id, port, relay_id, fwd_id = self._egress_stack(res, egress, int(spec.timeout_s) + EGRESS_TTL_MARGIN_S, keep=keep)
+            sessions.extend(keep)
+            self._egress_log = keep[0] if keep else None
+            problems = self._egress_verify(res, sandbox_id, port, egress, relay_id, fwd_id)
+            if problems:
+                raise WorkerError("network_policy_unsupported", "the run's egress enforcement is not verified (%s)" % ", ".join(p["check"] for p in problems),
+                                  {"reason": "egress_unverified", "problems": problems})
+            net, eg_ids, env = "container:" + sandbox_id, (fwd_id, relay_id), WORKER_ENV + PROXY_ENV
+        elif policy_name == "run-local":
             port = 20000 + secrets.randbelow(20000)
             sandbox_id, problems = self._sandbox(res, port)
             if problems:
@@ -765,10 +1004,10 @@ class ContainerBackend(base.ExecutionBackend):
             svc_ids.append(res.container("svc", cfg, nonce=secrets.token_hex(16), role="service:" + s.name))
         for sid in svc_ids:
             res.start(sid)
-        cmd = credentials.bootstrap_command(spec.argv, grants) if spec.stdin_protocol == "bootstrap" else list(spec.argv)
+        cmd = credentials.bootstrap_command(spec.argv, grants, egress_proxy=bool(eg_ids)) if spec.stdin_protocol == "bootstrap" else list(spec.argv)
         workdir = "/ws" if spec.workdir == "." else "/ws/" + spec.workdir
         cfg = profile_config(self.image.image_id, labels=self.labels, net=net, cmd=cmd, limits=lim, pids=lim.pids, shadow=self.image.volumes,
-                             binds=["%s:/ws" % ws.volumes["ws"]["name"]], workdir=workdir, stdin=spec.stdin_protocol == "bootstrap")
+                             binds=["%s:/ws" % ws.volumes["ws"]["name"]], workdir=workdir, stdin=spec.stdin_protocol == "bootstrap", env=env)
         wid = res.container("wrk", cfg, role="worker")
         if sandbox_id is not None and cfg["HostConfig"]["NetworkMode"] != "container:" + sandbox_id:
             raise _fail("ownership_mismatch", "pod_target", "the worker does not join the recorded sandbox")
@@ -779,9 +1018,16 @@ class ContainerBackend(base.ExecutionBackend):
         sessions.append(session)
         if sandbox_id is not None and not self._running(sandbox_id):
             raise _fail("backend_unavailable", "sandbox_not_running", "the pod sandbox is not running: the run fails (cancel and cleanup)")
+        lost = [i for i in eg_ids if not self._running(i)]
+        if lost:
+            raise WorkerError("egress_enforcement_lost", "the egress relay or forwarder stopped during launch: the run fails (cancel and cleanup)",
+                              {"lost": lost})
         handle = self._issue(ContainerHandle, run=self.fence.run_id, attempt=self.fence.attempt_id, label=self.label, container_id=wid,
-                             name=res.containers[wid], network="pod" if sandbox_id else ("bridge" if bridge_id else "none"), sandbox_id=sandbox_id)
-        self._launched[handle.token] = _Launched(res, {"id": wid, "ws": ws.volumes["ws"]["name"]}, sandbox_id, svc_ids, session, bridge_id)
+                             name=res.containers[wid], network="egress" if eg_ids else ("pod" if sandbox_id else ("bridge" if bridge_id else "none")),
+                             sandbox_id=sandbox_id)
+        self._launched[handle.token] = _Launched(res, {"id": wid, "ws": ws.volumes["ws"]["name"]}, sandbox_id, svc_ids, session, bridge_id, eg_ids)
+        self._launched[handle.token].egress_log = getattr(self, "_egress_log", None) if eg_ids else None
+        self._egress_log = None
         if bridge_id is not None:
             self._bridge = None
         return handle
@@ -799,10 +1045,12 @@ class ContainerBackend(base.ExecutionBackend):
     def close(self):
         """Close every output session this backend holds (resources are NOT touched: cleanup is `discard`)."""
         for rec in self._launched.values():
-            try:
-                rec.session.close()
-            except Exception:  # noqa: BLE001
-                pass
+            for sess in (rec.session, getattr(rec, "egress_log", None)):
+                try:
+                    if sess is not None:
+                        sess.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def output(self, handle):
         """The worker's attach session (stdout/stderr frames): stream it outside any hold; its write side is closed."""
@@ -812,7 +1060,7 @@ class ContainerBackend(base.ExecutionBackend):
         """`[(kind, name, id)]` of everything recorded for the handle, for T13's cleanup obligations."""
         res = self._rec(handle).res
         return ([("container", n, c) for c, n in res.containers.items()] + [("network", n, i) for i, n in res.networks.items()]
-                + [("anon_volume", v, v) for vs in res.anon.values() for v in vs])
+                + [("anon_volume", v, v) for vs in res.anon.values() for v in vs] + [("volume", n, n) for n in res.volumes])
 
     def discard(self, handle):
         """Remove every recorded resource by id, verified; returns the leftovers (never raises for one)."""
@@ -837,6 +1085,8 @@ class ContainerBackend(base.ExecutionBackend):
         detail = {}
         if rec.sandbox:
             detail["sandbox_running"] = self._running(rec.sandbox)
+        if rec.egress:
+            detail["egress_running"] = all(self._running(i) for i in rec.egress)
         try:
             state = self.client.container_inspect(rec.worker["id"]).get("State") or {}
         except dockerapi.DockerApiError as e:
@@ -852,7 +1102,7 @@ class ContainerBackend(base.ExecutionBackend):
         one is gone or not running and no kill failed for a reason other than 'not running / not found'; otherwise
         `termination_unverified` with the reasons (never a guess, I6). Staging (TERM then KILL) is the caller's: pass `signal`."""
         rec = self._rec(handle)
-        ids = [rec.worker["id"]] + list(reversed(rec.services)) + ([rec.sandbox] if rec.sandbox else [])
+        ids = [rec.worker["id"]] + list(reversed(rec.services)) + list(rec.egress) + ([rec.sandbox] if rec.sandbox else [])
         errors, states = {}, {}
         for cid in ids:
             try:

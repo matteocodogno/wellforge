@@ -32,7 +32,8 @@ from .errors import WorkerError
 
 PROFILES = _node.PROFILES
 BACKENDS = ("host", "container")
-POLICIES = ("none", "run-local", "allowlist", "unrestricted")
+POLICIES = ("none", "run-local", "allowlist", "unrestricted", "controlled-egress")
+EGRESS = "controlled-egress"
 ENFORCED_STATUS, AVAILABLE, UNAVAILABLE = "enforced", "available", "unavailable"
 
 
@@ -53,27 +54,33 @@ MATRIX = {
     ("host", "none"): {_TD: _NPU, _AUTO: _NPU},
     ("host", "run-local"): {_TD: _NPU, _AUTO: _NPU},
     ("host", "allowlist"): {_TD: _NPU, _AUTO: _NPU},
+    ("host", "controlled-egress"): {_TD: _NPU, _AUTO: _NPU},
     ("container", "none"): {_TD: Cell(AVAILABLE, None, ("continuity",)),
                             _AUTO: Cell(ENFORCED_STATUS, None, ("closure", "continuity", "selftest"))},
     ("container", "run-local"): {_TD: Cell(AVAILABLE, None, ("continuity", "pod_selftest")),
                                  _AUTO: Cell(ENFORCED_STATUS, None, ("closure", "continuity", "selftest", "pod_selftest"))},
     ("container", "unrestricted"): {_TD: Cell(AVAILABLE, None, ("continuity", "authorization", "preflight")),
                                     _AUTO: _u("capability_unavailable")},
-    ("container", "allowlist"): {_TD: _NPU, _AUTO: _NPU},
+    ("container", "allowlist"): {_TD: _NPU, _AUTO: _NPU},           # the historical placeholder: refused, never reinterpreted (WF-008C D3)
+    # WF-008C plan §5: the pod, then the egress policy authorized by a trusted component, then the enforcement plane observed from inside
+    ("container", "controlled-egress"): {
+        _TD: Cell(AVAILABLE, None, ("continuity", "pod_selftest", "egress_authorization", "egress_selftest")),
+        _AUTO: Cell(ENFORCED_STATUS, None, ("closure", "continuity", "selftest", "pod_selftest", "egress_authorization", "egress_selftest"))},
 }
 
-_H, _N, _R, _X = "host", "container:none", "container:run-local", "container:unrestricted"
+_H, _N, _R, _X, _G = "host", "container:none", "container:run-local", "container:unrestricted", "container:controlled-egress"
 GUARANTEES = {
     "explicit_env": {_H: "env vars only; the worker reads every file and socket of the operator uid (N)", _N: "E", _R: "E",
-                     _X: "env only; ambient network credentials (metadata, host services) N"},
-    "fs_isolation": {_H: "N", _N: "E", _R: "E", _X: "E"},
-    "process_isolation": {_H: "N", _N: "E", _R: "E", _X: "E"},
-    "no_other_run_services": {_H: "N", _N: "E", _R: "E (own pod only)", _X: "N"},
+                     _X: "env only; ambient network credentials (metadata, host services) N", _G: "E"},
+    "fs_isolation": {_H: "N", _N: "E", _R: "E", _X: "E", _G: "E"},
+    "process_isolation": {_H: "N", _N: "E", _R: "E", _X: "E", _G: "E"},
+    "no_other_run_services": {_H: "N", _N: "E", _R: "E (own pod only)", _X: "N", _G: "E (own pod only)"},
     "no_outbound_network": {_H: "N", _N: "E: no network path; artifact channel N for granted values", _R: "E (no external route); artifact channel N as for none",
-                            _X: "N"},
-    "resource_limits": {_H: "N", _N: "E", _R: "E", _X: "E"},
-    "disk": {_H: "N", _N: "E/monitored", _R: "E/monitored", _X: "E/monitored"},
-    "verified_termination": {_H: "process group; macOS remainder unverified, blocks release", _N: "E", _R: "E", _X: "E"},
+                            _X: "N", _G: "E for the connection target only: TLS on 443 to the profile's exact hosts through the run's relay; "
+                                         "data sent to them, domain fronting and credential misuse N"},
+    "resource_limits": {_H: "N", _N: "E", _R: "E", _X: "E", _G: "E"},
+    "disk": {_H: "N", _N: "E/monitored", _R: "E/monitored", _X: "E/monitored", _G: "E/monitored"},
+    "verified_termination": {_H: "process group; macOS remainder unverified, blocks release", _N: "E", _R: "E", _X: "E", _G: "E"},
 }
 ENFORCED = {"host": frozenset(), "container": frozenset(GUARANTEES)}
 
@@ -90,6 +97,7 @@ class Request:
     trusted_host: bool = False
     authorization: dict | None = None
     grants: tuple = ()
+    egress_profile: str | None = None    # WF-008C: a profile NAME of the node catalogue; never destinations
 
 
 @dataclass(frozen=True)
@@ -106,6 +114,13 @@ class Negotiated:
     authorization: dict | None
     grants: tuple
     checks: tuple = field(default=())
+    egress: object = None      # WF-008C: the bound, authorized, self-tested `egress.Snapshot`
+
+
+def egress_verified(neg):
+    """True only for a controlled-egress negotiation that authorized AND self-tested its snapshot (plan §5; the grant gate's input)."""
+    return (isinstance(neg, Negotiated) and neg.network_policy == EGRESS and neg.egress is not None
+            and "egress_authorization" in neg.checks and "egress_selftest" in neg.checks)
 
 
 def cell(profile, backend, network_policy):
@@ -250,13 +265,17 @@ def _sweep(executor, name, resources, note, deadline):
 
 def negotiate(node, request, *, store=None, client=None, probe_executor=None, closure_check=None, continuity_check=None,
               selftest=None, pod_selftest=None, preflight=None, registry=None, run_id=None, attempt_id=None, session="controller",
-              unattended=False, euid=None, accounts=None, console=None, nonce=None, track=None, deadline=None):
+              unattended=False, euid=None, accounts=None, console=None, nonce=None, track=None, deadline=None, egress_resolve=None,
+              egress_selftest=None):
     """Profile (the node's) x backend x network policy x capabilities -> `Negotiated`, or the §5.4 refusal. See the module
     docstring for the order; only the final probe mutates, and only through a fenced executor."""
     profile = node.profile
     c = cell(profile, request.backend, request.network_policy)
     if c.status == UNAVAILABLE:
         _refuse_cell(profile, request.backend, request.network_policy, c)
+    if (request.network_policy == EGRESS) != (request.egress_profile is not None):
+        raise WorkerError("network_policy_unsupported", "an egress profile is named by, and only by, a controlled-egress request",
+                          {"policy": request.network_policy, "reason": "egress_profile_mismatch"})
     authz.check_session(node, session=session, unattended=unattended, euid=euid, accounts=accounts, console=console)
     _store_schema(store)
     done = []
@@ -271,6 +290,23 @@ def negotiate(node, request, *, store=None, client=None, probe_executor=None, cl
         authz.check_unrestricted(profile, request.backend, authorization=request.authorization, trusted_host=request.trusted_host,
                                  preflight=preflight)
         done.append("unrestricted")
+    snap = None
+    if request.network_policy == EGRESS:
+        # the policy from the node (never the request), authorized by a trusted component, then the enforcement plane observed
+        if egress_resolve is None or egress_selftest is None:
+            raise WorkerError("unverifiable", "controlled-egress needs the egress resolver and self-test", {"check": "egress"})
+        snap = egress_resolve()
+        authz.check_egress(profile, snap, registry=registry, run_id=run_id, attempt_id=attempt_id, authorization=request.authorization)
+        done.append("egress_authorization")
+        try:
+            res = egress_selftest(snap)
+        except WorkerError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise WorkerError("unverifiable", "the egress self-test failed to run: %s" % type(e).__name__, {"check": "egress_selftest"}) from None
+        if res is not True:
+            raise WorkerError("network_policy_unsupported", "the egress self-test did not pass", {"reason": "egress_unverified"})
+        done.append("egress_selftest")
     daemon = probe = None
     if request.backend == "container":
         if client is None:
@@ -283,7 +319,8 @@ def negotiate(node, request, *, store=None, client=None, probe_executor=None, cl
     # the gate of the autonomous grants: prerequisites and enforcement are what the checks above just established
     gd = authz.check_grants(profile, request.network_policy, tuple(request.grants), registry=registry, run_id=run_id,
                             attempt_id=attempt_id, prerequisites_verified=True,
-                            enforcement_verified=c.status == ENFORCED_STATUS, authorization=request.authorization)
+                            enforcement_verified=c.status == ENFORCED_STATUS, authorization=request.authorization, egress=snap,
+                            egress_verified=snap is not None and "egress_selftest" in done and "egress_authorization" in done)
     if request.backend == "container":
         probe = probe_duplicate_network_name(probe_executor if probe_executor is not None else client, nonce=nonce, track=track,
                                              deadline=deadline)
@@ -291,4 +328,4 @@ def negotiate(node, request, *, store=None, client=None, probe_executor=None, cl
     return Negotiated(profile=profile, label=profile, backend=request.backend, network_policy=request.network_policy,
                       status=c.status, guarantees=guarantees_for(request.backend, request.network_policy),
                       enforced=ENFORCED[request.backend], daemon=daemon, probe=probe, authorization=gd.authorization or
-                      (dict(request.authorization) if request.authorization else None), grants=gd.grants, checks=tuple(done))
+                      (dict(request.authorization) if request.authorization else None), grants=gd.grants, checks=tuple(done), egress=snap)

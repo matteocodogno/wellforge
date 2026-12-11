@@ -827,6 +827,94 @@ def _():
     rig.close()
 
 
+# ═══ X. controlled egress in the controller (WF-008C T5; AC-1.1, AC-5.2, review findings 1 and 4) ══════════════════════════
+@case("X1 the request: egress_profile and egress_image travel together, only under controlled-egress, only on the container backend")
+def _():
+    rig = Rig()
+    good = rig.request().to_data()
+    eimg = {"image_id": "sha256:" + "e" * 64}
+    ok_ = dict(good, network_policy="controlled-egress", egress_profile="anthropic", egress_image=eimg)
+    C.check("a controlled-egress request round-trips", RUN.RunRequest.from_data(ok_).to_data(), ok_)
+    for desc, bad in (("no profile", dict(ok_, egress_profile=None)), ("no enforcement image", dict(ok_, egress_image=None)),
+                      ("a profile under none", dict(good, egress_profile="anthropic")), ("an image under run-local", dict(good, network_policy="run-local", egress_image=eimg)),
+                      ("a destination list instead of a profile name", dict(ok_, egress_profile=["api.anthropic.com"])),
+                      ("the host backend", dict(ok_, backend="host", runtime_id=None, image=None, trusted_host=True))):
+        C.raises_exc("refused: %s" % desc, ValueError, lambda: RUN.RunRequest.from_data(bad))
+    rig.close()
+
+
+class _EgCtx:
+    """The parts of a controller context `_wait` reads: env, clock, cancellation ledger."""
+
+    def __init__(self):
+        d = os.path.join(ROOT, uniq("eg"))
+        os.makedirs(d, mode=0o700)
+        self.cancels = CN.CancelLedger(d, allow_sticky=True)
+        self.clock = FakeClock()
+        self.env = RUN.Env(slice_s=0.01, disk_interval_s=3600.0)
+        self.env.point = lambda name: None
+
+
+class _EgBackend:
+    def __init__(self, health):
+        self._health, self.waits = health, 0
+
+    def health(self, handle):
+        if isinstance(self._health, Exception):
+            raise self._health
+        return self._health
+
+    def wait(self, handle, timeout_s):
+        self.waits += 1
+        if self.waits > 3:
+            return "exited"
+        raise WorkerError("timeout", "slice", {})
+
+
+@case("X2 the wait loop: a lost (or unobservable) enforcement plane requests cancellation egress_enforcement_lost; it never keeps waiting on a degraded run")
+def _():
+    spec_ = B.LaunchSpec.from_data({"argv": ["x"], "timeout_s": 100})
+    for desc, health in (("the relay stopped", ["relay"]), ("the forwarder and sandbox stopped", ["forwarder", "sandbox"]),
+                         ("health cannot be observed", RuntimeError("daemon gone"))):
+        c, be = _EgCtx(), _EgBackend(health)
+        got = RUN._wait(c, be, None, spec_, None)
+        C.check("%s -> cancelled before any wait, reason egress_enforcement_lost" % desc, (got, be.waits, c.cancels.requested()["reason"], c.cancels.requested()["by"]),
+                ((None, True), 0, "egress_enforcement_lost", "egress-health"))
+    c, be = _EgCtx(), _EgBackend([])
+    C.check("an intact plane: the worker is waited on as before", (RUN._wait(c, be, None, spec_, None), c.cancels.requested()), (("exited", False), None))
+
+
+@case("X3 the enforcement image is verified separately and is never the worker image; the snapshot comes from the PROTECTED node catalogue, bound to the attempt")
+def _():
+    from forgeworker import egress as EG
+    rig = Rig()
+    req = rig.request(network_policy="controlled-egress", egress_profile="anthropic", egress_image={"image_id": rig.image})
+    wimg = IM.VerifiedImage(image_id=rig.image, user="10001:10001", volumes=(), provenance={})
+    eimg = IM.VerifiedImage(image_id="sha256:" + "e" * 64, user="10002:10002", volumes=(), provenance={})
+    ctx = type("Ctx", (), {})()
+    ctx.req, ctx.fence = req, type("Fe", (), {"client": None})()
+    ctx.env = RUN.Env(egress_image_verify=lambda client, r: wimg, allow_sticky=True)
+    C.check("the worker image offered as the enforcement image -> unverifiable", reason_of(lambda: RUN._verify_egress_image(ctx, wimg)), ("unverifiable", "egress_image_is_worker_image"))
+    ctx.env = RUN.Env(egress_image_verify=lambda client, r: eimg, allow_sticky=True)
+    C.check("a distinct verified image is the enforcement image", RUN._verify_egress_image(ctx, wimg), eimg)
+    ctx.req = rig.request()
+    C.check("no enforcement image outside controlled-egress", RUN._verify_egress_image(ctx, wimg), None)
+    ctx.req = req
+    C.check("no catalogue in the node state directory -> egress_catalogue_missing", reason_of(RUN._egress_resolve(ctx, req)), ("network_policy_unsupported", "egress_catalogue_missing"))
+    fd = os.open(os.path.join(rig.state, EG.CATALOGUE_FILE), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, json.dumps({"schema": EG.CATALOGUE_SCHEMA, "profiles": {"anthropic": {"destinations": [{"host": "api.anthropic.com", "class": "model_provider"}]}}}).encode())
+    os.close(fd)
+    snap = RUN._egress_resolve(ctx, req)()
+    C.check("the snapshot: the catalogue's hosts, bound to this run, attempt and runtime", (snap.hosts, snap.run_id, snap.attempt_id, snap.runtime_id),
+            (("api.anthropic.com",), req.run_id, req.attempt_id, req.runtime_id))
+    C.check("an unknown profile -> egress_profile_unknown", reason_of(RUN._egress_resolve(ctx, rig.request(network_policy="controlled-egress", egress_profile="other",
+                                                                                                            egress_image={"image_id": rig.image}))),
+            ("network_policy_unsupported", "egress_profile_unknown"))
+    os.chmod(os.path.join(rig.state, EG.CATALOGUE_FILE), 0o666)
+    C.check("a catalogue others can write is refused (fs checks as node.json)", reason_of(RUN._egress_resolve(ctx, req))[0], "fs_unsafe_path")
+    rig.close()
+
+
 # ═══ K. the host backend end to end (T13a; plan §3, §7.2, §8.4, §8.10; AC-7.2, AC-2.5, AC-9.1, AC-1.4) ═══════════════════════
 HOST_SRC = r"""
 import os, subprocess, sys
