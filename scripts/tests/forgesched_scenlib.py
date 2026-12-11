@@ -1,0 +1,827 @@
+"""Shared helpers of the WF-009 scenario suite (`forgesched-scenarios.test.py`, T11). NOT shipped.
+
+It lives in scripts/tests because it drives the execution adapters in adapters/runtime, which the shipped plugin never
+names (harness-runtime.test.py). Everything the scenarios exercise is the REAL component:
+
+* a real `serve` PROCESS (`forge-sched.py`'s own `serve()`: the runner-session check, the ownership lock, the gateway
+  thread, the scheduler loop, recovery at start, the attempt supervisor), started with stdin `/dev/null` in its own
+  session (no controlling terminal). The only things this module hands it, in its own process, are what `serve` refuses
+  to load from runner.json: the fake execution adapter (a test double) and the scenario wiring below;
+* the real gateway socket: every submit, approve, reject, cancel and status goes through `forge-sched.py` client
+  processes or `gateway.call`;
+* the real WF-008A `run_attempt` with real controller processes, real git, the real store, the real verifier processes.
+
+**Backends.** `host`: the shipped `forge-worker.py` controller and verifier. `container`: the same `run_attempt`,
+`controller_main` and `reconcile` library entries, started through a generated controller script (`ctl.py`) that passes
+the node's data-root evidence the way `forgeworker-docker.test.py` does (reading a daemon's data root is WF-008B's
+reader; without it every container attempt is refused `unverifiable`). The worker image is built as test setup exactly
+as in that suite (the docker CLI with BuildKit, pinned packages, a provenance record written the way provisioning would).
+
+**Scenario wiring** (the serve process gets it through `serve_main`):
+
+* `ScenFake`: the fake adapter whose script is chosen by a `[scen:<tag>]` marker in the run's objective (`behaviour`),
+  so one serve process can run every scenario; the fake worker (`tools/exec_worker.py`) and the gate stand-in
+  (`tools/gate_standin.py`) are committed into the fixture target repository and arrive through the workspace commit
+  (host: `wsinit.py` checks the input commit out; container: WF-008A provisions it).
+* `ScenSupervisor`: the real supervisor; native gate tasks run the stand-in instead of `native-gate.py prepare/verify`
+  (the real ones need the project's check toolchain; plan §17 R14). `record-review` still runs for real, runner-side.
+"""
+import dataclasses
+import hashlib
+import http.client
+import importlib.util
+import json
+import os
+import platform as _platform
+import re
+import secrets
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
+SCRIPTS = os.path.join(REPO_ROOT, "wellforge-plugin", "scripts")
+PLUGIN_DIR = os.path.join(REPO_ROOT, "wellforge-plugin")
+PLUGIN_TESTS = os.path.join(SCRIPTS, "tests")
+RUNTIME = os.path.join(REPO_ROOT, "adapters", "runtime")
+for _p in (SCRIPTS, PLUGIN_TESTS, RUNTIME, HERE):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+FORGE_SCHED = os.path.join(SCRIPTS, "forge-sched.py")
+WORKER_SRC = os.path.join(RUNTIME, "wellforge_harness", "fake", "exec_worker.py")
+IMAGE_DIR = os.path.join(REPO_ROOT, "adapters", "worker-image")
+IMAGE_PYTHON = "/usr/local/bin/python3"           # the worker image's interpreter (python:3.12-slim)
+WORKER_REL = "tools/exec_worker.py"
+STANDIN_REL = "tools/gate_standin.py"
+SUITE_LABEL = "wf.t11"
+EUID = os.geteuid()
+GITENV = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_DATE="1700000000 +0000",
+              GIT_COMMITTER_DATE="1700000000 +0000")
+SPEC = ("---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - src/**\n  - docs/**\n---\n\n# Demo\n\n"
+        "## Goal\n\nDo it.\n\n- AC-1: done\n")
+REVIEW = "Looks fine.\n\nREVIEW:\nrevision: %s\nverdict: PASS\nacs:\n- AC-1: met\nblocking: none\n"
+
+# The native gate stand-in, committed into the target repository. `prepare` writes its trace under .forge/runs (the
+# runner carries it as evidence; nothing tracked changes, so the head does not move); `verify` reports what evidence it
+# was given. The exit code is the gate verdict the runner maps (native-gate.py's EXIT table).
+GATE_STANDIN = r'''import json, os, sys
+proc = sys.argv[1]
+code = int(sys.argv[sys.argv.index("--exit") + 1]) if "--exit" in sys.argv else 0
+os.makedirs(".forge/runs", exist_ok=True)
+if proc == "prepare":
+    with open(".forge/runs/prepare-standin.json", "w") as f:
+        json.dump({"procedure": "prepare", "exit": code}, f)
+print(json.dumps({"procedure": proc, "outcome": code, "failing": ["tests: 1 failed"] if code else [],
+                  "input": sorted(os.listdir(".forge/runs"))}))
+sys.exit(code)
+'''
+
+
+def git(cwd, *args, check=True):
+    return subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, check=check,
+                          env=GITENV).stdout.strip()
+
+
+def sticky(path):
+    while True:
+        if os.stat(path).st_mode & 0o1000:
+            return True
+        if os.path.dirname(path) == path:
+            return False
+        path = os.path.dirname(path)
+
+
+def write_private(path, obj):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, json.dumps(obj).encode())
+    finally:
+        os.close(fd)
+
+
+def protected_interpreter():
+    """A Python whose whole path passes WF-008A's first-stage closure check and whose SQLite the store accepts (the
+    node's interpreter: the controller, the verifier and wsinit run under it). Same search as forgesched-supervisor."""
+    import glob
+    cands = [sys.executable] + sorted(glob.glob(os.path.expanduser(
+        "~/.local/share/uv/python/cpython-3.1[2-9]*/bin/python3.1[2-9]"))) + \
+        ["/usr/local/bin/python3", "/opt/homebrew/bin/python3", "/usr/bin/python3"]
+    fw = os.path.join(SCRIPTS, "forge-worker.py")
+    for c in cands:
+        if not os.path.isfile(c):
+            continue
+        r = subprocess.run([c, "-I", "-S", fw, "check"], capture_output=True, env={"PATH": "/usr/bin:/bin"})
+        if r.returncode != 0:
+            continue
+        r = subprocess.run([c, "-I", "-S", "-c", "import sqlite3; print(sqlite3.sqlite_version)"], capture_output=True,
+                           text=True, env={"PATH": "/usr/bin:/bin"})
+        if r.returncode == 0 and tuple(int(x) for x in r.stdout.strip().split(".")) >= (3, 51, 3):
+            return c
+    return None
+
+
+# ═══ the fixture target repository ════════════════════════════════════════════════════════════════════════════════
+def make_target(root):
+    """A git repository with the demo spec, the fake worker and the gate stand-in committed. Two commits: `older` (an
+    earlier revision, for the stale-approval refusal) and `base`."""
+    src = os.path.join(root, "target")
+    os.makedirs(os.path.join(src, "specs", "0001-demo"))
+    git(src, "init", "-q", "-b", "main")
+    git(src, "config", "user.email", "t@t")
+    git(src, "config", "user.name", "T")
+    with open(os.path.join(src, "README.md"), "w") as f:
+        f.write("fixture\n")
+    git(src, "add", "-A")
+    git(src, "commit", "-q", "-m", "chore: start")
+    older = git(src, "rev-parse", "HEAD")
+    files = {"specs/0001-demo/spec.md": SPEC, "src/.keep": "", "docs/.keep": "", STANDIN_REL: GATE_STANDIN}
+    with open(WORKER_SRC) as f:
+        files[WORKER_REL] = f.read()
+    for rel, text in files.items():
+        p = os.path.join(src, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+    git(src, "add", "-A")
+    git(src, "commit", "-q", "-m", "chore: demo")
+    return src, git(src, "rev-parse", "HEAD"), older
+
+
+# ═══ behaviours: what the fake worker does, chosen by the run's objective ═════════════════════════════════════════
+TAG = re.compile(r"\[scen:([a-z0-9-]+)\]")
+
+
+def tag_of(text):
+    m = TAG.search(text or "")
+    return m.group(1) if m else "ok"
+
+
+def behaviour(ctx, *, counter):
+    """The fake worker's actions for one attempt. `counter` is the effect counter file (an absolute path where the
+    worker runs: host: a file of the suite; container: inside the workspace)."""
+    tag, seq, proc = tag_of(ctx.objective), ctx.attempt_seq, ctx.procedure
+    init = {"do": "init"}
+    done = [{"do": "final", "text": "done"}, {"do": "result", "status": "success"}]
+    if proc == "native-review":
+        m = re.search(r"Review revision ([0-9a-f]{40})", ctx.objective)
+        return [init, {"do": "final", "text": REVIEW % (m.group(1) if m else "0" * 40)}, {"do": "result", "status": "success"}]
+    if proc == "ci":
+        return [init] + done
+    work = [{"do": "write", "path": "src/%s/%s-%d.txt" % (tag, proc, seq), "text": "%s attempt %d\n" % (proc, seq)},
+            {"do": "commit", "message": "feat: %s attempt %d" % (proc, seq)},
+            {"do": "usage", "input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0, "cache_write_tokens": 0,
+             "cost_usd": 0.001}]
+    if tag == "slow":
+        return [init, {"do": "sleep", "seconds": 3}] + work + done
+    if tag == "crash-kill":                      # 1: the worker crashes; 2: silent until its controller is killed
+        if seq == 1:
+            return [init, {"do": "crash", "code": 70}]
+        if seq == 2:
+            return [init, {"do": "sleep", "seconds": 300}]
+    if tag in ("sleeper", "restart") and seq == 1:
+        return [init, {"do": "sleep", "seconds": 600}]
+    if tag == "cancel":
+        return [init, {"do": "sleep", "seconds": 600}]
+    if tag == "effect-unknown":                  # an intent the harness never confirms
+        return [init, {"do": "effect", "id": "deploy-u", "repeatable": False, "counter": counter, "confirm": False}] + done
+    if tag == "effect-once":                     # a confirmed non-repeatable effect, then a transient error
+        return [init, {"do": "effect", "id": "deploy-o", "repeatable": False, "counter": counter},
+                {"do": "result", "status": "error", "error": "transient"}]
+    if tag == "error-always":
+        return [init, {"do": "result", "status": "error", "error": "transient"}]
+    return [init] + work + done
+
+
+def gate_exit(tag, procedure):
+    """The stand-in gate's exit code: verify 2 (incomplete) for `verify-fail`, else 0 (accepted)."""
+    return 2 if (tag == "verify-fail" and procedure == "verify") else 0
+
+
+# ═══ the serve process (`python forgesched_scenlib.py serve <config.json>`) ══════════════════════════════════════
+def _load_forge_sched():
+    spec = importlib.util.spec_from_file_location("forge_sched_cli", FORGE_SCHED)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _scen_classes():
+    from forgesched import supervisor as SV
+    from wellforge_harness.fake import FakeExecutionAdapter
+
+    class ScenFake(FakeExecutionAdapter):
+        """The fake adapter; `[scen:needs-grant]` makes its plan require a credential nobody granted (s09)."""
+
+        def launch(self, ctx):
+            plan = super().launch(ctx)
+            if tag_of(ctx.objective) == "needs-grant":
+                plan = dataclasses.replace(plan, required_credential_names=("WF_SCEN_TOKEN",))
+            return plan
+
+    class ScenSupervisor(SV.Supervisor):
+        """The real supervisor; a native gate task runs the committed stand-in instead of native-gate.py."""
+
+        def __init__(self, *a, standin_python, diag=None, **kw):
+            super().__init__(*a, **kw)
+            self.standin_python = standin_python
+            self.diag = diag
+
+        def _diag(self, what, data):
+            # diagnosis only: every controller result and recovery pass, beside the serve log
+            if self.diag:
+                with open(self.diag, "a") as f:
+                    f.write(json.dumps({"what": what, "data": data}, sort_keys=True, default=str)[:20000] + "\n")
+
+        def _map(self, store, a, res):
+            self._diag("result", {"attempt_id": a.attempt_id, "res": {k: v for k, v in (res or {}).items()
+                                                                       if k in ("status", "error", "blocking", "exit")}})
+            return super()._map(store, a, res)
+
+        def reconcile(self, store=None, request_id=None):
+            rep = super().reconcile(store, request_id)
+            self._diag("reconcile", {"tasks": (rep.get("recover") or {}).get("tasks"), "asked": rep.get("asked")})
+            return rep
+
+        def _argv(self, store, a, input_sha):
+            if self.native_gate(a):
+                proc = a.spec.get("procedure")
+                req = (a.view.get("request") or {}).get("request") or {}
+                code = gate_exit(tag_of(req.get("objective")), proc)
+                return [self.standin_python, "-I", STANDIN_REL, proc, "--exit", str(code)], {"gate": proc}
+            return super()._argv(store, a, input_sha)
+
+    return ScenFake, ScenSupervisor
+
+
+def serve_main(cfg_path):
+    """The scenario serve process: report the terminal facts, build the injected adapters and wiring, run `serve()`."""
+    with open(cfg_path) as f:
+        cfg = json.load(f)
+    tty = {"stdin_isatty": os.isatty(0), "sid_is_pid": os.getsid(0) == os.getpid()}
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR))
+        tty["controlling_terminal"] = True
+    except OSError:
+        tty["controlling_terminal"] = False
+    sys.stdout.write(json.dumps({"launcher": tty, "pid": os.getpid()}) + "\n")
+    sys.stdout.flush()
+    from wellforge_harness import execution as EXEC
+    from forgesched.recovery import cli_verifier
+    ScenFake, ScenSupervisor = _scen_classes()
+    known = set(cfg.get("known_paths") or [])
+
+    def path_exists(p):
+        # readiness probe: the fake worker arrives with the workspace commit; an interpreter must exist where it runs
+        return p == WORKER_REL or p in known or (cfg["backend"] == "host" and os.path.isabs(p) and os.path.isfile(p))
+    counter = cfg["counter"]
+    adapters = {"fake": ScenFake(python=cfg["fake_python"], worker=WORKER_REL, timeout_s=60.0,
+                                 script=lambda ctx: behaviour(ctx, counter=counter), path_exists=path_exists)}
+    contracts = {"fake": EXEC}
+    cc = cfg.get("claude_code")
+    if cc:
+        from wellforge_harness.claude_code import ClaudeCodeExecutionAdapter
+        adapters["claude-code"] = ClaudeCodeExecutionAdapter(**cc)
+        contracts["claude-code"] = EXEC
+    state = cfg["state"]
+    extra = {"claim_s": cfg.get("claim_s", 900), "renew_s": cfg.get("renew_s", 300),
+             "standin_python": cfg["standin_python"],
+             "diag": os.path.join(os.path.dirname(state), "diag-%s.jsonl" % os.path.basename(state))}
+    if cfg["backend"] == "container":
+        from forgeworker import run as RUN
+        ctl, py, sticky_ = cfg["ctl"], cfg["interpreter"], cfg["allow_sticky"]
+        extra["container"] = {"runtime_id": cfg["runtime_id"], "image": cfg["image"]}
+
+        def run_attempt(req, *, timeout=None, popen=None):
+            kw = {"popen": popen} if popen is not None else {}
+            return RUN.run_attempt(req, timeout=timeout, env=RUN.Env(allow_sticky=sticky_), interpreter=py,
+                                   script=ctl, **kw)
+        extra["run_attempt"] = run_attempt
+        verify = cli_verifier(python=py, node_state=cfg["node"], runs_root=os.path.join(state, "attempts"),
+                              repo=os.path.join(state, "repo.git"), authorized_by="runner:%d" % EUID, script=ctl)
+
+        def verifier(run_id, attempt_id):
+            # the same verifier, its every report kept beside the serve log (diagnosis of a scenario that failed)
+            try:
+                rep = verify(run_id, attempt_id)
+            except Exception as e:  # noqa: BLE001
+                rep = {"raised": "%s: %s" % (type(e).__name__, e)}
+                raise
+            finally:
+                with open(os.path.join(os.path.dirname(state), "verifier-%s.jsonl" % os.path.basename(state)), "a") as f:
+                    f.write(json.dumps({"attempt_id": attempt_id, "report": rep}, sort_keys=True) + "\n")
+            return rep
+        extra["verifier"] = verifier
+
+    def factory(*a, **kw):
+        return ScenSupervisor(*a, **dict(kw, **extra))
+    fs = _load_forge_sched()
+    return fs.serve(state, concurrency=cfg.get("concurrency"), allow_sticky=cfg["allow_sticky"], adapters=adapters,
+                    contracts=contracts, supervisor_factory=factory)
+
+
+CTL_TEMPLATE = r'''import sys
+sys.path.insert(0, %(scripts)r)
+import importlib.util
+_spec = importlib.util.spec_from_file_location("forge_worker_cli", %(forge_worker)r)
+_fw = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_fw)
+from forgeworker import run as RUN
+# The shipped forge-worker.py `controller` / `reconcile` entries with ONE fixture: the node's data-root evidence (WF-008B's
+# reader; forgeworker-docker.test.py supplies the same value). Everything else is the default production wiring.
+sys.exit(_fw.dispatch(sys.argv[1:], env=RUN.Env(allow_sticky=%(sticky)r, data_root_reader=lambda: %(dr)r)))
+'''
+
+
+def write_ctl(path, *, data_root, allow_sticky):
+    with open(path, "w") as f:
+        f.write(CTL_TEMPLATE % {"scripts": SCRIPTS, "forge_worker": os.path.join(SCRIPTS, "forge-worker.py"),
+                                "sticky": allow_sticky, "dr": data_root})
+    os.chmod(path, 0o600)
+    return path
+
+
+# ═══ the suite side: state dirs, serve processes, the client ═════════════════════════════════════════════════════
+class Serve:
+    """One `serve` process (its own session, stdin /dev/null, no TERM)."""
+
+    def __init__(self, rig, state, cfg):
+        self.rig, self.state, self.cfg = rig, state, cfg
+        self.proc = None
+        self.log = os.path.join(rig.root, "serve-%s-%d.log" % (os.path.basename(state), len(rig.serves)))
+        self.lines = []
+        rig.serves.append(self)
+
+    def start(self, timeout=60):
+        path = os.path.join(self.rig.root, "serve-%s.json" % os.path.basename(self.state))
+        with open(path, "w") as f:
+            json.dump(self.cfg, f)
+        env = {k: v for k, v in os.environ.items() if k not in ("TERM",)}
+        with open(self.log, "ab") as out:
+            self.proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve", path], stdin=subprocess.DEVNULL,
+                                         stdout=out, stderr=subprocess.STDOUT, start_new_session=True, close_fds=True,
+                                         env=env, cwd=self.rig.root)
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self.lines = self.read_lines()
+            for ln in self.lines:
+                if ln.get("command") == "serve" or (ln.get("ok") is False and "error" in ln):
+                    return ln
+            if self.proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        return {"ok": False, "error": "serve_did_not_start", "log": self.tail()}
+
+    def read_lines(self):
+        out = []
+        try:
+            with open(self.log) as f:
+                for ln in f:
+                    try:
+                        out.append(json.loads(ln))
+                    except ValueError:
+                        pass
+        except OSError:
+            pass
+        return out
+
+    def tail(self, n=3000):
+        try:
+            with open(self.log) as f:
+                return f.read()[-n:]
+        except OSError:
+            return ""
+
+    def launcher(self):
+        return next((ln["launcher"] for ln in self.read_lines() if "launcher" in ln), None)
+
+    def kill(self, sig=signal.SIGKILL):
+        if self.proc is not None and self.proc.poll() is None:
+            os.kill(self.proc.pid, sig)
+            self.proc.wait(30)
+
+    def stop(self):
+        if self.proc is not None and self.proc.poll() is None:
+            os.kill(self.proc.pid, signal.SIGTERM)
+            try:
+                self.proc.wait(60)
+            except subprocess.TimeoutExpired:
+                self.kill()
+
+
+class Rig:
+    """One backend's world: a node (real identity layers, the protected interpreter), a target repository, state dirs
+    (one per serve), and for `container` the Docker runtime and image."""
+
+    def __init__(self, backend, *, python, docker=None, root=None):
+        self.backend, self.py, self.docker = backend, python, docker
+        self.root = os.path.realpath(root or tempfile.mkdtemp(prefix="fs%s-" % backend[0]))
+        self.allow_sticky = sticky(self.root)
+        self.serves = []
+        self.src, self.base, self.older = make_target(self.root)
+        self.node = os.path.join(self.root, "node")
+        self.counter = os.path.join(self.root, "effects.counter") if backend == "host" else "/ws/.effects.counter"
+        self._n = 0
+
+    def provision_node(self):
+        from forgeworker import node as N
+        os.makedirs(self.node, 0o700)
+        N.provision(self.node, profile="trusted_development", service_uid=EUID, interpreter=self.py,
+                    allow_sticky=self.allow_sticky)
+        if self.docker is not None:
+            self.docker.attach(self)
+
+    def new_state(self, name, *, operators=None, concurrency=2, verification=("native-gate",)):
+        st = os.path.join(self.root, name)
+        # AF_UNIX paths are capped at 104 bytes on macOS (108 on Linux), and macOS $TMPDIR is long already
+        if len(os.path.join(st, "sched.sock").encode()) > 100:
+            raise RuntimeError("state dir %s leaves no room for its socket; set TMPDIR shorter" % st)
+        os.makedirs(st, 0o700)
+        os.chmod(st, 0o700)
+        write_private(os.path.join(st, "runner.json"),
+                      {"schema": "wellforge-runner/1", "adapters": {}, "verification": list(verification),
+                       "node": {"concurrency": concurrency, "run_concurrency": concurrency, "backends": [self.backend],
+                                "node_state": self.node}})
+        write_private(os.path.join(st, "operators.json"),
+                      {"operators": operators or [{"uid": EUID, "roles": ["operator", "approver"]}]})
+        return st
+
+    def serve_cfg(self, state, **over):
+        cfg = {"state": state, "backend": self.backend, "allow_sticky": self.allow_sticky, "node": self.node,
+               "counter": self.counter, "interpreter": self.py, "claim_s": 900, "renew_s": 300,
+               "claude_code": {"claude": os.path.join(self.root, "no-claude", "claude"), "plugin_dir": PLUGIN_DIR,
+                               "config_dir": os.path.join(state, "harness", "claude-code")}}
+        if self.backend == "host":
+            cfg.update(fake_python=self.py, standin_python=self.py)
+        else:
+            cfg.update(fake_python=IMAGE_PYTHON, standin_python=IMAGE_PYTHON, known_paths=[IMAGE_PYTHON],
+                       ctl=self.docker.ctl, runtime_id=self.docker.rt_id, image=self.docker.image_req())
+        cfg.update(over)
+        return cfg
+
+    def serve(self, state, **over):
+        return Serve(self, state, self.serve_cfg(state, **over))
+
+    def request(self, objective, *, tag="ok", paths=("src/**",), profile="native", rigor="production", risk="low",
+                preauth=("spec-approval",), budgets=None, adapter="fake", verification=None, request_id=None):
+        self._n += 1
+        req = {"schema": "wellforge-run-request/1", "request_id": request_id or "scen-%s-%d" % (secrets.token_hex(3), self._n),
+               "repo": self.src, "base": self.base, "feature": "specs/0001-demo",
+               "objective": "%s [scen:%s]" % (objective, tag), "acceptance": ["AC-1"], "profile": profile,
+               "rigor": rigor, "declared_risk": risk, "harness": {"adapter": adapter}, "scope": {"paths": list(paths)},
+               "envelope": {"backend": self.backend,
+                            "network_policy": "unrestricted" if self.backend == "host" else "none"},
+               "preauthorized": list(preauth)}
+        if budgets:
+            req["budgets"] = budgets
+        if verification is not None:
+            req["verification"] = {"required": list(verification)}
+        return req
+
+    def cleanup(self):
+        for s in self.serves:
+            s.stop()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+# ── the client: the CLI process and gateway.call ─────────────────────────────────────────────────────────────────
+def cli(state, *argv, payload=None, timeout=60):
+    """`forge-sched.py <argv> --state <state>` as a process (stdin /dev/null): (exit code, reply)."""
+    args = [sys.executable, FORGE_SCHED] + list(argv[:1]) + ["--state", state] + list(argv[1:])
+    tmp = None
+    if payload is not None:
+        fd, tmp = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w") as f:
+            json.dump(payload, f)
+        args.append(tmp)
+    try:
+        r = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    finally:
+        if tmp:
+            os.unlink(tmp)
+    try:
+        return r.returncode, json.loads(r.stdout)
+    except ValueError:
+        return r.returncode, {"ok": False, "error": "unparsable", "stdout": r.stdout[-500:], "stderr": r.stderr[-500:]}
+
+
+def call(state, command, args=None, timeout=30):
+    from forgesched import gateway as GW
+    return GW.call(os.path.join(state, "sched.sock"), command, args or {}, timeout=timeout)
+
+
+# ── reading the store (a separate connection; read-only use) ──────────────────────────────────────────────────────
+class Reader:
+    def __init__(self, state):
+        self.path = os.path.join(state, "repo.git")
+
+    def _open(self):
+        from forgerun import Store
+        return Store.open(self.path)
+
+    def view(self, run_id):
+        s = self._open()
+        try:
+            return s.run_view(run_id)
+        finally:
+            s.close()
+
+    def live(self):
+        s = self._open()
+        try:
+            return s.live_attempts()
+        finally:
+            s.close()
+
+    def query(self, sql, args=()):
+        s = self._open()
+        try:
+            from forgesched.request import _query
+            return _query(s, sql, args)
+        finally:
+            s.close()
+
+    def facts(self, run_id, kind):
+        return [dict(json.loads(r["data"])["data"], _id=r["id"]) for r in self.query(
+            "SELECT id, data FROM journal WHERE run_id = ? AND type = 'fact.recorded' AND json_extract(data, '$.kind') = ? "
+            "ORDER BY id", (run_id, kind))]
+
+    def node_journal(self, kind):
+        return [json.loads(r["data"]) if isinstance(r["data"], str) else r["data"] for r in self.query(
+            "SELECT data FROM node_journal WHERE kind = ? ORDER BY rowid", (kind,))]
+
+    def runs(self):
+        return [r["run_id"] for r in self.query("SELECT run_id FROM runs ORDER BY created_at, run_id")]
+
+    def claim(self, task_id):
+        """A claim attempt (the store must refuse it on a closed run): the error code, or the claim when granted."""
+        from forgerun.errors import StoreError
+        s = self._open()
+        try:
+            return s.claim(request_id="scen-claim-" + secrets.token_hex(4), task_id=task_id, holder="scen", duration_s=60)
+        except StoreError as e:
+            return {"refused": e.code, "reason": e.detail.get("reason")}
+        finally:
+            s.close()
+
+
+def wait_for(fn, timeout, every=0.25, what="condition"):
+    end = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < end:
+        last = fn()
+        if last:
+            return last
+        time.sleep(every)
+    raise TimeoutError("%s not reached in %ss (last: %r)" % (what, timeout, last))
+
+
+def task_states(view):
+    return {t["ref"]: t["state"] for t in view["tasks"]}
+
+
+def close_verdict(reader, run_id):
+    ev = reader.facts(run_id, "lifecycle")
+    for e in reversed(ev):
+        for x in e.get("events") or []:
+            if x.get("event") == "closed":
+                return x.get("state_reason")
+    return None
+
+
+def controller_pid(state, run_id, attempt_id):
+    """The pid the attempt's controller registered in its fence journal (`ctl.registered`), or None."""
+    from forgeworker import quiesce as Q
+    try:
+        entries = Q.read_attempt_journal(os.path.join(state, "attempts"), run_id, attempt_id, allow_sticky=True)
+    except Exception:  # noqa: BLE001
+        return None
+    rec = [e for e in entries if e.get("ev") == "ctl.registered"]
+    return (rec[-1].get("identity") or {}).get("pid") if rec else None
+
+
+def output_of(state, run_id, attempt_id):
+    try:
+        with open(os.path.join(state, "attempts", run_id, attempt_id, "output.log"), "rb") as f:
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+# ═══ Docker: test setup only (the product never builds, pulls or lists foreign objects) ═════════════════════════
+class _UConn(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        s.connect(self._path)
+        self.sock = s
+
+
+def _demux(raw):
+    out, i = b"", 0
+    while i + 8 <= len(raw):
+        size = int.from_bytes(raw[i + 4:i + 8], "big")
+        out += raw[i + 8:i + 8 + size]
+        i += 8 + size
+    return out.decode("utf-8", "replace")
+
+
+class Docker:
+    """The daemon at WF_DOCKER_SOCKET, the worker image (built here, as forgeworker-docker.test.py builds it), the
+    runtime registered on the node, and the label sweep. Everything this suite creates carries `wf.t11=<suite>` (helper
+    containers) or the product's own `wf.runtime=<this suite's runtime>` / `wf.run=<this suite's runs>` labels."""
+
+    def __init__(self, sock, *, profile, suite):
+        self.sock = os.path.realpath(sock)
+        self.profile, self.suite = profile, suite
+        self.rt_id = "t11-%s" % suite
+        self.tag = "wf-t11-worker:%s" % suite
+        self.info = self.json("GET", "/info")
+        self.version = self.json("GET", "/version")
+        self.desktop = "Docker Desktop" in (self.info.get("OperatingSystem") or "")
+        self.rootless = any("rootless" in s for s in (self.info.get("SecurityOptions") or []))
+        self.data_root = "t11-data-root:%s" % self.info.get("ID")
+        self.image = {}
+        self.built = False
+        self.ctl = None
+        self.run_ids = set()
+
+    # raw HTTP over the socket
+    def call(self, method, url, body=None, ctype=None, timeout=120):
+        c = _UConn(self.sock, timeout)
+        try:
+            c.request(method, url, body=body, headers={"Content-Type": ctype} if ctype else {})
+            r = c.getresponse()
+            return r.status, dict(r.getheaders()), r.read()
+        finally:
+            c.close()
+
+    def json(self, method, url, body=None, ok=(200, 201, 204), timeout=120):
+        data = None if body is None else json.dumps(body).encode()
+        st, hdr, out = self.call(method, url, data, "application/json" if data else None, timeout)
+        if st not in ok:
+            raise RuntimeError("%s %s -> %d %s" % (method, url, st, out[:300]))
+        return json.loads(out) if out and hdr.get("Content-Type", "").startswith("application/json") else out
+
+    def list(self, kind, label):
+        import urllib.parse
+        q = "filters=" + urllib.parse.quote(json.dumps({"label": [label]}))
+        if kind == "containers":
+            return self.json("GET", "/containers/json?all=1&" + q)
+        if kind == "volumes":
+            return self.json("GET", "/volumes?" + q).get("Volumes") or []
+        return self.json("GET", "/networks?" + q)
+
+    def oneshot(self, image, cmd, *, user=None, entrypoint=None, timeout=300):
+        cfg = {"Image": image, "Cmd": cmd, "Labels": {SUITE_LABEL: self.suite}, "HostConfig": {}}
+        if user is not None:
+            cfg["User"] = user
+        if entrypoint is not None:
+            cfg["Entrypoint"] = entrypoint
+        cid = self.json("POST", "/containers/create", cfg)["Id"]
+        try:
+            self.json("POST", "/containers/%s/start" % cid)
+            code = self.json("POST", "/containers/%s/wait" % cid, timeout=timeout)["StatusCode"]
+            _st, _h, raw = self.call("GET", "/containers/%s/logs?stdout=1&stderr=1" % cid)
+            return code, _demux(raw)
+        finally:
+            self.call("DELETE", "/containers/%s?force=1&v=1" % cid)
+
+    def provenance(self):
+        from forgeworker import dockerapi as D
+        s = socket.socket(socket.AF_UNIX)
+        try:
+            s.connect(self.sock)
+            peer = D.peer_credentials(s)
+        finally:
+            s.close()
+        self.peer = peer
+        return ("daemon: Docker %s, API %s, %s/%s; os %s; rootless %s; desktop %s; socket %s (peer uid %s exe %s)"
+                % (self.version.get("Version"), self.version.get("ApiVersion"), self.version.get("Os"),
+                   self.version.get("Arch"), self.info.get("OperatingSystem"), self.rootless, self.desktop, self.sock,
+                   peer.uid, peer.exe))
+
+    def build_image(self):
+        """Build adapters/worker-image with the docker CLI + BuildKit and pinned packages (forgeworker-docker.test.py's
+        `provision_image`). `WF_SCEN_IMAGE_TAG` reuses an image a previous run kept (WF_DOCKER_KEEP_IMAGE=1): its
+        provenance is rebuilt from the image's own labels, as that suite does for a prebuilt image."""
+        from forgeworker import images as IM
+        self.defn_path = os.path.join(IMAGE_DIR, "definition.json")
+        defn = IM.load_definition(self.defn_path)
+        reuse = os.environ.get("WF_SCEN_IMAGE_TAG")
+        if reuse:
+            info = self.json("GET", "/images/%s/json" % reuse)
+            lab = info["Config"].get("Labels") or {}
+            prov = {k: lab[IM.PROVENANCE_PREFIX + k.replace("_", "-")] for k in IM.FIELDS}
+            prov["packages"] = prov["packages"].split(",")
+            self.tag = reuse
+            self.image = {"id": info["Id"], "prov": prov, "how": "reused %s (built by an earlier run)" % reuse}
+            return self.image
+        base = "%s@%s" % (defn.base_image, defn.base_image_digest)
+        if self.call("GET", "/images/%s/json" % base)[0] != 200:
+            st, _h, out = self.call("POST", "/images/create?fromImage=%s&tag=%s" % (defn.base_image.split(":")[0],
+                                                                                    defn.base_image_digest), timeout=900)
+            if st != 200 or b'"errorDetail"' in out:
+                raise RuntimeError("cannot pull the pinned base image: %s" % out[-300:])
+        code, out = self.oneshot(base, ["sh", "-c", "apt-get update -qq >/dev/null 2>&1; apt-cache policy %s"
+                                        % " ".join(defn.packages)], user="0", entrypoint=[])
+        pins, cur = [], None
+        for line in out.splitlines():
+            m = re.match(r"^(\S+):$", line)
+            if m:
+                cur = m.group(1)
+            m = re.match(r"^\s+Candidate: (\S+)$", line)
+            if m and cur in defn.packages:
+                pins.append("%s=%s" % (cur, m.group(1)))
+        if sorted(p.split("=")[0] for p in pins) != sorted(defn.packages):
+            raise RuntimeError("cannot resolve the package pins: %r" % out[-400:])
+        with open(os.path.join(IMAGE_DIR, "Dockerfile"), "rb") as f:
+            sha = hashlib.sha256(f.read()).hexdigest()
+        if sha != defn.dockerfile_sha256:
+            raise RuntimeError("definition.json does not pin this Dockerfile")
+        build_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        prov = {"dockerfile_sha256": sha, "base_image_digest": defn.base_image_digest, "packages": sorted(pins),
+                "build_time": build_time, "builder_node_id": "t11-%s" % self.suite}
+        args = ["docker", "--host", "unix://" + self.sock, "build", "--quiet", "-t", self.tag,
+                "--build-arg", "WF_DOCKERFILE_SHA256=" + sha, "--build-arg", "WF_BASE_IMAGE_DIGEST=" + defn.base_image_digest,
+                "--build-arg", "WF_PACKAGES=" + ",".join(sorted(pins)), "--build-arg", "WF_BUILD_TIME=" + build_time,
+                "--build-arg", "WF_BUILDER_NODE_ID=" + prov["builder_node_id"], IMAGE_DIR]
+        p = subprocess.run(args, capture_output=True, text=True, timeout=1500, env=dict(os.environ, DOCKER_BUILDKIT="1"),
+                           stdin=subprocess.DEVNULL)
+        if p.returncode != 0:
+            raise RuntimeError("docker build failed (rc %d): %s" % (p.returncode, (p.stderr or p.stdout)[-1500:]))
+        self.built = True
+        info = self.json("GET", "/images/%s/json" % self.tag)
+        self.image = {"id": info["Id"], "prov": prov, "how": "built by this suite with the docker CLI + BuildKit"}
+        return self.image
+
+    def platform(self):
+        return [self.version.get("Os"), self.version.get("Arch")]
+
+    def image_req(self):
+        return {"image_id": self.image["id"], "definition": self.defn_path, "platform": self.platform()}
+
+    def attach(self, rig):
+        """The node of `rig`: the image's provenance record (as provisioning writes it) and the registered runtime."""
+        from forgeworker import images as IM
+        from forgeworker import runtime as R
+        os.makedirs(os.path.join(rig.node, "images"), mode=0o700, exist_ok=True)
+        path = IM.provenance_path(rig.node, self.image["id"])
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, json.dumps(dict(self.image["prov"], image_id=self.image["id"])).encode())
+        os.close(fd)
+        st = os.stat(self.sock)
+        group = ({"gid": st.st_gid, "uids": sorted({0, EUID} | {int(u) for u in os.environ.get("WF_DOCKER_TCB_UIDS", "").split(",")
+                                                                if u})}
+                 if self.profile == "linux-rootful" else None)
+        R.Runtime.register(rig.node, self.rt_id, self.sock, canary_image=self.image["id"], authorized_by="admin",
+                           allow_sticky=rig.allow_sticky, data_root_reader=lambda: self.data_root,
+                           trusted_peers=[{"uid": self.peer.uid, "exe": self.peer.exe}], trusted_group=group)
+        self.ctl = write_ctl(os.path.join(rig.root, "ctl.py"), data_root=self.data_root, allow_sticky=rig.allow_sticky)
+
+    def mine(self, kind):
+        out, seen = [], set()
+        labels = ["%s=%s" % (SUITE_LABEL, self.suite), "wf.runtime=%s" % self.rt_id] + \
+            ["wf.run=%s" % r for r in sorted(self.run_ids)]
+        for lab in labels:
+            for o in self.list(kind, lab):
+                k = o.get("Id") or o.get("Name")
+                if k not in seen:
+                    seen.add(k)
+                    out.append(o)
+        return out
+
+    def teardown(self, keep_image=False):
+        """Remove, by this suite's labels only, every container, network and volume; then the built image. Returns
+        what is left (it must be nothing)."""
+        for kind, rm in (("containers", "/containers/%s?force=1&v=1"), ("networks", "/networks/%s"),
+                         ("volumes", "/volumes/%s?force=1")):
+            for o in self.mine(kind):
+                self.call("DELETE", rm % (o.get("Id") if kind != "volumes" else o["Name"]))
+        if self.built and not keep_image:
+            self.call("DELETE", "/images/%s?force=0" % self.tag)
+        left = {k: [(o.get("Names") or [o.get("Name")])[0] for o in self.mine(k)] for k in ("containers", "networks", "volumes")}
+        image_left = self.built and not keep_image and self.call("GET", "/images/%s/json" % self.tag)[0] == 200
+        return {k: v for k, v in left.items() if v}, bool(image_left)
+
+
+def provenance_line(backend, docker):
+    return ("# provenance: backend=%s; docker profile=%s; platform=%s %s %s; python %s; sqlite %s%s" % (
+        backend, (os.environ.get("WF_DOCKER_PROFILE") or "<none>") if backend == "container" else "n/a",
+        _platform.system(), _platform.release(), _platform.machine(), sys.version.split()[0], sqlite3.sqlite_version,
+        ("; " + docker.provenance()) if docker is not None else ""))
+
+
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "serve":
+    sys.exit(serve_main(sys.argv[2]))

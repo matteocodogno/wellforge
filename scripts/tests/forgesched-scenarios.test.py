@@ -1,0 +1,802 @@
+#!/usr/bin/env python3
+"""forgesched end-to-end scenarios on the REAL components (WF-009 T11; specs/20261211-headless-runner plan §13, §17 R2;
+AC-1.1-AC-10.1, AC-12.2).
+
+What is real: a `serve` PROCESS (forge-sched.py's own `serve()`), the gateway socket (every submit, approve, cancel and
+status is a `forge-sched.py` client process or `gateway.call`), the scheduler and the attempt supervisor, WF-008A
+`run_attempt` with real controller and verifier processes, real git, the WF-007 store. The fake execution adapter
+(`exec_worker.py`) is the harness; the native gates run a committed stand-in (the real ones need the project's check
+toolchain, R14), and `record-review` runs for real. No `run_attempt` double. `forgesched_scenlib.py` holds the wiring.
+
+Backends (parametrized):
+  container  runs where WF_DOCKER_SOCKET is set. macOS: Docker Desktop (~/.docker/run/docker.sock, WF_DOCKER_PROFILE=
+             docker-desktop, a DEVELOPMENT profile); Linux CI: rootful dockerd (linux-rootful). The worker image is built as
+             test setup exactly as forgeworker-docker.test.py builds it, then reused by every attempt.
+  host       Linux: every scenario (host termination is verifiable there). macOS: exactly one scenario,
+             s11_macos_host_unverified: a host process group is never proven gone (R2), so the attempt ends
+             termination_unverified, recovery runs, the task waits for a person (needs_human).
+
+Environment: WF_DOCKER_SOCKET (the daemon), WF_DOCKER_PROFILE (docker-desktop | linux-rootful | ...), WF_REQUIRE_DOCKER=1
+(CI: no socket FAILS the suite; without it the container backend prints "not a verification" and is skipped),
+WF_DOCKER_KEEP_IMAGE=1 / WF_SCEN_IMAGE_TAG (a developer loop), WF_SCEN_ONLY=s01,s05 (a subset), WF_SCEN_BACKENDS=container.
+
+Run: .venv/bin/python scripts/tests/forgesched-scenarios.test.py
+"""
+import json
+import os
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import forgesched_scenlib as S  # noqa: E402
+import forgerun_testlib as T  # noqa: E402
+
+T.need_supported_sqlite()
+C = T.Checker("forgesched-scenarios")
+SOCK = os.environ.get("WF_DOCKER_SOCKET")
+REQUIRE = os.environ.get("WF_REQUIRE_DOCKER") == "1"
+PROFILE = os.environ.get("WF_DOCKER_PROFILE", "")
+ONLY = tuple(x for x in os.environ.get("WF_SCEN_ONLY", "").split(",") if x)
+WANT = tuple(x for x in os.environ.get("WF_SCEN_BACKENDS", "").split(",") if x)
+SUITE = secrets.token_hex(4)
+LINUX, DARWIN = sys.platform.startswith("linux"), sys.platform == "darwin"
+RESULTS = []                                   # (backend, scenario, "pass" | "FAIL", seconds)
+
+_wd = threading.Timer(int(os.environ.get("WF_SCEN_WATCHDOG", "2700")),
+                      lambda: (print("WATCHDOG: the scenario suite hung"), os._exit(3)))
+_wd.daemon = True
+_wd.start()
+
+
+def fail(msg):
+    C.failed += 1
+    print("  FAIL: %s" % msg)
+
+
+# ═══ which backends run here ═════════════════════════════════════════════════════════════════════════════════════
+BACKENDS = []
+if SOCK and os.path.exists(SOCK):
+    BACKENDS.append("container")
+elif REQUIRE:
+    fail("WF_REQUIRE_DOCKER is set and there is no Docker endpoint (WF_DOCKER_SOCKET %s): the container backend must "
+         "run here" % (SOCK or "is not set"))
+else:
+    print("# SKIPPED container backend: not a verification - WF_DOCKER_SOCKET %s. Set it to a daemon's socket "
+          "(macOS: ~/.docker/run/docker.sock with WF_DOCKER_PROFILE=docker-desktop); CI sets WF_REQUIRE_DOCKER=1 so it "
+          "cannot be skipped there." % ("is not set" if not SOCK else "names %s, which does not exist" % SOCK))
+if LINUX or DARWIN:
+    BACKENDS.append("host")
+if WANT:
+    BACKENDS = [b for b in BACKENDS if b in WANT]
+if PROFILE == "docker-desktop" and "container" in BACKENDS:
+    print("# NOTE: Docker Desktop is DEVELOPMENT-ONLY: these container results are labelled so and never stand for an "
+          "autonomous profile.")
+
+PY = S.protected_interpreter()
+if PY is None:
+    fail("no interpreter on this machine passes WF-008A's first-stage closure check with SQLite >= 3.51.3: the node "
+         "cannot be provisioned")
+    C.done()
+
+
+# ═══ scenario plumbing ═══════════════════════════════════════════════════════════════════════════════════════════
+class Ctx:
+    """One backend: the rig, the main serve (concurrency 2) and a store reader on its state."""
+
+
+def scenario(fn):
+    fn.scenario = fn.__name__
+    return fn
+
+
+def run_scenario(ctx, fn):
+    name = fn.__name__
+    if ONLY and not any(name.startswith(o) for o in ONLY):
+        return
+    print("# [%s] %s: %s" % (ctx.backend, name, (fn.__doc__ or "").strip().splitlines()[0]))
+    before = C.failed
+    t0 = time.monotonic()
+    try:
+        fn(ctx)
+    except Exception as e:  # noqa: BLE001
+        fail("%s raised %s: %s" % (name, type(e).__name__, e))
+        traceback.print_exc()
+        for s in ctx.rig.serves:
+            if s.proc is not None and s.proc.poll() is not None:
+                print("#   serve %s exited %s; log tail:\n%s" % (s.state, s.proc.returncode, s.tail(1500)))
+    dt = time.monotonic() - t0
+    RESULTS.append((ctx.backend, name, "pass" if C.failed == before else "FAIL", dt))
+    print("#   [%s] %s: %s in %.1fs" % (ctx.backend, name, "pass" if C.failed == before else "FAIL", dt))
+
+
+def submit(ctx, req, state=None):
+    """`forge-sched.py submit` through the socket: (exit code, reply)."""
+    return S.cli(state or ctx.main, "submit", payload=req)
+
+
+def closed(ctx, run_id, timeout=None, reader=None):
+    r = reader or ctx.R
+    return S.wait_for(lambda: (lambda v: v if v["state"] != "open" else None)(r.view(run_id)), timeout or ctx.slow,
+                      what="run %s closed" % run_id)
+
+
+def task(view, ref):
+    return next(t for t in view["tasks"] if t["ref"] == ref)
+
+
+def attempt_detail(r, attempt_id):
+    import json
+    rows = r.query("SELECT data FROM journal WHERE attempt_id = ? AND type = 'task.completed' ORDER BY id", (attempt_id,))
+    return json.loads(rows[-1]["data"]).get("detail") if rows else None
+
+
+def refusals(r):
+    return [e.get("code") for e in r.node_journal("refusal")]
+
+
+def wait_live(ctx, run_id, ref, seq=None, timeout=None, reader=None):
+    r = reader or ctx.R
+
+    def got():
+        for a in r.live():
+            if a["run_id"] == run_id and a["ref"] == ref and (seq is None or a["seq"] == seq) and a["state"] == "running":
+                return a
+        return None
+    return S.wait_for(got, timeout or ctx.slow, what="%s attempt running" % ref)
+
+
+def run_view_digest(v):
+    return (v["state"], sorted((t["ref"], t["state"], len(t["attempts"]),
+                                tuple(a["state"] for a in t["approvals"])) for t in v["tasks"]),
+            (v.get("head") or {}).get("head_sha"))
+
+
+# ═══ the scenarios ═══════════════════════════════════════════════════════════════════════════════════════════════
+@scenario
+def s01_fake_end_to_end(ctx):
+    """AC-1.1, AC-1.2, AC-1.3: a native run submitted through the socket executes headless to `accepted`; harness success
+    with a failing verify is `incomplete`."""
+    L = ctx.serve.launcher()
+    print("#   serve launcher: %s" % L)
+    C.check("s01 no TTY: serve's stdin is /dev/null (not a tty), it leads its own session, it has no controlling terminal",
+            (L["stdin_isatty"], L["sid_is_pid"], L["controlling_terminal"]), (False, True, False))
+    rc, rep = submit(ctx, ctx.rig.request("s01 happy path", paths=("src/s01/**",)))
+    C.check("s01 forge-sched.py submit through the gateway socket is accepted", (rc, rep.get("ok")), (0, True))
+    run = rep["run_id"]
+    ctx.s01_accepted = run
+    v = closed(ctx, run)
+    verdict = S.close_verdict(ctx.R, run)
+    print("#   s01 run %s: %s %s, tasks %s" % (run, v["state"], verdict, S.task_states(v)))
+    C.check("s01 every task succeeded and the run closed accepted (result completed)",
+            (S.task_states(v), v["state"], v["result"], verdict),
+            ({"prepare": "succeeded", "spec-approval": "succeeded", "execute": "succeeded", "review": "succeeded",
+              "verify": "succeeded", "close": "succeeded"}, "closed", "completed", "accepted"))
+    ex = task(v, "execute")["attempts"][-1]
+    C.check("s01 execute: harness outcome and delivery outcome recorded apart (success / accepted), head moved to it",
+            (ex["delivery"]["harness_outcome"], ex["delivery"]["delivery_outcome"],
+             ex["delivery"]["output_sha"] == (v["head"] or {}).get("head_sha")), ("success", "accepted", True))
+    attempts = [a["attempt_id"] for t in v["tasks"] for a in t["attempts"]]
+    journaled = {r["attempt_id"] for r in ctx.R.query(
+        "SELECT DISTINCT attempt_id FROM journal WHERE run_id = ? AND attempt_id IS NOT NULL", (run,))}
+    kinds = {r["type"] for r in ctx.R.query("SELECT DISTINCT type FROM journal WHERE run_id = ?", (run,))}
+    C.check("s01 every attempt transition is in the WF-007 journal (run, task and attempt events)",
+            (set(attempts) <= journaled, {"run.created", "task.claimed", "task.completed", "run.closed"} <= kinds),
+            (True, True))
+    head = (v["head"] or {}).get("head_sha")
+    spec_base = S.git(ctx.rig.src, "show", "%s:specs/0001-demo/spec.md" % ctx.rig.base)
+    spec_head = S.git(os.path.join(ctx.main, "repo.git"), "show", "refs/heads/wf/%s:specs/0001-demo/spec.md" % run)
+    C.check("s01 AC-1.3: the run never wrote spec status (the spec at the published head is the spec at base)",
+            (spec_head == spec_base, "status:" in spec_head, S.git(os.path.join(ctx.main, "repo.git"), "rev-parse",
+                                                                 "refs/heads/wf/%s" % run) == head), (True, False, True))
+    # AC-1.2: harness success, verify fails -> incomplete, never accepted
+    rc, rep = submit(ctx, ctx.rig.request("s01 verify fails", tag="verify-fail", paths=("src/s01b/**",),
+                                          budgets={"max_remediation": 0}))
+    run2 = rep["run_id"]
+    ctx.s01_incomplete = run2
+    v = closed(ctx, run2)
+    ex = task(v, "execute")["attempts"][-1]["delivery"]
+    print("#   s01 verify-fail run %s: %s %s, tasks %s" % (run2, v["state"], S.close_verdict(ctx.R, run2), S.task_states(v)))
+    C.check("s01 AC-1.2: harness success + accepted delivery, verify exit 2 -> the run is incomplete (result partial)",
+            (ex["harness_outcome"], ex["delivery_outcome"], task(v, "verify")["state"], S.close_verdict(ctx.R, run2),
+             v["result"]), ("success", "accepted", "failed", "incomplete", "partial"))
+
+
+@scenario
+def s02_dispatch_profiles(ctx):
+    """AC-2.1, AC-2.3, AC-3.2: full runs every step including gate:ci; native at critical risk is refused at submit with
+    zero attempts; full on the Claude Code capabilities is plan_not_executable with no rows written."""
+    rc, rep = submit(ctx, ctx.rig.request("s02 full", profile="full", rigor="mvp", paths=("src/s02/**",)))
+    C.check("s02 a full-profile submit is accepted", (rc, rep.get("ok")), (0, True))
+    run = rep["run_id"]
+    v = closed(ctx, run)
+    st = S.task_states(v)
+    print("#   s02 full run %s: %s %s, tasks %s" % (run, v["state"], S.close_verdict(ctx.R, run), st))
+    C.check("s02 full: one task per plan step plus gate:ci, every one succeeded, the run accepted",
+            (sorted(st), set(st.values()), S.close_verdict(ctx.R, run)),
+            (sorted(["specify", "spec-approval", "tasks", "implement", "security-review", "verify", "record", "close",
+                     "gate:ci"]), {"succeeded"}, "accepted"))
+    procs = sorted({(t["spec"] or {}).get("procedure") for t in v["tasks"] if (t["spec"] or {}).get("kind") in
+                    ("harness", "gate")})
+    C.check("s02 full: every stage ran its own procedure, gate:ci ran procedure ci", procs, ["ci", "implement", "spec", "tasks"])
+    gci, cl = task(v, "gate:ci"), task(v, "close")
+    C.check("s02 AC-3.2 completion edge: close started only after gate:ci succeeded",
+            cl["attempts"][0]["created_at"] >= gci["attempts"][-1]["ended_at"], True)
+    runs0, attempts0 = len(ctx.R.runs()), ctx.R.query("SELECT count(*) AS n FROM attempts")[0]["n"]
+    rc, rep = submit(ctx, ctx.rig.request("s02 native critical", risk="critical"))
+    C.check("s02 native at critical effective risk: refused profile_not_permitted at submit",
+            (rc, rep.get("error"), rep.get("journaled")), (1, "profile_not_permitted", True))
+    rc, rep = submit(ctx, ctx.rig.request("s02 full on claude code", profile="full", rigor="mvp", adapter="claude-code"))
+    print("#   s02 full on claude-code: %s %s" % (rep.get("error"), [m.get("step") or m.get("task") for m in
+                                                                   (rep.get("detail") or {}).get("missing", [])]))
+    C.check("s02 full on the Claude Code capabilities: plan_not_executable naming the missing steps",
+            (rc, rep.get("error"), len((rep.get("detail") or {}).get("missing") or []) > 0), (1, "plan_not_executable", True))
+    C.check("s02 neither refusal wrote a run or an attempt", (len(ctx.R.runs()), ctx.R.query(
+        "SELECT count(*) AS n FROM attempts")[0]["n"]), (runs0, attempts0))
+    C.check("s02 both refusals are journaled", refusals(ctx.R)[-2:], ["profile_not_permitted", "plan_not_executable"])
+
+
+@scenario
+def s03_concurrency_and_edges(ctx):
+    """AC-3.1, AC-3.2, AC-3.3: the node bound (2) is never exceeded (sampled live and from the attempt intervals); start
+    edges order each run; overlapping footprints never run together."""
+    samples, both, stop = [], [], threading.Event()
+    runs = {}
+
+    def sampler():
+        while not stop.is_set():
+            try:
+                live = ctx.R.live()
+            except Exception:  # noqa: BLE001 - a busy store: sample again
+                time.sleep(0.05)
+                continue
+            samples.append(len(live))
+            ids = {a["run_id"] for a in live}
+            if runs.get("A") in ids and runs.get("C") in ids:
+                both.append([a["ref"] for a in live])
+            time.sleep(0.1)
+    th = threading.Thread(target=sampler, daemon=True)
+    th.start()
+    try:
+        for key, paths in (("A", ("src/s03a/**",)), ("B", ("src/s03b/**",)), ("C", ("src/s03a/deep/**",))):
+            rc, rep = submit(ctx, ctx.rig.request("s03 %s" % key, tag="slow", paths=paths))
+            runs[key] = rep["run_id"]
+        views = {k: closed(ctx, r) for k, r in runs.items()}
+    finally:
+        stop.set()
+        th.join(5)
+    print("#   s03 runs %s; live samples: %d, max %d" % ({k: S.close_verdict(ctx.R, r) for k, r in runs.items()},
+                                                         len(samples), max(samples or [0])))
+    C.check("s03 all three runs accepted", [S.close_verdict(ctx.R, r) for r in runs.values()], ["accepted"] * 3)
+    C.check("s03 AC-3.1 sampled: the live attempts never exceeded the node bound 2", (len(samples) > 20, max(samples or [9]) <= 2),
+            (True, True))
+    iv = [(a["created_at"], a["ended_at"], k) for k, v in views.items() for t in v["tasks"] for a in t["attempts"]
+          if (t["spec"] or {}).get("kind") in ("harness", "gate")]
+    peak = max(sum(1 for s, e, _k in iv if s <= x[0] < e) for x in iv)
+    C.check("s03 AC-3.1 from the store's attempt intervals: at most 2 overlap at any start", peak <= 2, True)
+    ac = [(s, e) for s, e, k in iv if k == "A"], [(s, e) for s, e, k in iv if k == "C"]
+    overlap = [(a, c) for a in ac[0] for c in ac[1] if a[0] < c[1] and c[0] < a[1]]
+    C.check("s03 AC-3.3 runs A (src/s03a/**) and C (src/s03a/deep/**) overlap: none of their attempts ran together "
+            "(sampled and from the intervals)", (both, overlap), ([], []))
+    B = views["B"]
+    with_b = [(s, e) for s, e, k in iv if k == "B"]
+    C.check("s03 the disjoint run B did run alongside A or C (the bound, not serialization, is what limits)",
+            any(b[0] < x[1] and x[0] < b[1] for b in with_b for x in ac[0] + ac[1]), True)
+    for k, v in views.items():
+        seq = [task(v, r) for r in ("prepare", "spec-approval", "execute", "review", "verify", "close")]
+        ok = all(seq[i + 1]["attempts"][0]["created_at"] >= seq[i]["attempts"][-1]["ended_at"] for i in range(len(seq) - 1))
+        C.check("s03 AC-3.2 start edges (run %s): each step started only after its prerequisite ended" % k, ok, True)
+    del B
+
+
+@scenario
+def s04_restart(ctx):
+    """AC-4.1, AC-4.3, AC-4.5: SIGKILL the serve process mid-attempt and restart it: recovery and reconcile run, the task is
+    never dispatched twice, it continues by policy (or waits for a person), and the stored deadline survives."""
+    rig = ctx.rig
+    st = rig.new_state("restart")
+    R = S.Reader(st)
+    # a short store lease, so the dead serve's lease lapses soon; a container controller needs T_boot + T_op (60 s) of
+    # lease left before every daemon mutation, so its lease is longer there
+    claim_s, renew_s = (90, 10) if ctx.backend == "container" else (12, 3)
+    srv = rig.serve(st, claim_s=claim_s, renew_s=renew_s)
+    ln = srv.start()
+    C.check("s04 serve started", ln.get("state"), "serving")
+    rc, rep = submit(ctx, rig.request("s04 restart", tag="restart", paths=("src/s04/**",),
+                                      budgets={"run_wall_s": 900, "attempt_timeout_s": 300}), state=st)
+    run = rep["run_id"]
+    a1 = wait_live(ctx, run, "execute", seq=1, reader=R)
+    v0 = R.view(run)
+    d1, run_deadline = a1["deadline_utc"], v0["budget"]["run_deadline_utc"]
+    time.sleep(1.0)
+    srv.kill(signal.SIGKILL)
+    C.check("s04 the serve process was SIGKILLed mid-attempt", (srv.proc.returncode, R.view(run)["state"],
+                                                                task(R.view(run), "execute")["state"]),
+            (-signal.SIGKILL, "open", "running"))
+    from forgerun.clock import format_ts
+    import datetime
+    S.wait_for(lambda: all(a["lease_expires_at"] < format_ts(datetime.datetime.now(datetime.timezone.utc))
+                           for a in R.live() if a["run_id"] == run) or None, claim_s + 60, what="the dead serve's lease lapsed")
+    srv2 = rig.serve(st, claim_s=claim_s, renew_s=renew_s)
+    ln = srv2.start(timeout=180)
+    print("#   s04 restart: %s" % {k: ln.get(k) for k in ("state", "recovered")})
+    C.check("s04 restart takes ownership over (the kernel dropped the dead process's lock)", ln.get("state"), "serving")
+    # recovery runs before any dispatch; the verifier settles the orphan's obligations itself, so the store may refuse
+    # that first decision as raced and the next tick's pass records it (forgesched/recovery.py, step 1)
+    at_start = a1["attempt_id"] in ((ln.get("recovered") or {}).get("reconciled") or [])
+    rec0 = S.wait_for(lambda: [f for f in R.facts(run, "reconciled") if f.get("attempt_id") == a1["attempt_id"]], 60,
+                      what="the orphan's reconcile record")
+    rows = R.query("SELECT at FROM journal WHERE id = ?", (rec0[0]["_id"],))
+    restarted_ids = [f for f in R.node_journal("ownership") if f.get("event") == "acquired"]
+    print("#   s04 orphan reconciled %s (fact %s at %s)" % ("in the start-up pass" if at_start else "on the pass after a "
+                                                         "raced start-up pass", rec0[0]["_id"], rows[0]["at"]))
+    C.check("s04 recovery and reconcile ran after the restart, before the task was dispatched again: the orphaned attempt "
+            "was reconciled by the restarted serve (lost, termination verified by the verifier)",
+            (len(restarted_ids), rec0[0].get("attempt_state"), rec0[0].get("class")), (2, "lost", "worker_failed_verified"))
+    peak, stop = [], threading.Event()
+
+    def sampler():
+        while not stop.is_set():
+            try:
+                peak.append(sum(1 for a in R.live() if a["run_id"] == run and a["ref"] == "execute"))
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.1)
+    th = threading.Thread(target=sampler, daemon=True)
+    th.start()
+    try:
+        v = closed(ctx, run, reader=R)
+    finally:
+        stop.set()
+        th.join(5)
+    ex = task(v, "execute")
+    print("#   s04 run %s: %s; execute attempts %s" % (S.close_verdict(R, run), v["state"],
+                                                     [(a["seq"], a["state"]) for a in ex["attempts"]]))
+    rec = [f for f in R.facts(run, "reconciled") if f.get("attempt_id") == a1["attempt_id"]]
+    C.check("s04 the orphan attempt is lost with a reconcile record (termination verified), then exactly one retry",
+            ([a["state"] for a in ex["attempts"]], bool(rec), max(peak or [9]) <= 1),
+            (["lost", "succeeded"], True, True))
+    C.check("s04 the task continued by the retry policy and the run was accepted", S.close_verdict(R, run), "accepted")
+    dl = R.query("SELECT deadline_utc FROM attempt_deadlines WHERE attempt_id = ?", (a1["attempt_id"],))
+    C.check("s04 AC-4.3 the deadline survived the restart: the stored absolute deadline and the run deadline are unchanged; "
+            "the retry's deadline is within the run deadline",
+            (dl[0]["deadline_utc"] if dl else None, v["budget"]["run_deadline_utc"],
+             ex["attempts"][-1]["deadline_utc"] <= run_deadline), (d1, run_deadline, True))
+    srv2.stop()
+
+
+@scenario
+def s05_worker_death_timeout_cancel(ctx):
+    """AC-4.2, AC-4.3, AC-4.4: a worker crash and a killed controller lead to reconcile, then retry; a silent sleeper is
+    killed at its deadline (timeout_verified), then retried; an operator cancel reports cancel_requested before cancelled,
+    then reconciled."""
+    rig = ctx.rig
+    # (a) attempt 1: the worker crashes (exit 70, no terminal event); attempt 2: its controller is SIGKILLed
+    rc, rep = submit(ctx, rig.request("s05 crash", tag="crash-kill", paths=("src/s05a/**",),
+                                      budgets={"max_attempts": 3}))
+    run = rep["run_id"]
+    a2 = wait_live(ctx, run, "execute", seq=2)
+    pid = S.wait_for(lambda: S.controller_pid(ctx.main, run, a2["attempt_id"]), 60, what="controller registered")
+    time.sleep(1.0)
+    os.kill(pid, signal.SIGKILL)
+    print("#   s05a killed controller pid %d of attempt 2 (%s)" % (pid, a2["attempt_id"]))
+    v = closed(ctx, run)
+    ex = task(v, "execute")
+    states = [a["state"] for a in ex["attempts"]]
+    print("#   s05a run %s: execute attempts %s" % (S.close_verdict(ctx.R, run), states))
+    d1 = attempt_detail(ctx.R, ex["attempts"][0]["attempt_id"]) or {}
+    rec = [f for f in ctx.R.facts(run, "reconciled") if f.get("attempt_id") == a2["attempt_id"]]
+    C.check("s05a the crashed worker: termination verified by WF-008A, harness outcome interrupted, failed and retried",
+            (states[0], d1.get("class"), d1.get("harness_outcome")), ("failed", "harness_transient", "interrupted"))
+    C.check("s05a the killed controller: reconciled by the verifier (lost, a reconcile record of class "
+            "worker_failed_verified), then retried and accepted",
+            (states[1:], [f.get("class") for f in rec], S.close_verdict(ctx.R, run)),
+            (["lost", "succeeded"], ["worker_failed_verified"], "accepted"))
+    # (b) the silent sleeper
+    tmo = ctx.attempt_timeout
+    rc, rep = submit(ctx, rig.request("s05 sleeper", tag="sleeper", paths=("src/s05b/**",),
+                                      budgets={"attempt_timeout_s": tmo, "run_wall_s": 900}))
+    run = rep["run_id"]
+    v = closed(ctx, run)
+    ex = task(v, "execute")
+    a1 = ex["attempts"][0]
+    d = attempt_detail(ctx.R, a1["attempt_id"]) or {}
+    print("#   s05b run %s: execute attempts %s, first ended %s (deadline %s)" % (
+        S.close_verdict(ctx.R, run), [(a["state"], (attempt_detail(ctx.R, a["attempt_id"]) or {}).get("class"))
+                                     for a in ex["attempts"]], a1["ended_at"], a1["deadline_utc"]))
+    C.check("s05b a silent worker past its deadline is killed: failed timeout_verified (never cancelled), then retried, "
+            "accepted", ([a["state"] for a in ex["attempts"]], d.get("class"), S.close_verdict(ctx.R, run)),
+            (["failed", "succeeded"], "timeout_verified", "accepted"))
+    C.check("s05b it ended at its stored absolute deadline, not before", a1["ended_at"] >= a1["deadline_utc"], True)
+    # (c) operator cancel
+    rc, rep = submit(ctx, rig.request("s05 cancel", tag="cancel", paths=("src/s05c/**",)))
+    run = rep["run_id"]
+    wait_live(ctx, run, "execute")
+    S.wait_for(lambda: S.output_of(ctx.main, run, wait_live(ctx, run, "execute")["attempt_id"]), 60, what="worker output")
+    rc, rep = S.cli(ctx.main, "cancel", run)
+    mid = ctx.R.view(run)
+    C.check("s05c forge-sched.py cancel answers cancel_requested while the attempt is still running",
+            (rc, rep.get("state"), mid["state"], task(mid, "execute")["state"]), (0, "cancel_requested", "open", "running"))
+    v = closed(ctx, run)
+    ex = task(v, "execute")["attempts"][-1]
+    req_ = ctx.R.facts(run, "cancel_requested")
+    term = [f for f in ctx.R.facts(run, "termination_verified") if f.get("attempt_id") == ex["attempt_id"]]
+    recs = ctx.R.facts(run, "reconciled")
+    print("#   s05c cancel: facts cancel_requested %s, termination_verified %s, reconciled %s; run %s"
+          % ([f["_id"] for f in req_], [f["_id"] for f in term], [f["_id"] for f in recs], S.close_verdict(ctx.R, run)))
+    C.check("s05c then cancelled: the attempt cancelled, the run closed cancelled; facts in order cancel_requested < "
+            "termination_verified < reconciled",
+            (ex["state"], S.close_verdict(ctx.R, run), bool(req_ and term and recs) and
+             req_[0]["_id"] < term[0]["_id"] < recs[-1]["_id"]), ("cancelled", "cancelled", True))
+
+
+@scenario
+def s05b_verification_unavailable(ctx):
+    """AC-5.1: a verification capability the node does not have is refused verification_unavailable, with no attempt."""
+    runs0 = len(ctx.R.runs())
+    rc, rep = submit(ctx, ctx.rig.request("s05b", verification=["native-gate", "sast-premium"]))
+    C.check("s05b refused verification_unavailable naming the missing capability, journaled",
+            (rc, rep.get("error"), (rep.get("detail") or {}).get("missing"), rep.get("journaled")),
+            (1, "verification_unavailable", ["sast-premium"], True))
+    C.check("s05b no run and no attempt was created", len(ctx.R.runs()), runs0)
+
+
+@scenario
+def s06_bounded_retry(ctx):
+    """AC-6.1, AC-6.2, AC-6.3: a non-repeatable effect runs exactly once; no retry while an effect is unknown;
+    max_attempts is respected."""
+    rig = ctx.rig
+
+    def executions(run, eid):
+        if rig.backend == "host":
+            try:
+                with open(rig.counter) as f:
+                    return sum(1 for ln in f if ln.startswith(eid + " "))
+            except OSError:
+                return 0
+        v = ctx.R.view(run)
+        return sum(S.output_of(ctx.main, run, a["attempt_id"]).count('"effect_id": "%s", "phase": "intent"' % eid)
+                   for t in v["tasks"] for a in t["attempts"])
+    rc, rep = submit(ctx, rig.request("s06 effect unknown", tag="effect-unknown", paths=("src/s06a/**",)))
+    run = rep["run_id"]
+    v = S.wait_for(lambda: (lambda x: x if task(x, "execute")["state"] == "needs_human" else None)(ctx.R.view(run)),
+                   ctx.slow, what="execute needs_human")
+    ex = task(v, "execute")
+    eff = ctx.R.query("SELECT e.effect_id, e.state FROM effects e JOIN attempts a ON a.attempt_id = e.attempt_id "
+                      "WHERE a.task_id = ?", (ex["task_id"],))
+    print("#   s06a execute %s (%s), attempts %d, effects %s" % (ex["state"], ex["state_reason"], len(ex["attempts"]),
+                                                               [(e["effect_id"], e["state"]) for e in eff]))
+    C.check("s06a an unconfirmed effect: never retried while unknown - one attempt, the effect unknown, the task waits for "
+            "a person", (len(ex["attempts"]), [e["state"] for e in eff], ex["state"], ex["state_reason"]),
+            (1, ["unknown"], "needs_human", "effect_outcome_unknown"))
+    C.check("s06a the effect ran exactly once", executions(run, "deploy-u"), 1)
+    rc, rep = submit(ctx, rig.request("s06 effect once", tag="effect-once", paths=("src/s06b/**",)))
+    run = rep["run_id"]
+    v = closed(ctx, run)
+    ex = task(v, "execute")
+    C.check("s06b a confirmed non-repeatable effect then a transient error: the retry is refused (effect not repeatable), "
+            "one attempt, the run incomplete", (len(ex["attempts"]), ex["state"], S.close_verdict(ctx.R, run)),
+            (1, "failed", "incomplete"))
+    C.check("s06b the non-repeatable effect ran exactly once (the counter)", executions(run, "deploy-o"), 1)
+    rc, rep = submit(ctx, rig.request("s06 always errors", tag="error-always", paths=("src/s06c/**",),
+                                      budgets={"max_attempts": 2}))
+    run = rep["run_id"]
+    v = closed(ctx, run)
+    ex = task(v, "execute")
+    seqs = [a["seq"] for a in ex["attempts"]]
+    C.check("s06c harness_transient every time: retried up to max_attempts=2 (new seq and fence each), then incomplete",
+            (len(ex["attempts"]), seqs, [a["state"] for a in ex["attempts"]], S.close_verdict(ctx.R, run)),
+            (2, [1, 2], ["failed", "failed"], "incomplete"))
+
+
+def s08_refusals(ctx, run_a, run_b, binding):
+    """AC-8.1, AC-8.2, AC-8.4, AC-7.2: each refused and journaled, with every run unchanged."""
+    before = run_view_digest(ctx.R.view(run_a))
+    n0 = len(refusals(ctx.R))
+    # unknown uid: a serve whose operators file does not list this uid; a body claiming a listed uid is ignored
+    other = S.EUID + 4242
+    st = ctx.rig.new_state("unknown-uid", operators=[{"uid": other, "roles": ["operator", "approver"]}])
+    srv = ctx.rig.serve(st)
+    srv.start()
+    RU = S.Reader(st)
+    req = ctx.rig.request("s08 unknown uid")
+    rc1, r1 = S.cli(st, "submit", payload=req)
+    forged = dict(ctx.rig.request("s08 forged"), uid=other, user="root", caller=other)
+    r2 = S.call(st, "submit", forged)
+    r3 = S.call(st, "status", {"run_id": run_a, "uid": other})
+    C.check("s08 an unknown uid is refused caller_unknown (submit and status), and a body claiming a listed uid is "
+            "ignored: still caller_unknown", (rc1, r1.get("error"), r2.get("error"), r3.get("error")),
+            (1, "caller_unknown", "caller_unknown", "caller_unknown"))
+    C.check("s08 ... all three journaled in that state's node journal, no run created",
+            (refusals(RU).count("caller_unknown"), RU.runs()), (3, []))
+    srv.stop()
+    # scope change, approval for another run, stale revision: on the main serve, against run A's pending approval
+    r4 = S.call(ctx.main, "cancel", {"run_id": run_a, "scope": {"paths": ["**"]}})
+    r5 = S.call(ctx.main, "approve", dict(binding, profile="full", request_id="s08-scope"))
+    r6 = S.call(ctx.main, "approve", dict(binding, run_id=run_b, request_id="s08-other-run"))
+    r7 = S.call(ctx.main, "approve", dict(binding, revision=ctx.rig.older, request_id="s08-stale"))
+    print("#   s08 refusals: %s" % [r.get("error") for r in (r4, r5, r6, r7)])
+    C.check("s08 a scope change on an existing run is refused scope_change_refused (cancel with scope, approve with "
+            "profile)", (r4.get("error"), r5.get("error")), ("scope_change_refused", "scope_change_refused"))
+    C.check("s08 an approval naming another run is refused", (r6.get("ok"), r6.get("error") is not None), (False, True))
+    C.check("s08 an approval naming a stale revision is refused approval_stale", r7.get("error"), "approval_stale")
+    got = refusals(ctx.R)[n0:]
+    C.check("s08 each refusal is journaled in the node journal", got, [r4.get("error"), r5.get("error"), r6.get("error"),
+                                                                       r7.get("error")])
+    C.check("s08 run A is unchanged by all of them (state, tasks, attempts, approvals, head)",
+            run_view_digest(ctx.R.view(run_a)), before)
+
+
+@scenario
+def s07_approvals(ctx):
+    """AC-7.1, AC-7.2, AC-7.3: an approval pending on run A pauses only A's gated work while run B completes; it is granted
+    through the socket and A resumes; B's preauthorized gate is never asked. (s08's refusals run against A's pending
+    approval.)"""
+    rig = ctx.rig
+    rc, rep = submit(ctx, rig.request("s07 A", paths=("src/s07a/**",), preauth=()))
+    run_a = rep["run_id"]
+    S.wait_for(lambda: (lambda v: v if task(v, "prepare")["state"] == "succeeded" else None)(ctx.R.view(run_a)),
+               ctx.slow, what="A prepared")
+    rc, rep = submit(ctx, rig.request("s07 B", paths=("src/s07b/**",)))
+    run_b = rep["run_id"]
+    vb = closed(ctx, run_b)
+    va = ctx.R.view(run_a)
+    rc, st = S.cli(ctx.main, "status", run_a)
+    gate = next(t for t in st["tasks"] if t["ref"] == "spec-approval")
+    print("#   s07 B %s while A: %s (approval %s)" % (S.close_verdict(ctx.R, run_b), S.task_states(va),
+                                                     (gate["approval"] or {}).get("state")))
+    C.check("s07 AC-7.1 while A's approval is pending: A's independent task (prepare) completed, its gated tasks did not "
+            "start, and run B ran to accepted",
+            (task(va, "prepare")["state"], gate["pending_approval"], len(task(va, "execute")["attempts"]),
+             S.close_verdict(ctx.R, run_b)), ("succeeded", True, 0, "accepted"))
+    bap = task(vb, "spec-approval")["approvals"]
+    C.check("s07 AC-7.3 B's preauthorized gate was granted at submit (by the submitter) and never asked",
+            [(a["state"], a["decided_by_uid"]) for a in bap], [("granted", S.EUID)])
+    ap = gate["approval"]
+    binding = {"run_id": run_a, "task_id": gate["task_id"], "request_sha256": ap["request_sha256"],
+               "scope_sha256": ap["scope_sha256"], "revision": ap["revision"], "gate": ap["gate"]}
+    s08_refusals(ctx, run_a, run_b, binding)
+    rc, rep = S.cli(ctx.main, "approve", run_a, gate["task_id"], "--revision", ap["revision"], "--request-sha256",
+                    ap["request_sha256"], "--scope-sha256", ap["scope_sha256"], "--gate", ap["gate"])
+    C.check("s07 AC-7.2 forge-sched.py approve with the full binding is granted", (rc, rep.get("state")), (0, "granted"))
+    rep2 = S.call(ctx.main, "approve", dict(binding, request_id="s07-replay-x"))
+    C.check("s07 a second decision on a decided approval is refused", rep2.get("ok"), False)
+    va = closed(ctx, run_a)
+    decided = task(va, "spec-approval")["approvals"][-1]["decided_at"]
+    C.check("s07 A resumed after the approval and was accepted",
+            (S.close_verdict(ctx.R, run_a), task(va, "execute")["attempts"][0]["created_at"] >= decided), ("accepted", True))
+
+
+@scenario
+def s09_prerequisites(ctx):
+    """AC-9.1, AC-5.1: a missing harness binary, an unprovisioned Claude config dir and a missing credential grant each fail
+    immediately with a named error and an operator action; nothing hangs, prompts or falls back."""
+    rig = ctx.rig
+    st = rig.new_state("prereq")
+    fake_claude = os.path.join(rig.root, "bin", "claude")
+    os.makedirs(os.path.dirname(fake_claude), exist_ok=True)
+    with open(fake_claude, "w") as f:           # a stand-in binary: `auth status` reports not logged in (no model, ever)
+        f.write("#!/bin/sh\nif [ \"$1 $2\" = \"auth status\" ]; then echo '{\"loggedIn\": false}'; exit 1; fi\nexit 97\n")
+    os.chmod(fake_claude, 0o755)
+    srv = rig.serve(st, fake_python="/nonexistent/python3",
+                    claude_code={"claude": fake_claude, "plugin_dir": S.PLUGIN_DIR,
+                                 "config_dir": os.path.join(rig.root, "never-provisioned")})
+    srv.start()
+    t0 = time.monotonic()
+    rc, r1 = S.cli(st, "submit", payload=rig.request("s09 missing binary"))
+    rc2, r2 = S.cli(st, "submit", payload=rig.request("s09 unprovisioned", adapter="claude-code"))
+    dt = time.monotonic() - t0
+    print("#   s09 %s: %s | %s: %s (%.1fs)" % (r1.get("error"), (r1.get("detail") or {}).get("action"), r2.get("error"),
+                                               (r2.get("detail") or {}).get("action"), dt))
+    C.check("s09 missing harness binary: harness_unavailable at submit, with the operator action",
+            (rc, r1.get("error"), "install" in ((r1.get("detail") or {}).get("action") or "")), (1, "harness_unavailable", True))
+    C.check("s09 unprovisioned Claude config dir: credential_unavailable at submit, the action is the official login",
+            (rc2, r2.get("error"), "claude auth login" in ((r2.get("detail") or {}).get("action") or "")),
+            (1, "credential_unavailable", True))
+    C.check("s09 ... both answered immediately (no hang, no prompt), no run created", (dt < 30, S.Reader(st).runs()), (True, []))
+    srv.stop()
+    from wellforge_harness.claude_code import ClaudeCodeExecutionAdapter
+    empty = os.path.join(rig.root, "empty-config")
+    os.makedirs(empty, 0o700)
+    t0 = time.monotonic()
+    rd = ClaudeCodeExecutionAdapter(claude=fake_claude, plugin_dir=S.PLUGIN_DIR, config_dir=empty).readiness()
+    rk = ClaudeCodeExecutionAdapter(claude=fake_claude, plugin_dir=S.PLUGIN_DIR, config_dir=empty,
+                                    credential_mode="api-key").readiness()
+    rb = ClaudeCodeExecutionAdapter(claude=os.path.join(rig.root, "missing", "claude"), plugin_dir=S.PLUGIN_DIR,
+                                    config_dir=empty).readiness()
+    print("#   s09 readiness: empty dir %s (%s); api-key without grant %s; missing binary %s (%.1fs)"
+          % (rd.code, rd.action, rk.code, rb.code, time.monotonic() - t0))
+    C.check("s09 the real Claude Code readiness: an empty (never logged-in) config dir is credential_unavailable, an "
+            "api-key mode without its grant is credential_unavailable, a missing binary harness_unavailable",
+            (rd.ready, rd.code, rk.code, rb.code), (False, "credential_unavailable", "credential_unavailable",
+                                                    "harness_unavailable"))
+    # a launch that needs a credential the runner never granted: WF-008A refuses it; never retried, no fallback
+    rc, rep = submit(ctx, rig.request("s09 needs a grant", tag="needs-grant", paths=("src/s09/**",)))
+    run = rep["run_id"]
+    v = closed(ctx, run)
+    ex = task(v, "execute")
+    if not ex["attempts"]:
+        fail("s09 needs-grant: the run closed %s before execute ran: %s" % (S.close_verdict(ctx.R, run), {
+            t["ref"]: (t["state"], t["state_reason"], [(attempt_detail(ctx.R, a["attempt_id"]) or {}).get("class")
+                                                        for a in t["attempts"]]) for t in v["tasks"]}))
+        return
+    d = attempt_detail(ctx.R, ex["attempts"][0]["attempt_id"]) or {}
+    print("#   s09 needs-grant: %s %s %s" % ([a["state"] for a in ex["attempts"]], d.get("class"), d.get("refusal_code")))
+    C.check("s09 a declared credential nobody granted: refused credential_unavailable before launch, one attempt, never "
+            "retried, the run incomplete", (len(ex["attempts"]), d.get("class"), d.get("launched"),
+                                            S.close_verdict(ctx.R, run)), (1, "credential_unavailable", False, "incomplete"))
+
+
+@scenario
+def s10_terminal_outcomes(ctx):
+    """AC-10.1, AC-8.2: after accepted and after incomplete the store refuses any claim and the run stays closed; a follow-up
+    objective is a new run."""
+    acc, inc = getattr(ctx, "s01_accepted", None), getattr(ctx, "s01_incomplete", None)
+    if not (acc and inc):
+        fail("s10 needs s01's accepted and incomplete runs")
+        return
+    for label, run in (("accepted", acc), ("incomplete", inc)):
+        v = ctx.R.view(run)
+        tid = task(v, "execute")["task_id"]
+        got = ctx.R.claim(tid)
+        C.check("s10 after %s: a claim on its task is refused, the run stays closed" % label,
+                (bool(got.get("refused")), ctx.R.view(run)["state"]), (True, "closed"))
+    rc, rep = submit(ctx, ctx.rig.request("s10 a follow-up objective", paths=("src/s10/**",)))
+    C.check("s10 a follow-up objective is a new run", (rc, rep.get("run_id") not in (acc, inc, None)), (0, True))
+    S.cli(ctx.main, "cancel", rep["run_id"])
+    closed(ctx, rep["run_id"])
+
+
+@scenario
+def s11_macos_host_unverified(ctx):
+    """AC-12.1, AC-12.2 (R2): on macOS the host backend cannot prove a process group gone: the attempt ends
+    termination_unverified, recovery reconciles, and the task waits for a person (needs_human)."""
+    rc, rep = submit(ctx, ctx.rig.request("s11 host on macOS", paths=("src/s11/**",)))
+    C.check("s11 submit accepted", (rc, rep.get("ok")), (0, True))
+    run = rep["run_id"]
+    v = S.wait_for(lambda: (lambda x: x if task(x, "prepare")["state"] == "needs_human" else None)(ctx.R.view(run)),
+                   ctx.slow, what="prepare needs_human")
+    pr = task(v, "prepare")
+    summ = [s for s in ctx.R.facts(run, "attempt_summary") if s.get("ref") == "prepare"]
+    print("#   s11 prepare: %s (%s); attempt status %s; run %s" % (pr["state"], pr["state_reason"],
+                                                                 [s.get("status") for s in summ], v["state"]))
+    C.check("s11 the host attempt ended termination_unverified (handed to recovery, never completed)",
+            [s.get("status") for s in summ], ["termination_unverified"])
+    C.check("s11 recovery reconciled it and could not prove the end: the task is needs_human, never retried",
+            (pr["state"], pr["state_reason"], len(pr["attempts"])), ("needs_human", "execution_status_unknown", 1))
+
+
+@scenario
+def s12_doctor(ctx):
+    """AC-9.1, plan §5 (the stated trust limit), R2: `forge-sched.py doctor` on a real node, stdin closed (it never
+    prompts): the interpreter and its SQLite, the state dir, the node profile and the runner session, each configured
+    adapter's readiness with the operator's action (the real Claude Code adapter on an unprovisioned config dir; the
+    fake adapter refused as a test double), the same-UID trust statement and, on macOS, the host-termination limit."""
+    rig = ctx.rig
+    st = rig.new_state("doctor")
+    fake_claude = os.path.join(rig.root, "bin", "claude")
+    os.makedirs(os.path.dirname(fake_claude), exist_ok=True)
+    with open(fake_claude, "w") as f:           # a stand-in binary: `auth status` reports not logged in (no model, ever)
+        f.write("#!/bin/sh\nif [ \"$1 $2\" = \"auth status\" ]; then echo '{\"loggedIn\": false}'; exit 1; fi\nexit 97\n")
+    os.chmod(fake_claude, 0o755)
+    unprov = os.path.join(rig.root, "doctor-unprovisioned")
+    cfg = json.load(open(os.path.join(st, "runner.json")))
+    cfg["adapters"] = {
+        "claude-code": {"import_dir": S.RUNTIME, "module": "wellforge_harness.claude_code",
+                        "class": "ClaudeCodeExecutionAdapter",
+                        "settings": {"claude": fake_claude, "plugin_dir": S.PLUGIN_DIR, "config_dir": unprov}},
+        "fake": {"import_dir": S.RUNTIME, "module": "wellforge_harness.fake.exec_adapter", "class": "FakeExecutionAdapter",
+                 "settings": {"python": sys.executable}}}
+    os.unlink(os.path.join(st, "runner.json"))
+    S.write_private(os.path.join(st, "runner.json"), cfg)
+    t0 = time.monotonic()
+    rc, d = S.cli(st, "doctor")
+    dt = time.monotonic() - t0
+    by = {c["check"]: c for c in d.get("checks") or []}
+    cc, fk = d.get("readiness", {}).get("claude-code") or {}, d.get("readiness", {}).get("fake") or {}
+    print("#   s12 doctor (%.1fs, exit %s): interpreter %s; node %s; claude-code %s (%s); fake %s; limitations %s"
+          % (dt, rc, d.get("interpreter"), d.get("node"), cc.get("code"), cc.get("action"), fk.get("code"),
+             d.get("limitations")))
+    C.check("s12 doctor answers at once with stdin closed, every check green on this node (exit 0)",
+            (dt < 30, rc, [c["check"] for c in d.get("checks") or [] if not c["ok"]]), (True, 0, []))
+    import sqlite3
+    C.check("s12 doctor reports the interpreter and its SQLite (>= 3.51.3 checked)",
+            ((d.get("interpreter") or {}).get("sqlite"), by.get("interpreter links SQLite >= 3.51.3 (the run store)",
+                                                                {}).get("ok")), (sqlite3.sqlite_version, True))
+    C.check("s12 doctor reports the state dir check and the node: profile, interpreter, runner session allowed",
+            (by.get("state dir owner-only (0700) on a trusted chain", {}).get("ok"),
+             {k: (d.get("node") or {}).get(k) for k in ("profile", "interpreter", "runner_session")}),
+            (True, {"profile": "trusted_development", "interpreter": PY, "runner_session": "allowed"}))
+    C.check("s12 doctor reports adapter readiness with the operator action: Claude Code on an unprovisioned config dir is "
+            "credential_unavailable (the official login), the fake adapter is refused as a test double",
+            (cc.get("ready"), cc.get("code"), "claude auth login" in (cc.get("action") or ""), fk.get("ready"),
+             fk.get("code")), (False, "credential_unavailable", True, False, "harness_unavailable"))
+    from forgesched import TRUST_STATEMENT
+    C.check("s12 doctor states the same-UID trust assumption", d.get("trust"), TRUST_STATEMENT)
+    C.check("s12 doctor states the macOS host-termination limit on darwin only",
+            any("termination_unverified" in x for x in d.get("limitations") or []), sys.platform == "darwin")
+    C.check("s12 doctor created nothing in the unprovisioned config dir", os.path.exists(unprov), False)
+
+
+ORDER = [s01_fake_end_to_end, s02_dispatch_profiles, s03_concurrency_and_edges, s05_worker_death_timeout_cancel,
+         s05b_verification_unavailable, s06_bounded_retry, s07_approvals, s09_prerequisites, s10_terminal_outcomes,
+         s12_doctor, s04_restart]
+
+
+# ═══ per backend ════════════════════════════════════════════════════════════════════════════════════════════════
+def backend_run(backend):
+    docker = None
+    if backend == "container":
+        docker = S.Docker(SOCK, profile=PROFILE, suite=SUITE)
+    print(S.provenance_line(backend, docker))
+    if docker is not None:
+        if docker.desktop and PROFILE not in ("docker-desktop", ""):
+            fail("this daemon is Docker Desktop: it is development-only (declared %s)" % PROFILE)
+        if PROFILE == "linux-rootful" and docker.rootless:
+            fail("declared linux-rootful but the daemon reports rootless")
+        t0 = time.monotonic()
+        try:
+            docker.build_image()
+        except Exception as e:  # noqa: BLE001
+            fail("the worker image could not be provisioned: %s" % e)
+            docker.teardown()
+            return
+        print("#   worker image %s (%s) in %.0fs" % (docker.image["id"][:19], docker.image["how"], time.monotonic() - t0))
+    rig = S.Rig(backend, python=PY, docker=docker)
+    ctx = Ctx()
+    ctx.backend, ctx.rig = backend, rig
+    ctx.slow = 240 if backend == "container" else 120
+    ctx.attempt_timeout = 40 if backend == "container" else 12
+    try:
+        try:
+            rig.provision_node()
+        except Exception as e:  # noqa: BLE001
+            fail("[%s] the node could not be provisioned: %s: %s" % (backend, type(e).__name__, getattr(e, "message", e)))
+            return
+        print("#   node: trusted_development, interpreter %s; root %s" % (PY, rig.root))
+        ctx.main = rig.new_state("main")
+        ctx.R = S.Reader(ctx.main)
+        ctx.serve = rig.serve(ctx.main)
+        ln = ctx.serve.start()
+        print("#   serve: %s" % {k: ln.get(k) for k in ("state", "pid", "adapters", "adapter_problems", "error")})
+        if ln.get("state") != "serving":
+            fail("[%s] serve did not start: %s\n%s" % (backend, ln, ctx.serve.tail()))
+            return
+        if backend == "host" and not LINUX:
+            run_scenario(ctx, s11_macos_host_unverified)
+            run_scenario(ctx, s12_doctor)
+        else:
+            for fn in ORDER:
+                run_scenario(ctx, fn)
+    finally:
+        for s in rig.serves:
+            s.stop()
+        if docker is not None:
+            for st in [s.state for s in rig.serves]:
+                try:
+                    docker.run_ids.update(S.Reader(st).runs())
+                except Exception:  # noqa: BLE001
+                    pass
+            left, img = docker.teardown(keep_image=bool(os.environ.get("WF_DOCKER_KEEP_IMAGE")))
+            print("# teardown (%s): left on the daemon by this suite: %s; built image still present: %s" % (backend, left, img))
+            C.check("teardown: nothing of this suite is left on the daemon (containers, networks, volumes, the built image)",
+                    (left, img), ({}, False))
+        if os.environ.get("WF_SCEN_KEEP"):
+            print("#   kept %s" % rig.root)
+        else:
+            rig.cleanup()
+
+
+T0 = time.monotonic()
+for b in BACKENDS:
+    backend_run(b)
+print("# summary (%.0fs):" % (time.monotonic() - T0))
+for b, n, r, dt in RESULTS:
+    print("#   %-9s %-34s %s %6.1fs" % (b, n, r, dt))
+C.done()
