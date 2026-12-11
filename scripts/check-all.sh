@@ -328,10 +328,22 @@ if python3 -c 'import sqlite3,sys; sys.exit(0 if sqlite3.sqlite_version_info >= 
       fi
       continue
     fi
+    # The live smoke is opt-in and paid: it runs only below, never in this sweep (it would exit 0 as a skip and read as a pass).
+    [ "$(basename "$t")" = forgesched-live.test.py ] && continue
     run "$(basename "$t")" forgerun_py "$t"
   done
 else
   skip "headless-runner suites (forgesched-*)" "python3 links SQLite < 3.51.3 and there is no uv for a managed Python"
+fi
+# The WF-009 live smoke (AC-12.1): ONE real Claude Code attempt through WF-008A run_attempt, with a budget of USD 1. Opt-in, like the
+# paid prompt evals: it runs only with WF009_LIVE=1 and WF009_CLAUDE_CONFIG_DIR set, and is otherwise reported as skipped, never as a
+# pass. It is NEVER in CI (no model, credential or spend there); check-docs.py exempts it from the every-suite-in-ci.yml rule by name.
+[ -f scripts/tests/forgesched-live.test.py ] \
+  || { skip "forgesched-live.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
+if [ "${WF009_LIVE:-}" = 1 ] && [ -n "${WF009_CLAUDE_CONFIG_DIR:-}" ]; then
+  run "forgesched-live.test.py (LIVE: one paid Claude Code attempt)" forgerun_py scripts/tests/forgesched-live.test.py
+else
+  skip "forgesched-live.test.py (live Claude Code)" "WF009_LIVE=1 and WF009_CLAUDE_CONFIG_DIR are not both set: NOT a verification of the Claude Code adapter; opt-in and paid, never in CI"
 fi
 
 # The shipped layout (WF-007 T10): generates the Codex layout and runs forge-run.py from it. The

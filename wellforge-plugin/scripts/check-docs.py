@@ -272,8 +272,19 @@ if os.path.exists(_ci_path):
                  "gates/scripts/tests/*.test.py",
                  "scripts/tests/*.test.py", "scripts/tests/*.test.sh"):
         _suites += sorted(glob.glob(os.path.join(ROOT, _pat)))
+    # Opt-in, paid live suites that must never run in CI (no model, credential or spend there). Each is named here AND must
+    # be named in check-all.sh, which runs it only on an explicit opt-in and otherwise reports it as skipped, never as a pass.
+    _LIVE_ONLY = ("scripts/tests/forgesched-live.test.py",)   # WF-009 AC-12.1: one real Claude Code attempt
+    _check_all = os.path.join(ROOT, "scripts", "check-all.sh")
+    _check_all_text = open(_check_all, encoding="utf-8").read() if os.path.exists(_check_all) else ""
     for _t in _suites:
         _rel = os.path.relpath(_t, ROOT)
+        if _rel in _LIVE_ONLY:
+            if not any(_rel in _l and not _l.lstrip().startswith("#") for _l in _check_all_text.splitlines()):
+                fail.append(f"{_rel} is a live-only suite: scripts/check-all.sh must name it as an opt-in step")
+            if any(_rel in _l and not _l.lstrip().startswith("#") for _l in _ci.splitlines()):
+                fail.append(f"{_rel} is a live-only suite and must never run in .github/workflows/ci.yml")
+            continue
         # Any non-comment line naming it: a one-line `run:` or a line inside a `run: |` block.
         if not any(_rel in _l and not _l.lstrip().startswith("#") for _l in _ci.splitlines()):
             fail.append(f"{_rel} is never run by .github/workflows/ci.yml — add a `run:` line, "
