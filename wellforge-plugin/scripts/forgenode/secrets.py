@@ -542,6 +542,21 @@ def _keychain_present(name, run):
     raise _fail(name, "the keychain lookup", r)
 
 
+def add_keychain_item(name, value, *, trusted, runner, timeout=CLI_TIMEOUT):
+    """`security add-generic-password` for the WellForge service item `name`, with `-w` LAST so `security` prompts and
+    reads the value and its confirmation from stdin (a new session: no controlling TTY). The ONE place that builds this
+    argv and stdin; `trusted` is the ACL's application list (`/usr/bin/security`, or "" for the proof's no-application
+    case). The value never enters argv (N6). Returns the runner's Result; the caller checks presence."""
+    line = (value + "\n").encode("utf-8")
+    return runner([SECURITY_BIN, "add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", name, "-T", trusted, "-w"],
+                  input=line + line, timeout=timeout, new_session=True)
+
+
+def keychain_present(name, runner):
+    """Whether the System keychain holds the WellForge item `name` (attributes only, never the value)."""
+    return _keychain_present(name, runner)
+
+
 def credential_set(layout, cfg, name, *, runner=None, read_value=None):
     """Store a declared slot's value (root). macOS: `security add-generic-password` in a new session with `-w` last, so it
     prompts and reads the value and its confirmation from stdin; the item is then looked up in the System keychain.
@@ -553,9 +568,7 @@ def credential_set(layout, cfg, name, *, runner=None, read_value=None):
         raise _unavailable("the value for slot %s is refused (%s)" % (name, why), slots=[name], reason=why)
     run = runner or _root_runner
     if layout.platform == "darwin":
-        line = (value + "\n").encode("utf-8")
-        r = run([SECURITY_BIN, "add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", name, "-T", SECURITY_BIN, "-w"],
-                input=line + line, timeout=CLI_TIMEOUT, new_session=True)
+        r = add_keychain_item(name, value, trusted=SECURITY_BIN, runner=run)
         if r.returncode != 0:
             raise _fail(name, "storing the value", r)
         if not _keychain_present(name, run):

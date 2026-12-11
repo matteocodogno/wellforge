@@ -125,8 +125,30 @@ root-owned copy.
 
 The window installs with **only** the synthetic slot: `--slot WELLFORGE_PROOF_TOKEN:proof:d2`. The value is generated
 for the proof, held in memory by the proof driver, written with `forge-node credential set` (stdin, never argv) and
-removed at the end. The five rows of plan §5.3 are evaluated by `forgenode.proof.keychain_report` with the window's
-real runner; every row's command and result goes to `specs/20261211-autonomous-deployment/evidence.md`.
+removed at the end. The five rows of plan §5.3 are evaluated by `forgenode.proof.keychain_report` through the host
+driver `forgenode/proofhost.py`, run from the installed release as root:
+
+```sh
+/usr/bin/sudo /Library/WellForge/python/<version>/bin/python3.13 -I -S \
+  /Library/WellForge/releases/<release-id>/wellforge/forge-node.py proof keychain --operator OPERATOR
+```
+
+It refuses unless run as root on an installation whose `deployment.json` declares `WELLFORGE_PROOF_TOKEN`, so it can
+never touch a real credential. Its report (JSON, leak-checked before it is printed) and every row's evidence go to
+`specs/20261211-autonomous-deployment/evidence.md`. Cleanup (the proof item, the planted keychain, the job's plist
+re-bootstrapped) runs in `finally`, and a failed cleanup step fails the report.
+
+Host behaviour the driver assumes and the window must confirm (each recorded, none worked around):
+1. `security`'s prompt without a TTY accepts `-T ""` and reads a 17 KiB value unchanged (a truncation fails row 4,
+   never passes it);
+2. `launchctl bootout` returns after the job exited (the driver also checks `launchctl print`);
+3. an unknown `DYLD_` variable reaches the installed interpreter (if the hardened runtime strips it, row 5 reports a
+   fail, and the next brief decides);
+4. `security create-keychain` with a temporary `HOME` stays out of root's keychain search list;
+5. `security -i` reads its commands from stdin without echo;
+6. `getconf DARWIN_USER_TEMP_DIR` as each identity resolves its temporary folder (else row 3 reports it unscanned and
+   fails);
+7. the direct hostile bootstrap's service is bounded to 30 s and killed with its process group.
 
 The failure cases of row 4 (slot missing, an ACL that excludes `/usr/bin/security`, a value over 16 KiB) and the
 hostile-environment case of row 5 modify **only the WellForge proof item** in the System keychain, never another item

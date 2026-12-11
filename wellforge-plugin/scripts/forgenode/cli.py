@@ -59,6 +59,9 @@ def _parser():
     s.add_argument("ref")
     s = sub.add_parser("doctor", add_help=False)
     s.add_argument("--json", action="store_true")
+    s = sub.add_parser("proof", add_help=False)
+    s.add_argument("what", choices=("keychain",))
+    s.add_argument("--operator", required=True)
     return p
 
 
@@ -139,6 +142,9 @@ def _run(args, layout, package_dir):
                             expect_digest=args.digest, **kw)
         _out({"ok": True, "applied": result})
         return EXIT_OK
+    if args.cmd == "proof":                     # the D2 proof (plan §5.3): root-only, checked before any file is read
+        from . import proofhost as PH
+        return PH.cli_keychain(layout, args.operator, out=_out)
     cfg = _existing_config(layout)
     if args.cmd == "doctor":
         from . import doctor as DR
