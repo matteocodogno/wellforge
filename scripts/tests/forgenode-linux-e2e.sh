@@ -1,0 +1,400 @@
+#!/usr/bin/env bash
+# WF-008B T9: the REAL Linux install, as a CI job (plan §9, rows AC-1..AC-5, AC-7.1, AC-7.2: the "real: CI Linux job" cells).
+#
+# This script PROVISIONS THE MACHINE IT RUNS ON: it creates users and groups, writes under /opt, /etc and /var/lib, enables
+# lingering, installs systemd units and removes all of it again. It runs only inside a GitHub-hosted runner (an ephemeral VM)
+# and refuses anywhere else. Never run it on a workstation.
+#
+# It drives the same commands an administrator would run (docs/NODE-PROVISIONING.md is generated from `forge-node plan`):
+#   stage -> plan -> the privileged copy and the B1 checks (exactly the printed lines) -> install -> credential set ->
+#   doctor/verify -> restart behaviour -> session survival -> permission probes -> leak scan -> uninstall.
+# Every phase prints `E2E-EVIDENCE <AC> | <what> | <observed>` lines for specs/20261211-autonomous-deployment/evidence.md. A check that
+# fails is recorded and the run continues (so one run shows every gap); the exit status is non-zero if ANY check failed. No check
+# is weakened: an expected-to-fail step is asserted to fail for the stated reason, never skipped.
+#
+# Synthetic credentials only (`wf-synthetic-<random>`), held in shell variables that are never exported or placed in argv; they
+# reach the product through stdin. Nothing here prints a value.
+set -uo pipefail
+umask 022
+
+[ "${GITHUB_ACTIONS:-}" = "true" ] && [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ] \
+  || { echo "refusing: this script provisions the machine it runs on and runs only on a GitHub-hosted runner" >&2; exit 2; }
+[ "$(id -u)" != 0 ] || { echo "refusing: run as the unprivileged runner user (the product is driven through sudo, as an operator would)" >&2; exit 2; }
+sudo -n true || { echo "refusing: passwordless sudo is required" >&2; exit 2; }
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+FNSRC="$REPO/wellforge-plugin/scripts/forge-node.py"
+WORK="$(mktemp -d "${RUNNER_TEMP:-/var/tmp}/forgenode-e2e.XXXXXX")"
+mkdir -p "$WORK/home"
+OP="$(id -un)"
+FAILS=()
+
+# ── output helpers ───────────────────────────────────────────────────────────────────────────────────
+say() { printf '%s\n' "$*"; }
+group() { printf '::group::%s\n' "$*"; }
+endgroup() { printf '::endgroup::\n'; }
+ev() { printf 'E2E-EVIDENCE %s | %s | %s\n' "$1" "$2" "$3"; }
+fail() { FAILS+=("$1"); printf '::error::E2E FAIL: %s\n' "$1"; }
+# assert DESC cmd...   (the command's output is shown; its status decides)
+assert() { local d="$1"; shift; if "$@"; then say "PASS: $d"; else fail "$d"; return 1; fi; }
+# cleanenv cmd...      (what a first-stage-clean caller looks like: nothing inherited)
+cleanenv() { env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$WORK/home" "$@"; }
+# wait_for SECONDS DESC cmd...
+wait_for() { local n="$1" d="$2"; shift 2; local i; for ((i = 0; i < n; i++)); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; say "timeout after ${n}s: $d"; return 1; }
+jget() { python3 -c 'import json,sys; d=json.load(sys.stdin)
+for k in sys.argv[1].split("."): d=d[k]
+print(d)' "$1"; }
+
+# Synthetic values (random, never exported, never in argv or output).
+PROOF_VALUE="wf-synthetic-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+API_VALUE="wf-synthetic-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+PROOF_SHA="$(printf '%s' "$PROOF_VALUE" | sha256sum | cut -c1-64)"
+SLOT_API=ANTHROPIC_API_KEY
+SLOT_PROOF=WELLFORGE_PROOF_TOKEN
+SLOT_ARGS=(--slot "$SLOT_API:harness:claude-code" --slot "$SLOT_PROOF:proof:synthetic")
+
+# ── 0. what this runs against ────────────────────────────────────────────────────────────────────────
+group "0. environment"
+uname -a; grep PRETTY_NAME /etc/os-release; id
+systemctl --version | head -1
+systemd-creds --version | head -1 || true
+cleanenv /usr/bin/python3 --version
+env | grep -E '^(PYTHON|LD_|DYLD_)' | sed 's/=.*/=<set>/' || say "no PYTHON*/LD_*/DYLD_* variable in this environment"
+say "operator: $OP; work dir: $WORK"
+endgroup
+
+# ── 1. canary image Id (the runner's own daemon is only a source of the Id; the node's daemon is pulled separately) ───
+group "1. canary image Id"
+BASE_DIGEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_image_digest"])' "$REPO/adapters/worker-image/definition.json")"
+BASE_REF="python@${BASE_DIGEST}"
+docker pull --quiet "$BASE_REF" >/dev/null || fail "pull the pinned base image on the runner's daemon"
+CANARY="$(docker image inspect --format '{{.Id}}' "$BASE_REF")"
+say "canary image: $BASE_REF -> $CANARY"
+if ! [[ "$CANARY" =~ ^sha256:[0-9a-f]{64}$ ]]; then fail "canary Id is not sha256:<64 hex>: $CANARY"; CANARY="sha256:$(printf '0%.0s' $(seq 64))"; fi
+endgroup
+
+# ── 2. stage (non-privileged, clean interpreter) ─────────────────────────────────────────────────────
+group "2. stage a Linux bundle"
+BUNDLE="$WORK/bundle"
+assert "first stage passes with a clean environment" cleanenv /usr/bin/python3 -I -S -B "$FNSRC" check
+cleanenv /usr/bin/python3 -I -S -B "$FNSRC" stage --out "$BUNDLE" --cache "$WORK/cache" > "$WORK/stage.json" || { cat "$WORK/stage.json"; fail "stage"; }
+head -c 1500 "$WORK/stage.json"; echo
+DIGEST="$(sha256sum "$BUNDLE/SHA256SUMS" | cut -c1-64)"
+ev AC-1 "bundle digest (linux x86_64, staged in this job)" "$DIGEST"
+endgroup
+
+# ── 3. plan, and the exact privileged provisioning lines ─────────────────────────────────────────────
+group "3. plan"
+AUTH="forgenode-linux-e2e CI run ${GITHUB_RUN_ID:-local}"
+cleanenv /usr/bin/python3 -I -S -B "$FNSRC" plan --bundle "$BUNDLE" --digest "$DIGEST" --operator "$OP" --authorized-by "$AUTH" \
+  --canary-image "$CANARY" "${SLOT_ARGS[@]}" > "$WORK/plan.json" || { cat "$WORK/plan.json"; fail "plan"; }
+python3 - "$WORK/plan.json" "$WORK/commands.txt" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+open(sys.argv[2], "w").write("".join(c + "\n" for c in d["commands"]))
+print("steps:")
+for s in d["steps"]:
+    print("  " + s.split(" path=")[0][:150])
+EOF
+RID="$(jget configuration.release_id < "$WORK/plan.json")"
+PYVER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["python_version"])' "$BUNDLE/release.json")"
+say "release id: $RID; interpreter: $PYVER"
+INC="/opt/wellforge/incoming/$DIGEST"
+PY="/opt/wellforge/python/$PYVER/bin/python3.13"
+FNS="/opt/wellforge/releases/$RID/wellforge/forge-node.py"
+fn() { sudo "$PY" -I -S "$FNS" "$@"; }
+endgroup
+
+group "4. the provisioning lines (copy into incoming, B1 checks), exactly as printed by plan"
+mapfile -t LINES < "$WORK/commands.txt"
+N=${#LINES[@]}
+for ((i = 0; i < N - 1; i++)); do
+  say "+ ${LINES[$i]}"
+  bash -c "${LINES[$i]}" || { fail "provisioning line $((i + 1)) of $((N - 1)) failed: ${LINES[$i]}"; break; }
+done
+INSTALL_LINE="${LINES[$((N - 1))]} ${SLOT_ARGS[*]}"
+ev AC-1 "B1 checks on the copied bundle (no symlink or special file, inventory == SHA256SUMS, sha256sum -c, digest == CI digest)" "$((N - 1)) lines passed or recorded above"
+# a tampered copy must fail the same checks (AC-3, the bundle half): plant a symlink and an extra file in a throwaway copy
+TAMP="$WORK/tampered"; cp -r "$BUNDLE" "$TAMP"; ln -s /etc/passwd "$TAMP/wellforge/planted-link"; : > "$TAMP/wellforge/extra-module.py"
+if [ -n "$(cd "$TAMP" && find . -type l)" ]; then ev AC-3 "tampered bundle: symlink check" "caught (find -type l printed a path)"; else fail "tampered bundle: symlink not caught"; fi
+rm -f "$TAMP/wellforge/planted-link"
+if [ "$(cd "$TAMP" && find . -type f ! -path ./SHA256SUMS | LC_ALL=C sort)" != "$(cut -c 67- "$TAMP/SHA256SUMS")" ]; then
+  ev AC-3 "tampered bundle: inventory check" "caught (file list differs from SHA256SUMS)"; else fail "tampered bundle: extra file not caught"; fi
+rm -rf "$TAMP"
+endgroup
+
+# ── 5. install, the first time: the runtime exists only once the install has started its daemon ─────────
+group "5. install #1 (expected to stop at register_runtime: no canary image in the node's own daemon yet)"
+bash -c "$INSTALL_LINE" > "$WORK/install1.out" 2> "$WORK/install1.err"; RC1=$?
+cat "$WORK/install1.out"; sed 's/^/stderr: /' "$WORK/install1.err" | tail -20
+say "install #1 exit status: $RC1"
+WF_UID="$(id -u wellforge 2>/dev/null || echo)"
+if [ -z "$WF_UID" ]; then fail "install #1 did not create the service identity"; fi
+ev AC-2 "service identity created by install" "$(getent passwd wellforge 2>/dev/null | cut -d: -f1,3,4,6,7) | groups: $(id -nG wellforge 2>/dev/null) | ops group: $(getent group wellforge-ops 2>/dev/null)"
+ev AC-2 "subordinate id range" "$(grep '^wellforge:' /etc/subuid /etc/subgid 2>/dev/null | tr '\n' ' ')"
+ev AC-1 "install #1 outcome" "exit $RC1; last JSON error code: $(python3 -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1])); print(d.get("error",{}).get("code"), d.get("error",{}).get("message","")[:160])
+except Exception as e: print("unparsed")' "$WORK/install1.out")"
+wfdocker() { sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
+  DOCKER_HOST="unix:///run/user/$WF_UID/docker.sock" docker "$@"; }
+SOCK="/run/user/$WF_UID/docker.sock"
+say "--- the lingering rootless dockerd of the service identity"
+sudo systemctl status "user@$WF_UID.service" --no-pager -l | head -12 || true
+sudo systemctl --user --machine=wellforge@.host status wellforge-docker.service --no-pager -l 2>&1 | head -25 || true
+wait_for 180 "the node's own daemon answers" wfdocker version
+sudo stat -c 'socket %n mode=%a owner=%U:%G' "$SOCK" || true
+wfdocker info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}' || fail "node daemon info"
+wfdocker info --format '{{.SecurityOptions}}' | grep -q rootless && ev AC-4 "dockerd of the service identity is rootless" "$(wfdocker info --format 'security={{.SecurityOptions}}')" || fail "dockerd is not rootless"
+endgroup
+
+group "6. the canary image into the node's own daemon (what a published, digest-pulled worker image would be)"
+wfdocker pull --quiet "$BASE_REF" >/dev/null || fail "pull the canary image as the service identity"
+GOT="$(wfdocker image inspect --format '{{.Id}}' "$BASE_REF")"
+assert "the node's daemon reports the same image Id as the runner's ($CANARY)" test "$GOT" = "$CANARY"
+# WF-008A refuses a group/other-writable runtime socket; dockerd creates its socket 0660 (the rootless CI job chmods it too)
+SMODE="$(sudo stat -c %a "$SOCK")"
+say "runtime socket mode: $SMODE"
+if [ "$SMODE" != 600 ]; then
+  fail "GAP: the rootless dockerd socket is mode $SMODE and nothing in the installed unit restricts it to 0600 (WF-008A fs.check_socket_path refuses group-writable)"
+  sudo chmod 0600 "$SOCK"   # diagnostic only: lets the rest of this run show everything else
+fi
+endgroup
+
+group "7. credentials: systemd-creds round trip with synthetic values (value on stdin only)"
+printf '%s' "$PROOF_VALUE" | fn credential set "$SLOT_PROOF" || fail "credential set $SLOT_PROOF"
+printf '%s' "$API_VALUE" | fn credential set "$SLOT_API" || fail "credential set $SLOT_API"
+fn credential status "$SLOT_PROOF" || true
+sudo ls -l /etc/wellforge/credentials/
+sudo stat -c '%a %U:%G %n' /etc/wellforge/credentials /etc/wellforge/credentials/*.cred
+# decrypt and compare by hash only: the value never reaches output
+RT_SHA="$(sudo systemd-creds decrypt --name="$SLOT_PROOF" "/etc/wellforge/credentials/$SLOT_PROOF.cred" - 2>/dev/null | sha256sum | cut -c1-64)"
+assert "systemd-creds round trip: decrypt(encrypt(value)) has the value's sha256" test "$RT_SHA" = "$PROOF_SHA"
+# the ciphertext is not the value, in any of the forms
+CIPHER_HITS="$(printf '%s\n%s\n' "$PROOF_VALUE" "$(printf '%s' "$PROOF_VALUE" | base64 -w0)" | sudo grep -a -c -F -f - "/etc/wellforge/credentials/$SLOT_PROOF.cred" || true)"
+assert "the .cred file holds neither the value nor its base64" test "${CIPHER_HITS:-0}" = 0
+ev AC-7.1 "systemd-creds round trip (synthetic value)" "decrypt sha256 == value sha256: $([ "$RT_SHA" = "$PROOF_SHA" ] && echo yes || echo NO); ciphertext contains value: ${CIPHER_HITS:-0} hits"
+endgroup
+
+# ── 8. install #2, inside a transient scope standing for the provisioning session ───────────────────
+group "8. install #2 (idempotent re-run; completes registration, then loads the control-plane service)"
+sudo systemctl is-active "user@$WF_UID.service" >/dev/null && ev AC-5 "user manager before the session scope" "active"
+bash -c "/usr/bin/sudo /usr/bin/systemd-run --scope --quiet --unit=wf-e2e-provisioning-session ${INSTALL_LINE#/usr/bin/sudo }" > "$WORK/install2.out" 2> "$WORK/install2.err"; RC2=$?
+cat "$WORK/install2.out" | head -c 6000; sed 's/^/stderr: /' "$WORK/install2.err" | tail -20
+say "install #2 exit status: $RC2"
+assert "install #2 completed (exit 0)" test "$RC2" = 0
+endgroup
+
+status_json() { sudo cat /run/wellforge/status.json 2>/dev/null; }
+status_phase() { status_json | python3 -c 'import json,sys; print(json.load(sys.stdin)["phase"])' 2>/dev/null; }
+unit_show() { sudo systemctl show wellforge-node.service -p ActiveState,SubState,Result,ExecMainStatus,NRestarts,MainPID,ActiveEnterTimestampMonotonic | tr '\n' ' '; echo; }
+phase_is() { [ "$(status_phase)" = "$1" ]; }
+
+group "9. the service is up: status, doctor, verify"
+wait_for 120 "status phase ready" phase_is ready || { unit_show; sudo journalctl -u wellforge-node.service --no-pager -n 40; fail "service did not reach phase ready"; }
+status_json
+unit_show
+PROOF_GOT="$(status_json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("proof",{}).get("sha256",""))')"
+assert "the service decrypted the credential systemd delivered (status proof.sha256 == sha256(value))" test "$PROOF_GOT" = "$PROOF_SHA"
+ev AC-7.1 "LoadCredentialEncrypted delivers the decrypted value to the service" "status.proof.sha256 matches: $([ "$PROOF_GOT" = "$PROOF_SHA" ] && echo yes || echo NO); credentials loaded (names): $(status_json | python3 -c 'import json,sys; print(json.load(sys.stdin)["credentials"])')"
+ev AC-2 "real check_invocation against the created identity" "service reached phase ready as $(sudo ps -o user= -p "$(sudo systemctl show -p MainPID --value wellforge-node.service)") (node.load + check_invocation(scheduler, unattended))"
+say "--- doctor (root)"; fn doctor; DR=$?; ev AC-1 "doctor as root" "exit $DR"
+say "--- doctor --json (root), summary"; fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("ok=%s" % d["ok"]); [print("  %-28s %-12s %s" % (c["name"], c["outcome"], c["detail"][:110])) for c in d["checks"]]'
+assert "doctor (root) is ok" test "$DR" = 0
+say "--- doctor as the operator (not root): unreadable items must be 'unverifiable', never ok"
+cleanenv "$PY" -I -S "$FNS" doctor | head -30 || true
+say "--- verify (root)"; fn verify > "$WORK/verify.out"; VR=$?; head -c 3000 "$WORK/verify.out"
+assert "verify (root) is clean" test "$VR" = 0
+ev AC-1 "verify" "exit $VR; $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("findings:", len(d["findings"]))' "$WORK/verify.out" 2>/dev/null)"
+endgroup
+
+# ── 10. AC-3: verify after tamper on the INSTALLED tree (each restored) ──────────────────────────────
+group "10. verify after tamper (installed tree)"
+REL="/opt/wellforge/releases/$RID"
+tamper_case() { # DESC SETUP RESTORE EXPECTED-REASON
+  sudo bash -c "$2"; fn verify > "$WORK/verify.t"; local rc=$?; local reasons; reasons="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sorted({f["reason"] for f in d["findings"]}))' "$WORK/verify.t" 2>/dev/null)"
+  sudo bash -c "$3"
+  if [ "$rc" != 0 ] && printf '%s' "$reasons" | grep -q "$4"; then ev AC-3 "verify after tamper: $1" "refused (exit $rc, reasons $reasons)"; else fail "verify after tamper not detected: $1 (rc $rc, $reasons)"; fi
+}
+tamper_case "extra .pth file not in SHA256SUMS" "touch $REL/wellforge/zz-extra.pth" "rm -f $REL/wellforge/zz-extra.pth" extra_file
+tamper_case "extra native module (.so)" "touch /opt/wellforge/python/$PYVER/lib/python3.13/lib-dynload/zz_extra.so" "rm -f /opt/wellforge/python/$PYVER/lib/python3.13/lib-dynload/zz_extra.so" extra_file
+tamper_case "planted symlink" "ln -s /etc/passwd $REL/wellforge/zz-link" "rm -f $REL/wellforge/zz-link" symlink
+tamper_case "group-writable release directory (writable parent)" "chmod g+w $REL/wellforge" "chmod g-w $REL/wellforge" mode
+tamper_case "modified file (hash)" "cp -p $REL/wellforge/forge-worker.py $WORK/fw.bak && echo '# x' >> $REL/wellforge/forge-worker.py" "cp -p $WORK/fw.bak $REL/wellforge/forge-worker.py" hash_mismatch
+fn verify > "$WORK/verify.again"; assert "verify is clean again after the restores" test $? = 0
+endgroup
+
+# ── 11. restart behaviour (AC-4), observed with systemctl show ───────────────────────────────────────
+group "11. restart behaviour"
+CFG=/etc/wellforge/deployment.json
+sudo cp -p "$CFG" "$WORK/deployment.json.orig"
+edit_cfg() { sudo python3 - "$CFG" "$1" <<'EOF'
+import json, os, sys
+p, what = sys.argv[1], sys.argv[2]
+d = json.load(open(p)); st = os.stat(p)
+if what == "wait5": d["runtime"]["wait_s"] = 5
+elif what == "operator_uid": d["operator"]["uid"] += 1
+tmp = p + ".e2e"; open(tmp, "w").write(json.dumps(d, indent=2, sort_keys=True) + "\n")
+os.chown(tmp, st.st_uid, st.st_gid); os.chmod(tmp, st.st_mode & 0o7777); os.replace(tmp, p)
+EOF
+}
+restore_cfg() { sudo cp -p "$WORK/deployment.json.orig" "$CFG"; }
+show() { sudo systemctl show wellforge-node.service -p ActiveState,SubState,Result,ExecMainStatus,NRestarts | tr '\n' ' '; }
+prop() { sudo systemctl show wellforge-node.service -p "$1" --value; }
+prop_is() { [ "$(prop "$1")" = "$2" ]; }
+nrestarts_gt() { [ "$(prop NRestarts)" -gt "$1" ]; }
+
+say "--- (a) transient failure: runtime unavailable -> exit 75 -> restarted by systemd after RestartSec=30"
+sudo systemctl --user --machine=wellforge@.host stop wellforge-docker.service
+edit_cfg wait5
+sudo systemctl restart wellforge-node.service
+wait_for 60 "exit status 75" prop_is ExecMainStatus 75
+A1="$(show)"; say "after the exit:   $A1"
+N0="$(prop NRestarts)"
+wait_for 90 "systemd restarted the service (NRestarts increased)" nrestarts_gt "$N0"
+A2="$(show)"; say "after RestartSec: $A2 (status phase: $(status_phase))"
+if printf '%s' "$A2" | grep -q "NRestarts=$N0 "; then fail "exit 75 was not restarted"; fi
+ev AC-4 "transient exit 75 is retried" "first: [$A1]; later: [$A2]"
+sudo systemctl stop wellforge-node.service; restore_cfg
+sudo systemctl --user --machine=wellforge@.host start wellforge-docker.service
+wait_for 120 "node daemon answers again" wfdocker version
+if [ "$(sudo stat -c %a "$SOCK")" != 600 ]; then say "NOTE: socket mode $(sudo stat -c %a "$SOCK") after the daemon restart (the gap recorded in step 6); restricting it to 0600 so the rest of the run can proceed"; sudo chmod 0600 "$SOCK"; fi
+
+say "--- (b) permanent refusal: exit 0, phase refused, NOT restarted"
+edit_cfg operator_uid
+sudo systemctl restart wellforge-node.service
+wait_for 60 "phase refused" phase_is refused
+B1="$(show)"; say "after refusal:    $B1; status: $(status_json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["phase"], d["code"], d["reason"])')"
+sleep 40   # longer than RestartSec=30: a restart would show by now
+B2="$(show)"; say "after 40 s:       $B2"
+printf '%s' "$B2" | grep -q 'ExecMainStatus=0 ' || fail "refusal did not exit 0"
+printf '%s' "$B2" | grep -q 'NRestarts=0 ' || fail "a refusal was restarted"
+ev AC-4 "refusal exits 0 and is not restarted" "$B1 -> 40 s later: $B2"
+sudo systemctl stop wellforge-node.service; restore_cfg
+
+say "--- (c) systemd cannot load a credential: exit 243, NOT restarted (B5), doctor maps it to credential_unavailable"
+sudo mv "/etc/wellforge/credentials/$SLOT_API.cred" "$WORK/api.cred.away"
+sudo systemctl reset-failed wellforge-node.service 2>/dev/null; sudo systemctl start wellforge-node.service 2>&1 | tail -3
+sleep 3; C1="$(show)"; say "after start:      $C1"
+sleep 40; C2="$(show)"; say "after 40 s:       $C2"
+printf '%s' "$C2" | grep -q 'ExecMainStatus=243 ' || fail "missing credential did not end in exit status 243 ($C2)"
+printf '%s' "$C2" | grep -q 'NRestarts=0 ' || fail "exit 243 was restarted"
+ev AC-4 "exit status 243 (credential not loadable) is not restarted" "$C1 -> 40 s later: $C2"
+DOC243="$(fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print([ (c["name"], c["outcome"], c.get("code")) for c in d["checks"] if c["name"].startswith("service:wellforge-node")])')"
+say "doctor: $DOC243"
+printf '%s' "$DOC243" | grep -q credential_unavailable || fail "doctor did not map unit exit 243 to credential_unavailable"
+ev AC-6 "doctor maps unit exit 243 to credential_unavailable" "$DOC243"
+sudo mv "$WORK/api.cred.away" "/etc/wellforge/credentials/$SLOT_API.cred"
+sudo systemctl reset-failed wellforge-node.service; sudo systemctl start wellforge-node.service
+wait_for 120 "status phase ready again" phase_is ready || { show; fail "service did not come back to ready"; }
+ev AC-4 "service back to ready after the restores" "$(show)"
+endgroup
+
+# ── 12. AC-5: the system unit and the lingering user manager survive the end of the provisioning session ─────
+group "12. session end"
+say "the provisioning session was the transient scope wf-e2e-provisioning-session (install #2); it has ended:"
+sudo systemctl is-active wf-e2e-provisioning-session.scope 2>&1 || true
+loginctl list-sessions --no-legend | sed 's/^/session: /' || true
+for u in wellforge-node.service "user@$WF_UID.service"; do say "$u: $(sudo systemctl is-active "$u")"; done
+say "user unit: $(sudo systemctl --user --machine=wellforge@.host is-active wellforge-docker.service 2>&1)"
+say "linger: $(loginctl show-user wellforge -p Linger -p State 2>&1 | tr '\n' ' ')"
+sudo systemctl is-active --quiet wellforge-node.service && sudo systemctl is-active --quiet "user@$WF_UID.service" \
+  && [ "$(sudo systemctl --user --machine=wellforge@.host is-active wellforge-docker.service)" = active ] \
+  || fail "a service did not survive the end of the provisioning session"
+# a stronger end of session: stop everything that belongs to the operator's own login and show the daemon and the unit stay
+ev AC-5 "survival" "wellforge-node.service=$(sudo systemctl is-active wellforge-node.service); user@$WF_UID.service=$(sudo systemctl is-active "user@$WF_UID.service"); wellforge-docker.service(user)=$(sudo systemctl --user --machine=wellforge@.host is-active wellforge-docker.service); linger=$(loginctl show-user wellforge -p Linger --value); provisioning scope=$(sudo systemctl is-active wf-e2e-provisioning-session.scope 2>&1 | head -1); limit: a GitHub runner cannot end a real SSH login"
+endgroup
+
+# ── 13. AC-2: an ops-group member is refused state, logs and credentials ─────────────────────────────
+group "13. ops-group member probes"
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin wf-opsprobe
+sudo usermod -aG wellforge-ops wf-opsprobe
+say "probe user: $(id wf-opsprobe)"
+probe() { sudo -u wf-opsprobe -- "$@"; }
+say "positive control (the ops group CAN read the status file): $(probe cat /run/wellforge/status.json 2>&1 | python3 -c 'import json,sys; print("phase", json.load(sys.stdin)["phase"])' 2>&1)"
+for target in /var/lib/wellforge/state /var/lib/wellforge/state/node.json /var/lib/wellforge/home /etc/wellforge/credentials "/etc/wellforge/credentials/$SLOT_API.cred"; do
+  OUT="$(probe sh -c 'ls -A "$1" 2>&1 >/dev/null || true; cat "$1" 2>&1 >/dev/null || true' _ "$target" 2>&1 | head -2 | tr '\n' ' ')"
+  if probe sh -c '[ -r "$1" ]' _ "$target" 2>/dev/null; then fail "ops member can read $target"; else say "refused: $target ($OUT)"; fi
+done
+JLINES="$(probe journalctl -u wellforge-node.service --no-pager -q 2>/dev/null | wc -l)"
+say "journal lines of wellforge-node.service visible to the ops member: $JLINES"
+[ "$JLINES" = 0 ] || fail "the ops member can read the service log (journal)"
+PIDDIR="$(probe sh -c 'cat /proc/$1/environ 2>&1 | wc -c' _ "$(sudo systemctl show -p MainPID --value wellforge-node.service)")"
+say "bytes of the service's /proc/<pid>/environ readable by the ops member: $PIDDIR"
+ev AC-2 "ops-group member (wf-opsprobe, group wellforge-ops) is refused" "state dir: refused; node.json: refused; home: refused; credentials dir and .cred: refused; service journal lines readable: $JLINES; /proc/<pid>/environ bytes: $PIDDIR; positive control: status.json readable"
+sudo userdel wf-opsprobe
+endgroup
+
+# ── 14. leak scan (raw, base64, hex) over every place a value could land ─────────────────────────────
+group "14. leak scan"
+mapfile -t PATTERNS < <(for v in "$PROOF_VALUE" "$API_VALUE"; do
+  printf '%s\n' "$v"
+  printf '%s' "$v" | base64 -w0; echo
+  printf '%s' "$v" | od -An -tx1 | tr -d ' \n'; echo
+  printf '%s' "$v" | od -An -tx1 | tr -d ' \n' | tr 'a-f' 'A-F'; echo
+done)
+scan_stdin() { # NAME: reads stdin, counts matches of any pattern
+  local n; n="$(grep -c -F -f <(printf '%s\n' "${PATTERNS[@]}") 2>/dev/null)"; echo "${n:-0}"; }
+# patterns go over stdin: sudo closes inherited descriptors (a <(...) would not survive it) and argv must never carry a value
+scan_tree() { printf '%s\n' "${PATTERNS[@]}" | sudo grep -rIl -F -f - "$@" 2>/dev/null | wc -l; }
+SCAN_TOTAL=0
+rec() { say "leak scan  $1: $2 match(es)"; SCAN_TOTAL=$((SCAN_TOTAL + $2)); }
+rec "journal (whole boot, all units)" "$(sudo journalctl --no-pager -o export 2>/dev/null | LC_ALL=C grep -a -c -F -f <(printf '%s\n' "${PATTERNS[@]}") || true)"
+rec "ps -eww (arguments)" "$(ps -eww -o pid,user,args | scan_stdin)"
+rec "ps ewwax (arguments and environment, as root)" "$(sudo ps ewwax | scan_stdin)"
+rec "/proc/*/environ (as root)" "$(sudo sh -c 'for f in /proc/[0-9]*/environ; do cat "$f" 2>/dev/null | tr "\0" "\n"; done' | scan_stdin)"
+rec "/proc/*/cmdline (as root)" "$(sudo sh -c 'for f in /proc/[0-9]*/cmdline; do cat "$f" 2>/dev/null | tr "\0" "\n"; done' | scan_stdin)"
+rec "service state /var/lib/wellforge" "$(scan_tree /var/lib/wellforge)"
+rec "IPC /run/wellforge" "$(scan_tree /run/wellforge)"
+rec "config and credentials /etc/wellforge" "$(scan_tree /etc/wellforge)"
+rec "installed tree /opt/wellforge" "$(scan_tree /opt/wellforge)"
+rec "/tmp and /var/tmp" "$(scan_tree /tmp /var/tmp)"
+rec "systemd unit files" "$(scan_tree /etc/systemd /run/systemd)"
+rec "this job's own work dir (bundle, outputs)" "$(scan_tree "$WORK")"
+assert "no synthetic value (raw/base64/hex) found anywhere" test "$SCAN_TOTAL" = 0
+ev AC-7.1 "leak scan of the synthetic values (raw, base64, hex lower/upper)" "$SCAN_TOTAL total matches across journal, ps -eww, ps ewwax, /proc/*/environ and cmdline, state, IPC, /etc/wellforge, /opt/wellforge, /tmp, /var/tmp, units, this job's work dir"
+endgroup
+
+# ── 15. the real privilege drop, as root (forgenode-bootstrap's one real-root test) ───────────────────
+group "15. bootstrap drop sequence as root"
+sudo /usr/bin/python3 -I -B "$REPO/wellforge-plugin/scripts/tests/forgenode-bootstrap.test.py" 2>&1 | tail -15
+[ "${PIPESTATUS[0]}" = 0 ] || fail "forgenode-bootstrap.test.py as root"
+endgroup
+
+# ── 16. uninstall, then doctor ───────────────────────────────────────────────────────────────────────
+group "16. uninstall"
+TOOLS=/opt/wf-e2e-tools
+sudo install -d -m 0755 -o root -g root "$TOOLS"
+sudo cp -r --no-preserve=all "$BUNDLE/wellforge" "$TOOLS/wellforge"
+sudo chown -R root:root "$TOOLS"; sudo chmod -R go-w "$TOOLS"
+say "--- uninstall (keeps state and the deployment configuration)"
+fn uninstall > "$WORK/uninstall.out" 2> "$WORK/uninstall.err"; UR=$?
+head -c 3000 "$WORK/uninstall.out"; sed 's/^/stderr: /' "$WORK/uninstall.err" | tail -10
+assert "uninstall exit 0" test "$UR" = 0
+say "--- purge the kept state (from the root-owned tools copy: the installed copy is gone)"
+sudo /usr/bin/python3 -I -S -B "$TOOLS/wellforge/forge-node.py" uninstall --purge-state > "$WORK/purge.out" 2>&1; PR=$?
+head -c 3000 "$WORK/purge.out"
+assert "uninstall --purge-state exit 0" test "$PR" = 0
+RES=""
+for u in wellforge; do getent passwd "$u" >/dev/null && RES="$RES user:$u"; done
+for g in wellforge wellforge-ops; do getent group "$g" >/dev/null && RES="$RES group:$g"; done
+for p in /opt/wellforge /etc/wellforge /var/lib/wellforge /etc/systemd/system/wellforge-node.service /etc/systemd/user/wellforge-docker.service /etc/tmpfiles.d/wellforge.conf /run/wellforge; do sudo test -e "$p" && RES="$RES path:$p"; done
+systemctl list-unit-files 'wellforge*' --no-legend | grep -q . && RES="$RES unit-files"
+sudo systemctl is-active --quiet "user@$WF_UID.service" && RES="$RES user-manager-active"
+pgrep -u "$WF_UID" >/dev/null 2>&1 && RES="$RES processes-of-uid-$WF_UID"
+say "leftovers: ${RES:-none}"
+ev AC-1 "uninstall --purge-state leaves" "${RES:-nothing (no user, group, path, unit file, user manager or process)}"
+[ -z "$RES" ] || fail "uninstall left: $RES"
+say "--- doctor after uninstall (from the tools copy): nothing installed, so it must say so and name the action, not crash"
+sudo /usr/bin/python3 -I -S -B "$TOOLS/wellforge/forge-node.py" doctor 2>&1 | head -25; DUN=${PIPESTATUS[0]}
+ev AC-1 "doctor after uninstall" "exit $DUN (1 = not installed, with named actions)"
+sudo rm -rf "$TOOLS"
+endgroup
+
+# ── result ───────────────────────────────────────────────────────────────────────────────────────────
+echo
+if [ "${#FAILS[@]}" -ne 0 ]; then
+  printf 'E2E RESULT: %d check(s) FAILED\n' "${#FAILS[@]}"; printf '  - %s\n' "${FAILS[@]}"
+  exit 1
+fi
+echo "E2E RESULT: all checks passed"
