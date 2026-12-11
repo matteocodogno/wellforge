@@ -38,6 +38,7 @@ if HERE not in sys.path:
 import forgesched_scenlib as S  # noqa: E402
 import forgerun_testlib as T  # noqa: E402
 
+S.prune_checkout_paths()        # staged mode: forgerun_testlib put the checkout's scripts dir first on sys.path; the staged one must win
 T.need_supported_sqlite()
 C = T.Checker("forgesched-scenarios")
 SOCK = os.environ.get("WF_DOCKER_SOCKET")
@@ -79,6 +80,10 @@ if PROFILE == "docker-desktop" and "container" in BACKENDS:
     print("# NOTE: Docker Desktop is DEVELOPMENT-ONLY: these container results are labelled so and never stand for an "
           "autonomous profile.")
 
+ok_, why_ = S.assert_runtime_isolated("test process, before the rigs")
+if not ok_:
+    fail("the test process resolved runtime code from the checkout, not the staged installation: %s" % why_)
+    C.done()
 PY = S.protected_interpreter()
 if PY is None:
     fail("no interpreter on this machine passes WF-008A's first-stage closure check with SQLite >= 3.51.3: the node "
@@ -118,7 +123,10 @@ def run_scenario(ctx, fn):
 
 def submit(ctx, req, state=None):
     """`forge-sched.py submit` through the socket: (exit code, reply)."""
-    return S.cli(state or ctx.main, "submit", payload=req)
+    rc, rep = S.cli(state or ctx.main, "submit", payload=req)
+    if rc != 0 or not rep.get("ok"):
+        print("#   submit refused (exit %s): %s" % (rc, json.dumps(rep, sort_keys=True)[:1500]))      # the reply names why
+    return rc, rep
 
 
 def closed(ctx, run_id, timeout=None, reader=None):
@@ -817,6 +825,16 @@ def backend_run(backend):
     finally:
         for s in rig.serves:
             s.stop()
+        if S.RUNTIME_ROOT is not None:
+            recs = [(os.path.basename(s.state), r) for s in rig.serves for r in s.guard()]
+            who = sorted({r.get("who", "?").split(":")[0] for _n, r in recs})
+            print("#   runtime guard [%s]: %d record(s) from %s" % (backend, len(recs), who))
+            C.check("[%s] every serve process reported the runtime guard clean (nothing resolved from the checkout)" % backend,
+                    [(n, r) for n, r in recs if r.get("violations")], [])
+            C.check("[%s] the guard was reported by the serve process and by controller/verifier processes" % backend,
+                    ("serve" in who, "ctl" in who), (True, True))
+            ok2, why2 = S.assert_runtime_isolated("test process, end of %s" % backend)
+            C.check("[%s] the test process still resolves the runtime only from the staged installation" % backend, (ok2, why2), (True, ""))
         if docker is not None:
             for st in [s.state for s in rig.serves]:
                 try:

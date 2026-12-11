@@ -46,18 +46,33 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
-SCRIPTS = os.path.join(REPO_ROOT, "wellforge-plugin", "scripts")
-PLUGIN_DIR = os.path.join(REPO_ROOT, "wellforge-plugin")
-PLUGIN_TESTS = os.path.join(SCRIPTS, "tests")
-RUNTIME = os.path.join(REPO_ROOT, "adapters", "runtime")
-for _p in (SCRIPTS, PLUGIN_TESTS, RUNTIME, HERE):
+REPO_ROOT = os.path.dirname(os.path.dirname(HERE))      # the checkout: tests, rigs and fixtures live here / in temp dirs
+# WF_RUNTIME_ROOT (CI, Linux): the PROTECTED, root-owned installation of the runtime (scripts/stage-wellforge-runtime.sh stages
+# wellforge-plugin, adapters/runtime and adapters/worker-image under it, e.g. /usr/lib/wellforge). When set, EVERYTHING the
+# scenarios execute or import - forge-worker.py, forge-sched.py, forgeworker/forgesched/forgerun, the execution adapters, the
+# plugin directory - comes from there, never from the checkout, and `assert_runtime_isolated` fails the suite if any process
+# resolved a module back into the checkout. Unset (macOS developer machines): the checkout, exactly as before.
+RUNTIME_ROOT = os.path.realpath(os.environ["WF_RUNTIME_ROOT"]) if os.environ.get("WF_RUNTIME_ROOT") else None
+BASE = RUNTIME_ROOT or REPO_ROOT
+SCRIPTS = os.path.join(BASE, "wellforge-plugin", "scripts")
+PLUGIN_DIR = os.path.join(BASE, "wellforge-plugin")
+PLUGIN_TESTS = os.path.join(REPO_ROOT, "wellforge-plugin", "scripts", "tests")     # test code: always the checkout
+RUNTIME = os.path.join(BASE, "adapters", "runtime")
+CHECKOUT_RUNTIME_DIRS = (os.path.join(REPO_ROOT, "wellforge-plugin"), os.path.join(REPO_ROOT, "adapters"))
+TEST_DIRS = (HERE, PLUGIN_TESTS)                          # the only checkout code a staged process may import: the harness itself
+# the staged interpreter's tree (its own site-packages holds the staged pyyaml): the test process runs another (uv) interpreter, so it
+# adds that directory to its path, ahead of any virtualenv's, and the guard below accepts modules from it as "staged".
+NODE_PY_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(os.environ["WF_NODE_PYTHON"]))) \
+    if RUNTIME_ROOT and os.environ.get("WF_NODE_PYTHON") else None
+SITE = os.path.join(NODE_PY_ROOT, "lib", "python%d.%d" % sys.version_info[:2], "site-packages") if NODE_PY_ROOT else None
+STAGED_ROOTS = tuple(r for r in (RUNTIME_ROOT, NODE_PY_ROOT) if r)
+for _p in (SCRIPTS, PLUGIN_TESTS, RUNTIME, HERE) + ((SITE,) if SITE else ()):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 FORGE_SCHED = os.path.join(SCRIPTS, "forge-sched.py")
 WORKER_SRC = os.path.join(RUNTIME, "wellforge_harness", "fake", "exec_worker.py")
-IMAGE_DIR = os.path.join(REPO_ROOT, "adapters", "worker-image")
+IMAGE_DIR = os.path.join(BASE, "adapters", "worker-image")
 IMAGE_PYTHON = "/usr/local/bin/python3"           # the worker image's interpreter (python:3.12-slim)
 WORKER_REL = "tools/exec_worker.py"
 STANDIN_REL = "tools/gate_standin.py"
@@ -123,9 +138,17 @@ def protected_interpreter():
     managed Python lives under a group-writable work directory) provisions a root-owned copy and names it here. Every
     rejected candidate is printed with its reason, so a "cannot be provisioned" failure says why."""
     import glob
-    cands = ([os.environ["WF_NODE_PYTHON"]] if os.environ.get("WF_NODE_PYTHON") else []) + [sys.executable] + \
-        sorted(glob.glob(os.path.expanduser("~/.local/share/uv/python/cpython-3.1[2-9]*/bin/python3.1[2-9]"))) + \
-        ["/usr/local/bin/python3", "/opt/homebrew/bin/python3", "/usr/bin/python3"]
+    if RUNTIME_ROOT is not None:
+        # Staged mode (CI): the interpreter is the one the provisioning step staged and verified - never searched for, never a
+        # fallback (a silent fallback to another interpreter is exactly the kind of resolution this mode exists to forbid).
+        if not os.environ.get("WF_NODE_PYTHON"):
+            print("# WF_RUNTIME_ROOT is set (%s) but WF_NODE_PYTHON is not: the staged interpreter must be named" % RUNTIME_ROOT)
+            return None
+        cands = [os.environ["WF_NODE_PYTHON"]]
+    else:
+        cands = ([os.environ["WF_NODE_PYTHON"]] if os.environ.get("WF_NODE_PYTHON") else []) + [sys.executable] + \
+            sorted(glob.glob(os.path.expanduser("~/.local/share/uv/python/cpython-3.1[2-9]*/bin/python3.1[2-9]"))) + \
+            ["/usr/local/bin/python3", "/opt/homebrew/bin/python3", "/usr/bin/python3"]
     fw = os.path.join(SCRIPTS, "forge-worker.py")
     for c in cands:
         if not os.path.isfile(c):
@@ -140,6 +163,73 @@ def protected_interpreter():
             return c
         print("# interpreter %s rejected: SQLite %s (needs >= 3.51.3)" % (c, r.stdout.strip() or "unreadable"))
     return None
+
+
+# ═══ the runtime-root guard (WF_RUNTIME_ROOT) ═══════════════════════════════════════════════════════════════════════
+def _under(path, root):
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def runtime_violations():
+    """Staged mode only: what THIS process resolved from the checkout that is not the test harness itself - a loaded module, a
+    package search path, a sys.path entry - and every runtime package (forgeworker, forgerun, forgesched, wellforge_harness)
+    that did not come from the staged installation. Empty: nothing resolved back into the unprotected checkout."""
+    if RUNTIME_ROOT is None:
+        return []
+    out = []
+
+    def judge(kind, name, path):
+        rp = os.path.realpath(path)
+        if _under(rp, REPO_ROOT) and not any(_under(rp, d) for d in TEST_DIRS):
+            out.append("%s %s -> %s" % (kind, name, rp))
+
+    for name, m in list(sys.modules.items()):
+        f = getattr(m, "__file__", None)
+        if isinstance(f, str) and f.startswith("/"):
+            judge("module", name, f)
+            if name.split(".")[0] in ("forgeworker", "forgerun", "forgesched", "wellforge_harness", "yaml") and \
+                    not any(_under(os.path.realpath(f), r) for r in STAGED_ROOTS):
+                out.append("runtime module %s not from the staged installation: %s" % (name, f))
+        for entry in list(getattr(m, "__path__", None) or []) if isinstance(getattr(m, "__path__", None), list) else []:
+            judge("package path of", name, entry)
+    for entry in sys.path:
+        if entry:
+            judge("sys.path entry", "", entry)
+    return out
+
+
+def assert_runtime_isolated(where):
+    """Test-process side: (ok, message). Also prints what it checked, so the log shows the guard ran."""
+    bad = runtime_violations()
+    staged = sorted(n for n, m in sys.modules.items() if isinstance(getattr(m, "__file__", None), str)
+                    and any(_under(os.path.realpath(m.__file__), r) for r in STAGED_ROOTS))
+    print("# runtime guard (%s): %s; %d module(s) loaded from %s; %d from the checkout (harness excluded)"
+          % (where, "staged mode" if RUNTIME_ROOT else "off (WF_RUNTIME_ROOT unset)", len(staged), ", ".join(STAGED_ROOTS) or "-", len(bad)))
+    return (not bad), "; ".join(bad[:10])
+
+
+def prune_checkout_paths():
+    """`forgerun_testlib` (test code, shared with other suites) puts the CHECKOUT's wellforge-plugin/scripts at the front of
+    sys.path when it is imported. In staged mode that would shadow the staged runtime for every later import: drop it."""
+    if RUNTIME_ROOT is None:
+        return
+    sys.path[:] = [e for e in sys.path if not (e and any(_under(os.path.realpath(e), d) for d in CHECKOUT_RUNTIME_DIRS)
+                                                and not any(_under(os.path.realpath(e), t) for t in TEST_DIRS))]
+    importlib.invalidate_caches()
+
+
+def launch_argv():
+    """The interpreter (and flags) for every long-lived process the suite starts: the serve process and the `forge-sched.py`
+    clients. Staged mode: the staged protected interpreter, isolated (`-I`: no cwd, no script dir, no PYTHON*, no user site).
+    Otherwise this process's own interpreter, as before."""
+    if RUNTIME_ROOT is not None:
+        return [os.environ["WF_NODE_PYTHON"], "-I"]
+    return [sys.executable]
+
+
+def guard_records(log_text_lines):
+    """The `runtime_guard` records the serve process and its controllers/verifiers wrote into a serve log."""
+    return [ln["runtime_guard"] for ln in log_text_lines if isinstance(ln, dict) and "runtime_guard" in ln]
 
 
 # ═══ the fixture target repository ════════════════════════════════════════════════════════════════════════════════
@@ -291,6 +381,15 @@ def serve_main(cfg_path):
     from wellforge_harness import execution as EXEC
     from forgesched.recovery import cli_verifier
     ScenFake, ScenSupervisor = _scen_classes()
+    bad = runtime_violations()
+    sys.stdout.write(json.dumps({"runtime_guard": {"who": "serve", "pid": os.getpid(), "violations": bad,
+                                                   "executable": sys.executable,
+                                                   "staged_modules": sorted(n for n, m in sys.modules.items()
+                                                                            if _under(os.path.realpath(getattr(m, "__file__", None) or "/"),
+                                                                                      RUNTIME_ROOT or "/nonexistent"))[:6]}}) + "\n")
+    sys.stdout.flush()
+    if bad:
+        return 97
     known = set(cfg.get("known_paths") or [])
 
     def path_exists(p):
@@ -343,20 +442,52 @@ def serve_main(cfg_path):
     def factory(*a, **kw):
         return ScenSupervisor(*a, **dict(kw, **extra))
     fs = _load_forge_sched()
-    return fs.serve(state, concurrency=cfg.get("concurrency"), allow_sticky=cfg["allow_sticky"], adapters=adapters,
-                    contracts=contracts, supervisor_factory=factory)
+    rc = fs.serve(state, concurrency=cfg.get("concurrency"), allow_sticky=cfg["allow_sticky"], adapters=adapters,
+                  contracts=contracts, supervisor_factory=factory)
+    # a second report at a graceful end: by now every lazily imported module (scheduler, supervisor, gateway) is loaded
+    late = runtime_violations()
+    sys.stderr.write(json.dumps({"runtime_guard": {"who": "serve-exit", "pid": os.getpid(), "violations": late}}) + "\n")
+    sys.stderr.flush()
+    return 97 if late else rc
 
 
 CTL_TEMPLATE = r'''import sys
 sys.path.insert(0, %(scripts)r)
-import importlib.util
+import importlib.util, json
 _spec = importlib.util.spec_from_file_location("forge_worker_cli", %(forge_worker)r)
 _fw = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_fw)
 from forgeworker import run as RUN
 # The shipped forge-worker.py `controller` / `reconcile` entries with ONE fixture: the node's data-root evidence (WF-008B's
 # reader; forgeworker-docker.test.py supplies the same value). Everything else is the default production wiring.
-sys.exit(_fw.dispatch(sys.argv[1:], env=RUN.Env(**%(envkw)s)))
+_rc = _fw.dispatch(sys.argv[1:], env=RUN.Env(**%(envkw)s))
+%(guard)s
+sys.exit(_rc)
+'''
+
+# Staged mode only: before a controller or verifier exits, it reports what it resolved. Anything loaded from the checkout (other
+# than the harness) or any runtime package not from the staged installation is a `runtime_guard` record on stderr (the serve log)
+# and exit 97 - the attempt then ends controller_died and the scenario fails. Standalone: the harness is NOT imported here.
+CTL_GUARD = r'''import os as _os
+_roots, _checkout, _tests = %(roots)r, %(checkout)r, %(tests)r
+def _u(p, r): return p == r or p.startswith(r.rstrip("/") + "/")
+_bad = []
+for _n, _m in list(sys.modules.items()):
+    _f = getattr(_m, "__file__", None)
+    if isinstance(_f, str) and _f.startswith("/"):
+        _r = _os.path.realpath(_f)
+        if _u(_r, _checkout) and not any(_u(_r, t) for t in _tests):
+            _bad.append("module %%s -> %%s" %% (_n, _r))
+        if _n.split(".")[0] in ("forgeworker", "forgerun", "forgesched", "wellforge_harness", "yaml") and not any(_u(_r, _x) for _x in _roots):
+            _bad.append("runtime module %%s not staged: %%s" %% (_n, _r))
+for _e in sys.path:
+    if _e and _u(_os.path.realpath(_e), _checkout) and not any(_u(_os.path.realpath(_e), t) for t in _tests):
+        _bad.append("sys.path entry %%s" %% _e)
+sys.stderr.write(json.dumps({"runtime_guard": {"who": "ctl:" + " ".join(sys.argv[1:2]), "pid": _os.getpid(), "violations": _bad,
+                                               "executable": sys.executable}}) + "\n")
+sys.stderr.flush()
+if _bad:
+    _os._exit(97)
 '''
 
 
@@ -364,8 +495,10 @@ def write_ctl(path, *, data_root, allow_sticky):
     # data_root=None (the host backend has no container data root): the default reader, nothing else overridden
     envkw = "dict(allow_sticky=%r)" % (allow_sticky,) if data_root is None else \
         "dict(allow_sticky=%r, data_root_reader=lambda: %r)" % (allow_sticky, data_root)
+    guard = "" if RUNTIME_ROOT is None else CTL_GUARD % {"roots": list(STAGED_ROOTS), "checkout": REPO_ROOT, "tests": list(TEST_DIRS)}
     with open(path, "w") as f:
-        f.write(CTL_TEMPLATE % {"scripts": SCRIPTS, "forge_worker": os.path.join(SCRIPTS, "forge-worker.py"), "envkw": envkw})
+        f.write(CTL_TEMPLATE % {"scripts": SCRIPTS, "forge_worker": os.path.join(SCRIPTS, "forge-worker.py"), "envkw": envkw,
+                                "guard": guard})
     os.chmod(path, 0o600)
     return path
 
@@ -387,7 +520,7 @@ class Serve:
             json.dump(self.cfg, f)
         env = {k: v for k, v in os.environ.items() if k not in ("TERM",)}
         with open(self.log, "ab") as out:
-            self.proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve", path], stdin=subprocess.DEVNULL,
+            self.proc = subprocess.Popen(launch_argv() + [os.path.abspath(__file__), "serve", path], stdin=subprocess.DEVNULL,
                                          stdout=out, stderr=subprocess.STDOUT, start_new_session=True, close_fds=True,
                                          env=env, cwd=self.rig.root)
         end = time.monotonic() + timeout
@@ -420,6 +553,10 @@ class Serve:
                 return f.read()[-n:]
         except OSError:
             return ""
+
+    def guard(self):
+        """The runtime-guard records in this serve's log (the serve process, its controllers and verifiers)."""
+        return guard_records(self.read_lines())
 
     def launcher(self):
         return next((ln["launcher"] for ln in self.read_lines() if "launcher" in ln), None)
@@ -517,7 +654,7 @@ class Rig:
 # ── the client: the CLI process and gateway.call ─────────────────────────────────────────────────────────────────
 def cli(state, *argv, payload=None, timeout=60):
     """`forge-sched.py <argv> --state <state>` as a process (stdin /dev/null): (exit code, reply)."""
-    args = [sys.executable, FORGE_SCHED] + list(argv[:1]) + ["--state", state] + list(argv[1:])
+    args = launch_argv() + [FORGE_SCHED] + list(argv[:1]) + ["--state", state] + list(argv[1:])
     tmp = None
     if payload is not None:
         fd, tmp = tempfile.mkstemp(suffix=".json")
