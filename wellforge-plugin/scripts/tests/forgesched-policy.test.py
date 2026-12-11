@@ -233,6 +233,20 @@ def submit():
     return rep
 
 
+def reach(rep):
+    """prepare succeeded: the gate is reachable and the scheduler's opener binds its approval to the head. Returns
+    the submit reply with the pending approval's binding (as `status` shows it) added."""
+    _n[0] += 1
+    tid = rep["tasks"]["prepare"]["task_id"]
+    c = STORE.claim(request_id="pc-%d" % _n[0], task_id=tid, holder="t", duration_s=600)
+    STORE.bind_execution(request_id="pb-%d" % _n[0], task_id=tid, holder="t", token=c["token"],
+                         execution_id="x-" + c["attempt_id"])
+    STORE.complete(request_id="pd-%d" % _n[0], task_id=tid, holder="t", token=c["token"], outcome="succeeded")
+    R.open_reachable_approvals(STORE, STORE.run_view(rep["run_id"]))
+    t = next(x for x in STORE.run_view(rep["run_id"])["tasks"] if x["ref"] == "spec-approval")
+    return dict(rep, approvals={"spec-approval": dict(t["approvals"][-1], task_id=t["task_id"])})
+
+
 def binding(rep, **over):
     a = rep["approvals"]["spec-approval"]
     _n[0] += 1
@@ -247,8 +261,8 @@ def state_of(rep):
     return [a["state"] for t in v["tasks"] for a in t["approvals"]]
 
 
-R1 = submit()
-R2 = submit()
+R1 = reach(submit())
+R2 = reach(submit())
 FLIP = {"request_sha256": "0" * 64, "scope_sha256": "f" * 64, "revision": "1" * 40, "gate": "prepare",
         "task_id": R2["approvals"]["spec-approval"]["task_id"], "run_id": R2["run_id"]}
 for field, value in sorted(FLIP.items()):

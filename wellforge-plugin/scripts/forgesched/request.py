@@ -23,8 +23,20 @@ kernel; any `uid` / `user` / `caller` field in a body is dropped unread (`IDENTI
 8. the budget cap kind from the adapter (`soft` unless it declares `strict`);
 9. the writes, each under a request id derived from `request_id`, so a crash part-way is finished by a
    replay: run (`create_run(plan_path=...)`), `run_request` (fingerprint = `canonical.fingerprint`), tasks,
-   specs, edges, budget (`run_deadline_utc = now + run_wall_s`), approvals (pending, or granted to the
-   submitter when preauthorized), and last the run head = base, which marks the submit complete.
+   specs, edges, budget (`run_deadline_utc = now + run_wall_s`), the `granted` approval rows of the
+   preauthorized gates, and last the run head = base, which marks the submit complete.
+
+**Approval binding.** A gate's approval binds (run, task, request digest, gate, scope digest, revision).
+- A gate that is NOT preauthorized gets no approval row at submit: its approval task alone. The scheduler opens
+  the pending approval (`open_reachable_approvals`) when the gate becomes reachable - every `start`
+  prerequisite of its task succeeded - at the run head of that moment. Binding it at submit (revision = base)
+  made it unanswerable once native `prepare` moved the head. `status` shows the pending binding, which is what
+  `approve` / `reject` pass back. A head that moves after the approval opened still makes it `stale` (the
+  store refuses a decision at another revision); it is not reopened by itself.
+- A preauthorized gate is written `granted` at submit, bound to (run, task, request digest, gate, scope
+  digest) and the base as its recorded revision, and is never asked again, whatever the head does later. The
+  revision is not part of a preauthorization by design: the request digest already pins the base the
+  approver authorized, and the work between base and the gate is the plan that digest covers.
 """
 from __future__ import annotations
 
@@ -398,15 +410,17 @@ def find_run_by_request(store, request_id):
 
 
 def submit_reply(store, run_id):
-    """The submit reply, built only from stored rows, so a replay returns exactly the original."""
+    """The submit reply, built only from stored rows, so a replay returns exactly the original: its approvals are
+    the preauthorized grants submit wrote (the first row of a preauthorized gate), never one opened later."""
     v = store.run_view(run_id)
     req = v["request"] or {}
     budget = v["budget"] or {}
+    pre = set(((req.get("request") or {}).get("preauthorized")) or ())
     tasks, approvals = {}, {}
     for t in v["tasks"]:
         tasks[t["ref"]] = {"task_id": t["task_id"], "kind": (t["spec"] or {}).get("kind")}
-        if t["approvals"]:
-            a = t["approvals"][-1]
+        if t["approvals"] and t["ref"] in pre:
+            a = t["approvals"][0]
             approvals[t["ref"]] = {"approval_id": a["approval_id"], "task_id": t["task_id"], "gate": a["gate"],
                                    "state": a["state"], "request_sha256": a["request_sha256"],
                                    "scope_sha256": a["scope_sha256"], "revision": a["revision"]}
@@ -556,14 +570,42 @@ def _write(store, req, digest, caller_uid, plan, path, built, effective, cap_kin
                          cost_ceiling_usd=b["cost_ceiling_usd"], token_ceiling=b["token_ceiling"])
     scope = scope_digest(req)
     for ref in built.approvals:
-        granted = caller_uid if ref in req["preauthorized"] else None
+        if ref not in req["preauthorized"]:
+            continue   # opened when the gate becomes reachable, at the head of that moment (module docstring)
         store.open_approval(request_id=sub("approval", ref), run_id=run_id, task_id=ids[ref], request_sha256=digest,
-                            gate=ref, scope_sha256=scope, revision=req["base"], granted_by_uid=granted)
+                            gate=ref, scope_sha256=scope, revision=req["base"], granted_by_uid=caller_uid)
     store.cas_run_head(request_id=sub("head"), run_id=run_id, expected_sha=None, new_sha=req["base"])
     return submit_reply(store, run_id)
 
 
 # ── approval decisions ─────────────────────────────────────────────────────────────────────────
+def open_reachable_approvals(store, view):
+    """Open the pending approval of every approval task of an open run that became reachable: it is pending or
+    ready, has no approval row yet, and every `start` prerequisite succeeded. Bound to the run head now (module
+    docstring). Idempotent: the request id names (run, task, head). Returns the approval ids opened."""
+    from . import policy
+    if view.get("state") != "open":
+        return []
+    head = (view.get("head") or {}).get("head_sha")
+    req = view.get("request") or {}
+    if not head or not req.get("request_sha256") or not req.get("request"):
+        return []    # a submit not finished yet (the head is written last)
+    by_id = {t["task_id"]: t for t in view.get("tasks") or []}
+    opened = []
+    for t in view.get("tasks") or []:
+        if (t.get("spec") or {}).get("kind") != "approval" or t.get("approvals") \
+                or t.get("state") not in policy.RUNNABLE or not policy.start_clear(t, by_id):
+            continue
+        try:
+            r = store.open_approval(request_id="approval-open:%s:%s:%s" % (view["run_id"], t["task_id"], head),
+                                    run_id=view["run_id"], task_id=t["task_id"], request_sha256=req["request_sha256"],
+                                    gate=t["ref"], scope_sha256=scope_digest(req["request"]), revision=head)
+            opened.append(r["approval_id"])
+        except StoreError:
+            pass     # the run closed or moved under us: the next tick looks again
+    return opened
+
+
 def decide(store, cfg, args, caller_uid, decision):
     """`approve` / `reject` with the full binding (run, task, request digest, gate, scope digest, revision).
     The store refuses a mismatch, a stale revision, a second decision and a reused request id."""

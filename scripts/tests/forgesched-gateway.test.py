@@ -296,7 +296,20 @@ try:
     C.check("list: the run", [r["run_id"] for r in call(GA, "list")["runs"]], [RUN])
     again = call(GA, "submit", json.loads(json.dumps(req(request_id=rep["request_id"]))))
     C.check("a replayed submit through the socket returns the original reply", again, rep)
-    appr = rep["approvals"]["spec-approval"]
+    # no approval row at submit (neither gate is preauthorized): the scheduler opens each when its gate becomes
+    # reachable, at the head of that moment. Here the store call it makes opens both at the head (base), with no
+    # task run, and `status` is where the operator reads the binding back.
+    with Store.open(os.path.join(STATE, "repo.git")) as s:
+        v0 = s.run_view(RUN)
+        for ref in ("spec-approval", "plan-approval"):
+            s.open_approval(request_id="open-" + ref, run_id=RUN, task_id=rep["tasks"][ref]["task_id"],
+                            request_sha256=rep["request_sha256"], gate=ref,
+                            scope_sha256=R.scope_digest(v0["request"]["request"]), revision=v0["head"]["head_sha"])
+    st_ap = {t["ref"]: t["approval"] for t in call(GA, "status", {"run_id": RUN})["tasks"] if t["approval"]}
+    C.check("status shows each pending approval's binding (request digest, scope digest, revision)",
+            sorted((r, a["state"], a["revision"]) for r, a in st_ap.items()),
+            [("plan-approval", "pending", BASE), ("spec-approval", "pending", BASE)])
+    appr = dict(st_ap["spec-approval"], task_id=rep["tasks"]["spec-approval"]["task_id"])
     binding = {"run_id": RUN, "task_id": appr["task_id"], "request_sha256": appr["request_sha256"], "gate": appr["gate"],
                "scope_sha256": appr["scope_sha256"], "revision": appr["revision"], "request_id": "ap-1"}
     refused("approve with a mismatched scope digest", STATE, "approval_mismatch",
@@ -305,7 +318,7 @@ try:
     C.check("approve with the full binding", (ok.get("ok"), ok.get("state")), (True, "granted"))
     refused("reject after the grant", STATE, "approval_conflict",
             lambda: call(GA, "reject", dict(binding, request_id="ap-2")))
-    pa = rep["approvals"]["plan-approval"]
+    pa = dict(st_ap["plan-approval"], task_id=rep["tasks"]["plan-approval"]["task_id"])
     rj = call(GA, "reject", {"run_id": RUN, "task_id": pa["task_id"], "request_sha256": pa["request_sha256"],
                              "gate": pa["gate"], "scope_sha256": pa["scope_sha256"], "revision": pa["revision"],
                              "request_id": "rj-1"})

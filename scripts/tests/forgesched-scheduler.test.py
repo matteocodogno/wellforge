@@ -284,7 +284,7 @@ class Rec:
         self.prior.append((t["ref"], why))
 
 
-R1 = submit(["src/**"])                                  # spec-approval pending
+R1 = submit(["src/**"])                                  # spec-approval opens once prepare is done
 R2 = submit(["docs/**"], preauth=["spec-approval"])     # spec-approval granted
 rec = Rec()
 SCH = S.Scheduler(STORE, CFG, rec.dispatch, CLOCK, on_prior_attempt=rec.on_prior)
@@ -305,7 +305,11 @@ succeed(R2["tasks"]["spec-approval"]["task_id"])
 rec.sent.clear()
 SCH.tick()
 C.check("run 2's execute starts while run 1 still waits", rec.sent, [(R2["run_id"], "execute")])
-a = R1["approvals"]["spec-approval"]
+# the tick after prepare opened run 1's approval at its head (the gate became reachable then); status shows it
+_t = next(x for x in STORE.run_view(R1["run_id"])["tasks"] if x["ref"] == "spec-approval")
+a = dict(_t["approvals"][-1], task_id=_t["task_id"])
+C.check("the approval was opened when the gate became reachable, pending at the run head",
+        (a["state"], a["revision"]), ("pending", STORE.run_view(R1["run_id"])["head"]["head_sha"]))
 R.decide(STORE, CFG, {"run_id": R1["run_id"], "task_id": a["task_id"], "request_sha256": a["request_sha256"],
                       "gate": a["gate"], "scope_sha256": a["scope_sha256"], "revision": a["revision"],
                       "request_id": "ap-1"}, os.geteuid(), "granted")

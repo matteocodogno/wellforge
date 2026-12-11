@@ -33,6 +33,7 @@ from forgerun import FakeClock, Store, canonical  # noqa: E402
 from forgesched import SchedError  # noqa: E402
 from forgesched import config as CF  # noqa: E402
 from forgesched import dispatch as D  # noqa: E402
+from forgesched import policy  # noqa: E402
 from forgesched import request as R  # noqa: E402
 from wellforge_harness.claude_code import ClaudeCodeExecutionAdapter  # noqa: E402
 from wellforge_harness.fake import FakeExecutionAdapter  # noqa: E402
@@ -312,7 +313,8 @@ C.check("native edges: each step starts after its predecessor",
 C.check("the run is bound to the native plan", v["plan_sha256"],
         json.load(open(os.path.join(R.COMPILED_DIR, "native", "production.plan.json")))["plan_sha256"])
 C.check("the stored request keeps profile native", v["request"]["profile"], "native")
-C.check("spec-approval is pending (not preauthorized)", t["spec-approval"]["approvals"][0]["state"], "pending")
+C.check("spec-approval (not preauthorized) has no approval row at submit: it opens when the gate is reachable",
+        (t["spec-approval"]["spec"]["kind"], t["spec-approval"]["approvals"]), ("approval", []))
 NATIVE_RUN, NATIVE_REQ = rep["run_id"], r_nat
 
 # ══ 5. full on the fake adapter, the synthetic ci gate ═════════════════════════════════════════
@@ -357,17 +359,17 @@ norm = R.parse_request(r_full)
 C.check("run_request: fingerprint = canonical.fingerprint(request), caller and base recorded",
         (v["request"]["request_sha256"], v["request"]["caller_uid"], v["request"]["base_sha"], v["request"]["effective_risk"]),
         (canonical.fingerprint(norm), ME, BASE, "low"))
-C.check("approvals: spec-approval pending, plan-approval granted to the submitter (preauthorized)",
+C.check("approvals at submit: only plan-approval, granted to the submitter (preauthorized); spec-approval waits",
         [(x["ref"], x["approvals"][0]["state"], x["approvals"][0]["decided_by_uid"]) for x in v["tasks"] if x["approvals"]],
-        [("spec-approval", "pending", None), ("plan-approval", "granted", ME)])
-C.check("approvals are bound to (request digest, gate, scope digest, revision)",
+        [("plan-approval", "granted", ME)])
+C.check("the preauthorization is bound to (request digest, gate, scope digest), recorded at the base",
         [(a["request_sha256"], a["gate"], a["scope_sha256"], a["revision"]) for x in v["tasks"] for a in x["approvals"]],
-        [(canonical.fingerprint(norm), g, R.scope_digest(norm), BASE) for g in ("spec-approval", "plan-approval")])
+        [(canonical.fingerprint(norm), "plan-approval", R.scope_digest(norm), BASE)])
 after = rows()
-C.check("rows written: 1 run, 15 tasks and specs, the edges, a budget, a head, 2 approvals",
+C.check("rows written: 1 run, 15 tasks and specs, the edges, a budget, a head, 1 approval (the preauthorized one)",
         {k: after[k] - before[k] for k in ("runs", "tasks", "task_specs", "task_edges", "budgets", "run_heads", "approvals",
                                            "run_requests", "attempts")},
-        {"runs": 1, "tasks": 15, "task_specs": 15, "task_edges": len(want), "budgets": 1, "run_heads": 1, "approvals": 2,
+        {"runs": 1, "tasks": 15, "task_specs": 15, "task_edges": len(want), "budgets": 1, "run_heads": 1, "approvals": 1,
          "run_requests": 1, "attempts": 0})
 FULL_RUN, FULL_REQ = rep["run_id"], r_full
 rep = submit(req(rigor="mvp"))
@@ -505,8 +507,44 @@ C.check("... without a second task or run", (rows()["tasks"], len([1 for r in R.
 print("# 9. approvals")
 
 
+def finish(run_id, ref):
+    """Drive one task to succeeded through the store (what a dispatched attempt would end in), after its own start
+    prerequisites."""
+    v = view(run_id)
+    by_id = {x["task_id"]: x for x in v["tasks"]}
+    t = next(x for x in v["tasks"] if x["ref"] == ref)
+    if t["state"] == "succeeded":
+        return
+    for e in t["edges"]:
+        if e["kind"] == "start":
+            finish(run_id, by_id[e["prereq_task_id"]]["ref"])
+    c = STORE.claim(request_id=rid(), task_id=t["task_id"], holder="t", duration_s=600)
+    STORE.bind_execution(request_id=rid(), task_id=t["task_id"], holder="t", token=c["token"],
+                         execution_id="x-" + c["attempt_id"])
+    STORE.complete(request_id=rid(), task_id=t["task_id"], holder="t", token=c["token"], outcome="succeeded")
+
+
+def reach(run_id, ref="spec-approval"):
+    """The gate becomes reachable (every start prerequisite succeeded): the scheduler's opener runs."""
+    v = view(run_id)
+    t = next(x for x in v["tasks"] if x["ref"] == ref)
+    by_id = {x["task_id"]: x for x in v["tasks"]}
+    for e in t["edges"]:
+        if e["kind"] == "start":
+            finish(run_id, by_id[e["prereq_task_id"]]["ref"])
+    return R.open_reachable_approvals(STORE, view(run_id))
+
+
+def latest(run_id, ref):
+    """The task's latest approval and its binding, as `status` shows it."""
+    t = next(x for x in view(run_id)["tasks"] if x["ref"] == ref)
+    return dict(t["approvals"][-1], task_id=t["task_id"]) if t["approvals"] else None
+
+
 def binding(run_id, ref="spec-approval", **over):
-    a = R.submit_reply(STORE, run_id)["approvals"][ref]
+    if latest(run_id, ref) is None:
+        reach(run_id, ref)
+    a = latest(run_id, ref)
     b = {"run_id": run_id, "task_id": a["task_id"], "request_sha256": a["request_sha256"], "gate": a["gate"],
          "scope_sha256": a["scope_sha256"], "revision": a["revision"], "request_id": rid()}
     b.update(over)
@@ -517,6 +555,7 @@ def decide(b, uid=ME, decision="granted"):
     return R.decide(STORE, CFG, b, uid, decision)
 
 
+reach(NATIVE_RUN)          # prepare done: the pending approval opens (outside the no-write checks below)
 refused("an operator-only uid cannot approve", "role_refused", lambda: decide(binding(NATIVE_RUN), uid=OP_ONLY))
 refused("an unknown uid cannot approve", "caller_unknown", lambda: decide(binding(NATIVE_RUN), uid=STRANGER))
 refused("a wrong scope digest", "approval_mismatch", lambda: decide(binding(NATIVE_RUN, scope_sha256="0" * 64)))
@@ -544,6 +583,38 @@ refused("an approval asked at an older head", "approval_stale", lambda: decide(b
 C.check("... the approval is recorded stale", view(st_run)["tasks"][1]["approvals"][0]["state"], "stale")
 refused("... and a decision naming the new head is still stale", "approval_stale",
         lambda: decide(dict(b_stale, revision="d" * 40, request_id=rid())))
+
+# the gate becomes reachable only after prepare: an approval opened then binds the head of that moment, so a prepare
+# that moved the head (the real native prepare writes `base:` into the spec) leaves an answerable approval
+r_mv = req(profile="native")
+mv_rep = submit(r_mv)
+mv_run = mv_rep["run_id"]
+C.check("before prepare: the gate is not reachable, nothing is opened, the approval task is not eligible",
+        (R.open_reachable_approvals(STORE, view(mv_run)), view(mv_run)["tasks"][1]["approvals"],
+         policy.eligible(view(mv_run)["tasks"][1], view(mv_run), CLOCK.now())), ([], [], (False, "start_prerequisite")))
+finish(mv_run, "prepare")
+MOVED = "c" * 40
+STORE.cas_run_head(request_id=rid(), run_id=mv_run, expected_sha=BASE, new_sha=MOVED)   # prepare moved the head
+opened = R.open_reachable_approvals(STORE, view(mv_run))
+again = R.open_reachable_approvals(STORE, view(mv_run))
+ap_mv = view(mv_run)["tasks"][1]["approvals"]
+C.check("prepare done (head moved): exactly one pending approval opens, bound to the moved head; a second pass opens none",
+        (len(opened), again, [(a["state"], a["revision"]) for a in ap_mv]), (1, [], [("pending", MOVED)]))
+C.check("a replayed submit after the approval opened carries the original approvals (none opened later)",
+        submit(r_mv)["approvals"], mv_rep["approvals"])
+refused("approving at the old revision (the base) is stale", "approval_stale",
+        lambda: decide(binding(mv_run, revision=BASE)))
+ok_mv = decide(binding(mv_run))
+C.check("approving at the revision the gate became reachable at: granted, and the task is then eligible",
+        (ok_mv.get("ok"), ok_mv.get("state"), policy.eligible(view(mv_run)["tasks"][1], view(mv_run), CLOCK.now())[0]),
+        (True, "granted", True))
+r_pre = req(profile="native", preauthorized=["spec-approval"])
+pre_run = submit(r_pre)["run_id"]
+finish(pre_run, "prepare")
+STORE.cas_run_head(request_id=rid(), run_id=pre_run, expected_sha=BASE, new_sha=MOVED)
+C.check("a preauthorized gate is granted at submit and not asked again when the head moves: eligible, nothing opened",
+        (R.open_reachable_approvals(STORE, view(pre_run)), [a["state"] for a in view(pre_run)["tasks"][1]["approvals"]],
+         policy.eligible(view(pre_run)["tasks"][1], view(pre_run), CLOCK.now())[0]), ([], ["granted"], True))
 
 # ══ 10. other commands: scope_change_refused, a closed set ═════════════════════════════════════
 print("# 10. commands")

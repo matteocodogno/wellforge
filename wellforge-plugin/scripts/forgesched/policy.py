@@ -102,10 +102,11 @@ def start_clear(task, tasks_by_id):
 
 def approvals_granted(task):
     """Every approval on the task is granted: none is pending or rejected, and the latest is granted (a
-    `stale` one is history once a newer one is granted)."""
+    `stale` one is history once a newer one is granted). An approval task with no approval row yet is not
+    granted: its approval opens when it becomes reachable (request.open_reachable_approvals)."""
     aps = task.get("approvals") or []
     if not aps:
-        return True
+        return (task.get("spec") or {}).get("kind") != "approval"
     if any(a.get("state") in ("pending", "rejected") for a in aps):
         return False
     return aps[-1].get("state") == "granted"

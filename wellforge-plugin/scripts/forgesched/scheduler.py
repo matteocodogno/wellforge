@@ -27,6 +27,7 @@ import threading
 import time
 
 from . import SchedError, policy
+from . import request as R
 from .request import _query
 
 _SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -188,6 +189,9 @@ class Scheduler:
     def plan(self):
         """(views, live, ready): one consistent pass over the store, nothing dispatched."""
         views = self.views()
+        # an approval task whose prerequisites succeeded gets its pending approval now, bound to the current head
+        if any(R.open_reachable_approvals(self.store, v) for v in views):
+            views = self.views()
         live = self.store.live_attempts()
         self._settle_inflight(views, live)
         ready = policy.ready_set(views, live, self.bounds, now=self.clock.now(), budget_ok=self.budget_ok,
