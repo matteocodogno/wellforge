@@ -371,6 +371,8 @@ The scenario tests drive the real components: store, `run_attempt` (host backend
   - an `env` argv wrapper for the config dir, which would bypass the denylist.
 - `docs/adr/20261211-runner-delivery-snapshot.md`. The runner builds snapshot commits with its own git dir. Rejected alternative: running git with the worker's `.git`, which would execute attacker-written config.
 
+**Written at T12 (2026-12-11):** [`docs/adr/20261211-trusted-runner-session.md`](../../docs/adr/20261211-trusted-runner-session.md) (A1–A4, the same-UID gateway assumption, R2) and [`docs/adr/20261211-runner-delivery-snapshot.md`](../../docs/adr/20261211-runner-delivery-snapshot.md) (R7 plumbing collection, container bundle + patch, evidence overlay, discarded review). Both follow §17 where it differs from the candidates above.
+
 ## 17. Design review resolutions (one focused review, 2026-12-11; 7 blocking, 5 non-blocking, all resolved here)
 
 | # | Finding (verified against the code) | Resolution |
