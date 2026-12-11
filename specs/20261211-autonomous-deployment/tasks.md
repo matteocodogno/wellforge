@@ -27,7 +27,7 @@ T11 and T12 are deferred: each needs its own authorization or the WF-009 merge. 
 - [ ] T6: service entrypoint, status, exit codes, image pull + provenance — refs: AC-4, AC-6, AC-8, AC-10 — deps: T1
   - touch: `wellforge-plugin/scripts/forgenode/service.py`, `wellforge-plugin/scripts/forgenode/images.py`, `wellforge-plugin/scripts/tests/forgenode-service.test.py`, `wellforge-plugin/scripts/tests/forgenode-images.test.py`
   - done when: the exit-code table holds under fault injection; the runtime wait is bounded; no dispatch or recovery happens in target `none`; a pull writes provenance that WF-008A `images.verify` accepts (fake engine)
-- [ ] T7: deployment doctor and the cloud-execution pin — refs: AC-6, AC-10, AC-12 — deps: T1
+- [x] T7: deployment doctor and the cloud-execution pin — refs: AC-6, AC-10, AC-12 — deps: T1
   - touch: `wellforge-plugin/scripts/forgenode/doctor.py`, `wellforge-plugin/scripts/tests/forgenode-doctor.test.py`, `wellforge-plugin/scripts/tests/forgenode-policy.test.py`
   - done when: every check reports ok/fail/unverifiable on staging fixtures; the policy pin fails on an injected `unrestricted`
 - [ ] T8: CLI, first stage, suite registration, Codex regeneration — refs: AC-1, AC-9 — deps: T2, T3, T4, T5, T6, T7
