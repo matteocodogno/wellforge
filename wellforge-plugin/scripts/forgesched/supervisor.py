@@ -108,6 +108,14 @@ def refusal_class(code):
     return "policy_violation"
 
 
+def _pre_launch_refusal(res):
+    """A `failed` controller result whose worker never launched (the controller's abort cleanup ran, no exit) and whose
+    error is a refusal class (credential, authorization, harness) rather than a store or runtime fault."""
+    code = ((res or {}).get("error") or {}).get("code")
+    return ("cleanup" in (res or {}) and not (res or {}).get("exit") and bool(code)
+            and refusal_class(code) != "policy_violation")
+
+
 def harness_class(outcome):
     """A decoded harness outcome that is not `success` -> its failure class."""
     return "resume_failed" if outcome == "resume_failed" else "harness_transient"
@@ -696,6 +704,11 @@ class Supervisor:
         if status == "refused":
             err = (res or {}).get("error") or {}
             return self._finish_refused(store, a, err.get("code"), err.get("message"))
+        if status == "failed" and (res or {}).get("blocking") == [] and _pre_launch_refusal(res):
+            # WF-008A reports a check that fails after its session opened (a declared credential nobody granted) as
+            # `failed` with its abort cleanup; no worker ran, so it is the refusal it names - never retried (AC-6.3)
+            err = res.get("error") or {}
+            return self._finish_refused(store, a, err.get("code"), err.get("message"))
         if status == "failed" and (res or {}).get("blocking") == []:
             self._decode_and_record(store, a, res, complete=False)
             return self._finish(store, a, "failed", "worker_failed_verified", harness="worker_failed",
@@ -845,6 +858,10 @@ class Supervisor:
                        for e in rep["recover"].get("tasks") or []):
                     self._handoffs.pop(aid, None)
                     self._verified.pop(aid, None)
+        if rep.get("carried"):
+            # a pass the verifier's own settling raced: the next tick asks again, answered from the kept proof
+            with self._lock:
+                self._reconcile_wanted = True
         self.events.append(("reconcile", [r["attempt_id"] for r in rep["reconciled"]]))
         for run_id in {e["run_id"] for e in rep["recover"].get("tasks") or []}:
             self.maintain_run(store, run_id)

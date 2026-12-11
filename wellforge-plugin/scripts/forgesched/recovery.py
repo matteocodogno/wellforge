@@ -12,7 +12,10 @@ One pass (`Recovery.run`):
    failed, timed out or could not run - is `unknown`, which the store turns into `needs_human`. An expired lease or a
    passed deadline is never evidence of termination. An attempt the supervisor itself saw end with verified
    termination (a `completed` or `failed`-settled controller result it could not complete because an effect is
-   unresolved) is answered from that result.
+   unresolved) is answered from that result. The verifier settles the attempt's obligations itself, so the store
+   may refuse the pass's decision as raced (the obligations changed under it); the proof that pass obtained is then
+   kept in memory (`verified`, source `verifier_earlier_pass`) and the supervisor asks again on its next tick: a
+   second verifier run of the now sealed attempt reports no controller verdict and would otherwise be `unknown`.
    The store's effect verifier answers `unknown` for every unresolved effect: an intent nobody confirmed is not
    guessed `done` or `not_done`, so the task waits for a person (`effect_outcome_unknown`).
 2. For each attempt the probe found gone and the store moved to `lost`/`abandoned`, the runner records the
@@ -112,7 +115,9 @@ class Recovery:
     def probe(self, execution):
         run_id, attempt_id = execution.get("run_id"), execution.get("attempt_id")
         if attempt_id in self.verified:
-            ev = {"source": "controller_result", "evidence": self.verified[attempt_id]}
+            got = self.verified[attempt_id]
+            ev = dict(got) if isinstance(got, dict) and got.get("source") == "verifier_earlier_pass" else \
+                {"source": "controller_result", "evidence": got}
             self._gone[attempt_id] = dict(ev, run_id=run_id, task_id=execution.get("task_id"))
             return GONE, ev
         try:
@@ -144,10 +149,18 @@ class Recovery:
         rep = self.store.recover(request_id=rid, session_probe=self.probe, verifier=self.effect_verifier,
                                  reconcile_resources=True, authorized_by=self.authorized_by,
                                  probe_timeout_s=self.probe_timeout_s)
-        reconciled = []
+        reconciled, carried = [], []
         for entry in rep.get("tasks") or []:
             att = entry.get("attempt") or {}
             aid = entry.get("attempt_id")
+            if entry.get("outcome") == "raced" and aid in self._gone and self._gone[aid].get("source") == "verifier":
+                # the verifier's own settling of the obligations is the change the store saw under its decision, and
+                # a later verifier run of a sealed attempt no longer re-checks the controller (`controller: null`): the
+                # proof this pass obtained (controller verified dead, nothing blocking) answers the next pass. It is
+                # kept only in memory (the supervisor's `verified`), so a restarted serve asks again (step 1).
+                self.verified[aid] = {"source": "verifier_earlier_pass",
+                                      "report": self._gone[aid].get("report")}
+                carried.append(aid)
             if entry.get("outcome") != "applied" or att.get("to") not in ("lost", "abandoned") or aid not in self._gone:
                 continue
             gone = self._gone[aid]
@@ -170,7 +183,8 @@ class Recovery:
                 reopened.append(run_id)
             except StoreError:
                 pass
-        return {"recover": rep, "reconciled": reconciled, "reopened": reopened, "asked": dict(self._asked)}
+        return {"recover": rep, "reconciled": reconciled, "reopened": reopened, "asked": dict(self._asked),
+                "carried": carried}
 
     def _recovery_runs(self):
         from .request import _query
