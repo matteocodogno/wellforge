@@ -1591,6 +1591,11 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-qe-invocation.test.py
         env:
           WF_REQUIRE_STORE: "1"
+      # WF-009 T7: the run repository, delivery snapshot, container import, evidence carry and wsinit (plan 7, 17 R7/R8/R11), with real
+      # git against hostile workspaces (planted .git fsmonitor/hooks/include.path, a .gitattributes filter with filter.x.clean planted in
+      # repo.git/config, symlinked .forge/runs, FIFOs, oversized evidence): canaries must stay silent, positive controls must fire.
+      # wsinit execs in place (same pid). Standard library only, no SQLite.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgesched-delivery.test.py
       # WF-008 T16: the shipped layout. Renders forgeworker + forge-worker.py through the Codex generator and the
       # OpenCode/Copilot ship(), asserts the file set equals the source set (no __pycache__, test or fixture),
       # imports every submodule from the copy and runs `check`/`--help` from it. The generator needs pyyaml.
