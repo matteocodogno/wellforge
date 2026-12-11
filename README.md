@@ -171,7 +171,8 @@ yet stable). `workflow.py validate` enforces the plan rules, golden renders pin 
 tier table is generated from the definitions (`python3 scripts/workflow-sync.py sync`), and
 `workflow.py compile` turns a fully validated definition into a hashed execution plan
 (`config/workflows/compiled/<tier>.plan.json`, `workflow-plan/0.1`). The commands still run from
-their prose: nothing reads a definition or a plan at run time yet.
+their prose: no command, agent, hook or skill reads a definition or a plan at run time; the WF-009 runner's
+`forgesched/request.py` is the one authorized read-only consumer of a compiled plan.
 
 **Durable run state (WF-007).** `forgerun`, a standard-library Python package with the CLI
 `wellforge-plugin/scripts/forge-run.py`, keeps run state in one local SQLite store per repository

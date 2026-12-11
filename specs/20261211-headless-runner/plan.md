@@ -399,3 +399,5 @@ The scenario tests drive the real components: store, `run_attempt` (host backend
 - **A4:** head and tail output retention.
 
 None of them widens a refusal, and each comes with tests.
+
+**Policy amendment A5 (operator-approved 2026-12-11, "option A"; not a WF-008A amendment):** `scripts/forgesched/request.py` is the one authorized read-only consumer of a compiled plan under WF-006 US-6 (see the amendment note in `specs/20261205-workflow-as-code/spec.md`). The `workflow-compat.test.py` run-time guard allows exactly that path and re-checks on every run that it never writes a plan or reaches the plan writer; every other consumer stays flagged. Plan validation (schema, `plan_sha256`, immutable plan identity) stays in the store's `create_run`, and the run stays bound to the plan hash and to the authorization digest.

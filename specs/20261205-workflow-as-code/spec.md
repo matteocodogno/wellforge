@@ -181,6 +181,20 @@ AC-3.3, so it is not an open decision. The read-only map also listed K10 (securi
 superseded by the current skill); neither needs a decision. The gaps in numbering are
 intentional.
 
+## Amendment (2026-12-11, operator-approved): one read-only consumer of the compiled plan
+
+WF-009 (`specs/20261211-headless-runner`) is the "future WF-009 scheduler" that US-6 names as the consumer of the compiled plan. The
+repository guard behind AC-4.1 and AC-6.6 (`run_time_problems` in `scripts/tests/workflow-compat.test.py`) said that no plugin script
+other than `workflow.py` refers to a compiled plan. The operator approved ("option A") this amendment:
+
+- `scripts/forgesched/request.py` is the one authorized read-only consumer of a compiled plan. The exemption is the exact path, not
+  the `forgesched` package and not any directory; every other command, agent, hook, skill and script stays flagged.
+- It is read-only. The guard re-checks the exempted file on every run and reports any write or alteration that may name a compiled plan,
+  and any reach for the plan writer (`workflow.py`, `compile_tier`, `plan_bytes`). Only `workflow.py` writes a plan (AC-6.3 is unchanged).
+- Plan validation is not restated: the plan's schema, `plan_sha256` integrity and immutable identity are checked by the WF-007 store's
+  `create_run` with `workflow.py`'s own validators, and the run stays bound to that hash.
+- AC-6.6 is unchanged for WF-006 itself: it implements no scheduling. The scheduler is WF-009's.
+
 ## Follow-ups (backlog, created by this feature)
 - **WF-010: stricter security enforcement** — e.g. a recorded security FAIL blocking the mvp done
   gate, expressed as a policy change on top of AC-1.4.

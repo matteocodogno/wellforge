@@ -203,8 +203,9 @@ blocks in the rigor-tiers and quality-gates skills; `workflow.py compile` writes
 execution plan (`workflow-plan/0.1`) only from a fully validated set (exit 3 refuses, never a
 partial plan). A check's outcome (pass, fail) is kept apart from its policy (blocking, advisory), and
 a mode no source or CI step establishes is `unmodelled`, never advisory. Provenance (source hashes) is
-recorded in each plan. Nothing in the plugin reads a definition or plan at run time: the commands
-still run from prose, and a scheduler (WF-009) is the first intended consumer. The validator, the
+recorded in each plan. No command, agent, hook or skill reads a definition or plan at run time: the commands
+still run from prose, and the WF-009 runner's `forgesched/request.py` is the one authorized read-only
+consumer of a compiled plan (operator-approved 2026-12-11; `workflow-compat.test.py` allows exactly that path and checks it never writes one). The validator, the
 schemas and the compiled plans ship to the Copilot, OpenCode and Codex layers, where `validate` exits 3
 (no `agents/`) and the compiled plans are the execution-ready artifacts.
 

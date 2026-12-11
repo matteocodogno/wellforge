@@ -29,7 +29,8 @@ AC-6.5, AC-6.6): post-spec-guard.sh per tier (the task-creation gate and raise-o
 through the real hook), forge-state's done_gate() per tier against every verdict policy and every
 GATE_CONDITIONS row, the tier and status sets against the frontmatter schema, every role and
 command against adapters/canonical.py, the human gate counts and limits against the prose that
-states them, and that nothing in the plugin reads a definition or a compiled plan at run time.
+states them, and that nothing in the plugin reads a definition or a compiled plan at run time (the one approved
+read-only consumer, forgesched/request.py, aside: operator-approved 2026-12-11, checked never to write a plan).
 Shipping: the files the adapters must ship exist, and adapters/deterministic.py lists each of them
 in SCRIPTS/CONFIGS (membership, T12).
 
@@ -1180,11 +1181,66 @@ def limit_problems(defs, catalogue, rigor_text):
     return probs
 
 
+# Policy amendment, operator-approved 2026-12-11 ("option A", WF-006 US-6 as amended; WF-009 plan A5): exactly ONE plugin script may
+# read a compiled plan - the WF-009 run-request pipeline, which binds a run to a plan and builds its tasks from it. The exemption is
+# an exact relative path (never a directory or a package: every other forgesched module, and every other script, stays flagged) and
+# it is read-only: `plan_write_problems` below re-checks the exempted file on every run, so a write to a plan, or a reach for the
+# code that writes one (workflow.py), makes the exemption itself a violation. Validation stays where it is: the store's create_run
+# validates the plan (schema, plan_sha256 integrity, immutable plan identity) with workflow.py's own validators; nothing here, and
+# nothing in request.py, restates it.
+READ_ONLY_PLAN_CONSUMERS = frozenset({"scripts/forgesched/request.py"})
+
+# what names a compiled plan inside a call that can write: the plans directory, the plan path, a plan file name
+_PLAN_REF = re.compile(r"COMPILED_DIR|_plan_path|\bplan_path\b|(?<![.\w])path\b|\.plan\.json|compiled")
+_WRITE_CALLS = {"replace", "rename", "remove", "unlink", "truncate", "chmod", "chown", "utime", "link", "symlink", "rmtree", "copy",
+                "copy2", "copyfile", "copytree", "move", "write_text", "write_bytes", "open", "fdopen", "rmdir", "removedirs"}
+_PLAN_WRITER_REF = re.compile(r"\bworkflow\.py\b|\bcompile_tier\b|\bplan_bytes\b|\bimport workflow\b|\bfrom workflow\b")
+
+
+def plan_write_problems(rel, text):
+    """The read-only half of the exemption: `text` (the exempted file's source) must neither write or alter anything that names a
+    compiled plan nor reach the code that writes one. Static, conservative: a mode it cannot read counts as a write."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as e:
+        return [f"{rel}: a read-only plan consumer must parse ({e.msg})"]
+    probs = []
+    if _PLAN_WRITER_REF.search(text):
+        probs.append(f"{rel}: a read-only plan consumer reaches workflow.py's plan writer")
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+        if name not in _WRITE_CALLS:
+            continue
+        seg = ast.get_source_segment(text, node) or ""
+        if name in ("open", "fdopen"):
+            mode = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "mode"), None)
+            if mode is None and name == "open" and isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "os":
+                writes = True                                    # os.open takes flags: judged by the plan reference alone
+            elif mode is None:
+                writes = False                                   # no mode: read
+            elif isinstance(mode, ast.Constant) and isinstance(mode.value, str):
+                writes = any(c in mode.value for c in "wax+")
+            else:
+                writes = True                                    # a mode it cannot read is a write
+            if not writes:
+                continue
+        if _PLAN_REF.search(seg):
+            probs.append(f"{rel}: a read-only plan consumer writes or alters a path that may be a compiled plan: {seg[:80]}")
+    return probs
+
+
 def run_time_problems(plugin_texts):
-    """AC-4.1 and AC-6.6: no command, agent, hook or skill reads the definitions or a compiled plan.
+    """AC-4.1 and AC-6.6: no command, agent, hook or skill reads the definitions or a compiled plan - except the one read-only
+    consumer the operator approved on 2026-12-11 (READ_ONLY_PLAN_CONSUMERS), itself checked never to write a plan.
     `plugin_texts` maps a plugin-relative path to its text."""
     probs = []
     for rel, text in sorted(plugin_texts.items()):
+        if rel in READ_ONLY_PLAN_CONSUMERS:
+            probs.extend(plan_write_problems(rel, text))
+            continue
         top = rel.split("/")[0]
         if top in ("commands", "agents", "hooks") and re.search(r"\bworkflow\.py\b|compiled/|\.plan\.json|config/workflows", text):
             probs.append(f"{rel}: a {top[:-1] if top.endswith('s') else top} refers to workflow.py, the definitions or a compiled plan; commands keep running from their prose")
@@ -1427,6 +1483,31 @@ def compat_tests():
           run_time_problems(plugin_texts({"hooks/scripts/x.sh": "cat config/workflows/compiled/mvp.plan.json"})), "hooks/scripts/x.sh")
     fails("a plugin script that reads a compiled plan is reported",
           run_time_problems(plugin_texts({"scripts/other.py": "open('compiled/mvp.plan.json')"})), "scripts/other.py")
+    # the approved read-only consumer (operator, 2026-12-11): exactly request.py, and only while it never writes a plan
+    REQ = "scripts/forgesched/request.py"
+    req_text = plugin_texts()[REQ]
+    check("the exemption names exactly one file, by exact path", sorted(READ_ONLY_PLAN_CONSUMERS), [REQ])
+    check("the authorized consumer reads a compiled plan and passes the guard",
+          (bool(re.search(r"compiled/|\.plan\.json|COMPILED_DIR", req_text)), run_time_problems({REQ: req_text})), (True, []))
+    check("the real request.py has no plan write", plan_write_problems(REQ, req_text), [])
+    fails("another forgesched module that reads a compiled plan is reported",
+          run_time_problems(plugin_texts({"scripts/forgesched/scheduler.py": "open('compiled/mvp.plan.json', 'rb')"})), "scripts/forgesched/scheduler.py")
+    fails("a sibling of the authorized file (same directory, other name) is reported",
+          run_time_problems(plugin_texts({"scripts/forgesched/request2.py": "x = '.plan.json'"})), "scripts/forgesched/request2.py")
+    fails("the same file name in another directory is reported",
+          run_time_problems(plugin_texts({"scripts/other/request.py": "x = 'compiled/mvp.plan.json'"})), "scripts/other/request.py")
+    fails("a skill, a hook and a command that read a compiled plan stay reported (the exemption is for scripts)",
+          run_time_problems(plugin_texts({"skills/x/SKILL.md": "see compiled/mvp.plan.json"})), "skills/x/SKILL.md")
+    fails("request.py opening a plan for writing is reported",
+          run_time_problems(plugin_texts({REQ: req_text + "\n\ndef _tamper(path):\n    with open(path, 'wb') as f:\n        f.write(b'{}')\n"})), "writes or alters")
+    fails("request.py replacing a file under the plans directory is reported",
+          run_time_problems(plugin_texts({REQ: req_text + "\n\ndef _tamper():\n    os.replace('/tmp/x', os.path.join(COMPILED_DIR, 'mvp.plan.json'))\n"})), "writes or alters")
+    fails("request.py opening a plan with a mode it cannot read is reported",
+          run_time_problems(plugin_texts({REQ: req_text + "\n\ndef _tamper(path, m):\n    open(path, m)\n"})), "writes or alters")
+    fails("request.py reaching for workflow.py's plan writer is reported",
+          run_time_problems(plugin_texts({REQ: req_text + "\n\n# loads workflow.py and calls compile_tier\n"})), "plan writer")
+    check("request.py writing something that is not a plan (its own temp files) stays allowed",
+          plan_write_problems(REQ, "def f(tmp):\n    with open(tmp, 'wb') as fh:\n        fh.write(b'x')\n"), [])
     with open(os.path.join(PLUGIN, "scripts", "workflow.py"), encoding="utf-8") as fh:
         wf_text = fh.read()
     schemas = {n: load_json(os.path.join(DEFS, n)) for n in ("workflow-0.1.schema.json", "plan-0.1.schema.json")}
