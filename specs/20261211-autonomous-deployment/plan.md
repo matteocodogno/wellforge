@@ -347,7 +347,7 @@ The service reads the payload from `--credentials-fd` once, at start, into a `Va
   `RestrictSUIDSGID=yes`, `LockPersonality=yes`, `ProtectKernelTunables=yes`, `ProtectControlGroups=yes`;
 - `After` and `Wants` the service user's `user@<uid>.service`.
 
-**Linux `wellforge-docker.service`** (user unit, `ConditionUser=wellforge`): `ExecStart=/usr/bin/dockerd-rootless.sh`, `ExecStartPost=/usr/bin/chmod 0600 %t/docker.sock` (dockerd creates the socket 0660, which WF-008A refuses),
+**Linux `wellforge-docker.service`** (user unit, `ConditionUser=wellforge`): `ExecStart=/usr/bin/dockerd-rootless.sh`, `Environment=XDG_RUNTIME_DIR=%t`, `ExecStartPost=/usr/bin/chmod 0600 %t/docker.sock` (dockerd creates the socket 0660, which WF-008A refuses),
 `Restart=on-failure`, `RestartSec=30`.
 
 **Linux tmpfiles:** `d /run/wellforge 2750 wellforge wellforge-ops -` (setgid: new files take the ops group, N5).
