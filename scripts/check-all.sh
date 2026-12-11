@@ -308,7 +308,7 @@ fi
 # forgesched writes the WF-007 store (SQLite >= 3.51.3) and reads spec frontmatter through
 # forge-state.py (pyyaml), so it runs on forgerun's runner. Named as well as globbed, like the
 # suites above, so a deleted or renamed one fails instead of quietly shrinking the sweep.
-FORGESCHED_SUITES="forgesched-request forgesched-gateway forgesched-scheduler forgesched-ownership forgesched-delivery forgesched-policy forgesched-supervisor forgesched-accounting"
+FORGESCHED_SUITES="forgesched-request forgesched-gateway forgesched-scheduler forgesched-ownership forgesched-delivery forgesched-policy forgesched-supervisor forgesched-accounting forgesched-scenarios"
 # The suites that drive the execution adapters live in scripts/tests (never shipped: the plugin must not
 # reference adapters/runtime); the others in wellforge-plugin/scripts/tests.
 for t in $FORGESCHED_SUITES; do
@@ -317,6 +317,17 @@ for t in $FORGESCHED_SUITES; do
 done
 if python3 -c 'import sqlite3,sys; sys.exit(0 if sqlite3.sqlite_version_info >= (3, 51, 3) else 1)' >/dev/null 2>&1 || have uv; then
   for t in wellforge-plugin/scripts/tests/forgesched-*.test.py scripts/tests/forgesched-*.test.py; do
+    # The end-to-end scenarios (T11) run the host backend here; the container backend needs an endpoint this script cannot
+    # invent, so without WF_DOCKER_SOCKET the label says so (the suite prints "not a verification" for it). CI runs both
+    # backends in the mandatory `forgesched scenarios (Linux)` job with WF_REQUIRE_DOCKER=1.
+    if [ "$(basename "$t")" = forgesched-scenarios.test.py ]; then
+      if [ -n "${WF_DOCKER_SOCKET:-}" ]; then
+        run "forgesched-scenarios.test.py (host + container: ${WF_DOCKER_PROFILE:-undeclared profile})" forgerun_py "$t"
+      else
+        run "forgesched-scenarios.test.py (host backend only; container NOT verified: WF_DOCKER_SOCKET is not set)" forgerun_py "$t"
+      fi
+      continue
+    fi
     run "$(basename "$t")" forgerun_py "$t"
   done
 else

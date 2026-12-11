@@ -1392,6 +1392,11 @@ jobs:
       # a generator prints must list every gap at the declared level, and every declared notice
       # must be in the generated files.
       - run: uv run --with pyyaml python scripts/tests/harness-conformance.test.py
+      # WF-009 T9: the adapter-neutral execution contract (fake exec adapter, its worker under this interpreter and
+      # the system python3 when present) and the Claude Code execution adapter (argv, readiness with the operator's
+      # action, stream-json decode on recorded fixtures). Neither ever runs the real `claude` CLI against a model.
+      - run: python3 scripts/tests/harness-execution.test.py
+      - run: python3 scripts/tests/claude-code-adapter.test.py
       # WF-005: one list of agents. A probe agent added to a temp copy of the plugin must reach every
       # adapter and both Codex guides; the curated Codex command list is checked against
       # commands/*.md before anything is written; no SMOKE-TEST.md keeps a hand-typed agent count.
@@ -1615,6 +1620,11 @@ jobs:
       # git against hostile workspaces (planted .git fsmonitor/hooks/include.path, a .gitattributes filter with filter.x.clean planted in
       # repo.git/config, symlinked .forge/runs, FIFOs, oversized evidence): canaries must stay silent, positive controls must fire.
       # wsinit execs in place (same pid). Standard library only, no SQLite.
+      # WF-009 T2: the WF-008A amendments the runner needs (the attended `runner` session, harness_config, lease_s, head+tail
+      # output retention); its end-to-end cases drive a real controller and need the store (WF_REQUIRE_STORE fails a skip).
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-runner-session.test.py
+        env:
+          WF_REQUIRE_STORE: "1"
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgesched-delivery.test.py
       # WF-008 T16: the shipped layout. Renders forgeworker + forge-worker.py through the Codex generator and the
       # OpenCode/Copilot ship(), asserts the file set equals the source set (no __pycache__, test or fixture),
@@ -1714,6 +1724,33 @@ jobs:
           # gone before dockerd comes back is recorded as 255.
           WF_DOCKER_KILL_CMD: sudo systemctl kill --signal=SIGKILL docker.service containerd.service 'docker-*.scope'; sudo systemctl reset-failed docker.service containerd.service docker.socket; sudo systemctl start containerd docker
         run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
+
+  # WF-009 T11: the headless runner end to end (specs/20261211-headless-runner, AC-1.1-AC-10.1). A real `serve` process (real store,
+  # gateway socket, scheduler, supervisor), real WF-008A controllers, real git and the fake execution adapter, on BOTH backends: the
+  # container backend against this rootful dockerd (the suite builds its own labelled worker image and removes everything it labelled),
+  # and the host backend (Linux: the full scenario list). WF_REQUIRE_DOCKER=1 makes a missing or unreachable daemon FAIL the job - there
+  # is no skip path. No secret, no model, no paid step: the Claude Code adapter is checked for readiness only, never launched.
+  forgesched-scenarios:
+    name: forgesched scenarios (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: What this job runs against
+        run: |
+          set -eu
+          uname -a
+          id
+          docker version
+          docker buildx version
+          ls -l /var/run/docker.sock
+      - name: forgesched-scenarios.test.py (container on rootful dockerd, then host)
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_SOCKET: /var/run/docker.sock
+          WF_DOCKER_PROFILE: linux-rootful
+        run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-scenarios.test.py
 
   forgeworker-docker-rootless:
     name: forgeworker real Docker (Linux, rootless dockerd as the runner user)
@@ -2193,6 +2230,7 @@ jobs:
       - mutation-selftest-go
       - forgeworker-docker-rootful
       - forgeworker-docker-rootless
+      - forgesched-scenarios
       - subdir-release
       - subdir-isolation
       - skill-examples
