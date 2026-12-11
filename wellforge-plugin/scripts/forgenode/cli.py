@@ -128,7 +128,8 @@ def _run(args, layout, package_dir):
         if args.cmd == "plan":
             steps = IN.plan(layout, args.bundle, cfg, operator=args.operator, ids=ids, **kw)
             _out({"ok": True, "commands": IN.provisioning_commands(layout, digest=args.digest, bundle_src=args.bundle,
-                                                                   operator=args.operator, authorized_by=args.authorized_by),
+                                                                   operator=args.operator, authorized_by=args.authorized_by,
+                                                                   canary_image=args.canary_image or "<canary-image>"),
                   "steps": [s.describe() for s in steps], "configuration": cfg})
             return EXIT_OK
         result = IN.install(layout, args.bundle, cfg, IN.RealExecutor(), operator=args.operator, ids=ids,

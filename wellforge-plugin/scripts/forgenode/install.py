@@ -273,7 +273,8 @@ def _select(entries, prefix, platform, sums_hex):
 
 
 # ── provisioning commands (plan §4 steps 2-4) ───────────────────────────────────────────────────────
-def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", authorized_by="<authorized-by>"):
+def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", authorized_by="<authorized-by>",
+                          canary_image="<canary-image>"):
     """The exact shell lines of plan §4 steps 2-4 for this platform. System binaries by absolute path; the inventory is
     compared against `SHA256SUMS` with `! -path ./SHA256SUMS` (stricter than `-name`: a planted `SHA256SUMS` deeper in
     the tree is still an extra file)."""
@@ -311,7 +312,8 @@ def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", 
         sh("%s -c %s" % (shasum, SUMS)),
         sh('test "$(%s %s | /usr/bin/cut -c 1-64)" = %s' % (shasum, SUMS, digest)),
         sudo + "%s/python/bin/python3.13 -I -S %s/wellforge/forge-node.py install --bundle %s --expect-digest %s "
-               "--operator %s --authorized-by %s" % (q(dst), q(dst), q(dst), digest, q(operator), q(authorized_by)),
+               "--operator %s --authorized-by %s --canary-image %s"
+               % (q(dst), q(dst), q(dst), digest, q(operator), q(authorized_by), q(canary_image)),
     ]
     return lines
 

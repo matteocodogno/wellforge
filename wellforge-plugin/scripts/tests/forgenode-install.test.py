@@ -173,6 +173,19 @@ for platform in ("darwin", "linux"):
         for needle in ("/bin/cp -r --no-preserve=all ", "/usr/bin/sha256sum -c SHA256SUMS", "chown -R root:root"):
             C.true("linux: %r" % needle, needle in text)
     C.true("%s: the inventory checks come before the install line" % platform, cmds[-1].split()[1].endswith("python3.13"))
+    # the printed install line must be a valid `forge-node install` invocation (a missing required flag is a usage exit 2
+    # in the provisioning window, discovered too late)
+    from forgenode import cli as CLI
+    import shlex as _sh
+    argv = _sh.split(cmds[-1])
+    C.check("%s: the install line runs forge-node.py from incoming/ with -I -S" % platform,
+            (argv[2:4], argv[4].endswith("/wellforge/forge-node.py")), (["-I", "-S"], True))
+    try:
+        ns = CLI._parser().parse_args(argv[5:])
+        parsed = (ns.cmd, ns.digest, ns.canary_image)
+    except CLI._Usage as e:
+        parsed = "usage: %s" % e
+    C.check("%s: the install line parses with the CLI's own parser" % platform, parsed, ("install", digest, "<canary-image>"))
 C.raises_exc("a malformed digest is refused", ValueError, lambda: I.provisioning_commands(L.Layout("darwin"), digest="x", bundle_src="/b"))
 
 # The B1 check lines themselves, run (without sudo: read-only system tools) on a staged incoming copy.
