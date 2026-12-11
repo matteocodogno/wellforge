@@ -17,7 +17,7 @@ synced: 2026-12-11
   - done when:
     - `forgerun-v3.test.py` passes, as do all existing `forgerun-*` suites;
     - the mutants script kills every listed mutant of `requeue`, `reopen_run` and the transition table.
-- [ ] T2: WF-008A amendments: A1 `runner` session and A2 `LaunchSpec.harness_config_dir` (host only) — refs: AC-9.1, AC-12.1 (D1, D4) — deps: none
+- [ ] T2: WF-008A amendments: A1 `runner` session, A2 `LaunchSpec.harness_config_dir` (host only), A3 `RunRequest.lease_s`, A4 head+tail output retention (plan §9, §17) — refs: AC-9.1, AC-12.1 (D1, D4) — deps: none
   - touch: `S/forgeworker/node.py`, `S/forgeworker/authz.py`, `S/forgeworker/backends/base.py`, `S/forgeworker/backends/host.py`, `S/forgeworker/backends/container.py`, `S/forgeworker/run.py`, `S/tests/forgeworker-runner-session.test.py`, `specs/20261207-workspace-isolation/spec.md`, `specs/20261207-workspace-isolation/plan.md`
   - done when:
     - the new test passes and every `forgeworker-*` suite stays green;
@@ -55,7 +55,7 @@ synced: 2026-12-11
 - [ ] T10: native and full dispatch pipelines, remediation bound, terminal enforcement, accounting and attempt summaries — refs: AC-1.1, AC-1.2, AC-2.2, AC-10.1, AC-11.1–11.4 — deps: T8, T9
   - touch: `S/forgesched/dispatch.py`, `S/forgesched/accounting.py`, `S/forgesched/supervisor.py`, `S/tests/forgesched-accounting.test.py`
   - done when the accounting tests pass and the export scan finds no secret or transcript text.
-- [ ] T11: scenario suite s01–s10 on the real components (fake adapter), CI Linux job, `check-all.sh` registration, `doctor` — refs: AC-1.1–AC-10.1, AC-12.2 — deps: T5, T10
+- [ ] T11: scenario suite s01–s10 on the real components (fake adapter), CI Linux job, `check-all.sh` registration, `doctor` — refs: AC-1.1–AC-10.1, AC-12.2 — deps: T5, T10 (macOS: container backend on Docker Desktop plus the host-unverified scenario; Linux CI: host + rootful container)
   - touch: `S/tests/forgesched-scenarios.test.py`, `S/tests/forgesched_testlib.py`, `.github/workflows/*.yml`, `scripts/check-all.sh`, `S/forge-sched.py`
   - done when:
     - the suite passes locally on macOS arm64;
