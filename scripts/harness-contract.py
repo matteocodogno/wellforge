@@ -265,11 +265,43 @@ def render_matrix(model, decls=None):
         out.append("Declared by runtime adapters, each checked by the runtime conformance suite.")
         for d in runtime:
             out += _section(model, d)
+    out += _execution_section(model)
     out += ["", "## WellForge guarantees", "",
             "What WellForge enforces on top of a harness. Each is defined in "
             "[`CONTRACT.md`](../adapters/contract/CONTRACT.md#wellforge-guarantees):", ""]
     out += [f"- [`{g}`](../adapters/contract/CONTRACT.md#{g})" for g in C.guarantee_ids(model.schema)]
     return "\n".join(out) + "\n"
+
+
+def _execution_section(model):
+    """Contract 0.2: every user-facing declaration that carries an `execution` block, whatever
+    its kind (a prompt declaration may state its harness's execution status)."""
+    decls = sorted((d for d in model.decls if d.execution and not d.test_double),
+                   key=lambda d: (d.harness, d.kind))
+    out = ["", "## Execution adapters (worker-launched)", "",
+           "An execution adapter plans the argv of one task attempt, which the WF-008A worker "
+           "runs, and decodes the attempt's captured output; it never starts, signals or waits "
+           "on a process. A procedure it does not list cannot be dispatched to it: a run that "
+           "needs one is refused, never skipped. Definitions and decode rules: "
+           "[`CONTRACT.md`](../adapters/contract/CONTRACT.md#execution-adapters-worker-launched).",
+           ""]
+    if not decls:
+        out.append("None yet.")
+        return out
+    out += ["| Harness | Declaration | Procedures | Resume | Usage | Cost cap | Verification | "
+            "Note, or what would settle it | Evidence |",
+            "|---|---|---|---|---|---|---|---|---|"]
+    for d in decls:
+        e = d.execution
+        procs = ", ".join(f"`{p}` {lvl}" for p, lvl in sorted(e["procedures"].items())) or "none"
+        note = e["note"] + (f" What would settle it: {e['settle']}" if e.get("settle") else "")
+        name = f"{d.harness}.{d.kind}.json"
+        out.append("| " + " | ".join([
+            _cell(d.data["display_name"]),
+            f"[`{name}`](../adapters/contract/declarations/{name})",
+            procs, e["resume"], e["usage"], e["cap_kind"], e["verification"], _cell(note),
+            _evidence(e)]) + " |")
+    return out
 
 
 def _with(model, decls):

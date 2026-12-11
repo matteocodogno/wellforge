@@ -1,5 +1,5 @@
 {
-  "contract_version": "0.1.0",
+  "contract_version": "0.2.0",
   "harness": "fake",
   "display_name": "Fake runtime (test double)",
   "kind": "runtime",

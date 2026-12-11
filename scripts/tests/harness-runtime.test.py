@@ -316,7 +316,10 @@ def stdlib_only_no_network_imports():
                 assert top in stdlib or top == "wellforge_harness", f"{f.name} imports {m}, not stdlib"
                 assert top not in network, f"{f.name} imports {m}"
                 if top == "subprocess":
-                    assert f.name == "prompt_suite.py", f"{f.name} may not use subprocess"
+                    # exec_worker.py is the scripted PROCESS the fake execution adapter plans (it
+                    # runs git in its own workspace); no adapter module ever spawns one.
+                    assert f.name in ("prompt_suite.py", "exec_worker.py"), \
+                        f"{f.name} may not use subprocess"
     assert "json" in seen
 
 

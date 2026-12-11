@@ -3,7 +3,7 @@
   "$id": "https://wellforge.dev/schemas/harness-declaration.schema.json",
   "title": "WellForge harness capability declaration",
   "description": "What one harness, reached through one kind of adapter, can and cannot do. Every capability must be stated.",
-  "x-contract-version": "0.1.0",
+  "x-contract-version": "0.2.0",
   "x-categories": {
     "headless-execution": "Headless execution and structured output",
     "lifecycle": "Execution lifecycle, cancellation and timeouts",
@@ -30,7 +30,7 @@
   "properties": {
     "contract_version": {
       "enum": [
-        "0.1.0"
+        "0.2.0"
       ]
     },
     "harness": {
@@ -43,7 +43,8 @@
     "kind": {
       "enum": [
         "prompt",
-        "runtime"
+        "runtime",
+        "execution"
       ]
     },
     "test_double": {
@@ -103,6 +104,10 @@
           "description": "Where the run is recorded (a test or a recorded report)."
         }
       }
+    },
+    "execution": {
+      "$ref": "#/$defs/execution",
+      "description": "What the harness offers as a worker-launched execution adapter (CONTRACT.md, Execution adapters). Required for kind execution; any other declaration may carry it to state that status for its harness."
     },
     "capabilities": {
       "type": "object",
@@ -307,6 +312,29 @@
         }
       },
       "then": {
+        "properties": {
+          "implementation": {
+            "properties": {
+              "kind": {
+                "const": "module"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "execution"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "execution"
+        ],
         "properties": {
           "implementation": {
             "properties": {
@@ -715,6 +743,144 @@
             "properties": {
               "evidence": {
                 "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verification",
+        "cap_kind",
+        "procedures",
+        "resume",
+        "usage",
+        "note",
+        "references"
+      ],
+      "properties": {
+        "verification": {
+          "$ref": "#/$defs/verification"
+        },
+        "cap_kind": {
+          "enum": [
+            "soft",
+            "strict",
+            "unknown"
+          ],
+          "description": "soft: the harness checks its own cost cap only after a turn, so a turn can overshoot it; strict: it stops before the cap is exceeded."
+        },
+        "procedures": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/level"
+          },
+          "description": "Procedure name -> level. A procedure not listed cannot be dispatched to this adapter."
+        },
+        "resume": {
+          "$ref": "#/$defs/level"
+        },
+        "usage": {
+          "$ref": "#/$defs/level"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        },
+        "settle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "references": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "verification": {
+                "const": "verified"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "evidence"
+            ],
+            "properties": {
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "resume": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "settle"
+            ],
+            "properties": {
+              "verification": {
+                "const": "declared"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "usage": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "settle"
+            ],
+            "properties": {
+              "verification": {
+                "const": "declared"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "cap_kind": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "settle"
+            ],
+            "properties": {
+              "verification": {
+                "const": "declared"
               }
             }
           }

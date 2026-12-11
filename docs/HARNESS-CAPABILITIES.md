@@ -2,7 +2,7 @@
 
 # Harness capability matrix
 
-**Contract version 0.1.0.** It is `0.x`: not stable, and any change may be incompatible until it is declared `1.0`, which happens only after two real runtime adapters (Claude Code, WF-005B, and Codex, WF-005C) pass the same conformance suite. The definitions, the support levels and the rules are in [`CONTRACT.md`](../adapters/contract/CONTRACT.md).
+**Contract version 0.2.0.** It is `0.x`: not stable, and any change may be incompatible until it is declared `1.0`, which happens only after two real runtime adapters (Claude Code, WF-005B, and Codex, WF-005C) pass the same conformance suite. The definitions, the support levels and the rules are in [`CONTRACT.md`](../adapters/contract/CONTRACT.md).
 
 This page is generated from one declaration per harness. Every value carries a reference to the file and line it came from, and a value is `verified` only when a test, a recorded session or a dated live pass backs it. Where nobody has established a capability the level is `unknown`, never a guess.
 
@@ -56,7 +56,7 @@ Verified values: Claude Code 0 of 23; Codex 0 of 23; GitHub Copilot 0 of 23; Ope
 
 - Kind: prompt adapter: the plugin is the source the other adapters translate; it never runs a session.
 - Implementation: [`wellforge-plugin`](../wellforge-plugin) (plugin).
-- Declaration: [`claude-code.prompt.json`](../adapters/contract/declarations/claude-code.prompt.json), contract 0.1.0.
+- Declaration: [`claude-code.prompt.json`](../adapters/contract/declarations/claude-code.prompt.json), contract 0.2.0.
 - Harness version: plugin 2.78.1; the Claude Code CLI version is not recorded in the repository.
 - Verified values: 0 of 23.
 
@@ -90,7 +90,7 @@ Verified values: Claude Code 0 of 23; Codex 0 of 23; GitHub Copilot 0 of 23; Ope
 
 - Kind: prompt adapter: generates files, never runs a session.
 - Implementation: [`adapters/codex/generate.py`](../adapters/codex/generate.py) (generator).
-- Declaration: [`codex.prompt.json`](../adapters/contract/declarations/codex.prompt.json), contract 0.1.0.
+- Declaration: [`codex.prompt.json`](../adapters/contract/declarations/codex.prompt.json), contract 0.2.0.
 - Harness version: as documented 2026-10 in the adapter README; no live pass recorded.
 - Verified values: 0 of 23.
 
@@ -124,7 +124,7 @@ Verified values: Claude Code 0 of 23; Codex 0 of 23; GitHub Copilot 0 of 23; Ope
 
 - Kind: prompt adapter: generates files, never runs a session.
 - Implementation: [`adapters/copilot/generate.py`](../adapters/copilot/generate.py) (generator).
-- Declaration: [`copilot.prompt.json`](../adapters/contract/declarations/copilot.prompt.json), contract 0.1.0.
+- Declaration: [`copilot.prompt.json`](../adapters/contract/declarations/copilot.prompt.json), contract 0.2.0.
 - Harness version: VS Code with Copilot Chat; the versions are not recorded in the repository.
 - Verified values: 0 of 23.
 
@@ -158,7 +158,7 @@ Verified values: Claude Code 0 of 23; Codex 0 of 23; GitHub Copilot 0 of 23; Ope
 
 - Kind: prompt adapter: generates files, never runs a session.
 - Implementation: [`adapters/opencode/generate.py`](../adapters/opencode/generate.py) (generator).
-- Declaration: [`opencode.prompt.json`](../adapters/contract/declarations/opencode.prompt.json), contract 0.1.0.
+- Declaration: [`opencode.prompt.json`](../adapters/contract/declarations/opencode.prompt.json), contract 0.2.0.
 - Harness version: version not recorded in the repository.
 - Verified values: 0 of 23.
 
@@ -191,6 +191,14 @@ Verified values: Claude Code 0 of 23; Codex 0 of 23; GitHub Copilot 0 of 23; Ope
 ## Runtime adapters
 
 None yet. A runtime adapter for Claude Code (WF-005B) and one for Codex (WF-005C) are planned; the interface and the conformance suite they must pass are in [`adapters/runtime/`](../adapters/runtime/).
+
+## Execution adapters (worker-launched)
+
+An execution adapter plans the argv of one task attempt, which the WF-008A worker runs, and decodes the attempt's captured output; it never starts, signals or waits on a process. A procedure it does not list cannot be dispatched to it: a run that needs one is refused, never skipped. Definitions and decode rules: [`CONTRACT.md`](../adapters/contract/CONTRACT.md#execution-adapters-worker-launched).
+
+| Harness | Declaration | Procedures | Resume | Usage | Cost cap | Verification | Note, or what would settle it | Evidence |
+|---|---|---|---|---|---|---|---|---|
+| Codex | [`codex.prompt.json`](../adapters/contract/declarations/codex.prompt.json) | none | unknown | unknown | unknown | declared | No Codex execution adapter exists in WF-009, and Codex is not installed on the validation node: no procedure can be dispatched to Codex. What would settle it: a Codex execution adapter (argv, decode, readiness) with recorded stream fixtures, and a dated live pass on a node where Codex is installed | [`adapters/contract/CONTRACT.md:657`](../adapters/contract/CONTRACT.md#L657) |
 
 ## WellForge guarantees
 

@@ -1,5 +1,5 @@
 {
-  "contract_version": "0.1.0",
+  "contract_version": "0.2.0",
   "harness": "copilot",
   "display_name": "GitHub Copilot",
   "kind": "prompt",

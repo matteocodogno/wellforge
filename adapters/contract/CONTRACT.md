@@ -1,6 +1,6 @@
 # WellForge harness capability contract
 
-Contract version: 0.1.0
+Contract version: 0.2.0
 
 Status: **0.x, not stable.** The contract may change incompatibly between 0.x versions (each
 change is recorded in `versions.json`). It is declared `1.0` only after two real runtime
@@ -32,12 +32,12 @@ engine have not.
 | File | What it is |
 |---|---|
 | `harness-declaration.schema.json` | JSON Schema of a declaration. Its `capabilities` property is the capability catalogue. |
-| `runtime.schema.json` | Wire shapes: event, error, usage, artifact, end reason, result. |
+| `runtime.schema.json` | Wire shapes: event, error, usage, artifact, end reason, result; since 0.2.0 also `launch_plan`, `decoded` and their parts (execution adapters). |
 | `versions.json` | The version ledger: each version and the capability ids it defines. |
 | `declarations/<harness>.<kind>.json` | One declaration per harness and kind. |
 | `../../docs/HARNESS-CAPABILITIES.md` | The capability matrix, generated from the declarations by `scripts/harness-contract.py sync` and checked for drift (`matrix --check`). The capability block in each adapter README is generated the same way. |
 
-## Two kinds of adapter
+## Kinds of adapter
 
 - **`kind: prompt`**: a generator that translates WellForge's agents, commands, skills, hooks
   and MCP configuration into the files a host tool reads. It never runs a session. Its
@@ -45,9 +45,12 @@ engine have not.
 - **`kind: runtime`**: executable code that drives a host session: it starts it, streams its
   events, cancels it, resumes it and reads its usage. Its declaration describes the adapter,
   and its behaviour is checked by the runtime conformance suite.
+- **`kind: execution`** (since 0.2.0): executable code that a worker launches. It plans the argv
+  of one attempt and decodes the attempt's captured output; it never starts, signals or waits on
+  a process itself. See "Execution adapters (worker-launched)".
 
-A **test double** (`test_double: true`) is a runtime adapter that exists only to test the
-contract. It is never offered to users and is not a harness.
+A **test double** (`test_double: true`) is a runtime or execution adapter that exists only to
+test the contract. It is never offered to users and is not a harness.
 
 ## Support levels
 
@@ -557,6 +560,101 @@ scheduler and the policy engine are not built:
 | Control plane or recovery (built by WF-007) | the persisted log: a `session_started` with no `session_ended` is unresolved | detecting orphaned executions after an adapter crash and reconciling them |
 | Policy engine | the declaration, the permission profile, `permission_decision` | deciding profiles and approval modes, and enforcing WellForge-side denials |
 | Evaluation (QE, gates, eval) | the artifacts, the event stream as evidence, the state as an execution fact | task success, which is never written into a result |
+
+## Execution adapters (worker-launched)
+
+Added in 0.2.0 (WF-009, the headless runner). A runtime adapter drives a session from inside the
+caller's process. An **execution adapter** does not: a scheduler hands one task attempt to the
+WF-008A worker, the worker runs the argv the adapter planned, and the adapter decodes what the
+process wrote. The runtime adapter interface above, its lifecycle, its conformance suite and the
+23 capabilities are unchanged by this section.
+
+### Ownership: one supervisor
+
+**WF-008A owns process launch, termination, the workspace and its resources.** It starts the
+argv, enforces the deadline, terminates the process group and verifies the termination, delivers
+credentials through its grants, and captures the output. **There is no second supervisor**: an
+execution adapter never spawns, signals or waits on any process, and holds no handle to one. What
+the adapter cannot observe (a hang, a kill, a crash) reaches it only as a capture that is not
+`complete`.
+
+### Interface
+
+| Operation | Does | Never |
+|---|---|---|
+| `capabilities()` | `{"procedures": {name: level}, "resume": level, "usage": level, "cap_kind": "soft" or "strict"}` | infers a level it did not declare |
+| `readiness(ctx)` | binary: ready, or a code (`harness_unavailable`, `credential_unavailable`) and the exact operator action | prompts, reads a secret, or changes the harness's own authentication |
+| `launch(ctx)` | a `launch_plan`: `argv` (argv[0] absolute), `timeout_s`, `required_credential_names` (names only), `harness_config_dir` (`CLAUDE_CONFIG_DIR` or `CODEX_HOME` and an absolute path, or null), `session_id` (requested, or null) | starts anything; an unknown procedure is refused |
+| `decode(chunks, complete)` | a `decoded`: the ordered `events`, `session_id`, `outcome`, `terminal_seen`, `usage` snapshots, `model` and `effort` (as reported, or `unknown`), `final_text`, `effects` | pattern-matches log text |
+
+The launch context carries the run, task and attempt ids, the procedure, the objective and its
+acceptance criteria, the workdir, the session to resume (or none), the requested model, effort
+and tools, and the budget. It carries no secret. `launch_plan` and `decoded` are defined in
+`runtime.schema.json`.
+
+### Decode rules
+
+These are shared by every execution adapter; an adapter only maps its harness's lines to typed
+events.
+
+- **The outcome comes only from a typed terminal event** (`terminal`, status `success` or
+  `error`). Log text, a message or any other event that says "success" decides nothing.
+- **No terminal event:** `interrupted` when the stream ended early or the capture is not
+  `complete`; `malformed` when a line could not be parsed.
+- **Exactly one terminal event, and it is the last event.** A second terminal, or any event after
+  the terminal, makes the outcome `malformed`.
+- **An unreadable line** (not UTF-8, not a JSON object, over 1,048,576 characters, nested too
+  deeply, or not a known event shape) is recorded as an adapter-sourced `decode_error` event at its
+  place in the order, and makes the outcome `malformed`, terminal or not. The line itself is never
+  copied: it can hold secrets.
+- **A capture that is not `complete`** never yields `success` or `error`: the outcome is
+  `interrupted` (or `malformed` / `resume_failed` by the rules above), and a fragment after the
+  last newline is dropped instead of parsed.
+- **Resume:** when the launch asked to resume a session and the harness answers under another
+  session id, or confirms none, the outcome is `resume_failed`, and nothing in the attempt is
+  accepted.
+- **Order is preserved:** `seq` is 0..n-1 in the order the process wrote the lines.
+
+| Outcome | When |
+|---|---|
+| `success` | exactly one terminal event, last, status `success`; the capture is complete; no decode error; no failed resume |
+| `error` | the same, with terminal status `error` |
+| `interrupted` | no terminal event, or the capture is not complete |
+| `malformed` | a decode error, a second terminal, or an event after the terminal |
+| `resume_failed` | a requested resume answered under another session id, or not confirmed |
+
+The outcome is a **harness outcome**, a process fact. Like a runtime result, it is never a verdict
+on the work (`process-not-task-success`).
+
+### Usage
+
+A `usage` event is a **cumulative snapshot** for one (session, model), with a `scope` (`main`,
+`subagent` or `unknown`), the token figures, `cost_usd` and `cost_kind` (`estimate` or `actual`,
+never summed together). A figure the harness did not report is null, never 0. The per-turn amount
+is the difference between successive snapshots of the same (session, model), across attempts;
+a run total is the sum of those differences, never of snapshots. A snapshot flagged
+`cumulative_across_resume` keeps counting across a resume, so a resumed turn is counted once; one
+that is not restarts with the new process, and its first figure is the turn's amount. A figure
+that goes down is not subtracted: the delta is null with a note.
+
+### Effects
+
+An effect is something outside the workspace the harness says it did. The harness announces an
+`intent` (with `repeatable`) before it acts and a `confirm` after. The decoded effect is `intended`
+(intent, no confirm), `done` (intent then confirm) or `unknown` (a confirm with no intent before
+it). A scheduler retries an attempt only when no effect is `intended` or `unknown` and every `done`
+effect is `repeatable`.
+
+### Declaring an execution adapter
+
+An execution adapter has a declaration of `kind: execution` (`<harness>.execution.json`), with
+every capability stated as for any declaration, plus an `execution` block: `procedures` (name to
+level), `resume`, `usage`, `cap_kind` (`soft`, `strict` or `unknown`), `verification`, a `note`,
+references and, when verified, evidence. A procedure is executable only at `native` or `emulated`;
+one that is not listed is not executable, and a run that needs it is refused, never skipped. Any
+other declaration may carry an `execution` block to state its harness's execution status.
+
+**Codex:** no Codex execution adapter exists in WF-009, and Codex is not installed on the validation node. The Codex declaration therefore records execution as `unknown`, `declared`, with no procedure.
 
 ## Versioning and stability
 

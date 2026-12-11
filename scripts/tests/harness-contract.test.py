@@ -71,7 +71,7 @@ def minimal(overrides=None, **top):
     caps = {c: {"level": "unknown", "verification": "declared", "provided_by": "none",
                 "settle": "a live session", "references": [ref()]}
             for c in C.capability_ids()}
-    d = {"contract_version": "0.1.0", "harness": "example", "display_name": "Example",
+    d = {"contract_version": CONTRACT_VERSION, "harness": "example", "display_name": "Example",
          "kind": "prompt", "test_double": False, "harness_version": "as documented 2026-12",
          "implementation": {"kind": "generator", "path": "adapters/example/generate.py"},
          "capabilities": caps}
@@ -464,9 +464,9 @@ def schema_language_agnostic():
 
 @case
 def unknown_version_rejected():
-    for v in ("0.2.0", "1.0.0", "0.1", "latest", "0.0.9"):
+    for v in ("0.1.0", "0.3.0", "1.0.0", "0.2", "latest", "0.0.9"):
         expect_problem(minimal(contract_version=v), "$.contract_version")
-    assert problems_of(minimal(contract_version="0.1.0")) == []
+    assert problems_of(minimal(contract_version="0.2.0")) == []
 
 
 @case
@@ -678,13 +678,13 @@ def cli(root, *args):
 
 @case
 def declaration_set():
-    """AC-2.1: one declaration per harness and kind: the four prompt adapters (the fake runtime
-    declaration arrives with the fake adapter)."""
+    """AC-2.1: one declaration per harness and kind: the four prompt adapters, plus the two test
+    doubles (the fake runtime adapter, and since 0.2.0 the fake execution adapter)."""
     names = [p.name for p in decl_files()]
     prompt = sorted(n for n in names if n.endswith(".prompt.json"))
     assert prompt == [f"{h}.prompt.json" for h in PROMPT_HARNESSES], prompt
     others = sorted(set(names) - set(prompt))
-    assert others in ([], ["fake.runtime.json"]), others
+    assert others in ([], ["fake.runtime.json"], ["fake.execution.json", "fake.runtime.json"]), others
     for name, d in load_all().items():
         if name.endswith(".prompt.json"):
             assert d["kind"] == "prompt" and d["test_double"] is False, name

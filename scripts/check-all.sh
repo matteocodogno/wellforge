@@ -189,6 +189,8 @@ py_tests=(wellforge-plugin/scripts/tests/*.test.py gates/scripts/tests/*.test.py
   || { skip "harness-runtime.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f scripts/tests/harness-conformance.test.py ] \
   || { skip "harness-conformance.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+[ -f scripts/tests/harness-execution.test.py ] \
+  || { skip "harness-execution.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f adapters/runtime/wellforge_harness/conformance/prompt_suite.py ] \
   || { skip "prompt_suite.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f scripts/tests/adapter-agents.test.py ] \

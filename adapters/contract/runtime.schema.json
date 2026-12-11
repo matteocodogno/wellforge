@@ -2,8 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://wellforge.dev/schemas/runtime.schema.json",
   "title": "WellForge runtime adapter wire shapes",
-  "description": "The records a runtime adapter exchanges with its caller: events, errors, usage, artifacts and the result of an execution. An execution outcome is not an evaluation outcome: the result carries no task verdict.",
-  "x-contract-version": "0.1.0",
+  "description": "The records a runtime adapter exchanges with its caller: events, errors, usage, artifacts and the result of an execution. An execution outcome is not an evaluation outcome: the result carries no task verdict. Since 0.2 it also holds the two shapes of an execution adapter (worker-launched): the launch plan it hands to the worker, and what it decodes from the worker's captured output.",
+  "x-contract-version": "0.2.0",
   "$defs": {
     "state": {
       "enum": [
@@ -685,6 +685,432 @@
           }
         }
       ]
+    },
+    "outcome": {
+      "enum": [
+        "success",
+        "error",
+        "interrupted",
+        "malformed",
+        "resume_failed"
+      ],
+      "description": "The harness outcome of one worker-launched attempt. success and error come only from a typed terminal event; with none the outcome is interrupted (or malformed when a line did not parse); a requested resume answered under another session id is resume_failed. A process fact, never a verdict on the work."
+    },
+    "usage_snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "model",
+        "scope",
+        "cumulative_across_resume",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "cost_usd",
+        "cost_kind"
+      ],
+      "description": "A cumulative usage figure for one (session, model), as the harness reported it. A per-turn amount is the difference between successive snapshots of the same (session, model), never a sum of snapshots. A figure the harness did not report is null, never 0.",
+      "properties": {
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "enum": [
+            "main",
+            "subagent",
+            "unknown"
+          ]
+        },
+        "cumulative_across_resume": {
+          "type": "boolean",
+          "description": "True when the figures keep counting across a resume of the session; false when they restart with each process."
+        },
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_read_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_write_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cost_kind": {
+          "enum": [
+            "estimate",
+            "actual",
+            null
+          ],
+          "description": "An estimate (list price) and an actual spend are never summed together."
+        }
+      }
+    },
+    "decoded_event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "type",
+        "source",
+        "data"
+      ],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "type": {
+          "enum": [
+            "session_init",
+            "message",
+            "tool",
+            "usage",
+            "effect",
+            "log",
+            "terminal",
+            "decode_error"
+          ]
+        },
+        "source": {
+          "enum": [
+            "harness",
+            "adapter"
+          ],
+          "description": "Only decode_error is adapter-sourced: the adapter observed a line it could not read."
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "adapter"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "const": "decode_error"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "decode_error"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "source": {
+                "const": "adapter"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "terminal"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "success",
+                      "error"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "usage"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/usage_snapshot"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "effect"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "effect_id",
+                  "phase",
+                  "repeatable"
+                ],
+                "properties": {
+                  "effect_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "phase": {
+                    "enum": [
+                      "intent",
+                      "confirm"
+                    ]
+                  },
+                  "repeatable": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "session_init"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "required": [
+                  "session_id"
+                ],
+                "properties": {
+                  "session_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "effect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "effect_id",
+        "repeatable",
+        "state"
+      ],
+      "description": "An external effect the harness announced: intended (intent seen, no confirm), done (intent then confirm) or unknown (a confirm with no intent before it).",
+      "properties": {
+        "effect_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repeatable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "intended",
+            "done",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "decoded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "events",
+        "session_id",
+        "outcome",
+        "terminal_seen",
+        "usage",
+        "model",
+        "effort",
+        "final_text",
+        "effects"
+      ],
+      "description": "What an execution adapter decoded from one attempt's captured output. It carries no verdict on the work.",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/decoded_event"
+          },
+          "description": "In the order the harness wrote them."
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/outcome"
+        },
+        "terminal_seen": {
+          "type": "boolean"
+        },
+        "usage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/usage_snapshot"
+          }
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "As the harness reported it, or unknown."
+        },
+        "effort": {
+          "type": "string",
+          "minLength": 1,
+          "description": "As the harness reported it, or unknown. A requested effort is recorded elsewhere."
+        },
+        "final_text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/effect"
+          }
+        }
+      }
+    },
+    "launch_plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "argv",
+        "timeout_s",
+        "required_credential_names",
+        "harness_config_dir",
+        "session_id"
+      ],
+      "description": "What the worker runs for one attempt. The adapter only plans it: launching, terminating and supervising the process belong to the worker (WF-008A).",
+      "properties": {
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "argv[0] is an absolute path."
+        },
+        "timeout_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Greater than 0."
+        },
+        "required_credential_names": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z_][A-Z0-9_]*$"
+          },
+          "description": "Names only: the credentials themselves are delivered by the worker's grants."
+        },
+        "harness_config_dir": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "path"
+          ],
+          "properties": {
+            "name": {
+              "enum": [
+                "CLAUDE_CONFIG_DIR",
+                "CODEX_HOME"
+              ]
+            },
+            "path": {
+              "type": "string",
+              "pattern": "^/"
+            }
+          }
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session the launch requested (new or resumed), or null."
+        }
+      }
     }
   }
 }

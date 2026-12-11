@@ -1,4 +1,4 @@
-"""The runtime adapter interface: the Python binding of adapters/contract/ (version 0.1.0).
+"""The runtime adapter interface: the Python binding of adapters/contract/ (version 0.2.0).
 
 Exactly seven methods and nothing else: no scheduler, no persistence, no recovery, no policy
 (CONTRACT.md, "Boundaries"). A runtime adapter implements `RuntimeAdapter`; the conformance suite

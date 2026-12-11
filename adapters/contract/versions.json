@@ -29,6 +29,36 @@
         "evaluation_evidence"
       ],
       "notes": "First version. 23 capabilities, the runtime wire shapes and the lifecycle. Unstable (0.x) until two real runtime adapters pass the conformance suite."
+    },
+    {
+      "version": "0.2.0",
+      "date": "2026-12-11",
+      "capabilities": [
+        "start",
+        "structured_output",
+        "cancel",
+        "timeout",
+        "resume",
+        "checkpoint",
+        "events",
+        "errors",
+        "isolation",
+        "tool_permissions",
+        "hooks.block",
+        "hooks.ask",
+        "approval_modes",
+        "credentials",
+        "usage",
+        "budget",
+        "context_injection",
+        "skills",
+        "mcp",
+        "subagents.parallel",
+        "artifacts",
+        "result",
+        "evaluation_evidence"
+      ],
+      "notes": "Execution adapters (worker-launched), WF-009: declaration kind execution and the execution block (procedures, resume, usage, cap_kind); runtime wire shapes decoded and launch_plan. The 23 capabilities and the runtime adapter interface are unchanged. Every declaration moves to 0.2.0. Still 0.x."
     }
   ]
 }

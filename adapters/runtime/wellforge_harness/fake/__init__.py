@@ -5,3 +5,4 @@ Never offered to users and never shipped into generated output: its declaration 
 """
 
 from .adapter import FakeAdapter  # noqa: E402,F401
+from .exec_adapter import FakeExecutionAdapter  # noqa: E402,F401  (contract 0.2, worker-launched)

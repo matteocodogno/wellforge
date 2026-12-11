@@ -1,0 +1,386 @@
+{
+  "contract_version": "0.2.0",
+  "harness": "fake",
+  "display_name": "Fake execution (test double)",
+  "kind": "execution",
+  "test_double": true,
+  "harness_version": "none: exec_worker.py runs a JSON script of actions; no real harness",
+  "implementation": {
+    "kind": "module",
+    "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py"
+  },
+  "execution": {
+    "verification": "declared",
+    "cap_kind": "soft",
+    "procedures": {
+      "ci": "native",
+      "design": "native",
+      "done": "native",
+      "eval": "native",
+      "implement": "native",
+      "native-execute": "native",
+      "native-review": "native",
+      "orchestrate": "native",
+      "plan": "native",
+      "prepare": "native",
+      "promote": "native",
+      "spec": "native",
+      "spike": "native",
+      "tasks": "native",
+      "verify": "native"
+    },
+    "resume": "native",
+    "usage": "native",
+    "note": "Every procedure the full and native compiled plans dispatch, the gate producer ci, the native harness procedures and the native gate procedures; the worker runs whatever script the test gives it.",
+    "references": [
+      {
+        "kind": "file",
+        "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+        "lines": "39",
+        "quote": "PROCEDURES = tuple(sorted("
+      }
+    ]
+  },
+  "capabilities": {
+    "start": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "An execution adapter never starts a process: launch only plans the argv.",
+      "fallback": "WF-008A launches the planned argv and supervises it.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "158",
+          "quote": "def launch(self, ctx: LaunchContext) -> LaunchPlan:"
+        }
+      ]
+    },
+    "structured_output": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The worker writes one JSON object per line; decode reads each one strictly into a typed event.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "49",
+          "quote": "The wire format exec_worker.py writes"
+        }
+      ]
+    },
+    "cancel": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No cancel operation: the adapter holds no process.",
+      "fallback": "WF-008A cancels the attempt and verifies the termination; the cut-short capture decodes as interrupted.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/contract/CONTRACT.md",
+          "lines": "576",
+          "quote": "There is no second supervisor"
+        }
+      ]
+    },
+    "timeout": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "The adapter only states timeout_s in the launch plan; it enforces nothing.",
+      "fallback": "WF-008A's deadline ends the process; the cut-short capture decodes as interrupted.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "172",
+          "quote": "return LaunchPlan(argv=tuple(argv), timeout_s=self.timeout_s,"
+        }
+      ]
+    },
+    "resume": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "launch passes --resume with the session to resume; decode reports resume_failed when the answer is under another session id.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "167",
+          "quote": "argv += [\"--resume\", session]"
+        }
+      ]
+    },
+    "checkpoint": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No checkpoint of the session or the workspace.",
+      "fallback": "The runner snapshots the workspace delivery after each attempt.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "1",
+          "quote": "a TEST DOUBLE of a worker-launched harness"
+        }
+      ]
+    },
+    "events": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "decode keeps every event in the order the worker wrote it, with seq 0..n-1.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/execution.py",
+          "lines": "305",
+          "quote": "Sequence `events` (order preserved)"
+        }
+      ]
+    },
+    "errors": {
+      "level": "partial",
+      "verification": "declared",
+      "provided_by": "harness",
+      "limitation": "A terminal error carries free text, not a code from the closed set.",
+      "fallback": "The outcome is error and the runner classifies the attempt itself.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "61",
+          "quote": "\"result\": {\"status\": _STR"
+        }
+      ]
+    },
+    "isolation": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "The adapter does not isolate anything.",
+      "fallback": "WF-008A runs the attempt in its own workspace and backend.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/contract/CONTRACT.md",
+          "lines": "576",
+          "quote": "There is no second supervisor"
+        }
+      ]
+    },
+    "tool_permissions": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "The scripted worker calls no tools, so the requested tools are not applied.",
+      "fallback": "WF-008A bounds what the process can reach.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "1",
+          "quote": "a TEST DOUBLE of a worker-launched harness"
+        }
+      ]
+    },
+    "hooks.block": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No hooks.",
+      "fallback": "None needed: the worker only runs its script.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "1",
+          "quote": "a TEST DOUBLE of a worker-launched harness"
+        }
+      ]
+    },
+    "hooks.ask": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No hooks.",
+      "fallback": "None needed: the worker only runs its script.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "1",
+          "quote": "a TEST DOUBLE of a worker-launched harness"
+        }
+      ]
+    },
+    "approval_modes": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No approval modes.",
+      "fallback": "Approvals are the scheduler's, before dispatch.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "1",
+          "quote": "a TEST DOUBLE of a worker-launched harness"
+        }
+      ]
+    },
+    "credentials": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "The worker needs no credential: required_credential_names is empty.",
+      "fallback": "WF-008A grants deliver any credential an adapter names.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "173-174",
+          "quote": "required_credential_names=(), harness_config_dir=self.harness_config_dir"
+        }
+      ]
+    },
+    "usage": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "Cumulative snapshots per (session, model), flagged cumulative_across_resume; deltas come from usage_delta.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "56",
+          "quote": "\"cumulative_across_resume\": (bool,)"
+        }
+      ]
+    },
+    "budget": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No cost ceiling of its own.",
+      "fallback": "cap_kind soft: the runner checks the summed deltas before each dispatch.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "128",
+          "quote": "\"usage\": \"native\", \"cap_kind\": \"soft\""
+        }
+      ]
+    },
+    "context_injection": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No project context is injected.",
+      "fallback": "None needed: the worker only runs its script.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "1",
+          "quote": "a TEST DOUBLE of a worker-launched harness"
+        }
+      ]
+    },
+    "skills": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No skills.",
+      "fallback": "None needed: the worker only runs its script.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "1",
+          "quote": "a TEST DOUBLE of a worker-launched harness"
+        }
+      ]
+    },
+    "mcp": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No MCP.",
+      "fallback": "None needed: the worker only runs its script.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "1",
+          "quote": "a TEST DOUBLE of a worker-launched harness"
+        }
+      ]
+    },
+    "subagents.parallel": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "No subagents.",
+      "fallback": "None needed: the worker only runs its script.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "1",
+          "quote": "a TEST DOUBLE of a worker-launched harness"
+        }
+      ]
+    },
+    "artifacts": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "decode reports no artifacts.",
+      "fallback": "The runner collects the workspace delivery after the attempt.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "1",
+          "quote": "a TEST DOUBLE of a worker-launched harness"
+        }
+      ]
+    },
+    "result": {
+      "level": "native",
+      "verification": "declared",
+      "provided_by": "harness",
+      "summary": "The outcome comes only from the one typed terminal event, last in the stream.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/execution.py",
+          "lines": "341",
+          "quote": "outcome = status if status in TERMINAL_STATUSES else \"malformed\""
+        }
+      ]
+    },
+    "evaluation_evidence": {
+      "level": "unsupported",
+      "verification": "declared",
+      "provided_by": "none",
+      "limitation": "decode keeps no evidence of its own.",
+      "fallback": "The runner keeps the captured output and the delivery as evidence; the verdict comes from the gates.",
+      "references": [
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/fake/exec_adapter.py",
+          "lines": "1",
+          "quote": "a TEST DOUBLE of a worker-launched harness"
+        }
+      ]
+    }
+  }
+}

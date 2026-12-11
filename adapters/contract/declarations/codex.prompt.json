@@ -1,5 +1,5 @@
 {
-  "contract_version": "0.1.0",
+  "contract_version": "0.2.0",
   "harness": "codex",
   "display_name": "Codex",
   "kind": "prompt",
@@ -8,6 +8,23 @@
   "implementation": {
     "kind": "generator",
     "path": "adapters/codex/generate.py"
+  },
+  "execution": {
+    "verification": "declared",
+    "cap_kind": "unknown",
+    "procedures": {},
+    "resume": "unknown",
+    "usage": "unknown",
+    "note": "No Codex execution adapter exists in WF-009, and Codex is not installed on the validation node: no procedure can be dispatched to Codex.",
+    "settle": "a Codex execution adapter (argv, decode, readiness) with recorded stream fixtures, and a dated live pass on a node where Codex is installed",
+    "references": [
+      {
+        "kind": "file",
+        "path": "adapters/contract/CONTRACT.md",
+        "lines": "657",
+        "quote": "no Codex execution adapter exists in WF-009, and Codex is not installed on the validation node"
+      }
+    ]
   },
   "capabilities": {
     "start": {

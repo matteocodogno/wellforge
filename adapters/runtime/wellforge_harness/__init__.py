@@ -4,4 +4,4 @@ Stdlib only. The contract itself (schemas, declarations, CONTRACT.md) is languag
 this package loads and checks it and, later, implements the runtime interface for it.
 """
 
-CONTRACT_VERSION = "0.1.0"
+CONTRACT_VERSION = "0.2.0"

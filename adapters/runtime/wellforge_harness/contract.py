@@ -140,6 +140,11 @@ class Declaration:
     def capabilities(self):
         return self.data["capabilities"]
 
+    @property
+    def execution(self):
+        """The `execution` block (contract 0.2), or None when the declaration states none."""
+        return self.data.get("execution")
+
     def level_of(self, capability):
         """The level as written. Never inferred, never defaulted."""
         return self.data["capabilities"][capability]["level"]
@@ -279,8 +284,16 @@ def locate_quote(lines, quote, max_span=3):
     return found
 
 
+def _entries(data):
+    """(name, entry) for every part of a declaration that carries references and evidence: each
+    capability, then the `execution` block (contract 0.2) under the name `execution`."""
+    yield from data.get("capabilities", {}).items()
+    if isinstance(data.get("execution"), dict):
+        yield "execution", data["execution"]
+
+
 def _each_reference(data):
-    for cap, entry in data.get("capabilities", {}).items():
+    for cap, entry in _entries(data):
         for i, ref in enumerate(entry.get("references", [])):
             yield cap, i, ref
 
@@ -308,7 +321,7 @@ def check_references(data, root=ROOT):
 def check_evidence(data, root=ROOT):
     """Problems for every `test` or `recorded_session` evidence whose path does not exist."""
     problems = []
-    for cap, entry in data.get("capabilities", {}).items():
+    for cap, entry in _entries(data):
         for i, ev in enumerate(entry.get("evidence", [])):
             if ev.get("kind") in ("test", "recorded_session"):
                 full = inside(root, ev["path"])
