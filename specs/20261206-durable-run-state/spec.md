@@ -11,6 +11,8 @@ done: 2026-12-06
 
 # Durable run state and recovery (WF-007)
 
+> **Amendment (2026-12-11, WF-009 T1):** schema v3 extends this store additively - new tables, three new guarded transitions (task `failed -> ready` by `requeue`, task `ready -> cancelled` by `cancel_queued`, run `recovery_required -> open` by `reopen_run`) and new fact kinds. The transitions and guards defined here are unchanged. See `specs/20261211-headless-runner` (plan 3).
+
 ## Problem
 
 Nothing in WellForge holds run state that survives the process that produced it. A run trace

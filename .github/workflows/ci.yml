@@ -1442,6 +1442,11 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-obligations.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-obligations-api.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-v1client.test.py
+      # WF-009 T1: schema v3 (specs/20261211-headless-runner plan 3) - the v3 tables, triggers and API
+      # (requeue, cancel_queued, reopen_run, edges, approvals, accounting), and the last schema-v2 client
+      # (tests/fixtures/forgerun-v2) refused with schema_unsupported on a v3 store, writing nothing.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-v3.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-v2client.test.py
       # WF-007 T10: the shipped layout. Generates the Codex per-project layout and runs forge-run.py
       # (doctor, info, run create/show) from it, asserting `forgerun` resolves to the generated copy
       # and the package is byte-identical to the plugin's. The generator needs pyyaml.

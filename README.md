@@ -180,7 +180,9 @@ leases on tasks, three separate idempotency keys (runtime events, requests, exte
 crash recovery that resolves only on an observation and hands the rest to a person (who can make a task ready only from `needs_human`, naming the open attempt and every effect; otherwise only end it, administratively), an append-only
 journal every table can be replayed from, deterministic JSONL and v3-trace exports, and read-only
 import of old traces. It is additive: no existing command, hook or trace changes, and nothing
-schedules or retries (WF-009). It needs a Python whose linked SQLite is **3.51.3 or later**; the
+schedules or retries (WF-009). Schema v3 (WF-009 T1) adds, additively, the store side of the
+headless runner: task specs and acyclic edges, revision-bound approvals, budgets, usage and deliveries, and
+guarded `requeue`, `cancel_queued` and `reopen_run` moves; a v2 client refuses a v3 store. It needs a Python whose linked SQLite is **3.51.3 or later**; the
 macOS system Python and distro Pythons are refused with `sqlite_unsupported`. Design and limits:
 `docs/adr/20261206-*.md`, [Features](docs/FEATURES.md).
 

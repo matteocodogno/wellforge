@@ -495,7 +495,7 @@ concurrency behaviour is tested with real process kills at named points and real
 processes. Limits, stated plainly: fencing protects store operations, not files, branches or
 services (that is WF-008); effects are recorded at-most-once, never claimed exactly-once; the store
 is not tamper-proof audit storage (WF-010 owns authorization); no scheduling, dispatching or
-retrying happens (WF-009). **Nothing existing changes:** the commands, hooks and `.forge/runs/`
+retrying happens (WF-009). Schema v3 (WF-009 T1, additive) adds the store side the runner will use: the run request, task specs and acyclic edges with a `ready_tasks` query, revision-bound approvals (`approval_stale`, `approval_conflict`), budgets, attempt deadlines, append-only usage snapshots and node journal, deliveries and a compare-and-set run head, plus three guarded moves - `requeue` (failed to ready, only with every attempt terminal, no unresolved effect or obligation and attempts left), `cancel_queued` and `reopen_run` (recovery_required to open, only once reconciled; `resolve` never does it); a v2 client refuses a v3 store. **Nothing existing changes:** the commands, hooks and `.forge/runs/`
 traces behave as before and no command writes to the store yet. It needs a Python whose linked
 SQLite is **3.51.3 or later** (macOS system and distro Pythons are refused with
 `sqlite_unsupported`; managed Python 3.12-3.14 links 3.54.1), and local disk only. Decisions:
