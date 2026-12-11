@@ -1,0 +1,1064 @@
+"""The attempt supervisor (plan §11, §17 R1, R3, R4, R5, R10, R12; AC-4.1-4.4, AC-4.6, AC-6.1-6.3, AC-10.1, AC-11.3).
+
+**Attempt flow** (`Supervisor.dispatch`, the scheduler's callback; one supervisor thread per live attempt under
+`serve`, or inline with `threaded=False`):
+
+1. `claim` (900 s), then `bind_execution(execution_id=<attempt_id>)` - `complete` needs `running` (R3);
+2. `set_attempt_deadline(min(now + attempt_timeout_s, run_deadline))`, an absolute UTC time in the store, so a
+   restart recomputes what is left from it (AC-4.3);
+3. `adapter.launch(ctx)` (or the gate argv of a gate task);
+4. the WF-008A `RunRequest`: `repo = <state>/repo.git`, `sha` = the attempt's input commit, backend and network from
+   the envelope (`trusted_host` = the envelope chose the host backend), `authorization` / `authorized_by` from the
+   run's request binding (the submitting uid and the request digest), `lease_s` = the deadline plus a margin (A3),
+   `spec.timeout_s` = the deadline minus now, the harness config dir (A2) under `<state>/harness`;
+5. host attempts run `[<python>, -I, -S, <wsinit.py>, --repo, <repo.git>, --sha, <input>, --, *launch.argv]`;
+6. `run_attempt` runs in its own thread; this thread renews the lease every 300 s while it runs, delivers an
+   operator cancel (`forgeworker.request_cancel`) as soon as the attempt's directory exists, and re-checks
+   `cancel_requested` right after the controller is spawned and again before the result is mapped (R12).
+
+**Result mapping** (`_map`):
+
+| `run_attempt` status | what the supervisor records |
+|---|---|
+| `completed` | output decoded (head+tail capture, the adapter's whole-line rules), usage snapshots, effects, the harness outcome; the delivery collected (host: `RunRepo.snapshot` of the result's workspace, `collect_evidence`, the workspace deleted; container: `import_container`), the head moved by compare-and-set; `complete(succeeded)`, or `complete(failed)` when the harness outcome is not `success` |
+| `cancelled`, cancel ledger `controller/timeout` (termination verified) | `complete(failed)`, class `timeout_verified` (R5) |
+| `cancelled` by an operator | `complete(cancelled)`, facts `termination_verified` and `reconciled` |
+| `refused` | `complete(failed)`, class `authorization_refused` / `credential_unavailable` / `harness_unavailable` / `policy_violation` - never retried |
+| `failed` with no blocking obligation | `complete(failed)`, class `worker_failed_verified` |
+| `termination_unverified`, `controller_died`, `controller_timeout`, `cleanup_incomplete`, `failed` with something blocking | no `complete`: the attempt is handed to recovery |
+
+**Hand-off to recovery.** The holder gives its lease up explicitly (`renew(duration_s=1)`: nothing but the holder can
+shorten it), and once it has lapsed `maintain()` runs a `recovery.Recovery` pass: the verifier child process decides
+whether the attempt is verifiably over (then the task follows the retry policy) or not (`needs_human`). An expired
+lease alone is never taken as proof of termination: the store only lets recovery look, the verifier decides.
+
+**Retry** (`retry_verdict`, R4a): every failed attempt is judged by `policy.retry_eligible` on what the store holds
+(class, reconcile record, every effect of the task, the effect scope, the attempt count, the remaining budget); when
+it is eligible the task is `requeue`d (`eligible=True` with the policy's reason), otherwise it stays `failed`. The
+scheduler asks the same question before it dispatches any task that already has an attempt.
+
+**Effects.** The harness's `effect` events (`Decoded.effects`) are recorded `record_effect_intent` + `confirm_effect`
+(id `<attempt>/<effect>`); an intent the harness never confirmed is left `intended`, `complete` refuses to bury it,
+and recovery's effect verifier makes it `unknown` (a person decides). LIMITATION: declared effects are recorded after
+the fact, from the captured stream, once the worker has ended; the store's "intent before the effect" ordering holds
+for the record, not for the moment the harness acted.
+
+**Budgets.** Deadlines are absolute UTC in the store (`budgets.run_deadline_utc`, `attempt_deadlines`) and every
+remaining time is recomputed from them. Before each dispatch the cost and token ceilings are compared with the
+per-turn deltas (`accounting`); dispatch is refused once what remains is below the minimum for one attempt
+(`policy.budget_allows`). `cap_kind` comes from the adapter (`soft` unless it declares a strict pre-consumption cap).
+
+**Cancel.** The gateway records `cancel_requested` and calls `request_cancel(run_id)`: live attempts get
+`forgeworker.request_cancel`, queued tasks `cancel_queued`; the run closes `cancelled` once every attempt is
+terminal and reconciled (`maintain`).
+
+**Adapters** are given as built objects (`config.load_adapters` for `serve`; tests inject theirs in-process) with
+their contract module (for `LaunchContext` and `usage_delta`). The supervisor names no adapter package.
+"""
+from __future__ import annotations
+
+import datetime
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+from . import SchedError, accounting, dispatch as D, policy
+from .request import _query
+
+_SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
+
+from forgerun.clock import format_ts, parse_ts  # noqa: E402
+from forgerun.errors import StoreError  # noqa: E402
+from forgeworker import fs as _fs  # noqa: E402
+from forgeworker.errors import WorkerError  # noqa: E402
+
+from .recovery import Recovery, cli_verifier  # noqa: E402
+
+PLUGIN_DIR = os.path.dirname(_SCRIPTS)
+WSINIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wsinit.py")
+NATIVE_GATE = os.path.join(_SCRIPTS, "native-gate.py")
+CLAIM_S = 900
+RENEW_S = 300
+LEASE_MARGIN_S = 120
+LEASE_MIN_S = 180            # forgeworker.run: 3 x (T_boot + T_op) with the default Timeouts
+LEASE_MAX_S = 14400          # forgeworker.run.LEASE_S_MAX (A3)
+POLL_S = 0.2
+OUTPUT_READ_MAX = 9 * 1024 * 1024
+MIN_ATTEMPT = {"cost_usd": 0.01, "tokens": 1, "seconds": 10}
+HANDOFF_STATUSES = ("termination_unverified", "controller_died", "controller_timeout", "cleanup_incomplete")
+HEAD_PROCEDURES_GATE = ("prepare",)
+NO_HEAD_PROCEDURES = ("native-review",)
+
+
+def refusal_class(code):
+    """A WF-008A refusal code -> the failure class (never retried: AC-6.3)."""
+    c = str(code or "")
+    if "credential" in c:
+        return "credential_unavailable"
+    if any(k in c for k in ("authoriz", "trusted", "unattended", "session", "runner_on", "not_permitted")):
+        return "authorization_refused"
+    if any(k in c for k in ("capability_unavailable", "closure", "node", "harness", "binding", "image", "runtime")):
+        return "harness_unavailable"
+    return "policy_violation"
+
+
+def harness_class(outcome):
+    """A decoded harness outcome that is not `success` -> its failure class."""
+    return "resume_failed" if outcome == "resume_failed" else "harness_transient"
+
+
+def moves_head(spec):
+    """Only execute / stage tasks and `prepare` move the run head (plan §7)."""
+    kind, proc = (spec or {}).get("kind"), (spec or {}).get("procedure")
+    if kind == "harness":
+        return proc not in NO_HEAD_PROCEDURES
+    return kind == "gate" and proc in HEAD_PROCEDURES_GATE
+
+
+def _epoch(ts):
+    return parse_ts(ts).timestamp()
+
+
+class _Attempt:
+    """What one attempt is: ids, lease, input, deadline, and what was observed."""
+
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+class Supervisor:
+    """Runs the tasks the scheduler dispatches. `run_repo` is the run's `delivery.RunRepo`; `adapters` {name: built
+    execution adapter}; `contracts` {name: the adapter's contract module} (`LaunchContext`, `usage_delta`).
+    Injection points for tests: `run_attempt(req, *, timeout, popen)`, `request_cancel(run_id, attempt_id)`,
+    `verifier(run_id, attempt_id)`, `gate_runner(argv, cwd)`."""
+
+    def __init__(self, store, cfg, adapters, *, run_repo, contracts=None, node_state=None, runs_root=None,
+                 scratch_root=None, run_attempt=None, request_cancel=None, verifier=None, gate_runner=None,
+                 python=None, plugin_dir=PLUGIN_DIR, uid=None, open_store=None, threaded=False, claim_s=CLAIM_S,
+                 renew_s=RENEW_S, lease_margin_s=LEASE_MARGIN_S, container=None, min_attempt=None, billing=None,
+                 controller_python=None):
+        self.store, self.cfg, self.adapters = store, cfg, dict(adapters or {})
+        self.contracts = dict(contracts or {})
+        self.repo = run_repo
+        self.state = cfg.state_dir
+        self.kw = dict(allow_sticky=cfg.allow_sticky)
+        self.node_state = node_state or cfg.node_state
+        self.runs_root = runs_root or os.path.join(self.state, "attempts")
+        self.scratch_root = scratch_root or os.path.join(self.state, "scratch")
+        self.harness_root = os.path.join(self.state, "harness")
+        for d in (self.runs_root, self.scratch_root, self.harness_root, os.path.join(self.state, "runs")):
+            os.close(_fs.open_dir_chain(d, create_missing=True, private_leaf=True, **self.kw))
+        self.controller_python = controller_python or self._node_interpreter() or sys.executable
+        self.python = python or self.controller_python
+        self.plugin_dir = plugin_dir
+        self.uid = os.geteuid() if uid is None else uid
+        self.holder = "runner:%d:%d:%s" % (self.uid, os.getpid(), uuid.uuid4().hex[:8])
+        self._run_attempt = run_attempt or self._default_run_attempt
+        self._request_cancel = request_cancel or self._default_request_cancel
+        self.verifier = verifier or cli_verifier(python=self.controller_python, node_state=self.node_state,
+                                                 runs_root=self.runs_root, repo=self.repo.path,
+                                                 authorized_by="runner:%d" % self.uid)
+        self.gate_runner = gate_runner or self._default_gate_runner
+        self.open_store = open_store
+        self.threaded = threaded
+        self.claim_s, self.renew_s, self.lease_margin_s = claim_s, renew_s, lease_margin_s
+        self.container = container
+        self.min_attempt = dict(MIN_ATTEMPT, **(min_attempt or {}))
+        self.billing = dict(billing or {})
+        self._lock = threading.Lock()
+        self._tls = threading.local()
+        self._owner_thread = threading.current_thread()
+        self._cancel_runs = set()
+        self._reconcile_wanted = False
+        self.wake = None
+        self._live = {}               # attempt_id -> _Attempt (ours)
+        self._handoffs = {}           # attempt_id -> {"run_id", "task_id", "expires_at"}
+        self._verified = {}           # attempt_id -> evidence of a verified termination we could not complete
+        self._bases = set()
+        self._threads = []
+        self.events = []              # (event, ids...) - the order things happened in, for tests and doctor
+
+    # ── wiring for the scheduler ─────────────────────────────────────────────────────────────────────
+    def scheduler_kwargs(self):
+        return {"budget_ok": self.budget_ok, "retry_eligible": self.retry_verdict,
+                "on_prior_attempt": self.on_prior_attempt}
+
+    def _store(self):
+        """The store for the calling thread: a supervisor thread opens its own connection (`open_store`)."""
+        if self.threaded and self.open_store and threading.current_thread() is not self._owner_thread:
+            st = getattr(self._tls, "store", None)
+            if st is None:
+                st = self._tls.store = self.open_store()
+            return st
+        return self.store
+
+    def _now(self, store=None):
+        return (store or self.store).clock.now()
+
+    def _rid(self, *parts):
+        """A store request id of the runner's own (prefixed: WF-008A's controller uses `bind:<attempt>` and the like)."""
+        return "sched:" + ":".join(str(p) for p in parts)
+
+    # ── budgets ──────────────────────────────────────────────────────────────────────────────────────
+    def adapter_of(self, view):
+        name = (((view.get("request") or {}).get("request") or {}).get("harness") or {}).get("adapter")
+        return name, self.adapters.get(name)
+
+    def contract_of(self, name):
+        """The adapter's contract module (`LaunchContext`, `usage_delta`): the declared one, else the adapter's own."""
+        mod = self.contracts.get(name)
+        if mod is None and self.adapters.get(name) is not None:
+            mod = sys.modules.get(type(self.adapters[name]).__module__)
+        return mod
+
+    def usage_delta_of(self, name):
+        return getattr(self.contract_of(name), "usage_delta", None)
+
+    def totals(self, view):
+        name, _a = self.adapter_of(view)
+        rows = accounting.run_rows(view)
+        deltas = accounting.per_turn_deltas(rows, self.usage_delta_of(name))
+        return accounting.totals(deltas, billing=self.billing.get(name, "metered")), self.usage_delta_of(name) is not None
+
+    def remaining_budget(self, view, now=None):
+        budget = view.get("budget") or {}
+        tot, ok = self.totals(view)
+        deadline = budget.get("run_deadline_utc")
+        return accounting.remaining(budget, tot, now_s=_epoch(now or self._now()),
+                                    deadline_s=None if deadline is None else _epoch(deadline), deltas_available=ok)
+
+    def minimum_for(self, view):
+        _name, adapter = self.adapter_of(view)
+        caps = {}
+        try:
+            caps = (adapter.capabilities() or {}) if adapter is not None else {}
+        except Exception:  # noqa: BLE001
+            caps = {}
+        out = dict(self.min_attempt)
+        for dim, key in (("cost_usd", "min_attempt_cost_usd"), ("tokens", "min_attempt_tokens")):
+            if isinstance(caps.get(key), (int, float)) and not isinstance(caps.get(key), bool):
+                out[dim] = caps[key]
+        return out
+
+    def budget_ok(self, view):
+        """The pre-dispatch budget rule (AC-11.3): the remaining cost, tokens and time each cover one attempt."""
+        return policy.budget_allows(self.remaining_budget(view), self.minimum_for(view))
+
+    # ── retry (R4a) ──────────────────────────────────────────────────────────────────────────────────
+    def _facts(self, store, run_id, kind, attempt_id=None):
+        rows = _query(store, "SELECT data FROM journal WHERE run_id = ? AND type = 'fact.recorded' "
+                             "AND json_extract(data, '$.kind') = ? ORDER BY id", (run_id, kind))
+        import json
+        out = [json.loads(r["data"])["data"] for r in rows]
+        return [d for d in out if attempt_id is None or d.get("attempt_id") == attempt_id]
+
+    def _completion_detail(self, store, attempt_id):
+        import json
+        rows = _query(store, "SELECT data FROM journal WHERE attempt_id = ? AND type = 'task.completed' "
+                             "ORDER BY id DESC LIMIT 1", (attempt_id,))
+        return (json.loads(rows[0]["data"]).get("detail") or {}) if rows else {}
+
+    def _task_effects(self, store, task_id):
+        import json
+        rows = _query(store, "SELECT e.effect_id, e.state, e.intent FROM effects e JOIN attempts a ON "
+                             "a.attempt_id = e.attempt_id WHERE a.task_id = ? ORDER BY e.rowid", (task_id,))
+        out = []
+        for r in rows:
+            try:
+                intent = json.loads(r["intent"] or "{}")
+            except ValueError:
+                intent = {}
+            out.append({"effect_id": r["effect_id"], "state": r["state"], "repeatable": intent.get("repeatable") is True})
+        return out
+
+    def retry_inputs(self, store, task, view):
+        """The arguments of `policy.retry_eligible` for `task`, read from the store."""
+        attempts = task.get("attempts") or []
+        last = attempts[-1] if attempts else {}
+        aid = last.get("attempt_id")
+        detail = self._completion_detail(store, aid) if aid else {}
+        rec = self._facts(store, view["run_id"], "reconciled", aid) if aid else []
+        cls = detail.get("class") if last.get("state") == "failed" else (rec[-1].get("class") if rec else None)
+        spec = task.get("spec") or {}
+        env = (((view.get("request") or {}).get("request") or {}).get("envelope") or {})
+        return {"retry_class": cls, "attempt_state": last.get("state"), "reconciled": bool(rec),
+                "effects": self._task_effects(store, task["task_id"]), "effect_scope": env.get("effect_scope"),
+                "reached_running": detail.get("launched", True) is not False, "attempts": len(attempts),
+                "max_attempts": spec.get("max_attempts") or 1, "allowed_classes": spec.get("retry_class"),
+                "remaining_budget": self.remaining_budget(view), "min_attempt_budget": self.minimum_for(view)}
+
+    def retry_verdict(self, *, task, run):
+        """The scheduler's prior-attempt hook: `policy.retry_eligible` on the store's facts."""
+        store = self._store()
+        view = run if run is not None else store.run_view(task["run_id"])
+        return policy.retry_eligible(**self.retry_inputs(store, task, view))
+
+    def on_prior_attempt(self, task, reason):
+        """A ready task whose retry the policy refused: recorded once; `maintain` then closes the run incomplete
+        (the task is cancelled with the run's other queued work - the store has no `ready -> failed`)."""
+        store = self._store()
+        try:
+            store.record_fact(request_id=self._rid("retry-refused", task["task_id"], len(task.get("attempts") or [])),
+                              run_id=task["run_id"], kind="refusal",
+                              data={"task_id": task["task_id"], "ref": task.get("ref"), "reason": reason,
+                                    "attempts": len(task.get("attempts") or []), "what": "retry_refused"})
+        except (StoreError, ValueError):
+            pass
+
+    def _after_failure(self, store, task_id, run_id):
+        """Apply the retry policy to a task this supervisor just completed `failed`."""
+        view = store.run_view(run_id)
+        task = next(t for t in view["tasks"] if t["task_id"] == task_id)
+        ok, why = policy.retry_eligible(**self.retry_inputs(store, task, view))
+        if ok:
+            try:
+                store.requeue(request_id=self._rid("requeue", task_id, len(task["attempts"])), task_id=task_id,
+                              eligible=True, policy_reason=why)
+            except StoreError as e:
+                why = "requeue_refused:%s" % e.detail.get("reason", e.code)
+                ok = False
+        self.events.append(("retry", task_id, ok, why))
+        return ok, why
+
+    # ── cancel ───────────────────────────────────────────────────────────────────────────────────────
+    def request_cancel(self, run_id):
+        """The gateway's `on_cancel` (any thread; the `cancel_requested` fact is already recorded): live attempts of
+        the run are marked, and their supervisor threads deliver `forgeworker.request_cancel`; queued tasks are
+        cancelled and the run closed by `maintain` on the scheduler's thread. Touches no store."""
+        with self._lock:
+            self._cancel_runs.add(run_id)
+            live = [a for a in self._live.values() if a.run_id == run_id]
+        for a in live:
+            a.cancel_wanted = True
+        if self.wake is not None:
+            self.wake()
+
+    def request_reconcile(self, run_id=None):
+        """The gateway's `on_reconcile` (any thread): the next `maintain` runs a recovery pass."""
+        with self._lock:
+            self._reconcile_wanted = True
+        if self.wake is not None:
+            self.wake()
+
+    def cancel_requested(self, store, run_id):
+        with self._lock:
+            if run_id in self._cancel_runs:
+                return True
+        if self._facts(store, run_id, "cancel_requested"):
+            with self._lock:
+                self._cancel_runs.add(run_id)
+            return True
+        return False
+
+    def _default_request_cancel(self, run_id, attempt_id):
+        from forgeworker import run as RUN
+        return RUN.request_cancel(self.node_state, self.runs_root, run_id, attempt_id,
+                                  by="operator:%d" % self.uid, reason="operator_cancel",
+                                  env=RUN.Env(allow_sticky=self.cfg.allow_sticky))
+
+    def ledger_reason(self, run_id, attempt_id):
+        from forgeworker import cancel as CN
+        try:
+            rec = CN.CancelLedger(os.path.join(self.runs_root, run_id, attempt_id), **self.kw).requested()
+        except (WorkerError, OSError):
+            return None
+        return None if not rec else (rec.get("by"), rec.get("reason"))
+
+    # ── dispatch ─────────────────────────────────────────────────────────────────────────────────────
+    def dispatch(self, task):
+        """The scheduler's callback. Returns False when the task is not taken (it is offered again)."""
+        if self.threaded:
+            th = threading.Thread(target=self._run_task_safe, args=(task,), name="forgesched-attempt", daemon=True)
+            self._threads.append(th)
+            th.start()
+            return True
+        return self._run_task(self.store, task)
+
+    def _run_task_safe(self, task):
+        try:
+            self._run_task(self._store(), task)
+        except Exception as e:  # noqa: BLE001 - a supervisor thread never takes the runner down
+            self.events.append(("error", task.get("task_id"), type(e).__name__, str(e)[:300]))
+        finally:
+            st = getattr(self._tls, "store", None)
+            if st is not None and st is not self.store:
+                self._tls.store = None
+                st.close()
+            if self.wake is not None:
+                self.wake()
+
+    def join(self, timeout=None):
+        for th in list(self._threads):
+            th.join(timeout)
+
+    def _run_task(self, store, task):
+        run_id, task_id = task["run_id"], task["task_id"]
+        view = store.run_view(run_id)
+        if view["state"] != "open":
+            return False
+        if self.cancel_requested(store, run_id):
+            self._cancel_queued(store, view)
+            return False
+        spec = task.get("spec") or {}
+        kind = spec.get("kind")
+        if kind in ("harness", "gate") and not self.budget_ok(view):
+            self.events.append(("budget_refused", task_id))
+            return False
+        prepared = self._prepare(store, view, task)
+        if prepared is False:
+            return False
+        claim = store.claim(request_id=self._rid("claim", task_id, uuid.uuid4().hex[:12]), task_id=task_id,
+                            holder=self.holder, duration_s=self.claim_s)
+        self.events.append(("claim", task_id, claim["attempt_id"]))
+        store.bind_execution(request_id=self._rid("bind", claim["attempt_id"]), task_id=task_id, holder=self.holder,
+                             token=claim["token"], execution_id=claim["attempt_id"])
+        self.events.append(("bind", task_id, claim["attempt_id"]))
+        a = _Attempt(run_id=run_id, task_id=task_id, ref=task.get("ref"), spec=spec, attempt_id=claim["attempt_id"],
+                     seq=claim["seq"], token=claim["token"], claimed_at=self._now(store), view=view, task=task,
+                     cancel_wanted=False, cancel_delivered=False, prepared=prepared, started_at=None, ended_at=None)
+        if kind in ("approval", "close"):
+            return self._runner_task(store, a)
+        deadline = self._deadline(store, view)
+        store.set_attempt_deadline(request_id=self._rid("deadline", a.attempt_id), task_id=task_id, holder=self.holder,
+                                   token=a.token, deadline_utc=deadline)
+        a.deadline = deadline
+        self.events.append(("deadline", task_id, deadline))
+        with self._lock:
+            self._live[a.attempt_id] = a
+        try:
+            return self._attempt(store, a)
+        finally:
+            with self._lock:
+                self._live.pop(a.attempt_id, None)
+
+    def _prepare(self, store, view, task):
+        """Pipeline hook before a claim (T10: native gates, completion edges). None: nothing to prepare."""
+        return None
+
+    def _deadline(self, store, view):
+        """min(now + attempt_timeout_s, run deadline), absolute UTC (AC-4.3)."""
+        b = view.get("budget") or {}
+        now = parse_ts(self._now(store))
+        cand = now + datetime.timedelta(seconds=b.get("attempt_timeout_s") or 1200)
+        if b.get("run_deadline_utc"):
+            cand = min(cand, parse_ts(b["run_deadline_utc"]))
+        return format_ts(cand)
+
+    def remaining_s(self, store, attempt_id):
+        """Seconds left before an attempt's stored deadline (recomputed from the absolute time, e.g. after a restart)."""
+        rows = _query(store, "SELECT deadline_utc FROM attempt_deadlines WHERE attempt_id = ?", (attempt_id,))
+        if not rows:
+            return None
+        return _epoch(rows[0]["deadline_utc"]) - _epoch(self._now(store))
+
+    # ── runner-side tasks (no worker) ────────────────────────────────────────────────────────────────
+    def _runner_task(self, store, a):
+        """An approval task (already granted: the scheduler only offers it then) or the close task."""
+        if a.spec.get("kind") == "close":
+            return self._close_task(store, a)
+        self._complete(store, a, "succeeded", {"class": None, "what": "approval_granted", "launched": False})
+        return True
+
+    def _close_task(self, store, a):
+        head = ((a.view.get("head") or {}).get("head_sha"))
+        ref = self.repo.publish(a.run_id, head) if head else None
+        self._complete(store, a, "succeeded", {"class": None, "what": "close", "published": ref, "launched": False})
+        self.maintain_run(store, a.run_id)
+        return True
+
+    # ── one attempt ──────────────────────────────────────────────────────────────────────────────────
+    def _input_sha(self, store, a):
+        head = (a.view.get("head") or {}).get("head_sha")
+        if a.run_id not in self._bases:
+            req = (a.view.get("request") or {}).get("request") or {}
+            base = req.get("base")
+            if base:
+                try:
+                    self.repo.fetch_base(req["repo"], base)
+                except Exception as e:  # noqa: BLE001 - already present, or unreachable: the attempt input decides
+                    self.events.append(("fetch_base", a.run_id, type(e).__name__))
+            self._bases.add(a.run_id)
+        return head
+
+    def _launch(self, store, a):
+        """-> (argv, plan_info) for the attempt. Raises SchedError(harness_unavailable / policy_violation)."""
+        req = (a.view.get("request") or {}).get("request") or {}
+        name = (req.get("harness") or {}).get("adapter")
+        adapter = self.adapters.get(name)
+        if adapter is None:
+            raise SchedError("harness_unavailable", "adapter %s is not available to this runner" % name, {"adapter": name})
+        ctx_cls = getattr(self.contract_of(name), "LaunchContext", None)
+        if ctx_cls is None:
+            raise SchedError("harness_unavailable", "adapter %s has no LaunchContext" % name, {"adapter": name})
+        remaining = self.remaining_budget(a.view)
+        ctx = ctx_cls(run_id=a.run_id, task_id=a.task_id, attempt_seq=a.seq, procedure=a.spec.get("procedure"),
+                      objective=self._objective(store, a, req), acceptance=tuple(req.get("acceptance") or ()),
+                      workdir="/", resume_session=None, model=(req.get("harness") or {}).get("model"),
+                      effort=(req.get("harness") or {}).get("effort"), tools=tuple((req.get("harness") or {}).get("tools") or ()),
+                      budget_usd=None if remaining.get("cost_usd") is None else max(0.0, float(remaining["cost_usd"])))
+        try:
+            plan = adapter.launch(ctx)
+        except Exception as e:  # noqa: BLE001 - an adapter that cannot plan this attempt runs nothing
+            raise SchedError("harness_unavailable", "adapter %s cannot launch %s: %s" % (name, a.spec.get("procedure"),
+                             type(e).__name__), {"adapter": name}) from None
+        return list(plan.argv), {"adapter": name, "plan": plan, "required": list(plan.required_credential_names),
+                                 "harness_config": plan.harness_config_dir, "session_id": plan.session_id}
+
+    def _objective(self, store, a, req):
+        return req.get("objective") or ""
+
+    def _argv(self, store, a, input_sha):
+        """The attempt's argv and launch info (T10 overrides the native gates)."""
+        return self._launch(store, a)
+
+    def _request(self, store, a, input_sha, argv, info):
+        """The WF-008A RunRequest data (plain, no credential value)."""
+        req = (a.view.get("request") or {}).get("request") or {}
+        rq = a.view.get("request") or {}
+        env = req.get("envelope") or {}
+        backend = env.get("backend", "host")
+        now = _epoch(self._now(store))
+        left = _epoch(a.deadline) - now
+        timeout_s = int(max(1, min(left, LEASE_MAX_S - self.lease_margin_s)))
+        lease_s = int(min(LEASE_MAX_S, max(LEASE_MIN_S, timeout_s + self.lease_margin_s)))
+        if backend == "host":
+            argv = [self.python, "-I", "-S", WSINIT, "--repo", self.repo.path, "--sha", input_sha, "--"] + list(argv)
+        spec = {"argv": argv, "timeout_s": timeout_s, "required_credential_names": list(info.get("required") or [])}
+        if info.get("harness_config"):
+            spec["harness_config"] = list(info["harness_config"])
+        who = "uid:%s" % rq.get("caller_uid")
+        data = {"run_id": a.run_id, "task_id": a.task_id, "attempt_id": a.attempt_id, "holder": self.holder,
+                "token": a.token, "repo": self.repo.path, "sha": input_sha, "state_dir": self.node_state, "spec": spec,
+                "runs_root": self.runs_root, "scratch_root": self.scratch_root, "backend": backend,
+                "network_policy": info.get("network_policy") or env.get("network_policy", "none"),
+                "trusted_host": backend == "host",
+                "authorization": {"authorized_by": who, "time": rq.get("created_at") or self._now(store),
+                                  "scope": "run %s request %s" % (a.run_id, rq.get("request_sha256"))},
+                "authorized_by": who, "grants": list(info.get("grants") or []), "lease_s": lease_s,
+                "harness_config_root": self.harness_root, "unattended": False}
+        if backend == "container":
+            c = self.container or {}
+            if not c.get("runtime_id") or not c.get("image"):
+                raise SchedError("harness_unavailable", "no container runtime is configured for this runner", {})
+            data.update(runtime_id=c["runtime_id"], image=dict(c["image"]))
+        a.timeout_s, a.lease_s = timeout_s, lease_s
+        return data
+
+    def _attempt(self, store, a):
+        a.input_sha = self._input_sha(store, a)
+        try:
+            argv, info = self._argv(store, a, a.input_sha)
+            data = self._request(store, a, a.input_sha, argv, info)
+            from forgeworker import run as RUN
+            req = RUN.RunRequest.from_data(data)
+        except SchedError as e:
+            return self._finish_refused(store, a, e.code, e.message)
+        except (ValueError, WorkerError) as e:
+            return self._finish_refused(store, a, "policy_violation", str(getattr(e, "message", e))[:300])
+        a.info = info
+        if a.cancel_wanted or self.cancel_requested(store, a.run_id):
+            a.cancel_wanted = True
+        res = self._supervise(store, a, req)
+        if self.cancel_requested(store, a.run_id):       # R12: again before the result is mapped
+            a.cancel_wanted = True
+        a.ended_at = self._now(store)
+        return self._map(store, a, res)
+
+    def _supervise(self, store, a, req):
+        """run_attempt in its own thread; renew the lease, deliver a cancel, re-check after the spawn (R12)."""
+        box = {}
+        spawned = threading.Event()
+
+        def popen(*args, **kw):
+            p = subprocess.Popen(*args, **kw)
+            spawned.set()
+            return p
+
+        def work():
+            try:
+                box["res"] = self._run_attempt(req, timeout=a.lease_s + self.lease_margin_s, popen=popen)
+            except Exception as e:  # noqa: BLE001
+                box["exc"] = e
+            finally:
+                spawned.set()
+
+        a.started_at = self._now(store)
+        self.events.append(("run_attempt", a.task_id, a.attempt_id))
+        th = threading.Thread(target=work, name="forgesched-run-attempt", daemon=True)
+        th.start()
+        next_renew = time.monotonic() + self.renew_s
+        checked = False
+        while True:
+            th.join(POLL_S)
+            if spawned.is_set() and not checked:
+                checked = True
+                if self.cancel_requested(store, a.run_id):
+                    a.cancel_wanted = True
+            if a.cancel_wanted and not a.cancel_delivered:
+                try:
+                    self._request_cancel(a.run_id, a.attempt_id)
+                    a.cancel_delivered = True
+                    self.events.append(("cancel_delivered", a.task_id, a.attempt_id))
+                except Exception:  # noqa: BLE001 - the attempt dir may not exist yet: try again next slice
+                    pass
+            if not th.is_alive():
+                break
+            if time.monotonic() >= next_renew:
+                next_renew += self.renew_s
+                try:
+                    store.renew(request_id=self._rid("renew", a.attempt_id, uuid.uuid4().hex[:8]), task_id=a.task_id,
+                                holder=self.holder, token=a.token)
+                except StoreError as e:
+                    self.events.append(("renew_failed", a.task_id, e.code))
+        if "exc" in box:
+            return {"ok": False, "status": "controller_died", "error": {"code": type(box["exc"]).__name__,
+                                                                        "message": str(box["exc"])[:300]},
+                    "blocking": None}
+        return box.get("res") or {"ok": False, "status": "controller_died", "blocking": None}
+
+    def _default_run_attempt(self, req, *, timeout=None, popen=None):
+        from forgeworker import run as RUN
+        kw = {"popen": popen} if popen is not None else {}
+        return RUN.run_attempt(req, timeout=timeout, env=RUN.Env(allow_sticky=self.cfg.allow_sticky),
+                               interpreter=self.controller_python, **kw)
+
+    def _node_interpreter(self):
+        """The node's protected interpreter (node.json `interpreter`): the controller and wsinit run under it."""
+        try:
+            from forgeworker import node as N
+            return N.load(self.node_state, allow_sticky=self.cfg.allow_sticky).interpreter
+        except Exception:  # noqa: BLE001 - no node yet: the runner's own interpreter
+            return None
+
+    # ── mapping ──────────────────────────────────────────────────────────────────────────────────────
+    def _map(self, store, a, res):
+        self.last_result = res
+        status = (res or {}).get("status")
+        a.result = res
+        a.exit = ((res or {}).get("exit") or {}).get("exit_code")
+        self.events.append(("result", a.task_id, status))
+        if status == "completed":
+            return self._completed(store, a, res)
+        if status == "cancelled":
+            self._decode_and_record(store, a, res, complete=False)
+            led = self.ledger_reason(a.run_id, a.attempt_id)
+            if led == ("controller", "timeout") and not a.cancel_wanted:
+                return self._finish(store, a, "failed", "timeout_verified", harness="timeout", delivery="discarded",
+                                    launched=True, retry=True)
+            return self._finish_cancelled(store, a, harness="cancelled", ledger=led)
+        if status == "refused":
+            err = (res or {}).get("error") or {}
+            return self._finish_refused(store, a, err.get("code"), err.get("message"))
+        if status == "failed" and (res or {}).get("blocking") == []:
+            self._decode_and_record(store, a, res, complete=False)
+            return self._finish(store, a, "failed", "worker_failed_verified", harness="worker_failed",
+                                delivery="discarded", launched=bool((res or {}).get("exit") or (res or {}).get("workspace")),
+                                retry=True)
+        return self._handoff(store, a, status or "unknown")
+
+    def _finish_refused(self, store, a, code, message):
+        cls = code if code in ("harness_unavailable", "credential_unavailable", "authorization_refused",
+                               "policy_violation") else refusal_class(code)
+        return self._finish(store, a, "failed", cls, harness="refused", delivery="discarded", launched=False,
+                            retry=True, extra={"refusal_code": code, "message": (message or "")[:300]})
+
+    def _finish_cancelled(self, store, a, *, harness, ledger=None):
+        a.delivery = "discarded"
+        self._record_delivery(store, a, harness, "discarded", None, {"why": "cancelled", "ledger": list(ledger or [])})
+        ok = self._complete(store, a, "cancelled", {"class": None, "harness_outcome": harness,
+                                                    "delivery_outcome": "discarded", "launched": True})
+        if ok:
+            for kind in ("termination_verified", "reconciled"):
+                self._fact(store, a.run_id, kind, "%s:%s" % (kind, a.attempt_id),
+                           {"attempt_id": a.attempt_id, "task_id": a.task_id, "class": None, "by": "controller_result",
+                            "cancel": "operator"})
+            self.maintain_run(store, a.run_id)
+        return True
+
+    def _finish(self, store, a, outcome, cls, *, harness, delivery, launched, retry=False, extra=None, output_sha=None):
+        a.delivery = delivery
+        detail = {"class": cls, "harness_outcome": harness, "delivery_outcome": delivery, "launched": launched}
+        detail.update(extra or {})
+        self._record_delivery(store, a, harness, delivery, output_sha, {k: v for k, v in detail.items()
+                                                                       if k not in ("harness_outcome", "delivery_outcome")})
+        if not self._complete(store, a, outcome, detail):
+            return True
+        if outcome == "failed" and retry:
+            self._after_failure(store, a.task_id, a.run_id)
+        self.maintain_run(store, a.run_id)
+        return True
+
+    def _complete(self, store, a, outcome, detail):
+        """`complete`; an unresolved effect (or any refusal) hands the attempt to recovery instead."""
+        try:
+            store.complete(request_id=self._rid("complete", a.attempt_id), task_id=a.task_id, holder=self.holder,
+                           token=a.token, outcome=outcome, detail=detail)
+        except StoreError as e:
+            self.events.append(("complete_refused", a.task_id, e.code, e.detail.get("reason")))
+            if e.code == "invalid_transition" and e.detail.get("reason") == "effect_unresolved":
+                # the controller verified the end of the attempt; only an effect is uncertain: recovery's effect
+                # verifier makes it `unknown` and a person decides (never retried blind)
+                self._verified[a.attempt_id] = {"status": (getattr(a, "result", None) or {}).get("status"),
+                                                "why": "effect_unresolved"}
+                self._handoff(store, a, "effect_unresolved")
+            else:                                   # an expired lease, a lost fence: recovery owns the attempt now
+                self._handoff(store, a, "complete_refused:%s" % e.code)
+            return False
+        self.events.append(("complete", a.task_id, outcome, detail.get("class")))
+        with self._lock:
+            self._live.pop(a.attempt_id, None)          # terminal: no longer in flight for maintain_run
+        self._summary(store, a, outcome, detail)
+        return True
+
+    def _record_delivery(self, store, a, harness, delivery, output_sha, detail):
+        if not getattr(a, "input_sha", None):
+            return
+        try:
+            store.record_delivery(request_id=self._rid("delivery", a.attempt_id), attempt_id=a.attempt_id,
+                                  input_sha=a.input_sha, harness_outcome=str(harness), delivery_outcome=delivery,
+                                  output_sha=output_sha, detail=detail)
+        except (StoreError, ValueError) as e:
+            self.events.append(("delivery_refused", a.task_id, getattr(e, "code", type(e).__name__)))
+
+    def _fact(self, store, run_id, kind, rid, data):
+        try:
+            store.record_fact(request_id=rid, run_id=run_id, kind=kind, data=data)
+        except (StoreError, ValueError) as e:
+            self.events.append(("fact_refused", kind, getattr(e, "code", type(e).__name__)))
+
+    def _summary(self, store, a, outcome, detail):
+        """The per-attempt record (T10 fills it: `attempt_summary`)."""
+        return None
+
+    # ── hand-off ─────────────────────────────────────────────────────────────────────────────────────
+    def _handoff(self, store, a, why):
+        """No `complete`: give the lease up (1 s) so recovery may look; the verifier decides (module docstring)."""
+        try:
+            r = store.renew(request_id=self._rid("handoff", a.attempt_id), task_id=a.task_id, holder=self.holder,
+                            token=a.token, duration_s=1)
+            expires = r["expires_at"]
+        except StoreError as e:
+            expires = None
+            self.events.append(("handoff_renew_failed", a.task_id, e.code))
+        with self._lock:
+            self._handoffs[a.attempt_id] = {"run_id": a.run_id, "task_id": a.task_id, "expires_at": expires, "why": why}
+            self._live.pop(a.attempt_id, None)
+        self.events.append(("handoff", a.task_id, a.attempt_id, why))
+        self._summary(store, a, None, {"class": None, "handoff": why, "harness_outcome": why,
+                                       "delivery_outcome": None, "launched": True})
+        return True
+
+    def recovery(self, store=None):
+        return Recovery(store or self._store(), verifier=self.verifier, uid=self.uid, ledger_reason=self.ledger_reason,
+                        verified=self._verified)
+
+    def reconcile(self, store=None, request_id=None):
+        """One recovery pass now (serve start, the `reconcile` command, or a hand-off whose lease lapsed)."""
+        store = store or self._store()
+        rep = self.recovery(store).run(request_id)
+        with self._lock:
+            for aid in list(self._handoffs):
+                if any(e.get("attempt_id") == aid and e.get("outcome") in ("applied", "unchanged")
+                       for e in rep["recover"].get("tasks") or []):
+                    self._handoffs.pop(aid, None)
+                    self._verified.pop(aid, None)
+        self.events.append(("reconcile", [r["attempt_id"] for r in rep["reconciled"]]))
+        for run_id in {e["run_id"] for e in rep["recover"].get("tasks") or []}:
+            self.maintain_run(store, run_id)
+        return rep
+
+    # ── upkeep ───────────────────────────────────────────────────────────────────────────────────────
+    def maintain(self, store=None):
+        """Called before every scheduler tick: lapsed hand-offs are reconciled, cancels carried out, finished
+        runs closed."""
+        store = store or self._store()
+        now = self._now(store)
+        with self._lock:
+            due = [h for h in self._handoffs.values() if h["expires_at"] is None or now >= h["expires_at"]]
+            wanted, self._reconcile_wanted = self._reconcile_wanted, False
+        if due or wanted:
+            self.reconcile(store)
+        for run_id in self._open_runs(store):
+            self.maintain_run(store, run_id)
+
+    def _open_runs(self, store):
+        return [r["run_id"] for r in _query(store, "SELECT r.run_id FROM runs r JOIN run_requests q ON q.run_id = "
+                                                   "r.run_id WHERE r.state = 'open' ORDER BY r.created_at, r.run_id")]
+
+    def _cancel_queued(self, store, view):
+        for t in view["tasks"]:
+            if t["state"] in ("ready",) or (t["state"] == "pending" and not t["attempts"]):
+                try:
+                    store.cancel_queued(request_id=self._rid("cancel-queued", t["task_id"]), task_id=t["task_id"])
+                except StoreError:
+                    pass
+
+    def maintain_run(self, store, run_id):
+        """Close the run when its outcome is decided and nothing is in flight (AC-10.1)."""
+        try:
+            view = store.run_view(run_id)
+        except StoreError:
+            return None
+        if view["state"] != "open":
+            return None
+        with self._lock:
+            ours = any(x.run_id == run_id for x in self._live.values())
+        if self.cancel_requested(store, run_id):
+            self._cancel_queued(store, view)
+            view = store.run_view(run_id)
+        verdict = self.run_verdict(store, view)
+        if verdict is None or ours:
+            return None
+        busy = [t for t in view["tasks"] if t["state"] in ("claimed", "running", "recovery_required", "needs_human")]
+        if busy:
+            return None
+        return self._close(store, view, verdict)
+
+    def run_verdict(self, store, view):
+        """The run's outcome once decided, or None while work can still change it. `cancelled` (a cancel was
+        requested), `budget_exhausted` (the budget no longer covers an attempt and something is left), `rejected`
+        (an approval was rejected), `incomplete` (a task ended failed or cancelled with no retry), `accepted` (every
+        task succeeded). T10 refines it with the native gate verdicts."""
+        tasks = view["tasks"]
+        if self.cancel_requested(store, view["run_id"]):
+            return "cancelled"
+        if all(t["state"] == "succeeded" for t in tasks):
+            return "accepted"
+        if any(a["state"] == "rejected" for t in tasks for a in t["approvals"]):
+            return "rejected"
+        if any(t["state"] in ("failed", "cancelled") for t in tasks):
+            return "incomplete"
+        left = [t for t in tasks if t["state"] in ("pending", "ready")]
+        if left and not self.budget_ok(view):
+            return "budget_exhausted"
+        if any(t["state"] == "ready" and t["attempts"] and not self.retry_verdict(task=t, run=view)[0] for t in tasks):
+            return "incomplete"
+        return None
+
+    RESULTS = {"accepted": "completed", "incomplete": "partial", "rejected": "escalated", "cancelled": "partial",
+               "budget_exhausted": "partial"}
+
+    def _close(self, store, view, verdict):
+        run_id = view["run_id"]
+        self._cancel_queued(store, view)
+        view = store.run_view(run_id)
+        if any(t["state"] not in ("succeeded", "failed", "cancelled") for t in view["tasks"]):
+            return None
+        head = (view.get("head") or {}).get("head_sha")
+        published = None
+        if head:
+            try:
+                published = self.repo.publish(run_id, head)
+            except Exception as e:  # noqa: BLE001 - the verdict stands; publication is reported
+                self.events.append(("publish_failed", run_id, type(e).__name__))
+        self._fact(store, run_id, "lifecycle", "close-verdict:%s" % run_id,
+                   {"events": [{"event": "closed", "state_reason": verdict, "head": head, "published": published}]})
+        if verdict == "cancelled":
+            self._fact(store, run_id, "reconciled", "reconciled-run:%s" % run_id,
+                       {"run_id": run_id, "what": "every attempt terminal and reconciled"})
+        try:
+            store.close_run(request_id="close:%s" % run_id, run_id=run_id, result=self.RESULTS[verdict])
+        except StoreError as e:
+            self.events.append(("close_refused", run_id, e.code))
+            return None
+        self.events.append(("closed", run_id, verdict))
+        return verdict
+
+    # ── output, usage, effects ───────────────────────────────────────────────────────────────────────
+    def read_output(self, a):
+        path = os.path.join(self.runs_root, a.run_id, a.attempt_id, "output.log")
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            return None
+        try:
+            chunks, n = [], 0
+            while n <= OUTPUT_READ_MAX:
+                b = os.read(fd, 1024 * 1024)
+                if not b:
+                    break
+                chunks.append(b)
+                n += len(b)
+            return b"".join(chunks)[:OUTPUT_READ_MAX]
+        finally:
+            os.close(fd)
+
+    def _decode(self, a, res, *, complete):
+        name = getattr(a, "info", {}).get("adapter") if hasattr(a, "info") else None
+        adapter = self.adapters.get(name)
+        data = self.read_output(a)
+        if adapter is None or data is None:
+            return None
+        try:
+            return adapter.decode([data], complete=complete)
+        except Exception as e:  # noqa: BLE001 - an adapter that cannot decode reports nothing usable
+            self.events.append(("decode_failed", a.task_id, type(e).__name__))
+            return None
+
+    def _decode_and_record(self, store, a, res, *, complete):
+        if not hasattr(a, "info") or not a.info.get("adapter"):
+            return None
+        d = self._decode(a, res, complete=complete)
+        a.decoded = d
+        self._record_usage(store, a, d)
+        if d is not None:
+            self._record_effects(store, a, d)
+        return d
+
+    def _record_usage(self, store, a, d):
+        now = self._now(store)
+        snaps = list(getattr(d, "usage", ()) or ()) if d is not None else []
+        if not snaps:
+            store.record_usage(request_id=self._rid("usage", a.attempt_id, "none"), attempt_id=a.attempt_id,
+                               scope="unknown", observed_at=now, cumulative_across_resume=False,
+                               missing_reason="usage_not_reported" if d is not None else "output_unavailable")
+            return
+        for i, u in enumerate(snaps):
+            counts = {k: u.get(f) for f, k in accounting.STORE_FIGURES.items()}
+            cost, kind = u.get("cost_usd"), u.get("cost_kind")
+            if cost is None or kind not in ("estimate", "actual"):
+                cost, kind = None, None
+            missing = None if cost is not None and all(v is not None for v in counts.values()) else "not_reported"
+            scope = u.get("scope") if u.get("scope") in accounting.SCOPES else "unknown"
+            store.record_usage(request_id=self._rid("usage", a.attempt_id, i), attempt_id=a.attempt_id, scope=scope,
+                               observed_at=now, cumulative_across_resume=bool(u.get("cumulative_across_resume")),
+                               session_id=u.get("session_id") or None, model=u.get("model") or None,
+                               cost_usd=cost, cost_kind=kind, missing_reason=missing, **counts)
+
+    def _record_effects(self, store, a, d):
+        for e in getattr(d, "effects", ()) or ():
+            eid = "%s/%s" % (a.attempt_id, e.get("effect_id"))
+            try:
+                store.record_effect_intent(request_id=self._rid("effect", eid), task_id=a.task_id, holder=self.holder,
+                                           token=a.token, effect_id=eid, kind="harness_effect",
+                                           intent={"effect": e.get("effect_id"), "repeatable": e.get("repeatable") is True},
+                                           verification={"source": "harness_stream", "attempt_id": a.attempt_id})
+                if e.get("state") == "done":
+                    store.confirm_effect(request_id=self._rid("effect-done", eid), task_id=a.task_id, holder=self.holder,
+                                         token=a.token, effect_id=eid, outcome="done",
+                                         evidence={"source": "harness_stream", "confirmed": True})
+            except StoreError as err:
+                self.events.append(("effect_refused", a.task_id, err.code))
+
+    # ── completed ────────────────────────────────────────────────────────────────────────────────────
+    def _completed(self, store, a, res):
+        if a.cancel_wanted:
+            self._decode_and_record(store, a, res, complete=True)
+            self._discard_workspace(res)
+            return self._finish_cancelled(store, a, harness="completed_after_cancel")
+        return self._completed_harness(store, a, res)
+
+    def _completed_harness(self, store, a, res):
+        d = self._decode_and_record(store, a, res, complete=True)
+        outcome = getattr(d, "outcome", None) or "malformed"
+        if outcome != "success":
+            self._discard_workspace(res)
+            return self._finish(store, a, "failed", harness_class(outcome), harness=outcome, delivery="rejected",
+                                launched=True, retry=True)
+        return self._deliver(store, a, res, harness=outcome)
+
+    def _deliver(self, store, a, res, *, harness, delivery_override=None, extra=None):
+        """Collect the delivery; move the head by compare-and-set for head-moving tasks."""
+        ws = (res or {}).get("workspace")
+        out_sha, delivery, detail = None, delivery_override or "accepted", dict(extra or {})
+        try:
+            if ws:
+                ev = self._collect_evidence(a, ws)
+                detail["evidence"] = sorted(ev)
+            if moves_head(a.spec) and delivery_override is None:
+                out_sha = self._collect_tree(a, res)
+                if out_sha and out_sha != a.input_sha:
+                    store.cas_run_head(request_id=self._rid("head", a.attempt_id), run_id=a.run_id,
+                                       expected_sha=a.input_sha, new_sha=out_sha)
+                    self.events.append(("head", a.run_id, a.input_sha, out_sha))
+            elif delivery_override is None:
+                delivery = "discarded"
+        except StoreError as e:
+            if e.detail.get("reason") == "head_moved":
+                self._discard_workspace(res)
+                return self._finish(store, a, "failed", "policy_violation", harness=harness, delivery="rejected",
+                                    launched=True, extra={"why": "head_moved", "output_sha": out_sha})
+            raise
+        except Exception as e:  # noqa: BLE001 - a hostile or broken workspace is refused, never half-delivered
+            self._discard_workspace(res)
+            return self._finish(store, a, "failed", "policy_violation", harness=harness, delivery="rejected",
+                                launched=True, extra={"why": getattr(e, "reason", type(e).__name__)})
+        self._discard_workspace(res)
+        return self._finish(store, a, "succeeded", None, harness=harness, delivery=delivery, launched=True,
+                            output_sha=out_sha if out_sha != a.input_sha else None, extra=detail)
+
+    def _collect_tree(self, a, res):
+        subject = "chore(run): %s attempt %d [wf-run %s]" % (a.ref, a.seq, a.run_id)
+        body = "run %s\ntask %s\nattempt %s\n" % (a.run_id, a.task_id, a.attempt_id)
+        date = int(_epoch(self._now()))
+        if (res or {}).get("workspace"):
+            return self.repo.snapshot(res["workspace"], a.input_sha, subject=subject, body=body, date=date)
+        if (res or {}).get("accepted") is not None or "accepted" in (res or {}):
+            from forgeworker import workspace as W
+            import hashlib
+            acc = res.get("accepted")
+            src = None
+            if acc:
+                common = W.resolve_common_dir(self.repo.path, **self.kw)
+                src = os.path.join(self.runs_root, ".quarantine", hashlib.sha256(common.encode()).hexdigest()[:24],
+                                   "repo.git")
+            return self.repo.import_container(acc, a.input_sha, subject=subject, body=body, date=date, source=src)
+        return a.input_sha
+
+    def evidence_dir(self, run_id):
+        d = os.path.join(self.state, "runs", run_id, "evidence")
+        os.close(_fs.open_dir_chain(d, create_missing=True, private_leaf=True, **self.kw))
+        return d
+
+    def write_evidence(self, run_id, files):
+        d = self.evidence_dir(run_id)
+        for name, data in sorted(files.items()):
+            tmp = os.path.join(d, ".%s.tmp-%s" % (name, uuid.uuid4().hex[:8]))
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                os.write(fd, bytes(data))
+            finally:
+                os.close(fd)
+            os.replace(tmp, os.path.join(d, name))
+
+    def read_evidence(self, run_id):
+        from .delivery import collect_evidence  # noqa: F401 - same caps
+        d = self.evidence_dir(run_id)
+        out = {}
+        for name in sorted(os.listdir(d)):
+            if name.startswith("."):
+                continue
+            p = os.path.join(d, name)
+            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                out[name] = os.read(fd, 1024 * 1024 + 1)[:1024 * 1024]
+            finally:
+                os.close(fd)
+        return out
+
+    def _collect_evidence(self, a, ws):
+        from .delivery import collect_evidence
+        ev = collect_evidence(ws)
+        if ev:
+            self.write_evidence(a.run_id, ev)
+        return ev
+
+    def _discard_workspace(self, res):
+        ws = (res or {}).get("workspace")
+        if ws and os.path.isabs(ws) and os.path.realpath(ws).startswith(os.path.realpath(self.scratch_root) + os.sep):
+            shutil.rmtree(ws, ignore_errors=True)
+
+    def _default_gate_runner(self, argv, cwd):
+        r = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=1800,
+                           env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C.UTF-8",
+                                "HOME": cwd, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+        return r.returncode, r.stdout.decode("utf-8", "replace")[-65536:]
+
+
+__all__ = ["Supervisor", "refusal_class", "moves_head", "D"]

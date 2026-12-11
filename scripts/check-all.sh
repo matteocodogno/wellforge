@@ -308,7 +308,7 @@ fi
 # forgesched writes the WF-007 store (SQLite >= 3.51.3) and reads spec frontmatter through
 # forge-state.py (pyyaml), so it runs on forgerun's runner. Named as well as globbed, like the
 # suites above, so a deleted or renamed one fails instead of quietly shrinking the sweep.
-FORGESCHED_SUITES="forgesched-request forgesched-gateway forgesched-scheduler forgesched-ownership forgesched-delivery"
+FORGESCHED_SUITES="forgesched-request forgesched-gateway forgesched-scheduler forgesched-ownership forgesched-delivery forgesched-policy forgesched-supervisor"
 # The suites that drive the execution adapters live in scripts/tests (never shipped: the plugin must not
 # reference adapters/runtime); the others in wellforge-plugin/scripts/tests.
 for t in $FORGESCHED_SUITES; do

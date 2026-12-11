@@ -179,8 +179,8 @@ C.check("the run deadline passed: nothing", P.ready_set([E], [], BIG, now=LATER)
 C.check("a budget callable saying no: nothing", P.ready_set([E], [], BIG, now=NOW, budget_ok=lambda r: False), [])
 C.check("eligible() names its reason", [P.eligible(by[k], E, NOW)[1] for k in ("g1", "g3", "g7")],
         ["task_not_ready", "start_prerequisite", "approval"])
-C.check("the retry policy is a stub that answers no until T8", P.retry_eligible(task={}, run={}),
-        (False, "retry_policy_not_implemented"))
+C.check("without the supervisor's retry context the scheduler's default prior-attempt answer is no (R4a)",
+        P.no_retry_context(task={}, run={}), (False, "retry_context_unavailable"))
 
 # ══ 3. the Scheduler on a real store ═══════════════════════════════════════════════════════════
 print("# 3. scheduler on a real store")
@@ -218,7 +218,7 @@ BASE = git(REPO, "rev-parse", "HEAD")
 STATE = os.path.join(ROOT, "st")
 os.makedirs(STATE, 0o700)
 os.chmod(STATE, 0o700)
-for name, obj in (("runner.json", {"schema": CF.SCHEMA, "adapters": {"fake": {"python": sys.executable}},
+for name, obj in (("runner.json", {"schema": CF.SCHEMA, "adapters": {"fake": {"import_dir": os.path.join(REPO_ROOT, "adapters", "runtime"), "module": "wellforge_harness.fake.exec_adapter", "class": "FakeExecutionAdapter", "settings": {"python": sys.executable}}},
                                    "node": {"concurrency": 2, "run_concurrency": 2}}),
                   ("operators.json", {"operators": [{"uid": os.geteuid(), "roles": ["operator", "approver"]}]})):
     fd = os.open(os.path.join(STATE, name), os.O_WRONLY | os.O_CREAT, 0o600)
@@ -342,7 +342,7 @@ SCH5.tick()
 C.check("a ready task with a prior attempt is not dispatched while retry_eligible says no (R4a)",
         (R7["run_id"], "prepare") in yes.sent, False)
 C.check("... it goes to the on_prior_attempt callback with the policy's reason",
-        ("prepare", "retry_policy_not_implemented") in yes.prior, True)
+        ("prepare", "retry_context_unavailable") in yes.prior, True)
 ok_pol = Rec()
 SCH6 = S.Scheduler(STORE, CF.Config(**dict(CFG.__dict__, concurrency=50, run_concurrency=50)), ok_pol.dispatch, CLOCK,
                    retry_eligible=lambda **kw: (True, "test"))
@@ -377,6 +377,9 @@ loop.request_cancel("run-x")
 loop.request_reconcile(None)
 C.check("cancel and reconcile requests are recorded for the supervisor (T8)",
         (loop.cancel_requests, loop.reconcile_requests), (["run-x"], [None]))
+ticked = []
+S.Scheduler(STORE, CFG, None, CLOCK, before_tick=lambda: ticked.append(1)).tick()
+C.check("before_tick (the supervisor's upkeep) runs at the start of every tick", ticked, [1])
 
 STORE.close()
 shutil.rmtree(ROOT, ignore_errors=True)

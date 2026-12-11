@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""forgesched attempt supervisor (WF-009 T8; specs/20261211-headless-runner plan §11, §17 R1, R3, R4, R5, R10-R12;
+AC-4.1-4.4, AC-4.6, AC-6.1-6.3, AC-10.1, AC-11.3).
+
+REAL: the store, the submit pipeline, `RunRepo` (`<state>/repo.git`) and git, the fake execution adapter (its argv
+really runs: `wsinit.py`, then the fake worker, in a workspace checked out from repo.git), the retry policy, recovery
+(`Store.recover`) and the scheduler.
+
+DOUBLE, for result mapping only: `run_attempt` is replaced by `forgesched_testlaunch.HostDouble`, which runs the
+attempt's argv in a fresh checkout and returns a WF-008A result dict; per-case scripts make it return the other WF-008A
+statuses (`refused`, `cancelled` with a `controller/timeout` ledger, `termination_unverified`, ...). It is not a
+controller: leases, fences and process-group verification are WF-008A's and are exercised by the forgeworker suites.
+The recovery verifier is likewise injected per case (a report that proves the end, or one that does not).
+
+The last section is the one REAL host-backend smoke on this machine: the real `run_attempt` with the fake worker on a
+trusted-development node (provisioned as in forgeworker-run.test.py's host cases, with real node layers and a
+protected interpreter found on this machine). macOS cannot prove a host process group gone (R2): the attempt ends
+`termination_unverified`, the runner hands it to recovery, the real verifier child process cannot release it, and the
+task waits for a person (`needs_human`). On Linux it completes.
+
+Run: .venv/bin/python scripts/tests/forgesched-supervisor.test.py
+"""
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import forgesched_testlaunch as L  # noqa: E402
+import forgerun_testlib as T  # noqa: E402
+
+T.need_supported_sqlite()
+from forgerun import Store  # noqa: E402
+from forgerun.errors import StoreError  # noqa: E402
+from forgesched import config as CF  # noqa: E402
+from forgesched import scheduler as S  # noqa: E402
+from forgesched.request import _query  # noqa: E402
+
+SV = L.SV
+C = T.Checker("forgesched-supervisor")
+ME = os.geteuid()
+WORLDS = []
+GONE = {"complete": True, "blocking": [], "controller": {"dead": True, "boot_changed": False}, "seal_id": "s1"}
+NOT_GONE = {"complete": False, "blocking": ["obl-1"], "controller": {"dead": True, "boot_changed": False}}
+SUCCESS = [{"do": "init"}, {"do": "write", "path": "src/a.py", "text": "x = 1\n"},
+           {"do": "usage", "input_tokens": 100, "output_tokens": 50, "cache_read_tokens": 0, "cache_write_tokens": 0,
+            "cost_usd": 0.01},
+           {"do": "final", "text": "done"}, {"do": "result", "status": "success"}]
+
+
+def world(**kw):
+    w = L.World(**kw)
+    WORLDS.append(w)
+    return w
+
+
+def succeed(w, task_id, holder="t"):
+    """Complete a task outside the supervisor (the native gates are T10's; here they only unblock execute)."""
+    c = w.store.claim(request_id="m-c-" + task_id, task_id=task_id, holder=holder, duration_s=600)
+    w.store.bind_execution(request_id="m-b-" + task_id, task_id=task_id, holder=holder, token=c["token"],
+                           execution_id="m-x-" + c["attempt_id"])
+    w.store.complete(request_id="m-d-" + task_id, task_id=task_id, holder=holder, token=c["token"], outcome="succeeded")
+
+
+def native_run(w, adapters, **kw):
+    """A native run whose prepare and spec-approval are done: execute is next."""
+    rep = w.submit(adapters, **kw)
+    succeed(w, rep["tasks"]["prepare"]["task_id"])
+    succeed(w, rep["tasks"]["spec-approval"]["task_id"])
+    return rep
+
+
+def task_of(w, rep, ref):
+    v = w.store.run_view(rep["run_id"])
+    return next(dict(t, run_id=rep["run_id"]) for t in v["tasks"] if t["ref"] == ref)
+
+
+def facts(w, run_id, kind):
+    return [json.loads(r["data"])["data"] for r in _query(
+        w.store, "SELECT data FROM journal WHERE run_id = ? AND type = 'fact.recorded' "
+                 "AND json_extract(data, '$.kind') = ? ORDER BY id", (run_id, kind))]
+
+
+def detail_of(w, attempt_id):
+    rows = _query(w.store, "SELECT data FROM journal WHERE attempt_id = ? AND type = 'task.completed'", (attempt_id,))
+    return json.loads(rows[-1]["data"]).get("detail") if rows else None
+
+
+def kinds(sup):
+    return [e[0] for e in sup.events]
+
+
+def scripted(status, times=1, **extra):
+    """The first `times` attempts end with `status`; later ones run for real (the double's default)."""
+    n = [0]
+
+    def s(req):
+        n[0] += 1
+        return dict({"ok": False, "status": status}, **extra) if n[0] <= times else None
+    return s
+
+
+# ══ 1. adapter loading for serve: generic, and never a test double ════════════════════════════
+print("# 1. adapter loading")
+W0 = world()
+IMP = os.path.join(W0.root, "adapters")
+os.makedirs(os.path.join(IMP, "demo_pkg"), 0o700)
+with open(os.path.join(IMP, "demo_pkg", "__init__.py"), "w") as f:
+    f.write("")
+with open(os.path.join(IMP, "demo_pkg", "real.py"), "w") as f:
+    f.write("class Real:\n    name = 'demo'\n    def __init__(self, level='x'):\n        self.level = level\n"
+            "    def capabilities(self):\n        return {'procedures': {}}\n"
+            "class Double(Real):\n    test_double = True\n"
+            "class Declares(Real):\n    def declaration(self):\n        return {'test_double': True}\n")
+with open(os.path.join(IMP, "demo_pkg", "contract.py"), "w") as f:
+    f.write("class LaunchContext:\n    pass\n\ndef usage_delta(prev, cur, resumed=False):\n    return dict(cur)\n")
+FAKE_DECL = {"import_dir": L.RUNTIME, "module": "wellforge_harness.fake.exec_adapter", "class": "FakeExecutionAdapter",
+             "settings": {"python": sys.executable}}
+
+
+def load_with(adapters):
+    L.write_private(os.path.join(W0.state, "runner.json"), {"schema": CF.SCHEMA, "adapters": adapters})
+    return CF.load_adapters(CF.load(W0.state, allow_sticky=W0.allow_sticky))
+
+
+got = load_with({"fake": FAKE_DECL})
+C.check("an adapter named fake is refused harness_unavailable: test doubles are never offered to users",
+        (got[0], got[2]), ({}, {"fake": {"code": "harness_unavailable", "action": CF.TEST_DOUBLE_REFUSAL}}))
+got = load_with({"other-name": FAKE_DECL})
+C.check("the fake adapter under another name is refused too: its declaration reports test_double",
+        (got[0], got[2].get("other-name", {}).get("action")), ({}, CF.TEST_DOUBLE_REFUSAL))
+base = {"import_dir": IMP, "module": "demo_pkg.real", "settings": {"level": "y"}}
+got = load_with({"d1": dict(base, **{"class": "Double"}), "d2": dict(base, **{"class": "Declares"}),
+                 "d3": dict(base, **{"class": "Real", "test_double": True})})
+C.check("a class saying test_double, a declaration reporting it, a runner.json declaring it: all refused",
+        sorted((n, p["code"], p["action"]) for n, p in got[2].items()),
+        [(n, "harness_unavailable", CF.TEST_DOUBLE_REFUSAL) for n in ("d1", "d2", "d3")])
+got = load_with({"demo": dict(base, **{"class": "Real", "contract_module": "demo_pkg.contract"})})
+C.check("a real adapter is built from its declaration (module, class, settings) with its contract module",
+        (sorted(got[0]), got[0]["demo"].level, got[1]["demo"].__name__, got[2]), (["demo"], "y", "demo_pkg.contract", {}))
+got = load_with({"gone": dict(base, **{"class": "Missing"}), "noimp": dict(base, module="demo_pkg.nothing", **{"class": "X"})})
+C.check("a missing class or module is a problem, never a fallback", (got[0], sorted(got[2])), ({}, ["gone", "noimp"]))
+os.chmod(IMP, 0o777)
+got = load_with({"demo": dict(base, **{"class": "Real"})})
+C.check("an import dir others can write is not trusted", (got[0], got[2]["demo"]["code"]), ({}, "harness_unavailable"))
+os.chmod(IMP, 0o700)
+src = open(os.path.join(L.SCRIPTS, "forgesched", "supervisor.py")).read() + \
+    open(os.path.join(L.SCRIPTS, "forgesched", "config.py")).read()
+C.check("the supervisor and the loader name no adapter package", "wellforge_harness" in src, False)
+
+# ══ 2. one attempt: bind ordering, deadline, the RunRequest, completed -> delivery ════════════
+print("# 2. attempt flow")
+W = world()
+AD, CT = L.fake_adapters(script=SUCCESS)
+R1 = native_run(W, AD)
+H = L.HostDouble(W)
+SUP = W.supervisor(AD, CT, run_attempt=H)
+t = task_of(W, R1, "execute")
+now0 = W.clock.now()
+C.check("dispatch runs the attempt", SUP.dispatch(t), True)
+C.check("order: claim, bind_execution, set_attempt_deadline, then run_attempt (complete needs running, R3)",
+        [k for k in kinds(SUP) if k in ("claim", "bind", "deadline", "run_attempt")][:4],
+        ["claim", "bind", "deadline", "run_attempt"])
+v = W.store.run_view(R1["run_id"])
+t = next(x for x in v["tasks"] if x["ref"] == "execute")
+att = t["attempts"][-1]
+C.check("the attempt's execution id is the attempt id", _query(W.store, "SELECT execution_id FROM executions "
+                                                                       "WHERE attempt_id = ?", (att["attempt_id"],))[0]["execution_id"],
+        att["attempt_id"])
+want_deadline = min(SV.format_ts(SV.parse_ts(now0) + SV.datetime.timedelta(seconds=1200)), v["budget"]["run_deadline_utc"])
+C.check("deadline = min(now + attempt_timeout_s, run deadline), stored as absolute UTC", att["deadline_utc"], want_deadline)
+req = H.calls[0]
+C.check("RunRequest: repo is <state>/repo.git, sha is the input head, host backend, network from the envelope",
+        (req.repo, req.sha, req.backend, req.network_policy, req.trusted_host),
+        (W.run_repo.path, W.base, "host", "unrestricted", True))
+C.check("RunRequest: authorization from the run's request binding (submitting uid, request digest)",
+        (req.authorized_by, req.authorization["authorized_by"], R1["request_sha256"] in req.authorization["scope"]),
+        ("uid:%d" % ME, "uid:%d" % ME, True))
+C.check("RunRequest: spec.timeout_s = deadline - now; lease_s = that plus the margin (within WF-008A's bounds)",
+        (req.spec["timeout_s"], req.lease_s), (1200, 1200 + SV.LEASE_MARGIN_S))
+C.check("RunRequest: the harness config root is under the state dir", req.harness_config_root,
+        os.path.join(W.state, "harness"))
+C.check("host argv: protected python -I -S wsinit.py --repo <repo.git> --sha <input> -- <launch argv>",
+        list(req.spec["argv"][:9]), [SUP.python, "-I", "-S", SV.WSINIT, "--repo", W.run_repo.path, "--sha", W.base, "--"])
+C.check("... then the adapter's own argv (the fake worker)", req.spec["argv"][9:11], [sys.executable, AD["fake"].worker])
+C.check("completed + harness success: the task succeeded", (t["state"], att["state"]), ("succeeded", "succeeded"))
+d = att["delivery"]
+C.check("the delivery: input -> output commit, accepted, harness outcome recorded apart",
+        (d["input_sha"], d["delivery_outcome"], d["harness_outcome"], d["output_sha"] == v["head"]["head_sha"]),
+        (W.base, "accepted", "success", True))
+C.check("the head moved by compare-and-set to the snapshot of the workspace",
+        (v["head"]["head_sha"] != W.base, W.run_repo.read_blob(v["head"]["head_sha"], "src/a.py")), (True, b"x = 1\n"))
+C.check("the workspace is deleted after the snapshot", [os.path.exists(p) for p in H.workspaces], [False])
+u = att["usage"]
+C.check("usage recorded from the decoded output (session, model, counts, cost kind)",
+        [(r["model"], r["input"], r["output"], r["cost_usd"], r["cost_kind"], r["scope"]) for r in u],
+        [("fake-model", 100, 50, 0.01, "estimate", "main")])
+C.check("the completion detail: class none, harness and delivery outcomes apart", detail_of(W, att["attempt_id"]),
+        {"class": None, "harness_outcome": "success", "delivery_outcome": "accepted", "launched": True, "evidence": []})
+
+# ══ 3. the result-mapping table ═══════════════════════════════════════════════════════════════
+print("# 3. result mapping")
+
+
+def one(script=None, *, adapter_script=SUCCESS, verifier=None, budgets=None, ref="execute", rep=None, wld=None,
+        **sup_kw):
+    w = wld or world()
+    ad, ct = L.fake_adapters(script=adapter_script)
+    rep = rep or native_run(w, ad, budgets=budgets)
+    h = L.HostDouble(w, script=script)
+    sup = w.supervisor(ad, ct, run_attempt=h, **({"verifier": verifier} if verifier else {}), **sup_kw)
+    sup.h, sup.launched_at = h, w.clock.now() if w.clock else None
+    sup.dispatch(task_of(w, rep, ref))
+    return w, rep, sup, task_of(w, rep, ref)
+
+
+w, rep, sup, t = one(adapter_script=[{"do": "init"}, {"do": "result", "status": "error", "error": "boom"}])
+a1 = t["attempts"][0]
+C.check("completed + harness error: failed harness_transient, delivery rejected, head unmoved",
+        (a1["state"], detail_of(w, a1["attempt_id"])["class"], a1["delivery"]["delivery_outcome"],
+         w.store.run_view(rep["run_id"])["head"]["head_sha"]), ("failed", "harness_transient", "rejected", w.base))
+C.check("... retry-eligible (attempt 1 of 2, budget left): requeued", (t["state"], ("retry", t["task_id"], True,
+                                                                                     "retry:harness_transient") in sup.events),
+        ("ready", True))
+w, rep, sup, t = one(adapter_script=[{"do": "init"}, {"do": "final", "text": "x"}])
+C.check("completed with no terminal event: interrupted -> harness_transient", detail_of(w, t["attempts"][0]["attempt_id"])
+        ["harness_outcome"], "interrupted")
+for code, cls in (("credential_unavailable", "credential_unavailable"), ("authorization_missing", "authorization_refused"),
+                  ("host_not_trusted", "authorization_refused"), ("capability_unavailable", "harness_unavailable"),
+                  ("closure_unverified", "harness_unavailable"), ("network_policy_unsupported", "policy_violation")):
+    w, rep, sup, t = one(scripted("refused", error={"code": code, "message": "no"}))
+    a1 = t["attempts"][0]
+    C.check("refused %s -> failed %s, never retried" % (code, cls),
+            (a1["state"], detail_of(w, a1["attempt_id"])["class"], t["state"], ("retry", t["task_id"], False,
+                                                                                 "class_never_retried:%s" % cls) in sup.events),
+            ("failed", cls, "failed", True))
+C.check("... and the run closes incomplete (nothing can change it): every queued task cancelled, the head published",
+        (w.store.run_view(rep["run_id"])["state"], [x["state"] for x in w.store.run_view(rep["run_id"])["tasks"]],
+         facts(w, rep["run_id"], "lifecycle")[-1]["events"][0]["state_reason"],
+         L.git(w.run_repo.path, "rev-parse", "refs/heads/wf/" + rep["run_id"]) == w.base),
+        ("closed", ["succeeded", "succeeded", "failed", "cancelled", "cancelled", "cancelled"], "incomplete", True))
+w, rep, sup, t = one(scripted("cancelled", _ledger_timeout=True))
+a1 = t["attempts"][0]
+C.check("cancelled with the controller/timeout ledger (termination verified): failed timeout_verified, retried",
+        (a1["state"], detail_of(w, a1["attempt_id"])["class"], t["state"]), ("failed", "timeout_verified", "ready"))
+w, rep, sup, t = one(scripted("failed", blocking=[]))
+a1 = t["attempts"][0]
+C.check("failed with every obligation settled: failed worker_failed_verified, retried",
+        (a1["state"], detail_of(w, a1["attempt_id"])["class"], t["state"]), ("failed", "worker_failed_verified", "ready"))
+for status, extra in (("termination_unverified", {"blocking": ["obl-1"]}), ("controller_died", {"blocking": None}),
+                      ("controller_timeout", {"blocking": None}), ("cleanup_incomplete", {"blocking": ["obl-2"]}),
+                      ("failed", {"blocking": ["obl-3"]})):
+    w, rep, sup, t = one(scripted(status, **extra), verifier=lambda r, a: dict(NOT_GONE))
+    a1 = t["attempts"][0]
+    C.check("%s%s: no complete, the attempt handed to recovery (lease given up)" % (status, " (blocking)" if status == "failed" else ""),
+            (a1["state"], t["state"], "complete" in kinds(sup), ("handoff", t["task_id"], a1["attempt_id"], status) in sup.events),
+            ("running", "running", False, True))
+    w.clock.advance(5)
+    sup.maintain()
+    t = task_of(w, rep, "execute")
+    C.check("... recovery once the lease lapsed; the verifier cannot prove the end: needs_human",
+            (t["state"], t["state_reason"], facts(w, rep["run_id"], "reconciled")), ("needs_human", "execution_status_unknown", []))
+    C.check("... and the run stays open for a person", w.store.run_view(rep["run_id"])["state"], "open")
+# the verifier proves the end: lost, a reconcile record, and the retry policy decides
+w, rep, sup, t = one(scripted("controller_died", blocking=None), verifier=lambda r, a: dict(GONE))
+w.clock.advance(5)
+sup.maintain()
+t = task_of(w, rep, "execute")
+rec = facts(w, rep["run_id"], "reconciled")
+C.check("controller_died, verifier proves it gone: the attempt lost, the task ready (the store's call)",
+        (t["attempts"][0]["state"], t["state"]), ("lost", "ready"))
+C.check("... termination_verified + reconciled facts, class worker_failed_verified, authorized by runner:<uid>",
+        ([x["class"] for x in rec], len(facts(w, rep["run_id"], "termination_verified")), rec[0]["authorized_by"]),
+        (["worker_failed_verified"], 1, "runner:%d" % ME))
+C.check("... and the scheduler's prior-attempt hook (retry_verdict) allows the retry", sup.retry_verdict(task=t, run=None),
+        (True, "retry:worker_failed_verified"))
+sch = S.Scheduler(w.store, w.cfg, sup.dispatch, w.clock, **sup.scheduler_kwargs())
+sent = sch.tick()
+t = task_of(w, rep, "execute")
+C.check("the retry is dispatched: a second attempt that succeeds", ([x["ref"] for x in sent], [a["state"] for a in t["attempts"]]),
+        (["execute"], ["lost", "succeeded"]))
+# a timeout found by recovery is timeout_verified
+w, rep, sup, t = one(scripted("controller_died", blocking=None, _ledger_timeout=True), verifier=lambda r, a: dict(GONE))
+w.clock.advance(5)
+sup.maintain()
+C.check("a lost attempt whose ledger says controller/timeout is reconciled as timeout_verified",
+        [x["class"] for x in facts(w, rep["run_id"], "reconciled")], ["timeout_verified"])
+# without a reconcile record the policy refuses
+t = task_of(w, rep, "execute")
+inp = sup.retry_inputs(w.store, t, w.store.run_view(rep["run_id"]))
+C.check("retry inputs read from the store", (inp["retry_class"], inp["attempt_state"], inp["reconciled"],
+                                              inp["effect_scope"], inp["attempts"], inp["max_attempts"]),
+        ("timeout_verified", "lost", True, "workspace", 1, 2))
+
+# ══ 4. effects ════════════════════════════════════════════════════════════════════════════════
+print("# 4. effects")
+CNT = os.path.join(W0.root, "effects.log")
+w, rep, sup, t = one(adapter_script=[{"do": "init"}, {"do": "effect", "id": "push", "repeatable": False, "counter": CNT,
+                                                       "confirm": False}, {"do": "result", "status": "success"}])
+eff = _query(w.store, "SELECT effect_id, state, intent FROM effects")
+C.check("an effect intent the harness never confirmed is recorded intended, scoped to the attempt",
+        [(e["effect_id"].split("/")[-1], e["state"], json.loads(e["intent"])) for e in eff],
+        [("push", "intended", {"effect": "push", "repeatable": False})])
+C.check("... complete refuses to bury it: the attempt is handed to recovery", (t["state"], ("complete_refused", t["task_id"],
+                                                                                             "invalid_transition", "effect_unresolved") in sup.events),
+        ("running", True))
+w.clock.advance(5)
+sup.maintain()
+t = task_of(w, rep, "execute")
+C.check("... recovery (the end verified by the controller result) makes the effect unknown: a person decides",
+        (t["state"], t["state_reason"], _query(w.store, "SELECT state FROM effects")[0]["state"]),
+        ("needs_human", "effect_outcome_unknown", "unknown"))
+w, rep, sup, t = one(adapter_script=[{"do": "init"}, {"do": "effect", "id": "mail", "repeatable": False, "counter": CNT},
+                                     {"do": "result", "status": "error"}])
+C.check("a confirmed non-repeatable effect and a harness error: failed, and NOT retried (effect_not_repeatable)",
+        (t["state"], _query(w.store, "SELECT state FROM effects")[0]["state"],
+         [e[3] for e in sup.events if e[0] == "retry"][0].startswith("effect_not_repeatable:")), ("failed", "done", True))
+w, rep, sup, t = one(adapter_script=[{"do": "init"}, {"do": "effect", "id": "cache", "repeatable": True, "counter": CNT},
+                                     {"do": "result", "status": "error"}])
+C.check("a confirmed repeatable effect does not block the retry", t["state"], "ready")
+C.check("the supervisor's docstring states that declared effects are recorded after the fact",
+        "recorded after\nthe fact" in SV.__doc__ or "after the fact" in SV.__doc__.replace("\n", " "), True)
+
+# ══ 5. cancel ═════════════════════════════════════════════════════════════════════════════════
+print("# 5. cancel")
+# 5a. operator cancel while the attempt runs; the cancel fact reaches the supervisor through the store only, so the
+# re-check right after the controller spawned (R12) is what finds it
+w = world()
+ad, ct = L.fake_adapters(script=SUCCESS)
+rep = native_run(w, ad)
+delivered = []
+seen = threading.Event()
+
+
+def cancel_mid(req):
+    other = Store.open(w.run_repo.path, clock=w.clock)          # the gateway's own connection
+    other.record_fact(request_id="cancel-1", run_id=req.run_id, kind="cancel_requested",
+                      data={"by_uid": ME, "request_id": "c1"})
+    other.close()
+    p = popen_box[0](["/bin/sh", "-c", "exit 0"])                # the controller spawn
+    p.wait()
+    seen.wait(10)
+    L.CN.CancelLedger(os.path.join(req.runs_root, req.run_id, req.attempt_id),
+                      allow_sticky=w.allow_sticky).request("operator:%d" % ME, "operator_cancel")
+    return {"ok": False, "status": "cancelled", "blocking": [], "exit": {"exit_code": -15}}
+
+
+popen_box = []
+
+
+class Capture(L.HostDouble):
+    def __call__(self, req, *, timeout=None, popen=None):
+        popen_box[:] = [popen]
+        return super().__call__(req, timeout=timeout, popen=popen)
+
+
+h = Capture(w, script=cancel_mid)
+sup = w.supervisor(ad, ct, run_attempt=h,
+                   request_cancel=lambda run_id, attempt_id: (delivered.append((run_id, attempt_id)), seen.set()))
+sup.dispatch(task_of(w, rep, "execute"))
+t = task_of(w, rep, "execute")
+C.check("R12: the cancel recorded while the attempt started is found right after the spawn and delivered to WF-008A",
+        delivered, [(rep["run_id"], t["attempts"][0]["attempt_id"])])
+C.check("operator cancel: complete(cancelled), delivery discarded", (t["attempts"][0]["state"],
+                                                                      t["attempts"][0]["delivery"]["delivery_outcome"]),
+        ("cancelled", "discarded"))
+C.check("... facts termination_verified and reconciled for the attempt",
+        ([x["attempt_id"] for x in facts(w, rep["run_id"], "termination_verified")],
+         [x.get("attempt_id") for x in facts(w, rep["run_id"], "reconciled")]),
+        ([t["attempts"][0]["attempt_id"]], [t["attempts"][0]["attempt_id"], None]))
+v = w.store.run_view(rep["run_id"])
+C.check("... queued tasks cancelled, the run closed once every attempt is terminal and reconciled",
+        (v["state"], v["result"], [x["state"] for x in v["tasks"]][2:],
+         facts(w, rep["run_id"], "lifecycle")[-1]["events"][0]["state_reason"]),
+        ("closed", "partial", ["cancelled"] * 4, "cancelled"))
+# 5b. a cancel that arrives after the worker finished but before the result is mapped (the second R12 check)
+w = world()
+ad, ct = L.fake_adapters(script=SUCCESS)
+rep = native_run(w, ad)
+
+
+def late_cancel(req):
+    sup_box[0].request_cancel(req.run_id)                      # the gateway's on_cancel, from its thread
+    return None                                                # ... and the worker completes normally
+
+
+sup_box = []
+h = L.HostDouble(w, script=late_cancel)
+sup = w.supervisor(ad, ct, run_attempt=h, request_cancel=lambda r, a: None)
+sup_box.append(sup)
+sup.dispatch(task_of(w, rep, "execute"))
+t = task_of(w, rep, "execute")
+C.check("a cancel before the result is mapped wins over a completed worker: cancelled, nothing delivered, head unmoved",
+        (t["attempts"][0]["state"], t["attempts"][0]["delivery"]["delivery_outcome"],
+         w.store.run_view(rep["run_id"])["head"]["head_sha"], [os.path.exists(p) for p in h.workspaces]),
+        ("cancelled", "discarded", w.base, [False]))
+# 5c. early cancel: before any attempt of the task
+w = world()
+ad, ct = L.fake_adapters(script=SUCCESS)
+rep = native_run(w, ad)
+w.store.record_fact(request_id="cancel-early", run_id=rep["run_id"], kind="cancel_requested", data={"by_uid": ME})
+h = L.HostDouble(w)
+sup = w.supervisor(ad, ct, run_attempt=h)
+C.check("early cancel: the task is not taken, nothing is claimed or run", (sup.dispatch(task_of(w, rep, "execute")),
+                                                                           h.calls, "claim" in kinds(sup)), (False, [], False))
+sup.maintain()
+v = w.store.run_view(rep["run_id"])
+C.check("... the queued tasks are cancelled and the run closes cancelled", (v["state"], [x["state"] for x in v["tasks"]]),
+        ("closed", ["succeeded", "succeeded", "cancelled", "cancelled", "cancelled", "cancelled"]))
+C.check("a closed run is never claimed again (AC-10.1): dispatch declines, the store refuses a claim",
+        (sup.dispatch(task_of(w, rep, "execute")), "claim" in kinds(sup)), (False, False))
+C.raises("... claim on a cancelled task of a closed run", "invalid_transition",
+         lambda: w.store.claim(request_id="late", task_id=task_of(w, rep, "execute")["task_id"], holder="x", duration_s=60))
+
+# ══ 6. deadlines and budgets ══════════════════════════════════════════════════════════════════
+print("# 6. deadlines, budgets")
+w, rep, sup, t = one(scripted("termination_unverified", blocking=["o"]), budgets={"run_wall_s": 900, "attempt_timeout_s": 900})
+a1 = t["attempts"][0]
+v = w.store.run_view(rep["run_id"])
+C.check("the attempt deadline is clamped to the run deadline", a1["deadline_utc"], v["budget"]["run_deadline_utc"])
+launched_at = SV._epoch(sup.launched_at)
+C.check("... spec.timeout_s is what was left of it at launch, the lease that plus the margin",
+        (sup.h.calls[0].spec["timeout_s"], sup.h.calls[0].lease_s),
+        (int(SV._epoch(a1["deadline_utc"]) - launched_at), int(SV._epoch(a1["deadline_utc"]) - launched_at) + SV.LEASE_MARGIN_S))
+w.clock.advance(100)
+sup2 = w.supervisor(L.fake_adapters()[0], L.fake_adapters()[1], run_attempt=L.HostDouble(w))
+C.check("a restarted supervisor recomputes the time left from the stored absolute deadline",
+        round(sup2.remaining_s(w.store, a1["attempt_id"])), round(SV._epoch(a1["deadline_utc"]) - launched_at - 100))
+# cost budget: the first attempt spends 0.015 of 0.02; one more attempt needs 0.01
+spend = [{"do": "init"}, {"do": "usage", "input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0,
+                          "cache_write_tokens": 0, "cost_usd": 0.015}, {"do": "result", "status": "success"}]
+w, rep, sup, t = one(adapter_script=spend, budgets={"cost_ceiling_usd": 0.02})
+view = w.store.run_view(rep["run_id"])
+C.check("remaining budget from the per-turn deltas", round(sup.remaining_budget(view)["cost_usd"], 6), 0.005)
+C.check("pre-dispatch check: below the minimum for one attempt", sup.budget_ok(view), False)
+v = w.store.run_view(rep["run_id"])
+C.check("the attempt that spent it ends, and the run closes budget_exhausted at once (work is left, none can run)",
+        (task_of(w, rep, "execute")["state"], v["state"], facts(w, rep["run_id"], "lifecycle")[-1]["events"][0]["state_reason"],
+         task_of(w, rep, "review")["attempts"]), ("succeeded", "closed", "budget_exhausted", []))
+# a run whose ceiling never covered one attempt: the pre-dispatch check refuses before any claim
+w = world()
+ad, ct = L.fake_adapters(script=SUCCESS)
+rep = native_run(w, ad, budgets={"cost_ceiling_usd": 0.005})
+h = L.HostDouble(w)
+sup = w.supervisor(ad, ct, run_attempt=h)
+C.check("pre-dispatch budget refusal: dispatch declines, nothing claimed or launched",
+        (sup.dispatch(task_of(w, rep, "execute")), task_of(w, rep, "execute")["attempts"], h.calls, kinds(sup)),
+        (False, [], [], ["budget_refused"]))
+sch = S.Scheduler(w.store, w.cfg, sup.dispatch, w.clock, before_tick=sup.maintain, **sup.scheduler_kwargs())
+C.check("the scheduler offers nothing; its upkeep closes the run budget_exhausted",
+        (sch.tick(), w.store.run_view(rep["run_id"])["state"],
+         facts(w, rep["run_id"], "lifecycle")[-1]["events"][0]["state_reason"]), ([], "closed", "budget_exhausted"))
+w, rep, sup, t = one(adapter_script=spend, budgets={"token_ceiling": 20})
+C.check("token budget: 15 of 20 used, one attempt needs 1: allowed", sup.budget_ok(w.store.run_view(rep["run_id"])), True)
+w2, rep2, sup2, t2 = one(adapter_script=spend, budgets={"token_ceiling": 15})
+C.check("token budget: 15 of 15 used: refused", sup2.budget_ok(w2.store.run_view(rep2["run_id"])), False)
+C.check("cap_kind comes from the adapter (the fake declares soft)", w.store.run_view(rep["run_id"])["budget"]["cap_kind"], "soft")
+
+# ══ 7. the real host backend on this machine (smoke) ══════════════════════════════════════════
+print("# 7. real host smoke (%s)" % sys.platform)
+
+
+def protected_interpreter():
+    """A Python whose whole path passes WF-008A's first-stage closure check and whose SQLite the store accepts."""
+    cands = [sys.executable] + sorted(glob.glob(os.path.expanduser("~/.local/share/uv/python/cpython-3.1[2-9]*/bin/python3.1[2-9]"))) + \
+        ["/usr/local/bin/python3", "/opt/homebrew/bin/python3", "/usr/bin/python3"]
+    fw = os.path.join(L.SCRIPTS, "forge-worker.py")
+    for c in cands:
+        if not os.path.isfile(c):
+            continue
+        r = subprocess.run([c, "-I", "-S", fw, "--help"], capture_output=True, env={"PATH": "/usr/bin:/bin"})
+        if r.returncode != 0:
+            continue
+        r = subprocess.run([c, "-I", "-S", "-c", "import sqlite3; print(sqlite3.sqlite_version)"], capture_output=True,
+                           text=True, env={"PATH": "/usr/bin:/bin"})
+        if r.returncode == 0 and tuple(int(x) for x in r.stdout.strip().split(".")) >= (3, 51, 3):
+            return c
+    return None
+
+
+PY = protected_interpreter()
+if PY is None:
+    print("  SKIP: no interpreter on this machine passes the first-stage closure check with SQLite >= 3.51.3")
+else:
+    from forgeworker import node as N
+    w = world(clock=None)                                       # the real controller reads the real clock
+    node = os.path.join(w.root, "node")
+    os.makedirs(node, 0o700)
+    N.provision(node, profile="trusted_development", service_uid=ME, interpreter=PY, allow_sticky=w.allow_sticky)
+    ad, ct = L.fake_adapters(script=SUCCESS)
+    rep = native_run(w, ad)
+    sup = w.supervisor(ad, ct, node_state=node, verifier=None)   # the real run_attempt and the real verifier child
+    C.check("the protected interpreter comes from the node record", (sup.controller_python, sup.python), (PY, PY))
+    sup.dispatch(task_of(w, rep, "execute"))
+    res = sup.last_result
+    t = task_of(w, rep, "execute")
+    print("  smoke: interpreter %s, status %s, exit %s, output %s bytes"
+          % (PY, res.get("status"), (res.get("exit") or {}).get("exit_code"), res.get("output_bytes")))
+    C.check("the fake worker really ran on the host (exit 0, output captured)",
+            ((res.get("exit") or {}).get("exit_code"), (res.get("output_bytes") or 0) > 0), (0, True))
+    if sys.platform == "darwin":
+        C.check("macOS: termination_unverified (R2: a host process group is never proven gone)", res.get("status"),
+                "termination_unverified")
+        C.check("... the runner did not complete it: handed to recovery", (t["state"], "handoff" in kinds(sup)),
+                ("running", True))
+        time.sleep(1.5)                                          # the 1 s lease the runner gave up lapses
+        sup.maintain()
+        t = task_of(w, rep, "execute")
+        rep_ = [e for e in sup.events if e[0] == "reconcile"]
+        print("  smoke: after reconcile the task is %s (%s)" % (t["state"], t["state_reason"]))
+        C.check("... recovery with the real verifier child: the controller dead, the group unverifiable -> needs_human",
+                (t["state"], t["state_reason"], rep_ != []), ("needs_human", "execution_status_unknown", True))
+    else:
+        C.check("Linux: the host attempt completes and is delivered", (res.get("status"), t["state"]),
+                ("completed", "succeeded"))
+
+for wd in WORLDS:
+    wd.close()
+C.done()

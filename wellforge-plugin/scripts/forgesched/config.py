@@ -7,12 +7,19 @@ environment: a setting that is not in `runner.json` has its documented default.
 `runner.json` (`wellforge-runner/1`):
 
     {"schema": "wellforge-runner/1",
-     "adapters": {"fake": {"python": "/abs/python3", "worker": "/abs/exec_worker.py"},
-                  "claude-code": {"claude": "/abs/claude", "plugin_dir": "/abs/wellforge-plugin",
-                                  "config_dir": "<state>/harness/claude-code", "credential_mode": "login"}},
+     "adapters": {"<name>": {"import_dir": "/abs/dir", "module": "pkg.module", "class": "ClassName",
+                             "settings": {...constructor keyword arguments...},
+                             "contract_module": "pkg.contract_module", "grants": ["NAME=env:SRC"], "test_double": false}},
      "node": {"concurrency": 2, "run_concurrency": 2, "backends": ["host"], "node_state": "/abs"},
      "verification": ["native-gate"],
      "operators_file": "<state>/operators.json"}
+
+An adapter is declared, never named by this code: `load_adapters` imports `module` from `import_dir` (a trusted
+directory chain), builds `class(**settings)` and imports `contract_module` (the execution-adapter contract: `LaunchContext` and the
+accounting function `usage_delta`) when one is named; without it the adapter's own module must provide them. **Test doubles are never offered to users**: an adapter named
+`fake`, declared `test_double: true`, whose class says `test_double = True`, or whose `declaration()` reports
+`test_double`, is refused `harness_unavailable` and nothing of it runs (a submit naming it is refused). Tests inject
+their adapters in-process instead.
 
 `operators.json`: `{"operators": [{"uid": 501, "roles": ["operator", "approver"]}]}`.
 """
@@ -40,12 +47,17 @@ LOCK_NAME = "sched.lock"
 RUN_REPO = "repo.git"
 MAX_FILE = 64 * 1024
 ROLES = ("operator", "approver")
-ADAPTERS = ("fake", "claude-code")
+TEST_DOUBLE_NAMES = ("fake",)
+TEST_DOUBLE_REFUSAL = "test doubles are never offered to users"
 BACKENDS = ("host", "container")
 CREDENTIAL_MODES = ("login", "api-key")
 DEFAULT_CONCURRENCY = 2
 MAX_CONCURRENCY = 64
 _VERIFY_NAME = __import__("re").compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_ADAPTER_NAME = __import__("re").compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_MODULE = __import__("re").compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,15}$")
+_IDENT = __import__("re").compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_GRANT = __import__("re").compile(r"^[A-Z_][A-Z0-9_]*=[a-z]+:[^\s]{1,512}$")
 
 
 def _bad(message, **detail):
@@ -158,27 +170,34 @@ def validate_operators(data):
 
 
 def _adapter_settings(name, s):
-    if name == "fake":
-        _only(s, ("python", "worker", "timeout_s"), "adapters.fake")
-        out = {"python": _abs("adapters.fake.python", s.get("python"))}
-        if "worker" in s:
-            out["worker"] = _abs("adapters.fake.worker", s["worker"])
-        if "timeout_s" in s:
-            out["timeout_s"] = _int("adapters.fake.timeout_s", s["timeout_s"], 1, 86400)
-        return out
-    _only(s, ("claude", "plugin_dir", "config_dir", "credential_mode", "grants", "timeout_s"), "adapters.claude-code")
-    out = {k: _abs("adapters.claude-code.%s" % k, s.get(k)) for k in ("claude", "plugin_dir", "config_dir")}
-    mode = s.get("credential_mode", "login")
-    if mode not in CREDENTIAL_MODES:
-        raise _bad("adapters.claude-code.credential_mode must be one of %s" % ", ".join(CREDENTIAL_MODES),
-                   field="adapters.claude-code.credential_mode")
-    out["credential_mode"] = mode
+    """One adapter declaration: where its class is, how it is built, and whether it is a test double."""
+    if not _ADAPTER_NAME.match(name):
+        raise _bad("adapter name %r must match [a-z0-9][a-z0-9-]*" % name, field="adapters")
+    where = "adapters.%s" % name
+    _only(s, ("import_dir", "module", "class", "settings", "contract_module", "grants", "test_double"), where)
+    out = {"import_dir": _abs(where + ".import_dir", s.get("import_dir"))}
+    for key, pat in (("module", _MODULE), ("class", _IDENT)):
+        v = s.get(key)
+        if not isinstance(v, str) or not pat.match(v):
+            raise _bad("%s.%s must be a Python %s name" % (where, key, "module" if key == "module" else "class"),
+                       field="%s.%s" % (where, key))
+        out[key] = v
+    cm = s.get("contract_module")
+    if cm is not None and (not isinstance(cm, str) or not _MODULE.match(cm)):
+        raise _bad("%s.contract_module must be a Python module name" % where, field=where + ".contract_module")
+    out["contract_module"] = cm
+    settings = s.get("settings", {})
+    if not isinstance(settings, dict) or not all(isinstance(k, str) and _IDENT.match(k) for k in settings):
+        raise _bad("%s.settings must be an object of keyword arguments" % where, field=where + ".settings")
+    out["settings"] = dict(settings)
     grants = s.get("grants", [])
-    if not isinstance(grants, list) or not all(isinstance(g, str) and g for g in grants):
-        raise _bad("adapters.claude-code.grants must be a list of grant specs", field="adapters.claude-code.grants")
+    if not isinstance(grants, list) or not all(isinstance(g, str) and _GRANT.match(g) for g in grants):
+        raise _bad("%s.grants must be a list of NAME=source:ref grant specs" % where, field=where + ".grants")
     out["grants"] = list(grants)
-    if "timeout_s" in s:
-        out["timeout_s"] = _int("adapters.claude-code.timeout_s", s["timeout_s"], 1, 86400)
+    td = s.get("test_double", False)
+    if not isinstance(td, bool):
+        raise _bad("%s.test_double must be a boolean" % where, field=where + ".test_double")
+    out["test_double"] = td
     return out
 
 
@@ -188,7 +207,8 @@ def validate_runner(data, state_dir):
     if data.get("schema") != SCHEMA:
         raise _bad("runner.json schema must be %s" % SCHEMA, field="schema")
     adapters = data.get("adapters", {})
-    _only(adapters, ADAPTERS, "adapters")
+    if not isinstance(adapters, dict):
+        raise _bad("adapters must be a JSON object", field="adapters")
     node = _only(data.get("node", {}), ("concurrency", "run_concurrency", "backends", "node_state"), "node")
     conc = _int("node.concurrency", node.get("concurrency", DEFAULT_CONCURRENCY), 1, MAX_CONCURRENCY)
     run_conc = _int("node.run_concurrency", node.get("run_concurrency", conc), 1, MAX_CONCURRENCY)
@@ -216,10 +236,77 @@ def load(state_dir, *, allow_sticky=False):
     return Config(state_dir=state_dir, operators=ops, allow_sticky=allow_sticky, **fields)
 
 
+class _Refused(Exception):
+    def __init__(self, code, action):
+        super().__init__(action)
+        self.code, self.action = code, action
+
+
+def _is_test_double(obj):
+    if getattr(obj, "test_double", False) is True:
+        return True
+    decl = getattr(obj, "declaration", None)
+    if callable(decl):
+        try:
+            d = decl()
+        except Exception:  # noqa: BLE001 - a declaration that cannot be read is not evidence either way
+            return False
+        if getattr(d, "test_double", False) is True or (isinstance(d, dict) and d.get("test_double") is True):
+            return True
+    return False
+
+
+def _import(import_dir, module, allow_sticky):
+    """Import `module` with `import_dir` first on sys.path (a trusted directory chain: no group/other-writable link)."""
+    import importlib
+    try:
+        os.close(_fs.open_dir_chain(import_dir, allow_sticky=allow_sticky))
+    except WorkerError as e:
+        raise _Refused("harness_unavailable", "the adapter import dir %s cannot be trusted: %s" % (import_dir, e.message))
+    if import_dir not in sys.path:
+        sys.path.insert(0, import_dir)
+    try:
+        return importlib.import_module(module)
+    except Exception as e:  # noqa: BLE001 - any import failure is the adapter being unavailable
+        raise _Refused("harness_unavailable", "import %s failed: %s: %s" % (module, type(e).__name__, str(e)[:200]))
+
+
+def load_adapter(name, decl, *, allow_sticky=False):
+    """-> (adapter, contract module or None: its `LaunchContext` and `usage_delta`). Raises `_Refused` (harness_unavailable) for a test double or a failure."""
+    if name in TEST_DOUBLE_NAMES or decl.get("test_double"):
+        raise _Refused("harness_unavailable", TEST_DOUBLE_REFUSAL)
+    mod = _import(decl["import_dir"], decl["module"], allow_sticky)
+    cls = getattr(mod, decl["class"], None)
+    if not isinstance(cls, type):
+        raise _Refused("harness_unavailable", "%s has no class %s" % (decl["module"], decl["class"]))
+    if getattr(cls, "test_double", False) is True:
+        raise _Refused("harness_unavailable", TEST_DOUBLE_REFUSAL)
+    try:
+        adapter = cls(**decl["settings"])
+    except Exception as e:  # noqa: BLE001
+        raise _Refused("harness_unavailable", "%s(**settings) failed: %s: %s" % (decl["class"], type(e).__name__, str(e)[:200]))
+    if _is_test_double(adapter):
+        raise _Refused("harness_unavailable", TEST_DOUBLE_REFUSAL)
+    contract = None
+    if decl.get("contract_module"):
+        contract = _import(decl["import_dir"], decl["contract_module"], allow_sticky)
+        if not callable(getattr(contract, "usage_delta", None)) or not callable(getattr(contract, "LaunchContext", None)):
+            raise _Refused("harness_unavailable", "%s has no LaunchContext / usage_delta" % decl["contract_module"])
+    return adapter, contract
+
+
+def load_adapters(cfg):
+    """Build every adapter `runner.json` declares. -> (adapters {name: adapter}, contracts {name: contract module},
+    problems {name: {"code", "action"}}). A refused adapter is a problem, never a fallback."""
+    adapters, contracts, problems = {}, {}, {}
+    for name, decl in sorted(cfg.adapters.items()):
+        try:
+            adapters[name], contracts[name] = load_adapter(name, decl, allow_sticky=cfg.allow_sticky)
+        except _Refused as e:
+            problems[name] = {"code": e.code, "action": e.action}
+    return adapters, contracts, problems
+
+
 def adapter_wiring_problems(cfg):
-    """{name: why} for every adapter runner.json configures. The execution adapters live in the repository's
-    `adapters/runtime` package, which the shipped plugin does not carry and must not reference (the
-    harness-runtime guard: the test double is never offered to users). Building them for `serve` is left to
-    the task that wires attempt execution (T8/T11); until then every configured adapter is reported
-    unavailable, and a submit naming it is refused `harness_unavailable`, never run through a fallback."""
-    return {name: "execution adapters are not wired into serve yet (T8/T11)" for name in sorted(cfg.adapters)}
+    """{name: why} for every configured adapter that cannot be offered (a test double, an import that fails)."""
+    return {name: p["action"] for name, p in load_adapters(cfg)[2].items()}

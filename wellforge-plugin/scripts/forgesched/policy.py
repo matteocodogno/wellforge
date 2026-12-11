@@ -4,8 +4,10 @@
 * `eligible(task, run, now, budget_ok)` - a task's own eligibility, bounds and footprints aside;
 * `ready_set(views, live, bounds, ...)` - the ordered dispatch list, bounds and footprints applied (AC-3.1, 3.4);
 * `completion_state(task, tasks_by_id)` / `completion_blocked` - the `completion` edge rule (AC-3.2);
-* `retry_eligible(...)` - the retry predicate. **T8 implements it**; until then this stub answers no, so a
-  task with a prior attempt is never re-dispatched by default (R4a).
+* `retry_eligible(...)` - the retry predicate (plan §11, AC-6.2/6.3), pure and mutation-tested: every condition
+  must hold, and the first that does not is the reason;
+* `budget_allows(remaining, minimum)` - the pre-dispatch budget rule (AC-11.3): a soft ceiling refuses dispatch once
+  what remains is below the minimum one attempt needs.
 """
 from __future__ import annotations
 
@@ -182,9 +184,71 @@ def ready_set(views, live, bounds, *, now=None, budget_ok=None, inflight=()):
     return out
 
 
-# ── retry (R4a; T8) ────────────────────────────────────────────────────────────────────────────
-def retry_eligible(*_args, **_kwargs):
-    """STUB until T8: `(False, reason)` - a task with a prior attempt is not re-dispatched. T8 replaces this
-    with the plan §11 predicate (failure class, reconcile record, effects known, effect scope, attempt
-    count, remaining budget)."""
-    return False, "retry_policy_not_implemented"
+# ── retry (R4a; plan §11; AC-6.1-6.3) ─────────────────────────────────────────────────────────
+RETRYABLE_CLASSES = frozenset({"harness_transient", "worker_failed_verified", "timeout_verified"})
+# never retried, whatever else holds (AC-6.3, plan §11): listed so a reason names them explicitly
+NEVER_RETRY_CLASSES = frozenset({"authorization_refused", "credential_unavailable", "harness_unavailable",
+                                 "policy_violation", "plan_not_executable", "resume_failed"})
+TERMINAL_ATTEMPTS = frozenset({"succeeded", "failed", "cancelled", "abandoned", "lost"})
+LOST_ATTEMPTS = frozenset({"lost", "abandoned"})
+UNSETTLED_EFFECTS = frozenset({"intended", "unknown"})
+BUDGET_DIMENSIONS = ("cost_usd", "tokens", "seconds")
+
+
+def budget_allows(remaining, minimum):
+    """True when, for every dimension that has a ceiling (`remaining[d]` not None), what remains is at least the
+    minimum one attempt needs (`minimum[d]`, default 0). No ceiling at all is True; a malformed figure is False."""
+    remaining = remaining or {}
+    minimum = minimum or {}
+    for dim in BUDGET_DIMENSIONS:
+        left = remaining.get(dim)
+        if left is None:
+            continue
+        if isinstance(left, bool) or not isinstance(left, (int, float)):
+            return False
+        if left < (minimum.get(dim) or 0):
+            return False
+    return True
+
+
+def retry_eligible(*, retry_class, attempt_state, reconciled, effects, effect_scope, reached_running, attempts,
+                   max_attempts, remaining_budget, min_attempt_budget, allowed_classes=None):
+    """(eligible, reason) for one more attempt of a task whose last attempt ended (plan §11). Pure: every input is
+    an argument. ALL of these must hold; the first that does not is the reason:
+
+    1. `retry_class` is one of `RETRYABLE_CLASSES` (and of the task's own `allowed_classes`, when given);
+    2. the last attempt is terminal, and a `lost` / `abandoned` one has a reconcile record (`reconciled`);
+    3. no effect (of any attempt of the task) is `intended` or `unknown`, and every `done` one is `repeatable`;
+    4. `effect_scope == "workspace"`, or the attempt never reached `running`;
+    5. `attempts < max_attempts`;
+    6. the remaining budget covers one attempt (`budget_allows`)."""
+    if retry_class in NEVER_RETRY_CLASSES:
+        return False, "class_never_retried:%s" % retry_class
+    if retry_class not in RETRYABLE_CLASSES:
+        return False, "class_not_retryable:%s" % (retry_class,)
+    if allowed_classes is not None and retry_class not in allowed_classes:
+        return False, "class_not_allowed_for_task:%s" % retry_class
+    if attempt_state not in TERMINAL_ATTEMPTS:
+        return False, "attempt_not_terminal:%s" % (attempt_state,)
+    if attempt_state in LOST_ATTEMPTS and not reconciled:
+        return False, "reconcile_record_missing"
+    for e in effects or ():
+        state = (e or {}).get("state")
+        if state in UNSETTLED_EFFECTS:
+            return False, "effect_unsettled:%s" % ((e or {}).get("effect_id"),)
+        if state == "done" and (e or {}).get("repeatable") is not True:
+            return False, "effect_not_repeatable:%s" % ((e or {}).get("effect_id"),)
+    if effect_scope != "workspace" and reached_running:
+        return False, "effect_scope_external"
+    if isinstance(attempts, bool) or not isinstance(attempts, int) or isinstance(max_attempts, bool) \
+            or not isinstance(max_attempts, int) or attempts >= max_attempts:
+        return False, "attempts_exhausted"
+    if not budget_allows(remaining_budget, min_attempt_budget):
+        return False, "budget_exhausted"
+    return True, "retry:%s" % retry_class
+
+
+def no_retry_context(**_kw):
+    """The scheduler's default prior-attempt hook when nothing gathered the retry inputs: never re-dispatch (R4a).
+    The runner wires `Supervisor.retry_verdict`, which reads the inputs from the store and calls `retry_eligible`."""
+    return False, "retry_context_unavailable"

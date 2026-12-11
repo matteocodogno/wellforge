@@ -91,7 +91,7 @@ def make_state(name, operators):
     st = os.path.join(ROOT, name)
     os.makedirs(st, 0o700)
     os.chmod(st, 0o700)
-    write_private(os.path.join(st, "runner.json"), {"schema": CF.SCHEMA, "adapters": {"fake": {"python": sys.executable}},
+    write_private(os.path.join(st, "runner.json"), {"schema": CF.SCHEMA, "adapters": {"fake": {"import_dir": os.path.join(REPO_ROOT, "adapters", "runtime"), "module": "wellforge_harness.fake.exec_adapter", "class": "FakeExecutionAdapter", "settings": {"python": sys.executable}}},
                                                     "verification": ["native-gate"]})
     write_private(os.path.join(st, "operators.json"), {"operators": operators})
     subprocess.run(["git", "init", "-q", "--bare", os.path.join(st, "repo.git")], check=True, env=GITENV)

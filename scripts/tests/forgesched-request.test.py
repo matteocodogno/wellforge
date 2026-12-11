@@ -126,7 +126,7 @@ def make_state(name="state", runner=None, operators=None):
     os.makedirs(st, 0o700)
     os.chmod(st, 0o700)
     write_private(os.path.join(st, "runner.json"), runner or {
-        "schema": CF.SCHEMA, "adapters": {"fake": {"python": sys.executable}},
+        "schema": CF.SCHEMA, "adapters": {"fake": {"import_dir": os.path.join(REPO_ROOT, "adapters", "runtime"), "module": "wellforge_harness.fake.exec_adapter", "class": "FakeExecutionAdapter", "settings": {"python": sys.executable}}},
         "node": {"concurrency": 2, "backends": ["host"]}, "verification": ["native-gate"]})
     write_private(os.path.join(st, "operators.json"), operators or {"operators": [
         {"uid": ME, "roles": ["operator", "approver"]}, {"uid": OP_ONLY, "roles": ["operator"]},
@@ -605,8 +605,8 @@ os.unlink(os.path.join(st, "operators.json"))
 C.check("a missing operators file", cfg_err(lambda: CF.load(st, allow_sticky=STICKY)), "config_missing")
 C.check("defaults: concurrency 2, run bound <= node bound, host backend", (CFG.concurrency, CFG.run_concurrency,
                                                                           CFG.backends), (2, 2, ("host",)))
-C.check("configured adapters are reported unwired until T8/T11 (no adapter is built from shipped code)",
-        sorted(CF.adapter_wiring_problems(CFG)), ["fake"])
+C.check("a configured test double is refused by serve's adapter loader: harness_unavailable, never offered to users",
+        CF.adapter_wiring_problems(CFG), {"fake": CF.TEST_DOUBLE_REFUSAL})
 
 STORE.close()
 shutil.rmtree(ROOT, ignore_errors=True)

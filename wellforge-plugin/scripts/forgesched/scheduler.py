@@ -9,8 +9,9 @@
 
 **The tick** (`Scheduler.tick`) reads the open runs, their views and the live attempts in short read
 snapshots, computes `policy.ready_set`, and hands each chosen task to the injected `dispatch(task)`
-callback (T8 runs the attempt). A task that already has an attempt is dispatched only when
-`policy.retry_eligible` says so; otherwise `on_prior_attempt(task, reason)` is called so the runner moves
+callback (the supervisor runs the attempt). A task that already has an attempt is dispatched only when the
+prior-attempt hook (`retry_eligible(task=..., run=...)`; the runner wires `Supervisor.retry_verdict`, which applies
+`policy.retry_eligible` to what the store holds, and the default `policy.no_retry_context` always says no) allows it; otherwise `on_prior_attempt(task, reason)` is called so the runner moves
 it to `needs_human` or `failed` (R4a). Tasks handed to `dispatch` are tracked as in-flight until the store
 shows them claimed or finished, so they count against the bounds and footprints and are never handed out
 twice. The loop wakes on `wake()` or every 2 s; no store transaction or lock is held across a wait.
@@ -110,16 +111,17 @@ def acquire(node, state_dir, store, *, allow_sticky=False, clock=None, **session
 # ── the scheduler ──────────────────────────────────────────────────────────────────────────────
 class Scheduler:
     """`dispatch(task) -> bool` runs (or starts running) one task; False means it declined and the task is
-    not in flight. `budget_ok(run_view) -> bool` is the ceiling check (T8 computes it from usage).
+    not in flight. `budget_ok(run_view) -> bool` is the ceiling check (the supervisor's, from the per-turn usage deltas).
     `on_prior_attempt(task, reason)` handles a ready task whose retry the policy did not allow."""
 
     def __init__(self, store, cfg, dispatch, clock=None, *, budget_ok=None, on_prior_attempt=None,
-                 retry_eligible=None, idle_s=IDLE_TICK_S):
+                 retry_eligible=None, idle_s=IDLE_TICK_S, before_tick=None):
         self.store, self.cfg, self.dispatch = store, cfg, dispatch
         self.clock = clock or store.clock
         self.budget_ok = budget_ok
         self.on_prior_attempt = on_prior_attempt
-        self.retry_eligible = retry_eligible or policy.retry_eligible
+        self.retry_eligible = retry_eligible or policy.no_retry_context
+        self.before_tick = before_tick          # the supervisor's upkeep (`Supervisor.maintain`), on this thread
         self.idle_s = idle_s
         self._event = threading.Event()
         self._inflight = {}            # task_id -> {run_id, task_id, footprint}
@@ -136,7 +138,7 @@ class Scheduler:
         self._event.set()
 
     def request_cancel(self, run_id):
-        """Registered with the gateway: the intent is already recorded; T8 acts on it."""
+        """Registered with the gateway when no supervisor is wired: the intent is recorded and only queued here."""
         self.cancel_requests.append(run_id)
         self.wake()
 
@@ -186,6 +188,8 @@ class Scheduler:
     def tick(self):
         """Compute the ready set and dispatch it (up to the bounds). Returns the dispatched tasks."""
         self.ticks += 1
+        if self.before_tick is not None:
+            self.before_tick()
         views, _live, ready = self.plan()
         by_run = {v["run_id"]: v for v in views}
         sent = []

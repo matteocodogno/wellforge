@@ -1455,6 +1455,13 @@ jobs:
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-gateway.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-scheduler.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-ownership.test.py
+      # WF-009 T8: the retry policy truth table and the approval-binding / role / glob guards (forgesched-mutants.py
+      # re-runs this suite per mutant, by hand), then the attempt supervisor on a real store, real git and the fake
+      # adapter: bind ordering, deadlines, the WF-008A result-mapping table (run_attempt is a mapping double there),
+      # recovery hand-off, cancel (R12), budgets, and one real host-backend attempt through run_attempt (macOS:
+      # termination_unverified -> reconcile -> needs_human; Linux: completed).
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-policy.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-supervisor.test.py
       # WF-007 T10: the shipped layout. Generates the Codex per-project layout and runs forge-run.py
       # (doctor, info, run create/show) from it, asserting `forgerun` resolves to the generated copy
       # and the package is byte-identical to the plugin's. The generator needs pyyaml.

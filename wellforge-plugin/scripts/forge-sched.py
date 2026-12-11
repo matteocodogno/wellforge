@@ -98,10 +98,18 @@ def cmd_serve(args):
         store = _open_store(cfg)
         store.journal_node(request_id="ownership:" + own.token, kind="ownership",
                            data=dict(own.record(), event="acquired", state_dir=state))
-        adapters, problems = {}, CF.adapter_wiring_problems(cfg)
-        sched = SC.Scheduler(store, cfg, dispatch=None)   # T8 injects the attempt supervisor
+        from forgesched import delivery as DL
+        from forgesched import supervisor as SV  # T8
+        adapters, contracts, refused = CF.load_adapters(cfg)
+        problems = {name: p["action"] for name, p in refused.items()}
+        sup = SV.Supervisor(store, cfg, adapters, contracts=contracts,
+                            run_repo=DL.RunRepo(state, allow_sticky=cfg.allow_sticky),
+                            threaded=True, open_store=lambda: _open_store(cfg))
+        sched = SC.Scheduler(store, cfg, dispatch=sup.dispatch, before_tick=sup.maintain, **sup.scheduler_kwargs())
+        sup.wake = sched.wake
+        recovered = sup.reconcile(store, request_id="serve-start:" + own.token)     # R4: before any dispatch
         gw = GW.Gateway(cfg, lambda: _open_store(cfg), adapters, spec_reader=_spec_reader(cfg),
-                        on_cancel=sched.request_cancel, on_reconcile=sched.request_reconcile, wake=sched.wake)
+                        on_cancel=sup.request_cancel, on_reconcile=sup.request_reconcile, wake=sched.wake)
         gw.start()
         stop = threading.Event()
 
@@ -112,8 +120,11 @@ def cmd_serve(args):
         signal.signal(signal.SIGINT, _stop)
         out({"ok": True, "command": "serve", "state": "serving", "socket": cfg.socket_path, "pid": own.pid,
              "holder_token": own.token, "adapters": sorted(adapters), "adapter_problems": problems,
-             "dispatch": "unavailable until the attempt supervisor (T8) is wired", "trust": TRUST_STATEMENT}, line=True)
+             "recovered": {"reconciled": [r["attempt_id"] for r in recovered["reconciled"]],
+                           "reopened": recovered["reopened"]},
+             "dispatch": "attempt supervisor", "trust": TRUST_STATEMENT}, line=True)
         sched.run_forever(stop)
+        sup.join(5)
         return EXIT_OK
     except SchedError as e:
         out(e.to_reply(), line=True)

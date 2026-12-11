@@ -78,7 +78,7 @@ def make_state(name, profile):
     st = os.path.join(ROOT, name)
     os.makedirs(st, 0o700)
     os.chmod(st, 0o700)
-    for fn, obj in (("runner.json", {"schema": CF.SCHEMA, "adapters": {"fake": {"python": sys.executable}}}),
+    for fn, obj in (("runner.json", {"schema": CF.SCHEMA, "adapters": {"fake": {"import_dir": "/nonexistent", "module": "x", "class": "X"}}}),
                     ("operators.json", {"operators": [{"uid": ME, "roles": ["operator", "approver"]}]})):
         fd = os.open(os.path.join(st, fn), os.O_WRONLY | os.O_CREAT, 0o600)
         os.write(fd, json.dumps(obj).encode())
