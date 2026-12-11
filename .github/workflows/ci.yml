@@ -1452,6 +1452,7 @@ jobs:
       # the scheduler's ready set and footprint overlap, and the single-owner lock with real `serve` processes.
       # forge-state.py reads the spec frontmatter, so these add pyyaml.
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-request.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-gateway.test.py
       # WF-007 T10: the shipped layout. Generates the Codex per-project layout and runs forge-run.py
       # (doctor, info, run create/show) from it, asserting `forgerun` resolves to the generated copy
       # and the package is byte-identical to the plugin's. The generator needs pyyaml.

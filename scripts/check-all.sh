@@ -308,7 +308,7 @@ fi
 # forgesched writes the WF-007 store (SQLite >= 3.51.3) and reads spec frontmatter through
 # forge-state.py (pyyaml), so it runs on forgerun's runner. Named as well as globbed, like the
 # suites above, so a deleted or renamed one fails instead of quietly shrinking the sweep.
-FORGESCHED_SUITES="forgesched-request forgesched-delivery"
+FORGESCHED_SUITES="forgesched-request forgesched-gateway forgesched-delivery"
 for t in $FORGESCHED_SUITES; do
   [ -f "wellforge-plugin/scripts/tests/$t.test.py" ] \
     || { skip "$t.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
