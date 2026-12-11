@@ -20,7 +20,7 @@
 
 | `run_attempt` status | what the supervisor records |
 |---|---|
-| `completed` | output decoded (head+tail capture, the adapter's whole-line rules), usage snapshots, effects, the harness outcome; the delivery collected (host: `RunRepo.snapshot` of the result's workspace, `collect_evidence`, the workspace deleted; container: `import_container` of the accepted commits plus the collected uncommitted patch), the head moved by compare-and-set; `complete(succeeded)`, or `complete(failed)` when the harness outcome is not `success` |
+| `completed` | output decoded (head+tail capture, the adapter's whole-line rules), usage snapshots, effects, the harness outcome; the delivery collected (host: `RunRepo.snapshot` of the result's workspace, `collect_evidence` for a native GATE attempt only - never for a harness attempt - the workspace deleted; container: `import_container` of the accepted commits plus the collected uncommitted patch), the head moved by compare-and-set; `complete(succeeded)`, or `complete(failed)` when the harness outcome is not `success` |
 | `cancelled`, cancel ledger `controller/timeout` (termination verified) | `complete(failed)`, class `timeout_verified` (R5) |
 | `cancelled` by an operator | `complete(cancelled)`, facts `termination_verified` and `reconciled` |
 | `refused` | `complete(failed)`, class `authorization_refused` / `credential_unavailable` / `harness_unavailable` / `policy_violation` - never retried |
@@ -63,6 +63,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -526,11 +527,15 @@ class Supervisor:
         ctx_cls = getattr(self.contract_of(name), "LaunchContext", None)
         if ctx_cls is None:
             raise SchedError("harness_unavailable", "adapter %s has no LaunchContext" % name, {"adapter": name})
+        tools = tuple((req.get("harness") or {}).get("tools") or ())
+        if not tools:
+            # submit refuses `tools: []`; a stored request that has none is never run on the adapter's own default
+            raise SchedError("policy_violation", "the request names no tools for its harness", {"adapter": name})
         remaining = self.remaining_budget(a.view)
         ctx = ctx_cls(run_id=a.run_id, task_id=a.task_id, attempt_seq=a.seq, procedure=a.spec.get("procedure"),
                       objective=self._objective(store, a, req), acceptance=tuple(req.get("acceptance") or ()),
                       workdir="/", resume_session=None, model=(req.get("harness") or {}).get("model"),
-                      effort=(req.get("harness") or {}).get("effort"), tools=tuple((req.get("harness") or {}).get("tools") or ()),
+                      effort=(req.get("harness") or {}).get("effort"), tools=tools,
                       budget_usd=None if remaining.get("cost_usd") is None else max(0.0, float(remaining["cost_usd"])))
         try:
             plan = adapter.launch(ctx)
@@ -1082,7 +1087,7 @@ class Supervisor:
         ws = (res or {}).get("workspace")
         out_sha, delivery, detail = None, delivery_override or "accepted", dict(extra or {})
         try:
-            if ws:
+            if ws and self.native_gate(a):         # M1: `.forge/runs/*` is evidence only from a gate; never from a harness attempt
                 ev = self._collect_evidence(a, ws)
                 detail["evidence"] = sorted(ev)
             if moves_head(a.spec) and delivery_override is None:
@@ -1326,9 +1331,16 @@ class Supervisor:
         return made
 
     def _default_gate_runner(self, argv, cwd):
-        r = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=1800,
-                           env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C.UTF-8",
-                                "HOME": cwd, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+        """Run a runner-side gate command in `cwd` (a scratch checkout the worker authored). Its HOME is a fresh, empty, private
+        (0700) directory of the runner's own tmp, removed afterwards: never `cwd`, where a worker-written `~/.gitconfig`,
+        `~/.config` or `~/.python` would be read as the user's."""
+        home = tempfile.mkdtemp(prefix="gate-home-", dir=self.repo.tmp)
+        try:
+            r = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=1800,
+                               env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C.UTF-8",
+                                    "HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
         return r.returncode, r.stdout.decode("utf-8", "replace")[-65536:]
 
 

@@ -117,11 +117,11 @@ class World:
         return self.base
 
     def submit(self, adapters, *, profile="native", paths=("src/**",), preauth=("spec-approval",), budgets=None,
-               envelope=None, rigor="production", verification=None):
+               envelope=None, rigor="production", verification=None, harness=None):
         self._n += 1
         req = {"schema": R.SCHEMA, "request_id": "s-%d" % self._n, "repo": self.src, "base": self.base,
                "feature": "specs/0001-demo", "objective": "make it so", "acceptance": ["AC-1"], "profile": profile,
-               "rigor": rigor, "declared_risk": "low", "harness": {"adapter": "fake"},
+               "rigor": rigor, "declared_risk": "low", "harness": harness or {"adapter": "fake"},
                "scope": {"paths": list(paths)},
                "envelope": envelope or {"backend": "host", "network_policy": "unrestricted"},
                "preauthorized": list(preauth)}
