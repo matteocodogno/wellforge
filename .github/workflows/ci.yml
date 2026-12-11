@@ -1748,17 +1748,23 @@ jobs:
       # The node's interpreter and host identity, provisioned the way WF-008B will (a root-owned installation), because this runner's own
       # interpreters cannot be the node's: the uv-managed Python lives under /home/runner/work, which the first-stage path rule refuses
       # (first CI run, 48842824696: "no interpreter ... passes WF-008A's first-stage closure check"). A root-owned copy of the same managed
-      # Python (same SQLite, so the store floor is met by the same build every other job here uses) goes to /opt, and the Linux host UUID
-      # copy WF-008A binds the node to (/etc/wellforge/product_uuid, root-owned, from DMI) is written. Both are verified below, not assumed.
-      - name: Provision the node's interpreter and host identity (root-owned)
+      # Python (same SQLite, so the store floor is met by the same build every other job here uses) goes to /usr/lib/wf-node-python, and
+      # the Linux host UUID copy WF-008A binds the node to (/etc/wellforge/product_uuid, root-owned, from DMI) is written. The first
+      # attempt put the copy in /opt (round 2, run 48868852232: "/opt: group_other_writable" - the runner image leaves /opt group-writable
+      # with an ACL). /opt's permissions are NOT changed and no product check is relaxed: the interpreter moves to a directory whose whole
+      # chain is root-owned and not group/other-writable (/, /usr, /usr/lib), and the step below proves that chain instead of assuming it.
+      - name: Provision the node's interpreter and host identity (root-owned, protected location)
         run: |
           set -eu
           uv python install --managed-python 3.13
           src=$(dirname "$(dirname "$(readlink -f "$(uv python find --managed-python 3.13)")")")
-          sudo rm -rf /opt/wf-node-python
-          sudo cp -a "$src" /opt/wf-node-python
-          sudo chown -R root:root /opt/wf-node-python
-          sudo chmod -R go-w /opt/wf-node-python
+          dst=/usr/lib/wf-node-python
+          sudo rm -rf "$dst"
+          sudo cp -a "$src" "$dst"
+          sudo chown -R root:root "$dst"
+          sudo chmod -R go-w "$dst"
+          # the copy may inherit default ACLs from its parent: strip them from the copied tree only (never from a shared directory)
+          sudo setfacl -b -R "$dst"
           sudo install -d -m 0755 -o root -g root /etc/wellforge
           if [ -r /sys/class/dmi/id/product_uuid ] || sudo test -r /sys/class/dmi/id/product_uuid; then
             sudo cat /sys/class/dmi/id/product_uuid | sudo tee /etc/wellforge/product_uuid >/dev/null
@@ -1768,14 +1774,26 @@ jobs:
           sudo chown root:root /etc/wellforge/product_uuid
           sudo chmod 0644 /etc/wellforge/product_uuid
           test -s /etc/machine-id
-          echo "WF_NODE_PYTHON=/opt/wf-node-python/bin/python3.13" >> "$GITHUB_ENV"
-      - name: Verify the node interpreter (first-stage check, SQLite floor)
+          echo "WF_NODE_PYTHON=$dst/bin/python3.13" >> "$GITHUB_ENV"
+      # Explicit preflight, before any scenario: (1) the whole interpreter dependency closure - the tree, every symlink's resolved target,
+      # the shared libraries the interpreter and its extension modules link - must be root-owned, not group/other-writable, free of extra
+      # ACL entries, with every ancestor directory the same; (2) WF-008A's own readiness check (forge-worker.py check) and the SQLite floor.
+      - name: Preflight - verify the interpreter dependency closure, then WF-008A readiness
         run: |
           set -eu
-          py=/opt/wf-node-python/bin/python3.13
-          ls -ld /opt/wf-node-python /etc/wellforge/product_uuid
+          py=/usr/lib/wf-node-python/bin/python3.13
+          real=$(readlink -f "$py")
+          echo "interpreter: $py -> $real"
+          for p in "$py" "$real" /usr/lib/wf-node-python/lib /usr/lib/wf-node-python/lib/python3.13 /usr/lib/wf-node-python/lib/python3.13/lib-dynload /etc/wellforge/product_uuid; do
+            [ -e "$p" ] || continue
+            r=$(readlink -f "$p")
+            echo "--- namei -m $r"; namei -m "$r"
+            echo "--- getfacl $r"; getfacl -p "$r"
+          done
+          /usr/bin/python3 -I scripts/check-interpreter-closure.py /usr/lib/wf-node-python "$py"
           # the path rule judges every ancestor of the checkout too: print them, so a refusal names the directory and its mode
           namei -m "$PWD/wellforge-plugin/scripts/forge-worker.py"
+          # WF-008A's own first-stage readiness check, unchanged, under the node interpreter
           env -i PATH=/usr/bin:/bin "$py" -I -S wellforge-plugin/scripts/forge-worker.py check
           env -i PATH=/usr/bin:/bin "$py" -I -S -c 'import sqlite3, sys; print(sys.version.split()[0], "sqlite", sqlite3.sqlite_version); assert tuple(map(int, sqlite3.sqlite_version.split("."))) >= (3, 51, 3)'
       - name: forgesched-scenarios.test.py (container on rootful dockerd, then host)
