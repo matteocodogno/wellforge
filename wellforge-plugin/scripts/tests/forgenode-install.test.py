@@ -410,6 +410,22 @@ C.check("matching existing identities are reused, nothing recorded for them (N12
         ([o for k, o in mout[:4]], [c for c, _u, _e in mex.commands if c[0] in (ID.DSCL, ID.DSEDITGROUP)]),
         (["exists"] * 4, []))
 
+# regression (CI run 48872439490): `uninstall` removed the interpreter tree, then `import grp` failed (a C extension in lib-dynload)
+C.true("grp and pwd are loaded by importing install (uninstall deletes the interpreter's lib-dynload mid-run)",
+       "grp" in sys.modules and "pwd" in sys.modules)
+
+# regression (CI run 48872439490): the service looks its runtime up in node.json; the registration only wrote the runtime's ledger
+_rt_dir = os.path.join(lay.state_dir, "runtimes", "wellforge-node")
+os.makedirs(_rt_dir, 0o700, exist_ok=True)
+with open(os.path.join(_rt_dir, "runtime.json"), "w") as f:
+    json.dump({"daemon_id": "DAEMON-1", "endpoint": "unix:///run/user/401/docker.sock"}, f)
+C.check("record_runtime_in_node adds the registered runtime to node.json",
+        I.record_runtime_in_node(lay.state_dir, "wellforge-node", owners={0, EUID}, allow_sticky=True), "recorded")
+C.check("node.json then names the runtime with the ledger's daemon id and endpoint",
+        [(r["runtime_id"], r["daemon_id"], r["endpoint"]) for r in N.load(lay.state_dir, owners={0, EUID}, allow_sticky=True).record["runtimes"]],
+        [("wellforge-node", "DAEMON-1", "unix:///run/user/401/docker.sock")])
+C.check("a second call is a no-op", I.record_runtime_in_node(lay.state_dir, "wellforge-node", owners={0, EUID}, allow_sticky=True), "exists")
+
 # regression (CI run 48869776881): /sys/class/dmi/id/product_uuid reports st_size 4096 and holds 37 bytes; copy_dmi refused it
 _tmpf = os.path.join(ROOT, "dmi-source")
 with open(_tmpf, "w") as f:
@@ -436,6 +452,11 @@ I.install(lin, lbdir, lcfg, lex, operator=OPERATOR, ids=IDS, expect_digest=ldige
           canary_image=CANARY)
 lt = tree(lin.root)
 I.apply(I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin), canary_image=CANARY), I.StagingExecutor(lin.root, layers=FakeLayers(), dmi_uuid="12345678-1234-4123-8123-123456789abc"))
+_us = I.uninstall_plan(lin, lcfg)
+C.true("linux uninstall removes the tmpfiles-created IPC dir (it is not in any installed tree)",
+       any(x.kind == "remove_path" and x.args["path"] == lin.ipc_dir for x in _us))
+C.true("linux uninstall ends the user manager before removing the account (disable_linger precedes remove_user)",
+       [x.kind for x in _us].index("disable_linger") < [x.kind for x in _us].index("remove_user"))
 C.check("linux: second apply, same tree", tree(lin.root), lt)
 C.check("linux: ipc 2750 from tmpfiles", T.mode(lin.ipc_dir), 0o2750)
 C.check("linux: product_uuid 0444", T.mode(lin.product_uuid), 0o444)

@@ -192,7 +192,7 @@ def _image_pull(layout, cfg, ref):
     if os.geteuid() != cfg["service"]["uid"]:
         raise NodeError("identity_conflict", "image pull runs as the service identity %s" % cfg["service"]["user"],
                         "run it with sudo -u %s" % cfg["service"]["user"], {"reason": "not_service_identity"})
-    client = D.DockerClient(os.path.realpath(cfg["runtime"]["socket"]), endpoint=D.EndpointPolicy([os.geteuid()]))
+    client = D.DockerClient(os.path.realpath(cfg["runtime"]["socket"]), endpoint=D.EndpointPolicy([{"uid": os.geteuid()}]))   # a peer is {uid, exe?}, not a bare uid
     definition = os.path.join(layout.release_dir(cfg["release_id"]), "wellforge", "worker-image", "definition.json")
     verified = IM.pull(client, ref, layout=layout, definition=definition)
     _out({"ok": True, "image": ref, "id": verified.image_id})

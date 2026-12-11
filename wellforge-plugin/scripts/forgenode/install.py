@@ -24,9 +24,11 @@ database, never from the service-owned `node.json`.
 """
 from __future__ import annotations
 
+import grp  # noqa: F401  (preloaded: `uninstall` deletes the interpreter's lib-dynload before it needs `grp` for the account steps)
 import hashlib
 import json
 import os
+import pwd  # noqa: F401  (same)
 import re
 import secrets
 import shlex
@@ -488,6 +490,8 @@ def uninstall_plan(layout, cfg, *, purge_state=False):
                   Step("disable_linger", user=svc["user"])]
     for key in sorted(d):
         steps.append(Step("remove_path", path=d[key]))
+    if plat == "linux":
+        steps.append(Step("remove_path", path=layout.ipc_dir))      # created by tmpfiles at boot, not by us: nothing else removes it
     for p in (layout.releases_dir, layout.install_root + "/python", layout.incoming_dir) + \
             ((layout.install_root + "/lima",) if plat == "darwin" else ()):
         steps.append(Step("remove_path", path=p))
@@ -535,6 +539,20 @@ def provision_or_match(args, *, reader=None, owners=None, allow_sticky=False):
                 vm_disk=args["vm_disk"], authorized_by=args["authorized_by"], reader=reader, owners=owners,
                 allow_sticky=allow_sticky)
     return "provisioned"
+
+
+def record_runtime_in_node(state_dir, runtime_id, *, owners=None, allow_sticky=False):
+    """Record a registered runtime in `node.json` (WF-008A `Node.register_runtime`): the control plane's service looks its runtime
+    up THERE (service.py `_open_runtime`), while `forge-worker runtime register` writes only the runtime's own ledger
+    (found by the first real Linux run, T9: the service refused `not_registered`). Runs as the service identity. The daemon id
+    and the endpoint come from the ledger the registration just wrote."""
+    from forgeworker import node as N
+    node = N.load(state_dir, owners=owners, allow_sticky=allow_sticky)
+    if any(r["runtime_id"] == runtime_id for r in node.record["runtimes"]):
+        return "exists"
+    rec = json.loads(_read_regular(os.path.join(state_dir, "runtimes", runtime_id, "runtime.json"), MAX_RELEASE).decode("utf-8"))
+    node.register_runtime(runtime_id, daemon_id=rec["daemon_id"], endpoint=rec["endpoint"])
+    return "recorded"
 
 
 # ── executors ───────────────────────────────────────────────────────────────────────────────────────
@@ -762,7 +780,11 @@ class _Executor:
     def _do_disable_linger(self, user):
         for argv in ID.linger_commands(user, enable=False):
             self._cmd(argv, ok=None)
+        self._settle(user)
         return "disabled"
+
+    def _settle(self, user):
+        """Wait until the account owns no process (RealExecutor); staging has none."""
 
     # service managers
     def _loaded(self, label):
@@ -913,6 +935,29 @@ class RealExecutor(_Executor):
                           stderr=r.stderr[-400:].decode("utf-8", "replace"))
         return r.returncode
 
+    def _settle(self, user, *, timeout_s=30):
+        import pwd
+        import time
+        try:
+            uid = pwd.getpwnam(user).pw_uid
+        except KeyError:
+            return
+        end = time.monotonic() + timeout_s
+        while True:
+            left = []
+            for name in os.listdir("/proc"):
+                if name.isdigit():
+                    try:
+                        if os.stat("/proc/" + name).st_uid == uid:
+                            left.append(name)
+                    except OSError:
+                        pass
+            if not left:
+                return
+            if time.monotonic() > end:
+                raise _unsafe("processes of %s are still running after the user manager was ended" % user, pids=left[:10])
+            time.sleep(0.5)
+
     def _do_copy_dmi(self, source, path, mode, owner, group, uid, gid):
         self._guard(path)
         raw = _read_regular(source, 256, trust_size=False).decode("ascii", "replace").strip()   # sysfs: st_size is 4096
@@ -954,6 +999,7 @@ class RealExecutor(_Executor):
             return "exists"
         self._cmd(_register_argv(python, script, state_dir, runtime_id, socket, canary_image, authorized_by, data_root, uid),
                   uid=uid, gid=gid, env={})
+        LC.call_as_service(uid, gid, lambda: record_runtime_in_node(state_dir, runtime_id))
         return "registered"
 
     def _do_require_quiescent(self, state_dir, uid, gid):

@@ -239,7 +239,11 @@ def member_commands(platform, group_name, user_name):
 
 
 def linger_commands(user_name, enable=True):
-    return [[LOGINCTL, "enable-linger" if enable else "disable-linger", user_name]]
+    if enable:
+        return [[LOGINCTL, "enable-linger", user_name]]
+    # disable-linger alone leaves a running user manager (and its dockerd) behind, and `userdel` then refuses the account
+    # ("currently used by process N", first real Linux uninstall, T9): end it too
+    return [[LOGINCTL, "disable-linger", user_name], [LOGINCTL, "terminate-user", user_name]]
 
 
 def remove_user_commands(platform, name):

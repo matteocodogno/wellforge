@@ -69,6 +69,28 @@ rc, out, _ = call(["credential", "status", "ANTHROPIC_API_KEY"], lay)
 C.check("credential without an installation is refused", (rc, "config_invalid" in out), (1, True))
 
 
+# regression (CI run 48872439490): `image pull` built its endpoint policy from a bare uid and crashed with a traceback
+import copy
+from forgeworker import dockerapi as DA
+from forgenode import images as IMG
+_seen = {}
+class _FakeClient:
+    def __init__(self, path, endpoint=None, **kw):
+        _seen["path"], _seen["peers"] = path, endpoint.peers
+_orig = (DA.DockerClient, IMG.pull)
+DA.DockerClient = _FakeClient
+IMG.pull = lambda client, ref, **kw: type("V", (), {"image_id": "sha256:" + "1" * 64})()
+try:
+    _cfg = copy.deepcopy(T.sample_config(lay.platform))
+    _cfg["service"]["uid"] = os.geteuid()
+    _cfg["runtime"]["socket"] = os.path.join(ROOT, "docker.sock")
+    with redirect_stdout(io.StringIO()):
+        _rc = cli._image_pull(lay, _cfg, "registry.example/worker@sha256:" + "a" * 64)
+    C.check("image pull as the service identity builds a valid endpoint policy (peer = its own uid)",
+            (_rc, [p.uid for p in _seen["peers"]]), (0, [os.geteuid()]))
+finally:
+    DA.DockerClient, IMG.pull = _orig
+
 # ── subprocess cases: the real first stage ───────────────────────────────────────────────────────────────
 def clean_interpreter():
     for cand in ("/Library/Developer/CommandLineTools/usr/bin/python3", "/usr/bin/python3", sys.executable):

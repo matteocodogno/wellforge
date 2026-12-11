@@ -238,15 +238,17 @@ endgroup
 # ── 10. AC-3: verify after tamper on the INSTALLED tree (each restored) ──────────────────────────────
 group "10. verify after tamper (installed tree)"
 REL="/opt/wellforge/releases/$RID"
-tamper_case() { # DESC SETUP RESTORE EXPECTED-REASON
-  sudo bash -c "$2"; fn verify > "$WORK/verify.t"; local rc=$?; local reasons; reasons="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sorted({f["reason"] for f in d["findings"]}))' "$WORK/verify.t" 2>/dev/null)"
+tamper_case() { # DESC SETUP RESTORE EXPECTED-REASON-REGEX   (exit 1 with findings, or exit 3: the FIRST STAGE refused to even start)
+  sudo bash -c "$2"; fn verify > "$WORK/verify.t"; local rc=$?
+  local reasons; reasons="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))
+print(sorted({f["reason"] for f in d["findings"]}) if "findings" in d else ["first_stage:" + d["error"]["detail"]["reason"]])' "$WORK/verify.t" 2>/dev/null)"
   sudo bash -c "$3"
-  if [ "$rc" != 0 ] && printf '%s' "$reasons" | grep -q "$4"; then ev AC-3 "verify after tamper: $1" "refused (exit $rc, reasons $reasons)"; else fail "verify after tamper not detected: $1 (rc $rc, $reasons)"; fi
+  if [ "$rc" != 0 ] && printf '%s' "$reasons" | grep -Eq "$4"; then ev AC-3 "verify after tamper: $1" "refused (exit $rc, reasons $reasons)"; else fail "verify after tamper not detected: $1 (rc $rc, $reasons)"; fi
 }
 tamper_case "extra .pth file not in SHA256SUMS" "touch $REL/wellforge/zz-extra.pth" "rm -f $REL/wellforge/zz-extra.pth" extra_file
 tamper_case "extra native module (.so)" "touch /opt/wellforge/python/$PYVER/lib/python3.13/lib-dynload/zz_extra.so" "rm -f /opt/wellforge/python/$PYVER/lib/python3.13/lib-dynload/zz_extra.so" extra_file
 tamper_case "planted symlink" "ln -s /etc/passwd $REL/wellforge/zz-link" "rm -f $REL/wellforge/zz-link" symlink
-tamper_case "group-writable release directory (writable parent)" "chmod g+w $REL/wellforge" "chmod g-w $REL/wellforge" mode
+tamper_case "group-writable release directory (writable parent)" "chmod g+w $REL/wellforge" "chmod g-w $REL/wellforge" "mode|group_other_writable"
 tamper_case "modified file (hash)" "cp -p $REL/wellforge/forge-worker.py $WORK/fw.bak && echo '# x' >> $REL/wellforge/forge-worker.py" "cp -p $WORK/fw.bak $REL/wellforge/forge-worker.py" hash_mismatch
 fn verify > "$WORK/verify.again"; assert "verify is clean again after the restores" test $? = 0
 endgroup
@@ -364,6 +366,12 @@ scan_stdin() { # NAME: reads stdin, counts matches of any pattern
   local n; n="$(grep -c -F -f <(printf '%s\n' "${PATTERNS[@]}") 2>/dev/null)"; echo "${n:-0}"; }
 # patterns go over stdin: sudo closes inherited descriptors (a <(...) would not survive it) and argv must never carry a value
 scan_tree() { printf '%s\n' "${PATTERNS[@]}" | sudo grep -rIl -F -f - "$@" 2>/dev/null | wc -l; }
+# positive control: the scanner must find a planted value, in each form, or its zeroes below mean nothing
+CTRL="$(mktemp /tmp/wf-leakscan-control.XXXXXX)"
+{ printf '%s\n' "$PROOF_VALUE"; printf '%s' "$API_VALUE" | base64 -w0; echo; } > "$CTRL"
+CTRL_HITS="$(scan_tree /tmp)"; rm -f "$CTRL"
+assert "leak scan positive control: a planted value is found in /tmp" test "$CTRL_HITS" -ge 1
+ev AC-7.1 "leak scan positive control" "planted raw + base64 value in /tmp: $CTRL_HITS file(s) found"
 SCAN_TOTAL=0
 rec() { say "leak scan  $1: $2 match(es)"; SCAN_TOTAL=$((SCAN_TOTAL + $2)); }
 rec "journal (whole boot, all units)" "$(sudo journalctl --no-pager -o export 2>/dev/null | LC_ALL=C grep -a -c -F -f <(printf '%s\n' "${PATTERNS[@]}") || true)"

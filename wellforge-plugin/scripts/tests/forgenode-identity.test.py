@@ -109,6 +109,9 @@ C.check("linux groupadd --system", ID.group_commands("linux", "wellforge-ops", 3
 C.check("linux usermod -aG for the operator", ID.member_commands("linux", "wellforge-ops", "operator"),
         [["/usr/sbin/usermod", "-aG", "wellforge-ops", "operator"]])
 C.check("linger", ID.linger_commands("wellforge"), [["/usr/bin/loginctl", "enable-linger", "wellforge"]])
+C.check("disabling linger also ends the user manager (userdel refuses an account with live processes)",
+        ID.linger_commands("wellforge", enable=False),
+        [["/usr/bin/loginctl", "disable-linger", "wellforge"], ["/usr/bin/loginctl", "terminate-user", "wellforge"]])
 every = mu + lu + ID.remove_user_commands("darwin", "x") + ID.remove_group_commands("linux", "x")
 C.true("every command is an absolute binary", all(a[0].startswith("/") for a in every))
 
