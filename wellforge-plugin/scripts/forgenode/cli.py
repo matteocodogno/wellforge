@@ -46,8 +46,11 @@ def _parser():
         s.add_argument("--digest" if name == "plan" else "--expect-digest", dest="digest", required=True)
         s.add_argument("--operator", required=True)
         s.add_argument("--authorized-by", required=True)
-        s.add_argument("--canary-image", required=(name == "install"))
+        s.add_argument("--canary-image")         # absent: install stops once the runtime is up (A13)
         s.add_argument("--slot", action="append", default=[])
+    s = sub.add_parser("register-runtime", add_help=False)
+    s.add_argument("--canary-image", required=True)
+    s.add_argument("--authorized-by")
     sub.add_parser("verify", add_help=False)
     s = sub.add_parser("uninstall", add_help=False)
     s.add_argument("--purge-state", action="store_true")
@@ -135,7 +138,7 @@ def _run(args, layout, package_dir):
             steps = IN.plan(layout, args.bundle, cfg, operator=args.operator, ids=ids, **kw)
             _out({"ok": True, "commands": IN.provisioning_commands(layout, digest=args.digest, bundle_src=args.bundle,
                                                                    operator=args.operator, authorized_by=args.authorized_by,
-                                                                   canary_image=args.canary_image or "<canary-image>"),
+                                                                   ),
                   "steps": [s.describe() for s in steps], "configuration": cfg})
             return EXIT_OK
         result = IN.install(layout, args.bundle, cfg, IN.RealExecutor(), operator=args.operator, ids=ids,
@@ -157,6 +160,11 @@ def _run(args, layout, package_dir):
     if cfg is None:
         raise NodeError("config_invalid", "no deployment configuration at %s" % layout.node_config,
                         "install the node first (forge-node install)")
+    if args.cmd == "register-runtime":
+        result = IN.register(layout, cfg, IN.RealExecutor(), ids=_numeric_ids(layout, cfg), canary_image=args.canary_image,
+                             authorized_by=args.authorized_by)
+        _out({"ok": True, "applied": result})
+        return EXIT_OK
     if args.cmd == "verify":
         findings = IN.verify(layout, cfg, ids=_numeric_ids(layout, cfg))
         _out({"ok": not findings, "findings": findings})

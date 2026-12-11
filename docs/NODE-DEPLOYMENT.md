@@ -39,7 +39,10 @@ caller-owned and not group/other-writable.
 | `check` | anyone | the first stage only |
 | `stage --out DIR` | operator, in a clone | builds the deterministic bundle (pinned, verified upstream artifacts; no image or toolchain build) |
 | `plan --bundle B --digest D --operator U --authorized-by T` | anyone | prints the exact privileged shell lines and install steps; performs nothing |
-| `install --bundle B --expect-digest D --operator U --authorized-by T --canary-image ID` | root, from `incoming/<digest>` only | identities, directories, release, configuration, definitions, runtime, node record, services |
+| `install --bundle B --expect-digest D --operator U --authorized-by T [--canary-image ID]` | root, from `incoming/<digest>` only | identities, directories, release, configuration, definitions, node record, the runtime started; with `--canary-image` also the two activation steps below |
+| `image pull NAME@sha256:HEX` | the service identity | pulls the authorized worker image into the node's daemon, records and verifies its provenance (WF-008A) |
+| `register-runtime --canary-image sha256:ID` | root | WF-008A runtime registration (as the service identity, canary = the pulled image Id), then loads the control-plane service |
+| `proof keychain --operator U` | root, macOS, proof slot declared | the D2 Keychain proof (plan §5.3), only in the authorized window |
 | `verify` | anyone | hashes, layout ownership/modes with parent chains, native closure, definitions, identities |
 | `credential set\|remove\|status NAME` | root | value from stdin or a no-echo prompt, never argv; `status` says present/absent only |
 | `doctor [--json]` | anyone | every check with a named action; the boot recovery class; the residual-risk notes |
@@ -95,8 +98,8 @@ WF-008C. A local "auth status" is not evidence that a model API accepted a crede
 - **WF-009 integration pending:** the scheduler session, the gateway socket across uids (peer uid checked against
   `operators.json`; group membership is transport only), draining for upgrade and `restart --when-idle` wait for WF-009
   to merge. Until then the service starts no dispatcher (target `none`).
-- There is **no published worker image** yet, so `install` cannot complete runtime registration with a canary on a real
-  host; publishing one needs separate authorization.
+- There is **no published worker image** yet, so a real host stops after `install` (runtime up, control plane not
+  loaded): `image pull` and `register-runtime` wait for one; publishing it needs separate authorization.
 - **Upgrade** is manual and never automatic: it requires quiescence (WF-007 predicates, WF-009's `sched.lock`), refuses
   an interpreter change and any rollback across the store schema's point of no return.
 - One node per host; no fleet management, no image building, no general toolchain provisioning.

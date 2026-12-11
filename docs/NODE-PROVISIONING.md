@@ -32,9 +32,10 @@ changes, the test fails until this file is regenerated. `forge-node plan` prints
 1. The maintainer's written approval of this window, naming the operator (`--operator`) and the `--authorized-by` text.
 2. The bundle: staged from the approved commit on this Mac (`forge-node stage`), its digest **equal** to the digest the CI
    `forgenode-bundle-digest` job published for the same commit (plan §3, B2). Different digest: stop.
-3. The canary image: the worker image pulled by its authorized digest (D5). **Open decision**: no worker image is
-   published yet; publishing one is an external operation that needs its own authorization (plan §12). Without it, the
-   window stops after the runtime is up (step 4.6), and `register_runtime` waits.
+3. The canary image: the worker image, pulled by its authorized digest into the node's own daemon (D5) after
+   `install` has started that daemon (§4.2, decision A13). **Open decision**: no worker image is published yet;
+   publishing one is an external operation that needs its own authorization (plan §12). Without it, the window stops
+   after the runtime is up (§4.2 step 7): `register-runtime` and the node service wait.
 4. WF-009 is not in a state where it must not be disturbed (CPU and memory headroom, §6). The other session is told
    the window is opening.
 5. `forge-node doctor` (unprivileged, from the staged bundle) runs clean of errors except "not installed".
@@ -99,7 +100,7 @@ Claude session) keep their groups.
 /usr/bin/sudo /bin/sh -c 'cd /Library/WellForge/incoming/<DIGEST> && test "$(/usr/bin/find . -type f ! -path ./SHA256SUMS | LC_ALL=C /usr/bin/sort)" = "$(/usr/bin/cut -c 67- SHA256SUMS)"'
 /usr/bin/sudo /bin/sh -c 'cd /Library/WellForge/incoming/<DIGEST> && /usr/bin/shasum -a 256 -c SHA256SUMS'
 /usr/bin/sudo /bin/sh -c 'cd /Library/WellForge/incoming/<DIGEST> && test "$(/usr/bin/shasum -a 256 SHA256SUMS | /usr/bin/cut -c 1-64)" = <DIGEST>'
-/usr/bin/sudo /Library/WellForge/incoming/<DIGEST>/python/bin/python3.13 -I -S /Library/WellForge/incoming/<DIGEST>/wellforge/forge-node.py install --bundle /Library/WellForge/incoming/<DIGEST> --expect-digest <DIGEST> --operator OPERATOR --authorized-by AUTHORIZED_BY --canary-image CANARY_IMAGE_ID
+/usr/bin/sudo /Library/WellForge/incoming/<DIGEST>/python/bin/python3.13 -I -S /Library/WellForge/incoming/<DIGEST>/wellforge/forge-node.py install --bundle /Library/WellForge/incoming/<DIGEST> --expect-digest <DIGEST> --operator OPERATOR --authorized-by AUTHORIZED_BY
 ```
 <!-- END generated:provisioning:darwin -->
 
@@ -116,10 +117,15 @@ root-owned copy.
 5. `create_lima_instance` as `_wellforge` (`limactl create --tty=false`, fixed environment, N8);
 6. `provision_node` as `_wellforge` (WF-008A `node.json`, profile `autonomous_isolated`);
 7. `load_service dev.wellforge.lima` (`launchctl bootstrap system …`): the VM starts, the guest provisions rootless Docker;
-8. `register_runtime` as `_wellforge` (WF-008A `runtime register`, canary = the pulled worker image Id) — **waits for
-   precondition 3**;
-9. `load_service dev.wellforge.node`: the root bootstrap reads the declared slots from the System keychain, drops to
-   `_wellforge` and execs the service (plan §5.2).
+`install` stops here (A13): the node's daemon now exists, and the control-plane service is not loaded yet. Then, in
+order:
+
+8. `forge-node credential set WELLFORGE_PROOF_TOKEN` (root; §4.3), so the first bootstrap finds its slot;
+9. `sudo -u _wellforge … forge-node.py image pull <name>@sha256:<digest>`: the authorized worker image into the node's
+   daemon, its provenance verified (WF-008A `images.verify`) — **waits for precondition 3**;
+10. `sudo … forge-node.py register-runtime --canary-image sha256:<Id>`: WF-008A `runtime register` as `_wellforge`
+    (canary = the pulled image Id), then `load_service dev.wellforge.node`: the root bootstrap reads the declared slots
+    from the System keychain, drops to `_wellforge` and execs the service (plan §5.2).
 
 ### 4.3 The synthetic credential and the D2 proof (plan §5.3)
 

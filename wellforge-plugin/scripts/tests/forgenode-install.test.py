@@ -187,7 +187,7 @@ for platform in ("darwin", "linux"):
         parsed = (ns.cmd, ns.digest, ns.canary_image)
     except CLI._Usage as e:
         parsed = "usage: %s" % e
-    C.check("%s: the install line parses with the CLI's own parser" % platform, parsed, ("install", digest, "<canary-image>"))
+    C.check("%s: the install line parses with the CLI's own parser (no canary: A13)" % platform, parsed, ("install", digest, None))
 C.raises_exc("a malformed digest is refused", ValueError, lambda: I.provisioning_commands(L.Layout("darwin"), digest="x", bundle_src="/b"))
 
 # The B1 check lines themselves, run (without sudo: read-only system tools) on a staged incoming copy.
@@ -234,7 +234,11 @@ def compressed(steps):
 
 lay, bdir, digest, cfg = staged("plan-mac")
 steps = I.plan(lay, bdir, cfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lay))
-C.check("macOS step order (B8)", compressed(steps),
+C.check("macOS step order (B8), no canary: install stops once the runtime is up (A13)", compressed(steps),
+        ["identity", "mkdir", "install_python", "install_lima", "install_release", "write_file", "create_lima_instance",
+         "provision_node", "load_service:lima_plist"])
+C.check("macOS step order (B8), with a canary: registration then the node service",
+        compressed(I.plan(lay, bdir, cfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lay), canary_image="sha256:" + "c" * 64)),
         ["identity", "mkdir", "install_python", "install_lima", "install_release", "write_file", "create_lima_instance",
          "provision_node", "load_service:lima_plist", "register_runtime", "load_service:node_plist"])
 C.check("identity steps: service group, service user, ops group, operator into ops ONLY",
@@ -263,10 +267,16 @@ C.true("steps describe themselves without content bytes", "<" in [s for s in ste
 
 lin, lbdir, ldigest, lcfg = staged("plan-linux", "linux")
 lsteps = I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin))
-C.check("Linux step order (B8)", compressed(lsteps),
+C.check("Linux step order (B8), no canary", compressed(lsteps),
+        ["identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi", "provision_node",
+         "enable_linger", "load_service:docker_user_unit"])
+C.check("Linux step order (B8), with a canary",
+        compressed(I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin), canary_image="sha256:" + "c" * 64)),
         ["identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi", "provision_node",
          "enable_linger", "load_service:docker_user_unit", "register_runtime", "load_service:tmpfiles",
          "load_service:node_unit"])
+C.raises("activation without a canary Id is refused", "config_invalid",
+         lambda: I.activation_steps(lin, lcfg, {"python_version": "3.13.18+20261208"}, ids=IDS, canary_image="", authorized_by="t"))
 
 # ── RealExecutor refuses unless root ────────────────────────────────────────────────────────────────────
 if EUID != 0:
@@ -289,6 +299,10 @@ rec = N.load(lay.state_dir, owners={0, EUID}, allow_sticky=True).record
 C.check("node.json: autonomous profile, configured ids, stable interpreter, VM layer recorded",
         (rec["profile"], rec["service_uid"], rec["operator_uid"], rec["interpreter"], rec["layers"]["vm"]["path"]),
         ("autonomous_isolated", 401, 501, lay.python("3.13.18+20261208"), lay.lima_home + "/wellforge-node/diffdisk"))
+C.true("install without a canary loads no node service",
+       ["/bin/launchctl", "bootstrap", "system", lay.service_definitions["node_plist"]] not in [c for c, _u, _e in ex.commands])
+out_reg = I.register(lay, cfg, ex, ids=IDS, canary_image="sha256:" + "c" * 64, authorized_by="test")
+C.check("register-runtime: registration, then the node service", [k for k, _o in out_reg], ["register_runtime", "load_service"])
 cmds = [c for c, _u, _e in ex.commands]
 C.true("identity commands recorded, never run (dscl create of the service user)",
        ["/usr/bin/dscl", ".", "-create", "/Users/_wellforge", "UserShell", "/usr/bin/false"] in cmds)
@@ -398,9 +412,11 @@ C.check("matching existing identities are reused, nothing recorded for them (N12
 
 # ── Linux staging install: tmpfiles creates the setgid ipc dir, DMI copy, verify clean ──────────────────
 lex = I.StagingExecutor(lin.root, layers=FakeLayers(), dmi_uuid="12345678-1234-4123-8123-123456789abc")
-I.install(lin, lbdir, lcfg, lex, operator=OPERATOR, ids=IDS, expect_digest=ldigest, definitions=defs_for(lin))
+CANARY = "sha256:" + "c" * 64             # one-shot install: the canary Id is already in the runtime (A13)
+I.install(lin, lbdir, lcfg, lex, operator=OPERATOR, ids=IDS, expect_digest=ldigest, definitions=defs_for(lin),
+          canary_image=CANARY)
 lt = tree(lin.root)
-I.apply(lsteps, I.StagingExecutor(lin.root, layers=FakeLayers(), dmi_uuid="12345678-1234-4123-8123-123456789abc"))
+I.apply(I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin), canary_image=CANARY), I.StagingExecutor(lin.root, layers=FakeLayers(), dmi_uuid="12345678-1234-4123-8123-123456789abc"))
 C.check("linux: second apply, same tree", tree(lin.root), lt)
 C.check("linux: ipc 2750 from tmpfiles", T.mode(lin.ipc_dir), 0o2750)
 C.check("linux: product_uuid 0444", T.mode(lin.product_uuid), 0o444)

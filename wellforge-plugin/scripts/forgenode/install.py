@@ -273,8 +273,7 @@ def _select(entries, prefix, platform, sums_hex):
 
 
 # ── provisioning commands (plan §4 steps 2-4) ───────────────────────────────────────────────────────
-def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", authorized_by="<authorized-by>",
-                          canary_image="<canary-image>"):
+def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", authorized_by="<authorized-by>"):
     """The exact shell lines of plan §4 steps 2-4 for this platform. System binaries by absolute path; the inventory is
     compared against `SHA256SUMS` with `! -path ./SHA256SUMS` (stricter than `-name`: a planted `SHA256SUMS` deeper in
     the tree is still an extra file)."""
@@ -314,8 +313,8 @@ def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", 
         sh("%s -c %s" % (shasum, SUMS)),
         sh('test "$(%s %s | /usr/bin/cut -c 1-64)" = %s' % (shasum, SUMS, digest)),
         sudo + "%s/python/bin/python3.13 -I -S %s/wellforge/forge-node.py install --bundle %s --expect-digest %s "
-               "--operator %s --authorized-by %s --canary-image %s"
-               % (q(dst), q(dst), q(dst), digest, q(operator), q(authorized_by), q(canary_image)),
+               "--operator %s --authorized-by %s"
+               % (q(dst), q(dst), q(dst), digest, q(operator), q(authorized_by)),
     ]
     return lines
 
@@ -424,6 +423,22 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
         steps.append(Step("enable_linger", user=svc["user"]))
         steps.append(Step("load_service", key="docker_user_unit", path=defs_by_key["docker_user_unit"],
                           label=LINUX_UNITS["docker_user_unit"], scope="user", user=svc["user"], platform=plat))
+    if canary_image is not None:                 # one-shot: the canary Id is already in the runtime (A13)
+        steps += activation_steps(layout, cfg, release, ids=ids, canary_image=canary_image, authorized_by=who,
+                                  runtime_id=runtime_id)
+    return steps
+
+
+def activation_steps(layout, cfg, release, *, ids, canary_image, authorized_by, runtime_id=RUNTIME_ID):
+    """Register the runtime with WF-008A (the canary is an image Id ALREADY in the node's own daemon), then load the
+    control-plane service (decision A13). Separate from `plan` because on a fresh node the daemon only exists once
+    `install` has started it: install, `credential set`, `image pull` as the service identity, then `register-runtime`."""
+    if not isinstance(canary_image, str) or not canary_image:
+        raise NodeError("config_invalid", "registering the runtime needs the canary image Id (sha256:<Id>)",
+                        "pull the authorized worker image first (forge-node image pull) and pass its Id")
+    plat, svc, rid, who = layout.platform, cfg["service"], cfg["release_id"], authorized_by
+    defs_by_key = layout.service_definitions
+    steps = []
     steps.append(Step("register_runtime", python=layout.python(release["python_version"]),
                       script=layout.release_dir(rid) + "/wellforge/forge-worker.py", state_dir=layout.state_dir,
                       runtime_id=runtime_id, socket=cfg["runtime"]["socket"], canary_image=canary_image,
@@ -437,6 +452,17 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
         steps.append(Step("load_service", key="node_plist", path=defs_by_key["node_plist"], label=SERVICE_LABEL,
                           scope="system", platform=plat))
     return steps
+
+
+def register(layout, cfg, executor, *, ids, canary_image, authorized_by=None, runtime_id=RUNTIME_ID):
+    """`forge-node register-runtime` (root): the activation steps for the INSTALLED release (its protected
+    release.json, never a bundle)."""
+    cfg = CF.validate(cfg)
+    release = read_release(os.path.join(layout.release_dir(cfg["release_id"]), RELEASE_JSON))
+    if release.get("platform") != layout.platform:
+        raise _unsafe("the installed release is for another platform", platform=release.get("platform"))
+    return apply(activation_steps(layout, cfg, release, ids=ids, canary_image=canary_image,
+                                  authorized_by=authorized_by or cfg["authorized_by"], runtime_id=runtime_id), executor)
 
 
 def uninstall_plan(layout, cfg, *, purge_state=False):

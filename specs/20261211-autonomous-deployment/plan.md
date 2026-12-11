@@ -141,7 +141,10 @@ trust.
 pinned (review B8), because WF-008A's node record needs every identity layer at provisioning: identities → directories
 → `install_python`/`install_lima`/`install_release` → configuration and definitions written (not loaded) →
 `copy_dmi` (Linux) → `create_lima_instance` (macOS) → `provision_node` (records the VM disk layer) → load the runtime
-(Lima daemon / lingering user unit) → `register_runtime` → load the control-plane service. The kinds are
+(Lima daemon / lingering user unit) → `register_runtime` → load the control-plane service. The last two are the
+activation steps (A13): `install` runs them only with `--canary-image`; otherwise it stops once the runtime is up, and
+the operator runs `credential set`, `image pull` (as the service identity, into the node's own daemon) and
+`register-runtime`. The kinds are
 `ensure_group`, `ensure_user`, `add_member`, `mkdir`, `install_release` (copy plus canonical modes and atomic rename),
 `write_file` (owner, mode, atomic), `provision_node` (in a child process dropped to the service uid: WF-008A
 `node.provision(profile="autonomous_isolated", authorized_by=…)` writes `node.json`), `enable_linger`, `copy_dmi`,

@@ -25,7 +25,7 @@ PROV = os.path.join(REPO, "docs", "NODE-PROVISIONING.md")
 DEPLOY = os.path.join(REPO, "docs", "NODE-DEPLOYMENT.md")
 ZERO = "0" * 64
 PLACEHOLDERS = {"digest": "<DIGEST>", "bundle": "/Users/OPERATOR/wellforge-bundle", "operator": "OPERATOR",
-                "authorized_by": "AUTHORIZED_BY", "canary": "CANARY_IMAGE_ID", "svc_id": 309, "ops_id": 310}
+                "authorized_by": "AUTHORIZED_BY", "svc_id": 309, "ops_id": 310}
 
 
 def render(name):
@@ -34,8 +34,7 @@ def render(name):
     p = PLACEHOLDERS
     if name.startswith("provisioning:"):
         lines = [c.replace(ZERO, p["digest"]) for c in IN.provisioning_commands(
-            lay, digest=ZERO, bundle_src=p["bundle"], operator=p["operator"], authorized_by=p["authorized_by"],
-            canary_image=p["canary"])]
+            lay, digest=ZERO, bundle_src=p["bundle"], operator=p["operator"], authorized_by=p["authorized_by"])]
     else:
         cmds = (ID.group_commands(plat, lay.service_user, p["svc_id"], "service")
                 + ID.group_commands(plat, lay.ops_group, p["ops_id"], "ops")

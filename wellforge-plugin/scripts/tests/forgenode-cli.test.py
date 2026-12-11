@@ -50,8 +50,9 @@ def call(argv, layout=None):
 lay = Layout("darwin" if sys.platform == "darwin" else "linux", root=ROOT)
 C.check("no command is usage (2)", call([], lay)[0], 2)
 C.check("unknown command is usage (2)", call(["nonsense"], lay)[0], 2)
-C.check("install without --canary-image is usage (2)",
-        call(["install", "--bundle", ROOT, "--expect-digest", "0" * 64, "--operator", "x", "--authorized-by", "t"], lay)[0], 2)
+C.check("register-runtime without --canary-image is usage (2)", call(["register-runtime"], lay)[0], 2)
+rc, out, _ = call(["register-runtime", "--canary-image", "sha256:" + "c" * 64], lay)
+C.check("register-runtime without an installation is refused", (rc, "config_invalid" in out), (1, True))
 C.check("--slot without a purpose is usage (2)",
         call(["plan", "--bundle", ROOT, "--digest", "0" * 64, "--operator", "x", "--authorized-by", "t", "--slot", "A_KEY"], lay)[0], 2)
 rc, out, _ = call(["plan", "--bundle", ROOT, "--digest", "0" * 64, "--operator", "x", "--authorized-by", "t"], lay)

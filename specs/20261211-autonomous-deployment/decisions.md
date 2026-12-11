@@ -83,3 +83,12 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
   through WF-008A's private `_Conn`, without editing it, because `DockerClient` deliberately has no pull. Its endpoint
   and peer checks still run. A WF-008A refactor of `_Conn` must keep `forgenode-images.test.py` green. The runtime's
   data-root evidence has exactly one definition, `Layout.runtime_data_root`, used by install and service.
+- **A13 (T9 finding).** The canary of WF-008A's runtime registration must be an image Id already in the node's own
+  daemon, and that daemon exists only once `install` has started it. So `install` without `--canary-image` stops once the
+  runtime is up, and does not load the control-plane service. The operator then runs:
+  1. `credential set`;
+  2. `image pull` as the service identity;
+  3. `forge-node register-runtime --canary-image sha256:<Id>`, which registers the runtime and then loads the service.
+
+  This replaces the two-pass install the CI job needed. A fresh node never starts its control plane before its slots
+  and its runtime exist. `install --canary-image` keeps the one-shot path for a daemon that already holds the image.
