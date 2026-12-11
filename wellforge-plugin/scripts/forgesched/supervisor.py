@@ -20,7 +20,7 @@
 
 | `run_attempt` status | what the supervisor records |
 |---|---|
-| `completed` | output decoded (head+tail capture, the adapter's whole-line rules), usage snapshots, effects, the harness outcome; the delivery collected (host: `RunRepo.snapshot` of the result's workspace, `collect_evidence`, the workspace deleted; container: `import_container`), the head moved by compare-and-set; `complete(succeeded)`, or `complete(failed)` when the harness outcome is not `success` |
+| `completed` | output decoded (head+tail capture, the adapter's whole-line rules), usage snapshots, effects, the harness outcome; the delivery collected (host: `RunRepo.snapshot` of the result's workspace, `collect_evidence`, the workspace deleted; container: `import_container` of the accepted commits plus the collected uncommitted patch), the head moved by compare-and-set; `complete(succeeded)`, or `complete(failed)` when the harness outcome is not `success` |
 | `cancelled`, cancel ledger `controller/timeout` (termination verified) | `complete(failed)`, class `timeout_verified` (R5) |
 | `cancelled` by an operator | `complete(cancelled)`, facts `termination_verified` and `reconciled` |
 | `refused` | `complete(failed)`, class `authorization_refused` / `credential_unavailable` / `harness_unavailable` / `policy_violation` - never retried |
@@ -58,6 +58,7 @@ their contract module (for `LaunchContext` and `usage_delta`). The supervisor na
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import shutil
 import subprocess
@@ -66,7 +67,7 @@ import threading
 import time
 import uuid
 
-from . import SchedError, accounting, dispatch as D, policy
+from . import SchedError, accounting, delivery as DL, dispatch as D, policy
 from .request import _query
 
 _SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1121,8 +1122,38 @@ class Supervisor:
                 common = W.resolve_common_dir(self.repo.path, **self.kw)
                 src = os.path.join(self.runs_root, ".quarantine", hashlib.sha256(common.encode()).hexdigest()[:24],
                                    "repo.git")
-            return self.repo.import_container(acc, a.input_sha, subject=subject, body=body, date=date, source=src)
+            return self.repo.import_container(acc, a.input_sha, subject=subject, body=body, date=date, source=src,
+                                              patch=self._collected_patch(a, res))
         return a.input_sha
+
+    def _collected_patch(self, a, res):
+        """The worker's uncommitted changes, as WF-008A collected them (`<attempt>/handoff/files/uncommitted.patch`),
+        checked against the sha256 the handoff ledger recorded for it. None when nothing was collected. Without it a
+        container worker that edits and does not commit (the real native prepare writing `base:`, a harness that
+        leaves its work in the tree) delivered nothing: `import_container` was given no patch."""
+        if "uncommitted.patch" not in ((res or {}).get("collected") or []):
+            return None
+        import hashlib
+        from forgeworker import handoff as HO
+        d = os.path.join(self.runs_root, a.run_id, a.attempt_id, "handoff")
+        hfd = _fs.open_dir_chain(d, **self.kw)
+        try:
+            ledger = json.loads(_fs.read_file_at(hfd, "ledger.json", 1024 * 1024).decode("utf-8"))
+            ffd = os.open("files", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=hfd)
+            try:
+                data = HO.read_collected(ffd, "uncommitted.patch", DL.PATCH_MAX + 1)
+            finally:
+                os.close(ffd)
+        finally:
+            os.close(hfd)
+        want = (ledger.get("collected") or {}).get("uncommitted.patch")
+        if not want or hashlib.sha256(data).hexdigest() != want:
+            raise SchedError("policy_violation", "the collected patch is not the one the handoff ledger recorded",
+                             {"reason": "patch_changed"})
+        if len(data) > DL.PATCH_MAX:
+            raise SchedError("policy_violation", "the collected patch exceeds %d bytes" % DL.PATCH_MAX,
+                             {"reason": "patch_too_large"})
+        return data or None
 
     def evidence_dir(self, run_id):
         d = os.path.join(self.state, "runs", run_id, "evidence")
