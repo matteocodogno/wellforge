@@ -107,6 +107,9 @@ fails `artifact_unverified`.
 - **No symlinks and no special files (review B1).** `stage` resolves every in-tree symlink of an artifact into a regular
   file copy and refuses one whose target leaves the tree. The bundle contains only regular files and directories, and
   `SHA256SUMS` lists exactly the regular files. Executables are invoked by their real names (`python3.13`).
+- **Stage on the target OS.** The Linux python-build-standalone tree has paths that differ only by case (terminfo), so
+  `stage` refuses them on a case-insensitive filesystem: Linux bundles are staged on Linux (CI or the node). Upstream
+  executable bits are kept (Lima helpers, guest agents), and directory symlinks inside an artifact are copied.
 - **Provenance limit (N7).** Both `sha256_sources` are hosted on GitHub, so they are independent of transport and
   storage corruption, not of a compromise of the upstream account. Lima's `SHA256SUMS.asc` signature is not verified.
 - **Independent digest (review B2).** CI stages the bundle for each pushed commit (job `forgenode-bundle-digest`, macOS

@@ -1,0 +1,126 @@
+# WellForge node VM (WF-008B, specs/20261211-autonomous-deployment/plan.md §7): the macOS worker runtime.
+# Rootless Docker in an Ubuntu 24.04 guest, run by the service identity. Must pass WF-008A closure.check_lima:
+# `mounts: []` and no TCP port forward (no hostPort/guestPort/guestPortRange/hostPortRange key anywhere).
+# Created by the installer with `limactl create --tty=false` as the service uid; never edited in place.
+minimumLimaVersion: 2.0.0
+
+vmType: vz
+arch: aarch64
+cpus: 4
+memory: "6GiB"
+disk: "20GiB"
+
+# Pinned by digest: the aarch64 "server" entry of share/lima/templates/_images/ubuntu-24.04.yaml in the pinned
+# lima-2.3.0-Darwin-arm64.tar.gz (sha256 b7af444b...578cfc), read 2026-12-11. No undigested fallback entry.
+images:
+- location: "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-arm64.img"
+  arch: "aarch64"
+  digest: "sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e"
+
+# No host directory is shared with the guest.
+mounts: []
+
+# Docker comes from Docker's apt repository (below), not from Lima's bundled containerd/nerdctl.
+containerd:
+  system: false
+  user: false
+
+ssh:
+  # UNVERIFIED (Lima 2.3.0): that with overVsock the host agent opens no TCP listener for ssh. Lima's documented
+  # default for vz + Linux guests is overVsock: true; the 127.0.0.1 ssh.localPort forward cannot be overridden.
+  overVsock: true
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+  forwardX11: false
+  forwardX11Trusted: false
+
+# The host's proxy variables never reach the guest; no Rosetta, no package upgrade on boot (pinned versions).
+propagateProxyEnv: false
+upgradePackages: false
+vmOpts:
+  vz:
+    rosetta:
+      enabled: false
+      binfmt: false
+
+provision:
+# Rootless Docker from Docker's apt repository: the signing key's fingerprint is checked (refused otherwise) and the
+# package versions are pinned (pinned-at 2026-12-11, the newest noble arm64 builds in download.docker.com then:
+# docker-ce/-cli/-rootless-extras 5:29.10.2-1~ubuntu.24.04~noble, containerd.io 2.4.3-1~ubuntu.24.04~noble).
+# uidmap, dbus-user-session and slirp4netns come from the Ubuntu archive (Ubuntu-signed, versions not pinned).
+# Idempotent: provisioning may re-run at every boot.
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eu -o pipefail
+    DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+    DOCKER_VERSION=5:29.10.2-1~ubuntu.24.04~noble
+    CONTAINERD_VERSION=2.4.3-1~ubuntu.24.04~noble
+    PKGS="docker-ce=$DOCKER_VERSION docker-ce-cli=$DOCKER_VERSION docker-ce-rootless-extras=$DOCKER_VERSION containerd.io=$CONTAINERD_VERSION"
+    export DEBIAN_FRONTEND=noninteractive
+    if [ "$(dpkg-query -W -f='${Version}' docker-ce-rootless-extras 2>/dev/null || true)" != "$DOCKER_VERSION" ]; then
+      apt-get update
+      apt-get install -y --no-install-recommends ca-certificates curl gnupg uidmap dbus-user-session slirp4netns
+      work=$(mktemp -d)
+      trap 'rm -rf "$work"' EXIT
+      curl -fsSL --proto '=https' --tlsv1.2 https://download.docker.com/linux/ubuntu/gpg -o "$work/docker.asc"
+      fprs=$(GNUPGHOME="$work" gpg --batch --show-keys --with-colons "$work/docker.asc" | awk -F: '$1=="pub"{p=1;next} p&&$1=="fpr"{print $10;p=0}')
+      if [ "$fprs" != "$DOCKER_KEY_FPR" ]; then
+        echo "wellforge: Docker apt key fingerprint is not $DOCKER_KEY_FPR (got: $fprs); refusing" >&2
+        exit 1
+      fi
+      install -d -m 0755 /etc/apt/keyrings
+      install -m 0644 "$work/docker.asc" /etc/apt/keyrings/docker.asc
+      echo "deb [arch=arm64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" > /etc/apt/sources.list.d/docker.list
+      apt-get update
+      apt-get install -y --no-install-recommends --allow-downgrades $PKGS
+      apt-mark hold docker-ce docker-ce-cli docker-ce-rootless-extras containerd.io
+    fi
+    # Rootless only: the rootful daemon never runs.
+    systemctl disable --now docker.service docker.socket containerd.service || true
+    systemctl mask docker.service docker.socket containerd.service
+    # Subordinate ids for the default user (rootless needs them whatever uid the user was created with), and
+    # lingering so its user manager (and dockerd) runs without a login session.
+    grep -q "^{{.User}}:" /etc/subuid || usermod --add-subuids 100000-165535 {{.User}}
+    grep -q "^{{.User}}:" /etc/subgid || usermod --add-subgids 100000-165535 {{.User}}
+    loginctl enable-linger {{.User}}
+- mode: user
+  script: |
+    #!/bin/bash
+    set -eu -o pipefail
+    if systemctl --user is-active --quiet docker.service; then
+      exit 0
+    fi
+    systemctl --user start dbus
+    dockerd-rootless-setuptool.sh install
+
+probes:
+- script: |
+    #!/bin/bash
+    set -eu -o pipefail
+    if ! timeout 120s bash -c 'until [ -S "/run/user/$(id -u)/docker.sock" ]; do sleep 3; done'; then
+      echo >&2 "the rootless Docker socket did not appear"
+      exit 1
+    fi
+  hint: See "/var/log/cloud-init-output.log" in the guest
+
+# The Docker socket is the ONLY forward. Every guest TCP/UDP port on every address is ignored after it.
+# `limactl validate --fill` (2.3.0, 2026-12-11) fills each ignore rule with guestPortRange [1, 65535] and proto any,
+# after the socket rule. UNVERIFIED on a running 2.3.0 VM that no guest port is forwarded (the WF-008A check is
+# line-based and cannot see Lima's merged defaults).
+portForwards:
+- guestSocket: "/run/user/{{.UID}}/docker.sock"
+  hostSocket: "{{.Dir}}/sock/docker.sock"
+- guestIP: "0.0.0.0"
+  guestIPMustBeZero: false
+  proto: any
+  ignore: true
+- guestIP: "::"
+  proto: any
+  ignore: true
+- guestIP: "127.0.0.1"
+  proto: any
+  ignore: true
+- guestIP: "::1"
+  proto: any
+  ignore: true
