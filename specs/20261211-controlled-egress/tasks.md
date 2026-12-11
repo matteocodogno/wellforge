@@ -21,10 +21,13 @@ during T2. T8–T10 depend on integration or need a separate authorization.
   - touch: `backends/container.py`, `backends/probe_script.py`, `adapters/worker-image/bootstrap.py`, `credentials.py`, `forgeworker-backends.test.py`
 - [x] T5: negotiation, authz and grants, plus request plumbing — refs: AC-1.1, AC-1.5, AC-4.1, AC-4.4 — deps: T4
   - touch: `policy.py`, `authz.py`, `errors.py`, `run.py`, `forge-worker.py`, `forgeworker-policy.test.py`, `forgeworker-run.test.py`, `forgeworker-base.test.py`
-- [ ] T6: real-daemon suite and CI wiring — refs: E4, E11, E12, E14; AC-4.2 — deps: T5
+- [x] T6: real-daemon suite and CI wiring — refs: E4, E11, E12, E14; AC-4.2 — deps: T5
   - touch: `wellforge-plugin/scripts/tests/forgeworker-docker.test.py` (section X, decisions), `.github/workflows/ci.yml`, `scripts/check-all.sh`
   - done when: CI is green on rootful and rootless (≤ 3 iterations)
-  - status: section X passed 29/0 in a development-only dry run on Docker Desktop (not evidence); CI pending
+  - status: done in CI iteration 2 (workflow_dispatch run 48897597400, commit 1753a5e): forgeworker-docker 227/0 on rootful
+    (Docker, overlay2, AppArmor) and on rootless dockerd, section X included; forgeworker-egress 359/0 in plugin hooks.
+    Iteration 1 (run 48896285723) was green on both real-daemon jobs; it failed only on an E1 fixture under Linux `/tmp` (mode 1777).
+    The Docker Desktop dry run (29/0) is development-only, not evidence.
 - [x] T7: docs, README and site; the worker-image definition for the real harness (prepared, not built) — deps: T5
   - touch: `docs/FEATURES.md`, `docs/plans/PLAN.md`, `README.md`, `site/index.html`, `AGENTS.md`, `adapters/worker-image-claude/*`
 - [ ] T8: integration with WF-008B (catalogue location, doctor `egress`, `cloud_connected` pin) — after WF-008B merges
