@@ -23,6 +23,17 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v1.1.3 — go-service on Go 1.27.5 (standard-library advisories GO-2026-7052, GO-2026-7038)
+
+**Action: none beyond the update.** After `copier update`, `mise install` fetches Go 1.27.5,
+which `mise.toml` and `go.mod` now pin. Go 1.27.4 is affected by two standard-library
+advisories that govulncheck (`mise run audit`) reports as reachable from the scaffold:
+- GO-2026-7052, in `net/http/internal/http2`;
+- GO-2026-7038, in `encoding/json`.
+
+A go-service project left on 1.27.4 fails its own audit gate. No dependency changes, and no
+other preset is affected.
+
 ## v1.1.2 — new projects pin `gates-v23`: the template-drift heartbeat runs at all
 
 **Action: move `gates_ref` to `gates-v23`** (`copier update --data gates_ref=gates-v23`, or
