@@ -15,7 +15,7 @@ T11 and T12 are deferred: each needs its own authorization or the WF-009 merge. 
 - [x] T2: artifact manifest, safe extraction, deterministic bundle — refs: AC-1, AC-3 — deps: T1
   - touch: `wellforge-plugin/config/node/artifacts.json`, `wellforge-plugin/config/node/lima/wellforge-node.yaml`, `wellforge-plugin/scripts/forgenode/manifest.py`, `wellforge-plugin/scripts/forgenode/bundle.py`, `wellforge-plugin/scripts/tests/forgenode-bundle.test.py`
   - done when: the determinism, tamper, unsafe-tar and dirty-source tests pass; the Lima template passes `check_lima`
-- [ ] T3: identities, install/verify/uninstall engine, upgrade/rollback — refs: AC-1, AC-2, AC-3, AC-6 — deps: T1
+- [x] T3: identities, install/verify/uninstall engine, upgrade/rollback — refs: AC-1, AC-2, AC-3, AC-6 — deps: T1
   - touch: `wellforge-plugin/scripts/forgenode/identity.py`, `wellforge-plugin/scripts/forgenode/install.py`, `wellforge-plugin/scripts/forgenode/lifecycle.py`, `wellforge-plugin/scripts/tests/forgenode-identity.test.py`, `wellforge-plugin/scripts/tests/forgenode-install.test.py`
   - done when: a staging install is idempotent; verify catches each tamper class; `not_quiescent` and `schema_incompatible` are refused on a real WF-007 store fixture
 - [x] T4: service definitions — refs: AC-4 — deps: T1

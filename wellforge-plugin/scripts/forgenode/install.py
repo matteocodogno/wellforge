@@ -1,0 +1,1067 @@
+"""Install, verify and uninstall as data (plan §4; review B1, B3, B6, B8, N8, N12). Standard library only.
+
+* `provisioning_commands` - the system-tool lines of plan §4 steps 2-4 (copy into a root-only `incoming/`, then the B1
+  inventory and hash checks with sealed/system binaries only). Step 3 is the root of trust; `verify_bundle_dir` repeats it
+  in-process as defence in depth.
+* `plan` - an ordered list of `Step(kind, args)` in the pinned B8 order: identities -> directories -> python / Lima /
+  release trees -> configuration and definitions written (not loaded) -> `copy_dmi` (Linux) -> `create_lima_instance`
+  (macOS) -> `provision_node` (records the VM disk layer) -> the runtime loaded -> `register_runtime` -> the control
+  plane loaded. `plan` performs nothing.
+* `apply(steps, executor)` - `RealExecutor` (euid 0 only; fixed absolute binaries; empty environment, except the fixed one
+  `limactl` gets: N8) or `StagingExecutor` (file operations under a staging root with ownership mapped to the test
+  uid; identity and service-manager commands recorded, never run). Every step checks, acts, re-checks: applying a plan
+  twice leaves the same tree.
+* `verify` - read-only: the release, python and Lima trees against the installed `SHA256SUMS` (inventory, hashes, owner,
+  mode; no symlink or special file), the plan §2 table with the full parent chain (WF-008A `closure.check_path`), the
+  native closure (`closure.verify_image`/`check_git`/`check_lima`), the definitions byte-equal to their rendering, the
+  identities. Returns findings (`closure.finding` shape); `[]` is clean.
+* `uninstall_plan` - unload, remove definitions and trees, remove identities; `<data>/state` and the deployment
+  configuration are kept (a reinstall reuses the same ids: N12) unless `purge_state`, which first requires quiescence.
+
+Root never writes under a service-owned path (B3): `node.json`, the Lima instance and the runtime registration are
+written by children running as the service identity. Service ids come from the deployment configuration and the account
+database, never from the service-owned `node.json`.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import stat
+import subprocess
+
+from . import config as CF
+from . import identity as ID
+from . import lifecycle as LC
+from .errors import NodeError
+from .layout import LIMA_INSTANCE, LIMA_LABEL, PLATFORMS, SERVICE_LABEL, SHASUM_BIN, staging_ids
+
+SUMS = "SHA256SUMS"
+RELEASE_JSON = "release.json"
+RELEASE_KEYS = ("schema", "wellforge_version", "wellforge_commit", "platform", "arch", "artifacts", "sources",
+                "executables", "python_version", "lima_version", "store_schema_version")
+MAX_SUMS = 16 << 20
+MAX_RELEASE = 1 << 20
+MAX_FILES = 100000
+PROFILE = "autonomous_isolated"
+RUNTIME_ID = "wellforge-node"
+DMI_SOURCE = "/sys/class/dmi/id/product_uuid"
+LAUNCHCTL = "/bin/launchctl"
+SYSTEMCTL = "/usr/bin/systemctl"
+SYSTEMD_TMPFILES = "/usr/bin/systemd-tmpfiles"
+SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+TIMEOUT_S = 120
+LIMA_CREATE_TIMEOUT_S = 1800              # downloads the pinned guest image
+LINUX_UNITS = {"node_unit": "wellforge-node.service", "docker_user_unit": "wellforge-docker.service"}
+_HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+_SUM_LINE = re.compile(r"([0-9a-f]{64})  \./(.+)\Z")
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
+
+
+def _finding(path, check, reason, **extra):
+    from forgeworker.closure import finding
+    return finding(path, check, reason, **extra)
+
+
+def _unverified(message, **detail):
+    return NodeError("bundle_unverified", message, "re-stage the bundle and re-run the provisioning checks (plan §4 step 3)",
+                     detail)
+
+
+def _unsafe(message, **detail):
+    return NodeError("install_unsafe", message, "inspect the path, then re-run `forge-node install` from a verified bundle",
+                     detail)
+
+
+# ── the bundle ──────────────────────────────────────────────────────────────────────────────────────
+def _read_regular(path, limit):
+    """Bytes of a regular file opened without following a symlink, at most `limit`."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            raise _unverified("%s is not a regular file within %d bytes" % (path, limit), path=path)
+        chunks, total = [], 0
+        while True:
+            b = os.read(fd, min(1 << 20, limit + 1 - total))
+            if not b:
+                break
+            chunks.append(b)
+            total += len(b)
+            if total > limit:
+                raise _unverified("%s grew past %d bytes" % (path, limit), path=path)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _hash_file(path):
+    h = hashlib.sha256()
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file: %s" % path)
+        while True:
+            b = os.read(fd, 1 << 20)
+            if not b:
+                return h.hexdigest()
+            h.update(b)
+    finally:
+        os.close(fd)
+
+
+def _rel_ok(rel):
+    parts = rel.split("/")
+    return (rel and rel != SUMS and "\0" not in rel and "\r" not in rel and "\\" not in rel
+            and all(p not in ("", ".", "..") for p in parts))
+
+
+def parse_sums(raw):
+    """[(hex, path)] of a `SHA256SUMS`: exactly "<hex>  ./<path>" lines, paths unique and sorted bytewise (the order
+    `LC_ALL=C sort` gives, which the provisioning inventory check compares against)."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _unverified("SHA256SUMS is not UTF-8") from None
+    if text and not text.endswith("\n"):
+        raise _unverified("SHA256SUMS does not end with a newline")
+    out, prev = [], None
+    for n, line in enumerate(text.split("\n")[:-1], 1):
+        m = _SUM_LINE.match(line)
+        if not m or not _rel_ok(m.group(2)):
+            raise _unverified("SHA256SUMS line %d is malformed" % n, line=n)
+        key = m.group(2).encode("utf-8")
+        if prev is not None and key <= prev:
+            raise _unverified("SHA256SUMS is not sorted bytewise with unique paths (line %d)" % n, line=n)
+        prev = key
+        out.append((m.group(1), m.group(2)))
+    if not out:
+        raise _unverified("SHA256SUMS lists nothing")
+    return out
+
+
+def read_sums(bundle_dir):
+    """(raw bytes, entries, digest)."""
+    raw = _read_regular(os.path.join(bundle_dir, SUMS), MAX_SUMS)
+    return raw, parse_sums(raw), hashlib.sha256(raw).hexdigest()
+
+
+def read_release(path):
+    """`release.json` (a bundle's or an installed release's), validated for what the installer relies on."""
+    try:
+        rec = json.loads(_read_regular(path, MAX_RELEASE).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise _unverified("%s is not JSON" % path) from None
+    if not isinstance(rec, dict) or any(k not in rec for k in RELEASE_KEYS):
+        raise _unverified("%s lacks keys %s" % (path, [k for k in RELEASE_KEYS if not isinstance(rec, dict) or k not in rec]))
+    if rec["platform"] not in PLATFORMS or not isinstance(rec["wellforge_version"], str) \
+            or not isinstance(rec["python_version"], str) or not isinstance(rec["executables"], list) \
+            or not all(isinstance(x, str) for x in rec["executables"]) \
+            or not (isinstance(rec["store_schema_version"], int) and not isinstance(rec["store_schema_version"], bool)):
+        raise _unverified("%s has malformed fields" % path)
+    if rec["platform"] == "darwin" and not isinstance(rec["lima_version"], str):
+        raise _unverified("a macOS release names its Lima version")
+    return rec
+
+
+def release_id(release, digest):
+    return "%s-%s" % (release["wellforge_version"], digest[:12])
+
+
+def _executables(release):
+    return {x[2:] if x.startswith("./") else x for x in release["executables"]}
+
+
+def _walk(top):
+    """({rel: abs} regular files, [rel] dirs, findings) below `top`, never following a symlink."""
+    files, dirs, out, stack = {}, [], [], [""]
+    while stack:
+        rel = stack.pop()
+        d = os.path.join(top, rel) if rel else top
+        try:
+            names = sorted(os.listdir(d))
+        except OSError as e:
+            out.append(_finding(d, "inventory", "unreadable", error=str(e)))
+            continue
+        for name in names:
+            r = rel + "/" + name if rel else name
+            p = os.path.join(top, r)
+            try:
+                st = os.lstat(p)
+            except OSError as e:
+                out.append(_finding(p, "inventory", "unreadable", error=str(e)))
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                out.append(_finding(p, "inventory", "symlink"))
+            elif stat.S_ISDIR(st.st_mode):
+                dirs.append(r)
+                stack.append(r)
+            elif stat.S_ISREG(st.st_mode):
+                files[r] = p
+            else:
+                out.append(_finding(p, "inventory", "special_file"))
+            if len(files) > MAX_FILES:
+                return files, dirs, out + [_finding(top, "inventory", "too_many_files", limit=MAX_FILES)]
+    return files, dirs, out
+
+
+def _inventory(files, expected):
+    """Findings: the regular files equal `expected` ({rel: hex}) exactly, and each hash matches."""
+    out = []
+    for rel in sorted(set(files) - set(expected)):
+        out.append(_finding(files[rel], "inventory", "extra_file"))
+    for rel in sorted(set(expected) - set(files)):
+        out.append(_finding(rel, "inventory", "missing"))
+    for rel in sorted(set(expected) & set(files)):
+        try:
+            if _hash_file(files[rel]) != expected[rel]:
+                out.append(_finding(files[rel], "inventory", "hash_mismatch"))
+        except OSError as e:
+            out.append(_finding(files[rel], "inventory", "unreadable", error=str(e)))
+    return out
+
+
+def verify_bundle_dir(path, expect_digest=None):
+    """The in-process repeat of plan §4 step 3 over a bundle: no symlink and no special file, the regular files equal
+    the `SHA256SUMS` path column exactly, every hash matches, and sha256(SHA256SUMS) == `expect_digest` when given."""
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        return [_finding(path, "bundle", "missing", error=str(e))]
+    if not stat.S_ISDIR(st.st_mode):
+        return [_finding(path, "bundle", "not_directory")]
+    files, _dirs, out = _walk(path)
+    try:
+        raw, entries, digest = read_sums(path)
+    except (NodeError, OSError) as e:
+        return out + [_finding(os.path.join(path, SUMS), "bundle", "sums_invalid", error=str(e))]
+    files.pop(SUMS, None)
+    out.extend(_inventory(files, {rel: h for h, rel in entries}))
+    if expect_digest is not None and digest != expect_digest:
+        out.append(_finding(os.path.join(path, SUMS), "bundle", "digest_mismatch", digest=digest))
+    return out
+
+
+def _trees(layout, release, rid):
+    """[(kind, bundle prefix, destination)] - python and Lima live outside the release, keyed by version (B6)."""
+    t = [("install_python", "python/", layout.python_home(release["python_version"]))]
+    if layout.platform == "darwin":
+        t.append(("install_lima", "lima/", layout.lima_dir(release["lima_version"])))
+    t.append(("install_release", "", layout.release_dir(rid)))
+    return t
+
+
+def _select(entries, prefix, platform, sums_hex):
+    """{dest rel: (hex, bundle rel)} for one tree. The release tree gets everything outside python/ and lima/, plus
+    `SHA256SUMS` itself (the installed release carries its own inventory)."""
+    out = {}
+    for h, rel in entries:
+        if rel.startswith("lima/") and platform != "darwin":
+            raise _unverified("a %s bundle carries lima/" % platform, path=rel)
+        if prefix:
+            if rel.startswith(prefix):
+                out[rel[len(prefix):]] = (h, rel)
+        elif not rel.startswith(("python/", "lima/")):
+            out[rel] = (h, rel)
+    if not prefix:
+        out[SUMS] = (sums_hex, SUMS)
+    return out
+
+
+# ── provisioning commands (plan §4 steps 2-4) ───────────────────────────────────────────────────────
+def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", authorized_by="<authorized-by>"):
+    """The exact shell lines of plan §4 steps 2-4 for this platform. System binaries by absolute path; the inventory is
+    compared against `SHA256SUMS` with `! -path ./SHA256SUMS` (stricter than `-name`: a planted `SHA256SUMS` deeper in
+    the tree is still an extra file)."""
+    if not isinstance(digest, str) or not _HEX64.match(digest):
+        raise ValueError("digest must be 64 lowercase hex characters")
+    q = shlex.quote
+    mac = layout.platform == "darwin"
+    inst, inc = layout.install_root, layout.incoming_dir
+    dst = "%s/%s" % (inc, digest)
+    rg = "root:" + layout.root_group
+    sudo = "/usr/bin/sudo "
+    sh = lambda cmd: sudo + "/bin/sh -c " + q("cd %s && %s" % (q(dst), cmd))   # noqa: E731
+    shasum = SHASUM_BIN[layout.platform] + (" -a 256" if mac else "")
+    lines = [
+        sudo + "/bin/mkdir -p -m 0755 " + q(inst),
+        sudo + "/bin/mkdir -p -m 0700 " + q(inc),
+        sudo + "/usr/sbin/chown %s %s %s" % (rg, q(inst), q(inc)) if mac else sudo + "/bin/chown %s %s %s" % (rg, q(inst), q(inc)),
+        sudo + "/bin/chmod 0755 " + q(inst),
+        sudo + "/bin/chmod 0700 " + q(inc),
+        sudo + "/bin/sh -c " + q("test ! -e %s" % q(dst)),
+    ]
+    if mac:
+        lines += [sudo + "/usr/bin/ditto --noacl --noextattr --noqtn %s %s" % (q(bundle_src), q(dst)),
+                  sudo + "/usr/sbin/chown -R %s %s" % (rg, q(dst)),
+                  sudo + "/bin/chmod -R -N " + q(dst),
+                  sudo + "/usr/bin/chflags -R 0 " + q(dst)]
+    else:
+        lines += [sudo + "/bin/cp -r --no-preserve=all %s %s" % (q(bundle_src), q(dst)),
+                  sudo + "/bin/chown -R %s %s" % (rg, q(dst))]
+    lines += [
+        sudo + "/bin/chmod -R go-w,ugo-s " + q(dst),
+        sh('test -z "$(/usr/bin/find . -type l)"'),
+        sh('test -z "$(/usr/bin/find . ! -type f ! -type d)"'),
+        sh('test "$(/usr/bin/find . -type f ! -path ./%s | LC_ALL=C /usr/bin/sort)" = "$(/usr/bin/cut -c 67- %s)"' % (SUMS, SUMS)),
+        sh("%s -c %s" % (shasum, SUMS)),
+        sh('test "$(%s %s | /usr/bin/cut -c 1-64)" = %s' % (shasum, SUMS, digest)),
+        sudo + "%s/python/bin/python3.13 -I -S %s/wellforge/forge-node.py install --bundle %s --expect-digest %s "
+               "--operator %s --authorized-by %s" % (q(dst), q(dst), q(dst), digest, q(operator), q(authorized_by)),
+    ]
+    return lines
+
+
+# ── steps ───────────────────────────────────────────────────────────────────────────────────────────
+class Step:
+    """One privileged operation as data."""
+    __slots__ = ("kind", "args")
+
+    def __init__(self, kind, **args):
+        self.kind, self.args = kind, args
+
+    def __eq__(self, other):
+        return isinstance(other, Step) and (self.kind, self.args) == (other.kind, other.args)
+
+    def __repr__(self):
+        return "Step(%s)" % self.describe()
+
+    def describe(self):
+        def show(v):
+            if isinstance(v, bytes):
+                return "<%d bytes sha256:%s>" % (len(v), hashlib.sha256(v).hexdigest()[:16])
+            return repr(v)
+        return "%s %s" % (self.kind, " ".join("%s=%s" % (k, show(v)) for k, v in sorted(self.args.items())))
+
+
+def _own(ids, owner, group):
+    return {"owner": owner, "group": group, "uid": ids["owner"][owner], "gid": ids["group"][group]}
+
+
+def operators_bytes(cfg):
+    """`operators.json` (root 0644): the uids allowed to submit through the gateway (plan §10; shape settled at T12)."""
+    op = cfg["operator"]
+    return (json.dumps({"operators": [{"uid": op["uid"], "user": op["user"]}]}, indent=2, sort_keys=True) + "\n").encode()
+
+
+def _definitions(layout, cfg, release, definitions):
+    if definitions is None:
+        from . import services
+        definitions = services.render(layout, cfg, python_version=release["python_version"],
+                                      lima_version=release["lima_version"] if layout.platform == "darwin" else None)
+    want = set(layout.service_definitions.values())
+    if set(definitions) != want:
+        raise NodeError("service_definition_mismatch", "definitions do not cover exactly the layout's definition paths",
+                        "render the definitions from the deployment configuration",
+                        {"missing": sorted(want - set(definitions)), "unknown": sorted(set(definitions) - want)})
+    return definitions
+
+
+def _vm_disk(layout):
+    return "%s/%s/diffdisk" % (layout.lima_home, LIMA_INSTANCE) if layout.platform == "darwin" else None
+
+
+def _data_root_evidence(layout, cfg):
+    """What WF-008A's runtime registration binds as data-root evidence: the Lima instance disk (macOS), the rootless
+    Docker data root (Linux)."""
+    return _vm_disk(layout) if layout.platform == "darwin" else layout.home_dir + "/.local/share/docker"
+
+
+def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized_by=None, canary_image=None,
+         runtime_id=RUNTIME_ID):
+    """The ordered install steps (B8). Reads the bundle's `SHA256SUMS` and `release.json`; performs nothing."""
+    cfg = CF.validate(cfg)
+    if cfg["platform"] != layout.platform:
+        raise NodeError("config_invalid", "the configuration is for %s" % cfg["platform"], "use this platform's configuration")
+    if operator != cfg["operator"]["user"]:
+        raise NodeError("config_invalid", "operator %r is not the configuration's" % operator, "name the configured operator")
+    _raw, entries, digest = read_sums(bundle_dir)
+    release = read_release(os.path.join(bundle_dir, RELEASE_JSON))
+    rid = release_id(release, digest)
+    if release["platform"] != layout.platform:
+        raise _unverified("the bundle is for %s" % release["platform"])
+    if rid != cfg["release_id"]:
+        raise NodeError("config_invalid", "the configuration names release %s, the bundle is %s" % (cfg["release_id"], rid),
+                        "write the configuration for this bundle", {"bundle": rid})
+    defs = _definitions(layout, cfg, release, definitions)
+    plat, svc, ops = layout.platform, cfg["service"], cfg["ops"]
+    who = authorized_by or cfg["authorized_by"]
+    steps = [
+        Step("ensure_group", name=svc["user"], gid=svc["gid"], role="service", platform=plat),
+        Step("ensure_user", name=svc["user"], uid=svc["uid"], gid=svc["gid"], home=layout.home_dir, platform=plat),
+        Step("ensure_group", name=ops["group"], gid=ops["gid"], role="ops", platform=plat),
+        Step("add_member", group=ops["group"], user=operator, platform=plat),
+    ]
+    for e in layout.entries():
+        if e.kind == "dir":
+            steps.append(Step("mkdir", path=e.path, mode=e.mode, **_own(ids, e.owner, e.group)))
+    exe = sorted(_executables(release))
+    for kind, prefix, dest in _trees(layout, release, rid):
+        steps.append(Step(kind, bundle=bundle_dir, digest=digest, prefix=prefix, dest=dest, executables=exe,
+                          platform=plat, **_own(ids, "root", "root")))
+    steps.append(Step("write_file", path=layout.node_config, content=CF.dumps(cfg), mode=0o644, **_own(ids, "root", "root")))
+    steps.append(Step("write_file", path=layout.operators_config, content=operators_bytes(cfg), mode=0o644,
+                      **_own(ids, "root", "root")))
+    for path in sorted(defs):
+        steps.append(Step("write_file", path=path, content=defs[path], mode=0o644, **_own(ids, "root", "root")))
+    lima = {}
+    if plat == "linux":
+        steps.append(Step("copy_dmi", source=DMI_SOURCE, path=layout.product_uuid, mode=0o444, **_own(ids, "root", "root")))
+    else:
+        lv = release["lima_version"]
+        lima = {"limactl": layout.limactl(lv), "lima_bin": layout.lima_dir(lv) + "/bin", "lima_home": layout.lima_home,
+                "home": layout.home_dir}
+        steps.append(Step("create_lima_instance", instance=LIMA_INSTANCE,
+                          template=layout.release_dir(rid) + "/wellforge/config/node/lima/wellforge-node.yaml",
+                          uid=svc["uid"], gid=svc["gid"], **lima))
+    steps.append(Step("provision_node", state_dir=layout.state_dir, profile=PROFILE, service_uid=svc["uid"],
+                      service_gid=svc["gid"], operator_uid=cfg["operator"]["uid"],
+                      interpreter=layout.python(release["python_version"]), git=layout.git, git_exec_path=layout.git_exec_path,
+                      vm_disk=_vm_disk(layout), authorized_by=who))
+    defs_by_key = layout.service_definitions
+    if plat == "darwin":
+        steps.append(Step("load_service", key="lima_plist", path=defs_by_key["lima_plist"], label=LIMA_LABEL, scope="system",
+                          platform=plat))
+    else:
+        steps.append(Step("enable_linger", user=svc["user"]))
+        steps.append(Step("load_service", key="docker_user_unit", path=defs_by_key["docker_user_unit"],
+                          label=LINUX_UNITS["docker_user_unit"], scope="user", user=svc["user"], platform=plat))
+    steps.append(Step("register_runtime", python=layout.python(release["python_version"]),
+                      script=layout.release_dir(rid) + "/wellforge/forge-worker.py", state_dir=layout.state_dir,
+                      runtime_id=runtime_id, socket=cfg["runtime"]["socket"], canary_image=canary_image,
+                      authorized_by=who, data_root=_data_root_evidence(layout, cfg), uid=svc["uid"], gid=svc["gid"]))
+    if plat == "linux":
+        steps.append(Step("load_service", key="tmpfiles", path=defs_by_key["tmpfiles"], label=None, scope="tmpfiles",
+                          platform=plat, ipc=layout.ipc_dir, **_own(ids, "service", "ops")))
+        steps.append(Step("load_service", key="node_unit", path=defs_by_key["node_unit"], label=LINUX_UNITS["node_unit"],
+                          scope="system", platform=plat))
+    else:
+        steps.append(Step("load_service", key="node_plist", path=defs_by_key["node_plist"], label=SERVICE_LABEL,
+                          scope="system", platform=plat))
+    return steps
+
+
+def uninstall_plan(layout, cfg, *, purge_state=False):
+    """Unload, remove the definitions and the installed trees, remove the identities. The state and the deployment
+    configuration stay (a reinstall gets the same ids: N12) unless `purge_state`, which first requires quiescence."""
+    cfg = CF.validate(cfg)
+    plat, svc, ops = layout.platform, cfg["service"], cfg["ops"]
+    d = layout.service_definitions
+    steps = []
+    if purge_state:
+        steps.append(Step("require_quiescent", state_dir=layout.state_dir, uid=svc["uid"], gid=svc["gid"]))
+    if plat == "darwin":
+        steps += [Step("unload_service", key="node_plist", label=SERVICE_LABEL, scope="system", platform=plat),
+                  Step("unload_service", key="lima_plist", label=LIMA_LABEL, scope="system", platform=plat)]
+        lv_dirs = layout.install_root + "/lima"
+        steps.append(Step("delete_lima_instance", instance=LIMA_INSTANCE, lima_home=layout.lima_home, home=layout.home_dir,
+                          lima_root=lv_dirs, uid=svc["uid"], gid=svc["gid"]))
+    else:
+        steps += [Step("unload_service", key="node_unit", label=LINUX_UNITS["node_unit"], scope="system", platform=plat),
+                  Step("unload_service", key="docker_user_unit", label=LINUX_UNITS["docker_user_unit"], scope="user",
+                       user=svc["user"], platform=plat),
+                  Step("disable_linger", user=svc["user"])]
+    for key in sorted(d):
+        steps.append(Step("remove_path", path=d[key]))
+    for p in (layout.releases_dir, layout.install_root + "/python", layout.incoming_dir) + \
+            ((layout.install_root + "/lima",) if plat == "darwin" else ()):
+        steps.append(Step("remove_path", path=p))
+    if purge_state:
+        steps.append(Step("remove_path", path=layout.data_root))
+        steps.append(Step("remove_path", path=layout.etc_dir))
+        if plat == "darwin":
+            steps.append(Step("remove_path", path=layout.bootstrap_log_dir))
+        steps.append(Step("remove_path", path=layout.install_root))
+    steps += [Step("remove_user", name=svc["user"], platform=plat),
+              Step("remove_group", name=svc["user"], platform=plat),
+              Step("remove_group", name=ops["group"], platform=plat)]
+    return steps
+
+
+def apply(steps, executor):
+    """Run each step through `executor`; [(kind, outcome)]. The first refusal stops the run."""
+    return [(s.kind, executor.run(s)) for s in steps]
+
+
+def install(layout, bundle_dir, cfg, executor, *, operator, ids, expect_digest, **kw):
+    """The in-process bundle re-check (defence in depth: plan §4 step 3 is the root of trust), then plan + apply."""
+    findings = verify_bundle_dir(bundle_dir, expect_digest)
+    if findings:
+        raise _unverified("the bundle does not verify: %s" % findings[0]["reason"], findings=findings[:20], count=len(findings))
+    return apply(plan(layout, bundle_dir, cfg, operator=operator, ids=ids, **kw), executor)
+
+
+# ── node provisioning (shared by both executors; runs as the service identity) ───────────────────────
+def provision_or_match(args, *, reader=None, owners=None, allow_sticky=False):
+    """WF-008A `node.provision(profile="autonomous_isolated")`, or - when `node.json` already exists - proof that it is
+    this deployment's node (same profile, ids, interpreter and git): 'provisioned' | 'exists'."""
+    from forgeworker import node as N
+    if os.path.lexists(os.path.join(args["state_dir"], N.NODE_FILE)):
+        rec = N.load(args["state_dir"], owners=owners, allow_sticky=allow_sticky).record
+        if (rec["profile"], rec["service_uid"], rec["operator_uid"]) != (PROFILE, args["service_uid"], args["operator_uid"]):
+            raise ID._conflict("node.json belongs to another profile or identity", node=rec["node_uuid"])
+        if rec["interpreter"] != args["interpreter"]:
+            raise LC._incompatible("node.json pins another interpreter", "interpreter_change", recorded=rec["interpreter"])
+        if (rec.get("git"), rec.get("git_exec_path")) != (args["git"], args["git_exec_path"]):
+            raise _unsafe("node.json records another git", recorded=rec.get("git"))
+        return "exists"
+    N.provision(args["state_dir"], profile=PROFILE, service_uid=args["service_uid"], operator_uid=args["operator_uid"],
+                interpreter=args["interpreter"], git=args["git"], git_exec_path=args["git_exec_path"],
+                vm_disk=args["vm_disk"], authorized_by=args["authorized_by"], reader=reader, owners=owners,
+                allow_sticky=allow_sticky)
+    return "provisioned"
+
+
+# ── executors ───────────────────────────────────────────────────────────────────────────────────────
+class _Executor:
+    """File operations shared by both executors; subclasses supply `_cmd` and the ownership mapping."""
+
+    def __init__(self, root=""):
+        self.root = root
+
+    # numbers for a symbolic owner/group: the step's own (real) or the staging mapping
+    def _ids(self, a):
+        return a["uid"], a["gid"]
+
+    def _guard(self, path):
+        if not isinstance(path, str) or not os.path.isabs(path) or os.path.normpath(path) != path:
+            raise _unsafe("not an absolute, normalized path: %r" % (path,))
+        if self.root and not path.startswith(self.root + "/"):
+            raise _unsafe("staging refuses a path outside its root: %s" % path, path=path)
+        return path
+
+    def _parent(self, path):
+        parent = os.path.dirname(path)
+        if self.root and not os.path.isdir(parent):
+            os.makedirs(parent, 0o755)          # staging only: system directories (/etc/systemd/system, ...) exist on hosts
+        return parent
+
+    def run(self, step):
+        fn = getattr(self, "_do_" + step.kind, None)
+        if fn is None:
+            raise ValueError("unknown step kind %r" % step.kind)
+        return fn(**step.args)
+
+    # mkdir: exists as a real directory (never a symlink) with exactly this owner, group and mode
+    def _do_mkdir(self, path, mode, owner, group, uid, gid):
+        self._guard(path)
+        uid, gid = self._ids({"owner": owner, "group": group, "uid": uid, "gid": gid})
+        made = False
+        if not os.path.lexists(path):
+            self._parent(path)
+            os.mkdir(path, 0o700)
+            made = True
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError as e:
+            raise _unsafe("%s exists and is not a directory (%s)" % (path, e.strerror), path=path) from None
+        try:
+            st = os.fstat(fd)
+            if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, mode):
+                os.fchown(fd, uid, gid)
+                os.fchmod(fd, mode)
+                st = os.fstat(fd)
+            if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (uid, gid, mode):
+                raise _unsafe("%s did not take owner/mode" % path, path=path)
+        finally:
+            os.close(fd)
+        return "created" if made else "exists"
+
+    def _write_atomic(self, path, content, uid, gid, mode):
+        parent = self._parent(path)
+        try:
+            st = os.lstat(path)
+            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (uid, gid, mode) \
+                    and st.st_size == len(content) and _read_regular(path, len(content)) == content:
+                return "exists"
+        except FileNotFoundError:
+            pass
+        except NodeError:
+            pass
+        tmp = os.path.join(parent, ".%s.tmp-%s" % (os.path.basename(path), secrets.token_hex(6)))
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            try:
+                os.fchown(fd, uid, gid)
+                os.fchmod(fd, mode)
+                view = memoryview(content)
+                while view:
+                    view = view[os.write(fd, view):]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.rename(tmp, path)               # replaces a planted symlink itself, never its target
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return "written"
+
+    def _do_write_file(self, path, content, mode, owner, group, uid, gid):
+        self._guard(path)
+        uid, gid = self._ids({"owner": owner, "group": group, "uid": uid, "gid": gid})
+        return self._write_atomic(path, content, uid, gid, mode)
+
+    # install_python / install_lima / install_release: copy (hashing what is written), canonical modes, atomic rename
+    def _install_tree(self, bundle, digest, prefix, dest, executables, platform, owner, group, uid, gid):
+        self._guard(dest)
+        uid, gid = self._ids({"owner": owner, "group": group, "uid": uid, "gid": gid})
+        raw = _read_regular(os.path.join(bundle, SUMS), MAX_SUMS)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise _unverified("the bundle's SHA256SUMS changed since the plan", bundle=bundle)
+        sel = _select(parse_sums(raw), prefix, platform, digest)
+        exe = set(executables)
+        mode_of = {r: (0o755 if b in exe else 0o644) for r, (_h, b) in sel.items()}
+        if os.path.lexists(dest):
+            bad = _tree_findings(dest, {r: h for r, (h, _b) in sel.items()}, mode_of, uid, gid, None)
+            if bad:
+                raise _unsafe("%s exists and differs from the bundle (%s); remove it deliberately" % (dest, bad[0]["reason"]),
+                              path=dest, findings=bad[:20])
+            return "exists"
+        parent = self._parent(dest)
+        tmp = os.path.join(parent, ".%s.tmp-%s" % (os.path.basename(dest), secrets.token_hex(6)))
+        os.mkdir(tmp, 0o700)
+        try:
+            dirs = {""}
+            for rel in sorted(sel):
+                h, brel = sel[rel]
+                d = os.path.dirname(rel)
+                while d not in dirs:
+                    os.makedirs(os.path.join(tmp, d), 0o700, exist_ok=True)
+                    dirs.add(d)
+                    d = os.path.dirname(d)
+                src = os.path.join(bundle, brel) if brel != SUMS else None
+                self._copy(src, raw if src is None else None, os.path.join(tmp, rel), h, uid, gid, mode_of[rel])
+            for d in sorted(dirs, key=len, reverse=True):
+                p = os.path.join(tmp, d) if d else tmp
+                os.chown(p, uid, gid, follow_symlinks=False)
+                os.chmod(p, 0o755)
+            os.rename(tmp, dest)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        return "installed"
+
+    _do_install_python = _do_install_lima = _do_install_release = _install_tree
+
+    @staticmethod
+    def _copy(src, data, dst, want, uid, gid, mode):
+        h = hashlib.sha256()
+        out = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            if data is not None:
+                h.update(data)
+                os.write(out, data)
+            else:
+                fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+                try:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        raise _unverified("%s is not a regular file" % src, path=src)
+                    while True:
+                        b = os.read(fd, 1 << 20)
+                        if not b:
+                            break
+                        h.update(b)
+                        view = memoryview(b)
+                        while view:
+                            view = view[os.write(out, view):]
+                finally:
+                    os.close(fd)
+            if h.hexdigest() != want:
+                raise _unverified("%s does not match SHA256SUMS" % (src or SUMS), path=src or SUMS)
+            os.fchown(out, uid, gid)
+            os.fchmod(out, mode)
+            os.fsync(out)
+        finally:
+            os.close(out)
+
+    def _do_remove_path(self, path):
+        self._guard(path)
+        if not os.path.lexists(path):
+            return "absent"
+        st = os.lstat(path)
+        if stat.S_ISDIR(st.st_mode):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+        return "removed"
+
+    # identities: check, act, re-check
+    def _accounts(self):
+        raise NotImplementedError
+
+    def _identity(self, check, cmds):
+        if check(self._accounts()) == "match":
+            return "exists"
+        for argv in cmds:
+            self._cmd(argv)
+        self._recheck(check)
+        return "created"
+
+    def _recheck(self, check):
+        if check(self._accounts()) != "match":
+            raise NodeError("identity_unverifiable", "the identity is not visible after creation",
+                            "check the account database, then re-run")
+
+    def _do_ensure_group(self, name, gid, role, platform):
+        return self._identity(lambda a: ID.group_state(a, name, gid), ID.group_commands(platform, name, gid, role))
+
+    def _do_ensure_user(self, name, uid, gid, home, platform):
+        return self._identity(lambda a: ID.user_state(a, platform, name, uid, gid, home),
+                              ID.user_commands(platform, name, uid, gid, home))
+
+    def _do_add_member(self, group, user, platform):
+        return self._identity(lambda a: ID.member_state(a, group, user), ID.member_commands(platform, group, user))
+
+    def _do_remove_user(self, name, platform):
+        if self._accounts().user(name) is None:
+            return "absent"
+        for argv in ID.remove_user_commands(platform, name):
+            self._cmd(argv)
+        return "removed"
+
+    def _do_remove_group(self, name, platform):
+        if self._accounts().group(name) is None:
+            return "absent"
+        for argv in ID.remove_group_commands(platform, name):
+            self._cmd(argv)
+        return "removed"
+
+    def _do_enable_linger(self, user):
+        for argv in ID.linger_commands(user):
+            self._cmd(argv)
+        return "enabled"
+
+    def _do_disable_linger(self, user):
+        for argv in ID.linger_commands(user, enable=False):
+            self._cmd(argv, ok=None)
+        return "disabled"
+
+    # service managers
+    def _loaded(self, label):
+        return self._cmd([LAUNCHCTL, "print", "system/" + label], ok=None) == 0
+
+    def _do_load_service(self, key, path, label, scope, platform, user=None, ipc=None, owner=None, group=None, uid=None, gid=None):
+        if platform == "darwin":
+            if self._loaded(label):
+                return "loaded"
+            self._cmd([LAUNCHCTL, "bootstrap", "system", path])
+        elif scope == "tmpfiles":
+            self._cmd([SYSTEMD_TMPFILES, "--create", path])
+        elif scope == "user":
+            self._cmd([SYSTEMCTL, "--global", "enable", label])
+            self._cmd([SYSTEMCTL, "--user", "--machine=%s@.host" % user, "start", label])
+        else:
+            self._cmd([SYSTEMCTL, "daemon-reload"])
+            self._cmd([SYSTEMCTL, "enable", "--now", label])
+        return "loaded"
+
+    def _do_unload_service(self, key, label, scope, platform, user=None):
+        if platform == "darwin":
+            if not self._loaded(label):
+                return "absent"
+            self._cmd([LAUNCHCTL, "bootout", "system/" + label])
+        elif scope == "user":
+            self._cmd([SYSTEMCTL, "--user", "--machine=%s@.host" % user, "stop", label], ok=None)
+            self._cmd([SYSTEMCTL, "--global", "disable", label], ok=None)
+        else:
+            self._cmd([SYSTEMCTL, "disable", "--now", label], ok=None)
+        return "unloaded"
+
+    @staticmethod
+    def lima_env(lima_bin, lima_home, home):
+        """The fixed environment `limactl` gets (N8): never the caller's."""
+        return {"HOME": home, "LIMA_HOME": lima_home, "PATH": lima_bin + ":" + SYSTEM_PATH}
+
+
+class StagingExecutor(_Executor):
+    """File operations under `layout_root`, owned by the test uid/gid (`layout.staging_ids()`); identity and
+    service-manager commands recorded in `self.commands` as (argv, run-as uid or None, env or None), never run.
+
+    Injected: `accounts` (the account database the identity steps check; default: empty, so they are recorded),
+    `layers` (WF-008A identity layers for `provision_node`, run in-process), `dmi_uuid` (what `copy_dmi` writes)."""
+
+    def __init__(self, layout_root, *, accounts=None, layers=None, dmi_uuid="00000000-0000-4000-8000-000000000000"):
+        if not layout_root or not os.path.isabs(layout_root) or layout_root == "/":
+            raise ValueError("a staging executor needs an absolute staging root other than /")
+        super().__init__(root=layout_root)
+        self.ids = staging_ids()
+        self.accounts = accounts if accounts is not None else ID.Snapshot()
+        self.layers = layers
+        self.dmi_uuid = dmi_uuid
+        self.commands = []
+
+    def _ids(self, a):
+        return self.ids["owner"][a["owner"]], self.ids["group"][a["group"]]
+
+    def _accounts(self):
+        return self.accounts
+
+    def _recheck(self, check):
+        return None                                   # nothing was run: the snapshot cannot change
+
+    def _cmd(self, argv, uid=None, env=None, ok=(0,)):
+        if not os.path.isabs(argv[0]):
+            raise ValueError("commands run by absolute path only: %r" % argv[0])
+        self.commands.append((list(argv), uid, env))
+        return 1 if argv[:2] == [LAUNCHCTL, "print"] else 0          # "not loaded" in staging
+
+    def _do_load_service(self, key, path, label, scope, platform, **kw):
+        out = super()._do_load_service(key, path, label, scope, platform, **kw)
+        if scope == "tmpfiles":                       # what systemd-tmpfiles would create: d /run/wellforge 2750 svc ops
+            self._do_mkdir(kw["ipc"], 0o2750, kw["owner"], kw["group"], kw["uid"], kw["gid"])
+        return out
+
+    def _do_copy_dmi(self, source, path, mode, owner, group, uid, gid):
+        self._guard(path)
+        return self._write_atomic(path, (self.dmi_uuid + "\n").encode(), *self._ids({"owner": owner, "group": group}), mode)
+
+    def _do_create_lima_instance(self, instance, template, limactl, lima_bin, lima_home, home, uid, gid):
+        self._guard(lima_home)
+        self._cmd([limactl, "create", "--tty=false", "--name=" + instance, template], uid=uid,
+                  env=self.lima_env(lima_bin, lima_home, home))
+        disk = os.path.join(lima_home, instance, "diffdisk")
+        if not os.path.lexists(disk):               # what `limactl create` leaves: the instance disk provision records
+            os.makedirs(os.path.dirname(disk), 0o700, exist_ok=True)
+            with open(disk, "xb"):
+                pass
+        return "created"
+
+    def _do_delete_lima_instance(self, instance, lima_home, home, lima_root, uid, gid):
+        self._cmd([lima_root + "/<version>/bin/limactl", "delete", "--force", instance], uid=uid)
+        return "deleted"
+
+    def _do_provision_node(self, **args):
+        self._guard(args["state_dir"])
+        return provision_or_match(args, reader=self.layers, owners={0, os.geteuid()}, allow_sticky=True)
+
+    def _do_register_runtime(self, python, script, state_dir, runtime_id, socket, canary_image, authorized_by, data_root,
+                             uid, gid):
+        self._cmd(_register_argv(python, script, state_dir, runtime_id, socket, canary_image or "<canary-image>",
+                                 authorized_by, data_root, uid), uid=uid, env={})
+        return "recorded"
+
+    def _do_require_quiescent(self, state_dir, uid, gid):
+        LC.check_quiescent(state_dir, store_paths=LC.store_paths(state_dir))
+        return "quiescent"
+
+
+def _register_argv(python, script, state_dir, runtime_id, socket, canary_image, authorized_by, data_root, uid):
+    return [python, "-I", "-S", script, "runtime", "register", runtime_id, "--state-dir", state_dir, "--socket", socket,
+            "--canary-image", canary_image, "--authorized-by", authorized_by, "--trusted-peer", str(uid),
+            "--data-root", data_root]
+
+
+class RealExecutor(_Executor):
+    """Runs the steps on this host. Refuses unless euid is 0. Commands: fixed absolute binaries, stdin /dev/null, an
+    empty environment (limactl: the fixed `lima_env`), bounded; as the service identity where the step says so."""
+
+    def __init__(self, *, timeout_s=TIMEOUT_S):
+        if os.geteuid() != 0:
+            raise NodeError("not_root", "installing needs root", "run the provisioning command with sudo")
+        super().__init__(root="")
+        self.timeout_s = timeout_s
+
+    def run(self, step):
+        if os.geteuid() != 0:
+            raise NodeError("not_root", "installing needs root", "run the provisioning command with sudo")
+        return super().run(step)
+
+    def _accounts(self):
+        return ID.SystemAccounts()
+
+    def _cmd(self, argv, uid=None, gid=None, env=None, ok=(0,), timeout=None):
+        if not os.path.isabs(argv[0]):
+            raise ValueError("commands run by absolute path only: %r" % argv[0])
+        kw = {}
+        if uid is not None:
+            kw = {"user": uid, "group": gid, "extra_groups": []}
+        try:
+            r = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=dict(env or {}), close_fds=True, cwd="/", timeout=timeout or self.timeout_s, **kw)
+        except subprocess.TimeoutExpired:
+            raise _unsafe("%s did not finish within its bound" % argv[0], argv0=argv[0]) from None
+        if ok is not None and r.returncode not in ok:
+            raise _unsafe("%s %s exited %d" % (argv[0], argv[1] if len(argv) > 1 else "", r.returncode), argv0=argv[0],
+                          stderr=r.stderr[-400:].decode("utf-8", "replace"))
+        return r.returncode
+
+    def _do_copy_dmi(self, source, path, mode, owner, group, uid, gid):
+        self._guard(path)
+        raw = _read_regular(source, 256).decode("ascii", "replace").strip()
+        if not _UUID.match(raw):
+            raise NodeError("identity_unverifiable", "%s is not a UUID" % source, "check the host's DMI data")
+        return self._write_atomic(path, (raw.lower() + "\n").encode(), uid, gid, mode)
+
+    def _do_create_lima_instance(self, instance, template, limactl, lima_bin, lima_home, home, uid, gid):
+        if os.path.lexists(os.path.join(lima_home, instance, "lima.yaml")):
+            return "exists"
+        self._cmd([limactl, "create", "--tty=false", "--name=" + instance, template], uid=uid, gid=gid,
+                  env=self.lima_env(lima_bin, lima_home, home), timeout=LIMA_CREATE_TIMEOUT_S)
+        return "created"
+
+    def _do_delete_lima_instance(self, instance, lima_home, home, lima_root, uid, gid):
+        if not os.path.lexists(os.path.join(lima_home, instance)):
+            return "absent"
+        versions = sorted(os.listdir(lima_root)) if os.path.isdir(lima_root) else []
+        if not versions:
+            raise _unsafe("no installed limactl to delete the instance with", lima_root=lima_root)
+        lima_bin = os.path.join(lima_root, versions[-1], "bin")
+        self._cmd([lima_bin + "/limactl", "delete", "--force", instance], uid=uid, gid=gid,
+                  env=self.lima_env(lima_bin, lima_home, home))
+        return "deleted"
+
+    def _do_provision_node(self, **args):
+        return LC.call_as_service(args["service_uid"], args["service_gid"], lambda: provision_or_match(args))
+
+    def _do_register_runtime(self, python, script, state_dir, runtime_id, socket, canary_image, authorized_by, data_root,
+                             uid, gid):
+        if not canary_image:
+            raise NodeError("config_invalid", "registering the runtime needs the canary image digest (sha256:<Id>)",
+                            "pull the worker image first, then pass its digest")
+
+        def registered():
+            from forgeworker import node as N
+            return any(r["runtime_id"] == runtime_id for r in N.load(state_dir).record["runtimes"])
+        if LC.call_as_service(uid, gid, registered):
+            return "exists"
+        self._cmd(_register_argv(python, script, state_dir, runtime_id, socket, canary_image, authorized_by, data_root, uid),
+                  uid=uid, gid=gid, env={})
+        return "registered"
+
+    def _do_require_quiescent(self, state_dir, uid, gid):
+        def check():
+            LC.check_quiescent(state_dir, store_paths=LC.store_paths(state_dir))
+        LC.call_as_service(uid, gid, check)
+        return "quiescent"
+
+
+# ── verify ──────────────────────────────────────────────────────────────────────────────────────────
+def _tree_findings(top, expected, mode_of, uid, gid, policy):
+    """Inventory + hashes + exact owner/group/mode of every file (mode_of) and directory (0755); with `policy`, the
+    WF-008A path rule over every node too (ACLs, the parent chain)."""
+    from forgeworker import closure as CL
+    try:
+        st = os.lstat(top)
+    except OSError:
+        return [_finding(top, "release", "missing")]
+    if not stat.S_ISDIR(st.st_mode):
+        return [_finding(top, "release", "not_directory")]
+    files, dirs, out = _walk(top)
+    out.extend(_inventory(files, expected))
+    nodes = [(top, 0o755)] + [(os.path.join(top, d), 0o755) for d in dirs] + \
+        [(p, mode_of.get(r, 0o644)) for r, p in sorted(files.items())]
+    for p, want in nodes:
+        try:
+            s = os.lstat(p)
+        except OSError:
+            continue
+        if s.st_uid != uid or s.st_gid != gid:
+            out.append(_finding(p, "release", "owner", uid=s.st_uid, gid=s.st_gid))
+        if stat.S_IMODE(s.st_mode) != want:
+            out.append(_finding(p, "release", "mode", mode="%04o" % stat.S_IMODE(s.st_mode), want="%04o" % want))
+        if policy is not None:
+            out.extend(CL.check_path(p, policy, "release"))
+    return out
+
+
+def _entry_findings(e, ids, policy):
+    from forgeworker import closure as CL
+    out = CL.check_path(e.path, policy, "layout")
+    try:
+        s = os.lstat(e.path)
+    except OSError:
+        return out or [_finding(e.path, "layout", "missing")]
+    kind_ok = stat.S_ISDIR(s.st_mode) if e.kind == "dir" else stat.S_ISREG(s.st_mode)
+    if not kind_ok:
+        out.append(_finding(e.path, "layout", "kind", want=e.kind))
+    if (s.st_uid, s.st_gid) != (ids["owner"][e.owner], ids["group"][e.group]):
+        out.append(_finding(e.path, "layout", "owner", uid=s.st_uid, gid=s.st_gid))
+    if stat.S_IMODE(s.st_mode) != e.mode:
+        out.append(_finding(e.path, "layout", "mode", mode="%04o" % stat.S_IMODE(s.st_mode), want="%04o" % e.mode))
+    return out
+
+
+def verify(layout, cfg, *, ids, closure_policy=None, definitions=None, accounts=None):
+    """Read-only findings for an installed node (plan §4 "verify"); `[]` is clean. `ids` maps the symbolic owners
+    (`layout.resolve_ids` on a host, `layout.staging_ids()` in staging); `closure_policy` defaults to owners {root,
+    service} with the chain to `/`; `definitions` ({path: bytes}) defaults to `services.render` of this configuration."""
+    from forgeworker import closure as CL
+    from .layout import Entry
+    cfg = CF.validate(cfg)
+    policy = closure_policy or CL.Policy(owners={ids["owner"]["root"], ids["owner"]["service"]})
+    rid = cfg["release_id"]
+    rel = layout.release_dir(rid)
+    out, release = [], None
+    try:
+        raw = _read_regular(os.path.join(rel, SUMS), MAX_SUMS)
+        entries, digest = parse_sums(raw), hashlib.sha256(raw).hexdigest()
+        release = read_release(os.path.join(rel, RELEASE_JSON))
+    except (NodeError, OSError) as e:
+        out.append(_finding(rel, "release", "unreadable", error=str(e)))
+    if release is not None:
+        if release_id(release, digest) != rid or release["platform"] != layout.platform:
+            out.append(_finding(os.path.join(rel, SUMS), "release", "digest_mismatch", digest=digest))
+        exe = _executables(release)
+        root_ids = (ids["owner"]["root"], ids["group"]["root"])
+        for _kind, prefix, dest in _trees(layout, release, rid):
+            try:
+                sel = _select(entries, prefix, layout.platform, digest)
+            except NodeError as e:
+                out.append(_finding(dest, "release", "bundle_layout", error=e.message))
+                continue
+            modes = {r: 0o755 if b in exe else 0o644 for r, (_h, b) in sel.items()}
+            out.extend(_tree_findings(dest, {r: h for r, (h, _b) in sel.items()}, modes, root_ids[0], root_ids[1], policy))
+        out.extend(_native(layout, release, policy))
+    for e in layout.entries():
+        out.extend(_entry_findings(e, ids, policy))
+    if layout.platform == "linux":                      # created at boot by systemd-tmpfiles (N5): checked live
+        out.extend(_entry_findings(Entry("ipc", layout.ipc_dir, "dir", "service", "ops", 0o2750), ids, policy))
+    if release is not None or definitions is not None:
+        try:
+            defs = _definitions(layout, cfg, release, definitions)
+        except NodeError as e:
+            defs = {}
+            out.append(_finding("<definitions>", "definition", "unrendered", error=e.message))
+        for path, want in sorted(defs.items()):
+            try:
+                have = _read_regular(path, max(len(want), 1) + 1)
+            except (NodeError, OSError):
+                have = None
+            if have != want:
+                out.append(_finding(path, "definition", "missing" if have is None else "mismatch"))
+    out.extend(ID.verify(layout, cfg, accounts))
+    return out
+
+
+def _native(layout, release, policy):
+    """The native closure by static parsing (WF-008A): the interpreter, every `lib-dynload` module, git (production layout
+    only: the staging layout keeps the host's git path) and, on macOS, `limactl` and its share/home/instance config."""
+    from forgeworker import closure as CL
+    out = []
+    py = layout.python(release["python_version"])
+    if os.path.lexists(py):
+        out.extend(CL.verify_image(py, policy, check="interpreter_library"))
+    else:
+        out.append(_finding(py, "closure", "missing"))
+    dyn = os.path.join(layout.python_home(release["python_version"]), "lib", "python3.13", "lib-dynload")
+    if os.path.isdir(dyn):
+        for name in sorted(os.listdir(dyn)):
+            if name.endswith(".so"):
+                out.extend(CL.verify_image(os.path.join(dyn, name), policy, check="extension_library", exe=py))
+    if not layout.root:
+        out.extend(CL.check_git(policy, git=layout.git, exec_path=layout.git_exec_path))
+    if layout.platform == "darwin":
+        lim = layout.limactl(release["lima_version"])
+        share = os.path.join(layout.lima_dir(release["lima_version"]), "share", "lima")
+        inst = os.path.join(layout.lima_home, LIMA_INSTANCE, "lima.yaml")
+        out.extend(CL.check_lima(policy, limactl=lim if os.path.lexists(lim) else None,
+                                 share=share if os.path.lexists(share) else None, home=layout.lima_home,
+                                 instance_config=inst if os.path.lexists(inst) else None))
+    return out

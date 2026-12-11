@@ -66,3 +66,7 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
   when `-w` is the last argument. The item goes to root's default keychain, then is looked up in
   `/Library/Keychains/System.keychain`, and the command fails (`not_in_system_keychain`) if it is not there. Root's default
   keychain is confirmed in the real-host window.
+- **A10.** Linux identities also take explicit ids from 300-499, so `plan` prints them before anything runs. Subordinate
+  id ranges start at 1000000000, above shadow's default allocation, so they cannot overlap a login user's range. A pending
+  or ready task blocks quiescence (plan §4: "every task/attempt terminal"); WF-009 may prefer a drain-only rule at T12.
+  `deployment.json` survives an uninstall unless `--purge-state`, so a reinstall reuses the same ids (N12).
