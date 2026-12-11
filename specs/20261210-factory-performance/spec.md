@@ -1,7 +1,8 @@
 ---
 id: 20261210
 slug: factory-performance
-status: approved
+status: done
+done: 2026-12-11
 approved: 2026-12-10
 approved_by: maintainer (Phase A decision brief, decisions 1-8)
 rigor: production

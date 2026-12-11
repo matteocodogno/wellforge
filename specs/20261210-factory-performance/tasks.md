@@ -51,6 +51,6 @@ one eval pass at the end. Design review (risk critical): one, on plan.md, in par
 - [x] T9: progressive benchmark, operator-approved scope (plan §6.1), and report — refs: AC-5.1 — deps: T8
   - touch: `specs/20261210-factory-performance/benchmark/**`
   - done when: benchmark.md reports every run (incl. capped/failed/invalid) and the omitted cells, within the budgets
-- [ ] T10: all gates green, spec status → done — refs: all ACs — deps: T9
+- [x] T10: all gates green, spec status → done — refs: all ACs — deps: T9
   - touch: `specs/20261210-factory-performance/*`
   - done when: /wellforge:done gate passes
