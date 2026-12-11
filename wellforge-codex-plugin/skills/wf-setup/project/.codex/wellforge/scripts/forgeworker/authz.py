@@ -7,6 +7,8 @@
 * On a trusted-development node a grant needs the caller's authorization record: evidence, never proof.
 * `scheduler` sessions and unattended entry points are refused on trusted-development nodes; on autonomous nodes only the
   service identity passes the §5.1 checks (delegated to `node.check_invocation`).
+* The `runner` session (WF-009 amendment A1): attended trusted automated execution on a trusted-development node only;
+  refused on an autonomous node (`runner_on_autonomous`) and, on every profile, when unattended (`runner_unattended`).
 
 There is no bypass: no flag, environment variable or configuration key reaches this module. A synthetic-credential test
 registers its verifier through `register`, the same API production uses, inside the test process. The module reads no
@@ -131,5 +133,7 @@ def check_unrestricted(profile, backend, *, authorization=None, trusted_host=Fal
 
 def check_session(node, *, session="controller", unattended=False, euid=None, accounts=None, console=None):
     """The trusted invocation boundary (§5.1): euid 0 refused; trusted-development refuses a `scheduler` session and any
-    unattended entry point (`capability_unavailable`); autonomous passes only the service identity (`identity_mismatch`)."""
+    unattended entry point (`capability_unavailable`); autonomous passes only the service identity (`identity_mismatch`).
+    `runner` (A1): allowed only attended on trusted-development; refused on autonomous (`runner_on_autonomous`) and
+    whenever unattended (`runner_unattended`), both `capability_unavailable`."""
     return _node.check_invocation(node, euid=euid, accounts=accounts, console=console, session=session, unattended=unattended)

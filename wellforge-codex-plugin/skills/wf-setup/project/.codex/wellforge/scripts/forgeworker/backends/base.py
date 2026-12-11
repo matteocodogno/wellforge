@@ -29,7 +29,11 @@ WORKDIR_MAX = 4096
 ARTIFACTS_MAX = 64
 STDIN_PROTOCOLS = ("none", "bootstrap")
 _NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
-_FIELDS = ("argv", "required_credential_names", "workdir", "timeout_s", "stdin_protocol", "expected_artifacts")
+_FIELDS = ("argv", "required_credential_names", "workdir", "timeout_s", "stdin_protocol", "expected_artifacts", "harness_config")
+# WF-009 amendment A2: the only environment names a harness config directory may be delivered under (host backend only). They are
+# NOT grants: `credentials.RESERVED_EXACT` still refuses them as grant names.
+HARNESS_CONFIG_NAMES = ("CLAUDE_CONFIG_DIR", "CODEX_HOME")
+HARNESS_CONFIG_PATH_MAX = 1024
 
 # plan §9.1 bounds (inclusive): name -> (low, high)
 BOUNDS = {"pids": (16, 4096), "memory": (256 * MiB, 64 * GiB), "tmp": (16 * MiB, 4 * GiB)}
@@ -73,6 +77,7 @@ class LaunchSpec:
     workdir: str = "."
     stdin_protocol: str = "none"
     expected_artifacts: tuple = ()
+    harness_config: object = None       # A2: None, or (name in HARNESS_CONFIG_NAMES, absolute path); the host backend checks the path
 
     def __post_init__(self):
         argv = _seq(self.argv, "argv_count", "argv")
@@ -101,7 +106,17 @@ class LaunchSpec:
                 handoff.check_report_path(a)
             except WorkerError:
                 raise _bad("artifact", "a declared report path is relative and uses safe characters") from None
-        for name, value in (("argv", argv), ("required_credential_names", names), ("expected_artifacts", arts)):
+        hc = self.harness_config
+        if hc is not None:
+            hc = _seq(hc, "harness_config", "harness_config")
+            if len(hc) != 2 or hc[0] not in HARNESS_CONFIG_NAMES:
+                raise _bad("harness_config", "harness_config is [name, path] with name one of %s" % ", ".join(HARNESS_CONFIG_NAMES))
+            p = hc[1]
+            if (not isinstance(p, str) or not p.startswith("/") or "\0" in p or len(p) > HARNESS_CONFIG_PATH_MAX
+                    or any(part in (".", "..") for part in p.split("/"))):
+                raise _bad("harness_config", "the harness config path is absolute, without '.' or '..' components or NUL, at most %d bytes"
+                           % HARNESS_CONFIG_PATH_MAX)
+        for name, value in (("argv", argv), ("required_credential_names", names), ("expected_artifacts", arts), ("harness_config", hc)):
             object.__setattr__(self, name, value)
 
     def check_budget(self, lease_budget_s):
@@ -113,7 +128,8 @@ class LaunchSpec:
 
     @classmethod
     def from_data(cls, data):
-        """Strict construction from an adapter's dict: exactly the plan §5.5 fields, nothing else (AC-5.5)."""
+        """Strict construction from an adapter's dict: exactly the plan §5.5 fields (plus the optional A2 `harness_config`), nothing else
+        (AC-5.5)."""
         if not isinstance(data, dict):
             raise _bad("not_an_object", "a LaunchSpec is an object")
         extra = sorted(set(data) - set(_FIELDS))

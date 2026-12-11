@@ -548,11 +548,23 @@ def check_invocation(node, *, euid=None, accounts=None, console=None, session="c
     """Plan §5.1 / AC-16.3. euid 0 is refused everywhere. Autonomous nodes: euid must be `service_uid`, which must be
     neither the recorded operator, nor in an admin group (`admin`, `wheel`, `sudo`, gid 0), nor own a console/GUI session
     (`identity_mismatch`; what cannot be established is `unverifiable`). Trusted-development nodes refuse a `scheduler`
-    session and an unattended entry point (`capability_unavailable`). The profile is `node.json`'s - never an argument."""
+    session and an unattended entry point (`capability_unavailable`). The profile is `node.json`'s - never an argument.
+
+    The `runner` session (WF-009 amendment A1, specs/20261211-headless-runner plan §9): trusted automated execution, started
+    by the operator under the operator's uid. It is allowed only on a trusted-development node, attended (`unattended=False`)
+    and never as euid 0. On an autonomous node it is refused (`capability_unavailable`, `runner_on_autonomous`): it is NOT
+    protected autonomous operation (that needs WF-008B/C). `runner` with `unattended=True` is refused on every profile
+    (`capability_unavailable`, `runner_unattended`). `scheduler` and `controller` behave exactly as before."""
     rec = node.record if hasattr(node, "record") else node
     euid = os.geteuid() if euid is None else euid
     if euid == 0:
         raise WorkerError("identity_mismatch", "the library and CLI refuse euid 0", {"reason": "euid_0"})
+    if session == "runner":
+        if unattended:
+            raise WorkerError("capability_unavailable", "a runner session is never unattended", {"reason": "runner_unattended"})
+        if rec["profile"] != "trusted_development":
+            raise WorkerError("capability_unavailable", "a runner session is available only on a trusted-development node",
+                              {"reason": "runner_on_autonomous"})
     if rec["profile"] == "trusted_development":
         if session == "scheduler":
             raise WorkerError("capability_unavailable", "a scheduler session is not available on a trusted-development node",

@@ -704,6 +704,9 @@ class ContainerBackend(base.ExecutionBackend):
             raise WorkerError("ownership_mismatch", "the workspace volume is not this attempt's", {"reason": "foreign_workspace"})
 
     def launch(self, spec, workspace_, grants, policy_name, limits=None, *, services=()):
+        if getattr(spec, "harness_config", None) is not None:       # WF-009 A2: a harness config directory is a host-backend delivery only
+            raise WorkerError("capability_unavailable", "a harness config directory is available on the host backend only",
+                              {"reason": "harness_config_host_only"})
         if policy_name not in POLICIES:
             raise WorkerError("network_policy_unsupported", "the container backend runs none, run-local or unrestricted (not %r)" % (policy_name,),
                               {"policy": policy_name})
