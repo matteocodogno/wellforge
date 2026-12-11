@@ -1927,7 +1927,7 @@ jobs:
           sudo chmod 0755 /opt
           sudo setfacl -b -k /opt
           ls -ld /opt; getfacl -p /opt || true; ls -ld /etc/systemd/user /etc/tmpfiles.d || true
-          # the runner's own rootful dockerd stays up: the script only uses it to read the pinned canary image's Id; the node has its own rootless one
+          # the runner's own rootful dockerd is left alone: the node has its own rootless one, and the canary fixture is pulled into that one
           systemctl is-active docker || true
       - name: forgenode-linux-e2e.sh
         run: scripts/tests/forgenode-linux-e2e.sh 2>&1 | tee "$RUNNER_TEMP/e2e.log"; exit "${PIPESTATUS[0]}"

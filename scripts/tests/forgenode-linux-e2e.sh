@@ -85,13 +85,10 @@ say "operator: $OP; work dir: $WORK"
 endgroup
 
 # ── 1. canary image Id (the runner's own daemon is only a source of the Id; the node's daemon is pulled separately) ───
-group "1. canary image Id"
+group "1. the canary fixture (a CI-only test fixture, not a published worker image)"
 BASE_DIGEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_image_digest"])' "$REPO/adapters/worker-image/definition.json")"
 BASE_REF="python@${BASE_DIGEST}"
-docker pull --quiet "$BASE_REF" >/dev/null || fail "pull the pinned base image on the runner's daemon"
-CANARY="$(docker image inspect --format '{{.Id}}' "$BASE_REF")"
-say "canary image: $BASE_REF -> $CANARY"
-if ! [[ "$CANARY" =~ ^sha256:[0-9a-f]{64}$ ]]; then fail "canary Id is not sha256:<64 hex>: $CANARY"; CANARY="sha256:$(printf '0%.0s' $(seq 64))"; fi
+say "canary fixture: $BASE_REF (no published worker image exists; WF-008A's canary only needs an image with sleep)"
 endgroup
 
 # ── 2. stage (non-privileged, clean interpreter) ─────────────────────────────────────────────────────
@@ -108,7 +105,7 @@ endgroup
 group "3. plan"
 AUTH="forgenode-linux-e2e CI run ${GITHUB_RUN_ID:-local}"
 cleanenv /usr/bin/python3 -I -S -B "$FNSRC" plan --bundle "$BUNDLE" --digest "$DIGEST" --operator "$OP" --authorized-by "$AUTH" \
-  --canary-image "$CANARY" "${SLOT_ARGS[@]}" > "$WORK/plan.json" || { cat "$WORK/plan.json"; die "plan"; }
+  "${SLOT_ARGS[@]}" > "$WORK/plan.json" || { cat "$WORK/plan.json"; die "plan"; }
 python3 - "$WORK/plan.json" "$WORK/commands.txt" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -120,7 +117,6 @@ EOF
 RID="$(jget configuration.release_id < "$WORK/plan.json")"
 PYVER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["python_version"])' "$BUNDLE/release.json")"
 say "release id: $RID; interpreter: $PYVER"
-INC="/opt/wellforge/incoming/$DIGEST"
 PY="/opt/wellforge/python/$PYVER/bin/python3.13"
 FNS="/opt/wellforge/releases/$RID/wellforge/forge-node.py"
 fn() { sudo "$PY" -I -S "$FNS" "$@"; }
@@ -144,42 +140,49 @@ if [ "$(cd "$TAMP" && find . -type f ! -path ./SHA256SUMS | LC_ALL=C sort)" != "
 rm -rf "$TAMP"
 endgroup
 
-# ── 5. install, the first time: the runtime exists only once the install has started its daemon ─────────
-group "5. install #1 (expected to stop at register_runtime: no canary image in the node's own daemon yet)"
-bash -c "$INSTALL_LINE" > "$WORK/install1.out" 2> "$WORK/install1.err"; RC1=$?
-cat "$WORK/install1.out"; sed 's/^/stderr: /' "$WORK/install1.err" | tail -20
-say "install #1 exit status: $RC1"
+# ── 5. install (A13: stops once the runtime is up; the control-plane service is not loaded yet) ─────────
+group "5. install, inside a transient scope standing for the provisioning session"
+bash -c "/usr/bin/sudo /usr/bin/systemd-run --scope --quiet --unit=wf-e2e-provisioning-session ${INSTALL_LINE#/usr/bin/sudo }" > "$WORK/install.out" 2> "$WORK/install.err"; RC1=$?
+head -c 6000 "$WORK/install.out"; sed 's/^/stderr: /' "$WORK/install.err" | tail -20
+say "install exit status: $RC1"
 WF_UID="$(id -u wellforge 2>/dev/null || echo)"
-if [ -z "$WF_UID" ]; then cat "$WORK/install1.err" | tail -5; die "install #1 did not create the service identity"; fi
-ev AC-2 "service identity created by install" "$(getent passwd wellforge 2>/dev/null | cut -d: -f1,3,4,6,7) | groups: $(id -nG wellforge 2>/dev/null) | ops group: $(getent group wellforge-ops 2>/dev/null)"
-ev AC-2 "subordinate id range" "$(grep '^wellforge:' /etc/subuid /etc/subgid 2>/dev/null | tr '\n' ' ')"
-ev AC-1 "install #1 outcome" "exit $RC1; last JSON error code: $(python3 -c 'import json,sys
-try:
-    d=json.load(open(sys.argv[1])); print(d.get("error",{}).get("code"), d.get("error",{}).get("message","")[:160])
-except Exception as e: print("unparsed")' "$WORK/install1.out")"
+if [ -z "$WF_UID" ]; then tail -5 "$WORK/install.err"; die "install did not create the service identity"; fi
+assert "install exit 0" test "$RC1" = 0
+ev AC-2 "service identity created by install" "$(getent passwd wellforge | cut -d: -f1,3,4,6,7) | groups: $(id -nG wellforge) | ops group: $(getent group wellforge-ops)"
+ev AC-2 "subordinate id range" "$(grep '^wellforge:' /etc/subuid /etc/subgid | tr '\n' ' ')"
+ev AC-1 "install outcome (stops at the runtime, node service not loaded)" "exit $RC1; wellforge-node.service: $(sudo systemctl is-enabled wellforge-node.service 2>&1 | head -1)/$(sudo systemctl is-active wellforge-node.service 2>&1 | head -1)"
 wfdocker() { sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
   DOCKER_HOST="unix:///run/user/$WF_UID/docker.sock" docker "$@"; }
 SOCK="/run/user/$WF_UID/docker.sock"
-say "--- the lingering rootless dockerd of the service identity"
 sudo systemctl status "user@$WF_UID.service" --no-pager -l | head -12 || true
 sudo systemctl --user --machine=wellforge@.host status wellforge-docker.service --no-pager -l 2>&1 | head -25 || true
-wait_for 180 "the node's own daemon answers" wfdocker version
+wait_for 180 "the node's own daemon answers" wfdocker version || fail "the node's daemon did not come up"
 sudo stat -c 'socket %n mode=%a owner=%U:%G' "$SOCK" || true
 wfdocker info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}' || fail "node daemon info"
-wfdocker info --format '{{.SecurityOptions}}' | grep -q rootless && ev AC-4 "dockerd of the service identity is rootless" "$(wfdocker info --format 'security={{.SecurityOptions}}')" || fail "dockerd is not rootless"
+if wfdocker info --format '{{.SecurityOptions}}' | grep -q rootless; then ev AC-4 "dockerd of the service identity is rootless" "$(wfdocker info --format 'security={{.SecurityOptions}}')"; else fail "dockerd is not rootless"; fi
+SMODE="$(sudo stat -c %a "$SOCK")"
+assert "the unit restricted the runtime socket to 0600 (WF-008A refuses a group-writable one): mode $SMODE" test "$SMODE" = 600
+ev AC-4 "runtime socket mode set by the unit (ExecStartPost)" "$SMODE"
 endgroup
 
-group "6. the canary image into the node's own daemon (what a published, digest-pulled worker image would be)"
-wfdocker pull --quiet "$BASE_REF" >/dev/null || fail "pull the canary image as the service identity"
-GOT="$(wfdocker image inspect --format '{{.Id}}' "$BASE_REF")"
-assert "the node's daemon reports the same image Id as the runner's ($CANARY)" test "$GOT" = "$CANARY"
-# WF-008A refuses a group/other-writable runtime socket; dockerd creates its socket 0660 (the rootless CI job chmods it too)
-SMODE="$(sudo stat -c %a "$SOCK")"
-say "runtime socket mode: $SMODE"
-if [ "$SMODE" != 600 ]; then
-  fail "GAP: the rootless dockerd socket is mode $SMODE and nothing in the installed unit restricts it to 0600 (WF-008A fs.check_socket_path refuses group-writable)"
-  sudo chmod 0600 "$SOCK"   # diagnostic only: lets the rest of this run show everything else
-fi
+group "6. canary fixture into the node's own daemon, and the image-pull negatives"
+wfdocker pull --quiet "$BASE_REF" >/dev/null || fail "pull the canary fixture as the service identity (docker CLI, test fixture)"
+CANARY="$(wfdocker image inspect --format '{{.Id}}' "$BASE_REF")"
+say "canary Id in the node's daemon: $CANARY"
+if ! [[ "$CANARY" =~ ^sha256:[0-9a-f]{64}$ ]]; then die "canary Id is not sha256:<64 hex>: $CANARY"; fi
+ev AC-7.2 "canary image in the node's daemon (TEST FIXTURE: the pinned python base pulled with the docker CLI as the service user; no worker image is published)" "$CANARY"
+say "--- forge-node image pull as the service user: a plain base image has no WF-008A provenance labels, so it must be refused"
+sudo -u wellforge "$PY" -I -S "$FNS" image pull "$BASE_REF" 2>&1 | tee "$WORK/pull.out" > /dev/null; PRC=${PIPESTATUS[0]}
+head -c 1200 "$WORK/pull.out"
+if [ "$PRC" != 0 ] && grep -q '"code": "artifact_unverified"' "$WORK/pull.out"; then
+  ev AC-7.2 "image pull of an image without provenance labels, as the service user" "refused: exit $PRC, $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["error"]; print(d["code"], d.get("detail",{}).get("reason"))' "$WORK/pull.out" 2>/dev/null)"
+else fail "image pull of an unlabelled image was not refused with artifact_unverified (exit $PRC)"; fi
+say "--- forge-node image pull as root: refused (the record belongs to the service identity)"
+fn image pull "$BASE_REF" 2>&1 | tee "$WORK/pullroot.out" > /dev/null; PRC2=${PIPESTATUS[0]}
+head -c 800 "$WORK/pullroot.out"
+if [ "$PRC2" != 0 ] && grep -q '"code": "identity_conflict"' "$WORK/pullroot.out"; then
+  ev AC-2 "image pull as root" "refused: exit $PRC2, identity_conflict (not_service_identity)"
+else fail "image pull as root was not refused with identity_conflict (exit $PRC2)"; fi
 endgroup
 
 group "7. credentials: systemd-creds round trip with synthetic values (value on stdin only)"
@@ -191,19 +194,16 @@ sudo stat -c '%a %U:%G %n' /etc/wellforge/credentials /etc/wellforge/credentials
 # decrypt and compare by hash only: the value never reaches output
 RT_SHA="$(sudo systemd-creds decrypt --name="$SLOT_PROOF" "/etc/wellforge/credentials/$SLOT_PROOF.cred" - 2>/dev/null | sha256sum | cut -c1-64)"
 assert "systemd-creds round trip: decrypt(encrypt(value)) has the value's sha256" test "$RT_SHA" = "$PROOF_SHA"
-# the ciphertext is not the value, in any of the forms
 CIPHER_HITS="$(printf '%s\n%s\n' "$PROOF_VALUE" "$(printf '%s' "$PROOF_VALUE" | base64 -w0)" | sudo grep -a -c -F -f - "/etc/wellforge/credentials/$SLOT_PROOF.cred" || true)"
 assert "the .cred file holds neither the value nor its base64" test "${CIPHER_HITS:-0}" = 0
 ev AC-7.1 "systemd-creds round trip (synthetic value)" "decrypt sha256 == value sha256: $([ "$RT_SHA" = "$PROOF_SHA" ] && echo yes || echo NO); ciphertext contains value: ${CIPHER_HITS:-0} hits"
 endgroup
 
-# ── 8. install #2, inside a transient scope standing for the provisioning session ───────────────────
-group "8. install #2 (idempotent re-run; completes registration, then loads the control-plane service)"
-sudo systemctl is-active "user@$WF_UID.service" >/dev/null && ev AC-5 "user manager before the session scope" "active"
-bash -c "/usr/bin/sudo /usr/bin/systemd-run --scope --quiet --unit=wf-e2e-provisioning-session ${INSTALL_LINE#/usr/bin/sudo }" > "$WORK/install2.out" 2> "$WORK/install2.err"; RC2=$?
-cat "$WORK/install2.out" | head -c 6000; sed 's/^/stderr: /' "$WORK/install2.err" | tail -20
-say "install #2 exit status: $RC2"
-assert "install #2 completed (exit 0)" test "$RC2" = 0
+group "8. register-runtime (WF-008A registration with the canary Id as the service uid), then the node service is loaded"
+bash -c "/usr/bin/sudo /usr/bin/systemd-run --scope --quiet --unit=wf-e2e-provisioning-session-2 $PY -I -S $FNS register-runtime --canary-image $CANARY --authorized-by '$AUTH'" > "$WORK/register.out" 2> "$WORK/register.err"; RC2=$?
+head -c 4000 "$WORK/register.out"; sed 's/^/stderr: /' "$WORK/register.err" | tail -20
+say "register-runtime exit status: $RC2"
+assert "register-runtime completed (exit 0)" test "$RC2" = 0
 endgroup
 
 status_json() { sudo cat /run/wellforge/status.json 2>/dev/null; }
@@ -313,8 +313,8 @@ endgroup
 
 # ── 12. AC-5: the system unit and the lingering user manager survive the end of the provisioning session ─────
 group "12. session end"
-say "the provisioning session was the transient scope wf-e2e-provisioning-session (install #2); it has ended:"
-sudo systemctl is-active wf-e2e-provisioning-session.scope 2>&1 || true
+say "the provisioning session was the transient scope wf-e2e-provisioning-session (install) and wf-e2e-provisioning-session-2 (register-runtime); both have ended:"
+sudo systemctl is-active wf-e2e-provisioning-session.scope wf-e2e-provisioning-session-2.scope 2>&1 || true
 loginctl list-sessions --no-legend | sed 's/^/session: /' || true
 for u in wellforge-node.service "user@$WF_UID.service"; do say "$u: $(sudo systemctl is-active "$u")"; done
 say "user unit: $(sudo systemctl --user --machine=wellforge@.host is-active wellforge-docker.service 2>&1)"
@@ -393,11 +393,11 @@ fn uninstall > "$WORK/uninstall.out" 2> "$WORK/uninstall.err"; UR=$?
 head -c 3000 "$WORK/uninstall.out"; sed 's/^/stderr: /' "$WORK/uninstall.err" | tail -10
 assert "uninstall exit 0" test "$UR" = 0
 say "--- purge the kept state (from the root-owned tools copy: the installed copy is gone)"
-sudo /usr/bin/python3 -I -S -B "$TOOLS/wellforge/forge-node.py" uninstall --purge-state > "$WORK/purge.out" 2>&1; PR=$?
+sudo /usr/bin/python3 -I -S -B "$TOOLS/wellforge/forge-node.py" uninstall --purge-state 2>&1 | tee "$WORK/purge.out" > /dev/null; PR=${PIPESTATUS[0]}
 head -c 3000 "$WORK/purge.out"
 assert "uninstall --purge-state exit 0" test "$PR" = 0
 RES=""
-for u in wellforge; do getent passwd "$u" >/dev/null && RES="$RES user:$u"; done
+getent passwd wellforge >/dev/null && RES="$RES user:wellforge"
 for g in wellforge wellforge-ops; do getent group "$g" >/dev/null && RES="$RES group:$g"; done
 for p in /opt/wellforge /etc/wellforge /var/lib/wellforge /etc/systemd/system/wellforge-node.service /etc/systemd/user/wellforge-docker.service /etc/tmpfiles.d/wellforge.conf /run/wellforge; do sudo test -e "$p" && RES="$RES path:$p"; done
 systemctl list-unit-files 'wellforge*' --no-legend | grep -q . && RES="$RES unit-files"
