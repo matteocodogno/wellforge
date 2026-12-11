@@ -45,3 +45,13 @@ Maintainer decisions are binding. Agent decisions are routine choices that the 2
 - **A5.** `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_AUTH_TOKEN` are refused as node slots (D3, no personal OAuth).
 - **A6.** The writer of the credential hand-off is double-forked, so no root process outlives the payload write and no
   zombie stays under the service.
+
+## Design review (2026-12-11, one independent review, APPROVE WITH CHANGES)
+
+All eight blocking findings were folded into plan.md before implementation. B1: the bundle has no symlinks and the
+system-tool step verifies the inventory, not only the hashes. B2: the expected digest comes from CI for the same commit.
+B3: root never writes under a service-owned path; refusals go through `service --refused`. B4: deterministic refusals
+exit 0. B5: systemd 243 is not restarted and is mapped to `credential_unavailable`. B6: the interpreter path is stable
+across releases; an interpreter change is refused until WF-008A gains an update operation (recorded debt). B7: WF-007's
+own terminal predicates, one schema version, the point of no return, the scheduler lock. B8: the pinned step order.
+Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root configuration to `deployment.json`.

@@ -1,6 +1,6 @@
 """The root-owned node configuration (plan §2, §5.1) and the protected-file reader every privileged path uses.
 
-`<etc>/node.json` is written by the installer (root, 0644) and read by the macOS bootstrap (root), the service (the
+`<etc>/deployment.json` is written by the installer (root, 0644) and read by the macOS bootstrap (root), the service (the
 service identity) and `doctor` (anyone). It names things only: identities, the release, credential SLOT NAMES, the
 runtime socket. It never holds a credential value or hash. It is NOT WF-008A's `node.json` (that one lives in the
 service-owned state directory and is the identity record); this is the deployment configuration.

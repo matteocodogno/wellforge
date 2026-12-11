@@ -44,9 +44,11 @@ Supporting files:
 | Item | macOS | Linux | owner:group mode |
 |---|---|---|---|
 | install root | `/Library/WellForge` | `/opt/wellforge` | root:wheel/root 0755 |
-| releases | `<install>/releases/<id>/` | same | root 0755 dirs, 0644 files, 0755 executables |
+| releases (WellForge sources only) | `<install>/releases/<id>/` | same | root 0755 dirs, 0644 files, 0755 executables |
+| interpreter (stable across releases, B6) | `<install>/python/<pbs version>/bin/python3.13` | same | root, as releases |
+| Lima (stable across releases) | `<install>/lima/<version>/` | — | root, as releases |
 | incoming (verified copies) | `<install>/incoming/` | same | root 0700 |
-| node config | `/Library/WellForge/etc/node.json` | `/etc/wellforge/node.json` | root 0644 |
+| deployment config (not WF-008A's `node.json`) | `/Library/WellForge/etc/deployment.json` | `/etc/wellforge/deployment.json` | root 0644 |
 | operator config | `…/etc/operators.json` | `/etc/wellforge/operators.json` | root 0644 |
 | Linux credentials | — | `/etc/wellforge/credentials/<NAME>.cred` (encrypted) | root 0600, dir 0700 |
 | DMI uuid copy | — | `/etc/wellforge/product_uuid` (WF-008A constant) | root 0444 |
@@ -56,7 +58,7 @@ Supporting files:
 | Lima home | `<data>/lima` | — | svc:svc 0700 |
 | service logs | `<data>/logs` | journald | svc:svc 0700 |
 | bootstrap log | `/Library/Logs/WellForge/bootstrap.log` | — | root 0600, dir root 0700 |
-| IPC | `<data>/ipc` | `/run/wellforge` (tmpfiles.d) | svc:ops 0750; status file 0640 |
+| IPC | `<data>/ipc` (BSD: files take the dir's group) | `/run/wellforge` (tmpfiles.d, mode 2750 so files inherit the ops group: N5) | svc:ops 0750/2750; status file 0640 |
 | service definitions | `/Library/LaunchDaemons/dev.wellforge.{node,lima}.plist` | `/etc/systemd/system/wellforge-node.service`, `/etc/systemd/user/wellforge-docker.service`, `/etc/tmpfiles.d/wellforge.conf` | root 0644 |
 
 Identities:
@@ -92,7 +94,7 @@ fails `artifact_unverified`.
 
 ```
 <bundle>/release.json   {schema, wellforge_version, wellforge_commit, platform, arch, artifacts[], sources[],
-                         executables[], symlinks{path: relative target}, store_schema{min,max}}
+                         executables[], python_version, lima_version, store_schema_version}
 <bundle>/python/  <bundle>/lima/ (macOS)  <bundle>/wellforge/{forge-node.py, forge-worker.py, forge-run.py,
                          forgenode/, forgeworker/, forgerun/, config/node/, worker-image/definition.json}
 <bundle>/SHA256SUMS     "<hex>  ./<path>" for every regular file except itself, sorted bytewise
@@ -102,23 +104,41 @@ fails `artifact_unverified`.
 - The bundle is deterministic: the same commit, the same artifacts and the same platform give the same digest
   (pinned by a test).
 - No `__pycache__`, `.pyc`, `.pth` or `pyvenv.cfg` is included. `stage` refuses a dirty or untracked source file.
+- **No symlinks and no special files (review B1).** `stage` resolves every in-tree symlink of an artifact into a regular
+  file copy and refuses one whose target leaves the tree. The bundle contains only regular files and directories, and
+  `SHA256SUMS` lists exactly the regular files. Executables are invoked by their real names (`python3.13`).
+- **Provenance limit (N7).** Both `sha256_sources` are hosted on GitHub, so they are independent of transport and
+  storage corruption, not of a compromise of the upstream account. Lima's `SHA256SUMS.asc` signature is not verified.
+- **Independent digest (review B2).** CI stages the bundle for each pushed commit (job `forgenode-bundle-digest`, macOS
+  arm64 and Linux x86_64) and publishes the digests in its log and as an artifact. `--expect-digest` must equal the CI
+  digest for the same commit. A digest computed only on the operator's machine is not accepted by the provisioning plan.
 
 ## 4. Install, verify, uninstall, upgrade
 
 **The privileged path** (D5, "never from the development clone"):
 
-1. The operator stages the bundle and reads its digest.
-2. `sudo /usr/bin/ditto <bundle> <install>/incoming/<digest>` (Linux: `cp -a`), then
-   `sudo /usr/sbin/chown -R root:wheel` and `chmod -R go-w`.
-3. `cd <incoming> && /usr/bin/shasum -a 256 -c SHA256SUMS` (Linux `sha256sum -c`), and
-   `shasum -a 256 SHA256SUMS` must equal the digest. These are system binaries on the sealed or system volume.
-4. Only then: `sudo <incoming>/python/bin/python3 -I -S <incoming>/wellforge/forge-node.py install
-   --bundle <incoming> --expect-digest <digest> --operator <name> --authorized-by <text>`.
+1. The operator stages the bundle and compares its digest with the CI digest for the same commit (§3, B2).
+2. As root, create `<install>` (0755) and `<install>/incoming` (0700) if absent, then copy:
+   `ditto --noacl --noextattr --noqtn <bundle> <install>/incoming/<digest>` (Linux: `cp -r --no-preserve=all`), then
+   `chown -R root:wheel`, `chmod -R -N` (macOS), `chflags -R 0` (macOS), `chmod -R go-w,ugo-s`.
+3. With system binaries only (sealed/system volume), inside `<incoming>/<digest>`:
+   - `find . -type l` and `find . ! -type f ! -type d` print nothing;
+   - the sorted `find . -type f ! -name SHA256SUMS` list equals the path column of `SHA256SUMS`;
+   - `shasum -a 256 -c SHA256SUMS` passes (Linux `sha256sum -c`);
+   - `shasum -a 256 SHA256SUMS` equals the CI digest.
+4. Only then: `sudo <incoming>/<digest>/python/bin/python3.13 -I -S <incoming>/<digest>/wellforge/forge-node.py install
+   --bundle <incoming>/<digest> --expect-digest <digest> --operator <name> --authorized-by <text>`.
+
+`forge-node plan` prints exactly these commands; `docs/NODE-PROVISIONING.md` is generated from it and pinned by a test.
 
 The installer re-runs the hash check in-process. It is defence in depth, not the root of trust: step 3 is the root of
-trust. The exact commands are in `docs/NODE-PROVISIONING.md`, generated by `forge-node plan` and pinned by a test.
+trust.
 
-**Steps as data.** `install.plan(layout, bundle, config)` returns an ordered list of `Step(kind, args)`. The kinds are
+**Steps as data.** `install.plan(layout, bundle, config)` returns an ordered list of `Step(kind, args)`. The order is
+pinned (review B8), because WF-008A's node record needs every identity layer at provisioning: identities → directories
+→ `install_python`/`install_lima`/`install_release` → configuration and definitions written (not loaded) →
+`copy_dmi` (Linux) → `create_lima_instance` (macOS) → `provision_node` (records the VM disk layer) → load the runtime
+(Lima daemon / lingering user unit) → `register_runtime` → load the control-plane service. The kinds are
 `ensure_group`, `ensure_user`, `add_member`, `mkdir`, `install_release` (copy plus canonical modes and atomic rename),
 `write_file` (owner, mode, atomic), `provision_node` (in a child process dropped to the service uid: WF-008A
 `node.provision(profile="autonomous_isolated", authorized_by=…)` writes `node.json`), `enable_linger`, `copy_dmi`,
@@ -129,6 +149,12 @@ service uid, WF-008A `forge-worker runtime register`).
   - `RealExecutor` runs only fixed absolute binaries with an empty environment, and refuses unless euid is 0.
   - `StagingExecutor` does file operations under `R`, records the identity and service-manager commands instead of
     running them, and maps ownership to the test uid.
+- `RealExecutor` gives `limactl` a fixed environment (`HOME`, `LIMA_HOME`, `PATH` of the Lima dir and system dirs),
+  never the caller's (N8).
+- Service uid and gid come from the account database and the deployment config, never from the service-owned
+  WF-008A `node.json` (B3).
+- An identity that already exists is reused only if its uid/gid equal the deployment config's (kept state across a
+  reinstall: N12); "first free id" applies only to a fresh install.
 - Every step is idempotent: it checks, then acts, then re-checks. A pre-existing identity with the wrong attributes
   (admin, shell, wrong ids) is refused (`identity_conflict`) and never "fixed" silently.
 
@@ -145,16 +171,21 @@ service uid, WF-008A `forge-worker runtime register`).
 (`not_quiescent`). `limactl delete` runs as the service uid.
 
 **Upgrade and rollback** (`lifecycle.py`), never automatic:
-1. Verify the incoming bundle (step 3 above).
-2. Stop the control-plane service and wait for it to exit (bounded).
-3. In a child dropped to the service uid, open the store read-only and require quiescence:
-   - no attempt in a non-terminal state;
-   - no obligation other than `released` / `retired`;
-   - no lease held.
-
-   Otherwise restart the old service and refuse with `not_quiescent`.
-4. Store schema: the target release's `store_schema.max` must be at least the store's `user_version`. Otherwise
-   `schema_incompatible`. This is how rollback across an incompatible schema is refused.
+1. Verify the incoming bundle (step 3 above). A bundle whose `python_version` differs from the installed one is refused
+   (`schema_incompatible`, reason `interpreter_change`): WF-008A's node record pins the interpreter path, and changing it
+   needs a WF-008A operation that does not exist yet (recorded debt; B6).
+2. Drain: after WF-009 integration, ask the scheduler through the gateway to stop dispatching and wait until idle
+   (bounded); before integration there is no dispatcher. Then stop the control-plane service and wait for it to exit.
+   A SIGTERM mid-attempt is never used to make a node quiescent (N12).
+3. In a child dropped to the service uid, take WF-009's `<state>/sched.lock` (non-blocking `flock`; held → `not_quiescent`)
+   and keep it until step 5 ends. Open each WF-007 store under the state directory WITHOUT migrating it (read-only URI)
+   and require quiescence with WF-007's own predicates: every task/attempt terminal, every obligation
+   `forgerun.lifecycle.is_terminal` (which includes `never_created` and `unused`), no `lease_active`. Otherwise restart
+   the old service and refuse with `not_quiescent`. The store location is WF-009's run repository
+   (`<state>/repo.git/wellforge/run-state/`, WF-009 R11), resolved through `forgerun.location`.
+4. Store schema: the target release records one `store_schema_version` (WF-007 `SCHEMA_VERSION`); it must be ≥ the
+   store's `user_version`, else `schema_incompatible`. The first open by a newer release migrates the store forward
+   irreversibly: that open is the point of no return, and rollback past it is refused by this same rule (B7).
 5. Rewrite the definitions to the new release, load them, and keep the previous release (at most two kept).
 
 The Lima instance is not recreated by an upgrade.
@@ -163,7 +194,7 @@ The Lima instance is not recreated by an upgrade.
 
 ### 5.1 Slots
 
-`node.json` (the root config, not WF-008A's) has `credentials: [{"name": "ANTHROPIC_API_KEY", "purpose":
+`deployment.json` has `credentials: [{"name": "ANTHROPIC_API_KEY", "purpose":
 "harness:claude-code"}]`.
 - A name must pass WF-008A `credentials.name_problem`.
 - `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_AUTH_TOKEN` are refused (`slot_refused`, reason `personal_oauth`).
@@ -174,20 +205,29 @@ The Lima instance is not recreated by an upgrade.
 ### 5.2 macOS bootstrap (`forge-node.py bootstrap`, root, launched by `dev.wellforge.node.plist`)
 
 1. **First stage.** `-I -S`, an empty environment except what launchd sets, and the path rule with owners {root} for
-   the release. It never imports from a path below the operator's home or from `incoming/`.
-2. **Configuration.** Read the root config through `fs`, requiring owner root, no group/other write and a protected
-   chain. Only the declared slots are read.
+   the release. It never imports from a path below the operator's home or from `incoming/`. A first-stage refusal in
+   `bootstrap` and `service` modes writes one classified stderr line and exits 0 (B4): it is deterministic, so a restart
+   could only repeat it.
+2. **Configuration.** Read `deployment.json` (`config.read_protected`, owners {root}). Only the declared slots are
+   read. Then pre-check the drop (B4): resolve the service uid/gid from the account database, require them equal to the
+   config's, require the account non-admin. If that fails, nothing else happens: one stderr line, exit 0.
+   **Root never writes under a service-owned path (B3).** A refusal after the pre-check (missing slot, configuration)
+   still drops privileges, without a payload, and execs `service --refused <code>`; the service identity writes the
+   `phase: refused` status itself and exits 0.
 3. **Retrieval.** For each slot, spawn `/usr/bin/security find-generic-password -s dev.wellforge.node -a <NAME> -w
    /Library/Keychains/System.keychain`.
    - Everything is fixed absolute: the binary, the keychain path and the argv. The secret never appears in argv.
    - `env={}`, stdin `/dev/null`, `start_new_session=True` (no controlling TTY), `close_fds=True`.
    - Bounded: a 10 s timeout and 16 KiB per value, 64 KiB in total.
    - A non-zero exit, a timeout, an empty or oversized value: `credential_unavailable` with the slot name only. stderr is
-     classified (`not_found`, `interaction_not_allowed`, `other`) and never echoed.
+     classified (`not_found`, `interaction_not_allowed`, `other`) and never echoed. `not_found` and
+     `interaction_not_allowed` are permanent (the `service --refused` path); `other` and a timeout are transient
+     (exit 75, throttled), because securityd may not be ready early in a boot (N3).
 4. **Hand-off without a persistent root process and without a one-shot hazard.**
    - Create a pipe. The read end is inheritable; the write end is close-on-exec.
    - Double-fork the writer: the parent forks child A; A forks grandchild B and exits at once; the parent reaps A with
-     `waitpid`, so no zombie is left. B (root) writes the framed payload, closes the write end and calls `_exit(0)`;
+     `waitpid`, so no zombie is left. B first closes its inherited read end (so a dead reader gives EPIPE, N1), then
+     (root) writes the framed payload, closes the write end and calls `_exit(0)`;
      `alarm(30)` bounds it. Launchd adopts and reaps B.
    - The parent closes its copy of the write end before it drops privileges and execs the service.
 
@@ -196,12 +236,15 @@ The Lima instance is not recreated by an upgrade.
    `getuid`, `geteuid`, `getgid` and `getegid` match, that `getgroups()` is a subset of `{svc_gid}`, and that
    `setuid(0)` fails with `EPERM`. Any deviation: `_exit(70)` before the exec.
 6. **Descriptors.** Close every descriptor except 0, 1, 2 and the payload read end (`os.closerange`, which on macOS needs
-   the `getrlimit` bound). stdin becomes `/dev/null`.
-7. `execve` the fixed service argv (`<rel>/python/bin/python3 -I -S <rel>/wellforge/forge-node.py service --config …
+   the `getrlimit` bound). stdin becomes `/dev/null`. The service reopens stdout/stderr onto `<data>/logs/service.log`
+   (service-owned) as its first act after the first stage, so it neither writes into nor can truncate the root-only
+   bootstrap log (N2).
+7. `execve` the fixed service argv (`<install>/python/<version>/bin/python3.13 -I -S <rel>/wellforge/forge-node.py service --config …
    --credentials-fd N`) with the environment `{}`.
 
-A bootstrap refusal before the drop exits with 0 (permanent: configuration, closure or slot missing) or 75 (transient:
-`security` timed out). It always writes one classified line to `bootstrap.log`.
+Exits of the root bootstrap: 0 for a refusal it cannot hand to the service (first stage, drop pre-check), 75 for a
+transient retrieval failure. Every other outcome is the service's. It always writes one classified line to
+`bootstrap.log`, and never a value.
 
 ### 5.3 D2 proof (`forge-node proof keychain`, real host only, synthetic slot `WELLFORGE_PROOF_TOKEN`)
 
@@ -236,20 +279,24 @@ The service reads the payload from `--credentials-fd` once, at start, into a `Va
 `forge-node credential set|remove|status <NAME>` (root):
 - `set` reads from stdin when it is not a TTY. Otherwise it uses `getpass` (no echo). It refuses argv values and refuses
   an undeclared slot.
-- On macOS it calls `security add-generic-password -U -s … -a … -T /usr/bin/security -w`, with the value on `security`'s
-  own no-echo prompt stdin. On Linux it calls `systemd-creds encrypt --name=<NAME> - <file>`.
+- On macOS it calls `security add-generic-password -U -s … -a … -T /usr/bin/security -w` in a new session (no
+  controlling TTY, so `security` reads its prompt from stdin), feeds the value twice (prompt and confirmation), then reads
+  the item's attributes back to confirm it exists. The value is never put in argv, not even as a fallback (N6). On Linux it calls `systemd-creds encrypt --name=<NAME> - <file>`.
 - `remove` deletes the item or the file.
 - `status` reports present or absent only.
 - Revocation at the provider is the administrator's, and the docs say so.
 
 ## 6. Service entrypoint (`forge-node.py service`, as the service identity)
 
-1. First stage. Then the second-stage closure (`closure.second_stage`) with the paths recorded in the root config.
+0. `--refused <code>` (from the bootstrap): write `phase: refused` with the code and exit 0. Nothing else runs.
+1. First stage, then reopen stdout/stderr onto the service log (N2). Then the second-stage closure (`closure.second_stage`) with the paths recorded in the root config.
 2. Read the `Vault` (§5.4). Close the fd.
 3. `node.load(state)` and `check_invocation(session="scheduler", unattended=True)`. `profile` must be
    `autonomous_isolated`; otherwise refuse with `profile_mismatch`, permanent. Then check the node binding.
 4. **Runtime wait** (bounded, default 300 s; macOS: the Lima VM boots under its own daemon): poll the recorded socket
-   with WF-008A endpoint verification and continuity (`runtime`). On timeout, exit 75.
+   with WF-008A endpoint verification and continuity (`runtime`). Before the wait, write `phase: waiting_runtime`; on
+   timeout, write `phase: runtime_unavailable` with a consecutive-failure count (kept in the status file), then exit 75,
+   so the endless throttled retry is visible to `doctor` (N4).
 5. Write `<ipc>/status.json` (`wellforge-node-status/1`: `phase`, `code`, `reason`, `since`, `release_id`, `pid`,
    `credentials` as names only, `cloud_connected: "unavailable (WF-008C)"`) with an atomic replace, mode 0640.
 6. **Target.**
@@ -265,7 +312,8 @@ The service reads the payload from `--credentials-fd` once, at start, into a `Va
 | 0 | stopped deliberately, including a permanent refusal (`phase: refused`) | no restart |
 | 75 | transient | restart after ≥ 30 s |
 | 70 | internal | restart after ≥ 30 s |
-| 3 | first stage | treated as permanent: launchd restarts it (non-zero) but it is throttled; systemd `RestartPreventExitStatus=3` |
+| 3 | first stage of the other CLI modes (`doctor`, `install`, …) | — (in `bootstrap`/`service` modes a first-stage refusal exits 0, B4) |
+| 243 | systemd could not load a credential (missing or undecryptable `.cred`), before our code runs | `RestartPreventExitStatus=3 243`; `doctor` maps unit result 243 to `credential_unavailable` (B5) |
 
 ## 7. Service definitions (`services.py`)
 
@@ -278,8 +326,8 @@ The service reads the payload from `--credentials-fd` once, at start, into a `Va
 
 **macOS `dev.wellforge.lima.plist`:**
 - `UserName=_wellforge`, `GroupName=_wellforge`, `InitGroups=false`;
-- `ProgramArguments=[<rel>/lima/bin/limactl, start, --foreground, --tty=false, wellforge-node]`;
-- `EnvironmentVariables={LIMA_HOME, HOME, PATH=<rel>/lima/bin:/usr/bin:/bin:/usr/sbin:/sbin}`;
+- `ProgramArguments=[<install>/lima/<version>/bin/limactl, start, --foreground, --tty=false, wellforge-node]`;
+- `EnvironmentVariables={LIMA_HOME, HOME, PATH=<install>/lima/<version>/bin:/usr/bin:/bin:/usr/sbin:/sbin}`;
 - the same `KeepAlive` and throttle; `Umask=63`; logs in `<data>/logs`.
 
 `limactl autostart` is not used, because it would point at the operator-writable Homebrew `limactl`.
@@ -288,7 +336,7 @@ The service reads the payload from `--credentials-fd` once, at start, into a `Va
 - `User=wellforge`, `Group=wellforge`, `SupplementaryGroups=`;
 - `ExecStart` absolute;
 - `LoadCredentialEncrypted=<NAME>:/etc/wellforge/credentials/<NAME>.cred` per slot;
-- `Restart=on-failure`, `RestartSec=30`, `RestartPreventExitStatus=3`;
+- `Restart=on-failure`, `RestartSec=30`, `RestartPreventExitStatus=3 243`;
 - `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths=/var/lib/wellforge /run/wellforge`, `PrivateTmp=yes`,
   `RestrictSUIDSGID=yes`, `LockPersonality=yes`, `ProtectKernelTunables=yes`, `ProtectControlGroups=yes`;
 - `After` and `Wants` the service user's `user@<uid>.service`.
@@ -296,7 +344,7 @@ The service reads the payload from `--credentials-fd` once, at start, into a `Va
 **Linux `wellforge-docker.service`** (user unit, `ConditionUser=wellforge`): `ExecStart=/usr/bin/dockerd-rootless.sh`,
 `Restart=on-failure`, `RestartSec=30`.
 
-**Linux tmpfiles:** `d /run/wellforge 0750 wellforge wellforge-ops -`.
+**Linux tmpfiles:** `d /run/wellforge 2750 wellforge wellforge-ops -` (setgid: new files take the ops group, N5).
 
 Rendering is deterministic and byte-compared by `verify`. Validation uses `plutil -lint` (macOS) and
 `systemd-analyze verify` (CI).
@@ -318,7 +366,10 @@ caller's uid cannot read is `unverifiable` (never ok) and names the user who can
 - release hashes;
 - the layout chain;
 - the closure;
-- definitions equal to their rendering and loaded (`launchctl print system/<label>`, `systemctl show`);
+- definitions equal to their rendering and loaded (`launchctl print system/<label>`, `systemctl show`); a unit result
+  of exit 243 is reported as `credential_unavailable` (B5);
+- the release inventory: the installed tree's regular files equal `SHA256SUMS` exactly (no extra module or `.so`), and
+  it has no symlink or special file;
 - identities (§2);
 - operator membership of the ops group, and the operator's admin status (reported);
 - the IPC directory and the status file;
@@ -336,18 +387,18 @@ caller's uid cannot read is `unverifiable` (never ok) and names the user who can
 
 | AC | Executable evidence | Required environment |
 |---|---|---|
-| 1 | `forgenode-bundle.test.py` (determinism, tamper, hash path), `forgenode-install.test.py` (staging plan, idempotence, uninstall) | local + CI; **real**: CI Linux install job, macOS window |
-| 2 | `forgenode-identity.test.py` (command plans, conflict refusal); real `check_invocation` against the created identity | **real**: CI Linux job, macOS window |
-| 3 | `forgenode-install.test.py` verify-after-tamper (operator-writable file, extra `.pth`, writable parent); closure on the installed tree | **real**: CI Linux job, macOS window |
+| 1 | the CI `forgenode-bundle-digest` job equals a local stage of the same commit (B2); `forgenode-bundle.test.py` (determinism, tamper, hash path), `forgenode-install.test.py` (staging plan, idempotence, uninstall) | local + CI; **real**: CI Linux install job, macOS window |
+| 2 | `forgenode-identity.test.py` (command plans, conflict refusal); real `check_invocation` against the created identity; an ops-group member is refused reading state, logs and credentials (permission probe as that user) | **real**: CI Linux job, macOS window |
+| 3 | `forgenode-install.test.py` verify-after-tamper (operator-writable file, extra `.pth`, extra `.so`/module not in `SHA256SUMS`, symlink, writable parent); the B1 inventory commands on a tampered bundle; closure on the installed tree | **real**: CI Linux job, macOS window |
 | 4 | `forgenode-service.test.py` (exit-code mapping, bounded wait, status); systemd restart/refusal observed in CI; launchd in the window | **real**: CI, macOS window |
-| 5 | CI: start the service, end the session that started it, service still active; macOS: SSH disconnect | **real** |
+| 5 | CI: the system unit and the lingering user manager (rootless dockerd) stay active after the provisioning session ends; stated limit: a GitHub runner cannot end a real SSH login, so the macOS SSH disconnect is the real proof | **real** |
 | 6 | `forgenode-secrets.test.py`, `forgenode-service.test.py` (missing, oversized, timeout, fake `security` stderr classes) | local + real |
 | 7.1 | `forgenode-secrets.test.py`; CI `systemd-creds` round trip with a synthetic value; macOS §5.3 proof | **real** |
 | 7.2 | `forgenode-secrets.test.py` (Vault reused across N attempts, fd grants); real container delivery digest check | CI (rootless dockerd) + macOS window |
 | 7.3 | readiness probe test with a fake harness; real: `not_exercised` while the verified image has no harness | stated |
 | 7.4 | not in WF-008B (WF-008C) | — |
 | 8 | existing WF-007/WF-008A recovery suites (reused, unchanged) + `forgenode-service.test.py` (no dispatch before target) + WF-009 scenario after integration | after WF-009 |
-| 9 | the existing suites green on the branch (`mise run check`) | local + CI |
+| 9 | the existing suites green on the branch (`mise run check`); `forgenode-policy.test.py` import-graph check: no forgeworker/forgerun/hook module imports forgenode | local + CI |
 | 10 | `forgenode-policy.test.py`: no code path writes or accepts `unrestricted`/egress; doctor line | local |
 | 11 | WF-009 integration scenario (gateway across uids) | after WF-009 |
 | 12 | `docs/NODE-DEPLOYMENT.md`, `specs/…/evidence.md`, pinned by `forgenode-docs.test.py` | local |
@@ -368,6 +419,10 @@ Evidence reuse:
    from the kernel and is checked against the root-owned `operators.json`. Group membership grants transport only.
    Disconnected peers are handled by WF-009's existing fix, which is kept.
 3. **Store and state** stay in `<state>` (0700). Operators never get them.
+4. **Known differences to reconcile at T12 (N10):** WF-009 validates `operators.json` as owner-only, while WF-008B
+   writes it root 0644 (readable by the service, writable only by root); WF-009 binds `sched.sock` 0600 in `<state>`,
+   WF-008B needs it 0660 in `<ipc>`; WF-009's `runner` session refuses autonomous nodes, so autonomous mode is the
+   `scheduler` session. Each is decided on the merged code, recorded in the ADR, and never pre-empted here.
 
 ## 11. Boot recovery classes and the real-host window
 
@@ -385,7 +440,9 @@ Evidence reuse:
    `vz` VM;
 3. the host socket's mode and owner as Lima creates it (it must pass WF-008A `check_socket_path`);
 4. whether the release `limactl` keeps its virtualization entitlement;
-5. `getgroups()` after the drop.
+5. `getgroups()` after the drop;
+6. a cold boot (only in a separately authorized window): securityd readiness for the bootstrap (N3), Lima autostart,
+   recovery hand-off.
 
 Each outcome is recorded in `evidence.md`. A failure stops that part and goes to the next brief.
 

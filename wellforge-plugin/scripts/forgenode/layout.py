@@ -98,14 +98,30 @@ class Layout:
             raise ValueError("bad release id %r" % (release_id,))
         return self.releases_dir + "/" + release_id
 
-    def python(self, release_id):
-        return self.release_dir(release_id) + "/python/bin/python3"
+    # The interpreter and Lima live OUTSIDE the release, keyed by their own pinned version (review B6): WF-008A's node.json
+    # records the interpreter path and every attempt requires realpath(sys.executable) to equal it, so a WellForge-only
+    # upgrade must not move it. A new python artifact is a new path: `upgrade` refuses it (re-provisioning is required).
+    @staticmethod
+    def _version(v):
+        if not v or "/" in v or v.startswith(".") or v != v.strip():
+            raise ValueError("bad artifact version %r" % (v,))
+        return v
+
+    def python_home(self, version):
+        return "%s/python/%s" % (self.install_root, self._version(version))
+
+    def python(self, version):
+        """The REAL file (never the `python3` symlink, which the bundle does not contain: review B1)."""
+        return self.python_home(version) + "/bin/python3.13"
+
+    def lima_dir(self, version):
+        return "%s/lima/%s" % (self.install_root, self._version(version))
+
+    def limactl(self, version):
+        return self.lima_dir(version) + "/bin/limactl"
 
     def entry_script(self, release_id):
         return self.release_dir(release_id) + "/wellforge/forge-node.py"
-
-    def limactl(self, release_id):
-        return self.release_dir(release_id) + "/lima/bin/limactl"
 
     @property
     def etc_dir(self):
@@ -113,7 +129,7 @@ class Layout:
 
     @property
     def node_config(self):
-        return self.etc_dir + "/node.json"
+        return self.etc_dir + "/deployment.json"
 
     @property
     def operators_config(self):
@@ -191,7 +207,8 @@ class Layout:
         e = [
             Entry("install_root", self.install_root, "dir", "root", "root", 0o755),
             Entry("releases", self.releases_dir, "dir", "root", "root", 0o755),
-            Entry("incoming", self.incoming_dir, "dir", "root", "root", 0o700),
+            Entry("python_root", self.install_root + "/python", "dir", "root", "root", 0o755),
+            Entry("incoming", self.incoming_dir, "dir", "root", "root", 0o700),   # created 0700 BEFORE any copy (B1)
             Entry("etc", self.etc_dir, "dir", "root", "root", 0o755),
             Entry("node_config", self.node_config, "file", "root", "root", 0o644),
             Entry("operators_config", self.operators_config, "file", "root", "root", 0o644),
@@ -201,6 +218,7 @@ class Layout:
         ]
         if self.platform == "darwin":
             e += [
+                Entry("lima_root", self.install_root + "/lima", "dir", "root", "root", 0o755),
                 Entry("lima_home", self.lima_home, "dir", "service", "service", 0o700),
                 Entry("logs", self.logs_dir, "dir", "service", "service", 0o700),
                 Entry("bootstrap_logs", self.bootstrap_log_dir, "dir", "root", "root", 0o700),
