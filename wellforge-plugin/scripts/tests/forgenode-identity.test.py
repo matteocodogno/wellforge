@@ -229,12 +229,15 @@ for why, out in (("not JSON", b"nope"), ("another document", b'{"users":[]}'),
                  ("a malformed group", b'{"users":[],"groups":[["g","*","5",[]]],"user":{"x":null},"group":{"x":null}}')):
     C.raises("reader output %s fails closed" % why, "identity_unverifiable",
              lambda out=out: IN.fresh_accounts(["x"], python="/bin/py", run=fake_run(out)))
-real = IN.fresh_accounts(["root", "wheel", "wf-no-such-xyz"], python=_sys.executable)
-C.check("a real fresh process resolves root and wheel by name, an unknown name as absent",
-        (real.user("root").pw_uid, real.group("wheel").gr_gid, real.user("wf-no-such-xyz"), real.group("wf-no-such-xyz")),
+import grp as _grp  # noqa: E402
+
+G0 = _grp.getgrgid(0).gr_name                    # "wheel" on macOS, "root" on Linux
+real = IN.fresh_accounts(["root", G0, "wf-no-such-xyz"], python=_sys.executable)
+C.check("a real fresh process resolves root and the gid-0 group by name, an unknown name as absent",
+        (real.user("root").pw_uid, real.group(G0).gr_gid, real.user("wf-no-such-xyz"), real.group("wf-no-such-xyz")),
         (0, 0, None, None))
 C.check("... with the same answers as this process's pwd/grp",
-        (real.user("root"), real.group("wheel").gr_mem), (ID.SystemAccounts().user("root"), ID.SystemAccounts().group("wheel").gr_mem))
+        (real.user("root"), real.group(G0).gr_mem), (ID.SystemAccounts().user("root"), ID.SystemAccounts().group(G0).gr_mem))
 C.check("... and the full enumeration the user/clash checks need", len(real.users()) > 0 and len(real.groups()) > 0, True)
 
 C.done()
