@@ -1,3 +1,3 @@
 module example.com/inventory
 
-go 1.27.5
+go 1.27.4
