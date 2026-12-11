@@ -31,3 +31,38 @@ Fix and decision records: `decisions.md`, "Finalization · security fix round 1�
 - No credentials and no sensitive transcripts were found. The run records hold short excerpts of
   the agents' final messages.
 - Three benchmark artifacts carry the local home path. The same path is already public on main.
+
+## Evidence chain for the final candidate, and a reporting limitation (2026-12-11)
+
+**One full review, then incremental confirmations.** The final candidate's security evidence is
+cumulative. It is not a single full review.
+- The **full review** was at `e55c3cb`: the whole branch diff `ced58f3..e55c3cb`, 28 commits.
+  It returned REVIEW REQUIRED (1 high, 5 medium, 7 low).
+- **Fix-round confirmations**, each over one fix commit:
+  - `a3cafff`: REVIEW REQUIRED, 2 medium;
+  - `3600e3d`: REVIEW REQUIRED;
+  - `76506ef`: PASS WITH NOTES.
+- **Incremental confirmations**, each over the full diff since the previous one, all PASS with
+  0 new findings:
+  - `76506ef..b1d1710`;
+  - `b1d1710..a117268` (excluding 2 report-only commits);
+  - `a117268..888b7ad`;
+  - `888b7ad..14b2f70`;
+  - `14b2f70..ae19454`.
+- **Contiguity**, checked with `git rev-list` on each link:
+  - every commit from `ced58f3` to the eval candidate `ae19454` lies in a reviewed diff, except
+    QE and eval report outputs (`9e75fa0`, `ae63e05`, `8c5ae68`, `e0e04d6`, `cabd949`);
+  - `184e67f` is lifecycle only (`status`, `done`, the T10 checkbox);
+  - all of those are non-inputs under evidence-v1.
+
+Together the chain is valid evidence for the final candidate. None of the incremental
+confirmations is a full review.
+
+**Reporting limitation (records preserved, not rewritten).** The traces for the six incremental
+confirmations (`b1d1710`, `a117268`, `888b7ad`, `14b2f70`, `ae19454`, and the operator-authorized
+`76506ef` round) record `evidence.security.scope: "full"`. evidence-v1 has only `full` or
+`targeted`, so it cannot say "incremental on a full chain". The 16:44 trace for `b1d1710` also
+says "plus full-scope confirmation"; that review covered `76506ef..b1d1710` only. Each trace's
+`agents[].scope` text states the delta it actually covered. Three of the confirmations took
+9–12 s, consistent with markdown-only or pin-only deltas. An `incremental` scope kind is recorded
+as debt (docs/plans/PLAN.md, Phase 57).

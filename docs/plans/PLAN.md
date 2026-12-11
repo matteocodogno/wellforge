@@ -956,6 +956,48 @@ same eval result), context packs, compact decisions. A progressive benchmark (A 
 WF-024) measures it as a process comparison, without significance claims. Out of scope: WF-008B/C,
 WF-009, WF-010-013.
 
+**Status: ☑ closed 2026-12-11, merged to main at 184e67f.**
+- Gates passed: QE 28/28, security PASS (full review plus incremental confirmations, see the
+  feature's security-report.md), eval PASS 81.8 after FAILs at 62.7 and 78.2, done gate passed.
+- `full` stays the default. `native` is opt-in for low and standard risk, and critical risk stays
+  on `full`.
+- Benchmark: 8 of 16 runs; the time target was met (1.8×), the token target was missed (3.1×).
+- The Go 1.27.5 security maintenance commit is 723d998.
+- Not done, separate decisions: the plugin release and the go-service template v1.1.3 release.
+
+Accepted debt (operator, 2026-12-11), by the roadmap item that owns it:
+- **WF-009 (headless runner and scheduler):**
+  - per-run token and cost telemetry from the runner, not the bench harness;
+  - the actual model and reasoning effort recorded per agent (AC-4.5 holds only as `unknown`
+    today);
+  - budget enforcement before each dispatch, not after streamed overshoot;
+  - traces for every task run (T1–T15 have none).
+- **WF-010 (policy and enforcement):**
+  - protected evidence provenance: gate records the worker cannot write;
+  - the reviewer's read-only role is enforced by prompt only;
+  - check output tails are stored unredacted in `.forge/runs/`;
+  - the `.forge/**` evidence class also covers policy files, but its stated reason covers only
+    traces.
+- **WF-011 (evaluations and evidence):**
+  - independent attestation;
+  - an `incremental` evidence scope, because chained security confirmations are recorded as
+    `full`;
+  - full-profile close-commit judging (native has it).
+- **WF-024 follow-ups (no owning item yet):**
+  - native token overhead: measure on a larger feature, then trim the native prose and the
+    prepare/verify output;
+  - risk precision: `critical_content` false positives and camelCase misses;
+  - an effective-risk test that separates max(declared, footprint) from footprint alone (the
+    invariant holds; checked read-only on all 8 combinations);
+  - plan §11 *Gate* still says "compiled plan" where the code reads the native definition plus
+    the project policy;
+  - the ADR cites `benchmark/t2-summary.md` (it is under `results/`);
+  - the goal regex stops at a `#` line inside a code block (fails safe to the title);
+  - forge-state.py size (1,991 lines);
+  - `docs/**` code counted as documentation;
+  - the mutation tool fetched at an unpinned `@8`;
+  - a sandboxed bench judge.
+
 ## Phase 56 — WF-008: workspace and worker isolation (added 2026-12-09)
 
 Spec `specs/20261207-workspace-isolation/` (plan: `plan.md`, normative; decisions: `decisions.md`). Workers get
