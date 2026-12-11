@@ -155,8 +155,13 @@ def configuration_is_validated():
 
 
 # ── launch: the argv ──────────────────────────────────────────────────────────────────
+HOOKS_OFF = '{"disableAllHooks":true}'
 BASE_FLAGS = ["--output-format", "stream-json", "--verbose", "--setting-sources", "project",
-              "--strict-mcp-config", "--plugin-dir", PLUGIN]
+              "--strict-mcp-config", "--plugin-dir", PLUGIN, "--settings", HOOKS_OFF]
+EXECUTE_DENY = ["Edit(.claude/**)", "Write(.claude/**)", "NotebookEdit(.claude/**)"]
+REVIEW_DENY = ["Edit", "Write", "NotebookEdit"]
+GIT_READ = ["Bash(git rev-parse:*)", "Bash(git log:*)", "Bash(git diff:*)", "Bash(git show:*)",
+            "Bash(git status:*)"]
 
 
 def _check_plan_crosses_to_the_worker(plan):
@@ -178,6 +183,7 @@ def argv_login_mode_new_session():
     assert argv[2] == CPR.execute_prompt(c) and not argv[2].startswith("-")
     assert argv[3:] == BASE_FLAGS + ["--permission-mode", "acceptEdits",
                                      "--permission-prompts", "none",
+                                     "--disallowed-tools", *EXECUTE_DENY,
                                      "--allowed-tools", "Read", "Edit", "Bash(git *)",
                                      "--session-id", session], argv[3:]
     assert plan.session_id == session and a.session_for(c) == session
@@ -216,15 +222,66 @@ def argv_resume_model_effort_budget():
     raises(ValueError, a.launch, ctx(objective="x" * (CPR.PROMPT_MAX_BYTES + 1)))
 
 
+def _flag_values(argv, flag):
+    """The values of a variadic flag: up to the next `--option`."""
+    i = argv.index(flag) + 1
+    out = []
+    while i < len(argv) and not argv[i].startswith("--"):
+        out.append(argv[i])
+        i += 1
+    return out
+
+
 @case
 def argv_review_is_read_only():
-    plan = adapter().launch(ctx(procedure="native-review", task_id="review"))
+    """M1: whatever tools the request names, the reviewer's allowed set is the intersection with
+    the read-only set, and Edit/Write/NotebookEdit are denied explicitly (deny wins over allow)."""
+    a = adapter()
+    plan = a.launch(ctx(procedure="native-review", task_id="review"))      # no request: the default
     argv = list(plan.argv)
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
-    tools = argv[argv.index("--allowed-tools") + 1:argv.index("--session-id")]
-    assert tools == list(CA.DEFAULT_TOOLS["native-review"])
+    tools = _flag_values(argv, "--allowed-tools")
+    assert tools == list(CA.DEFAULT_TOOLS["native-review"]) == ["Read", "Glob", "Grep", *GIT_READ]
     assert not {"Edit", "Write", "Bash", "NotebookEdit"} & set(tools)
     assert all(t.startswith(("Read", "Glob", "Grep", "Bash(git ")) for t in tools)
+    assert _flag_values(argv, "--disallowed-tools") == REVIEW_DENY
+    # the request's default tool list (Read Glob Grep Edit Write) is what the supervisor passes
+    argv = list(a.launch(ctx(procedure="native-review", tools=("Read", "Glob", "Grep", "Edit", "Write"))).argv)
+    assert _flag_values(argv, "--allowed-tools") == ["Read", "Glob", "Grep"]
+    assert _flag_values(argv, "--disallowed-tools") == REVIEW_DENY
+    # a hostile request: write tools and unrestricted Bash are dropped, not honoured
+    argv = list(a.launch(ctx(procedure="native-review",
+                             tools=("Edit", "Write", "NotebookEdit", "Bash", "Bash(rm -rf:*)",
+                                    "Read", "Bash(git diff:*)", "Bash(git push:*)"))).argv)
+    assert _flag_values(argv, "--allowed-tools") == ["Read", *GIT_READ], argv
+    assert _flag_values(argv, "--disallowed-tools") == REVIEW_DENY
+    # a bare Bash is narrowed to the git-read patterns (never unrestricted)
+    argv = list(a.launch(ctx(procedure="native-review", tools=("Bash",))).argv)
+    assert _flag_values(argv, "--allowed-tools") == GIT_READ
+    # nothing read-only left: the reviewer is not launched with an empty (or widened) list
+    raises(ValueError, a.launch, ctx(procedure="native-review", tools=("Edit", "Write")))
+    raises(ValueError, a.launch, ctx(procedure="native-review", tools=("Bash(rm:*)",)))
+
+
+@case
+def argv_denies_hook_and_settings_widening():
+    """M2: every attempt carries the deny list and a --settings object that disables hooks, so a
+    `.claude/settings.json` a worker wrote cannot widen the allowlist or add hooks."""
+    a = adapter()
+    for proc, deny in (("native-execute", EXECUTE_DENY), ("native-review", REVIEW_DENY)):
+        for mode_kw in ({}, dict(credential_mode="api-key", grants=("ANTHROPIC_API_KEY=env:K",))):
+            argv = list(adapter(**mode_kw).launch(ctx(procedure=proc, tools=("Read", "Glob"))).argv)
+            assert argv.count("--settings") == 1
+            assert json.loads(argv[argv.index("--settings") + 1]) == {"disableAllHooks": True}
+            assert argv[argv.index("--settings") + 1] == HOOKS_OFF
+            assert _flag_values(argv, "--disallowed-tools") == deny, (proc, mode_kw)
+            assert argv.index("--disallowed-tools") < argv.index("--allowed-tools")
+            # repository instructions (CLAUDE.md) still load: the project source stays on (D4)
+            assert argv[argv.index("--setting-sources") + 1] == "project"
+    # the deny list never names what the request allows to be unrestricted
+    argv = list(a.launch(ctx(tools=("Read", "Edit", "Write", "Bash"))).argv)
+    assert "Bash" in _flag_values(argv, "--allowed-tools")
+    assert not {"Bash", "Read"} & set(_flag_values(argv, "--disallowed-tools"))
 
 
 @case
@@ -251,7 +308,7 @@ def no_secret_and_no_bypass_in_argv():
                 plan = a.launch(ctx(procedure=proc, model="opus", effort="max", budget_usd=1))
                 text = json.dumps(plan.to_json())
                 assert secret not in text
-                for banned in ("bypassPermissions", "--dangerously", "--api-key", "--settings",
+                for banned in ("bypassPermissions", "--dangerously", "--api-key",
                                "apiKeyHelper", "ANTHROPIC_API_KEY=", "--mcp-config"):
                     assert banned not in " ".join(plan.argv[3:]), (mode, banned)
                 assert all("\0" not in x for x in plan.argv)

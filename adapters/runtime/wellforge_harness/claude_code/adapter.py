@@ -40,14 +40,34 @@ CONFIG_DIR_NAME = "CLAUDE_CONFIG_DIR"
 PROCEDURES = ("native-execute", "native-review")
 # `claude --help` 2.1.334: --effort <level> (low, medium, high, xhigh, max).
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# When the request names no tools. The reviewer is read-only by tool AND by permission mode.
+# When the request names no tools (a LaunchContext with `tools=()`; the runner itself never passes
+# none: `harness.tools: []` is refused at submit). The reviewer's default is the read-only set.
+READ_ONLY_REVIEW = ("Read", "Glob", "Grep", "Bash(git rev-parse:*)", "Bash(git log:*)",
+                    "Bash(git diff:*)", "Bash(git show:*)", "Bash(git status:*)")
 DEFAULT_TOOLS = {
     "native-execute": ("Read", "Edit", "Write", "Glob", "Grep", "Bash"),
-    "native-review": ("Read", "Glob", "Grep", "Bash(git rev-parse:*)", "Bash(git log:*)",
-                      "Bash(git diff:*)", "Bash(git show:*)", "Bash(git status:*)"),
+    "native-review": READ_ONLY_REVIEW,
 }
-# acceptEdits for the coding agent (plan §10). The reviewer runs dontAsk: anything not on its
-# allowlist is denied, so it cannot edit even if it tried (DECISIONS: read-only is enforced).
+# What each procedure's argv DENIES, always, whatever the request allows (`--disallowed-tools`; a
+# deny rule wins over an allow rule, wherever the allow came from, project settings included).
+# * native-review: Edit, Write and NotebookEdit. With `dontAsk` and an allowlist cut down to
+#   READ_ONLY_REVIEW these file-editing tools are neither requested nor reachable.
+# * native-execute: the same tools on `.claude/**`, so the agent's file tools cannot write the
+#   project settings that the next attempt would load. Bash is not constrained by these rules: the
+#   runner's own backstop is the delivery step, which refuses any change under top-level `.claude/`.
+DENIED_TOOLS = {
+    "native-execute": ("Edit(.claude/**)", "Write(.claude/**)", "NotebookEdit(.claude/**)"),
+    "native-review": ("Edit", "Write", "NotebookEdit"),
+}
+# Passed as `--settings <json>`; the command-line settings outrank the project's. `disableAllHooks`
+# switches off every hook the project (or a worker) configured in `.claude/settings.json`.
+HARD_SETTINGS = '{"disableAllHooks":true}'
+# `--permission-mode`: acceptEdits for the coding agent (plan §10). The reviewer runs dontAsk:
+# anything not on its allowlist is denied. What actually keeps the reviewer from editing is the
+# intersection of the request's tools with READ_ONLY_REVIEW (`_tools_for`) plus the explicit deny
+# of Edit/Write/NotebookEdit above; the mode is the last layer, not the first. The git-read Bash
+# patterns are not a sandbox (`git diff --output=<file>` writes a file); the reviewer's workspace
+# is never delivered and its evidence is the final text only.
 PERMISSION_MODES = {"native-execute": "acceptEdits", "native-review": "dontAsk"}
 SESSION_NAMESPACE = uuid.UUID("6f1d3c52-5b0e-4c0e-9a57-77656c6c666f")
 LOGIN_ACTION = "CLAUDE_CONFIG_DIR={dir} claude auth login --claudeai"
@@ -188,16 +208,14 @@ class ClaudeCodeExecutionAdapter:
         if ctx.procedure not in PROCEDURES:
             raise Unsupported(f"procedure {ctx.procedure}", adapter=NAME)
         prompt = _prompts.build(ctx)
-        tools = ctx.tools or DEFAULT_TOOLS[ctx.procedure]
-        for t in tools:
-            if not _SAFE_ARG.match(t):
-                raise ValueError(f"tool {t!r} is not a tool name or permission rule")
+        tools = _tools_for(ctx.procedure, ctx.tools)
         argv = [self.claude, "-p", prompt,
                 "--output-format", "stream-json", "--verbose",
                 "--setting-sources", "project", "--strict-mcp-config",
-                "--plugin-dir", self.plugin_dir,
+                "--plugin-dir", self.plugin_dir, "--settings", HARD_SETTINGS,
                 "--permission-mode", PERMISSION_MODES[ctx.procedure],
                 "--permission-prompts", "none",
+                "--disallowed-tools", *DENIED_TOOLS[ctx.procedure],
                 "--allowed-tools", *tools]
         if ctx.resume_session is not None:
             if not _UUID.match(ctx.resume_session):
@@ -253,6 +271,34 @@ def truncation(decoded: Decoded) -> Optional[int]:
         if e["type"] == "log" and e["data"].get("kind") == "truncated":
             return e["data"]["omitted_bytes"]
     return None
+
+
+def _tools_for(procedure: str, requested: Iterable[str]) -> tuple:
+    """The tools of one attempt's `--allowed-tools`. Every name must be a plain argument. The
+    reviewer's list is the request's tools INTERSECTED with READ_ONLY_REVIEW (a bare `Bash` is
+    narrowed to the git-read patterns, never kept unrestricted); no read-only tool left is a
+    refusal, not an empty or a default list. The executor gets what the request names, or its
+    default when the request names none."""
+    requested = tuple(requested)
+    for t in requested:
+        if not _SAFE_ARG.match(t):
+            raise ValueError(f"tool {t!r} is not a tool name or permission rule")
+    if not requested:
+        return DEFAULT_TOOLS[procedure]
+    if procedure != "native-review":
+        return requested
+    git_read = tuple(t for t in READ_ONLY_REVIEW if t.startswith("Bash("))
+    granted = set()
+    for t in requested:
+        if t == "Bash":
+            granted.update(git_read)
+        elif t in READ_ONLY_REVIEW:
+            granted.add(t)
+    kept = [t for t in READ_ONLY_REVIEW if t in granted]      # the read-only set's order
+    if not kept:
+        raise ValueError("native-review is read-only: the requested tools leave none of "
+                         f"{', '.join(READ_ONLY_REVIEW)}")
+    return tuple(kept)
 
 
 def _money(value: float) -> str:
