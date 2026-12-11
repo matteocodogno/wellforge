@@ -70,15 +70,24 @@ SPEC = ("---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n
 REVIEW = "Looks fine.\n\nREVIEW:\nrevision: %s\nverdict: PASS\nacs:\n- AC-1: met\nblocking: none\n"
 
 # The native gate stand-in, committed into the target repository. `prepare` writes its trace under .forge/runs (the
-# runner carries it as evidence; nothing tracked changes, so the head does not move); `verify` reports what evidence it
-# was given. The exit code is the gate verdict the runner maps (native-gate.py's EXIT table).
-GATE_STANDIN = r'''import json, os, sys
+# runner carries it as evidence; nothing tracked changes, so the head does not move) - unless `--set-base`, where it
+# does what the real native-gate.py prepare does: it records `base: <HEAD>` in the spec's frontmatter (uncommitted;
+# the runner delivers it, so the run head moves). `verify` reports what evidence it was given. The exit code is the
+# gate verdict the runner maps (native-gate.py's EXIT table).
+GATE_STANDIN = r'''import json, os, subprocess, sys
 proc = sys.argv[1]
 code = int(sys.argv[sys.argv.index("--exit") + 1]) if "--exit" in sys.argv else 0
 os.makedirs(".forge/runs", exist_ok=True)
 if proc == "prepare":
     with open(".forge/runs/prepare-standin.json", "w") as f:
         json.dump({"procedure": "prepare", "exit": code}, f)
+    if "--set-base" in sys.argv:
+        spec = "specs/0001-demo/spec.md"
+        head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        text = open(spec).read()
+        if "\nbase:" not in text.split("\n---", 1)[0]:
+            with open(spec, "w") as f:
+                f.write(text.replace("---\n", "---\nbase: %s\n" % head, 1))
 print(json.dumps({"procedure": proc, "outcome": code, "failing": ["tests: 1 failed"] if code else [],
                   "input": sorted(os.listdir(".forge/runs"))}))
 sys.exit(code)
@@ -255,7 +264,8 @@ def _scen_classes():
                 proc = a.spec.get("procedure")
                 req = (a.view.get("request") or {}).get("request") or {}
                 code = gate_exit(tag_of(req.get("objective")), proc)
-                return [self.standin_python, "-I", STANDIN_REL, proc, "--exit", str(code)], {"gate": proc}
+                extra = ["--set-base"] if tag_of(req.get("objective")) == "moves-head" else []
+                return [self.standin_python, "-I", STANDIN_REL, proc, "--exit", str(code)] + extra, {"gate": proc}
             return super()._argv(store, a, input_sha)
 
     return ScenFake, ScenSupervisor

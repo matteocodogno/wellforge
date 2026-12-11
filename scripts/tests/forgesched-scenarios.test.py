@@ -574,6 +574,43 @@ def s07_approvals(ctx):
 
 
 @scenario
+def s07b_approval_after_head_moves(ctx):
+    """AC-7.2, AC-7.3: a gate that is not preauthorized is asked when it becomes reachable, bound to the head of that
+    moment: here prepare records `base:` in the spec as the real native prepare does, so the head moves before the gate.
+    The approval is granted through the socket at that revision and the run is accepted; an approve naming the old
+    revision (the base) is refused approval_stale and changes nothing."""
+    rig = ctx.rig
+    rc, rep = submit(ctx, rig.request("s07b head moves", tag="moves-head", paths=("src/s07c/**",), preauth=()))
+    run = rep["run_id"]
+    C.check("s07b submit wrote no approval for the gate (it is not preauthorized)", rep.get("approvals"), {})
+
+    def pending():
+        rc_, st_ = S.cli(ctx.main, "status", run)
+        g = next(t for t in st_.get("tasks") or [] if t["ref"] == "spec-approval")
+        return (st_, g) if (g["approval"] or {}).get("state") == "pending" else None
+    st, gate = S.wait_for(pending, ctx.slow, what="the pending approval")
+    ap = gate["approval"]
+    v = ctx.R.view(run)
+    print("#   s07b prepare %s; head %s -> %s; approval pending at %s"
+          % (task(v, "prepare")["state"], rig.base[:12], (st["head"] or "")[:12], ap["revision"][:12]))
+    C.check("s07b prepare moved the head off the base, and the approval opened then is bound to that head",
+            (task(v, "prepare")["state"], st["head"] != rig.base, ap["revision"]), ("succeeded", True, st["head"]))
+    stale = S.call(ctx.main, "approve", {"run_id": run, "task_id": gate["task_id"], "request_sha256": ap["request_sha256"],
+                                         "scope_sha256": ap["scope_sha256"], "gate": ap["gate"], "revision": rig.base,
+                                         "request_id": "s07b-stale"})
+    still = pending()
+    C.check("s07b an approve naming the old revision (the base) is refused approval_stale; the approval stays pending",
+            (stale.get("error"), still is not None and still[1]["approval"]["approval_id"] == ap["approval_id"]),
+            ("approval_stale", True))
+    rc, got = S.cli(ctx.main, "approve", run, gate["task_id"], "--revision", ap["revision"], "--request-sha256",
+                    ap["request_sha256"], "--scope-sha256", ap["scope_sha256"], "--gate", ap["gate"])
+    C.check("s07b forge-sched.py approve at the reachable revision is granted", (rc, got.get("state")), (0, "granted"))
+    v = closed(ctx, run)
+    print("#   s07b run %s: %s" % (S.close_verdict(ctx.R, run), S.task_states(v)))
+    C.check("s07b the run proceeds after the grant and is accepted", S.close_verdict(ctx.R, run), "accepted")
+
+
+@scenario
 def s09_prerequisites(ctx):
     """AC-9.1, AC-5.1: a missing harness binary, an unprovisioned Claude config dir and a missing credential grant each fail
     immediately with a named error and an operator action; nothing hangs, prompts or falls back."""
@@ -725,7 +762,7 @@ def s12_doctor(ctx):
 
 
 ORDER = [s01_fake_end_to_end, s02_dispatch_profiles, s03_concurrency_and_edges, s05_worker_death_timeout_cancel,
-         s05b_verification_unavailable, s06_bounded_retry, s07_approvals, s09_prerequisites, s10_terminal_outcomes,
+         s05b_verification_unavailable, s06_bounded_retry, s07_approvals, s07b_approval_after_head_moves, s09_prerequisites, s10_terminal_outcomes,
          s12_doctor, s04_restart]
 
 
