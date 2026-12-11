@@ -16,11 +16,11 @@ documented trusted-development assumption (R7; WF-008B removes it). Therefore:
   `.gitmodules` component below the top level, and anything over the caps are refused. `.git` and `.forge` at the top level are excluded;
   the delivered tree keeps the INPUT commit's `.forge` entry (the runner owns `.forge`; evidence travels by `collect_evidence`). A top-level
   entry that is `.forge` in any other case (`.Forge`, `.FORGE`) is refused (`forge_case`), never delivered.
+  The worktree's `.gitignore` is NOT honoured (plumbing does not read it, and attacker rules are not needed): the caps bound the size.
 * A delivery may not add, modify or delete anything under top-level `.claude/` (compared case-insensitively) relative to its input tree
   (`claude_dir_changed`): the project settings the next attempt loads are the operator's, not the worker's. The finished tree is also
   scanned with `forgeworker.workspace.scan_tree` (secret-named files, escaping symlinks: `secret_file`, `symlink_escape`), and so is a
   commit before `publish`.
-  The worktree's `.gitignore` is NOT honoured (plumbing does not read it, and attacker rules are not needed): the caps bound the size.
 
 Standard library only.
 """
