@@ -10,7 +10,7 @@ kernel; any `uid` / `user` / `caller` field in a body is dropped unread (`IDENTI
 1. schema (`request_invalid`); role `operator`, plus `approver` when `preauthorized` is non-empty (R12)
    (`caller_unknown`, `role_refused`); a replayed `request_id` returns the original reply when its digest
    is identical and is `request_conflict` otherwise;
-2. `base` is a full sha (`base_invalid`);
+2. `base` is a full sha, fetched from `repo` into the run repository when a `fetch_base` is wired (`base_invalid`);
 3. the spec frontmatter at `base`, read through `spec_reader(sha, path)` - never a working tree
    (`spec_unavailable`, `spec_unreadable`);
 4. effective risk = max(declared, spec `risk:`) by forge-state's `RISK_RANK`; `native` only when
@@ -427,8 +427,10 @@ def _now(store, clock):
 
 
 # ── submit ─────────────────────────────────────────────────────────────────────────────────────
-def submit(store, cfg, request, caller_uid, adapters, *, spec_reader=None, clock=None):
-    """The submit pipeline (module docstring). Returns the reply; refusals are journaled."""
+def submit(store, cfg, request, caller_uid, adapters, *, spec_reader=None, clock=None, fetch_base=None):
+    """The submit pipeline (module docstring). Returns the reply; refusals are journaled. `fetch_base(repo, sha)`
+    (serve: `RunRepo.fetch_base`, the hardened fetch) brings `base` from the request's repository into the run
+    repository before the spec is read there (step 2)."""
     rid = request.get("request_id") if isinstance(request, dict) and isinstance(request.get("request_id"), str) else None
     digest = None
     try:
@@ -444,7 +446,7 @@ def submit(store, cfg, request, caller_uid, adapters, *, spec_reader=None, clock
             v = store.run_view(have["run_id"])
             if v["head"] is not None:  # the submit completed: the original reply
                 return submit_reply(store, have["run_id"])
-        return _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock)
+        return _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock, fetch_base)
     except SchedError as e:
         return refuse(store, e, command="submit", caller_uid=caller_uid, request_id=rid, request_sha256=digest)
     except StoreError as e:
@@ -456,10 +458,17 @@ def submit(store, cfg, request, caller_uid, adapters, *, spec_reader=None, clock
                       caller_uid=caller_uid, request_id=rid, request_sha256=digest)
 
 
-def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock):
-    # 2. base
+def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock, fetch_base=None):
+    # 2. base, present in `repo` and fetched into the run repository (hardened)
     if not _FULL_SHA.match(req["base"]):
         raise SchedError("base_invalid", "base must be a full lowercase commit sha (40 or 64 hex)", {"base": req["base"]})
+    if fetch_base is not None:
+        try:
+            fetch_base(req["repo"], req["base"])
+        except Exception as e:  # noqa: BLE001 - a base that cannot be fetched is not a base of this repository
+            raise SchedError("base_invalid", "base %s cannot be fetched from %s: %s"
+                             % (req["base"], req["repo"], getattr(e, "message", type(e).__name__)),
+                             {"base": req["base"], "reason": getattr(e, "reason", "fetch_failed")}) from None
     # 3-4. spec at base, effective risk, profile permission (the profile is never changed)
     if spec_reader is None:
         raise SchedError("spec_unavailable", "no spec reader is configured: the spec cannot be read at base", {})

@@ -205,16 +205,18 @@ class Gateway:
     """Serve the closed command set on `<state>/sched.sock` in a thread.
 
     `open_store()` returns a fresh `forgerun.Store` (called in the gateway thread). `adapters` maps adapter
-    names to execution adapters; `spec_reader(sha, path)` reads the spec at base. The scheduler registers
+    names to execution adapters; `spec_reader(sha, path)` reads the spec at base, after `fetch_base(repo, sha)` (when
+    given) brought the base into the run repository. The scheduler registers
     `on_cancel(run_id)`, `on_reconcile(run_id or None)` and `wake()`; without them the intent is still
     recorded and simply waits for a scheduler."""
 
     def __init__(self, cfg, open_store, adapters, *, spec_reader=None, on_cancel=None, on_reconcile=None,
-                 wake=None, peer=peer_uid, clock=None):
+                 wake=None, peer=peer_uid, clock=None, fetch_base=None):
         self.cfg = cfg
         self.open_store = open_store
         self.adapters = adapters or {}
         self.spec_reader = spec_reader
+        self.fetch_base = fetch_base
         self.on_cancel, self.on_reconcile, self.wake = on_cancel, on_reconcile, wake
         self.peer = peer
         self.clock = clock
@@ -334,7 +336,7 @@ class Gateway:
             args = R.check_command_args(command, args)
             if command == "submit":
                 return R.submit(store, self.cfg, args, uid, self.adapters, spec_reader=self.spec_reader,
-                                clock=self.clock)
+                                clock=self.clock, fetch_base=self.fetch_base)
             if command in ("approve", "reject"):
                 return R.decide(store, self.cfg, args, uid, "granted" if command == "approve" else "rejected")
             roles = R.check_role(self.cfg, uid, command)

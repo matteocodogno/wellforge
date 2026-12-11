@@ -67,20 +67,27 @@ def ensure_run_repo(path):
 
 
 def _spec_reader(cfg):
-    # T7 supplies `RunRepo.read_blob`; until then the hardened reader over the run repository.
+    # the hardened reader over the run repository; submit fetches the base into it first (`fetch_base`)
     return R.git_blob_reader(cfg.run_repo)
 
 
 def cmd_serve(args):
+    return serve(_state(args), concurrency=args.concurrency, allow_sticky=args.allow_sticky)
+
+
+def serve(state, *, concurrency=None, allow_sticky=False, adapters=None, contracts=None, supervisor_factory=None):
+    """The `serve` command. The command line never passes `adapters`: they come from runner.json, and a test double
+    is refused there. A test suite that runs a real `serve` process with the fake adapter injects it here, in its
+    own process (`adapters`, `contracts`), together with its supervisor wiring (`supervisor_factory(**kw)`, which
+    receives exactly the arguments the default `Supervisor(...)` would)."""
     from forgerun.errors import StoreError
     from forgeworker import node as N
     from forgesched import scheduler as SC   # T6
-    state = _state(args)
     try:
-        cfg = CF.load(state, allow_sticky=args.allow_sticky)
-        if args.concurrency:
-            cfg = CF.Config(**dict(cfg.__dict__, concurrency=args.concurrency,
-                                   run_concurrency=min(cfg.run_concurrency, args.concurrency)))
+        cfg = CF.load(state, allow_sticky=allow_sticky)
+        if concurrency:
+            cfg = CF.Config(**dict(cfg.__dict__, concurrency=concurrency,
+                                   run_concurrency=min(cfg.run_concurrency, concurrency)))
         try:
             nd = N.load(cfg.node_state, allow_sticky=cfg.allow_sticky)
         except Exception as e:  # noqa: BLE001 - a node that cannot be read refuses the runner
@@ -100,16 +107,20 @@ def cmd_serve(args):
                            data=dict(own.record(), event="acquired", state_dir=state))
         from forgesched import delivery as DL
         from forgesched import supervisor as SV  # T8
-        adapters, contracts, refused = CF.load_adapters(cfg)
+        if adapters is None:
+            adapters, contracts, refused = CF.load_adapters(cfg)
+        else:
+            refused = {}
         problems = {name: p["action"] for name, p in refused.items()}
-        sup = SV.Supervisor(store, cfg, adapters, contracts=contracts,
-                            run_repo=DL.RunRepo(state, allow_sticky=cfg.allow_sticky),
-                            threaded=True, open_store=lambda: _open_store(cfg))
+        sup = (supervisor_factory or SV.Supervisor)(
+            store, cfg, adapters, contracts=contracts, run_repo=DL.RunRepo(state, allow_sticky=cfg.allow_sticky),
+            threaded=True, open_store=lambda: _open_store(cfg))
         sched = SC.Scheduler(store, cfg, dispatch=sup.dispatch, before_tick=sup.maintain, **sup.scheduler_kwargs())
         sup.wake = sched.wake
         recovered = sup.reconcile(store, request_id="serve-start:" + own.token)     # R4: before any dispatch
         gw = GW.Gateway(cfg, lambda: _open_store(cfg), adapters, spec_reader=_spec_reader(cfg),
-                        on_cancel=sup.request_cancel, on_reconcile=sup.request_reconcile, wake=sched.wake)
+                        on_cancel=sup.request_cancel, on_reconcile=sup.request_reconcile, wake=sched.wake,
+                        fetch_base=DL.RunRepo(state, allow_sticky=cfg.allow_sticky).fetch_base)
         gw.start()
         stop = threading.Event()
 
