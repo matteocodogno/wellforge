@@ -117,3 +117,13 @@ These are choices the agents made that the spec, plan and tasks did not dictate.
 - default: wsinit percent-encodes its `file://` URL with a local helper (`file_url`), equal to `quote(path, safe="/")` — where: wsinit.py
 - scope: edited forgesched-mutants.py (8 new mutants; the `decide` request-id mutant replaced by two on `check_command_args`), forgesched_testlaunch.py and the Claude Code declaration JSON — where: scripts/tests, wellforge-plugin/scripts/tests, adapters/contract/declarations
 - default: the scenario suite was re-run with Docker Desktop (development profile) for the 86-pass result — where: forgesched-scenarios
+
+## CI fix round 2 (Linux gateway peer, scenarios job) · devops · 2026-12-11
+- scope: the gateway treats pid <= 0 or uid == (uid_t)-1 as unreadable on Linux, and refuses uid -1 on the macOS paths — why: a bogus peer must never be accepted — where: forgesched/gateway.py
+- assumption: a peer in another PID namespace (pid 0, real uid) is refused too — why: fail-closed; the trust model is same-host same-uid — where: forgesched/gateway.py
+- default: a platform-neutral fake-socket test block was added; the real-socket assertion is unchanged — where: scripts/tests/forgesched-gateway.test.py
+- reinterpretation: the "interpreter-selection gap" became provisioning a root-owned interpreter copy (/opt/wf-node-python) and /etc/wellforge/product_uuid in CI with sudo on the ephemeral runner — why: the other Linux jobs skip rather than pass the first-stage check, so there was no pattern to copy — where: .github/workflows/ci.yml
+- assumption: the runner rejected its interpreters because of a group-writable path chain (reproduced as a 775 work dir); the real cause is unseen. The harness now prints per-candidate reasons and CI runs `namei -m` — where: ci.yml, scripts/tests/forgesched_scenlib.py
+- default: product_uuid is copied from DMI when readable, else a random UUID — where: ci.yml
+- scope: the test harness, not the product, was changed for the host backend's sticky /tmp (ctl.py, doctor `--allow-sticky`) and s05c's live-output signal — why: production deliberately runs allow_sticky=False, and host output.log is written at exit by design — where: scripts/tests/forgesched_scenlib.py, forgesched-scenarios.test.py
+- assumption: the Linux scratch reproduction lowered the SQLite floor to 3.50.0 in a scratch copy only; nothing in the tree changed — where: scratch only
