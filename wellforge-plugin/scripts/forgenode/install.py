@@ -302,7 +302,9 @@ def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", 
                   sudo + "/bin/chmod -R -N " + q(dst),
                   sudo + "/usr/bin/chflags -R 0 " + q(dst)]
     else:
-        lines += [sudo + "/bin/cp -r --no-preserve=all %s %s" % (q(bundle_src), q(dst)),
+        # NOT `--no-preserve=all`: "all" includes the mode, which would strip the executable bit from the bundled interpreter
+        # (found by the first real Linux run, T9). Ownership, timestamps, xattrs (POSIX ACLs) and SELinux context are dropped.
+        lines += [sudo + "/bin/cp -r --no-preserve=ownership,timestamps,xattr,context %s %s" % (q(bundle_src), q(dst)),
                   sudo + "/bin/chown -R %s %s" % (rg, q(dst))]
     lines += [
         sudo + "/bin/chmod -R go-w,ugo-s " + q(dst),

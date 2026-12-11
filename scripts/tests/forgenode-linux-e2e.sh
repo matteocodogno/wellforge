@@ -116,7 +116,7 @@ mapfile -t LINES < "$WORK/commands.txt"
 N=${#LINES[@]}
 for ((i = 0; i < N - 1; i++)); do
   say "+ ${LINES[$i]}"
-  bash -c "${LINES[$i]}" || { fail "provisioning line $((i + 1)) of $((N - 1)) failed: ${LINES[$i]}"; break; }
+  bash -c "${LINES[$i]}" || die "provisioning line $((i + 1)) of $((N - 1)) failed: ${LINES[$i]}"
 done
 INSTALL_LINE="${LINES[$((N - 1))]} ${SLOT_ARGS[*]}"
 ev AC-1 "B1 checks on the copied bundle (no symlink or special file, inventory == SHA256SUMS, sha256sum -c, digest == CI digest)" "$((N - 1)) lines passed or recorded above"
@@ -135,7 +135,7 @@ bash -c "$INSTALL_LINE" > "$WORK/install1.out" 2> "$WORK/install1.err"; RC1=$?
 cat "$WORK/install1.out"; sed 's/^/stderr: /' "$WORK/install1.err" | tail -20
 say "install #1 exit status: $RC1"
 WF_UID="$(id -u wellforge 2>/dev/null || echo)"
-if [ -z "$WF_UID" ]; then fail "install #1 did not create the service identity"; fi
+if [ -z "$WF_UID" ]; then cat "$WORK/install1.err" | tail -5; die "install #1 did not create the service identity"; fi
 ev AC-2 "service identity created by install" "$(getent passwd wellforge 2>/dev/null | cut -d: -f1,3,4,6,7) | groups: $(id -nG wellforge 2>/dev/null) | ops group: $(getent group wellforge-ops 2>/dev/null)"
 ev AC-2 "subordinate id range" "$(grep '^wellforge:' /etc/subuid /etc/subgid 2>/dev/null | tr '\n' ' ')"
 ev AC-1 "install #1 outcome" "exit $RC1; last JSON error code: $(python3 -c 'import json,sys
@@ -371,7 +371,7 @@ endgroup
 group "16. uninstall"
 TOOLS=/opt/wf-e2e-tools
 sudo install -d -m 0755 -o root -g root "$TOOLS"
-sudo cp -r --no-preserve=all "$BUNDLE/wellforge" "$TOOLS/wellforge"
+sudo cp -r --no-preserve=ownership,timestamps,xattr,context "$BUNDLE/wellforge" "$TOOLS/wellforge"
 sudo chown -R root:root "$TOOLS"; sudo chmod -R go-w "$TOOLS"
 say "--- uninstall (keeps state and the deployment configuration)"
 fn uninstall > "$WORK/uninstall.out" 2> "$WORK/uninstall.err"; UR=$?

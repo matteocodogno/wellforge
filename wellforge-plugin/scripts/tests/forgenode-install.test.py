@@ -170,8 +170,10 @@ for platform in ("darwin", "linux"):
                        "/usr/bin/chflags -R 0 ", "/usr/bin/shasum -a 256 -c SHA256SUMS", "chown -R root:wheel"):
             C.true("darwin: %r" % needle, needle in text)
     else:
-        for needle in ("/bin/cp -r --no-preserve=all ", "/usr/bin/sha256sum -c SHA256SUMS", "chown -R root:root"):
+        for needle in ("/bin/cp -r --no-preserve=ownership,timestamps,xattr,context ", "/usr/bin/sha256sum -c SHA256SUMS", "chown -R root:root"):
             C.true("linux: %r" % needle, needle in text)
+        # regression (CI run 48862751042): `--no-preserve=all` drops the mode, so the copied interpreter was not executable
+        C.true("linux: the copy keeps the mode (no --no-preserve=all, no =mode)", "no-preserve=all" not in text and "mode" not in text.split("--no-preserve=")[1].split(" ")[0])
     C.true("%s: the inventory checks come before the install line" % platform, cmds[-1].split()[1].endswith("python3.13"))
     # the printed install line must be a valid `forge-node install` invocation (a missing required flag is a usage exit 2
     # in the provisioning window, discovered too late)

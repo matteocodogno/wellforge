@@ -122,7 +122,7 @@ fails `artifact_unverified`.
 
 1. The operator stages the bundle and compares its digest with the CI digest for the same commit (§3, B2).
 2. As root, create `<install>` (0755) and `<install>/incoming` (0700) if absent, then copy:
-   `ditto --noacl --noextattr --noqtn <bundle> <install>/incoming/<digest>` (Linux: `cp -r --no-preserve=all`), then
+   `ditto --noacl --noextattr --noqtn <bundle> <install>/incoming/<digest>` (Linux: `cp -r --no-preserve=ownership,timestamps,xattr,context`, which keeps the mode: `--no-preserve=all` strips the executable bits), then
    `chown -R root:wheel`, `chmod -R -N` (macOS), `chflags -R 0` (macOS), `chmod -R go-w,ugo-s`.
 3. With system binaries only (sealed/system volume), inside `<incoming>/<digest>`:
    - `find . -type l` and `find . ! -type f ! -type d` print nothing;
