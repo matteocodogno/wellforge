@@ -18,7 +18,7 @@ T11 and T12 are deferred: each needs its own authorization or the WF-009 merge. 
 - [ ] T3: identities, install/verify/uninstall engine, upgrade/rollback — refs: AC-1, AC-2, AC-3, AC-6 — deps: T1
   - touch: `wellforge-plugin/scripts/forgenode/identity.py`, `wellforge-plugin/scripts/forgenode/install.py`, `wellforge-plugin/scripts/forgenode/lifecycle.py`, `wellforge-plugin/scripts/tests/forgenode-identity.test.py`, `wellforge-plugin/scripts/tests/forgenode-install.test.py`
   - done when: a staging install is idempotent; verify catches each tamper class; `not_quiescent` and `schema_incompatible` are refused on a real WF-007 store fixture
-- [ ] T4: service definitions — refs: AC-4 — deps: T1
+- [x] T4: service definitions — refs: AC-4 — deps: T1
   - touch: `wellforge-plugin/scripts/forgenode/services.py`, `wellforge-plugin/scripts/tests/forgenode-services.test.py`
   - done when: golden renderings pass; `plutil -lint` passes on macOS; the refusal/transient exit mapping appears in every definition
 - [ ] T5: credential slots, Vault, sources, macOS bootstrap, credential CLI, D2 proof tooling — refs: AC-6, AC-7.1, AC-7.2 — deps: T1

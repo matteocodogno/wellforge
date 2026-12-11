@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""forgenode service definitions (WF-008B T4): plan §7 (every key of every definition, both platforms), §6 (the exit-code
+mapping in every definition: B4, B5), N5 (setgid IPC dir), AC-10 (no network, egress or capability key), staging ==
+production bytes, refusal of values that could inject a directive, `parse` round trips; `plutil -lint` on darwin and
+`systemd-analyze verify` where present (otherwise reported SKIPPED, never a pass)."""
+import hashlib
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import forgenode_testlib as T  # noqa: E402
+
+from forgenode import layout as L  # noqa: E402
+from forgenode import services as S  # noqa: E402
+
+C = T.Checker("forgenode-services")
+ROOT = T.make_tmp()
+PYV, LIMAV = "3.13.18+20261208", "2.3.0"
+REL = T.RELEASE_ID
+
+
+def render(platform, root="", cfg=None, pyv=PYV, limav=LIMAV):
+    return S.render(L.Layout(platform, root=root), cfg if cfg is not None else T.sample_config(platform),
+                    python_version=pyv, lima_version=limav)
+
+
+mac, lin = L.Layout("darwin"), L.Layout("linux")
+dm, dl = render("darwin"), render("linux")
+
+# ── keys: exactly the layout's definitions ──────────────────────────────────────────────────────────────
+C.check("darwin keys are the layout's paths", sorted(dm), sorted(mac.service_definitions.values()))
+C.check("linux keys are the layout's paths", sorted(dl), sorted(lin.service_definitions.values()))
+C.true("every value is bytes", all(isinstance(v, bytes) for v in list(dm.values()) + list(dl.values())))
+
+# ── macOS goldens (every key: dict equality leaves no room for an extra one) ─────────────────────────
+NODE_PLIST = mac.service_definitions["node_plist"]
+LIMA_PLIST = mac.service_definitions["lima_plist"]
+node = plistlib.loads(dm[NODE_PLIST])
+C.check("node plist: every key", node, {
+    "Label": "dev.wellforge.node",
+    "ProgramArguments": ["/Library/WellForge/python/%s/bin/python3.13" % PYV, "-I", "-S",
+                         "/Library/WellForge/releases/%s/wellforge/forge-node.py" % REL, "bootstrap",
+                         "--config", "/Library/WellForge/etc/deployment.json"],
+    "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "Umask": 63,
+    "StandardOutPath": "/Library/Logs/WellForge/bootstrap.log",
+    "StandardErrorPath": "/Library/Logs/WellForge/bootstrap.log",
+    "ProcessType": "Standard"})
+C.true("node plist: no EnvironmentVariables (root job starts from launchd's environment)", "EnvironmentVariables" not in node)
+C.true("node plist: no UserName (the bootstrap drops privileges itself)", "UserName" not in node and "GroupName" not in node)
+C.check("node plist argv uses layout (B6 stable interpreter, entry script)", node["ProgramArguments"][:4],
+        [mac.python(PYV), "-I", "-S", mac.entry_script(REL)])
+lima = plistlib.loads(dm[LIMA_PLIST])
+C.check("lima plist: every key", lima, {
+    "Label": "dev.wellforge.lima",
+    "UserName": "_wellforge", "GroupName": "_wellforge", "InitGroups": False,
+    "ProgramArguments": ["/Library/WellForge/lima/%s/bin/limactl" % LIMAV, "start", "--foreground", "--tty=false",
+                         "wellforge-node"],
+    "EnvironmentVariables": {"LIMA_HOME": "/Library/Application Support/WellForge/lima",
+                             "HOME": "/Library/Application Support/WellForge/home",
+                             "PATH": "/Library/WellForge/lima/%s/bin:/usr/bin:/bin:/usr/sbin:/sbin" % LIMAV},
+    "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "Umask": 63,
+    "StandardOutPath": "/Library/Application Support/WellForge/logs/lima.log",
+    "StandardErrorPath": "/Library/Application Support/WellForge/logs/lima.log"})
+C.true("lima plist: limactl is the pinned root-owned one, never Homebrew's",
+       lima["ProgramArguments"][0] == mac.limactl(LIMAV) and "homebrew" not in dm[LIMA_PLIST].decode().lower())
+# Byte pins: plistlib output must not drift between Pythons (3.9 and 3.13 measured identical).
+C.check("node plist bytes pinned", hashlib.sha256(dm[NODE_PLIST]).hexdigest()[:16], "f75a54fece8c86a3")
+C.check("lima plist bytes pinned", hashlib.sha256(dm[LIMA_PLIST]).hexdigest()[:16], "b610c251b0382dd2")
+
+# ── Linux goldens (byte-exact) ──────────────────────────────────────────────────────────────────────────
+HDR = "# Managed by forge-node (WF-008B). Do not edit: `forge-node verify` byte-compares this file.\n"
+NODE_UNIT = HDR + """
+[Unit]
+Description=WellForge node service (WF-008B)
+Wants=user@401.service
+After=user@401.service
+
+[Service]
+Type=simple
+User=wellforge
+Group=wellforge
+SupplementaryGroups=
+UMask=0077
+ExecStart=/opt/wellforge/python/%s/bin/python3.13 -I -S /opt/wellforge/releases/%s/wellforge/forge-node.py service --config /etc/wellforge/deployment.json
+LoadCredentialEncrypted=ANTHROPIC_API_KEY:/etc/wellforge/credentials/ANTHROPIC_API_KEY.cred
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=3 243
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/wellforge /run/wellforge
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target
+""" % (PYV, REL)
+DOCKER_UNIT = HDR + """
+[Unit]
+Description=WellForge rootless Docker daemon (WF-008B)
+ConditionUser=wellforge
+
+[Service]
+Type=notify
+NotifyAccess=all
+Delegate=yes
+KillMode=mixed
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+ExecStart=/usr/bin/dockerd-rootless.sh
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+"""
+TMPFILES = HDR + "d /run/wellforge 2750 wellforge wellforge-ops -\n"
+U_NODE, U_DOCKER, U_TMP = (lin.service_definitions[k] for k in ("node_unit", "docker_user_unit", "tmpfiles"))
+C.check("node unit golden", dl[U_NODE].decode(), NODE_UNIT)
+C.check("docker user unit golden", dl[U_DOCKER].decode(), DOCKER_UNIT)
+C.check("tmpfiles golden (setgid 2750 svc:ops, N5)", dl[U_TMP].decode(), TMPFILES)
+C.check("unit paths", (U_NODE, U_DOCKER, U_TMP), ("/etc/systemd/system/wellforge-node.service",
+                                                 "/etc/systemd/user/wellforge-docker.service", "/etc/tmpfiles.d/wellforge.conf"))
+
+# Linux: no bootstrap and no --credentials-fd; one LoadCredentialEncrypted per declared slot, in declaration order.
+two = T.sample_config("linux", credentials=[{"name": "ANTHROPIC_API_KEY", "purpose": "harness:claude-code"},
+                                            {"name": "OPENAI_API_KEY", "purpose": "harness:codex"}])
+u2 = S.parse(U_NODE, render("linux", cfg=two)[U_NODE])
+C.check("one LoadCredentialEncrypted per slot", u2["Service"]["LoadCredentialEncrypted"],
+        ["ANTHROPIC_API_KEY:" + lin.credential_file("ANTHROPIC_API_KEY"), "OPENAI_API_KEY:" + lin.credential_file("OPENAI_API_KEY")])
+u0 = S.parse(U_NODE, render("linux", cfg=T.sample_config("linux", credentials=[]))[U_NODE])
+C.true("no slot, no LoadCredentialEncrypted", "LoadCredentialEncrypted" not in u0["Service"])
+C.true("linux ExecStart is service mode, never bootstrap/--credentials-fd",
+       " service --config " in NODE_UNIT and "bootstrap" not in NODE_UNIT and "credentials-fd" not in NODE_UNIT)
+C.check("After/Wants name the service uid's user manager",
+        S.parse(U_NODE, dl[U_NODE])["Unit"], {"Description": ["WellForge node service (WF-008B)"],
+                                             "Wants": ["user@401.service"], "After": ["user@401.service"]})
+
+# ── §6 exit-code mapping in every definition ────────────────────────────────────────────────────────────
+for path in (NODE_PLIST, LIMA_PLIST):
+    p = plistlib.loads(dm[path])
+    C.check("%s: restart on non-zero only, throttled" % os.path.basename(path),
+            (p["KeepAlive"], p["ThrottleInterval"]), ({"SuccessfulExit": False}, L.RESTART_THROTTLE_S))
+for path in (U_NODE, U_DOCKER):
+    s = S.parse(path, dl[path])["Service"]
+    C.check("%s: on-failure, RestartSec=%d" % (os.path.basename(path), L.RESTART_THROTTLE_S),
+            (s["Restart"], s["RestartSec"]), (["on-failure"], [str(L.RESTART_THROTTLE_S)]))
+C.check("node unit: 3 and 243 are not restarted (B4/B5)",
+        S.parse(U_NODE, dl[U_NODE])["Service"]["RestartPreventExitStatus"], ["%d 243" % L.EXIT_FIRST_STAGE])
+
+# ── AC-10: no network, egress, socket or capability key anywhere ────────────────────────────────────────
+FORBIDDEN = ("Sockets", "MachServices", "inetdCompatibility", "AmbientCapabilities", "CapabilityBoundingSet",
+             "IPAddress", "PrivateNetwork", "RestrictAddressFamilies", "SocketBind", "ListenStream", "network",
+             "egress", "Network", "Privileged", "LimitLoadToSessionType", "SessionCreate", "DYLD_", "LD_", "PYTHON")
+for path, data in list(dm.items()) + list(dl.items()):
+    text = data.decode()
+    C.check("%s: no network/egress/capability/loader key" % os.path.basename(path),
+            [f for f in FORBIDDEN if f in text], [])
+    C.true("%s: no credential value or keychain read in a definition" % os.path.basename(path),
+           "security" not in text and "find-generic-password" not in text)
+
+# ── staging == production bytes; determinism ────────────────────────────────────────────────────────────
+for plat, prod in (("darwin", dm), ("linux", dl)):
+    st = render(plat, root=ROOT)
+    lay = L.Layout(plat, root=ROOT)
+    C.check("%s staging keys are prefixed" % plat, sorted(st), sorted(lay.service_definitions.values()))
+    C.true("%s staging keys all under the root" % plat, all(k.startswith(ROOT + "/") for k in st))
+    C.check("%s staging bytes == production bytes" % plat, [st[ROOT + k] for k in sorted(prod)], [prod[k] for k in sorted(prod)])
+    C.true("%s staging content never names the staging root" % plat, all(ROOT.encode() not in v for v in st.values()))
+    C.check("%s render is deterministic" % plat, render(plat), prod)
+C.check("linux ignores lima_version (may be None)", render("linux", limav=None), dl)
+
+# ── refusals: a value that could start a new directive or break a line ──────────────────────────────────
+def bad_svc(plat, user):
+    cfg = T.sample_config(plat)
+    cfg["service"] = dict(cfg["service"], user=user)
+    return cfg
+
+
+for plat in ("darwin", "linux"):
+    C.raises("%s: service user with newline" % plat, "config_invalid",
+             lambda: render(plat, cfg=bad_svc(plat, "wellforge\nExecStartPre=/bin/sh")))
+    C.raises("%s: service user with quote" % plat, "config_invalid", lambda: render(plat, cfg=bad_svc(plat, 'wf"x')))
+    C.raises("%s: ops group with space" % plat, "config_invalid",
+             lambda: render(plat, cfg=T.sample_config(plat, ops={"group": "ops x", "gid": 402})))
+    C.raises("%s: slot name injecting a directive" % plat, "slot_refused",
+             lambda: render(plat, cfg=T.sample_config(plat, credentials=[
+                 {"name": "X\nExecStartPre=/bin/sh", "purpose": "harness:claude-code"}])))
+    C.raises("%s: personal OAuth slot" % plat, "slot_refused",
+             lambda: render(plat, cfg=T.sample_config(plat, credentials=[
+                 {"name": "CLAUDE_CODE_OAUTH_TOKEN", "purpose": "harness:claude-code"}])))
+    C.raises("%s: release id with newline" % plat, "config_invalid",
+             lambda: render(plat, cfg=T.sample_config(plat, release_id="2.80.0-0123456789ab\nUser=root")))
+    C.raises("%s: unknown capability key (AC-10)" % plat, "config_invalid",
+             lambda: render(plat, cfg=T.sample_config(plat, network="egress")))
+    for v in ("3.13\nExecStartPre=/bin/sh", "3.13%n", "3.13 x", '3.13"', "../x", "", None, "3.13\\x", "3.13$X"):
+        C.raises("%s: python_version %r" % (plat, v), "config_invalid", lambda: render(plat, pyv=v))
+C.raises("darwin: lima_version with newline", "config_invalid", lambda: render("darwin", limav="2.3.0\n<key>"))
+C.raises("darwin: lima_version missing", "config_invalid", lambda: render("darwin", limav=None))
+C.raises("platform mismatch between cfg and layout", "config_invalid",
+         lambda: S.render(mac, T.sample_config("linux"), python_version=PYV, lima_version=LIMAV))
+
+# The escaping helpers themselves (values that validation already keeps out still must not break a unit line).
+C.check("ExecStart word: % and $ escaped, whitespace quoted", S._exec_arg("/a b%c$d", "t"), '"/a b%%c$$d"')
+C.check("ExecStart word: plain path untouched", S._exec_arg("/opt/x", "t"), "/opt/x")
+C.check("directive value: specifier escaped", S._spec("/x%y", "t"), "/x%%y")
+for v in ("/x y", "/x\ny", '/x"y', "/x'y", "/x\\y", "/x\ty", "/x\x00", "/x\x7f", ""):
+    C.raises("directive value %r refused" % v, "config_invalid", lambda: S._spec(v, "t"))
+    if v != "/x y":                                    # whitespace alone is quoted, not refused, in ExecStart
+        C.raises("ExecStart word %r refused" % v, "config_invalid", lambda: S._exec_arg(v, "t"))
+
+# ── parse round trips and refusals ──────────────────────────────────────────────────────────────────────
+C.check("parse(node plist) round-trips", S.parse(NODE_PLIST, dm[NODE_PLIST]), node)
+C.check("parse(lima plist) round-trips", S.parse(LIMA_PLIST, dm[LIMA_PLIST]), lima)
+pu = S.parse(U_NODE, dl[U_NODE])
+C.check("parse(node unit) sections", sorted(pu), ["Install", "Service", "Unit"])
+C.check("parse(node unit) service keys in order", list(pu["Service"]), [
+    "Type", "User", "Group", "SupplementaryGroups", "UMask", "ExecStart", "LoadCredentialEncrypted", "Restart", "RestartSec",
+    "RestartPreventExitStatus", "NoNewPrivileges", "ProtectSystem", "ReadWritePaths", "PrivateTmp", "RestrictSUIDSGID",
+    "LockPersonality", "ProtectKernelTunables", "ProtectControlGroups"])
+C.check("parse: empty SupplementaryGroups kept", pu["Service"]["SupplementaryGroups"], [""])
+C.check("parse: ExecStart", pu["Service"]["ExecStart"][0].split(),
+        [lin.python(PYV), "-I", "-S", lin.entry_script(REL), "service", "--config", lin.node_config])
+C.check("parse(docker unit)", S.parse(U_DOCKER, dl[U_DOCKER]), {
+    "Unit": {"Description": ["WellForge rootless Docker daemon (WF-008B)"], "ConditionUser": ["wellforge"]},
+    "Service": {"Type": ["notify"], "NotifyAccess": ["all"], "Delegate": ["yes"], "KillMode": ["mixed"],
+                "Environment": ["PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"], "ExecStart": ["/usr/bin/dockerd-rootless.sh"], "Restart": ["on-failure"], "RestartSec": ["30"]},
+    "Install": {"WantedBy": ["default.target"]}})
+C.check("parse(tmpfiles)", S.parse(U_TMP, dl[U_TMP]),
+        {"entries": [["d", "/run/wellforge", "2750", "wellforge", "wellforge-ops", "-"]]})
+C.raises("parse: garbage plist", "service_definition_mismatch", lambda: S.parse(NODE_PLIST, b"<plist><dict>"))
+C.raises("parse: plist that is not a dict", "service_definition_mismatch",
+         lambda: S.parse(NODE_PLIST, plistlib.dumps(["x"])))
+C.raises("parse: continuation line", "service_definition_mismatch",
+         lambda: S.parse(U_NODE, b"[Service]\nExecStart=/bin/true \\\n  --x\n"))
+C.raises("parse: key outside a section", "service_definition_mismatch", lambda: S.parse(U_NODE, b"User=root\n"))
+C.raises("parse: line without =", "service_definition_mismatch", lambda: S.parse(U_NODE, b"[Service]\nUser root\n"))
+C.raises("parse: oversized", "service_definition_mismatch", lambda: S.parse(U_NODE, b"#" * (S.MAX_DEFINITION + 1)))
+C.raises("parse: not UTF-8", "service_definition_mismatch", lambda: S.parse(U_NODE, b"[Service]\nUser=\xff\n"))
+C.raises("parse: unknown kind", "service_definition_mismatch", lambda: S.parse("/etc/x.timer", b"[Timer]\n"))
+
+# ── labels ──────────────────────────────────────────────────────────────────────────────────────────────
+C.check("darwin labels", S.labels(mac), {"node_plist": "dev.wellforge.node", "lima_plist": "dev.wellforge.lima"})
+C.check("linux labels", S.labels(lin), {"node_unit": "wellforge-node.service", "docker_user_unit": "wellforge-docker.service"})
+C.check("staging labels unchanged", S.labels(L.Layout("darwin", root=ROOT)), S.labels(mac))
+C.true("labels match the plists' Label", node["Label"] == S.labels(mac)["node_plist"] and lima["Label"] == S.labels(mac)["lima_plist"])
+
+# ── external validators (read-only, on files rendered into the private temp dir) ─────────────────────────
+VDIR = os.path.join(ROOT, "lint")
+os.makedirs(VDIR, mode=0o700)
+for path, data in list(dm.items()) + list(dl.items()):
+    with open(os.path.join(VDIR, os.path.basename(path)), "wb") as f:
+        f.write(data)
+if sys.platform == "darwin" and os.path.exists("/usr/bin/plutil"):
+    for path in (NODE_PLIST, LIMA_PLIST):
+        r = subprocess.run(["/usr/bin/plutil", "-lint", os.path.join(VDIR, os.path.basename(path))],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        C.check("plutil -lint %s" % os.path.basename(path), (r.returncode, r.stdout.decode().strip().endswith(": OK")), (0, True))
+else:
+    print("  plutil -lint: SKIPPED: not a verification (not darwin)")
+sa = shutil.which("systemd-analyze")
+if sa:
+    # The installed paths, users and the user manager do not exist on a CI runner; those are environmental warnings.
+    # A syntax problem (unknown key/section, unparsable value) is a failure.
+    SYNTAX = ("Unknown key", "Unknown lvalue", "Unknown section", "Failed to parse", "Invalid", "Missing '='",
+              "assignment outside of section")
+    for path, user in ((U_NODE, False), (U_DOCKER, True)):
+        argv = [sa] + (["--user"] if user else []) + ["verify", "--man=no", os.path.join(VDIR, os.path.basename(path))]
+        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        out = r.stdout.decode(errors="replace")
+        C.check("systemd-analyze verify %s: no syntax finding" % os.path.basename(path),
+                [ln for ln in out.splitlines() if any(s in ln for s in SYNTAX)], [])
+else:
+    print("  systemd-analyze verify: SKIPPED: not a verification (systemd-analyze not present)")
+
+T.cleanup(ROOT)
+print("forgenode-services: %d passed, %d failed" % (C.passed, C.failed))
+sys.exit(1 if C.failed else 0)
