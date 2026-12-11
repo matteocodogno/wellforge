@@ -163,7 +163,11 @@ def _linux(prod, cfg, python_version):
         # container limits from cgroup files and rootless dockerd can only enforce them in a delegated subtree.
         ("Service", [("Type", "notify"), ("NotifyAccess", "all"), ("Delegate", "yes"), ("KillMode", "mixed"),
                      ("Environment", "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
-                     ("ExecStart", _exec_arg(DOCKERD_ROOTLESS, "ExecStart")), ("Restart", "on-failure"),
+                     ("ExecStart", _exec_arg(DOCKERD_ROOTLESS, "ExecStart")),
+                     # dockerd creates its socket 0660 and WF-008A refuses a group-writable runtime socket (fs.check_socket_path):
+                     # the unit restricts it to its owner on every start (%t = the user's XDG_RUNTIME_DIR; found by the first real
+                     # Linux run, T9, which had to chmod it by hand). Not escaped: `%t` is the specifier.
+                     ("ExecStartPost", "/usr/bin/chmod 0600 %t/docker.sock"), ("Restart", "on-failure"),
                      ("RestartSec", str(RESTART_THROTTLE_S))]),
         ("Install", [("WantedBy", "default.target")]),
     ])

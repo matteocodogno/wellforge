@@ -1920,6 +1920,11 @@ jobs:
           sudo mkdir -p /etc/systemd/system/user@.service.d
           printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/delegate.conf
           sudo systemctl daemon-reload
+          # the runner image leaves /opt world-writable (hostedtoolcache); the install root /opt/wellforge sits under it and the first
+          # stage refuses a group/other-writable parent, as it must. A production host's /opt is 0755: make this one match.
+          ls -ld /opt
+          sudo chmod 0755 /opt
+          ls -ld /opt
           # the runner's own rootful dockerd stays up: the script only uses it to read the pinned canary image's Id; the node has its own rootless one
           systemctl is-active docker || true
       - name: forgenode-linux-e2e.sh
