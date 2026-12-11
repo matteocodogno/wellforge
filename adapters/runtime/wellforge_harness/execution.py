@@ -5,7 +5,8 @@ A runtime adapter (`interface.RuntimeAdapter`) drives a session itself. An execu
 not: it turns one task attempt into a `LaunchPlan` (an argv the WF-008A worker runs) and, after
 the worker has finished, decodes the captured output into a `Decoded`. WF-008A owns the process:
 launch, termination, the workspace and its resources. There is no second supervisor, so an
-execution adapter never spawns, signals or waits on a process.
+execution adapter never launches, signals or waits on the attempt's process; only `readiness`
+may run one bounded, read-only, non-interactive probe of the harness binary (CONTRACT.md).
 
 The decode rules are shared by every adapter and live here, not in each adapter:
 

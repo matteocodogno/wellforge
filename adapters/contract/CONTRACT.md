@@ -47,7 +47,8 @@ engine have not.
   and its behaviour is checked by the runtime conformance suite.
 - **`kind: execution`** (since 0.2.0): executable code that a worker launches. It plans the argv
   of one attempt and decodes the attempt's captured output; it never starts, signals or waits on
-  a process itself. See "Execution adapters (worker-launched)".
+  the attempt's process (its `readiness()` may run one bounded, read-only probe of the harness
+  binary). See "Execution adapters (worker-launched)".
 
 A **test double** (`test_double: true`) is a runtime or execution adapter that exists only to
 test the contract. It is never offered to users and is not a harness.
@@ -574,16 +575,23 @@ process wrote. The runtime adapter interface above, its lifecycle, its conforman
 **WF-008A owns process launch, termination, the workspace and its resources.** It starts the
 argv, enforces the deadline, terminates the process group and verifies the termination, delivers
 credentials through its grants, and captures the output. **There is no second supervisor**: an
-execution adapter never spawns, signals or waits on any process, and holds no handle to one. What
-the adapter cannot observe (a hang, a kill, a crash) reaches it only as a capture that is not
-`complete`.
+execution adapter never launches, signals or waits on the **attempt's** process, and holds no
+handle to one. What the adapter cannot observe (a hang, a kill, a crash) reaches it only as a
+capture that is not `complete`.
+
+The one process an execution adapter may start is a **readiness probe**, from `readiness()` only,
+before any attempt exists. It must be bounded (a hard timeout, after which its whole process group
+is killed), read-only (it queries the harness, for example `claude auth status`, and changes no
+login, configuration or file), non-interactive (stdin is `/dev/null`, nothing prompts) and run in
+an environment the adapter builds from nothing (no operator HOME, no inherited secret). It reads
+only the fields readiness needs. `launch()` and `decode()` start nothing.
 
 ### Interface
 
 | Operation | Does | Never |
 |---|---|---|
 | `capabilities()` | `{"procedures": {name: level}, "resume": level, "usage": level, "cap_kind": "soft" or "strict"}` | infers a level it did not declare |
-| `readiness(ctx)` | binary: ready, or a code (`harness_unavailable`, `credential_unavailable`) and the exact operator action | prompts, reads a secret, or changes the harness's own authentication |
+| `readiness(ctx)` | binary: ready, or a code (`harness_unavailable`, `credential_unavailable`) and the exact operator action; may run one bounded, read-only, non-interactive probe of the harness binary | prompts, reads a secret, changes the harness's own authentication, or leaves a process running |
 | `launch(ctx)` | a `launch_plan`: `argv` (argv[0] absolute), `timeout_s`, `required_credential_names` (names only), `harness_config_dir` (`CLAUDE_CONFIG_DIR` or `CODEX_HOME` and an absolute path, or null), `session_id` (requested, or null) | starts anything; an unknown procedure is refused |
 | `decode(chunks, complete)` | a `decoded`: the ordered `events`, `session_id`, `outcome`, `terminal_seen`, `usage` snapshots, `model` and `effort` (as reported, or `unknown`), `final_text`, `effects` | pattern-matches log text |
 

@@ -21,7 +21,7 @@
       {
         "kind": "file",
         "path": "adapters/contract/CONTRACT.md",
-        "lines": "657",
+        "lines": "665",
         "quote": "no Codex execution adapter exists in WF-009, and Codex is not installed on the validation node"
       }
     ]

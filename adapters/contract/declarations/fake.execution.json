@@ -81,7 +81,7 @@
         {
           "kind": "file",
           "path": "adapters/contract/CONTRACT.md",
-          "lines": "576",
+          "lines": "577",
           "quote": "There is no second supervisor"
         }
       ]
@@ -139,7 +139,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/execution.py",
-          "lines": "305",
+          "lines": "306",
           "quote": "Sequence `events` (order preserved)"
         }
       ]
@@ -169,7 +169,7 @@
         {
           "kind": "file",
           "path": "adapters/contract/CONTRACT.md",
-          "lines": "576",
+          "lines": "577",
           "quote": "There is no second supervisor"
         }
       ]
@@ -362,7 +362,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/execution.py",
-          "lines": "341",
+          "lines": "342",
           "quote": "outcome = status if status in TERMINAL_STATUSES else \"malformed\""
         }
       ]

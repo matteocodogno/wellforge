@@ -171,7 +171,9 @@ def contract_md_states_one_supervisor_and_the_rules():
     body = md_section("Execution adapters (worker-launched)")
     flat = " ".join(body.split())
     for must in ("WF-008A owns process launch, termination, the workspace and its resources",
-                 "There is no second supervisor", "never spawns, signals or waits on any process",
+                 "There is no second supervisor", "never launches, signals or waits on the **attempt's** process",
+                 "a **readiness probe**, from `readiness()` only, before any attempt exists",
+                 "bounded (a hard timeout", "read-only", "non-interactive",
                  "The outcome comes only from a typed terminal event",
                  "Exactly one terminal event, and it is the last event", "resume_failed",
                  "cumulative_across_resume", "never summed together",
