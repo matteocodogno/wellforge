@@ -54,6 +54,7 @@ ACCEPT_POLL_S = 0.5
 SOL_LOCAL, LOCAL_PEERCRED, XUCRED_VERSION = 0, 1, 0
 _XUCRED = struct.Struct("=IIh2x16I")   # cr_version, cr_uid, cr_ngroups, (pad), cr_groups[16]
 _UCRED = struct.Struct("=iII")         # pid, uid, gid
+_NO_UID = 0xFFFFFFFF                   # (uid_t)-1: the kernel's "no such user", never a real peer
 
 
 # ── the peer uid ───────────────────────────────────────────────────────────────────────────────
@@ -83,16 +84,29 @@ def peer_uid(sock, *, platform=None):
     if plat.startswith("linux"):
         try:
             raw = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _UCRED.size)
-            return _UCRED.unpack(raw)[1], "SO_PEERCRED"
+            pid, uid, _gid = _UCRED.unpack(raw)
+            # Linux does not fail on a socket with no peer (never connected): it answers pid 0 and uid/gid
+            # (uid_t)-1. A pid that is 0 or a uid that is -1 is not a credential, whatever the call's status:
+            # refusing is the only safe reading (a peer in another PID namespace also reads pid 0 and is refused).
+            if pid <= 0 or uid == _NO_UID:
+                errors.append("SO_PEERCRED: no real credentials (pid %d, uid %d)" % (pid, uid))
+            else:
+                return uid, "SO_PEERCRED"
         except (OSError, AttributeError, struct.error) as e:
             errors.append("SO_PEERCRED: %s" % e)
     elif plat == "darwin":
         try:
-            return _darwin_xucred(sock), "LOCAL_PEERCRED"
+            uid = _darwin_xucred(sock)
+            if uid != _NO_UID:
+                return uid, "LOCAL_PEERCRED"
+            errors.append("LOCAL_PEERCRED: no real credentials (uid -1)")
         except (OSError, struct.error) as e:
             errors.append("LOCAL_PEERCRED: %s" % e)
         try:
-            return _getpeereid(sock), "getpeereid"
+            uid = _getpeereid(sock)
+            if uid != _NO_UID:
+                return uid, "getpeereid"
+            errors.append("getpeereid: no real credentials (uid -1)")
         except (OSError, AttributeError, TypeError) as e:
             errors.append("getpeereid: %s" % e)
     else:

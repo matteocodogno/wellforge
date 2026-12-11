@@ -200,6 +200,32 @@ try:
     lone.close()
     C.check("an unconnected socket has no readable peer: refused", e, "peer_unknown")
 
+    # What Linux answers on a socket with no peer is not an error: SO_PEERCRED returns pid 0 and uid/gid (uid_t)-1. The
+    # platform-neutral half of that case runs on every host with a fake socket that returns the kernel's bytes.
+    class _Cred:
+        def __init__(self, pid, uid, gid):
+            self.raw = struct.pack("=iII", pid, uid, gid)
+
+        def getsockopt(self, *_a):
+            return self.raw
+
+    _had = hasattr(socket, "SO_PEERCRED")
+    if not _had:
+        socket.SO_PEERCRED = 17                                  # Linux's value; macOS has no such constant
+    for label, cred in (("pid 0 and uid -1 (a never-connected socket)", (0, 0xFFFFFFFF, 0xFFFFFFFF)),
+                        ("a real uid but pid 0 (no pid is not a credential)", (0, ME, 20)),
+                        ("a real pid but uid -1", (4242, 0xFFFFFFFF, 20))):
+        try:
+            GW.peer_uid(_Cred(*cred), platform="linux")
+            e = None
+        except SchedError as ex:
+            e = ex.code
+        C.check("linux kernel credentials %s: refused" % label, e, "peer_unknown")
+    C.check("linux kernel credentials of a real peer are accepted", GW.peer_uid(_Cred(4242, ME, 20), platform="linux"),
+            (ME, "SO_PEERCRED"))
+    if not _had:
+        del socket.SO_PEERCRED
+
     STATE = make_state("a", [{"uid": ME, "roles": ["operator", "approver"]}])
     GA, REC = start(STATE)
     C.check("the socket is 0600 and the dir 0700", (T.mode(GA.socket_path), T.mode(STATE)), (0o600, 0o700))
