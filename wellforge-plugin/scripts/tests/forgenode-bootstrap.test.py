@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""forgenode bootstrap (WF-008B T5): the macOS privileged credential bootstrap of plan §5.2 and the exits of §6.
+
+Every OS effect goes through a recording fake (`FakeSeams`): no `security`, no setuid, no fork of a root writer, no exec.
+Covered: each `security` outcome class (success, not_found, interaction_not_allowed, other, timeout/hang, oversized,
+empty) -> the exact exit code and next action; the drop pre-check failing BEFORE any keychain read (B4); the drop order
+setgroups -> setgid -> setuid and every verification failure; the writer's N1 ordering; the descriptors kept; no value in
+any argv, environment or stderr line; no write under a service-owned path (B3); the import set. The real double fork is
+exercised unprivileged with a synthetic payload. As root (Linux CI) ONE real drop to `nobody` runs in a forked child;
+otherwise it prints SKIPPED (not a verification)."""
+import errno
+import os
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import forgenode_testlib as T  # noqa: E402
+
+from forgenode import bootstrap as B  # noqa: E402
+from forgenode import secrets as S  # noqa: E402
+from forgenode.errors import NodeError  # noqa: E402
+from forgenode.layout import Layout  # noqa: E402
+
+C = T.Checker("forgenode-bootstrap")
+ROOT = T.make_tmp()
+LAY = Layout("darwin", root=ROOT)
+PY = LAY.python("3.13.18+20261208")
+SLOT, SLOT2 = "ANTHROPIC_API_KEY", "CODEX_API_KEY"
+VAL = "wf-synthetic-" + os.urandom(16).hex()
+VAL2 = "wf-synthetic-" + os.urandom(16).hex()
+UID, GID = 401, 401
+
+
+class Exited(BaseException):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def ok(out):
+    return S.Result(0, out, b"", False, False)
+
+
+SECURITY = {
+    "success": lambda name: ok((VAL if name == SLOT else VAL2).encode() + b"\n"),
+    "not_found": lambda name: S.Result(44, b"", b"security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n", False, False),
+    "interaction_not_allowed": lambda name: S.Result(36, b"", b"security: User interaction is not allowed.\n", False, False),
+    "other": lambda name: S.Result(1, b"", b"security: SecKeychainCopyDefault: securityd not ready\n", False, False),
+    "hang": None,                                    # a real hanging child under the real bounded runner
+    "oversized": lambda name: S.Result(None, b"x" * (S.MAX_VALUE + 3), b"", False, True),
+    "too_large_exact": lambda name: ok(b"y" * (S.MAX_VALUE + 1) + b"\n"),
+    "empty": lambda name: ok(b"\n"),
+    "not_utf8": lambda name: ok(b"\xff\xfe\n"),
+    "nul": lambda name: ok(b"a\0b\n"),
+    "spawn_failed": lambda name: S.Result(None, b"", b"", False, False),
+}
+
+
+class FakeSeams:
+    """Records every OS effect in `calls` (in order); behaviour is set per test."""
+    root = ROOT
+    platform = "darwin"
+
+    def __init__(self, *, security="success", cfg=None, pw=None, admin_members=(), admin_gid=80, euid=0, executable=PY,
+                 after_drop=None, groups_after=None, setuid0="eperm", drop_raises=None, config_error=None,
+                 a_status=0, hang_timeout=0.5):
+        self.calls, self.lines, self.uid, self.gid = [], [], 0, 0
+        self.security, self.cfg = security, cfg if cfg is not None else T.sample_config("darwin", credentials=[
+            {"name": SLOT, "purpose": "harness:claude-code"}, {"name": SLOT2, "purpose": "harness:codex"}])
+        self.pw = pw if pw is not None else SimpleNamespace(pw_uid=UID, pw_gid=GID, pw_name="_wellforge")
+        self.admin_members, self.admin_gid, self._euid = admin_members, admin_gid, euid
+        self.executable, self.after_drop, self.groups_after = executable, after_drop, groups_after
+        self.setuid0, self.drop_raises, self.config_error = setuid0, drop_raises, config_error
+        self.a_status, self.hang_timeout = a_status, hang_timeout
+        self.dropped = False
+
+    def _rec(self, name, *args):
+        self.calls.append((name,) + args)
+
+    def realpath(self, p):
+        return p
+
+    def geteuid(self):
+        self._rec("geteuid")
+        return self.uid if self.dropped else self._euid
+
+    def load_config(self, path):
+        self._rec("load_config", path)
+        if self.config_error:
+            raise self.config_error
+        return self.cfg
+
+    def getpwnam(self, name):
+        self._rec("getpwnam", name)
+        if self.pw == "missing":
+            raise KeyError(name)
+        return self.pw
+
+    def getgrnam(self, name):
+        self._rec("getgrnam", name)
+        if name == "admin":
+            return SimpleNamespace(gr_gid=self.admin_gid, gr_mem=list(self.admin_members))
+        raise KeyError(name)
+
+    def getgrgid(self, gid):
+        self._rec("getgrgid", gid)
+        return SimpleNamespace(gr_gid=gid, gr_mem=[] if gid else ["root"])
+
+    def run_security(self, argv, *, timeout):
+        self._rec("security", list(argv), timeout)
+        if self.security == "hang":
+            return S.run_bounded(["/bin/sh", "-c", "sleep 30"], timeout=self.hang_timeout)
+        return SECURITY[self.security](argv[5])
+
+    def pipe(self):
+        self._rec("pipe")
+        return (7, 8)
+
+    def set_inheritable(self, fd, flag):
+        self._rec("set_inheritable", fd, flag)
+
+    def fork(self):
+        self._rec("fork")
+        return 4242
+
+    def waitpid(self, pid, opts):
+        self._rec("waitpid", pid, opts)
+        return pid, self.a_status
+
+    def close(self, fd):
+        self._rec("close", fd)
+
+    def write(self, fd, data):
+        self._rec("write", fd, bytes(data))
+        return len(data)
+
+    def alarm(self, s):
+        self._rec("alarm", s)
+
+    def _exit(self, code):
+        self._rec("_exit", code)
+        raise Exited(code)
+
+    def setgroups(self, groups):
+        self._rec("setgroups", list(groups))
+        if self.drop_raises == "setgroups":
+            raise OSError(errno.EPERM, "fake")
+
+    def setgid(self, gid):
+        self._rec("setgid", gid)
+        if self.drop_raises == "setgid":
+            raise OSError(errno.EPERM, "fake")
+        self.gid = gid
+
+    def setuid(self, uid):
+        self._rec("setuid", uid)
+        if uid == 0 and self.dropped:
+            if self.setuid0 == "eperm":
+                raise OSError(errno.EPERM, "Operation not permitted")
+            if self.setuid0 == "eacces":
+                raise OSError(errno.EACCES, "fake")
+            self.uid = 0                               # "succeeds": the drop was not real
+            return
+        if self.drop_raises == "setuid":
+            raise OSError(errno.EPERM, "fake")
+        self.uid, self.dropped = uid, True
+
+    def getuid(self):
+        return (self.after_drop or {}).get("uid", self.uid)
+
+    def getgid(self):
+        return (self.after_drop or {}).get("gid", self.gid)
+
+    def getegid(self):
+        return (self.after_drop or {}).get("egid", self.gid)
+
+    def getgroups(self):
+        return self.groups_after if self.groups_after is not None else [self.gid]
+
+    def open_devnull(self):
+        self._rec("open", "/dev/null")
+        return 9
+
+    def dup2(self, a, b):
+        self._rec("dup2", a, b)
+
+    def fd_bound(self):
+        return 256
+
+    def closerange(self, lo, hi):
+        self._rec("closerange", lo, hi)
+
+    def execve(self, path, argv, env):
+        self._rec("execve", path, list(argv), dict(env))
+
+    def stderr(self, text):
+        self.lines.append(text)
+
+    # helpers for assertions
+    def names(self):
+        return [c[0] for c in self.calls]
+
+    def first(self, name):
+        return next((c for c in self.calls if c[0] == name), None)
+
+
+def run(**kw):
+    argv = kw.pop("argv", ["--config", LAY.node_config])
+    sx = FakeSeams(**kw)
+    code = B.main(argv, seams=sx)
+    return code, sx
+
+
+def everything(sx):
+    """Every argv, environment and stderr line the bootstrap produced, as one text."""
+    parts = []
+    for c in sx.calls:
+        if c[0] in ("security", "execve"):
+            parts.append(repr(c[1:]))
+    return "".join(parts) + "".join(sx.lines)
+
+
+SERVICE = [PY, "-I", "-S", LAY.entry_script(T.RELEASE_ID), "service", "--config", LAY.node_config]
+
+# ── success ────────────────────────────────────────────────────────────────────────────────────────────
+code, sx = run()
+ex = sx.first("execve")
+C.check("success: execs the service with the payload fd", ex and ex[2], SERVICE + ["--credentials-fd", "7"])
+C.check("success: the environment is empty", ex and ex[3], {})
+C.check("success: the binary is the pinned interpreter", ex and ex[1], PY)
+C.check("success: exactly one stderr line", len(sx.lines), 1)
+C.true("success: the line names slots, never values", SLOT in sx.lines[0] and VAL not in everything(sx))
+sec = [c for c in sx.calls if c[0] == "security"]
+C.check("success: one fixed security argv per declared slot", [c[1] for c in sec], [S.find_argv(SLOT), S.find_argv(SLOT2)])
+C.check("success: each bounded at 10 s", [c[2] for c in sec], [10.0, 10.0])
+C.check("success: the pipe's read end is inheritable, the write end is not",
+        [c for c in sx.calls if c[0] == "set_inheritable"], [("set_inheritable", 7, True), ("set_inheritable", 8, False)])
+n = sx.names()
+C.true("success: the parent reaps child A and closes its write end before the drop",
+       n.index("fork") < n.index("waitpid") < n.index("setgroups") and ("close", 8) in sx.calls
+       and sx.calls.index(("close", 8)) < n.index("setgroups"))
+C.check("success: drop order setgroups([]) -> setgid -> setuid",
+        [c for c in sx.calls if c[0] in ("setgroups", "setgid", "setuid")][:3],
+        [("setgroups", []), ("setgid", GID), ("setuid", UID)])
+C.check("success: verified by setuid(0) failing with EPERM", [c for c in sx.calls if c[0] == "setuid"][-1], ("setuid", 0))
+C.check("success: stdin becomes /dev/null", [c for c in sx.calls if c[0] in ("open", "dup2")], [("open", "/dev/null"), ("dup2", 9, 0)])
+C.check("success: every descriptor but 0, 1, 2 and the payload fd is closed",
+        [c for c in sx.calls if c[0] == "closerange"], [("closerange", 3, 7), ("closerange", 8, 256)])
+C.true("success: the descriptors are handled after the drop and before the exec",
+       n.index("setuid") < n.index("closerange") < n.index("execve"))
+C.check("B3: the only path the bootstrap opens is /dev/null (it writes no file)",
+        [c for c in sx.calls if c[0] in ("open", "load_config")], [("load_config", LAY.node_config), ("open", "/dev/null")])
+code, sx = run(argv=[])
+C.check("success without --config uses the fixed path", sx.first("execve") is not None, True)
+
+# ── the writer (grandchild B) and child A ────────────────────────────────────────────────────────────
+sx = FakeSeams()
+try:
+    B._writer(sx, 7, 8, b"PAYLOAD")
+except Exited as e:
+    C.check("writer: exits 0", e.code, 0)
+C.check("writer: closes the read end FIRST (N1), then alarm(30), write, close, _exit",
+        sx.calls, [("close", 7), ("alarm", 30), ("write", 8, b"PAYLOAD"), ("close", 8), ("_exit", 0)])
+
+
+class FailingWrite(FakeSeams):
+    def write(self, fd, data):
+        raise BrokenPipeError(errno.EPIPE, "fake")
+
+
+sx = FailingWrite()
+try:
+    B._writer(sx, 7, 8, b"PAYLOAD")
+except Exited as e:
+    C.check("writer: a dead reader (EPIPE) exits 1, silently", (e.code, sx.lines), (1, []))
+code, sx = run(a_status=256)
+C.check("handoff: child A failing is transient (75), nothing is exec'd", (code, sx.first("execve"), sx.first("setuid")), (75, None, None))
+
+# ── security outcome classes ────────────────────────────────────────────────────────────────────────────
+REFUSED = SERVICE + ["--refused", "credential_unavailable"]
+for cls, want_reason in (("not_found", "not_found"), ("interaction_not_allowed", "interaction_not_allowed"),
+                         ("oversized", "too_large"), ("too_large_exact", "too_large"), ("empty", "empty"),
+                         ("not_utf8", "not_utf8"), ("nul", "nul")):
+    code, sx = run(security=cls)
+    ex = sx.first("execve")
+    C.check("%s: permanent -> drop and exec service --refused credential_unavailable" % cls, ex and ex[2], REFUSED)
+    C.check("%s: no payload pipe, no writer" % cls, (sx.first("pipe"), sx.first("fork")), (None, None))
+    C.check("%s: no descriptor kept beyond 0-2" % cls, [c for c in sx.calls if c[0] == "closerange"], [("closerange", 3, 256)])
+    C.check("%s: drop order before the exec" % cls, [c[0] for c in sx.calls if c[0] in ("setgroups", "setgid", "setuid", "execve")],
+            ["setgroups", "setgid", "setuid", "setuid", "execve"])
+    C.true("%s: one line with the slot and reason" % cls,
+           len(sx.lines) == 1 and "reason=%s" % want_reason in sx.lines[0] and "slot=%s" % SLOT in sx.lines[0])
+    C.check("%s: the first slot's failure stops the retrieval" % cls, len([c for c in sx.calls if c[0] == "security"]), 1)
+for cls in ("other", "spawn_failed"):
+    code, sx = run(security=cls)
+    C.check("%s: transient -> exit 75, no drop, no exec" % cls, (code, sx.first("setgroups"), sx.first("execve")), (75, None, None))
+    C.true("%s: one transient line" % cls, len(sx.lines) == 1 and sx.lines[0].startswith("wellforge-node bootstrap: transient"))
+t0 = time.monotonic()
+code, sx = run(security="hang")
+C.check("hang: a security that never answers is transient (75) within its bound", (code, sx.first("execve")), (75, None))
+C.true("hang: bounded", time.monotonic() - t0 < 5)
+C.true("hang: reason timeout", "reason=timeout" in sx.lines[0])
+C.check("the production bound is 10 s", B.SECURITY_TIMEOUT, 10.0)
+
+# ── drop pre-check (B4): before any keychain read, exit 0, one line ────────────────────────────────────
+prechecks = {
+    "account missing": dict(pw="missing"),
+    "uid differs from the config": dict(pw=SimpleNamespace(pw_uid=499, pw_gid=GID)),
+    "gid differs from the config": dict(pw=SimpleNamespace(pw_uid=UID, pw_gid=20)),
+    "member of admin": dict(admin_members=("_wellforge",)),
+    "primary group admin": dict(admin_gid=GID),
+    "not root": dict(euid=501),
+    "interpreter outside the layout": dict(executable="/usr/bin/python3"),
+    "interpreter not the pinned real file": dict(executable=LAY.install_root + "/python/3.13.18+20261208/bin/python3"),
+    "config refused": dict(config_error=NodeError("install_unsafe", "fake", detail={"reason": "owner"})),
+    "config for another platform": dict(cfg=T.sample_config("linux")),
+    "wrong argv": dict(argv=["--config", "/tmp/evil.json"]),
+}
+for desc, kw in prechecks.items():
+    code, sx = run(**kw)
+    C.check("pre-check %s: exit 0" % desc, code, 0)
+    C.check("pre-check %s: no keychain read, no drop, no exec" % desc,
+            [c[0] for c in sx.calls if c[0] in ("security", "setgroups", "setuid", "execve", "pipe", "fork")], [])
+    C.check("pre-check %s: exactly one stderr line" % desc, len(sx.lines), 1)
+code, sx = run()
+C.true("the account check happens before the first keychain read",
+       sx.names().index("getpwnam") < sx.names().index("security"))
+sx = FakeSeams()
+sx.platform = "linux"
+C.check("not macOS: exit 0, nothing else", (B.main([], seams=sx), sx.calls), (0, []))
+
+# ── drop failures and verification (exit 0, a line, never an exec) ──────────────────────────────────────
+drops = {
+    "setgroups fails": dict(drop_raises="setgroups"),
+    "setgid fails": dict(drop_raises="setgid"),
+    "setuid fails": dict(drop_raises="setuid"),
+    "uid not dropped": dict(after_drop={"uid": 0}),
+    "gid not dropped": dict(after_drop={"gid": 0}),
+    "egid not dropped": dict(after_drop={"egid": 0}),
+    "a supplementary group remains (admin)": dict(groups_after=[GID, 80]),
+    "setuid(0) succeeds": dict(setuid0="succeeds"),
+    "setuid(0) fails with another errno": dict(setuid0="eacces"),
+}
+for desc, kw in drops.items():
+    for path in ("success", "not_found"):
+        code, sx = run(security=path, **kw)
+        C.check("drop %s (%s path): exit 0, no exec" % (desc, path), (code, sx.first("execve")), (0, None))
+        C.true("drop %s (%s path): a refusal line" % (desc, path), sx.lines[-1].startswith("wellforge-node bootstrap: refused"))
+code, sx = run(groups_after=[])
+C.check("an empty group list after the drop is accepted", sx.first("execve") is not None, True)
+
+
+class ExecFails(FakeSeams):
+    def execve(self, path, argv, env):
+        raise OSError(errno.ENOENT, "fake")
+
+
+sx = ExecFails()
+C.check("exec failure: internal (70)", B.main([], seams=sx), 70)
+
+# ── no value anywhere ───────────────────────────────────────────────────────────────────────────────────
+for cls in SECURITY:
+    if cls != "hang":
+        code, sx = run(security=cls)
+        C.true("%s: no value in any argv, environment or stderr line" % cls,
+               VAL not in everything(sx) and VAL2 not in everything(sx))
+
+
+class Boom(FakeSeams):
+    def getgrgid(self, gid):
+        raise RuntimeError("unexpected " + VAL)
+
+
+sx = Boom()
+C.check("an unexpected exception: internal (70), no traceback, no message echoed", (B.main([], seams=sx), len(sx.lines)), (70, 1))
+C.true("  the line does not quote the exception", VAL not in sx.lines[0])
+
+# ── the real double fork, unprivileged (synthetic payload) ──────────────────────────────────────────────
+payload = S.encode_payload({SLOT: VAL})
+r = B._handoff(B.RealSeams(), payload)
+C.true("real handoff: returns an inheritable read end", r is not None and os.get_inheritable(r))
+v = S.Vault.from_fd(r, names=[SLOT], timeout=5.0)
+C.check("real handoff: the grandchild wrote the exact payload", v.environ([SLOT]).get(SLOT), VAL)
+try:
+    os.waitpid(-1, os.WNOHANG)
+    C.check("real handoff: child A was reaped (no zombie child left)", "a child remains", "no child")
+except ChildProcessError:
+    C.check("real handoff: child A was reaped (no zombie child left)", "no child", "no child")
+
+# ── import discipline: the root bootstrap loads only what it needs ───────────────────────────────────────
+SCRIPTS = os.path.dirname(HERE)
+probe = ("import sys; sys.path.insert(0, %r); import forgenode.bootstrap; "
+         "print(' '.join(sorted(m for m in sys.modules if m.split('.')[0] in ('forgenode', 'forgeworker', 'forgerun'))))" % SCRIPTS)
+out = subprocess.run([sys.executable, "-I", "-S", "-c", probe], capture_output=True, text=True, timeout=60)
+C.check("import: bootstrap loads only forgenode.{config,errors,layout,secrets}", out.stdout.split(),
+        ["forgenode", "forgenode.bootstrap", "forgenode.config", "forgenode.errors", "forgenode.layout", "forgenode.secrets"])
+
+# ── ONE real drop, as root only (Linux CI) ─────────────────────────────────────────────────────────────
+if os.geteuid() == 0:
+    import pwd
+    nobody = pwd.getpwnam("nobody")
+    rr, ww = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(rr)
+        res = "error"
+        try:
+            sx = B.RealSeams()
+            sx.setgroups([])
+            sx.setgid(nobody.pw_gid)
+            sx.setuid(nobody.pw_uid)
+            why = B._verify_drop(sx, nobody.pw_uid, nobody.pw_gid)
+            res = "%s|%d,%d,%d,%d|%s" % (why, os.getuid(), os.geteuid(), os.getgid(), os.getegid(),
+                                         ",".join(str(g) for g in sorted(os.getgroups())))
+        except BaseException as e:  # noqa: BLE001
+            res = "exception:%s" % type(e).__name__
+        os.write(ww, res.encode())
+        os._exit(0)
+    os.close(ww)
+    data = b""
+    while True:
+        chunk = os.read(rr, 4096)
+        if not chunk:
+            break
+        data += chunk
+    os.close(rr)
+    os.waitpid(pid, 0)
+    why, ids, groups = (data.decode().split("|") + ["", ""])[:3]
+    C.check("REAL drop as root: verification passes (setuid(0) -> EPERM)", why, "None")
+    C.check("REAL drop as root: uid/euid/gid/egid", ids, "%d,%d,%d,%d" % (nobody.pw_uid, nobody.pw_uid, nobody.pw_gid, nobody.pw_gid))
+    C.true("REAL drop as root: groups within {gid}", set(filter(None, groups.split(","))) <= {str(nobody.pw_gid)})
+else:
+    print("SKIPPED: not a verification (the real privilege drop needs euid 0; it runs in Linux CI as root)")
+
+T.cleanup(ROOT)
+# ── macOS directory groups after the drop (plan §11 item 5) ──────────────────────────────────────────────
+class _G:
+    def __init__(self, groups, uid=401, gid=401):
+        self.g, self.u, self.gid = groups, uid, gid
+    getuid = geteuid = lambda self: self.u
+    getgid = getegid = lambda self: self.gid
+    getgroups = lambda self: list(self.g)
+    def setuid(self, v):
+        raise OSError(errno.EPERM, "not permitted")
+
+
+DI = B.DARWIN_IMPLICIT_GROUPS
+C.check("darwin: implicit everyone/localaccounts tolerated", B._verify_drop(_G([401, 12, 61]), 401, 401, implicit=DI), None)
+C.check("darwin: admin membership still refused", B._verify_drop(_G([401, 12, 61, 80]), 401, 401, implicit=DI), "groups_after_drop")
+C.check("linux: no implicit group tolerated", B._verify_drop(_G([401, 12]), 401, 401, implicit=frozenset()), "groups_after_drop")
+C.check("only the primary group", B._verify_drop(_G([401]), 401, 401, implicit=frozenset()), None)
+
+C.done()

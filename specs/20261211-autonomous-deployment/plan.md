@@ -234,7 +234,7 @@ The Lima instance is not recreated by an upgrade.
    There is no root process after the payload is written, and no file.
 5. **Privilege drop.** In order: `setgroups([])`, then `setgid(svc_gid)`, then `setuid(svc_uid)`. Then verify that
    `getuid`, `geteuid`, `getgid` and `getegid` match, that `getgroups()` is a subset of `{svc_gid}`, and that
-   `setuid(0)` fails with `EPERM`. Any deviation: `_exit(70)` before the exec.
+   `setuid(0)` fails with `EPERM` (on macOS, `getgroups()` is the directory list, so the implicit `everyone` and `localaccounts` groups are tolerated and any other membership refuses). Any deviation: one stderr line, exit 0, no exec (B4).
 6. **Descriptors.** Close every descriptor except 0, 1, 2 and the payload read end (`os.closerange`, which on macOS needs
    the `getrlimit` bound). stdin becomes `/dev/null`. The service reopens stdout/stderr onto `<data>/logs/service.log`
    (service-owned) as its first act after the first stage, so it neither writes into nor can truncate the root-only

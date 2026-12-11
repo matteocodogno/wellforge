@@ -21,7 +21,7 @@ T11 and T12 are deferred: each needs its own authorization or the WF-009 merge. 
 - [x] T4: service definitions — refs: AC-4 — deps: T1
   - touch: `wellforge-plugin/scripts/forgenode/services.py`, `wellforge-plugin/scripts/tests/forgenode-services.test.py`
   - done when: golden renderings pass; `plutil -lint` passes on macOS; the refusal/transient exit mapping appears in every definition
-- [ ] T5: credential slots, Vault, sources, macOS bootstrap, credential CLI, D2 proof tooling — refs: AC-6, AC-7.1, AC-7.2 — deps: T1
+- [x] T5: credential slots, Vault, sources, macOS bootstrap, credential CLI, D2 proof tooling — refs: AC-6, AC-7.1, AC-7.2 — deps: T1
   - touch: `wellforge-plugin/scripts/forgenode/secrets.py`, `wellforge-plugin/scripts/forgenode/bootstrap.py`, `wellforge-plugin/scripts/forgenode/proof.py`, `wellforge-plugin/scripts/tests/forgenode-secrets.test.py`, `wellforge-plugin/scripts/tests/forgenode-bootstrap.test.py`
   - done when: the Vault serves N attempts; the fake `security` covers each failure class within its bound; payload framing is bounded; the drop sequence is verified (as root in CI); leak scans find nothing
 - [ ] T6: service entrypoint, status, exit codes, image pull + provenance — refs: AC-4, AC-6, AC-8, AC-10 — deps: T1

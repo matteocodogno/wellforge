@@ -55,3 +55,14 @@ exit 0. B5: systemd 243 is not restarted and is mapped to `credential_unavailabl
 across releases; an interpreter change is refused until WF-008A gains an update operation (recorded debt). B7: WF-007's
 own terminal predicates, one schema version, the point of no return, the scheduler lock. B8: the pinned step order.
 Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root configuration to `deployment.json`.
+- **A7.** After the drop on macOS, `os.getgroups()` is the account's directory group list, and `setgroups()` does not
+  change it. The drop check therefore tolerates exactly `everyone` (12) and `localaccounts` (61), and refuses any other
+  membership. The real list is an outcome of the real-host window (plan §11 item 5).
+- **A8 (non-blocking, recorded).** The root bootstrap reads its configuration through `forgeworker.fs`. Importing that
+  module also imports every module that `forgeworker/__init__.py` imports, so the root process loads more modules than
+  it uses. They all come from the same protected, verified release, so no untrusted code runs as root. Making the root
+  import surface smaller would need a change to the WF-008A package `__init__`; it is deferred and not done here.
+- **A9.** `credential set` on macOS cannot name the keychain in argv, because `security` only prompts for the value
+  when `-w` is the last argument. The item goes to root's default keychain, then is looked up in
+  `/Library/Keychains/System.keychain`, and the command fails (`not_in_system_keychain`) if it is not there. Root's default
+  keychain is confirmed in the real-host window.
