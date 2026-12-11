@@ -197,7 +197,7 @@ class ExecutionAdapter(Protocol):
 **Rules:**
 - The outcome comes only from a typed terminal event. With no terminal event, the outcome is `interrupted` when `complete=False` or the stream ended early, and `malformed` on a parse error. Log text is never pattern-matched for success.
 - If the requested resume returns a different `session_id`, the outcome is `resume_failed`. Nothing is accepted.
-- The adapter never spawns, signals or waits on a process; only WF-008A does.
+- The adapter never launches, signals or waits on the attempt's process; only WF-008A does. `readiness()` alone may run one bounded, read-only, non-interactive probe (contract wording synced 2026-12-11, `CONTRACT.md`).
 
 **Contract documents:**
 - `CONTRACT.md` gains a section, "Execution adapters (worker-launched)".
