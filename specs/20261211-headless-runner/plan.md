@@ -7,6 +7,8 @@ approved_by: maintainer (WF-009 design approval, D1-D7; this plan implements the
 
 # Plan: headless runner and minimal scheduler (WF-009)
 
+> **§17 records the design review (2026-12-11) and is authoritative where it differs from §§2-14.**
+
 **Base:** main c71351d. Everything new is standard library only, like `forgerun` and `forgeworker`. It runs on the mise Python 3.13, linking SQLite 3.54.1; `forgerun` refuses anything below 3.51.3.
 
 ## 1. Components
@@ -368,3 +370,30 @@ The scenario tests drive the real components: store, `run_attempt` (host backend
   - reusing the `scheduler` session, which would weaken WF-008A;
   - an `env` argv wrapper for the config dir, which would bypass the denylist.
 - `docs/adr/20261211-runner-delivery-snapshot.md`. The runner builds snapshot commits with its own git dir. Rejected alternative: running git with the worker's `.git`, which would execute attacker-written config.
+
+## 17. Design review resolutions (one focused review, 2026-12-11; 7 blocking, 5 non-blocking, all resolved here)
+
+| # | Finding (verified against the code) | Resolution |
+|---|---|---|
+| R1 | The controller always uses the default `Timeouts().lease` of 180 s, and `check_budget` refuses any `timeout_s` above it (run.py:687, clock.py:115, base.py:107). | **A3:** `RunRequest.lease_s` (optional), validated as `3·(T_boot+T_op) ≤ lease_s ≤ 14400`, forwarded to the controller's `Timeouts(lease=...)`. The runner sets it to the attempt deadline plus margin. |
+| R2 | macOS host process groups can never be proven gone (quiesce.py:208-213, host.py:216), so every macOS host attempt returns `termination_unverified`. | WF-008A is **not** weakened. On macOS the host backend leads to `termination_unverified`, then reconcile (unverifiable), then `needs_human`, and a scenario pins that truthfully. **macOS validation uses the container backend on Docker Desktop**, the WF-008A `docker-desktop` development profile. The suite builds the worker image as test setup, the way `forgeworker-docker.test.py` does. **Linux CI** runs the host backend, which verifies termination, including the real native-gate attempts, plus the container backend on rootful dockerd. The live Claude run on macOS can therefore not reach a native verdict through the scheduler; AC-12.1 is re-scoped in spec.md accordingly, and decisions.md records it. Amending WF-008A's macOS group scan is an operator decision, raised in the completion brief and not implemented. |
+| R3 | `complete()` needs `running`, which only `bind_execution` produces, and `refused`/`failed` are unmapped. | The supervisor calls `bind_execution(execution_id=<attempt_id>)` before `run_attempt`. A `refused` result before launch maps to `complete(failed)` with class `authorization_refused` or `credential_unavailable`, and is never retried. A `failed` result whose obligations are settled maps to `complete(failed)` with class `worker_failed_verified`. |
+| R4 | `recover` moves tasks to `ready` without the retry policy, and with no probe every crash becomes `needs_human`. | (a) A `ready` task that has a prior attempt is dispatched only when `policy.retry_eligible` says so; otherwise the runner moves it to `needs_human` or `failed` with the reason. (b) `session_probe` is backed by `reconcile_attempt`: it reports `gone` only when the reconcile report says the controller is verified dead and the obligations are settled, and `unknown` otherwise. |
+| R5 | A timeout is reported as `cancelled`. | The supervisor reads the cancel ledger's reason. `controller/timeout` with termination verified gives `complete(failed)` with class `timeout_verified`. An operator cancel gives `complete(cancelled)`. |
+| R6 | `ci` gates have `produced_by: ci`, which is not a step, so every full run would be refused. | Every `produced_by` that is not a step becomes a synthetic **gate task** `gate:<producer>`, with a `completion` edge to `close`, executed by adapter procedure `<producer>`. If the adapter lacks the procedure, the run is refused with `plan_not_executable` (no silent skip). The fake adapter supports `ci`; Claude Code does not. |
+| R7 | Collection could run worker-planted git config, and the store is writable by the same uid. | Collection uses a **fresh temporary git dir** for each collection, with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `HOME=<empty tmp>`, and plumbing only: `hash-object -w --no-filters` per regular file, links stored as link blobs, `mktree`, `commit-tree`. No `add` and no attributes are involved. The objects are then fetched into `repo.git` with the hardened flags. **§5 and the docs state the same-uid exposure:** a host worker can write `repo.git` and the store, approvals included. This is the trusted-development assumption; WF-008B removes it. |
+| R8 | `record-review` needs `--context` and is a second command; a parse failure exits 1. | The **runner** runs `record-review` itself, as trusted plugin code. It runs in a runner-owned scratch checkout of the verify input commit, with `--context <review session id>`. Any non-zero exit makes the run `incomplete`. The record is overlaid into the verify input (R11). Snapshot commit subjects are Conventional Commits, for example `chore(run): <task> attempt <n> [wf-run <run_id>]`. |
+| R9 | `fnmatch` misses real overlaps. | Two globs overlap unless their literal prefixes, up to the first glob metacharacter and compared by path segments, are provably disjoint. This is conservative. |
+| R10 | The 8 MiB head cap can drop the terminal event. | **A4:** WF-008A output capture keeps the head and the tail (4 MiB + 4 MiB with a truncation marker line), on both backends. Decoding reads the tail. |
+| R11 | The store is placed in `<common-dir>/wellforge/run-state` of `req.repo`, and `record_fact` needs an open run and a closed set of kinds. | `RunRequest.repo` is always `<state>/repo.git`, so the store lives at `repo.git/wellforge/run-state`. T1 adds `node_journal` (append-only, not tied to a run) for submit refusals, ownership and node events, plus the new fact kinds (`attempt_summary`, `cancel_requested`, `termination_verified`, `reconciled`, `delivery`, `approval`, `refusal`). Evidence for gate attempts travels in an **ephemeral input commit** (run head plus `.forge/runs/<records>`, built by plumbing). It is used only as attempt input and never becomes the run head. Harness attempts get no overlay. Remediation findings travel in the prompt. |
+| R12 | `preauthorized` bypasses the approver role; `high` risk does not exist; an early cancel can be lost. | A non-empty `preauthorized` requires the `approver` role. `declared_risk` is limited to `low`, `standard` or `critical`. The supervisor re-checks `cancel_requested` right after the controller spawns, and again before `run_attempt` returns control. |
+| R13 | `claude auth login` with a config dir stores the credential in the macOS Keychain. | AC-12.1 means **WellForge** never reads the Keychain. The CLI's own credential store, holding an entry the operator provisioned for the runner's config dir through the official flow, is the official mechanism; that is D6. A locked Keychain makes the CLI fail, and readiness reports that as `credential_unavailable`. |
+| R14 | Host workers have a fixed `PATH` (`/usr/local/bin:/usr/bin:/bin`), so mise toolchains are invisible. | This is unchanged; `PATH` stays on the denylist. Gate readiness reports the missing tools, as prepare exit 4, giving `incomplete`. The scenario fixtures use checks that are available on that PATH. This is recorded as a deployment limitation; toolchain provisioning belongs to WF-008B. |
+
+**WF-008A amendments, final list:**
+- **A1:** the `runner` session.
+- **A2:** `harness_config_dir`, host only.
+- **A3:** `lease_s`.
+- **A4:** head and tail output retention.
+
+None of them widens a refusal, and each comes with tests.

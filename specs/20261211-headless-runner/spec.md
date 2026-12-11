@@ -154,14 +154,26 @@ As the operator, I want to submit a run request and have it execute to a verifie
 
 ### US-12: Real harness and platforms
 
-- AC-12.1: The Claude Code execution adapter runs headless under WF-008A as follows:
-  - it uses the host backend with the trusted envelope;
-  - it uses a dedicated config directory that the operator provisioned through the official login flow;
-  - it does not read the Keychain and does not import the operator's HOME;
-  - it puts no secret in argv, SQLite, logs or git.
+- AC-12.1: The Claude Code execution adapter runs headless through WF-008A `run_attempt` with the host backend and the trusted envelope.
+  - It uses a dedicated config directory that the operator provisioned through the official login flow.
+  - WellForge reads no Keychain entry and does not import the operator's HOME.
+  - No secret appears in argv, SQLite, logs or git.
 
-  A native smoke run reaches a native-gate verdict. If that run cannot happen, this AC is reported unverified.
-- AC-12.2: The fake scenario suite passes on macOS arm64 locally and on Linux in CI. Codex execution is recorded as unverified.
+  One live run verifies all of the following, and anything it cannot verify is reported unverified:
+  - credential readiness;
+  - launch;
+  - stream decode;
+  - session identity;
+  - usage;
+  - model;
+  - the deadline.
+
+  On macOS the host backend cannot prove that a process group has terminated (a WF-008A guarantee). So a live run through the scheduler on this node ends in `needs_human`, and the run's native verdict is reported unverified. That outcome is pinned by a scenario.
+- AC-12.2: The fake scenario suite passes in two places:
+  - on macOS arm64 locally, with the container backend on Docker Desktop (the development profile);
+  - on Linux in CI, with the host backend, including real native-gate attempts, and the container backend on rootful dockerd.
+
+  Codex execution is recorded as unverified.
 
 ## Non-goals
 
