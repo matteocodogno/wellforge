@@ -14,7 +14,12 @@ documented trusted-development assumption (R7; WF-008B removes it). Therefore:
 * The workspace is read with `os.scandir` over directory descriptors and `O_NOFOLLOW` opens. Symlinks become link blobs (mode 120000; the
   target text from `os.readlink`, never followed). Devices, FIFOs, sockets, an entry that changes type mid-walk, a `.git` (or alias) or
   `.gitmodules` component below the top level, and anything over the caps are refused. `.git` and `.forge` at the top level are excluded;
-  the delivered tree keeps the INPUT commit's `.forge` entry (the runner owns `.forge`; evidence travels by `collect_evidence`).
+  the delivered tree keeps the INPUT commit's `.forge` entry (the runner owns `.forge`; evidence travels by `collect_evidence`). A top-level
+  entry that is `.forge` in any other case (`.Forge`, `.FORGE`) is refused (`forge_case`), never delivered.
+* A delivery may not add, modify or delete anything under top-level `.claude/` (compared case-insensitively) relative to its input tree
+  (`claude_dir_changed`): the project settings the next attempt loads are the operator's, not the worker's. The finished tree is also
+  scanned with `forgeworker.workspace.scan_tree` (secret-named files, escaping symlinks: `secret_file`, `symlink_escape`), and so is a
+  commit before `publish`.
   The worktree's `.gitignore` is NOT honoured (plumbing does not read it, and attacker rules are not needed): the caps bound the size.
 
 Standard library only.
@@ -33,6 +38,7 @@ import tempfile
 import urllib.parse
 
 from forgeworker import fs, workspace
+from forgeworker.errors import WorkerError
 
 KiB = 1024
 MiB = 1024 * KiB
@@ -311,6 +317,10 @@ class RunRepo:
 
     def _with_input_forge(self, scratch, g, root_entries, input_sha):
         """The root entries without any top-level `.forge`, plus the input commit's `.forge` entry (if it has one)."""
+        for e in root_entries:
+            if e[3] != b".forge" and e[3].decode("utf-8", "surrogateescape").casefold() == ".forge":
+                raise _refuse("forge_case", "a top-level .forge in another case: the runner owns .forge",
+                              path=e[3].decode("utf-8", "surrogateescape")[:200])
         keep = [e for e in root_entries if e[3] != b".forge"]
         keep += [e for e in self._ls_tree(scratch, g, input_sha + "^{tree}") if e[3] == b".forge"]
         return keep
@@ -324,9 +334,36 @@ class RunRepo:
             if any(_git_alias(c) for c in path.split("/")):
                 raise _refuse("git_metadata", "the result contains a .git or .gitmodules component", path=path[:200])
 
+    def _scan(self, scratch, git_dir, rev):
+        """`forgeworker.workspace.scan_tree` over `rev` (a commit or tree) of `git_dir`: secret-named files and escaping symlinks are
+        refused (`secret_file`, `symlink_escape`), as are gitlinks and `.git` components."""
+        try:
+            workspace.scan_tree(self.git, git_dir, rev, cwd=scratch.path)
+        except WorkerError as e:
+            reason = {"workspace_secret_file": "secret_file", "workspace_symlink_escape": "symlink_escape",
+                      "fs_unsafe_path": e.detail.get("reason") or "unsafe_path"}.get(e.code)
+            if reason is None:
+                raise _failed("scan_failed", "the tree scan could not run (%s)" % e.code) from None
+            raise _refuse(reason, e.message, path=str(e.detail.get("path") or "")[:200]) from None
+
+    def _check_claude(self, scratch, g, tree, input_sha):
+        """Anything under a top-level `.claude` (any case) must be exactly what the input tree has: the settings a later attempt loads
+        (`--setting-sources project`) are the operator's. Entries are compared by name, mode, type and object id (a changed file anywhere
+        below changes its directory's id)."""
+        def claude(treeish):
+            return {(n, m, t, o) for m, t, o, n in self._ls_tree(scratch, g, treeish)
+                    if n.decode("utf-8", "surrogateescape").casefold() == ".claude"}
+        changed = claude(tree) ^ claude(input_sha + "^{tree}")
+        if changed:
+            first = sorted(changed)[0][0].decode("utf-8", "surrogateescape")
+            raise _refuse("claude_dir_changed", "a delivery may not add, modify or delete anything under top-level .claude/",
+                          path=first[:200])
+
     def _finish(self, scratch, g, tree, input_sha, message, date, ns="commits"):
         if tree == self._rev(scratch, g, input_sha + "^{tree}"):
             return input_sha                                  # nothing changed: no empty commit
+        self._check_claude(scratch, g, tree, input_sha)
+        self._scan(scratch, g, tree)
         sha = self._commit(scratch, g, tree, input_sha, message, date)
         return self._publish_into_repo(scratch, g, sha, ns)
 
@@ -358,6 +395,8 @@ class RunRepo:
             path = (rel + "/" + name) if rel else name
             if not rel and name in _EXCLUDED_TOP:
                 continue
+            if not rel and name.casefold() == ".forge":
+                raise _refuse("forge_case", "a top-level .forge in another case: the runner owns .forge", path=path[:200])
             if _git_alias(name):
                 raise _refuse("git_metadata", "a .git or .gitmodules component in the workspace", path=path[:200])
             try:
@@ -636,6 +675,7 @@ class RunRepo:
             self._run(s, None, ["check-ref-format", ref], reason="bad_run_id", refuse=True)
             if self._rev(s, self.path, sha + "^{commit}") != sha:
                 raise _refuse("unknown_commit", "the commit is not in repo.git")
+            self._scan(s, self.path, sha)                  # L3: what the operator will fetch is scanned once more
             self._run(s, self.path, ["update-ref", ref, sha])
         return ref
 

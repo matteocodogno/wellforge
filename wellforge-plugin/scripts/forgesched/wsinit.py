@@ -98,6 +98,16 @@ def make_git(git, home):
     return run
 
 
+def file_url(path):
+    """`file://` + the path percent-encoded (git decodes a file URL: a literal `%41` or `#` in the path must not be read as an escape or a
+    fragment). The same set as `urllib.parse.quote(path, safe="/")`, without importing urllib under `-I -S`."""
+    out = []
+    for b in os.fsencode(path):
+        c = chr(b)
+        out.append(c if (c.isascii() and (c.isalnum() or c in "/_.-~")) else "%%%02X" % b)
+    return "file://" + "".join(out)
+
+
 def init(repo, sha, depth):
     if os.path.lexists(".git"):
         raise Fail("the workspace already has a .git")
@@ -112,7 +122,7 @@ def init(repo, sha, depth):
         run(["symbolic-ref", "HEAD", "refs/heads/wf/run"])
         fetch = ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules"]
         fetch.append("--depth=%d" % depth if depth is not None else "--update-shallow")   # repo.git may itself be shallow
-        run(fetch + ["--", "file://" + repo, "%s:refs/wf/fetched" % sha])
+        run(fetch + ["--", file_url(repo), "%s:refs/wf/fetched" % sha])
         if run(["rev-parse", "--verify", "refs/wf/fetched^{commit}"]).decode().strip() != sha:
             raise Fail("the fetched commit is not --sha")
         run(["update-ref", "HEAD", sha])
