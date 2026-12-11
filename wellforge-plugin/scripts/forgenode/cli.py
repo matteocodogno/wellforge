@@ -54,6 +54,9 @@ def _parser():
     s = sub.add_parser("credential", add_help=False)
     s.add_argument("action", choices=("set", "remove", "status"))
     s.add_argument("name")
+    s = sub.add_parser("image", add_help=False)
+    s.add_argument("action", choices=("pull",))
+    s.add_argument("ref")
     s = sub.add_parser("doctor", add_help=False)
     s.add_argument("--json", action="store_true")
     return p
@@ -156,12 +159,30 @@ def _run(args, layout, package_dir):
         result = IN.apply(IN.uninstall_plan(layout, cfg, purge_state=args.purge_state), IN.RealExecutor())
         _out({"ok": True, "applied": result})
         return EXIT_OK
+    if args.cmd == "image":
+        return _image_pull(layout, cfg, args.ref)
     if args.cmd == "credential":
         from . import secrets as SE
         fn = {"set": SE.credential_set, "remove": SE.credential_remove, "status": SE.credential_status}[args.action]
         _out({"ok": True, "slot": args.name, "result": fn(layout, cfg, args.name)})
         return EXIT_OK
     raise _Usage("unknown command")
+
+
+def _image_pull(layout, cfg, ref):
+    """`image pull NAME@sha256:<hex>` as the service identity (images.pull refuses root): before `register_runtime` there
+    is no registered runtime to borrow a client from, so the client is built the way WF-008A's `Runtime.register`
+    builds its probe: the configured socket's real path, the caller's own uid as the only trusted peer."""
+    from forgeworker import dockerapi as D
+    from . import images as IM
+    if os.geteuid() != cfg["service"]["uid"]:
+        raise NodeError("identity_conflict", "image pull runs as the service identity %s" % cfg["service"]["user"],
+                        "run it with sudo -u %s" % cfg["service"]["user"], {"reason": "not_service_identity"})
+    client = D.DockerClient(os.path.realpath(cfg["runtime"]["socket"]), endpoint=D.EndpointPolicy([os.geteuid()]))
+    definition = os.path.join(layout.release_dir(cfg["release_id"]), "wellforge", "worker-image", "definition.json")
+    verified = IM.pull(client, ref, layout=layout, definition=definition)
+    _out({"ok": True, "image": ref, "id": verified.image_id})
+    return EXIT_OK
 
 
 def dispatch(argv, *, package_dir, layout=None):
