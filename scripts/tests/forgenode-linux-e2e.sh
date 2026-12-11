@@ -119,7 +119,10 @@ PYVER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["python
 say "release id: $RID; interpreter: $PYVER"
 PY="/opt/wellforge/python/$PYVER/bin/python3.13"
 FNS="/opt/wellforge/releases/$RID/wellforge/forge-node.py"
-fn() { sudo "$PY" -I -S "$FNS" "$@"; }
+# DEVIATION from the printed lines and docs (reported as a finding): `-B` is added to every root invocation of the bundled python. With
+# `-I -S` alone the interpreter writes encodings/__pycache__/*.pyc into the root-owned tree at start-up (before forge-node.py can set
+# sys.dont_write_bytecode), and those files are then "extra" to the installer's re-check and to `verify`.
+fn() { sudo "$PY" -I -S -B "$FNS" "$@"; }
 endgroup
 
 group "4. the provisioning lines (copy into incoming, B1 checks), exactly as printed by plan"
@@ -129,7 +132,7 @@ for ((i = 0; i < N - 1; i++)); do
   say "+ ${LINES[$i]}"
   bash -c "${LINES[$i]}" || die "provisioning line $((i + 1)) of $((N - 1)) failed: ${LINES[$i]}"
 done
-INSTALL_LINE="${LINES[$((N - 1))]} ${SLOT_ARGS[*]}"
+INSTALL_LINE="${LINES[$((N - 1))]//python3.13 -I -S /python3.13 -I -S -B } ${SLOT_ARGS[*]}"
 ev AC-1 "B1 checks on the copied bundle (no symlink or special file, inventory == SHA256SUMS, sha256sum -c, digest == CI digest)" "$((N - 1)) lines passed or recorded above"
 # a tampered copy must fail the same checks (AC-3, the bundle half): plant a symlink and an extra file in a throwaway copy
 TAMP="$WORK/tampered"; cp -r "$BUNDLE" "$TAMP"; ln -s /etc/passwd "$TAMP/wellforge/planted-link"; : > "$TAMP/wellforge/extra-module.py"
@@ -172,7 +175,7 @@ say "canary Id in the node's daemon: $CANARY"
 if ! [[ "$CANARY" =~ ^sha256:[0-9a-f]{64}$ ]]; then die "canary Id is not sha256:<64 hex>: $CANARY"; fi
 ev AC-7.2 "canary image in the node's daemon (TEST FIXTURE: the pinned python base pulled with the docker CLI as the service user; no worker image is published)" "$CANARY"
 say "--- forge-node image pull as the service user: a plain base image has no WF-008A provenance labels, so it must be refused"
-sudo -u wellforge "$PY" -I -S "$FNS" image pull "$BASE_REF" 2>&1 | tee "$WORK/pull.out" > /dev/null; PRC=${PIPESTATUS[0]}
+sudo -u wellforge "$PY" -I -S -B "$FNS" image pull "$BASE_REF" 2>&1 | tee "$WORK/pull.out" > /dev/null; PRC=${PIPESTATUS[0]}
 head -c 1200 "$WORK/pull.out"
 if [ "$PRC" != 0 ] && grep -q '"code": "artifact_unverified"' "$WORK/pull.out"; then
   ev AC-7.2 "image pull of an image without provenance labels, as the service user" "refused: exit $PRC, $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1]))["error"]; print(d["code"], d.get("detail",{}).get("reason"))' "$WORK/pull.out" 2>/dev/null)"
@@ -200,7 +203,7 @@ ev AC-7.1 "systemd-creds round trip (synthetic value)" "decrypt sha256 == value 
 endgroup
 
 group "8. register-runtime (WF-008A registration with the canary Id as the service uid), then the node service is loaded"
-bash -c "/usr/bin/sudo /usr/bin/systemd-run --scope --quiet --unit=wf-e2e-provisioning-session-2 $PY -I -S $FNS register-runtime --canary-image $CANARY --authorized-by '$AUTH'" > "$WORK/register.out" 2> "$WORK/register.err"; RC2=$?
+bash -c "/usr/bin/sudo /usr/bin/systemd-run --scope --quiet --unit=wf-e2e-provisioning-session-2 $PY -I -S -B $FNS register-runtime --canary-image $CANARY --authorized-by '$AUTH'" > "$WORK/register.out" 2> "$WORK/register.err"; RC2=$?
 head -c 4000 "$WORK/register.out"; sed 's/^/stderr: /' "$WORK/register.err" | tail -20
 say "register-runtime exit status: $RC2"
 assert "register-runtime completed (exit 0)" test "$RC2" = 0
@@ -223,7 +226,7 @@ say "--- doctor (root)"; fn doctor; DR=$?; ev AC-1 "doctor as root" "exit $DR"
 say "--- doctor --json (root), summary"; fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("ok=%s" % d["ok"]); [print("  %-28s %-12s %s" % (c["name"], c["outcome"], c["detail"][:110])) for c in d["checks"]]'
 assert "doctor (root) is ok" test "$DR" = 0
 say "--- doctor as the operator (not root): unreadable items must be 'unverifiable', never ok"
-cleanenv "$PY" -I -S "$FNS" doctor | head -30 || true
+cleanenv "$PY" -I -S -B "$FNS" doctor | head -30 || true
 say "--- verify (root)"; fn verify > "$WORK/verify.out"; VR=$?; head -c 3000 "$WORK/verify.out"
 assert "verify (root) is clean" test "$VR" = 0
 ev AC-1 "verify" "exit $VR; $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("findings:", len(d["findings"]))' "$WORK/verify.out" 2>/dev/null)"
