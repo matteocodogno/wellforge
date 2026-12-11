@@ -202,7 +202,8 @@ checks for: a deterministic release bundle verified against the CI digest for it
 administrator-run install (service identity, protected trees, launchd/systemd definitions), read-only
 `verify` and `doctor`, and credential slots stored in the macOS System Keychain or systemd encrypted
 credentials, never in argv or a plaintext file. It is opt-in: nothing existing changes. Honest limits: no
-real-host macOS evidence yet and Keychain caller isolation unproven until the D2 proof runs in an
+real-host macOS evidence yet (the first window attempt stopped safely during identity provisioning; its re-check
+defect is fixed) and Keychain caller isolation unproven until the D2 proof runs in an
 authorized window; WF-009 scheduler integration pending; no cloud-connected execution before WF-008C; no
 published worker image yet; the runtime shares the service identity (a VM escape is a control-plane
 compromise). Decision: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`.

@@ -35,6 +35,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import time
 
 from . import config as CF
 from . import identity as ID
@@ -58,6 +59,13 @@ SYSTEMD_TMPFILES = "/usr/bin/systemd-tmpfiles"
 SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 TIMEOUT_S = 120
 LIMA_CREATE_TIMEOUT_S = 1800              # downloads the pinned guest image
+# The re-check after an account mutation (first macOS real host, 2026-12-11): this process's libinfo cache can keep
+# answering with the record as it was before `dscl`/`dseditgroup`, for the process's lifetime. On macOS the re-check
+# therefore reads through a FRESH process (identity.FRESH_READER: the same pwd/grp calls the service uses), polling only
+# an absent observation, bounded; a conflict is raised at once. Linux keeps its single in-process re-check.
+RECHECK_S = {"darwin": 15.0, "linux": 0.0}
+RECHECK_POLL_S = 0.25
+FRESH_READER_TIMEOUT_S = 5.0
 LINUX_UNITS = {"node_unit": "wellforge-node.service", "docker_user_unit": "wellforge-docker.service"}
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _SUM_LINE = re.compile(r"([0-9a-f]{64})  \./(.+)\Z")
@@ -735,28 +743,41 @@ class _Executor:
     def _accounts(self):
         raise NotImplementedError
 
-    def _identity(self, check, cmds):
+    def _identity(self, check, cmds, platform, names):
         if check(self._accounts()) == "match":
             return "exists"
-        for argv in cmds:
+        for argv in cmds:                                  # the mutation runs once; only the observation is repeated
             self._cmd(argv)
-        self._recheck(check)
+        self._recheck(check, platform, names)
         return "created"
 
-    def _recheck(self, check):
-        if check(self._accounts()) != "match":
-            raise NodeError("identity_unverifiable", "the identity is not visible after creation",
-                            "check the account database, then re-run")
+    def _fresh_accounts(self, platform, names, timeout_s):
+        """The account database as a process started now sees it (RealExecutor on macOS); here: `_accounts()`."""
+        return self._accounts()
+
+    def _recheck(self, check, platform, names, *, clock=time.monotonic, sleep=time.sleep):
+        wait_s = RECHECK_S[platform]
+        end = clock() + wait_s
+        while True:
+            left = max(end - clock(), 0.0)
+            if check(self._fresh_accounts(platform, names, min(FRESH_READER_TIMEOUT_S, max(left, 0.25)))) == "match":
+                return                                     # a conflict raised from check() above, never retried
+            if clock() >= end:
+                raise NodeError("identity_unverifiable", "the identity is not visible after creation",
+                                "check the account database, then re-run", {"names": list(names), "waited_s": wait_s})
+            sleep(RECHECK_POLL_S)
 
     def _do_ensure_group(self, name, gid, role, platform):
-        return self._identity(lambda a: ID.group_state(a, name, gid), ID.group_commands(platform, name, gid, role))
+        return self._identity(lambda a: ID.group_state(a, name, gid), ID.group_commands(platform, name, gid, role),
+                              platform, [name])
 
     def _do_ensure_user(self, name, uid, gid, home, platform):
         return self._identity(lambda a: ID.user_state(a, platform, name, uid, gid, home),
-                              ID.user_commands(platform, name, uid, gid, home))
+                              ID.user_commands(platform, name, uid, gid, home), platform, [name])
 
     def _do_add_member(self, group, user, platform):
-        return self._identity(lambda a: ID.member_state(a, group, user), ID.member_commands(platform, group, user))
+        return self._identity(lambda a: ID.member_state(a, group, user), ID.member_commands(platform, group, user),
+                              platform, [group])
 
     def _do_remove_user(self, name, platform):
         if self._accounts().user(name) is None:
@@ -846,7 +867,7 @@ class StagingExecutor(_Executor):
     def _accounts(self):
         return self.accounts
 
-    def _recheck(self, check):
+    def _recheck(self, check, platform, names, **kw):
         return None                                   # nothing was run: the snapshot cannot change
 
     def _cmd(self, argv, uid=None, env=None, ok=(0,)):
@@ -895,6 +916,23 @@ class StagingExecutor(_Executor):
         return "quiescent"
 
 
+def fresh_accounts(names, *, python=None, timeout_s=FRESH_READER_TIMEOUT_S, run=subprocess.run):
+    """`identity.Fresh` read by a new process: this interpreter (the one the first stage verified) by absolute path,
+    `-I -S -B`, an empty environment, stdin /dev/null, cwd /, bounded. Any failure is `identity_unverifiable`."""
+    import sys
+    argv = ID.fresh_reader_argv(sys.executable if python is None else python, names)
+    try:
+        r = run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={}, close_fds=True,
+                cwd="/", timeout=timeout_s)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise NodeError("identity_unverifiable", "the fresh account re-check did not run: %s" % type(e).__name__,
+                        "check the account database, then re-run") from None
+    if r.returncode != 0:
+        raise NodeError("identity_unverifiable", "the fresh account re-check exited %d" % r.returncode,
+                        "check the account database, then re-run")
+    return ID.parse_fresh(r.stdout.decode("utf-8", "replace"), names)
+
+
 def _register_argv(python, script, state_dir, runtime_id, socket, canary_image, authorized_by, data_root, uid):
     return [python, "-I", "-S", "-B", script, "runtime", "register", runtime_id, "--state-dir", state_dir, "--socket", socket,
             "--canary-image", canary_image, "--authorized-by", authorized_by, "--trusted-peer", str(uid),
@@ -918,6 +956,11 @@ class RealExecutor(_Executor):
 
     def _accounts(self):
         return ID.SystemAccounts()
+
+    def _fresh_accounts(self, platform, names, timeout_s):
+        if platform != "darwin":
+            return ID.SystemAccounts()                 # Linux: unchanged, the in-process view
+        return fresh_accounts(names, timeout_s=timeout_s)
 
     def _cmd(self, argv, uid=None, gid=None, env=None, ok=(0,), timeout=None):
         if not os.path.isabs(argv[0]):

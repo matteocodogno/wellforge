@@ -43,6 +43,50 @@ with every commit. The window uses the digest CI publishes for the approved comm
 | macOS arm64 | `b96c6b422dd2a794d047627b667f0fffdba861645112670e346278f6db88f9df` |
 | Linux x86_64 | `49a4b7c2d19e1709492b6da8c109b0a27feda74ab2a5dea191da4bca66723fff` |
 
+## macOS real host (Mac Studio, T11 window): attempt 1, failed (rollback pending)
+
+Bundle `da27c29ce8df…cb9598`, commit 9066596. Its digest equals the CI artifact digest for that commit, and the local
+SHA256SUMS is byte-identical to CI's. Batch 1 ran on 2026-12-11 from 22:50:08Z.
+
+- **Lines 01–17 passed.** The system-tool copy and verify ran first:
+  - no symlink or special file;
+  - the manifest digest checked before use;
+  - the exact inventory;
+  - 2167 hashes with `--strict`.
+- **Line 18 (`install`) refused** with `identity_unverifiable` ("the identity is not visible after creation") at
+  plan step 3, the operator's membership of `_wellforge_ops`.
+  - Steps 0–2 had created `_wellforge` (gid 309), `_wellforge` (uid 309) and `_wellforge_ops` (gid 310), and each
+    passed its re-check.
+  - `dseditgroup` added the member successfully.
+- **Root cause (installer defect).** The unified log shows:
+  - the installer's last directory lookup of `_wellforge_ops` came 5 ms before `dseditgroup`;
+  - after it, the step-3 re-check produced no directory lookup at all. libinfo answered it from the installer
+    process's own cache, which held the group without the member;
+  - every fresh process resolved the member correctly (`dscacheutil`, `id`, Python `grp`).
+  - Steps 0–2 passed only because their earlier lookups had missed, and misses are not cached.
+  - The staging executor skips the re-check, so no suite exercised this path, and glibc has no such cache, so the
+    real Linux install could not hit it.
+- **State left:** the three identities and the membership, complete and correct (verified attribute by attribute
+  against the local directory), plus the root-only verified copy in `incoming/`. Nothing else existed:
+  - no release, configuration, plist or Lima instance;
+  - no keychain item;
+  - no process under uid 309, and no file owned by 309/310;
+  - nothing loaded and nothing dispatched. The node was non-ready (A13).
+- **Not resumable with the same bundle.** A rerun refuses the unowned accounts (`identity_conflict`, kept by design),
+  and `uninstall` needs the configuration (recorded debt, decisions.md).
+- **Remediation (A15).** The macOS re-check now runs through a fresh process. Regression tests cover:
+  - a cache that stays stale for the whole installer process;
+  - a lagging directory, polled with bounds;
+  - a membership that never appears, refused at the 15 s bound;
+  - a conflict raised at once;
+  - Linux unchanged;
+  - the reader's argv, environment and strict parsing;
+  - a real fresh process on the host.
+  Both the original re-check and a polling-only variant fail the stale-cache test with the host's exact error. On the
+  host, before rollback, the fresh reader returned `match` for all four identity steps.
+- **Rollback:** the guarded manual procedure (`docs/NODE-PROVISIONING.md` §7.1), to be run by the operator; its
+  outcome is recorded here when it has run.
+
 ## Pending
 
 - **macOS real host (T11):** every row of `docs/NODE-PROVISIONING.md` §4.4: the D2 proof, `vz` under a LaunchDaemon,

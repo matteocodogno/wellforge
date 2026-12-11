@@ -105,6 +105,89 @@ class Snapshot(SystemAccounts):
         return list(self._g)
 
 
+# ── fresh-process view (macOS post-mutation re-check) ───────────────────────────────────────────────
+# libinfo caches a record a process has resolved; after `dscl`/`dseditgroup` the installer's own lookups can keep
+# answering with the record as it was before (first macOS real host, 2026-12-11: the operator's ops membership was
+# invisible to the installer, visible to every new process). A new process has no such cache: it reads the account
+# database through the same pwd/grp calls the service uses. Standard library only, so it runs under `-I -S -B`.
+FRESH_READER = (
+    "import grp,json,pwd,sys\n"
+    "P=lambda u:[u.pw_name,u.pw_passwd,u.pw_uid,u.pw_gid,u.pw_gecos,u.pw_dir,u.pw_shell]\n"
+    "G=lambda g:[g.gr_name,g.gr_passwd,g.gr_gid,list(g.gr_mem)]\n"
+    "def by(f,n):\n"
+    " try:\n"
+    "  return f(n)\n"
+    " except KeyError:\n"
+    "  return None\n"
+    "n=sys.argv[1:]\n"
+    "u={k:(lambda r:r and P(r))(by(pwd.getpwnam,k)) for k in n}\n"
+    "g={k:(lambda r:r and G(r))(by(grp.getgrnam,k)) for k in n}\n"
+    "sys.stdout.write(json.dumps({'users':[P(x) for x in pwd.getpwall()],'groups':[G(x) for x in grp.getgrall()],"
+    "'user':u,'group':g}))\n")
+
+
+def fresh_reader_argv(python, names):
+    """The argv of the fresh reader: the trusted interpreter by absolute path, isolated (`-I -S -B`)."""
+    if not isinstance(python, str) or not python.startswith("/"):
+        raise NodeError("identity_unverifiable", "the account re-check needs an absolute interpreter path",
+                        "run forge-node with the bundled interpreter by absolute path")
+    return [python, "-I", "-S", "-B", "-c", FRESH_READER] + list(names)
+
+
+class Fresh(Snapshot):
+    """The account database as a fresh process resolved it: by-name lookups as `getpwnam`/`getgrnam` answered them."""
+
+    def __init__(self, users, groups, by_user, by_group):
+        super().__init__(users, groups)
+        self._bu, self._bg = by_user, by_group
+
+    def user(self, name):
+        return self._bu[name] if name in self._bu else super().user(name)
+
+    def group(self, name):
+        return self._bg[name] if name in self._bg else super().group(name)
+
+
+def _bad(why):
+    return NodeError("identity_unverifiable", "the fresh account re-check returned %s" % why,
+                     "check the account database, then re-run")
+
+
+def parse_fresh(out, names):
+    """`Fresh` from the reader's stdout; anything malformed is `identity_unverifiable` (fail closed)."""
+    import json
+    try:
+        d = json.loads(out)
+    except ValueError:
+        raise _bad("no JSON") from None
+
+    def pw(x):
+        if not (isinstance(x, list) and len(x) == 7 and all(isinstance(x[i], int) and not isinstance(x[i], bool)
+                                                           for i in (2, 3))
+                and all(isinstance(x[i], str) for i in (0, 1, 4, 5, 6))):
+            raise _bad("a malformed user")
+        return PW(*x)
+
+    def gr(x):
+        if not (isinstance(x, list) and len(x) == 4 and isinstance(x[0], str) and isinstance(x[1], str)
+                and isinstance(x[2], int) and not isinstance(x[2], bool) and isinstance(x[3], list)
+                and all(isinstance(m, str) for m in x[3])):
+            raise _bad("a malformed group")
+        return GR(x[0], x[1], x[2], list(x[3]))
+
+    if not isinstance(d, dict) or set(d) != {"users", "groups", "user", "group"}:
+        raise _bad("an unexpected document")
+    if not (isinstance(d["users"], list) and isinstance(d["groups"], list) and isinstance(d["user"], dict)
+            and isinstance(d["group"], dict) and set(d["user"]) == set(names) and set(d["group"]) == set(names)):
+        raise _bad("an unexpected document")
+    by_u = {k: None if v is None else pw(v) for k, v in d["user"].items()}
+    by_g = {k: None if v is None else gr(v) for k, v in d["group"].items()}
+    for k in names:
+        if (by_u[k] is not None and by_u[k].pw_name != k) or (by_g[k] is not None and by_g[k].gr_name != k):
+            raise _bad("a record for another name")
+    return Fresh([pw(x) for x in d["users"]], [gr(x) for x in d["groups"]], by_u, by_g)
+
+
 def user(name, uid, gid, home="/var/empty", shell="/usr/bin/false"):
     return PW(name, "*", uid, gid, "", home, shell)
 

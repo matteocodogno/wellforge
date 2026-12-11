@@ -97,3 +97,28 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
   and the proof driver's check of the installed plist. Under `-I -S` alone, Python writes `encodings/__pycache__` at
   start-up, before `forge-node.py` can set `sys.dont_write_bytecode`. As root that lands inside the root-owned tree,
   and the installer's re-check and `verify` then refuse the tree. The real Linux install found this.
+- **A15 (T11 finding, first macOS window attempt; maintainer-approved remediation 2026-12-12).** After an account
+  mutation, `install` re-checks the account on macOS through a fresh process. That process is the interpreter that
+  passed the first stage, given by absolute path and started with `-I -S -B`, an empty environment, stdin `/dev/null`
+  and cwd `/`. It reads the account through the same `pwd`/`grp` calls the service uses
+  (`identity.FRESH_READER`), and malformed output fails closed.
+  - Why: the installer process's own libinfo cache answered the ops-group lookup with the record as it was before
+    `dseditgroup` ran, and a cache like that may stay stale for the whole life of the process.
+  - Each mutation runs once. Only an absent observation is polled, every 0.25 s for at most 15 s, and the fresh
+    process is never assumed to see the change at once. A conflict is raised immediately.
+  - No global cache is flushed and no directory service is restarted.
+  - Linux keeps its single in-process re-check.
+
+## Recorded debt
+
+- **Recovery from interrupted identity provisioning (T11 finding, deferred).** An `install` that stops after creating
+  identities but before writing `deployment.json` leaves accounts that nobody owns.
+  - A rerun refuses them by design (`identity_conflict`: no configuration names them), and `uninstall` cannot run
+    without the configuration. The node stays non-ready, with no service loaded, so A13 holds; recovery is manual.
+  - The current manual procedure is `docs/NODE-PROVISIONING.md` §7.1: a read-only guard pinned to each record's
+    `GeneratedUID` and exact attributes, then removal of exactly those records.
+  - A future installer should record durable provisioning ownership (which identities this attempt created, written
+    before the first mutation), so it can resume or roll back its own partial work safely. Not implemented in the
+    remediation round.
+- **Extra empty directories in the staged bundle** are not rejected by the §4.1 inventory check (accepted as
+  non-blocking). The installer copies only manifest entries, so such a directory never reaches a release.

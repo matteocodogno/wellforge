@@ -236,6 +236,39 @@ If `uninstall` itself cannot run (for example the release tree is damaged), the 
 
 After either path, `forge-node doctor` from the staged bundle must report "not installed" and nothing else.
 
+### 7.1 Recovery from an install interrupted during identity provisioning
+
+If `install` stops after creating `_wellforge`, `_wellforge` (group) or `_wellforge_ops` but before writing
+`/Library/WellForge/etc/deployment.json`, neither path above applies:
+- a rerun refuses the accounts (`identity_conflict`, because no configuration names them);
+- `uninstall` needs the configuration it never wrote.
+
+The node is non-ready: nothing is loaded and nothing dispatches. Recovery is manual and guarded (recorded debt in
+`specs/20261211-autonomous-deployment/decisions.md`).
+
+1. Read-only guards against the live host. The run stops at the first guard that fails and prints a read-only
+   inventory. The guards check:
+   - each record by its `GeneratedUID` and exact attributes: uid/gid, shell, home, real name, password `*`, hidden;
+   - the members of both groups: the service group has none, the ops group has only the operator;
+   - that no other user or group holds the ids or nests the groups;
+   - that no process runs as the service uid, and no file is owned by the new ids;
+   - that no service is loaded, and no configuration or credential exists;
+   - that no account tool or `forge-node` process is running;
+   - that the installation log is unchanged.
+2. Then, in this order, only for records the guards matched:
+
+```sh
+/usr/bin/sudo /usr/sbin/dseditgroup -o edit -d OPERATOR -t user _wellforge_ops
+/usr/bin/sudo /usr/sbin/dseditgroup -o delete _wellforge_ops
+/usr/bin/sudo /usr/bin/dscl . -delete /Users/_wellforge
+/usr/bin/sudo /usr/sbin/dseditgroup -o delete _wellforge
+```
+
+3. A post-check: the records and ids are gone, the operator record is intact, the log is unchanged.
+
+The window's first attempt is recovered with exactly this procedure (`evidence.md`, "macOS real host"). A root-only copy of a bundle
+in `/Library/WellForge/incoming/<digest>` is inert and may stay: a new bundle stages under its own digest.
+
 ## 8. Stop conditions
 
 Stop the window, keep the host as it is at that point (or roll back, at the maintainer's choice), and report when:

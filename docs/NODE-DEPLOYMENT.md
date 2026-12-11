@@ -102,5 +102,8 @@ WF-008C. A local "auth status" is not evidence that a model API accepted a crede
   loaded): `image pull` and `register-runtime` wait for one; publishing it needs separate authorization.
 - **Upgrade** is manual and never automatic: it requires quiescence (WF-007 predicates, WF-009's `sched.lock`), refuses
   an interpreter change and any rollback across the store schema's point of no return.
+- An `install` **interrupted during identity provisioning** (accounts created, `deployment.json` not yet written) is
+  not resumable: a rerun refuses the unowned accounts and `uninstall` needs the configuration. The node stays
+  non-ready; recovery is the guarded manual procedure in `docs/NODE-PROVISIONING.md` §7.1 (recorded debt).
 - One node per host; no fleet management, no image building, no general toolchain provisioning.
 - Linux bundles are staged on Linux (the CI job publishes the digest).

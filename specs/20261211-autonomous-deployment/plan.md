@@ -163,6 +163,7 @@ service uid, WF-008A `forge-worker runtime register`).
   reinstall: N12); "first free id" applies only to a fresh install.
 - Every step is idempotent: it checks, then acts, then re-checks. A pre-existing identity with the wrong attributes
   (admin, shell, wrong ids) is refused (`identity_conflict`) and never "fixed" silently.
+  On macOS the re-check after an account mutation reads through a fresh process, bounded (A15).
 
 **`verify`** (root or any user, read-only):
 - `SHA256SUMS` of the installed release;
