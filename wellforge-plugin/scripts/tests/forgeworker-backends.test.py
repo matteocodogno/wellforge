@@ -102,12 +102,13 @@ def spec(**kw):
     return B.LaunchSpec(**kw)
 
 
-@case("A1 a valid LaunchSpec: exactly the six plan fields, tuples, no field that could hold a credential value")
+@case("A1 a valid LaunchSpec: exactly the six plan fields plus WF-009 A2's optional harness_config, tuples, no field that could hold a credential value")
 def _():
     s = spec(argv=["a", "b"], required_credential_names=["ANTHROPIC_API_KEY"], workdir="sub/dir", stdin_protocol="bootstrap",
              expected_artifacts=["reports/qe.md"])
     C.check("fields", sorted(f.name for f in B.dataclasses.fields(s)),
-            ["argv", "expected_artifacts", "required_credential_names", "stdin_protocol", "timeout_s", "workdir"])
+            ["argv", "expected_artifacts", "harness_config", "required_credential_names", "stdin_protocol", "timeout_s", "workdir"])
+    C.check("harness_config is absent unless given (WF-009 A2; its own suite: forgeworker-runner-session)", s.harness_config, None)
     C.check("normalised to tuples", (s.argv, s.required_credential_names, s.expected_artifacts), (("a", "b"), ("ANTHROPIC_API_KEY",), ("reports/qe.md",)))
     C.check("defaults", (spec().workdir, spec().stdin_protocol, spec().required_credential_names, spec().expected_artifacts), (".", "none", (), ()))
     C.raises_exc("frozen", Exception, lambda: setattr(s, "argv", ("x",)))

@@ -35,6 +35,11 @@ outputs is refused. Its workspace is a checkout of the authorized commit under t
 attempt is bound to `host.HOST_IDENTITY` where a container attempt is bound to its runtime, and its fence (node binding, `ops.lock`, seal,
 journal, controller registration) holds no continuity or epoch source, so it can never send a Docker mutation.
 
+**WF-009 amendments** (specs/20261211-headless-runner plan §9, §17): `RunRequest.lease_s` (A3) sets the controller's
+`Timeouts(lease=...)`, so a launch's `timeout_s` may reach it; `RunRequest.harness_config_root` bounds a host launch's
+`LaunchSpec.harness_config` (A2); the worker output keeps its head and its tail around one truncation marker (A4). None of them
+widens a refusal: without them every check is what it was.
+
 **Not done here** (stated): `unrestricted` bridge cleanup beyond the backend's own, and real-Docker verification (T14).
 """
 from __future__ import annotations
@@ -61,7 +66,9 @@ from .clock import Deadline, MonotonicClock, Timeouts
 from .errors import WorkerError
 
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "forge-worker.py")
-OUTPUT_MAX = 8 * 1024 * 1024
+OUTPUT_MAX = 8 * 1024 * 1024          # A4: what is kept is the first half and the last half of this, plus one marker line between them
+LEASE_S_MAX = 14400                     # A3: the longest lease a request may ask for (4 h)
+REDACT_MARGIN = 64 * 1024               # A4: raw bytes read past each kept window so a value straddling the cut is redacted whole
 POINTS = ("after_negotiate", "after_provision", "before_launch", "after_launch", "before_wait", "after_exit", "after_cancel",
           "after_discard", "after_collect", "after_admit", "before_cleanup", "after_cleanup")
 
@@ -80,7 +87,22 @@ _OPTIONAL = {
     "runs_root": str, "scratch_root": str, "depth": (int, type(None)), "backend": str, "network_policy": str, "trusted_host": bool,
     "authorization": (dict, type(None)), "authorized_by": (str, type(None)), "grants": list, "grant_notes": dict, "required": list,
     "limits": (dict, type(None)), "unattended": bool, "grace_s": (int, float), "disk_threshold": (int, type(None)),
+    "lease_s": (int, float, type(None)), "harness_config_root": (str, type(None)),          # WF-009 A3, A2
 }
+
+
+def check_lease_s(lease_s):
+    """A3: None, or a finite number with `3 x (T_boot + T_op) <= lease_s <= 14400` (default `Timeouts`); otherwise `ValueError`."""
+    if lease_s is None:
+        return None
+    import math
+    if isinstance(lease_s, bool) or not isinstance(lease_s, (int, float)) or not math.isfinite(lease_s):
+        raise ValueError("request field lease_s is a finite number of seconds")
+    d = Timeouts()
+    low = 3 * (d.t_boot + d.t_op)
+    if not low <= lease_s <= LEASE_S_MAX:
+        raise ValueError("request field lease_s must be in [%s, %s] seconds" % (low, LEASE_S_MAX))
+    return lease_s
 
 
 @dataclasses.dataclass(frozen=True)
@@ -111,6 +133,13 @@ class RunRequest:
     unattended: bool = False
     grace_s: float = 10.0
     disk_threshold: object = None
+    lease_s: object = None                # A3: the controller's lease budget (None: the default `Timeouts().lease`)
+    harness_config_root: object = None    # A2: where a host launch's harness config directory must live (owner-only directory)
+
+    def __post_init__(self):
+        check_lease_s(self.lease_s)
+        if self.harness_config_root is not None and (not isinstance(self.harness_config_root, str) or not self.harness_config_root.startswith("/")):
+            raise ValueError("request field harness_config_root is an absolute path")
 
     @classmethod
     def from_data(cls, data):
@@ -333,6 +362,14 @@ def _client(runtime, clock, timeouts, **hooks):
     return c
 
 
+def controller_timeouts(req, env):
+    """The controller's `Timeouts`: the injected ones (tests) or the defaults; with `req.lease_s` (A3) the lease is that value."""
+    t = env.timeouts or Timeouts()
+    if req.lease_s is not None:
+        t = Timeouts(connect=t.connect, t_op=t.t_op, t_boot=t.t_boot, t_v=t.t_v, d_v=t.d_v, lease=check_lease_s(req.lease_s))
+    return t.validate()
+
+
 @contextlib.contextmanager
 def open_session(req, env):
     """Node binding, store, runtime, fence (the process becomes the attempt's controller), clients, tracker, the inspector's
@@ -344,7 +381,7 @@ def open_session(req, env):
     c = Ctx()
     c.req, c.env = req, env
     c.clock = env.clock or MonotonicClock()
-    c.timeouts = (env.timeouts or Timeouts()).validate()
+    c.timeouts = controller_timeouts(req, env)
     c.sleeper = env.sleeper or (lambda s: time.sleep(s))
     kw = dict(owners=env.owners, allow_sticky=env.allow_sticky)
     c.node = node_mod.load(req.state_dir, **kw)
@@ -408,14 +445,50 @@ def _blocking(c):
 
 
 # ── the output pump ───────────────────────────────────────────────────────────────────────────────
+def truncation_marker(omitted):
+    return b"\n[wellforge: output truncated: %d bytes omitted]\n" % omitted
+
+
+class HeadTail:
+    """A4: the head and tail retention of a capped stream. `feed(data)` returns the part to write now (the stream while it fits under
+    `cap`); the last `cap - cap // 2` bytes past the head are kept in memory. `finish()` is None when everything fit, else
+    `(head_len, marker + tail)`: the caller cuts what it wrote back to the head and appends that."""
+
+    def __init__(self, cap):
+        self.cap, self.head_max = cap, cap // 2
+        self.tail_max = cap - self.head_max
+        self.total = 0
+        self._tail, self._tail_len = [], 0
+
+    def feed(self, data):
+        start, self.total = self.total, self.total + len(data)
+        now = data[:max(0, self.cap - start)]
+        past = data[max(0, self.head_max - start):]
+        if past:
+            self._tail.append(bytes(past))
+            self._tail_len += len(past)
+            while self._tail and self._tail_len - len(self._tail[0]) >= self.tail_max:
+                self._tail_len -= len(self._tail.pop(0))
+        return now
+
+    def finish(self):
+        if self.total <= self.cap:
+            return None
+        tail = b"".join(self._tail)[-self.tail_max:]
+        return self.head_max, truncation_marker(self.total - self.head_max - len(tail)) + tail
+
+
 class OutputPump:
     """Streams the worker's attach output (outside any hold) to `<attempt dir>/output.log`, owner-only, capped, with the granted
-    values redacted (best effort, plan §10.8)."""
+    values redacted (best effort, plan §10.8). Over the cap (A4) the file keeps the first half and the last half of `OUTPUT_MAX`
+    around one marker line: while the stream runs the file holds its first `OUTPUT_MAX` bytes (so a controller that dies keeps what it
+    had before A4); at the end it is cut back to the head and the tail is appended. `bytes` is what the file holds; `omitted` what was cut."""
 
     def __init__(self, session, path, redactor=None):
         self.session, self.path, self.redactor = session, path, redactor
         self.error = None
         self.bytes = 0
+        self.omitted = 0
         self._t = threading.Thread(target=self._run, name="wf-output", daemon=True)
 
     def start(self):
@@ -424,16 +497,27 @@ class OutputPump:
 
     def _run(self):
         fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        ht = HeadTail(OUTPUT_MAX)
         try:
-            for stream, data in self.session.iter_frames():
-                data = self.redactor.redact(data) if self.redactor is not None else data
-                room = OUTPUT_MAX - self.bytes
-                if room <= 0:
-                    continue
-                os.write(fd, data[:room])
-                self.bytes += min(len(data), room)
-        except Exception as e:  # noqa: BLE001 - the stream ending in an error is not the worker's result
-            self.error = getattr(e, "code", type(e).__name__)
+            start = os.fstat(fd).st_size
+            try:
+                for stream, data in self.session.iter_frames():
+                    data = self.redactor.redact(data) if self.redactor is not None else data
+                    now = ht.feed(data)
+                    if now:
+                        os.write(fd, now)
+                        self.bytes += len(now)
+            except Exception as e:  # noqa: BLE001 - the stream ending in an error is not the worker's result
+                self.error = getattr(e, "code", type(e).__name__)
+            fin = ht.finish()
+            if fin is not None:
+                head, rest = fin
+                os.ftruncate(fd, start + head)
+                os.write(fd, rest)
+                self.bytes = head + len(rest)
+                self.omitted = ht.total - OUTPUT_MAX
+        except Exception as e:  # noqa: BLE001
+            self.error = self.error or getattr(e, "code", type(e).__name__)
         finally:
             os.close(fd)
 
@@ -663,12 +747,23 @@ def _host_checkout(c, source, workspace_root):
 
 
 def _host_output(c, backend, handle, prepared):
-    """The worker's combined output, capped and redacted (best effort, plan §10.8), to `<attempt>/output.log` like the container's."""
+    """The worker's combined output, capped and redacted (best effort, plan §10.8), to `<attempt>/output.log` like the container's.
+    Over `OUTPUT_MAX` (A4) it keeps the first half and the last half around one marker line; each part is read with `REDACT_MARGIN`
+    extra raw bytes on its inner side and redacted before it is cut, so a granted value straddling a cut is not kept in part."""
     redactor = prepared.redactor() if prepared else None
+    red = redactor.redact if redactor is not None else (lambda b: b)
     with open(backend.output_path(handle), "rb") as f:
-        data = f.read(OUTPUT_MAX)
-    if redactor is not None:
-        data = redactor.redact(data)
+        size = os.fstat(f.fileno()).st_size
+        if size <= OUTPUT_MAX:
+            data = red(f.read(OUTPUT_MAX))
+        else:
+            head_max = OUTPUT_MAX // 2
+            tail_max = OUTPUT_MAX - head_max
+            head = red(f.read(head_max + REDACT_MARGIN))[:head_max]
+            f.seek(max(0, size - tail_max - REDACT_MARGIN))
+            tail = red(f.read())
+            tail = tail[-tail_max:] if tail_max else b""
+            data = head + truncation_marker(size - OUTPUT_MAX) + tail
     fd = os.open(os.path.join(c.fence.path, "output.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
         os.write(fd, data)
@@ -687,7 +782,7 @@ def _drive_host(c, spec):
     os.close(fs.open_dir_chain(host_scratch, create_missing=True, private_leaf=True, **kw))
     backend = host.HostBackend(run_id=req.run_id, attempt_id=req.attempt_id, scratch_root=host_scratch,
                                trusted_host=req.trusted_host, profile=c.node.profile, lease_budget=c.timeouts.lease, euid=env.euid,
-                               track=c.tracker, platform=env.host_platform, **kw)
+                               track=c.tracker, platform=env.host_platform, harness_config_root=req.harness_config_root, **kw)
     c.backend = backend
     neg = _negotiate_host(c, req)
     env.point("after_negotiate")
@@ -715,6 +810,8 @@ def _drive_host(c, spec):
     env.point("before_launch")
     c.launched = True
     handle = backend.launch(spec, ws, prepared, req.network_policy, base.Limits(**req.limits) if req.limits else None)
+    if backend.harness_config is not None:            # A2: a launch fact like the workspace (no secret in either)
+        out["harness_config"] = {"name": backend.harness_config[0], "path": backend.harness_config[1]}
     env.point("after_launch")
     exit_info, cancelled = _wait(c, backend, handle, spec, None)
     env.point("after_exit")
