@@ -1,0 +1,611 @@
+#!/usr/bin/env python3
+"""forgesched run request and submit pipeline (WF-009 T4; specs/20261211-headless-runner plan §4, §6, §17 R6/R12).
+
+Real store (`forgerun.Store` on a bare run repository), real git (the spec is read at `base` from a real
+repository through a git blob reader), the real fake and Claude Code execution adapters. Covers: schema
+refusals; native refused at critical risk with the profile never changed; a full run on the fake adapter;
+the same plan on the Claude Code adapter's capabilities refused `plan_not_executable` with no row written;
+the synthetic `gate:ci` task; `preauthorized` needing the approver role; approval bindings (stale,
+conflict, mismatch); idempotency and `request_conflict`; `scope_change_refused`; every readiness refusal;
+the configuration files' own checks. Every refusal is shown journaled and to leave every run row unchanged.
+Run: .venv/bin/python wellforge-plugin/scripts/tests/forgesched-request.test.py
+"""
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.dirname(HERE)
+REPO_ROOT = os.path.dirname(os.path.dirname(SCRIPTS))
+for p in (SCRIPTS, HERE, os.path.join(REPO_ROOT, "adapters", "runtime")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+import forgerun_testlib as T  # noqa: E402
+
+T.need_supported_sqlite()
+from forgerun import FakeClock, Store, canonical  # noqa: E402
+from forgesched import SchedError  # noqa: E402
+from forgesched import config as CF  # noqa: E402
+from forgesched import dispatch as D  # noqa: E402
+from forgesched import request as R  # noqa: E402
+from wellforge_harness.claude_code import ClaudeCodeExecutionAdapter  # noqa: E402
+from wellforge_harness.fake import FakeExecutionAdapter  # noqa: E402
+
+C = T.Checker("forgesched-request")
+ROOT = os.path.realpath(tempfile.mkdtemp(prefix="forgesched-req-"))
+os.chmod(ROOT, 0o700)
+ME, OP_ONLY, APPR_ONLY, STRANGER = os.geteuid(), 60001, 60002, 60099
+def _sticky_ancestor(path):
+    """Linux CI's temp root is under /tmp (mode 1777): the owner-only checks then need allow_sticky, as the
+    forgeworker suites pass it. On macOS the per-user temp dir has no sticky ancestor and this is False."""
+    import stat as _st
+    d = path
+    while True:
+        if os.stat(d).st_mode & _st.S_ISVTX:
+            return True
+        parent = os.path.dirname(d)
+        if parent == d:
+            return False
+        d = parent
+
+
+STICKY = _sticky_ancestor(ROOT)
+RUN_TABLES = ("runs", "tasks", "task_specs", "task_edges", "approvals", "budgets", "run_requests", "run_heads",
+              "plans", "attempts")
+
+
+def git(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    r = subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, env=env)
+    if r.returncode:
+        raise RuntimeError("git %s: %s" % (args, r.stderr))
+    return r.stdout.strip()
+
+
+SPEC = """---
+id: {id}
+status: approved
+rigor: production
+risk: {risk}
+{footprint}---
+
+# Feature {id}
+
+## Goal
+
+Make the demo do one thing.
+
+- AC-1: the demo does the thing
+"""
+
+
+def make_repo():
+    repo = os.path.join(ROOT, "repo")
+    os.makedirs(repo)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@t")
+    git(repo, "config", "user.name", "T")
+    for fid, risk, fp in (("0001-low", "low", "footprint:\n  - src/demo/**\n"),
+                          ("0002-crit", "critical", "footprint:\n  - src/demo/**\n"),
+                          ("0003-nofoot", "low", ""),
+                          ("0004-weird", "spicy", "footprint:\n  - src/demo/**\n")):
+        d = os.path.join(repo, "specs", fid)
+        os.makedirs(d)
+        with open(os.path.join(d, "spec.md"), "w") as f:
+            f.write(SPEC.format(id=fid, risk=risk, footprint=fp))
+    with open(os.path.join(repo, "specs", "0005-nofm.md"), "w") as f:
+        f.write("x\n")
+    os.makedirs(os.path.join(repo, "specs", "0005-nofm"))
+    with open(os.path.join(repo, "specs", "0005-nofm", "spec.md"), "w") as f:
+        f.write("no frontmatter here\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "init")
+    return repo, git(repo, "rev-parse", "HEAD")
+
+
+REPO, BASE = make_repo()
+READER = R.git_blob_reader(os.path.join(REPO, ".git"))
+
+
+def write_private(path, obj, mode=0o600):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    os.write(fd, json.dumps(obj).encode())
+    os.close(fd)
+    os.chmod(path, mode)
+
+
+def make_state(name="state", runner=None, operators=None):
+    st = os.path.join(ROOT, name)
+    os.makedirs(st, 0o700)
+    os.chmod(st, 0o700)
+    write_private(os.path.join(st, "runner.json"), runner or {
+        "schema": CF.SCHEMA, "adapters": {"fake": {"python": sys.executable}},
+        "node": {"concurrency": 2, "backends": ["host"]}, "verification": ["native-gate"]})
+    write_private(os.path.join(st, "operators.json"), operators or {"operators": [
+        {"uid": ME, "roles": ["operator", "approver"]}, {"uid": OP_ONLY, "roles": ["operator"]},
+        {"uid": APPR_ONLY, "roles": ["approver"]}]})
+    subprocess.run(["git", "init", "-q", "--bare", os.path.join(st, "repo.git")], check=True,
+                   env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+    return st
+
+
+STATE = make_state()
+CFG = CF.load(STATE, allow_sticky=STICKY)
+CLOCK = FakeClock("2026-12-11T10:00:00.000000Z")
+STORE = Store.open(os.path.join(STATE, "repo.git"), clock=CLOCK)
+FAKE = FakeExecutionAdapter(python=sys.executable)
+ADAPTERS = {"fake": FAKE}
+_n = [0]
+
+
+def rid():
+    _n[0] += 1
+    return "req-%d" % _n[0]
+
+
+def req(**over):
+    r = {"schema": R.SCHEMA, "request_id": rid(), "repo": REPO, "base": BASE, "feature": "specs/0001-low",
+         "objective": "make the demo do one thing", "acceptance": ["AC-1"], "profile": "full", "rigor": "production",
+         "declared_risk": "low", "harness": {"adapter": "fake", "model": None, "effort": None},
+         "scope": {"paths": ["src/demo/**"], "resources": []}, "envelope": {"backend": "host"},
+         "budgets": {"run_wall_s": 3600, "attempt_timeout_s": 1200}, "verification": {"required": ["native-gate"]},
+         "preauthorized": []}
+    r.update(over)
+    return r
+
+
+def raw():
+    c = sqlite3.connect(STORE.location.path, isolation_level=None, timeout=10)
+    return c
+
+
+def rows():
+    c = raw()
+    try:
+        return {t: c.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] for t in RUN_TABLES}
+    finally:
+        c.close()
+
+
+def refusals():
+    c = raw()
+    try:
+        return [json.loads(d) for (d,) in c.execute("SELECT data FROM node_journal WHERE kind = 'refusal' ORDER BY rowid")]
+    finally:
+        c.close()
+
+
+def submit(r, uid=ME, adapters=None, cfg=None, reader=READER):
+    return R.submit(STORE, cfg or CFG, r, uid, ADAPTERS if adapters is None else adapters, spec_reader=reader)
+
+
+def refused(desc, code, fn):
+    """fn() returns a refusal with `code`, journaled, and no run row moved."""
+    before, n = rows(), len(refusals())
+    rep = fn()
+    C.check("%s: refused %s" % (desc, code), (rep.get("ok"), rep.get("error")), (False, code))
+    C.check("%s: journaled" % desc, (rep.get("journaled"), len(refusals()) - n), (True, 1))
+    if len(refusals()) > n:
+        C.check("%s: the journal entry carries the code" % desc, refusals()[-1]["code"], code)
+    C.check("%s: no run row written" % desc, rows(), before)
+    return rep
+
+
+def view(run_id):
+    return STORE.run_view(run_id)
+
+
+def by_ref(v):
+    return {t["ref"]: t for t in v["tasks"]}
+
+
+# ══ 1. schema refusals ══════════════════════════════════════════════════════════════════════════
+print("# 1. schema")
+bad = [
+    ("unknown top-level field", req(extra=1)),
+    ("unknown nested field", req(harness={"adapter": "fake", "temperature": 1})),
+    ("declared_risk high does not exist (R12)", req(declared_risk="high")),
+    ("adapter codex is not supported", req(harness={"adapter": "codex"})),
+    ("backend vm", req(envelope={"backend": "vm"})),
+    ("network policy open", req(envelope={"backend": "host", "network_policy": "open"})),
+    ("profile lite", req(profile="lite")),
+    ("rigor spike", req(rigor="spike")),
+    ("wrong schema", req(schema="wellforge-run-request/2")),
+    ("max_attempts 4", req(budgets={"max_attempts": 4})),
+    ("max_remediation 3", req(budgets={"max_remediation": 3})),
+    ("attempt timeout above the run wall", req(budgets={"run_wall_s": 10, "attempt_timeout_s": 20})),
+    ("negative cost ceiling", req(budgets={"cost_ceiling_usd": -1})),
+    ("absolute scope path", req(scope={"paths": ["/etc/**"]})),
+    ("dot-dot scope path", req(scope={"paths": ["src/../../x"]})),
+    ("relative repo", req(repo="repo")),
+    ("feature outside specs/", req(feature="docs/x")),
+    ("bool as int", req(budgets={"run_wall_s": True})),
+    ("duplicate preauthorized", req(preauthorized=["spec-approval", "spec-approval"])),
+    ("acceptance not an AC id", req(acceptance=["make it nice"])),
+]
+for desc, r in bad:
+    refused(desc, "request_invalid", lambda r=r: submit(r))
+missing = req()
+del missing["envelope"]
+refused("missing envelope", "request_invalid", lambda: submit(missing))
+refused("not an object", "request_invalid", lambda: submit(["x"]))
+e = None
+try:
+    R.parse_request(req(declared_risk="high"))
+except SchedError as ex:
+    e = ex
+C.check("the refusal names the field", (e.code, e.detail.get("field")), ("request_invalid", "declared_risk"))
+C.check("the risk vocabulary is low/standard/critical (R12)", R.RISKS, ("low", "standard", "critical"))
+norm = R.parse_request({k: v for k, v in req(request_id="n1").items() if k not in ("budgets", "verification",
+                                                                                   "preauthorized", "profile")})
+C.check("defaults are filled in (profile full, budgets, no preauthorization)",
+        (norm["profile"], norm["budgets"]["max_attempts"], norm["preauthorized"], norm["envelope"]["network_policy"]),
+        ("full", 2, [], "none"))
+C.check("identity fields in a body are dropped unread", "uid" in R.parse_request(dict(req(), uid=0, caller="root")),
+        False)
+
+# ══ 2. roles ════════════════════════════════════════════════════════════════════════════════════
+print("# 2. roles")
+refused("an unknown uid", "caller_unknown", lambda: submit(req(), uid=STRANGER))
+refused("an approver-only uid cannot submit", "role_refused", lambda: submit(req(), uid=APPR_ONLY))
+refused("preauthorized needs the approver role too (R12)", "role_refused",
+        lambda: submit(req(preauthorized=["spec-approval"]), uid=OP_ONLY))
+rep = submit(req(), uid=OP_ONLY)
+C.check("an operator submits without preauthorization", rep.get("ok"), True)
+
+# ══ 3. base and spec ═══════════════════════════════════════════════════════════════════════════
+print("# 3. base and spec")
+refused("an abbreviated base", "base_invalid", lambda: submit(req(base=BASE[:12])))
+refused("an uppercase base", "base_invalid", lambda: submit(req(base=BASE.upper())))
+refused("a base the repository does not have", "spec_unavailable", lambda: submit(req(base="f" * 40)))
+refused("a feature with no spec at base", "spec_unavailable", lambda: submit(req(feature="specs/9999-none")))
+refused("a spec without frontmatter", "spec_unreadable", lambda: submit(req(feature="specs/0005-nofm")))
+refused("no spec reader", "spec_unavailable", lambda: submit(req(), reader=None))
+# the spec is read at base, never from the working tree: change the working tree after the commit
+with open(os.path.join(REPO, "specs", "0001-low", "spec.md"), "a") as f:
+    f.write("\nrisk: critical\n")
+with open(os.path.join(REPO, "specs", "0002-crit", "spec.md"), "w") as f:
+    f.write(SPEC.format(id="0002-crit", risk="low", footprint="footprint:\n  - src/demo/**\n"))
+
+# ══ 4. effective risk and the native profile ═══════════════════════════════════════════════════
+print("# 4. profile")
+rep = refused("native on a critical spec (effective = max(declared, spec))", "profile_not_permitted",
+              lambda: submit(req(profile="native", feature="specs/0002-crit", preauthorized=[])))
+C.check("... the reason names the critical risk", any("critical" in r for r in rep["detail"].get("reasons", [])), True)
+C.check("... from the spec at base, not the edited working tree", rep["detail"].get("effective_risk"), "critical")
+refused("native with a declared critical risk on a low spec", "profile_not_permitted",
+        lambda: submit(req(profile="native", declared_risk="critical")))
+refused("native with an unknown spec risk (treated as critical)", "profile_not_permitted",
+        lambda: submit(req(profile="native", feature="specs/0004-weird")))
+rep = refused("native with no footprint", "profile_not_permitted",
+              lambda: submit(req(profile="native", feature="specs/0003-nofoot")))
+C.check("... the reason names the footprint", any("footprint" in r for r in rep["detail"]["reasons"]), True)
+r_crit = req(profile="native", feature="specs/0002-crit")
+submit(r_crit)
+C.check("a refused native request created no run under any profile (never downgraded to full)",
+        R.find_run_by_request(STORE, r_crit["request_id"]), None)
+rep = submit(req(feature="specs/0002-crit", declared_risk="standard"))
+C.check("full on a critical spec is accepted, effective risk critical", (rep.get("ok"), rep.get("effective_risk"),
+                                                                          rep.get("profile")), (True, "critical", "full"))
+r_nat = req(profile="native")
+rep = submit(r_nat)
+C.check("native on a low spec with a footprint: accepted", (rep.get("ok"), rep.get("profile")), (True, "native"))
+v = view(rep["run_id"])
+t = by_ref(v)
+C.check("native tasks: the native plan's step ids in order", [x["ref"] for x in v["tasks"]],
+        ["prepare", "spec-approval", "execute", "review", "verify", "close"])
+C.check("native task kinds and procedures", [(x["spec"]["kind"], x["spec"]["procedure"]) for x in v["tasks"]],
+        [("gate", "prepare"), ("approval", None), ("harness", "native-execute"), ("harness", "native-review"),
+         ("gate", "verify"), ("close", None)])
+C.check("native edges: each step starts after its predecessor",
+        [(x["ref"], [(by_id["ref"], e["kind"]) for e in x["edges"] for by_id in v["tasks"]
+                     if by_id["task_id"] == e["prereq_task_id"]]) for x in v["tasks"]],
+        [("prepare", []), ("spec-approval", [("prepare", "start")]), ("execute", [("spec-approval", "start")]),
+         ("review", [("execute", "start")]), ("verify", [("review", "start")]), ("close", [("verify", "start")])])
+C.check("the run is bound to the native plan", v["plan_sha256"],
+        json.load(open(os.path.join(R.COMPILED_DIR, "native", "production.plan.json")))["plan_sha256"])
+C.check("the stored request keeps profile native", v["request"]["profile"], "native")
+C.check("spec-approval is pending (not preauthorized)", t["spec-approval"]["approvals"][0]["state"], "pending")
+NATIVE_RUN, NATIVE_REQ = rep["run_id"], r_nat
+
+# ══ 5. full on the fake adapter, the synthetic ci gate ═════════════════════════════════════════
+print("# 5. full")
+CLOCK.set("2026-12-11T11:00:00.000000Z")
+r_full = req(budgets={"run_wall_s": 7200, "attempt_timeout_s": 600, "max_attempts": 3, "cost_ceiling_usd": 1.5},
+             preauthorized=["plan-approval"])
+before = rows()
+rep = submit(r_full)
+C.check("full on the fake adapter: accepted", rep.get("ok"), True)
+plan = json.load(open(os.path.join(R.COMPILED_DIR, "production.plan.json")))
+v = view(rep["run_id"])
+t = by_ref(v)
+C.check("one task per plan step, plus gate:ci", [x["ref"] for x in v["tasks"]],
+        [s["id"] for s in plan["steps"]] + ["gate:ci"])
+C.check("stage steps are harness tasks with their procedure command",
+        [(x["ref"], x["spec"]["kind"], x["spec"]["procedure"]) for x in v["tasks"] if x["ref"] in ("specify", "implement", "evaluate")],
+        [("specify", "harness", "spec"), ("implement", "harness", "implement"), ("evaluate", "harness", "eval")])
+C.check("human gates are approval tasks", [x["ref"] for x in v["tasks"] if x["spec"]["kind"] == "approval"],
+        ["spec-approval", "plan-approval"])
+C.check("the close step is the close task", (t["close"]["spec"]["kind"], t["close"]["spec"]["procedure"]), ("close", "done"))
+ids = {x["task_id"]: x["ref"] for x in v["tasks"]}
+edges = sorted((x["ref"], ids[e["prereq_task_id"]], e["kind"]) for x in v["tasks"] for e in x["edges"])
+want = sorted([(s["id"], a, "start") for s in plan["steps"] for a in s["after"]]
+              + [("gate:ci", a, "start") for a in next(s for s in plan["steps"] if s["id"] == "close")["after"]]
+              + [("close", "gate:ci", "completion")])
+C.check("edges: every `after` is a start edge; gate:ci starts with close and completes into it", edges, want)
+C.check("gate:ci is a gate task with procedure ci (R6)",
+        (t["gate:ci"]["spec"]["kind"], t["gate:ci"]["spec"]["procedure"], t["gate:ci"]["ref_kind"]), ("gate", "ci", "task"))
+C.check("non-step producers become exactly one synthetic gate each", sorted({g["produced_by"] for g in plan["gates"]
+                                                                              if g["produced_by"] not in t}), ["ci"])
+C.check("footprint = the request scope", t["implement"]["spec"]["footprint"], {"paths": ["src/demo/**"], "resources": []})
+C.check("max_attempts from the budget for harness and gate tasks; 1 for approval and close",
+        (t["implement"]["spec"]["max_attempts"], t["gate:ci"]["spec"]["max_attempts"],
+         t["spec-approval"]["spec"]["max_attempts"], t["close"]["spec"]["max_attempts"]), (3, 3, 1, 1))
+C.check("budget: deadline = now + run_wall_s, cap_kind soft from the adapter",
+        (v["budget"]["run_deadline_utc"], v["budget"]["attempt_timeout_s"], v["budget"]["cost_ceiling_usd"],
+         v["budget"]["cap_kind"], rep["cap_kind"]),
+        ("2026-12-11T13:00:00.000000Z", 600, 1.5, "soft", "soft"))
+C.check("head = base", (v["head"]["head_sha"], rep["head"]), (BASE, BASE))
+norm = R.parse_request(r_full)
+C.check("run_request: fingerprint = canonical.fingerprint(request), caller and base recorded",
+        (v["request"]["request_sha256"], v["request"]["caller_uid"], v["request"]["base_sha"], v["request"]["effective_risk"]),
+        (canonical.fingerprint(norm), ME, BASE, "low"))
+C.check("approvals: spec-approval pending, plan-approval granted to the submitter (preauthorized)",
+        [(x["ref"], x["approvals"][0]["state"], x["approvals"][0]["decided_by_uid"]) for x in v["tasks"] if x["approvals"]],
+        [("spec-approval", "pending", None), ("plan-approval", "granted", ME)])
+C.check("approvals are bound to (request digest, gate, scope digest, revision)",
+        [(a["request_sha256"], a["gate"], a["scope_sha256"], a["revision"]) for x in v["tasks"] for a in x["approvals"]],
+        [(canonical.fingerprint(norm), g, R.scope_digest(norm), BASE) for g in ("spec-approval", "plan-approval")])
+after = rows()
+C.check("rows written: 1 run, 15 tasks and specs, the edges, a budget, a head, 2 approvals",
+        {k: after[k] - before[k] for k in ("runs", "tasks", "task_specs", "task_edges", "budgets", "run_heads", "approvals",
+                                           "run_requests", "attempts")},
+        {"runs": 1, "tasks": 15, "task_specs": 15, "task_edges": len(want), "budgets": 1, "run_heads": 1, "approvals": 2,
+         "run_requests": 1, "attempts": 0})
+FULL_RUN, FULL_REQ = rep["run_id"], r_full
+rep = submit(req(rigor="mvp"))
+C.check("full mvp on the fake adapter: accepted with gate:ci", (rep.get("ok"), "gate:ci" in rep.get("tasks", {})), (True, True))
+
+# ══ 6. full on the Claude Code adapter's capabilities: plan_not_executable, before any row ════════
+print("# 6. plan_not_executable")
+CONF = os.path.join(ROOT, "harness", "claude-code")
+os.makedirs(CONF, 0o700)
+CLAUDE = ClaudeCodeExecutionAdapter(claude=sys.executable, plugin_dir=os.path.join(REPO_ROOT, "wellforge-plugin"),
+                                    config_dir=CONF)
+rep = refused("full on claude-code", "plan_not_executable",
+              lambda: submit(req(harness={"adapter": "claude-code"}), adapters={"claude-code": CLAUDE}))
+missing = rep["detail"]["missing"]
+C.check("... every stage step is listed", sorted({m["step"] for m in missing if "step" in m}),
+        sorted(s["id"] for s in plan["steps"] if s["type"] == "stage"))
+C.check("... and the unresolved gate producer ci", [m for m in missing if "gate_producer" in m],
+        [{"gate_producer": "ci", "task": "gate:ci", "reason": "adapter procedure unavailable"}])
+refused("full mvp on claude-code", "plan_not_executable",
+        lambda: submit(req(harness={"adapter": "claude-code"}, rigor="mvp"), adapters={"claude-code": CLAUDE}))
+caps = FAKE.capabilities()
+no_ci = {"procedures": {k: v for k, v in caps["procedures"].items() if k != "ci"}}
+e = None
+try:
+    D.build_tasks(plan, "full", R.parse_request(req()), no_ci)
+except SchedError as ex:
+    e = ex
+C.check("an adapter without ci: only the synthetic gate is missing (no silent skip)",
+        (e.code, e.detail["missing"]), ("plan_not_executable", [{"gate_producer": "ci", "task": "gate:ci",
+                                                                  "reason": "adapter procedure unavailable"}]))
+declared = {"procedures": dict(caps["procedures"], implement="declared")}
+try:
+    D.build_tasks(plan, "full", R.parse_request(req()), declared)
+    e = None
+except SchedError as ex:
+    e = ex
+C.check("a procedure only `declared` is not executable", [m.get("step") for m in e.detail["missing"]],
+        ["implement", "security-review", "verify", "record"])
+nat_plan = json.load(open(os.path.join(R.COMPILED_DIR, "native", "production.plan.json")))
+b = D.build_tasks(nat_plan, "native", R.parse_request(req(profile="native")), CLAUDE.capabilities())
+C.check("native on claude-code's capabilities is executable", [r for r, _ in b.tasks],
+        ["prepare", "spec-approval", "execute", "review", "verify", "close"])
+odd = dict(nat_plan, steps=nat_plan["steps"] + [{"id": "lint", "type": "stage", "after": ["verify"]}])
+try:
+    D.build_tasks(odd, "native", R.parse_request(req(profile="native")), CLAUDE.capabilities())
+    e = None
+except SchedError as ex:
+    e = ex
+C.check("a native step the runner does not know is not executable", e and e.detail["missing"],
+        [{"step": "lint", "reason": "native step unknown to the runner"}])
+
+# ══ 7. readiness refusals (before any row) ═════════════════════════════════════════════════════
+print("# 7. readiness")
+rep = refused("no adapter configured", "harness_unavailable", lambda: submit(req(), adapters={}))
+refused("backend container not on this node", "harness_unavailable",
+        lambda: submit(req(envelope={"backend": "container"})))
+rep = refused("fake harness interpreter missing", "harness_unavailable",
+              lambda: submit(req(), adapters={"fake": FakeExecutionAdapter(python="/nonexistent/python3")}))
+C.check("... with the operator's action", "/nonexistent/python3" in rep["detail"].get("action", ""), True)
+gone = ClaudeCodeExecutionAdapter(claude="/nonexistent/claude", plugin_dir=os.path.join(REPO_ROOT, "wellforge-plugin"),
+                                  config_dir=CONF)
+refused("claude binary missing", "harness_unavailable",
+        lambda: submit(req(profile="native", harness={"adapter": "claude-code"}), adapters={"claude-code": gone}))
+noconf = ClaudeCodeExecutionAdapter(claude=sys.executable, plugin_dir=os.path.join(REPO_ROOT, "wellforge-plugin"),
+                                    config_dir=os.path.join(ROOT, "harness", "absent"))
+rep = refused("claude config dir not provisioned", "credential_unavailable",
+              lambda: submit(req(profile="native", harness={"adapter": "claude-code"}), adapters={"claude-code": noconf}))
+C.check("... the action names the official login", "auth login" in rep["detail"].get("action", ""), True)
+apikey = ClaudeCodeExecutionAdapter(claude=sys.executable, plugin_dir=os.path.join(REPO_ROOT, "wellforge-plugin"),
+                                    config_dir=CONF, credential_mode="api-key")
+refused("api-key mode without the grant", "credential_unavailable",
+        lambda: submit(req(profile="native", harness={"adapter": "claude-code"}), adapters={"claude-code": apikey}))
+rep = refused("a required verification capability this node lacks", "verification_unavailable",
+              lambda: submit(req(verification={"required": ["native-gate", "mutation-gate"]})))
+C.check("... naming it", rep["detail"]["missing"], ["mutation-gate"])
+
+
+class Broken:
+    name = "fake"
+
+    def capabilities(self):
+        raise RuntimeError("boom")
+
+
+refused("an adapter whose capabilities fail", "harness_unavailable", lambda: submit(req(), adapters={"fake": Broken()}))
+refused("preauthorizing a gate the plan does not have", "request_invalid",
+        lambda: submit(req(preauthorized=["merge-approval"])))
+
+# ══ 8. idempotency ═════════════════════════════════════════════════════════════════════════════
+print("# 8. idempotency")
+before = rows()
+again = submit(dict(FULL_REQ))
+C.check("a replayed request_id with an identical digest returns the original reply",
+        again, R.submit_reply(STORE, FULL_RUN))
+C.check("... and writes nothing", rows(), before)
+CLOCK.advance(5000)
+C.check("... even later (the deadline is the stored one)", submit(dict(FULL_REQ))["run_deadline_utc"],
+        "2026-12-11T13:00:00.000000Z")
+reordered = json.loads(json.dumps(FULL_REQ))
+reordered["harness"] = dict(reversed(list(reordered["harness"].items())))
+C.check("key order does not change the digest", submit(reordered).get("run_id"), FULL_RUN)
+refused("the same request_id with another objective", "request_conflict",
+        lambda: submit(dict(FULL_REQ, objective="something else")))
+refused("the same request_id with another scope", "request_conflict",
+        lambda: submit(dict(FULL_REQ, scope={"paths": ["**"], "resources": []})))
+# a crash part-way through the writes: the replay finishes the same run, nothing duplicated
+r_crash = req()
+real = STORE.cas_run_head
+calls = [0]
+
+
+def flaky(**kw):
+    calls[0] += 1
+    if calls[0] == 1:
+        from forgerun import StoreError
+        raise StoreError("busy", "injected: the store was busy", {})
+    return real(**kw)
+
+
+STORE.cas_run_head = flaky
+rep1 = submit(r_crash)
+C.check("an interrupted submit is refused with the store's code", (rep1.get("ok"), rep1.get("error")), (False, "busy"))
+mid = R.find_run_by_request(STORE, r_crash["request_id"])
+C.check("... its run exists without a head", (mid is not None, view(mid["run_id"])["head"]), (True, None))
+n_tasks = rows()["tasks"]
+rep2 = submit(r_crash)
+STORE.cas_run_head = real
+C.check("the replay completes the same run", (rep2.get("ok"), rep2.get("run_id"), rep2.get("head")),
+        (True, mid["run_id"], BASE))
+C.check("... without a second task or run", (rows()["tasks"], len([1 for r in R._query(
+    STORE, "SELECT run_id FROM run_requests WHERE json_extract(request_json,'$.request_id') = ?",
+    (r_crash["request_id"],))])), (n_tasks, 1))
+
+# ══ 9. approval bindings ═══════════════════════════════════════════════════════════════════════
+print("# 9. approvals")
+
+
+def binding(run_id, ref="spec-approval", **over):
+    a = R.submit_reply(STORE, run_id)["approvals"][ref]
+    b = {"run_id": run_id, "task_id": a["task_id"], "request_sha256": a["request_sha256"], "gate": a["gate"],
+         "scope_sha256": a["scope_sha256"], "revision": a["revision"], "request_id": rid()}
+    b.update(over)
+    return b
+
+
+def decide(b, uid=ME, decision="granted"):
+    return R.decide(STORE, CFG, b, uid, decision)
+
+
+refused("an operator-only uid cannot approve", "role_refused", lambda: decide(binding(NATIVE_RUN), uid=OP_ONLY))
+refused("an unknown uid cannot approve", "caller_unknown", lambda: decide(binding(NATIVE_RUN), uid=STRANGER))
+refused("a wrong scope digest", "approval_mismatch", lambda: decide(binding(NATIVE_RUN, scope_sha256="0" * 64)))
+refused("a wrong request digest", "approval_mismatch", lambda: decide(binding(NATIVE_RUN, request_sha256="1" * 64)))
+refused("a wrong gate", "approval_mismatch", lambda: decide(binding(NATIVE_RUN, gate="plan-approval")))
+refused("a revision that is not the run head", "approval_stale", lambda: decide(binding(NATIVE_RUN, revision="e" * 40)))
+refused("a missing binding field", "request_invalid",
+        lambda: decide({k: v for k, v in binding(NATIVE_RUN).items() if k != "scope_sha256"}))
+refused("a binding that carries a scope change", "scope_change_refused",
+        lambda: decide(dict(binding(NATIVE_RUN), scope={"paths": ["**"]})))
+b_ok = binding(NATIVE_RUN)
+ok = decide(b_ok, uid=APPR_ONLY)
+C.check("the exact binding by an approver: granted", (ok.get("ok"), ok.get("state")), (True, "granted"))
+C.check("the same request again: the original result", decide(dict(b_ok), uid=APPR_ONLY), ok)
+refused("the same request_id with another decision", "request_conflict",
+        lambda: decide(dict(b_ok), uid=APPR_ONLY, decision="rejected"))
+refused("a second decision under a new request id", "approval_conflict",
+        lambda: decide(binding(NATIVE_RUN, revision=BASE), decision="rejected"))
+# stale: the run head moves after the approval was asked
+r_stale = req(profile="native")
+st_run = submit(r_stale)["run_id"]
+b_stale = binding(st_run)
+STORE.cas_run_head(request_id=rid(), run_id=st_run, expected_sha=BASE, new_sha="d" * 40)
+refused("an approval asked at an older head", "approval_stale", lambda: decide(b_stale))
+C.check("... the approval is recorded stale", view(st_run)["tasks"][1]["approvals"][0]["state"], "stale")
+refused("... and a decision naming the new head is still stale", "approval_stale",
+        lambda: decide(dict(b_stale, revision="d" * 40, request_id=rid())))
+
+# ══ 10. other commands: scope_change_refused, a closed set ═════════════════════════════════════
+print("# 10. commands")
+for cmd, args, field in (("cancel", {"run_id": FULL_RUN, "scope": {"paths": ["**"]}}, "scope"),
+                         ("status", {"run_id": FULL_RUN, "profile": "native"}, "profile"),
+                         ("reconcile", {"run_id": FULL_RUN, "budgets": {"run_wall_s": 99999}}, "budgets"),
+                         ("cancel", {"run_id": FULL_RUN, "envelope": {"backend": "container"}}, "envelope"),
+                         ("approve", dict(binding(FULL_RUN), objective="other"), "objective")):
+    try:
+        R.check_command_args(cmd, args)
+        got = None
+    except SchedError as ex:
+        got = (ex.code, ex.detail.get("fields"))
+    C.check("%s with %s: scope_change_refused" % (cmd, field), got, ("scope_change_refused", [field]))
+for cmd in ("exec", "shell", "run", "update", ""):
+    try:
+        R.check_command_args(cmd, {})
+        got = None
+    except SchedError as ex:
+        got = ex.code
+    C.check("command %r is not in the closed set" % cmd, got, "command_unknown")
+C.check("the closed command set", R.COMMANDS, ("submit", "status", "list", "cancel", "approve", "reject", "reconcile",
+                                                 "ping"))
+C.check("identity fields are stripped from command args",
+        R.check_command_args("status", {"run_id": "x", "uid": 0, "user": "root", "caller": 0}), {"run_id": "x"})
+
+# ══ 11. configuration files ═══════════════════════════════════════════════════════════════════
+print("# 11. config")
+
+
+def cfg_err(fn):
+    try:
+        fn()
+        return None
+    except SchedError as ex:
+        return ex.code
+
+
+st = make_state("cfg-loose")
+os.chmod(os.path.join(st, "operators.json"), 0o640)
+C.check("a group-readable operators.json is refused", cfg_err(lambda: CF.load(st, allow_sticky=STICKY)), "state_unsafe")
+st = make_state("cfg-dir")
+os.chmod(st, 0o750)
+C.check("a state dir that is not 0700 is refused", cfg_err(lambda: CF.load(st, allow_sticky=STICKY)), "state_unsafe")
+os.chmod(st, 0o700)
+os.rename(os.path.join(st, "runner.json"), os.path.join(st, "r.json"))
+os.symlink(os.path.join(st, "r.json"), os.path.join(st, "runner.json"))
+C.check("a symlinked runner.json is refused", cfg_err(lambda: CF.load(st, allow_sticky=STICKY)), "state_unsafe")
+st = make_state("cfg-unknown", runner={"schema": CF.SCHEMA, "adapters": {}, "debug": True})
+C.check("runner.json with an unknown field", cfg_err(lambda: CF.load(st, allow_sticky=STICKY)), "config_invalid")
+st = make_state("cfg-root", operators={"operators": [{"uid": 0, "roles": ["operator"]}]})
+C.check("uid 0 is never an operator", cfg_err(lambda: CF.load(st, allow_sticky=STICKY)), "config_invalid")
+st = make_state("cfg-role", operators={"operators": [{"uid": ME, "roles": ["admin"]}]})
+C.check("an unknown role", cfg_err(lambda: CF.load(st, allow_sticky=STICKY)), "config_invalid")
+st = make_state("cfg-dup", operators={"operators": [{"uid": ME, "roles": ["operator"]}, {"uid": ME, "roles": ["approver"]}]})
+C.check("a uid listed twice", cfg_err(lambda: CF.load(st, allow_sticky=STICKY)), "config_invalid")
+st = make_state("cfg-missing")
+os.unlink(os.path.join(st, "operators.json"))
+C.check("a missing operators file", cfg_err(lambda: CF.load(st, allow_sticky=STICKY)), "config_missing")
+C.check("defaults: concurrency 2, run bound <= node bound, host backend", (CFG.concurrency, CFG.run_concurrency,
+                                                                          CFG.backends), (2, 2, ("host",)))
+ads, probs = CF.build_adapters(CFG)
+C.check("build_adapters builds the configured fake adapter", (sorted(ads), probs), (["fake"], {}))
+
+STORE.close()
+shutil.rmtree(ROOT, ignore_errors=True)
+C.done()

@@ -231,8 +231,7 @@ elif python3 -c "import yaml" >/dev/null 2>&1 || have uv; then
     # The run-state suites (WF-007) refuse a Python whose linked SQLite is older than 3.51.3
     # (a system Python often is), so they get their own runner just below.
     # (forgerun-adr and forgeworker-adr are document-only and need no SQLite, so the generic runner keeps them.)
-    # (forgesched-delivery is standard library only and runs with the worker-isolation runner below.)
-    case "$(basename "$t")" in forgerun-adr.test.py|forgeworker-adr.test.py) ;; forgerun-*.test.py|forgeworker-*.test.py|forgesched-delivery.test.py) continue ;; esac
+    case "$(basename "$t")" in forgerun-adr.test.py|forgeworker-adr.test.py) ;; forgerun-*.test.py|forgeworker-*.test.py|forgesched-*.test.py) continue ;; esac
     run "$(basename "$t")" pyrun "$t"
   done
 else
@@ -305,16 +304,21 @@ else
   skip "worker-isolation suites (forgeworker-*)" "no python3 >= 3.9 and no uv for a managed Python"
 fi
 
-# ── 3a''. the headless runner's delivery suite (WF-009 T7) ─────────────────────────────
-# forgesched/delivery.py and wsinit.py are standard library only and need no SQLite: the same runner as
-# the worker-isolation suites (python3 >= 3.9, else a uv-managed 3.13). Real git; wsinit is also run
-# under /usr/bin/python3 when present (3.9 on macOS). Named, so a deleted or renamed suite fails.
-[ -f wellforge-plugin/scripts/tests/forgesched-delivery.test.py ] \
-  || { skip "forgesched-delivery.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
-if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1 || have uv; then
-  run "forgesched-delivery.test.py" forgeworker_py wellforge-plugin/scripts/tests/forgesched-delivery.test.py
+# ── 3a''. the headless-runner suites (WF-009) ───────────────────────────────────────
+# forgesched writes the WF-007 store (SQLite >= 3.51.3) and reads spec frontmatter through
+# forge-state.py (pyyaml), so it runs on forgerun's runner. Named as well as globbed, like the
+# suites above, so a deleted or renamed one fails instead of quietly shrinking the sweep.
+FORGESCHED_SUITES="forgesched-request forgesched-delivery"
+for t in $FORGESCHED_SUITES; do
+  [ -f "wellforge-plugin/scripts/tests/$t.test.py" ] \
+    || { skip "$t.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
+done
+if python3 -c 'import sqlite3,sys; sys.exit(0 if sqlite3.sqlite_version_info >= (3, 51, 3) else 1)' >/dev/null 2>&1 || have uv; then
+  for t in wellforge-plugin/scripts/tests/forgesched-*.test.py; do
+    run "$(basename "$t")" forgerun_py "$t"
+  done
 else
-  skip "forgesched-delivery.test.py" "no python3 >= 3.9 and no uv for a managed Python"
+  skip "headless-runner suites (forgesched-*)" "python3 links SQLite < 3.51.3 and there is no uv for a managed Python"
 fi
 
 # The shipped layout (WF-007 T10): generates the Codex layout and runs forge-run.py from it. The

@@ -1,0 +1,588 @@
+"""The run request (`wellforge-run-request/1`), roles, the submit pipeline and approval decisions (plan §4, §17).
+
+Every function here returns a reply dict: `{"ok": True, ...}` or `{"ok": False, "error": code, "detail": ...}`.
+Every refusal is journaled in the store's node journal (`journal_node(kind="refusal")`) before it is
+returned, and leaves every run unchanged. The caller's uid is an argument the gateway takes from the
+kernel; any `uid` / `user` / `caller` field in a body is dropped unread (`IDENTITY_FIELDS`).
+
+**Submit** (`submit`), each step passes or refuses with a code, and nothing is written before step 9:
+
+1. schema (`request_invalid`); role `operator`, plus `approver` when `preauthorized` is non-empty (R12)
+   (`caller_unknown`, `role_refused`); a replayed `request_id` returns the original reply when its digest
+   is identical and is `request_conflict` otherwise;
+2. `base` is a full sha (`base_invalid`);
+3. the spec frontmatter at `base`, read through `spec_reader(sha, path)` - never a working tree
+   (`spec_unavailable`, `spec_unreadable`);
+4. effective risk = max(declared, spec `risk:`) by forge-state's `RISK_RANK`; `native` only when
+   forge-state's `native_assessment` allows it and the risk is not critical (`profile_not_permitted`);
+   the profile is never changed;
+5. the plan `compiled/[native/]<rigor>.plan.json`;
+6. `dispatch.build_tasks` - the executability check (`plan_not_executable`);
+7. adapter, backend, `readiness()` and `verification.required` against this node
+   (`harness_unavailable`, `credential_unavailable`, `verification_unavailable`);
+8. the budget cap kind from the adapter (`soft` unless it declares `strict`);
+9. the writes, each under a request id derived from `request_id`, so a crash part-way is finished by a
+   replay: run (`create_run(plan_path=...)`), `run_request` (fingerprint = `canonical.fingerprint`), tasks,
+   specs, edges, budget (`run_deadline_utc = now + run_wall_s`), approvals (pending, or granted to the
+   submitter when preauthorized), and last the run head = base, which marks the submit complete.
+"""
+from __future__ import annotations
+
+import datetime
+import importlib.util
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+
+from . import SchedError, dispatch
+
+_SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
+
+from forgerun import canonical  # noqa: E402
+from forgerun.clock import format_ts, parse_ts  # noqa: E402
+from forgerun.errors import StoreError  # noqa: E402
+
+SCHEMA = "wellforge-run-request/1"
+PLUGIN_DIR = os.path.dirname(_SCRIPTS)
+COMPILED_DIR = os.path.join(PLUGIN_DIR, "config", "workflows", "compiled")
+MAX_REQUEST_BYTES = 64 * 1024
+IDENTITY_FIELDS = ("uid", "user", "caller")
+
+PROFILES = ("full", "native")
+RIGORS = ("mvp", "production")
+RISKS = ("low", "standard", "critical")
+ADAPTERS = ("fake", "claude-code")
+BACKENDS = ("host", "container")
+NETWORK_POLICIES = ("unrestricted", "none", "run-local")
+EFFECT_SCOPES = ("workspace", "external")
+DEFAULT_TOOLS = ("Read", "Glob", "Grep", "Edit", "Write")
+BUDGET_DEFAULTS = {"run_wall_s": 3600, "attempt_timeout_s": 1200, "max_attempts": 2, "max_remediation": 1,
+                   "cost_ceiling_usd": None, "token_ceiling": None}
+MAX_RUN_WALL_S = 7 * 86400
+MAX_ATTEMPT_S = 86400
+
+# the closed command set and who may run each one (plan §4 "Roles")
+COMMANDS = ("submit", "status", "list", "cancel", "approve", "reject", "reconcile", "ping")
+ROLE_OF = {"submit": "operator", "cancel": "operator", "reconcile": "operator",
+           "approve": "approver", "reject": "approver", "status": None, "list": None, "ping": None}
+# what a command other than submit may carry; anything run-shaping is `scope_change_refused` (AC-8.2)
+COMMAND_FIELDS = {
+    "status": ("run_id",), "list": (), "ping": (), "cancel": ("run_id", "request_id"),
+    "reconcile": ("run_id", "request_id"),
+    "approve": ("run_id", "task_id", "request_sha256", "gate", "scope_sha256", "revision", "request_id"),
+    "reject": ("run_id", "task_id", "request_sha256", "gate", "scope_sha256", "revision", "request_id"),
+}
+SCOPE_FIELDS = ("scope", "envelope", "budgets", "profile", "objective", "harness", "verification", "preauthorized",
+                "acceptance", "rigor", "declared_risk", "base", "feature", "repo", "schema")
+
+_RID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_FEATURE = re.compile(r"^specs/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_AC = re.compile(r"^AC-[A-Za-z0-9.\-]{1,32}$")
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
+_VERIFY = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}$")
+_FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_STEP = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+# ── forge-state, imported the way native-gate.py does ──────────────────────────────────────────
+_FS = None
+
+
+def forge_state():
+    global _FS
+    if _FS is None:
+        sp = importlib.util.spec_from_file_location("wf_forge_state", os.path.join(_SCRIPTS, "forge-state.py"))
+        mod = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(mod)
+        _FS = mod
+    return _FS
+
+
+# ── schema ─────────────────────────────────────────────────────────────────────────────────────
+def _invalid(field, reason, **more):
+    return SchedError("request_invalid", "%s: %s" % (field, reason), dict(more, field=field, reason=reason))
+
+
+def _obj(value, field, allowed, required=()):
+    if not isinstance(value, dict):
+        raise _invalid(field, "must be a JSON object")
+    unknown = sorted(set(value) - set(allowed))
+    if unknown:
+        raise _invalid(field, "unknown field(s) %s" % ", ".join(unknown), unknown=unknown)
+    absent = [k for k in required if k not in value]
+    if absent:
+        raise _invalid(field, "missing field(s) %s" % ", ".join(absent), missing=absent)
+    return value
+
+
+def _str(value, field, *, pattern=None, max_len=200, enum=None):
+    if not isinstance(value, str) or not value or len(value) > max_len or "\0" in value:
+        raise _invalid(field, "must be a non-empty string of at most %d characters" % max_len)
+    if enum is not None and value not in enum:
+        raise _invalid(field, "must be one of %s" % ", ".join(enum), allowed=list(enum))
+    if pattern is not None and not pattern.match(value):
+        raise _invalid(field, "has an invalid format")
+    return value
+
+
+def _int(value, field, low, high):
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise _invalid(field, "must be an integer in %d..%d" % (low, high))
+    return value
+
+
+def _list(value, field, item, *, max_items=200, unique=True):
+    if not isinstance(value, list) or len(value) > max_items:
+        raise _invalid(field, "must be a list of at most %d items" % max_items)
+    out = [item(v, "%s[%d]" % (field, i)) for i, v in enumerate(value)]
+    if unique and len(set(out)) != len(out):
+        raise _invalid(field, "has duplicates")
+    return out
+
+
+def _glob(value, field):
+    _str(value, field, max_len=512)
+    if value.startswith("/") or "\n" in value or ".." in value.split("/") or "\\" in value:
+        raise _invalid(field, "must be a repo-relative glob (no leading '/', no '..', no backslash)")
+    return value
+
+
+def _tool(value, field):
+    _str(value, field, max_len=200)
+    if "\n" in value or "\r" in value:
+        raise _invalid(field, "must be one line")
+    return value
+
+
+def strip_identity(obj):
+    """A copy of `obj` without `uid` / `user` / `caller`: identity comes from the kernel, never the body."""
+    return {k: v for k, v in obj.items() if k not in IDENTITY_FIELDS} if isinstance(obj, dict) else obj
+
+
+def parse_request(raw):
+    """Validate a `wellforge-run-request/1` object strictly; return it normalized (defaults filled in).
+    Raises `SchedError("request_invalid")` naming the field."""
+    r = strip_identity(raw)
+    _obj(r, "request", ("schema", "request_id", "repo", "base", "feature", "objective", "acceptance", "profile",
+                        "rigor", "declared_risk", "harness", "scope", "envelope", "budgets", "verification",
+                        "preauthorized"),
+         ("schema", "request_id", "repo", "base", "feature", "objective", "rigor", "declared_risk", "harness",
+          "scope", "envelope"))
+    if r["schema"] != SCHEMA:
+        raise _invalid("schema", "must be %s" % SCHEMA)
+    out = {"schema": SCHEMA, "request_id": _str(r["request_id"], "request_id", pattern=_RID, max_len=128)}
+    repo = _str(r["repo"], "repo", max_len=4096)
+    if not os.path.isabs(repo) or os.path.normpath(repo) != repo:
+        raise _invalid("repo", "must be a normalized absolute path")
+    out["repo"] = repo
+    out["base"] = _str(r["base"], "base", max_len=64)
+    out["feature"] = _str(r["feature"], "feature", pattern=_FEATURE, max_len=134)
+    out["objective"] = _str(r["objective"], "objective", max_len=16384)
+    out["acceptance"] = _list(r.get("acceptance", []), "acceptance",
+                              lambda v, f: _str(v, f, pattern=_AC, max_len=36))
+    out["profile"] = _str(r.get("profile", "full"), "profile", enum=PROFILES)
+    out["rigor"] = _str(r["rigor"], "rigor", enum=RIGORS)
+    out["declared_risk"] = _str(r["declared_risk"], "declared_risk", enum=RISKS)
+    h = _obj(r["harness"], "harness", ("adapter", "model", "effort", "tools"), ("adapter",))
+    harness = {"adapter": _str(h["adapter"], "harness.adapter", enum=ADAPTERS)}
+    for k in ("model", "effort"):
+        v = h.get(k)
+        harness[k] = None if v is None else _str(v, "harness.%s" % k, pattern=_MODEL, max_len=100)
+    harness["tools"] = _list(h.get("tools", list(DEFAULT_TOOLS)), "harness.tools", _tool, max_items=64)
+    out["harness"] = harness
+    s = _obj(r["scope"], "scope", ("paths", "resources"))
+    out["scope"] = {"paths": _list(s.get("paths", []), "scope.paths", _glob),
+                    "resources": _list(s.get("resources", []), "scope.resources",
+                                       lambda v, f: _str(v, f, pattern=_NAME, max_len=100))}
+    e = _obj(r["envelope"], "envelope", ("backend", "network_policy", "effect_scope"), ("backend",))
+    out["envelope"] = {"backend": _str(e["backend"], "envelope.backend", enum=BACKENDS),
+                       "network_policy": _str(e.get("network_policy", "none"), "envelope.network_policy",
+                                              enum=NETWORK_POLICIES),
+                       "effect_scope": _str(e.get("effect_scope", "workspace"), "envelope.effect_scope",
+                                            enum=EFFECT_SCOPES)}
+    b = _obj(r.get("budgets", {}), "budgets", tuple(BUDGET_DEFAULTS))
+    budgets = dict(BUDGET_DEFAULTS, **b)
+    _int(budgets["run_wall_s"], "budgets.run_wall_s", 1, MAX_RUN_WALL_S)
+    _int(budgets["attempt_timeout_s"], "budgets.attempt_timeout_s", 1, min(MAX_ATTEMPT_S, budgets["run_wall_s"]))
+    _int(budgets["max_attempts"], "budgets.max_attempts", 1, 3)
+    _int(budgets["max_remediation"], "budgets.max_remediation", 0, 2)
+    c = budgets["cost_ceiling_usd"]
+    if c is not None and (isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or c < 0):
+        raise _invalid("budgets.cost_ceiling_usd", "must be null or a finite number >= 0")
+    if budgets["token_ceiling"] is not None:
+        _int(budgets["token_ceiling"], "budgets.token_ceiling", 0, 2 ** 62)
+    out["budgets"] = budgets
+    v = _obj(r.get("verification", {}), "verification", ("required",))
+    out["verification"] = {"required": _list(v.get("required", []), "verification.required",
+                                             lambda x, f: _str(x, f, pattern=_VERIFY, max_len=64))}
+    out["preauthorized"] = _list(r.get("preauthorized", []), "preauthorized",
+                                 lambda x, f: _str(x, f, pattern=_STEP, max_len=64))
+    if len(canonical.dumps_bytes(out)) > MAX_REQUEST_BYTES:
+        raise _invalid("request", "is larger than %d bytes" % MAX_REQUEST_BYTES)
+    return out
+
+
+def request_digest(req):
+    return canonical.fingerprint(req)
+
+
+def scope_digest(req):
+    """The authorized scope an approval is bound to: the request's scope and envelope."""
+    return canonical.fingerprint({"scope": req["scope"], "envelope": req["envelope"]})
+
+
+def check_command_args(command, args):
+    """A command other than submit: run-shaping fields are `scope_change_refused` (AC-8.2), anything else
+    unknown is `request_invalid`. Returns the args without identity fields."""
+    if command not in COMMANDS:
+        raise SchedError("command_unknown", "%r is not a gateway command" % (command,),
+                         {"command": command, "allowed": list(COMMANDS)})
+    args = strip_identity(args if args is not None else {})
+    if not isinstance(args, dict):
+        raise _invalid("args", "must be a JSON object")
+    if command == "submit":
+        return args
+    shaping = sorted(k for k in args if k in SCOPE_FIELDS)
+    if shaping:
+        raise SchedError("scope_change_refused", "%s cannot change %s: a run's scope, envelope, budget, profile and "
+                         "objective are fixed at submit; a new objective needs a new run"
+                         % (command, ", ".join(shaping)), {"command": command, "fields": shaping})
+    unknown = sorted(set(args) - set(COMMAND_FIELDS[command]))
+    if unknown:
+        raise _invalid("args", "unknown field(s) %s for %s" % (", ".join(unknown), command), unknown=unknown)
+    return args
+
+
+# ── roles and refusals ─────────────────────────────────────────────────────────────────────────
+def check_role(cfg, uid, command, *, extra=()):
+    roles = cfg.roles_of(uid)
+    if roles is None:
+        raise SchedError("caller_unknown", "uid %s is not listed in the operators file" % uid, {"uid": uid})
+    need = [r for r in ((ROLE_OF.get(command),) + tuple(extra)) if r]
+    lacking = [r for r in need if r not in roles]
+    if lacking:
+        raise SchedError("role_refused", "uid %s lacks the role(s) %s for %s" % (uid, ", ".join(lacking), command),
+                         {"uid": uid, "command": command, "needs": need, "lacking": lacking})
+    return roles
+
+
+def refuse(store, err, *, command, caller_uid, request_id=None, run_id=None, request_sha256=None):
+    """Journal the refusal in the node journal, then return its reply. A journal write that fails is
+    reported in the reply (`journaled: false`), never swallowed into a different answer."""
+    reply = err.to_reply()
+    data = {"command": command, "code": err.code, "caller_uid": caller_uid,
+            "detail": _jsonable(err.detail), "request_id": request_id, "run_id": run_id,
+            "request_sha256": request_sha256}
+    journaled = False
+    if store is not None:
+        try:
+            store.journal_node(request_id="refusal:" + uuid.uuid4().hex, kind="refusal", data=data)
+            journaled = True
+        except (StoreError, ValueError, TypeError) as e:
+            reply["detail"]["journal_error"] = str(e)[:300]
+    reply["journaled"] = journaled
+    return reply
+
+
+def _jsonable(value):
+    try:
+        return json.loads(canonical.dumps(value))
+    except (TypeError, ValueError):
+        return {"repr": repr(value)[:500]}
+
+
+# ── reading the spec at base ───────────────────────────────────────────────────────────────────
+def _git_env():
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": os.devnull, "HOME": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
+    return env
+
+
+def git_blob_reader(git_dir, *, git="git", max_bytes=1024 * 1024):
+    """`spec_reader(sha, path) -> bytes | None` over a git dir, with no global/system config and no
+    working tree: `git cat-file blob <sha>:<path>`. T7's `RunRepo.read_blob` is the production reader."""
+    def read(sha, path):
+        if not _FULL_SHA.match(sha or "") or not isinstance(path, str) or path.startswith(("/", "-")) \
+                or ".." in path.split("/"):
+            return None
+        r = subprocess.run([git, "--git-dir", git_dir, "-c", "core.fsmonitor=false", "cat-file", "blob",
+                            "%s:%s" % (sha, path)], capture_output=True, env=_git_env(), timeout=30)
+        if r.returncode != 0 or len(r.stdout) > max_bytes:
+            return None
+        return r.stdout
+    return read
+
+
+def _spec_facts(spec_reader, req):
+    """(frontmatter, assessment-or-None) of the feature's spec at `base`, never a working tree. The spec (and
+    the project's `.forge/risk-policy.yml` at base, when there is one) are materialized in a private temp
+    dir for forge-state, then removed."""
+    rel = req["feature"]
+    raw = spec_reader(req["base"], rel + "/spec.md")
+    if raw is None:
+        raise SchedError("spec_unavailable", "%s/spec.md is not readable at base %s" % (rel, req["base"]),
+                         {"feature": rel, "base": req["base"]})
+    FS = forge_state()
+    tmp = tempfile.mkdtemp(prefix="forgesched-spec-")
+    try:
+        os.chmod(tmp, 0o700)
+        d = os.path.join(tmp, *rel.split("/"))
+        os.makedirs(d, mode=0o700)
+        spec_path = os.path.join(d, "spec.md")
+        with open(spec_path, "wb") as f:
+            f.write(raw)
+        policy = spec_reader(req["base"], ".forge/risk-policy.yml")
+        if policy is not None:
+            os.makedirs(os.path.join(tmp, ".forge"), mode=0o700)
+            with open(os.path.join(tmp, ".forge", "risk-policy.yml"), "wb") as f:
+                f.write(policy)
+        fm, err = FS.read_frontmatter(spec_path)
+        if err or not isinstance(fm, dict):
+            raise SchedError("spec_unreadable", "the spec frontmatter at base cannot be read: %s" % (err or "empty"),
+                             {"feature": rel, "base": req["base"]})
+        assessment = None
+        if req["profile"] == "native":
+            assessment = FS.native_assessment(spec_path, fm, tmp, rel)
+        return fm, assessment
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def native_verdict(req, effective, fm, a):
+    """(allowed, reasons): native only when the risk is not critical and the assessment allows it the way
+    `native-gate.py prepare` decides before implementation (footprint assessed, risk within the profile)."""
+    FS = forge_state()
+    nprof = FS.catalogue_profiles().get(FS.NATIVE) or {}
+    reasons = []
+    if effective == "critical":
+        reasons.append("effective risk is critical: the native profile is not permitted")
+    if req["rigor"] not in (nprof.get("tiers") or []):
+        reasons.append("the native profile does not run tier %s" % req["rigor"])
+    if a is None:
+        reasons.append("no native assessment")
+    else:
+        if not a.get("footprint") or not a.get("footprint_assessed"):
+            reasons.append("footprint missing, empty or unknown: unknown impact never earns reduced verification")
+        risk_now = max(effective, a.get("footprint_risk") or "critical", key=FS.RISK_RANK.get)
+        if risk_now not in (nprof.get("risks") or []):
+            reasons.append("risk before implementation is %s" % risk_now)
+        if not a.get("acs"):
+            reasons.append("spec.md lists no acceptance criteria")
+    return not reasons, reasons
+
+
+# ── store helpers ──────────────────────────────────────────────────────────────────────────────
+def _query(store, sql, args=()):
+    """A read-only query in the store's own read snapshot (the v3 API has no lookup by request id)."""
+    with store._read() as c:  # noqa: SLF001 - same package family; read-only
+        cur = c.execute(sql, args)
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def find_run_by_request(store, request_id):
+    rows = _query(store, "SELECT run_id, request_sha256 FROM run_requests "
+                         "WHERE json_extract(request_json, '$.request_id') = ? ORDER BY created_at LIMIT 1",
+                  (request_id,))
+    return rows[0] if rows else None
+
+
+def submit_reply(store, run_id):
+    """The submit reply, built only from stored rows, so a replay returns exactly the original."""
+    v = store.run_view(run_id)
+    req = v["request"] or {}
+    budget = v["budget"] or {}
+    tasks, approvals = {}, {}
+    for t in v["tasks"]:
+        tasks[t["ref"]] = {"task_id": t["task_id"], "kind": (t["spec"] or {}).get("kind")}
+        if t["approvals"]:
+            a = t["approvals"][-1]
+            approvals[t["ref"]] = {"approval_id": a["approval_id"], "task_id": t["task_id"], "gate": a["gate"],
+                                   "state": a["state"], "request_sha256": a["request_sha256"],
+                                   "scope_sha256": a["scope_sha256"], "revision": a["revision"]}
+    return {"ok": True, "command": "submit", "run_id": run_id, "request_id": (req.get("request") or {}).get("request_id"),
+            "request_sha256": req.get("request_sha256"), "profile": req.get("profile"),
+            "effective_risk": req.get("effective_risk"), "plan_sha256": v["plan_sha256"],
+            "cap_kind": budget.get("cap_kind"), "run_deadline_utc": budget.get("run_deadline_utc"),
+            "head": (v["head"] or {}).get("head_sha"), "tasks": tasks, "approvals": approvals}
+
+
+def _plan_path(req):
+    sub = ("native",) if req["profile"] == "native" else ()
+    return os.path.join(COMPILED_DIR, *sub, "%s.plan.json" % req["rigor"])
+
+
+def _now(store, clock):
+    return (clock or store.clock).now()
+
+
+# ── submit ─────────────────────────────────────────────────────────────────────────────────────
+def submit(store, cfg, request, caller_uid, adapters, *, spec_reader=None, clock=None):
+    """The submit pipeline (module docstring). Returns the reply; refusals are journaled."""
+    rid = request.get("request_id") if isinstance(request, dict) and isinstance(request.get("request_id"), str) else None
+    digest = None
+    try:
+        req = parse_request(request)
+        rid = req["request_id"]
+        check_role(cfg, caller_uid, "submit", extra=("approver",) if req["preauthorized"] else ())
+        digest = request_digest(req)
+        have = find_run_by_request(store, rid)
+        if have is not None:
+            if have["request_sha256"] != digest:
+                raise SchedError("request_conflict", "request %s was already submitted with another digest" % rid,
+                                 {"request_id": rid, "run_id": have["run_id"]})
+            v = store.run_view(have["run_id"])
+            if v["head"] is not None:  # the submit completed: the original reply
+                return submit_reply(store, have["run_id"])
+        return _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock)
+    except SchedError as e:
+        return refuse(store, e, command="submit", caller_uid=caller_uid, request_id=rid, request_sha256=digest)
+    except StoreError as e:
+        code = "request_conflict" if e.code == "conflict" else e.code
+        return refuse(store, SchedError(code, e.message, e.detail), command="submit", caller_uid=caller_uid,
+                      request_id=rid, request_sha256=digest)
+    except (ValueError, TypeError) as e:
+        return refuse(store, SchedError("request_invalid", str(e)[:300], {}), command="submit",
+                      caller_uid=caller_uid, request_id=rid, request_sha256=digest)
+
+
+def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock):
+    # 2. base
+    if not _FULL_SHA.match(req["base"]):
+        raise SchedError("base_invalid", "base must be a full lowercase commit sha (40 or 64 hex)", {"base": req["base"]})
+    # 3-4. spec at base, effective risk, profile permission (the profile is never changed)
+    if spec_reader is None:
+        raise SchedError("spec_unavailable", "no spec reader is configured: the spec cannot be read at base", {})
+    fm, assessment = _spec_facts(spec_reader, req)
+    FS = forge_state()
+    spec_risk = fm.get("risk") or "standard"
+    if spec_risk not in FS.RISK_RANK:
+        spec_risk = "critical"                      # an unknown value never relaxes anything
+    effective = max(req["declared_risk"], spec_risk, key=FS.RISK_RANK.get)
+    if req["profile"] == "native":
+        ok, reasons = native_verdict(req, effective, fm, assessment)
+        if not ok:
+            raise SchedError("profile_not_permitted", "the native profile is not permitted for this request",
+                             {"profile": "native", "effective_risk": effective, "reasons": reasons[:8]})
+    # 5. the plan
+    path = _plan_path(req)
+    try:
+        with open(path, "rb") as f:
+            plan = json.loads(f.read().decode("utf-8"))
+    except (OSError, ValueError) as e:
+        raise SchedError("plan_not_executable", "the compiled plan %s cannot be read: %s" % (path, e),
+                         {"plan": path, "missing": [{"plan": path, "reason": "unreadable"}]})
+    # 6. executability (before any row)
+    name = req["harness"]["adapter"]
+    adapter = (adapters or {}).get(name)
+    if adapter is None:
+        raise SchedError("harness_unavailable", "adapter %s is not configured on this node" % name,
+                         {"adapter": name, "action": "configure adapters.%s in runner.json" % name})
+    try:
+        caps = adapter.capabilities() or {}
+    except Exception as e:  # noqa: BLE001 - an adapter that cannot say what it does runs nothing
+        raise SchedError("harness_unavailable", "adapter %s capabilities failed: %s" % (name, type(e).__name__),
+                         {"adapter": name}) from None
+    built = dispatch.build_tasks(plan, req["profile"], req, caps)
+    approval_refs = set(built.approvals)
+    unknown = [g for g in req["preauthorized"] if g not in approval_refs]
+    if unknown:
+        raise SchedError("request_invalid", "preauthorized names gate(s) the plan does not have: %s" % ", ".join(unknown),
+                         {"field": "preauthorized", "unknown": unknown, "gates": sorted(approval_refs)})
+    # 7. readiness on this node
+    if req["envelope"]["backend"] not in cfg.backends:
+        raise SchedError("harness_unavailable", "backend %s is not available on this node" % req["envelope"]["backend"],
+                         {"backend": req["envelope"]["backend"], "available": list(cfg.backends)})
+    try:
+        ready = adapter.readiness(None)
+    except Exception as e:  # noqa: BLE001
+        raise SchedError("harness_unavailable", "adapter %s readiness failed: %s" % (name, type(e).__name__),
+                         {"adapter": name}) from None
+    if not ready.ready:
+        raise SchedError(ready.code, "adapter %s is not ready" % name, {"adapter": name, "action": ready.action})
+    lacking = [c for c in req["verification"]["required"] if c not in cfg.verification]
+    if lacking:
+        raise SchedError("verification_unavailable", "required verification is unavailable on this node: %s"
+                         % ", ".join(lacking), {"missing": lacking, "available": sorted(cfg.verification)})
+    # 8. cap kind
+    cap_kind = "strict" if caps.get("cap_kind") == "strict" else "soft"
+    # 9. writes
+    return _write(store, req, digest, caller_uid, plan, path, built, effective, cap_kind, clock)
+
+
+def _write(store, req, digest, caller_uid, plan, path, built, effective, cap_kind, clock):
+    rid = req["request_id"]
+
+    def sub(*parts):
+        return "submit:%s:%s" % (rid, ":".join(parts))
+    run_id = store.create_run(request_id=sub("run"), feature=req["feature"].split("/", 1)[1], command="headless",
+                              plan_path=path)["run_id"]
+    store.record_run_request(request_id=sub("request"), run_id=run_id, request=req, request_sha256=digest,
+                             caller_uid=caller_uid, profile=req["profile"], base_sha=req["base"],
+                             effective_risk=effective)
+    ids = {}
+    for ref, ref_kind in built.tasks:
+        ids[ref] = store.add_task(request_id=sub("task", ref), run_id=run_id, ref=ref, ref_kind=ref_kind)["task_id"]
+    for ref, _k in built.tasks:
+        s = built.specs[ref]
+        store.add_task_spec(request_id=sub("spec", ref), task_id=ids[ref], kind=s["kind"], procedure=s["procedure"],
+                            footprint=s["footprint"], retry_class=s["retry_class"], max_attempts=s["max_attempts"])
+    for t, p, kind in built.edges:
+        store.add_edge(request_id=sub("edge", t, p), run_id=run_id, task_id=ids[t], prereq_task_id=ids[p], kind=kind)
+    if store.run_view(run_id)["budget"] is None:
+        b = req["budgets"]
+        deadline = format_ts(parse_ts(_now(store, clock)) + datetime.timedelta(seconds=b["run_wall_s"]))
+        store.set_budget(request_id=sub("budget"), run_id=run_id, cap_kind=cap_kind, run_deadline_utc=deadline,
+                         attempt_timeout_s=b["attempt_timeout_s"], max_remediation=b["max_remediation"],
+                         cost_ceiling_usd=b["cost_ceiling_usd"], token_ceiling=b["token_ceiling"])
+    scope = scope_digest(req)
+    for ref in built.approvals:
+        granted = caller_uid if ref in req["preauthorized"] else None
+        store.open_approval(request_id=sub("approval", ref), run_id=run_id, task_id=ids[ref], request_sha256=digest,
+                            gate=ref, scope_sha256=scope, revision=req["base"], granted_by_uid=granted)
+    store.cas_run_head(request_id=sub("head"), run_id=run_id, expected_sha=None, new_sha=req["base"])
+    return submit_reply(store, run_id)
+
+
+# ── approval decisions ─────────────────────────────────────────────────────────────────────────
+def decide(store, cfg, args, caller_uid, decision):
+    """`approve` / `reject` with the full binding (run, task, request digest, gate, scope digest, revision).
+    The store refuses a mismatch, a stale revision, a second decision and a reused request id."""
+    command = "approve" if decision == "granted" else "reject"
+    a = args if isinstance(args, dict) else {}
+    rid, run_id = a.get("request_id"), a.get("run_id")
+    try:
+        a = check_command_args(command, args)
+        check_role(cfg, caller_uid, command)
+        missing = [k for k in COMMAND_FIELDS[command] if k not in a]
+        if missing:
+            raise _invalid("args", "missing field(s) %s" % ", ".join(missing), missing=missing)
+        _str(a["request_id"], "request_id", pattern=_RID, max_len=128)
+        for k in ("run_id", "task_id", "gate"):
+            _str(a[k], k, max_len=200)
+        for k in ("request_sha256", "scope_sha256"):
+            _str(a[k], k, pattern=_HEX64, max_len=64)
+        _str(a["revision"], "revision", pattern=_FULL_SHA, max_len=64)
+        r = store.decide_approval(request_id="decide:" + a["request_id"], run_id=a["run_id"], task_id=a["task_id"],
+                                  request_sha256=a["request_sha256"], gate=a["gate"], scope_sha256=a["scope_sha256"],
+                                  revision=a["revision"], decision=decision, decided_by_uid=caller_uid)
+        return {"ok": True, "command": command, "run_id": a["run_id"], "task_id": a["task_id"],
+                "approval_id": r["approval_id"], "state": r["state"], "decided_at": r["decided_at"]}
+    except SchedError as e:
+        return refuse(store, e, command=command, caller_uid=caller_uid, request_id=rid, run_id=run_id)
+    except StoreError as e:
+        return refuse(store, SchedError(e.code, e.message, e.detail), command=command, caller_uid=caller_uid,
+                      request_id=rid, run_id=run_id)
+    except ValueError as e:
+        return refuse(store, SchedError("request_invalid", str(e), {}), command=command, caller_uid=caller_uid,
+                      request_id=rid, run_id=run_id)
