@@ -179,8 +179,8 @@ their prose: nothing reads a definition or a plan at run time yet.
 leases on tasks, three separate idempotency keys (runtime events, requests, external effects),
 crash recovery that resolves only on an observation and hands the rest to a person (who can make a task ready only from `needs_human`, naming the open attempt and every effect; otherwise only end it, administratively), an append-only
 journal every table can be replayed from, deterministic JSONL and v3-trace exports, and read-only
-import of old traces. It is additive: no existing command, hook or trace changes, and nothing
-schedules or retries (WF-009). Schema v3 (WF-009 T1) adds, additively, the store side of the
+import of old traces. It is additive: no existing command, hook or trace changes, and the store
+itself schedules and retries nothing (the WF-009 runner below does). Schema v3 (WF-009 T1) adds, additively, the store side of the
 headless runner: task specs and acyclic edges, revision-bound approvals, budgets, usage and deliveries, and
 guarded `requeue`, `cancel_queued` and `reopen_run` moves; a v2 client refuses a v3 store. It needs a Python whose linked SQLite is **3.51.3 or later**; the
 macOS system Python and distro Pythons are refused with `sqlite_unsupported`. Design and limits:
@@ -228,6 +228,26 @@ is blocked. The gate ignores a narrative PASS; it does not resist deliberate edi
 its own worker-writable records, so its assurance assumes trusted execution, and untrusted
 autonomous runs need a trusted CI or independent verifier. Design and limits:
 `docs/adr/20261210-native-profile-and-risk-v2.md`.
+
+**Headless runner (WF-009, trusted development only).** `wellforge-plugin/scripts/forge-sched.py`
+runs WF-007 runs through WF-008A workers with nobody at a terminal. `serve --state <dir>` is a
+foreground process you start yourself (no daemon, no boot unit); `submit <request.json>`,
+`status <run>`, `list`, `cancel <run>`, `approve`/`reject <run> <task> ...` and `reconcile` talk to it
+over a local socket, and `doctor` reports readiness, never prompting. The state dir (0700) holds
+`runner.json` (`wellforge-runner/1`: adapters, concurrency, backends, the node record) and
+`operators.json` (uids and their `operator`/`approver` roles). It needs a `trusted_development` node
+record (`forge-worker.py node provision`), a Python linking SQLite 3.51.3+, and, for the
+`claude-code` adapter, a one-time official login into the runner's own config dir
+([Installation](docs/INSTALLATION.md#headless-runner-on-a-trusted-development-node)). **Trust model:**
+the gateway authenticates the kernel peer uid and offers a closed command set, but every process
+running as your uid, host workers included, can reach it and write the run store and `repo.git`,
+approvals included; separating them is WF-008B. This is trusted automated execution, not autonomous
+operation. **Limits:** on macOS the host backend cannot prove a worker's process group has ended, so a
+host attempt there ends `needs_human` and its native verdict stays unverified, while a CLI-started
+runner cannot yet run container attempts (image and runtime provisioning is WF-008B), so on macOS no
+CLI-started run reaches a verified verdict unattended yet; the full profile is verified with the fake harness only; the
+real Claude Code adapter is unverified until its opt-in live test runs; Codex execution is unverified.
+Design: `docs/adr/20261211-trusted-runner-session.md`, `docs/adr/20261211-runner-delivery-snapshot.md`.
 
 ## Documentation
 

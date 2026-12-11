@@ -544,6 +544,40 @@ hook or trace uses it, and the new store contract (schema v2) only adds to WF-00
 `docs/adr/20261207-*.md` (seven, rewritten to the code) and `docs/adr/20261209-*.md` (eight); phase
 record: `docs/plans/PLAN.md` Phase 56.
 
+**Headless runner and minimal scheduler (WF-009, trusted development only).**
+`wellforge-plugin/scripts/forgesched/` (standard library only) and its CLI `forge-sched.py` (`serve`,
+`submit`, `status`, `list`, `cancel`, `approve`, `reject`, `reconcile`, `ping`, `doctor`) execute an
+authorized run request with nobody at a terminal. `serve` is a foreground process the operator starts
+under their own uid on a `trusted_development` node (the WF-008A `runner` session; it refuses an
+autonomous node and never daemonizes); it takes an exclusive lock on its state dir, so a second
+`serve` is refused `scheduler_active`. Requests (`wellforge-run-request/1`, unknown fields refused)
+arrive over a local socket whose caller is the kernel peer uid, mapped to `operator`/`approver` roles
+in `operators.json`; the command set is closed and nothing in a request executes. At submit, before any
+model call, the runner checks the profile (`native` only where `native_assessment` allows it, never at
+critical risk), binds the compiled plan, refuses a plan step the adapter cannot execute
+(`plan_not_executable`, never a silent skip) and checks adapter readiness. It then dispatches tasks
+deterministically under node and run bounds, dependency edges, footprint exclusion, approvals bound to
+run, request digest, gate, scope and revision, budgets checked before each dispatch (reported `soft`,
+since the harness checks its cap after each turn) and absolute deadlines that survive a restart. Each
+attempt is a WF-008A `run_attempt`; retries happen only after a verified termination with every effect
+known, and anything uncertain goes to `needs_human`. Deliveries are built by git plumbing in a fresh
+temporary git dir (never the worker's `.git`) and published as `refs/heads/wf/<run>` in the runner's
+own `repo.git`; a review's tree changes are discarded. Usage is stored as cumulative snapshots per
+(session, model), with estimates and actual spend kept apart, and each attempt writes one summary fact
+with no transcript text. Execution adapters: `fake` (tests only, refused in `runner.json`) and
+`claude-code` (`native-execute`, `native-review`; official login into a dedicated config dir that
+WellForge never reads). **Limits, stated plainly:** any process running as the operator's uid, host
+workers included, can reach the gateway and write the store and `repo.git`, approvals included
+(WF-008B separates them); on macOS the host backend cannot verify termination, so a host attempt ends
+`needs_human`; a CLI-started runner cannot run container attempts until WF-008B provisioning; the
+`full` profile is verified with the fake harness only; the real Claude Code adapter is verified only by
+an opt-in live test (`scripts/tests/forgesched-live.test.py`, `WF009_LIVE=1`), never in CI; Codex
+execution is unverified (WF-005C). Verification: unit, gateway, policy and mutation suites, and an
+end-to-end scenario suite on the real `serve`, socket, store, `run_attempt` and git with the fake
+harness (host backend locally, host and container in the Linux CI job). Decisions:
+`docs/adr/20261211-trusted-runner-session.md`, `docs/adr/20261211-runner-delivery-snapshot.md`; phase
+record: `docs/plans/PLAN.md` Phase 58.
+
 ## 6. Project lifecycle
 
 Generated projects are not snapshots — they follow the template:

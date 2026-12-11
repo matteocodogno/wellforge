@@ -945,6 +945,45 @@ cached table (a cache checking a cache): every base rate matched, six older/reti
 were added so an old id in a trace is not priced at a fifth of its cost, and the
 not-modelled multipliers are now named with their sizes.
 
+## Phase 58 — WF-009: headless runner and minimal scheduler (added 2026-12-11)
+
+Spec `specs/20261211-headless-runner/` (plan: `plan.md`, §17 authoritative; decisions: `decisions.md`).
+A node-local execution control plane for one repository: `forge-sched.py serve` (foreground, started by
+the operator) accepts run requests through a local `AF_UNIX` gateway, turns the compiled plan into
+WF-007 tasks with dependency edges, approvals, footprints, budgets and deadlines, runs each attempt
+through WF-008A `run_attempt` with an execution adapter (`fake`, `claude-code`), delivers the result by
+plumbing into its own `repo.git`, and recovers after a restart. Store v3 (additive), execution-adapter
+contract 0.2, `forgesched` standard library only. Trusted automated execution on a
+`trusted_development` node; **not** protected autonomous operation. ADRs
+`docs/adr/20261211-trusted-runner-session.md` and `docs/adr/20261211-runner-delivery-snapshot.md`.
+
+**Status: in progress, pending the closing gates** (QE, security review, eval, done gate). T1–T11
+integrated (88803c9); T12 adds docs and the opt-in live test.
+
+Decisions (maintainer, 2026-12-11):
+- **D1:** a `runner` session for trusted-development nodes; `scheduler` and the unattended refusals
+  stay unchanged for WF-008B.
+- **D2:** WF-007 store schema v3, additive, with requeue, queued-cancel and run-reopen transitions.
+- **D3:** WF-005 contract 0.x extension: worker-launched execution adapters; WF-008A owns the process.
+- **D4:** a minimal Claude Code execution adapter (`native-execute`, `native-review`) inside WF-009.
+- **D5:** the full profile with a real harness is verified with the fake harness only.
+- **D6:** credentials for live runs come from the official login into the runner's own config dir
+  (or an explicitly granted API key); WellForge reads no Keychain entry and persists nothing (R13).
+- **D7:** authorized external operations: feature-branch push and CI, at most three live runs within
+  USD 6, a fast-forward to main once every gate passes; release and tag excluded.
+
+WF-008A amendments (each with tests; none widens a refusal):
+- **A1:** the `runner` session (attended, trusted development, euid ≠ 0).
+- **A2:** `LaunchSpec.harness_config` (`CLAUDE_CONFIG_DIR` / `CODEX_HOME`), host backend only.
+- **A3:** `RunRequest.lease_s`, up to 14400 s.
+- **A4:** head and tail output retention around one truncation marker.
+
+Known limits: on macOS the host backend cannot verify termination (R2), so host attempts end in
+`needs_human`; macOS validation uses the container backend on Docker Desktop. A CLI-started runner
+cannot run container attempts until WF-008B provisioning. Codex execution is unverified.
+
+### Debt (filled at close)
+
 ## Phase 57 — WF-024: factory performance and workflow optimization (added 2026-12-10)
 
 Spec `specs/20261210-factory-performance/` (plan §1 holds the Phase A measurements: WF-008A 61.1 h,

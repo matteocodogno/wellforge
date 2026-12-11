@@ -137,6 +137,69 @@ emulated by WellForge, partial, unsupported or unknown), whether it is declared 
 fallback where there is a gap, and the file it came from. Read it before relying on a guard or on
 parallel agents in a tool other than Claude Code.
 
+## Headless runner on a trusted development node
+
+Optional, and only for a machine you trust: `forge-sched.py` (WF-009) runs WellForge runs through
+WF-008A workers with nobody at a terminal. It runs under **your** uid, started by you, in the
+foreground. It is trusted automated execution, not autonomous operation: every process running as
+your uid, the workers included, can reach its socket and write its store and run repository.
+
+You need a Python that links SQLite 3.51.3 or later (a managed Python 3.12+), `git`, and for the
+Claude Code adapter the `claude` CLI at an absolute path the workers can run. Workers get a fixed
+`PATH` (`/usr/local/bin:/usr/bin:/bin`), so a CLI that needs an interpreter outside it will not
+start in a worker.
+
+```bash
+S=~/.wellforge-runner                      # the state dir: owner-only
+mkdir -m 700 -p "$S/harness/claude-code" "$S/node"
+python3 wellforge-plugin/scripts/forge-worker.py node provision --state-dir "$S/node" \
+  --profile trusted_development --service-uid "$(id -u)" --interpreter /abs/path/to/python3
+```
+
+The node's interpreter runs the worker controllers: it must pass
+`/abs/path/to/python3 -I -S wellforge-plugin/scripts/forge-worker.py check` (no group- or
+world-writable path) and link SQLite 3.51.3 or later.
+
+Write `$S/operators.json` (mode 600), `{"operators": [{"uid": <your uid>, "roles": ["operator", "approver"]}]}`,
+and `$S/runner.json` (mode 600), naming the node record and the adapter:
+
+```json
+{"schema": "wellforge-runner/1",
+ "node": {"backends": ["host"], "node_state": "/abs/path/.wellforge-runner/node"},
+ "verification": ["native-gate"],
+ "adapters": {"claude-code": {"import_dir": "/abs/path/wellforge/adapters/runtime",
+   "module": "wellforge_harness.claude_code", "class": "ClaudeCodeExecutionAdapter",
+   "contract_module": "wellforge_harness.execution",
+   "settings": {"claude": "/abs/path/bin/claude", "plugin_dir": "/abs/path/wellforge/wellforge-plugin",
+                "config_dir": "/abs/path/.wellforge-runner/harness/claude-code"}}}}
+```
+
+**One-time login, through the official flow, into the runner's own config dir:**
+
+```bash
+CLAUDE_CONFIG_DIR="$S/harness/claude-code" claude auth login --claudeai
+```
+
+The CLI keeps that credential in its own store (on macOS that may be the Keychain). **WellForge
+never reads, copies or stores it**: the runner only tells the worker which config dir to use, and
+your own `~/.claude` is never used. When the login is missing, `doctor` and `submit` fail with
+`credential_unavailable` and that exact command as the action; nothing prompts or waits.
+
+Then:
+
+```bash
+python3 wellforge-plugin/scripts/forge-sched.py doctor --state "$S"   # readiness, trust, limits
+python3 wellforge-plugin/scripts/forge-sched.py serve  --state "$S"   # foreground; Ctrl-C stops it
+python3 wellforge-plugin/scripts/forge-sched.py submit --state "$S" request.json
+python3 wellforge-plugin/scripts/forge-sched.py status --state "$S" <run>
+```
+
+The result is the branch `refs/heads/wf/<run>` in `$S/repo.git`; fetch it from there. **macOS:** the
+host backend cannot prove a worker's process group has ended, so a host attempt ends `needs_human`
+and the run's verdict stays unverified; container attempts need WF-008B provisioning, which does not
+exist yet. Only the `native` profile runs on Claude Code; the `full` profile is verified with the fake
+harness only.
+
 ## Updating
 
 Two levels, two commands, in this order:
