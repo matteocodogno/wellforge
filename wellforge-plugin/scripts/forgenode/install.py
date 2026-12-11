@@ -78,12 +78,13 @@ def _unsafe(message, **detail):
 
 
 # ── the bundle ──────────────────────────────────────────────────────────────────────────────────────
-def _read_regular(path, limit):
-    """Bytes of a regular file opened without following a symlink, at most `limit`."""
+def _read_regular(path, limit, *, trust_size=True):
+    """Bytes of a regular file opened without following a symlink, at most `limit`. `trust_size=False` is for sysfs/procfs
+    files, whose st_size is the page size (4096) whatever they hold: only the bytes actually read are bounded."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+        if not stat.S_ISREG(st.st_mode) or (trust_size and st.st_size > limit):
             raise _unverified("%s is not a regular file within %d bytes" % (path, limit), path=path)
         chunks, total = [], 0
         while True:
@@ -914,7 +915,7 @@ class RealExecutor(_Executor):
 
     def _do_copy_dmi(self, source, path, mode, owner, group, uid, gid):
         self._guard(path)
-        raw = _read_regular(source, 256).decode("ascii", "replace").strip()
+        raw = _read_regular(source, 256, trust_size=False).decode("ascii", "replace").strip()   # sysfs: st_size is 4096
         if not _UUID.match(raw):
             raise NodeError("identity_unverifiable", "%s is not a UUID" % source, "check the host's DMI data")
         return self._write_atomic(path, (raw.lower() + "\n").encode(), uid, gid, mode)

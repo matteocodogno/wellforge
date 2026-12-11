@@ -51,12 +51,15 @@ jget() { python3 -c 'import json,sys; d=json.load(sys.stdin)
 for k in sys.argv[1].split("."): d=d[k]
 print(d)' "$1"; }
 
+# systemctl in the service user's manager. sudo keeps the runner's XDG_RUNTIME_DIR, which the user's own bus then rejects ("owned by uid 1001").
+uctl() { sudo env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS systemctl --user --machine=wellforge@.host "$@"; }
+
 # On any failure, show what an engineer would look at first (no value can be in these: they never reach a journal, see step 14).
 diag() {
   [ "${#FAILS[@]}" -ne 0 ] || return 0
   printf '::group::DIAGNOSTICS (some check failed)\n'
   for u in wellforge-node.service "user@${WF_UID:-0}.service"; do sudo systemctl status "$u" --no-pager -l 2>&1 | head -25; done
-  sudo systemctl --user --machine=wellforge@.host status wellforge-docker.service --no-pager -l 2>&1 | head -25
+  uctl status wellforge-docker.service --no-pager -l 2>&1 | head -25
   sudo journalctl -u wellforge-node.service --no-pager -n 60 2>&1 | tail -60
   [ -n "${WF_UID:-}" ] && sudo journalctl "_UID=$WF_UID" --no-pager -n 120 2>&1 | tail -120
   sudo journalctl -u "user@${WF_UID:-0}.service" --no-pager -n 40 2>&1 | tail -40
@@ -158,7 +161,7 @@ wfdocker() { sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin
   DOCKER_HOST="unix:///run/user/$WF_UID/docker.sock" docker "$@"; }
 SOCK="/run/user/$WF_UID/docker.sock"
 sudo systemctl status "user@$WF_UID.service" --no-pager -l | head -12 || true
-sudo systemctl --user --machine=wellforge@.host status wellforge-docker.service --no-pager -l 2>&1 | head -25 || true
+uctl status wellforge-docker.service --no-pager -l 2>&1 | head -25 || true
 wait_for 180 "the node's own daemon answers" wfdocker version || fail "the node's daemon did not come up"
 sudo stat -c 'socket %n mode=%a owner=%U:%G' "$SOCK" || true
 wfdocker info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}' || fail "node daemon info"
@@ -269,7 +272,7 @@ prop_is() { [ "$(prop "$1")" = "$2" ]; }
 nrestarts_gt() { [ "$(prop NRestarts)" -gt "$1" ]; }
 
 say "--- (a) transient failure: runtime unavailable -> exit 75 -> restarted by systemd after RestartSec=30"
-sudo systemctl --user --machine=wellforge@.host stop wellforge-docker.service
+uctl stop wellforge-docker.service
 edit_cfg wait5
 sudo systemctl restart wellforge-node.service
 wait_for 60 "exit status 75" prop_is ExecMainStatus 75
@@ -280,7 +283,7 @@ A2="$(show)"; say "after RestartSec: $A2 (status phase: $(status_phase))"
 if printf '%s' "$A2" | grep -q "NRestarts=$N0 "; then fail "exit 75 was not restarted"; fi
 ev AC-4 "transient exit 75 is retried" "first: [$A1]; later: [$A2]"
 sudo systemctl stop wellforge-node.service; restore_cfg
-sudo systemctl --user --machine=wellforge@.host start wellforge-docker.service
+uctl start wellforge-docker.service
 wait_for 120 "node daemon answers again" wfdocker version
 if [ "$(sudo stat -c %a "$SOCK")" != 600 ]; then say "NOTE: socket mode $(sudo stat -c %a "$SOCK") after the daemon restart (the gap recorded in step 6); restricting it to 0600 so the rest of the run can proceed"; sudo chmod 0600 "$SOCK"; fi
 
@@ -320,13 +323,13 @@ say "the provisioning session was the transient scope wf-e2e-provisioning-sessio
 sudo systemctl is-active wf-e2e-provisioning-session.scope wf-e2e-provisioning-session-2.scope 2>&1 || true
 loginctl list-sessions --no-legend | sed 's/^/session: /' || true
 for u in wellforge-node.service "user@$WF_UID.service"; do say "$u: $(sudo systemctl is-active "$u")"; done
-say "user unit: $(sudo systemctl --user --machine=wellforge@.host is-active wellforge-docker.service 2>&1)"
+say "user unit: $(uctl is-active wellforge-docker.service 2>&1)"
 say "linger: $(loginctl show-user wellforge -p Linger -p State 2>&1 | tr '\n' ' ')"
 sudo systemctl is-active --quiet wellforge-node.service && sudo systemctl is-active --quiet "user@$WF_UID.service" \
-  && [ "$(sudo systemctl --user --machine=wellforge@.host is-active wellforge-docker.service)" = active ] \
+  && [ "$(uctl is-active wellforge-docker.service)" = active ] \
   || fail "a service did not survive the end of the provisioning session"
 # a stronger end of session: stop everything that belongs to the operator's own login and show the daemon and the unit stay
-ev AC-5 "survival" "wellforge-node.service=$(sudo systemctl is-active wellforge-node.service); user@$WF_UID.service=$(sudo systemctl is-active "user@$WF_UID.service"); wellforge-docker.service(user)=$(sudo systemctl --user --machine=wellforge@.host is-active wellforge-docker.service); linger=$(loginctl show-user wellforge -p Linger --value); provisioning scope=$(sudo systemctl is-active wf-e2e-provisioning-session.scope 2>&1 | head -1); limit: a GitHub runner cannot end a real SSH login"
+ev AC-5 "survival" "wellforge-node.service=$(sudo systemctl is-active wellforge-node.service); user@$WF_UID.service=$(sudo systemctl is-active "user@$WF_UID.service"); wellforge-docker.service(user)=$(uctl is-active wellforge-docker.service); linger=$(loginctl show-user wellforge -p Linger --value); provisioning scope=$(sudo systemctl is-active wf-e2e-provisioning-session.scope 2>&1 | head -1); limit: a GitHub runner cannot end a real SSH login"
 endgroup
 
 # ── 13. AC-2: an ops-group member is refused state, logs and credentials ─────────────────────────────

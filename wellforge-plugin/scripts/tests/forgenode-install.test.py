@@ -410,6 +410,25 @@ C.check("matching existing identities are reused, nothing recorded for them (N12
         ([o for k, o in mout[:4]], [c for c, _u, _e in mex.commands if c[0] in (ID.DSCL, ID.DSEDITGROUP)]),
         (["exists"] * 4, []))
 
+# regression (CI run 48869776881): /sys/class/dmi/id/product_uuid reports st_size 4096 and holds 37 bytes; copy_dmi refused it
+_tmpf = os.path.join(ROOT, "dmi-source")
+with open(_tmpf, "w") as f:
+    f.write("00000000-1111-4222-8333-444444444444\n")
+_real_fstat = os.fstat
+class _Big:
+    def __init__(self, st):
+        self.st_mode, self.st_size = st.st_mode, 4096
+os.fstat = lambda fd: _Big(_real_fstat(fd))
+try:
+    C.check("a sysfs-style file (st_size 4096) with 37 real bytes is read when its size is not trusted",
+            I._read_regular(_tmpf, 256, trust_size=False), b"00000000-1111-4222-8333-444444444444\n")
+    C.raises("the default still refuses by st_size", "bundle_unverified", lambda: I._read_regular(_tmpf, 256))
+finally:
+    os.fstat = _real_fstat
+with open(_tmpf, "w") as f:
+    f.write("x" * 300)
+C.raises("an untrusted size is still bounded by the bytes read", "bundle_unverified", lambda: I._read_regular(_tmpf, 256, trust_size=False))
+
 # ── Linux staging install: tmpfiles creates the setgid ipc dir, DMI copy, verify clean ──────────────────
 lex = I.StagingExecutor(lin.root, layers=FakeLayers(), dmi_uuid="12345678-1234-4123-8123-123456789abc")
 CANARY = "sha256:" + "c" * 64             # one-shot install: the canary Id is already in the runtime (A13)
