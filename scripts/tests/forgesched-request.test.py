@@ -230,9 +230,22 @@ bad = [
     ("bool as int", req(budgets={"run_wall_s": True})),
     ("duplicate preauthorized", req(preauthorized=["spec-approval", "spec-approval"])),
     ("acceptance not an AC id", req(acceptance=["make it nice"])),
+    # M1: an empty tool list is refused, not silently replaced by a default that includes unrestricted Bash
+    ("empty harness.tools", req(harness={"adapter": "fake", "tools": []})),
 ]
 for desc, r in bad:
     refused(desc, "request_invalid", lambda r=r: submit(r))
+e = None
+try:
+    R.parse_request(req(harness={"adapter": "fake", "tools": []}))
+except SchedError as ex:
+    e = ex
+C.check("an empty tool list names the field", (e.code, e.detail.get("field")) if e else None, ("request_invalid", "harness.tools"))
+C.check("omitted tools still take the default (read, search, edit: no Bash)",
+        R.parse_request(req(harness={"adapter": "fake"}))["harness"]["tools"], list(R.DEFAULT_TOOLS))
+C.check("a named list is kept as given",
+        R.parse_request(req(harness={"adapter": "fake", "tools": ["Read", "Bash(git diff:*)"]}))["harness"]["tools"],
+        ["Read", "Bash(git diff:*)"])
 missing = req()
 del missing["envelope"]
 refused("missing envelope", "request_invalid", lambda: submit(missing))

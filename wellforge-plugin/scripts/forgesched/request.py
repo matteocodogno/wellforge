@@ -95,7 +95,7 @@ COMMAND_FIELDS = {
 SCOPE_FIELDS = ("scope", "envelope", "budgets", "profile", "objective", "harness", "verification", "preauthorized",
                 "acceptance", "rigor", "declared_risk", "base", "feature", "repo", "schema")
 
-_RID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_RID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")      # \Z: `$` would let a trailing newline through
 _FEATURE = re.compile(r"^specs/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _AC = re.compile(r"^AC-[A-Za-z0-9.\-]{1,32}$")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
@@ -211,6 +211,9 @@ def parse_request(raw):
         v = h.get(k)
         harness[k] = None if v is None else _str(v, "harness.%s" % k, pattern=_MODEL, max_len=100)
     harness["tools"] = _list(h.get("tools", list(DEFAULT_TOOLS)), "harness.tools", _tool, max_items=64)
+    if not harness["tools"]:
+        # an empty list is not "no tools": the adapter treats it as "not named" and would fall back to its default
+        raise _invalid("harness.tools", "must name at least one tool (omit it for the default)")
     out["harness"] = harness
     s = _obj(r["scope"], "scope", ("paths", "resources"))
     out["scope"] = {"paths": _list(s.get("paths", []), "scope.paths", _glob),
@@ -272,6 +275,8 @@ def check_command_args(command, args):
     unknown = sorted(set(args) - set(COMMAND_FIELDS[command]))
     if unknown:
         raise _invalid("args", "unknown field(s) %s for %s" % (", ".join(unknown), command), unknown=unknown)
+    if "request_id" in args:          # a journal key: the submit pattern, for every command that carries one
+        _str(args["request_id"], "request_id", pattern=_RID, max_len=128)
     return args
 
 

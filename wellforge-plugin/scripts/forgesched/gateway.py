@@ -7,6 +7,8 @@
   `getsockopt(SOL_LOCAL=0, LOCAL_PEERCRED=1)` returning a `struct xucred` (`cr_version` must be
   `XUCRED_VERSION` 0, then `cr_uid`), with libc `getpeereid` through ctypes as the fallback. A peer uid
   that cannot be read is refused. A `uid` / `user` / `caller` field in a body is ignored.
+* **Who may speak.** A peer uid that is not in operators.json is refused (`caller_unknown`, journaled) BEFORE its
+  frame is read: an unlisted uid cannot make the gateway wait for, size or parse anything.
 * **What.** One frame in, one frame out: a 4-byte big-endian length, then that many bytes of JSON
   (`{"command": ..., "args": {...}}`), at most 256 KiB, read within 5 s. The command set is closed
   (`request.COMMANDS`); none of them executes an argument. `cancel` and `reconcile` only record the
@@ -314,6 +316,8 @@ class Gateway:
         try:
             verify_place(self.cfg.state_dir, self.socket_path, allow_sticky=self.cfg.allow_sticky, expect=self._ident)
             uid, self.last_peer_method = self.peer(conn)
+            if self.cfg.roles_of(uid) is None:     # L4: an unlisted uid is refused before a byte of its frame is read
+                raise SchedError("caller_unknown", "uid %s is not listed in the operators file" % uid, {"uid": uid})
             frame = read_frame(conn)
             command = frame.get("command")
             if not isinstance(command, str):

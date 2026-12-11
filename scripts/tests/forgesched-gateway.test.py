@@ -217,6 +217,20 @@ try:
     refused("... and submit", ST_NONE, "caller_unknown", lambda: call(GN, "submit", req()))
     refused("... and an unknown command is still caller_unknown first", ST_NONE, "caller_unknown",
             lambda: call(GN, "exec", {"argv": ["/bin/sh"]}))
+    # L4: an unlisted uid is refused BEFORE its frame is read: nothing it sends is parsed, and it cannot hold the
+    # gateway for the 5 s read deadline
+    n = len(refusals(ST_NONE))
+    t0 = time.monotonic()
+    rep = raw_exchange(GN, b"", timeout=20)
+    C.check("an unlisted uid that sends nothing: caller_unknown at once, not read_timeout",
+            ((rep or {}).get("error"), time.monotonic() - t0 < 3), ("caller_unknown", True))
+    rep = raw_exchange(GN, struct.pack(">I", GW.MAX_FRAME + 1))
+    C.check("an unlisted uid with an oversize header: caller_unknown, not frame_too_large", (rep or {}).get("error"), "caller_unknown")
+    rep = raw_exchange(GN, struct.pack(">I", 5) + b"nojso")
+    C.check("an unlisted uid with a body that is not JSON: caller_unknown, not frame_invalid", (rep or {}).get("error"), "caller_unknown")
+    C.check("... each refusal is journaled once, with the kernel's uid and no command parsed",
+            [(r["code"], r["caller_uid"], r["command"]) for r in refusals(ST_NONE)[n:]],
+            [("caller_unknown", ME, "?")] * 3)
     ST_APPR = make_state("p", [{"uid": ME, "roles": ["approver"]}, {"uid": 60001, "roles": ["operator"]}])
     GP, RECP = start(ST_APPR)
     refused("an approver-only uid cannot submit", ST_APPR, "role_refused", lambda: call(GP, "submit", req()))
@@ -335,6 +349,14 @@ try:
     C.check("reconcile without a run", call(GA, "reconcile", {"request_id": "r-2"}).get("ok"), True)
     refused("cancel of an unknown run", STATE, "not_found", lambda: call(GA, "cancel", {"run_id": "nope", "request_id": "c-2"}))
     refused("cancel with no run", STATE, "request_invalid", lambda: call(GA, "cancel", {}))
+    # L4: request_id is validated (the request's own pattern) for cancel and reconcile too: it is a journal key
+    for bad_rid in ("has space", "new\nline", "ok\n", "x" * 129, "../etc", "-lead", "", 7, ["a"]):
+        for cmd in ("cancel", "reconcile"):
+            n_cb = (len(REC.cancels), len(REC.reconciles))
+            refused("%s with request_id %r" % (cmd, bad_rid), STATE, "request_invalid",
+                    lambda c=cmd, b=bad_rid: call(GA, c, {"run_id": RUN, "request_id": b}))
+            C.check("... and nothing was recorded or woken", (len(REC.cancels), len(REC.reconciles)), n_cb)
+    C.check("a well-formed request_id still works", call(GA, "cancel", {"run_id": RUN, "request_id": "c.1:ok_2-x"}).get("ok"), True)
 
     # ══ 7. the socket's place: wrong modes are refused ═════════════════════════════════════════
     print("# 7. modes")
