@@ -1,0 +1,399 @@
+---
+spec: 20261211
+generated: 2026-12-11
+---
+
+# Plan: autonomous deployment (WF-008B)
+
+The ACs are normative in `spec.md`. This plan is normative for the design, and the decisions are recorded in
+`decisions.md`. WF-008A ADRs are cited by date-slug. Nothing here changes a WF-008A, WF-007 or WF-009 contract except
+where §10 says so, and those changes wait for WF-009's merge.
+
+## 1. Components
+
+New package `wellforge-plugin/scripts/forgenode/` (standard library only, Python ≥ 3.9) and the CLI
+`wellforge-plugin/scripts/forge-node.py`. Its first stage runs before any import, using only `sys` and `posix`, with the
+same rule as `forge-worker.py`.
+
+| Module | Responsibility |
+|---|---|
+| `errors.py` | `NodeError(code, message, detail)`, closed code set (§8) |
+| `layout.py` | **Single source** for every path, owner, group and mode per platform, parametrised by a `root` prefix (staging) |
+| `manifest.py` | the pinned artifact manifest `config/node/artifacts.json`: validation, download, sha256 check, safe extraction |
+| `bundle.py` | `stage`: deterministic release bundle, `SHA256SUMS`, bundle digest, `release.json` |
+| `identity.py` | service and ops identities: macOS `dscl`/`dseditgroup` and Linux `useradd`/`groupadd` command plans, plus read-only verification |
+| `services.py` | rendering of the launchd plists, systemd units and tmpfiles entry; parsing back for `doctor` |
+| `install.py` | privileged operations as data (`Step`s), executors (real, staging), `plan`/`install`/`verify`/`uninstall` |
+| `lifecycle.py` | upgrade and rollback: quiescence, store-schema compatibility, keep-two releases |
+| `secrets.py` | credential slots, payload framing, `Vault`, sources (`KeychainSource`, `SystemdCredsSource`) |
+| `bootstrap.py` | macOS privileged credential bootstrap: read slots, hand off, drop privileges, exec the service |
+| `service.py` | the service entrypoint as the service identity: checks, bounded runtime wait, status, target hand-off |
+| `doctor.py` | deployment readiness (read-only, any user) |
+| `images.py` | pull a worker image by authorized digest and write the WF-008A provenance record |
+| `proof.py` | D2 Keychain proof and leak scans for the real-host window (§5.3) |
+
+Supporting files:
+- configuration: `wellforge-plugin/config/node/{artifacts.json, lima/wellforge-node.yaml}`;
+- tests: `wellforge-plugin/scripts/tests/forgenode-*.test.py`, registered by name in `scripts/check-all.sh`.
+
+## 2. Layout (`layout.py`)
+
+`R` is the staging prefix: empty in production, a temporary directory in tests. `<rel>` is
+`<install>/releases/<release_id>`, where `release_id` = `<wellforge version>-<first 12 hex of the bundle digest>`.
+
+| Item | macOS | Linux | owner:group mode |
+|---|---|---|---|
+| install root | `/Library/WellForge` | `/opt/wellforge` | root:wheel/root 0755 |
+| releases | `<install>/releases/<id>/` | same | root 0755 dirs, 0644 files, 0755 executables |
+| incoming (verified copies) | `<install>/incoming/` | same | root 0700 |
+| node config | `/Library/WellForge/etc/node.json` | `/etc/wellforge/node.json` | root 0644 |
+| operator config | `…/etc/operators.json` | `/etc/wellforge/operators.json` | root 0644 |
+| Linux credentials | — | `/etc/wellforge/credentials/<NAME>.cred` (encrypted) | root 0600, dir 0700 |
+| DMI uuid copy | — | `/etc/wellforge/product_uuid` (WF-008A constant) | root 0444 |
+| data root | `/Library/Application Support/WellForge` | `/var/lib/wellforge` | root 0755 |
+| state (`node.json`, store, runs, `images/`) | `<data>/state` | same | svc:svc 0700 |
+| service HOME (Lima cache, keys) | `<data>/home` | `<data>/home` | svc:svc 0700 |
+| Lima home | `<data>/lima` | — | svc:svc 0700 |
+| service logs | `<data>/logs` | journald | svc:svc 0700 |
+| bootstrap log | `/Library/Logs/WellForge/bootstrap.log` | — | root 0600, dir root 0700 |
+| IPC | `<data>/ipc` | `/run/wellforge` (tmpfiles.d) | svc:ops 0750; status file 0640 |
+| service definitions | `/Library/LaunchDaemons/dev.wellforge.{node,lima}.plist` | `/etc/systemd/system/wellforge-node.service`, `/etc/systemd/user/wellforge-docker.service`, `/etc/tmpfiles.d/wellforge.conf` | root 0644 |
+
+Identities:
+- macOS: `_wellforge` and `_wellforge_ops`, each with the first uid/gid free in 300–499. The account is hidden, has
+  shell `/usr/bin/false`, password `*`, and home `<data>/home`.
+- Linux: `wellforge` (`useradd --system`, shell `/usr/sbin/nologin`, subordinate id range allocated, linger enabled)
+  and `wellforge-ops`.
+- Operators are added to the ops group only. The service identity is in no supplementary group.
+
+## 3. Artifacts and the bundle
+
+**Manifest.** `artifacts.json` (`schema: wellforge-node-artifacts/1`) lists each artifact with these fields: `name`,
+`platform`, `arch`, `url` (https, fixed host allowlist `github.com` / `objects.githubusercontent.com`), `size`, `sha256`,
+`sha256_sources` (two independent upstream statements: the release's `SHA256SUMS` and the GitHub asset digest, both
+recorded at pin time), `extract_to`, `strip_components`. Pinned now:
+- python-build-standalone `cpython-3.13.18+20261208` `install_only_stripped` for `aarch64-apple-darwin`,
+  `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`;
+- Lima `2.3.0` `Darwin-arm64`.
+
+Git is not bundled:
+- macOS uses `/Library/Developer/CommandLineTools/usr/bin/git`, which is root-owned. Its closure is checked, and
+  `/usr/bin/git` (the `xcrun` shim) is refused.
+- Linux uses `/usr/bin/git` from the distro.
+
+Docker on Linux is the distro or Docker apt packages the administrator installs. The installer checks for them and does
+not install them (D5: no general provisioning).
+
+**Extraction** refuses any of these: an absolute path, `..`, a device or FIFO, a hard link, a symlink whose target leaves
+the tree, or a size over the cap. It strips setuid, setgid and sticky bits. A sha256 mismatch deletes the download and
+fails `artifact_unverified`.
+
+**Bundle** (`forge-node stage --out DIR [--platform P --arch A] [--cache DIR]`, non-privileged):
+
+```
+<bundle>/release.json   {schema, wellforge_version, wellforge_commit, platform, arch, artifacts[], sources[],
+                         executables[], symlinks{path: relative target}, store_schema{min,max}}
+<bundle>/python/  <bundle>/lima/ (macOS)  <bundle>/wellforge/{forge-node.py, forge-worker.py, forge-run.py,
+                         forgenode/, forgeworker/, forgerun/, config/node/, worker-image/definition.json}
+<bundle>/SHA256SUMS     "<hex>  ./<path>" for every regular file except itself, sorted bytewise
+```
+
+- The bundle digest is `sha256(SHA256SUMS)`.
+- The bundle is deterministic: the same commit, the same artifacts and the same platform give the same digest
+  (pinned by a test).
+- No `__pycache__`, `.pyc`, `.pth` or `pyvenv.cfg` is included. `stage` refuses a dirty or untracked source file.
+
+## 4. Install, verify, uninstall, upgrade
+
+**The privileged path** (D5, "never from the development clone"):
+
+1. The operator stages the bundle and reads its digest.
+2. `sudo /usr/bin/ditto <bundle> <install>/incoming/<digest>` (Linux: `cp -a`), then
+   `sudo /usr/sbin/chown -R root:wheel` and `chmod -R go-w`.
+3. `cd <incoming> && /usr/bin/shasum -a 256 -c SHA256SUMS` (Linux `sha256sum -c`), and
+   `shasum -a 256 SHA256SUMS` must equal the digest. These are system binaries on the sealed or system volume.
+4. Only then: `sudo <incoming>/python/bin/python3 -I -S <incoming>/wellforge/forge-node.py install
+   --bundle <incoming> --expect-digest <digest> --operator <name> --authorized-by <text>`.
+
+The installer re-runs the hash check in-process. It is defence in depth, not the root of trust: step 3 is the root of
+trust. The exact commands are in `docs/NODE-PROVISIONING.md`, generated by `forge-node plan` and pinned by a test.
+
+**Steps as data.** `install.plan(layout, bundle, config)` returns an ordered list of `Step(kind, args)`. The kinds are
+`ensure_group`, `ensure_user`, `add_member`, `mkdir`, `install_release` (copy plus canonical modes and atomic rename),
+`write_file` (owner, mode, atomic), `provision_node` (in a child process dropped to the service uid: WF-008A
+`node.provision(profile="autonomous_isolated", authorized_by=…)` writes `node.json`), `enable_linger`, `copy_dmi`,
+`load_service`, `create_lima_instance` (as the service uid, `limactl create --tty=false`), `register_runtime` (as the
+service uid, WF-008A `forge-worker runtime register`).
+- `plan` prints the steps and performs nothing.
+- `install` executes them through an executor:
+  - `RealExecutor` runs only fixed absolute binaries with an empty environment, and refuses unless euid is 0.
+  - `StagingExecutor` does file operations under `R`, records the identity and service-manager commands instead of
+    running them, and maps ownership to the test uid.
+- Every step is idempotent: it checks, then acts, then re-checks. A pre-existing identity with the wrong attributes
+  (admin, shell, wrong ids) is refused (`identity_conflict`) and never "fixed" silently.
+
+**`verify`** (root or any user, read-only):
+- `SHA256SUMS` of the installed release;
+- the layout table (§2) owner, group and mode, with the full parent chain through WF-008A `closure.check_path`;
+- the native closure of the bundled python, `lib-dynload`, `limactl` and git through WF-008A `closure.verify_image`,
+  `check_git` and `check_lima`;
+- the service definitions, byte-equal to their rendering from the node config;
+- the identities (§2).
+
+**`uninstall`** unloads the services, removes the definitions and releases, and removes the identities. It keeps
+`<data>/state` unless `--purge-state`, which refuses while the store holds a non-terminal attempt or an open obligation
+(`not_quiescent`). `limactl delete` runs as the service uid.
+
+**Upgrade and rollback** (`lifecycle.py`), never automatic:
+1. Verify the incoming bundle (step 3 above).
+2. Stop the control-plane service and wait for it to exit (bounded).
+3. In a child dropped to the service uid, open the store read-only and require quiescence:
+   - no attempt in a non-terminal state;
+   - no obligation other than `released` / `retired`;
+   - no lease held.
+
+   Otherwise restart the old service and refuse with `not_quiescent`.
+4. Store schema: the target release's `store_schema.max` must be at least the store's `user_version`. Otherwise
+   `schema_incompatible`. This is how rollback across an incompatible schema is refused.
+5. Rewrite the definitions to the new release, load them, and keep the previous release (at most two kept).
+
+The Lima instance is not recreated by an upgrade.
+
+## 5. Credentials
+
+### 5.1 Slots
+
+`node.json` (the root config, not WF-008A's) has `credentials: [{"name": "ANTHROPIC_API_KEY", "purpose":
+"harness:claude-code"}]`.
+- A name must pass WF-008A `credentials.name_problem`.
+- `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_AUTH_TOKEN` are refused (`slot_refused`, reason `personal_oauth`).
+- Slots are names only. No value and no hash is stored in configuration.
+- macOS Keychain item: service `dev.wellforge.node`, account `<NAME>`, in `/Library/Keychains/System.keychain`.
+- Linux: `/etc/wellforge/credentials/<NAME>.cred`, via `systemd-creds encrypt --name=<NAME>`.
+
+### 5.2 macOS bootstrap (`forge-node.py bootstrap`, root, launched by `dev.wellforge.node.plist`)
+
+1. **First stage.** `-I -S`, an empty environment except what launchd sets, and the path rule with owners {root} for
+   the release. It never imports from a path below the operator's home or from `incoming/`.
+2. **Configuration.** Read the root config through `fs`, requiring owner root, no group/other write and a protected
+   chain. Only the declared slots are read.
+3. **Retrieval.** For each slot, spawn `/usr/bin/security find-generic-password -s dev.wellforge.node -a <NAME> -w
+   /Library/Keychains/System.keychain`.
+   - Everything is fixed absolute: the binary, the keychain path and the argv. The secret never appears in argv.
+   - `env={}`, stdin `/dev/null`, `start_new_session=True` (no controlling TTY), `close_fds=True`.
+   - Bounded: a 10 s timeout and 16 KiB per value, 64 KiB in total.
+   - A non-zero exit, a timeout, an empty or oversized value: `credential_unavailable` with the slot name only. stderr is
+     classified (`not_found`, `interaction_not_allowed`, `other`) and never echoed.
+4. **Hand-off without a persistent root process and without a one-shot hazard.**
+   - Create a pipe. The read end is inheritable; the write end is close-on-exec.
+   - Double-fork the writer: the parent forks child A; A forks grandchild B and exits at once; the parent reaps A with
+     `waitpid`, so no zombie is left. B (root) writes the framed payload, closes the write end and calls `_exit(0)`;
+     `alarm(30)` bounds it. Launchd adopts and reaps B.
+   - The parent closes its copy of the write end before it drops privileges and execs the service.
+
+   There is no root process after the payload is written, and no file.
+5. **Privilege drop.** In order: `setgroups([])`, then `setgid(svc_gid)`, then `setuid(svc_uid)`. Then verify that
+   `getuid`, `geteuid`, `getgid` and `getegid` match, that `getgroups()` is a subset of `{svc_gid}`, and that
+   `setuid(0)` fails with `EPERM`. Any deviation: `_exit(70)` before the exec.
+6. **Descriptors.** Close every descriptor except 0, 1, 2 and the payload read end (`os.closerange`, which on macOS needs
+   the `getrlimit` bound). stdin becomes `/dev/null`.
+7. `execve` the fixed service argv (`<rel>/python/bin/python3 -I -S <rel>/wellforge/forge-node.py service --config …
+   --credentials-fd N`) with the environment `{}`.
+
+A bootstrap refusal before the drop exits with 0 (permanent: configuration, closure or slot missing) or 75 (transient:
+`security` timed out). It always writes one classified line to `bootstrap.log`.
+
+### 5.3 D2 proof (`forge-node proof keychain`, real host only, synthetic slot `WELLFORGE_PROOF_TOKEN`)
+
+| D2 requirement | Demonstration | Pass condition |
+|---|---|---|
+| No GUI, TTY or authorization | the bootstrap path run by launchd (`launchctl kickstart`) with a synthetic slot, writing the payload's sha256 to the status file | sha256 matches the value set; no prompt; bounded |
+| Unauthorized caller denied, same binary | `/usr/bin/security … -w` run as `_wellforge` and as the operator, through `sudo -u` with no TTY and a 10 s bound; also through `launchctl asuser` for the operator | non-zero exit, no value on stdout, no prompt pending |
+| No leak | during the proof: `ps -axww -o pid,command`, `ps -E`/`eww` snapshots, the logs, the status file, the state dir, `/tmp`, `/private/var/folders` of both identities, and the release tree scanned for the value and its base64/hex forms | zero matches |
+| Explicit failure | slot missing; an ACL that excludes `security`; a value over 16 KiB | `credential_unavailable`, exit 0 with `phase: refused`, within 15 s |
+| No redirection | bootstrap run with a hostile `HOME`, `TMPDIR` and `PATH`, a planted user keychain and a `DYLD_*` variable | first stage refuses `DYLD_*`; otherwise the System-keychain value or a refusal, never the planted one |
+
+"Locked" is exercised through the classified-stderr fault path with a fake `security` binary in tests. It is not
+exercised on the host, because locking the System keychain would change system security state.
+
+**If the caller-isolation row fails,** the macOS reference mechanism stops (no fallback to a plaintext file). The next
+brief presents the smallest viable alternative: a dedicated file keychain in a root-only 0700 directory, opened by the
+bootstrap. Its isolation would rest on file permissions, and it would be proved by the same table.
+
+### 5.4 Availability across runs (the one-shot pipe question)
+
+The service reads the payload from `--credentials-fd` once, at start, into a `Vault`, and closes the descriptor.
+- The `Vault` holds values in memory only: it refuses `repr`, pickling and iteration of values, like WF-008A `Prepared`.
+- It is never consumed. Per attempt it provides either a mapping for WF-008A `credentials.prepare(environ=…)` with `env:`
+  grants (same process), or a fresh pipe per grant with a bounded writer thread, giving `fd:` grants (separate controller
+  process).
+- On Linux the `Vault` is filled from `$CREDENTIALS_DIRECTORY/<NAME>` at start, with the same bounds.
+- Rotation: `credential set` then `forge-node restart`, which needs quiescence or `--when-idle`. A running service never
+  re-reads its source.
+
+### 5.5 Credential CLI (administrator)
+
+`forge-node credential set|remove|status <NAME>` (root):
+- `set` reads from stdin when it is not a TTY. Otherwise it uses `getpass` (no echo). It refuses argv values and refuses
+  an undeclared slot.
+- On macOS it calls `security add-generic-password -U -s … -a … -T /usr/bin/security -w`, with the value on `security`'s
+  own no-echo prompt stdin. On Linux it calls `systemd-creds encrypt --name=<NAME> - <file>`.
+- `remove` deletes the item or the file.
+- `status` reports present or absent only.
+- Revocation at the provider is the administrator's, and the docs say so.
+
+## 6. Service entrypoint (`forge-node.py service`, as the service identity)
+
+1. First stage. Then the second-stage closure (`closure.second_stage`) with the paths recorded in the root config.
+2. Read the `Vault` (§5.4). Close the fd.
+3. `node.load(state)` and `check_invocation(session="scheduler", unattended=True)`. `profile` must be
+   `autonomous_isolated`; otherwise refuse with `profile_mismatch`, permanent. Then check the node binding.
+4. **Runtime wait** (bounded, default 300 s; macOS: the Lima VM boots under its own daemon): poll the recorded socket
+   with WF-008A endpoint verification and continuity (`runtime`). On timeout, exit 75.
+5. Write `<ipc>/status.json` (`wellforge-node-status/1`: `phase`, `code`, `reason`, `since`, `release_id`, `pid`,
+   `credentials` as names only, `cloud_connected: "unavailable (WF-008C)"`) with an atomic replace, mode 0640.
+6. **Target.**
+   - Before WF-009 integration the target is `none`: phase `ready`, and no dispatch, no recovery and no scheduling.
+     It stays up and handles SIGTERM.
+   - After integration the target is WF-009's scheduler, which performs WF-007 `recover` plus WF-008A reconciliation
+     before its first dispatch (its plan §8, step 1). WF-008B never dispatches and never recovers on its own.
+
+**Exit codes** (both platforms):
+
+| Exit | Meaning | Service manager |
+|---|---|---|
+| 0 | stopped deliberately, including a permanent refusal (`phase: refused`) | no restart |
+| 75 | transient | restart after ≥ 30 s |
+| 70 | internal | restart after ≥ 30 s |
+| 3 | first stage | treated as permanent: launchd restarts it (non-zero) but it is throttled; systemd `RestartPreventExitStatus=3` |
+
+## 7. Service definitions (`services.py`)
+
+**macOS `dev.wellforge.node.plist`** (root job, the bootstrap):
+- `ProgramArguments` absolute into `<rel>`;
+- no `EnvironmentVariables`;
+- `RunAtLoad`; `KeepAlive={SuccessfulExit:false}`; `ThrottleInterval=30`; `Umask=63`;
+- `StandardOutPath` and `StandardErrorPath` = the bootstrap log;
+- `ProcessType=Standard`.
+
+**macOS `dev.wellforge.lima.plist`:**
+- `UserName=_wellforge`, `GroupName=_wellforge`, `InitGroups=false`;
+- `ProgramArguments=[<rel>/lima/bin/limactl, start, --foreground, --tty=false, wellforge-node]`;
+- `EnvironmentVariables={LIMA_HOME, HOME, PATH=<rel>/lima/bin:/usr/bin:/bin:/usr/sbin:/sbin}`;
+- the same `KeepAlive` and throttle; `Umask=63`; logs in `<data>/logs`.
+
+`limactl autostart` is not used, because it would point at the operator-writable Homebrew `limactl`.
+
+**Linux `wellforge-node.service`:**
+- `User=wellforge`, `Group=wellforge`, `SupplementaryGroups=`;
+- `ExecStart` absolute;
+- `LoadCredentialEncrypted=<NAME>:/etc/wellforge/credentials/<NAME>.cred` per slot;
+- `Restart=on-failure`, `RestartSec=30`, `RestartPreventExitStatus=3`;
+- `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ReadWritePaths=/var/lib/wellforge /run/wellforge`, `PrivateTmp=yes`,
+  `RestrictSUIDSGID=yes`, `LockPersonality=yes`, `ProtectKernelTunables=yes`, `ProtectControlGroups=yes`;
+- `After` and `Wants` the service user's `user@<uid>.service`.
+
+**Linux `wellforge-docker.service`** (user unit, `ConditionUser=wellforge`): `ExecStart=/usr/bin/dockerd-rootless.sh`,
+`Restart=on-failure`, `RestartSec=30`.
+
+**Linux tmpfiles:** `d /run/wellforge 0750 wellforge wellforge-ops -`.
+
+Rendering is deterministic and byte-compared by `verify`. Validation uses `plutil -lint` (macOS) and
+`systemd-analyze verify` (CI).
+
+**Lima template** `config/node/lima/wellforge-node.yaml`:
+- `vmType: vz`, 4 CPU, 6 GiB, 20 GiB;
+- images pinned by digest (taken from the Lima 2.3.0 bundled template at pin time);
+- `mounts: []`, `containerd: {system: false, user: false}`;
+- a provision script that installs rootless Docker from Docker's apt repository with the key fingerprint and package
+  versions pinned;
+- `portForwards`: the Docker socket only (`guestSocket` → `{{.Dir}}/sock/docker.sock`), then `ignore: true` rules for
+  every guest IP;
+- it must pass WF-008A `closure.check_lima`.
+
+## 8. Doctor and error codes
+
+`forge-node doctor [--json]` is read-only, and the result is `ok` only when every applicable check passes. A check the
+caller's uid cannot read is `unverifiable` (never ok) and names the user who can run it. The checks are:
+- release hashes;
+- the layout chain;
+- the closure;
+- definitions equal to their rendering and loaded (`launchctl print system/<label>`, `systemctl show`);
+- identities (§2);
+- operator membership of the ops group, and the operator's admin status (reported);
+- the IPC directory and the status file;
+- the Lima config (`check_lima`);
+- credential slots (declared names; loaded names from the status file);
+- the FileVault status and the boot-recovery class (§11);
+- `cloud_connected: unavailable (WF-008C)`.
+
+`NodeError` codes (closed set): `artifact_unverified`, `bundle_unverified`, `install_unsafe`, `identity_conflict`,
+`identity_unverifiable`, `not_root`, `not_quiescent`, `schema_incompatible`, `credential_unavailable`, `slot_refused`,
+`profile_mismatch`, `runtime_unavailable`, `closure_unverified`, `service_definition_mismatch`, `unsupported_platform`,
+`config_invalid`. Each carries an operator action string.
+
+## 9. AC → evidence
+
+| AC | Executable evidence | Required environment |
+|---|---|---|
+| 1 | `forgenode-bundle.test.py` (determinism, tamper, hash path), `forgenode-install.test.py` (staging plan, idempotence, uninstall) | local + CI; **real**: CI Linux install job, macOS window |
+| 2 | `forgenode-identity.test.py` (command plans, conflict refusal); real `check_invocation` against the created identity | **real**: CI Linux job, macOS window |
+| 3 | `forgenode-install.test.py` verify-after-tamper (operator-writable file, extra `.pth`, writable parent); closure on the installed tree | **real**: CI Linux job, macOS window |
+| 4 | `forgenode-service.test.py` (exit-code mapping, bounded wait, status); systemd restart/refusal observed in CI; launchd in the window | **real**: CI, macOS window |
+| 5 | CI: start the service, end the session that started it, service still active; macOS: SSH disconnect | **real** |
+| 6 | `forgenode-secrets.test.py`, `forgenode-service.test.py` (missing, oversized, timeout, fake `security` stderr classes) | local + real |
+| 7.1 | `forgenode-secrets.test.py`; CI `systemd-creds` round trip with a synthetic value; macOS §5.3 proof | **real** |
+| 7.2 | `forgenode-secrets.test.py` (Vault reused across N attempts, fd grants); real container delivery digest check | CI (rootless dockerd) + macOS window |
+| 7.3 | readiness probe test with a fake harness; real: `not_exercised` while the verified image has no harness | stated |
+| 7.4 | not in WF-008B (WF-008C) | — |
+| 8 | existing WF-007/WF-008A recovery suites (reused, unchanged) + `forgenode-service.test.py` (no dispatch before target) + WF-009 scenario after integration | after WF-009 |
+| 9 | the existing suites green on the branch (`mise run check`) | local + CI |
+| 10 | `forgenode-policy.test.py`: no code path writes or accepts `unrestricted`/egress; doctor line | local |
+| 11 | WF-009 integration scenario (gateway across uids) | after WF-009 |
+| 12 | `docs/NODE-DEPLOYMENT.md`, `specs/…/evidence.md`, pinned by `forgenode-docs.test.py` | local |
+
+Evidence reuse:
+- WF-008A's real-Docker results (CI run 48285329759) are reused only for the unchanged `forgeworker` code paths.
+- WF-008B evidence is new.
+- A fake-root or rendering test never stands in for a "real" cell.
+
+## 10. WF-009 integration contract (after merge; nothing here is implemented before)
+
+1. **Scheduler session.** `forge-sched serve` gets an autonomous mode: `check_session(session="scheduler",
+   unattended=True)` on an `autonomous_isolated` node. WF-008B's `service.py` calls it as the target, passing a
+   `NodeContext(node, vault, ipc_dir, status, runtime)`. Credentials reach the adapter from the `Vault`, never from
+   `CLAUDE_CONFIG_DIR` / `claude auth login`.
+2. **Gateway.** The socket is `<ipc>/sched.sock`, owner the service identity, group ops, mode 0660; the directory is
+   0750 and operators cannot write it. Owner, group and mode are verified at bind and at every accept. The peer uid comes
+   from the kernel and is checked against the root-owned `operators.json`. Group membership grants transport only.
+   Disconnected peers are handled by WF-009's existing fix, which is kept.
+3. **Store and state** stay in `<state>` (0700). Operators never get them.
+
+## 11. Boot recovery classes and the real-host window
+
+| Class | When | Human |
+|---|---|---|
+| A: no intervention | FileVault off, or a planned `fdesetup authrestart`; Linux without interactive disk unlock; power restore with `autorestart` | none |
+| B: remote human authentication | FileVault on, macOS 26 Apple silicon with Remote Login enabled: unlock over SSH in preboot (operator-stated platform capability, UNVERIFIED on this host, where FileVault is off). Preboot has no Tailscale: a LAN path or a LAN jump host is needed | remote |
+| C: physical presence | FileVault on and no network path in preboot | on site |
+
+`doctor` reports the class. WF-008B never changes FileVault.
+
+**Outcomes decided only on the real host** (provisioning window, `docs/NODE-PROVISIONING.md`):
+1. the D2 proof (§5.3);
+2. whether `limactl start --foreground` under a LaunchDaemon with `UserName=_wellforge` and no GUI session can start a
+   `vz` VM;
+3. the host socket's mode and owner as Lima creates it (it must pass WF-008A `check_socket_path`);
+4. whether the release `limactl` keeps its virtualization entitlement;
+5. `getgroups()` after the drop.
+
+Each outcome is recorded in `evidence.md`. A failure stops that part and goes to the next brief.
+
+## 12. Risks
+
+- **Same-uid runtime (D1).** A VM, hypervisor or rootlesskit escape is a control-plane compromise. This is stated in
+  the docs and in `doctor`'s notes.
+- **macOS Keychain caller isolation** is unproven until §5.3 runs.
+- **Worker image.** There is no published worker image to pull by digest yet; publishing one is an external operation
+  that needs authorization. AC-7.2 real delivery uses the WF-008A test image procedure in CI.
+- **Shared `check-all.sh` and `ci.yml`:** WF-009 edits them too, so these edits are kept additive and rebased after it merges.
