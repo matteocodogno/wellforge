@@ -102,3 +102,18 @@ These are choices the agents made that the spec, plan and tasks did not dictate.
 - fix (follow-up): approvals are now opened at the current head once their start prerequisites succeed (open_reachable_approvals); preauthorized grants are bound to (run, task, request digest, gate, scope digest), with the revision left out by design (the request digest pins the base)
 - fix (follow-up): s09 flake root cause: a tick saw a half-written submit (head written last); open runs are skipped until their head row exists
 - fix (follow-up): the supervisor never passed uncommitted.patch to import_container (container edits were dropped); the patch is checked against the ledger sha256 and size cap, and a mismatch → policy_violation. Debt: no unit test for a tampered patch
+
+## Security fix round 1 (M1, M2, L3, L4, L5, L8) · backend-dev · 2026-12-11
+- default: an empty `harness.tools` is refused at submit (`request_invalid`); `_launch` also refuses a stored request with no tools — why: a falsy list fell back to a default with unrestricted Bash — where: request.py `parse_request`, supervisor.py `_launch`
+- default: `native-review` tools are the exact-string intersection with the read-only set; a bare `Bash` narrows to the git-read patterns. The default request gives the reviewer Read, Glob and Grep only — why: literal intersection; reviewer less capable by default — where: adapter.py `_tools_for`
+- reinterpretation: an empty intersection raises `ValueError`, mapped to `harness_unavailable` — why: an empty allowlist would break the CLI or widen the reviewer — where: adapter.py
+- assumption: `--settings '{"disableAllHooks":true}'` is the right flag and key, and loads alongside `--setting-sources project` — why: `--help` confirms `--settings` but not the key; unverifiable offline — where: adapter.py `HARD_SETTINGS`
+- assumption: deny rules `Edit(.claude/**)`, `Write(.claude/**)`, `NotebookEdit(.claude/**)` use the CLI path syntax relative to cwd; the delivery refusal is the backstop — where: adapter.py `DENIED_TOOLS`
+- scope: a Bash-capable `native-execute` attempt can still write `.claude/` through the shell; only the delivery refusal stops it. The reviewer's git-read Bash is not a sandbox (`git diff --output`), but the review workspace is never delivered — where: adapter.py, delivery.py
+- reinterpretation: evidence is collected only for native gate attempts; full-profile `gate:<producer>` attempts no longer carry evidence — where: supervisor.py `_deliver`
+- default: `scan_tree` covers the whole finished tree, not the delta. A base that already holds a secret-named file (this repo does: a `.env.example.jinja` template) is refused at every changed delivery and at publish — where: delivery.py `_finish`, `publish`
+- default: reason tokens `claude_dir_changed`, `forge_case`, `secret_file`, `symlink_escape`, `unsafe_path`/`fs_unsafe_path`, class `policy_violation` (never retried) — where: delivery.py
+- default: on `caller_unknown` the gateway closes without draining the client's bytes; verified on macOS only — where: gateway.py `handle`
+- default: wsinit percent-encodes its `file://` URL with a local helper (`file_url`), equal to `quote(path, safe="/")` — where: wsinit.py
+- scope: edited forgesched-mutants.py (8 new mutants; the `decide` request-id mutant replaced by two on `check_command_args`), forgesched_testlaunch.py and the Claude Code declaration JSON — where: scripts/tests, wellforge-plugin/scripts/tests, adapters/contract/declarations
+- default: the scenario suite was re-run with Docker Desktop (development profile) for the 86-pass result — where: forgesched-scenarios
