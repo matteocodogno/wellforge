@@ -112,32 +112,34 @@ for label, data in BAD_DOCS:
 # the protected file: the same checks as node.json
 state = os.path.join(ROOT, "state")
 os.mkdir(state, 0o700)
-C.raises("E1- absent catalogue", "network_policy_unsupported", lambda: E.read_catalogue(state))
+C.raises("E1- absent catalogue", "network_policy_unsupported", lambda: E.read_catalogue(state, allow_sticky=True))
 try:
-    E.read_catalogue(state)
+    E.read_catalogue(state, allow_sticky=True)
 except WorkerError as e:
     C.check("E1- absent catalogue reason", e.detail.get("reason"), "egress_catalogue_missing")
 path = os.path.join(state, E.CATALOGUE_FILE)
 with open(path, "wb") as f:
     f.write(cat(GOOD))
 os.chmod(path, 0o600)
-C.check("E1+ a protected catalogue resolves", E.resolve(state, "claude", run_id="r1", attempt_id="a1", runtime_id="rt"), s1)
+C.check("E1+ a protected catalogue resolves", E.resolve(state, "claude", run_id="r1", attempt_id="a1", runtime_id="rt", allow_sticky=True), s1)
 os.chmod(path, 0o640)
-C.raises("E1- a group-readable catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(state))
+C.raises("E1- a group-readable catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(state, allow_sticky=True))
 os.chmod(path, 0o600)
 os.link(path, path + ".2")
-C.raises("E1- a hard-linked catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(state))
+C.raises("E1- a hard-linked catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(state, allow_sticky=True))
 os.unlink(path + ".2")
 os.rename(path, path + ".real")
 os.symlink(path + ".real", path)
-C.raises("E1- a symlinked catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(state))
+C.raises("E1- a symlinked catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(state, allow_sticky=True))
 os.unlink(path)
 os.rename(path + ".real", path)
 C.raises("E1- a catalogue owned by someone else is refused", "fs_unsafe_path",
-         lambda: E.read_catalogue(state, owners=(os.geteuid() + 1,)))
+         lambda: E.read_catalogue(state, owners=(os.geteuid() + 1,), allow_sticky=True))
 os.chmod(state, 0o750)
-C.raises("E1- a catalogue in a group-accessible state dir is refused", "fs_unsafe_path", lambda: E.read_catalogue(state))
+C.raises("E1- a catalogue in a group-accessible state dir is refused", "fs_unsafe_path", lambda: E.read_catalogue(state, allow_sticky=True))
 os.chmod(state, 0o700)
+C.check("E1+ restored: the same catalogue resolves again (so each refusal above was its own cause, not the temp path)",
+        E.resolve(state, "claude", run_id="r1", attempt_id="a1", runtime_id="rt", allow_sticky=True), s1)
 
 C.check("E1 canonical_host is the same function in egress.py and the relay",
         inspect.getsource(E.canonical_host), inspect.getsource(R.canonical_host))
