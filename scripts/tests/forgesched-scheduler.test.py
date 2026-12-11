@@ -390,6 +390,41 @@ C.check("a task that failed and was re-queued between two ticks is offered again
         "the in-flight set)", fast.count(t8), 2)
 SCH7.tick()
 C.check("... and once dispatched again (no newer attempt) it stays in flight: not handed out twice", fast.count(t8), 2)
+# a submit still being written (its head is written last) is invisible: a tick inside that window saw its tasks with no
+# edges yet - every one start-clear, the close task included - and dispatched them out of order (the s09 flake)
+_real_head = STORE.cas_run_head
+
+
+def _crash_before_head(**kw):
+    raise RuntimeError("simulated: the submit stops before its head")
+
+
+STORE.cas_run_head = _crash_before_head
+_n[0] += 1
+half_req = {"schema": R.SCHEMA, "request_id": "half-1", "repo": REPO, "base": BASE, "feature": "specs/0001-demo",
+            "objective": "x", "acceptance": ["AC-1"], "profile": "native", "rigor": "production", "declared_risk": "low",
+            "harness": {"adapter": "fake"}, "scope": {"paths": ["half/**"]}, "envelope": {"backend": "host"},
+            "preauthorized": ["spec-approval"]}
+try:
+    R.submit(STORE, CFG, half_req, os.geteuid(), ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(REPO, ".git")))
+except RuntimeError:
+    pass
+finally:
+    STORE.cas_run_head = _real_head
+half_run = R._query(STORE, "SELECT run_id FROM run_requests WHERE json_extract(request_json, '$.request_id') = 'half-1'")
+half_id = half_run[0]["run_id"] if half_run else None
+half_rec = Rec()
+SCH8 = S.Scheduler(STORE, CF.Config(**dict(CFG.__dict__, concurrency=50, run_concurrency=50)), half_rec.dispatch, CLOCK)
+SCH8.tick()
+C.check("a half-written submit (tasks, specs, edges, approvals, no head) is invisible to the scheduler: none of its "
+        "tasks is dispatched", (half_id is not None, [r for r, _ref in half_rec.sent if r == half_id],
+                                half_id in SCH8.open_runs()), (True, [], False))
+rep_half = R.submit(STORE, CFG, half_req, os.geteuid(), ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(REPO, ".git")))
+half_rec.sent.clear()
+SCH8.tick()
+C.check("... the replay that writes the head completes it: only then its first task (prepare) is dispatched",
+        (rep_half.get("run_id"), [ref for r, ref in half_rec.sent if r == half_id]), (half_id, ["prepare"]))
+
 CLOCK.advance(10 * 86400)
 late = Rec()
 S.Scheduler(STORE, CFG, late.dispatch, CLOCK).tick()

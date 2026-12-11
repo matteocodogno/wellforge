@@ -882,8 +882,10 @@ class Supervisor:
             self.maintain_run(store, run_id)
 
     def _open_runs(self, store):
+        # a run without a head is still being submitted (scheduler.open_runs): nothing to maintain or close yet
         return [r["run_id"] for r in _query(store, "SELECT r.run_id FROM runs r JOIN run_requests q ON q.run_id = "
-                                                   "r.run_id WHERE r.state = 'open' ORDER BY r.created_at, r.run_id")]
+                                                   "r.run_id JOIN run_heads h ON h.run_id = r.run_id "
+                                                   "WHERE r.state = 'open' ORDER BY r.created_at, r.run_id")]
 
     def _cancel_queued(self, store, view):
         for t in view["tasks"]:

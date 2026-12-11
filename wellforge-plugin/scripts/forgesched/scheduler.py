@@ -156,8 +156,13 @@ class Scheduler:
         return self._plans[plan_sha256]
 
     def open_runs(self):
+        """Open runs whose submit is complete. Submit writes the run, its request, tasks, specs, edges, budget and
+        approvals one by one and the run head LAST (request.py step 9): a run without a head is still being written,
+        and a tick inside that window saw tasks with no edges yet (every one start-clear, the close task included) or
+        no spec at all, and could dispatch them out of order. Such a run is invisible until its head exists."""
         return [r["run_id"] for r in _query(
             self.store, "SELECT r.run_id FROM runs r JOIN run_requests q ON q.run_id = r.run_id "
+                        "JOIN run_heads h ON h.run_id = r.run_id "
                         "WHERE r.state = 'open' ORDER BY r.created_at, r.run_id")]
 
     def views(self):
