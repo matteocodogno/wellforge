@@ -92,3 +92,8 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
 
   This replaces the two-pass install the CI job needed. A fresh node never starts its control plane before its slots
   and its runtime exist. `install --canary-image` keeps the one-shot path for a daemon that already holds the image.
+- **A14 (T9 finding).** Every launch of the bundled interpreter is `-I -S -B`. This covers the printed install
+  line, the LaunchDaemon and systemd `ExecStart` argv, the bootstrap's exec of the service, the runtime registration
+  and the proof driver's check of the installed plist. Under `-I -S` alone, Python writes `encodings/__pycache__` at
+  start-up, before `forge-node.py` can set `sys.dont_write_bytecode`. As root that lands inside the root-owned tree,
+  and the installer's re-check and `verify` then refuse the tree. The real Linux install found this.

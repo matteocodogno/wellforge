@@ -30,7 +30,7 @@ SEC, LC, SUDO, ENV = "/usr/bin/security", "/bin/launchctl", "/usr/bin/sudo", "/u
 SVC, SLOT, KC = "dev.wellforge.node", "WELLFORGE_PROOF_TOKEN", "/Library/Keychains/System.keychain"
 PY = LAY.python("3.13.1")
 CFG = T.sample_config(credentials=[{"name": SLOT, "purpose": "proof:d2"}])
-BOOT = [PY, "-I", "-S", LAY.entry_script(T.RELEASE_ID), "bootstrap", "--config", LAY.node_config]
+BOOT = [PY, "-I", "-S", "-B", LAY.entry_script(T.RELEASE_ID), "bootstrap", "--config", LAY.node_config]
 PLIST = LAY.service_definitions["node_plist"]
 
 

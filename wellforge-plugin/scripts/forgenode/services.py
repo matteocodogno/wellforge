@@ -94,7 +94,7 @@ def _keepalive():
 
 def _darwin(prod, cfg, python_version, lima_version):
     node = {"Label": SERVICE_LABEL,
-            "ProgramArguments": [prod.python(python_version), "-I", "-S", prod.entry_script(cfg["release_id"]),
+            "ProgramArguments": [prod.python(python_version), "-I", "-S", "-B", prod.entry_script(cfg["release_id"]),
                                  "bootstrap", "--config", prod.node_config],
             "StandardOutPath": prod.bootstrap_log, "StandardErrorPath": prod.bootstrap_log,
             "ProcessType": "Standard"}
@@ -139,7 +139,7 @@ def _linux(prod, cfg, python_version):
     user = _spec(svc["user"], "service.user")
     user_manager = "user@%d.service" % svc["uid"]
     exec_start = " ".join(_exec_arg(a, "ExecStart") for a in (
-        prod.python(python_version), "-I", "-S", prod.entry_script(cfg["release_id"]), "service",
+        prod.python(python_version), "-I", "-S", "-B", prod.entry_script(cfg["release_id"]), "service",
         "--config", prod.node_config))
     creds = [("LoadCredentialEncrypted", "%s:%s" % (_spec(n, "credential slot"),
                                                     _spec(prod.credential_file(n), "credential file")))

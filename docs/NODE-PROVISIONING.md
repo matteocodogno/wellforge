@@ -100,7 +100,7 @@ Claude session) keep their groups.
 /usr/bin/sudo /bin/sh -c 'cd /Library/WellForge/incoming/<DIGEST> && test "$(/usr/bin/find . -type f ! -path ./SHA256SUMS | LC_ALL=C /usr/bin/sort)" = "$(/usr/bin/cut -c 67- SHA256SUMS)"'
 /usr/bin/sudo /bin/sh -c 'cd /Library/WellForge/incoming/<DIGEST> && /usr/bin/shasum -a 256 -c SHA256SUMS'
 /usr/bin/sudo /bin/sh -c 'cd /Library/WellForge/incoming/<DIGEST> && test "$(/usr/bin/shasum -a 256 SHA256SUMS | /usr/bin/cut -c 1-64)" = <DIGEST>'
-/usr/bin/sudo /Library/WellForge/incoming/<DIGEST>/python/bin/python3.13 -I -S /Library/WellForge/incoming/<DIGEST>/wellforge/forge-node.py install --bundle /Library/WellForge/incoming/<DIGEST> --expect-digest <DIGEST> --operator OPERATOR --authorized-by AUTHORIZED_BY
+/usr/bin/sudo /Library/WellForge/incoming/<DIGEST>/python/bin/python3.13 -I -S -B /Library/WellForge/incoming/<DIGEST>/wellforge/forge-node.py install --bundle /Library/WellForge/incoming/<DIGEST> --expect-digest <DIGEST> --operator OPERATOR --authorized-by AUTHORIZED_BY
 ```
 <!-- END generated:provisioning:darwin -->
 
@@ -135,7 +135,7 @@ removed at the end. The five rows of plan §5.3 are evaluated by `forgenode.proo
 driver `forgenode/proofhost.py`, run from the installed release as root:
 
 ```sh
-/usr/bin/sudo /Library/WellForge/python/<version>/bin/python3.13 -I -S \
+/usr/bin/sudo /Library/WellForge/python/<version>/bin/python3.13 -I -S -B \
   /Library/WellForge/releases/<release-id>/wellforge/forge-node.py proof keychain --operator OPERATOR
 ```
 
@@ -211,7 +211,7 @@ change, no existing service restarted, no reboot or logout.
 From the installed release (never from the development clone):
 
 ```sh
-/usr/bin/sudo /Library/WellForge/python/<version>/bin/python3.13 -I -S \
+/usr/bin/sudo /Library/WellForge/python/<version>/bin/python3.13 -I -S -B \
   /Library/WellForge/releases/<release-id>/wellforge/forge-node.py uninstall
 ```
 

@@ -129,7 +129,7 @@ fails `artifact_unverified`.
    - the sorted `find . -type f ! -name SHA256SUMS` list equals the path column of `SHA256SUMS`;
    - `shasum -a 256 -c SHA256SUMS` passes (Linux `sha256sum -c`);
    - `shasum -a 256 SHA256SUMS` equals the CI digest.
-4. Only then: `sudo <incoming>/<digest>/python/bin/python3.13 -I -S <incoming>/<digest>/wellforge/forge-node.py install
+4. Only then: `sudo <incoming>/<digest>/python/bin/python3.13 -I -S -B <incoming>/<digest>/wellforge/forge-node.py install
    --bundle <incoming>/<digest> --expect-digest <digest> --operator <name> --authorized-by <text>`.
 
 `forge-node plan` prints exactly these commands; `docs/NODE-PROVISIONING.md` is generated from it and pinned by a test.
@@ -245,7 +245,7 @@ The Lima instance is not recreated by an upgrade.
    the `getrlimit` bound). stdin becomes `/dev/null`. The service reopens stdout/stderr onto `<data>/logs/service.log`
    (service-owned) as its first act after the first stage, so it neither writes into nor can truncate the root-only
    bootstrap log (N2).
-7. `execve` the fixed service argv (`<install>/python/<version>/bin/python3.13 -I -S <rel>/wellforge/forge-node.py service --config …
+7. `execve` the fixed service argv (`<install>/python/<version>/bin/python3.13 -I -S -B <rel>/wellforge/forge-node.py service --config …
    --credentials-fd N`) with the environment `{}`.
 
 Exits of the root bootstrap: 0 for a refusal it cannot hand to the service (first stage, drop pre-check), 75 for a

@@ -30,7 +30,7 @@ never get the runtime socket, host mounts, privileged capabilities or the contro
 
 ## Commands
 
-All commands are `python3.13 -I -S forge-node.py <command>`, run with the bundled interpreter. The first stage refuses
+All commands are `python3.13 -I -S -B forge-node.py <command>`, run with the bundled interpreter (`-B`: no bytecode is ever written into the root-owned trees, which `verify` would report as extra files). The first stage refuses
 anything else: no `-I -S`, any `PYTHON*`/`DYLD_*`/`LD_*` variable, or an interpreter/code path that is not root- or
 caller-owned and not group/other-writable.
 

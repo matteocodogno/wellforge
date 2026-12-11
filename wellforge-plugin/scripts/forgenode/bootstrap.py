@@ -312,7 +312,7 @@ def _main(argv, sx):
     if python is None:
         return _stop(sx, "install_unsafe", "interpreter")
     uid, gid = cfg["service"]["uid"], cfg["service"]["gid"]
-    service = [python, "-I", "-S", lay.entry_script(cfg["release_id"]), "service", "--config", lay.node_config]
+    service = [python, "-I", "-S", "-B", lay.entry_script(cfg["release_id"]), "service", "--config", lay.node_config]
 
     values, failure = _retrieve(sx, CF.slot_names(cfg))
     if failure is None:

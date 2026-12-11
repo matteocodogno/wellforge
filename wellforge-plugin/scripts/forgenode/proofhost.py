@@ -231,10 +231,10 @@ class KeychainProof:
         except (ValueError, AttributeError, plistlib.InvalidFileException):
             args = None
         prefix = self.lay.install_root + "/python/"
-        if not (isinstance(args, list) and len(args) == 7 and all(isinstance(a, str) for a in args)
-                and args[0].startswith(prefix) and args[1:3] == ["-I", "-S"]
-                and args[3] == self.lay.entry_script(self.cfg["release_id"])
-                and args[4:] == ["bootstrap", "--config", self.lay.node_config]):
+        if not (isinstance(args, list) and len(args) == 8 and all(isinstance(a, str) for a in args)
+                and args[0].startswith(prefix) and args[1:4] == ["-I", "-S", "-B"]
+                and args[4] == self.lay.entry_script(self.cfg["release_id"])
+                and args[5:] == ["bootstrap", "--config", self.lay.node_config]):
             raise NodeError("service_definition_mismatch", "the installed %s does not run the bootstrap" % plist,
                             "run forge-node verify", {"path": plist})
         return args

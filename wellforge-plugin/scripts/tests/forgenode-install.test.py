@@ -163,7 +163,7 @@ for platform in ("darwin", "linux"):
            all(c.startswith("/usr/bin/sudo /") for c in cmds))
     for needle in ("find . -type l", "find . ! -type f ! -type d", "! -path ./SHA256SUMS | LC_ALL=C /usr/bin/sort",
                    "/usr/bin/cut -c 67- SHA256SUMS", "/usr/bin/cut -c 1-64)\" = %s" % digest, "chmod -R go-w,ugo-s",
-                   "/python/bin/python3.13 -I -S ", "--expect-digest %s" % digest, "/incoming/%s" % digest):
+                   "/python/bin/python3.13 -I -S -B ", "--expect-digest %s" % digest, "/incoming/%s" % digest):
         C.true("%s: provisioning lines contain %r" % (platform, needle), needle in text)
     if platform == "darwin":
         for needle in ("/usr/bin/ditto --noacl --noextattr --noqtn '/Users/op/wf bundle' ", "/bin/chmod -R -N ",
@@ -180,10 +180,10 @@ for platform in ("darwin", "linux"):
     from forgenode import cli as CLI
     import shlex as _sh
     argv = _sh.split(cmds[-1])
-    C.check("%s: the install line runs forge-node.py from incoming/ with -I -S" % platform,
-            (argv[2:4], argv[4].endswith("/wellforge/forge-node.py")), (["-I", "-S"], True))
+    C.check("%s: the install line runs forge-node.py from incoming/ with -I -S -B" % platform,
+            (argv[2:5], argv[5].endswith("/wellforge/forge-node.py")), (["-I", "-S", "-B"], True))
     try:
-        ns = CLI._parser().parse_args(argv[5:])
+        ns = CLI._parser().parse_args(argv[6:])
         parsed = (ns.cmd, ns.digest, ns.canary_image)
     except CLI._Usage as e:
         parsed = "usage: %s" % e
@@ -313,8 +313,8 @@ C.check("limactl PATH is the Lima dir then system dirs only", lima_cmd[2]["PATH"
         lay.lima_dir("2.3.0") + "/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 C.true("services are bootstrapped through launchctl", ["/bin/launchctl", "bootstrap", "system", lay.service_definitions["node_plist"]] in cmds)
 reg = [c for c in cmds if "register" in c][0]
-C.check("runtime registration: the stable interpreter, -I -S, as the service, trusted peer = service uid",
-        (reg[:3], reg[reg.index("--trusted-peer") + 1]), ([lay.python("3.13.18+20261208"), "-I", "-S"], "401"))
+C.check("runtime registration: the stable interpreter, -I -S -B (no bytecode in the root-owned tree), as the service, trusted peer = service uid",
+        (reg[:4], reg[reg.index("--trusted-peer") + 1]), ([lay.python("3.13.18+20261208"), "-I", "-S", "-B"], "401"))
 C.check("installed file modes: interpreter 0755, module 0644, dirs 0755",
         (T.mode(lay.python("3.13.18+20261208")), T.mode(lay.python_home("3.13.18+20261208") + "/lib/python3.13/os.py"),
          T.mode(lay.release_dir(cfg["release_id"]) + "/wellforge")), (0o755, 0o644, 0o755))

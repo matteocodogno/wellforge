@@ -223,7 +223,7 @@ def everything(sx):
     return "".join(parts) + "".join(sx.lines)
 
 
-SERVICE = [PY, "-I", "-S", LAY.entry_script(T.RELEASE_ID), "service", "--config", LAY.node_config]
+SERVICE = [PY, "-I", "-S", "-B", LAY.entry_script(T.RELEASE_ID), "service", "--config", LAY.node_config]
 
 # ── success ────────────────────────────────────────────────────────────────────────────────────────────
 code, sx = run()

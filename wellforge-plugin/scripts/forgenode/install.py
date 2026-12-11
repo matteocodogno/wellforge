@@ -315,7 +315,7 @@ def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", 
         sh('test "$(/usr/bin/find . -type f ! -path ./%s | LC_ALL=C /usr/bin/sort)" = "$(/usr/bin/cut -c 67- %s)"' % (SUMS, SUMS)),
         sh("%s -c %s" % (shasum, SUMS)),
         sh('test "$(%s %s | /usr/bin/cut -c 1-64)" = %s' % (shasum, SUMS, digest)),
-        sudo + "%s/python/bin/python3.13 -I -S %s/wellforge/forge-node.py install --bundle %s --expect-digest %s "
+        sudo + "%s/python/bin/python3.13 -I -S -B %s/wellforge/forge-node.py install --bundle %s --expect-digest %s "
                "--operator %s --authorized-by %s"
                % (q(dst), q(dst), q(dst), digest, q(operator), q(authorized_by)),
     ]
@@ -896,7 +896,7 @@ class StagingExecutor(_Executor):
 
 
 def _register_argv(python, script, state_dir, runtime_id, socket, canary_image, authorized_by, data_root, uid):
-    return [python, "-I", "-S", script, "runtime", "register", runtime_id, "--state-dir", state_dir, "--socket", socket,
+    return [python, "-I", "-S", "-B", script, "runtime", "register", runtime_id, "--state-dir", state_dir, "--socket", socket,
             "--canary-image", canary_image, "--authorized-by", authorized_by, "--trusted-peer", str(uid),
             "--data-root", data_root]
 

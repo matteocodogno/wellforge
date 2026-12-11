@@ -42,7 +42,7 @@ LIMA_PLIST = mac.service_definitions["lima_plist"]
 node = plistlib.loads(dm[NODE_PLIST])
 C.check("node plist: every key", node, {
     "Label": "dev.wellforge.node",
-    "ProgramArguments": ["/Library/WellForge/python/%s/bin/python3.13" % PYV, "-I", "-S",
+    "ProgramArguments": ["/Library/WellForge/python/%s/bin/python3.13" % PYV, "-I", "-S", "-B",
                          "/Library/WellForge/releases/%s/wellforge/forge-node.py" % REL, "bootstrap",
                          "--config", "/Library/WellForge/etc/deployment.json"],
     "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "Umask": 63,
@@ -51,8 +51,8 @@ C.check("node plist: every key", node, {
     "ProcessType": "Standard"})
 C.true("node plist: no EnvironmentVariables (root job starts from launchd's environment)", "EnvironmentVariables" not in node)
 C.true("node plist: no UserName (the bootstrap drops privileges itself)", "UserName" not in node and "GroupName" not in node)
-C.check("node plist argv uses layout (B6 stable interpreter, entry script)", node["ProgramArguments"][:4],
-        [mac.python(PYV), "-I", "-S", mac.entry_script(REL)])
+C.check("node plist argv uses layout (B6 stable interpreter, entry script)", node["ProgramArguments"][:5],
+        [mac.python(PYV), "-I", "-S", "-B", mac.entry_script(REL)])
 lima = plistlib.loads(dm[LIMA_PLIST])
 C.check("lima plist: every key", lima, {
     "Label": "dev.wellforge.lima",
@@ -68,7 +68,7 @@ C.check("lima plist: every key", lima, {
 C.true("lima plist: limactl is the pinned root-owned one, never Homebrew's",
        lima["ProgramArguments"][0] == mac.limactl(LIMAV) and "homebrew" not in dm[LIMA_PLIST].decode().lower())
 # Byte pins: plistlib output must not drift between Pythons (3.9 and 3.13 measured identical).
-C.check("node plist bytes pinned", hashlib.sha256(dm[NODE_PLIST]).hexdigest()[:16], "f75a54fece8c86a3")
+C.check("node plist bytes pinned", hashlib.sha256(dm[NODE_PLIST]).hexdigest()[:16], "473797a6ab13c9a1")
 C.check("lima plist bytes pinned", hashlib.sha256(dm[LIMA_PLIST]).hexdigest()[:16], "b610c251b0382dd2")
 
 # ── Linux goldens (byte-exact) ──────────────────────────────────────────────────────────────────────────
@@ -85,7 +85,7 @@ User=wellforge
 Group=wellforge
 SupplementaryGroups=
 UMask=0077
-ExecStart=/opt/wellforge/python/%s/bin/python3.13 -I -S /opt/wellforge/releases/%s/wellforge/forge-node.py service --config /etc/wellforge/deployment.json
+ExecStart=/opt/wellforge/python/%s/bin/python3.13 -I -S -B /opt/wellforge/releases/%s/wellforge/forge-node.py service --config /etc/wellforge/deployment.json
 LoadCredentialEncrypted=ANTHROPIC_API_KEY:/etc/wellforge/credentials/ANTHROPIC_API_KEY.cred
 Restart=on-failure
 RestartSec=30
@@ -231,7 +231,7 @@ C.check("parse(node unit) service keys in order", list(pu["Service"]), [
     "LockPersonality", "ProtectKernelTunables", "ProtectControlGroups"])
 C.check("parse: empty SupplementaryGroups kept", pu["Service"]["SupplementaryGroups"], [""])
 C.check("parse: ExecStart", pu["Service"]["ExecStart"][0].split(),
-        [lin.python(PYV), "-I", "-S", lin.entry_script(REL), "service", "--config", lin.node_config])
+        [lin.python(PYV), "-I", "-S", "-B", lin.entry_script(REL), "service", "--config", lin.node_config])
 C.check("parse(docker unit)", S.parse(U_DOCKER, dl[U_DOCKER]), {
     "Unit": {"Description": ["WellForge rootless Docker daemon (WF-008B)"], "ConditionUser": ["wellforge"]},
     "Service": {"Type": ["notify"], "NotifyAccess": ["all"], "Delegate": ["yes"], "KillMode": ["mixed"],
