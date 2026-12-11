@@ -44,7 +44,7 @@ T11 and T12 are deferred: each needs its own authorization or the WF-009 merge. 
   - done when: the plan §5.3 and §11 outcomes are recorded with commands and results
 - [ ] T12: [deferred: needs WF-009 merged] scheduler session, gateway across uids, end-to-end scenario — refs: AC-8, AC-11 — deps: T8
   - touch: decided after inspecting the merged WF-009 contracts
-  - done when: the operator-uid submit reaches the service-uid scheduler and an unlisted uid is refused, on the real socket
+  - done when: the operator-uid submit reaches the service-uid scheduler and an unlisted uid is refused, on the real socket; AND the compiled-plan single-snapshot invariant holds (mandatory before protected autonomous scheduling is enabled): the scheduler submit reads the compiled plan ONCE, validates that immutable snapshot with the existing WF-006/WF-007 validation (`create_run`'s `_validate_plan`/`plan_hash`), and derives task construction (`dispatch.build_tasks`), the preauthorization binding, the plan hash and the persisted plan content from those same bytes (`create_run(plan_bytes=...)`), no second plan representation; a deterministic regression test replaces the source plan between the read and the persistence boundary and shows that the run's plan identity and its tasks/authorization cannot diverge. Confirmed 2026-12-11 on WF-009 `b81e808` (read-only): `forgesched/request.py` `_submit_checked` reads the plan at line 508 (json only, unvalidated: tasks + gates) and again via `create_run(plan_path=path)` at line 557 (validated, persisted)
 - [ ] T13: close: QE, security review, eval, done gate — refs: all ACs — deps: T11, T12
   - touch: `specs/20261211-autonomous-deployment/*`
   - done when: the done gate passes
