@@ -41,8 +41,8 @@ from forgesched import request as R  # noqa: E402
 EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 
 
-def out(obj):
-    sys.stdout.write(json.dumps(obj, indent=1, sort_keys=True) + "\n")
+def out(obj, *, line=False):
+    sys.stdout.write((json.dumps(obj, sort_keys=True) if line else json.dumps(obj, indent=1, sort_keys=True)) + "\n")
     sys.stdout.flush()
 
 
@@ -72,6 +72,7 @@ def _spec_reader(cfg):
 
 
 def cmd_serve(args):
+    from forgerun.errors import StoreError
     from forgeworker import node as N
     from forgesched import scheduler as SC   # T6
     state = _state(args)
@@ -89,7 +90,7 @@ def cmd_serve(args):
         SC.check_runner_session(nd)
         own = SC.take_lock(state, allow_sticky=cfg.allow_sticky)
     except SchedError as e:
-        out(e.to_reply())
+        out(e.to_reply(), line=True)
         return EXIT_REFUSED
     store = None
     gw = None
@@ -111,9 +112,15 @@ def cmd_serve(args):
         signal.signal(signal.SIGINT, _stop)
         out({"ok": True, "command": "serve", "state": "serving", "socket": cfg.socket_path, "pid": own.pid,
              "holder_token": own.token, "adapters": sorted(adapters), "adapter_problems": problems,
-             "dispatch": "unavailable until the attempt supervisor (T8) is wired", "trust": TRUST_STATEMENT})
+             "dispatch": "unavailable until the attempt supervisor (T8) is wired", "trust": TRUST_STATEMENT}, line=True)
         sched.run_forever(stop)
         return EXIT_OK
+    except SchedError as e:
+        out(e.to_reply(), line=True)
+        return EXIT_REFUSED
+    except StoreError as e:
+        out({"ok": False, "error": e.code, "detail": {"message": e.message}}, line=True)
+        return EXIT_REFUSED
     finally:
         if gw is not None:
             gw.stop()
