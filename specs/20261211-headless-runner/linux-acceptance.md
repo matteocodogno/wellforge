@@ -177,3 +177,41 @@ The operator may give A1–A3 together.
 - **LIMA_HOME choice.** The procedure keeps its own operator-owned `LIMA_HOME` under the workspace, not `~/.lima`. This satisfies both peers: WF-008B asked for an operator-owned home outside its protected one, and WF-008C asked that the default `~/.lima` stay untouched.
 - **WF-008C.** No conflict. Its window opens only after WF-008B's has closed, with its own operator's approval, and it waits for the VM-deletion notice.
 - **Resulting order (the operators' decision).** WF-008B's window closes, then this run, then WF-008C. Or WF-008C first, then this run. Never concurrently with either.
+
+## 8. Outcome (2026-12-12): live pass not executed, window released
+
+- **Revision.** Product revision 7ca1a88, CI green. It was staged unchanged, and the VM's runtime tree matched it (tests excluded).
+- **Readiness.** The operator ran under umask 0002 (Ubuntu's default). The D-UMASK-1 fix worked in the VM:
+  - doctor passed on every fresh state dir;
+  - prepare attempts launched through WF-008A;
+  - no runner-owned entry was ever group- or other-writable;
+  - doctor refused the preserved pre-fix rehearsal state with `state_unsafe` (36 paths) and changed nothing.
+- **Rehearsals.** All ran with the fake adapter, the real `serve`/gateway/scheduler/supervisor and the real `native-gate.py`. None reached `execute`.
+
+  | # | Result | Cause | Owner |
+  |---|---|---|---|
+  | 1 | partial | pre-fix `fs_unsafe_path` (D-UMASK-1) | fixed in 7ca1a88 |
+  | 2 | serve refused `state_unsafe` | the rehearsal driver wrote its log into the state dir under umask 0002 | driver; correct refusal |
+  | 3 | escalated | prepare refused "work predates the prepared base" | fixture, then D-SHALLOW-1 |
+  | 4 (dry run) | not-ready | the stack-less fixture could not run the production-tier mandatory checks | acceptance procedure |
+  | 5 | submit refused `base_invalid`, no run | the source repo was built under umask 0002 (group-writable dirs) | fixture; see TD-SRC-PERM |
+  | 6 | partial, not launched | WF-008A `workspace_secret_file`: a committed `.npmrc` | fixture; see TD-WS-PREFLIGHT |
+  | 7 | escalated | prepare refused "work predates the prepared base" on a correct fixture | **D-SHALLOW-1 (product)** |
+
+- **Last fixture and preflight (run 7).**
+  - The fixture was a minimal node-pnpm project:
+    - a baseline commit with dependencies vendored through pnpm `nodeLinker: hoisted` in `pnpm-workspace.yaml`;
+    - a spec-only commit after it;
+    - a clean tree and an owner-only source.
+  - Every mandatory check was executed for real from a fresh clone, under the worker PATH with an empty HOME:
+    - lint, typecheck and build;
+    - tests (3 passed) and coverage (100% lines and branches);
+    - `pnpm audit`, with no vulnerabilities;
+    - Semgrep with the gate rules plus the registry pack: 26 rules, 0 findings;
+    - betterleaks over the history: no leaks.
+  - WF-008A's own `acquire_source` accepted the exact commit.
+  - The real prepare returned `ready` on a full clone.
+  - Tools were pinned and checksum- or registry-verified, installed in the disposable VM only: Node 22.21.1, pnpm 10.34.9, Semgrep 1.173.0, betterleaks 1.9.0.
+- **Not executed.** No interactive login and no live attempt took place. All 3 live attempts remain unused, and there were no paid calls. Every run was reconciled (closed, attempts terminal, obligations released or never opened), and no runner process remained. The VM and its workspace-local Lima home were then deleted, and WF-008B and WF-008C were notified.
+- **AC-12.1 (Linux live)** stays **unverified**. This VM was never evidence of protected autonomous deployment.
+- **Raw evidence.** Run stores, journals, gate evidence, preflight logs and fixture commit listings are kept outside the repository by the maintainer. Only this sanitized summary is committed.

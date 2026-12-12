@@ -116,3 +116,6 @@ macOS local at 2577380: policy 424, supervisor 153, request 332, gateway 161, sc
 - BLOCKED only on AC-12.1: operator provisions the config dir; one paid live run; re-run QE for that single row.
 - owasp-reviewer: the focused D-RETRY-1 re-check already ran (PASS WITH NOTES). A further pass is recommended only before any change to gateway/auth or the container network code; attach the low notes above to the eval input.
 - QE added no test or production change this pass.
+
+
+**Linux acceptance (2026-12-12):** the live pass was not executed, and AC-12.1 on Linux stays UNVERIFIED. On 7ca1a88 the fake rehearsals reached the real native prepare gate. They stopped on the product defect D-SHALLOW-1: the runner's depth-1 base makes prepare refuse every correctly built repository. See decisions.md and linux-acceptance.md §8. D-UMASK-1 itself was confirmed in the VM under umask 0002. Technical debt recorded: TD-SRC-PERM, TD-WS-PREFLIGHT.
