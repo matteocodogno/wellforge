@@ -742,6 +742,18 @@ def s13_gate_network_isolation(ctx):
     C.check("s13 the run still executes and verifies to accepted", (v["state"], v["result"], S.close_verdict(ctx.R, run)),
             ("closed", "completed", "accepted"))
     ids = {t["ref"]: t["attempts"][-1]["attempt_id"] for t in v["tasks"] if t["attempts"]}
+    if (v["state"], v["result"]) != ("closed", "completed"):
+        # diagnostic only (no assertion): why did an attempt fail? CI logs otherwise show only the symptom (QE, 6145da9: Linux
+        # rootful dockerd, the `unrestricted` execute attempt failed and the log held no cause)
+        for s in ctx.R.facts(run, "attempt_summary"):
+            print("#   s13 DIAG attempt_summary %s" % json.dumps({k: s.get(k) for k in sorted(s) if k not in ("output", "transcript")},
+                                                               sort_keys=True, default=str)[:1500])
+        for ref, aid in sorted(ids.items()):
+            try:
+                with open(os.path.join(ctx.main, "attempts", run, aid, "output.log"), errors="replace") as f:
+                    print("#   s13 DIAG output.log tail (%s): %s" % (ref, f.read()[-1500:].replace("\n", " | ")))
+            except OSError as e:
+                print("#   s13 DIAG output.log (%s) unreadable: %s" % (ref, e))
     rec = {s["ref"]: s["network"] for s in ctx.R.facts(run, "attempt_summary") if s.get("network")}
     print("#   s13 attempt network records: %s" % json.dumps(rec, sort_keys=True))
     GATES, WORKLOAD = ("prepare", "verify"), ("execute", "review")
