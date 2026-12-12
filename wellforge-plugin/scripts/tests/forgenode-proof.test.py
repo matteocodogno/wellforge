@@ -19,6 +19,7 @@ from forgenode import proof as P  # noqa: E402
 from forgenode import proofhost as PH  # noqa: E402
 from forgenode import secrets as S  # noqa: E402
 from forgenode.layout import Layout  # noqa: E402
+T.exercise_deferred_autonomous()   # A19: this suite exercises autonomous nodes and the deferred macOS paths on any host; the default refusal is pinned by its A19 cases
 
 C = T.Checker("forgenode-proof")
 ROOT = T.make_tmp()

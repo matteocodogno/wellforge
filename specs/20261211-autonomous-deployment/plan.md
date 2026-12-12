@@ -416,6 +416,12 @@ caller's uid cannot read is `unverifiable` (never ok) and names the user who can
 | 10 | `forgenode-policy.test.py`: no code path writes or accepts `unrestricted`/egress; doctor line | local |
 | 11 | WF-009 integration scenario (gateway across uids) | after WF-009 |
 | 12 | `docs/NODE-DEPLOYMENT.md`, `specs/…/evidence.md`, pinned by `forgenode-docs.test.py` | local |
+| 13 | `forgenode-cli`, `-bootstrap`, `-limalaunch`, `-service`, `-doctor` and `forgeworker-node` suites: the production table refuses every autonomous entry point on macOS before any read, environment variables cannot re-enable it, `check`/`stage`/`verify`/`doctor`/`uninstall` stay available; trusted-development suites unchanged | local (macOS) + CI (Linux: the gate admits) |
+| 14 | `forgenode-runtimeid.test.py` (fake `/proc` topologies: each class, foreign group, capability, foreign mapping, unknown process, missing component, unreadable `/proc`, unsafe subid file); `forgenode-service` A20 cases; **real**: CI Linux e2e step 9b (independent reader, access probes with negative and positive controls, fail-closed group add/remove, recovery to `ready`) | local + **real**: CI Linux job |
+
+**Scope amendment (A19, 2026-12-12).** The "macOS window" cells above are historical: native macOS autonomous
+deployment is deferred, its real-host acceptance stays recorded as FAIL in `evidence.md`, and this milestone passes on
+the Linux cells only.
 
 Evidence reuse:
 - WF-008A's real-Docker results (CI run 48285329759) are reused only for the unchanged `forgeworker` code paths.
@@ -459,6 +465,20 @@ Evidence reuse:
    recovery hand-off.
 
 Each outcome is recorded in `evidence.md`. A failure stops that part and goes to the next brief.
+
+Outcome 2 failed for the OS-launched Virtualization XPC service (directory groups, 2026-12-12), which led to the A19
+scope amendment. The window is closed; outcomes 1, 3, 4 and 6 are not pursued in this milestone.
+
+## 11a. Platform scope and Linux runtime identity (A19, A20)
+
+- `forgeworker/support.py` is the one table (`AUTONOMOUS_PLATFORMS`, `DEFERRED`). `forgenode/scope.py` loads it for the
+  root entry points without the forgeworker package. Gates: CLI `require_autonomous` (plan, install, register-runtime,
+  image, credential, proof), `bootstrap`, `lima-launch`, `service._main`, `node.check_invocation`. `doctor` reports
+  `platform` first.
+- `forgenode/runtimeid.py` reads kernel credentials from `/proc` (plan of classes in decisions A20). The service calls
+  `check_self` before `_release` and `verify` after the runtime wait, before `ready`; `NodeContext.verify_identity` is
+  the hook T12 calls before each dispatch. `doctor` reports `runtime_identity`.
+- Real evidence: `scripts/tests/forgenode-linux-e2e.sh` step 9b.
 
 ## 12. Risks
 

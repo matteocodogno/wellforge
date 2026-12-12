@@ -38,6 +38,7 @@ import time
 import uuid
 
 from . import fs
+from . import support as _support
 from .errors import WorkerError
 
 PROFILES = ("trusted_development", "autonomous_isolated")
@@ -544,11 +545,13 @@ class SystemConsole:
         return out
 
 
-def check_invocation(node, *, euid=None, accounts=None, console=None, session="controller", unattended=False):
-    """Plan §5.1 / AC-16.3. euid 0 is refused everywhere. Autonomous nodes: euid must be `service_uid`, which must be
-    neither the recorded operator, nor in an admin group (`admin`, `wheel`, `sudo`, gid 0), nor own a console/GUI session
-    (`identity_mismatch`; what cannot be established is `unverifiable`). Trusted-development nodes refuse a `scheduler`
-    session and an unattended entry point (`capability_unavailable`). The profile is `node.json`'s - never an argument."""
+def check_invocation(node, *, euid=None, accounts=None, console=None, session="controller", unattended=False, platform=None):
+    """Plan §5.1 / AC-16.3. euid 0 is refused everywhere. Autonomous nodes: only on a platform where autonomous execution
+    is supported (`support.AUTONOMOUS_PLATFORMS`, WF-008B A19: Linux; macOS is deferred -> `capability_unavailable`
+    `autonomous_deferred`, whatever node.json says); euid must be `service_uid`, which must be neither the recorded
+    operator, nor in an admin group (`admin`, `wheel`, `sudo`, gid 0), nor own a console/GUI session (`identity_mismatch`;
+    what cannot be established is `unverifiable`). Trusted-development nodes refuse a `scheduler` session and an
+    unattended entry point (`capability_unavailable`). The profile is `node.json`'s - never an argument."""
     rec = node.record if hasattr(node, "record") else node
     euid = os.geteuid() if euid is None else euid
     if euid == 0:
@@ -561,6 +564,9 @@ def check_invocation(node, *, euid=None, accounts=None, console=None, session="c
             raise WorkerError("capability_unavailable", "an unattended entry point is not available on a trusted-development node",
                               {"reason": "unattended_on_trusted_development"})
         return None
+    why = _support.autonomous_refusal(platform)       # A19: before anything else an autonomous node allows
+    if why is not None:
+        raise WorkerError("capability_unavailable", why["message"], {"reason": why["reason"], "platform": why["platform"]})
     svc = rec["service_uid"]
     if euid != svc:
         raise WorkerError("identity_mismatch", "euid %d is not the service uid %d" % (euid, svc), {"reason": "not_service_uid"})

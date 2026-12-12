@@ -23,6 +23,7 @@ from forgenode import bootstrap as B  # noqa: E402
 from forgenode import secrets as S  # noqa: E402
 from forgenode import privdrop as PD  # noqa: E402
 from forgenode.errors import NodeError  # noqa: E402
+T.exercise_deferred_autonomous()   # A19: this suite exercises autonomous nodes and the deferred macOS paths on any host; the default refusal is pinned by its A19 cases
 from forgenode.layout import Layout  # noqa: E402
 
 C = T.Checker("forgenode-bootstrap")
@@ -342,6 +343,20 @@ C.true("the account check happens before the first keychain read",
 sx = FakeSeams()
 sx.platform = "linux"
 C.check("not macOS: exit 0, nothing else", (B.main([], seams=sx), sx.calls), (0, []))
+# A19: with the production table (Linux only) the macOS bootstrap refuses before any account, keychain or drop call
+for env in ({}, {"WELLFORGE_AUTONOMOUS_MACOS": "1", "WELLFORGE_PLATFORM": "linux"}):
+    saved = dict(os.environ)
+    os.environ.update(env)
+    try:
+        with T.autonomous_platforms("linux"):
+            code, sx = run()
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    tag = "A19%s" % (" (environment cannot re-enable)" if env else "")
+    C.check("%s: macOS refused, exit 0, no call at all" % tag, (code, sx.calls), (0, []))
+    C.check("%s: one line: unsupported_platform autonomous_deferred" % tag, sx.lines,
+            ["wellforge-node bootstrap: refused code=unsupported_platform reason=autonomous_deferred\n"])
 
 # ── drop failures and verification (exit 0, a line, never an exec) ──────────────────────────────────────
 drops = {
@@ -419,9 +434,10 @@ SCRIPTS = os.path.dirname(HERE)
 probe = ("import sys; sys.path.insert(0, %r); import forgenode.bootstrap; "
          "print(' '.join(sorted(m for m in sys.modules if m.split('.')[0] in ('forgenode', 'forgeworker', 'forgerun'))))" % SCRIPTS)
 out = subprocess.run([sys.executable, "-I", "-S", "-c", probe], capture_output=True, text=True, timeout=60)
-C.check("import: bootstrap loads only forgenode.{config,errors,layout,privdrop,rootjob,secrets}", out.stdout.split(),
+C.check("import: bootstrap loads only forgenode.{config,errors,layout,privdrop,rootjob,scope,secrets} and the one "
+        "forgeworker.support file (A19, without the forgeworker package)", out.stdout.split(),
         ["forgenode", "forgenode.bootstrap", "forgenode.config", "forgenode.errors", "forgenode.layout", "forgenode.privdrop",
-         "forgenode.rootjob", "forgenode.secrets"])
+         "forgenode.rootjob", "forgenode.scope", "forgenode.secrets", "forgeworker.support"])
 
 # ── ONE real drop, as root only (Linux CI) ─────────────────────────────────────────────────────────────
 if os.geteuid() == 0:

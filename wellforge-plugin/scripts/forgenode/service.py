@@ -18,6 +18,14 @@ CLI's first stage. In order:
    (`runtime.Runtime.open`), probed with `check_continuity` (endpoint policy and peer, daemon ID, sentinel, data-root
    evidence) until `continuous` or `runtime.wait_s` passes. `waiting_runtime` first; on timeout `runtime_unavailable` with
    the consecutive-failure count kept in the status file (N4), exit 75.
+4b. Linux (A20): the KERNEL credentials of the node, not its configuration. At start, before the release is read, this
+   process's own `/proc/self/status` must be exactly the service uid/gid, no supplementary group but the service gid, no
+   capability, initial user namespace (`identity_conflict` `service_credential`). Once the runtime is continuous and before
+   `ready`, `forgenode.runtimeid` must find the node service, the user manager, rootlesskit, dockerd and containerd present
+   and every in-scope process clean - user-namespace processes only within the account's subordinate ranges - else
+   `identity_conflict` `runtime_identity` (`identity_unverifiable` when /proc cannot be read). Both are permanent refusals:
+   a membership or a PAM change needs an administrator, not a restart. The target gets the same check as
+   `NodeContext.verify_identity` (WF-009 T12: before every dispatch).
 5. `phase: ready`, then the configured target. Before WF-009 integration the only target is `none`: no dispatch, no
    recovery, no scheduling; it stays up until SIGTERM, writes `stopping` and exits 0. The `NodeContext` handed to a target
    is the WF-009 hook (§10); this module never imports `forgerun` or a dispatch path.
@@ -200,6 +208,7 @@ class NodeContext:
     layout: Layout = field(repr=False)
     config: dict = field(repr=False)
     stop: object = field(repr=False)
+    verify_identity: object = field(default=None, repr=False)   # Linux: () -> None or raises Refusal (A20; T12 calls it)
 
 
 def target_none(ctx):
@@ -273,6 +282,22 @@ class RealSeams:
     def vault_from_directory(path, names):
         from .secrets import Vault
         return Vault.from_credentials_directory(path, names=names)
+
+    @staticmethod
+    def self_credential():
+        from . import runtimeid as RI
+        return RI.self_credential()
+
+    @staticmethod
+    def runtime_identity(uid, gid, user):
+        from . import runtimeid as RI
+        from .services import NODE_UNIT
+        return RI.verify(uid=uid, gid=gid, user=user, node_unit=NODE_UNIT)
+
+    @staticmethod
+    def autonomous_refusal(platform):
+        from forgeworker import support as SUP
+        return SUP.autonomous_refusal(platform)
 
     @staticmethod
     def load_node(state_dir):
@@ -400,6 +425,9 @@ def _main(argv, run):
         return run.refuse(_from_node_error(e, "config"))
     if cfg["platform"] != lay.platform:
         return run.refuse(Refusal("config_invalid", "platform"))
+    why = sx.autonomous_refusal(lay.platform)       # A19: no autonomous service where it is not supported (macOS: deferred)
+    if why is not None:
+        return run.refuse(Refusal("unsupported_platform", why["reason"]))
     run.status.release_id = cfg["release_id"]
     stop = sx.new_stop()
     stop.install()
@@ -418,6 +446,8 @@ def _start(args, run, cfg, stop):
     vault = rt = None
     try:
         try:
+            if lay.platform == "linux":
+                _check_self(sx, cfg)
             release = _release(sx, lay, cfg)
             findings = sx.closure(lay, release, _closure_paths(lay, cfg), _lima(lay, release))
             if findings:
@@ -449,12 +479,22 @@ def _start(args, run, cfg, stop):
             run.line("transient", "runtime_unavailable", "timeout")
             return EXIT_TRANSIENT
 
+        # 4b. the runtime's kernel credentials (A20)
+        verify_identity = None
+        if lay.platform == "linux":
+            def verify_identity():
+                _check_runtime(sx, cfg, run, stop)
+            try:
+                verify_identity()
+            except Refusal as r:
+                return run.refuse(r)
+
         # 5./6. ready, then the target
         run.status.failures = 0
         run.status.write("ready")
         run.line("ready", "ok", "target_%s" % cfg["target"])
         ctx = NodeContext(node=node, vault=vault, ipc_dir=lay.ipc_dir, status=run.status, runtime=rt, layout=lay,
-                          config=cfg, stop=stop)
+                          config=cfg, stop=stop, verify_identity=verify_identity)
         TARGETS[cfg["target"]](ctx)
         return _stopping(run)
     except NodeError as e:                         # a status write failed mid-way: the IPC directory is not ours
@@ -465,6 +505,42 @@ def _start(args, run, cfg, stop):
                 rt.close()
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _check_self(sx, cfg):
+    from . import runtimeid as RI
+    svc = cfg["service"]
+    try:
+        why = RI.check_self(sx.self_credential(), uid=svc["uid"], gid=svc["gid"])
+    except RI.Unverifiable:
+        raise Refusal("identity_unverifiable", "service_credential") from None
+    if why is not None:
+        raise Refusal("identity_conflict", "service_credential")
+
+
+IDENTITY_RECHECK_S = 3
+
+
+def _check_runtime(sx, cfg, run, stop):
+    """A20. A finding is confirmed by a second snapshot IDENTITY_RECHECK_S later before refusing: a short-lived setuid or
+    file-capability helper of the runtime (newuidmap during setup, a runc at that instant) must not turn into a refusal that
+    is never restarted. Anything still wrong in the second snapshot, including a new finding, refuses."""
+    from . import runtimeid as RI
+    svc = cfg["service"]
+    try:
+        res = sx.runtime_identity(svc["uid"], svc["gid"], svc["user"])
+        if not res["ok"]:
+            stop.wait(IDENTITY_RECHECK_S)
+            res = sx.runtime_identity(svc["uid"], svc["gid"], svc["user"])
+    except RI.Unverifiable:
+        run.line("refused", "identity_unverifiable", "runtime_identity")
+        raise Refusal("identity_unverifiable", "runtime_identity") from None
+    if not res["ok"]:
+        for row in res["bad"][:20]:                 # pids, kinds, process names and ids: no value can be among them
+            run.line("refused", "identity_conflict", "runtime_identity " + RI.summary(row))
+        for name in res["missing"]:
+            run.line("refused", "identity_conflict", "runtime_identity missing_%s" % name)
+        raise Refusal("identity_conflict", "runtime_identity")
 
 
 def _stopping(run):

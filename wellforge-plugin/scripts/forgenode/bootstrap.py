@@ -31,6 +31,7 @@ import os
 from . import config as CF
 from . import privdrop as PD
 from . import rootjob as RJ
+from . import scope as SC                         # A19: the platform scope table (forgeworker/support.py, alone)
 from . import secrets as S
 from .errors import NodeError
 from .layout import EXIT_INTERNAL, EXIT_STOPPED, EXIT_TRANSIENT, Layout
@@ -179,6 +180,9 @@ def main(argv, *, seams=None):
 def _main(argv, sx):
     if sx.platform != "darwin":
         return _stop(sx, "unsupported_platform", "not_macos")
+    why = SC.SUP.autonomous_refusal(sx.platform)       # A19: native macOS autonomous deployment is deferred
+    if why is not None:
+        return _stop(sx, "unsupported_platform", why["reason"])
     lay = Layout("darwin", root=sx.root)
     if sx.geteuid() != 0:
         return _stop(sx, "not_root", "euid")

@@ -7,7 +7,8 @@
 #
 # It drives the same commands an administrator would run (docs/NODE-PROVISIONING.md is generated from `forge-node plan`):
 #   stage -> plan -> the privileged copy and the B1 checks (exactly the printed lines) -> install -> credential set ->
-#   doctor/verify -> restart behaviour -> session survival -> permission probes -> leak scan -> uninstall.
+#   doctor/verify -> A20 kernel credentials and actual access (fail-closed on a real membership) -> verify after tamper ->
+#   restart behaviour -> session survival -> permission probes -> leak scan -> uninstall.
 # Every phase prints `E2E-EVIDENCE <AC> | <what> | <observed>` lines for specs/20261211-autonomous-deployment/evidence.md. A check that
 # fails is recorded and the run continues (so one run shows every gap); the exit status is non-zero if ANY check failed. No check
 # is weakened: an expected-to-fail step is asserted to fail for the stated reason, never skipped.
@@ -233,6 +234,173 @@ cleanenv "$PY" -I -S -B "$FNS" doctor | head -30 || true
 say "--- verify (root)"; fn verify > "$WORK/verify.out"; VR=$?; head -c 3000 "$WORK/verify.out"
 assert "verify (root) is clean" test "$VR" = 0
 ev AC-1 "verify" "exit $VR; $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("findings:", len(d["findings"]))' "$WORK/verify.out" 2>/dev/null)"
+endgroup
+
+# ── 9b. A20: KERNEL credentials of the node and its rootless runtime; actual access, positive and negative controls ───
+# systemd's User= runs initgroups() (the account database, NSS and PAM decide the supplementary groups) and an empty
+# SupplementaryGroups= keeps that list: configuration is not evidence. (1) an independent reader (this script, not the
+# product) reads /proc for every process in the node unit, the service account's user manager and anything running as the
+# account elsewhere; (2) real reads of mode-0040 files through the three launch paths (the node unit's mechanism, the user
+# manager that runs dockerd, a container of the node's own daemon), with a positive control that proves the files detect a
+# membership; (3) fail-closed: a real membership change is refused by the service (own credential, then the runtime's) and
+# by doctor, and the node comes back once it is removed.
+group "9b. A20 kernel credentials (independent /proc reader), actual access controls, fail-closed on a membership"
+WF_GID="$(id -g wellforge)"
+idreader() { sudo python3 -I -S - "$WF_UID" "$WF_GID" <<'PYREADER'
+import os, sys
+uid, gid = int(sys.argv[1]), int(sys.argv[2])
+def ranges(path, reserved):
+    out = []
+    for line in open(path):
+        p = line.strip().split(":")
+        if len(p) == 3 and p[0] in ("wellforge", str(uid)):
+            s, n = int(p[1]), int(p[2])
+            if n < 1 or s < 100000 or s + n > 4294967295 or s <= reserved < s + n:
+                sys.exit("READER: unsafe subordinate range %s:%d:%d" % (path, s, n))
+            out.append((s, n))
+    return out
+su, sg = ranges("/etc/subuid", uid), ranges("/etc/subgid", gid)
+inr = lambda v, one, rs: v == one or any(s <= v < s + n for s, n in rs)
+node, ucg = "/system.slice/wellforge-node.service", "/user.slice/user-%d.slice/user@%d.service" % (uid, uid)
+under = lambda cg, p: cg == p or cg.startswith(p + "/")
+bad, names, n = [], set(), 0
+for d in sorted(os.listdir("/proc"), key=lambda x: (len(x), x)):
+    if not d.isdigit():
+        continue
+    try:
+        st = dict(l.partition(":")[::2] for l in open("/proc/%s/status" % d).read().splitlines())
+        cg = [l[3:] for l in open("/proc/%s/cgroup" % d).read().splitlines() if l.startswith("0::")][0]
+        um = [tuple(map(int, l.split())) for l in open("/proc/%s/uid_map" % d).read().splitlines() if l.strip()]
+        gm = [tuple(map(int, l.split())) for l in open("/proc/%s/gid_map" % d).read().splitlines() if l.strip()]
+    except (FileNotFoundError, ProcessLookupError):
+        continue
+    except IndexError:
+        sys.exit("READER: pid %s has no cgroup v2 line: unverifiable" % d)
+    uids, gids = list(map(int, st["Uid"].split())), list(map(int, st["Gid"].split()))
+    groups = sorted(map(int, st["Groups"].split()))
+    capprm, capeff = int(st["CapPrm"].strip(), 16), int(st["CapEff"].strip(), 16)
+    host = um == [(0, 0, 4294967295)] and gm == [(0, 0, 4294967295)]
+    mine = under(cg, node) or under(cg, ucg) or any(inr(v, uid, su) for v in uids) or any(inr(v, gid, sg) for v in gids + groups)
+    if not mine:
+        continue
+    n += 1
+    name = st["Name"].strip()
+    if host:
+        ok = (under(cg, node) or under(cg, ucg)) and uids == [uid] * 4 and gids == [gid] * 4 and set(groups) <= {gid} \
+            and capprm == 0 and capeff == 0
+    else:
+        maps = all(c == 1 and o == uid or any(s <= o and o + c <= s + k for s, k in su) for _, o, c in um) and \
+            all(c == 1 and o == gid or any(s <= o and o + c <= s + k for s, k in sg) for _, o, c in gm)
+        ok = maps and under(cg, ucg) and all(inr(v, uid, su) for v in uids) and all(inr(v, gid, sg) for v in gids + groups)
+    if ok:
+        names.add("node" if under(cg, node) else "user_manager" if under(cg, ucg + "/init.scope") and name == "systemd" else name)
+    print("%-7s %-16s %-6s uid=%s gid=%s groups=%s capprm=%x capeff=%x %s %s" % (
+        d, name, "host" if host else "userns", ",".join(map(str, sorted(set(uids)))), ",".join(map(str, sorted(set(gids)))),
+        ",".join(map(str, groups)) or "-", capprm, capeff, cg, "OK" if ok else "NOT-OK"))
+    if not ok:
+        bad.append(d)
+missing = [x for x in ("node", "user_manager", "rootlesskit", "dockerd", "containerd") if x not in names]
+print("READER: %d in-scope process(es); not ok: %s; missing: %s" % (n, bad or "none", missing or "none"))
+sys.exit(1 if bad or missing else 0)
+PYREADER
+}
+say "--- (1) independent /proc reader: every process of the node, its user manager and rootless runtime"
+idreader > "$WORK/ids.txt" 2>&1; IDR=$?
+cat "$WORK/ids.txt"
+assert "A20 independent reader: every in-scope process is exactly the service identity (host namespace: uid/gid $WF_UID:$WF_GID, no other group, no capability; user namespace: within the subordinate ranges), and the node, user manager, rootlesskit, dockerd and containerd are present" test "$IDR" = 0
+ev A20 "kernel credentials (independent /proc reader)" "$(tail -1 "$WORK/ids.txt"); groups seen: $(awk '{for(i=1;i<=NF;i++) if ($i ~ /^groups=/) print $i}' "$WORK/ids.txt" | sort -u | tr '\n' ' ')"
+RIDOC="$(fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); c=[c for c in d["checks"] if c["name"]=="runtime_identity"][0]; print(c["outcome"], "|", c["detail"])')"
+say "doctor runtime_identity: $RIDOC"
+assert "A20 doctor runtime_identity is ok" test "${RIDOC%% |*}" = ok
+ev A20 "doctor runtime_identity (the product's classifier)" "$RIDOC"
+
+say "--- (2) actual access: mode-0040 files of the service group, a foreign group, root and adm"
+sudo groupadd --system wfprobe-foreign || fail "create the probe group"
+FG="$(getent group wfprobe-foreign | cut -d: -f3)"
+ACC=/var/lib/wf-access
+sudo install -d -m 0755 -o root -g root "$ACC"
+for f in own:wellforge foreign:wfprobe-foreign rootgrp:root admgrp:adm; do
+  sudo sh -c 'printf x > "$1/$2" && chown root:"$3" "$1/$2" && chmod 0040 "$1/$2"' _ "$ACC" "${f%%:*}" "${f#*:}"
+done
+sudo ls -ln "$ACC"
+PROBE='import json, os, sys
+g = [l for l in open("/proc/self/status").read().splitlines() if l.startswith(("Uid:", "Gid:", "Groups:"))]
+r = {}
+for n in ("own", "foreign", "rootgrp", "admgrp"):
+    try:
+        open(os.path.join(sys.argv[1], n), "rb").read(); r[n] = "ok"
+    except PermissionError:
+        r[n] = "EACCES"
+out = json.dumps({"status": [" ".join(x.split()) for x in g], "read": r}, sort_keys=True)
+if len(sys.argv) > 2:
+    open(sys.argv[2], "w").write(out + "\n")
+else:
+    print(out)'
+WANT='{"admgrp": "EACCES", "foreign": "EACCES", "own": "ok", "rootgrp": "EACCES"}'
+readof() { python3 -c 'import json,sys
+for line in sys.stdin:
+    line = line.strip()
+    if line.startswith("{"):
+        print(json.dumps(json.loads(line)["read"], sort_keys=True)); break' 2>/dev/null; }
+P1="$(sudo systemd-run --wait --pipe --quiet -p User=wellforge -p Group=wellforge -p SupplementaryGroups= -p NoNewPrivileges=yes /usr/bin/python3 -I -S -c "$PROBE" "$ACC" 2>&1)"
+say "node-unit mechanism (pid 1, User=, initgroups): $P1"
+assert "A20 access via the node unit's mechanism: only the service group's file is readable" test "$(printf '%s\n' "$P1" | readof)" = "$WANT"
+# user@.host reaches the user manager through a systemd-stdio-bridge (sd-bus), so no --pipe: the probe writes its result into
+# a directory only the service account can write, and root reads it back
+sudo install -d -m 0700 -o wellforge -g wellforge "$ACC/out"
+# (the runner, not root, writes the error log: the group keeps the redirect outside sudo on purpose)
+{ sudo env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS systemd-run --user --machine=wellforge@.host --wait --quiet \
+  /usr/bin/python3 -I -S -c "$PROBE" "$ACC" "$ACC/out/p2.json"; } > "$WORK/p2.err" 2>&1 || { cat "$WORK/p2.err"; fail "run the probe through the user manager"; }
+P2="$(sudo cat "$ACC/out/p2.json" 2>&1)"
+say "user manager (the launcher of dockerd): $P2"
+assert "A20 access via the user manager: only the service group's file is readable" test "$(printf '%s\n' "$P2" | readof)" = "$WANT"
+P3="$(wfdocker run --rm --network none -v "$ACC:/p:ro" --entrypoint python3 "$BASE_REF" -I -S -c "$PROBE" /p 2>&1)"
+say "container of the node's own daemon (execution plane, user namespace): $P3"
+assert "A20 access from a container of the node's daemon: only the service group's file is readable (an unmapped owner gives no namespace capability)" test "$(printf '%s\n' "$P3" | readof)" = "$WANT"
+PC="$(sudo systemd-run --wait --pipe --quiet -p User=wellforge -p Group=wellforge -p SupplementaryGroups=wfprobe-foreign -p NoNewPrivileges=yes /usr/bin/python3 -I -S -c "$PROBE" "$ACC" 2>&1)"
+say "positive control (the same mechanism WITH the foreign group): $PC"
+assert "A20 positive control: a membership makes the foreign file readable (the files detect group access)" test "$(printf '%s\n' "$PC" | readof)" = '{"admgrp": "EACCES", "foreign": "ok", "own": "ok", "rootgrp": "EACCES"}'
+ev A20 "actual access (mode-0040 files: own, foreign, root, adm)" "node-unit mechanism: $(printf '%s\n' "$P1" | readof); user manager: $(printf '%s\n' "$P2" | readof); container: $(printf '%s\n' "$P3" | readof); positive control with the foreign group: $(printf '%s\n' "$PC" | readof)"
+
+say "--- (3) fail-closed on a real membership (account database), then recovery"
+refused_with() { [ "$(status_phase)" = refused ] && [ "$(status_json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("code"), d.get("reason"))')" = "$1 $2" ]; }
+restart_runtime() { sudo systemctl restart "user@$WF_UID.service"; wait_for 180 "the node's daemon answers" wfdocker version || fail "the node's daemon did not come back"
+  SM="$(sudo stat -c %a "$SOCK")"; if [ "$SM" != 600 ]; then say "NOTE: socket mode $SM after the user-manager restart, set to 0600 (test helper)"; sudo chmod 0600 "$SOCK"; fi; sleep 2; }
+sudo systemctl stop wellforge-node.service
+sudo gpasswd -a wellforge wfprobe-foreign >/dev/null || fail "add the probe membership"
+say "account database now: $(id wellforge)"
+restart_runtime
+sudo systemctl reset-failed wellforge-node.service 2>/dev/null; sudo systemctl start wellforge-node.service
+wait_for 120 "phase refused (service_credential)" refused_with identity_conflict service_credential \
+  || fail "A20 fail-closed: the service did not refuse its own inherited group (status: $(status_json | tr -d '\n' | head -c 300))"
+FC1="$(status_json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["phase"], d.get("code"), d.get("reason"))')"
+idreader > "$WORK/ids-member.txt" 2>&1; IDM=$?
+grep -E "groups=[0-9,]*\b$FG\b" "$WORK/ids-member.txt" | head -8
+assert "A20 fail-closed: the independent reader fails on a runtime process carrying the inherited group" \
+  sh -c '[ "$1" != 0 ] && grep -Eq "groups=[0-9,]*\b$2\b.* NOT-OK$" "$3"' _ "$IDM" "$FG" "$WORK/ids-member.txt"
+DOCM="$(fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); c=[c for c in d["checks"] if c["name"]=="runtime_identity"][0]; print(c["outcome"], c.get("code"), "|", c["detail"][:400])')"
+say "doctor runtime_identity with the membership (node refused and stopped; the runtime is still judged): $DOCM"
+assert "A20 doctor: with the node refused, runtime_identity still fails identity_conflict on the inherited group" \
+  sh -c 'case "$1" in "fail identity_conflict |"*) printf "%s" "$1" | grep -Eq "groups=[0-9,]*\b$2\b" ;; *) false ;; esac' _ "$DOCM" "$FG"
+sudo gpasswd -d wellforge wfprobe-foreign >/dev/null || fail "remove the probe membership"
+say "account database restored: $(id wellforge); the runtime still carries the group until it restarts"
+sudo systemctl reset-failed wellforge-node.service 2>/dev/null; sudo systemctl restart wellforge-node.service
+wait_for 240 "phase refused (runtime_identity)" refused_with identity_conflict runtime_identity \
+  || fail "A20 fail-closed: the service did not refuse the runtime's inherited group (status: $(status_json | tr -d '\n' | head -c 300))"
+FC2="$(status_json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["phase"], d.get("code"), d.get("reason"))')"
+JLINE="$(sudo journalctl -u wellforge-node.service --no-pager -q -n 40 2>/dev/null | grep -m 3 'runtime_identity pid' | sed 's/^.*wellforge-node service: //')"
+say "service log names: $JLINE"
+assert "A20 fail-closed: the refusal names a runtime process and the foreign gid" sh -c 'printf "%s" "$1" | grep -Eq "groups=[0-9,]*\b$2\b"' _ "$JLINE" "$FG"
+restart_runtime
+sudo systemctl reset-failed wellforge-node.service 2>/dev/null; sudo systemctl restart wellforge-node.service
+wait_for 240 "status phase ready" phase_is ready || fail "A20 recovery: the service did not come back to ready after the membership was removed"
+idreader > "$WORK/ids-after.txt" 2>&1; IDA=$?
+assert "A20 recovery: the independent reader is clean again" test "$IDA" = 0
+RIDOC2="$(fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); c=[c for c in d["checks"] if c["name"]=="runtime_identity"][0]; print(c["outcome"])')"
+assert "A20 recovery: doctor runtime_identity ok again" test "$RIDOC2" = ok
+ev A20 "fail-closed on a real membership (gpasswd -a wellforge wfprobe-foreign, gid $FG)" "own credential: $FC1; runtime only (membership removed, runtime not restarted): $FC2; log: $JLINE; doctor with the membership: ${DOCM%%|*}; after removal and restart: phase $(status_phase), reader exit $IDA, doctor $RIDOC2"
+sudo groupdel wfprobe-foreign || fail "remove the probe group"
+sudo rm -rf "$ACC"
 endgroup
 
 # ── 10. AC-3: verify after tamper on the INSTALLED tree (each restored) ──────────────────────────────

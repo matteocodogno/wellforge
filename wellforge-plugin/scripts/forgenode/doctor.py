@@ -483,15 +483,56 @@ def _lima_identity(proc, cfg, info):
     return _ok(name, detail)
 
 
+def _platform(layout):
+    """A19: is autonomous deployment supported on this layout's platform at all? (forgeworker.support)"""
+    from . import scope as SC
+    why = SC.SUP.autonomous_refusal(layout.platform)
+    if why is None:
+        return _ok("platform", "autonomous deployment is supported on %s" % layout.platform)
+    return _fail("platform", why["message"] + " (WF-008B scope amendment 2026-12-12)", "unsupported_platform", why["action"])
+
+
+def _runtime_identity(runtime, cfg, manager):
+    """A20 (Linux): the kernel credentials of the node service, the user manager and the rootless runtime, including the
+    processes inside its user namespace (forgenode.runtimeid). Configuration (SupplementaryGroups=) is not evidence."""
+    name = "runtime_identity"
+    if cfg is None:
+        return _fail(name, "not checked: the deployment configuration is unusable", "config_invalid")
+    from . import runtimeid as RI
+    running = bool(manager) and manager.get("state") in ("running", "active") and bool(manager.get("pid"))
+    # a stopped node (a refusal exits 0) is exactly when an operator needs the diagnosis: judge the runtime anyway
+    require = RI.REQUIRE_ALL if running else tuple(r for r in RI.REQUIRE_ALL if r != "node_service")
+    svc = cfg["service"]
+    try:
+        res = runtime(svc["uid"], svc["gid"], svc["user"], require) if runtime else RI.verify(
+            uid=svc["uid"], gid=svc["gid"], user=svc["user"], node_unit=NODE_UNIT, require=require)
+    except RI.Unverifiable as e:
+        return _unverifiable(name, "the kernel credentials cannot be read: %s (%s)" % (e, e.reason), "root")
+    if not running and res["ok"]:
+        return _fail(name, "runtime clean (%d process(es)), but %s is not running" % (len(res["processes"]), NODE_UNIT),
+                     "runtime_unavailable")
+    kinds = sorted({r["kind"] for r in res["processes"]})
+    if not res["ok"]:
+        parts = [RI.summary(r) for r in res["bad"][:8]] + ["missing %s" % m for m in res["missing"]]
+        return _fail(name, "%d process(es) judged; %s" % (len(res["processes"]), "; ".join(parts)), "identity_conflict",
+                     "remove the service account's supplementary memberships (account database, NSS, PAM) and anything "
+                     "running as it outside the node's units, then restart %s and user@%d.service"
+                     % (NODE_UNIT, svc["uid"]))
+    return _ok(name, "%d process(es) clean (%s): uid/gid %s:%s, no other group, no capability; user-namespace processes "
+               "within the subordinate ranges" % (len(res["processes"]), ", ".join(kinds), svc["uid"], svc["gid"]))
+
+
 def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, owners=(0,), ids=None, accounts=None,
-        proc=None):
-    """The readiness report. `owners` (config file owners), `ids` ({owner,group} symbol -> number), `accounts` (pwd/grp)
-    and `proc` (pid -> kernel credential) are test seams of the in-process API only; production passes none of them."""
+        proc=None, runtime=None):
+    """The readiness report. `owners` (config file owners), `ids` ({owner,group} symbol -> number), `accounts` (pwd/grp),
+    `proc` (pid -> kernel credential) and `runtime` ((uid, gid, user) -> runtimeid result) are test seams of the in-process
+    API only; production passes none of them."""
     q = _Query(runner)
     euid = os.geteuid() if euid is None else euid
     now = time.time() if now is None else now
     acc = accounts or _Accounts()
     checks, notes = [], []
+    checks.append(_platform(layout))                 # A19, first: everything below is diagnosis of what is installed
 
     # 1. configuration (root-owned, protected chain; a caller-provided record is still validated)
     try:
@@ -528,9 +569,11 @@ def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, o
         if cfg is not None:
             checks.append(_systemd_check(q, "user@%d.service" % cfg["service"]["uid"], cfg, True)[0])
         notes.append("the rootless dockerd user unit is not queried (doctor does not enter the service user's manager); "
-                     "the status file's runtime phase covers it")
+                     "the status file's runtime phase and runtime_identity (kernel credentials from /proc) cover it")
     if manager is not None and manager.get("state") not in ("running", "active", "activating", "reloading"):
         manager = dict(manager, pid=None)
+    if layout.platform == "linux":
+        checks.append(_guard("runtime_identity", lambda: _runtime_identity(runtime, cfg, manager)))
 
     # 4. identities
     if cfg is None:

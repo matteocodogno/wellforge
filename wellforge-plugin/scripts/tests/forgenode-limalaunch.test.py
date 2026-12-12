@@ -23,6 +23,7 @@ import forgenode_testlib as T  # noqa: E402
 from forgenode import limalaunch as LL  # noqa: E402
 from forgenode import privdrop as PD  # noqa: E402
 from forgenode import services as SV  # noqa: E402
+T.exercise_deferred_autonomous()   # A19: this suite exercises autonomous nodes and the deferred macOS paths on any host; the default refusal is pinned by its A19 cases
 from forgenode.errors import NodeError  # noqa: E402
 from forgenode.layout import EXIT_INTERNAL, EXIT_STOPPED, LIMA_INSTANCE, Layout  # noqa: E402
 
@@ -269,6 +270,23 @@ sx = FakeSeams()
 sx.platform = "linux"
 C.check("linux: refused, exit 0", LL.main(CFG_ARGV, seams=sx), EXIT_STOPPED)
 C.true("linux: nothing done", not {"execve", "setuid", "load_config"} & set(sx.names()))
+
+# A19 (platform scope amendment 2026-12-12): with the production table (Linux only) the launcher refuses on macOS before it
+# reads anything; the deferred path above stays exercised under `T.exercise_deferred_autonomous()`.
+for env in ({}, {"WELLFORGE_AUTONOMOUS_MACOS": "1", "WELLFORGE_PLATFORM": "linux"}):
+    saved = dict(os.environ)
+    os.environ.update(env)
+    try:
+        with T.autonomous_platforms("linux"):
+            rc, sx = run()
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    tag = "A19%s" % (" (environment cannot re-enable)" if env else "")
+    C.check("%s: macOS refused, exit 0 (not restarted)" % tag, rc, EXIT_STOPPED)
+    C.check("%s: nothing done (no chdir, config, release, drop, log, exec)" % tag, sx.names(), ["stderr"])
+    C.check("%s: one line: unsupported_platform autonomous_deferred" % tag, [t for _, t in sx.lines],
+            ["wellforge-lima launch: refused code=unsupported_platform reason=autonomous_deferred\n"])
 refused("not root", "euid", euid=501)
 refused("no argv", "argv", argv=[])
 refused("another config path", "argv", argv=["--config", "/tmp/deployment.json"])
@@ -352,7 +370,7 @@ C.true("import: resource is loaded with rootjob (fd_bound runs after the drop)",
      % SCRIPTS], capture_output=True, text=True, timeout=60).stdout.split())
 C.check("import: limalaunch's own forgenode set", [m for m in mods if m.startswith("forgenode")],
         ["forgenode", "forgenode.config", "forgenode.errors", "forgenode.layout", "forgenode.limalaunch",
-         "forgenode.privdrop", "forgenode.rootjob"])
+         "forgenode.privdrop", "forgenode.rootjob", "forgenode.scope"])
 C.true("import: no credential code (forgenode.secrets, forgenode.bootstrap, forgeworker.credentials) and no forgerun",
        "forgeworker.fs" in mods and not {"forgenode.secrets", "forgenode.bootstrap", "forgeworker.credentials"} & set(mods)
        and not any(m.startswith("forgerun") for m in mods))

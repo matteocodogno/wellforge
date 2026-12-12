@@ -191,7 +191,81 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
     if the running pid satisfies Apple's code requirement for `com.apple.distnoted`, its parent is launchd, it is not
     a descendant of the job, and it holds no WellForge file, runtime socket or network endpoint (lsof). Its identity
     and groups are recorded. Residual: that Apple helper keeps the account's directory groups.
-  - Linux is unchanged (systemd `SupplementaryGroups=` already gives an empty list).
+  - ~~Linux is unchanged (systemd `SupplementaryGroups=` already gives an empty list).~~ **Corrected 2026-12-12 (A20):**
+    that line was wrong. An empty `SupplementaryGroups=` keeps the list `initgroups()` builds from the account database
+    (systemd v255 `exec-invoke.c`), so it proves nothing about the boundary. Linux now verifies kernel credentials (A20).
+
+## Platform scope amendment (maintainer, 2026-12-12)
+
+- **A19 - Linux is the autonomous target for this milestone; native macOS autonomous deployment is deferred.**
+  - **Why.** On the real host (`10-continue`, 2026-12-12) the A18 launcher held: Lima ran as 309:309 with kernel groups
+    `[309]`. But the VM runs in `com.apple.Virtualization.VirtualMachine.xpc`, an Application-type XPC service that
+    launchd spawns in the user domain with `initgroups()` from the directory: groups `[12, 61, 100, 309, 701]` (12 and 61
+    implicit, 100 and 701 nested). No supported mechanism constrains that credential without changing system groups,
+    Apple services or entitlements, which are out of bounds. The fail-safe paused the node. Options A (accept), B (another
+    driver) and C (re-scope) were weighed; C was approved as an explicit scope revision.
+  - **What it means.** Linux is the supported autonomous target. macOS stays a supported trusted-development platform.
+    Native macOS autonomous deployment is an **outstanding capability, not a passed acceptance criterion**: the failed
+    macOS acceptance evidence is retained as FAIL (evidence.md) and is never re-marked.
+  - **One table.** `forgeworker/support.py`: `AUTONOMOUS_PLATFORMS = ("linux",)`, `DEFERRED = {"darwin": ...}`. Read by
+    every entry point that can make a node autonomous or run it unattended:
+    1. `forge-node` `plan`, `install`, `register-runtime`, `image`, `credential`, `proof` (before any bundle,
+       configuration or account is read); `check`, `stage`, `verify`, `doctor`, `uninstall` stay available;
+    2. the root LaunchDaemon entry points `bootstrap` and `lima-launch` (through `forgenode/scope.py`, which loads the one
+       file without the forgeworker package, keeping their pinned import set);
+    3. the node service, before anything else;
+    4. WF-008A `node.check_invocation`, the backstop every library, CLI and scheduler path calls before it reaches an
+       autonomous node.
+  - **No alternate switch.** No flag, environment variable or configuration key can extend the table; re-enabling a
+    platform is a code change with its own acceptance evidence. The suites exercise the deferred paths by patching the
+    table in-process only, and assert that environment variables do not re-enable it.
+  - **Codes.** The existing `unsupported_platform` (forgenode) with reason `autonomous_deferred` (known, deferred) or
+    `autonomous_unsupported` (anything else); `capability_unavailable` with the same reasons in forgeworker. `doctor`
+    reports a first `platform` check that FAILs on macOS with the scope amendment and the Linux action; its other checks
+    still run, so an existing paused install remains inspectable.
+  - **What stays.** The A16/A18 macOS code (bootstrap, launcher, privdrop, `lima_identity`) and all its evidence are kept
+    unchanged behind the gate. The installed macOS release on the Mac Studio stays as it is (paused, both LaunchDaemons
+    disabled and unloaded); no uninstall or rollback.
+
+- **A20 - Linux runtime identity is verified from kernel credentials, not configuration.**
+  - **Why.** systemd's `User=` calls `initgroups(user, gid)`; an empty `SupplementaryGroups=` keeps that list, and NSS or
+    PAM can add more. Account metadata and unit settings therefore prove nothing.
+  - **What.** `forgenode/runtimeid.py` reads `/proc/<pid>/status` (four uids and gids, `Groups`, `CapPrm`, `CapEff`),
+    the cgroup v2 path and `uid_map`/`gid_map` of every in-scope process (cgroup under the node unit or the account's
+    `user@<uid>.service`, or any id equal to the service ids or in its subordinate ranges). Classes:
+    `node_service`, `user_manager`, `user_runtime` (initial namespace: exactly the service uid/gid x4, groups a subset
+    of {gid}, no capabilities); `userns_runtime` (a namespace mapping only onto the service ids and the account's
+    root-owned `/etc/subuid`/`/etc/subgid` ranges, every id inside them: the legitimate rootless mapping); anything else
+    in scope is `unknown` and fails. `node_service`, `user_manager`, `rootlesskit`, `dockerd` and `containerd` must be
+    present. Unreadable `/proc` or an unsafe subid file is `identity_unverifiable`; a subordinate range is unsafe when it
+    starts below 100000 (`SUB_UID_MIN`), reaches `(uid_t)-1` or contains the service id, so a misconfigured line can never
+    admit a mapping of host root or a system account. Each process's four files are read through one `/proc/<pid>`
+    directory fd (no record mixes two processes after pid reuse). The service confirms a finding with a second snapshot
+    3 s later before refusing (a transient setuid helper of the runtime is not a permanent refusal; anything still wrong,
+    including a new finding, refuses). `doctor` judges the runtime even when the node unit is stopped after a refusal.
+    `forge-worker node reprovision --profile autonomous_isolated` is gated by the same table (review finding).
+  - **Where.** The node service checks its own credential before reading the release (`service_credential`) and the
+    whole runtime before `ready` (`runtime_identity`); both refuse (`identity_conflict`) and the service never reaches
+    dispatch. The check is passed to the target as `NodeContext.verify_identity` so T12 can re-run it before each
+    dispatch. `doctor` reports `runtime_identity`.
+  - **Real evidence (CI Linux e2e step 9b).** An independent `/proc` reader (root, not the product code) must agree with
+    doctor; actual access is probed with files readable only by a foreign group, root's group and `adm`: the node-unit
+    credential, a user-manager process and a container must each read only their own file (EACCES on the rest); a
+    positive control with the foreign group added proves the probe can see access. Fail-closed: adding the service
+    account to a foreign group makes the next start refuse (`service_credential`); removing it while the user manager
+    still carries it makes the node refuse (`runtime_identity`); restarting both returns to `ready`.
+
+- **Deferred capability and follow-ups (recorded, not implemented).**
+  - **Native macOS autonomous deployment**: outstanding. It returns only with new real-host acceptance evidence showing
+    every process that runs the VM inside the identity boundary.
+  - **QEMU/HVF (evidence-gated).** First a minimal feasibility experiment that establishes only the host process
+    identity boundary: QEMU launched by the A18 launcher, `-accel hvf`, and the kernel credential of every process it
+    and the OS start (sysctl `kinfo_proc`), including whether HVF needs any OS-launched helper or entitlement. No
+    packaging, installer or VM migration before that evidence; it needs its own authorization (installation, VM start).
+  - **Linux guest on the Mac Studio as an externally managed node.** A separately provisioned Linux VM that runs the
+    Linux autonomous node (A19/A20 apply inside it). It is NOT native macOS autonomous deployment: the host hypervisor and
+    its operator are outside the node's boundary, so it needs its own trust boundary statement and acceptance evidence.
+    Not started; no VM is created without authorization.
 
 ## Recorded debt
 

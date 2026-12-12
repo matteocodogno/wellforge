@@ -362,6 +362,11 @@ def _admin(args, env, run_mod):
         if not reprovision and args.profile == "autonomous_isolated":       # WF-008B provisions autonomous nodes; this is the development path
             raise WorkerError("capability_unavailable", "an autonomous node is provisioned by WF-008B, not by this command",
                               {"reason": "autonomous_provisioning_is_wf008b"})
+        if reprovision and args.profile == "autonomous_isolated":
+            from forgeworker import support                                    # A19: no autonomous node.json where it is deferred
+            why = support.autonomous_refusal()
+            if why is not None:
+                raise WorkerError("capability_unavailable", why["message"], {"reason": why["reason"], "platform": why["platform"]})
         _gate(args.state_dir, env, binding=False)
         node = node_mod.provision(args.state_dir, profile=args.profile, service_uid=args.service_uid, operator_uid=args.operator_uid,
                                   interpreter=args.interpreter, git=args.git, git_exec_path=args.git_exec_path, reader=env.layers,

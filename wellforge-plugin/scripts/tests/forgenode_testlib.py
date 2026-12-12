@@ -56,3 +56,8 @@ def sample_config(platform="darwin", **over):
     rec = copy.deepcopy(rec)
     rec.update(over)
     return rec
+
+
+# WF-008B A19 (forgeworker_testlib): the platform scope of autonomous execution
+exercise_deferred_autonomous = WT.exercise_deferred_autonomous
+autonomous_platforms = WT.autonomous_platforms

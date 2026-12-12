@@ -81,7 +81,10 @@ for stmt in ("reboot or logout tests", "FileVault", "no plaintext", "If row 2 (c
 if os.path.exists(DEPLOY):
     dep = open(DEPLOY, encoding="utf-8").read()
     for stmt in ("not real-host evidence", "same identity", "WF-008C", "WF-009", "System keychain", "UNVERIFIED",
-                 "exit 0", "75", "unrestricted", "no published worker image"):
+                 "exit 0", "75", "unrestricted", "no published worker image",
+                 # A19/A20 (2026-12-12): the scope amendment and the kernel-credential check must not silently disappear
+                 "deferred", "autonomous_deferred", "forgeworker/support.py", "kernel credentials",
+                 "SupplementaryGroups=", "failed"):
         C.true("NODE-DEPLOYMENT.md states: %s" % stmt, stmt in dep)
 else:
     C.true("docs/NODE-DEPLOYMENT.md exists", False)

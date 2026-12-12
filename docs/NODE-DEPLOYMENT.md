@@ -7,8 +7,33 @@ WF-008A worker-isolation layer can run unattended. The design and its decisions 
 `docs/NODE-PROVISIONING.md`.
 
 > **Status.** Independent implementation, tested against staging roots and fake system seams. Those tests are
-> **not real-host evidence**: nothing here has been installed on a real macOS host yet, and the Linux real install is
-> exercised only by the CI job. WF-008B is not done until the provisioning window and the WF-009 integration have run.
+> **not real-host evidence**: the Linux real install is exercised only by the CI job. WF-008B is not done until the
+> WF-009 integration (T12) has run.
+
+## Platform support (scope amendment 2026-12-12, decision A19)
+
+| Platform | Autonomous node (`forge-node`) | Trusted development |
+|---|---|---|
+| Linux (systemd, rootless Docker) | **supported**: the target for this milestone | supported |
+| macOS (Apple silicon) | **deferred**: an outstanding capability, not a passed criterion | supported |
+| anything else | not supported | as before |
+
+Native macOS autonomous deployment is **deferred**. On the real host the Lima VM runs inside Apple's Virtualization
+XPC service, which launchd starts outside the node's verified privilege drop with the directory groups every local
+account has (`[12, 61, 100, 309, 701]`), so the service identity boundary does not hold. That acceptance failed and stays
+recorded as failed (`specs/20261211-autonomous-deployment/evidence.md`).
+
+The decision is enforced in one table (`forgeworker/support.py`), fail closed, at every entry point that could make a
+node autonomous or run it unattended: `forge-node plan|install|register-runtime|image|credential|proof`, the root
+LaunchDaemon entry points (`bootstrap`, `lima-launch`), the node service, and WF-008A `check_invocation`. They refuse with
+`unsupported_platform` (forgeworker: `capability_unavailable`), reason `autonomous_deferred`, and the action "deploy the
+autonomous node on Linux". No flag, environment variable or configuration key re-enables it. `check`, `stage`, `verify`,
+`doctor` and `uninstall` stay available on macOS; `doctor` reports a failing `platform` check first and still runs the
+rest, so an existing paused install can be inspected or removed. Trusted development never consults the table.
+
+Recorded follow-ups, not implemented: a QEMU/HVF feasibility experiment that first establishes the host process identity
+boundary, and a separately provisioned Linux guest on a Mac operated as an externally managed node (its own trust
+boundary and evidence; it is not native macOS autonomous deployment).
 
 ## What gets installed
 
@@ -76,6 +101,29 @@ WF-008C. A local "auth status" is not evidence that a model API accepted a crede
 - **Capability gate.** Only `none` and `run-local` are granted; `unrestricted` and egress are never written or accepted
   by `forge-node` (cloud-connected execution is WF-008C).
 
+## Runtime identity on Linux (decision A20)
+
+The service identity boundary is checked from **kernel credentials**, never from configuration. systemd's `User=` calls
+`initgroups()`, so an empty `SupplementaryGroups=` keeps whatever groups the account database (and NSS or PAM) gives the
+account; that is not proof of anything.
+
+The node service reads `/proc` itself (all world-readable): its own credential before it reads the release
+(`identity_conflict`, reason `service_credential`), and, after the runtime is up and before `ready`, every process under
+the node unit or the account's user manager, or holding one of the account's ids (reason `runtime_identity`):
+
+| Class | Rule |
+|---|---|
+| node service, user manager, host-namespace runtime (rootlesskit, slirp4netns, `dockerd-rootless.sh`) | real, effective, saved and filesystem uid and gid are exactly the service ids; supplementary groups at most the service group; no capabilities |
+| user-namespace runtime (dockerd, containerd, shims, containers) | the namespace maps only onto the service ids and the account's root-owned `/etc/subuid`/`/etc/subgid` ranges, and every id is inside them |
+| anything else in scope | fails closed (`unknown_process`, `foreign_mapping`) |
+
+The node service, the user manager, rootlesskit, dockerd and containerd must all be present. Unreadable `/proc` or an
+unsafe subid file is `identity_unverifiable`. `doctor` reports `runtime_identity` with the offending processes and the
+action (fix the account's groups in the account database, NSS or PAM, then restart the user manager and the node). The
+check is handed to the scheduler so it can be repeated before each dispatch once WF-009 is integrated. The CI Linux job
+proves it with an independent `/proc` reader, real file-access probes (negative controls for a foreign group, root's
+group and `adm`; a positive control) and a fail-closed run with a group added to the account.
+
 ## Boot recovery classes
 
 | Class | When | Human |
@@ -88,16 +136,17 @@ WF-008C. A local "auth status" is not evidence that a model API accepted a crede
 
 ## Limitations (current)
 
-- **Real-host macOS evidence is pending** the authorized provisioning window (`docs/NODE-PROVISIONING.md`). Until then
-  every macOS claim is from staging tests. Two window attempts stopped safely on installer defects, all fixed: a
+- **Native macOS autonomous deployment is deferred (A19)**; the history below is kept as the record. Its real-host
+  identity-boundary acceptance **failed** (2026-12-12) and is not re-marked. Two window attempts stopped safely on installer defects, all fixed: a
   stale account cache (A15), and a privilege-drop check that read the directory group list (A16). The second attempt
   also corrected the Lima disk name (A17). Its continuation stopped at the real-host permission fixture: the drop
   imported `ctypes` after it, from the root-only staging tree (A16 addendum: everything is prepared before the drop).
   The next continuation installed and provisioned the node, then found the Lima processes carrying the service account's
   directory groups: launchd's `UserName` with `InitGroups=false` never calls setgroups(). The window was then paused
   (2026-12-12: Lima stopped gracefully, both jobs disabled, verified from the pause log); the Lima job now starts a root launcher that performs the same verified drop
-  before exec'ing `limactl` (A18), pending real-host acceptance. The helpers macOS itself launches for the VM are
-  verified on the host only.
+  before exec'ing `limactl` (A18). On the host that launcher held (Lima ran with groups `[309]`), but the Virtualization
+  XPC service that runs the VM did not, which ended the window and led to the scope amendment. The paused install stays
+  on the reference host with both LaunchDaemons disabled.
 - **System keychain caller isolation is unproven** until the D2 proof runs on the host. If it fails, the keychain
   mechanism is not adopted (no plaintext fallback); a root-only file keychain is the named alternative.
 - **Lima items UNVERIFIED** on a running VM: ssh over vsock, that no guest port other than the Docker socket is

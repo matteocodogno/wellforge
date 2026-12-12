@@ -1059,7 +1059,10 @@ verified on the connection used, with a recorded trusted group (root-equivalent)
 - ◐ **WF-008B: autonomous deployment.** Service identity, the protected installation, runtime install and boot
   autostart, node provisioning, worker-image pull with provenance, persistent non-interactive Docker socket
   provisioning for rootless and Lima, boot recovery, real unattended harness authentication.
-  Status: in progress: independent implementation; real-host window and WF-009 integration pending
+  Status: in progress: Linux is the autonomous target; native macOS autonomous deployment deferred by the
+  2026-12-12 scope amendment (its real-host identity acceptance failed: the VM's Apple-launched XPC service kept
+  directory groups; recorded as failed, follow-ups QEMU/HVF feasibility and a Linux guest node); Linux kernel-credential
+  runtime identity added; WF-009 integration pending
   (`specs/20261211-autonomous-deployment/`, `forge-node.py` + `forgenode/`, ADR
   `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`). Scope narrowed by the design approval:
   images are pulled by authorized digest, never built; no real-host evidence and no Keychain caller-isolation

@@ -24,8 +24,8 @@ envelope:
 
 ## Goal
 
-Turn a macOS Apple-silicon host or a Linux host into a protected WellForge execution node that runs and recovers with
-nobody at a terminal. Humans govern it (provisioning, credentials, approvals); they do not operate it. WF-008A already
+Turn a Linux host into a protected WellForge execution node that runs and recovers with nobody at a terminal. (The
+original goal also named macOS Apple-silicon hosts; see the scope amendment below.) Humans govern it (provisioning, credentials, approvals); they do not operate it. WF-008A already
 checks a node and refuses when it is not protected; WF-008B creates what those checks require.
 
 ## Problem
@@ -35,6 +35,19 @@ installation, the service definitions, the boot-started runtime, the `node.json`
 service can read (ADR `20261207-reference-deployment` §4). WF-009 runs only in the foreground, under the operator's uid,
 and leaves service installation to WF-008B. On the reference Mac, `/opt/homebrew` is writable by the operator, so no
 Homebrew binary can be part of the trusted closure.
+
+## Scope amendment (maintainer, 2026-12-12, decision A19)
+
+- **Linux** is the supported autonomous target for this milestone.
+- **macOS** remains a supported **trusted-development** platform.
+- **Native macOS autonomous deployment is deferred**: an outstanding capability, not a passed acceptance criterion. On
+  the real host the Virtualization.framework VM service, spawned by launchd outside the verified privilege drop, carried
+  the directory groups `[12, 61, 100, 309, 701]`, so the identity boundary did not hold. That failed acceptance evidence
+  is retained as FAIL (evidence.md) and is not re-marked. The macOS implementation (A16, A18) and its evidence are kept,
+  disabled by the platform gate (AC-13).
+- macOS cells of AC-1 to AC-7 below are therefore historical: they were exercised up to the failure and are not part of
+  this milestone's pass criteria. Follow-ups (QEMU/HVF feasibility, a Linux guest on a Mac as an externally managed node)
+  are recorded in decisions.md and are not in scope.
 
 ## Definitions
 
@@ -125,6 +138,24 @@ The canonical source for each requirement is this list. Each AC names its eviden
   `doctor` reports `cloud_connected: unavailable (WF-008C)`. A test pins that no installer, configuration or service path
   writes or accepts one.
 
+### US-8: Platform scope and Linux runtime identity (AC-13, AC-14; scope amendment 2026-12-12)
+
+- **AC-13. Fail closed outside the supported platform.** One policy table (`forgeworker/support.py`) decides where
+  autonomous execution is supported. Every entry point that can provision, start or dispatch an autonomous node refuses on
+  an unsupported platform before reading a bundle, configuration, account or credential: the `forge-node` autonomous
+  commands, the root bootstrap and launcher, the node service, and WF-008A `check_invocation`. `install` and `doctor` name
+  the code (`unsupported_platform` / `capability_unavailable`, reason `autonomous_deferred`), the scope amendment and the
+  action (deploy on Linux). No flag, environment variable or configuration key can enable it. Trusted development on
+  macOS is unaffected.
+- **AC-14. Linux runtime identity from kernel credentials.** The node verifies the actual kernel credentials (all four
+  uids and gids, supplementary groups, capabilities, cgroup, user-namespace maps) of the node service, the user manager,
+  rootlesskit and its helpers, rootless dockerd and containerd and the processes they start, accepting only the service
+  identity on the host and only the account's subordinate ranges inside its user namespace. An unexpected identity, group
+  or process fails closed before `ready` (and is re-checkable before every dispatch). Configuration or account metadata
+  is never accepted as proof. Real evidence: an independent `/proc` reader agrees; actual file access is probed with
+  negative controls (foreign, root and `adm` groups) and a positive control; a group added to the account makes the node
+  refuse. Restart, recovery, isolation, credential and protected-runtime guarantees are unchanged.
+
 ### US-7: Integration and evidence (AC-11, AC-12)
 
 - **AC-11.** After WF-009 merges: the control-plane service runs WF-009's scheduler in a `scheduler` session on the
@@ -142,9 +173,15 @@ The canonical source for each requirement is this list. Each AC names its eviden
 - Image building (images are pulled by authorized digest), general worker toolchain provisioning, automatic upgrades,
   more than one node per host, a separate VM identity, any change to the Docker socket trust policy.
 - A second scheduler, a second recovery state machine, a persistent root broker, a plaintext credential file.
+- Native macOS autonomous deployment in this milestone (deferred, A19), a QEMU/HVF driver, or a Linux guest VM on a Mac
+  as a node: recorded follow-ups, each needing its own authorization and evidence.
 - Disabling FileVault, changing Tailscale or Remote Login, or any host-level change outside an authorized provisioning window.
 
 ## Open questions
 
-None blocking. Outcomes that the real-host window decides are named in plan §11 (D2 proof, Lima under launchd as a
+- Can a QEMU/HVF VM on macOS run with every host process inside the identity boundary? Decided only by the minimal
+  feasibility experiment (decisions, follow-ups), not assumed.
+- Trust boundary for a Linux guest on a Mac Studio operated as an externally managed node.
+
+None blocking this milestone. Outcomes that the real-host window decides are named in plan §11 (D2 proof, Lima under launchd as a
 non-GUI user, the Lima host socket mode).

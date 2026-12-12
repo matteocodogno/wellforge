@@ -62,6 +62,13 @@ A deployment that trusts what it is deploying: an installer that verifies a bund
 
 ## History
 
+- **2026-12-12, scope amendment (decisions A19, A20).** The real-host acceptance of the macOS path failed: the
+  Virtualization XPC service that runs the Lima VM is spawned by launchd outside the verified privilege drop and keeps the
+  account's directory groups. Linux becomes the autonomous target for this milestone; native macOS autonomous deployment
+  is deferred (outstanding, not passed; the failure stays recorded) and gated off by one platform table at every
+  autonomous entry point; macOS stays a trusted-development platform. On Linux the runtime identity is verified from kernel
+  credentials (`/proc`), because an empty systemd `SupplementaryGroups=` keeps the groups `initgroups()` gives. The
+  macOS Keychain bootstrap (Option A's macOS half) is kept in code but not adopted.
 - **2026-12-11.** Written from `decisions.md` (D1–D6, A1–A10), plan.md §3–§8, §10–§12 and the implemented `forgenode` modules (T1–T8). A11 added: the drain-dependent restart and upgrade commands wait for WF-009.
 
 ---

@@ -201,11 +201,13 @@ unavailable until WF-008C, and the real-Docker suite passed 193/0 in both mandat
 checks for: a deterministic release bundle verified against the CI digest for its commit, an
 administrator-run install (service identity, protected trees, launchd/systemd definitions), read-only
 `verify` and `doctor`, and credential slots stored in the macOS System Keychain or systemd encrypted
-credentials, never in argv or a plaintext file. It is opt-in: nothing existing changes. Honest limits: no
-real-host macOS evidence yet (four window runs stopped safely on defects: an account re-check, two
-privilege-drop defects and launchd's Lima job keeping directory groups; all fixed in code, the last pending
-real-host acceptance) and Keychain caller isolation unproven until the D2 proof runs in an
-authorized window; WF-009 scheduler integration pending; no cloud-connected execution before WF-008C; no
+credentials, never in argv or a plaintext file. It is opt-in: nothing existing changes. **Linux is the
+autonomous target**; on Linux the node checks the real kernel credentials of its service and rootless Docker
+processes (not unit settings) and refuses to start on an unexpected group or process. **Native macOS autonomous
+deployment is deferred** (scope amendment 2026-12-12): on the real Mac the VM's Apple-launched helper kept the
+account's directory groups, so that acceptance failed and is recorded as failed; every autonomous `forge-node`
+entry point refuses on macOS, while trusted development on macOS is unchanged. Honest limits: WF-009 scheduler
+integration pending; no cloud-connected execution before WF-008C; no
 published worker image yet; the runtime shares the service identity (a VM escape is a control-plane
 compromise). Decision: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`.
 

@@ -26,6 +26,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import forgenode_testlib as T  # noqa: E402
+T.exercise_deferred_autonomous()   # A19: this suite exercises autonomous nodes and the deferred macOS paths on any host; the default refusal is pinned by its A19 cases
 
 # Recorded BEFORE the service runs: none of these may be loaded by the service in target `none` (AC-8). (`forgeworker`'s
 # package __init__ itself loads fence/quiesce/reconcile as modules; that they are never IMPORTED by service.py is the static
@@ -35,6 +36,7 @@ STATIC_FORBIDDEN = FORBIDDEN_MODULES + ("forgeworker.policy", "forgeworker.recon
 PRELOADED = {m for m in sys.modules if m.split(".")[0] == "forgerun" or m in FORBIDDEN_MODULES}
 
 from forgenode import config as CF  # noqa: E402
+from forgenode import runtimeid as RI  # noqa: E402
 from forgenode import doctor as DR  # noqa: E402
 from forgenode import proof as P  # noqa: E402
 from forgenode import secrets as S  # noqa: E402
@@ -192,8 +194,13 @@ def payload_fd(values):
 class FakeSeams(SV.RealSeams):
     def __init__(self, world, *, env=None, findings=(), node=None, node_error=None, invocation_error=None,
                  binding_error=None, probes=None, stop_after=1, on_wait=None, closure_error=None, reopen_error=None,
-                 runtime_error=None):
+                 runtime_error=None, self_cred=None, runtime_id=None):
         self.w = world
+        svc = world.cfg["service"]
+        self.self_cred = self_cred if self_cred is not None else {
+            "name": "python3", "uids": [svc["uid"]] * 4, "gids": [svc["gid"]] * 4, "groups": [], "capprm": 0, "capeff": 0,
+            "uid_map": [(0, 0, 4294967295)], "gid_map": [(0, 0, 4294967295)], "cgroup": "/system.slice/wellforge-node.service"}
+        self.runtime_id = runtime_id if runtime_id is not None else {"ok": True, "processes": [], "bad": [], "missing": []}
         self.root = world.root
         self._platform = world.lay.platform
         self._environ = Recorder(env or {})
@@ -217,6 +224,20 @@ class FakeSeams(SV.RealSeams):
 
     def new_stop(self):
         return self.stop
+
+    def self_credential(self):
+        self.calls.append("self_credential")
+        if isinstance(self.self_cred, BaseException):
+            raise self.self_cred
+        return self.self_cred
+
+    def runtime_identity(self, uid, gid, user):
+        self.calls.append(("runtime_identity", uid, gid, user))
+        cur = self.runtime_id.pop(0) if isinstance(self.runtime_id, list) and len(self.runtime_id) > 1 else (
+            self.runtime_id[0] if isinstance(self.runtime_id, list) else self.runtime_id)
+        if isinstance(cur, BaseException):
+            raise cur
+        return cur
 
     def load_config(self, path):
         self.calls.append("load_config")
@@ -377,6 +398,81 @@ C.check("Linux: the status lists the loaded names only", wl.status()["credential
 C.check("Linux: still only CREDENTIALS_DIRECTORY was looked up", set(sx.environ.seen), {"CREDENTIALS_DIRECTORY"})
 C.check("Linux: no service log reopen (journald)", called(sx, "reopen_logs"), False)
 
+# A20: the kernel credentials, not the configuration. The own credential first (before the release is read); the runtime's
+# after continuity and before `ready`; both permanent refusals, and nothing reaches `ready` on a failure.
+print("# A20 Linux kernel credentials")
+LENV = {"CREDENTIALS_DIRECTORY": creds}
+C.true("A20: the clean run checked its own credential first and the runtime's once, with the configured identity",
+       sx.calls.index("self_credential") < sx.calls.index("read_release")
+       and [c for c in sx.calls if isinstance(c, tuple) and c[0] == "runtime_identity"]
+       == [("runtime_identity", wl.cfg["service"]["uid"], wl.cfg["service"]["gid"], wl.cfg["service"]["user"])])
+UIDV, GIDV = wl.cfg["service"]["uid"], wl.cfg["service"]["gid"]
+HOSTMAP = [(0, 0, 4294967295)]
+
+
+def own(**over):
+    rec = {"name": "python3", "uids": [UIDV] * 4, "gids": [GIDV] * 4, "groups": [], "capprm": 0, "capeff": 0,
+           "uid_map": HOSTMAP, "gid_map": HOSTMAP, "cgroup": "/system.slice/wellforge-node.service"}
+    rec.update(over)
+    return rec
+
+
+for desc, rec, code_want in (
+        ("an inherited supplementary group", own(groups=[GIDV, 4]), "identity_conflict"),
+        ("the own gid only is fine as a group", own(groups=[GIDV]), None),
+        ("a saved uid that is not the service's", own(uids=[UIDV, UIDV, 0, UIDV]), "identity_conflict"),
+        ("an fs gid that is not the service's", own(gids=[GIDV, GIDV, GIDV, 0]), "identity_conflict"),
+        ("a permitted capability", own(capprm=1 << 21), "identity_conflict"),
+        ("a user namespace", own(uid_map=[(0, UIDV, 1)]), "identity_conflict"),
+        ("an unreadable /proc", RI.Unverifiable("proc_unreadable", "x"), "identity_unverifiable")):
+    code, sx = run(wl, env=LENV, self_cred=rec)
+    st = wl.status()
+    if code_want is None:
+        C.check("A20 own credential: %s -> ready, then stopping" % desc, (code, st["phase"]), (EXIT_STOPPED, "stopping"))
+        continue
+    C.check("A20 own credential: %s -> refused %s service_credential, exit 0" % (desc, code_want),
+            (code, st["phase"], st["code"], st["reason"]), (EXIT_STOPPED, "refused", code_want, "service_credential"))
+    C.true("A20 own credential: %s -> nothing after it (no release, closure, vault, node, runtime)" % desc,
+           not any(called(sx, n) for n in ("read_release", "closure", "vault_dir", "load_node", "open_runtime", "runtime_identity")))
+
+BADROW = {"pid": 77, "ppid": 1, "name": "dockerd", "kind": "userns_runtime", "uids": [200000] * 4, "gids": [GIDV] * 4,
+          "groups": [GIDV, 4], "capprm": 0, "capeff": 0, "userns": True, "cgroup": "/x", "clean": False, "why": "credential"}
+for desc, res, want in (
+        ("an unclean runtime process", {"ok": False, "processes": [BADROW], "bad": [BADROW], "missing": []},
+         ("identity_conflict", "runtime_identity", "pid 77 userns_runtime dockerd")),
+        ("a missing rootless dockerd", {"ok": False, "processes": [], "bad": [], "missing": ["dockerd"]},
+         ("identity_conflict", "runtime_identity", "missing_dockerd")),
+        ("an unreadable /proc", RI.Unverifiable("proc_unreadable", "x"), ("identity_unverifiable", "runtime_identity", None))):
+    code, sx = run(wl, env=LENV, runtime_id=res)
+    st = wl.status()
+    C.check("A20 runtime: %s -> refused %s runtime_identity, exit 0 (not restarted)" % (desc, want[0]),
+            (code, st["phase"], st["code"], st["reason"]), (EXIT_STOPPED, "refused", want[0], want[1]))
+    C.true("A20 runtime: %s -> never ready" % desc, "ready" not in "".join(sx.lines))
+    if want[2]:
+        C.true("A20 runtime: %s -> the log line names it (%s)" % (desc, want[2]), any(want[2] in ln for ln in sx.lines))
+    if isinstance(res, dict):
+        C.check("A20 runtime: %s -> confirmed by a second snapshot before refusing" % desc,
+                sum(1 for c in sx.calls if c[0] == "runtime_identity"), 2)
+CLEAN = {"ok": True, "processes": [], "bad": [], "missing": []}
+code, sx = run(wl, env=LENV, runtime_id=[{"ok": False, "processes": [BADROW], "bad": [BADROW], "missing": []}, CLEAN])
+C.check("A20 runtime: a finding gone in the second snapshot (a transient helper) -> ready, not refused",
+        (code, wl.status()["phase"]), (EXIT_STOPPED, "stopping"))
+code, sx = run(wl, env=LENV, runtime_id=[{"ok": False, "processes": [BADROW], "bad": [BADROW], "missing": []},
+                                         {"ok": False, "processes": [], "bad": [], "missing": ["containerd"]}])
+C.check("A20 runtime: a different finding in the second snapshot still refuses",
+        (code, wl.status()["phase"], wl.status()["reason"]), (EXIT_STOPPED, "refused", "runtime_identity"))
+w = World()
+fd = payload_fd({SLOT: VAL})
+try:
+    code, sx = run(w, w.argv("--credentials-fd", str(fd)))
+finally:
+    try:
+        os.close(fd)                                # the service consumed it
+    except OSError:
+        pass
+C.true("A20: the macOS (deferred) path does not read Linux /proc credentials",
+       not called(sx, "self_credential") and not called(sx, "runtime_identity"))
+
 # ── 3. node, identity, binding ───────────────────────────────────────────────────────────────────────
 print("# step 3: node, identity, binding")
 
@@ -503,6 +599,27 @@ C.check("an unexpected exception exits 70", code, EXIT_INTERNAL)
 C.check("one classified line, no traceback, no value", sx.lines, ["wellforge-node service: internal code=internal reason=unexpected\n"])
 os.close(fd)
 C.check("an unsupported platform exits 0 and writes nothing", SV.main([], seams=type("X", (FakeSeams,), {"platform": "sunos"})(w)), EXIT_STOPPED)
+
+# A19 (platform scope amendment): with the production table the macOS node service refuses permanently after reading only
+# its configuration - no closure, credential, node record or runtime - and an environment variable cannot re-enable it
+print("# A19 platform scope")
+for env in (None, {"WELLFORGE_AUTONOMOUS_MACOS": "1", "WELLFORGE_PLATFORM": "linux"}):
+    w = World("darwin")
+    fd = payload_fd({SLOT: VAL})
+    try:
+        with T.autonomous_platforms("linux"):
+            code, sx = run(w, w.argv("--credentials-fd", str(fd)), **({"env": env} if env else {}))
+    finally:
+        os.close(fd)
+    st = w.status()
+    tag = "A19%s" % (" (environment cannot re-enable)" if env else "")
+    C.check("%s: macOS service refused, exit 0 (not restarted)" % tag, code, EXIT_STOPPED)
+    C.check("%s: status phase refused, unsupported_platform / autonomous_deferred" % tag,
+            (st.get("phase"), st.get("code"), st.get("reason")), ("refused", "unsupported_platform", "autonomous_deferred"))
+    C.true("%s: nothing after the configuration (no closure, vault, node, runtime)" % tag,
+           not any(called(sx, n) for n in ("closure", "vault_fd", "vault_dir", "load_node", "check_invocation", "open_runtime")))
+with T.autonomous_platforms("linux"):
+    C.true("A19: Linux is supported by the production table", SV.RealSeams.autonomous_refusal("linux") is None)
 
 # ── environment, imports ─────────────────────────────────────────────────────────────────────────────
 print("# environment and imports")

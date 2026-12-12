@@ -516,8 +516,13 @@ def _():
     before = open(os.path.join(rig.state, "node.json")).read()
     rc, out = cli(base, env=aenv(euid=0))
     C.check("euid 0: identity_mismatch, node.json untouched", (cli_refusal(rc, out)[:3], open(os.path.join(rig.state, "node.json")).read() == before), ((1, False, "identity_mismatch"), True))
-    rc, out = cli(base[:6] + ["--profile", "autonomous_isolated"] + base[8:], env=aenv())
+    with T.autonomous_platforms("linux", "darwin"):
+        rc, out = cli(base[:6] + ["--profile", "autonomous_isolated"] + base[8:], env=aenv())
     C.check("an autonomous node without an operator uid is the library's ValueError: usage (2), node.json untouched", (rc, open(os.path.join(rig.state, "node.json")).read() == before), (2, True))
+    with T.autonomous_platforms():                  # A19: where autonomous execution is not supported, refused before the gate
+        rc, out = cli(base[:6] + ["--profile", "autonomous_isolated"] + base[8:] + ["--operator-uid", str(EUID + 1)], env=aenv())
+    C.check("A19: reprovisioning to autonomous where it is unsupported: capability_unavailable, node.json untouched",
+            (cli_refusal(rc, out)[:3], open(os.path.join(rig.state, "node.json")).read() == before), ((1, False, "capability_unavailable"), True))
     rc, out = cli(base[:6] + ["--profile", "bogus"] + base[8:], env=aenv())
     C.check("an unknown profile is the library's ValueError: usage (2)", rc, 2)
     for label, argv in (("no authority", base[:4] + base[6:]), ("a non-numeric service uid", base[:8] + ["--service-uid", "svc", "--interpreter", "/x"]), ("no verb", ["node"])):

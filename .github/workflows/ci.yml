@@ -1631,6 +1631,10 @@ jobs:
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-limalaunch.test.py
         env:
           TMPDIR: /usr/local/wf-tmp
+      # WF-008B A20: the Linux runtime identity from kernel credentials (/proc: ids, groups, capabilities, cgroup, user-namespace maps) against fake /proc trees and this runner's own /proc/self.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-runtimeid.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
       # WF-008B T6: the service entrypoint (exit codes, status file, bounded runtime wait, target none).
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-service.test.py
         env:

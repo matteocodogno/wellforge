@@ -19,6 +19,7 @@ import forgenode_testlib as T  # noqa: E402
 
 from forgenode import cli  # noqa: E402
 from forgenode.layout import Layout  # noqa: E402
+T.exercise_deferred_autonomous()   # A19: this suite exercises autonomous nodes and the deferred macOS paths on any host; the default refusal is pinned by its A19 cases
 
 C = T.Checker("forgenode-cli")
 SCRIPTS = os.path.dirname(HERE)
@@ -139,6 +140,48 @@ else:
 # the same rule, statically (for hosts where no interpreter passes the first stage)
 C.true("main() sets sys.dont_write_bytecode before importing anything of ours",
        0 <= open(NODE).read().index("sys.dont_write_bytecode = True") < open(NODE).read().index("from forgenode import cli"))
+
+
+# ── A19: the platform scope of autonomous deployment ──────────────────────────────────────────────────
+# With the production table (Linux only), every command that creates, extends or exercises an autonomous deployment is
+# refused on a macOS layout BEFORE it reads a bundle, configuration or account; check/verify/doctor/uninstall are not.
+import json as _json  # noqa: E402
+mac = Layout("darwin", root=ROOT)
+DIG = "0" * 64
+AUTONOMOUS = {
+    "plan": ["plan", "--bundle", "/nonexistent-bundle", "--digest", DIG, "--operator", "x", "--authorized-by", "t"],
+    "install": ["install", "--bundle", "/nonexistent-bundle", "--expect-digest", DIG, "--operator", "x", "--authorized-by", "t"],
+    "register-runtime": ["register-runtime", "--canary-image", "sha256:" + "c" * 64],
+    "image": ["image", "pull", "example@sha256:" + "d" * 64],
+    "credential": ["credential", "status", "A_KEY"],
+    "proof": ["proof", "keychain", "--operator", "x"],
+}
+C.check("A19: the gated command set is exactly the autonomous one", sorted(cli.AUTONOMOUS_COMMANDS), sorted(AUTONOMOUS))
+for env in ({}, {"WELLFORGE_AUTONOMOUS_MACOS": "1", "WELLFORGE_PLATFORM": "linux"}):
+    saved = dict(os.environ)
+    os.environ.update(env)
+    try:
+        with T.autonomous_platforms("linux"):
+            for name, argv in AUTONOMOUS.items():
+                rc, out, err = call(argv, mac)
+                try:
+                    e = _json.loads(out)["error"]
+                except (ValueError, KeyError, TypeError):
+                    e = {}
+                tag = "A19 %s on macOS%s" % (name, " (environment cannot re-enable)" if env else "")
+                C.check("%s: refused (exit 1) with unsupported_platform / autonomous_deferred and an action" % tag,
+                        (rc, e.get("code"), (e.get("detail") or {}).get("reason"), "Linux" in (e.get("action") or "")),
+                        (1, "unsupported_platform", "autonomous_deferred", True))
+            for name, argv in (("check", ["check"]), ("verify", ["verify"]), ("doctor", ["doctor", "--json"]),
+                               ("uninstall", ["uninstall"])):
+                rc, out, err = call(argv, mac)
+                C.true("A19 %s on macOS: not refused by the platform gate" % name, "autonomous_deferred" not in out + err)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+with T.autonomous_platforms("linux"):
+    rc, out, _ = call(AUTONOMOUS["register-runtime"], Layout("linux", root=ROOT))
+    C.true("A19: a Linux layout passes the gate (refused later, for its own reason)", rc == 1 and "autonomous_deferred" not in out)
 
 T.cleanup(ROOT)
 C.done()

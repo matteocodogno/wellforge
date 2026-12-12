@@ -287,12 +287,49 @@ verified with 0 findings; the Lima template was identical and `disk` was present
   service and the ssh mux are judged NOT CLEAN. `distnoted` is reported as OS-launched. The output is in
   `window/logs/09-a2-dryrun-pre-a18.txt`.
 
+## macOS real host (Mac Studio, T11 window): A18 continuation (`10-continue`), FAIL - runtime identity boundary not met
+
+**Result: FAIL. Recorded as failed and never re-marked; native macOS autonomous deployment is deferred (decision A19).**
+
+- 2026-12-12 16:2x local. The A16 fixture (read access through a root-owned 0711 directory, fixed as a fixture-only
+  correction) passed. `install` of bundle `320bc2a4…8987` wrote release `2.80.0-320bc2a4de00`, `ok: true`.
+- **A1 PASS.** The Lima job ran, its pid was `limactl` (the launcher exec'd, no Python left), one root line
+  `drop code=ok reason=lima_version=2.3.0`, no refusal.
+- **A2-A4 FAIL.** Kernel credentials (sysctl `kinfo_proc`):
+
+  | pid | process | ppid | ids (r/e/s uid, gid) | groups | verdict |
+  |---|---|---|---|---|---|
+  | 9353 | `limactl` host agent | 1 | 309 x6 | `[309]` | clean |
+  | 9398 | `com.apple.Virtualization.VirtualMachine` (XPC service) | 1 | 309 x6 | `[12, 61, 100, 309, 701]` | **NOT CLEAN** |
+  | 64455 | `distnoted` | 1 | 309 x6 | `[12, 61, 100, 309, 701]` | OS helper (A18 rule) |
+
+- The fail-safe paused the node as designed: SIGINT to the host agent, graceful shutdown, both LaunchDaemons disabled
+  and booted out (`window/logs/10-continue.log`).
+- **Investigation (read-only, `window/logs/11-state-and-xpc-investigation.md`).** The XPC service's `Info.plist` has
+  `ServiceType=Application`, so launchd spawns it in the user domain and builds its groups with `initgroups()` from the
+  directory: 12 (everyone) and 61 (localaccounts) are implicit, 100 (`_lpoperator`) and 701
+  (`com.apple.sharepoint.group.1`) are nested. Our privilege drop never touches that process. No supported mechanism
+  changes its credential without altering system groups, Apple services or entitlements (all out of bounds).
+- **State after the pause (verified unprivileged 15:38Z, root items pending the operator's read-only evidence).** Both
+  labels disabled and unloaded; no uid-309 process except `distnoted` 64455; no WellForge VZ process; the release
+  verifies with 0 findings. Kept installed by decision: the paused release, VM disk, identities and staged bundles.
+- **Decision.** Option C, explicit scope amendment (A19). The A16 and A18 implementation and evidence are kept.
+
+## Platform scope and Linux runtime identity (A19, A20)
+
+| AC | Evidence | Status |
+|---|---|---|
+| 13 | local suites on macOS (production table refuses every autonomous entry point; env vars cannot re-enable it; non-autonomous commands still available) | local PASS; CI pending (one authorized iteration) |
+| 14 | `forgenode-runtimeid.test.py` (fake `/proc`), `forgenode-service` A20 cases | local PASS; CI pending |
+| 14 real | CI Linux e2e step 9b: independent `/proc` reader, access probes (own file ok; foreign, root and `adm` group files EACCES for the node unit, the user manager and a container; positive control), fail-closed on an added group (`service_credential`, then `runtime_identity`), recovery to `ready` | pending: the one authorized CI iteration |
+
 ## Pending
 
-- **macOS real host (T11):** every row of `docs/NODE-PROVISIONING.md` §4.4: the D2 proof, `vz` under a LaunchDaemon,
-  the Lima socket, the entitlement, the Lima UNVERIFIED items, launchd restart behaviour, survival after
-  the SSH session ends. Waits for the window's approval.
-- **Cold boot and logout (plan §11 outcome 6):** a separate authorization, after WF-009 has finished.
+- **macOS real host (T11):** not pursued in this milestone (A19). The remaining §4.4 rows (D2 proof, Lima socket,
+  entitlement, launchd restart behaviour, SSH-session survival) stay unexercised; the boundary row is FAIL above.
+- **Cold boot and logout (plan §11 outcome 6):** Linux only, a separate authorization, after WF-009 has finished.
+- **Follow-ups (A19):** QEMU/HVF feasibility experiment (identity boundary only); Linux guest on a Mac as an externally
+  managed node. Neither started.
 - **AC-8, AC-11 (T12):** after WF-009 merges.
 - **AC-7.2 delivery and 7.3 readiness:** need a published worker image.
 - **AC-7.4:** WF-008C.

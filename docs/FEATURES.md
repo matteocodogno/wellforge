@@ -545,7 +545,20 @@ hook or trace uses it, and the new store contract (schema v2) only adds to WF-00
 record: `docs/plans/PLAN.md` Phase 56.
 
 **Node deployment (WF-008B, in progress).** WF-008 checks a node; this is the code that builds one, on
-a single macOS (Apple silicon) or Linux host. `wellforge-plugin/scripts/forgenode/` (standard library only)
+a single Linux host. **Platform support** (scope amendment 2026-12-12, decision A19):
+
+| Platform | Autonomous node | Trusted development |
+|---|---|---|
+| Linux (systemd, rootless Docker) | supported (the milestone target) | supported |
+| macOS (Apple silicon) | deferred: outstanding, its real-host acceptance failed | supported |
+
+One table (`forgeworker/support.py`) refuses every autonomous entry point on macOS (`forge-node`
+plan/install/register-runtime/image/credential/proof, the root bootstrap and launcher, the node service and
+WF-008A `check_invocation`), with no flag or variable to re-enable it; `doctor`, `verify` and `uninstall`
+still work there. On Linux the service checks the kernel credentials of itself and of every runtime
+process (uids, gids, supplementary groups, capabilities, user-namespace maps against the account's
+subordinate ranges) before it reports ready, because systemd's `SupplementaryGroups=` does not remove the
+groups the account database gives; an unexpected group or process refuses (A20). `wellforge-plugin/scripts/forgenode/` (standard library only)
 and its CLI `forge-node.py` (same `-I -S` first stage as `forge-worker.py`): `stage` builds a deterministic
 release bundle from committed sources and pinned upstream artifacts (standalone Python, Lima), whose
 digest must equal the one CI publishes for the same commit; `plan` prints the privileged commands and
@@ -558,10 +571,12 @@ prompt, never argv, in the macOS System Keychain or a systemd encrypted credenti
 `bootstrap` hands the slots to the `service` over a pipe and drops privileges; the service holds them in
 memory, verifies the WF-008A closure and node, waits (bounded) for its runtime and writes a status file.
 A permanent refusal exits 0 with `phase: refused`, a transient failure 75, so a service manager never
-restarts a refusal in a loop. **Limits, stated plainly:** no real-host macOS evidence exists yet — the
-provisioning of the Mac and the Keychain proof wait for a separately authorized window, and **Keychain
-caller isolation is unproven until that D2 proof passes** (if it fails, the fallback is a root-only file
-keychain, never a plaintext file). No cloud-connected execution (WF-008C). The WF-009 scheduler session
+restarts a refusal in a loop. **Limits, stated plainly:** native macOS autonomous deployment is
+deferred — on the real Mac the Lima launcher held the identity boundary but the VM's Apple-launched XPC
+service kept the account's directory groups, so that acceptance failed and stays recorded as failed; the
+macOS code (launcher, bootstrap, Keychain) is kept but gated off, and Keychain caller isolation was never
+proven. Follow-ups, not started: a QEMU/HVF identity feasibility experiment and a Linux guest on a Mac as
+an externally managed node. No cloud-connected execution (WF-008C). The WF-009 scheduler session
 and operator gateway are not integrated until WF-009 merges, so the service's only target is `none`: it
 dispatches and recovers nothing; restart-when-idle and upgrade are manual until then. There is no
 published worker image to pull by digest yet. The runtime shares the service identity (D1): a VM or

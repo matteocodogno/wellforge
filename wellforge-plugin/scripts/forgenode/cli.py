@@ -16,6 +16,10 @@ from .errors import NodeError
 from .layout import Layout
 
 EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
+# Commands that create, extend or exercise an AUTONOMOUS deployment: refused where autonomous execution is not supported
+# (decision A19: native macOS is deferred). `check`, `stage`, `verify`, `doctor` and `uninstall` stay available everywhere:
+# they build, inspect or remove, and an existing macOS install must remain diagnosable and removable.
+AUTONOMOUS_COMMANDS = ("plan", "install", "register-runtime", "image", "credential", "proof")
 
 
 class _Usage(Exception):
@@ -111,6 +115,16 @@ def _config_for_bundle(layout, args):
                     slots=slots)
 
 
+def require_autonomous(platform):
+    """Raise `unsupported_platform` (detail.reason `autonomous_deferred` on macOS) unless autonomous deployment is
+    supported on `platform` (forgeworker.support, A19)."""
+    from forgeworker import support as SUP
+    why = SUP.autonomous_refusal(platform)
+    if why is not None:
+        raise NodeError("unsupported_platform", why["message"], why["action"],
+                        {"reason": why["reason"], "platform": why["platform"]})
+
+
 def _repo_root(package_dir):
     # package_dir is <repo>/wellforge-plugin/scripts in a development clone (stage runs only there)
     return os.path.dirname(os.path.dirname(package_dir))
@@ -130,6 +144,8 @@ def _run(args, layout, package_dir):
         out = BU.stage(args.out, platform=plat, arch=arch, repo_root=_repo_root(package_dir), cache_dir=cache)
         _out({"ok": True, "bundle": args.out, "result": out})
         return EXIT_OK
+    if args.cmd in AUTONOMOUS_COMMANDS:
+        require_autonomous(layout.platform)     # A19: before any bundle, configuration or account is read
     if args.cmd in ("plan", "install"):
         cfg = _config_for_bundle(layout, args)
         ids = _numeric_ids(layout, cfg)

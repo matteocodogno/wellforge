@@ -19,6 +19,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import forgeworker_testlib as T  # noqa: E402
+T.exercise_deferred_autonomous()   # A19: this suite exercises autonomous nodes and the deferred macOS paths on any host; the default refusal is pinned by its A19 cases
 
 if sqlite3.sqlite_version_info < (3, 51, 3):
     print("# SKIPPED: needs SQLite >= 3.51.3 (this: %s). This is not a verification." % sqlite3.sqlite_version)

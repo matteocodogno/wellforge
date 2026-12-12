@@ -1,5 +1,11 @@
 # Node provisioning window: the Mac Studio plan (WF-008B)
 
+> **Historical (scope amendment 2026-12-12, decision A19).** Native macOS autonomous deployment is deferred: this
+> window ran, the A18 launcher held, but the Virtualization XPC service kept the account's directory groups, so the
+> identity-boundary acceptance failed (`specs/20261211-autonomous-deployment/evidence.md`). The window is closed and
+> the autonomous `forge-node` commands refuse on macOS. The plan is kept as the record and as the starting point for any
+> future macOS attempt, which needs new authorization and new evidence; §7 (uninstall) and §7.1 still apply.
+
 This is the plan for the **privileged real-host provisioning window** of WF-008B
 (`specs/20261211-autonomous-deployment/`, decision D4). Nothing in it has run. It runs only after the maintainer
 explicitly approves a window, and each step is executed by the operator, in order, at a terminal.

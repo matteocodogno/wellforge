@@ -10,6 +10,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import forgenode_testlib as T  # noqa: E402
+T.exercise_deferred_autonomous()   # A19: the macOS checks stay exercised; the default refusal is pinned by the A19 cases
 
 from forgenode import doctor as D  # noqa: E402
 from forgenode import layout as L  # noqa: E402
@@ -153,6 +154,10 @@ class Fixture:
         self.runner = Runner(table if table is not None else (mac_table() if plat == "darwin" else linux_table()))
         kw.setdefault("now", NOW)
         kw.setdefault("proc", Proc(self.cfg))
+        kw.setdefault("runtime", lambda uid, gid, user, require: {"ok": True, "bad": [], "missing": [], "processes": [
+            {"pid": 1, "kind": k, "name": n, "clean": True} for k, n in (
+                ("node_service", "python3"), ("user_manager", "systemd"), ("user_runtime", "rootlesskit"),
+                ("userns_runtime", "dockerd"), ("userns_runtime", "containerd"))]})
         return D.run(self.lay, runner=self.runner, verify_fn=verify, owners=OWN, ids=IDS,
                      accounts=accounts or Accounts(plat), **kw)
 
@@ -207,8 +212,8 @@ r = fx.run()
 shape("mac green", r)
 C.check("mac green: ok", r["ok"], True)
 C.check("mac green: check names", [c["name"] for c in r["checks"]],
-        ["config", "install", "service:dev.wellforge.node", "service:dev.wellforge.lima", "lima_identity", "identities", "ipc",
-         "status", "credentials", "boot_recovery"])
+        ["platform", "config", "install", "service:dev.wellforge.node", "service:dev.wellforge.lima", "lima_identity", "identities",
+         "ipc", "status", "credentials", "boot_recovery"])
 C.check("mac green: nothing written", fx.snapshot(), before)
 C.true("mac green: render says ok", D.render(r).rstrip().endswith("doctor: ok"))
 C.true("mac green: class A reported", "class A" in check_of(r, "boot_recovery")["detail"])
@@ -413,6 +418,54 @@ shape("linux green", r)
 C.check("linux green: ok", r["ok"], True)
 C.check("linux green: nothing written", fx.snapshot(), before)
 C.true("linux green: class A", "class A" in check_of(r, "boot_recovery")["detail"])
+C.check("linux green: check names (platform first; runtime_identity after the unit views)", [c["name"] for c in r["checks"]],
+        ["platform", "config", "install", "service:wellforge-node.service", "service:user@401.service", "runtime_identity",
+         "identities", "ipc", "status", "credentials", "boot_recovery"])
+C.true("linux green: runtime_identity names the judged kinds", "userns_runtime" in check_of(r, "runtime_identity")["detail"])
+r_green = r
+# A20: an unclean, incomplete or unreadable runtime fails doctor with the process and an action; a stopped unit is still judged (without the node process)
+from forgenode import runtimeid as RI  # noqa: E402
+ROW = {"pid": 812, "ppid": 1, "name": "dockerd", "kind": "userns_runtime", "uids": [401] * 4, "gids": [401] * 4,
+       "groups": [4, 401], "capprm": 0, "capeff": 0, "userns": True, "cgroup": "/x", "clean": False, "why": "credential"}
+r = fx.run(runtime=lambda u, g, n, req: {"ok": False, "processes": [ROW], "bad": [ROW], "missing": ["containerd"]})
+c = expect("A20 unclean runtime", r, "runtime_identity", "fail", "identity_conflict")
+C.true("A20 unclean runtime: names the pid, kind, groups and the missing component",
+       "pid 812 userns_runtime dockerd" in c["detail"] and "groups=4,401" in c["detail"] and "missing containerd" in c["detail"])
+C.true("A20 unclean runtime: the action names the account database, NSS and PAM", "PAM" in c["action"])
+C.check("A20 unclean runtime: doctor not ok", r["ok"], False)
+
+
+def _unreadable(u, g, n, req):
+    raise RI.Unverifiable("proc_unreadable", "hidepid")
+
+
+expect("A20 /proc unreadable", fx.run(runtime=_unreadable), "runtime_identity", "unverifiable")
+stopped = linux_table(node=(0, systemctl_out(active="inactive", sub="dead", pid=0), ""))
+seen = []
+r = fx.run(stopped, runtime=lambda u, g, n, req: seen.append(req) or {"ok": True, "bad": [], "missing": [], "processes": []})
+expect("A20 node unit stopped, runtime clean: still not ready", r, "runtime_identity", "fail", "runtime_unavailable")
+C.check("A20 node unit stopped: the runtime is judged without requiring the node process", seen,
+        [tuple(x for x in RI.REQUIRE_ALL if x != "node_service")])
+r = fx.run(stopped, runtime=lambda u, g, n, req: {"ok": False, "processes": [ROW], "bad": [ROW], "missing": []})
+expect("A20 node unit stopped after a refusal: the inherited group is still diagnosed", r, "runtime_identity", "fail",
+       "identity_conflict")
+seen = []
+fx.run(runtime=lambda u, g, n, req: seen.append((u, g, n, req)) or {"ok": True, "bad": [], "missing": [], "processes": []})
+C.check("A20: judged with the configured identity", seen,
+        [(fx.cfg["service"]["uid"], fx.cfg["service"]["gid"], fx.cfg["service"]["user"], RI.REQUIRE_ALL)])
+# A19: the production table. macOS: `platform` fails first, with the scope amendment and a Linux action; everything else is
+# still diagnosed (an existing install must be inspectable). Linux: `platform` ok.
+with T.autonomous_platforms("linux"):
+    mfx = Fixture("darwin")
+    r = mfx.run()
+    c = expect("A19 macOS", r, "platform", "fail", "unsupported_platform")
+    C.true("A19 macOS: the detail names the deferral and the VM service", "deferred" in c["detail"] and "Virtualization" in c["detail"])
+    C.true("A19 macOS: the action points to Linux and keeps trusted development", "Linux" in c["action"] and "trusted development" in c["action"])
+    C.check("A19 macOS: doctor not ok, the other checks still run", (r["ok"], len(r["checks"])), (False, 11))
+    C.check("A19 macOS: platform is the first check", r["checks"][0]["name"], "platform")
+    mfx.close()
+    expect("A19 Linux", fx.run(), "platform", "ok")
+r = r_green
 C.true("linux green: queries user@<service uid>, never --user",
        ["/usr/bin/systemctl", "show", "user@401.service", "-p", D.UNIT_PROPS] in r["commands"]
        and not any("--user" in a for a in r["commands"]))
