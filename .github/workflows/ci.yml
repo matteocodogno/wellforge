@@ -1784,6 +1784,39 @@ jobs:
           # WF-008A's first-stage readiness check itself, printed, from the staged path (the script above ran it too)
           env -i PATH=/usr/bin:/bin "$py" -I -S "$rt/wellforge-plugin/scripts/forge-worker.py" check
           env -i PATH=/usr/bin:/bin "$py" -I -S -c 'import sqlite3, sys; print(sys.version.split()[0], "sqlite", sqlite3.sqlite_version); assert tuple(map(int, sqlite3.sqlite_version.split("."))) >= (3, 51, 3)'
+      # ENVIRONMENT REMEDIATION (round 5; not a product change; specs/20261211-headless-runner/decisions.md). GitHub's Azure runners answer the cloud
+      # metadata service (IMDS) on 169.254.169.254:80, so a container on a NAT bridge reaches it and WF-008A's `unrestricted` preflight
+      # (DENYLIST_TARGETS) REFUSES the s13 workload with unrestricted_unsafe_host. That is the product working as designed. The original
+      # failure (run 48907585373) is INFERRED to be this from a faithful reproduction, not observed in CI: the next three steps are the direct
+      # evidence. Nothing here edits the denylist, the preflight, the authorization or the negotiation, and none of it is mocked. All of it runs
+      # in this ephemeral job only (scripts/tests/ci-imds-guard.sh; sudo is already used by this job). The probe is a TCP connect ONLY: no HTTP
+      # request is ever sent and no metadata or credential is read.
+      - name: IMDS reachability probe from a container network (TCP connect only, before any block)
+        id: imds_probe
+        run: bash scripts/tests/ci-imds-guard.sh probe before-block
+      # Where the original condition reproduces, first show that WF-008A refuses the unrestricted workload while IMDS answers. If the probe says
+      # unreachable the condition is not reproducible on this runner: only this demonstration is skipped, never the positive run below.
+      - name: s13 refusal demonstration (WF-008A refuses `unrestricted` while IMDS is reachable)
+        if: steps.imds_probe.outputs.reachable == 'true'
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_SOCKET: /var/run/docker.sock
+          WF_DOCKER_PROFILE: linux-rootful
+          WF_SCEN_ONLY: s13
+          WF_SCEN_BACKENDS: container
+          WF_S13_EXPECT: refused
+        run: uv run --managed-python --python 3.13 python scripts/tests/forgesched-scenarios.test.py
+      - name: Condition not reproducible on this runner (IMDS unreachable from a container network)
+        if: steps.imds_probe.outputs.reachable != 'true'
+        run: echo "IMDS condition not reproducible on this runner - the refusal demonstration is skipped (the positive s13 run below is not)"
+      # Block container connectivity to IMDS (DOCKER-USER: forwarded, i.e. container, traffic only; the host's own traffic is untouched), then require
+      # UNREACHABLE from a throwaway container on a user-defined bridge, not merely from this host. s13's workload additionally probes it from
+      # inside its own run-owned wf-net-* bridge.
+      - name: Block container access to IMDS (iptables DOCKER-USER, ephemeral runner only) and verify from a container network
+        run: |
+          set -eu
+          bash scripts/tests/ci-imds-guard.sh block
+          bash scripts/tests/ci-imds-guard.sh verify
       - name: forgesched-scenarios.test.py (container on rootful dockerd, then host)
         env:
           WF_REQUIRE_DOCKER: "1"
