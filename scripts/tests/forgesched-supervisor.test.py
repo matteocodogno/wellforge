@@ -241,6 +241,21 @@ for code, cls in (("credential_unavailable", "credential_unavailable"), ("author
             (a1["state"], detail_of(w, a1["attempt_id"])["class"], t["state"], ("retry", t["task_id"], False,
                                                                                  "class_never_retried:%s" % cls) in sup.events),
             ("failed", cls, "failed", True))
+# D-RETRY-1: the same refusals reported by the controller as `failed` after its session opened (abort cleanup ran, no worker
+# exit) are refusals too, policy included: ONE refused attempt, never launched, no requeue, the refusal in the evidence
+for code, cls in (("unrestricted_unsafe_host", "policy_violation"), ("unrestricted_not_authorized", "authorization_refused"),
+                  ("credential_unavailable", "credential_unavailable"), ("closure_unverified", "harness_unavailable"),
+                  ("UnknownFault", "policy_violation")):
+    w, rep, sup, t = one(scripted("failed", times=3, blocking=[], cleanup={"complete": True},
+                                  error={"code": code, "message": "no %s" % code, "detail": {"hits": ["169.254.169.254:80"]}}))
+    a1 = t["attempts"][0]
+    det = detail_of(w, a1["attempt_id"])
+    C.check("pre-launch failed %s: ONE refused attempt, class %s, task failed, no requeue" % (code, cls),
+            (len(t["attempts"]), a1["state"], det["class"], t["state"], ("retry", t["task_id"], False,
+                                                                         "class_never_retried:%s" % cls) in sup.events,
+             any(e[0] == "retry" and e[2] for e in sup.events)), (1, "failed", cls, "failed", True, False))
+    C.check("... %s: never launched, refused, and the original code and message kept in the attempt evidence" % code,
+            (det["launched"], det["harness_outcome"], det["refusal_code"], det["message"]), (False, "refused", code, "no %s" % code))
 C.check("... and the run closes incomplete (nothing can change it): every queued task cancelled, the head published",
         (w.store.run_view(rep["run_id"])["state"], [x["state"] for x in w.store.run_view(rep["run_id"])["tasks"]],
          facts(w, rep["run_id"], "lifecycle")[-1]["events"][0]["state_reason"],

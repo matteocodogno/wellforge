@@ -90,6 +90,27 @@ def build():
     add("retry:effects-before-class", POL, "    if retry_class in NEVER_RETRY_CLASSES:\n",
         "    if any((e or {}).get(\"state\") in UNSETTLED_EFFECTS for e in effects or ()):\n        return False, \"effect_unsettled:%s\" % [e for e in effects if e.get(\"state\") in UNSETTLED_EFFECTS][0].get(\"effect_id\")\n    if retry_class in NEVER_RETRY_CLASSES:\n")
     add("retry:default-hook-says-yes", POL, '    return False, "retry_context_unavailable"', '    return True, "retry_context_unavailable"')
+    # ── D-RETRY-1: a pre-launch failure is a refusal of any class, never retried; the refusal evidence is kept ──
+    PRE = '    return "cleanup" in (res or {}) and not (res or {}).get("exit")\n'
+    add("prelaunch:policy-excluded-again", SUP, PRE,
+        '    return ("cleanup" in (res or {}) and not (res or {}).get("exit")\n            and refusal_class(((res or {}).get("error") or {}).get("code")) != "policy_violation")\n')
+    add("prelaunch:code-required", SUP, PRE,
+        '    return "cleanup" in (res or {}) and not (res or {}).get("exit") and bool(((res or {}).get("error") or {}).get("code"))\n')
+    add("prelaunch:never-a-refusal", SUP, PRE, '    return False\n')
+    add("prelaunch:cleanup-not-required", SUP, PRE, '    return not (res or {}).get("exit")\n')
+    add("prelaunch:blocking-ignored", SUP, 'if status == "failed" and (res or {}).get("blocking") == [] and _pre_launch_refusal(res):',
+        'if status == "failed" and _pre_launch_refusal(res):')
+    add("prelaunch:unknown-code-is-harness-transient", SUP, '        return "harness_unavailable"\n    return "policy_violation"\n',
+        '        return "harness_unavailable"\n    return "harness_transient"\n')
+    add("prelaunch:unknown-code-is-worker-failure", SUP, '        return "harness_unavailable"\n    return "policy_violation"\n',
+        '        return "harness_unavailable"\n    return "worker_failed_verified"\n')
+    add("prelaunch:refusal-code-dropped-from-evidence", SUP, 'extra={"refusal_code": code, "message": (message or "")[:300]}',
+        'extra={"message": (message or "")[:300]}')
+    add("prelaunch:refusal-message-dropped-from-evidence", SUP, 'extra={"refusal_code": code, "message": (message or "")[:300]}',
+        'extra={"refusal_code": code}')
+    add("prelaunch:refused-marked-launched", SUP, 'harness="refused", delivery="discarded", launched=False,', 'harness="refused", delivery="discarded", launched=True,')
+    add("prelaunch:policy-class-name-passthrough-dropped", SUP, '"authorization_refused",\n                               "policy_violation") else refusal_class(code)',
+        '"authorization_refused") else "worker_failed_verified"')
     # ── budget_allows ─────────────────────────────────────────────────────────────────────────────
     add("budget:boundary", POL, "        if left < (minimum.get(dim) or 0):\n", "        if left <= (minimum.get(dim) or 0):\n")
     add("budget:bool-accepted", POL, "        if isinstance(left, bool) or not isinstance(left, (int, float)):\n", "        if not isinstance(left, (int, float)):\n")

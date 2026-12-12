@@ -26,7 +26,8 @@
 | `cancelled`, cancel ledger `controller/timeout` (termination verified) | `complete(failed)`, class `timeout_verified` (R5) |
 | `cancelled` by an operator | `complete(cancelled)`, facts `termination_verified` and `reconciled` |
 | `refused` | `complete(failed)`, class `authorization_refused` / `credential_unavailable` / `harness_unavailable` / `policy_violation` - never retried |
-| `failed` with no blocking obligation | `complete(failed)`, class `worker_failed_verified` |
+| `failed`, no blocking obligation, abort cleanup ran and no worker exit (it never launched) | `complete(failed)`, the refusal's class (`refusal_class`: any code, policy included; an unknown or missing code is `policy_violation`), `refusal_code` and `message` in the record - never retried (AC-6.3) |
+| `failed` with no blocking obligation otherwise (a worker ran) | `complete(failed)`, class `worker_failed_verified` |
 | `termination_unverified`, `controller_died`, `controller_timeout`, `cleanup_incomplete`, `failed` with something blocking | no `complete`: the attempt is handed to recovery |
 
 **Hand-off to recovery.** The holder gives its lease up explicitly (`renew(duration_s=1)`: nothing but the holder can
@@ -113,11 +114,11 @@ def refusal_class(code):
 
 
 def _pre_launch_refusal(res):
-    """A `failed` controller result whose worker never launched (the controller's abort cleanup ran, no exit) and whose
-    error is a refusal class (credential, authorization, harness) rather than a store or runtime fault."""
-    code = ((res or {}).get("error") or {}).get("code")
-    return ("cleanup" in (res or {}) and not (res or {}).get("exit") and bool(code)
-            and refusal_class(code) != "policy_violation")
+    """A `failed` controller result whose worker never launched: the controller's abort cleanup ran and there is no exit. Such
+    a result is a refusal whatever its code (credential, authorization, harness AND policy): AC-6.3 never retries any of them,
+    and neither WF-008A's closed error catalogue nor WF-007's classes mark any pre-launch code as transient infrastructure, so
+    nothing here is retried. A code outside the catalogue, or none, fails closed (`refusal_class` -> policy_violation)."""
+    return "cleanup" in (res or {}) and not (res or {}).get("exit")
 
 
 def harness_class(outcome):
@@ -754,9 +755,11 @@ class Supervisor:
             err = (res or {}).get("error") or {}
             return self._finish_refused(store, a, err.get("code"), err.get("message"))
         if status == "failed" and (res or {}).get("blocking") == [] and _pre_launch_refusal(res):
-            # WF-008A reports a check that fails after its session opened (a declared credential nobody granted) as
-            # `failed` with its abort cleanup; no worker ran, so it is the refusal it names - never retried (AC-6.3)
+            # WF-008A reports a check that fails after its session opened (a declared credential nobody granted, the
+            # `unrestricted` preflight) as `failed` with its abort cleanup; no worker ran, so it is the refusal it names, of
+            # any class, policy included - never retried (AC-6.3, D-RETRY-1). The original code and message stay in the evidence.
             err = res.get("error") or {}
+            err = err if isinstance(err, dict) else {}
             return self._finish_refused(store, a, err.get("code"), err.get("message"))
         if status == "failed" and (res or {}).get("blocking") == []:
             self._decode_and_record(store, a, res, complete=False)

@@ -479,6 +479,77 @@ for backend in ("container", "host"):
     req, a = request_for(rep, "execute", envelope_policy="controlled-egress")
     C.check("%s: ... while the workload keeps the envelope's value" % backend, req.network_policy, "controlled-egress")
 
+# ══ 6. D-RETRY-1: a pre-launch failure is a refusal, never retried (AC-6.3; plan §11, §17 R3/R4a) ═════════════════════
+print("# 6. pre-launch refusals are never retried")
+import types  # noqa: E402
+from forgeworker.errors import CODES as WORKER_CODES  # noqa: E402
+
+
+def mapped(res):
+    """Run `Supervisor._map` on a controller result with the store-facing steps stubbed -> the calls it made."""
+    calls = []
+    sup = object.__new__(SV.Supervisor)
+    sup.events = []
+    sup._finish = lambda store, a, outcome, cls, **kw: calls.append(("finish", outcome, cls, kw)) or True
+    sup._handoff = lambda store, a, status: calls.append(("handoff", status)) or True
+    sup._decode_and_record = lambda *a, **k: None
+    sup._completed = lambda *a, **k: calls.append(("completed",)) or True
+    sup._map(None, types.SimpleNamespace(task_id="t", attempt_id="a", run_id="r", result=None, exit=None), res)
+    return calls
+
+
+def prelaunch(code, **kw):
+    return dict({"ok": False, "status": "failed", "blocking": [], "cleanup": {"complete": True},
+                 "error": {"code": code, "message": "m-%s" % code, "detail": {"hits": ["169.254.169.254:80"]}}}, **kw)
+
+
+# (1) a policy refusal: ONE refused attempt, the worker never launched, no retry
+for code in sorted(WORKER_CODES):
+    calls = mapped(prelaunch(code))
+    kind, outcome, cls, kw = calls[0] if len(calls) == 1 and calls[0][0] == "finish" else (None,) * 4
+    C.check("pre-launch failed %s: refused (one finish, no handoff), never launched" % code,
+            (kind, outcome, kw and kw.get("launched"), kw and kw.get("harness")), ("finish", "failed", False, "refused"))
+    C.check("... %s: class %s is one of the never-retried classes, and retry_eligible agrees" % (code, cls),
+            (cls in P.NEVER_RETRY_CLASSES, elig(retry_class=cls)[0]), (True, False))
+    C.check("... %s: the original refusal code and message stay in the attempt evidence" % code,
+            kw and (kw["extra"]["refusal_code"], kw["extra"]["message"]), (code, "m-%s" % code))
+C.check("the observed case: unrestricted_unsafe_host is a policy_violation, refused",
+        mapped(prelaunch("unrestricted_unsafe_host"))[0][2], "policy_violation")
+# (2) an authorization refusal cannot be retried, as a `refused` result or as a pre-launch `failed`
+for code in ("unrestricted_not_authorized", "host_not_trusted", "revision_unauthorized", "grant_not_authorized"):
+    for res in (prelaunch(code), {"ok": False, "status": "refused", "error": {"code": code, "message": "m-%s" % code}}):
+        calls = mapped(res)
+        C.check("authorization refusal %s (%s): class authorization_refused, one finish" % (code, res["status"]),
+                (len(calls), calls[0][2], elig(retry_class=calls[0][2])[0]), (1, "authorization_refused", False))
+for code in ("credential_unavailable", "credential_locked"):
+    cls = mapped(prelaunch(code))[0][2]
+    C.check("missing credential %s: credential_unavailable, never retried" % code, (cls, elig(retry_class=cls)[0]),
+            ("credential_unavailable", False))
+# (4) unknown / ambiguous: fail closed - a code outside the catalogue, a non-string, a missing code, an exception name
+for code in ("SomeNewError", "stale_lease", "RuntimeError", "", None, 7, ["x"]):
+    calls = mapped(prelaunch(code))
+    C.check("pre-launch failed with unrecognised code %r: refused as policy_violation, not retried" % (code,),
+            (len(calls), calls[0][1:3], calls[0][3]["launched"], elig(retry_class=calls[0][2])[0]),
+            (1, ("failed", "policy_violation"), False, False))
+C.check("... a pre-launch failed result with no error object at all fails closed too",
+        mapped({"ok": False, "status": "failed", "blocking": [], "cleanup": {"complete": True}})[0][2], "policy_violation")
+C.check("... an unknown status is handed to reconcile, never retried", [c[0] for c in mapped({"status": "wat", "blocking": []})],
+        ["handoff"])
+# uncertainty about the worker or its effects is never a refusal and never a retry: reconcile / needs_human as before
+for blocking in (["obl-1"], None):
+    C.check("pre-launch-shaped failed with blocking=%r: handed to reconcile, not finished" % (blocking,),
+            [c[0] for c in mapped(prelaunch("unrestricted_unsafe_host", blocking=blocking))], ["handoff"])
+for st in ("termination_unverified", "controller_died", "controller_timeout", "cleanup_incomplete"):
+    C.check("%s: handed to reconcile" % st, [c[0] for c in mapped({"status": st, "blocking": None})], ["handoff"])
+# (3) approved recovery stays: a worker that ran and failed with every obligation settled is retried
+for res in ({"ok": False, "status": "failed", "blocking": [], "exit": {"exit_code": 3}},
+            {"ok": False, "status": "failed", "blocking": [], "exit": {"exit_code": 3}, "cleanup": {"complete": True},
+             "error": {"code": "timeout", "message": "t"}},
+            {"ok": False, "status": "failed", "blocking": []}):
+    calls = mapped(res)
+    C.check("a failed worker (settled obligations) %s keeps worker_failed_verified, retry on" % (sorted(res),),
+            (calls[0][2], calls[0][3]["retry"], elig(retry_class=calls[0][2])[0]), ("worker_failed_verified", True, True))
+
 STORE2.close()
 STORE.close()
 shutil.rmtree(ROOT, ignore_errors=True)

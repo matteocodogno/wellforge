@@ -896,21 +896,22 @@ def _s13_refused(ctx):
     print("#   s13 refusal demo: execute attempts %s" % json.dumps([{"attempt_id": s.get("attempt_id"), "class": s.get("class"),
                                                                     "outcome": s.get("outcome"), "error": e} for s, e in zip(exe, errs)],
                                                                    sort_keys=True, default=str)[:1500])
-    # What the product does today, observed (not what a design note assumed): the preflight refusal surfaces from the controller as a
-    # failed attempt whose worker never launched (no exit code), is classed `worker_failed_verified` and is retried by the ordinary
-    # bounded retry policy (here: one retry), then the task stays failed and the rest of the run is cancelled. This demonstration asserts
-    # that exact bounded behaviour; it does not change it.
-    C.check("s13 refusal demo: the execute task made at most the policy's two attempts (bounded), and at least one",
-            1 <= len(exe) <= 2, True)
-    C.check("s13 refusal demo: EVERY execute attempt was refused with code `unrestricted_unsafe_host`",
+    # AC-6.3 / D-RETRY-1: the preflight refusal surfaces from the controller as a `failed` result whose worker never launched; it is a
+    # policy refusal and is NEVER retried: exactly one refused attempt of class policy_violation, the refusal code kept as evidence,
+    # then the task stays failed and the rest of the run is cancelled.
+    C.check("s13 refusal demo: the execute task made exactly ONE attempt (a policy refusal is never retried, AC-6.3)", len(exe), 1)
+    C.check("s13 refusal demo: the attempt was refused with code `unrestricted_unsafe_host`",
             [e.get("code") for e in errs], ["unrestricted_unsafe_host"] * len(exe))
-    C.check("s13 refusal demo: EVERY refusal detail names a hit on the metadata endpoint 169.254.169.254:80",
+    C.check("s13 refusal demo: the refusal detail names a hit on the metadata endpoint 169.254.169.254:80",
             ["169.254.169.254:80" in ((e.get("detail") or {}).get("hits") or []) for e in errs], [True] * len(exe))
-    C.check("s13 refusal demo: no execute attempt ever launched its worker (no exit code), nothing was delivered, the workload asked `unrestricted`",
+    C.check("s13 refusal demo: the worker never launched (no exit code), nothing was delivered, the workload asked `unrestricted`",
             [(s.get("exit_code"), s.get("delivery_outcome"), (s.get("network") or {}).get("requested"), (s.get("network") or {}).get("isolated"))
              for s in exe], [(None, "discarded", "unrestricted", False)] * len(exe))
-    C.check("s13 refusal demo: every execute attempt's class is a failure class the retry policy bounds (observed: worker_failed_verified)",
-            sorted({s.get("class") for s in exe}), ["worker_failed_verified"])
+    dets = [attempt_detail(ctx.R, s["attempt_id"]) or {} for s in exe]
+    C.check("s13 refusal demo: the attempt is class policy_violation, refused and never launched; the original refusal code is in "
+            "the durable attempt record (task.completed detail)",
+            [(s.get("class"), s.get("outcome"), d.get("harness_outcome"), d.get("launched"), d.get("refusal_code"))
+             for s, d in zip(exe, dets)], [("policy_violation", "failed", "refused", False, "unrestricted_unsafe_host")])
     C.check("s13 refusal demo: the run did not proceed past the refusal: execute failed, review, verify and close cancelled, result partial",
             (v["state"], v["result"], S.task_states(v).get("execute"), [S.task_states(v).get(r) for r in ("review", "verify", "close")]),
             ("closed", "partial", "failed", ["cancelled"] * 3))
