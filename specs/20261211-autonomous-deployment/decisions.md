@@ -161,7 +161,8 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
     carried the kernel groups `[12, 61, 100, 309, 701]` (sysctl `kinfo_proc`, read-only). launchd with
     `InitGroups=false` calls neither initgroups() nor setgroups(), so the credential never opts out of the directory
     resolver (no `CRF_NOMEMBERD`, A16). That breaks the plan's "service identity in no supplementary group" invariant;
-    the maintainer refused to accept it as a residual. The window was paused (graceful stop, `launchctl disable`, no kill).
+    the maintainer refused to accept it as a residual. A controlled pause was approved; it ran 2026-12-12 12:40Z
+    (graceful stop, `launchctl disable`, bootout once stopped, no kill; evidence.md records the verified log).
   - **Launcher contract** (one process, nothing forked, no persistent root supervisor):
     1. refuse unless macOS and euid 0; `chdir("/")`; argv exactly `--config <layout deployment.json>`;
     2. root-owned configuration; the same identity pre-check as the node bootstrap (`forgenode/rootjob.py`, shared);
@@ -184,6 +185,12 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
     the VM and `distnoted` (observed with ppid 1 and uid 309). Their credential is launchd's choice. The real-host
     acceptance reads every uid-309 process and classifies it; if the VM's XPC service still carries directory groups,
     the boundary is not established and the window stops for a decision.
+  - **Process classification at acceptance.** Strict (exactly 309:309, kernel groups `[309]`): the host agent, its
+    descendants, the Lima-path daemons (ssh mux) and the Virtualization XPC service (which must be present). Any
+    other uid-309 process fails closed. The one exception is evidence-based, not name-based: `distnoted` passes only
+    if the running pid satisfies Apple's code requirement for `com.apple.distnoted`, its parent is launchd, it is not
+    a descendant of the job, and it holds no WellForge file, runtime socket or network endpoint (lsof). Its identity
+    and groups are recorded. Residual: that Apple helper keeps the account's directory groups.
   - Linux is unchanged (systemd `SupplementaryGroups=` already gives an empty list).
 
 ## Recorded debt

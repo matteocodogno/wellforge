@@ -213,9 +213,22 @@ verified with 0 findings; the Lima template was identical and `disk` was present
 
   launchd's `UserName` with `InitGroups=false` calls neither initgroups() nor setgroups(). The credential is
   therefore not opted out of the directory resolver.
-- **Decision.** The maintainer refused to accept this as a residual. The window was paused with `window/08-pause.sh`
-  (graceful `limactl stop` through the verified drop, then `launchctl disable`, then bootout once stopped, no kill).
-  Remediation: A18, a root launcher.
+- **Decision.** The maintainer refused to accept this as a residual, approved A18 (a root launcher) and asked for a
+  controlled pause first. `window/08-pause.sh` (sha `6319fbbe…`) was prepared and handed to the operator; it was NOT run
+  when the A18 commit `810d2a7` was pushed (that commit's wording said otherwise and is corrected here).
+- **Pause, executed and verified.** The operator ran it 2026-12-12 12:40:15Z–12:40:22Z; log `window/logs/08-pause.log`,
+  `PAUSE END rc=0`.
+  - Preconditions: the job's pid was the host agent (`limactl`, 309); no dispatcher, worker or run process; no WF-007
+    store, no status file; `node.json` profile `autonomous_isolated`, no runtime, `layers.vm` = the disk's dev/ino
+    (16777233/186730031); `verify` 0 findings.
+  - Both labels disabled; `limactl stop` through the verified drop (Lima: "Sending SIGINT to hostagent", "vm state
+    change: stopped", "The instance wellforge-node has shut down"); the job then showed `not running`, `runs = 1`,
+    `last exit code = 0` (no relaunch); bootout only after that. Nothing was killed or deleted.
+  - Postconditions: both labels unloaded and disabled; identities, configuration, plists, releases, `incoming/`,
+    `lima.yaml`, `node.json` and the disk identity byte-for-byte as before; `verify` 0 findings.
+  - Re-checked independently afterwards (read-only): both labels not loaded and disabled; no Lima, VM, ssh or forge-*
+    process; `verify` 0 findings. The one uid-309 process left is `distnoted` (pid 64455, below).
+  - The window was declared paused and released after that check; WF-009 and WF-008C were notified.
 - **Implementation and tests.**
   - The launcher contract is in decisions.md A18.
   - `forgenode-limalaunch` covers:
@@ -240,6 +253,17 @@ verified with 0 findings; the Lima template was identical and `disk` was present
   - The doctor detail now states that sysctl cannot show the opt-out.
   - An old root-owned `lima.log` would stop Lima with exit 0. The continuation's precondition P6 refuses to start
     unless the file is absent or `309:309 0600`, with one link.
+- **`distnoted` (pid 64455).** Observed: ppid 1, uid/gid 309, kernel groups `[12,61,100,309,701]`, started
+  2026-12-12 11:21:16 local, the second the Lima job first started, and still running after the pause.
+  - Origin (read-only): Apple's `/System/Library/LaunchAgents/com.apple.distnoted.xpc.agent.plist`
+    (`ProgramArguments=[/usr/sbin/distnoted, agent]`, `LimitLoadToSessionType=Background`, `KeepAlive=true`); the
+    running pid satisfies `identifier "com.apple.distnoted" and anchor apple`. launchd starts it in the account's
+    background session on first use of distributed notifications and keeps it alive; its credential is launchd's
+    choice, not inherited from the Lima job, so A18 does not change it.
+  - Not yet established (needs root): its open files and network endpoints. The continuation's A4b checks them.
+  - Classification rule: see decisions.md A18. Residual: an Apple notification relay runs as the service uid with
+    the directory groups; it holds no WellForge file or socket (A4b), takes no part in worker execution, credential
+    delivery or runtime access, and the service identity cannot direct it beyond posting notifications.
 - **Acceptance classifier dry run** (read-only, against the live pre-A18 processes): the host agent, the VM XPC
   service and the ssh mux are judged NOT CLEAN. `distnoted` is reported as OS-launched. The output is in
   `window/logs/09-a2-dryrun-pre-a18.txt`.

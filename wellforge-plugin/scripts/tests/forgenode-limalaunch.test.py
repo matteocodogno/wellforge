@@ -373,7 +373,122 @@ with open(f, "w") as h:
     h.write("#!/bin/sh\n")
 os.chmod(f, 0o755)
 C.check("check_exec: a chain not owned by root is refused", unsafe_reason(LL.RealSeams.check_exec, f), "limactl_chain")
-C.check("check_exec: /usr/bin/true (root-owned, under a root chain) passes", unsafe_reason(LL.RealSeams.check_exec, "/usr/bin/true"), None)
+
+
+# The positive control needs a file that meets the contract on THIS host. It is chosen by an independent lstat walk
+# (never by calling check_exec until something passes): every component from "/" a real directory (no symlink) owned
+# by root and not group/other-writable; the leaf a regular file, owned by root, not group/other-writable, one link,
+# no setuid/setgid, owner-executable. Bounded scan of the standard system binary directories, sorted.
+def _meets_contract(path):
+    parts = path.strip("/").split("/")
+    cur = ""
+    for i, part in enumerate(parts):
+        cur += "/" + part
+        st = os.lstat(cur)
+        last = i == len(parts) - 1
+        if stat.S_ISLNK(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+            return False
+        if not last and not stat.S_ISDIR(st.st_mode):
+            return False
+    st0 = os.lstat("/")
+    return (stat.S_ISDIR(st0.st_mode) and st0.st_uid == 0 and not st0.st_mode & 0o022
+            and stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and not st.st_mode & (stat.S_ISUID | stat.S_ISGID)
+            and bool(st.st_mode & stat.S_IXUSR))
+
+
+def _first_meeting(dirs, limit=4000):
+    seen = 0
+    for d in dirs:
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            seen += 1
+            if seen > limit:
+                return None
+            p = os.path.join(d, n)
+            try:
+                if _meets_contract(p):
+                    return p
+            except OSError:
+                continue
+    return None
+
+
+def _describe(path):
+    """lstat facts of `path` and its chain, for the record (the cause of a host-specific result)."""
+    out, cur = [], ""
+    for part in path.strip("/").split("/"):
+        cur += "/" + part
+        try:
+            st = os.lstat(cur)
+        except OSError as e:
+            out.append("%s: %s" % (cur, e.strerror))
+            break
+        kind = "link->%s" % os.readlink(cur) if stat.S_ISLNK(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) else \
+            "file" if stat.S_ISREG(st.st_mode) else "other"
+        out.append("%s: %s uid %d mode %04o nlink %d" % (cur, kind, st.st_uid, st.st_mode & 0o7777, st.st_nlink))
+    return "; ".join(out)
+
+
+# Recorded, not asserted: what /usr/bin/true is on this host (CI run 48971642637 got limactl_missing for it on
+# ubuntu-latest; the metadata here is how that cause becomes observable).
+print("host note: /usr/bin/true = %s" % _describe("/usr/bin/true"))
+GOOD = _first_meeting(["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+print("host note: positive-control executable = %s (%s)" % (GOOD, _describe(GOOD) if GOOD else "none"))
+C.true("check_exec positive control: a file meeting the contract exists on this host (independent lstat walk)",
+       GOOD is not None)
+if GOOD is not None:
+    C.check("check_exec: a root-owned, single-link, non-setid executable under a root chain passes",
+            unsafe_reason(LL.RealSeams.check_exec, GOOD), None)
+    # discriminating: the same real file, reached through a component that breaks the contract, is refused
+    hop = os.path.join(work, "hop")
+    os.symlink(os.path.dirname(GOOD), hop)
+    C.check("check_exec: the same file through a symlinked directory is refused",
+            unsafe_reason(LL.RealSeams.check_exec, os.path.join(hop, os.path.basename(GOOD))), "limactl_chain")
+
+
+# Negative: a root-owned SYMLINK leaf under a root chain (found the same independent way; optional per host).
+def _root_symlink(dirs, limit=4000):
+    seen = 0
+    for d in dirs:
+        try:
+            if not _meets_dir_chain(d):
+                continue
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            seen += 1
+            if seen > limit:
+                return None
+            p = os.path.join(d, n)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode) and st.st_uid == 0:
+                return p
+    return None
+
+
+def _meets_dir_chain(d):
+    cur = ""
+    for part in d.strip("/").split("/"):
+        cur += "/" + part
+        st = os.lstat(cur)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+            return False
+    return True
+
+
+LEAF_LINK = _root_symlink(["/usr/bin", "/usr/sbin", "/usr/lib"])
+if LEAF_LINK is None:
+    print("SKIPPED: not a verification (no root-owned symlink under a protected directory on this host)")
+else:
+    C.check("check_exec: a root-owned symlink in the limactl position is refused (%s)" % LEAF_LINK,
+            unsafe_reason(LL.RealSeams.check_exec, LEAF_LINK), "limactl_missing")
 C.check("check_exec: a missing file", unsafe_reason(LL.RealSeams.check_exec, "/usr/bin/wf-no-such-limactl"), "limactl_missing")
 C.check("check_exec: a directory is not an executable", unsafe_reason(LL.RealSeams.check_exec, "/usr/bin"), "limactl_unsafe")
 # a symlink in the place of limactl (real symlink under a root chain exists on every host: /etc on macOS is one)

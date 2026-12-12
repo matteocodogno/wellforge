@@ -94,8 +94,8 @@ WF-008C. A local "auth status" is not evidence that a model API accepted a crede
   also corrected the Lima disk name (A17). Its continuation stopped at the real-host permission fixture: the drop
   imported `ctypes` after it, from the root-only staging tree (A16 addendum: everything is prepared before the drop).
   The next continuation installed and provisioned the node, then found the Lima processes carrying the service account's
-  directory groups: launchd's `UserName` with `InitGroups=false` never calls setgroups(). The window is paused (Lima
-  stopped gracefully, both jobs disabled); the Lima job now starts a root launcher that performs the same verified drop
+  directory groups: launchd's `UserName` with `InitGroups=false` never calls setgroups(). The window was then paused
+  (2026-12-12: Lima stopped gracefully, both jobs disabled, verified from the pause log); the Lima job now starts a root launcher that performs the same verified drop
   before exec'ing `limactl` (A18), pending real-host acceptance. The helpers macOS itself launches for the VM are
   verified on the host only.
 - **System keychain caller isolation is unproven** until the D2 proof runs on the host. If it fails, the keychain
