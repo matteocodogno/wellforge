@@ -43,7 +43,7 @@ with every commit. The window uses the digest CI publishes for the approved comm
 | macOS arm64 | `b96c6b422dd2a794d047627b667f0fffdba861645112670e346278f6db88f9df` |
 | Linux x86_64 | `49a4b7c2d19e1709492b6da8c109b0a27feda74ab2a5dea191da4bca66723fff` |
 
-## macOS real host (Mac Studio, T11 window): attempt 1, failed (rollback pending)
+## macOS real host (Mac Studio, T11 window): attempt 1, failed and rolled back
 
 Bundle `da27c29ce8df…cb9598`, commit 9066596. Its digest equals the CI artifact digest for that commit, and the local
 SHA256SUMS is byte-identical to CI's. Batch 1 ran on 2026-12-11 from 22:50:08Z.
@@ -84,8 +84,33 @@ SHA256SUMS is byte-identical to CI's. Batch 1 ran on 2026-12-11 from 22:50:08Z.
   - a real fresh process on the host.
   Both the original re-check and a polling-only variant fail the stale-cache test with the host's exact error. On the
   host, before rollback, the fresh reader returned `match` for all four identity steps.
-- **Rollback:** the guarded manual procedure (`docs/NODE-PROVISIONING.md` §7.1), to be run by the operator; its
-  outcome is recorded here when it has run.
+- **Rollback (2026-12-12 07:36–07:39Z, operator-run, exit 0).** This used the guarded manual procedure in
+  `docs/NODE-PROVISIONING.md` §7.1, as an attempt-specific window script. It ran in two passes.
+  - **First pass, guards only.** A whole-tree ownership scan as root found no file owned by uid 309 or gid 309/310
+    in the readable filesystem. 60 paths were unreadable to root without Full Disk Access (privacy protection).
+    Some were under `/private/var/folders`, which the first rule classed as relevant, so the run stopped before any
+    deletion. Full Disk Access was not granted.
+  - **Second pass.** The rule was refined for this attempt, without another whole-tree scan:
+    - every account guard re-checked: GUID-pinned records, exact attributes, members, no process, no service, no
+      configuration, no concurrent tool;
+    - the unified log since the attempt began holds no entry from any process running as uid 309 or 310 (control:
+      the installer's own root entries are found);
+    - no per-user temp tree exists for uid 309;
+    - a strict root scan of the folders the attempt or the new ids could write found nothing;
+    - each unreadable path and all its ancestors were stat'ed, and none carries a new id. 42 are data vaults that
+      cannot be stat'ed at all.
+  - **Classification.** The readable tree and the targeted folders are verified absent. The 60 unreadable paths are
+    irrelevant by evidence. What remains is their contents, which no actor running as the new ids could have
+    written.
+  - **Removed:** the operator's membership, `_wellforge_ops`, `_wellforge` (user) and `_wellforge` (group). The
+    post-check passed: the records and ids are gone, the operator record is intact and the failure log is unchanged.
+    An unprivileged recheck agrees, including fresh `pwd`/`grp` lookups.
+  - **Kept:** the empty root-owned `/Library/WellForge{,/incoming}` and the inert root-only copy of the old bundle.
+- **Corrected bundle:** commit 8b08c8c, CI run 48900208854 green, digest `033986e8…9f38`. The local stage equals CI,
+  with a byte-identical `SHA256SUMS`, 2167 files and every hash checked. `forge-node plan`, run from that bundle's own
+  interpreter and code, gives service `_wellforge` 309/309, ops `_wellforge_ops` 310, operator `hermes` 501, the
+  single slot `WELLFORGE_PROOF_TOKEN` (`proof:d2`), target `none`, and 27 steps identical to the first attempt's
+  except for the digest.
 
 ## Pending
 
