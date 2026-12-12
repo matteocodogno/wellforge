@@ -215,3 +215,32 @@ The operator may give A1–A3 together.
 - **Not executed.** No interactive login and no live attempt took place. All 3 live attempts remain unused, and there were no paid calls. Every run was reconciled (closed, attempts terminal, obligations released or never opened), and no runner process remained. The VM and its workspace-local Lima home were then deleted, and WF-008B and WF-008C were notified.
 - **AC-12.1 (Linux live)** stays **unverified**. This VM was never evidence of protected autonomous deployment.
 - **Raw evidence.** Run stores, journals, gate evidence, preflight logs and fixture commit listings are kept outside the repository by the maintainer. Only this sanitized summary is committed.
+
+## 9. Reproducible fixture and environment requirements (after D-SHALLOW-1, 2026-12-12)
+
+§8 stays as recorded. This section states what the next window needs, now that the real gates run in CI first (forgesched-scenarios s15).
+
+- **Gate before any window.** Do not request a new infrastructure window until s15 (the real prepare and verify gates, fake harness, no model) passes in the mandatory Linux CI job. Coordinate the window with WF-008B and WF-008C.
+- **Fixture.** It is the v8 fixture, committed reproducibly in `scripts/tests/fixtures/wf009-realgate`:
+  - files: `package.json`, the pnpm 10.34.9 lockfile, `pnpm-workspace.yaml` with `nodeLinker: hoisted`, `tsconfig.json`, `tsconfig.build.json`, `biome.json`, `src/greeting.ts` and `src/greeting.test.ts`, and the root-anchored ignore file (`/dist/`, `/coverage/`, `/node_modules/.vite/`: vitest's cache, rewritten by every test run, would otherwise be a changed input of every check and stale all the evidence, since `node_modules` is tracked here);
+  - build:
+    - copy it into an owner-only directory (umask 077; see TD-SRC-PERM);
+    - run `pnpm install --frozen-lockfile` with `PATH=/usr/local/bin:/usr/bin:/bin`. The registry is the only network;
+    - commit everything, the installed `node_modules` included, as the baseline. The gate runs every check offline in a fresh checkout, so the dependencies must be in the commit. They are committed into the temporary target only, never into this repository;
+    - commit the spec on its own, `profile: native` and `rigor: production` with footprint `src/**` and `docs/**`;
+    - keep the tree clean, and keep no secret-named file anywhere in it (TD-WS-PREFLIGHT: WF-008A refuses, for example, a committed `.npmrc`).
+  - `forgesched_scenlib.make_node_template` / `node_case` is the executable form of these steps.
+- **Source history.** The operator's repository must hold the authorized revision and its complete history. A shallow clone is now refused at submit (`history_incomplete`), even when the run repository already holds that history from an earlier run. The runner fetches the base's whole ancestry and nothing else.
+- **Environment.** The worker's PATH is `/usr/local/bin:/usr/bin:/bin` with a private HOME. The pinned tools go into `/usr/local` as `scripts/tests/ci-realgate-tools.sh` installs them:
+  - Node.js 22.21.1, checked against SHASUMS256;
+  - pnpm 10.34.9, from the npm registry;
+  - Semgrep 1.173.0 (the quality-node.yml pin), in a root-owned virtualenv;
+  - betterleaks 1.9.0 (the security-floor.yml pin), checked against its sha256 or checksums.txt.
+
+  The network must reach the npm registry (`pnpm audit`) and semgrep.dev (the `p/typescript` pack). Otherwise those checks are blocked and the run is incomplete, by design.
+- **Runtime.** It is staged root-owned as in CI (`scripts/stage-wellforge-runtime.sh`), and the runner runs as an unprivileged user under any umask (D-UMASK-1). It is the product revision that passed CI, unchanged.
+- **Still owed, unchanged:**
+  - AC-12.1 (Linux live), which this window would verify;
+  - TD-SRC-PERM and TD-WS-PREFLIGHT;
+  - B-1, which stays with WF-008B T12;
+  - the three live attempts, which stay unused until the new window.

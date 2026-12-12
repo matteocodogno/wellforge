@@ -241,7 +241,9 @@ record (`forge-worker.py node provision`), a Python linking SQLite 3.51.3+, an e
 (checked at submit against the worker layer's own matrix, before any run row or credential check: on a
 trusted-development node the host backend takes only `network_policy: unrestricted`), runner-owned state that is
 owner-only (created so whatever the operator's umask; state found group/other-writable or foreign is refused with
-`state_unsafe` by `serve` and `doctor`, never repaired), and, for the
+`state_unsafe` by `serve` and `doctor`, never repaired), for a `native` request a source repository with
+complete history (the base's whole ancestry is fetched and checked; a shallow clone is refused at submit with
+`history_incomplete`, and the gate never judges truncated history), and, for the
 `claude-code` adapter, a one-time official login into the runner's own config dir
 ([Installation](docs/INSTALLATION.md#headless-runner-on-a-trusted-development-node)). **Trust model:**
 the gateway authenticates the kernel peer uid and offers a closed command set, but every process

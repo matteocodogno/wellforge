@@ -213,6 +213,19 @@ umask 0002) is refused with `state_unsafe`, the paths and the action. WellForge 
 move that state dir aside, keep it for inspection, and set up a fresh one (node record,
 `operators.json`, `runner.json`, the harness login).
 
+**A native run needs the base's whole history.** The native gate judges history: the spec's first
+commit, the work between it and the prepared base, and a secret scan over every commit. So a
+`native` request fetches the **whole ancestry** of `base` from your repository into `$S/repo.git`
+(only that commit and its ancestors; no other branch, tag or remote) and checks that it is complete.
+Submit refuses a source that is itself a shallow clone with `base_invalid`, `reason:
+history_incomplete`; run `git fetch --unshallow` there (a CI checkout needs `fetch-depth: 0`) and submit
+again. A base an earlier `full` request fetched at depth 1 is deepened from your repository first. Every
+task input and delivery descends from that base, so the history stays complete for the whole run. If
+`native-gate.py` is ever handed truncated history anyway (a shallow or partial clone), `prepare`
+refuses and `verify` stops before any check with `history incomplete`; it never judges a cut history
+as if it were whole. The `full` profile still fetches only the revision. A container attempt receives
+the worker layer's depth-1 source, so a native gate there refuses rather than judging it.
+
 The result is the branch `refs/heads/wf/<run>` in `$S/repo.git`; fetch it from there. **macOS:** the
 host backend cannot prove a worker's process group has ended, so a host attempt ends `needs_human`
 and the run's verdict stays unverified; container attempts need WF-008B provisioning, which does not

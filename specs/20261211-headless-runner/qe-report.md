@@ -119,3 +119,5 @@ macOS local at 2577380: policy 424, supervisor 153, request 332, gateway 161, sc
 
 
 **Linux acceptance (2026-12-12):** the live pass was not executed, and AC-12.1 on Linux stays UNVERIFIED. On 7ca1a88 the fake rehearsals reached the real native prepare gate. They stopped on the product defect D-SHALLOW-1: the runner's depth-1 base makes prepare refuse every correctly built repository. See decisions.md and linux-acceptance.md §8. D-UMASK-1 itself was confirmed in the VM under umask 0002. Technical debt recorded: TD-SRC-PERM, TD-WS-PREFLIGHT.
+
+**D-SHALLOW-1 remediation (2026-12-12):** a native run's base now carries its whole ancestry. A shallow source is refused at submit (`history_incomplete`). The gate refuses truncated history and never judges it (see decisions.md). The component regression fails on 7ca1a88 (5/8) and passes on the candidate (13/0). The end-to-end proof with the real prepare and verify gates is s15 in the mandatory Linux job. It is not a QE verdict row until that CI run and the mandatory QE re-check. AC-12.1 on Linux stays UNVERIFIED.
