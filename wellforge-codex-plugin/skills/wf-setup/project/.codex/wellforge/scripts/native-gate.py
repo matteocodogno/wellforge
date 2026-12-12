@@ -385,8 +385,12 @@ def cmd_prepare(args):
         refusals.append("footprint must be repo-relative globs (no absolute paths, no '..')")
     head_now = git(root, "rev-parse", "HEAD")
     head_now = head_now.strip() if head_now else None
-    refusals += a.get("predates") or (FS._predating_work(spec, root, head_now) if head_now and not fm.get("base")
-                                      else [])
+    if a.get("history"):
+        # truncated history: no predating verdict is possible (it would date every file to the shallow boundary)
+        refusals.append("history incomplete: " + a["history"])
+    else:
+        refusals += a.get("predates") or (FS._predating_work(spec, root, head_now) if head_now and not fm.get("base")
+                                          else [])
     obligations = FS.native_obligations(tier, root)
     if obligations is None:
         refusals.append("the native workflow definition is unreadable")
@@ -518,6 +522,8 @@ def cmd_verify(args):
     allowed = (FS.catalogue_profiles().get(FS.NATIVE) or {}).get("risks", [])
     if a["effective"] not in allowed:
         stop.append(f"risk {a['effective']}: affected work stops here (escalation)")
+    if a.get("history"):
+        stop.append("history incomplete: no check runs on truncated history (" + a["history"] + ")")
     if a["authorization"]["changed"]:
         stop.append("authorization changed since prepare")
     if dirty:
