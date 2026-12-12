@@ -1,0 +1,165 @@
+# AC-12.1 live acceptance on a disposable Linux VM (procedure, NOT yet executed)
+
+Status: **prepared, not approved for execution.** Creating the VM, the operator login and the live run each wait for:
+- explicit operator approval;
+- an execution window agreed with WF-008B and WF-008C.
+
+Why this exists: D-AUTH-1 (decisions.md). On macOS the official login lives in the user's Keychain, which WellForge's isolation (empty private HOME) cannot and must not reach. On Linux the CLI keeps the login inside `CLAUDE_CONFIG_DIR`, so the approved D4/D6 design applies unchanged. Nothing in this procedure changes D4/D6, exposes the macOS HOME, reads the Keychain, or adds a token grant.
+
+Placeholders used below:
+- `<ws>`: the operator's workspace directory on the Mac;
+- `<sha>`: the pinned candidate commit;
+- `<cfg>`: the runner's Claude config dir inside the VM.
+
+No local path, username or identifier from the Mac is copied into the VM or into the evidence.
+
+## 1. What it proves, and what it does not
+
+| Proves (Linux host backend, real components) | Does not prove |
+|---|---|
+| A real **native-profile scheduler-to-model run**:<br>• `forge-sched.py serve` with `submit` through the gateway socket;<br>• prepare gate (real `native-gate.py`);<br>• spec-approval (preauthorized);<br>• **execute** (Claude Code);<br>• **review** (Claude Code);<br>• verify gate;<br>• close.<br>It covers durable WF-007 state, WF-008A host workers, Linux process-group termination verification and reconciliation. | Anything about macOS. There, host attempts still end `needs_human` (plan R2). This run must never be described as a macOS end-to-end result. |
+| The AC-12.1 items:<br>• credential readiness under the adapter's exact environment;<br>• launch;<br>• stream decode;<br>• session identity;<br>• usage snapshots;<br>• model and effort as reported;<br>• the deadline;<br>• no secret in argv, SQLite, logs or git. | Real full-profile execution, Codex, protected autonomous deployment (WF-008B), controlled or bounded egress (WF-008C). The envelope is host + `unrestricted`. |
+
+## 2. Resource budget
+
+| Item | Budget |
+|---|---|
+| VM | Lima 2.3.0, `vmType: vz`, Ubuntu 24.04 arm64. 4 vCPU, 8 GiB RAM, 30 GiB disk. Default vz NAT only (no socket_vmnet, no sudo on the Mac). |
+| Wall clock | About 30 min for setup and rehearsal, 15–30 min for the live run, 5 min for cleanup. The VM is deleted the same day. |
+| Live Claude attempts | **At most 3.** One native run is exactly **2** attempts (execute and review). The request sets `max_attempts: 1` and `max_remediation: 0`, so the run itself can never exceed 2. The third attempt is the only reserve. It may be used only for a second run, and only if the first run's attempts were refused **before launch** with no ownership uncertainty. |
+| Spend | **$0 incremental.** The operator's personal subscription is used through the official login. There is no API key, no paid fallback, and the operator has confirmed that extra usage is off (stop condition S3). `--max-budget-usd` stays in argv as a soft guard. It is post-turn, so it is not a cap. |
+| Network (VM egress) | Ubuntu mirrors, github.com (clone of the public candidate), the uv and Python downloads the staging script uses, and the Claude Code installer and Anthropic endpoints. No host services. |
+
+## 3. Isolation, from the WF-008C constraints and the operator's rules
+
+- Own Lima home, `LIMA_HOME=<ws>/.lima-wf009`, and a unique instance name, `wf009-accept`. Do not touch the default `~/.lima`, the WF-008B or WF-008C instances, or Docker Desktop.
+- `mounts: []`. No host HOME, no workspace mount, no forwarded sockets. `ssh.forwardAgent: false`, `containerd: {system: false, user: false}`, and every guest port forward ignored.
+- No change to the Mac's firewall, routing, DNS or VPN.
+- The envelope has no `controlled-egress` or `egress_profile`. No authz or egress verifier is registered. No WF-008B pin changes.
+- Identities inside the VM:
+  - `wfop`, the Lima admin user with sudo. It is used **only** for package install and the root-owned staging.
+  - `wfrun`, a dedicated runner user with no sudo, uid ≠ 0. It owns the state dir, the config dir and the serve process.
+
+## 4. Steps
+
+### 4.1 Create the VM (needs approval A1)
+```bash
+export LIMA_HOME=<ws>/.lima-wf009; mkdir -m 700 -p "$LIMA_HOME"
+cat > "$LIMA_HOME/wf009-accept.yaml" <<'EOF'
+vmType: vz
+images: [{location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img", arch: aarch64}]
+cpus: 4
+memory: 8GiB
+disk: 30GiB
+mounts: []
+containerd: {system: false, user: false}
+ssh: {forwardAgent: false}
+portForwards: [{guestPortRange: [1, 65535], ignore: true}]
+user: {name: wfop}
+EOF
+limactl create --name wf009-accept "$LIMA_HOME/wf009-accept.yaml" && limactl start wf009-accept
+limactl shell wf009-accept -- sh -c 'mount | grep -Ei "virtiofs|9p|sshfs" || echo NO-HOST-MOUNTS'   # must print NO-HOST-MOUNTS
+```
+Before creating the VM, check the `user:` key against `limactl create --help` / the Lima 2.3 template docs. If it is unsupported, keep the default Lima user as the admin user. The runner identity is `wfrun` either way.
+
+### 4.2 Provision, as `wfop` inside the VM
+- Install packages: `sudo apt-get update && sudo apt-get install -y git acl curl ca-certificates`.
+- Create the runner user: `sudo useradd -m -s /bin/bash wfrun`. Do not add it to sudo or docker.
+- Get the candidate: `git clone https://github.com/matteocodogno/wellforge /opt/src/wellforge && git -C /opt/src/wellforge checkout --detach <sha>`. Verify `git rev-parse HEAD` equals `<sha>`.
+- Install uv from its official installer, at a pinned version.
+- Stage the protected runtime: run `WF_ALLOW_PRIVILEGED_STAGING=1 scripts/stage-wellforge-runtime.sh` from the clone. This gives `/usr/lib/wellforge`, `/usr/lib/wf-node-python` and `/etc/wellforge/product_uuid`, all root-owned. The script refuses root, so `wfop` runs it with its own sudo inside.
+- Verify the closure: `scripts/check-interpreter-closure.py` on the staged tree, with `--forbid /opt/src` and `--readiness`. It must print `closure verified` and `forge-worker.py check` must return `ok: true`.
+- Install Claude Code for `wfrun`, using the official installer at the pinned version the candidate's adapter was built against (2.1.334). Record `claude --version` and `sha256sum` of the resolved binary.
+  - The binary is never modified or wrapped.
+  - It must sit on the worker's fixed PATH (`/usr/local/bin:/usr/bin:/bin`). If the installer puts it in `~/.local/bin`, `wfop` adds a root-owned symlink `/usr/local/bin/claude` pointing to it, and the realpath is recorded.
+
+### 4.3 Runner state, as `wfrun`
+```bash
+S=$HOME/.wellforge-runner; mkdir -m 700 -p "$S/harness/claude-code" "$S/node"   # <cfg> = $S/harness/claude-code
+/usr/lib/wf-node-python/bin/python3.13 -I /usr/lib/wellforge/wellforge-plugin/scripts/forge-worker.py node provision \
+  --state-dir "$S/node" --profile trusted_development --service-uid "$(id -u)" --interpreter /usr/lib/wf-node-python/bin/python3.13
+# operators.json (600): {"operators": [{"uid": <wfrun uid>, "roles": ["operator", "approver"]}]}
+# runner.json   (600): schema wellforge-runner/1, node.backends ["host"], verification ["native-gate"],
+#                       adapters.claude-code from /usr/lib/wellforge/adapters/runtime, settings.claude = /usr/local/bin/claude,
+#                       settings.plugin_dir = /usr/lib/wellforge/wellforge-plugin, settings.config_dir = <cfg>
+```
+
+### 4.4 Official login (operator, interactive; needs approval A2)
+The operator runs this in a `limactl shell wf009-accept` session as `wfrun`:
+```bash
+CLAUDE_CONFIG_DIR=$HOME/.wellforge-runner/harness/claude-code claude auth login --claudeai
+```
+- The operator completes the browser and code step themselves.
+- WellForge and the assistant never read, list, copy or print the config dir's contents.
+- The only thing the assistant checks is that `<cfg>` and its parent are mode 0700 and owned by `wfrun`, using `stat` on the directories only.
+
+### 4.5 Readiness under the adapter's exact environment (no model call)
+```bash
+F=/usr/lib/wellforge/wellforge-plugin/scripts/forge-sched.py; PY=/usr/lib/wf-node-python/bin/python3.13
+$PY -I $F doctor --state "$S"   # adapter readiness = `claude auth status --json` with only PATH, an empty private HOME and <cfg>
+```
+Doctor must report all of the following:
+- `claude-code` ready;
+- `authMethod` = `claude.ai` (a subscription login, not an API key);
+- the node is `trusted_development`;
+- `runner_session` is allowed;
+- the interpreter passes;
+- SQLite is 3.51.3 or later.
+
+Also confirm that `env` for `wfrun` contains no `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`.
+
+### 4.6 Rehearsal with the fake adapter (no model call, no spend)
+- **Target repository.** A fresh `wfrun`-owned repo is built from the scenario fixture's `SPEC`: one approved low-risk native feature `specs/0001-demo`, plus `src/.keep` and `docs/.keep`. It deliberately has **no gate stand-in**, so the **real** `native-gate.py` runs prepare and verify.
+- **Run.** The same request shape is submitted with `harness.adapter = "fake"` and must close `accepted`.
+- **What it checks.** It validates the real native-gate on that repo, the approvals, delivery, Linux termination and reconcile, all before any Claude attempt is spent.
+- **If it fails,** stop and report. No product change is authorized here.
+
+### 4.7 The live run (needs approval A3)
+```bash
+$PY -I $F serve --state "$S" &                 # foreground process of wfrun, its own session; logged to a file in $S
+$PY -I $F submit --state "$S" request.json      # adapter claude-code, profile native, rigor production, declared_risk low,
+#   envelope {backend: host, network_policy: unrestricted}, preauthorized [spec-approval],
+#   budgets {max_attempts: 1, max_remediation: 0, attempt_timeout_s: 900, run_wall_s: 3600, cost_ceiling_usd: 1}
+#   objective: "Create src/hello.txt containing exactly hi. Change nothing else."
+$PY -I $F status --state "$S" <run>             # poll until the run is terminal or needs_human
+```
+- No retry while ownership is uncertain. The store enforces this: a `termination_unverified`, lost or `needs_human` attempt is never requeued.
+- If the run ends `needs_human`, the assistant reports it. It does not resolve or reopen it (AC-4.6).
+
+### 4.8 Evidence, recorded in the run trace and the QE report, never in the transcript
+- Run, task and attempt ids and their final states.
+- The termination facts: cancel requested, termination verified, reconciled, harness outcome and delivery outcome.
+- The session id the launch asked for, compared with the one decoded.
+- Usage snapshots per (session, model), and the model and effort as reported, or `unknown`.
+- Actual spend, which should be $0, kept separate from the list-price estimate.
+- The deadline values.
+- `claude --version` and the binary's sha256.
+- The secret scan of argv, SQLite and logs.
+- Exports go through `forge-sched.py status/list` and the accounting export. No transcript or final text leaves the VM. The verify gate's verdict and the `refs/heads/wf/<run>` sha are recorded.
+
+### 4.9 Cleanup, always, including after a failure
+1. `wfrun` stops serve with SIGINT and confirms the gateway socket is gone.
+2. **Logout:** `wfrun` runs `CLAUDE_CONFIG_DIR=<cfg> claude auth logout`. If the operator wants, they also revoke the session from their account settings.
+3. On the Mac: `limactl stop wf009-accept && limactl delete wf009-accept`, then `rm -rf "$LIMA_HOME"` after listing it.
+4. Tell WF-008C that the VM is deleted, so its host-safety refresh sees a clean host.
+5. Nothing from the VM is copied to the Mac except the evidence JSON, which has no secrets, no transcript and no local identifiers.
+
+## 5. Stop conditions (stop before the next step, report, never work around)
+
+| # | Condition |
+|---|---|
+| S1 | A host mount, a forwarded socket or an agent forward is visible in the VM. |
+| S2 | The closure check, `forge-worker.py check` or the SQLite floor fails. |
+| S3 | Readiness is not `claude.ai`, an API-key variable is present, or the operator cannot confirm that extra usage is disabled on the account. |
+| S4 | The rehearsal does not close `accepted`. |
+| S5 | Any attempt is `termination_unverified`, lost, or has unknown effects. No further attempt is made. |
+| S6 | The live attempt count would exceed 3. |
+| S7 | A secret shape is found in argv, the DB, the logs or the evidence. |
+
+## 6. Approvals needed
+
+- **A1**, create the VM. Needs a window agreed with WF-008B and WF-008C.
+- **A2**, the operator's interactive login.
+- **A3**, the live run.
+
+The operator may give A1–A3 together.

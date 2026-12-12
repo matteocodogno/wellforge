@@ -203,3 +203,29 @@ These are choices the agents made that the spec, plan and tasks did not dictate.
 - **finding (open, blocks the AC-12.1 live run on macOS; no model call was made):** the operator provisioned `<workspace>/.wellforge-runner/claude-code` (0700, parent 0700) through the official `claude auth login --claudeai`. The config dir holds no credential file: on macOS the CLI (2.1.334) stores the login in the user's Keychain. The adapter's readiness probe runs `claude auth status --json` with only PATH, an empty private HOME and `CLAUDE_CONFIG_DIR` (D4/D6: no HOME import, WellForge never reads the Keychain), and reports `loggedIn: false, authMethod: none`. A diagnostic run of the official CLI with the operator's own HOME reports `loggedIn: true, authMethod: claude.ai` (subscription). So the login exists but is unreachable under WellForge's isolation; the live run stopped before dispatch as instructed ("stop before execution if the authentication conditions cannot be established").
 - **consequence:** the adapter's prerequisite action ("run `CLAUDE_CONFIG_DIR=<dir> claude auth login --claudeai`") is not sufficient on macOS: following it does not make the node ready. On Linux the CLI keeps the login in the config dir, so the design holds there (not verified live). Resolving it needs an operator decision (it touches D4/D6: HOME/Keychain isolation, or a scoped token grant) — real unattended harness authentication is WF-008B scope.
 - **assumption:** the Keychain explanation is inferred from the CLI's behaviour (no credential file in the dir; ready only with the real HOME), not from CLI source — where: adapters/runtime/wellforge_harness/claude_code/adapter.py `readiness`
+
+## Reconciliation AC-5.1 and QE count · main loop · 2026-12-12
+- **finding (mandatory AC partially unmet, not debt):** the AC-5.1 envelope correction was **not implemented**. The D-NET-1 round scoped it out ("record only"), and it was then recorded as an open gap. Submit (`forgesched/request.py`, submit-time checks) verifies only that `envelope.backend` is one the node offers. It does not check the WF-008A `(profile, backend, network_policy)` cell. So, for example, host + `none` is accepted at submit, durable run/task/attempt rows are created, and the refusal comes only at worker negotiate. qe-report.md marked AC-5.1 "pass ... gap noted". That classification is wrong: the envelope clause of AC-5.1 is **partially unmet**. The earlier completion brief described this as residual debt, which was also wrong.
+- **finding (QE count):** qe-report.md's AC table has 35 AC rows, but its summary line says "33 ACs; 32 pass". The corrected tally is:
+  - 33 pass (some indirect or unit-only, as listed in the report);
+  - AC-5.1 partially unmet (envelope compatibility at submit);
+  - AC-12.1 live part unverified (D-AUTH-1).
+- proposed remedy (NOT authorized, no product change made): a submit-time check of the requested envelope against the WF-008A `policy.cell(profile, backend, network_policy)` matrix. An unenforceable cell is rejected before any row exists, with a stable code. It would come with a regression scenario (host + `none` and container + `run-local` rejected at submit, no rows) and the QE row corrected — where: forgesched/request.py, scripts/tests/forgesched-scenarios.test.py
+- note: the AC-12.1 macOS wording in spec.md (2fa785c) is the pre-implementation design-review resolution. It precedes the first implementation commit and is not a retrospective relaxation.
+
+## Privacy review of 9465f7c · main loop · 2026-12-12
+- A read-only review of every line added since c71351d found exactly one exposure, in 9465f7c, already replaced by a placeholder in 0cc3a2f. The exposed categories were:
+  - a local account username;
+  - the home-directory layout;
+  - the workspace directory name;
+  - the runner config-dir location.
+- No credentials, tokens, private keys, emails or other personal data were exposed. No history rewrite (operator decision).
+- From now on every push runs a pre-push privacy scan of the outgoing added lines, alongside the secret scan. It covers:
+  - local absolute paths;
+  - usernames and host names;
+  - infrastructure identifiers;
+  - emails and other personal data.
+  Docs, evidence and prompts use placeholders.
+
+## Linux live acceptance procedure (D-AUTH-1 option 1) · main loop · 2026-12-12
+- The procedure is prepared in `linux-acceptance.md`; nothing is executed. The VM, the login and the live run each need operator approval and a window coordinated with WF-008B and WF-008C. D4/D6 are unchanged.
