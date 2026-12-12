@@ -182,3 +182,30 @@ acceptance. The new requirements I11a, I12a–c and A1 are in `integration.md` �
   - Status: not explained and not shown to be pre-existing or new. It stays open in the evidence; it is not a pass.
 - **Cross-session notice.** The WF-008B and WF-009 sessions were told about the shared-nonce defect (`run-local`
   included) and its correction 511a6ab. WF-008C remains the owner.
+
+## I13 and I14 architecture decisions (maintainer, 2026-12-12, at `56186ea`)
+
+The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
+
+- **I13: option (c).**
+  - Isolated workers stay at depth 1.
+  - History-dependent verification moves into a trusted runner-side boundary: revision validation, predating work, the full-history secret scan, `linear-history` and `commit-lint`.
+  - WF-008C owns the integration design, coordinating with WF-009 on scheduler and gate semantics.
+  - `NATIVE_HISTORY_BACKENDS` is not simply widened. D-NATCONT-1 stays until the replacement is verified end to end.
+  - Design and scenarios H1–H8 are in `integration.md` §4. The proposed boundary is a pinned history-verifier container with no network, launched by the runner over a data-only git bundle.
+- **I14: protected Linux guest.**
+  - A dedicated disposable Linux VM on the Mac Studio. The host and hypervisor are trusted, and the boundary lies entirely inside Linux.
+  - Requirements: a real `forge-node install`, systemd, systemd-creds, rootless Docker and A20; no host mounts, agent forwarding or host credentials; no host changes; no reuse of another session's VM.
+  - Procedure: `integration.md` §2, windows G1 and G2.
+- **D7.** It is the integrated protected path only. A manually exported key or a standalone provider smoke test does not satisfy it.
+- **Sequencing, checked against the specifications.**
+  - AC-6.1 is profile-agnostic.
+  - The integrated path is the WF-009 scheduler, via WF-008B T12.
+  - WF-009's Claude Code adapter runs only the native procedures (a full profile → `plan_not_executable`; real full-profile execution is a WF-009 non-goal).
+  - `controlled-egress` is container-only.
+  - **Therefore I13 must land before D7.** The full profile cannot satisfy D7 without new WF-009 adapter work.
+- **Open decisions raised for the maintainer:**
+  - **P-DIST:** how images reach the guest without publishing.
+  - **P-SPEND:** the approved D7 ceiling. Proposal: $10. Planning estimate: about $0.31 on Haiku 5.5, about $6.10 on Sonnet 5.5.
+- **Unchanged:** A1, I11a and I12a–c. `cloud_connected` stays unavailable. Nothing authorizes general autonomous cloud execution.
+- **This round** is documentation and read-only design only.

@@ -38,4 +38,5 @@ during T2. T8–T10 depend on integration or need a separate authorization.
   - Status: deterministic suites green locally. Not Linux-CI-verified; this goes into the integrated candidate.
 - [ ] T8: integration with WF-008B (I1, I3, I4, I7 in integration.md) — after WF-008B merges
 - [ ] T9: integration with WF-009 (I5, I6, I8–I12 in integration.md) — after WF-009 merges
-- [ ] T10: Lima window and real-harness acceptance (US-6), procedures in integration.md §2–3 — each needs a separate authorization
+- [ ] T9a: I13 trusted runner-side history verification (integration.md §4; H1–H8) — after WF-009 merges, before D7; D-NATCONT-1 stays until H1–H8 pass end to end
+- [ ] T10: protected Linux guest windows G1 (install, enforcement, I12c, I13) and G2 (D7 integrated acceptance, US-6), integration.md §2–3; critical path §5.6 — each window needs a separate authorization

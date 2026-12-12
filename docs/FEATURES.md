@@ -559,7 +559,8 @@ the reason in the durable cancel ledger, and no retry of its own; an operator ca
 is never reinterpreted. **Limits:** only the connection target is authorized: data sent to an allowed host,
 misuse of a granted credential and domain fronting through the HTTP `Host` header are not prevented, and
 there is no TLS interception or DLP. Status: deterministic suites and the real-Docker section are on the
-WF-008C branch; Linux CI, the Lima window and the mandatory real-harness run are pending, so the statement
+WF-008C branch, and Linux CI passed for T1–T7. Integration, trusted runner-side history verification for isolated
+native runs (I13), and the mandatory real-harness run on a protected Linux guest (I14) are pending, so the statement
 above stands: a cloud-connected harness is unavailable until WF-008C is done. Decision:
 `docs/adr/20261211-controlled-egress-relay.md`; spec `specs/20261211-controlled-egress/`.
 
