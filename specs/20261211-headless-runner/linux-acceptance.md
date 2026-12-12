@@ -163,3 +163,17 @@ $PY -I $F status --state "$S" <run>             # poll until the run is terminal
 - **A3**, the live run.
 
 The operator may give A1–A3 together.
+
+## 7. Window coordination (2026-12-12)
+
+- **WF-008B.** Its provisioning window is active. The next operator-run step starts its own protected Lima instance, followed by batch 2. This run must **not overlap** WF-008B's continuation or batch 2, so that each window's evidence (unified-log queries, process and uid inventories) can be attributed to the right window. The maintainer schedules both windows.
+- **Host-side names to avoid.** These are WF-008B's protected install identities:
+  - the macOS service accounts and groups and their uids/gids;
+  - the `/Library/...WellForge` paths;
+  - the `dev.wellforge.*` LaunchDaemon labels;
+  - the System Keychain proof item;
+  - the `wellforge-node` instance name.
+- **How this procedure complies.** It runs `limactl` as the operator, never as root, loads nothing into the launchd system domain, and deletes only `wf009-accept` by name (never `prune` or `delete --all`).
+- **LIMA_HOME choice.** The procedure keeps its own operator-owned `LIMA_HOME` under the workspace, not `~/.lima`. This satisfies both peers: WF-008B asked for an operator-owned home outside its protected one, and WF-008C asked that the default `~/.lima` stay untouched.
+- **WF-008C.** No conflict. Its window opens only after WF-008B's has closed, with its own operator's approval, and it waits for the VM-deletion notice.
+- **Resulting order (the operators' decision).** WF-008B's window closes, then this run, then WF-008C. Or WF-008C first, then this run. Never concurrently with either.
