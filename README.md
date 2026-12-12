@@ -237,7 +237,9 @@ foreground process you start yourself (no daemon, no boot unit); `submit <reques
 over a local socket, and `doctor` reports readiness, never prompting. The state dir (0700) holds
 `runner.json` (`wellforge-runner/1`: adapters, concurrency, backends, the node record) and
 `operators.json` (uids and their `operator`/`approver` roles). It needs a `trusted_development` node
-record (`forge-worker.py node provision`), a Python linking SQLite 3.51.3+, and, for the
+record (`forge-worker.py node provision`), a Python linking SQLite 3.51.3+, an envelope the node can run
+(checked at submit against the worker layer's own matrix, before any run row or credential check: on a
+trusted-development node the host backend takes only `network_policy: unrestricted`), and, for the
 `claude-code` adapter, a one-time official login into the runner's own config dir
 ([Installation](docs/INSTALLATION.md#headless-runner-on-a-trusted-development-node)). **Trust model:**
 the gateway authenticates the kernel peer uid and offers a closed command set, but every process

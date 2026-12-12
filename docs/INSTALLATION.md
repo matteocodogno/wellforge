@@ -194,6 +194,16 @@ python3 wellforge-plugin/scripts/forge-sched.py submit --state "$S" request.json
 python3 wellforge-plugin/scripts/forge-sched.py status --state "$S" <run>
 ```
 
+**The envelope is checked at submit.** The request's `envelope` (`backend`, `network_policy`) is
+looked up in the worker layer's own capability matrix for your node's profile, for every kind of
+attempt the run would start (gates ask for no network; work attempts use the envelope's policy).
+A combination the node cannot run is refused with `harness_unavailable`, `reason:
+envelope_unsupported` and the worker layer's code in `refusal_code`, before any run is created or
+any credential is checked. On a trusted-development node the host backend accepts only
+`"network_policy": "unrestricted"` (the default `none` is refused, since a host worker cannot be
+isolated); the container backend accepts `none`, `run-local` and `unrestricted`. Dispatch still
+re-checks every attempt.
+
 The result is the branch `refs/heads/wf/<run>` in `$S/repo.git`; fetch it from there. **macOS:** the
 host backend cannot prove a worker's process group has ended, so a host attempt ends `needs_human`
 and the run's verdict stays unverified; container attempts need WF-008B provisioning, which does not

@@ -111,6 +111,24 @@ def build():
     add("prelaunch:refused-marked-launched", SUP, 'harness="refused", delivery="discarded", launched=False,', 'harness="refused", delivery="discarded", launched=True,')
     add("prelaunch:policy-class-name-passthrough-dropped", SUP, '"authorization_refused",\n                               "policy_violation") else refusal_class(code)',
         '"authorization_refused") else "worker_failed_verified"')
+    # ── AC-5.1: the submit-time envelope check against WF-008A's matrix ─────────────────────────────
+    CALL = '    check_envelope(node_profile if node_profile is not None else _node_profile(cfg), req["envelope"],\n                   [s["kind"] for s in built.specs.values()])\n'
+    add("envelope:check-not-called", REQ, CALL, "")
+    add("envelope:after-readiness", REQ, CALL + "    try:\n        ready = adapter.readiness(None)\n",
+        "    try:\n        ready = adapter.readiness(None)\n" )
+    add("envelope:unavailable-accepted", REQ, "            if c.status != wp.UNAVAILABLE:\n                continue\n",
+        "            continue\n")
+    add("envelope:no-attempt-network", REQ, '        requested = attempt_network(kind, backend, policy)["requested"]',
+        '        requested = "none" if kind == "gate" else policy')
+    add("envelope:workload-only", REQ, '        requested = attempt_network(kind, backend, policy)["requested"]',
+        '        requested = attempt_network("gate", backend, policy)["requested"]')
+    add("envelope:all-kinds-launch", REQ, "for k in kinds if k in LAUNCHING_KINDS", "for k in kinds")
+    add("envelope:unknown-profile-accepted", REQ, '        except ValueError:\n            code = "capability_unavailable"       # an unknown node profile is never permissive\n',
+        '        except ValueError:\n            continue\n')
+    add("envelope:own-code", REQ, "        raise SchedError(ENVELOPE_REFUSAL, ", "        raise SchedError(code, ")
+    add("envelope:wf008a-code-dropped", REQ, 'reason="envelope_unsupported", refusal_code=code,', 'reason="envelope_unsupported",')
+    add("envelope:node-profile-assumed", REQ, '    except Exception as e:  # noqa: BLE001 - no readable node: nothing can be checked, so nothing is accepted\n        raise SchedError(',
+        '    except Exception as e:  # noqa: BLE001 - no readable node: nothing can be checked, so nothing is accepted\n        return "trusted_development"\n        raise SchedError(')
     # ── budget_allows ─────────────────────────────────────────────────────────────────────────────
     add("budget:boundary", POL, "        if left < (minimum.get(dim) or 0):\n", "        if left <= (minimum.get(dim) or 0):\n")
     add("budget:bool-accepted", POL, "        if isinstance(left, bool) or not isinstance(left, (int, float)):\n", "        if not isinstance(left, (int, float)):\n")

@@ -50,7 +50,7 @@ Environment faults: the IMDS reachability on the ephemeral runner was an environ
 
 ## Open items (not WF-009 verdict rows)
 
-- **AC-5.1 submit-time backend by `network_policy` gap.** Submit-time readiness does not check the requested backend against `network_policy`; a host request at default `none` is refused only at negotiate time, after rows exist. Fails closed, late. Recorded in decisions.md; no test covers the submit-time form.
+- **AC-5.1 (corrected 2026-12-12: an unmet part of a mandatory AC, not an open item).** Submit-time readiness does not check the requested backend against `network_policy`; a host request at default `none` is refused only at negotiate time, after rows exist. Fails closed, late. Being fixed in the authorized AC-5.1 round.
 - **B-1 (WF-008B T12 blocker):** compiled-plan double read (`request.submit` builds tasks from an unvalidated first read; `create_run` validates a second). Mandatory for protected autonomous deployment; not changed.
 - **Security low notes** (focused re-checks, 0 medium; also in decisions.md; attach to the eval input):
   - D-NET-1: the `isolated` flag comes from policy tables and is not reconciled with negotiate or daemon results (only s13 proves it); unknown task kinds are treated as workloads; no direct test for remediation verify.
@@ -81,7 +81,7 @@ Legend: REAL = real forgerun store, forgeworker (host or container), gateway on 
 | 4.4 | scen s05c (`termination_verified`); supervisor | REAL + fake | pass |
 | 4.5 | ownership; scen s04 | REAL | pass |
 | 4.6 | supervisor; forgerun-v3; v3 mutants. No scenario | unit, REAL store | pass |
-| 5.1 | scen s05b_verification_unavailable, s09; request. Submit-time backend x network_policy gap (open item) | REAL + fake | pass for what the AC states; gap noted |
+| 5.1 | scen s05b_verification_unavailable, s09; request. **Envelope clause not implemented at 2577380:** submit checked only the backend, not the WF-008A (profile, backend, network_policy) cell, so e.g. host + `none` created rows and was refused only at negotiate | REAL + fake | **PARTIALLY UNMET at 2577380** (corrected 2026-12-12; was wrongly "pass, gap noted") |
 | 6.1 | policy; scen s06; forgerun-v3; mutants | REAL + fake | pass |
 | 6.2 | scen s06; policy; mutants | REAL + fake | pass |
 | 6.3 | policy 424; supervisor 153 (pre-launch refusal never retried, unknown code final); mutants `retry:never-*`, `prelaunch:*`; scen s06, s09; **Linux CI s13 refusal demonstration: one refused `policy_violation` attempt, no retry (DIRECTLY OBSERVED)**. Previously inferred from unit tests and a nested reproduction | REAL + fake; CI REAL | pass (now direct) |
@@ -101,7 +101,9 @@ Legend: REAL = real forgerun store, forgeworker (host or container), gateway on 
 | 12.1 | Fixture and static part: claude-code-adapter, scen s09, s11, s12, `forgesched-live --plumbing-check`. Live run: none | FIXTURE + fake; live NOT run | **UNVERIFIED / BLOCKED** (needs provisioned config dir) |
 | 12.2 | macOS arm64 + Docker Desktop: 102/102. Linux CI run 48950515960 at 2577380: 178/0 incl. s13 container and host, plus refusal demonstration 14/0 | macOS REAL; Linux REAL (CI, observed) | pass on both (was FAIL at 6145da9) |
 
-AC summary: 33 ACs; 32 pass (3 of them indirect or unit-only: 2.2, 3.4, 11.2; 4.6 and 5.1 with noted gaps), 1 UNVERIFIED (12.1 live part), 0 fail.
+AC summary (corrected 2026-12-12 against spec.md, which defines 35 ACs: US-1 3, US-2 3, US-3 4, US-4 6, US-5 1, US-6 3, US-7 3, US-8 4, US-9 1, US-10 1, US-11 4, US-12 2; the table above has exactly those 35 rows): at 2577380, **33 pass** (2.2, 3.4, 11.2 indirect or unit-only; 4.6 with no scenario), **1 PARTIALLY UNMET (5.1, envelope clause)**, **1 UNVERIFIED (12.1 live part)**, 0 fail. The earlier line "33 ACs; 32 pass ... 5.1 with noted gaps" miscounted the ACs and counted a partially unmet mandatory criterion as a pass; a partially unmet mandatory AC is not PASS.
+
+**Correction status (2026-12-12):** the AC-5.1 envelope check is implemented in the authorized AC-5.1 round (submit-time `request.check_envelope` against WF-008A's `policy.cell`, see decisions.md). Its evidence is local only until that round's CI iteration and the mandatory QE re-check run; until then AC-5.1 stays PARTIALLY UNMET in this report.
 
 ## Test counts
 

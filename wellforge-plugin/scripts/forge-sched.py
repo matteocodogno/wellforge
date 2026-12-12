@@ -120,7 +120,8 @@ def serve(state, *, concurrency=None, allow_sticky=False, adapters=None, contrac
         recovered = sup.reconcile(store, request_id="serve-start:" + own.token)     # R4: before any dispatch
         gw = GW.Gateway(cfg, lambda: _open_store(cfg), adapters, spec_reader=_spec_reader(cfg),
                         on_cancel=sup.request_cancel, on_reconcile=sup.request_reconcile, wake=sched.wake,
-                        fetch_base=DL.RunRepo(state, allow_sticky=cfg.allow_sticky).fetch_base)
+                        fetch_base=DL.RunRepo(state, allow_sticky=cfg.allow_sticky).fetch_base,
+                        node_profile=nd.profile)
         gw.start()
         stop = threading.Event()
 

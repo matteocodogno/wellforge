@@ -130,7 +130,8 @@ class World:
         if verification is not None:
             req["verification"] = verification
         rep = R.submit(self.store, self.cfg, req, os.geteuid(), adapters,
-                       spec_reader=R.git_blob_reader(os.path.join(self.src, ".git")))
+                       spec_reader=R.git_blob_reader(os.path.join(self.src, ".git")),
+                       node_profile="trusted_development")
         assert rep["ok"], rep
         if self.clock is not None:
             self.clock.advance(1)

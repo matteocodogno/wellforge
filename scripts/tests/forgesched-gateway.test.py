@@ -121,7 +121,8 @@ def start(st):
     gw = GW.Gateway(cfg, lambda: Store.open(os.path.join(st, "repo.git")),
                     {"fake": FakeExecutionAdapter(python=sys.executable)},
                     spec_reader=R.git_blob_reader(os.path.join(REPO, ".git")),
-                    on_cancel=rec.cancel, on_reconcile=rec.reconcile, wake=rec.wake).start()
+                    on_cancel=rec.cancel, on_reconcile=rec.reconcile, wake=rec.wake,
+                    node_profile="trusted_development").start()
     GATEWAYS.append(gw)
     return gw, rec
 
@@ -168,7 +169,7 @@ def req(**over):
     r = {"schema": R.SCHEMA, "request_id": "gw-%d" % time.monotonic_ns(), "repo": REPO, "base": BASE,
          "feature": "specs/0001-demo", "objective": "do one thing", "acceptance": ["AC-1"], "profile": "full",
          "rigor": "production", "declared_risk": "low", "harness": {"adapter": "fake"},
-         "scope": {"paths": ["src/demo/**"]}, "envelope": {"backend": "host"}}
+         "scope": {"paths": ["src/demo/**"]}, "envelope": {"backend": "host", "network_policy": "unrestricted"}}
     r.update(over)
     return r
 

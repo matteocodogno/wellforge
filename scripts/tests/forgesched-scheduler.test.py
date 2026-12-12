@@ -257,8 +257,9 @@ def submit(paths, preauth=(), profile="native"):
                                 "feature": "specs/0001-demo", "objective": "x", "acceptance": ["AC-1"],
                                 "profile": profile, "rigor": "production", "declared_risk": "low",
                                 "harness": {"adapter": "fake"}, "scope": {"paths": list(paths)},
-                                "envelope": {"backend": "host"}, "preauthorized": list(preauth)},
-                   os.geteuid(), ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(REPO, ".git")))
+                                "envelope": {"backend": "host", "network_policy": "unrestricted"}, "preauthorized": list(preauth)},
+                   os.geteuid(), ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(REPO, ".git")),
+                   node_profile="trusted_development")
     assert rep["ok"], rep
     CLOCK.advance(1)
     return rep
@@ -407,10 +408,11 @@ STORE.cas_run_head = _crash_before_head
 _n[0] += 1
 half_req = {"schema": R.SCHEMA, "request_id": "half-1", "repo": REPO, "base": BASE, "feature": "specs/0001-demo",
             "objective": "x", "acceptance": ["AC-1"], "profile": "native", "rigor": "production", "declared_risk": "low",
-            "harness": {"adapter": "fake"}, "scope": {"paths": ["half/**"]}, "envelope": {"backend": "host"},
+            "harness": {"adapter": "fake"}, "scope": {"paths": ["half/**"]}, "envelope": {"backend": "host", "network_policy": "unrestricted"},
             "preauthorized": ["spec-approval"]}
 try:
-    R.submit(STORE, CFG, half_req, os.geteuid(), ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(REPO, ".git")))
+    R.submit(STORE, CFG, half_req, os.geteuid(), ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(REPO, ".git")),
+             node_profile="trusted_development")
 except RuntimeError:
     pass
 finally:
@@ -423,7 +425,8 @@ SCH8.tick()
 C.check("a half-written submit (tasks, specs, edges, approvals, no head) is invisible to the scheduler: none of its "
         "tasks is dispatched", (half_id is not None, [r for r, _ref in half_rec.sent if r == half_id],
                                 half_id in SCH8.open_runs()), (True, [], False))
-rep_half = R.submit(STORE, CFG, half_req, os.geteuid(), ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(REPO, ".git")))
+rep_half = R.submit(STORE, CFG, half_req, os.geteuid(), ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(REPO, ".git")),
+             node_profile="trusted_development")
 half_rec.sent.clear()
 SCH8.tick()
 C.check("... the replay that writes the head completes it: only then its first task (prepare) is dispatched",

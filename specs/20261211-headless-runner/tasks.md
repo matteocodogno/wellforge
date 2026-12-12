@@ -1,7 +1,7 @@
 ---
 spec: 20261211
 generated: 2026-12-11
-synced: 2026-12-11
+synced: 2026-12-12
 ---
 
 # Tasks: headless runner and minimal scheduler (WF-009)

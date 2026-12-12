@@ -217,6 +217,7 @@ class StubAdapter:
         return _Ready()
 
 
+NODE_PROFILE = "trusted_development"   # the WF-008A node profile submit checks the envelope against (AC-5.1)
 ADAPTERS = {"fake": StubAdapter()}
 _n = [0]
 
@@ -227,8 +228,8 @@ def submit():
                                 "feature": "specs/0001-demo", "objective": "x", "acceptance": ["AC-1"],
                                 "profile": "native", "rigor": "production", "declared_risk": "low",
                                 "harness": {"adapter": "fake"}, "scope": {"paths": ["src/**"]},
-                                "envelope": {"backend": "host"}},
-                   ME, ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(SRC, ".git")))
+                                "envelope": {"backend": "host", "network_policy": "unrestricted"}},
+                   ME, ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(SRC, ".git")), node_profile=NODE_PROFILE)
     assert rep["ok"], rep
     return rep
 
@@ -424,7 +425,7 @@ def submit2(profile, backend, policy):
                                   "profile": profile, "rigor": "production" if profile == "native" else "mvp",
                                   "declared_risk": "low", "harness": {"adapter": "fake"}, "scope": {"paths": ["src/**"]},
                                   "envelope": {"backend": backend, "network_policy": policy}},
-                   ME, ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(SRC, ".git")))
+                   ME, ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(SRC, ".git")), node_profile=NODE_PROFILE)
     assert rep["ok"], rep
     return rep
 
@@ -446,11 +447,15 @@ def request_for(rep, ref, *, info=None, envelope_policy=None):
 
 for backend in ("container", "host"):
     for policy in ("unrestricted", "none"):
-        nat, full = submit2("native", backend, policy), submit2("full", backend, policy)
+        # host + none is refused at submit since AC-5.1; its dispatch-time handling is still asserted, on a stored request
+        # rewritten after submit (the defense-in-depth path: what dispatch does if a request ever bypassed submit)
+        bypass = policy if (backend, policy) == ("host", "none") else None
+        sub_policy = "unrestricted" if bypass else policy
+        nat, full = submit2("native", backend, sub_policy), submit2("full", backend, sub_policy)
         label = "%s, workload %s" % (backend, policy)
         for rep, ref, kind in ((nat, "prepare", "gate"), (nat, "verify", "gate"), (full, "gate:ci", "gate"),
                                (nat, "execute", "harness"), (full, "implement", "harness")):
-            req, a = request_for(rep, ref)
+            req, a = request_for(rep, ref, envelope_policy=bypass)
             want = SV.attempt_network(kind, backend, policy)["requested"]
             C.check("%s: %s -> RunRequest.network_policy" % (label, ref), (req.network_policy, a.network["requested"]),
                     (want, want))
@@ -462,10 +467,10 @@ for backend in ("container", "host"):
                 C.check("%s: %s keeps the envelope's policy and claims isolation only if enforced" % (label, ref),
                         (req.network_policy, a.network["isolated"]), (policy, backend == "container" and policy == "none"))
         # an adapter that says `unrestricted` in its launch info cannot widen a gate
-        req, a = request_for(nat, "prepare", info={"network_policy": "unrestricted"})
+        req, a = request_for(nat, "prepare", info={"network_policy": "unrestricted"}, envelope_policy=bypass)
         C.check("%s: launch info naming `unrestricted` does not widen a gate" % label, req.network_policy,
                 SV.attempt_network("gate", backend, policy)["requested"])
-        req, a = request_for(full, "gate:ci", info={"network_policy": "unrestricted", "grants": []})
+        req, a = request_for(full, "gate:ci", info={"network_policy": "unrestricted", "grants": []}, envelope_policy=bypass)
         C.check("%s: ... nor the gate:<producer> adapter path" % label, req.network_policy,
                 SV.attempt_network("gate", backend, policy)["requested"])
 
@@ -549,6 +554,126 @@ for res in ({"ok": False, "status": "failed", "blocking": [], "exit": {"exit_cod
     calls = mapped(res)
     C.check("a failed worker (settled obligations) %s keeps worker_failed_verified, retry on" % (sorted(res),),
             (calls[0][2], calls[0][3]["retry"], elig(retry_class=calls[0][2])[0]), ("worker_failed_verified", True, True))
+
+# ══ 7. AC-5.1: submit checks the whole execution envelope against WF-008A's matrix, before any row ═══════════════════
+print("# 7. execution envelope at submit (AC-5.1)")
+import sqlite3  # noqa: E402
+from forgeworker import policy as WP  # noqa: E402
+from forgeworker.errors import WorkerError as _WE  # noqa: E402
+
+TD, AUTO = "trusted_development", "autonomous_isolated"
+NPU, CAP = "network_policy_unsupported", "capability_unavailable"
+ENV_EXPECT = {   # the AC-5.1 acceptance table; checked below against WF-008A's own MATRIX so the two cannot drift
+    (TD, "host", "unrestricted"): None, (TD, "host", "none"): NPU, (TD, "host", "run-local"): NPU,
+    (TD, "container", "none"): None, (TD, "container", "run-local"): None, (TD, "container", "unrestricted"): None,
+    (AUTO, "host", "unrestricted"): CAP, (AUTO, "host", "none"): NPU, (AUTO, "host", "run-local"): NPU,
+    (AUTO, "container", "none"): None, (AUTO, "container", "run-local"): None, (AUTO, "container", "unrestricted"): CAP,
+}
+
+
+def env_code(prof, backend, pol, kinds=("approval", "gate", "harness", "close")):
+    try:
+        R.check_envelope(prof, {"backend": backend, "network_policy": pol}, list(kinds))
+    except SchedError as e:
+        assert (e.code, e.detail.get("reason")) == ("harness_unavailable", "envelope_unsupported"), (e.code, e.detail)
+        return e.detail["refusal_code"], e.detail
+    return None, None
+
+
+for (prof, backend, pol), want in sorted(ENV_EXPECT.items()):
+    got, detail = env_code(prof, backend, pol)
+    C.check("envelope %s + %s on %s: %s" % (backend, pol, prof, want or "accepted"), got, want)
+    if detail is not None:
+        C.check("... structured detail (stage, profile, backend, policy, kind, requested)",
+                (detail["stage"], detail["node_profile"], detail["backend"], detail["network_policy"],
+                 detail["task_kind"], detail["requested"]),
+                ("submit", prof, backend, pol, detail["task_kind"],
+                 SV.attempt_network(detail["task_kind"], backend, pol)["requested"]))
+    # oracle: the run is refusable iff some launching kind's requested cell is unavailable in WF-008A's MATRIX
+    cells = [WP.MATRIX[(backend, SV.attempt_network(k, backend, pol)["requested"])][prof] for k in ("gate", "harness")]
+    C.check("... agrees with WF-008A's MATRIX", want, next((c.code for c in cells if c.status == WP.UNAVAILABLE), None))
+# a run of gates only is judged on the gate's request (container gates ask `none`, so they are accepted there)
+C.check("gate-only container + unrestricted on an autonomous node: the gate asks `none`, accepted",
+        env_code(AUTO, "container", "unrestricted", ("gate",))[0], None)
+C.check("harness-only container + unrestricted on an autonomous node: refused", env_code(AUTO, "container", "unrestricted",
+                                                                                          ("harness",))[0], CAP)
+C.check("gate-only host + none: the host gate asks `none`, refused", env_code(TD, "host", "none", ("gate",))[0], NPU)
+C.check("approval and close launch nothing, so they are never refused", env_code(TD, "host", "none", ("approval", "close"))[0],
+        None)
+for bad in ("", "root", None):
+    C.check("unknown node profile %r fails closed" % (bad,), env_code(bad, "host", "unrestricted")[0], CAP)
+
+
+class SpyStub(StubAdapter):
+    def __init__(self):
+        self.ready_calls = 0
+
+    def readiness(self, ctx=None):
+        self.ready_calls += 1
+        return _Ready()
+
+
+def run_rows():
+    c = sqlite3.connect(STORE2.location.path, isolation_level=None, timeout=10)
+    try:
+        return {t: c.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] for t in ("runs", "tasks", "attempts")}
+    finally:
+        c.close()
+
+
+def submit_env(profile, backend, policy, node_profile, adapter):
+    _n[0] += 1
+    env = {"backend": backend} if policy is None else {"backend": backend, "network_policy": policy}
+    return R.submit(STORE2, CFG2, {"schema": R.SCHEMA, "request_id": "e-%d" % _n[0], "repo": SRC, "base": BASE_SHA,
+                                   "feature": "specs/0001-demo", "objective": "x", "acceptance": ["AC-1"],
+                                   "profile": profile, "rigor": "production" if profile == "native" else "mvp",
+                                   "declared_risk": "low", "harness": {"adapter": "fake"}, "scope": {"paths": ["src/**"]},
+                                   "envelope": env}, ME, {"fake": adapter},
+                    spec_reader=R.git_blob_reader(os.path.join(SRC, ".git")), node_profile=node_profile)
+
+
+for profile in ("native", "full"):
+    for backend, pol, prof, code in (("host", "none", TD, NPU), ("host", None, TD, NPU), ("host", "run-local", TD, NPU),
+                                     ("container", "unrestricted", AUTO, CAP), ("host", "unrestricted", AUTO, CAP)):
+        spy, before = SpyStub(), run_rows()
+        rep = submit_env(profile, backend, pol, prof, spy)
+        label = "submit %s %s+%s on %s" % (profile, backend, pol or "(default none)", prof)
+        C.check("%s: refused harness_unavailable / envelope_unsupported carrying WF-008A's code" % label,
+                (rep.get("ok"), rep.get("error"), rep["detail"].get("reason"), rep["detail"].get("refusal_code")),
+                (False, "harness_unavailable", "envelope_unsupported", code))
+        C.check("%s: no run, task or attempt row" % label, run_rows(), before)
+        C.check("%s: no readiness probe (credential resolution)" % label, spy.ready_calls, 0)
+    for backend, pol in (("host", "unrestricted"), ("container", "none"), ("container", "run-local"),
+                         ("container", "unrestricted")):
+        spy = SpyStub()
+        rep = submit_env(profile, backend, pol, TD, spy)
+        C.check("submit %s %s+%s on a trusted-development node: accepted" % (profile, backend, pol), rep.get("ok"), True)
+        C.check("... after its readiness check ran", spy.ready_calls, 1)
+
+# with no injected profile, submit reads the node record; this state has none, so it refuses rather than assume a profile
+spy, before = SpyStub(), run_rows()
+rep = submit_env("native", "host", "unrestricted", None, spy)
+C.check("no readable node record: refused node_unavailable, nothing written, no readiness probe",
+        (rep.get("error"), run_rows() == before, spy.ready_calls), ("node_unavailable", True, 0))
+
+# defense in depth: a request that bypassed submit (stored request rewritten to host + none) is still refused by WF-008A
+# at dispatch, at the matrix step that sends nothing (negotiate's first step)
+nat = submit2("native", "host", "unrestricted")
+
+
+class _Node:
+    profile = TD
+
+
+for ref in ("prepare", "execute"):
+    req, a = request_for(nat, ref, envelope_policy="none")
+    try:
+        WP.negotiate(_Node(), WP.Request(backend=req.backend, network_policy=req.network_policy, trusted_host=True))
+        got = None
+    except _WE as e:
+        got = e.code
+    C.check("dispatch: a bypassed host + none %s attempt is refused by WF-008A negotiate" % ref, (req.network_policy, got),
+            ("none", NPU))
 
 STORE2.close()
 STORE.close()

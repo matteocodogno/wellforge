@@ -227,8 +227,9 @@ class Gateway:
     recorded and simply waits for a scheduler."""
 
     def __init__(self, cfg, open_store, adapters, *, spec_reader=None, on_cancel=None, on_reconcile=None,
-                 wake=None, peer=peer_uid, clock=None, fetch_base=None):
+                 wake=None, peer=peer_uid, clock=None, fetch_base=None, node_profile=None):
         self.cfg = cfg
+        self.node_profile = node_profile     # the WF-008A node profile submit checks the envelope against (AC-5.1)
         self.open_store = open_store
         self.adapters = adapters or {}
         self.spec_reader = spec_reader
@@ -354,7 +355,8 @@ class Gateway:
             args = R.check_command_args(command, args)
             if command == "submit":
                 return R.submit(store, self.cfg, args, uid, self.adapters, spec_reader=self.spec_reader,
-                                clock=self.clock, fetch_base=self.fetch_base)
+                                clock=self.clock, fetch_base=self.fetch_base,
+                                node_profile=self.node_profile)
             if command in ("approve", "reject"):
                 return R.decide(store, self.cfg, args, uid, "granted" if command == "approve" else "rejected")
             roles = R.check_role(self.cfg, uid, command)

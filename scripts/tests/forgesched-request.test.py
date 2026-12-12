@@ -35,6 +35,7 @@ from forgesched import config as CF  # noqa: E402
 from forgesched import dispatch as D  # noqa: E402
 from forgesched import policy  # noqa: E402
 from forgesched import request as R  # noqa: E402
+from forgesched import supervisor as SV  # noqa: E402
 from wellforge_harness.claude_code import ClaudeCodeExecutionAdapter  # noqa: E402
 from wellforge_harness.fake import FakeExecutionAdapter  # noqa: E402
 
@@ -155,7 +156,7 @@ def req(**over):
     r = {"schema": R.SCHEMA, "request_id": rid(), "repo": REPO, "base": BASE, "feature": "specs/0001-low",
          "objective": "make the demo do one thing", "acceptance": ["AC-1"], "profile": "full", "rigor": "production",
          "declared_risk": "low", "harness": {"adapter": "fake", "model": None, "effort": None},
-         "scope": {"paths": ["src/demo/**"], "resources": []}, "envelope": {"backend": "host"},
+         "scope": {"paths": ["src/demo/**"], "resources": []}, "envelope": {"backend": "host", "network_policy": "unrestricted"},
          "budgets": {"run_wall_s": 3600, "attempt_timeout_s": 1200}, "verification": {"required": ["native-gate"]},
          "preauthorized": []}
     r.update(over)
@@ -183,8 +184,12 @@ def refusals():
         c.close()
 
 
-def submit(r, uid=ME, adapters=None, cfg=None, reader=READER):
-    return R.submit(STORE, cfg or CFG, r, uid, ADAPTERS if adapters is None else adapters, spec_reader=reader)
+NODE_PROFILE = "trusted_development"
+
+
+def submit(r, uid=ME, adapters=None, cfg=None, reader=READER, node_profile=NODE_PROFILE):
+    return R.submit(STORE, cfg or CFG, r, uid, ADAPTERS if adapters is None else adapters, spec_reader=reader,
+                    node_profile=node_profile)
 
 
 def refused(desc, code, fn):
@@ -257,8 +262,8 @@ except SchedError as ex:
     e = ex
 C.check("the refusal names the field", (e.code, e.detail.get("field")), ("request_invalid", "declared_risk"))
 C.check("the risk vocabulary is low/standard/critical (R12)", R.RISKS, ("low", "standard", "critical"))
-norm = R.parse_request({k: v for k, v in req(request_id="n1").items() if k not in ("budgets", "verification",
-                                                                                   "preauthorized", "profile")})
+norm = R.parse_request({k: v for k, v in req(request_id="n1", envelope={"backend": "host"}).items()
+                        if k not in ("budgets", "verification", "preauthorized", "profile")})
 C.check("defaults are filled in (profile full, budgets, no preauthorization)",
         (norm["profile"], norm["budgets"]["max_attempts"], norm["preauthorized"], norm["envelope"]["network_policy"]),
         ("full", 2, [], "none"))
@@ -470,6 +475,114 @@ class Broken:
 refused("an adapter whose capabilities fail", "harness_unavailable", lambda: submit(req(), adapters={"fake": Broken()}))
 refused("preauthorizing a gate the plan does not have", "request_invalid",
         lambda: submit(req(preauthorized=["merge-approval"])))
+
+# ══ 7b. AC-5.1: the execution envelope is checked against WF-008A's matrix at submit ═════════════════════════════
+print("# 7b. execution envelope (AC-5.1)")
+from forgeworker import policy as WP  # noqa: E402
+
+
+class SpyAdapter:
+    """Counts every call that would resolve a credential or launch: a refused envelope must make none of them."""
+
+    def __init__(self, inner):
+        self.inner, self.calls = inner, []
+
+    def capabilities(self):
+        return self.inner.capabilities()
+
+    def readiness(self, ctx=None):
+        self.calls.append("readiness")
+        return self.inner.readiness(ctx)
+
+    def __getattr__(self, name):          # launch, decode, ... : recorded, then delegated
+        self.calls.append(name)
+        return getattr(self.inner, name)
+
+
+STATE_C = make_state("state-container", runner={
+    "schema": CF.SCHEMA, "adapters": {"fake": {"import_dir": os.path.join(REPO_ROOT, "adapters", "runtime"), "module": "wellforge_harness.fake.exec_adapter", "class": "FakeExecutionAdapter", "settings": {"python": sys.executable}}},
+    "node": {"concurrency": 2, "backends": ["host", "container"]}, "verification": ["native-gate"]})
+CFG_C = CF.load(STATE_C, allow_sticky=STICKY)
+TD, AUTO = "trusted_development", "autonomous_isolated"
+NPU, CAP = "network_policy_unsupported", "capability_unavailable"
+# the expected outcome per (node profile, backend, policy), written out here as the acceptance table of AC-5.1; it must
+# agree with what WF-008A's own matrix says (checked below), so the two cannot drift apart silently
+EXPECT = {
+    (TD, "host", "unrestricted"): None, (TD, "host", "none"): NPU, (TD, "host", "run-local"): NPU,
+    (TD, "container", "none"): None, (TD, "container", "run-local"): None, (TD, "container", "unrestricted"): None,
+    (AUTO, "host", "unrestricted"): CAP, (AUTO, "host", "none"): NPU, (AUTO, "host", "run-local"): NPU,
+    (AUTO, "container", "none"): None, (AUTO, "container", "run-local"): None, (AUTO, "container", "unrestricted"): CAP,
+}
+C.check("the AC-5.1 table covers every node profile x backend x request network policy",
+        sorted(EXPECT), sorted((p, b, n) for p in WP.PROFILES for b in R.BACKENDS for n in R.NETWORK_POLICIES))
+for (prof, backend, pol), want in sorted(EXPECT.items()):
+    for kinds, label in ((["approval", "gate", "harness", "close"], "native/full kinds"), (["harness"], "harness only"),
+                         (["gate"], "gate only")):
+        try:
+            R.check_envelope(prof, {"backend": backend, "network_policy": pol}, kinds)
+            got = None
+        except SchedError as e:
+            got = e.detail.get("refusal_code")
+            C.check("check_envelope %s %s+%s (%s): code harness_unavailable, reason envelope_unsupported"
+                    % (prof, backend, pol, label), (e.code, e.detail.get("reason")), ("harness_unavailable",
+                                                                                     "envelope_unsupported"))
+            C.check("check_envelope %s %s+%s (%s): the detail names the stage, the kind and what was requested"
+                    % (prof, backend, pol, label), (e.detail["stage"], e.detail["task_kind"] in kinds,
+                                                    e.detail["requested"] in WP.POLICIES), ("submit", True, True))
+        # the gate-only run asks for `none` on container whatever the envelope, so its expectation is the gate's cell
+        exp = want
+        if kinds == ["gate"]:
+            asked = SV.attempt_network("gate", backend, pol)["requested"]
+            c = WP.cell(prof, backend, asked)
+            exp = None if c.status != WP.UNAVAILABLE else c.code
+        elif kinds == ["harness"]:
+            c = WP.cell(prof, backend, pol)
+            exp = None if c.status != WP.UNAVAILABLE else c.code
+        C.check("check_envelope %s %s+%s (%s)" % (prof, backend, pol, label), got, exp)
+    C.check("the table agrees with WF-008A's matrix for the workload: %s %s+%s" % (prof, backend, pol),
+            want is None or WP.cell(prof, backend, pol).status == WP.UNAVAILABLE or
+            WP.cell(prof, backend, SV.attempt_network("gate", backend, pol)["requested"]).status == WP.UNAVAILABLE, True)
+C.check("approval/close tasks alone are never refused (they launch no attempt)",
+        R.check_envelope(TD, {"backend": "host", "network_policy": "none"}, ["approval", "close"]), None)
+for bad_prof in ("", "root", None):
+    try:
+        R.check_envelope(bad_prof, {"backend": "host", "network_policy": "unrestricted"}, ["harness"])
+        got = None
+    except SchedError as e:
+        got = e.detail.get("refusal_code")
+    C.check("an unknown node profile %r fails closed" % (bad_prof,), got, CAP)
+
+# end to end through submit: rejected before any row, readiness (credential resolution) or launch, native and full
+for profile in ("native", "full"):
+    for backend, pol, prof, code in (("host", "none", TD, NPU), ("host", None, TD, NPU), ("host", "run-local", TD, NPU),
+                                     ("container", "unrestricted", AUTO, CAP), ("host", "unrestricted", AUTO, CAP)):
+        spy = SpyAdapter(FAKE)
+        env = {"backend": backend} if pol is None else {"backend": backend, "network_policy": pol}
+        label = "%s %s+%s on a %s node" % (profile, backend, pol or "(default none)", prof)
+        r = req(profile=profile, envelope=env)
+        rep = refused(label, "harness_unavailable", lambda r=r, spy=spy, prof=prof: submit(
+            r, cfg=CFG_C, adapters={"fake": spy}, node_profile=prof))
+        C.check("%s: reason envelope_unsupported, WF-008A's code %s" % (label, code),
+                (rep["detail"].get("reason"), rep["detail"].get("refusal_code")), ("envelope_unsupported", code))
+        C.check("%s: no readiness probe, credential lookup or launch" % label, spy.calls, [])
+        C.check("%s: structured detail" % label, (rep["detail"].get("stage"), rep["detail"].get("backend"),
+                                                  rep["detail"].get("network_policy"), rep["detail"].get("node_profile")),
+                ("submit", backend, pol or "none", prof))
+        C.check("%s: no run exists for the request id" % label, R.find_run_by_request(STORE, r["request_id"]), None)
+    # valid combinations stay accepted, including container + run-local on a trusted-development node
+    for backend, pol in (("host", "unrestricted"), ("container", "none"), ("container", "run-local"),
+                         ("container", "unrestricted")):
+        r = req(profile=profile, envelope={"backend": backend, "network_policy": pol})
+        rep = submit(r, cfg=CFG_C, node_profile=TD)
+        C.check("%s %s+%s on a trusted-development node: accepted" % (profile, backend, pol), rep.get("ok"), True)
+        C.check("... and the stored envelope is the one requested",
+                view(rep["run_id"])["request"]["request"]["envelope"]["network_policy"] if rep.get("ok") else None, pol)
+for backend, pol in (("container", "none"), ("container", "run-local")):
+    rep = submit(req(envelope={"backend": backend, "network_policy": pol}), cfg=CFG_C, node_profile=AUTO)
+    C.check("full %s+%s on an autonomous-isolated node: accepted" % (backend, pol), rep.get("ok"), True)
+
+# with no injected profile, submit reads the node record; a node that cannot be read is refused, never assumed
+refused("no readable node record", "node_unavailable", lambda: submit(req(), node_profile=None))
 
 # ══ 8. idempotency ═════════════════════════════════════════════════════════════════════════════
 print("# 8. idempotency")

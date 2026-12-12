@@ -18,8 +18,12 @@ kernel; any `uid` / `user` / `caller` field in a body is dropped unread (`IDENTI
    the profile is never changed;
 5. the plan `compiled/[native/]<rigor>.plan.json`;
 6. `dispatch.build_tasks` - the executability check (`plan_not_executable`);
-7. adapter, backend, `readiness()` and `verification.required` against this node
-   (`harness_unavailable`, `credential_unavailable`, `verification_unavailable`);
+7. adapter, backend, the **execution envelope** and `readiness()` and `verification.required` against this node
+   (`harness_unavailable`, `node_unavailable`, `credential_unavailable`, `verification_unavailable`). The envelope check (`check_envelope`, AC-5.1) asks
+   WF-008A's own matrix (`forgeworker.policy.cell`) about every network policy an attempt of this run would
+   request (`supervisor.attempt_network`, per launching task kind of the built plan), on the node's profile.
+   An unavailable cell refuses the submit with `harness_unavailable` (reason `envelope_unsupported`, WF-008A's
+   code in `detail.refusal_code`) before any row, readiness probe or credential lookup. Dispatch still negotiates every attempt with WF-008A (defense in depth);
 8. the budget cap kind from the adapter (`soft` unless it declares `strict`);
 9. the writes, each under a request id derived from `request_id`, so a crash part-way is finished by a
    replay: run (`create_run(plan_path=...)`), `run_request` (fingerprint = `canonical.fingerprint`), tasks,
@@ -446,10 +450,12 @@ def _now(store, clock):
 
 
 # ── submit ─────────────────────────────────────────────────────────────────────────────────────
-def submit(store, cfg, request, caller_uid, adapters, *, spec_reader=None, clock=None, fetch_base=None):
+def submit(store, cfg, request, caller_uid, adapters, *, spec_reader=None, clock=None, fetch_base=None,
+           node_profile=None):
     """The submit pipeline (module docstring). Returns the reply; refusals are journaled. `fetch_base(repo, sha)`
     (serve: `RunRepo.fetch_base`, the hardened fetch) brings `base` from the request's repository into the run
-    repository before the spec is read there (step 2)."""
+    repository before the spec is read there (step 2). `node_profile` is the WF-008A node profile the envelope is
+    checked against (step 7); None reads it from the node record (`cfg.node_state`), failing closed."""
     rid = request.get("request_id") if isinstance(request, dict) and isinstance(request.get("request_id"), str) else None
     digest = None
     try:
@@ -465,7 +471,8 @@ def submit(store, cfg, request, caller_uid, adapters, *, spec_reader=None, clock
             v = store.run_view(have["run_id"])
             if v["head"] is not None:  # the submit completed: the original reply
                 return submit_reply(store, have["run_id"])
-        return _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock, fetch_base)
+        return _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock, fetch_base,
+                               node_profile)
     except SchedError as e:
         return refuse(store, e, command="submit", caller_uid=caller_uid, request_id=rid, request_sha256=digest)
     except StoreError as e:
@@ -477,7 +484,54 @@ def submit(store, cfg, request, caller_uid, adapters, *, spec_reader=None, clock
                       caller_uid=caller_uid, request_id=rid, request_sha256=digest)
 
 
-def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock, fetch_base=None):
+ENVELOPE_REFUSAL = "harness_unavailable"   # AC-5.1: the code of an envelope this node cannot run
+LAUNCHING_KINDS = ("harness", "gate")   # task kinds that start a WF-008A attempt (approval and close do not)
+
+
+def _node_profile(cfg):
+    """The node's WF-008A profile, read from its record; an unreadable node refuses (fail closed)."""
+    try:
+        from forgeworker import node as N
+        return N.load(cfg.node_state, allow_sticky=getattr(cfg, "allow_sticky", False)).profile
+    except Exception as e:  # noqa: BLE001 - no readable node: nothing can be checked, so nothing is accepted
+        raise SchedError("node_unavailable", "the node record cannot be read: %s"
+                         % (getattr(e, "message", None) or type(e).__name__), {"node_state": cfg.node_state}) from None
+
+
+def check_envelope(node_profile, envelope, kinds):
+    """AC-5.1: refuse an execution envelope WF-008A cannot run, before anything is written.
+
+    For each launching task kind of the run, the network its attempts would request is `supervisor.attempt_network`
+    (the dispatch-time decision, reused, not re-derived), and that (profile, backend, policy) is looked up in WF-008A's
+    `policy.cell` (the one matrix; nothing here restates it). An unavailable cell, an unknown backend or policy, or an
+    unknown profile refuses with `harness_unavailable` (AC-5.1's code for an unavailable envelope), reason
+    `envelope_unsupported`, WF-008A's own code in `detail.refusal_code`. Prerequisites of an available cell (continuity, pod self-test,
+    preflight, authorization) stay negotiation's: a valid combination such as container + run-local is accepted here."""
+    from forgeworker import policy as wp
+    from forgeworker.errors import WorkerError
+    from .supervisor import attempt_network
+    backend, policy = envelope["backend"], envelope["network_policy"]
+    base = {"stage": "submit", "node_profile": node_profile, "backend": backend, "network_policy": policy}
+    for kind in sorted(set(k for k in kinds if k in LAUNCHING_KINDS)):
+        requested = attempt_network(kind, backend, policy)["requested"]
+        try:
+            c = wp.cell(node_profile, backend, requested)
+        except WorkerError as e:
+            code = e.code
+        except ValueError:
+            code = "capability_unavailable"       # an unknown node profile is never permissive
+        else:
+            if c.status != wp.UNAVAILABLE:
+                continue
+            code = c.code
+        raise SchedError(ENVELOPE_REFUSAL, "the envelope %s + %s cannot run on a %s node: a %s attempt would request "
+                         "network policy %s, which WF-008A refuses (%s)" % (backend, policy, node_profile, kind, requested,
+                                                                           code),
+                         dict(base, reason="envelope_unsupported", refusal_code=code, task_kind=kind, requested=requested))
+
+
+def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock, fetch_base=None,
+                    node_profile=None):
     # 2. base, present in `repo` and fetched into the run repository (hardened)
     if not _FULL_SHA.match(req["base"]):
         raise SchedError("base_invalid", "base must be a full lowercase commit sha (40 or 64 hex)", {"base": req["base"]})
@@ -531,6 +585,8 @@ def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, 
     if req["envelope"]["backend"] not in cfg.backends:
         raise SchedError("harness_unavailable", "backend %s is not available on this node" % req["envelope"]["backend"],
                          {"backend": req["envelope"]["backend"], "available": list(cfg.backends)})
+    check_envelope(node_profile if node_profile is not None else _node_profile(cfg), req["envelope"],
+                   [s["kind"] for s in built.specs.values()])
     try:
         ready = adapter.readiness(None)
     except Exception as e:  # noqa: BLE001
