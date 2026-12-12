@@ -29,8 +29,9 @@ WF-008A mechanisms: pod, fence, obligations, image verification, authz registry,
     `volume_options`).
 - **Containers:** relay `wf-egr-…` on bridge `wf-net-…`; forwarder `wf-fwd-…` with `NetworkMode=container:<sandbox>`.
   - Both use the separate verified ENFORCEMENT image `adapters/egress-image` (review finding 1: never the worker
-    image, whose build-time dependencies are untrusted), verified with `images.verify` exactly as the worker image and
-    refused if it is the worker image. Configuration is library-defined (`profile_config`): `user=10002:10002`,
+    image, whose build-time dependencies are untrusted), verified with `images.verify` exactly as the worker image,
+    refused if it is the worker image, and refused unless its provenance is the enforcement definition the LIBRARY pins
+    (`egress.ENFORCEMENT_IMAGE`: Dockerfile, base and packages), whatever definition the request names. Configuration is library-defined (`profile_config`): `user=10002:10002`,
     `PidsLimit` 96, 256 MiB, 0.5 CPU, `Binds=[<vol>:/egress:nocopy]`, and empty `PortBindings`.
   - The command is `python3 -I -S -c <egress_relay.py source> relay|forward <challenge> <config json>`, shipped as data
     exactly like `probe_script.py`.

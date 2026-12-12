@@ -890,13 +890,23 @@ def _():
     rig = Rig()
     req = rig.request(network_policy="controlled-egress", egress_profile="anthropic", egress_image={"image_id": rig.image})
     wimg = IM.VerifiedImage(image_id=rig.image, user="10001:10001", volumes=(), provenance={})
-    eimg = IM.VerifiedImage(image_id="sha256:" + "e" * 64, user="10002:10002", volumes=(), provenance={})
+    eprov = {"dockerfile_sha256": EG.ENFORCEMENT_IMAGE["dockerfile_sha256"], "base_image_digest": EG.ENFORCEMENT_IMAGE["base_image_digest"],
+             "packages": ["ca-certificates=20250419+deb13u1"], "build_time": "t", "builder_node_id": "n"}
+    eimg = IM.VerifiedImage(image_id="sha256:" + "e" * 64, user="10002:10002", volumes=(), provenance=eprov)
     ctx = type("Ctx", (), {})()
     ctx.req, ctx.fence = req, type("Fe", (), {"client": None})()
     ctx.env = RUN.Env(egress_image_verify=lambda client, r: wimg, allow_sticky=True)
     C.check("the worker image offered as the enforcement image -> unverifiable", reason_of(lambda: RUN._verify_egress_image(ctx, wimg)), ("unverifiable", "egress_image_is_worker_image"))
     ctx.env = RUN.Env(egress_image_verify=lambda client, r: eimg, allow_sticky=True)
     C.check("a distinct verified image is the enforcement image", RUN._verify_egress_image(ctx, wimg), eimg)
+    for desc, bad in (("a worker-image Dockerfile", dict(eprov, dockerfile_sha256="a" * 64)), ("another base", dict(eprov, base_image_digest="sha256:" + "b" * 64)),
+                      ("an extra package (git)", dict(eprov, packages=["ca-certificates=1", "git=1"])), ("no packages", dict(eprov, packages=[])),
+                      ("no provenance", {})):
+        other = IM.VerifiedImage(image_id="sha256:" + "f" * 64, user="10002:10002", volumes=(), provenance=bad)
+        ctx.env = RUN.Env(egress_image_verify=lambda client, r, o=other: o, allow_sticky=True)
+        C.check("a distinct verified image from %s is not an enforcement image -> unverifiable" % desc,
+                reason_of(lambda: RUN._verify_egress_image(ctx, wimg)), ("unverifiable", "egress_image_not_enforcement"))
+    ctx.env = RUN.Env(egress_image_verify=lambda client, r: eimg, allow_sticky=True)
     ctx.req = rig.request()
     C.check("no enforcement image outside controlled-egress", RUN._verify_egress_image(ctx, wimg), None)
     ctx.req = req

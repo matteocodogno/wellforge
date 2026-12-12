@@ -94,3 +94,35 @@ All 13 findings were adopted:
 
 Found during implementation: bytes that arrived in the same frame as the relay's readiness line were dropped from
 the log (C35 caught it). The backend now hands them to the log pump first.
+
+## Independent implementation acceptance (2026-12-12)
+
+The maintainer accepted T1–T7 and the Linux evidence of CI run 48897597400 (commit 1753a5e). WF-008C stays incomplete
+until T8, T9 and the real-harness acceptance (T10).
+
+- **CI provenance.** 1753a5e..af49932 changes `tasks.md` only. Anything after af49932 is NOT CI-verified until the next
+  (integration) iteration runs it.
+- **Defect found by the acceptance check, fixed:** the request named the enforcement image's definition, so a node-built
+  image of ANY pinned definition (a worker image above all) could become the relay's image, as long as it was not this
+  run's worker image. The library now pins the enforcement identity (`egress.ENFORCEMENT_IMAGE`) and `run.py` refuses
+  any other provenance (`unverifiable`, `egress_image_not_enforcement`).
+  - Tested deterministically: the run suite (5 negatives) and the egress suite (the pin equals
+    `adapters/egress-image/definition.json`; the `worker-image-claude` provenance is refused).
+  - A mutant that removes the check fails the run suite.
+  - The real-daemon X4 builds from that definition, so it should still pass. It is not CI-verified yet.
+- **Sandbox on the worker image.** The pod sandbox (the network-namespace anchor) runs the worker image, as in WF-008A.
+  - It is no more privileged than the worker: `NetworkMode=none`, the worker profile, and no egress volume.
+  - A hostile sandbox can at most occupy port 3128 first; the forwarder then cannot bind and the stack is refused (fail
+    closed).
+  - It never reaches the socket.
+- **Development dry run.** A Docker Desktop run of section X (29/0) exceeded the initial local verification authorization.
+  - It used only its own `wf-t14-*` resources, and none remain (checked read-only on 2026-12-12).
+  - The `wf-t11-*` objects present belong to another session's runtime and were not touched.
+  - It will not be repeated.
+- **Enforcement loss, what is and is not proven:**
+  - Proven: a loss requests cancellation `egress_enforcement_lost` (run X2); health names the lost role and cancel is
+    verified on both Linux daemons (X3); every egress resource is tracked through the existing obligation kinds (C30).
+  - The attempt then ends `status: cancelled` with `cancel.request.reason = egress_enforcement_lost`. `ok` follows
+    cleanup, so it can be `true`, and outputs are still collected into quarantine, as for any cancel.
+  - Not proven: a run-level test of that outcome, and reconciliation of a live relay after a controller crash
+    (AC-5.2, last bullet). Both are integration items (see the integration checklist).

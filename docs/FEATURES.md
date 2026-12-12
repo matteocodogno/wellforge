@@ -550,7 +550,7 @@ interface); a trusted forwarder in the pod hands bytes over a private Unix socke
 the only component with an external interface, on its own run bridge. The relay allows exactly the hosts of a
 named profile from the node's protected catalogue (`egress.json` in the node state directory): exact FQDNs,
 port 443, the TLS ClientHello SNI equal to the CONNECT host (missing SNI and ECH refused), one resolution, and
-a connection only to global addresses. It runs on a separate verified enforcement image with a hard lifetime.
+a connection only to global addresses. It runs on a separate verified enforcement image, whose identity the library pins, with a hard lifetime.
 The policy is authorized by a trusted component (a registered egress verifier on an autonomous node; none
 exists, so it stays unavailable there) and verified from inside the run's own pod before any service, worker
 or credential exists; losing the relay cancels the run, it never falls back. `allowlist` stays refused and

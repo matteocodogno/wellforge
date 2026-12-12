@@ -735,6 +735,14 @@ with open(os.path.join(_REPO, "adapters", "worker-image-claude", "Dockerfile"), 
     _df = _f.read()
 C.check("worker-image-claude: the harness tarball digest is checked before it is installed, scripts never run",
         (b"sha512sum -c" in _df, _df.index(b"sha512sum -c") < _df.index(b"npm install -g"), _df.count(b"--ignore-scripts") >= 2), (True, True, True))
+_edef = IMG.load_definition(os.path.join(_REPO, "adapters", "egress-image", "definition.json"))
+C.check("the library's enforcement-image pin is adapters/egress-image/definition.json",
+        (E.ENFORCEMENT_IMAGE["dockerfile_sha256"], E.ENFORCEMENT_IMAGE["base_image_digest"], E.ENFORCEMENT_IMAGE["packages"]),
+        (_edef.dockerfile_sha256, _edef.base_image_digest, tuple(sorted(_edef.packages))))
+_wdef = IMG.load_definition(os.path.join(_REPO, "adapters", "worker-image-claude", "definition.json"))
+C.check("a provenance record of the worker-image-claude definition is not an enforcement image",
+        E.enforcement_provenance_ok({"dockerfile_sha256": _wdef.dockerfile_sha256, "base_image_digest": _wdef.base_image_digest,
+                                      "packages": list(_wdef.packages)}), False)
 C.check("the enforcement image installs exactly ca-certificates (no harness, no git, no npm)",
         IMG.load_definition(os.path.join(_REPO, "adapters", "egress-image", "definition.json")).packages, ("ca-certificates",))
 

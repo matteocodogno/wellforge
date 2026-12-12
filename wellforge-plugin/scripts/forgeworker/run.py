@@ -473,7 +473,8 @@ def _verify_image(c):
 
 
 def _verify_egress_image(c, worker_img):
-    """The enforcement image (relay and forwarder), verified exactly as the worker image and never the same image (review finding 1)."""
+    """The enforcement image (relay and forwarder), verified exactly as the worker image, never the same image (review finding 1), and
+    built from the enforcement definition the LIBRARY pins (`egress.ENFORCEMENT_IMAGE`), whatever definition the request names."""
     if c.req.network_policy != "controlled-egress":
         return None
     if c.env.egress_image_verify is not None:
@@ -485,6 +486,8 @@ def _verify_egress_image(c, worker_img):
                             allow_sticky=c.env.allow_sticky)
     if img.image_id == worker_img.image_id:
         raise _fail("unverifiable", "egress_image_is_worker_image", "the enforcement image must not be the worker image")
+    if not egress_mod.enforcement_provenance_ok(img.provenance):
+        raise _fail("unverifiable", "egress_image_not_enforcement", "the enforcement image was not built from the pinned enforcement definition")
     return img
 
 
