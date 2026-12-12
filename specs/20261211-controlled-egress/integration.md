@@ -278,7 +278,8 @@ A manually exported key, a standalone `claude -p`, a provider smoke test, or any
 - **P2, one retry, only if P1 was refused before any paid dispatch.** A paid dispatch is a harness attempt that received the vault copy and was launched with the relay up.
   - Before that point, a refusal (negotiation, authorization or self-test) can be retried once, for an infrastructure reason, with new authorization records.
   - After a genuine paid dispatch there is **no retry** to obtain a better verdict, whatever the verdict or the fixture result.
-  - The scheduler's own automatic retry is disabled for the D7 run (or shown not to apply) before G2.
+  - The scheduler's own automatic retry is disabled for the D7 run: the request sets `max_attempts: 1`, which WF-009 confirms disables automatic task retry, and was used in its live run. WF-009 never retries pre-launch refusals (D-RETRY-1). So P2 is a new, operator-submitted run, never an automatic retry. The mechanism is checked at integration.
+  - **WF-009 review (2026-12-12):** points 1–4 of the coordination message do not conflict with its semantics.
 
 **Negative evidence** (no paid call; each on the same installed node and integrated path):
 - **N1:** a profile without `api.anthropic.com`. The connection is denied before any byte reaches the provider. The harness fails, and the run closes without retry.
@@ -418,7 +419,7 @@ Read-only inspection of `wf009-headless-runner` 7cafce1:
 | `linear-history`, `commit-lint` (verify, `base..HEAD`) | native-gate builtins in the gate checkout | trusted verifier. They are computable at depth 1, but a worker-side result is not authoritative |
 | Lint, typecheck, tests, coverage, cve-audit, sast | the gate attempt, `GATE_NETWORK = "none"` | **unchanged**: the gate attempt on the depth-1 checkout. These judge the tree, not history |
 
-The gate attempt's `history_gap` refusal is replaced, on isolated backends only, by an explicit result for every history check: *delegated to the trusted verifier*. The native done gate accepts only when both hold:
+The gate attempt's `history_gap` refusal is replaced, on isolated backends only, by an explicit result for every history check: *delegated to the trusted verifier*. WF-009 confirmed these gate and done-gate semantics (2026-12-12) and asked to review the delegated-verifier change before it is implemented. The native done gate accepts only when both hold:
 - the gate attempt passes;
 - every delegated check has a trusted verdict whose binding matches.
 
