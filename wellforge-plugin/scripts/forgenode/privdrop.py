@@ -135,6 +135,52 @@ class RealSeams(GroupSeams):
 REAL = RealSeams()
 
 
+# ── another process's credential (doctor, A18) ───────────────────────────────────────────────────────
+# struct kinfo_proc (sys/sysctl.h, LP64: arm64 and x86_64), from sysctl {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid}:
+# kp_eproc.e_pcred.{p_ruid, p_svuid, p_rgid, p_svgid} at 392..404; kp_eproc.e_ucred.cr_uid at 420, cr_ngroups (short)
+# at 424, cr_groups[16] at 428. `process_credential` checks the layout against the calling process before trusting it.
+KINFO_SIZE = 648
+_CTL_KERN, _KERN_PROC, _KERN_PROC_PID = 1, 14, 1
+
+
+def _kinfo(lib, ct, pid):
+    mib = (ct.c_int * 4)(_CTL_KERN, _KERN_PROC, _KERN_PROC_PID, pid)
+    buf = ct.create_string_buffer(KINFO_SIZE)
+    size = ct.c_size_t(KINFO_SIZE)
+    if lib.sysctl(mib, 4, buf, ct.byref(size), None, ct.c_size_t(0)) != 0:
+        raise Unverifiable("sysctl kern.proc.pid.%d failed (errno %d)" % (pid, ct.get_errno()))
+    if size.value == 0:
+        return None                                     # no such process
+    if size.value != KINFO_SIZE:
+        raise Unverifiable("kinfo_proc is %d bytes, not %d" % (size.value, KINFO_SIZE))
+    import struct
+    raw = buf.raw
+    ruid, svuid, rgid, svgid = struct.unpack_from("<IIII", raw, 392)
+    (euid,) = struct.unpack_from("<I", raw, 420)
+    (n,) = struct.unpack_from("<h", raw, 424)
+    if not 0 <= n <= GROUPS_CAP:
+        raise Unverifiable("kinfo_proc cr_ngroups %d" % n)
+    groups = list(struct.unpack_from("<%dI" % n, raw, 428))
+    return {"pid": pid, "ruid": ruid, "euid": euid, "svuid": svuid, "rgid": rgid, "svgid": svgid,
+            "egid": groups[0] if groups else None, "groups": sorted(set(groups))}
+
+
+def process_credential(pid, *, lib=None):
+    """{ruid, euid, svuid, rgid, svgid, egid, groups} of process `pid` (macOS), or None if it does not exist. The struct
+    layout is first checked against THIS process (its ids and its kernel group list): a mismatch is Unverifiable."""
+    try:
+        import ctypes as ct
+        lib = lib if lib is not None else _libsystem()
+        own = _kinfo(lib, ct, os.getpid())
+        mine = bind(lib=lib).groups()
+    except (ImportError, OSError, AttributeError, TypeError) as e:
+        raise Unverifiable("sysctl unavailable: %s: %s" % (type(e).__name__, e)) from None
+    if own is None or (own["ruid"], own["euid"], own["rgid"]) != (os.getuid(), os.geteuid(), os.getgid()) \
+            or own["groups"] != sorted(set(mine)) or own["egid"] != os.getegid():
+        raise Unverifiable("kinfo_proc layout does not match this process")
+    return _kinfo(lib, ct, pid)
+
+
 def drop(sx, uid, gid):
     """Prepare the group reading, then setgroups([]) -> setgid -> setuid, then `verify`. None when the drop is proven,
     else (reason, detail). A preparation failure is reported before any identity call."""

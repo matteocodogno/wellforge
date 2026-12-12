@@ -9,8 +9,8 @@ or `unverifiable` (never ok: this caller cannot read it, and `run_as` names who 
 is ok. The release hashes, the layout chain, the native closure, the inventory, the definitions' byte equality and the
 Lima config are T3's `install.verify` (plan §4), injected as `verify_fn`: doctor does not restate them.
 
-Checks: `config`, `install`, the service manager's view of each definition, `identities`, `ipc`, `status`,
-`credentials`, `boot_recovery`. Always reported: `cloud_connected: unavailable (WF-008C)` (AC-10) and the same-uid
+Checks: `config`, `install`, the service manager's view of each definition, on macOS `lima_identity` (the running Lima
+job's kernel credential, A18), `identities`, `ipc`, `status`, `credentials`, `boot_recovery`. Always reported: `cloud_connected: unavailable (WF-008C)` (AC-10) and the same-uid
 runtime residual (D1). Credential VALUES are never read here; names from the status file are echoed only when they are
 well-formed names, so a value written there by mistake is never repeated.
 """
@@ -456,9 +456,37 @@ def _linux_boot(layout, notes):
 
 
 # ── entry point ──────────────────────────────────────────────────────────────────────────────────────
-def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, owners=(0,), ids=None, accounts=None):
-    """The readiness report. `owners` (config file owners), `ids` ({owner,group} symbol -> number) and `accounts` (pwd/grp)
-    are test seams of the in-process API only; production passes none of them."""
+def _lima_identity(proc, cfg, info):
+    """The running Lima job's credential (A18): real, effective and saved uid = the service uid, real/effective/saved gid =
+    the service gid, kernel groups a subset of {gid}. Read from the kernel (sysctl), never inferred from the plist. Only
+    the job's own process; helpers the OS launches for it (the Virtualization XPC service, distnoted) are not its
+    descendants and are not judged here."""
+    name = "lima_identity"
+    if cfg is None:
+        return _fail(name, "not checked: the deployment configuration is unusable", "config_invalid")
+    if not info or info.get("state") != "running" or not info.get("pid"):
+        return _fail(name, "not checked: dev.wellforge.lima is not running", "runtime_unavailable")
+    from . import privdrop as PD
+    try:
+        cred = (proc or PD.process_credential)(info["pid"])
+    except PD.Unverifiable as e:
+        return _unverifiable(name, "the Lima process credential cannot be read: %s" % e, "root")
+    if cred is None:
+        return _fail(name, "pid %s is gone" % info["pid"], "runtime_unavailable")
+    uid, gid = cfg["service"]["uid"], cfg["service"]["gid"]
+    ids = [cred["ruid"], cred["euid"], cred["svuid"], cred["rgid"], cred["egid"], cred["svgid"]]
+    detail = ("pid %s uid %s/%s/%s gid %s/%s/%s kernel groups %s (sysctl does not show the setgroups opt-out; the drop "
+              "that sets it is the launcher's, A16/A18)" % tuple([info["pid"]] + ids + [cred["groups"]]))
+    if ids != [uid, uid, uid, gid, gid, gid] or not set(cred["groups"]) <= {gid}:
+        return _fail(name, detail + " (expected %s:%s, groups within [%s])" % (uid, gid, gid), "identity_conflict",
+                     "the Lima job must start through `forge-node lima-launch` (A18): run as root: forge-node install")
+    return _ok(name, detail)
+
+
+def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, owners=(0,), ids=None, accounts=None,
+        proc=None):
+    """The readiness report. `owners` (config file owners), `ids` ({owner,group} symbol -> number), `accounts` (pwd/grp)
+    and `proc` (pid -> kernel credential) are test seams of the in-process API only; production passes none of them."""
     q = _Query(runner)
     euid = os.geteuid() if euid is None else euid
     now = time.time() if now is None else now
@@ -491,7 +519,9 @@ def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, o
     if layout.platform == "darwin":
         c, manager = _launchd_check(q, SERVICE_LABEL, False)
         checks.append(c)
-        checks.append(_launchd_check(q, LIMA_LABEL, True)[0])
+        c, lima_info = _launchd_check(q, LIMA_LABEL, True)
+        checks.append(c)
+        checks.append(_guard("lima_identity", lambda: _lima_identity(proc, cfg, lima_info)))
     else:
         c, manager = _systemd_check(q, NODE_UNIT, cfg, False)
         checks.append(c)

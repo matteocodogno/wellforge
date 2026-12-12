@@ -116,7 +116,9 @@ root-owned copy.
 4. `deployment.json`, `operators.json` and both LaunchDaemon plists **written, not loaded**;
 5. `create_lima_instance` as `_wellforge` (`limactl create --tty=false`, fixed environment, N8);
 6. `provision_node` as `_wellforge` (WF-008A `node.json`, profile `autonomous_isolated`);
-7. `load_service dev.wellforge.lima` (`launchctl bootstrap system …`): the VM starts, the guest provisions rootless Docker;
+7. `load_service dev.wellforge.lima` (`launchctl bootstrap system …`): launchd starts the root launcher
+   `forge-node lima-launch`, which drops to `_wellforge` through the shared verified drop (A16/A18) and execs `limactl`;
+   the VM starts, the guest provisions rootless Docker;
 `install` stops here (A13): the node's daemon now exists, and the control-plane service is not loaded yet. Then, in
 order:
 
@@ -164,8 +166,10 @@ no plaintext fallback; the next brief proposes the dedicated root-only file keyc
 ### 4.4 Real-host outcomes recorded (plan §11)
 
 1. the D2 proof;
-2. whether `limactl start --foreground` under a LaunchDaemon with `UserName=_wellforge` and no GUI session starts a `vz`
-   VM;
+2. whether `limactl start --foreground`, exec'd by the root launcher `forge-node lima-launch` after the verified drop
+   (A18) with no GUI session, starts a `vz` VM; and the kernel credential of the host agent, its descendants and the
+   helpers macOS launches for it (the Virtualization XPC service, `distnoted`): `doctor`'s `lima_identity` and a
+   process scan;
 3. the host Docker socket's owner and mode as Lima creates it (must pass WF-008A `check_socket_path`);
 4. whether the installed `limactl` keeps its virtualization entitlement;
 5. the groups after the drop: the process credential holds only `_wellforge` (observed `[309]`; `os.getgroups()` shows
@@ -186,7 +190,7 @@ A failing outcome stops that part and goes into the next brief; nothing is worke
 | `/Library/Application Support/WellForge` | root:wheel | 0755 | yes |
 | `/Library/Application Support/WellForge/state`, `…/home`, `…/lima`, `…/logs` | _wellforge:_wellforge | 0700 | `state` only with `--purge-state` (refused unless quiescent) |
 | `/Library/Application Support/WellForge/ipc` | _wellforge:_wellforge_ops | 0750 | yes |
-| `/Library/Logs/WellForge` (bootstrap log) | root:wheel | 0700 | yes |
+| `/Library/Logs/WellForge` (`bootstrap.log`, `lima-launch.log`: the two root jobs' own lines) | root:wheel | 0700 | yes |
 | `/Library/LaunchDaemons/dev.wellforge.node.plist`, `dev.wellforge.lima.plist` | root:wheel | 0644 | yes |
 | System keychain item service `dev.wellforge.node`, account `WELLFORGE_PROOF_TOKEN` | — | — | removed at the end of the proof |
 | Local directory records `/Users/_wellforge`, `/Groups/_wellforge`, `/Groups/_wellforge_ops` | — | — | yes |

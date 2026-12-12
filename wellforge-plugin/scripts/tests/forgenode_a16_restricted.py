@@ -7,7 +7,7 @@ exactly as in the forked child. Identity calls are faked (no privilege is needed
 child plumbing and the step-25 provisioning are the product's own code.
 
 Run in a FRESH interpreter (so `ctypes` is loaded only if the code under test loads it):
-    python -I -S -B forgenode_a16_restricted.py <scripts dir> lifecycle|bootstrap <work dir>
+    python -I -S -B forgenode_a16_restricted.py <scripts dir> lifecycle|bootstrap|lima <work dir>
 Prints one JSON object. The libSystem symbol is a stand-in (CI is Linux); `import ctypes`, the declaration and the
 buffer are real. The parent imports are the installer's before step 25 (the CLI, install, lifecycle; `CF.validate`'s
 slot check imports forgeworker.credentials and with it the forgeworker package, forgeworker.node included)."""
@@ -19,12 +19,16 @@ import sys
 
 scripts, mode, work = sys.argv[1], sys.argv[2], sys.argv[3]
 sys.path.insert(0, scripts)
-from forgenode import bootstrap as B  # noqa: E402
-from forgenode import cli  # noqa: E402,F401
-from forgenode import install as IN  # noqa: E402
-from forgenode import lifecycle as LC  # noqa: E402
 from forgenode import privdrop as PD  # noqa: E402
-import forgeworker.credentials  # noqa: E402,F401
+if mode == "lima":                                   # what `forge-node.py lima-launch` loads: the CLI, then limalaunch
+    from forgenode import cli  # noqa: F401
+    from forgenode import limalaunch as LL
+else:
+    from forgenode import bootstrap as B
+    from forgenode import cli  # noqa: F401,F811
+    from forgenode import install as IN
+    from forgenode import lifecycle as LC
+    import forgeworker.credentials  # noqa: F401
 
 SVC = 309
 pre = {m: m in sys.modules for m in ("ctypes", "forgeworker.node")}
@@ -153,4 +157,26 @@ elif mode == "bootstrap":
     sx = Ident(darwin_reader(B.RealSeams()))
     rc = B._drop_and_exec(sx, SVC, SVC, ["/x"], None)
     out["result"] = "exec" if getattr(sx, "execed", None) else "refused rc=%s %s" % (rc, getattr(sx, "line", "").strip())
+elif mode == "lima":
+    # The launcher's post-drop path with its REAL service-log opening (forgeworker.fs) and the real group reader; the
+    # descriptors and exec are recorded (Ident). Nothing is importable once setuid(<service uid>) has happened.
+    logs = os.path.join(work, "logs")
+    os.mkdir(logs, 0o700)
+
+    class LimaIdent(Ident):
+        open_service_log = staticmethod(LL.RealSeams.open_service_log)
+        fd_bound = staticmethod(LL.RealSeams.fd_bound)        # the real bound: no import after the drop (review)
+
+        def set_inheritable(self, fd, flag):
+            pass
+
+        def open_devnull(self):
+            return 9
+
+    sx = LimaIdent(darwin_reader(LL.RealSeams()))   # the test tree is the test user's: fs's default owners {0, euid}
+    try:
+        rc = LL.drop_and_exec(sx, SVC, SVC, ["/x", "start"], {"HOME": "/h"}, logs)
+        out["result"] = "exec" if getattr(sx, "execed", None) else "refused rc=%s %s" % (rc, getattr(sx, "line", "").strip())
+    except Exception as e:  # noqa: BLE001
+        out["result"] = "%s: %s" % (type(e).__name__, str(e)[:300])
 print(json.dumps(out, sort_keys=True))

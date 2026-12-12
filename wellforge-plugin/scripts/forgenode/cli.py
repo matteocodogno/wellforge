@@ -206,6 +206,9 @@ def dispatch(argv, *, package_dir, layout=None):
     if argv[:1] == ["service"]:
         from . import service
         return service.main(list(argv[1:]))
+    if argv[:1] == ["lima-launch"]:
+        from . import limalaunch
+        return limalaunch.main(list(argv[1:]))
     try:
         args = _parser().parse_args(argv)
         if not args.cmd:

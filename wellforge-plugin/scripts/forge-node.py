@@ -18,9 +18,11 @@ Commands (each maps to one forgenode call; the CLI holds no logic of its own):
   doctor [--json]                         read-only readiness (plan §8)
   bootstrap --config FILE                 macOS LaunchDaemon only (root): credential hand-off, drop, exec (§5.2)
   service --config FILE [--credentials-fd N | --refused CODE]   the service identity's entrypoint (§6)
+  lima-launch --config FILE               macOS LaunchDaemon only (root): verified drop, exec limactl (A18)
 
-Exit codes: 0 ok | 1 refused or not ok | 2 usage | 3 first stage refused. In `bootstrap` and `service` modes a first-stage
-refusal exits 0 after one stderr line (review B4: it is deterministic, so a service-manager restart could only repeat it).
+Exit codes: 0 ok | 1 refused or not ok | 2 usage | 3 first stage refused. In `bootstrap`, `service` and `lima-launch`
+modes a first-stage refusal exits 0 after one stderr line (review B4: it is deterministic, so a service-manager restart
+could only repeat it).
 """
 import sys
 import posix
@@ -165,7 +167,7 @@ def _fs_refusal_text(r):
 
 
 
-_SERVICE_MODES = ("bootstrap", "service")
+_SERVICE_MODES = ("bootstrap", "service", "lima-launch")
 
 
 def main(argv=None):

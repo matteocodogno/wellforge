@@ -197,6 +197,53 @@ verified with 0 findings; the Lima template was identical and `disk` was present
   except for the two files that carry the release id: `deployment.json` and the node plist. The earlier staged copy
   `incoming/3926b097…` stays in place, unused.
 
+## macOS real host (Mac Studio, T11 window): attempt 2 second continuation, installed; Lima identity defect (A18)
+
+- **Run.** `window/07-continue.sh` (sha `20a37453…`) exited 0 on 2026-12-12 at 10:21Z.
+  - The fixture passed with its control. The dropped child's credential was `[309]` and it read only the g309 file.
+    The control child had `[12,61,100,309,701]`.
+  - Steps 19–26 ran: the release `2.80.0-0579b8d40c46` was installed, `node.json` was provisioned, and Lima loaded.
+  - `verify` reported 0 findings. `doctor` showed the node service not loaded, which is expected before batch 2.
+- **Finding.** All four uid-309 Lima processes carried kernel groups `[12,61,100,309,701]` (`sysctl kinfo_proc`,
+  read-only):
+  - the host agent `limactl` (the job's pid);
+  - the Virtualization XPC service;
+  - the ssh mux;
+  - `distnoted`.
+
+  launchd's `UserName` with `InitGroups=false` calls neither initgroups() nor setgroups(). The credential is
+  therefore not opted out of the directory resolver.
+- **Decision.** The maintainer refused to accept this as a residual. The window was paused with `window/08-pause.sh`
+  (graceful `limactl stop` through the verified drop, then `launchctl disable`, then bootout once stopped, no kill).
+  Remediation: A18, a root launcher.
+- **Implementation and tests.**
+  - The launcher contract is in decisions.md A18.
+  - `forgenode-limalaunch` covers:
+    - the order of operations;
+    - every refusal: exit 0 and no exec, a prepare failure before any identity call, extra groups after the drop;
+    - the service log, opened only as the service uid and refused if it is a symlink, a hard link or in a non-private
+      directory;
+    - fixed argv and environment whatever the caller's;
+    - the import set, with no credential code;
+    - the restart contract.
+  - A forked child runs `drop_and_exec` with a faked drop and real descriptors. The exec'd program had only fds 0–2:
+    `/dev/null`, then the service log twice. The leaked root descriptor was closed and the root log stayed empty.
+  - The restricted-import harness gained a `lima` mode.
+  - `doctor` gained `lima_identity`. The pre-A18 credential fails it with `identity_conflict`.
+- **Targeted security review** (one independent agent): nothing blocking. Fixed:
+  - `fd_bound` imported `resource` after the drop. It is a dynamic module in the pinned interpreter, and the harness
+    faked `fd_bound`. Red/green, pinned 3.13.18 standalone: `ModuleNotFoundError: No module named 'resource'` →
+    `exec`.
+  - 0–2 are now made inheritable explicitly, and a log descriptor ≤ 2 is refused.
+  - `O_NONBLOCK` is cleared on the log.
+  - A transient exec failure (ENOMEM/EAGAIN/EINTR) exits 70.
+  - The doctor detail now states that sysctl cannot show the opt-out.
+  - An old root-owned `lima.log` would stop Lima with exit 0. The continuation's precondition P6 refuses to start
+    unless the file is absent or `309:309 0600`, with one link.
+- **Acceptance classifier dry run** (read-only, against the live pre-A18 processes): the host agent, the VM XPC
+  service and the ssh mux are judged NOT CLEAN. `distnoted` is reported as OS-launched. The output is in
+  `window/logs/09-a2-dryrun-pre-a18.txt`.
+
 ## Pending
 
 - **macOS real host (T11):** every row of `docs/NODE-PROVISIONING.md` §4.4: the D2 proof, `vz` under a LaunchDaemon,

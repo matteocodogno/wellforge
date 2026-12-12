@@ -154,6 +154,38 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
   309) and no `diffdisk`. `layout.vm_disk`, and with it the registered runtime data root, follow that name. No VM is
   started to create it.
 
+- **A18 (T11 finding, fourth macOS window run; maintainer-approved remediation 2026-12-12).** The Lima LaunchDaemon
+  starts a protected root launcher, `forge-node.py lima-launch --config <deployment.json>` (`forgenode/limalaunch.py`),
+  which performs the A16 drop and then execs `limactl`. launchd's `UserName`/`GroupName`/`InitGroups` are no longer used.
+  - **Finding.** After the A16 continuation (exit 0, 2026-12-12 10:21Z), the job ran as 309:309 but every Lima process
+    carried the kernel groups `[12, 61, 100, 309, 701]` (sysctl `kinfo_proc`, read-only). launchd with
+    `InitGroups=false` calls neither initgroups() nor setgroups(), so the credential never opts out of the directory
+    resolver (no `CRF_NOMEMBERD`, A16). That breaks the plan's "service identity in no supplementary group" invariant;
+    the maintainer refused to accept it as a residual. The window was paused (graceful stop, `launchctl disable`, no kill).
+  - **Launcher contract** (one process, nothing forked, no persistent root supervisor):
+    1. refuse unless macOS and euid 0; `chdir("/")`; argv exactly `--config <layout deployment.json>`;
+    2. root-owned configuration; the same identity pre-check as the node bootstrap (`forgenode/rootjob.py`, shared);
+       the running interpreter is the layout's pinned one;
+    3. the Lima version from the root-owned release record of the configured release; `limactl` of that version must be
+       a root-owned, single-link, non-setid, not group/other-writable regular executable under a root-owned chain;
+    4. `privdrop.drop` (prepare, setgroups([]) -> setgid -> setuid, verified);
+    5. only then, as the service identity: stdin `/dev/null`; `<logs>/lima.log` opened through WF-008A `fs` (owner-only
+       chain, `O_NOFOLLOW`, regular, one link, 0600, append) onto stdout and stderr, replacing launchd's root-only
+       descriptors (`/Library/Logs/WellForge/lima-launch.log`); every other descriptor closed;
+    6. execve with the fixed argv `[limactl, start, --foreground, --tty=false, wellforge-node]` and the fixed
+       environment `{LIMA_HOME, HOME, PATH}`.
+  - **Exits.** Every refusal is deterministic and exits 0 after one closed line, so `KeepAlive={SuccessfulExit:false}`
+    never loops; an unexpected exception exits 70 (restart after the throttle); once Lima runs, its exit drives launchd
+    as before. The launcher imports no credential code (`forgenode.secrets`, `bootstrap`, `forgeworker.credentials`).
+  - **doctor** gains `lima_identity`: the running job's kernel credential (real, effective and saved uid/gid, groups a
+    subset of {gid}), read with sysctl after checking the `kinfo_proc` layout against doctor's own process.
+  - **What it does not cover, verified on the host only.** A forked or exec'd descendant inherits the dropped
+    credential. Helpers the OS launches on Lima's behalf are not descendants: the Virtualization XPC service that runs
+    the VM and `distnoted` (observed with ppid 1 and uid 309). Their credential is launchd's choice. The real-host
+    acceptance reads every uid-309 process and classifies it; if the VM's XPC service still carries directory groups,
+    the boundary is not established and the window stops for a decision.
+  - Linux is unchanged (systemd `SupplementaryGroups=` already gives an empty list).
+
 ## Recorded debt
 
 - **Recovery from interrupted identity provisioning (T11 finding, deferred).** An `install` that stops after creating

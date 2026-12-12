@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """forge-node CLI (WF-008B T8): the first stage is a byte-for-byte copy of forge-worker.py's (one canonical source),
-usage is exit 2, a first-stage refusal exits 3 in the administrative modes and 0 in `bootstrap`/`service` (review B4),
+usage is exit 2, a first-stage refusal exits 3 in the administrative modes and 0 in `bootstrap`/`service`/`lima-launch` (review B4),
 and `doctor` on a host without an installation is "not ok" with named actions (AC-6), never a hang or a prompt.
 
 The subprocess cases need an interpreter whose whole chain is root- or euid-owned and not group/other-writable (the first
@@ -114,7 +114,7 @@ else:
     C.check("LD_* refused by the first stage: exit 3", (r.returncode, b"forbidden_variable" in r.stdout), (3, True))
     r = run(["check"], flags=())
     C.check("missing -I -S refused: exit 3", (r.returncode, b"not_isolated_no_site" in r.stdout), (3, True))
-    for mode in ("service", "bootstrap"):
+    for mode in ("service", "bootstrap", "lima-launch"):
         r = run([mode, "--config", "/nonexistent"], env={"PYTHONPATH": "/tmp"})
         C.check("%s mode: a first-stage refusal exits 0 (B4) with one stderr line" % mode,
                 (r.returncode, r.stdout, r.stderr.count(b"\n")), (0, b"", 1))

@@ -333,11 +333,16 @@ The service reads the payload from `--credentials-fd` once, at start, into a `Va
 - `StandardOutPath` and `StandardErrorPath` = the bootstrap log;
 - `ProcessType=Standard`.
 
-**macOS `dev.wellforge.lima.plist`:**
-- `UserName=_wellforge`, `GroupName=_wellforge`, `InitGroups=false`;
-- `ProgramArguments=[<install>/lima/<version>/bin/limactl, start, --foreground, --tty=false, wellforge-node]`;
-- `EnvironmentVariables={LIMA_HOME, HOME, PATH=<install>/lima/<version>/bin:/usr/bin:/bin:/usr/sbin:/sbin}`;
-- the same `KeepAlive` and throttle; `Umask=63`; logs in `<data>/logs`.
+**macOS `dev.wellforge.lima.plist`** (root job, the Lima launcher, decision A18):
+- `ProgramArguments` absolute into `<rel>`: `forge-node.py lima-launch --config <etc>/deployment.json`;
+- no `UserName`, `GroupName`, `InitGroups` or `EnvironmentVariables`: launchd cannot give the credential a
+  setgroups(), so the launcher drops through `forgenode.privdrop` itself (A16), then execs
+  `[<install>/lima/<version>/bin/limactl, start, --foreground, --tty=false, wellforge-node]` with
+  `{LIMA_HOME, HOME, PATH=<install>/lima/<version>/bin:/usr/bin:/bin:/usr/sbin:/sbin}` (the version from the release
+  record);
+- the same `KeepAlive` and throttle; `Umask=63`; `ProcessType=Standard`;
+- `StandardOutPath`/`StandardErrorPath` = the root-only `/Library/Logs/WellForge/lima-launch.log`; Lima's own output
+  goes to `<data>/logs/lima.log`, which the launcher opens only after the verified drop.
 
 `limactl autostart` is not used, because it would point at the operator-writable Homebrew `limactl`.
 
@@ -445,8 +450,8 @@ Evidence reuse:
 
 **Outcomes decided only on the real host** (provisioning window, `docs/NODE-PROVISIONING.md`):
 1. the D2 proof (§5.3);
-2. whether `limactl start --foreground` under a LaunchDaemon with `UserName=_wellforge` and no GUI session can start a
-   `vz` VM;
+2. whether `limactl start --foreground`, exec'd by the root launcher after the verified drop (A18) with no GUI
+   session, can start a `vz` VM, and the kernel credential of every Lima process and OS-launched helper;
 3. the host socket's mode and owner as Lima creates it (it must pass WF-008A `check_socket_path`);
 4. whether the release `limactl` keeps its virtualization entitlement;
 5. `getgroups()` after the drop (observed in the window: credential `[309]`; A16);

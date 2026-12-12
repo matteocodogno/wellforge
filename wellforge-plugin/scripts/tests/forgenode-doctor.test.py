@@ -98,6 +98,24 @@ def status_rec(phase="ready", **over):
     return r
 
 
+class Proc:
+    """pid -> the kernel credential doctor reads (privdrop.process_credential's shape). Default: the verified drop."""
+
+    def __init__(self, cfg, groups=None, uid=None, raise_=None, gone=False):
+        self.uid, self.gid = (cfg["service"]["uid"] if uid is None else uid), cfg["service"]["gid"]
+        self.groups, self.raise_, self.gone, self.seen = groups, raise_, gone, []
+
+    def __call__(self, pid):
+        self.seen.append(pid)
+        if self.raise_:
+            raise self.raise_
+        if self.gone:
+            return None
+        u, g = self.uid, self.gid
+        return {"pid": pid, "ruid": u, "euid": u, "svuid": u, "rgid": g, "svgid": g, "egid": g,
+                "groups": [g] if self.groups is None else self.groups}
+
+
 class Fixture:
     """A staging deployment: config (0644), IPC dir (svc:ops 0750 / 2750), status file (0640)."""
 
@@ -134,6 +152,7 @@ class Fixture:
         plat = self.lay.platform
         self.runner = Runner(table if table is not None else (mac_table() if plat == "darwin" else linux_table()))
         kw.setdefault("now", NOW)
+        kw.setdefault("proc", Proc(self.cfg))
         return D.run(self.lay, runner=self.runner, verify_fn=verify, owners=OWN, ids=IDS,
                      accounts=accounts or Accounts(plat), **kw)
 
@@ -188,12 +207,41 @@ r = fx.run()
 shape("mac green", r)
 C.check("mac green: ok", r["ok"], True)
 C.check("mac green: check names", [c["name"] for c in r["checks"]],
-        ["config", "install", "service:dev.wellforge.node", "service:dev.wellforge.lima", "identities", "ipc", "status",
-         "credentials", "boot_recovery"])
+        ["config", "install", "service:dev.wellforge.node", "service:dev.wellforge.lima", "lima_identity", "identities", "ipc",
+         "status", "credentials", "boot_recovery"])
 C.check("mac green: nothing written", fx.snapshot(), before)
 C.true("mac green: render says ok", D.render(r).rstrip().endswith("doctor: ok"))
 C.true("mac green: class A reported", "class A" in check_of(r, "boot_recovery")["detail"])
 C.true("mac green: operator admin status reported", any("operator operator is not an administrator" in n for n in r["notes"]))
+
+# ── lima_identity (A18): the running Lima job's KERNEL credential, never the plist ────────────────────
+svc = fx.cfg["service"]
+p = Proc(fx.cfg)
+c = expect("lima identity: the verified drop", fx.run(proc=p), "lima_identity", "ok")
+C.check("lima identity: reads the Lima job's pid (from launchctl)", p.seen, [5151])
+C.true("lima identity: detail names the ids and groups", "groups [%d]" % svc["gid"] in c["detail"])
+# The credential the pre-A18 definition gave the job on the window host: 309:309 plus the directory groups.
+observed = sorted({svc["gid"], 12, 61, 100, 701})
+r = fx.run(proc=Proc(fx.cfg, groups=observed))
+shape("lima identity: directory groups", r)
+c = expect("lima identity: pre-A18 credential (launchd UserName, InitGroups=false) refused", r, "lima_identity", "fail",
+           "identity_conflict")
+C.true("lima identity: the failure names lima-launch", "lima-launch" in c["action"])
+C.check("lima identity: not ok overall", r["ok"], False)
+expect("lima identity: an empty group list is within {gid}", fx.run(proc=Proc(fx.cfg, groups=[])), "lima_identity", "ok")
+expect("lima identity: a root process refused", fx.run(proc=Proc(fx.cfg, uid=0)), "lima_identity", "fail",
+       "identity_conflict")
+from forgenode import privdrop as PD  # noqa: E402
+r = fx.run(proc=Proc(fx.cfg, raise_=PD.Unverifiable("kinfo_proc layout does not match this process")))
+shape("lima identity: unreadable", r)
+expect("lima identity: unreadable credential is unverifiable, never ok", r, "lima_identity", "unverifiable")
+expect("lima identity: pid gone", fx.run(proc=Proc(fx.cfg, gone=True)), "lima_identity", "fail", "runtime_unavailable")
+p = Proc(fx.cfg)
+r = fx.run(table=mac_table(lima=(0, launchctl_out(state="not running", pid=None), "")), proc=p)
+expect("lima identity: job not running", r, "lima_identity", "fail", "runtime_unavailable")
+C.check("lima identity: no pid read when not running", p.seen, [])
+expect("lima identity: job not loaded", fx.run(table=mac_table(lima=(113, "", "not found"))), "lima_identity", "fail",
+       "runtime_unavailable")
 
 # install verify through the injected T3 function only
 r = fx.run(verify=None)

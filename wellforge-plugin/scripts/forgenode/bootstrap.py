@@ -21,60 +21,32 @@ Every OS effect goes through a `seams` object (fork, the id calls, execve, close
 database). Production uses `RealSeams`; the suite passes a recording fake in-process. There is no flag, variable or
 configuration key that changes this behaviour.
 
-Imports are deliberately few (this runs as root): forgenode.{config, errors, layout, secrets} and the WF-008A modules
-`config` loads.
+Imports are deliberately few (this runs as root): forgenode.{config, errors, layout, privdrop, rootjob, secrets} and the
+WF-008A modules `config` loads.
 """
 from __future__ import annotations
 
-import errno
-import grp
 import os
-import pwd
-import sys
 
 from . import config as CF
 from . import privdrop as PD
+from . import rootjob as RJ
 from . import secrets as S
 from .errors import NodeError
 from .layout import EXIT_INTERNAL, EXIT_STOPPED, EXIT_TRANSIENT, Layout
 
 SECURITY_TIMEOUT = 10.0                   # per slot (plan §5.2 step 3)
 WRITER_ALARM_S = 30                       # bounds the root writer B (plan §5.2 step 4)
-ADMIN_GROUP = "admin"
-_FD_FALLBACK_BOUND = 65536
+ADMIN_GROUP = RJ.ADMIN_GROUP
 
 
-class RealSeams(PD.GroupSeams):
-    """The real OS. Every method is the plain call; nothing here decides anything."""
-    root = ""
-    platform = sys.platform
-
-    @property
-    def executable(self):
-        return sys.executable
-
-    realpath = staticmethod(os.path.realpath)
-    geteuid = staticmethod(os.geteuid)
-    getuid = staticmethod(os.getuid)
-    getgid = staticmethod(os.getgid)
-    getegid = staticmethod(os.getegid)
-    # prepare_groups / kernel_groups: PD.GroupSeams, prepared before the drop and read after it (A16)
-    setgroups = staticmethod(os.setgroups)
-    setgid = staticmethod(os.setgid)
-    setuid = staticmethod(os.setuid)
-    getpwnam = staticmethod(pwd.getpwnam)
-    getgrnam = staticmethod(grp.getgrnam)
-    getgrgid = staticmethod(grp.getgrgid)
+class RealSeams(RJ.RootSeams):
+    """The real OS: rootjob's calls plus the hand-off's (pipe, fork, the bounded `security` spawn)."""
     pipe = staticmethod(os.pipe)
     set_inheritable = staticmethod(os.set_inheritable)
     fork = staticmethod(os.fork)
     waitpid = staticmethod(os.waitpid)
     write = staticmethod(os.write)
-    close = staticmethod(os.close)
-    dup2 = staticmethod(os.dup2)
-    closerange = staticmethod(os.closerange)
-    execve = staticmethod(os.execve)
-    _exit = staticmethod(os._exit)
 
     @staticmethod
     def alarm(seconds):
@@ -82,33 +54,8 @@ class RealSeams(PD.GroupSeams):
         signal.alarm(seconds)
 
     @staticmethod
-    def load_config(path):
-        return CF.load(path, owners=(0,))
-
-    @staticmethod
     def run_security(argv, *, timeout):
         return S.run_bounded(argv, timeout=timeout, max_out=S.MAX_VALUE + 2)
-
-    @staticmethod
-    def open_devnull():
-        return os.open("/dev/null", os.O_RDWR)
-
-    @staticmethod
-    def fd_bound():
-        # macOS closerange needs a real upper bound: the soft RLIMIT_NOFILE (RLIM_INFINITY is not a usable number).
-        import resource
-        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-        for v in (soft, hard):
-            if v != resource.RLIM_INFINITY and 0 < v <= 1 << 20:
-                return int(v)
-        return _FD_FALLBACK_BOUND
-
-    @staticmethod
-    def stderr(text):
-        try:
-            os.write(2, text.encode("utf-8", "replace"))
-        except OSError:
-            pass
 
 
 def _line(sx, outcome, code, reason, slot=None):
@@ -128,44 +75,8 @@ def _parse(argv, lay):
     return argv in ([], ["--config", lay.node_config])
 
 
-def _precheck(sx, cfg):
-    """None, or why dropping to the configured identity cannot work (B4: decided BEFORE any keychain read). The ids come
-    from the account database and must equal the root-owned configuration's; never from service-owned state (B3)."""
-    svc = cfg["service"]
-    try:
-        pw = sx.getpwnam(svc["user"])
-    except KeyError:
-        return "account_missing"
-    if (pw.pw_uid, pw.pw_gid) != (svc["uid"], svc["gid"]):
-        return "ids_mismatch"
-    if 0 in (pw.pw_uid, pw.pw_gid):
-        return "root_identity"
-    try:
-        sx.getgrgid(svc["gid"])
-    except KeyError:
-        return "group_missing"
-    for gname in (ADMIN_GROUP, None):
-        try:
-            g = sx.getgrnam(gname) if gname else sx.getgrgid(0)
-        except KeyError:
-            continue
-        if pw.pw_gid == g.gr_gid or svc["user"] in g.gr_mem:
-            return "admin_identity"
-    return None
-
-
-def _interpreter(sx, lay):
-    """The service runs on the same pinned interpreter as this bootstrap; it must be the layout's real file."""
-    exe = sx.executable
-    prefix = lay.install_root + "/python/"
-    if not isinstance(exe, str) or not exe.startswith(prefix):
-        return None
-    version = exe[len(prefix):].split("/", 1)[0]
-    try:
-        want = lay.python(version)
-    except ValueError:
-        return None
-    return exe if exe == want and sx.realpath(exe) == exe else None
+_precheck = RJ.precheck          # shared with lima-launch (A18)
+_interpreter = RJ.interpreter
 
 
 def _retrieve(sx, names):

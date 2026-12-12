@@ -10,7 +10,8 @@ Exit-code mapping carried by every definition (plan §6): 0 = deliberate stop or
 restarted either. launchd has no per-status list, so `KeepAlive={SuccessfulExit: false}` restarts every non-zero exit;
 the bootstrap and service modes therefore exit 0 for anything deterministic.
 
-What is deliberately absent: environment for the root job (the bootstrap starts from what launchd sets), sockets, Mach
+What is deliberately absent: environment for the root jobs (the bootstrap and the Lima launcher start from what launchd
+sets), UserName/GroupName/InitGroups (both jobs drop through forgenode.privdrop themselves, A16/A18), sockets, Mach
 services, capabilities, network or egress keys (AC-10). `limactl autostart` is not used: it would point the VM job at an
 operator-writable `limactl`.
 
@@ -25,13 +26,12 @@ import re
 
 from . import config as CF
 from .errors import NodeError
-from .layout import LIMA_INSTANCE, LIMA_LABEL, RESTART_THROTTLE_S, SERVICE_LABEL, Layout
+from .layout import LIMA_LABEL, RESTART_THROTTLE_S, SERVICE_LABEL, Layout
 
 UMASK = 0o077                              # 63: nothing the jobs create is group/other accessible by default
 NODE_UNIT = "wellforge-node.service"
 DOCKER_USER_UNIT = "wellforge-docker.service"
 DOCKERD_ROOTLESS = "/usr/bin/dockerd-rootless.sh"
-LIMA_PATH_TAIL = "/usr/bin:/bin:/usr/sbin:/sbin"
 RESTART_PREVENT = "3 243"                  # first stage of other modes; systemd credential load failure (B5)
 MAX_DEFINITION = 64 * 1024
 _VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$")
@@ -99,14 +99,15 @@ def _darwin(prod, cfg, python_version, lima_version):
             "StandardOutPath": prod.bootstrap_log, "StandardErrorPath": prod.bootstrap_log,
             "ProcessType": "Standard"}
     node.update(_keepalive())
-    user = cfg["service"]["user"]
-    lima_log = prod.logs_dir + "/lima.log"
+    # A18: the Lima job starts the protected launcher as root (no UserName/GroupName/InitGroups, no environment: launchd
+    # alone cannot give the credential a setgroups(), so it would keep the account's directory groups). The launcher
+    # performs the shared A16 drop and execs limactl with a fixed argv and environment; launchd's descriptors go to a
+    # root-only log, and Lima's output to <logs>/lima.log, opened by the launcher only after the drop.
     lima = {"Label": LIMA_LABEL,
-            "UserName": user, "GroupName": user, "InitGroups": False,   # the service group is named like the user (§2)
-            "ProgramArguments": [prod.limactl(lima_version), "start", "--foreground", "--tty=false", LIMA_INSTANCE],
-            "EnvironmentVariables": {"LIMA_HOME": prod.lima_home, "HOME": prod.home_dir,
-                                     "PATH": prod.lima_dir(lima_version) + "/bin:" + LIMA_PATH_TAIL},
-            "StandardOutPath": lima_log, "StandardErrorPath": lima_log}
+            "ProgramArguments": [prod.python(python_version), "-I", "-S", "-B", prod.entry_script(cfg["release_id"]),
+                                 "lima-launch", "--config", prod.node_config],
+            "StandardOutPath": prod.lima_launch_log, "StandardErrorPath": prod.lima_launch_log,
+            "ProcessType": "Standard"}
     lima.update(_keepalive())
     for obj in (node, lima):
         _walk_safe(obj)

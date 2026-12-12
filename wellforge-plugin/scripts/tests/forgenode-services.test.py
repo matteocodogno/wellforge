@@ -54,22 +54,28 @@ C.true("node plist: no UserName (the bootstrap drops privileges itself)", "UserN
 C.check("node plist argv uses layout (B6 stable interpreter, entry script)", node["ProgramArguments"][:5],
         [mac.python(PYV), "-I", "-S", "-B", mac.entry_script(REL)])
 lima = plistlib.loads(dm[LIMA_PLIST])
-C.check("lima plist: every key", lima, {
+C.check("lima plist: every key (A18: the root launcher, no UserName/GroupName/InitGroups/environment)", lima, {
     "Label": "dev.wellforge.lima",
-    "UserName": "_wellforge", "GroupName": "_wellforge", "InitGroups": False,
-    "ProgramArguments": ["/Library/WellForge/lima/%s/bin/limactl" % LIMAV, "start", "--foreground", "--tty=false",
-                         "wellforge-node"],
-    "EnvironmentVariables": {"LIMA_HOME": "/Library/Application Support/WellForge/lima",
-                             "HOME": "/Library/Application Support/WellForge/home",
-                             "PATH": "/Library/WellForge/lima/%s/bin:/usr/bin:/bin:/usr/sbin:/sbin" % LIMAV},
+    "ProgramArguments": ["/Library/WellForge/python/%s/bin/python3.13" % PYV, "-I", "-S", "-B",
+                         "/Library/WellForge/releases/%s/wellforge/forge-node.py" % REL, "lima-launch",
+                         "--config", "/Library/WellForge/etc/deployment.json"],
     "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "Umask": 63,
-    "StandardOutPath": "/Library/Application Support/WellForge/logs/lima.log",
-    "StandardErrorPath": "/Library/Application Support/WellForge/logs/lima.log"})
-C.true("lima plist: limactl is the pinned root-owned one, never Homebrew's",
-       lima["ProgramArguments"][0] == mac.limactl(LIMAV) and "homebrew" not in dm[LIMA_PLIST].decode().lower())
+    "StandardOutPath": "/Library/Logs/WellForge/lima-launch.log",
+    "StandardErrorPath": "/Library/Logs/WellForge/lima-launch.log",
+    "ProcessType": "Standard"})
+C.true("lima plist: launchd does no identity change (the launcher's verified drop does, A16/A18)",
+       not {"UserName", "GroupName", "InitGroups", "EnvironmentVariables"} & set(lima))
+C.true("lima plist: launchd's descriptors go to the root-only launch log, never a service-owned path",
+       lima["StandardOutPath"] == mac.lima_launch_log and lima["StandardErrorPath"] == mac.lima_launch_log
+       and not lima["StandardOutPath"].startswith(mac.data_root))
+C.true("lima plist: no limactl, no Homebrew path in the definition (the launcher takes limactl from the release record)",
+       "limactl" not in dm[LIMA_PLIST].decode() and "homebrew" not in dm[LIMA_PLIST].decode().lower())
 # Byte pins: plistlib output must not drift between Pythons (3.9 and 3.13 measured identical).
 C.check("node plist bytes pinned", hashlib.sha256(dm[NODE_PLIST]).hexdigest()[:16], "473797a6ab13c9a1")
-C.check("lima plist bytes pinned", hashlib.sha256(dm[LIMA_PLIST]).hexdigest()[:16], "b610c251b0382dd2")
+# A18: the pre-A18 definition (b610c251..., the one the window host ran) started limactl under launchd's UserName with
+# InitGroups=false - no setgroups(), so the credential kept the directory groups [12, 61, 100, 309, 701] (observed).
+C.check("lima plist bytes pinned (A18; the pre-A18 b610c251... ran limactl directly as UserName)",
+        hashlib.sha256(dm[LIMA_PLIST]).hexdigest()[:16], "2a4383792710aa07")
 
 # ── Linux goldens (byte-exact) ──────────────────────────────────────────────────────────────────────────
 HDR = "# Managed by forge-node (WF-008B). Do not edit: `forge-node verify` byte-compares this file.\n"

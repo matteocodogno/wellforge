@@ -192,6 +192,13 @@ class Layout:
         return None if d is None else d + "/bootstrap.log"
 
     @property
+    def lima_launch_log(self):
+        """The Lima launcher's root-only log (launchd's stdout/stderr for dev.wellforge.lima, A18): the launcher's own
+        lines before the drop. Lima's output goes to `<logs>/lima.log`, opened by the launcher after the verified drop."""
+        d = self.bootstrap_log_dir
+        return None if d is None else d + "/lima-launch.log"
+
+    @property
     def ipc_dir(self):
         return self.data_root + "/ipc" if self.platform == "darwin" else self.p("/run/wellforge")
 

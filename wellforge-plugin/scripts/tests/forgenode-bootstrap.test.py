@@ -419,9 +419,9 @@ SCRIPTS = os.path.dirname(HERE)
 probe = ("import sys; sys.path.insert(0, %r); import forgenode.bootstrap; "
          "print(' '.join(sorted(m for m in sys.modules if m.split('.')[0] in ('forgenode', 'forgeworker', 'forgerun'))))" % SCRIPTS)
 out = subprocess.run([sys.executable, "-I", "-S", "-c", probe], capture_output=True, text=True, timeout=60)
-C.check("import: bootstrap loads only forgenode.{config,errors,layout,privdrop,secrets}", out.stdout.split(),
+C.check("import: bootstrap loads only forgenode.{config,errors,layout,privdrop,rootjob,secrets}", out.stdout.split(),
         ["forgenode", "forgenode.bootstrap", "forgenode.config", "forgenode.errors", "forgenode.layout", "forgenode.privdrop",
-         "forgenode.secrets"])
+         "forgenode.rootjob", "forgenode.secrets"])
 
 # ── ONE real drop, as root only (Linux CI) ─────────────────────────────────────────────────────────────
 if os.geteuid() == 0:

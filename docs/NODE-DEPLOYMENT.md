@@ -93,11 +93,16 @@ WF-008C. A local "auth status" is not evidence that a model API accepted a crede
   stale account cache (A15), and a privilege-drop check that read the directory group list (A16). The second attempt
   also corrected the Lima disk name (A17). Its continuation stopped at the real-host permission fixture: the drop
   imported `ctypes` after it, from the root-only staging tree (A16 addendum: everything is prepared before the drop).
+  The next continuation installed and provisioned the node, then found the Lima processes carrying the service account's
+  directory groups: launchd's `UserName` with `InitGroups=false` never calls setgroups(). The window is paused (Lima
+  stopped gracefully, both jobs disabled); the Lima job now starts a root launcher that performs the same verified drop
+  before exec'ing `limactl` (A18), pending real-host acceptance. The helpers macOS itself launches for the VM are
+  verified on the host only.
 - **System keychain caller isolation is unproven** until the D2 proof runs on the host. If it fails, the keychain
   mechanism is not adopted (no plaintext fallback); a root-only file keychain is the named alternative.
 - **Lima items UNVERIFIED** on a running VM: ssh over vsock, that no guest port other than the Docker socket is
-  forwarded, `_wellforge` as the guest user, the provision script, and `vz` start under a LaunchDaemon without a GUI
-  session.
+  forwarded, `_wellforge` as the guest user, the provision script, and `vz` start from the root launcher's verified drop
+  without a GUI session.
 - **WF-009 integration pending:** the scheduler session, the gateway socket across uids (peer uid checked against
   `operators.json`; group membership is transport only), draining for upgrade and `restart --when-idle` wait for WF-009
   to merge. Until then the service starts no dispatcher (target `none`).
