@@ -1,6 +1,6 @@
 # AC-12.1 live acceptance on a disposable Linux VM (procedure, NOT yet executed)
 
-Status: **prepared, not approved for execution.** Creating the VM, the operator login and the live run each wait for:
+Status: **executed 2026-12-12 (second window, candidate a10d5fb); outcome in §10.** Original preamble, kept for the record: Creating the VM, the operator login and the live run each wait for:
 - explicit operator approval;
 - an execution window agreed with WF-008B and WF-008C.
 
@@ -244,3 +244,45 @@ The operator may give A1–A3 together.
   - TD-SRC-PERM and TD-WS-PREFLIGHT;
   - B-1, which stays with WF-008B T12;
   - the three live attempts, which stay unused until the new window.
+
+## 10. Outcome of the second window (2026-12-12, candidate a10d5fb)
+
+Authorized by the operator after CI run 48995616093. WF-008B and WF-008C had no active or planned privileged operation and were told when the window opened and closed. The VM was created, used and deleted in about 20 minutes, the same layout as §3 (own Lima home, no mounts, no agent forward, every port forward ignored). Host resources and isolation were re-checked first: no other Lima or VZ guest besides Docker Desktop's.
+
+- **Runtime.** Exactly a10d5fb, staged root-owned; the staged tree is byte-identical to the commit (tests excluded); nothing group- or other-writable. `check-interpreter-closure.py` with CI's flags: `closure verified`; WF-008A `forge-worker.py check`: `ok: true`; CPython 3.13.18, SQLite 3.55.0.
+  - A first staging used an old uv (0.9.9, the operator's tooling choice, not the product's): it fetched CPython 3.13.9 with SQLite 3.50.4, and the closure check refused it (SQLite floor, an unresolved Tk library). Restaged with a current uv, as CI does. Recorded; no product change.
+- **Toolchain.** `scripts/tests/ci-realgate-tools.sh`, the CI script, unchanged: Node 22.21.1, pnpm 10.34.9, Semgrep 1.173.0, betterleaks 1.9.0, checksum- or registry-verified. Claude Code 2.1.334 from the official npm package, unmodified, reached through `/usr/local/bin`; the binary's sha256 is kept with the raw evidence.
+- **Fixture.** No new fixture: the target was built by `forgesched_scenlib.make_node_template` / `node_case` from `scripts/tests/fixtures/wf009-realgate` (frozen lockfile), plus one spec-only commit whose goal is the live objective (`src/hello.txt` containing `hi`). Owner-only, clean tree.
+- **Rehearsal (fake harness, real gates, no model call): closed `accepted`.** Every task succeeded; verify ran all 10 mandatory checks for real, none reused, all `pass`: lint, typecheck, tests, coverage, cve-audit (`pnpm audit`), sast and sast-high (Semgrep, gate rules plus `p/typescript`), secret-scan (`betterleaks git .`), linear-history, commit-lint. Doctor passed every check under umask 0002.
+- **Login and billing.** The operator logged in through `claude auth login --claudeai` into the runner's config dir and confirmed that paid extra usage is disabled. Readiness under the adapter's exact environment (PATH, an empty private HOME, the config dir only): `loggedIn: true`, `authMethod: claude.ai`, first-party, subscription. No API-key variable in the runner's environment. Nothing in the config dir was read.
+- **Live run (one run, 2 harness attempts of the 3 allowed): closed `incomplete`, by the native gate, correctly.**
+
+  | Task | Result | Evidence |
+  |---|---|---|
+  | prepare | succeeded (gate exit 0) | the real `native-gate.py`; prepared base = the authorized revision |
+  | spec-approval | succeeded (preauthorized) | |
+  | execute (Claude Code) | succeeded, ~20 s | wrote `src/hello.txt` = `hi\n` and nothing else in `src/`; delivered |
+  | review (Claude Code) | succeeded, ~16 s | verdict **FAIL**: "AC-1 has no proof: no test or check in the repo asserts that src/hello.txt exists and contains exactly `hi\n`" |
+  | verify | gate exit 1 (`remediation-required`) | all 10 mandatory checks ran for real and passed; the only failing line is the review verdict |
+  | close | cancelled | `max_remediation: 0`, so remediation exhausted → `incomplete` (`remediation_rounds_exhausted`) |
+
+  The run branch holds the execute commit on the prepare commit on the authorized base, with its whole ancestry (the run repository is not shallow). The review's FAIL is the model applying the spec's own production bar (an AC needs a proof in the repository); the runner and the gate did what the contract says. No second run: the third attempt was reserved for a run whose attempts were refused before launch, which did not happen.
+- **AC-12.1 items, observed in that run.**
+
+  | Item | Observed |
+  |---|---|
+  | credential readiness | doctor `claude-code` ready; `authMethod: claude.ai` under the adapter's exact environment |
+  | launch | both harness attempts launched through WF-008A `run_attempt`, host backend, trusted envelope; exit 0 |
+  | stream decode | `system.init`, usage, final review text decoded; the review verdict was parsed and enforced by verify |
+  | session identity | the session decoded from `system.init` equals the one the launch asked for (`--session-id`), for both attempts |
+  | usage | one snapshot per attempt: execute 12 in / 1,334 out / 162,852 cache-read / 17,789 cache-write; review 6 / 1,259 / 71,310 / 17,988 |
+  | model | `claude-opus-5-5`, as reported by the stream (none requested) |
+  | effort | **unverified**: the CLI's `system.init` carries no effort field; recorded `unknown` |
+  | deadline | each attempt carried `attempt_timeout_s` 900 (deadline = claim + 900 s) under a 3600 s run deadline; every attempt ended well inside it |
+  | termination (Linux) | every attempt's host process-group obligation was observed created, then removed, and released; 4 of 4 released, nothing reconciled or reopened |
+  | spend | actual incremental **$0** (subscription; the CLI reports no actual cost); list-price estimate $0.20 + $0.18, kept separate; the soft `--max-budget-usd` guard never tripped |
+  | secrets | none in argv, SQLite, serve logs, run state or the exported evidence (shape scan; the harness config dir excluded and never read); `credential_exposures` empty |
+
+- **Cleanup.** serve stopped with SIGINT, the gateway socket gone, both stores reconciled (each run closed, every attempt terminal, every obligation released, no runner process left), `claude auth logout` (`loggedIn: false` after), evidence exported (gate traces, doctor and submit records; no transcript), VM deleted, its Lima home removed. WF-008B and WF-008C notified.
+- **What this is not.** Not protected autonomous deployment (WF-008B), not controlled egress (WF-008C), not macOS, not the container backend, not Codex.
+

@@ -12,50 +12,50 @@ synced: 2026-12-12
 - One owasp pass and one QE pass after T11, then eval.
 - All paths are repo-relative. `S` is `wellforge-plugin/scripts`.
 
-- [ ] T1: store v3, covering the tables, the transitions requeue / queued-cancel / reopen_run, the read queries, the v2-client refusal and the v3 digest — refs: AC-4.6, AC-6.1, AC-10.1 (D2) — deps: none
+- [x] T1: store v3, covering the tables, the transitions requeue / queued-cancel / reopen_run, the read queries, the v2-client refusal and the v3 digest — refs: AC-4.6, AC-6.1, AC-10.1 (D2) — deps: none
   - touch: `S/forgerun/migrations.py`, `S/forgerun/lifecycle.py`, `S/forgerun/store.py`, `S/forgerun/__init__.py`, `S/tests/forgerun-v3.test.py`, `S/tests/forgerun-migrations.test.py`, `S/tests/forgerun-v3-mutants.py`, `scripts/check-all.sh`
   - done when:
     - `forgerun-v3.test.py` passes, as do all existing `forgerun-*` suites;
     - the mutants script kills every listed mutant of `requeue`, `reopen_run` and the transition table.
-- [ ] T2: WF-008A amendments: A1 `runner` session, A2 `LaunchSpec.harness_config_dir` (host only), A3 `RunRequest.lease_s`, A4 head+tail output retention (plan §9, §17) — refs: AC-9.1, AC-12.1 (D1, D4) — deps: none
+- [x] T2: WF-008A amendments: A1 `runner` session, A2 `LaunchSpec.harness_config_dir` (host only), A3 `RunRequest.lease_s`, A4 head+tail output retention (plan §9, §17) — refs: AC-9.1, AC-12.1 (D1, D4) — deps: none
   - touch: `S/forgeworker/node.py`, `S/forgeworker/authz.py`, `S/forgeworker/backends/base.py`, `S/forgeworker/backends/host.py`, `S/forgeworker/backends/container.py`, `S/forgeworker/run.py`, `S/tests/forgeworker-runner-session.test.py`, `specs/20261207-workspace-isolation/spec.md`, `specs/20261207-workspace-isolation/plan.md`
   - done when:
     - the new test passes and every `forgeworker-*` suite stays green;
     - WF-008A spec and plan carry an amendment note pointing to this feature.
-- [ ] T3: execution-adapter contract 0.x extension and fake execution adapter (scripted success, error, crash, silent hang, effect, usage, resume) — refs: AC-1.1, AC-11.1 (D3) — deps: none
+- [x] T3: execution-adapter contract 0.x extension and fake execution adapter (scripted success, error, crash, silent hang, effect, usage, resume) — refs: AC-1.1, AC-11.1 (D3) — deps: none
   - touch: `adapters/runtime/wellforge_harness/execution.py`, `adapters/runtime/wellforge_harness/fake/*`, `adapters/runtime/wellforge_harness/__init__.py`, `adapters/contract/CONTRACT.md`, `adapters/contract/runtime.schema.json`, `adapters/contract/versions.json`, `adapters/contract/declarations/*.json`, `docs/HARNESS-CAPABILITIES.md`, `scripts/harness-contract.py`, `scripts/tests/harness-*.test.py`, `adapters/runtime/wellforge_harness/conformance/*`
   - done when:
     - `harness-contract.py matrix --check` passes;
     - the existing conformance suite passes;
     - the new `execution` tests pass: terminal-event-only outcome, malformed, interrupted, resume_failed.
-- [ ] T4: run request, validation, submit pipeline, executability check and authorization bindings — refs: AC-2.1, AC-2.3, AC-5.1, AC-7.2, AC-7.3, AC-8.2 — deps: T1, T3
+- [x] T4: run request, validation, submit pipeline, executability check and authorization bindings — refs: AC-2.1, AC-2.3, AC-5.1, AC-7.2, AC-7.3, AC-8.2 — deps: T1, T3
   - touch: `S/forgesched/__init__.py`, `S/forgesched/request.py`, `S/forgesched/config.py`, `S/forgesched/dispatch.py`, `S/tests/forgesched-request.test.py`
   - done when `forgesched-request.test.py` passes.
-- [ ] T5: gateway (Unix socket, peer uid on macOS and Linux, roles, closed command set, idempotency) plus the `forge-sched.py` client — refs: AC-8.1, AC-8.3, AC-8.4, AC-7.2 — deps: T4
+- [x] T5: gateway (Unix socket, peer uid on macOS and Linux, roles, closed command set, idempotency) plus the `forge-sched.py` client — refs: AC-8.1, AC-8.3, AC-8.4, AC-7.2 — deps: T4
   - touch: `S/forgesched/gateway.py`, `S/forge-sched.py`, `S/tests/forgesched-gateway.test.py`
   - done when the gateway tests pass on macOS. Linux runs in CI under T11.
-- [ ] T6: scheduler core (ownership lock, ready set, edges, footprint conflicts, bounds, approvals, deterministic order) — refs: AC-3.1–3.4, AC-4.5, AC-7.1 — deps: T4
+- [x] T6: scheduler core (ownership lock, ready set, edges, footprint conflicts, bounds, approvals, deterministic order) — refs: AC-3.1–3.4, AC-4.5, AC-7.1 — deps: T4
   - touch: `S/forgesched/scheduler.py`, `S/forgesched/policy.py`, `S/tests/forgesched-scheduler.test.py`, `S/tests/forgesched-ownership.test.py`
   - done when both tests pass.
-- [ ] T7: workspace init, delivery snapshot, evidence carry and the run head — refs: AC-1.2, AC-1.3 — deps: T1, T2
+- [x] T7: workspace init, delivery snapshot, evidence carry and the run head — refs: AC-1.2, AC-1.3 — deps: T1, T2
   - touch: `S/forgesched/wsinit.py`, `S/forgesched/delivery.py`, `S/tests/forgesched-delivery.test.py`
   - done when the delivery tests pass against hostile workspace fixtures:
     - a symlinked `.forge`;
     - a planted `.git/config` fsmonitor, which must not execute;
     - oversized evidence;
     - a filter in `.gitattributes`.
-- [ ] T8: attempt supervisor, recovery, cancel, retry policy and budgets/deadlines — refs: AC-4.1–4.4, AC-4.6, AC-6.1–6.3, AC-10.1, AC-11.3 — deps: T2, T3, T6, T7
+- [x] T8: attempt supervisor, recovery, cancel, retry policy and budgets/deadlines — refs: AC-4.1–4.4, AC-4.6, AC-6.1–6.3, AC-10.1, AC-11.3 — deps: T2, T3, T6, T7
   - touch: `S/forgesched/supervisor.py`, `S/forgesched/recovery.py`, `S/forgesched/policy.py`, `S/tests/forgesched-policy.test.py`, `S/tests/forgesched-mutants.py`
   - done when:
     - the policy tests pass;
     - the mutants script kills every listed mutant: retry eligibility, approval binding, peer-role check, footprint overlap.
-- [ ] T9: Claude Code execution adapter (argv, `login`/`api-key` readiness, stream-json decode, session/resume, usage, model/effort) and its runtime declaration — refs: AC-9.1, AC-11.1, AC-11.2, AC-12.1 (D4) — deps: T2, T3
+- [x] T9: Claude Code execution adapter (argv, `login`/`api-key` readiness, stream-json decode, session/resume, usage, model/effort) and its runtime declaration — refs: AC-9.1, AC-11.1, AC-11.2, AC-12.1 (D4) — deps: T2, T3
   - touch: `adapters/runtime/wellforge_harness/claude_code/*`, `adapters/contract/declarations/claude-code.runtime.json`, `adapters/contract/declarations/codex.*.json`, `docs/HARNESS-CAPABILITIES.md`, `scripts/tests/claude-code-adapter.test.py`, `scripts/tests/fixtures/claude-code/*`
   - done when the adapter tests pass on recorded stream fixtures (resume, multi-model, missing usage, truncated, error) and `matrix --check` passes.
-- [ ] T10: native and full dispatch pipelines, remediation bound, terminal enforcement, accounting and attempt summaries — refs: AC-1.1, AC-1.2, AC-2.2, AC-10.1, AC-11.1–11.4 — deps: T8, T9
+- [x] T10: native and full dispatch pipelines, remediation bound, terminal enforcement, accounting and attempt summaries — refs: AC-1.1, AC-1.2, AC-2.2, AC-10.1, AC-11.1–11.4 — deps: T8, T9
   - touch: `S/forgesched/dispatch.py`, `S/forgesched/accounting.py`, `S/forgesched/supervisor.py`, `S/tests/forgesched-accounting.test.py`
   - done when the accounting tests pass and the export scan finds no secret or transcript text.
-- [ ] T11: scenario suite s01–s10 on the real components (fake adapter), CI Linux job, `check-all.sh` registration, `doctor` — refs: AC-1.1–AC-10.1, AC-12.2 — deps: T5, T10 (macOS: container backend on Docker Desktop plus the host-unverified scenario; Linux CI: host + rootful container)
+- [x] T11: scenario suite s01–s10 on the real components (fake adapter), CI Linux job, `check-all.sh` registration, `doctor` — refs: AC-1.1–AC-10.1, AC-12.2 — deps: T5, T10 (macOS: container backend on Docker Desktop plus the host-unverified scenario; Linux CI: host + rootful container)
   - touch: `S/tests/forgesched-scenarios.test.py`, `S/tests/forgesched_testlib.py`, `.github/workflows/*.yml`, `scripts/check-all.sh`, `S/forge-sched.py`
   - done when:
     - the suite passes locally on macOS arm64;
