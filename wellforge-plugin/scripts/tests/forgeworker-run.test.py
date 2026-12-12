@@ -36,6 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import forgeworker_testlib as T  # noqa: E402
 import fakedocker as FD  # noqa: E402
+import forgeworker_kernel as KM  # noqa: E402
 
 LIB = bool(os.environ.get("WF_RUN_LIB"))      # `forgeworker-cli.test.py` imports this file for its rig (Rig, EFake, the child) and runs none of its cases
 C = T.Checker("forgeworker-run")
@@ -180,12 +181,20 @@ def child_env(cfg):
                 os._exit(77)
     img = cfg["image"]
     die = Die()
+    extra = {}
+    if cfg.get("egress_image"):                # WF-008C: the enforcement image, verified by the test wiring exactly as `image_verify` above
+        from forgeworker import egress as _EG
+        _pin = _EG.ENFORCEMENT_IMAGE
+        extra["egress_image_verify"] = lambda client, req: IM.VerifiedImage(
+            image_id=cfg["egress_image"], user="10002:10002", volumes=(),
+            provenance={"dockerfile_sha256": _pin["dockerfile_sha256"], "base_image_digest": _pin["base_image_digest"],
+                        "packages": ["ca-certificates=20250419+deb13u1"], "build_time": "t", "builder_node_id": "n"})
     sim = SIM if cfg.get("sim") else {}
     return RUN.Env(fence_hooks=die, owners=None, allow_sticky=True, layers=Layers(), accounts=Accts(), console=Console(), euid=EUID, **sim,
                    data_root_reader=lambda: cfg["dr"], store_open=lambda repo: Store.open(repo, clock=StoreClock()),
                    image_verify=lambda client, req: IM.VerifiedImage(image_id=img, user="10001:10001", volumes=(), provenance={}),
                    closure_check=lambda: True, environ=cfg.get("environ") or {}, slice_s=cfg.get("slice", 0.2),
-                   disk_interval_s=cfg.get("disk_interval", 3600.0), points=die, runtime_kw={"trusted_peers": None})
+                   disk_interval_s=cfg.get("disk_interval", 3600.0), points=die, runtime_kw={"trusted_peers": None}, **extra)
 
 
 if len(sys.argv) > 2 and sys.argv[1] == "--ctl":
@@ -286,6 +295,47 @@ class EFake(FD.FakeDocker):
         return [r["path"] for r in self.seen("POST", r"/kill")]
 
 
+class XFake(KM.ProbeHijack, EFake):
+    """WF-008C: EFake whose shipped-code containers (pod sandbox, self-tests, relay, forwarder) answer through the kernel model of the backends
+    suite, so a controlled-egress attempt runs through a REAL controller process. `loss_on_wait`: the next `/wait` on the worker first stops
+    the relay, then lets the worker exit with that code (the plane is lost INSIDE the slice in which the worker exits)."""
+
+    def __init__(self, path, **kw):
+        super().__init__(path, **kw)
+        self.kernel = KM.Kernel()
+        self.loss_on_wait = None
+        self.created = []                       # (shipped-code mode or None, Image) of every container created
+
+    def _container_create(self, name, cfg):
+        res = super()._container_create(name, cfg)
+        if res[0] == 201:
+            self.created.append((KM.cmode(cfg), cfg.get("Image")))
+        return res
+
+    def plane(self, mode):
+        return [c for c in self.containers.values() if KM.cmode(c["Config"]) == mode]
+
+    def stop_relay(self):
+        with self.cond:
+            for c in self.plane("relay"):
+                if c["State"]["Running"]:
+                    self._exit(c, 137)
+            self.cond.notify_all()
+
+    def _route(self, method, path, version, query, headers, body, entry):
+        m = re.fullmatch(r"/containers/([0-9a-f]{12,64})/wait", path) if method == "POST" else None
+        if m and self.loss_on_wait is not None:
+            c = self._find_container(m.group(1))
+            if c is not None and c["Name"].lstrip("/").startswith("wf-wrk-"):
+                with self.cond:
+                    for r in self.plane("relay"):
+                        self._exit(r, 137)
+                    self._exit(c, self.loss_on_wait)
+                    self.loss_on_wait = None
+                    self.cond.notify_all()
+        return super()._route(method, path, version, query, headers, body, entry)
+
+
 class Rig:
     """One attempt: a fake daemon, a registered runtime, a node, a real store with a claimed task, a source repository with one commit."""
 
@@ -330,6 +380,8 @@ class Rig:
         return RUN.RunRequest.from_data(d)
 
     def spawn(self, req, **cfg):
+        if getattr(req, "egress_image", None):      # WF-008C: the test wiring verifies the request's enforcement image (child_env)
+            cfg.setdefault("egress_image", req.egress_image["image_id"])
         cfg.update(request=req.to_data(), image=self.image, dr=self.dr, slice=self.slice,
                    result=os.path.join(self.dir, uniq("res") + ".json"))
         p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--ctl", json.dumps(cfg)], start_new_session=True, close_fds=True, stdin=subprocess.DEVNULL)
@@ -922,6 +974,201 @@ def _():
             ("network_policy_unsupported", "egress_profile_unknown"))
     os.chmod(os.path.join(rig.state, EG.CATALOGUE_FILE), 0o666)
     C.check("a catalogue others can write is refused (fs checks as node.json)", reason_of(RUN._egress_resolve(ctx, req))[0], "fs_unsafe_path")
+    rig.close()
+
+
+# ═══ X (continued). controlled-egress through a REAL controller process on the kernel-model fake (WF-008C I11, I12) ═══════════════
+EG_AUTH = {"authorized_by": "operator", "scope": "wf008c run-level tests", "time": "2026-12-12T00:00:00Z"}
+
+
+def egress_rig(hosts=("api.anthropic.com",)):
+    """A Rig on the kernel-model fake, a protected catalogue with profile `anthropic`, and a distinct enforcement image."""
+    fake = XFake(os.path.join(SOCKDIR, uniq("x")), daemon_id=uniq("daemon-")).start()
+    FAKES.append(fake)
+    rig = Rig(fake=fake)
+    rig.eimg = rig.fake.add_image()
+    write_catalogue(rig, hosts)
+    return rig
+
+
+def write_catalogue(rig, hosts):
+    from forgeworker import egress as EG
+    path = os.path.join(rig.state, EG.CATALOGUE_FILE)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, json.dumps({"schema": EG.CATALOGUE_SCHEMA, "profiles": {"anthropic": {"destinations": [
+        {"host": h, "class": "model_provider"} for h in hosts]}}}).encode())
+    os.close(fd)
+    os.replace(tmp, path)
+
+
+def egress_request(rig, **kw):
+    return rig.request(network_policy="controlled-egress", egress_profile="anthropic", egress_image={"image_id": rig.eimg}, authorization=EG_AUTH, **kw)
+
+
+def plane_left(rig):
+    """What of the enforcement plane (sandbox, relay, forwarder, socket volume, bridge) the daemon still holds."""
+    f = rig.fake
+    cs = sorted(KM.cmode(c["Config"]) or c["Name"] for c in f.containers.values() if not c["Name"].startswith("/wf-canary") and KM.cmode(c["Config"]) in ("sandbox", "relay", "forward"))
+    return {"containers": cs, "egress_volumes": sorted(v for v, x in f.volumes.items() if (x.get("Labels") or {}).get("wf.kind") == "egv"),
+            "networks": sorted(f.networks)}
+
+
+def ledger_request(rig):
+    return CN.CancelLedger(os.path.join(rig.runs, rig.k["run_id"], rig.k["attempt_id"]), allow_sticky=True).requested()
+
+
+@case("X4 I11 outcome: a lost enforcement plane is a cancelled attempt that is NEVER ok, distinct from completion, an operator cancel and a harness failure")
+def _():
+    from forgeworker import egress as EG
+    # (a) intact plane, the worker exits 0: completed, ok, the snapshot and the enforcement image identity in the evidence
+    rig = egress_rig()
+    rig.fake.worker_code = 0
+    rc, res = rig.run_child(egress_request(rig))
+    eg = (res.get("negotiated") or {}).get("egress") or {}
+    C.check("(a) intact: completed, ok, no error, nothing blocks, nothing left", (res["status"], res["ok"], res.get("error"), res["blocking"], rig.empty()),
+            ("completed", True, None, [], {}))
+    C.check("(a) the evidence binds the snapshot and the enforcement image (its Id and the library-pinned Dockerfile)",
+            (eg.get("hosts"), (eg.get("enforcement_image") or {}).get("image_id"), (eg.get("enforcement_image") or {}).get("dockerfile_sha256"),
+             len(eg.get("binding_digest") or "")), (["api.anthropic.com"], rig.eimg, EG.ENFORCEMENT_IMAGE["dockerfile_sha256"], 64))
+    C.check("(a) the relay and forwarder ran the verified enforcement image, never the worker image",
+            sorted({img for mode, img in rig.fake.created if mode in ("relay", "forward")}), [rig.eimg])
+    rig.close()
+
+    # (b) the relay dies while the worker runs: the controller cancels; the attempt is cancelled, NOT ok, error egress_enforcement_lost
+    rig = egress_rig()
+    p, resf = rig.spawn(egress_request(rig, grace_s=0.2), slice=0.1)
+    rig.wait_worker_running()
+    rig.fake.stop_relay()
+    C.check("(b) the controller finishes", p.wait(120), 0)
+    res = json.load(open(resf))
+    err = res.get("error") or {}
+    C.check("(b) cancelled, not ok, error egress_enforcement_lost naming the lost relay", (res["status"], res["ok"], err.get("code"), (err.get("detail") or {}).get("lost"),
+                                                                                         (err.get("detail") or {}).get("by")),
+            ("cancelled", False, "egress_enforcement_lost", ["relay"], "egress-health"))
+    C.check("(b) termination verified; the durable cancel ledger names the loss", (res["cancel"]["verified"], (ledger_request(rig) or {}).get("reason"),
+                                                                                   (ledger_request(rig) or {}).get("by")), (True, "egress_enforcement_lost", "egress-health"))
+    C.check("(b) cleanup complete: nothing blocks, nothing of the attempt (plane included) is left", (res["cleanup"]["complete"], res["blocking"], rig.empty()), (True, [], {}))
+    C.check("(b) no retry: one controller registration, one attempt", (len([e for e in rig.journal() if e.get("ev") == "ctl.registered"]),
+                                                                        len({r["attempt_id"] for r in rig.obligations()})), (1, 1))
+    rig.close()
+
+    # (c) the plane is lost inside the slice in which the worker exits 0: still never reported as a successful execution
+    rig = egress_rig()
+    rig.fake.loss_on_wait = 0
+    rc, res = rig.run_child(egress_request(rig, grace_s=0.2), slice=0.1)
+    err = res.get("error") or {}
+    C.check("(c) lost at exit: the exit is recorded, but cancelled, not ok, egress_enforcement_lost", ((res.get("exit") or {}).get("exit_code"), res["status"], res["ok"],
+                                                                                                    err.get("code")), (0, "cancelled", False, "egress_enforcement_lost"))
+    C.check("(c) cleanup complete, nothing left", (res["cleanup"]["complete"], res["blocking"], rig.empty()), (True, [], {}))
+    rig.close()
+
+    # (d) an operator cancel stays an operator cancel (the existing WF-008A outcome, unchanged)
+    rig = egress_rig()
+    p, resf = rig.spawn(egress_request(rig, grace_s=0.2), slice=0.1)
+    rig.wait_worker_running()
+    RUN.request_cancel(rig.state, rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="operator", reason="user asked", env=RUN.Env(allow_sticky=True))
+    C.check("(d) the controller finishes", p.wait(120), 0)
+    res = json.load(open(resf))
+    C.check("(d) operator cancel: cancelled, ok, no error, the ledger names the operator", (res["status"], res["ok"], res.get("error"), (ledger_request(rig) or {}).get("by")),
+            ("cancelled", True, None, "operator"))
+    rig.close()
+
+    # (e) the operator cancel came FIRST and the plane is then lost: the first request stands, it is not re-labelled
+    rig = egress_rig()
+    rig.fake.script("POST", r"/containers/[0-9a-f]+/kill", FD.status(204), times=1)       # the worker ignores the TERM: the relay can die meanwhile
+    p, resf = rig.spawn(egress_request(rig, grace_s=0.5), slice=0.1)
+    rig.wait_worker_running()
+    RUN.request_cancel(rig.state, rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="operator", reason="user asked", env=RUN.Env(allow_sticky=True))
+    rig.fake.stop_relay()
+    p.wait(120)
+    res = json.load(open(resf))
+    C.check("(e) operator first: the ledger keeps the operator's request", ((ledger_request(rig) or {}).get("by"), res["status"]), ("operator", "cancelled"))
+    rig.close()
+
+    # (f) an ordinary harness failure (exit 3) with the plane intact: completed with the exit code, no egress error
+    rig = egress_rig()
+    rig.fake.worker_code = 3
+    rc, res = rig.run_child(egress_request(rig))
+    C.check("(f) harness failure: completed, the exit code 3, no egress_enforcement_lost", (res["status"], (res.get("exit") or {}).get("exit_code"), res.get("error")),
+            ("completed", 3, None))
+    rig.close()
+
+
+@case("X5 I12 crash recovery: the controller dies with the relay running; nothing is assumed dead, authorization is not widened, the task is not reassigned, reconcile removes the plane")
+def _():
+    for point, kill in (("after_launch", True), ("after_launch", False), ("before_wait", True)):
+        rig = egress_rig()
+        foreign = rig.fake.seed_canary(name="somebody-elses-relay", labels={"app": "theirs"})
+        rc, res = rig.run_child(egress_request(rig), crash_at=point, kill=kill)
+        tag = "%s%s" % (point, " (SIGKILL)" if kill else "")
+        C.check("%s: the controller died (no result)" % tag, (rc, res), (-signal.SIGKILL if kill else 77, None))
+        running = {m: [c["State"]["Running"] for c in rig.fake.plane(m)] for m in ("relay", "forward", "sandbox")}
+        C.check("  the crash proved nothing: relay, forwarder and pod sandbox are still running", running, {"relay": [True], "forward": [True], "sandbox": [True]})
+        relay_cfg = rig.fake.plane("relay")[0]["Config"]
+        before = json.loads(relay_cfg["Cmd"][7])
+        rows = {(r["kind"], r["role"]): r["state"] for r in rig.blocking()}
+        plane = {k: rows.get(k) for k in (("container", "egr"), ("container", "fwd"), ("container", "sandbox"), ("container", "worker"),
+                                          ("volume", "egv"), ("network", "pod"))}
+        C.check("  every plane resource is an open obligation, HELD by identity (one nonce per container: never ambiguous)",
+                plane, {k: "held" for k in plane})
+        write_catalogue(rig, ("api.anthropic.com", "evil.example.com"))       # the catalogue grows after the crash
+        creates = len([r for r in rig.fake.seen("POST") if r["path"].endswith("/containers/create")])
+        rig.world.clock.advance(100000)
+        try:
+            rig.store.claim(request_id=uniq("re"), task_id=rig.k["task_id"], holder="w2", duration_s=600)
+            claimed = "claimed"
+        except Exception as e:  # noqa: BLE001
+            claimed = getattr(e, "code", type(e).__name__)
+        C.check("  no reassignment while the attempt is unreconciled (a second owner is refused)", claimed != "claimed", True)
+        C.check("  the running relay's authorization is the bound snapshot, unchanged by the catalogue", (before["hosts"], before["binding_digest"] == (
+            relay_cfg.get("Labels") or {}).get("wf.egress.binding")), (["api.anthropic.com"], True))
+        rep = rig.reconcile(advance=0)
+        C.check("  reconcile converged: complete, nothing blocks", (rep["complete"], rig.blocking()), (True, []))
+        C.check("  reconcile created nothing (no new relay, no widened plane)", len([r for r in rig.fake.seen("POST") if r["path"].endswith("/containers/create")]), creates)
+        left = rig.empty()
+        left.get("containers", {}).pop(foreign, None)
+        C.check("  no unmanaged egress resource and nothing of the attempt is left", ({k: v for k, v in left.items() if k != "containers" or v}, plane_left(rig)),
+                ({}, {"containers": [], "egress_volumes": [], "networks": []}))
+        C.check("  the foreign container was never touched", (foreign in rig.fake.containers, [r for r in rig.fake.seen("DELETE") if foreign in r["path"]]), (True, []))
+        rig.close()
+
+
+@case("X6 the enforcement image is verified against the LIBRARY pin: a request cannot redefine it (its `definition` is ignored); the verified Id is the one run")
+def _():
+    from forgeworker import egress as EG
+    rig = Rig()
+    repo = T.repo_root()
+    pin = EG.ENFORCEMENT_IMAGE
+    claude = IM.load_definition(os.path.join(repo, "adapters", "worker-image-claude", "definition.json"))
+    os.makedirs(os.path.join(rig.state, "images"), mode=0o700, exist_ok=True)
+
+    def provisioned(dockerfile_sha256, base_image_digest, packages, user):
+        prov = {"dockerfile_sha256": dockerfile_sha256, "base_image_digest": base_image_digest, "packages": packages,
+                "build_time": "2026-12-12T00:00:00Z", "builder_node_id": "node-t"}
+        iid = rig.fake.add_image(**{"Config": {"User": user, "Env": ["PATH=/usr/bin"], "Volumes": None, "Labels": IM.labels_for(prov)}})
+        fd = os.open(IM.provenance_path(rig.state, iid), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, json.dumps(dict(prov, image_id=iid)).encode())
+        os.close(fd)
+        return iid
+    eid = provisioned(pin["dockerfile_sha256"], pin["base_image_digest"], ["ca-certificates=20250419+deb13u1"], "10002:10002")
+    cid = provisioned(claude.dockerfile_sha256, claude.base_image_digest, ["%s=1" % p for p in claude.packages], "10001:10001")
+    client = type("Cl", (), {"image_inspect": lambda self, iid, deadline=None: json.loads(json.dumps(rig.fake.images[iid]))})()
+    wimg = IM.VerifiedImage(image_id=rig.image, user="10001:10001", volumes=(), provenance={})
+    claude_def = os.path.join(repo, "adapters", "worker-image-claude", "definition.json")
+
+    def verify(image_id, definition):
+        ctx = type("Ctx", (), {})()
+        ctx.req = rig.request(network_policy="controlled-egress", egress_profile="anthropic", authorization=EG_AUTH,
+                              egress_image={"image_id": image_id, "definition": definition, "platform": ["linux", "arm64"]})
+        ctx.fence = type("Fe", (), {"client": client})()
+        ctx.env = RUN.Env(allow_sticky=True)
+        return ctx
+    got = RUN._verify_egress_image(verify(eid, claude_def), wimg)
+    C.check("the pinned build verifies even when the request names another definition (ignored), and the verified Id is the requested build",
+            (got.image_id, got.provenance["dockerfile_sha256"]), (eid, pin["dockerfile_sha256"]))
+    C.check("a provisioned harness image whose request names ITS OWN definition is refused (the pin decides): image_unverified/definition_mismatch",
+            reason_of(lambda: RUN._verify_egress_image(verify(cid, claude_def), wimg)), ("image_unverified", "definition_mismatch"))
     rig.close()
 
 

@@ -472,6 +472,9 @@ def _verify_image(c):
                          allow_sticky=c.env.allow_sticky)
 
 
+EGRESS_LOST = "egress_enforcement_lost"
+
+
 def _verify_egress_image(c, worker_img):
     """The enforcement image (relay and forwarder), verified exactly as the worker image, never the same image (review finding 1), and
     built from the enforcement definition the LIBRARY pins (`egress.ENFORCEMENT_IMAGE`), whatever definition the request names."""
@@ -480,8 +483,12 @@ def _verify_egress_image(c, worker_img):
     if c.env.egress_image_verify is not None:
         img = c.env.egress_image_verify(c.fence.client, c.req)
     else:
-        im = c.req.egress_image
-        img = images.verify(c.fence.client, im["image_id"], definition=images.load_definition(im["definition"]), state_dir=c.req.state_dir,
+        im, pin = c.req.egress_image, egress_mod.ENFORCEMENT_IMAGE
+        # the definition is the LIBRARY's pin, never one the request names (a request `definition` is ignored): the request selects
+        # which provisioned build to use (its Id), never what makes an image the trusted enforcement image
+        defn = images.Definition(dockerfile_sha256=pin["dockerfile_sha256"], base_image=pin["base_image"],
+                                 base_image_digest=pin["base_image_digest"], packages=tuple(pin["packages"]))
+        img = images.verify(c.fence.client, im["image_id"], definition=defn, state_dir=c.req.state_dir,
                             platform=tuple(im["platform"]), repo_digest=im.get("repo_digest"), owners=c.env.owners,
                             allow_sticky=c.env.allow_sticky)
     if img.image_id == worker_img.image_id:
@@ -604,7 +611,9 @@ def _drive(c):
     out = {"negotiated": {"backend": neg.backend, "network_policy": neg.network_policy, "status": neg.status, "checks": list(neg.checks)}}
     if neg.egress is not None:
         out["negotiated"]["egress"] = {"profile": neg.egress.profile, "policy_digest": neg.egress.policy_digest,
-                                       "binding_digest": neg.egress.binding_digest, "hosts": list(neg.egress.hosts)}
+                                       "binding_digest": neg.egress.binding_digest, "hosts": list(neg.egress.hosts),
+                                       "enforcement_image": {"image_id": egress_img.image_id,
+                                                             "dockerfile_sha256": egress_img.provenance.get("dockerfile_sha256")}}
     os.close(fs.open_dir_chain(req.scratch(), create_missing=True, private_leaf=True, owners=env.owners, allow_sticky=env.allow_sticky))
     source = workspace.acquire_source(req.repo, req.sha, req.scratch(), depth=req.depth, owners=env.owners, allow_sticky=env.allow_sticky)
     try:
@@ -651,7 +660,7 @@ def _drive(c):
         if not prog["verified"]:
             backend.close()
             return _result(c, "termination_unverified", error={"code": "termination_unverified", "message": "the worker's termination was not verified: "
-                           "nothing is removed, collected or cleaned up", "detail": {"stages": prog["stages"]}}, **out)
+                           "nothing is removed, collected or cleaned up", "detail": {"stages": prog["stages"], "cancel_reason": prog["request"].get("reason")}}, **out)
     pump.join()
     if epump is not None:
         epump.join(timeout=2)
@@ -682,7 +691,10 @@ def _drive(c):
     env.point("after_cleanup")
     done = rep is not None and rep["complete"]
     status = "cancelled" if cancelled else ("completed" if done and error is None else ("cleanup_incomplete" if rep is not None and not done else "failed"))
-    return _result(c, status, ok=done and error is None, cleanup=rep, error=error, output_bytes=pump.bytes, **out)
+    ok = done and error is None
+    if cancelled:
+        ok, error = _egress_outcome(c, ok, error)
+    return _result(c, status, ok=ok, cleanup=rep, error=error, output_bytes=pump.bytes, **out)
 
 
 # ── the host backend (T13a) ───────────────────────────────────────────────────────────────────────
@@ -806,24 +818,52 @@ def _wait(c, backend, handle, spec, monitor):
             nxt = Deadline(c.clock, env.disk_interval_s)
             if c.cancels.requested() is not None:
                 return None, True
-        health = getattr(backend, "health", None)
-        if health is not None:                     # WF-008C AC-5.2: a lost enforcement plane cancels the run; it never degrades to another path
-            try:
-                lost = health(handle)
-            except Exception:  # noqa: BLE001 - an unobservable plane is a lost one (fail closed)
-                lost = ["unobservable"]
-            if lost:
-                c.cancels.request("egress-health", "egress_enforcement_lost")
-                return None, True
+        if _egress_lost(c, backend, handle):      # WF-008C AC-5.2: a lost enforcement plane cancels the run; it never degrades to another path
+            return None, True
         witness = getattr(c, "witness", None)
         if witness is not None:                    # a host worker's tree, recorded again each slice: a child that escapes later is still a pair
             witness.snapshot()
             env.point("wait_slice")
         try:
-            return backend.wait(handle, env.slice_s), False
+            exit_info = backend.wait(handle, env.slice_s)
         except WorkerError as e:
             if e.code != "timeout":
                 raise
+            continue
+        # I11: the worker exited, but the plane may have been lost while it ran (inside the last slice). Checked once more, before
+        # anything is collected: a run whose mandatory enforcement was lost is never reported as a successful execution.
+        return exit_info, _egress_lost(c, backend, handle)
+
+
+def _egress_lost(c, backend, handle):
+    """WF-008C: the enforcement plane of a controlled-egress handle, checked. A lost (or unobservable: fail closed) plane records the
+    cancellation request `egress-health` / `egress_enforcement_lost` in the attempt's durable cancel ledger (the first request stands)
+    and returns True; the caller cancels, verifies termination and cleans up as for any cancellation. Other handles: False."""
+    health = getattr(backend, "health", None)
+    if health is None:
+        return False
+    try:
+        lost = health(handle)
+    except Exception:  # noqa: BLE001 - an unobservable plane is a lost one (fail closed)
+        lost = ["unobservable"]
+    if not lost:
+        return False
+    c.egress_lost = list(lost)
+    c.cancels.request("egress-health", EGRESS_LOST)
+    return True
+
+
+def _egress_outcome(c, ok, error):
+    """I11: the outcome of an attempt whose cancellation was requested because its enforcement plane was lost (the ledger's FIRST request
+    names it, so an operator cancel that came first stays an operator cancel). Same status as any cancellation (WF-008A); never `ok`;
+    the error names the loss, and an error the attempt also met is kept in its detail. Not a retry signal: nothing here retries."""
+    first = c.cancels.requested() or {}
+    if first.get("reason") != EGRESS_LOST:
+        return ok, error
+    detail = {"by": first.get("by"), "lost": getattr(c, "egress_lost", None)}
+    if error is not None:
+        detail["also"] = error
+    return False, {"code": EGRESS_LOST, "message": "the run's egress enforcement was lost: the attempt was cancelled, not completed", "detail": detail}
 
 
 # ── the dedicated controller process ──────────────────────────────────────────────────────────────

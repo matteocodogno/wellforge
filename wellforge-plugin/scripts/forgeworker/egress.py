@@ -207,7 +207,8 @@ def resolve(state_dir, profile, *, run_id, attempt_id, runtime_id, owners=None, 
 # The enforcement image's identity (adapters/egress-image/definition.json), pinned in the LIBRARY: the request names the image, never which
 # definition makes it an enforcement image. A verified image built from any other definition (a worker image above all) is refused
 # (acceptance check, 2026-12-12). The suite pins these values to the adapter's definition.json.
-ENFORCEMENT_IMAGE = {"dockerfile_sha256": "999edb5d71e2590536e100a94669cf8a117f531c51afeb6ad61717932e16e87a",
+ENFORCEMENT_IMAGE = {"base_image": "python:3.12-slim",
+                     "dockerfile_sha256": "999edb5d71e2590536e100a94669cf8a117f531c51afeb6ad61717932e16e87a",
                      "base_image_digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
                      "packages": ("ca-certificates",)}
 
