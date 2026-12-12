@@ -259,9 +259,10 @@ operation. **Limits:** on macOS the host backend cannot prove a worker's process
 host attempt there ends `needs_human` and its native verdict stays unverified, while a CLI-started
 runner cannot yet run container attempts (image and runtime provisioning is WF-008B), so on macOS no
 CLI-started run reaches a verified verdict unattended yet; the full profile is verified with the fake harness only; one
-live Linux acceptance of the real Claude Code adapter ran end to end and closed `incomplete` (its review failed),
-and the adapter's launch configuration has changed since, so it is not live-verified as it stands; Codex execution
-is unverified.
+live Linux acceptance of the real Claude Code adapter, with its current launch configuration, closed `accepted`
+on a disposable VM (trusted development, host backend, subscription login; an earlier window closed `incomplete`
+because its fixture's criterion had no proof); macOS live login, the container backend and Codex execution are
+unverified.
 Design: `docs/adr/20261211-trusted-runner-session.md`, `docs/adr/20261211-runner-delivery-snapshot.md`.
 
 ## Documentation

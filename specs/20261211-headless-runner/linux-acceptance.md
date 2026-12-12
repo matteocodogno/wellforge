@@ -286,3 +286,70 @@ Authorized by the operator after CI run 48995616093. WF-008B and WF-008C had no 
 - **Cleanup.** serve stopped with SIGINT, the gateway socket gone, both stores reconciled (each run closed, every attempt terminal, every obligation released, no runner process left), `claude auth logout` (`loggedIn: false` after), evidence exported (gate traces, doctor and submit records; no transcript), VM deleted, its Lima home removed. WF-008B and WF-008C notified.
 - **What this is not.** Not protected autonomous deployment (WF-008B), not controlled egress (WF-008C), not macOS, not the container backend, not Codex.
 
+
+## 11. Outcome of the third window (2026-12-12, candidate 7cafce1)
+
+Authorized by the operator after the final remediation round (D-SETTINGS-1, D-NATCONT-1, D-AUTH-1). CI run 49017733331 at 7cafce1 went green on its one authorized rerun. The first attempt's only failure, the PIT mutation job, was Maven Central answering HTTP 429; it stays in the run history. WF-008B and WF-008C had nothing active or planned and were told when the window opened and closed. The VM was open from 21:08:58Z to 21:20:18Z, with the same layout as §3 and §10: its own Lima home, no mounts, no agent forward, every port forward ignored.
+
+**Why a third window.** The remediation changed the adapter's launch configuration (`--setting-sources user`, the `--help` controls probe, the `claude.ai` login check). Window 2's execution evidence was produced by a different invocation and was not carried over. Only its readiness probe, whose invocation did not change, remained valid, and it was repeated anyway.
+
+**Fixture: the AC fix from window 2.** Window 2's review failed AC-1 because nothing in the repository proved it. The new fixture's AC states its verification procedure before dispatch. The spec commit is `d68b557`, the spec sha256 starts `bce2a35f`, and it was not edited after dispatch:
+
+  > AC-1: `src/hello.ts` exports a function `hello()` with return type `string` that returns exactly `"hi"`. Verification (independently observable, required in the delivered revision): `src/hello.test.ts` imports `hello` from `./hello` and asserts `expect(hello()).toBe("hi")` with vitest. The repository's own checks run it: `pnpm test` (the gate's tests check) must pass with that test included, and `pnpm lint` and `pnpm typecheck` must pass. A reviewer confirms AC-1 by reading both files at the delivered revision; the gate confirms it by running the tests check. A delivery without that test does not meet AC-1.
+
+The reviewer prompt, its tool set and the gate are unchanged. The baseline is the same `wf009-realgate` fixture with its frozen lockfile.
+
+- **Runtime.** Exactly 7cafce1, staged root-owned and byte-identical to the commit (tests excluded).
+  - `check-interpreter-closure.py` with CI's flags: `closure verified`. WF-008A `check`: `ok: true`.
+  - CPython 3.13.18, SQLite 3.55.0, uv 0.13.15.
+  - One run of the closure check without `--skip-import provision`, which is not CI's invocation, refused on the provision helper's import exit. It was rerun with CI's flags. Recorded; no product change.
+- **Toolchain.** `scripts/tests/ci-realgate-tools.sh`, unchanged: Node 22.21.1, pnpm 10.34.9, Semgrep 1.173.0, betterleaks 1.9.0.
+- **Claude Code.** Version 2.1.334 from the official npm package, unmodified. The package's binary has sha256 `a15c00ae43f61525d9820ba3b7c723093228dcb5ed26c1285ca9760f7c95adf9`. The adapter's own controls probe found every required control (`missing []`).
+- **Rehearsal (fake harness, real gates, no model call): closed `accepted`.** All 10 mandatory checks ran for real, none reused, all `pass`. Doctor passed every check under umask 0002.
+- **Login and billing.** The operator logged in with `claude auth login --claudeai` into the runner's dedicated config dir and confirmed that paid extra usage is disabled. Subscription authentication only, with no API-key fallback.
+- **Readiness under the new adapter (no model call).**
+  - Doctor reported `claude-code` ready.
+  - `ClaudeCodeExecutionAdapter.readiness()` returned ready: controls probe, then `auth status` with an empty private HOME, cwd = that HOME, the config dir only.
+  - `loggedIn: true`, `authMethod: claude.ai`.
+  - No API-key-like variable was in the runner's environment.
+  - Before login, readiness was `credential_unavailable` with the official login as the action.
+- **Live run (one run, 2 harness attempts of the 3 allowed, reserve unused): closed `accepted`.**
+
+  | Task | Result | Evidence |
+  |---|---|---|
+  | prepare | succeeded (gate exit 0) | the real `native-gate.py`; prepared base = the authorized spec commit |
+  | spec-approval | succeeded (preauthorized) | |
+  | execute (Claude Code) | succeeded, 20 s | delivered `src/hello.ts` (`return "hi"`) and `src/hello.test.ts` (`expect(hello()).toBe("hi")`), nothing else under `src/` |
+  | review (Claude Code) | succeeded, 19 s | verdict **PASS**. AC-1 cited `src/hello.test.ts:6` against `src/hello.ts:2` and the signature at line 1; no blocking findings. Its notes say it could not run pnpm (Bash is denied to the reviewer) and judged the code by reading it, leaving the checks to the gate. It also noted the prepare commit's `base:` frontmatter line as run bookkeeping, outside the feature commit. |
+  | verify | gate exit 0, outcome `accepted` | all 10 mandatory checks ran for real at the delivered revision, none reused: lint, typecheck, tests (which ran the new test), coverage, cve-audit, sast, sast-high, secret-scan, linear-history, commit-lint |
+  | close | succeeded | run `closed` |
+
+  **Adapter success and task acceptance are distinct results.** Both harness attempts exiting 0 is adapter success. Acceptance came from the independent review's PASS plus the gate's verify verdict.
+- **AC-12.1 items, observed in this run.**
+
+  | Item | Observed |
+  |---|---|
+  | credential readiness | adapter readiness ready; `authMethod: claude.ai` under the adapter's probe environment |
+  | effective launch configuration | sampled from `/proc` while each attempt ran; flag names, a fixed list of non-sensitive values, and hashes otherwise (the prompt and session ids were never kept). Both attempts: `--setting-sources user`, `--strict-mcp-config`, `--settings {"disableAllHooks":true}`, `--permission-prompts none`, `--output-format stream-json`. Execute: `--permission-mode acceptEdits`, allowed `Read Glob Grep Edit Write`, denied `Edit/Write/NotebookEdit(.claude/**)`. Review: `--permission-mode dontAsk`, allowed `Read Glob Grep`, denied `Edit Write NotebookEdit`. Process environment names only: `CLAUDE_CONFIG_DIR HOME LANG PATH TMPDIR TZ` |
+  | launch | both harness attempts went through WF-008A `run_attempt` on the host backend with the trusted envelope; exit 0 |
+  | stream decode and session identity | the decoded session id equals the one the launch requested (`--session-id`, uuid5 of run/task/seq) for both attempts; the review verdict was parsed and enforced by verify |
+  | model | `claude-opus-5-5`, as reported by the stream (none requested) |
+  | effort | **unknown**: the CLI reports no effort field |
+  | usage | execute 12 in / 1,601 out / 180,782 cache-read / 22,645 cache-write; review 10 / 1,517 / 143,358 / 21,521 |
+  | cost | actual incremental **$0** (subscription; the CLI reports no actual cost, recorded `actual: null`). The list-price estimate, $0.25 + $0.23, is kept separate. The soft `--max-budget-usd` guard (1, then the remainder, 0.75) never tripped |
+  | deadline | configured: `attempt_timeout_s` 900 (each attempt's deadline = claim + 900 s, recorded in `attempt_deadlines`) under a 3600 s run deadline. Both attempts ended about 880 s inside it. Enforcement was **not exercised live** (nothing ran long). The timeout path is verified by the fake-harness scenarios (s05) in Linux CI, not by this run |
+  | termination (Linux) | every attempt's host process-group obligation was observed created, then released; 4 of 4 released, nothing reconciled or reopened; no runner process left after serve stopped |
+  | gate | verify `accepted` with 10 real checks |
+  | secrets | none in the live argv or environ (credential-shape counts 0 for both processes), SQLite (0), run state, serve logs or the exported evidence. The harness config dir was excluded and never read. `credential_exposures` empty |
+
+- **Cleanup.**
+  - serve stopped with SIGINT and the gateway socket is gone.
+  - Both stores reconciled: each run closed, all 6 attempts succeeded, every obligation released.
+  - `claude auth logout`, then `loggedIn: false`.
+  - Evidence exported (gate traces, doctor, request and submit records, the argv sample; no transcript), then scanned for secret shapes: no hits.
+  - VM deleted and its Lima home removed. WF-008B and WF-008C notified.
+  - One procedural slip, recorded: stopping the argv sampler used a pattern `pkill` inside the VM. It matched only the sampler and the shell running it, after the run had closed and before cleanup.
+- **What this is not.**
+  - Not protected autonomous deployment (WF-008B), not controlled egress (WF-008C), not macOS (D-AUTH-1), not the container backend, not Codex.
+  - The fixture is trusted development. Claude Code's configuration flags do not protect against a malicious same-uid worker that rewrites its own authentication or settings directory (decisions.md, F1).
+  - Neither harness attempt had Bash, so neither could run pnpm itself. The checks were the gate's.
