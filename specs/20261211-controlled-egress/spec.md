@@ -170,7 +170,13 @@ No other external path exists from the pod: there is no network interface beside
 - **AC-5.2:** Loss of the relay, forwarder or sandbox removes every external path by construction.
   - While waiting, the controller checks them each slice. A loss requests cancellation with reason
     `egress_enforcement_lost`, and cancel kills them with the worker.
+  - The outcome (I11, reusing the WF-008A result): `status: cancelled`, never `ok`, error `egress_enforcement_lost`
+    (lost roles in its detail), the reason in the durable cancel ledger. A loss found right after the worker exits is
+    the same outcome. The first cancellation request stands, so an operator cancel stays an operator cancel. Cancel,
+    termination verification, collection and cleanup are unchanged. Nothing retries.
   - A controller restart leaves the same bound relay in place. Reconciliation removes it.
+    - Each container of the plane (sandbox, relay, forwarder, check) has its own nonce, so its obligation is held by
+      identity and never ambiguous (I12).
   - No path creates a network with wider access.
 - **AC-5.3:** Cross-run isolation holds: each run has its own pod, relay, bridge and volume. A pod cannot reach another
   run's services, relay or socket.

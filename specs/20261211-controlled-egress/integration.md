@@ -10,7 +10,7 @@ Nothing here is authorized to run. Each window needs its own explicit go-ahead f
 
 | # | Item | Owner and state | WF-008C requirement |
 |---|---|---|---|
-| I1 | Protected catalogue location | WF-008B: no slot. `Layout.entries()` has no `egress.json`; `deployment.json` refuses unknown keys. | Add `state/egress.json` (service uid, 0600; the directory is already service 0700) to the protected entries. Profiles come from a bundled, reviewed source, never from the request. |
+| I1 | Protected catalogue location | WF-008B: no slot. `Layout.entries()` has no `egress.json`. The `etc` directory is root 0755, and `deployment.json` is root 0644 and refuses unknown keys. | **Revised (maintainer, 2026-12-12):** the authoritative catalogue is administrator-managed configuration in the WF-008B configuration tree, for example `<etc>/egress.json`, root 0644 (the service reads it, never writes it), managed like `deployment.json`. It is never in the service-writable `state`. `egress.read_catalogue` takes that path and root ownership at T8. Kept separate: the policy configuration (etc); the immutable per-attempt snapshot and its digests (negotiation result, relay command, labels); mutable operational state (state); derived evidence (attempt directory, `egress.log`). A catalogue change never touches a running attempt: its snapshot is bound at negotiation (run X5 shows the relay keeps its hosts after the catalogue grows). |
 | I2 | Immutable policy identity | WF-008C: done per attempt (`policy_digest`, `binding_digest`) | The digest is recorded in the negotiation result, the relay, its labels and the evidence. Once the compiled plan exists, the snapshot is read once per attempt and bound alongside the plan snapshot (I7). |
 | I3 | Deployment readiness and doctor | WF-008B: checks are `config` … `boot_recovery`. `cloud_connected` is a constant pin, `"unavailable (WF-008C)"`. | Add an `egress` doctor check: the catalogue parses, the enforcement image verifies against the library pin, and a self-test runs. The `cloud_connected` pin changes only with a separate rollout decision, not at integration. The forgenode policy pin test refuses any `egress` name: amend it deliberately, in the same change. |
 | I4 | Enforcement image provisioning | WF-008B: `forge-node image pull` has its definition path fixed to the worker image | Add a selector (e.g. `--enforcement`) that pulls by digest and records provenance against `adapters/egress-image/definition.json`, plus a bundle entry. The library pin (`egress.ENFORCEMENT_IMAGE`) is authoritative. |
@@ -20,10 +20,30 @@ Nothing here is authorized to run. Each window needs its own explicit go-ahead f
 | I8 | Trusted verifier registration | Nobody: no production egress verifier exists. WF-009 registers no authz verifier; its `runner` session is attended and trusted-development only. | The autonomous cell stays unavailable. Registering a production verifier is a rollout decision. The test verifier stays in the tests (X4, `child_env`) and must never ship in forgenode or forgesched. |
 | I9 | Container harness execution | WF-009: claude-code is host only. The container backend refuses `harness_config` (`login` mode); `serve` passes no container configuration. | Container plus `api-key` mode only: `ANTHROPIC_API_KEY` as an `env:` grant over bootstrap stdin, `--bare`. `serve` gets the worker and enforcement image configuration. `--plugin-dir` must exist in the image or the workspace. The fixed non-secret variables (I10) go into the bootstrap. |
 | I10 | Harness non-essential traffic | WF-008C plus WF-009 adapter | Under `--egress-proxy`, the bootstrap must set fixed values `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1`. They are not grants. This is a product change, made at T9. |
-| I11 | Outcome of an enforcement loss | WF-009 `_map`: a cancel other than a timeout becomes `cancelled`, hard-coded as `"cancel": "operator"`, verdict `incomplete` | Map the ledger reason `egress_enforcement_lost` to its own failure class: not retried as-is, never recorded as an operator cancel. WF-008C adds a run-level test of the result (`status`, `cancel.request.reason`, cleanup complete). |
-| I12 | Reconciliation after a controller crash | WF-008C | Add a run-level crash test: the controller is killed with the relay alive, and `reconcile_attempt` removes the relay, forwarder, bridge and volume. The relay's `ttl_s` stays the backstop. |
+| I11 | Outcome of an enforcement loss | Library side: **done** (`cancelled`, never `ok`, error `egress_enforcement_lost`, reason in the durable cancel ledger; run X4). WF-009 `_map`: a cancel other than a timeout becomes `cancelled`, hard-coded `"cancel": "operator"` | T9: map `error.code == egress_enforcement_lost` (or the ledger reason) to its own non-retried failure, never an operator cancel. |
+| I12 | Reconciliation after a controller crash | **Done, deterministically** (a shared-nonce defect was fixed; run X5). | A real-daemon crash recovery runs in the integration CI or the Lima window. The relay's `ttl_s` stays the backstop. |
 
-**Integration CI (the single remaining iteration):** run it only once I1–I12 are wired. It must include X1–X4, I11 and I12, and the enforcement-pin change from 2f6d933, which no CI has run yet.
+**Integration CI (the single remaining iteration):**
+- Run it only once I1–I10 are wired.
+- It must include the real-daemon X1–X4 and the run suite's X4–X6 (I11, I12, pin binding).
+- It must include the changes no CI has run yet: the enforcement pin, the I11 outcome, and per-container nonces.
+
+**Production authorization proposal** (for the real-harness acceptance only; not WF-010, not implemented, not registered):
+- **The record.** A one-shot operator authorization: a root-owned JSON record in the WF-008B configuration tree, for
+  example `<etc>/egress-authorizations/<run_id>.<attempt_id>.json`, written by an administrator command. It names:
+  - the run and attempt;
+  - the `policy_digest` (computable in advance from the catalogue and profile);
+  - the enforcement and worker image Ids;
+  - the grant names and their credential slots;
+  - a short expiry and a nonce.
+- **The verifier.** The node service registers it only when such a record exists. It returns True only if:
+  - every field matches exactly;
+  - the record has not expired;
+  - the record has not been consumed. It is consumed atomically on first use and never reused.
+- **The change it needs.** `authz.check_egress` and its verifier signature must also receive the two image Ids and the
+  grant names and slots, which they do not today.
+- **Boundaries.** There is no unconditional callback, no registration in tests' production paths, and no change to
+  `cloud_connected`.
 
 ## 2. Lima verification procedure (prepared; do not start)
 
@@ -74,8 +94,21 @@ limactl shell $I -- sh -c 'cd ~/wf && WF_REQUIRE_DOCKER=1 WF_REQUIRE_STORE=1 <py
    - Direct IPv4 and IPv6, DNS and UDP fail.
    - Wrong host, IP literal, port and method fail, as does an SNI mismatch.
    - The gateway and metadata addresses fail.
-6. **Enforcement loss.** X3: kill the relay and then the forwarder in turn; `health` names each, and nothing reaches out afterwards. Then the I11 and I12 run-level outcome once integrated.
-7. **Cleanup.**
+6. **Enforcement loss (I11).**
+   - X3: kill the relay, then the forwarder, in turn. `health` names each, and nothing reaches out afterwards.
+   - The same through a real controller:
+     - a loss mid-run, and a loss in the exit slice, end `cancelled`, `ok: false`, `egress_enforcement_lost`;
+     - the cancel ledger names the loss;
+     - cleanup is complete and there is no second attempt.
+7. **Crash recovery (I12).**
+   - Kill the controller with SIGKILL after launch. The relay, forwarder, sandbox and worker keep running: nothing is
+     assumed dead.
+   - Every plane obligation is `held`. A second claim is refused.
+   - Grow the catalogue: the running relay keeps its bound hosts.
+   - `forge-worker reconcile` completes, creates nothing, and leaves no `wf-egr`/`wf-fwd`/`wf-sbx`/`wf-egv` or bridge.
+   - This scenario needs a section-X addition to the real-daemon suite, written at integration and run here and in
+     the integration CI.
+8. **Cleanup.**
    - The suite's teardown leaves nothing behind.
    - Then:
      ```
@@ -86,45 +119,95 @@ limactl shell $I -- sh -c 'cd ~/wf && WF_REQUIRE_DOCKER=1 WF_REQUIRE_STORE=1 <py
    - The default `~/.lima` is unchanged, and `docker context` and Docker Desktop are untouched.
    - Evidence: the instance name, the template sha, the driver lines and the suite counts.
 
-## 3. Real-harness acceptance plan (prepared; not authorized)
+**What this evidence is, and is not.** It is disposable, operator-owned evidence for the enforcement plane on the
+reference Lima and rootless-Docker topology, run as the operator's user with its own `LIMA_HOME`. It is **not**
+verification of the protected WF-008B service deployment:
+- not of the service account, the root bootstrap or the keychain credential vault;
+- not of the protected configuration, launchd, or the service's Lima home.
 
-- **Where.** In the Lima instance of section 2, after it has passed, in the same window (or a second one). Never on Docker Desktop and never in CI with a real credential.
-- **Worker image.** `adapters/worker-image-claude`, whose Dockerfile sha256 `6abb76b3…` is already pinned.
-  - Base: `python:3.12-slim@sha256:5b5fe805…`, Debian 13.
-  - Debian packages at pinned versions, recorded in `WF_PACKAGES`: `ca-certificates`, `git`, `nodejs`, `npm`.
-  - Harness: `@anthropic-ai/claude-code` at an exact version, with the tarball's sha512 compared against the npm registry `dist.integrity`. Both are pinned at the window and recorded. Installed with `npm pack` and then `npm install -g --ignore-scripts`.
-  - At pin time, check that the chosen version still ships on npm and runs without install scripts. If it does not, stop and re-plan (for example, the native installer with its published checksum).
-  - Provenance is recorded as for the worker image. The enforcement image is built from `adapters/egress-image`.
-- **Build-time network** (the builder's own network, outside the run's policy):
-  - `registry-1.docker.io`, `auth.docker.io` and the Docker CDN, for the base image by digest;
-  - `deb.debian.org` and `security.debian.org`;
-  - `registry.npmjs.org`.
-- **Container-adapter changes,** made at T9 and none authorized yet: I9 (container plus `api-key` mode, `serve` image configuration, `--plugin-dir` available in the image) and I10 (fixed non-essential-traffic variables in the bootstrap).
-- **Authentication.** Claude Code's supported API-key mechanism: the `ANTHROPIC_API_KEY` environment variable with `--bare`, as the WF-009 adapter's `api-key` mode does.
-  - The key is a dedicated Console key, in a dedicated workspace with a spend limit.
-  - Subscription and OAuth login are not used: `login` mode needs `harness_config`, which the container backend refuses.
-- **Profile.** `claude-code-anthropic`: `api.anthropic.com:443`, class `model_provider`, nothing else.
-- **Credential delivery.**
-  - The operator exports the key in the controller's environment. It is never typed in the conversation and never written to a file.
-  - The grant `ANTHROPIC_API_KEY=env:ANTHROPIC_API_KEY` delivers it inside the bootstrap hold over stdin. The value is never in argv, the store, the journal, logs or the image.
-  - It is delivered only after the egress authorization and the in-pod self-test pass.
-- **Positive tests:**
-  - **P1:** `claude -p "Reply with exactly WF008C-OK" --bare --model <cheapest current Haiku> --max-turns 1 --max-budget-usd 0.50 --output-format json`. Expected: exit 0, the marker in the output, and in `egress.log` only `allowed api.anthropic.com:443` with SNI equal to the host.
-  - **P2:** a 2-turn session with one tool call inside `/ws`. Its artifact is collected into quarantine.
-- **Negative tests** (none of these makes a paid call):
-  - **N1:** a profile without `api.anthropic.com`. The harness fails to connect; `egress.log` shows `denied`; the Console shows no usage.
-  - **N2:** the same image and pod. `node` fetches another host through the proxy and gets 403. Direct `1.1.1.1:443`, IPv6 and DNS fail.
-  - **N3:** an autonomous node without an egress verifier. The run is refused before any credential exposure record exists.
-  - **N4:** relay loss during a non-paid loop worker. The result is `cancelled` with reason `egress_enforcement_lost`; cleanup is complete and nothing is left.
-  - **N5:** credential hygiene. Every log, store row, journal, result and image layer is searched for the key with a non-printing matcher; zero hits.
-  - **N6:** the harness with the proxy variables removed (test bootstrap) fails: there is no route, so the variables are not the boundary.
-- **Spend.**
-  - At most 3 paid invocations (P1, P2, one retry). Each is capped with `--max-budget-usd 0.50`.
-  - Workspace spend limit: **5 USD maximum**. Expected below 1 USD.
-- **Revocation and cleanup.**
-  - Right after P2, or on any failure, the operator deletes the key in the Console and unsets the variable.
-  - A request with the revoked key must return 401 (not billed).
-  - Remove the run resources through the suite. Then delete the Lima instance and `LIMA_HOME` as in section 2.
-  - Record the Console usage for the workspace.
-  - The built images are discarded with the instance; nothing is published.
-- **Scope.** A successful acceptance run closes WF-008C's US-6 only. It does not change `cloud_connected` or enable autonomous cloud-connected execution.
+Those are verified only by the integrated acceptance (§3) on the provisioned node.
+
+## 3. Real-harness acceptance plan (revised 2026-12-12; prepared, not authorized)
+
+**What satisfies D7.** Only the **integrated protected path** on the provisioned WF-008B node, after T8 and T9:
+- WF-008B's credential provisioning;
+- non-interactive resolution by the service;
+- the operator authorization (§1 proposal);
+- delivery over the bootstrap's stdin;
+- controlled egress;
+- an actual model execution;
+- cleanup.
+
+A manually exported controller API key in the disposable Lima instance is at most a **development smoke test**. It
+needs its own explicit authorization and does not satisfy D7.
+
+- **Credential provisioning and delivery** (WF-008B, `docs/NODE-DEPLOYMENT.md` on its branch):
+  1. The administrator runs `forge-node credential set ANTHROPIC_API_KEY` as root, with the value on stdin (never argv
+     or the conversation). It is stored in the System keychain (service `dev.wellforge.node`) or `systemd-creds`.
+  2. The root bootstrap reads the declared slot once at service start into the in-memory vault, then drops privileges.
+  3. Each authorized run gets a fresh copy, which the WF-008A bootstrap delivers on stdin inside the hold, only after
+     negotiation, the egress authorization and the in-pod self-test.
+  4. The key is a dedicated provider key in a dedicated workspace. Personal OAuth tokens are refused by WF-008B.
+- **Authentication.** Claude Code's API-key mode: `ANTHROPIC_API_KEY` with `--bare`, as the WF-009 adapter's `api-key`
+  mode does.
+- **Profile.** `claude-code-anthropic`, which allows `api.anthropic.com:443` only. It lives in the administrator-managed
+  catalogue (I1).
+- **Image pinning, before anything runs:**
+  - **Base:** `python:3.12-slim@sha256:5b5fe805…` (Debian 13). The Debian packages `ca-certificates`, `git`, `nodejs`
+    and `npm` are pinned to exact versions from a fixed `snapshot.debian.org` timestamp.
+  - **Harness:** `@anthropic-ai/claude-code` at an exact version, with the tarball sha512 checked against the registry's
+    `dist.integrity`.
+  - **Transitive closure:** today's `npm install -g ./tarball` would resolve dependencies, including optional platform
+    packages, from the registry without pins. This **image-definition change is required at T10 preparation and is not
+    made yet.** The change:
+    - generate a lockfile in an isolated build (`npm-shrinkwrap.json`, every package with its version and `integrity`);
+    - review it, and commit it next to the Dockerfile;
+    - install only from it, with `--ignore-scripts`;
+    - check the installed tree against it (`npm ls --all --json`), and record the closure (an SBOM) in the provenance
+      evidence.
+  - **Stop conditions:** stop and re-plan if the pinned version needs install scripts or a network download at first
+    run, or is no longer distributed on npm.
+  - **Provenance:** both images are provisioned by `forge-node image pull`, by digest, with provenance records (I4). The
+    enforcement image is verified against the library pin.
+- **Build-time network** (the builder's own network, outside any run policy): `registry-1.docker.io`, `auth.docker.io`
+  and the Docker CDN; `snapshot.debian.org`; `registry.npmjs.org`. Images are built off the node, or by WF-008B
+  provisioning, and pulled by digest. Nothing is built on the run path.
+- **Container-adapter changes (T9):**
+  - I9: container execution in `api-key` mode, `serve` image configuration, and `--plugin-dir` present in the image.
+  - I10: fixed `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1` in the bootstrap under
+    `--egress-proxy`.
+  - I11: scheduler mapping.
+- **Positive tests** (paid):
+  - **P1:** `claude -p "Reply with exactly WF008C-OK" --bare --model <cheapest current model> --max-turns 1
+    --output-format json`, with `CLAUDE_CODE_MAX_OUTPUT_TOKENS` set low. Expected:
+    - exit 0 and the marker in the output;
+    - `egress.log` holds only `allowed api.anthropic.com:443` records, with SNI equal to the host.
+  - **P2:** one tool call inside `/ws`, `--max-turns 2`. The artifact is collected into quarantine.
+- **Negative tests** (none paid, all on the same integrated path):
+  - **N1:** a profile without `api.anthropic.com`. The connection is denied before any request reaches the provider.
+  - **N2:** other hosts through the proxy get 403. Direct IPv4, direct IPv6 and DNS fail.
+  - **N3:** no operator authorization record (or an expired, mismatched or consumed one). The run is refused before
+    the vault copy is delivered, and no exposure record exists.
+  - **N4:** relay loss mid-run, and a controller crash followed by reconcile (I11, I12).
+  - **N5:** a non-printing search of every log, store row, journal, result, egress log and image layer for the key
+    finds nothing.
+  - **N6:** the harness without the proxy variables (a test bootstrap) has no route.
+- **Budget, with no estimate treated as a cap:**
+  - **The bound comes from structure.** Requests ≤ Σ over invocations of `max_turns × (1 + retries)`, where retries
+    are measured. Each request costs at most `input_max × input price + CLAUDE_CODE_MAX_OUTPUT_TOKENS × output price`,
+    from the pinned model's published prices.
+  - **Turns include extra requests.** Tool execution and multi-turn sessions are inside `max_turns`. Retries and any
+    background requests are measured through the provider's per-key usage, not assumed.
+  - **Ceiling.** The resulting ceiling is computed and approved before the window. The workspace spend limit is set
+    to it as a **backstop only**; it is not a verified hard per-call budget.
+  - **Overrun rule.** After P1, usage is compared with the bound. Any overrun stops the window.
+  - **Count:** at most 3 paid invocations (P1, P2, one retry).
+- **Revocation and cleanup:**
+  - Right after the window, or on any failure, the administrator revokes the key at the provider and runs
+    `forge-node credential remove ANTHROPIC_API_KEY`.
+  - Restart the service once it is quiescent, so the in-memory vault is dropped.
+  - A request with the revoked key must return 401, which is not billed.
+  - Delete the authorization records. Reconcile and clean the attempt resources, and record the provider usage.
+  - Nothing is published.
+- **Scope.** A successful run closes US-6 only. It changes neither `cloud_connected` nor the availability of
+  autonomous cloud-connected execution.

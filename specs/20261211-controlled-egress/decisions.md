@@ -126,3 +126,44 @@ until T8, T9 and the real-harness acceptance (T10).
     cleanup, so it can be `true`, and outputs are still collected into quarantine, as for any cancel.
   - Not proven: a run-level test of that outcome, and reconciliation of a live relay after a controller crash
     (AC-5.2, last bullet). Both are integration items (see the integration checklist).
+
+## Acceptance follow-up (2026-12-12, second checkpoint)
+
+- **Enforcement image binding.** The maintainer approved the correction (2f6d933) and the regenerated Codex package.
+  The binding is now:
+  - verification always uses the library pin `egress.ENFORCEMENT_IMAGE`. A `definition` in the request is ignored; the
+    request only selects which provisioned build (its Id) to use;
+  - the provenance record is read from the protected state directory, keyed by that Id, and must equal the pin;
+  - the container is created with that Id, and `_verify_created` refuses another image;
+  - the evidence records `negotiated.egress.enforcement_image` (Id and pinned Dockerfile sha).
+  - Tests: run X3 and X6, egress pin tests, run X4(a). Not Linux-CI-verified until the integrated candidate passes.
+- **I11 outcome.** A loss detected while waiting, or right after the worker exits, records the cancel request
+  `egress-health` / `egress_enforcement_lost`. The attempt ends:
+  - `status: cancelled` (the WF-008A status);
+  - `ok: false`;
+  - `error.code: egress_enforcement_lost`, with the lost roles and any other error in its detail.
+
+  Cancellation, termination verification, collection into quarantine and cleanup are unchanged. The first request
+  stands, so an operator cancel stays `cancelled` and `ok`. A harness failure is `completed` with its exit code.
+  Nothing retries. Scheduler mapping (WF-009 `_map`) is T9. Tests: run X4 (a)–(f); three mutants killed.
+- **I12: confirmed defect, fixed narrowly.** Every container of one launch shared the set's nonce: sandbox, relay,
+  forwarder, egress check and worker.
+  - Nonce adoption therefore found several "ours". Each obligation went `unknown` (`ownership_mismatch`) at creation,
+    and reconcile after a crash could never converge. It failed safe: everything stayed blocking.
+  - Fix: the sandbox, relay, forwarder and check get their own nonce, as services already did (`container.py`, 3 call
+    sites).
+  - This also corrects the WF-008A `run-local` pod, where the sandbox and worker shared a nonce. No separate
+    `run-local` crash test exists yet.
+  - Tests: run X5, a real controller killed (SIGKILL or exit) after launch and before the wait. Results:
+    - relay, forwarder and sandbox are still running, and nothing is assumed dead;
+    - every plane obligation is `held`;
+    - a second claim of the task is refused;
+    - the relay's configuration is the bound snapshot, even after the catalogue grows;
+    - reconcile completes and creates nothing;
+    - no egress resource is left, and a foreign container is untouched.
+
+  The shared-nonce mutant fails X5. Runtime crash-recovery on a real daemon is reserved for the integration CI or the
+  Lima window.
+- **Test harness.** The in-container kernel model moved, unchanged, from `forgeworker-backends.test.py` to
+  `tests/forgeworker_kernel.py` (test-only), so the run suite drives controlled-egress through real controller
+  processes. The backends suite is unchanged at 762/0.

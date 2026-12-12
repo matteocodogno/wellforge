@@ -200,7 +200,8 @@ unavailable until WF-008C, and the real-Docker suite passed 193/0 in both mandat
 **Controlled egress (WF-008C, in progress).** A `controlled-egress` network policy: the worker keeps a
 loopback-only pod, and a trusted per-run CONNECT relay on its own image is the only component with an
 external interface. It allows exactly the hosts of a named node profile, port 443, SNI bound to the
-host, global addresses only. Only the connection target is authorized: data sent to an allowed host and
+host, global addresses only. Losing the relay cancels the attempt, which is then never reported as `ok`
+(error `egress_enforcement_lost`). Only the connection target is authorized: data sent to an allowed host and
 domain fronting are not prevented. It is not done (Linux CI, the Lima window and a real-harness run are
 pending), so the limit above still holds. Design: `docs/adr/20261211-controlled-egress-relay.md`.
 

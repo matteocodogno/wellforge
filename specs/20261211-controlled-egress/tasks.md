@@ -30,6 +30,12 @@ during T2. T8–T10 depend on integration or need a separate authorization.
     The Docker Desktop dry run (29/0) is development-only, not evidence.
 - [x] T7: docs, README and site; the worker-image definition for the real harness (prepared, not built) — deps: T5
   - touch: `docs/FEATURES.md`, `docs/plans/PLAN.md`, `README.md`, `site/index.html`, `AGENTS.md`, `adapters/worker-image-claude/*`
+- [x] T7a: acceptance corrections (2026-12-12, authorized)
+  - The enforcement image is bound to the library pin.
+  - I11: the enforcement-loss outcome.
+  - I12: per-container nonces, plus crash-recovery coverage.
+  - Touch: `egress.py`, `run.py`, `backends/container.py`, `forgeworker-run.test.py` (X4–X6), `tests/forgeworker_kernel.py`.
+  - Status: deterministic suites green locally. Not Linux-CI-verified; this goes into the integrated candidate.
 - [ ] T8: integration with WF-008B (I1, I3, I4, I7 in integration.md) — after WF-008B merges
 - [ ] T9: integration with WF-009 (I5, I6, I8–I12 in integration.md) — after WF-009 merges
 - [ ] T10: Lima window and real-harness acceptance (US-6), procedures in integration.md §2–3 — each needs a separate authorization

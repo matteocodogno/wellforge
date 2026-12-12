@@ -553,7 +553,9 @@ port 443, the TLS ClientHello SNI equal to the CONNECT host (missing SNI and ECH
 a connection only to global addresses. It runs on a separate verified enforcement image, whose identity the library pins, with a hard lifetime.
 The policy is authorized by a trusted component (a registered egress verifier on an autonomous node; none
 exists, so it stays unavailable there) and verified from inside the run's own pod before any service, worker
-or credential exists; losing the relay cancels the run, it never falls back. `allowlist` stays refused and
+or credential exists; losing the relay cancels the run, it never falls back: the attempt ends `cancelled`, never
+`ok`, with error `egress_enforcement_lost` (also when the loss happens in the slice in which the worker exits),
+the reason in the durable cancel ledger, and no retry of its own; an operator cancel keeps its own outcome. `allowlist` stays refused and
 is never reinterpreted. **Limits:** only the connection target is authorized: data sent to an allowed host,
 misuse of a granted credential and domain fronting through the HTTP `Host` header are not prevented, and
 there is no TLS interception or DLP. Status: deterministic suites and the real-Docker section are on the
