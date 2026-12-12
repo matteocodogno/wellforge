@@ -1,133 +1,104 @@
 # QE report: WF-009 headless runner and minimal scheduler
 
-Mode: full (production rigor, critical risk). Final re-check of product candidate `a10d5fb`; this record is written at `81c15f2`. `a10d5fb..81c15f2` changes only `specs/20261211-headless-runner/{decisions,linux-acceptance,spec,tasks}.md` (the spec change is `status: approved` to `in-progress`; tasks ticks T1 to T11), so every product measurement below applies to the record head too.
+Mode: full (production rigor, critical risk). Final re-check of product candidate `7cafce1`; this record is written at `1d5ce6e`. `git diff 7cafce1 1d5ce6e --stat` shows only `README.md`, `site/index.html`, `specs/20261211-headless-runner/linux-acceptance.md` (section 11) and `specs/20261211-headless-runner/tasks.md` (one note line), so every product measurement below applies to the record head too. Working tree clean at measurement.
 
-History: supersedes the BLOCKED verdict at `2577380` (blocked only on the AC-12.1 live run; AC-5.1 was already recorded there as partially unmet). Local runs: macOS arm64, Python 3.13, Docker Desktop (development profile). No model was called, the live test stayed skipped, no CI was triggered, no product code was changed.
+History: supersedes the FAIL at `81c15f2` (product `a10d5fb`). Local runs: macOS arm64, Python 3.13.18, Docker Desktop. No model was called, the opt-in live test stayed skipped, no CI was triggered, no product or test code was changed, and QE added no test.
 
-## QE verdict: FAIL   (product measured at a10d5fb, record at 81c15f2)
+## QE verdict: FAIL   (measured at 1d5ce6e; product 7cafce1)
 
-The feature is much closer than at `2577380`: the live run happened, CI is green on the only authorized iteration, and the real native gate is proven end to end on the host backend. The verdict is FAIL because of one mandatory AC that is **partially met**:
-
-- **AC-5.1: PARTIALLY MET.** The native profile on the container backend is admitted at submit although it can never get past prepare (open defect D-NATCONT-1). See Defects 1.
-
-Two further items are filed as defects but are not why the verdict is FAIL on their own: AC-9.1 on macOS (D-AUTH-1, an operator decision) and a surviving delivery mutant.
+Four of the five earlier defects are closed with executed evidence. The verdict is FAIL because of one remaining defect: the delivery mutant `delivery:forge-case-walk-dropped` still survives, on macOS and on Linux. The Linux run refutes the case-insensitive-filesystem hypothesis. The cause is a second layer that makes the mutated check redundant (Defect 1, low severity, a test/mutants-bookkeeping fix of a few lines). It is the only red row. It cannot be waived by QE.
 
 | Check | Threshold | Actual | Result |
 |---|---|---|---|
-| AC coverage (35 ACs in spec.md) | 35/35 met | 33 met, 2 partially met (AC-5.1, AC-9.1 on macOS), 0 failed, 0 unverified | FAIL |
-| `check-all.sh --quick` on the a10d5fb tree (maintainer log, read here) | exit 0 | exit 0, "all run checks passed, 5 skipped". The 5 skips are listed in the log: live test, root/subdir render group, generated-gates under `--quick`, paid evals, real-Docker forgeworker suite. Its scenario row says "host backend only; container NOT verified" | PASS (skips not counted as passes) |
-| CI run 48995616093 at a10d5fb (head sha read from the run) | all jobs green | 58 jobs green, 3 skipped by design (Homebrew advisory, prompt evals, release guard) | PASS |
-| CI "forgesched scenarios (Linux)" | green, real native gate on host | green. 243 passed, 0 failed, of which the container `s15_real_native_gate` row is a not-applicable early return (see below), so 242 real. Staged-runtime guard in the log: 0 modules loaded from the checkout | PASS |
-| s15 real native gate, host backend, Linux CI | cases a, b accepted; c refused as predating; d refused; f fails the secret scan | observed in the log: a and b closed `accepted` with all 10 mandatory checks executed (lint, typecheck, tests, coverage, cve-audit, sast, sast-high, secret-scan, linear-history, commit-lint), `failing: []`; c closed `rejected`, prepare refused "work predates the prepared base"; d refused at submit `base_invalid` / `history_incomplete`; f closed `incomplete`, verify failed on `secret-scan` ("leaks found: 1"). 70.6 s | PASS |
-| Container `s15_real_native_gate` "pass 0.0s" (CI and macOS) | not evidence | the scenario returns early as not applicable. Excluded from every count here | EXCLUDED |
-| Local suites re-run here at a10d5fb | all pass | request 535/0, history 13/0, supervisor 157/0, gateway 161/0, accounting 28/0, scheduler 120/0, policy 510/0, delivery 392/0, ownership 29/0, privstate 55/0, native-gate-history 16/0, workflow-compat 178/0 | PASS |
-| forgesched-scenarios on macOS, container on Docker Desktop then host (re-run here) | all pass | 124 passed, 0 failed (123 real plus the not-applicable s15 label). Container: s01 to s07b, s09, s10, s13, s14, s04, s05b. Host: s11 (macOS host unverified, `needs_human`), s12. No `wf-net-*` network left | PASS |
-| forgesched-mutants.py (run here) | 0 survivors | 125 mutants: 123 killed, 1 documented equivalent, **1 survivor** (`delivery:forge-case-walk-dropped`), exit 1. The script is run "by hand"; CI does not run it | FAIL (Defect 3) |
-| Linux live acceptance (maintainer's raw evidence, read here) | one live run | see AC-12.1 below | PASS (with stated limits) |
-| Security floor: secret-shape grep over the tree, accounting export scan | 0 findings | grep clean apart from a documented example key in an older spec; accounting export test green; no secret scanner binary installed here (grep-based, as before). Live run: no secret shape in argv of the serve process, the run DB, serve logs, run state or exported evidence; `credential_exposures` empty | PASS |
-| Privacy of committed spec files | none | local scratch path and acceptance VM and user names are in already-committed `decisions.md` and `linux-acceptance.md` (Defect 5) | FAIL |
-| Lint / typecheck / coverage | n/a | no gate covers these Python scripts in check-all | n/a |
-| Codex execution | non-goal | unverified by design | n/a |
+| AC coverage (35 ACs, spec amended: AC-2.2, 5.1, 9.1, 12.1, 12.2) | 35/35 met | 35 met (3.4 and 4.6 unit-only, as before); AC-12.1 deadline item reported unverified live, accepted by the AC's own wording (see below) | PASS |
+| AC-5.1 / D-NATCONT-1: native + container refused at submit | refused before any row, fetch, readiness, credential | forgesched-policy 529/0: all 4 policies x 3 node profiles refused `verification_unavailable` / `native_history_unavailable`, journaled, run rows unchanged, 0 readiness calls, 0 base fetches, 0 spec reads; full+container still accepted; native+host still accepted. Dispatch layer pinned separately (stored request rewritten to container). request suite 521/0 (was 535: 14 native+container cases moved out to policy, read in the diff) | PASS |
+| Old Defect 4: n/a scenario labelled pass | distinct label, excluded from counts | re-run here: 11 container scenarios print `n/a` with a reason, `verified: 7 pass, 0 FAIL; not applicable (not counted): 11`. CI attempt 2: `verified: 20 pass, 0 FAIL; not applicable (not counted): 12`, `171 passed, 0 failed` | PASS |
+| AC-9.1 / D-AUTH-1: login refused off Linux | actionable `harness_unavailable` before any process | observed here: with an executable stand-in for `claude` on darwin, `readiness()` returns `harness_unavailable` and an action naming D-AUTH-1, the Keychain cause and the way forward (Linux node, fake harness); stand-in never run (tests assert no process). adapter suite 35/0. Spec, INSTALLATION.md and FEATURES.md amended | PASS |
+| Observed macOS failure preserved | stays failed, not reclassified | the 2026-12-11 entry is still in decisions.md; spec says "no macOS authentication success is claimed"; AC-9.1 is met by the refusal, AC-12.1's live run is scoped to Linux | PASS |
+| AC-12.1 / D-SETTINGS-1 live evidence at the new invocation | all items observed or reported unverified | raw evidence read and cross-checked (table below) | PASS (limits stated) |
+| CI run 49017733331 at 7cafce1 | all jobs green | attempt 1: 58 green, 3 skipped by design, 1 failed (PIT mutation job, Maven Central 429, unrelated). Attempt 2 (rerun of failed jobs, same SHA): 59 green, 3 skipped, 0 failed, includes "forgesched scenarios (Linux)" and "Claude Code settings boundary (pinned CLI 2.1.334, fake API, hostile repository)" | PASS (one operator-authorized rerun on a documented external 429) |
+| Local suites at 1d5ce6e | all pass | adapter 35/0, request 521/0, history 13/0, supervisor 157/0, gateway 161/0, accounting 28/0, scheduler 120/0, workflow-compat 178/0, policy 529/0, delivery 392/0, ownership 29/0, privstate 55/0. Live test: SKIPPED (opt-in, paid) | PASS (skip not counted as a pass) |
+| forgesched-scenarios on macOS (host + container on Docker Desktop, `WF_REQUIRE_DOCKER=1`) | all verified pass | `51 passed, 0 failed`; 7 verified pass, 11 n/a (labelled, uncounted); container: s02, s05b, s13, s16, s12; host: s11 (`needs_human`), s12; no `wf-net-*` network left. A first run without the Docker socket env skipped the container half; it is not counted | PASS |
+| forgesched-mutants.py on macOS | 0 unexplained survivors | 131 mutants: 129 killed, 1 documented equivalent, **1 survivor** `delivery:forge-case-walk-dropped`, exit 1 | **FAIL** (Defect 1) |
+| Same mutant on Linux (python:3.13 container, case-sensitive overlay fs, git 2.47) | killed | the mutated line applied to a Linux copy of the tree: delivery suite `393 passed, 0 failed`, same as unmutated. Survives on Linux too | **FAIL** (Defect 1) |
+| Privacy at the branch tip | no local username, path or VM identifier | tip grep (tracked files at HEAD): the local username appears in no file added on this branch; the acceptance VM and runner account names do not occur in the tip; remaining `/Users/`, `/private/tmp`, `.lima` occurrences in branch-added lines are generic patterns or `<placeholder>` text (a secret-shape regex, a sticky-tmp check, `<lima-home>`). Historical commits 5f0421a, e5e6772, 61b6c5e still carry the earlier exposure: reported, no rewrite per the operator | PASS (tip); history exposure reported |
+| Security floor | 0 findings | no secret shape in the committed live evidence summary; live run `credential_exposures` 0; argv sample has 0 credential-shape hits (2 samples, flag names and fixed values only). Independent security re-check (reported to me, not re-run): PASS WITH NOTES, 0 critical/high/medium, 5 low | PASS |
+| Lint / typecheck / coverage | n/a | no gate covers these Python scripts in check-all; `check-all --quick` was run by the maintainer (5 skips), not re-run here | n/a |
 
 ## Defects
 
-Each is routed to an owner with the fix it needs. Fixing is not QE's job.
+1. **A delivery mutant survives on both platforms: `delivery:forge-case-walk-dropped` (test/bookkeeping gap, low). Open. Owner: backend-dev.**
+   - Observed: macOS run, 131 mutants, 1 unexplained survivor, exit 1. Linux run (case-sensitive filesystem): the same mutation, applied by hand to a Linux copy, passes the delivery suite 393/0. The case-insensitive-filesystem hypothesis from the earlier report is **refuted**.
+   - Cause (read in `forgesched/delivery.py`, consistent with the Linux result): the mutated check in `_walk` (top-level name that folds to `.forge`) has a second layer, `_with_input_forge`, which raises the same refusal code `forge_case` on the root entries before the tree is written. Test X2 asserts only the code, so both layers give the same observable result. The walk check is redundant defense in depth, so the mutant is behaviorally equivalent in outcome. It differs only in how early the refusal happens and in the stage it names. This reading is inferred from the code plus the passing suite, not shown by a separate test.
+   - Not a security hole as measured: a hostile `.Forge` is refused either way (X2 passes with the mutation).
+   - T8's done-when ("the mutants script kills every listed mutant") does not hold at this commit.
+   - Fix options, none by QE: (a) add the mutant to `EQUIVALENT` in `forgesched-mutants.py` with the second-layer reason; or (b) a test that distinguishes the early refusal (for example one that asserts the refusal happens before blobs are staged, or the reported stage or path), killing the mutant; or (c) delete the redundant walk check and its mutant. Do not just delete the mutant. A row-only QE re-run follows.
 
-1. **AC-5.1 partially met: native profile on the container backend is admitted at submit (D-NATCONT-1).**
-   - Observed here: `request.check_envelope(node_profile, envelope, kinds)` takes no profile argument. Called with `container` and every network policy for the native task kinds, it admits all three; only host + `none` is refused. So nothing at submit looks at profile + backend together.
-   - Inferred, never run end to end: dispatch gives a container worker WF-008A's depth-1 source bundle, the real prepare then refuses "history incomplete", and the run closes `rejected` after a prepare attempt (a gate attempt, no model spend) was created. CI's container backend runs the gate stand-in, and s15 is host only, so no scenario exercises it.
-   - Why it is a gap in AC-5.1: the AC says an unavailable capability or envelope is refused at submit and "no attempt is created". The history the native gate needs is unavailable under that envelope, and an attempt is created.
-   - Not met in the other direction either: no test pins the late failure, so the behavior is unmeasured.
-   - Owner: backend-dev (`forgesched/request.py`, `check_envelope` called with the profile). Fix: refuse `profile: native` + `backend: container` at submit with `verification_unavailable`, reason such as `native_history_unavailable`, before any row is written, plus a scenario or unit regression (rows absent, stable code). I agree with the main loop's determination that it should be refused at submit.
-   - Longer term (WF-008C option c: history checks run on the run repository outside the worker) is a design decision for the maintainers, not a QE call.
-   - Related, not a separate defect: AC-2.2 (the gate's exit code decides) holds on the host backend, observed live and in s15. On the container backend the gate decides but can only refuse, so the profile is effectively unsupported there. That belongs to the same fix.
+## Closed defects from the previous report
 
-2. **AC-9.1 partially met on macOS: D-AUTH-1 (open since the first live attempt).**
-   - On macOS the official login stores credentials in the user's Keychain, not in the dedicated config directory. Under the adapter's isolation (empty HOME, no Keychain read), readiness reports not logged in, so the named action ("run the login with `CLAUDE_CONFIG_DIR=<dir>`") does not make the node ready. The AC requires "an action the operator can take".
-   - Observed on Linux: the action works and readiness is `loggedIn: true` under the adapter's exact environment. The macOS cause is inferred from CLI behavior, as decisions.md says.
-   - Owner: operator decision (touches D4/D6; real unattended harness authentication is WF-008B scope). Minimum product fix in the meantime: backend-dev changes the readiness message and docs so macOS operators are told plainly that this node cannot be made ready, instead of an action that does not work.
+| Old | What | Evidence of closure | Status |
+|---|---|---|---|
+| 1 (AC-5.1, D-NATCONT-1) | native + container admitted at submit | policy 529/0 submit-refusal block (rows unchanged, no fetch, no spec read, no readiness); s16 passes on macOS container and in CI; spec AC-2.2, AC-5.1, AC-12.2 amended; the dispatch layers unchanged. Missed earlier: nothing. Not new since the fix | closed |
+| 2 (AC-9.1 macOS, D-AUTH-1) | named login action does not work on macOS | refusal before any probe or process with an honest action; spec and docs amended; observed failure kept as the evidence, no success claimed. This is a scope decision recorded by the operator, not a fix of macOS authentication: macOS live subscription stays unsupported | closed as a stated scope limit |
+| 3 | forge-case-walk mutant survives | still survives, now on Linux as well: see Defect 1 | **open** (hypothesis refuted, cause identified) |
+| 4 (TD-SCEN-NA) | n/a scenario counted as pass | distinct `n/a` label and separate count in macOS and CI output | closed |
+| 5 (privacy) | local names and paths in committed spec files | tip clean (above). History not rewritten, by decision | closed at the tip; history exposure remains and is reported |
 
-3. **A delivery mutant survives: `delivery:forge-case-walk-dropped` (test gap; the script exits 1).**
-   - Mutating the case-insensitive `.forge` walk check in delivery is not caught by the delivery suite on macOS. Decisions.md records it as found and not fixed; a likely cause is the case-insensitive filesystem folding `.Forge` into `.forge` before the walk. That cause is a hypothesis, not tested here.
-   - Tasks T8 says the mutants script kills every listed mutant; that does not hold at a10d5fb on macOS. The mutants run only by hand, so CI cannot catch it either way.
-   - Owner: backend-dev (test). Fix: a hostile-fixture test that distinguishes the branch on a case-insensitive filesystem, or an explicit, documented platform-equivalent classification in the mutants script. Do not lower the bar by deleting the mutant.
+## AC-12.1 live evidence at the new invocation (window 3, 7cafce1)
 
-4. **A not-applicable scenario is labelled `pass` (TD-SCEN-NA, evidence integrity, low).** The container `s15_real_native_gate` returns early and the harness prints `pass in 0.0s`. It inflates the CI count (243) and the macOS count (124) by one and reads as real-gate evidence. Owner: backend-dev (test harness): print a distinct not-applicable label and exclude it from the pass count.
+Raw evidence read from `<local scratch dir>/wf009-w3/` (live-evidence.json, facts.jsonl, argv-sample.jsonl, readiness-live.log, rehearsal-result.log, live-result.log, ev2.log, ev3.log, final.log, verify2.log). It matches section 11 of linux-acceptance.md on every claim I checked.
 
-5. **Privacy in committed spec files (public repository).** `decisions.md` (the environment round 5 entry) names a local scratch path; `linux-acceptance.md` (isolation and steps sections) names the acceptance VM instance, its admin and runner user names and a workspace-relative home layout. This report does not repeat them. Owner: main loop/maintainer: scrub before any merge or release. They are already in the pushed branch history, so a scrub only helps the tip.
+| Item | Observed in the raw files | Result |
+|---|---|---|
+| Readiness | `adapter readiness: True None`; probe with empty HOME, `loggedIn True authMethod claude.ai`; API-key-like variables 0; controls probe `controls ok missing [] setting_sources user`; after logout `loggedIn False` | observed |
+| Launch config | argv samples for both attempts: `--setting-sources user`, `--strict-mcp-config`, `--settings {"disableAllHooks":true}`, `--permission-prompts none`, `--output-format stream-json`; execute `acceptEdits`, review `dontAsk`; flag names and fixed values only | observed (the sample is a /proc sample while the attempts ran) |
+| Execute + independent review | execute succeeded (21 s), review succeeded (19 s), PASS cited `src/hello.test.ts:6` against `src/hello.ts:2`; the review states it could not run pnpm | observed |
+| Gate verdict | verify `accepted`, 10 checks, all `reused=no`, all pass; rehearsal with the fake harness and the same gates also `accepted` | observed |
+| Stream and session identity | the session id in each attempt's usage row equals the id requested for that execute and review task (compared in live-evidence.json); `harness_state`/events columns stay empty (same as window 2) | observed (attempt summary only) |
+| Model, usage, cost | model `claude-opus-5-5`; usage rows 12/1601/180782/22645 and 10/1517/143358/21521; estimate $0.249 + $0.231 kept as `estimate`, actual not claimed | observed |
+| Effort | `unknown` in every row | reported unverified, as the AC requires |
+| Deadline | `attempt.deadline_set` x4 in the journal; deadlines = claim + 900 s under a 3600 s run deadline; both harness attempts ended in about 20 s. **Enforcement not exercised live** | configured and respected; kill not observed live |
+| Termination | 4 obligations opened and released; both stores reconciled (6 attempts succeeded, runs closed) | observed |
+| Credential absence | `credential_exposures` 0; argv sample 0 credential-shape hits; evidence export scanned clean (maintainer, log read) | observed |
 
-## Per-AC results (at a10d5fb)
+**Does AC-12.1 require live deadline enforcement?** No. The AC lists the items a live run verifies and says "anything it cannot verify is reported unverified." The deadline kill is reported as not exercised live, and the timeout path is verified in the fake-harness scenario s05 (host backend, Linux CI attempt 2: pass in 37.3 s; not applicable on the container backend now, see below). I judge this met by the AC's own wording. A reader must not take the deadline row as "enforced live".
 
-Kinds: REAL = real store, WF-008A worker, gateway socket and git; the driven harness is the fake execution adapter unless stated. LIVE = the real Claude Code run on Linux. CI = Linux job log read here. "mac" = re-run here.
+Notes on the record (not defects):
+- Section 11 says no runner process remained after serve stopped, but the raw final.log line is `<runner-user> processes left: 1`. This is the same count seen in window 2; the earlier cause (the counting pipeline's own process) is likely but is still not shown. The claim in the record is a little stronger than its evidence. Owner: main loop, reword.
+- The independent security notes F1 and F2 are in decisions.md; F3 (the controls probe checks flag names only), F4 (CI supply chain, partly applied) and F5 (Read can reach the config dir, pre-existing) are not in decisions.md as far as I could find. Owner: main loop, record them before the eval, since the eval input should carry them.
+- Container backend coverage shrank by design: the timeout, restart, retry, approval and terminal-outcome scenarios (s03, s04, s05, s06, s07, s09, s10) are n/a on the container backend now and run on host only; the container backend is verified on s02, s05b, s13, s16, s12. This follows from AC-12.2 as amended and is not a defect, but it means "container + real worker kill at a deadline" has no scenario.
+- Spec AC-12.1's last paragraph ("a live run through the scheduler on this node ends in `needs_human`") now refers to a macOS run with the fake harness, since a macOS live subscription run is refused. It reads correctly only with the amendment text above it.
+
+## Per-AC results (at 7cafce1)
 
 | AC | Evidence | Result |
 |---|---|---|
-| 1.1 | s01 (mac, CI); s15 a, b with the real gate (CI); live run submitted through the gateway and run to a terminal outcome with no TTY | pass |
-| 1.2 | s01 verify-fail; s15 f (CI); LIVE: harness `success` twice, verify failed, run `incomplete` | pass |
-| 1.3 | s01; delivery 392/0; run branch holds only runner commits | pass |
-| 2.1 | s02; request 535/0 | pass |
-| 2.2 | s15 (CI, host): the real gate's exit code decides accepted, rejected, incomplete; LIVE: verify exit 1 gave `incomplete`. Container: see Defect 1 | pass (host, direct) |
-| 2.3 | s02; request | pass |
-| 3.1 to 3.3 | s03, scheduler 120/0, mutants | pass |
-| 3.4 | scheduler (unit only) | pass (unit) |
-| 4.1 | s04, s11 (mac host: `needs_human`), supervisor 157/0 | pass |
-| 4.2 | s05a | pass |
-| 4.3 | s05b (`timeout_verified`) | pass |
-| 4.4 | s05c; supervisor | pass |
-| 4.5 | ownership 29/0; s04 | pass |
-| 4.6 | supervisor, forgerun-v3 (in check-all); no scenario | pass (unit) |
-| **5.1** | submit refusals: s05b_verification_unavailable, s09, the host + `none` envelope check (request 535/0, reproduced here). **Gap:** native + container is admitted (Defect 1) | **PARTIALLY MET** |
-| 6.1, 6.2 | policy 510/0, s06, mutants | pass |
-| 6.3 | policy, supervisor, s06, s09; CI refusal demonstration (one refused attempt, no retry) at the earlier candidate; unchanged code path since | pass |
-| 7.1 to 7.3 | s07, s07b, s08, gateway 161/0, mutants | pass |
-| 8.1 to 8.4 | gateway; s08, s10; Linux peer-uid path in CI | pass |
-| **9.1** | s09, s12, adapter fixtures; LIVE on Linux: readiness observed under the adapter's exact environment. macOS: the named action is insufficient (Defect 2) | **PARTIALLY MET (macOS)** |
-| 10.1 | s10; supervisor; forgerun-v3 | pass |
-| 11.1 | accounting 28/0; LIVE: one cumulative snapshot per attempt, spend and list-price estimate separate, actual `null` with a reason (subscription) | pass |
-| 11.2 | LIVE: model reported by the stream; effort recorded `unknown` | pass |
-| 11.3 | accounting, policy, supervisor; live run reported the soft cap | pass |
-| 11.4 | accounting export scan; live evidence scan | pass |
-| 12.1 | see below | pass, reading agreed with limits |
-| 12.2 | macOS: 124/0 with container on Docker Desktop (re-run here). Linux CI: host backend with the real gate (s15) and the container backend on rootful dockerd, 242 real passed | pass |
-
-AC summary: 35 ACs, 33 met (3.4, 4.6 unit only), 2 partially met (5.1, 9.1 on macOS), 0 failed, 0 unverified.
-
-## AC-12.1: the live run, and the main loop's reinterpretation
-
-I read the maintainer's raw evidence (kept locally by the maintainer, not committed) and CI.
-
-What the live run established: on a Linux acceptance VM, host backend, trusted envelope, staged runtime identical to the commit, the run went through the real scheduler, WF-008A workers, delivery and the real prepare and verify gates. Prepare succeeded; execute and review (Claude Code, two harness attempts) succeeded; verify exited 1 with all 10 mandatory checks passing and only the review verdict failing; remediation was exhausted at `max_remediation: 0`; the run closed `incomplete`, and the run branch descends from the authorized base with full history. A fake-harness rehearsal with the same real gates closed `accepted` with all 10 checks run, none reused.
-
-| Item | Observed | Limit |
-|---|---|---|
-| credential readiness | `loggedIn: true`, `authMethod: claude.ai` under the adapter's exact environment | Linux only |
-| launch | both attempts launched through `run_attempt`, host backend, exit 0 | |
-| stream decode | usage, model and the review text decoded; the review verdict was parsed and enforced by verify | |
-| session identity | each attempt summary's session id (taken from the decoded terminal outcome) equals the id the launch asked for | the store's per-execution session and state columns and the runtime event table stay empty for these attempts, so the evidence is the attempt summary only |
-| usage | one snapshot per attempt; all figures under scope `unknown` (main and subagent not distinguished, which AC-11.1 allows) | |
-| model | `claude-opus-5-5`, as reported | |
-| effort | `unknown` (the CLI's init event carries none): reported unverified, as the AC requires | |
-| deadline | each attempt carried an absolute deadline (claim + 900 s) under a 3600 s run deadline and ended well inside it | the deadline was set and respected; a kill at the deadline was **not** exercised live (that is the fake scenario s05b) |
-| secrets | scan over the run DB, serve logs, run state, exported evidence: none; `credential_exposures` empty | the argv scan sampled one process after the run; attempt argv during the run was not sampled, so "no secret in argv" for the live attempts rests on the adapter's tests, not on an observation |
-
-**My reading of the reinterpretation: I agree.** The AC lists what one live run verifies; it does not ask for an accepted verdict, and T12's done-when is "the live run reaches a native-gate verdict". It did: the gate's exit code decided `incomplete`, which is AC-2.2 working. Reading AC-12.1 as "must close accepted" would make a model's review judgement on a fixture decide the AC, which is not a runner property. The review's FAIL cost nothing it could have hidden: execute delivered exactly the expected content and every mandatory check passed. Two limits I add: (a) the run is on Linux, not the macOS node the AC text mentions; the macOS `needs_human` outcome is pinned by s11 (pass, re-run here), and a macOS live run is blocked by D-AUTH-1 (Defect 2); (b) the deadline row is partial as in the table. Neither makes AC-12.1 fail.
-
-Minor points where I read the maintainer's record more narrowly:
-- "No runner process remained": the cleanup log's count shows one non-shell process for the runner user after the serve stop. The likely source is the counting pipeline itself, but that is not shown.
-- The store's close record carries result `partial` with state reason `incomplete`; the lifecycle events read `incomplete`. Vocabulary only; no AC is affected.
+| 1.1 to 1.3 | s01 (host, CI), s15, live run accepted twice (rehearsal and live) | pass |
+| 2.1, 2.3 | s02 (mac container and CI), request 521/0 | pass |
+| 2.2 (amended) | s15 host in CI (accepted, rejected, incomplete cases); live gate exit 0 gave `accepted`; native + container is refused (AC-5.1) | pass |
+| 3.1 to 3.4 | s03 (CI host), scheduler 120/0 (3.4 unit only) | pass |
+| 4.1 to 4.6 | s04, s05, s11 (mac host `needs_human`), supervisor 157/0, ownership 29/0 (4.6 unit only) | pass |
+| 5.1 (amended) | see table; s05b, s09, s16 | pass |
+| 6.1 to 6.3 | policy 529/0, s06 (CI host) | pass |
+| 7.1 to 7.3, 8.1 to 8.4 | gateway 161/0, s07, s08, s10 | pass |
+| 9.1 (amended) | adapter 35/0, s09, s12, macOS readiness refusal observed | pass |
+| 10.1 | s10, supervisor | pass |
+| 11.1 to 11.4 | accounting 28/0, live usage rows, export scan | pass |
+| 12.1 (amended) | live evidence above; settings-boundary job green in CI attempt 2 (pinned CLI, fake API, hostile repository) | pass (deadline and effort reported unverified live) |
+| 12.2 (amended) | macOS container+host 51/0 here; Linux CI 171/0 (20 verified pass, 12 n/a uncounted) | pass |
 
 ## Environment faults
 
-None this pass. A first staging with an old `uv` produced an interpreter the closure check refused; it was restaged with a current `uv` as CI does. That was the operator's tooling choice, not a product fault.
+- Running the mutants script in a stock `python:3.13` image fails its own baseline (SQLite 3.46 under the suite's 3.51.3 floor, no pyyaml). That is the image, not the product. I applied the one mutation to a Linux copy and ran only the delivery suite, which does not need them.
+- The first macOS scenarios run skipped the container half because `WF_DOCKER_SOCKET` was not set. Re-run with the socket and `WF_REQUIRE_DOCKER=1` (above).
 
-## Evidence kinds
+## Blocked rows
 
-- Observed by QE: local suite numbers; the macOS scenario run; the mutants run; CI job list and log lines quoted above; the `check_envelope` behavior; the maintainer's raw live evidence (facts, store dump, gate traces, cleanup log).
-- Inferred: native + container failing late at prepare; the Keychain cause of D-AUTH-1; the cause of the macOS mutant survivor.
-- Not run: any model call, any CI, any live run, a macOS live run.
+None. `check-all --quick` was not re-run here (maintainer log: passed at the 7cafce1 pre-commit tree, 5 skips). The settings-boundary suite, which needs the npm registry, was not run locally; its CI job passed.
 
-## Recommendations
+## Recommendations and blockers
 
-- Fix Defect 1 (small, in `request.py`), add its regression, and re-run this QE for the AC-5.1 row only; that closes the verdict if Defects 2 to 5 are dispositioned. Defect 2 needs an operator decision on whether the macOS limit is recorded as a stated limit of the node or fixed; QE will not reclassify a mandatory AC.
-- An owasp-reviewer pass is recommended only if the Defect 1 fix changes container or gateway code beyond a submit-time refusal. The D-SHALLOW-1 and D-RETRY-1 security reviews already ran; the earlier low notes still attach to the eval input.
-- QE added no test and changed no product code this pass. This file is the only file written.
+- Defect 1 blocks `done` and T12 closure (QE verdict FAIL). It is small and test-only. After it is dispositioned, a row-only QE re-run (mutants script on macOS plus the Linux copy) should turn this PASS; nothing else is open.
+- Closed with the owner's explicit scope decision, not "fixed": macOS live subscription authentication. If the maintainers intended AC-9.1 to be met by making macOS work, that is still undone.
+- An owasp-reviewer pass already ran this round (PASS WITH NOTES, 5 low); a new one is needed only if Defect 1's fix touches the delivery check itself (option c).
+- Not run: any model call, any CI, any macOS live run, Codex.

@@ -344,7 +344,7 @@ The reviewer prompt, its tool set and the gate are unchanged. The baseline is th
 
 - **Cleanup.**
   - serve stopped with SIGINT and the gateway socket is gone.
-  - Both stores reconciled: each run closed, all 6 attempts succeeded, every obligation released.
+  - Both stores reconciled: each run closed, all 6 attempts succeeded, every obligation released. `final.sh`'s count reported 1 leftover process, as in window 2; that count includes its own pipeline. A direct `ps -u <runner-user>` taken just before the VM was deleted listed no runner-user process.
   - `claude auth logout`, then `loggedIn: false`.
   - Evidence exported (gate traces, doctor, request and submit records, the argv sample; no transcript), then scanned for secret shapes: no hits.
   - VM deleted and its Lima home removed. WF-008B and WF-008C notified.
