@@ -195,6 +195,17 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
 
 ## Recorded debt
 
+- **B8 host-backend cancel: suspected intermittent `termination_unverified` on Linux CI (unresolved reliability
+  debt; WF-008A's code).** Seen once: run 48975622417 attempt 1. The `--failed` rerun of the same commit passed, and
+  the step passed in the two runs before it.
+  - The report gave only the code, not the detail's `reason`, so it is not known which check failed.
+  - One hypothesis, unverified: `cancel` probes the process group once (`os.killpg(pgid, 0)`) right after reaping
+    the leader. A SIGKILLed grandchild reparented to init can still be an unreaped zombie at that moment, and signal 0
+    to a zombie succeeds on Linux, so the group reads as alive (`remainder_alive`). The test's own probe of the
+    grandchild then polls for up to 5 s and passes.
+  - Not changed in this round: no production, assertion, termination-verification or timeout change. It needs a
+    focused, WF-008A-owned diagnosis that records the `reason`.
+
 - **Recovery from interrupted identity provisioning (T11 finding, deferred).** An `install` that stops after creating
   identities but before writing `deployment.json` leaves accounts that nobody owns.
   - A rerun refuses them by design (`identity_conflict`: no configuration names them), and `uninstall` cannot run

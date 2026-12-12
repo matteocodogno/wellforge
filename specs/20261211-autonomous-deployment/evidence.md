@@ -264,6 +264,25 @@ verified with 0 findings; the Lima template was identical and `disk` was present
   - Classification rule: see decisions.md A18. Residual: an Apple notification relay runs as the service uid with
     the directory groups; it holds no WellForge file or socket (A4b), takes no part in worker execution, credential
     delivery or runtime access, and the service identity cannot direct it beyond posting notifications.
+- **CI for the A18 round.**
+  - Run 48971642637 on `810d2a7` failed in `forgenode-limalaunch` alone. Its positive control expected `/usr/bin/true`
+    to pass `check_exec`, and on the runner it got `limactl_missing`.
+  - Test-only fix `e9e73b1`. The control is now chosen by an independent lstat walk (root-owned, no symlink and not
+    group/other-writable along the chain; regular, one link, no setid, executable). Two negatives were added: the
+    same file reached through a symlinked directory, and a root-owned symlink leaf.
+  - Run 48975622417 on `e9e73b1`:
+    - **Attempt 1** failed in `forgeworker-backends` B8 with `termination_unverified` (expected verified). That is
+      WF-008A code, unchanged on this branch, and the same step passed in runs 48971642637 and 48956640105.
+      `forgenode-limalaunch` was skipped after the failure. The log is kept in `window/ci-e9e73b1/`.
+    - **Attempt 2** (`--failed` rerun, same commit, no change) passed every job: `forgeworker-backends` 571/0 and
+      `forgenode-limalaunch` 172/0. One fewer check than macOS, because the `/etc`-symlink check exists on macOS only.
+  - The observed cause of the first failure, on the ubuntu-latest runner:
+    `/usr/bin/true: link->gnutrue uid 0 mode 0777 nlink 1`. It is a symlink, so `O_NOFOLLOW` refuses it, as the
+    contract requires. The positive control chosen there was `/usr/bin/3cpio` (regular, root, 0755, one link).
+  - **B8 is a suspected intermittent failure, not a confirmed flake** (Recorded debt).
+- **Bundle.** Local stage of `e9e73b1` = CI darwin digest `320bc2a4…8987`: `SHA256SUMS` byte-identical, every one of
+  the 2170 hashes checked. Its plan has 27 steps, like the `0579b8d4` plan. Only three written files differ:
+  `deployment.json` and the node plist (they carry the release id), and the Lima plist (the A18 launcher).
 - **Acceptance classifier dry run** (read-only, against the live pre-A18 processes): the host agent, the VM XPC
   service and the ssh mux are judged NOT CLEAN. `distnoted` is reported as OS-launched. The output is in
   `window/logs/09-a2-dryrun-pre-a18.txt`.
