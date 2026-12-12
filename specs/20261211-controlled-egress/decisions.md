@@ -167,3 +167,18 @@ until T8, T9 and the real-harness acceptance (T10).
 - **Test harness.** The in-container kernel model moved, unchanged, from `forgeworker-backends.test.py` to
   `tests/forgeworker_kernel.py` (test-only), so the run suite drives controlled-egress through real controller
   processes. The backends suite is unchanged at 762/0.
+
+## Independent checkpoint accepted (2026-12-12, `6323277`)
+
+The maintainer accepted the enforcement-image binding, the I11 outcome correction and the I12 ownership correction.
+The independent phase is complete. WF-008C stays incomplete until integration and the mandatory real-runtime
+acceptance. The new requirements I11a, I12a–c and A1 are in `integration.md` §1.
+
+- **Unresolved observation (not reproduced): run suite case C1.**
+  - What happened: one full run of `forgeworker-run.test.py` during I11 development failed in the existing
+    operator-cancel case C1 with `TypeError: 'NoneType' object is not subscriptable`. No traceback was captured.
+  - Reproduction attempts, none of which failed: 5 isolated C-section runs, 6 parallel C1 stress runs, and 5 further
+    full runs (2 traced, 3 at 347/0).
+  - Status: not explained and not shown to be pre-existing or new. It stays open in the evidence; it is not a pass.
+- **Cross-session notice.** The WF-008B and WF-009 sessions were told about the shared-nonce defect (`run-local`
+  included) and its correction 511a6ab. WF-008C remains the owner.

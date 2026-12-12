@@ -23,6 +23,29 @@ Nothing here is authorized to run. Each window needs its own explicit go-ahead f
 | I11 | Outcome of an enforcement loss | Library side: **done** (`cancelled`, never `ok`, error `egress_enforcement_lost`, reason in the durable cancel ledger; run X4). WF-009 `_map`: a cancel other than a timeout becomes `cancelled`, hard-coded `"cancel": "operator"` | T9: map `error.code == egress_enforcement_lost` (or the ledger reason) to its own non-retried failure, never an operator cancel. |
 | I12 | Reconciliation after a controller crash | **Done, deterministically** (a shared-nonce defect was fixed; run X5). | A real-daemon crash recovery runs in the integration CI or the Lima window. The relay's `ttl_s` stays the backstop. |
 
+**Requirements recorded at the accepted checkpoint `6323277` (maintainer, 2026-12-12):**
+
+| # | Requirement | State |
+|---|---|---|
+| I11a | **Outcome precedence.** The first (operator) cancel request is preserved. But if enforcement is lost while execution is still active or termination is uncertain, the loss stays **independently visible in durable evidence** and is never hidden behind a successful cancel result. Today, with an operator cancel first, `_wait` returns before any health check, so a later loss is not recorded (run X4(e) only shows the operator request is kept). | Open: integration. Record the loss next to (not instead of) the first request, e.g. a health observation in the cancel ledger's progress, and set `ok: false` when it happens before termination is verified. Cover the operator-cancel / enforcement-loss race in integration verification. |
+| I12a | **Cross-feature regression.** The shared-nonce defect also affects WF-008A `run-local` pods (sandbox and worker). The WF-008B and WF-009 sessions were notified on 2026-12-12 (code, mechanism, correction 511a6ab). WF-008C owns the correction unless decided otherwise. | Open: add a dedicated `run-local` crash-recovery regression (a real controller killed after launch; reconcile converges; nothing left). |
+| I12b | **Fail closed on ambiguous or legacy ownership.** Resources created before the fix (several containers on one nonce) must still resolve to `ownership_mismatch` and block, never be adopted. `quiesce.adopt` is unchanged. | Keep a regression that seeds two containers on one nonce and expects `mismatch` and blocking. |
+| I12c | **Real-daemon crash recovery** is mandatory before WF-008C is done. | Open: the integration CI and/or the Lima window. |
+| A1 | **One-shot acceptance authorization** (accepted in principle). | Open: implement at integration, within these bounds. |
+
+**A1 bounds:**
+- **The record.** The approval record is administrator-controlled and immutable to the service (root-owned configuration).
+- **The binding.** It is bound to the exact run, attempt, policy snapshot (`policy_digest`), worker and enforcement
+  image Ids, credential grants (names and slots) and expiry.
+- **Consumption** is durable, transactional and replay-safe across controller crashes and restarts. It reuses
+  WF-007's store and ownership mechanisms: for example, a consumption row written in the same transaction that binds
+  it to the attempt, so the first committed binding wins, a replay is refused, and a crashed attempt's consumption
+  stays visible to reconcile.
+- **Limits.** No separate authorization database, and no WF-010 engine.
+- **Spend.** No hard spending bound is inferred from measured retries or estimated provider usage. The structural
+  bound in §3 is a planning figure; the approved ceiling is a separate decision, and the provider limit is only a
+  backstop.
+
 **Integration CI (the single remaining iteration):**
 - Run it only once I1–I10 are wired.
 - It must include the real-daemon X1–X4 and the run suite's X4–X6 (I11, I12, pin binding).
@@ -198,8 +221,9 @@ needs its own explicit authorization and does not satisfy D7.
     from the pinned model's published prices.
   - **Turns include extra requests.** Tool execution and multi-turn sessions are inside `max_turns`. Retries and any
     background requests are measured through the provider's per-key usage, not assumed.
-  - **Ceiling.** The resulting ceiling is computed and approved before the window. The workspace spend limit is set
-    to it as a **backstop only**; it is not a verified hard per-call budget.
+  - **Ceiling.** The resulting ceiling is a planning figure, not a guaranteed hard bound: retries and provider-side
+    usage are measured, not bounded. The maximum the operator approves is a separate decision. The workspace spend
+    limit is a **backstop only**.
   - **Overrun rule.** After P1, usage is compared with the bound. Any overrun stops the window.
   - **Count:** at most 3 paid invocations (P1, P2, one retry).
 - **Revocation and cleanup:**
