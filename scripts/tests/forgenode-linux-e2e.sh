@@ -315,12 +315,25 @@ assert "A20 doctor runtime_identity is ok" test "${RIDOC%% |*}" = ok
 ev A20 "doctor runtime_identity (the product's classifier)" "$RIDOC"
 
 say "--- (2) actual access: mode-0040 files of the service group, a foreign group, root and adm"
-sudo groupadd --system wfprobe-foreign || fail "create the probe group"
+# Cleanup is guaranteed: registered on EXIT before anything is created (runs after diag, also after die), idempotent.
+cleanup_9b() {
+  [ -n "${CLEANED_9B:-}" ] && return 0; CLEANED_9B=1
+  if getent group wfprobe-foreign >/dev/null; then
+    id -nG wellforge 2>/dev/null | tr ' ' '\n' | grep -qx wfprobe-foreign && { sudo gpasswd -d wellforge wfprobe-foreign >/dev/null || fail "cleanup: remove the probe membership"; }
+    sudo groupdel wfprobe-foreign || fail "cleanup: remove the probe group"
+  fi
+  sudo rm -rf /var/lib/wf-access || fail "cleanup: remove the probe files"
+  getent group wfprobe-foreign >/dev/null && fail "cleanup: the probe group still exists"
+  [ -e /var/lib/wf-access ] && fail "cleanup: the probe files still exist"
+  return 0
+}
+trap 'diag; cleanup_9b' EXIT
+sudo groupadd --system wfprobe-foreign || die "create the probe group"
 FG="$(getent group wfprobe-foreign | cut -d: -f3)"
 ACC=/var/lib/wf-access
-sudo install -d -m 0755 -o root -g root "$ACC"
+sudo install -d -m 0755 -o root -g root "$ACC" || die "create the probe directory"
 for f in own:wellforge foreign:wfprobe-foreign rootgrp:root admgrp:adm; do
-  sudo sh -c 'printf x > "$1/$2" && chown root:"$3" "$1/$2" && chmod 0040 "$1/$2"' _ "$ACC" "${f%%:*}" "${f#*:}"
+  sudo sh -c 'printf x > "$1/$2" && chown root:"$3" "$1/$2" && chmod 0040 "$1/$2"' _ "$ACC" "${f%%:*}" "${f#*:}" || die "create the probe file ${f%%:*}"
 done
 sudo ls -ln "$ACC"
 PROBE='import json, os, sys
@@ -364,12 +377,71 @@ ev A20 "actual access (mode-0040 files: own, foreign, root, adm)" "node-unit mec
 
 say "--- (3) fail-closed on a real membership (account database), then recovery"
 refused_with() { [ "$(status_phase)" = refused ] && [ "$(status_json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("code"), d.get("reason"))')" = "$1 $2" ]; }
-restart_runtime() { sudo systemctl restart "user@$WF_UID.service"; wait_for 180 "the node's daemon answers" wfdocker version || fail "the node's daemon did not come back"
-  SM="$(sudo stat -c %a "$SOCK")"; if [ "$SM" != 600 ]; then say "NOTE: socket mode $SM after the user-manager restart, set to 0600 (test helper)"; sudo chmod 0600 "$SOCK"; fi; sleep 2; }
+# restart_runtime EXPECTED_GROUPS: a fresh user manager, so the runtime takes the account's CURRENT supplementary groups
+# (initgroups runs when user@ starts; restarting only the docker unit would inherit the old manager's list). CI 49001130116
+# showed `systemctl restart user@` failing on its start timeout and the socket absent for 180 s, with no journal kept. So:
+# a graceful runtime stop first (dockerd stops its containers), the manager stopped, every old process verified gone, a
+# non-blocking start, then each milestone checked and timed: the manager active, the docker unit active, the socket
+# (owner, mode 0600 as the unit sets it: never fixed by hand here), a real API round trip, and the groups in /proc of the
+# manager and of the runtime. Any unmet prerequisite dumps the journal since the mark and ABORTS the run (die): no
+# acceptance assertion runs on an unverified runtime.
+ucg() { printf '/sys/fs/cgroup/user.slice/user-%s.slice/user@%s.service' "$WF_UID" "$WF_UID"; }
+cg_pids() { sudo find "$(ucg)" -name cgroup.procs -exec cat {} + 2>/dev/null | sort -un | tr '\n' ' '; }
+groups_of() { sudo awk '/^Groups:/{ $1=""; print }' "/proc/$1/status" 2>/dev/null | xargs -n1 2>/dev/null | sort -n | xargs; }
+rt_dump() {
+  say "--- restart_runtime diagnostics (journal since $RT_MARK)"
+  sudo systemctl status "user@$WF_UID.service" --no-pager -l 2>&1 | head -20
+  uctl status wellforge-docker.service --no-pager -l 2>&1 | head -20
+  sudo journalctl --since "$RT_MARK" -u "user@$WF_UID.service" --no-pager 2>&1 | tail -60
+  sudo journalctl --since "$RT_MARK" "_UID=$WF_UID" --no-pager 2>&1 | tail -120
+  sudo ls -la "/run/user/$WF_UID" 2>&1 | head -30
+  ps -eo pid,ppid,uid,gid,lstart,comm,cgroup 2>/dev/null | awk -v u="$WF_UID" 'NR==1 || $3==u' | head -40
+}
+rt_fail() { rt_dump; die "restart_runtime prerequisite: $1"; }
+docker_active() { [ "$(uctl is-active wellforge-docker.service 2>/dev/null)" = active ]; }
+user_active() { [ "$(sudo systemctl is-active "user@$WF_UID.service")" = active ]; }
+user_inactive() { case "$(sudo systemctl is-active "user@$WF_UID.service")" in inactive|failed) true ;; *) false ;; esac; }
+old_gone() { local p; for p in $RT_OLD; do sudo kill -0 "$p" 2>/dev/null && return 1; done; [ -z "$(pgrep -u "$WF_UID" 2>/dev/null)" ]; }
+sock_ready() { sudo test -S "$SOCK"; }
+restart_runtime() {
+  local want="$1" t0 t mpid owner mode rpid g n=0
+  RT_MARK="$(date '+%Y-%m-%d %H:%M:%S')"; t0=$SECONDS
+  RT_OLD="$(cg_pids)"
+  say "restart_runtime: old user-manager processes: ${RT_OLD:-none}"
+  [ -n "$RT_OLD" ] || rt_fail "no runtime process found before the restart"
+  uctl stop wellforge-docker.service || rt_fail "graceful stop of wellforge-docker.service"
+  sudo systemctl stop "user@$WF_UID.service" || rt_fail "stop user@$WF_UID.service"
+  wait_for 120 "user@$WF_UID inactive" user_inactive || rt_fail "user@$WF_UID.service did not stop"
+  wait_for 60 "every old runtime process gone" old_gone || rt_fail "old runtime processes survive the stop: $(for p in $RT_OLD; do sudo kill -0 "$p" 2>/dev/null && printf '%s ' "$p"; done)$(pgrep -u "$WF_UID" | tr '\n' ' ')"
+  say "restart_runtime: stopped in $((SECONDS - t0))s; no process of uid $WF_UID remains; $SOCK $(sudo test -e "$SOCK" && echo 'still exists (stale)' || echo absent)"
+  sudo systemctl reset-failed "user@$WF_UID.service" 2>/dev/null
+  t=$SECONDS; sudo systemctl start --no-block "user@$WF_UID.service" || rt_fail "start user@$WF_UID.service"
+  wait_for 180 "user@$WF_UID active" user_active || rt_fail "user@$WF_UID.service not active ($(sudo systemctl show -p Result,ActiveState,SubState --value "user@$WF_UID.service" | tr '\n' ' '))"
+  say "restart_runtime: user manager active after $((SECONDS - t))s"
+  wait_for 240 "wellforge-docker.service active" docker_active || rt_fail "wellforge-docker.service not active ($(uctl show -p Result,ActiveState,SubState,NRestarts --value wellforge-docker.service 2>&1 | tr '\n' ' '))"
+  wait_for 60 "runtime socket present" sock_ready || rt_fail "$SOCK absent with the docker unit active"
+  say "restart_runtime: docker unit active and socket present after $((SECONDS - t))s"
+  owner="$(sudo stat -c %U:%G "$SOCK")"; mode="$(sudo stat -c %a "$SOCK")"
+  [ "$owner" = wellforge:wellforge ] || rt_fail "socket owner $owner (expected wellforge:wellforge)"
+  [ "$mode" = 600 ] || rt_fail "socket mode $mode after the unit's start (expected 0600 from its ExecStartPost; not corrected by the test)"
+  wait_for 60 "the node's daemon answers on its socket" wfdocker version || rt_fail "no API round trip on $SOCK"
+  mpid="$(sudo systemctl show -p MainPID --value "user@$WF_UID.service")"
+  for p in $RT_OLD; do [ "$p" = "$mpid" ] && rt_fail "the user manager pid $mpid is an old process"; done
+  g="$(groups_of "$mpid")"
+  [ "$g" = "$want" ] || rt_fail "user manager $mpid groups [$g], expected [$want]: credentials not refreshed"
+  for rpid in $(pgrep -u "$WF_UID" -x rootlesskit) $(pgrep -x dockerd) $(pgrep -x containerd); do
+    case " $(cg_pids)" in *" $rpid "*) ;; *) continue ;; esac
+    n=$((n + 1)); g="$(groups_of "$rpid")"
+    [ "$g" = "$want" ] || rt_fail "runtime pid $rpid ($(cat "/proc/$rpid/comm" 2>/dev/null)) groups [$g], expected [$want]"
+  done
+  [ "$n" -ge 3 ] || rt_fail "only $n of rootlesskit/dockerd/containerd found in the new user manager"
+  say "restart_runtime: ready after $((SECONDS - t0))s; socket $owner $mode; manager $mpid and $n runtime process(es) carry groups [$want]"
+  ev A20 "runtime restart prerequisite (groups [$want])" "old pids gone; manager $mpid new; docker active; socket $owner $mode; API ok; $n runtime pids with [$want]; $((SECONDS - t0))s"
+}
 sudo systemctl stop wellforge-node.service
-sudo gpasswd -a wellforge wfprobe-foreign >/dev/null || fail "add the probe membership"
+sudo gpasswd -a wellforge wfprobe-foreign >/dev/null || die "add the probe membership"
 say "account database now: $(id wellforge)"
-restart_runtime
+restart_runtime "$(printf '%s\n' "$WF_GID" "$FG" | sort -n | xargs)"
 sudo systemctl reset-failed wellforge-node.service 2>/dev/null; sudo systemctl start wellforge-node.service
 wait_for 120 "phase refused (service_credential)" refused_with identity_conflict service_credential \
   || fail "A20 fail-closed: the service did not refuse its own inherited group (status: $(status_json | tr -d '\n' | head -c 300))"
@@ -382,7 +454,7 @@ DOCM="$(fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); 
 say "doctor runtime_identity with the membership (node refused and stopped; the runtime is still judged): $DOCM"
 assert "A20 doctor: with the node refused, runtime_identity still fails identity_conflict on the inherited group" \
   sh -c 'case "$1" in "fail identity_conflict |"*) printf "%s" "$1" | grep -Eq "groups=[0-9,]*\b$2\b" ;; *) false ;; esac' _ "$DOCM" "$FG"
-sudo gpasswd -d wellforge wfprobe-foreign >/dev/null || fail "remove the probe membership"
+sudo gpasswd -d wellforge wfprobe-foreign >/dev/null || die "remove the probe membership"
 say "account database restored: $(id wellforge); the runtime still carries the group until it restarts"
 sudo systemctl reset-failed wellforge-node.service 2>/dev/null; sudo systemctl restart wellforge-node.service
 wait_for 240 "phase refused (runtime_identity)" refused_with identity_conflict runtime_identity \
@@ -391,7 +463,7 @@ FC2="$(status_json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(
 JLINE="$(sudo journalctl -u wellforge-node.service --no-pager -q -n 40 2>/dev/null | grep -m 3 'runtime_identity pid' | sed 's/^.*wellforge-node service: //')"
 say "service log names: $JLINE"
 assert "A20 fail-closed: the refusal names a runtime process and the foreign gid" sh -c 'printf "%s" "$1" | grep -Eq "groups=[0-9,]*\b$2\b"' _ "$JLINE" "$FG"
-restart_runtime
+restart_runtime "$WF_GID"
 sudo systemctl reset-failed wellforge-node.service 2>/dev/null; sudo systemctl restart wellforge-node.service
 wait_for 240 "status phase ready" phase_is ready || fail "A20 recovery: the service did not come back to ready after the membership was removed"
 idreader > "$WORK/ids-after.txt" 2>&1; IDA=$?
@@ -399,8 +471,8 @@ assert "A20 recovery: the independent reader is clean again" test "$IDA" = 0
 RIDOC2="$(fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); c=[c for c in d["checks"] if c["name"]=="runtime_identity"][0]; print(c["outcome"])')"
 assert "A20 recovery: doctor runtime_identity ok again" test "$RIDOC2" = ok
 ev A20 "fail-closed on a real membership (gpasswd -a wellforge wfprobe-foreign, gid $FG)" "own credential: $FC1; runtime only (membership removed, runtime not restarted): $FC2; log: $JLINE; doctor with the membership: ${DOCM%%|*}; after removal and restart: phase $(status_phase), reader exit $IDA, doctor $RIDOC2"
-sudo groupdel wfprobe-foreign || fail "remove the probe group"
-sudo rm -rf "$ACC"
+cleanup_9b
+ev A20 "probe cleanup" "group wfprobe-foreign: $(getent group wfprobe-foreign >/dev/null && echo present || echo removed); $ACC: $([ -e "$ACC" ] && echo present || echo removed); wellforge groups: $(id -nG wellforge)"
 endgroup
 
 # ── 10. AC-3: verify after tamper on the INSTALLED tree (each restored) ──────────────────────────────
@@ -455,7 +527,8 @@ ev AC-4 "transient exit 75 is retried" "first: [$A1]; later: [$A2]"
 sudo systemctl stop wellforge-node.service; restore_cfg
 uctl start wellforge-docker.service
 wait_for 120 "node daemon answers again" wfdocker version
-if [ "$(sudo stat -c %a "$SOCK")" != 600 ]; then say "NOTE: socket mode $(sudo stat -c %a "$SOCK") after the daemon restart (the gap recorded in step 6); restricting it to 0600 so the rest of the run can proceed"; sudo chmod 0600 "$SOCK"; fi
+SM13="$(sudo stat -c %a "$SOCK" 2>&1)"
+assert "the runtime socket is 0600 after the daemon restart (set by the unit's ExecStartPost, never by this test): $SM13" test "$SM13" = 600
 
 say "--- (b) permanent refusal: exit 0, phase refused, NOT restarted"
 edit_cfg operator_uid
