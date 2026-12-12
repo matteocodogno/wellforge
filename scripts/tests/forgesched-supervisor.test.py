@@ -577,6 +577,22 @@ C.check("attempt_summary: ids, procedure, adapter, backend, outcomes, model repo
          ex["exit_code"], ex["model"], ex["usage"]["tokens"], ex["cost"]["estimate"], ex["cost"]["actual"]),
         ("native-execute", "fake", "host", "succeeded", "success", "accepted", 0,
          {"reported": "fake-model", "requested": None}, 15, 0.001, None))
+# D-NET-1 on the host backend (which cannot isolate the network): every attempt records what it asked WF-008A for and whether
+# the backend enforced it. The gates are WANTED `none` (plan §6) and run `unrestricted` only because the envelope chose that
+# and the host accepts nothing else; none of them is recorded as isolated.
+net = {s["ref"]: s["network"] for s in summ if s["network"]}
+C.check("host: every attempt that runs on a backend (prepare, execute, review, verify) carries its network record; the runner's own "
+        "approval and close tasks, which never reach a backend, carry none",
+        (sorted(net), sorted(s["ref"] for s in summ if not s["network"])), (["execute", "prepare", "review", "verify"],
+                                                                           ["close", "spec-approval"]))
+C.check("host: prepare and verify are gate attempts wanted `none`, asked `unrestricted`, recorded NOT isolated, with the reason",
+        [(net[r]["wanted"], net[r]["requested"], net[r]["envelope"], net[r]["isolated"], "cannot isolate" in net[r]["why"])
+         for r in ("prepare", "verify")], [("none", "unrestricted", "unrestricted", False, True)] * 2)
+C.check("host: the RunRequest of each gate agrees with its record",
+        sorted((c.network_policy) for c in h.calls if SV.NATIVE_GATE in c.spec["argv"]), ["unrestricted"] * 2)
+C.check("host: execute and review keep the envelope's policy and claim no isolation either",
+        [(net[r]["wanted"], net[r]["requested"], net[r]["isolated"], "why" in net[r]) for r in ("execute", "review")],
+        [("unrestricted", "unrestricted", False, False)] * 2)
 blob = json.dumps(summ)
 C.check("attempt_summary holds no prompt and no transcript text", ("make it so" in blob, "Looks fine" in blob,
                                                                      "REVIEW:" in blob), (False, False, False))
@@ -681,6 +697,11 @@ C.check("close started only after gate:ci succeeded (completion edge)",
 C.check("gate:ci does not move the head; the stages do", ((by["gate:ci"]["attempts"][-1]["delivery"] or {}).get("delivery_outcome"),
                                                          v["head"]["head_sha"] == by["record"]["attempts"][-1]["delivery"]["output_sha"]),
         ("discarded", True))
+gsum = {s["ref"]: s["network"] for s in facts(w, rep["run_id"], "attempt_summary")}
+C.check("host, full profile: gate:ci is wanted `none`, asked `unrestricted`, recorded not isolated; the stages keep the envelope's",
+        (gsum["gate:ci"]["wanted"], gsum["gate:ci"]["requested"], gsum["gate:ci"]["isolated"],
+         {gsum[r]["requested"] for r in ("specify", "implement")}, {gsum[r]["isolated"] for r in ("specify", "implement")}),
+        ("none", "unrestricted", False, {"unrestricted"}, {False}))
 # gate:ci fails for good: close never starts, the run is incomplete
 def ci_worker_fails(req):
     argv = list(req.spec["argv"])

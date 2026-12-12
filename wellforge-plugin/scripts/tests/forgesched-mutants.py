@@ -57,7 +57,7 @@ def add(mid, rel, old, new, nth=None, suites=None):
     MUTANTS.append(Mutant(mid, rel, fn, suites))
 
 
-POL, REQ = "forgesched/policy.py", "forgesched/request.py"
+POL, REQ, SUP = "forgesched/policy.py", "forgesched/request.py", "forgesched/supervisor.py"
 
 
 def build():
@@ -142,6 +142,19 @@ def build():
     add("glob:empty-segments-kept", POL, "    segs = [s for s in g.split(\"/\") if s not in (\"\", \".\")]", "    segs = g.split(\"/\")")
     add("glob:backslash-kept", POL, "    g = glob.replace(\"\\\\\", \"/\")", "    g = glob")
     add("glob:nul-usable", POL, "    if not isinstance(glob, str) or not glob or \"\\0\" in glob:", "    if not isinstance(glob, str) or not glob:")
+    # ── the network of a gate attempt (D-NET-1, plan §6): decided from the task kind, never inherited, never over-claimed ──
+    add("net:gate-inherits-workload-policy", SUP, '"network_policy": net["requested"],',
+        '"network_policy": info.get("network_policy") or env.get("network_policy", "none"),')
+    add("net:gate-treated-as-workload", SUP, '    if kind != "gate":\n        policy = adapter_policy or envelope_policy', '    if True:\n        policy = adapter_policy or envelope_policy')
+    add("net:adapter-may-widen-gate", SUP, "    if network_isolated(backend, GATE_NETWORK):\n        policy = GATE_NETWORK",
+        "    if network_isolated(backend, GATE_NETWORK):\n        policy = adapter_policy or GATE_NETWORK")
+    add("net:gate-wants-envelope-policy", SUP, 'GATE_NETWORK = "none"      #', 'GATE_NETWORK = "unrestricted"      #')
+    add("net:non-enforcing-backend-always-unrestricted", SUP, '        policy = "unrestricted" if envelope_policy == "unrestricted" else GATE_NETWORK',
+        '        policy = "unrestricted"')
+    add("net:isolation-claimed-without-enforcement", SUP, '.get("no_outbound_network", "N")).startswith("E"))',
+        '.get("no_outbound_network", "N")).startswith(("E", "N")))')
+    add("net:isolation-claimed-for-unknown-column", SUP, '.get("no_outbound_network", "N")).startswith("E"))',
+        '.get("no_outbound_network", "E")).startswith("E"))')
 
 
 def run_suite(tree, suite):

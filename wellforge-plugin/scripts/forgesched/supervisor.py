@@ -7,9 +7,11 @@
 2. `set_attempt_deadline(min(now + attempt_timeout_s, run_deadline))`, an absolute UTC time in the store, so a
    restart recomputes what is left from it (AC-4.3);
 3. `adapter.launch(ctx)` (or the gate argv of a gate task);
-4. the WF-008A `RunRequest`: `repo = <state>/repo.git`, `sha` = the attempt's input commit, backend and network from
-   the envelope (`trusted_host` = the envelope chose the host backend), `authorization` / `authorized_by` from the
-   run's request binding (the submitting uid and the request digest), `lease_s` = the deadline plus a margin (A3),
+4. the WF-008A `RunRequest`: `repo = <state>/repo.git`, `sha` = the attempt's input commit, the backend from the envelope
+   (`trusted_host` = the envelope chose the host backend) and the network from `attempt_network`: the envelope's policy for a
+   workload attempt, `none` for a gate attempt on a backend that enforces it (never inherited; plan §6, D-NET-1),
+   `authorization` / `authorized_by` from the run's request binding (the submitting uid and the request digest),
+   `lease_s` = the deadline plus a margin (A3),
    `spec.timeout_s` = the deadline minus now, the harness config dir (A2) under `<state>/harness`;
 5. host attempts run `[<python>, -I, -S, <wsinit.py>, --repo, <repo.git>, --sha, <input>, --, *launch.argv]`;
 6. `run_attempt` runs in its own thread; this thread renews the lease every 300 s while it runs, delivers an
@@ -133,6 +135,45 @@ def moves_head(spec):
 
 def _epoch(ts):
     return parse_ts(ts).timestamp()
+
+
+GATE_NETWORK = "none"      # plan §6: a gate or verification attempt asks for no network at all
+
+
+def network_isolated(backend, policy):
+    """Does `backend` ENFORCE "no outbound network" under `policy`? Read from WF-008A's own tables, never assumed: the backend
+    must declare the guarantee (`ENFORCED`) and the (backend, policy) column of the guarantee table must say enforced. The host
+    backend declares nothing; an unknown backend or policy has no column. So an unknown is never reported as isolated."""
+    from forgeworker import policy as wp
+    return ("no_outbound_network" in wp.ENFORCED.get(backend, ())
+            and str(wp.guarantees_for(backend, policy).get("no_outbound_network", "N")).startswith("E"))
+
+
+def attempt_network(kind, backend, envelope_policy, *, adapter_policy=None):
+    """The network of one attempt, decided here from the task kind and never from adapter-supplied launch info (D-NET-1).
+
+    * a gate attempt (native `prepare` / `verify`, a full-profile `gate:<producer>`) WANTS `none` (plan §6) whatever the
+      workload's envelope says: it never inherits `unrestricted`, or a controlled-egress policy WF-008C adds. On a backend that
+      enforces `none` it asks for `none`. On a backend that cannot isolate (host) it asks for `unrestricted` only when the
+      envelope itself chose that (the one value the host backend accepts, the trust being the operator's), else it still asks
+      for `none` and WF-008A refuses it. Either way the record says `isolated: False`: no isolation is claimed there.
+    * any other attempt keeps the envelope's policy (an adapter's own `network_policy` still applies, as before).
+
+    -> {"backend", "envelope", "wanted", "requested", "isolated", "why"?}: `requested` is what WF-008A is asked for,
+    `isolated` whether the backend enforces "no outbound network" under it."""
+    if kind != "gate":
+        policy = adapter_policy or envelope_policy
+        return {"backend": backend, "envelope": envelope_policy, "wanted": policy, "requested": policy,
+                "isolated": network_isolated(backend, policy)}
+    if network_isolated(backend, GATE_NETWORK):
+        policy = GATE_NETWORK
+    else:
+        policy = "unrestricted" if envelope_policy == "unrestricted" else GATE_NETWORK
+    rec = {"backend": backend, "envelope": envelope_policy, "wanted": GATE_NETWORK, "requested": policy,
+           "isolated": network_isolated(backend, policy)}
+    if not rec["isolated"]:
+        rec["why"] = "the %s backend cannot isolate the network: this gate attempt is not network-isolated" % backend
+    return rec
 
 
 class _GateIncomplete(Exception):
@@ -581,11 +622,13 @@ class Supervisor:
         spec = {"argv": argv, "timeout_s": timeout_s, "required_credential_names": list(info.get("required") or [])}
         if info.get("harness_config"):
             spec["harness_config"] = list(info["harness_config"])
+        net = a.network = attempt_network(a.spec.get("kind"), backend, env.get("network_policy", "none"),
+                                          adapter_policy=info.get("network_policy"))
         who = "uid:%s" % rq.get("caller_uid")
         data = {"run_id": a.run_id, "task_id": a.task_id, "attempt_id": a.attempt_id, "holder": self.holder,
                 "token": a.token, "repo": self.repo.path, "sha": input_sha, "state_dir": self.node_state, "spec": spec,
                 "runs_root": self.runs_root, "scratch_root": self.scratch_root, "backend": backend,
-                "network_policy": info.get("network_policy") or env.get("network_policy", "none"),
+                "network_policy": net["requested"],
                 "trusted_host": backend == "host",
                 "authorization": {"authorized_by": who, "time": rq.get("created_at") or self._now(store),
                                   "scope": "run %s request %s" % (a.run_id, rq.get("request_sha256"))},
@@ -810,6 +853,7 @@ class Supervisor:
             "attempt_id": a.attempt_id, "task_id": a.task_id, "run_id": a.run_id, "ref": a.ref, "seq": a.seq,
             "procedure": a.spec.get("procedure"), "kind": a.spec.get("kind"), "adapter": name,
             "backend": (req.get("envelope") or {}).get("backend"),
+            "network": getattr(a, "network", None),
             "claimed_at": a.claimed_at, "started_at": a.started_at, "ended_at": a.ended_at or self._now(store),
             "deadline_utc": getattr(a, "deadline", None), "exit_code": getattr(a, "exit", None),
             "status": (getattr(a, "result", None) or {}).get("status"), "outcome": outcome,

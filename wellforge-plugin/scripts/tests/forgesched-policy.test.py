@@ -349,6 +349,137 @@ TRUTH = [("src/a/**", "src/*/x.py", True), ("src/a/*", "docs/*", False), ("src/*
 for a, b, want in TRUTH:
     C.check("globs_overlap(%r, %r)" % (a, b), (P.globs_overlap(a, b), P.globs_overlap(b, a)), (want, want))
 
+# ══ 5. the network policy of an attempt (WF-009 D-NET-1; plan §6: gate attempts run with network `none` where the
+#       backend supports it) ═══════════════════════════════════════════════════════════════════════════════════════
+print("# 5. attempt network policy")
+import copy  # noqa: E402
+import datetime  # noqa: E402
+
+from forgesched import delivery as DL  # noqa: E402
+from forgesched import supervisor as SV  # noqa: E402
+from forgeworker import run as RUN  # noqa: E402
+
+# 5a. the decision as a table: (kind, backend, workload policy) -> (policy sent to the backend, wanted, isolated)
+NET = [
+    # a gate on a backend that enforces `none`: always `none`, whatever the workload's policy (never inherited)
+    ("gate", "container", "unrestricted", "none", "none", True),
+    ("gate", "container", "none", "none", "none", True),
+    ("gate", "container", "run-local", "none", "none", True),
+    ("gate", "container", "allowlist", "none", "none", True),
+    ("gate", "container", "controlled-egress", "none", "none", True),
+    ("gate", "container", "no-such-policy", "none", "none", True),
+    # a gate on the host backend, which enforces nothing (WF-008A ENFORCED["host"] is empty): it is wanted `none`, runs
+    # `unrestricted` only when the envelope itself chose that, and is never recorded as isolated
+    ("gate", "host", "unrestricted", "unrestricted", "none", False),
+    ("gate", "host", "none", "none", "none", False),
+    ("gate", "host", "controlled-egress", "none", "none", False),
+    ("gate", "host", "run-local", "none", "none", False),
+    # an unknown backend enforces nothing either
+    ("gate", "elsewhere", "unrestricted", "unrestricted", "none", False),
+    ("gate", "elsewhere", "none", "none", "none", False),
+    # a workload attempt keeps the envelope's policy; isolated only where the backend enforces that policy
+    ("harness", "container", "unrestricted", "unrestricted", "unrestricted", False),
+    ("harness", "container", "none", "none", "none", True),
+    ("harness", "container", "run-local", "run-local", "run-local", True),
+    ("harness", "container", "controlled-egress", "controlled-egress", "controlled-egress", False),
+    ("harness", "host", "unrestricted", "unrestricted", "unrestricted", False),
+    ("harness", "host", "none", "none", "none", False),
+]
+for kind, backend, env_policy, want_policy, want_wanted, want_iso in NET:
+    got = SV.attempt_network(kind, backend, env_policy)
+    C.check("attempt_network(%s, %s, envelope %s)" % (kind, backend, env_policy),
+            (got["requested"], got["wanted"], got["isolated"], got["envelope"], got["backend"]),
+            (want_policy, want_wanted, want_iso, env_policy, backend))
+C.check("an adapter's own network_policy never widens a gate (info is ignored for kind gate)",
+        SV.attempt_network("gate", "container", "unrestricted", adapter_policy="unrestricted")["requested"], "none")
+C.check("... and a workload keeps honouring it as before (unchanged behaviour outside the gates)",
+        SV.attempt_network("harness", "container", "none", adapter_policy="run-local")["requested"], "run-local")
+C.check("a gate's record says the backend could not isolate it, in words",
+        "cannot isolate" in SV.attempt_network("gate", "host", "unrestricted")["why"], True)
+C.check("a gate's record says nothing of the sort on a backend that does isolate",
+        SV.attempt_network("gate", "container", "unrestricted").get("why"), None)
+
+# 5b. the same decision through the supervisor's RunRequest, on real runs of both profiles
+ST2 = os.path.join(ROOT, "st2")
+os.makedirs(ST2, 0o700)
+os.chmod(ST2, 0o700)
+for name, obj in (("runner.json", {"schema": CF.SCHEMA, "adapters": {}, "node": {"backends": ["host", "container"]}}),
+                  ("operators.json", {"operators": [{"uid": ME, "roles": ["operator", "approver"]}]})):
+    fd = os.open(os.path.join(ST2, name), os.O_WRONLY | os.O_CREAT, 0o600)
+    os.write(fd, json.dumps(obj).encode())
+    os.close(fd)
+CFG2 = CF.load(ST2, allow_sticky=sticky(ROOT))
+REPO2 = DL.RunRepo(ST2, allow_sticky=sticky(ROOT))
+STORE2 = Store.open(REPO2.path, clock=CLOCK)
+IMAGE = {"image_id": "sha256:" + "a" * 64, "definition": "/nonexistent/definition.json", "platform": ["linux", "amd64"]}
+SUP = SV.Supervisor(STORE2, CFG2, ADAPTERS, run_repo=REPO2, python=sys.executable, gate_python=sys.executable,
+                    controller_python=sys.executable, node_state=os.path.join(ROOT, "node"),
+                    verifier=lambda r, a: {}, container={"runtime_id": "rt-1", "image": IMAGE})
+
+
+def submit2(profile, backend, policy):
+    _n[0] += 1
+    rep = R.submit(STORE2, CFG2, {"schema": R.SCHEMA, "request_id": "n-%d" % _n[0], "repo": SRC, "base": BASE_SHA,
+                                  "feature": "specs/0001-demo", "objective": "x", "acceptance": ["AC-1"],
+                                  "profile": profile, "rigor": "production" if profile == "native" else "mvp",
+                                  "declared_risk": "low", "harness": {"adapter": "fake"}, "scope": {"paths": ["src/**"]},
+                                  "envelope": {"backend": backend, "network_policy": policy}},
+                   ME, ADAPTERS, spec_reader=R.git_blob_reader(os.path.join(SRC, ".git")))
+    assert rep["ok"], rep
+    return rep
+
+
+def request_for(rep, ref, *, info=None, envelope_policy=None):
+    """The RunRequest the supervisor would hand WF-008A for task `ref`, built by the real `_request` and then parsed by
+    WF-008A's own strict `RunRequest.from_data` (so a field it would refuse is refused here too)."""
+    view = copy.deepcopy(STORE2.run_view(rep["run_id"]))
+    if envelope_policy is not None:                      # a value submit would refuse today (a future policy)
+        view["request"]["request"]["envelope"]["network_policy"] = envelope_policy
+    task = next(t for t in view["tasks"] if t["ref"] == ref)
+    now = CLOCK.now()
+    a = SV._Attempt(run_id=rep["run_id"], task_id=task["task_id"], ref=ref, spec=task["spec"], attempt_id="att-" + ref,
+                    seq=1, token=1, view=view, task=task,
+                    deadline=SV.format_ts(SV.parse_ts(now) + datetime.timedelta(seconds=600)))
+    data = SUP._request(STORE2, a, BASE_SHA, ["/bin/true"], dict(info or {}))
+    return RUN.RunRequest.from_data(data), a
+
+
+for backend in ("container", "host"):
+    for policy in ("unrestricted", "none"):
+        nat, full = submit2("native", backend, policy), submit2("full", backend, policy)
+        label = "%s, workload %s" % (backend, policy)
+        for rep, ref, kind in ((nat, "prepare", "gate"), (nat, "verify", "gate"), (full, "gate:ci", "gate"),
+                               (nat, "execute", "harness"), (full, "implement", "harness")):
+            req, a = request_for(rep, ref)
+            want = SV.attempt_network(kind, backend, policy)["requested"]
+            C.check("%s: %s -> RunRequest.network_policy" % (label, ref), (req.network_policy, a.network["requested"]),
+                    (want, want))
+            if kind == "gate":
+                C.check("%s: %s is wanted `none` (the plan) whatever the envelope" % (label, ref), a.network["wanted"], "none")
+                C.check("%s: %s is isolated exactly where the backend enforces it" % (label, ref),
+                        (a.network["isolated"], a.network["backend"]), (backend == "container", backend))
+            else:
+                C.check("%s: %s keeps the envelope's policy and claims isolation only if enforced" % (label, ref),
+                        (req.network_policy, a.network["isolated"]), (policy, backend == "container" and policy == "none"))
+        # an adapter that says `unrestricted` in its launch info cannot widen a gate
+        req, a = request_for(nat, "prepare", info={"network_policy": "unrestricted"})
+        C.check("%s: launch info naming `unrestricted` does not widen a gate" % label, req.network_policy,
+                SV.attempt_network("gate", backend, policy)["requested"])
+        req, a = request_for(full, "gate:ci", info={"network_policy": "unrestricted", "grants": []})
+        C.check("%s: ... nor the gate:<producer> adapter path" % label, req.network_policy,
+                SV.attempt_network("gate", backend, policy)["requested"])
+
+# a policy submit would not accept today (WF-008C's controlled-egress) is never inherited by a gate
+for backend in ("container", "host"):
+    rep = submit2("native", backend, "unrestricted")
+    for ref in ("prepare", "verify"):
+        req, a = request_for(rep, ref, envelope_policy="controlled-egress")
+        C.check("%s: a controlled-egress envelope leaves %s on `none`" % (backend, ref), (req.network_policy, a.network["wanted"]),
+                ("none", "none"))
+    req, a = request_for(rep, "execute", envelope_policy="controlled-egress")
+    C.check("%s: ... while the workload keeps the envelope's value" % backend, req.network_policy, "controlled-egress")
+
+STORE2.close()
 STORE.close()
 shutil.rmtree(ROOT, ignore_errors=True)
 C.done()

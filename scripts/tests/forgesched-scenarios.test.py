@@ -715,8 +715,80 @@ def s11_macos_host_unverified(ctx):
                                                                  [s.get("status") for s in summ], v["state"]))
     C.check("s11 the host attempt ended termination_unverified (handed to recovery, never completed)",
             [s.get("status") for s in summ], ["termination_unverified"])
+    C.check("s11 D-NET-1: the host gate attempt is recorded as wanting `none`, asking `unrestricted` (the envelope's, the only one the "
+            "host accepts) and NOT isolated: no isolation is claimed",
+            [(s["network"]["wanted"], s["network"]["requested"], s["network"]["isolated"]) for s in summ],
+            [("none", "unrestricted", False)])
     C.check("s11 recovery reconciled it and could not prove the end: the task is needs_human, never retried",
             (pr["state"], pr["state_reason"], len(pr["attempts"])), ("needs_human", "execution_status_unknown", 1))
+
+
+@scenario
+def s13_gate_network_isolation(ctx):
+    """D-NET-1 (plan §6): a run whose envelope is `network_policy: unrestricted` still runs its gate and verification attempts
+    network-isolated where the backend can enforce that; where it cannot (host), the attempt is recorded as not isolated."""
+    container = ctx.backend == "container"
+    watch = ctx.rig.docker.watch_workers() if container else None
+    try:
+        rc, rep = submit(ctx, ctx.rig.request("s13 gate network", tag="net-probe", paths=("src/s13/**",),
+                                              network_policy="unrestricted"))
+        C.check("s13 a run whose envelope is network_policy unrestricted is accepted by submit", (rc, rep.get("ok")), (0, True))
+        run = rep["run_id"]
+        v = closed(ctx, run)
+    finally:
+        if watch is not None:
+            watch.stop()
+    print("#   s13 run %s: %s %s, tasks %s" % (run, v["state"], S.close_verdict(ctx.R, run), S.task_states(v)))
+    C.check("s13 the run still executes and verifies to accepted", (v["state"], v["result"], S.close_verdict(ctx.R, run)),
+            ("closed", "completed", "accepted"))
+    ids = {t["ref"]: t["attempts"][-1]["attempt_id"] for t in v["tasks"] if t["attempts"]}
+    rec = {s["ref"]: s["network"] for s in ctx.R.facts(run, "attempt_summary") if s.get("network")}
+    print("#   s13 attempt network records: %s" % json.dumps(rec, sort_keys=True))
+    GATES, WORKLOAD = ("prepare", "verify"), ("execute", "review")
+    C.check("s13 every attempt that reaches a backend has a network record; the record keeps the envelope's policy apart from "
+            "what the attempt asked for", (sorted(rec), {r: rec[r]["envelope"] for r in rec}),
+            (sorted(GATES + WORKLOAD), {r: "unrestricted" for r in GATES + WORKLOAD}))
+    C.check("s13 the workload (execute, review) asked for the envelope's `unrestricted`, and claims no isolation",
+            [(rec[r]["requested"], rec[r]["isolated"]) for r in WORKLOAD], [("unrestricted", False)] * 2)
+    C.check("s13 both gate attempts WANT `none` whatever the envelope says", [rec[r]["wanted"] for r in GATES], ["none", "none"])
+    if not container:
+        # the host backend enforces no network isolation (WF-008A ENFORCED["host"] is empty): the gate runs `unrestricted`
+        # because the envelope chose that and the host accepts nothing else, and the record says so instead of claiming `none`
+        C.check("s13 host: the gates ran `unrestricted`, are recorded NOT isolated, with the reason, and claim nothing",
+                [(rec[r]["requested"], rec[r]["isolated"], "cannot isolate" in rec[r].get("why", "")) for r in GATES],
+                [("unrestricted", False, True)] * 2)
+        return
+    C.check("s13 container: both gate attempts asked WF-008A for `none` and are recorded isolated",
+            [(rec[r]["requested"], rec[r]["isolated"], "why" in rec[r]) for r in GATES], [("none", True, False)] * 2)
+    # the EFFECTIVE configuration: what the daemon says each worker container was created with (not the policy string)
+    seen = watch.by_attempt
+    print("#   s13 daemon view per attempt: %s (watch errors: %s)"
+          % (json.dumps({r: seen.get(ids[r]) for r in GATES + WORKLOAD}, sort_keys=True), watch.errors[:3]))
+    C.check("s13 the daemon saw a worker container for every one of the four attempts", sorted(a for a in ids.values() if a in seen),
+            sorted(ids[r] for r in GATES + WORKLOAD))
+    C.check("s13 EFFECTIVE (docker inspect): each gate worker container was created with NetworkMode `none` and is attached "
+            "to no network at all", [(seen[ids[r]]["network_mode"], seen[ids[r]]["networks"]) for r in GATES], [("none", [])] * 2)
+    C.check("s13 EFFECTIVE (docker inspect): the unrestricted workload worker is attached to exactly one run-owned bridge network "
+            "(wf-net-*) and its NetworkMode is not `none`",
+            [(seen[ids[r]]["network_mode"] != "none", [n.startswith("wf-net-") for n in seen[ids[r]]["networks"]]) for r in WORKLOAD],
+            [(True, [True])] * 2)
+    C.check("s13 the records agree with the daemon: isolated is true exactly where the container has no network",
+            {r: rec[r]["isolated"] for r in GATES + WORKLOAD}, {r: seen[ids[r]]["network_mode"] == "none" for r in GATES + WORKLOAD})
+    # the same fact from inside the gate attempts: no route, loopback only
+    probes = {}
+    for r in GATES:
+        path = os.path.join(ctx.main, "attempts", run, ids[r], "output.log")
+        with open(path, errors="replace") as f:
+            for ln in f:
+                if ln.startswith('{"netprobe"'):
+                    probes[r] = json.loads(ln)["netprobe"]
+    print("#   s13 probes from inside the gate attempts: %s" % json.dumps(probes, sort_keys=True))
+    # (Docker Desktop's kernel lists unconfigured tunnel devices (tunl0, gre0, sit0 ...) in every namespace: what matters is a route
+    # and an ethernet device, and neither exists in a `none` container)
+    C.check("s13 INSIDE each gate attempt: no route to an outside address (ENETUNREACH), loopback present, no ethernet device",
+            [(probes.get(r, {}).get("route"), "lo" in (probes.get(r, {}).get("interfaces") or []),
+              [i for i in probes.get(r, {}).get("interfaces") or [] if i.startswith(("eth", "en", "veth"))]) for r in GATES],
+            [("ENETUNREACH", True, [])] * 2)
 
 
 @scenario
@@ -774,7 +846,7 @@ def s12_doctor(ctx):
 
 ORDER = [s01_fake_end_to_end, s02_dispatch_profiles, s03_concurrency_and_edges, s05_worker_death_timeout_cancel,
          s05b_verification_unavailable, s06_bounded_retry, s07_approvals, s07b_approval_after_head_moves, s09_prerequisites, s10_terminal_outcomes,
-         s12_doctor, s04_restart]
+         s13_gate_network_isolation, s12_doctor, s04_restart]
 
 
 # ═══ per backend ════════════════════════════════════════════════════════════════════════════════════════════════

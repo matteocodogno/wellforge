@@ -103,6 +103,26 @@ if proc == "prepare":
         if "\nbase:" not in text.split("\n---", 1)[0]:
             with open(spec, "w") as f:
                 f.write(text.replace("---\n", "---\nbase: %s\n" % head, 1))
+if "--probe" in sys.argv:
+    # D-NET-1: what network this attempt really has, seen from inside it. A UDP connect() sends nothing: it only asks the kernel
+    # for a route, and fails ENETUNREACH when the container has none. The interface list is the other half of the same fact.
+    import errno, socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))
+        route = "route"
+    except OSError as e:
+        route = errno.errorcode.get(e.errno, str(e.errno))
+    finally:
+        s.close()
+    try:
+        ifaces = sorted(os.listdir("/sys/class/net"))
+    except OSError:
+        ifaces = None
+    print(json.dumps({"netprobe": {"procedure": proc, "route": route, "interfaces": ifaces}}), flush=True)
+if "--hold" in sys.argv:          # stay alive long enough for the test to read the daemon's view of this container
+    import time
+    time.sleep(float(sys.argv[sys.argv.index("--hold") + 1]))
 print(json.dumps({"procedure": proc, "outcome": code, "failing": ["tests: 1 failed"] if code else [],
                   "input": sorted(os.listdir(".forge/runs"))}))
 sys.exit(code)
@@ -283,7 +303,7 @@ def behaviour(ctx, *, counter):
             {"do": "commit", "message": "feat: %s attempt %d" % (proc, seq)},
             {"do": "usage", "input_tokens": 10, "output_tokens": 5, "cache_read_tokens": 0, "cache_write_tokens": 0,
              "cost_usd": 0.001}]
-    if tag == "slow":
+    if tag in ("slow", "net-probe"):
         return [init, {"do": "sleep", "seconds": 3}] + work + done
     if tag == "crash-kill":                      # 1: the worker crashes; 2: silent until its controller is killed
         if seq == 1:
@@ -360,6 +380,8 @@ def _scen_classes():
                 req = (a.view.get("request") or {}).get("request") or {}
                 code = gate_exit(tag_of(req.get("objective")), proc)
                 extra = ["--set-base"] if tag_of(req.get("objective")) == "moves-head" else []
+                if tag_of(req.get("objective")) == "net-probe":
+                    extra = ["--probe", "--hold", "2"]
                 return [self.standin_python, "-I", STANDIN_REL, proc, "--exit", str(code)] + extra, {"gate": proc}
             return super()._argv(store, a, input_sha)
 
@@ -630,14 +652,15 @@ class Rig:
         return Serve(self, state, self.serve_cfg(state, **over))
 
     def request(self, objective, *, tag="ok", paths=("src/**",), profile="native", rigor="production", risk="low",
-                preauth=("spec-approval",), budgets=None, adapter="fake", verification=None, request_id=None):
+                preauth=("spec-approval",), budgets=None, adapter="fake", verification=None, request_id=None,
+                network_policy=None):
         self._n += 1
         req = {"schema": "wellforge-run-request/1", "request_id": request_id or "scen-%s-%d" % (secrets.token_hex(3), self._n),
                "repo": self.src, "base": self.base, "feature": "specs/0001-demo",
                "objective": "%s [scen:%s]" % (objective, tag), "acceptance": ["AC-1"], "profile": profile,
                "rigor": rigor, "declared_risk": risk, "harness": {"adapter": adapter}, "scope": {"paths": list(paths)},
                "envelope": {"backend": self.backend,
-                            "network_policy": "unrestricted" if self.backend == "host" else "none"},
+                            "network_policy": network_policy or ("unrestricted" if self.backend == "host" else "none")},
                "preauthorized": list(preauth)}
         if budgets:
             req["budgets"] = budgets
@@ -974,6 +997,12 @@ class Docker:
                            trusted_peers=[{"uid": self.peer.uid, "exe": self.peer.exe}], trusted_group=group)
         self.ctl = write_ctl(os.path.join(rig.root, "ctl.py"), data_root=self.data_root, allow_sticky=rig.allow_sticky)
 
+    def watch_workers(self):
+        """Start sampling, in a thread, what the DAEMON says each worker container of this suite's runtime has for a network
+        (`HostConfig.NetworkMode`, the networks it is attached to). It reads the effective configuration of the container
+        as created, not the policy string the runner asked for. Returns a `Watch`: `.stop()`, then `.by_attempt`."""
+        return Watch(self)
+
     def mine(self, kind):
         out, seen = [], set()
         labels = ["%s=%s" % (SUITE_LABEL, self.suite), "wf.runtime=%s" % self.rt_id] + \
@@ -998,6 +1027,41 @@ class Docker:
         left = {k: [(o.get("Names") or [o.get("Name")])[0] for o in self.mine(k)] for k in ("containers", "networks", "volumes")}
         image_left = self.built and not keep_image and self.call("GET", "/images/%s/json" % self.tag)[0] == 200
         return {k: v for k, v in left.items() if v}, bool(image_left)
+
+
+class Watch:
+    """Polls the daemon for the suite's worker containers and keeps, per attempt, the first inspection of each: network mode, attached
+    networks and the labels that tie it to a run and an attempt (kind `wrk`: the worker; not a probe, preflight or sandbox). A container is seen from its creation until its removal."""
+
+    def __init__(self, docker, period=0.05):
+        self.d, self.period = docker, period
+        self.by_attempt = {}
+        self.errors = []
+        self._stop = threading.Event()
+        self._t = threading.Thread(target=self._loop, name="docker-watch", daemon=True)
+        self._t.start()
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                for o in self.d.list("containers", "wf.runtime=%s" % self.d.rt_id):
+                    labels = o.get("Labels") or {}
+                    att = labels.get("wf.attempt")
+                    if att is None or labels.get("wf.kind") != "wrk" or att in self.by_attempt:
+                        continue
+                    info = self.d.json("GET", "/containers/%s/json" % o["Id"])
+                    nets = info.get("NetworkSettings", {}).get("Networks") or {}
+                    self.by_attempt[att] = {"network_mode": (info.get("HostConfig") or {}).get("NetworkMode"),
+                                            "networks": sorted(nets), "run": labels.get("wf.run"),
+                                            "internal": {n: v.get("NetworkID") for n, v in nets.items()}}
+            except Exception as e:  # noqa: BLE001 - a container removed between the list and the inspect
+                self.errors.append("%s: %s" % (type(e).__name__, str(e)[:120]))
+            self._stop.wait(self.period)
+
+    def stop(self):
+        self._stop.set()
+        self._t.join(10)
+        return self
 
 
 def provenance_line(backend, docker):
