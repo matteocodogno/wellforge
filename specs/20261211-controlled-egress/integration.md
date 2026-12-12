@@ -62,6 +62,7 @@ Nothing here is authorized to run. Each window needs its own explicit go-ahead f
 - **The record.** The approval record is administrator-controlled and immutable to the service (root-owned configuration).
 - **The binding.** It is bound to the exact run, attempt, policy snapshot (`policy_digest`), worker and enforcement
   image Ids, credential grants (names and slots) and expiry.
+- **Placement (WF-008B, 2026-12-12).** The records fit the `operators.json` model: root writes, the service reads. They need explicit layout rows (owner and mode), `verify`/`doctor` coverage and an uninstall rule. They are a WF-008B addition needing its maintainer's authorization. Transactional consumption in the WF-007 store, with one record per attempt, is accepted.
 - **One per credential-bearing attempt (maintainer, 2026-12-12).** Every attempt that receives a credential needs its
   own record. `native-execute` and `native-review` are separate attempts with separate records, and a record bound to
   one is refused for the other. A retried attempt is a new attempt and needs a new record.
@@ -429,7 +430,8 @@ A missing, unbound or mismatched trusted verdict is `incomplete`, never `pass`.
   - `NetworkMode=none`, no grants, an empty environment apart from fixed non-secret variables, and a read-only root filesystem.
   - Container uid 10002, which A20 admits as `userns_runtime`.
   - The service's vault is never passed to it.
-  - **Rejected alternative:** a plain runner subprocess. It cannot be *shown* to have no network without a new network namespace, and on a protected node that means an extra user namespace, which A20 is built to reject (inference; to be confirmed with WF-008B).
+  - **WF-008B confirmed (2026-12-12):** such a container (uid 10002 → subid base + 10001, NetworkMode none, no grants) classifies as `userns_runtime` and clean, like the relay.
+  - **Rejected alternative:** a plain runner subprocess. It cannot be *shown* to have no network without a new network namespace, and on a protected node that means an extra user namespace, which A20 rejects. **WF-008B confirmed:** a plain subprocess passes as `node_service` but has no network isolation. `unshare -rn` under the node unit is rejected as `unknown_process`, because only processes under the account's user@ cgroup may run in a user namespace. Admitting namespaces under the node unit is not proposed.
 - **Image.** A new pinned trusted image `adapters/history-verifier-image`, built like the enforcement image:
   - base by digest;
   - `git` from a fixed `snapshot.debian.org` timestamp;
@@ -547,6 +549,13 @@ WF-008C rebases onto `main` only after both merges (T12 is inside WF-008B's). No
   - `forge-node image pull` gains the enforcement and history-verifier selectors (I4).
   - It gains a provisioning-only authenticated pull with the credential handling above, without changing the authority of the provenance check.
   - It must select the platform manifest by digest.
+- **WF-008B's answer (2026-12-12, read-only classifier checks with synthetic records):** none of the three additions is in T12's scope as written. T12 covers the scheduler session, gateway, recovery hand-off (AC-8/AC-11), B-1 and `verify_identity` before dispatch. The selectors and manifest selection are WF-008B additions, and the authenticated pull is a new credential flow. WF-008B records them as **proposals needing its maintainer's authorization** (in T12 or a separate task), not as commitments. The constraints they must keep:
+  - the token only on stdin, never in argv, the environment or a log, with the existing leak scans;
+  - the temporary `DOCKER_CONFIG` owner-only, inside the service identity's private state, removed on every exit path, and never a `credsStore`;
+  - the pull stays a provisioning act: the token never reaches the running service's vault or any container;
+  - trust anchors in order: the platform-manifest digest, the image Id, then WF-008A provenance. A tag or an index alone never counts.
+
+  **This is an open dependency:** step 5 of §5.6 cannot run until these additions are authorized and implemented on WF-008B.
 
 ### 5.4 Integration CI (the single remaining iteration)
 
