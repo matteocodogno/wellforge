@@ -1344,6 +1344,9 @@ jobs:
       # critical impact cannot close, risk cannot be lowered, an agent-written PASS satisfies
       # nothing, and changed inputs void evidence — each proven on a throwaway repository.
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/native-gate.test.py
+      # WF-009 D-SHALLOW-1: the native gate judges history (the spec's first commit, the work before base, the secret scan of
+      # every commit), so truncated history (a shallow or partial clone) is refused explicitly by prepare and stops verify.
+      - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/native-gate-history.test.py
       # Which paths pull in a security review. Glob matching looks right and silently
       # misses `migrations/001.sql` when the pattern says `**/` — a miss nobody sees.
       - run: uv run --with pyyaml python wellforge-plugin/scripts/tests/security-triggers.test.py
@@ -1475,6 +1478,10 @@ jobs:
       # WF-009 D-UMASK-1: runner-owned state is owner-only whatever the operator's umask (0002/0022/0077, child-only umask,
       # never the process-wide one), and state found group/other-writable or foreign is refused by serve and doctor, never repaired.
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-privstate.test.py
+      # WF-009 D-SHALLOW-1: through the real submit pipeline, a native run's base carries its whole ancestry into the worker's
+      # checkout, and the SHIPPED native-gate.py prepare judges it there (the v8 acceptance shape, the spec several commits back,
+      # genuine early work still refused, a shallow source refused at submit, a run repo already shallow at the base deepened).
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-history.test.py
       # WF-007 T10: the shipped layout. Generates the Codex per-project layout and runs forge-run.py
       # (doctor, info, run create/show) from it, asserting `forgerun` resolves to the generated copy
       # and the package is byte-identical to the plugin's. The generator needs pyyaml.
@@ -1736,7 +1743,7 @@ jobs:
   forgesched-scenarios:
     name: forgesched scenarios (Linux)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -1820,8 +1827,16 @@ jobs:
           set -eu
           bash scripts/tests/ci-imds-guard.sh block
           bash scripts/tests/ci-imds-guard.sh verify
+      # ENVIRONMENT PROVISIONING (not a product change; WF-009 D-SHALLOW-1). s15 runs the SHIPPED native-gate.py - no stand-in - over
+      # the validated node-pnpm acceptance fixture, so every production-tier mandatory check runs for real in the host gate attempt,
+      # whose PATH is exactly /usr/local/bin:/usr/bin:/bin. The pinned tools of the WF-009 Linux acceptance (Node.js 22.21.1, pnpm
+      # 10.34.9, Semgrep 1.173.0, betterleaks 1.9.0) go into /usr/local, each verified (SHASUMS256 / registry integrity / pinned
+      # sha256). Ephemeral runner only; nothing is stubbed and the rigor tier is not lowered.
+      - name: Provision the real native gate's pinned toolchain into /usr/local (ephemeral runner only)
+        run: bash scripts/tests/ci-realgate-tools.sh
       - name: forgesched-scenarios.test.py (container on rootful dockerd, then host)
         env:
+          WF_REQUIRE_REAL_GATE: "1"
           WF_REQUIRE_DOCKER: "1"
           WF_DOCKER_SOCKET: /var/run/docker.sock
           WF_DOCKER_PROFILE: linux-rootful
