@@ -194,6 +194,24 @@ def build():
         '.get("no_outbound_network", "N")).startswith(("E", "N")))')
     add("net:isolation-claimed-for-unknown-column", SUP, '.get("no_outbound_network", "N")).startswith("E"))',
         '.get("no_outbound_network", "E")).startswith("E"))')
+    # ── D-UMASK-1: runner-owned state owner-only whatever the operator's umask; unsafe state refused, never repaired ──
+    PS, PSS, FS = "forgesched/privstate.py", ["forgesched-privstate.test.py"], "forge-sched.py"
+    add("umask:repo-init-inherits", FS, ', env=env, umask=PS.PRIVATE_UMASK)', ', env=env)', suites=PSS)
+    add("umask:wellforge-dir-not-precreated", FS, '    PS.mkdir_private(os.path.join(path, "wellforge"))\n', "", suites=PSS)
+    add("umask:runrepo-git-inherits", DEL, "start_new_session=True, umask=privstate.PRIVATE_UMASK)", "start_new_session=True)", suites=PSS)
+    add("umask:private-umask-permissive", PS, "PRIVATE_UMASK = 0o077", "PRIVATE_UMASK = 0o002", suites=PSS)
+    add("umask:mkdir-mode-open", PS, "        os.mkdir(path, 0o700)", "        os.mkdir(path, 0o777)", suites=PSS)
+    add("umask:gate-runner-inherits", SUP, "timeout=1800, umask=privstate.PRIVATE_UMASK,", "timeout=1800,", suites=PSS)
+    add("state:group-write-allowed", PS, "UNSAFE_BITS = 0o022", "UNSAFE_BITS = 0o002", suites=PSS)
+    add("state:other-write-allowed", PS, "UNSAFE_BITS = 0o022", "UNSAFE_BITS = 0o020", suites=PSS)
+    add("state:owner-unchecked", PS, "    if st.st_uid != euid:\n", "    if False:\n", suites=PSS)
+    add("state:repo-not-walked", PS, 'WALKED = ("repo.git", "tmp", "runs")', 'WALKED = ("tmp", "runs")', suites=PSS)
+    add("state:walk-bound-ignored", PS, "                if seen > max_entries:\n", "                if False:\n", suites=PSS)
+    add("state:harness-dirs-unjudged", PS, "                    one(os.path.join(p, sub))\n", "                    pass\n", suites=PSS)
+    add("state:serve-check-dropped", FS, "        check_private_state(state)        #", "        pass        #", suites=PSS)
+    add("state:doctor-check-dropped", FS, "          lambda: check_private_state(state) or \"ok\")", "          lambda: \"ok\")", suites=PSS)
+    add("state:repaired-not-refused", FS, '    if count:\n        raise SchedError("state_unsafe"',
+        '    for f in findings:\n        os.chmod(os.path.join(state, f["path"]), 0o700)\n    if False:\n        raise SchedError("state_unsafe"', suites=PSS)
 
 
 def run_suite(tree, suite):

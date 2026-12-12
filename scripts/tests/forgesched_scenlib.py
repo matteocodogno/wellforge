@@ -574,8 +574,9 @@ def write_ctl(path, *, data_root, allow_sticky):
 class Serve:
     """One `serve` process (its own session, stdin /dev/null, no TERM)."""
 
-    def __init__(self, rig, state, cfg):
+    def __init__(self, rig, state, cfg, umask=None):
         self.rig, self.state, self.cfg = rig, state, cfg
+        self.umask = umask          # the operator's umask for this serve process (set in the child only; None = inherited)
         self.proc = None
         self.log = os.path.join(rig.root, "serve-%s-%d.log" % (os.path.basename(state), len(rig.serves)))
         self.lines = []
@@ -589,7 +590,7 @@ class Serve:
         with open(self.log, "ab") as out:
             self.proc = subprocess.Popen(launch_argv() + [os.path.abspath(__file__), "serve", path], stdin=subprocess.DEVNULL,
                                          stdout=out, stderr=subprocess.STDOUT, start_new_session=True, close_fds=True,
-                                         env=env, cwd=self.rig.root)
+                                         env=env, cwd=self.rig.root, umask=-1 if self.umask is None else self.umask)
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             self.lines = self.read_lines()
@@ -693,8 +694,8 @@ class Rig:
         cfg.update(over)
         return cfg
 
-    def serve(self, state, **over):
-        return Serve(self, state, self.serve_cfg(state, **over))
+    def serve(self, state, *, umask=None, **over):
+        return Serve(self, state, self.serve_cfg(state, **over), umask=umask)
 
     def request(self, objective, *, tag="ok", paths=("src/**",), profile="native", rigor="production", risk="low",
                 preauth=("spec-approval",), budgets=None, adapter="fake", verification=None, request_id=None,

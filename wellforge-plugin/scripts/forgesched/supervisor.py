@@ -71,7 +71,7 @@ import threading
 import time
 import uuid
 
-from . import SchedError, accounting, delivery as DL, dispatch as D, policy
+from . import SchedError, accounting, delivery as DL, dispatch as D, policy, privstate
 from .request import _query
 
 _SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1383,7 +1383,7 @@ class Supervisor:
         `~/.config` or `~/.python` would be read as the user's."""
         home = tempfile.mkdtemp(prefix="gate-home-", dir=self.repo.tmp)
         try:
-            r = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=1800,
+            r = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=1800, umask=privstate.PRIVATE_UMASK,
                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C.UTF-8",
                                     "HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
         finally:

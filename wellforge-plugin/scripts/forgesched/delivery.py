@@ -40,6 +40,8 @@ import urllib.parse
 from forgeworker import fs, workspace
 from forgeworker.errors import WorkerError
 
+from . import privstate
+
 KiB = 1024
 MiB = 1024 * KiB
 GiB = 1024 * MiB
@@ -223,7 +225,7 @@ class RunRepo:
         try:
             proc = subprocess.Popen(argv, cwd=scratch.path, env=self._env(scratch, extra_env), stdin=subprocess.PIPE if input is not None
                                     else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
-                                    start_new_session=True)
+                                    start_new_session=True, umask=privstate.PRIVATE_UMASK)
         except OSError as e:
             raise _failed("git_unavailable", "cannot run git: %s" % e.strerror) from None
         try:

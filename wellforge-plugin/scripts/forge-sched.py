@@ -57,13 +57,26 @@ def _open_store(cfg):
 
 
 def ensure_run_repo(path):
-    """`<state>/repo.git`: the runner's own bare repository, where the store lives (R11). Created once."""
+    """`<state>/repo.git`: the runner's own bare repository, where the store lives (R11). Created once, owner-only whatever the
+    operator's umask: git runs with a private umask in the child only (`privstate`), and the store's parent directory
+    (`repo.git/wellforge`, which forgerun would otherwise create with the process umask) is made 0700 before the store opens."""
+    from forgesched import privstate as PS
     if not os.path.isdir(path):
         import subprocess
         env = R._git_env()
-        subprocess.run(["git", "init", "-q", "--bare", path], check=True, capture_output=True, env=env)
+        subprocess.run(["git", "init", "-q", "--bare", path], check=True, capture_output=True, env=env, umask=PS.PRIVATE_UMASK)
         os.chmod(path, 0o700)
+    PS.mkdir_private(os.path.join(path, "wellforge"))
     return path
+
+
+def check_private_state(state):
+    """Refuse runner state that is group/other-writable or not ours (`privstate.check_state`); never repaired here."""
+    from forgesched import privstate as PS
+    findings, count = PS.check_state(state)
+    if count:
+        raise SchedError("state_unsafe", "%d runner-owned path(s) under %s are group/other-writable or not owned by this uid"
+                         % (count, state), {"count": count, "findings": findings, "action": PS.ACTION})
 
 
 def _spec_reader(cfg):
@@ -85,6 +98,7 @@ def serve(state, *, concurrency=None, allow_sticky=False, adapters=None, contrac
     from forgesched import scheduler as SC   # T6
     try:
         cfg = CF.load(state, allow_sticky=allow_sticky)
+        check_private_state(state)        # before anything is created or dispatched: unsafe state is refused, never repaired
         if concurrency:
             cfg = CF.Config(**dict(cfg.__dict__, concurrency=concurrency,
                                    run_concurrency=min(cfg.run_concurrency, concurrency)))
@@ -208,7 +222,8 @@ def cmd_doctor(args):
             return value
         except SchedError as e:
             checks.append({"check": name, "ok": False, "error": e.code, "detail": e.message,
-                           **({"action": e.detail["action"]} if e.detail.get("action") else {})})
+                           **({"action": e.detail["action"]} if e.detail.get("action") else {}),
+                           **({"findings": e.detail["findings"]} if e.detail.get("findings") else {})})
         except Exception as e:  # noqa: BLE001 - doctor reports, it never raises
             checks.append({"check": name, "ok": False, "error": getattr(e, "code", type(e).__name__),
                            "detail": str(getattr(e, "message", e))[:300]})
@@ -223,6 +238,8 @@ def cmd_doctor(args):
     check("state dir owner-only (0700) on a trusted chain",
           lambda: CF.check_state_dir(state, allow_sticky=args.allow_sticky))
     cfg = check("runner.json and operators file", lambda: CF.load(state, allow_sticky=args.allow_sticky))
+    check("runner-owned state owner-only (no group/other-writable entry, none of another uid)",
+          lambda: check_private_state(state) or "ok")
     sock = os.path.join(state, CF.SOCKET_NAME)
     if os.path.lexists(sock):
         check("gateway socket 0600 and ours", lambda: GW.verify_place(state, sock, allow_sticky=args.allow_sticky))

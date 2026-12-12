@@ -1472,6 +1472,9 @@ jobs:
       # estimate vs actual, included billing) and export hygiene: a run whose worker printed a secret, a token and
       # transcript text exports (export_jsonl, export_trace) none of them.
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-accounting.test.py
+      # WF-009 D-UMASK-1: runner-owned state is owner-only whatever the operator's umask (0002/0022/0077, child-only umask,
+      # never the process-wide one), and state found group/other-writable or foreign is refused by serve and doctor, never repaired.
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-privstate.test.py
       # WF-007 T10: the shipped layout. Generates the Codex per-project layout and runs forge-run.py
       # (doctor, info, run create/show) from it, asserting `forgerun` resolves to the generated copy
       # and the package is byte-identical to the plugin's. The generator needs pyyaml.

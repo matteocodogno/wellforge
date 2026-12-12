@@ -204,6 +204,15 @@ any credential is checked. On a trusted-development node the host backend accept
 isolated); the container backend accepts `none`, `run-local` and `unrestricted`. Dispatch still
 re-checks every attempt.
 
+**Your umask does not matter; unsafe state is refused.** Everything the runner creates under `$S`
+(its `repo.git`, the run store, its tmp) is owner-only whatever your umask (Ubuntu's default 0002
+included): git and the runner-side gate command run with a private umask set in the child process
+only. `serve` and `doctor` check the runner-owned state before anything is dispatched; an entry that is
+group- or other-writable or owned by another uid (for example state created by an older runner under
+umask 0002) is refused with `state_unsafe`, the paths and the action. WellForge never repairs it:
+move that state dir aside, keep it for inspection, and set up a fresh one (node record,
+`operators.json`, `runner.json`, the harness login).
+
 The result is the branch `refs/heads/wf/<run>` in `$S/repo.git`; fetch it from there. **macOS:** the
 host backend cannot prove a worker's process group has ended, so a host attempt ends `needs_human`
 and the run's verdict stays unverified; container attempts need WF-008B provisioning, which does not

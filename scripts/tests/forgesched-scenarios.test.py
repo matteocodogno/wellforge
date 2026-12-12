@@ -1008,9 +1008,65 @@ def s12_doctor(ctx):
     C.check("s12 doctor created nothing in the unprovisioned config dir", os.path.exists(unprov), False)
 
 
+@scenario
+def s14_operator_umask(ctx):
+    """D-UMASK-1 (AC-5.1 readiness, AC-12.2): the runner's own state is owner-only whatever the operator's umask, a run executes
+    end to end under umask 0002, 0022 and 0077, and unsafe pre-existing state is refused, never repaired."""
+    from forgesched import privstate as PS
+    from forgeworker import fs as WFS
+    for um in (0o002, 0o022, 0o077):
+        st = ctx.rig.new_state("um%03o" % um)
+        srv = ctx.rig.serve(st, umask=um)
+        ln = srv.start()
+        C.check("s14 umask %04o: serve starts" % um, ln.get("state"), "serving")
+        if ln.get("state") != "serving":
+            print(srv.tail())
+            continue
+        rc, rep = submit(ctx, ctx.rig.request("s14 umask %04o" % um, paths=("src/s14-%03o/**" % um,)), state=st)
+        C.check("s14 umask %04o: submit accepted" % um, (rc, rep.get("ok")), (0, True))
+        if rep.get("ok"):
+            rd = S.Reader(st)
+            v = closed(ctx, rep["run_id"], reader=rd)
+            C.check("s14 umask %04o: the run executes end to end and closes accepted" % um,
+                    (v["state"], v["result"], S.close_verdict(rd, rep["run_id"])), ("closed", "completed", "accepted"))
+        srv.stop()
+        findings, count = PS.check_state(st)
+        C.check("s14 umask %04o: after init, store, delivery and close, no runner-owned entry is group/other-writable" % um,
+                (count, findings[:3]), (0, []))
+        repo = os.path.join(st, "repo.git")
+        try:
+            WFS.check_path_chain(os.path.join(repo, "objects"), allow_sticky=ctx.rig.allow_sticky)
+            chain = "ok"
+        except Exception as e:  # noqa: BLE001
+            chain = getattr(e, "code", type(e).__name__)
+        C.check("s14 umask %04o: WF-008A's own path rule accepts repo.git/objects" % um, chain, "ok")
+        again = ctx.rig.serve(st, umask=um)
+        C.check("s14 umask %04o: a second serve on the same state starts (subsequent operations kept it private)" % um,
+                again.start().get("state"), "serving")
+        again.stop()
+    # unsafe pre-existing state: one group-writable directory inside repo.git is refused by serve and by doctor, and left as is
+    st = ctx.rig.new_state("um-unsafe")
+    srv = ctx.rig.serve(st, umask=0o077)
+    C.check("s14 unsafe: a fresh state serves first", srv.start().get("state"), "serving")
+    srv.stop()
+    bad = os.path.join(st, "repo.git", "refs", "tags")
+    os.chmod(bad, 0o775)
+    srv = ctx.rig.serve(st, umask=0o077)
+    ln = srv.start()
+    C.check("s14 unsafe: serve refuses state_unsafe before dispatching, naming the path",
+            (ln.get("ok"), ln.get("error"), any(f["path"] == "repo.git/refs/tags" for f in (ln.get("detail") or {}).get("findings") or [])),
+            (False, "state_unsafe", True))
+    rc, d = S.cli(st, "doctor")
+    row = next((c for c in d.get("checks") or [] if c["check"].startswith("runner-owned state")), {})
+    C.check("s14 unsafe: doctor reports the same check failed with the action", (d.get("ok"), row.get("ok"), row.get("error"),
+                                                                                 bool(row.get("action"))),
+            (False, False, "state_unsafe", True))
+    C.check("s14 unsafe: nothing was repaired (the mode is still 0775)", os.stat(bad).st_mode & 0o777, 0o775)
+
+
 ORDER = [s01_fake_end_to_end, s02_dispatch_profiles, s03_concurrency_and_edges, s05_worker_death_timeout_cancel,
          s05b_verification_unavailable, s06_bounded_retry, s07_approvals, s07b_approval_after_head_moves, s09_prerequisites, s10_terminal_outcomes,
-         s13_gate_network_isolation, s12_doctor, s04_restart]
+         s13_gate_network_isolation, s14_operator_umask, s12_doctor, s04_restart]
 
 
 # ═══ per backend ════════════════════════════════════════════════════════════════════════════════════════════════

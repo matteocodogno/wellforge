@@ -105,6 +105,8 @@ AC summary (corrected 2026-12-12 against spec.md, which defines 35 ACs: US-1 3, 
 
 **Correction status (2026-12-12):** the AC-5.1 envelope check is implemented in the authorized AC-5.1 round (submit-time `request.check_envelope` against WF-008A's `policy.cell`, see decisions.md). Its evidence is local only until that round's CI iteration and the mandatory QE re-check run; until then AC-5.1 stays PARTIALLY UNMET in this report.
 
+**D-UMASK-1 (2026-12-12):** the Linux fake rehearsal under operator umask 0002 found that runner-created state inherited the umask, so WF-008A refused it `fs_unsafe_path`. This is a product defect against AC-5.1 readiness and AC-12.2. It is fixed in its own authorized round: owner-only creation through a child-only umask, plus `state_unsafe` refusal in `serve` and `doctor` with no repair (see decisions.md). Its evidence is local only until that round's CI iteration, the repeated VM rehearsal and the mandatory QE re-check.
+
 ## Test counts
 
 macOS local at 2577380: policy 424, supervisor 153, request 332, gateway 161, scenarios 102 (= 1,172 counted here; delivery, scheduler, accounting, ownership green inside check-all), workflow-compat 178. Mutants forgesched 84/84 killed. Linux CI: scenarios 178/0, s13 demonstration 14/0. `check-all.sh --quick`: exit 0.
