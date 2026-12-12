@@ -250,7 +250,7 @@ C.check("exactly one membership, for the operator", [s.args for s in steps if s.
 prov = [s for s in steps if s.kind == "provision_node"][0].args
 C.check("provision uses the STABLE interpreter path (B6), the layout's git and the Lima disk",
         (prov["interpreter"], prov["git"], prov["vm_disk"], prov["profile"]),
-        (lay.python("3.13.18+20261208"), L.GIT["darwin"][0], lay.lima_home + "/wellforge-node/diffdisk", "autonomous_isolated"))
+        (lay.python("3.13.18+20261208"), L.GIT["darwin"][0], lay.lima_home + "/wellforge-node/disk", "autonomous_isolated"))
 C.check("provision ids come from the configuration, never node.json (B3)", (prov["service_uid"], prov["operator_uid"]), (401, 501))
 C.raises("the plan refuses a configuration naming another release", "config_invalid",
          lambda: I.plan(lay, bdir, T.sample_config("darwin"), operator=OPERATOR, ids=IDS, definitions=defs_for(lay)))
@@ -298,7 +298,7 @@ C.check("second apply: trees, node and files already there",
 rec = N.load(lay.state_dir, owners={0, EUID}, allow_sticky=True).record
 C.check("node.json: autonomous profile, configured ids, stable interpreter, VM layer recorded",
         (rec["profile"], rec["service_uid"], rec["operator_uid"], rec["interpreter"], rec["layers"]["vm"]["path"]),
-        ("autonomous_isolated", 401, 501, lay.python("3.13.18+20261208"), lay.lima_home + "/wellforge-node/diffdisk"))
+        ("autonomous_isolated", 401, 501, lay.python("3.13.18+20261208"), lay.lima_home + "/wellforge-node/disk"))
 C.true("install without a canary loads no node service",
        ["/bin/launchctl", "bootstrap", "system", lay.service_definitions["node_plist"]] not in [c for c, _u, _e in ex.commands])
 out_reg = I.register(lay, cfg, ex, ids=IDS, canary_image="sha256:" + "c" * 64, authorized_by="test")
@@ -619,6 +619,92 @@ else:
     Store.open(os.path.join(sd, "repo.git")).close()
     C.check("the run repository's store is found", LC.store_paths(sd),
             [os.path.join(os.path.realpath(sd), "repo.git", "wellforge", "run-state", "runstate.sqlite3")])
+
+# ── A16: lifecycle.drop_to through the shared drop, and the child's failure is never silent ─────────────
+import signal  # noqa: E402
+from forgenode import privdrop as PD  # noqa: E402
+from forgenode.errors import NodeError  # noqa: E402
+
+
+class HostSeams:
+    """The macOS host after setgroups([])/setgid/setuid as D4 observed it: os.getgroups() (directory) would answer
+    [12,61,100,309,701]; the process credential holds `kernel`; setuid(0) -> EPERM unless `setuid0` says otherwise."""
+    def __init__(self, kernel=(309,), setuid0="eperm"):
+        self.kernel, self.setuid0, self.uid, self.gid = kernel, setuid0, 0, 0
+
+    def setgroups(self, g):
+        pass
+
+    def setgid(self, g):
+        self.gid = g
+
+    def setuid(self, u):
+        if u == 0 and self.uid != 0 and self.setuid0 == "eperm":
+            raise OSError(errno.EPERM, "Operation not permitted")
+        self.uid = u
+
+    def getuid(self):
+        return self.uid
+
+    geteuid = getuid
+
+    def getgid(self):
+        return self.gid
+
+    getegid = getgid
+
+    def kernel_groups(self):
+        if self.kernel is None:
+            raise PD.Unverifiable("fake")
+        return sorted(self.kernel)
+
+
+def as_root_with(seams, fn):
+    """fn() with lifecycle seeing euid 0 and the drop going through `seams` (no real identity change)."""
+    saved = (os.geteuid, PD.REAL)
+    os.geteuid, PD.REAL = (lambda: 0), seams
+    try:
+        return fn()
+    finally:
+        os.geteuid, PD.REAL = saved
+
+
+import errno  # noqa: E402
+
+C.check("A16 lifecycle host regression (D4): the forked child drops and returns its value",
+        as_root_with(HostSeams(), lambda: LC.call_as_service(309, 309, lambda: "provisioned")), "provisioned")
+e = C.raises("A16 lifecycle: an unexpected credential group is identity_conflict, not a silent exit", "identity_conflict",
+             lambda: as_root_with(HostSeams(kernel=(309, 80)), lambda: LC.call_as_service(309, 309, lambda: "ran")))
+C.check("A16 lifecycle: the detail names the condition, the safe ids, the groups and the child's exit",
+        e and e.detail, {"uid": 309, "gid": 309, "ids": [309, 309, 309, 309], "groups": [80, 309],
+                         "reason": "groups_after_drop", "child": {"exit_status": 1}})
+e = C.raises("A16 lifecycle: unreadable credential groups fail closed", "identity_conflict",
+             lambda: as_root_with(HostSeams(kernel=None), lambda: LC.call_as_service(309, 309, lambda: "ran")))
+C.check("A16 lifecycle: unverifiable reason", e and e.detail.get("reason"), "groups_unverifiable")
+e = C.raises("A16 lifecycle: setuid(0) regained is refused", "identity_conflict",
+             lambda: as_root_with(HostSeams(setuid0="succeeds"), lambda: LC.call_as_service(309, 309, lambda: "ran")))
+C.check("A16 lifecycle: root-regain reason", e and e.detail.get("reason"), "setuid_root_succeeded")
+e = C.raises("A16 lifecycle: in-process drop_to raises (never continues)", "identity_conflict",
+             lambda: as_root_with(HostSeams(kernel=(309, 701)), lambda: LC.drop_to(309, 309)))
+
+e = C.raises("a child that exits without a result: install_unsafe", "install_unsafe",
+             lambda: LC.call_as_service(EUID, EGID, lambda: os._exit(3)))
+C.check("... with its exit status", e and e.detail, {"child": {"exit_status": 3}, "result": "missing"})
+e = C.raises("a child killed by a signal: install_unsafe", "install_unsafe",
+             lambda: LC.call_as_service(EUID, EGID, lambda: os.kill(os.getpid(), signal.SIGKILL)))
+C.check("... with its signal", e and e.detail, {"child": {"signal": signal.SIGKILL}, "result": "missing"})
+e = C.raises("a child's NodeError keeps its code", "identity_unverifiable", lambda: LC.call_as_service(
+    EUID, EGID, lambda: (_ for _ in ()).throw(NodeError("identity_unverifiable", "m", "a", {"k": 1}))))
+C.check("... and its detail, plus the child's exit", e and e.detail, {"k": 1, "child": {"exit_status": 1}})
+for desc, res in (("empty", {}), ("unknown key", {"other": 1}), ("value and error", {"value": 1, "error": {}}),
+                  ("error not an object", {"error": "x"}), ("error without a code", {"error": {"message": "m"}}),
+                  ("not an object", [1])):
+    C.raises("a malformed child result is a failure (%s)" % desc, "install_unsafe", lambda res=res: LC._raise(res, 0))
+C.raises("a value followed by a non-zero exit is a failure", "install_unsafe", lambda: LC._raise({"value": 1}, 2 << 8))
+C.check("a value and exit 0", LC._raise({"value": 1}, 0), 1)
+e = C.raises("an unknown child code becomes install_unsafe with its cause", "install_unsafe",
+             lambda: LC._raise({"error": {"code": "nope", "message": "m"}}, 1 << 8))
+C.check("... cause kept", e and e.detail, {"cause": "nope", "child": {"exit_status": 1}})
 
 T.cleanup(ROOT)
 C.done()

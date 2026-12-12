@@ -89,7 +89,9 @@ WF-008C. A local "auth status" is not evidence that a model API accepted a crede
 ## Limitations (current)
 
 - **Real-host macOS evidence is pending** the authorized provisioning window (`docs/NODE-PROVISIONING.md`). Until then
-  every macOS claim is from staging tests.
+  every macOS claim is from staging tests. Two window attempts stopped safely on installer defects, both fixed: a
+  stale account cache (A15), and a privilege-drop check that read the directory group list (A16). The second attempt
+  also corrected the Lima disk name (A17).
 - **System keychain caller isolation is unproven** until the D2 proof runs on the host. If it fails, the keychain
   mechanism is not adopted (no plaintext fallback); a root-only file keychain is the named alternative.
 - **Lima items UNVERIFIED** on a running VM: ssh over vsock, that no guest port other than the Docker socket is

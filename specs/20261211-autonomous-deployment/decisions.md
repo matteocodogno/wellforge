@@ -55,7 +55,7 @@ exit 0. B5: systemd 243 is not restarted and is mapped to `credential_unavailabl
 across releases; an interpreter change is refused until WF-008A gains an update operation (recorded debt). B7: WF-007's
 own terminal predicates, one schema version, the point of no return, the scheduler lock. B8: the pinned step order.
 Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root configuration to `deployment.json`.
-- **A7.** After the drop on macOS, `os.getgroups()` is the account's directory group list, and `setgroups()` does not
+- **A7 (superseded by A16).** After the drop on macOS, `os.getgroups()` is the account's directory group list, and `setgroups()` does not
   change it. The drop check therefore tolerates exactly `everyone` (12) and `localaccounts` (61), and refuses any other
   membership. The real list is an outcome of the real-host window (plan §11 item 5).
 - **A8 (non-blocking, recorded).** The root bootstrap reads its configuration through `forgeworker.fs`. Importing that
@@ -108,6 +108,39 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
     process is never assumed to see the change at once. A conflict is raised immediately.
   - No global cache is flushed and no directory service is restarted.
   - Linux keeps its single in-process re-check.
+- **A16 (T11 finding, second macOS window attempt; maintainer-approved remediation 2026-12-12). Supersedes A7.** Both
+  privilege drops, `lifecycle.drop_to` (install's service-identity children) and the bootstrap's drop before exec, call
+  one function, `forgenode.privdrop.drop`. It runs `setgroups([])`, `setgid`, `setuid`, then proves the result: real
+  and effective ids exactly `uid:gid`, no group in the process credential but `gid`, and `setuid(0)` refused with
+  `EPERM`. Any other outcome refuses, with no tolerated group.
+  - Why: on macOS Python's `os.getgroups()` is `getgroups$DARWIN_EXTSN`, the account's directory list with nested
+    groups. On the host, `_wellforge`'s list was `[12, 61, 100, 309, 701]` while its credential held `[309]`. The old
+    lifecycle check read the directory list, so the dropped child exited silently (step 25, "ended without a result").
+    A7's `{12, 61}` tolerance would have refused 100 and 701 at the first service start.
+  - The credential is read through libSystem's plain `getgroups` symbol, the system call: loaded by absolute path,
+    declared `(int, uint32 *) -> int`, a 16-entry buffer (XNU `NGROUPS`). An error, a negative count or a count above
+    the buffer is `groups_unverifiable`, and the drop refuses. Linux reads `os.getgroups()`, as before.
+  - Why the credential's list bounds group authorization (XNU `kern_prot.c`, `kern_credential.c`): `setgroups()`
+    installs the list with `KAUTH_UID_NONE`, which sets `CRF_NOMEMBERD`, so the credential opts out of the directory
+    resolver. `setgid()` writes the egid into `cr_groups[0]`, and `setuid()` keeps the opt-out.
+    `kauth_cred_ismember_gid` serves mode bits, ACL entries (through the GUID-to-gid mapping) and `chown`. For an
+    opted-out credential it answers from `cr_groups` alone. The well-known "everybody" GUID matches every credential,
+    root and `nobody` included, so it grants no supplementary access.
+  - The kernel list alone is not proof. A credential that never called `setgroups()` is resolved through the
+    directory. On the host, the operator's login credential, whose kernel list has no 310, was allowed to `chgrp` a
+    file to 310. The guarantee therefore rests on the sequence, and that is why the shared function performs the
+    whole drop rather than only checking it.
+  - A child that fails reports a structured error; it never exits silently. A drop that is not proven raises
+    `identity_conflict`, naming the failing reason, the requested and observed ids, and the credential's groups. The
+    parent adds the child's exit status or terminating signal. A missing, empty or malformed result is still
+    `install_unsafe`, and so is a non-zero exit after a value. No environment or credential data is reported.
+  - Account membership checks are unchanged: the identity checks that refuse an admin or shared membership, and the
+    ops group, stay where they were.
+- **A17 (T11 finding, second macOS window attempt).** The Lima instance disk is `<LIMA_HOME>/wellforge-node/disk`, not
+  `diffdisk`. In Lima 2.x, `pkg/limatype/filenames` names it `Disk`, and `diffdisk` is only the legacy name kept for
+  migrated instances. `limactl create` writes it: on the host, after step 24, the instance held `disk` (20 GiB, owner
+  309) and no `diffdisk`. `layout.vm_disk`, and with it the registered runtime data root, follow that name. No VM is
+  started to create it.
 
 ## Recorded debt
 

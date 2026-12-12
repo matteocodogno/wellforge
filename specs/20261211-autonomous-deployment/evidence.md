@@ -112,10 +112,57 @@ SHA256SUMS is byte-identical to CI's. Batch 1 ran on 2026-12-11 from 22:50:08Z.
   single slot `WELLFORGE_PROOF_TOKEN` (`proof:d2`), target `none`, and 27 steps identical to the first attempt's
   except for the digest.
 
+## macOS real host (Mac Studio, T11 window): attempt 2, stopped at step 25 (continuation pending)
+
+Bundle `033986e8…9f38`, commit 8b08c8c. Batch 1 revision 3 ran on 2026-12-12 from 07:44Z. Line 00 (the rollback
+precondition) and lines 01–17 passed; the copy was checked against the manifest and all 2167 hashes.
+
+- **Line 18 (`install`) refused** at plan step 25 (`provision_node`) with `install_unsafe` "the service-identity
+  child ended without a result", detail `{}`.
+  - Steps 0–24 completed. The four identity steps passed A15's fresh-process re-check (A15 is confirmed on the host).
+    Then came the folders, python, lima, the release, `deployment.json`, `operators.json`, both plists (written, not
+    loaded) and `limactl create` (exit 0).
+  - Step 26 (load the Lima service) was not reached.
+- **Root cause (installer defect, A16).** Step 25 forks a child that drops to 309:309. `lifecycle.drop_to` then
+  required `os.getgroups()` to be within `{309}`, and otherwise called `os._exit(70)` without writing a result.
+  - On macOS that call returns the directory list. The unified log shows the dropped child (uid 309) asking the
+    directory for its group list and exiting about a millisecond later.
+  - A privileged read-only diagnostic (`04-diagnose.sh`, operator-run, 07:52Z) repeated the drop with the installed
+    interpreter: ids `[309, 309, 309, 309]`, `os.getgroups()` `[12, 61, 100, 309, 701]`, the credential's list from
+    libSystem `getgroups` `[309]`, and `setuid(0)` gave `EPERM`. The old check fails; the drop itself was correct.
+  - A7's tolerance in the bootstrap would have refused 100 and 701 at the first service start.
+  - Staging and Linux CI could not see it: there `os.getgroups()` is the credential's list.
+- **Second finding (A17).** The same diagnostic showed that `limactl create` (Lima 2.3.0, `vz`) wrote
+  `wellforge-node/disk` (20 GiB, 309) and no `diffdisk`, `basedisk` or `cidata.iso`. Lima 2.x's `filenames.Disk` is
+  `disk`; `diffdisk` is a legacy name. Step 25 would have failed next on the missing `diffdisk`.
+- **Authorization semantics, checked before relying on the credential's list.** The XNU source (`setgroups` uses
+  `KAUTH_UID_NONE`, which sets `CRF_NOMEMBERD`; `setuid` keeps it; `kauth_cred_ismember_gid` is authoritative on
+  `cr_groups` when opted out) is recorded in A16. Host control: the operator's login credential, which never called
+  `setgroups()`, could `chgrp` to 310 although its kernel list lacks 310. The credential's list bounds access only
+  after `setgroups()`, so the shared drop owns the whole sequence.
+- **Remediation (A16, A17).** Regression tests cover:
+  - the host's exact directory/credential discrepancy, through both the lifecycle and the bootstrap paths;
+  - an unexpected group (admin, 701, 12), refused;
+  - unreadable credential groups, refused;
+  - ids not dropped, and `setuid(0)` regained or failing with another errno;
+  - structured child failures: an exit status, a signal, a kept code, and malformed results;
+  - the ABI declaration and the bounded buffer;
+  - Linux unchanged.
+  Against the pre-fix tree (d66b079), the same scenario reproduces the host's exact error through
+  `call_as_service` (`install_unsafe`, "ended without a result", detail `{}`), and the bootstrap refuses with
+  `groups_after_drop`. Against the fixed tree, both pass.
+- **State left (verified read-only):** the identities (`_wellforge` 309:309, its own GUID; `_wellforge_ops` 310 with
+  member `hermes`), the root-owned python, lima and release `2.80.0-033986e80985` trees, the configuration, both
+  plists unloaded, and the Lima instance (`lima.yaml`, `disk`, `cloud-config.yaml`, ssh key under `_config`). `state`
+  and `logs` are empty, and no `node.json` exists. No uid-309 process, no VM, no keychain item, no dispatcher.
+  `verify` from the installed release reports 0 findings; `doctor` reports non-ready.
+- **Continuation:** `install` reruns with the corrected bundle over this installation (steps are idempotent; ids come
+  from `deployment.json`), with no rollback.
+
 ## Pending
 
 - **macOS real host (T11):** every row of `docs/NODE-PROVISIONING.md` §4.4: the D2 proof, `vz` under a LaunchDaemon,
-  the Lima socket, the entitlement, `getgroups()`, the Lima UNVERIFIED items, launchd restart behaviour, survival after
+  the Lima socket, the entitlement, the Lima UNVERIFIED items, launchd restart behaviour, survival after
   the SSH session ends. Waits for the window's approval.
 - **Cold boot and logout (plan §11 outcome 6):** a separate authorization, after WF-009 has finished.
 - **AC-8, AC-11 (T12):** after WF-009 merges.

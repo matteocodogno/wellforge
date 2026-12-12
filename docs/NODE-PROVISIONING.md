@@ -168,7 +168,8 @@ no plaintext fallback; the next brief proposes the dedicated root-only file keyc
    VM;
 3. the host Docker socket's owner and mode as Lima creates it (must pass WF-008A `check_socket_path`);
 4. whether the installed `limactl` keeps its virtualization entitlement;
-5. `getgroups()` after the drop (expected: `_wellforge` plus the implicit `everyone`/`localaccounts` only);
+5. the groups after the drop: the process credential holds only `_wellforge` (observed `[309]`; `os.getgroups()` shows
+   the directory list instead, A16);
 6. the Lima UNVERIFIED items: ssh over vsock, no guest port forwarded except the Docker socket, `_wellforge` as the guest
    user, the provision script;
 7. restart behaviour: a transient exit (75) is retried every 30 s; a refusal (exit 0) is not restarted; the service

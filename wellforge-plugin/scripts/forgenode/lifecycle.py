@@ -26,7 +26,8 @@ import json
 import os
 import sqlite3
 
-from .errors import NodeError
+from .errors import CODES, NodeError
+from . import privdrop as PD
 
 SCHED_LOCK = "sched.lock"
 RUN_REPO = "repo.git"            # WF-009 R11: the run repository under the state directory
@@ -190,22 +191,19 @@ def retained_releases(existing, current, previous=None):
 
 # ── running as the service identity ─────────────────────────────────────────────────────────────────
 def drop_to(uid, gid):
-    """Root: setgroups([]), setgid, setuid, then prove it (plan §5.2 step 5). Not root: only "dropping" to oneself is
-    possible (unprivileged tests); anything else is `not_root`."""
+    """Root: the shared drop (forgenode.privdrop, A16: setgroups([]), setgid, setuid, then proven against the process
+    credential). A failed proof raises `identity_conflict`; both callers are forked children that report it and exit,
+    so nothing runs after it. Not root: only "dropping" to oneself is possible (unprivileged tests); anything else is
+    `not_root`."""
     if os.geteuid() != 0:
         if (uid, gid) != (os.geteuid(), os.getegid()):
             raise NodeError("not_root", "only root can act as uid %d" % uid, "run as root")
         return
-    os.setgroups([])
-    os.setgid(gid)
-    os.setuid(uid)
-    if (os.getuid(), os.geteuid(), os.getgid(), os.getegid()) != (uid, uid, gid, gid) or not set(os.getgroups()) <= {gid}:
-        os._exit(70)
-    try:
-        os.setuid(0)
-    except PermissionError:
-        return
-    os._exit(70)
+    why = PD.drop(PD.REAL, uid, gid)
+    if why:
+        reason, detail = why
+        raise NodeError("identity_conflict", "the service-identity drop is not verified: %s" % reason,
+                        "nothing ran as the service identity; see the detail", dict(detail, reason=reason))
 
 
 def _child_result(r):
@@ -240,13 +238,40 @@ def _as_error(exc):
     return {"error": {"code": "install_unsafe", "message": "%s: %s" % (type(exc).__name__, exc), "action": "", "detail": {}}}
 
 
-def _raise(res):
-    if not isinstance(res, dict):
-        raise NodeError("install_unsafe", "the service-identity child ended without a result", "see the service log")
+def child_status(status):
+    """A waitpid status as safe metadata: the exit status, or the terminating signal."""
+    if status is None:
+        return None
+    if os.WIFSIGNALED(status):
+        return {"signal": os.WTERMSIG(status)}
+    if os.WIFEXITED(status):
+        return {"exit_status": os.WEXITSTATUS(status)}
+    return {"wait_status": status}
+
+
+def _raise(res, status=None):
+    """The child's value, or its failure as a NodeError. `status` is its waitpid status (None while it still runs). A
+    missing, empty or malformed result is a failure, and so is a non-zero exit after a value."""
+    child = child_status(status)
+    extra = {"child": child} if child is not None else {}
+    if not isinstance(res, dict) or len(res) != 1 or not ("value" in res or "error" in res):
+        raise NodeError("install_unsafe", "the service-identity child ended without a result", "see the service log",
+                        dict(extra, result="missing" if res is None else "malformed"))
     if "error" in res:
         e = res["error"]
-        raise NodeError(e["code"], e["message"], e.get("action", ""), e.get("detail"))
-    return res.get("value")
+        if not (isinstance(e, dict) and isinstance(e.get("code"), str) and isinstance(e.get("message"), str)):
+            raise NodeError("install_unsafe", "the service-identity child returned a malformed error", "see the service log",
+                            dict(extra, result="malformed"))
+        detail = dict(e["detail"]) if isinstance(e.get("detail"), dict) else {}
+        detail.update(extra)
+        code = e["code"]
+        if code not in CODES:
+            code, detail["cause"] = "install_unsafe", e["code"]
+        raise NodeError(code, e["message"], e.get("action") if isinstance(e.get("action"), str) else "", detail)
+    if child is not None and child != {"exit_status": 0}:
+        raise NodeError("install_unsafe", "the service-identity child failed after reporting a result",
+                        "see the service log", extra)
+    return res["value"]
 
 
 def call_as_service(uid, gid, fn):
@@ -267,8 +292,8 @@ def call_as_service(uid, gid, fn):
             os._exit(code)
     os.close(w)
     res = _child_result(r)
-    os.waitpid(pid, 0)
-    return _raise(res)
+    _, status = os.waitpid(pid, 0)
+    return _raise(res, status)
 
 
 class Quiescence:
@@ -278,7 +303,7 @@ class Quiescence:
     def __init__(self, uid, gid, state_dir, *, store_paths=None, target_schema=None, now=None):
         self.args = (uid, gid, state_dir, store_paths, target_schema, now)
         self.pid = self.ctl = None
-        self.versions = None
+        self.versions = self.status = None
 
     def __enter__(self):
         uid, gid, state_dir, paths, target, now = self.args
@@ -310,7 +335,10 @@ class Quiescence:
         os.close(cr)
         self.pid, self.ctl = pid, cw
         try:
-            self.versions = _raise(_child_result(r))
+            res = _child_result(r)
+            if not (isinstance(res, dict) and set(res) == {"value"}):
+                self.release()                              # the child is ending: collect its status for the error
+            self.versions = _raise(res, self.status)
         except BaseException:
             self.release()
             raise
@@ -321,7 +349,7 @@ class Quiescence:
             os.close(self.ctl)
             self.ctl = None
         if self.pid is not None:
-            os.waitpid(self.pid, 0)
+            _, self.status = os.waitpid(self.pid, 0)
             self.pid = None
 
     def __exit__(self, *exc):

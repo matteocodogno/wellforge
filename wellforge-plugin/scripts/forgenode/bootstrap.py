@@ -33,6 +33,7 @@ import pwd
 import sys
 
 from . import config as CF
+from . import privdrop as PD
 from . import secrets as S
 from .errors import NodeError
 from .layout import EXIT_INTERNAL, EXIT_STOPPED, EXIT_TRANSIENT, Layout
@@ -57,7 +58,7 @@ class RealSeams:
     getuid = staticmethod(os.getuid)
     getgid = staticmethod(os.getgid)
     getegid = staticmethod(os.getegid)
-    getgroups = staticmethod(os.getgroups)
+    kernel_groups = staticmethod(PD.kernel_groups)   # the credential's list, not os.getgroups (A16)
     setgroups = staticmethod(os.setgroups)
     setgid = staticmethod(os.setgid)
     setuid = staticmethod(os.setuid)
@@ -231,38 +232,11 @@ def _handoff(sx, payload):
     return r
 
 
-# On macOS (deployment target > 10.5) os.getgroups() is the account's DIRECTORY group access list (getgrouplist), not
-# the kernel credential, and setgroups() does not change it: every local account is implicitly in `everyone` (12) and
-# `localaccounts` (61). Those two are tolerated; any other membership (admin, a shared group) still refuses the drop.
-# The observed list is a real-host outcome (plan §11 item 5).
-DARWIN_IMPLICIT_GROUPS = frozenset({12, 61})
-
-
-def _verify_drop(sx, uid, gid, implicit=None):
-    if implicit is None:
-        implicit = DARWIN_IMPLICIT_GROUPS if sys.platform == "darwin" else frozenset()
-    if (sx.getuid(), sx.geteuid(), sx.getgid(), sx.getegid()) != (uid, uid, gid, gid):
-        return "ids_after_drop"
-    if not set(sx.getgroups()) <= {gid} | set(implicit):
-        return "groups_after_drop"
-    try:
-        sx.setuid(0)
-    except OSError as e:
-        return None if e.errno == errno.EPERM else "setuid_root_errno"
-    return "setuid_root_succeeded"
-
-
 def _drop_and_exec(sx, uid, gid, argv, keep):
     """setgroups([]) -> setgid -> setuid, verified; stdin /dev/null; close all but 0, 1, 2 and `keep`; execve with {}."""
-    try:
-        sx.setgroups([])
-        sx.setgid(gid)
-        sx.setuid(uid)
-    except OSError:
-        return _stop(sx, "identity_conflict", "drop_failed")
-    why = _verify_drop(sx, uid, gid)
+    why = PD.drop(sx, uid, gid)                      # the one drop lifecycle also uses (A16)
     if why:
-        return _stop(sx, "identity_conflict", why)
+        return _stop(sx, "identity_conflict", why[0])
     null = sx.open_devnull()
     if null != 0:
         sx.dup2(null, 0)

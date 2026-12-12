@@ -167,8 +167,10 @@ class Layout:
 
     @property
     def vm_disk(self):
-        """The Lima instance disk (macOS): the VM identity layer WF-008A's node record binds."""
-        return "%s/%s/diffdisk" % (self.lima_home, LIMA_INSTANCE) if self.platform == "darwin" else None
+        """The Lima instance disk (macOS): the VM identity layer WF-008A's node record binds. Lima 2.x names it `disk`
+        (pkg/limatype/filenames: Disk; `diffdisk` is only the legacy name of migrated instances), and `limactl create`
+        writes it (observed: Lima 2.3.0, vz, WF-008B window)."""
+        return "%s/%s/disk" % (self.lima_home, LIMA_INSTANCE) if self.platform == "darwin" else None
 
     @property
     def runtime_data_root(self):

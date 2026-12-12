@@ -164,6 +164,7 @@ service uid, WF-008A `forge-worker runtime register`).
 - Every step is idempotent: it checks, then acts, then re-checks. A pre-existing identity with the wrong attributes
   (admin, shell, wrong ids) is refused (`identity_conflict`) and never "fixed" silently.
   On macOS the re-check after an account mutation reads through a fresh process, bounded (A15).
+  Both privilege drops share one proven drop that reads the process credential's groups (A16).
 
 **`verify`** (root or any user, read-only):
 - `SHA256SUMS` of the installed release;
@@ -240,8 +241,9 @@ The Lima instance is not recreated by an upgrade.
 
    There is no root process after the payload is written, and no file.
 5. **Privilege drop.** In order: `setgroups([])`, then `setgid(svc_gid)`, then `setuid(svc_uid)`. Then verify that
-   `getuid`, `geteuid`, `getgid` and `getegid` match, that `getgroups()` is a subset of `{svc_gid}`, and that
-   `setuid(0)` fails with `EPERM` (on macOS, `getgroups()` is the directory list, so the implicit `everyone` and `localaccounts` groups are tolerated and any other membership refuses). Any deviation: one stderr line, exit 0, no exec (B4).
+   `getuid`, `geteuid`, `getgid` and `getegid` match, that the process credential's groups are a subset of `{svc_gid}`, and
+   that `setuid(0)` fails with `EPERM`. On macOS the credential's list comes from libSystem's plain `getgroups`, not
+   `os.getgroups()` (the directory list), and no group is tolerated (A16, superseding A7). Any deviation: one stderr line, exit 0, no exec (B4).
 6. **Descriptors.** Close every descriptor except 0, 1, 2 and the payload read end (`os.closerange`, which on macOS needs
    the `getrlimit` bound). stdin becomes `/dev/null`. The service reopens stdout/stderr onto `<data>/logs/service.log`
    (service-owned) as its first act after the first stage, so it neither writes into nor can truncate the root-only
@@ -447,7 +449,7 @@ Evidence reuse:
    `vz` VM;
 3. the host socket's mode and owner as Lima creates it (it must pass WF-008A `check_socket_path`);
 4. whether the release `limactl` keeps its virtualization entitlement;
-5. `getgroups()` after the drop;
+5. `getgroups()` after the drop (observed in the window: credential `[309]`; A16);
 6. a cold boot (only in a separately authorized window): securityd readiness for the bootstrap (N3), Lima autostart,
    recovery hand-off.
 

@@ -890,7 +890,7 @@ class StagingExecutor(_Executor):
         self._guard(lima_home)
         self._cmd([limactl, "create", "--tty=false", "--name=" + instance, template], uid=uid,
                   env=self.lima_env(lima_bin, lima_home, home))
-        disk = os.path.join(lima_home, instance, "diffdisk")
+        disk = os.path.join(lima_home, instance, "disk")
         if not os.path.lexists(disk):               # what `limactl create` leaves: the instance disk provision records
             os.makedirs(os.path.dirname(disk), 0o700, exist_ok=True)
             with open(disk, "xb"):

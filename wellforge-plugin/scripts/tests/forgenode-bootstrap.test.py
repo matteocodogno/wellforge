@@ -21,6 +21,7 @@ import forgenode_testlib as T  # noqa: E402
 
 from forgenode import bootstrap as B  # noqa: E402
 from forgenode import secrets as S  # noqa: E402
+from forgenode import privdrop as PD  # noqa: E402
 from forgenode.errors import NodeError  # noqa: E402
 from forgenode.layout import Layout  # noqa: E402
 
@@ -177,8 +178,13 @@ class FakeSeams:
     def getegid(self):
         return (self.after_drop or {}).get("egid", self.gid)
 
-    def getgroups(self):
-        return self.groups_after if self.groups_after is not None else [self.gid]
+    def kernel_groups(self):                       # the process credential's list (A16)
+        if self.groups_after == "unverifiable":
+            raise PD.Unverifiable("fake")
+        return sorted(self.groups_after) if self.groups_after is not None else [self.gid]
+
+    def getgroups(self):                           # the macOS DIRECTORY list (nested groups), as observed on the host
+        return sorted({self.gid, 12, 61, 100, 701})  # (D4); never a verification input: reading it would refuse
 
     def open_devnull(self):
         self._rec("open", "/dev/null")
@@ -343,6 +349,9 @@ drops = {
     "a supplementary group remains (admin)": dict(groups_after=[GID, 80]),
     "setuid(0) succeeds": dict(setuid0="succeeds"),
     "setuid(0) fails with another errno": dict(setuid0="eacces"),
+    "the credential's groups cannot be read": dict(groups_after="unverifiable"),
+    "a directory-only group is in the credential (701)": dict(groups_after=[GID, 701]),
+    "everyone is in the credential (12)": dict(groups_after=[GID, 12]),
 }
 for desc, kw in drops.items():
     for path in ("success", "not_found"):
@@ -351,6 +360,10 @@ for desc, kw in drops.items():
         C.true("drop %s (%s path): a refusal line" % (desc, path), sx.lines[-1].startswith("wellforge-node bootstrap: refused"))
 code, sx = run(groups_after=[])
 C.check("an empty group list after the drop is accepted", sx.first("execve") is not None, True)
+code, sx = run()
+C.check("A16 host regression: directory list [12,61,100,701,gid], credential [gid] -> exec", sx.first("execve") is not None, True)
+C.true("A16: setgroups([]) precedes setgid and setuid (the resolver opt-out comes first)",
+       sx.names().index("setgroups") < sx.names().index("setgid") < sx.names().index("setuid"))
 
 
 class ExecFails(FakeSeams):
@@ -395,8 +408,9 @@ SCRIPTS = os.path.dirname(HERE)
 probe = ("import sys; sys.path.insert(0, %r); import forgenode.bootstrap; "
          "print(' '.join(sorted(m for m in sys.modules if m.split('.')[0] in ('forgenode', 'forgeworker', 'forgerun'))))" % SCRIPTS)
 out = subprocess.run([sys.executable, "-I", "-S", "-c", probe], capture_output=True, text=True, timeout=60)
-C.check("import: bootstrap loads only forgenode.{config,errors,layout,secrets}", out.stdout.split(),
-        ["forgenode", "forgenode.bootstrap", "forgenode.config", "forgenode.errors", "forgenode.layout", "forgenode.secrets"])
+C.check("import: bootstrap loads only forgenode.{config,errors,layout,privdrop,secrets}", out.stdout.split(),
+        ["forgenode", "forgenode.bootstrap", "forgenode.config", "forgenode.errors", "forgenode.layout", "forgenode.privdrop",
+         "forgenode.secrets"])
 
 # ── ONE real drop, as root only (Linux CI) ─────────────────────────────────────────────────────────────
 if os.geteuid() == 0:
@@ -409,12 +423,9 @@ if os.geteuid() == 0:
         res = "error"
         try:
             sx = B.RealSeams()
-            sx.setgroups([])
-            sx.setgid(nobody.pw_gid)
-            sx.setuid(nobody.pw_uid)
-            why = B._verify_drop(sx, nobody.pw_uid, nobody.pw_gid)
+            why = PD.drop(sx, nobody.pw_uid, nobody.pw_gid)
             res = "%s|%d,%d,%d,%d|%s" % (why, os.getuid(), os.geteuid(), os.getgid(), os.getegid(),
-                                         ",".join(str(g) for g in sorted(os.getgroups())))
+                                         ",".join(str(g) for g in PD.kernel_groups()))
         except BaseException as e:  # noqa: BLE001
             res = "exception:%s" % type(e).__name__
         os.write(ww, res.encode())
@@ -436,21 +447,137 @@ else:
     print("SKIPPED: not a verification (the real privilege drop needs euid 0; it runs in Linux CI as root)")
 
 T.cleanup(ROOT)
-# ── macOS directory groups after the drop (plan §11 item 5) ──────────────────────────────────────────────
-class _G:
-    def __init__(self, groups, uid=401, gid=401):
-        self.g, self.u, self.gid = groups, uid, gid
-    getuid = geteuid = lambda self: self.u
-    getgid = getegid = lambda self: self.gid
-    getgroups = lambda self: list(self.g)
-    def setuid(self, v):
-        raise OSError(errno.EPERM, "not permitted")
+# ── A16: the shared drop (forgenode.privdrop), used by bootstrap and lifecycle ──────────────────────────
+import ctypes  # noqa: E402
 
 
-DI = B.DARWIN_IMPLICIT_GROUPS
-C.check("darwin: implicit everyone/localaccounts tolerated", B._verify_drop(_G([401, 12, 61]), 401, 401, implicit=DI), None)
-C.check("darwin: admin membership still refused", B._verify_drop(_G([401, 12, 61, 80]), 401, 401, implicit=DI), "groups_after_drop")
-C.check("linux: no implicit group tolerated", B._verify_drop(_G([401, 12]), 401, 401, implicit=frozenset()), "groups_after_drop")
-C.check("only the primary group", B._verify_drop(_G([401]), 401, 401, implicit=frozenset()), None)
+class GG:
+    """libSystem's plain getgroups, faked: fills the buffer with `groups`, or returns `ret`."""
+    def __init__(self, groups=(), ret=None):
+        self.groups, self.ret, self.argtypes, self.restype, self.size = list(groups), ret, None, None, None
+
+    def __call__(self, size, buf):
+        self.size = size
+        if self.ret is not None:
+            return self.ret
+        for i, g in enumerate(self.groups):
+            buf[i] = g
+        return len(self.groups)
+
+
+class Lib:
+    def __init__(self, fn):
+        self.getgroups = fn
+
+
+fn = GG([309])
+C.check("kernel_groups (darwin): the credential's list via libSystem getgroups", PD.kernel_groups("darwin", lib=Lib(fn)), [309])
+C.check("kernel_groups: ABI declared (int, gid_t *) -> int, gid_t = uint32",
+        (fn.argtypes, fn.restype), ([ctypes.c_int, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_int))
+C.check("kernel_groups: bounded buffer of NGROUPS (16)", fn.size, 16)
+C.check("kernel_groups: sorted, full capacity", PD.kernel_groups("darwin", lib=Lib(GG(range(16, 0, -1)))), list(range(1, 17)))
+for desc, lib in (("returns -1", Lib(GG(ret=-1))), ("returns more than the buffer", Lib(GG(ret=17))),
+                  ("symbol missing", SimpleNamespace())):
+    try:
+        PD.kernel_groups("darwin", lib=lib)
+        C.check("kernel_groups unverifiable: %s" % desc, "returned", "Unverifiable")
+    except PD.Unverifiable:
+        C.check("kernel_groups unverifiable: %s" % desc, "Unverifiable", "Unverifiable")
+_saved = PD._libsystem
+PD._libsystem = lambda: (_ for _ in ()).throw(OSError("no such library"))
+try:
+    PD.kernel_groups("darwin")
+    C.check("kernel_groups unverifiable: libSystem cannot be loaded", "returned", "Unverifiable")
+except PD.Unverifiable:
+    C.check("kernel_groups unverifiable: libSystem cannot be loaded", "Unverifiable", "Unverifiable")
+finally:
+    PD._libsystem = _saved
+
+
+class Untouched:
+    def __getattr__(self, name):
+        raise AssertionError("libSystem touched on linux")
+
+
+C.check("linux unchanged: os.getgroups() is the credential's list, libSystem never loaded",
+        PD.kernel_groups("linux", lib=Untouched(), getgroups=lambda: [5, 3]), [3, 5])
+if sys.platform == "darwin":
+    real = PD.kernel_groups()
+    C.true("REAL darwin: the credential's list holds the egid (cr_groups[0]) and only ints",
+           os.getegid() in real and all(isinstance(g, int) for g in real))
+
+
+class Host:
+    """The macOS host after the drop, as D4 observed it (window 2026-12-12): directory list [12,61,100,309,701]
+    (what os.getgroups() returns), credential list [309], setuid(0) -> EPERM."""
+    def __init__(self, uid=309, gid=309, kernel=(309,), ids=None, setuid0="eperm", fail=None):
+        self.uid0, self.gid0, self.kernel, self.ids, self.setuid0, self.fail = uid, gid, kernel, ids, setuid0, fail
+        self.calls, self.uid, self.gid = [], 0, 0
+
+    def setgroups(self, g):
+        self.calls.append(("setgroups", list(g)))
+        if self.fail == "setgroups":
+            raise OSError(errno.EPERM, "fake")
+
+    def setgid(self, g):
+        self.calls.append(("setgid", g))
+        self.gid = g
+
+    def setuid(self, u):
+        self.calls.append(("setuid", u))
+        if u == 0 and self.uid != 0:
+            if self.setuid0 == "eperm":
+                raise OSError(errno.EPERM, "Operation not permitted")
+            if self.setuid0 == "eacces":
+                raise OSError(errno.EACCES, "fake")
+        self.uid = u
+
+    def getuid(self):
+        return (self.ids or [self.uid] * 4)[0]
+
+    def geteuid(self):
+        return (self.ids or [self.uid] * 4)[1]
+
+    def getgid(self):
+        return (self.ids or [0, 0, self.gid, self.gid])[2]
+
+    def getegid(self):
+        return (self.ids or [0, 0, self.gid, self.gid])[3]
+
+    def getgroups(self):
+        return [12, 61, 100, 309, 701]
+
+    def kernel_groups(self):
+        if self.kernel is None:
+            raise PD.Unverifiable("fake")
+        return sorted(self.kernel)
+
+
+h = Host()
+C.check("A16 host regression (D4): directory [12,61,100,309,701], credential [309] -> drop proven", PD.drop(h, 309, 309), None)
+C.check("A16: the order is setgroups([]) -> setgid -> setuid -> setuid(0) probe", h.calls,
+        [("setgroups", []), ("setgid", 309), ("setuid", 309), ("setuid", 0)])
+C.check("the directory list alone would have refused it (the pre-A16 check)", set(h.getgroups()) <= {309}, False)
+for desc, host, reason in (
+        ("an unexpected credential group (admin 80)", Host(kernel=(309, 80)), "groups_after_drop"),
+        ("a directory-only group in the credential (701): no tolerance", Host(kernel=(309, 701)), "groups_after_drop"),
+        ("everyone (12) in the credential: no tolerance (A7 retired)", Host(kernel=(309, 12)), "groups_after_drop"),
+        ("the credential's groups cannot be read", Host(kernel=None), "groups_unverifiable"),
+        ("ids not dropped (euid 0)", Host(ids=[309, 0, 309, 309]), "ids_after_drop"),
+        ("egid not dropped", Host(ids=[309, 309, 309, 0]), "ids_after_drop"),
+        ("setuid(0) succeeds: root regained", Host(setuid0="succeeds"), "setuid_root_succeeded"),
+        ("setuid(0) fails with another errno", Host(setuid0="eacces"), "setuid_root_errno"),
+        ("setgroups fails", Host(fail="setgroups"), "drop_failed")):
+    why = PD.drop(host, 309, 309)
+    C.check("A16 refuses: %s" % desc, why and why[0], reason)
+why = PD.drop(Host(kernel=(309, 80)), 309, 309)
+C.check("A16 refusal detail: safe ids and the credential's groups only", why[1],
+        {"uid": 309, "gid": 309, "ids": [309, 309, 309, 309], "groups": [80, 309]})
+h = Host(fail="setgroups")
+PD.drop(h, 309, 309)
+C.check("setgroups fails: setgid/setuid never run", h.calls, [("setgroups", [])])
+C.check("an empty credential list is accepted", PD.drop(Host(kernel=()), 309, 309), None)
+C.true("bootstrap's real seams read the credential's list", B.RealSeams.kernel_groups is PD.kernel_groups)
+C.true("bootstrap no longer carries the A7 directory-list tolerance", not hasattr(B, "DARWIN_IMPLICIT_GROUPS"))
 
 C.done()
