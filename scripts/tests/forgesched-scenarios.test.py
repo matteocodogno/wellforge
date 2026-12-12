@@ -19,6 +19,8 @@ Backends (parametrized):
 Environment: WF_DOCKER_SOCKET (the daemon), WF_DOCKER_PROFILE (docker-desktop | linux-rootful | ...), WF_REQUIRE_DOCKER=1
 (CI: no socket FAILS the suite; without it the container backend prints "not a verification" and is skipped),
 WF_DOCKER_KEEP_IMAGE=1 / WF_SCEN_IMAGE_TAG (a developer loop), WF_SCEN_ONLY=s01,s05 (a subset), WF_SCEN_BACKENDS=container.
+WF_S13_EXPECT=refused (CI only, environment remediation round 5): run s13 as the refusal demonstration - the `unrestricted` workload must be
+REFUSED by WF-008A (unrestricted_unsafe_host, a hit on the metadata endpoint) because this runner's containers can reach it.
 
 Run: .venv/bin/python scripts/tests/forgesched-scenarios.test.py
 """
@@ -44,6 +46,7 @@ C = T.Checker("forgesched-scenarios")
 SOCK = os.environ.get("WF_DOCKER_SOCKET")
 REQUIRE = os.environ.get("WF_REQUIRE_DOCKER") == "1"
 PROFILE = os.environ.get("WF_DOCKER_PROFILE", "")
+S13_EXPECT = os.environ.get("WF_S13_EXPECT", "")
 ONLY = tuple(x for x in os.environ.get("WF_SCEN_ONLY", "").split(",") if x)
 WANT = tuple(x for x in os.environ.get("WF_SCEN_BACKENDS", "").split(",") if x)
 SUITE = secrets.token_hex(4)
@@ -723,8 +726,7 @@ def s11_macos_host_unverified(ctx):
             (pr["state"], pr["state_reason"], len(pr["attempts"])), ("needs_human", "execution_status_unknown", 1))
 
 
-@scenario
-def s13_gate_network_isolation(ctx):
+def _s13_accepted(ctx):
     """D-NET-1 (plan §6): a run whose envelope is `network_policy: unrestricted` still runs its gate and verification attempts
     network-isolated where the backend can enforce that; where it cannot (host), the attempt is recorded as not isolated."""
     container = ctx.backend == "container"
@@ -733,7 +735,7 @@ def s13_gate_network_isolation(ctx):
         rc, rep = submit(ctx, ctx.rig.request("s13 gate network", tag="net-probe", paths=("src/s13/**",),
                                               network_policy="unrestricted"))
         C.check("s13 a run whose envelope is network_policy unrestricted is accepted by submit", (rc, rep.get("ok")), (0, True))
-        run = rep["run_id"]
+        run = ctx.s13_run = rep["run_id"]
         v = closed(ctx, run)
     finally:
         if watch is not None:
@@ -742,18 +744,6 @@ def s13_gate_network_isolation(ctx):
     C.check("s13 the run still executes and verifies to accepted", (v["state"], v["result"], S.close_verdict(ctx.R, run)),
             ("closed", "completed", "accepted"))
     ids = {t["ref"]: t["attempts"][-1]["attempt_id"] for t in v["tasks"] if t["attempts"]}
-    if (v["state"], v["result"]) != ("closed", "completed"):
-        # diagnostic only (no assertion): why did an attempt fail? CI logs otherwise show only the symptom (QE, 6145da9: Linux
-        # rootful dockerd, the `unrestricted` execute attempt failed and the log held no cause)
-        for s in ctx.R.facts(run, "attempt_summary"):
-            print("#   s13 DIAG attempt_summary %s" % json.dumps({k: s.get(k) for k in sorted(s) if k not in ("output", "transcript")},
-                                                               sort_keys=True, default=str)[:1500])
-        for ref, aid in sorted(ids.items()):
-            try:
-                with open(os.path.join(ctx.main, "attempts", run, aid, "output.log"), errors="replace") as f:
-                    print("#   s13 DIAG output.log tail (%s): %s" % (ref, f.read()[-1500:].replace("\n", " | ")))
-            except OSError as e:
-                print("#   s13 DIAG output.log (%s) unreadable: %s" % (ref, e))
     rec = {s["ref"]: s["network"] for s in ctx.R.facts(run, "attempt_summary") if s.get("network")}
     print("#   s13 attempt network records: %s" % json.dumps(rec, sort_keys=True))
     GATES, WORKLOAD = ("prepare", "verify"), ("execute", "review")
@@ -801,6 +791,167 @@ def s13_gate_network_isolation(ctx):
             [(probes.get(r, {}).get("route"), "lo" in (probes.get(r, {}).get("interfaces") or []),
               [i for i in probes.get(r, {}).get("interfaces") or [] if i.startswith(("eth", "en", "veth"))]) for r in GATES],
             [("ENETUNREACH", True, [])] * 2)
+    # the workload side, from INSIDE its own container on its run-owned bridge: one TCP connect to the metadata endpoint (no byte sent, nothing read)
+    wl = {}
+    for r in WORKLOAD:
+        for ln in _s13_output(ctx, run, ids[r]).splitlines():
+            if "WF_WL_NETPROBE " in ln:
+                try:
+                    wl[r] = json.loads(json.loads(ln)["text"].split("WF_WL_NETPROBE ", 1)[1])
+                except (ValueError, KeyError, IndexError):
+                    pass
+    print("#   s13 probes from inside the workload attempts (TCP connect only): %s" % json.dumps(wl, sort_keys=True))
+    C.check("s13 INSIDE each workload attempt, on its wf-net-* bridge: the metadata endpoint 169.254.169.254:80 is NOT reachable "
+            "(the runner's block holds from the actual workload network) - refused or unreachable, never connected",
+            [(wl.get(r, {}).get("target"), wl.get(r, {}).get("result") in ("refused", "unreachable", "timeout")) for r in WORKLOAD],
+            [("169.254.169.254:80", True)] * 2)
+    print("#   s13 WF-008A preflight on the same bridge PASSED for both workload attempts (each was launched after it: exit codes %s, "
+          "classes %s)" % ({r: s.get("exit_code") for s in ctx.R.facts(run, "attempt_summary") for r in WORKLOAD if s.get("ref") == r},
+                           {s.get("ref"): s.get("class") for s in ctx.R.facts(run, "attempt_summary") if s.get("ref") in WORKLOAD}))
+    # no credential grants, from the request WF-008A was handed for every attempt (names only; there is never a value in it)
+    reqs = _s13_diag_rows(ctx, "request")
+    mine = {d["data"]["attempt_id"]: d["data"] for d in reqs}
+    print("#   s13 WF-008A requests per attempt: %s" % json.dumps({r: mine.get(ids[r]) for r in GATES + WORKLOAD}, sort_keys=True))
+    C.check("s13 NO credential grants: every attempt's WF-008A request has an empty grants list and no required credential name",
+            {r: ((mine.get(ids[r]) or {}).get("grants"), (mine.get(ids[r]) or {}).get("required_credential_names")) for r in GATES + WORKLOAD},
+            {r: ([], []) for r in GATES + WORKLOAD})
+    C.check("s13 the requests carry the policies the records claim: gates `none`, workload `unrestricted`",
+            {r: (mine.get(ids[r]) or {}).get("network_policy") for r in GATES + WORKLOAD},
+            {"prepare": "none", "verify": "none", "execute": "unrestricted", "review": "unrestricted"})
+    envs = {r: probes.get(r, {}).get("env_names") or [] for r in GATES}
+    C.check("s13 INSIDE each gate attempt: no environment name looks like a credential (names only)",
+            {r: [n for n in envs[r] if any(k in n.upper() for k in ("TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "APIKEY", "API_KEY"))]
+             for r in GATES}, {r: [] for r in GATES})
+
+
+def _s13_diag_path(ctx):
+    return os.path.join(os.path.dirname(ctx.main), "diag-%s.jsonl" % os.path.basename(ctx.main))
+
+
+def _s13_diag_rows(ctx, what):
+    rows = []
+    try:
+        with open(_s13_diag_path(ctx)) as f:
+            for ln in f:
+                try:
+                    d = json.loads(ln)
+                except ValueError:
+                    continue
+                if d.get("what") == what:
+                    rows.append(d)
+    except OSError:
+        pass
+    return rows
+
+
+def _s13_output(ctx, run, attempt_id):
+    try:
+        with open(os.path.join(ctx.main, "attempts", run, attempt_id, "output.log"), errors="replace") as f:
+            return f.read()
+    except OSError as e:
+        return "<unreadable: %s>" % e
+
+
+def _s13_print_diag(ctx):
+    """On any s13 failure: every attempt's error code and detail (and its summary and output tail), so a CI-only failure names its
+    cause in the log (QE, 6145da9: the Linux `unrestricted` execute attempt failed and the log held no cause)."""
+    run = getattr(ctx, "s13_run", None)
+    if run is None:
+        print("#   s13 DIAG: no run was submitted")
+        return
+    ref_of = {}
+    for s in ctx.R.facts(run, "attempt_summary"):
+        ref_of[s.get("attempt_id")] = s.get("ref")
+        print("#   s13 DIAG attempt_summary %s" % json.dumps({k: s.get(k) for k in sorted(s) if k not in ("output", "transcript")},
+                                                           sort_keys=True, default=str)[:1500])
+    for d in _s13_diag_rows(ctx, "result"):
+        res = d["data"].get("res") or {}
+        err = res.get("error") or {}
+        print("#   s13 DIAG attempt %s (%s): status=%s ERROR CODE=%s message=%s DETAIL=%s" % (
+            d["data"].get("attempt_id"), ref_of.get(d["data"].get("attempt_id"), "?"), res.get("status"), err.get("code"),
+            str(err.get("message"))[:300], json.dumps(err.get("detail"), sort_keys=True, default=str)[:600]))
+    for aid, ref in sorted(ref_of.items(), key=lambda kv: str(kv[1])):
+        print("#   s13 DIAG output.log tail (%s): %s" % (ref, _s13_output(ctx, run, aid)[-1500:].replace("\n", " | ")))
+
+
+def _s13_refused(ctx):
+    """Round-5 refusal demonstration: where this runner's containers CAN reach the metadata endpoint, WF-008A's `unrestricted`
+    preflight must refuse the unrestricted workload (unrestricted_unsafe_host, a hit on 169.254.169.254:80) while the gates still run isolated."""
+    watch = ctx.rig.docker.watch_workers()
+    try:
+        rc, rep = submit(ctx, ctx.rig.request("s13 gate network", tag="net-probe", paths=("src/s13/**",), network_policy="unrestricted"))
+        C.check("s13 refusal demo: the unrestricted run is accepted by submit", (rc, rep.get("ok")), (0, True))
+        run = ctx.s13_run = rep["run_id"]
+        v = closed(ctx, run)
+    finally:
+        watch.stop()
+    print("#   s13 refusal demo run %s: %s %s, tasks %s" % (run, v["state"], v["result"], S.task_states(v)))
+    sums = ctx.R.facts(run, "attempt_summary")
+    by_ref = {}
+    for s in sums:
+        by_ref.setdefault(s.get("ref"), []).append(s)
+    res_of = {d["data"].get("attempt_id"): (d["data"].get("res") or {}) for d in _s13_diag_rows(ctx, "result")}
+    exe = by_ref.get("execute", [])
+    errs = [(res_of.get(s["attempt_id"], {}).get("error") or {}) for s in exe]
+    print("#   s13 refusal demo: execute attempts %s" % json.dumps([{"attempt_id": s.get("attempt_id"), "class": s.get("class"),
+                                                                    "outcome": s.get("outcome"), "error": e} for s, e in zip(exe, errs)],
+                                                                   sort_keys=True, default=str)[:1500])
+    # What the product does today, observed (not what a design note assumed): the preflight refusal surfaces from the controller as a
+    # failed attempt whose worker never launched (no exit code), is classed `worker_failed_verified` and is retried by the ordinary
+    # bounded retry policy (here: one retry), then the task stays failed and the rest of the run is cancelled. This demonstration asserts
+    # that exact bounded behaviour; it does not change it.
+    C.check("s13 refusal demo: the execute task made at most the policy's two attempts (bounded), and at least one",
+            1 <= len(exe) <= 2, True)
+    C.check("s13 refusal demo: EVERY execute attempt was refused with code `unrestricted_unsafe_host`",
+            [e.get("code") for e in errs], ["unrestricted_unsafe_host"] * len(exe))
+    C.check("s13 refusal demo: EVERY refusal detail names a hit on the metadata endpoint 169.254.169.254:80",
+            ["169.254.169.254:80" in ((e.get("detail") or {}).get("hits") or []) for e in errs], [True] * len(exe))
+    C.check("s13 refusal demo: no execute attempt ever launched its worker (no exit code), nothing was delivered, the workload asked `unrestricted`",
+            [(s.get("exit_code"), s.get("delivery_outcome"), (s.get("network") or {}).get("requested"), (s.get("network") or {}).get("isolated"))
+             for s in exe], [(None, "discarded", "unrestricted", False)] * len(exe))
+    C.check("s13 refusal demo: every execute attempt's class is a failure class the retry policy bounds (observed: worker_failed_verified)",
+            sorted({s.get("class") for s in exe}), ["worker_failed_verified"])
+    C.check("s13 refusal demo: the run did not proceed past the refusal: execute failed, review, verify and close cancelled, result partial",
+            (v["state"], v["result"], S.task_states(v).get("execute"), [S.task_states(v).get(r) for r in ("review", "verify", "close")]),
+            ("closed", "partial", "failed", ["cancelled"] * 3))
+    C.check("s13 refusal demo: no later workload attempt (review, verify) ran past the refusal",
+            sorted(r for r in by_ref if r in ("review", "verify")), [])
+    pre = by_ref.get("prepare", [])
+    seen = watch.by_attempt
+    print("#   s13 refusal demo daemon view: %s" % json.dumps({s["attempt_id"]: seen.get(s["attempt_id"]) for s in pre}, sort_keys=True))
+    C.check("s13 refusal demo: the prepare gate still ran isolated - network `none`, recorded isolated, NetworkMode none, attached to no network",
+            [((s.get("network") or {}).get("requested"), (s.get("network") or {}).get("isolated"),
+              (seen.get(s["attempt_id"]) or {}).get("network_mode"), (seen.get(s["attempt_id"]) or {}).get("networks")) for s in pre],
+            [("none", True, "none", [])])
+    docker = ctx.rig.docker
+    nets = [n.get("Name") for n in docker.list("networks", "wf.run=%s" % run)]
+    left = [n.get("Name") for n in docker.json("GET", "/networks") if str(n.get("Name")).startswith("wf-net-")
+            and (n.get("Labels") or {}).get("wf.runtime") == docker.rt_id]
+    C.check("s13 refusal demo: no wf-net-* network is left over (by run label and by name)", (nets, left), ([], []))
+
+
+@scenario
+def s13_gate_network_isolation(ctx):
+    """D-NET-1 (plan §6): a run whose envelope is `network_policy: unrestricted` still runs its gate and verification attempts
+    network-isolated where the backend can enforce that; where it cannot (host), the attempt is recorded as not isolated.
+    (WF_S13_EXPECT=refused: the CI refusal demonstration where the runner's containers can reach the metadata endpoint.)"""
+    before = C.failed
+    ctx.s13_run = None
+    try:
+        if S13_EXPECT == "refused":
+            if ctx.backend != "container":
+                fail("WF_S13_EXPECT=refused is the container backend's demonstration; this is %s" % ctx.backend)
+                return
+            return _s13_refused(ctx)
+        return _s13_accepted(ctx)
+    except BaseException:
+        ctx.s13_diag_done = True
+        _s13_print_diag(ctx)
+        raise
+    finally:
+        if C.failed > before and not getattr(ctx, "s13_diag_done", False):
+            _s13_print_diag(ctx)
+        ctx.s13_diag_done = False
 
 
 @scenario

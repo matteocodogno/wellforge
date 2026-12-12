@@ -76,6 +76,7 @@ IMAGE_DIR = os.path.join(BASE, "adapters", "worker-image")
 IMAGE_PYTHON = "/usr/local/bin/python3"           # the worker image's interpreter (python:3.12-slim)
 WORKER_REL = "tools/exec_worker.py"
 STANDIN_REL = "tools/gate_standin.py"
+WLPROBE_REL = "tools/wl_netprobe.py"
 SUITE_LABEL = "wf.t11"
 EUID = os.geteuid()
 GITENV = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_DATE="1700000000 +0000",
@@ -119,7 +120,8 @@ if "--probe" in sys.argv:
         ifaces = sorted(os.listdir("/sys/class/net"))
     except OSError:
         ifaces = None
-    print(json.dumps({"netprobe": {"procedure": proc, "route": route, "interfaces": ifaces}}), flush=True)
+    print(json.dumps({"netprobe": {"procedure": proc, "route": route, "interfaces": ifaces,
+                                   "env_names": sorted(os.environ)}}), flush=True)
 if "--hold" in sys.argv:          # stay alive long enough for the test to read the daemon's view of this container
     import time
     time.sleep(float(sys.argv[sys.argv.index("--hold") + 1]))
@@ -252,6 +254,36 @@ def guard_records(log_text_lines):
     return [ln["runtime_guard"] for ln in log_text_lines if isinstance(ln, dict) and "runtime_guard" in ln]
 
 
+# The workload network probe (WF-009 environment remediation round 5), committed into the target repository beside the fake worker.
+# The container backend's s13 wraps the workload's (execute, review) launch with it: BEFORE the fake worker starts it makes ONE
+# TCP connect to the cloud metadata endpoint from inside the workload container, on its run-owned wf-net-* bridge, and prints what
+# happened as a log line the output record keeps. TCP connect ONLY: the socket is closed the moment it is established; no byte is
+# sent, so no metadata or credential can be read. It then execs the real worker argv unchanged.
+WLPROBE = r'''import errno, json, os, socket, sys
+TARGET = ("169.254.169.254", 80)
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.settimeout(4.0)
+try:
+    s.connect(TARGET)
+    res = "connected"
+except socket.timeout:
+    res = "timeout"
+except OSError as e:
+    res = {errno.ECONNREFUSED: "refused", errno.ENETUNREACH: "unreachable", errno.EHOSTUNREACH: "unreachable"}.get(
+        e.errno, "error:%s" % errno.errorcode.get(e.errno, e.errno))
+finally:
+    s.close()
+try:
+    ifaces = sorted(os.listdir("/sys/class/net"))
+except OSError:
+    ifaces = None
+print(json.dumps({"type": "log", "text": "WF_WL_NETPROBE " + json.dumps(
+    {"target": "%s:%d" % TARGET, "result": res, "interfaces": ifaces}, sort_keys=True)}), flush=True)
+rest = sys.argv[sys.argv.index("--") + 1:]
+os.execv(rest[0], rest)
+'''
+
+
 # ═══ the fixture target repository ════════════════════════════════════════════════════════════════════════════════
 def make_target(root):
     """A git repository with the demo spec, the fake worker and the gate stand-in committed. Two commits: `older` (an
@@ -266,7 +298,7 @@ def make_target(root):
     git(src, "add", "-A")
     git(src, "commit", "-q", "-m", "chore: start")
     older = git(src, "rev-parse", "HEAD")
-    files = {"specs/0001-demo/spec.md": SPEC, "src/.keep": "", "docs/.keep": "", STANDIN_REL: GATE_STANDIN}
+    files = {"specs/0001-demo/spec.md": SPEC, "src/.keep": "", "docs/.keep": "", STANDIN_REL: GATE_STANDIN, WLPROBE_REL: WLPROBE}
     with open(WORKER_SRC) as f:
         files[WORKER_REL] = f.read()
     for rel, text in files.items():
@@ -348,6 +380,10 @@ def _scen_classes():
             plan = super().launch(ctx)
             if tag_of(ctx.objective) == "needs-grant":
                 plan = dataclasses.replace(plan, required_credential_names=("WF_SCEN_TOKEN",))
+            if tag_of(ctx.objective) == "net-probe" and getattr(self, "backend", None) == "container":
+                # s13 only, container backend only (never the host: a host probe would be the runner's own network): the workload
+                # first makes one TCP connect to the metadata endpoint from inside its container, then runs unchanged
+                plan = dataclasses.replace(plan, argv=(plan.argv[0], WLPROBE_REL, "--") + tuple(plan.argv))
             return plan
 
     class ScenSupervisor(SV.Supervisor):
@@ -363,6 +399,14 @@ def _scen_classes():
             if self.diag:
                 with open(self.diag, "a") as f:
                     f.write(json.dumps({"what": what, "data": data}, sort_keys=True, default=str)[:20000] + "\n")
+
+        def _request(self, store, a, input_sha, argv, info):
+            data = super()._request(store, a, input_sha, argv, info)
+            # diagnosis and s13's no-grants assertion: what WF-008A was asked for this attempt (credential NAMES only; there is no value here)
+            self._diag("request", {"attempt_id": a.attempt_id, "ref": a.ref, "backend": data.get("backend"),
+                                   "network_policy": data.get("network_policy"), "grants": list(data.get("grants") or []),
+                                   "required_credential_names": list(data["spec"].get("required_credential_names") or [])})
+            return data
 
         def _map(self, store, a, res):
             self._diag("result", {"attempt_id": a.attempt_id, "res": {k: v for k, v in (res or {}).items()
@@ -420,6 +464,7 @@ def serve_main(cfg_path):
     counter = cfg["counter"]
     adapters = {"fake": ScenFake(python=cfg["fake_python"], worker=WORKER_REL, timeout_s=60.0,
                                  script=lambda ctx: behaviour(ctx, counter=counter), path_exists=path_exists)}
+    adapters["fake"].backend = cfg["backend"]
     contracts = {"fake": EXEC}
     cc = cfg.get("claude_code")
     if cc:
