@@ -30,6 +30,6 @@ during T2. T8–T10 depend on integration or need a separate authorization.
     The Docker Desktop dry run (29/0) is development-only, not evidence.
 - [x] T7: docs, README and site; the worker-image definition for the real harness (prepared, not built) — deps: T5
   - touch: `docs/FEATURES.md`, `docs/plans/PLAN.md`, `README.md`, `site/index.html`, `AGENTS.md`, `adapters/worker-image-claude/*`
-- [ ] T8: integration with WF-008B (catalogue location, doctor `egress`, `cloud_connected` pin) — after WF-008B merges
-- [ ] T9: integration with WF-009 (envelope `egress_profile`, gates on `none`, verifier registration, container harness adapter) — after WF-009 merges
-- [ ] T10: Lima window (`lima-rootless`) and the real-harness acceptance (US-6) — each needs a separate authorization
+- [ ] T8: integration with WF-008B (I1, I3, I4, I7 in integration.md) — after WF-008B merges
+- [ ] T9: integration with WF-009 (I5, I6, I8–I12 in integration.md) — after WF-009 merges
+- [ ] T10: Lima window and real-harness acceptance (US-6), procedures in integration.md §2–3 — each needs a separate authorization
