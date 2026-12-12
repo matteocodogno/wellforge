@@ -192,6 +192,10 @@ verified with 0 findings; the Lima template was identical and `disk` was present
     macOS, and the bootstrap reaches exec.
 - **Fixture correction.** Both children prepare the binding as root; the complete `Unverifiable` message is printed;
   the negative assertions, the positive control and the cleanup are unchanged.
+- **Corrected bundle:** commit dccdcc8, CI run 48956640105 green, digest `0579b8d4…f71c` (2168 files). The local
+  stage equals CI, with a byte-identical `SHA256SUMS` and every hash checked. Its plan matches the `3926b097` plan
+  except for the two files that carry the release id: `deployment.json` and the node plist. The earlier staged copy
+  `incoming/3926b097…` stays in place, unused.
 
 ## Pending
 
