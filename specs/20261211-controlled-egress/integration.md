@@ -33,6 +33,8 @@ Nothing here is authorized to run. Each window needs its own explicit go-ahead f
 | I12c | **Real-daemon crash recovery** is mandatory before WF-008C is done. | Open: the integration CI and/or the Lima window. |
 | A1 | **One-shot acceptance authorization** (accepted in principle). | Open: implement at integration, within these bounds. |
 
+| I13 | **Git history given to an isolated worker under the native profile** (raised by WF-009, D-SHALLOW-1, a10d5fb). The native profile needs the base's whole ancestry, for prepare's predating check and verify's full-history secret scan. The container backend gets WF-008A's depth-1 bundle, so native + container (and so native + controlled-egress) is refused today as `history_incomplete`. | **Open: a maintainer decision; nothing changed.** Options: (a) refuse native + container at submit; (b) widen the worker's source bundle to the complete ancestry under an explicit authorization contract; (c) keep the worker at depth 1 and run the history-dependent checks runner-side on `repo.git`, outside the worker. **WF-008C recommends (c).** Under controlled-egress, anything a worker holds can be sent to an allowed host (accepted residual D6), so widening its history widens what could be exfiltrated. WF-009 also records that a worker-side `history_gap` cannot defend against a hostile worker, so the boundary is already runner-side. (a) is the fallback until (c) exists. Owner to be decided (WF-009 owns the gates, WF-008A/C the bundle). |
+
 **A1 bounds:**
 - **The record.** The approval record is administrator-controlled and immutable to the service (root-owned configuration).
 - **The binding.** It is bound to the exact run, attempt, policy snapshot (`policy_digest`), worker and enforcement
