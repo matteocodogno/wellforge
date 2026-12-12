@@ -158,6 +158,11 @@ precondition) and lines 01–17 passed; the copy was checked against the manifes
   `verify` from the installed release reports 0 findings; `doctor` reports non-ready.
 - **Continuation:** `install` reruns with the corrected bundle over this installation (steps are idempotent; ids come
   from `deployment.json`), with no rollback.
+- **Corrected bundle:** commit ee81894, CI run 48951595406 green, digest `3926b097…abc1bb` (2168 files). The local stage
+  equals CI, with a byte-identical `SHA256SUMS`, and every hash checks. `forge-node plan` from that bundle gives the
+  same 27 operations as attempt 2. Beyond the digest, only three things differ: `deployment.json` (the release id),
+  the node plist (the entry path) and step 25's `vm_disk` (`…/disk`). The python and lima trees, `operators.json`
+  and the Lima plist are identical.
 
 ## Pending
 
