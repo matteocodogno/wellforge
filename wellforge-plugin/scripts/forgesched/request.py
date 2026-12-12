@@ -11,6 +11,8 @@ kernel; any `uid` / `user` / `caller` field in a body is dropped unread (`IDENTI
    (`caller_unknown`, `role_refused`); a replayed `request_id` returns the original reply when its digest
    is identical and is `request_conflict` otherwise;
 2. `base` is a full sha, fetched from `repo` into the run repository when a `fetch_base` is wired (`base_invalid`);
+   a native request fetches the base's WHOLE ancestry, verified complete: a shallow source is `base_invalid` with reason
+   `history_incomplete` (D-SHALLOW-1: the native gate judges history, and truncated history is never judged as complete);
 3. the spec frontmatter at `base`, read through `spec_reader(sha, path)` - never a working tree
    (`spec_unavailable`, `spec_unreadable`);
 4. effective risk = max(declared, spec `risk:`) by forge-state's `RISK_RANK`; `native` only when
@@ -537,7 +539,11 @@ def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, 
         raise SchedError("base_invalid", "base must be a full lowercase commit sha (40 or 64 hex)", {"base": req["base"]})
     if fetch_base is not None:
         try:
-            fetch_base(req["repo"], req["base"])
+            if req["profile"] == "native":
+                # D-SHALLOW-1: the native gate judges the base's whole ancestry; truncated history is refused here, never judged
+                fetch_base(req["repo"], req["base"], history="complete")
+            else:
+                fetch_base(req["repo"], req["base"])
         except Exception as e:  # noqa: BLE001 - a base that cannot be fetched is not a base of this repository
             raise SchedError("base_invalid", "base %s cannot be fetched from %s: %s"
                              % (req["base"], req["repo"], getattr(e, "message", type(e).__name__)),

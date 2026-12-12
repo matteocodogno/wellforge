@@ -553,7 +553,10 @@ class Supervisor:
             base = req.get("base")
             if base:
                 try:
-                    self.repo.fetch_base(req["repo"], base)
+                    if (a.view.get("request") or {}).get("profile") == "native" or req.get("profile") == "native":
+                        self.repo.fetch_base(req["repo"], base, history="complete")
+                    else:
+                        self.repo.fetch_base(req["repo"], base)
                 except Exception as e:  # noqa: BLE001 - already present, or unreachable: the attempt input decides
                     self.events.append(("fetch_base", a.run_id, type(e).__name__))
             self._bases.add(a.run_id)

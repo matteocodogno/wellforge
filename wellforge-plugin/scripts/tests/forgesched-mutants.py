@@ -27,11 +27,14 @@ SCRIPTS = os.path.dirname(HERE)
 PLUGIN = os.path.dirname(SCRIPTS)
 
 MAIN = ["forgesched-policy.test.py"]
-BASELINE = MAIN
+BASELINE = MAIN + ["forgesched-delivery.test.py", "native-gate-history.test.py"]   # every suite a mutant below runs
 TIMEOUT = 240
 
 # survivors that change no observable behavior, with the reason
-EQUIVALENT = {}
+EQUIVALENT = {
+    "hist:complete-stays-depth-1": "a complete-history fetch made at depth 1 is then deepened from the same source (the boundary "
+                                   "it leaves is a gap): same refs, same complete history, one more round trip",
+}
 
 
 class Mutant:
@@ -212,6 +215,34 @@ def build():
     add("state:doctor-check-dropped", FS, "          lambda: check_private_state(state) or \"ok\")", "          lambda: \"ok\")", suites=PSS)
     add("state:repaired-not-refused", FS, '    if count:\n        raise SchedError("state_unsafe"',
         '    for f in findings:\n        os.chmod(os.path.join(state, f["path"]), 0o700)\n    if False:\n        raise SchedError("state_unsafe"', suites=PSS)
+    # ── D-SHALLOW-1: the native profile's base carries its whole ancestry; truncated history is refused, never judged ──
+    NG, FST, HIS = "native-gate.py", "forge-state.py", ["native-gate-history.test.py"]
+    add("hist:complete-stays-depth-1", DEL, '            depth = None\n        elif depth is not None and',
+        '            depth = 1\n        elif depth is not None and', suites=DELS)
+    add("hist:boundary-not-deepened", DEL, '                if gap and os.path.lexists(os.path.join(self.path, "shallow")):',
+        '                if False:', suites=DELS)
+    add("hist:depth-refetches-present", DEL, "depth=None if present else depth, reason=\"base_unreachable\"",
+        "depth=depth, reason=\"base_unreachable\"", suites=DELS)
+    add("hist:present-trusts-repo-git", DEL, "            if rc != 0:\n                raise _refuse(\"base_unreachable\", \"the repository does not",
+        "            if False:\n                raise _refuse(\"base_unreachable\", \"the repository does not", suites=DELS)
+    add("hist:source-boundary-ignored", DEL, "                if self._source_cut(s, common, sha):", "                if False:", suites=DELS)
+    add("hist:runrepo-gap-ignores-shallow", DEL, '        return "%d shallow boundary commit(s) in its ancestry" % len(cut) if cut else None',
+        "        return None", suites=DELS)
+    add("hist:runrepo-gap-ignores-missing", DEL, '            return "an object of its ancestry is missing"', "            listed = b\"\"", suites=DELS)
+    add("hist:gap-not-refused", DEL, "                if gap:\n                    shallow_src", "                if False:\n                    shallow_src",
+        suites=DELS)
+    add("hist:rejected-shallow-ref-unreachable", DEL, '                if history == "complete" and os.path.lexists(os.path.join(common, "shallow")):\n'
+        '                    # git rejects', '                if False:\n                    # git rejects', suites=DELS)
+    add("hist:assessment-ignores-gap", FST, '    out["history"] = history_gap(root, at or "HEAD")', '    out["history"] = None', suites=HIS)
+    add("hist:gap-ignores-shallow", FST, '    if (_git(root, "rev-parse", "--is-shallow-repository") or "").strip() == "true":',
+        "    if False:", suites=HIS)
+    add("hist:gap-ignores-partial-clone", FST, "    if promisor or (pack_dir and", "    if False and (pack_dir and", suites=HIS)
+    add("hist:predates-on-truncated-history", FST, "if base_ok and not out[\"history\"] else []", "if base_ok else []", suites=HIS)
+    add("hist:done-gate-ignores-gap", FST, '    if assessment.get("history"):\n        fails.append', '    if False:\n        fails.append',
+        suites=HIS)
+    add("hist:prepare-ignores-gap", NG, '    if a.get("history"):\n        # truncated history', '    if False:\n        # truncated history',
+        suites=HIS)
+    add("hist:verify-runs-checks-on-gap", NG, '    if a.get("history"):\n        stop.append', '    if False:\n        stop.append', suites=HIS)
 
 
 def run_suite(tree, suite):
@@ -269,6 +300,10 @@ def main(argv):
     shutil.copytree(os.path.join(PLUGIN, "config"), os.path.join(template, "config"))      # forge-state reads several
     if os.path.isdir(os.path.join(PLUGIN, ".claude-plugin")):
         shutil.copytree(os.path.join(PLUGIN, ".claude-plugin"), os.path.join(template, ".claude-plugin"))
+    # forgesched-delivery's S1 compares the subject regex with gates/scripts/check-commit-msg.py at the repository root, which is
+    # the trees' parent here: without it every delivery mutant was "killed" by S1's FileNotFoundError, whatever it mutated
+    os.makedirs(os.path.join(tmp, "gates", "scripts"))
+    shutil.copy2(os.path.join(os.path.dirname(PLUGIN), "gates", "scripts", "check-commit-msg.py"), os.path.join(tmp, "gates", "scripts"))
     base = [run_suite(template, s) for s in BASELINE]
     if any(rc != 0 for rc, _ in base):
         print("the unmutated tree fails its own suites:\n" + "\n".join(out[-600:] for rc, out in base if rc))

@@ -287,6 +287,24 @@ refused("a base the repository does not have", "spec_unavailable", lambda: submi
 refused("a feature with no spec at base", "spec_unavailable", lambda: submit(req(feature="specs/9999-none")))
 refused("a spec without frontmatter", "spec_unreadable", lambda: submit(req(feature="specs/0005-nofm")))
 refused("no spec reader", "spec_unavailable", lambda: submit(req(), reader=None))
+# D-SHALLOW-1: a native request asks fetch_base for the base's WHOLE ancestry; the full profile keeps its one revision; a
+# history_incomplete refusal is base_invalid with the reason and the actionable message, before any spec is read or run row written
+_seen = []
+
+
+def _fetch_double(repo, sha, **kw):
+    from forgesched import delivery as DLX
+    _seen.append(kw)
+    raise DLX.DeliveryError("delivery_refused", "history_incomplete", DLX.SHALLOW_SOURCE)
+
+
+for prof, want in (("native", {"history": "complete"}), ("full", {})):
+    rep = refused("a %s request whose base history is incomplete" % prof, "base_invalid",
+                  lambda prof=prof: R.submit(STORE, CFG, req(profile=prof), ME, ADAPTERS, spec_reader=READER,
+                                             node_profile=NODE_PROFILE, fetch_base=_fetch_double))
+    C.check("... %s asks fetch_base for %r" % (prof, want), _seen[-1] if _seen else None, want)
+    C.check("... the reason is history_incomplete", (rep.get("detail") or {}).get("reason"), "history_incomplete")
+    C.check("... the message says what to do", "--unshallow" in (rep.get("detail") or {}).get("message", ""), True)
 # the spec is read at base, never from the working tree: change the working tree after the commit
 with open(os.path.join(REPO, "specs", "0001-low", "spec.md"), "a") as f:
     f.write("\nrisk: critical\n")

@@ -987,6 +987,29 @@ else:
         C.check("Linux: the host attempt completes and is delivered", (res.get("status"), t["state"]),
                 ("completed", "succeeded"))
 
+# ══ D-SHALLOW-1: the supervisor fetches a native run's base with its whole ancestry (the full profile keeps one revision) ══
+print("# D-SHALLOW-1 base history at dispatch")
+import types as _types  # noqa: E402
+for prof in ("native", "full"):
+    w = world()
+    w.commit_src({"docs/a.md": "a"}, "docs: a")
+    w.commit_src({"docs/b.md": "b"}, "docs: b")
+    ad, ct = L.fake_adapters(script=SUCCESS)
+    rep = w.submit(ad, profile=prof)
+    sup = w.supervisor(ad, ct)
+    seen, real = [], sup.repo.fetch_base
+
+    def rec(repo, sha, real=real, seen=seen, **kw):
+        seen.append(kw)
+        return real(repo, sha, **kw)
+    sup.repo.fetch_base = rec
+    a = _types.SimpleNamespace(run_id=rep["run_id"], view=w.store.run_view(rep["run_id"]))
+    sup._input_sha(w.store, a)
+    C.check("%s: _input_sha asks fetch_base for %s" % (prof, "the whole ancestry" if prof == "native" else "one revision"),
+            seen, [{"history": "complete"}] if prof == "native" else [{}])
+    C.check("%s: the base's history in repo.git is %s" % (prof, "complete" if prof == "native" else "one revision"),
+            w.run_repo.history_complete(w.base), prof == "native")
+
 for wd in WORLDS:
     wd.close()
 C.done()

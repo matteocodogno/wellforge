@@ -80,6 +80,12 @@ _O_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _EXCLUDED_TOP = frozenset((".git", ".forge"))
 
 
+DEEPEN_ALL = 2147483647               # `fetch --deepen`: every commit behind a shallow boundary
+SHALLOW_SOURCE = ("the repository the base comes from is a shallow clone: the native profile needs the whole history of the authorized "
+                  "revision (the spec's first commit, the work before base, the secret scan of every commit). Run `git fetch --unshallow` "
+                  "in that repository (a CI checkout needs fetch-depth: 0), then submit again")
+
+
 class DeliveryError(Exception):
     """`code` is `delivery_refused` (the input is refused: hostile, malformed or over a cap) or `delivery_failed` (git or the filesystem
     failed). `reason` is a stable token; `detail` is structured context (never an environment value)."""
@@ -266,10 +272,12 @@ class RunRepo:
         self._run(scratch, None, ["init", "-q", "--bare", "--template=" + tpl, "--object-format=" + self.object_format, g])
         return g
 
-    def _fetch(self, scratch, into, url, src, dst, *, depth=None, reason="fetch_failed", refuse=False):
+    def _fetch(self, scratch, into, url, src, dst, *, depth=None, deepen=None, reason="fetch_failed", refuse=False):
         args = ["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules"]
         if depth is not None:
             args.append("--depth=%d" % depth)
+        if deepen is not None:
+            args.append("--deepen=%d" % deepen)
         self._run(scratch, into, args + ["--", url, "%s:%s" % (src, dst)], reason=reason, refuse=refuse)
 
     def _seed(self, scratch, g, sha, *, what="input"):
@@ -370,21 +378,110 @@ class RunRepo:
         return self._publish_into_repo(scratch, g, sha, ns)
 
     # ── public API ────────────────────────────────────────────────────────────────────────────────
-    def fetch_base(self, source_repo, sha, *, depth=1):
+    def fetch_base(self, source_repo, sha, *, depth=1, history="revision"):
         """Fetch exactly the full 40-hex `sha` from the operator's repository (its checked common directory, `acquire_source` style) into
-        repo.git as `refs/wf/base/<sha>`. `depth=None` fetches the full history. Returns `sha`."""
+        repo.git as `refs/wf/base/<sha>`. Returns `sha`.
+
+        `history="revision"` (the full profile, WF-008A's acquisition default): `depth` commits (1; `None` = no limit). The source
+        is always asked, so the named repository must hold `sha` even when repo.git already does; a commit already in repo.git is
+        fetched without a depth, because `--depth` would mark it a shallow boundary and cut the ancestry an earlier complete fetch
+        brought.
+
+        `history="complete"` (the native profile, D-SHALLOW-1): the WHOLE ancestry of `sha`, verified after the fetch. The native gate
+        judges history (the spec's first commit, the work between it and base, the secret scan of every commit), and every later run
+        commit descends from this base, so a complete base keeps every task input and delivery snapshot complete. A boundary that an
+        earlier shallow fetch left in repo.git is deepened from the same source; history that still has a gap (the source repository is
+        itself a shallow clone, or objects are missing) is refused `history_incomplete`, never treated as complete. Only `sha` is
+        asked for: no other branch, tag or remote."""
         _check_sha(sha, "the base", sha1_only=True)
-        if depth is not None and (isinstance(depth, bool) or not isinstance(depth, int) or depth < 1):
+        if history not in ("revision", "complete"):
+            raise _refuse("bad_history", "history must be 'revision' or 'complete'")
+        if history == "complete":
+            depth = None
+        elif depth is not None and (isinstance(depth, bool) or not isinstance(depth, int) or depth < 1):
             raise _refuse("bad_depth", "depth must be a positive integer or None")
         common = workspace.resolve_common_dir(source_repo, **self._kw)
         self._check_repo()
         ref = "refs/wf/base/" + sha
+        url = self._url(common)
         with _Scratch(self.tmp) as s:
-            self._fetch(s, self.path, self._url(common), sha, ref, depth=depth, reason="base_unreachable", refuse=True)
+            # present = the commit and its tree are here (a ref git rejected can leave a commit without its ancestry, never without its tree)
+            present = self._rev(s, self.path, sha + "^{commit}") == sha and self._rev(s, self.path, sha + "^{tree}") is not None
+            # the NAMED source must hold the commit: a copy already in repo.git (another repository's, an earlier run's) proves
+            # nothing, and git's fetch does not ask the remote for an object it already has. Hardened like every call here; no lazy
+            # fetch from the source's own promisor remote.
+            rc, _o = self._run(s, common, ["cat-file", "-e", sha + "^{commit}"], extra_env={"GIT_NO_LAZY_FETCH": "1"}, ok=(0, 1, 128))
+            if rc != 0:
+                raise _refuse("base_unreachable", "the repository does not contain the requested base commit")
+            try:
+                # a present commit is fetched without a depth, which never re-shallows it
+                self._fetch(s, self.path, url, sha, ref, depth=None if present else depth, reason="base_unreachable", refuse=True)
+            except DeliveryError:
+                if history == "complete" and os.path.lexists(os.path.join(common, "shallow")):
+                    raise _refuse("history_incomplete", SHALLOW_SOURCE) from None
+                raise
             if self._rev(s, self.path, ref + "^{commit}") != sha:
                 self._run(s, self.path, ["update-ref", "-d", ref])
+                if history == "complete" and os.path.lexists(os.path.join(common, "shallow")):
+                    # git rejects the ref ("shallow roots are not allowed to be updated") and still exits 0
+                    raise _refuse("history_incomplete", SHALLOW_SOURCE)
                 raise _refuse("base_unreachable", "the fetched base is not the requested commit")
+            if history == "complete":
+                gap = self._history_gap(s, sha)
+                if gap and os.path.lexists(os.path.join(self.path, "shallow")):
+                    # a boundary an earlier shallow fetch left here: deepen it from this source (and only it)
+                    try:
+                        self._fetch(s, self.path, url, sha, ref, deepen=DEEPEN_ALL, reason="history_incomplete", refuse=True)
+                    except DeliveryError:
+                        pass
+                    gap = self._history_gap(s, sha)
+                if gap:
+                    shallow_src = os.path.lexists(os.path.join(common, "shallow"))
+                    raise _refuse("history_incomplete", SHALLOW_SOURCE if shallow_src else
+                                  "the ancestry of the base is incomplete in the run repository (%s); the native profile needs the "
+                                  "whole history of the authorized revision" % gap)
+                if self._source_cut(s, common, sha):
+                    # the source cannot prove the ancestry itself, even when repo.git already holds it from elsewhere
+                    raise _refuse("history_incomplete", SHALLOW_SOURCE)
         return sha
+
+    def _source_cut(self, s, common, sha):
+        """True when a shallow boundary of the SOURCE repository lies in the ancestry of `sha` (walked in repo.git, whose ancestry
+        of `sha` is complete by now). Reads the source's `shallow` file only; no git command runs in the source."""
+        try:
+            fd = os.open(os.path.join(common, "shallow"), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True                        # unreadable or a symlink: not provably complete
+        with os.fdopen(fd, "rb") as f:
+            bounds = set(f.read().split())
+        if not bounds:
+            return False
+        return bool(bounds.intersection(self._run(s, self.path, ["rev-list", sha, "--"]).split()))
+
+    def _history_gap(self, s, sha):
+        """None when the whole ancestry of `sha` is in repo.git; else why it is not (a shallow boundary in it, or a missing object)."""
+        if self._rev(s, self.path, sha + "^{commit}") != sha:
+            return "the commit is not in repo.git"
+        try:
+            listed = self._run(s, self.path, ["rev-list", sha, "--"])
+        except DeliveryError:
+            return "an object of its ancestry is missing"
+        try:
+            with open(os.path.join(self.path, "shallow"), "rb") as f:
+                bounds = set(f.read().split())
+        except FileNotFoundError:
+            return None
+        cut = bounds.intersection(listed.split())
+        return "%d shallow boundary commit(s) in its ancestry" % len(cut) if cut else None
+
+    def history_complete(self, sha):
+        """True when the whole ancestry of `sha` is in repo.git (no shallow boundary reachable from it, no missing object)."""
+        _check_sha(sha)
+        self._check_repo()
+        with _Scratch(self.tmp) as s:
+            return self._history_gap(s, sha) is None
 
     def _walk(self, scratch, g, dir_fd, rel, depth, acc):
         """The tree of the directory `dir_fd` (None when empty). `acc` = {files, bytes, staged: [(path, oid)]}."""

@@ -973,6 +973,46 @@ def _git(root, *args):
     return r.stdout if r.returncode == 0 else None
 
 
+HISTORY_ACTION = ("the native gate judges the whole ancestry of the revision (the spec's first commit, the work "
+                  "between it and base, and secret-scan runs over every commit): use a checkout with complete "
+                  "history, e.g. `git fetch --unshallow` in the repository it came from (a CI checkout needs "
+                  "fetch-depth: 0)")
+
+
+def history_gap(root, rev="HEAD"):
+    """None when the ancestry of `rev` is complete in the repository at `root`; else why it is not.
+
+    Truncated history is never judged as if it were complete: in a shallow clone the boundary commit
+    has no parents, so `git log --diff-filter=A` dates a file to the boundary and `git show` lists
+    the whole tree as added by it, and a secret scan sees only the commits that are there. The
+    history is incomplete when a shallow boundary is reachable from `rev`, when an object of its
+    ancestry is missing, or when the repository is a partial clone (objects fetched on demand). A
+    root that is not a git work tree is not judged here (no base resolves there either)."""
+    if _git(root, "rev-parse", "--is-inside-work-tree") is None:
+        return None
+    promisors = (_git(root, "config", "--get-regexp", r"^remote\..*\.promisor$") or "").splitlines()
+    promisor = bool((_git(root, "config", "--get", "extensions.partialclone") or "").strip()) or any(
+        ln.rsplit(" ", 1)[-1].strip().lower() in ("true", "yes", "on", "1") for ln in promisors)
+    pack_dir = (_git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects/pack") or "").strip()
+    if promisor or (pack_dir and os.path.isdir(pack_dir) and any(n.endswith(".promisor") for n in os.listdir(pack_dir))):
+        return f"the repository is a partial clone: objects of its history may be missing — {HISTORY_ACTION}"
+    commits = _git(root, "rev-list", rev, "--")
+    if commits is None:
+        return f"git cannot walk the ancestry of {rev} (missing objects) — {HISTORY_ACTION}"
+    if (_git(root, "rev-parse", "--is-shallow-repository") or "").strip() == "true":
+        shallow_file = (_git(root, "rev-parse", "--path-format=absolute", "--git-path", "shallow") or "").strip()
+        try:
+            with open(shallow_file) as f:
+                bounds = {ln.strip() for ln in f if ln.strip()}
+        except OSError:
+            return f"the repository is shallow and its boundary cannot be read — {HISTORY_ACTION}"
+        cut = bounds.intersection(commits.split())
+        if cut:
+            return (f"the history of {rev} is truncated (shallow clone, {len(cut)} boundary commit(s) "
+                    f"in its ancestry) — {HISTORY_ACTION}")
+    return None
+
+
 def _changed_since(root, rev, at=None):
     """Every path changed since `rev` (committed or not), relative to the PROJECT root; a path
     outside the project (subdirectory projects) keeps a `../` prefix so it matches no class.
@@ -1464,7 +1504,12 @@ def native_assessment(spec_path, fm, root, feature_rel, at=None):
         out["reasons"].append("risk policy or security-triggers config unreadable: critical impact not assessed")
         if diff["level"] == "low":
             diff["level"] = "standard"
-    out["predates"] = _predating_work(spec_path, root, base, at) if base_ok else []
+    # truncated history is never judged as complete: no predating verdict is computed on it (it would
+    # date every file to the shallow boundary), and the gate reports the gap itself
+    out["history"] = history_gap(root, at or "HEAD")
+    if out["history"]:
+        out["reasons"].append(out["history"])
+    out["predates"] = _predating_work(spec_path, root, base, at) if base_ok and not out["history"] else []
     out["diff"] = diff
     out["effective"] = max(declared, fp_level, diff["level"], key=RISK_RANK.get)
     out["authorization"] = _authorization_changes(spec_path, fm, root)
@@ -1627,6 +1672,8 @@ def native_done_gate(tier, assessment, runs, feature_rel, root, pol, obligations
                       f"footprint: {', '.join(assessment['diff']['outside'][:5])}"))
     if not assessment["diff"]["assessed"]:
         fails.append(("incomplete", "the diff could not be fully assessed"))
+    if assessment.get("history"):
+        fails.append(("incomplete", f"history incomplete: {assessment['history']}"))
     for p in assessment.get("predates") or []:
         fails.append(("incomplete", p))
     for ch in assessment["authorization"]["changed"]:

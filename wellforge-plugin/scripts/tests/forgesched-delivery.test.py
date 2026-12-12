@@ -867,5 +867,137 @@ def _():
     C.check("stdlib only", sorted(mods), ["os", "re", "shutil", "subprocess", "sys", "tempfile"])
 
 
+# ── D-SHALLOW-1: the history contract of fetch_base ──────────────────────────────────────────────────
+def chain_repo(n=4):
+    """A non-bare repository with `n` commits on main, plus a side branch and a tag that no fetch may bring; returns (path, [shas])."""
+    path = os.path.join(ROOT, uniq("chain"))
+    git(["init", "-q", "--template=", "-b", "main", path])
+    shas = []
+    for i in range(n):
+        write(os.path.join(path, "f%d.txt" % i), "%d\n" % i)
+        git(["add", "-A"], cwd=path)
+        git(["commit", "-q", "-m", "c%d" % i], cwd=path)
+        shas.append(git(["rev-parse", "HEAD"], cwd=path).decode().strip())
+    git(["checkout", "-q", "-b", "side"], cwd=path)
+    write(os.path.join(path, "side.txt"), "side\n")
+    git(["add", "-A"], cwd=path)
+    git(["commit", "-q", "-m", "side"], cwd=path)
+    side = git(["rev-parse", "HEAD"], cwd=path).decode().strip()
+    git(["tag", "t-side"], cwd=path)
+    git(["checkout", "-q", "main"], cwd=path)
+    return path, shas, side
+
+
+def count(rr, sha):
+    return int(git(["--git-dir", rr.path, "rev-list", "--count", sha]).strip())
+
+
+def has(rr, sha):
+    return subprocess.run([GIT, "--git-dir", rr.path, "cat-file", "-e", sha + "^{commit}"], env=FIXENV,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+@case("HC1 history='complete' brings the whole ancestry of exactly the sha (no other branch, tag or ref); 'revision' stays depth 1")
+def _():
+    op, shas, side = chain_repo(4)
+    rr = run_repo()
+    C.check("complete: returns the sha", rr.fetch_base(op, shas[-1], history="complete"), shas[-1])
+    C.check("complete: every commit of the ancestry", count(rr, shas[-1]), 4)
+    C.true("complete: repo.git is not shallow", not (os.path.exists(os.path.join(rr.path, "shallow"))))
+    C.true("complete: history_complete", rr.history_complete(shas[-1]))
+    C.true("no other branch's commit", not (has(rr, side)))
+    C.check("no tag, no other ref", git(["--git-dir", rr.path, "for-each-ref", "--format=%(refname)"]).decode().split(),
+            ["refs/wf/base/" + shas[-1]])
+    rr2 = run_repo()
+    rr2.fetch_base(op, shas[-1])
+    C.check("revision (the full profile, WF-008A's default): depth 1 unchanged", count(rr2, shas[-1]), 1)
+    C.true("revision: history_complete says so", not (rr2.history_complete(shas[-1])))
+    refused("an unknown history mode", "bad_history", lambda: rr.fetch_base(op, shas[-1], history="all"))
+
+
+@case("HC2 a boundary an earlier shallow fetch left is deepened from the same source; a later depth-1 fetch never re-shallows")
+def _():
+    op, shas, _side = chain_repo(5)
+    rr = run_repo()
+    rr.fetch_base(op, shas[-1])                       # a full-profile request first: shallow at the tip
+    rr.fetch_base(op, shas[1])                        # another one at an older commit: a second boundary
+    C.true("the setup is shallow", os.path.exists(os.path.join(rr.path, "shallow")))
+    rr.fetch_base(op, shas[-1], history="complete")
+    C.check("deepened: every commit", count(rr, shas[-1]), 5)
+    C.true("deepened: history_complete", rr.history_complete(shas[-1]))
+    rr.fetch_base(op, shas[-1])                       # depth 1 again, on a commit already complete here
+    rr.fetch_base(op, shas[-1], depth=1)
+    C.true("a later depth-1 fetch of a present commit leaves its history complete", rr.history_complete(shas[-1]))
+    rr.fetch_base(op, shas[1])                        # a full-profile request at an ANCESTOR already here: never made a boundary
+    C.true("a depth-1 fetch of a present ancestor leaves the descendant's history complete", rr.history_complete(shas[-1]))
+    C.check("... and every commit is still reachable", count(rr, shas[-1]), 5)
+    C.check("... and refs/wf/base/<sha> is anchored", git(["--git-dir", rr.path, "rev-parse", "refs/wf/base/" + shas[-1]]).decode().strip(),
+            shas[-1])
+
+
+@case("HC3 a source that is itself a shallow clone is refused history_incomplete (actionable), never treated as complete")
+def _():
+    op, shas, _side = chain_repo(4)
+    clone = os.path.join(ROOT, uniq("shallowclone"))
+    git(["clone", "-q", "--no-local", "--depth", "2", "--branch", "main", "file://" + op, clone])
+    rr = run_repo()
+    e = refused("complete from a shallow source", "history_incomplete", lambda: rr.fetch_base(clone, shas[-1], history="complete"))
+    C.true("the message says what to do", e is not None and "--unshallow" in e.message)
+    C.true("the message names no path", e is not None and ROOT not in e.message and clone not in e.message)
+    C.true("nothing was declared complete", not (has(rr, shas[-1]) and rr.history_complete(shas[-1])))
+    rr.fetch_base(op, shas[-1], history="complete")   # the same run repo, from the complete source: what the rejected ref left is repaired
+    C.true("a later complete source repairs it", rr.history_complete(shas[-1]))
+    rr3 = run_repo()
+    rr3.fetch_base(clone, shas[-1])                   # one revision from the shallow source first (a boundary in repo.git) ...
+    e = refused("... then complete from the same shallow source: the boundary stays, refused", "history_incomplete",
+                lambda: rr3.fetch_base(clone, shas[-1], history="complete"))
+    C.true("... with the actionable message", e is not None and "--unshallow" in e.message)
+    rr2 = run_repo()
+    C.check("the full profile still fetches its one revision from a shallow source", rr2.fetch_base(clone, shas[-1]), shas[-1])
+    rr2.fetch_base(op, shas[-1], history="complete")  # the same run repo, now from a complete source: deepened
+    C.true("deepened from a complete source afterwards", rr2.history_complete(shas[-1]))
+
+
+@case("HC5 a base already in repo.git proves nothing about the named source: the source is always asked")
+def _():
+    op, shas, _side = chain_repo(3)
+    other, _oshas, _ = chain_repo(2)
+    rr = run_repo()
+    rr.fetch_base(op, shas[-1], history="complete")            # repo.git now holds the base and its whole ancestry
+    refused("a repository that does not hold the commit is not accepted on repo.git's copy (native)", "base_unreachable",
+            lambda: rr.fetch_base(other, shas[-1], history="complete"))
+    refused("... nor at the full profile's depth", "base_unreachable", lambda: rr.fetch_base(other, shas[-1]))
+    clone = os.path.join(ROOT, uniq("shallowclone5"))
+    git(["clone", "-q", "--no-local", "--depth", "1", "--branch", "main", "file://" + op, clone])
+    e = refused("a shallow clone of the right repository is refused for native, though repo.git already has the ancestry",
+                "history_incomplete", lambda: rr.fetch_base(clone, shas[-1], history="complete"))
+    C.true("... with the actionable message", e is not None and "--unshallow" in e.message)
+    C.check("the full profile still accepts its one revision from that clone", rr.fetch_base(clone, shas[-1]), shas[-1])
+    C.true("and repo.git stays complete (no re-shallow by the depth fetch of a present commit)", rr.history_complete(shas[-1]))
+    C.check("the complete source is still accepted afterwards", rr.fetch_base(op, shas[-1], history="complete"), shas[-1])
+
+
+@case("HC4 history is preserved across task inputs: snapshots and wsinit's checkout of a run commit carry the whole ancestry")
+def _():
+    op, shas, _side = chain_repo(3)
+    rr = run_repo()
+    rr.fetch_base(op, shas[-1], history="complete")
+    ws = workspace_of(rr, shas[-1])
+    write(os.path.join(ws, "n1.txt"), "n1\n")
+    s1 = rr.snapshot(ws, shas[-1], subject=SUBJ, body="", date=DATE)
+    ws = workspace_of(rr, s1)
+    write(os.path.join(ws, "n2.txt"), "n2\n")
+    s2 = rr.snapshot(ws, s1, subject=SUBJ, body="", date=DATE + 1)
+    C.true("snapshot 1: complete", rr.history_complete(s1))
+    C.true("snapshot 2: complete", rr.history_complete(s2))
+    C.check("snapshot 2 descends from the whole base history", count(rr, s2), 5)
+    C.true("repo.git never became shallow", not (os.path.exists(os.path.join(rr.path, "shallow"))))
+    ws3 = workspace_of(rr, s2)
+    _pid, rc, _out, err = wsinit(sys.executable, ws3, ["--repo", rr.path, "--sha", s2, "--", sys.executable, "-c", "print(1)"])
+    C.check("wsinit exit 0 (%s)" % err.strip(), rc, 0)
+    C.true("the next task's checkout is not shallow", not (os.path.exists(os.path.join(ws3, ".git", "shallow"))))
+    C.check("the next task's checkout has every commit", git(["rev-list", "--count", "HEAD"], cwd=ws3).strip(), b"5")
+
+
 shutil.rmtree(ROOT, ignore_errors=True)
 C.done()
