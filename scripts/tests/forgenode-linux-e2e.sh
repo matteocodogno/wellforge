@@ -161,15 +161,101 @@ ev AC-1 "install outcome (stops at the runtime, node service not loaded)" "exit 
 wfdocker() { (cd / && sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
   DOCKER_HOST="unix:///run/user/$WF_UID/docker.sock" docker "$@"); }
 SOCK="/run/user/$WF_UID/docker.sock"
+# sockcheck: the runtime socket against WF-008A's rootless-runtime contract (fs.check_socket_path: a trusted parent chain; a
+# socket leaf, not a link; owner = the service uid; no group/other write), made exact for this node, NUMERIC ids only:
+# mode exactly 0600, no POSIX ACL, and a group that is either the service gid or a subordinate gid that (a) lies in the
+# account's validated /etc/subgid allocation (root-owned file, not group/other-writable, range >= 100000 and not containing
+# the service gid: the product's runtimeid rule) and (b) is the image of a gid through the LIVE dockerd's gid_map (rootless
+# dockerd chowns its socket to a group inside its namespace: on the runner that is gid 117 inside, 1000000116 outside).
+# It only reads; it never changes ownership or mode. Prints one SOCKET: line; exit 0 = conforms.
+sockcheck() { sudo python3 -I -S - "$SOCK" "$(id -u wellforge)" "$(id -g wellforge)" wellforge <<'PYSOCK'
+import os, stat, sys
+path, uid, gid, user = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+def bad(msg):
+    print("SOCKET: %s NOT-OK: %s" % (path, msg)); sys.exit(1)
+cur = "/"
+for comp in [c for c in path.split("/") if c][:-1]:
+    cur = os.path.join(cur, comp); st = os.lstat(cur)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        bad("parent %s is not a real directory" % cur)
+    if st.st_uid not in (0, uid) or st.st_mode & 0o022:
+        bad("parent %s uid %d mode %04o (must be root or the service uid, no group/other write)" % (cur, st.st_uid, st.st_mode & 0o7777))
+try:
+    st = os.lstat(path)
+except FileNotFoundError:
+    bad("missing")
+if stat.S_ISLNK(st.st_mode):
+    bad("symlink")
+if not stat.S_ISSOCK(st.st_mode):
+    bad("not a socket")
+if st.st_uid != uid:
+    bad("owner uid %d, expected the service uid %d" % (st.st_uid, uid))
+if st.st_mode & 0o7777 != 0o600:
+    bad("mode %04o, expected 0600" % (st.st_mode & 0o7777))
+try:
+    xa = os.listxattr(path, follow_symlinks=False)
+except OSError as e:
+    xa = [] if e.errno in (95, 61) else bad("xattrs unreadable: %s" % e)
+if any(x.startswith("system.posix_acl") for x in xa):
+    bad("POSIX ACL present %s" % xa)
+g = st.st_gid
+if g == gid:
+    cls = "service gid %d" % g
+else:
+    try:
+        fd = os.open("/etc/subgid", os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        bad("gid %d is not the service gid %d and /etc/subgid is unreadable: %s" % (g, gid, e))
+    fs = os.fstat(fd)
+    if not stat.S_ISREG(fs.st_mode) or fs.st_uid != 0 or fs.st_mode & 0o022:
+        bad("/etc/subgid is not a root-owned file closed to group/other writes")
+    alloc = []
+    for line in os.read(fd, 1 << 16).decode().splitlines():
+        p = line.strip().split(":")
+        if len(p) == 3 and p[0] in (user, str(uid)) and p[1].isdigit() and p[2].isdigit():
+            a, n = int(p[1]), int(p[2])
+            if n < 1 or a < 100000 or a + n > 4294967295 or a <= gid < a + n:
+                bad("unsafe subordinate range %d:%d" % (a, n))
+            alloc.append((a, n))
+    os.close(fd)
+    if not any(a <= g < a + n for a, n in alloc):
+        bad("gid %d is neither the service gid %d nor in its subordinate allocation %s" % (g, gid, alloc))
+    ucg = "/user.slice/user-%d.slice/user@%d.service/" % (uid, uid)
+    hits = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            if open("/proc/%s/comm" % d).read().strip() != "dockerd":
+                continue
+            cg = [l[3:] for l in open("/proc/%s/cgroup" % d).read().splitlines() if l.startswith("0::")]
+            if not cg or not cg[0].startswith(ucg):
+                continue
+            rows = [tuple(map(int, l.split())) for l in open("/proc/%s/gid_map" % d).read().splitlines() if l.strip()]
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        for inside, outside, cnt in rows:
+            if outside <= g < outside + cnt and any(a <= outside and outside + cnt <= a + n for a, n in alloc):
+                hits.append("dockerd pid %s maps inside gid %d -> %d (row %d %d %d)" % (d, inside + g - outside, g, inside, outside, cnt))
+    if not hits:
+        bad("gid %d is not mapped by the service account's live dockerd from its subordinate allocation" % g)
+    cls = "subordinate gid %d: %s" % (g, "; ".join(hits))
+print("SOCKET: %s OK: uid %d (service), mode 0600, no ACL, parent chain trusted, group = %s" % (path, st.st_uid, cls))
+PYSOCK
+}
+# endpoint identity: the daemon's engine ID (persisted in its data root) must be the same daemon across every restart
+daemon_id() { wfdocker info --format '{{.ID}}' 2>/dev/null; }
 sudo systemctl status "user@$WF_UID.service" --no-pager -l | head -12 || true
 uctl status wellforge-docker.service --no-pager -l 2>&1 | head -25 || true
 wait_for 180 "the node's own daemon answers" wfdocker version || fail "the node's daemon did not come up"
 sudo stat -c 'socket %n mode=%a owner=%U:%G' "$SOCK" || true
 wfdocker info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}' || fail "node daemon info"
 if wfdocker info --format '{{.SecurityOptions}}' | grep -q rootless; then ev AC-4 "dockerd of the service identity is rootless" "$(wfdocker info --format 'security={{.SecurityOptions}}')"; else fail "dockerd is not rootless"; fi
-SMODE="$(sudo stat -c %a "$SOCK")"
-assert "the unit restricted the runtime socket to 0600 (WF-008A refuses a group-writable one): mode $SMODE" test "$SMODE" = 600
-ev AC-4 "runtime socket mode set by the unit (ExecStartPost)" "$SMODE"
+SCK5="$(sockcheck 2>&1)"; SCK5RC=$?; say "$SCK5"
+assert "the runtime socket conforms (numeric owner = service uid, 0600 set by the unit's ExecStartPost, no ACL, trusted chain, group = service gid or a mapped subordinate gid)" test "$SCK5RC" = 0
+ev AC-4 "runtime socket after install" "$SCK5"
+DAEMON_ID0="$(daemon_id)"
+assert "the node's daemon reports an engine ID (endpoint identity): $DAEMON_ID0" test -n "$DAEMON_ID0"
 endgroup
 
 group "6. canary fixture into the node's own daemon, and the image-pull negatives"
@@ -318,13 +404,20 @@ say "--- (2) actual access: mode-0040 files of the service group, a foreign grou
 # Cleanup is guaranteed: registered on EXIT before anything is created (runs after diag, also after die), idempotent.
 cleanup_9b() {
   [ -n "${CLEANED_9B:-}" ] && return 0; CLEANED_9B=1
-  if getent group wfprobe-foreign >/dev/null; then
-    id -nG wellforge 2>/dev/null | tr ' ' '\n' | grep -qx wfprobe-foreign && { sudo gpasswd -d wellforge wfprobe-foreign >/dev/null || fail "cleanup: remove the probe membership"; }
-    sudo groupdel wfprobe-foreign || fail "cleanup: remove the probe group"
+  local before after ok=1
+  before="group $(getent group wfprobe-foreign | cut -d: -f3 || true); member $(id -nG wellforge 2>/dev/null | tr ' ' '\n' | grep -cx wfprobe-foreign); files $([ -e /var/lib/wf-access ] && echo present || echo absent)"
+  if id -nG wellforge 2>/dev/null | tr ' ' '\n' | grep -qx wfprobe-foreign; then sudo gpasswd -d wellforge wfprobe-foreign >/dev/null || ok=0; fi
+  if getent group wfprobe-foreign >/dev/null; then sudo groupdel wfprobe-foreign || ok=0; fi
+  sudo rm -rf /var/lib/wf-access || ok=0
+  getent group wfprobe-foreign >/dev/null && ok=0
+  id -nG wellforge 2>/dev/null | tr ' ' '\n' | grep -qx wfprobe-foreign && ok=0
+  [ -e /var/lib/wf-access ] && ok=0
+  after="probe group $(getent group wfprobe-foreign >/dev/null && echo present || echo removed); membership $(id -nG wellforge 2>/dev/null | tr ' ' '\n' | grep -qx wfprobe-foreign && echo present || echo removed); /var/lib/wf-access $([ -e /var/lib/wf-access ] && echo present || echo removed); account groups now: $(id -G wellforge 2>/dev/null)"
+  if [ "$ok" = 1 ]; then
+    say "CLEANUP 9b: OK ($before -> $after)"; ev A20 "probe cleanup (EXIT-guaranteed)" "OK: $after"
+  else
+    say "CLEANUP 9b: FAILED ($before -> $after)"; fail "cleanup of the A20 probe group, membership or files: $after"
   fi
-  sudo rm -rf /var/lib/wf-access || fail "cleanup: remove the probe files"
-  getent group wfprobe-foreign >/dev/null && fail "cleanup: the probe group still exists"
-  [ -e /var/lib/wf-access ] && fail "cleanup: the probe files still exist"
   return 0
 }
 trap 'diag; cleanup_9b' EXIT
@@ -401,10 +494,31 @@ rt_fail() { rt_dump; die "restart_runtime prerequisite: $1"; }
 docker_active() { [ "$(uctl is-active wellforge-docker.service 2>/dev/null)" = active ]; }
 user_active() { [ "$(sudo systemctl is-active "user@$WF_UID.service")" = active ]; }
 user_inactive() { case "$(sudo systemctl is-active "user@$WF_UID.service")" in inactive|failed) true ;; *) false ;; esac; }
-old_gone() { local p; for p in $RT_OLD; do sudo kill -0 "$p" 2>/dev/null && return 1; done; [ -z "$(pgrep -u "$WF_UID" 2>/dev/null)" ]; }
+# every process still holding the service uid or one of its subordinate uids (container processes run as subordinate uids,
+# so `pgrep -u` alone would miss them), read numerically from /proc
+acct_pids() { sudo python3 -I -S - "$WF_UID" <<'PYLEFT'
+import os, sys
+uid = int(sys.argv[1]); rs = []
+for line in open("/etc/subuid"):
+    p = line.strip().split(":")
+    if len(p) == 3 and p[0] in ("wellforge", str(uid)):
+        rs.append((int(p[1]), int(p[2])))
+out = []
+for d in os.listdir("/proc"):
+    if d.isdigit():
+        try:
+            u = [int(x) for x in [l for l in open("/proc/%s/status" % d).read().splitlines() if l.startswith("Uid:")][0].split()[1:]]
+        except (FileNotFoundError, ProcessLookupError, IndexError):
+            continue
+        if any(v == uid or any(a <= v < a + n for a, n in rs) for v in u):
+            out.append(d)
+print(" ".join(sorted(out, key=int)))
+PYLEFT
+}
+old_gone() { local p; for p in $RT_OLD; do sudo kill -0 "$p" 2>/dev/null && return 1; done; [ -z "$(acct_pids)" ] && [ -z "$(cg_pids)" ]; }
 sock_ready() { sudo test -S "$SOCK"; }
 restart_runtime() {
-  local want="$1" t0 t mpid owner mode rpid g n=0
+  local want="$1" t0 t mpid sck rpid g n=0
   RT_MARK="$(date '+%Y-%m-%d %H:%M:%S')"; t0=$SECONDS
   RT_OLD="$(cg_pids)"
   say "restart_runtime: old user-manager processes: ${RT_OLD:-none}"
@@ -412,8 +526,8 @@ restart_runtime() {
   uctl stop wellforge-docker.service || rt_fail "graceful stop of wellforge-docker.service"
   sudo systemctl stop "user@$WF_UID.service" || rt_fail "stop user@$WF_UID.service"
   wait_for 120 "user@$WF_UID inactive" user_inactive || rt_fail "user@$WF_UID.service did not stop"
-  wait_for 60 "every old runtime process gone" old_gone || rt_fail "old runtime processes survive the stop: $(for p in $RT_OLD; do sudo kill -0 "$p" 2>/dev/null && printf '%s ' "$p"; done)$(pgrep -u "$WF_UID" | tr '\n' ' ')"
-  say "restart_runtime: stopped in $((SECONDS - t0))s; no process of uid $WF_UID remains; $SOCK $(sudo test -e "$SOCK" && echo 'still exists (stale)' || echo absent)"
+  wait_for 60 "every old runtime process gone" old_gone || rt_fail "processes survive the stop: old [$(for p in $RT_OLD; do sudo kill -0 "$p" 2>/dev/null && printf '%s ' "$p"; done)] account/subordinate ids [$(acct_pids)] cgroup [$(cg_pids)]"
+  say "restart_runtime: stopped in $((SECONDS - t0))s; no process with the service uid or a subordinate uid remains; user@ cgroup empty; $SOCK $(sudo test -e "$SOCK" && echo 'still exists (stale)' || echo absent)"
   sudo systemctl reset-failed "user@$WF_UID.service" 2>/dev/null
   t=$SECONDS; sudo systemctl start --no-block "user@$WF_UID.service" || rt_fail "start user@$WF_UID.service"
   wait_for 180 "user@$WF_UID active" user_active || rt_fail "user@$WF_UID.service not active ($(sudo systemctl show -p Result,ActiveState,SubState --value "user@$WF_UID.service" | tr '\n' ' '))"
@@ -421,10 +535,10 @@ restart_runtime() {
   wait_for 240 "wellforge-docker.service active" docker_active || rt_fail "wellforge-docker.service not active ($(uctl show -p Result,ActiveState,SubState,NRestarts --value wellforge-docker.service 2>&1 | tr '\n' ' '))"
   wait_for 60 "runtime socket present" sock_ready || rt_fail "$SOCK absent with the docker unit active"
   say "restart_runtime: docker unit active and socket present after $((SECONDS - t))s"
-  owner="$(sudo stat -c %U:%G "$SOCK")"; mode="$(sudo stat -c %a "$SOCK")"
-  [ "$owner" = wellforge:wellforge ] || rt_fail "socket owner $owner (expected wellforge:wellforge)"
-  [ "$mode" = 600 ] || rt_fail "socket mode $mode after the unit's start (expected 0600 from its ExecStartPost; not corrected by the test)"
   wait_for 60 "the node's daemon answers on its socket" wfdocker version || rt_fail "no API round trip on $SOCK"
+  sck="$(sockcheck 2>&1)" || rt_fail "socket contract: $sck"
+  say "restart_runtime: $sck"
+  [ "$(daemon_id)" = "$DAEMON_ID0" ] || rt_fail "endpoint identity: engine ID $(daemon_id), expected $DAEMON_ID0"
   mpid="$(sudo systemctl show -p MainPID --value "user@$WF_UID.service")"
   for p in $RT_OLD; do [ "$p" = "$mpid" ] && rt_fail "the user manager pid $mpid is an old process"; done
   g="$(groups_of "$mpid")"
@@ -435,8 +549,8 @@ restart_runtime() {
     [ "$g" = "$want" ] || rt_fail "runtime pid $rpid ($(cat "/proc/$rpid/comm" 2>/dev/null)) groups [$g], expected [$want]"
   done
   [ "$n" -ge 3 ] || rt_fail "only $n of rootlesskit/dockerd/containerd found in the new user manager"
-  say "restart_runtime: ready after $((SECONDS - t0))s; socket $owner $mode; manager $mpid and $n runtime process(es) carry groups [$want]"
-  ev A20 "runtime restart prerequisite (groups [$want])" "old pids gone; manager $mpid new; docker active; socket $owner $mode; API ok; $n runtime pids with [$want]; $((SECONDS - t0))s"
+  say "restart_runtime: ready after $((SECONDS - t0))s; manager $mpid and $n runtime process(es) carry groups [$want]"
+  ev A20 "runtime restart prerequisite (groups [$want])" "old pids gone (host uid and subordinate ids); manager $mpid new; docker active; API ok; same engine ID; ${sck#SOCKET: }; $n runtime pids with [$want]; $((SECONDS - t0))s"
 }
 sudo systemctl stop wellforge-node.service
 sudo gpasswd -a wellforge wfprobe-foreign >/dev/null || die "add the probe membership"
@@ -472,7 +586,6 @@ RIDOC2="$(fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin)
 assert "A20 recovery: doctor runtime_identity ok again" test "$RIDOC2" = ok
 ev A20 "fail-closed on a real membership (gpasswd -a wellforge wfprobe-foreign, gid $FG)" "own credential: $FC1; runtime only (membership removed, runtime not restarted): $FC2; log: $JLINE; doctor with the membership: ${DOCM%%|*}; after removal and restart: phase $(status_phase), reader exit $IDA, doctor $RIDOC2"
 cleanup_9b
-ev A20 "probe cleanup" "group wfprobe-foreign: $(getent group wfprobe-foreign >/dev/null && echo present || echo removed); $ACC: $([ -e "$ACC" ] && echo present || echo removed); wellforge groups: $(id -nG wellforge)"
 endgroup
 
 # ── 10. AC-3: verify after tamper on the INSTALLED tree (each restored) ──────────────────────────────
@@ -527,8 +640,9 @@ ev AC-4 "transient exit 75 is retried" "first: [$A1]; later: [$A2]"
 sudo systemctl stop wellforge-node.service; restore_cfg
 uctl start wellforge-docker.service
 wait_for 120 "node daemon answers again" wfdocker version
-SM13="$(sudo stat -c %a "$SOCK" 2>&1)"
-assert "the runtime socket is 0600 after the daemon restart (set by the unit's ExecStartPost, never by this test): $SM13" test "$SM13" = 600
+SCK13="$(sockcheck 2>&1)"; SCK13RC=$?; say "$SCK13"
+assert "the runtime socket conforms after the daemon restart (the same rule as after install; never adjusted by this test)" test "$SCK13RC" = 0
+assert "endpoint identity after the daemon restart: the same engine ID" test "$(daemon_id)" = "$DAEMON_ID0"
 
 say "--- (b) permanent refusal: exit 0, phase refused, NOT restarted"
 edit_cfg operator_uid
