@@ -164,6 +164,35 @@ precondition) and lines 01–17 passed; the copy was checked against the manifes
   the node plist (the entry path) and step 25's `vm_disk` (`…/disk`). The python and lima trees, `operators.json`
   and the Lima plist are identical.
 
+## macOS real host (Mac Studio, T11 window): attempt 2 continuation, stopped at the A16 fixture
+
+Bundle `3926b097…abc1bb` (commit ee81894, CI 48951595406). `05-continue.sh` ran on 2026-12-12. P1–P6 passed:
+the attempt-2 identities, configuration and plists matched their pins; nothing was running; the installed release
+verified with 0 findings; the Lima template was identical and `disk` was present. S07–S17 passed (2168 hashes).
+
+- **The fixture refused before `install`.** Both children, the product's drop and the initgroups control, raised
+  `Unverifiable` after becoming uid 309. The temporary directory was removed, and nothing was installed or loaded.
+  Read-only afterwards: every pin unchanged, no uid-309 process, no service loaded.
+- **Root cause (product defect in A16).** `privdrop` imported `ctypes` on its first group read, which came after the
+  drop. The staged interpreter lives under root-only `incoming/`, so uid 309 could not load it:
+  `ModuleNotFoundError` became `Unverifiable("libSystem getgroups unavailable: ModuleNotFoundError")`.
+  - The diagnostic D4 had passed because it imported `ctypes` as root first, from the world-readable installed
+    interpreter.
+  - A trace of the real CLI path shows the installer parent holds `forgeworker.node` before step 25 but not
+    `ctypes`. Step 25 would therefore have failed the same way.
+  - Step 25's macOS layer readers also import lazily after the drop: `ctypes` on 3.13, plus `ctypes._layout` on
+    3.14.
+- **Remediation (A16 addendum).** The group binding is prepared before the drop, and step 25's child exercises its
+  layer readers before the drop.
+- **Regression.** A harness runs the real child paths in a fresh interpreter and blocks every import from the moment
+  of `setuid(<service uid>)`.
+  - Against ee81894, on 3.13.18 and 3.14: the lifecycle path ends `identity_conflict` / `groups_unverifiable`
+    ("libSystem getgroups unavailable: ModuleNotFoundError"), and the bootstrap refuses.
+  - Against the fix: the complete step-25 child provisions and writes `node.json`, using the real `DarwinLayers` on
+    macOS, and the bootstrap reaches exec.
+- **Fixture correction.** Both children prepare the binding as root; the complete `Unverifiable` message is printed;
+  the negative assertions, the positive control and the cleanup are unchanged.
+
 ## Pending
 
 - **macOS real host (T11):** every row of `docs/NODE-PROVISIONING.md` §4.4: the D2 proof, `vz` under a LaunchDaemon,

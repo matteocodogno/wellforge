@@ -1,6 +1,7 @@
 """The one privilege drop every forgenode path uses to become the service identity (decision A16).
 
-`drop(sx, uid, gid)` runs setgroups([]) -> setgid(gid) -> setuid(uid) and then proves the result: real and effective
+`drop(sx, uid, gid)` prepares the group reading while still privileged (everything it loads is loaded then), runs
+setgroups([]) -> setgid(gid) -> setuid(uid) and then proves the result: real and effective
 ids are exactly uid:gid, the process credential carries no group but gid, and setuid(0) is refused with EPERM.
 `forgenode.lifecycle.drop_to` (install's service-identity children) and `forgenode.bootstrap` (the LaunchDaemon's own
 drop before exec) both call it, so the two paths cannot drift.
@@ -37,28 +38,87 @@ def _libsystem():
     return ctypes.CDLL(LIBSYSTEM, use_errno=True)
 
 
-def kernel_groups(platform=None, *, lib=None, getgroups=os.getgroups):
-    """The process credential's supplementary groups, sorted. Raises Unverifiable when they cannot be read."""
-    platform = sys.platform if platform is None else platform
-    if platform != "darwin":
-        return sorted(getgroups())
+class Binding:
+    """libSystem's plain `getgroups`, loaded, declared and exercised once. Everything it needs (ctypes, _ctypes, the
+    library) is in place once it exists; `groups()` imports and loads nothing."""
+
+    def __init__(self, fn, ctypes_module):
+        self.fn, self.ct = fn, ctypes_module
+        self.buf_t = ctypes_module.c_uint32 * GROUPS_CAP
+
+    def groups(self):
+        buf = self.buf_t()
+        try:
+            self.ct.set_errno(0)
+            n = self.fn(GROUPS_CAP, buf)
+            err = self.ct.get_errno()
+        except Exception as e:  # noqa: BLE001 - any failure of the call is "not verified"
+            raise Unverifiable("getgroups failed: %s: %s" % (type(e).__name__, e)) from None
+        if not isinstance(n, int) or n < 0 or n > GROUPS_CAP:
+            raise Unverifiable("getgroups returned %r (errno %d)" % (n, err))
+        return sorted(int(g) for g in buf[:n])
+
+
+def bind(*, lib=None):
+    """The Binding (macOS). Call it while privileged and BEFORE the drop: after it, the interpreter's own tree may be
+    unreachable (a root-only staging directory), so nothing may be imported or loaded then (A16)."""
     try:
         import ctypes
         fn = (lib if lib is not None else _libsystem()).getgroups   # the plain symbol: the system call
         fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint32)]  # int getgroups(int, gid_t *); gid_t = uint32
         fn.restype = ctypes.c_int
-        buf = (ctypes.c_uint32 * GROUPS_CAP)()
-        ctypes.set_errno(0)
-        n = fn(GROUPS_CAP, buf)
-        err = ctypes.get_errno()
+        b = Binding(fn, ctypes)
     except (ImportError, OSError, AttributeError, TypeError) as e:
-        raise Unverifiable("libSystem getgroups unavailable: %s" % type(e).__name__) from None
-    if not isinstance(n, int) or n < 0 or n > GROUPS_CAP:
-        raise Unverifiable("getgroups returned %r (errno %d)" % (n, err))
-    return sorted(int(g) for g in buf[:n])
+        raise Unverifiable("libSystem getgroups unavailable: %s: %s" % (type(e).__name__, e)) from None
+    b.groups()                                   # exercised now, so its first real use needs nothing new
+    return b
 
 
-class RealSeams:
+def kernel_groups(platform=None, *, lib=None, getgroups=os.getgroups):
+    """The process credential's supplementary groups, sorted (binds on the spot; the drop uses GroupReader)."""
+    platform = sys.platform if platform is None else platform
+    if platform != "darwin":
+        return sorted(getgroups())
+    return bind(lib=lib).groups()
+
+
+class GroupReader:
+    """The credential's groups for `drop`: `prepare()` before the drop, `groups()` after it. On macOS `groups()` only
+    calls the prepared Binding and refuses when there is none; Linux reads os.getgroups(), as before."""
+
+    def __init__(self, platform=None, lib=None, getgroups=None):
+        self.platform = sys.platform if platform is None else platform
+        self.lib, self.getgroups, self.binding = lib, getgroups or os.getgroups, None
+
+    def prepare(self):
+        if self.platform == "darwin" and self.binding is None:
+            self.binding = bind(lib=self.lib)
+
+    def groups(self):
+        if self.platform != "darwin":
+            return sorted(self.getgroups())
+        if self.binding is None:
+            raise Unverifiable("the getgroups binding was not prepared before the drop")
+        return self.binding.groups()
+
+
+class GroupSeams:
+    """`prepare_groups` / `kernel_groups` for a seams object (lifecycle's RealSeams, bootstrap's RealSeams)."""
+    group_reader = None
+
+    def _reader(self):
+        if self.group_reader is None:
+            self.group_reader = GroupReader()
+        return self.group_reader
+
+    def prepare_groups(self):
+        self._reader().prepare()
+
+    def kernel_groups(self):
+        return self._reader().groups()
+
+
+class RealSeams(GroupSeams):
     """The real calls `drop` needs (lifecycle uses these; bootstrap passes its own seams with the same names)."""
     setgroups = staticmethod(os.setgroups)
     setgid = staticmethod(os.setgid)
@@ -67,14 +127,21 @@ class RealSeams:
     geteuid = staticmethod(os.geteuid)
     getgid = staticmethod(os.getgid)
     getegid = staticmethod(os.getegid)
-    kernel_groups = staticmethod(kernel_groups)
+
+    def __init__(self, reader=None):
+        self.group_reader = reader
 
 
 REAL = RealSeams()
 
 
 def drop(sx, uid, gid):
-    """setgroups([]) -> setgid -> setuid, then `verify`. None when the drop is proven, else (reason, detail)."""
+    """Prepare the group reading, then setgroups([]) -> setgid -> setuid, then `verify`. None when the drop is proven,
+    else (reason, detail). A preparation failure is reported before any identity call."""
+    try:
+        sx.prepare_groups()
+    except Unverifiable as e:
+        return "groups_unverifiable", {"uid": uid, "gid": gid, "stage": "before_drop", "why": str(e)}
     try:
         sx.setgroups([])
         sx.setgid(gid)

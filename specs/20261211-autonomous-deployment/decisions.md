@@ -136,6 +136,18 @@ Non-blocking N1-N12 were applied, or recorded as T12 notes. N11 renamed the root
     `install_unsafe`, and so is a non-zero exit after a value. No environment or credential data is reported.
   - Account membership checks are unchanged: the identity checks that refuse an admin or shared membership, and the
     ops group, stay where they were.
+  - **Nothing is loaded after the drop (A16 addendum, third window finding).** Install runs from the root-only
+    staging directory (`incoming/`, 0700), so a child that has dropped to the service uid cannot load any module.
+    The first A16 version imported `ctypes` lazily on its first group read, which came after the drop, and failed with
+    `ModuleNotFoundError` (the real-host fixture caught this before any install). Now the drop prepares the group
+    reading first: it loads `ctypes` and libSystem, declares `getgroups` and calls it once, while still root. A
+    failure there refuses before any identity call (`groups_unverifiable`, stage `before_drop`). After the drop only
+    the prepared binding is called; without one the read refuses, and nothing is imported.
+  - Step 25 likewise runs its child with a `prepare` that, as root and before the drop, calls the macOS layer readers
+    it uses (`physical_host`, `os_install`; read-only system calls). Their dependencies were established on the real
+    path: with the pinned 3.13 interpreter it is exactly what the binding loads, but Python 3.14 also imports
+    `ctypes._layout` lazily when a `Structure` is defined. Exercising the path itself, rather than listing imports,
+    keeps the closure right across interpreter versions. Linux prepares nothing, as before.
 - **A17 (T11 finding, second macOS window attempt).** The Lima instance disk is `<LIMA_HOME>/wellforge-node/disk`, not
   `diffdisk`. In Lima 2.x, `pkg/limatype/filenames` names it `Disk`, and `diffdisk` is only the legacy name kept for
   migrated instances. `limactl create` writes it: on the host, after step 24, the instance held `disk` (20 GiB, owner

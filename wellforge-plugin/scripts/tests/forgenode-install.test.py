@@ -632,8 +632,13 @@ class HostSeams:
     def __init__(self, kernel=(309,), setuid0="eperm"):
         self.kernel, self.setuid0, self.uid, self.gid = kernel, setuid0, 0, 0
 
+    def prepare_groups(self):
+        if self.kernel == "prepare_fails":
+            raise PD.Unverifiable("libSystem getgroups unavailable: fake")
+
     def setgroups(self, g):
-        pass
+        if self.kernel == "prepare_fails":
+            raise AssertionError("an identity call after a failed preparation")
 
     def setgid(self, g):
         self.gid = g
@@ -681,6 +686,11 @@ C.check("A16 lifecycle: the detail names the condition, the safe ids, the groups
 e = C.raises("A16 lifecycle: unreadable credential groups fail closed", "identity_conflict",
              lambda: as_root_with(HostSeams(kernel=None), lambda: LC.call_as_service(309, 309, lambda: "ran")))
 C.check("A16 lifecycle: unverifiable reason", e and e.detail.get("reason"), "groups_unverifiable")
+e = C.raises("A16 lifecycle: a binding that cannot be prepared refuses before any identity call", "identity_conflict",
+             lambda: as_root_with(HostSeams(kernel="prepare_fails"), lambda: LC.call_as_service(309, 309, lambda: "ran")))
+C.check("... before the drop, with the safe message and the child's exit",
+        e and (e.detail.get("reason"), e.detail.get("stage"), e.detail.get("why"), e.detail.get("child")),
+        ("groups_unverifiable", "before_drop", "libSystem getgroups unavailable: fake", {"exit_status": 1}))
 e = C.raises("A16 lifecycle: setuid(0) regained is refused", "identity_conflict",
              lambda: as_root_with(HostSeams(setuid0="succeeds"), lambda: LC.call_as_service(309, 309, lambda: "ran")))
 C.check("A16 lifecycle: root-regain reason", e and e.detail.get("reason"), "setuid_root_succeeded")
@@ -705,6 +715,56 @@ C.check("a value and exit 0", LC._raise({"value": 1}, 0), 1)
 e = C.raises("an unknown child code becomes install_unsafe with its cause", "install_unsafe",
              lambda: LC._raise({"error": {"code": "nope", "message": "m"}}, 1 << 8))
 C.check("... cause kept", e and e.detail, {"cause": "nope", "child": {"exit_status": 1}})
+
+# ── A16: call_as_service(prepare=...) runs before the drop; step 25 prepares only on macOS ─────────────
+MARK = os.path.join(ROOT, "a16-identity-call")
+
+
+class Recorded(HostSeams):
+    def setgroups(self, g):                         # runs in the forked child: leaves a mark the parent can see
+        open(MARK, "w").close()
+
+
+def failing_prepare():
+    raise NodeError("install_unsafe", "the layer readers are unavailable", "", {"why": "fake"})
+
+
+e = C.raises("A16: a failing prepare is reported, before any identity call", "install_unsafe",
+             lambda: as_root_with(Recorded(), lambda: LC.call_as_service(309, 309, lambda: "ran", prepare=failing_prepare)))
+C.check("... and the child made no identity call", (e and e.detail.get("why"), os.path.exists(MARK)), ("fake", False))
+as_root_with(Recorded(), lambda: LC.call_as_service(309, 309, lambda: "ran", prepare=lambda: None))
+C.true("(control: the same child with a passing prepare does reach setgroups)", os.path.exists(MARK))
+seen = []
+_cas = LC.call_as_service
+LC.call_as_service = lambda uid, gid, fn, prepare=None: seen.append((uid, gid, prepare)) or "provisioned"
+try:
+    I.provision_in_child({"service_uid": 309, "service_gid": 309}, platform="linux")
+    I.provision_in_child({"service_uid": 309, "service_gid": 309}, platform="darwin")
+finally:
+    LC.call_as_service = _cas
+C.check("A16: step 25 prepares nothing on Linux (unchanged) and exercises the macOS layer readers on darwin",
+        seen, [(309, 309, None), (309, 309, I._exercise_darwin_layers)])
+C.true("A16: the real executor's step 25 is that composition",
+       "provision_in_child(args)" in __import__("inspect").getsource(I.RealExecutor._do_provision_node))
+
+# ── A16: the step-25 child with nothing importable after the drop (root-only incoming/, as on the host) ───
+def restricted(mode):
+    work = os.path.realpath(os.path.join(ROOT, "a16-" + mode))
+    os.makedirs(work, 0o700)
+    r = subprocess.run([sys.executable, "-I", "-S", "-B", os.path.join(HERE, "forgenode_a16_restricted.py"),
+                        os.path.dirname(HERE), mode, work], capture_output=True, text=True, timeout=120)
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return {"stdout": r.stdout[-500:], "stderr": r.stderr[-1500:]}
+
+
+res = restricted("lifecycle")
+C.check("A16 precondition: the installer parent has not loaded ctypes (forgeworker.node it has), as traced on the host",
+        res.get("parent_loaded"), {"ctypes": False, "forgeworker.node": True})
+C.check("A16: the complete step-25 child (drop, verification, provision_or_match) succeeds with imports blocked "
+        "after the drop", res.get("result"), "provisioned")
+C.true("... and node.json is written", res.get("node_json") is True)
 
 T.cleanup(ROOT)
 C.done()

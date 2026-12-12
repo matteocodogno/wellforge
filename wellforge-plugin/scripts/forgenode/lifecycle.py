@@ -274,14 +274,18 @@ def _raise(res, status=None):
     return res["value"]
 
 
-def call_as_service(uid, gid, fn):
-    """fn() in a forked child dropped to (uid, gid); its JSON-able return value, or its NodeError re-raised here."""
+def call_as_service(uid, gid, fn, *, prepare=None):
+    """fn() in a forked child dropped to (uid, gid); its JSON-able return value, or its NodeError re-raised here.
+    `prepare()`, if given, runs in the child while still privileged, before the drop: it exercises what fn needs, so
+    that nothing has to be loaded after the drop, when a root-only staging tree is unreachable (A16)."""
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:                                            # pragma: no cover - child
         os.close(r)
         code = 70
         try:
+            if prepare is not None:
+                prepare()
             drop_to(uid, gid)
             _report(w, {"value": fn()})
             code = 0

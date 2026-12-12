@@ -178,6 +178,11 @@ class FakeSeams:
     def getegid(self):
         return (self.after_drop or {}).get("egid", self.gid)
 
+    def prepare_groups(self):                      # the binding, before any identity call (A16)
+        self._rec("prepare_groups")
+        if self.groups_after == "prepare_fails":
+            raise PD.Unverifiable("libSystem getgroups unavailable: fake")
+
     def kernel_groups(self):                       # the process credential's list (A16)
         if self.groups_after == "unverifiable":
             raise PD.Unverifiable("fake")
@@ -350,6 +355,7 @@ drops = {
     "setuid(0) succeeds": dict(setuid0="succeeds"),
     "setuid(0) fails with another errno": dict(setuid0="eacces"),
     "the credential's groups cannot be read": dict(groups_after="unverifiable"),
+    "the getgroups binding cannot be prepared": dict(groups_after="prepare_fails"),
     "a directory-only group is in the credential (701)": dict(groups_after=[GID, 701]),
     "everyone is in the credential (12)": dict(groups_after=[GID, 12]),
 }
@@ -364,6 +370,11 @@ code, sx = run()
 C.check("A16 host regression: directory list [12,61,100,701,gid], credential [gid] -> exec", sx.first("execve") is not None, True)
 C.true("A16: setgroups([]) precedes setgid and setuid (the resolver opt-out comes first)",
        sx.names().index("setgroups") < sx.names().index("setgid") < sx.names().index("setuid"))
+C.true("A16: the binding is prepared before any identity call", sx.names().index("prepare_groups") < sx.names().index("setgroups"))
+code, sx = run(groups_after="prepare_fails")
+C.check("A16: a binding that cannot be prepared refuses with no identity call and no exec",
+        ("setgroups" in sx.names(), "setgid" in sx.names(), "setuid" in sx.names(), sx.first("execve")), (False, False, False, None))
+C.true("... one refusal line naming groups_unverifiable", sx.lines[-1].rstrip().endswith("code=identity_conflict reason=groups_unverifiable"))
 
 
 class ExecFails(FakeSeams):
@@ -511,8 +522,15 @@ class Host:
     """The macOS host after the drop, as D4 observed it (window 2026-12-12): directory list [12,61,100,309,701]
     (what os.getgroups() returns), credential list [309], setuid(0) -> EPERM."""
     def __init__(self, uid=309, gid=309, kernel=(309,), ids=None, setuid0="eperm", fail=None):
+        self.prepared = False
         self.uid0, self.gid0, self.kernel, self.ids, self.setuid0, self.fail = uid, gid, kernel, ids, setuid0, fail
         self.calls, self.uid, self.gid = [], 0, 0
+
+    def prepare_groups(self):
+        self.calls.append(("prepare_groups",))
+        if self.fail == "prepare":
+            raise PD.Unverifiable("libSystem getgroups unavailable: fake")
+        self.prepared = True
 
     def setgroups(self, g):
         self.calls.append(("setgroups", list(g)))
@@ -555,8 +573,8 @@ class Host:
 
 h = Host()
 C.check("A16 host regression (D4): directory [12,61,100,309,701], credential [309] -> drop proven", PD.drop(h, 309, 309), None)
-C.check("A16: the order is setgroups([]) -> setgid -> setuid -> setuid(0) probe", h.calls,
-        [("setgroups", []), ("setgid", 309), ("setuid", 309), ("setuid", 0)])
+C.check("A16: the order is prepare -> setgroups([]) -> setgid -> setuid -> setuid(0) probe", h.calls,
+        [("prepare_groups",), ("setgroups", []), ("setgid", 309), ("setuid", 309), ("setuid", 0)])
 C.check("the directory list alone would have refused it (the pre-A16 check)", set(h.getgroups()) <= {309}, False)
 for desc, host, reason in (
         ("an unexpected credential group (admin 80)", Host(kernel=(309, 80)), "groups_after_drop"),
@@ -575,9 +593,19 @@ C.check("A16 refusal detail: safe ids and the credential's groups only", why[1],
         {"uid": 309, "gid": 309, "ids": [309, 309, 309, 309], "groups": [80, 309]})
 h = Host(fail="setgroups")
 PD.drop(h, 309, 309)
-C.check("setgroups fails: setgid/setuid never run", h.calls, [("setgroups", [])])
+C.check("setgroups fails: setgid/setuid never run", h.calls, [("prepare_groups",), ("setgroups", [])])
+h = Host(fail="prepare")
+why = PD.drop(h, 309, 309)
+C.check("A16 preparation failure: reported before any identity call", (why[0], why[1].get("stage"), h.calls),
+        ("groups_unverifiable", "before_drop", [("prepare_groups",)]))
+C.check("... with the safe message", why[1].get("why"), "libSystem getgroups unavailable: fake")
 C.check("an empty credential list is accepted", PD.drop(Host(kernel=()), 309, 309), None)
-C.true("bootstrap's real seams read the credential's list", B.RealSeams.kernel_groups is PD.kernel_groups)
+C.true("bootstrap's real seams prepare and read through the shared reader", issubclass(B.RealSeams, PD.GroupSeams))
 C.true("bootstrap no longer carries the A7 directory-list tolerance", not hasattr(B, "DARWIN_IMPLICIT_GROUPS"))
+
+r = subprocess.run([sys.executable, "-I", "-S", "-B", os.path.join(HERE, "forgenode_a16_restricted.py"), os.path.dirname(HERE),
+                    "bootstrap", HERE], capture_output=True, text=True, timeout=120)
+C.check("A16: the bootstrap drop reaches exec with imports blocked after the drop (fresh interpreter)",
+        (r.stdout.strip().endswith('"result": "exec"}'), r.stderr[-800:]), (True, ""))
 
 C.done()

@@ -35,6 +35,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import time
 
 from . import config as CF
@@ -549,6 +550,24 @@ def provision_or_match(args, *, reader=None, owners=None, allow_sticky=False):
     return "provisioned"
 
 
+def _exercise_darwin_layers():
+    """The macOS layer readers step 25 uses (physical host, OS install), read once as root BEFORE the child drops.
+    Read-only system calls; whatever they load (ctypes and the interpreter's own lazy helpers, which differ between
+    Python versions) is then loaded while the staging tree is still reachable (A16)."""
+    from forgeworker import node as N
+    layers = N.default_layers("darwin")
+    layers.physical_host()
+    layers.os_install()
+
+
+def provision_in_child(args, *, platform=None, **kw):
+    """Step 25 as the service identity: `provision_or_match` in a dropped child, prepared on macOS (A16)."""
+    platform = sys.platform if platform is None else platform
+    prepare = _exercise_darwin_layers if platform == "darwin" else None
+    return LC.call_as_service(args["service_uid"], args["service_gid"], lambda: provision_or_match(args, **kw),
+                              prepare=prepare)
+
+
 def record_runtime_in_node(state_dir, runtime_id, *, owners=None, allow_sticky=False):
     """Record a registered runtime in `node.json` (WF-008A `Node.register_runtime`): the control plane's service looks its runtime
     up THERE (service.py `_open_runtime`), while `forge-worker runtime register` writes only the runtime's own ledger
@@ -1027,7 +1046,7 @@ class RealExecutor(_Executor):
         return "deleted"
 
     def _do_provision_node(self, **args):
-        return LC.call_as_service(args["service_uid"], args["service_gid"], lambda: provision_or_match(args))
+        return provision_in_child(args)
 
     def _do_register_runtime(self, python, script, state_dir, runtime_id, socket, canary_image, authorized_by, data_root,
                              uid, gid):

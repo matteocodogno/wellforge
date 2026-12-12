@@ -44,7 +44,7 @@ ADMIN_GROUP = "admin"
 _FD_FALLBACK_BOUND = 65536
 
 
-class RealSeams:
+class RealSeams(PD.GroupSeams):
     """The real OS. Every method is the plain call; nothing here decides anything."""
     root = ""
     platform = sys.platform
@@ -58,7 +58,7 @@ class RealSeams:
     getuid = staticmethod(os.getuid)
     getgid = staticmethod(os.getgid)
     getegid = staticmethod(os.getegid)
-    kernel_groups = staticmethod(PD.kernel_groups)   # the credential's list, not os.getgroups (A16)
+    # prepare_groups / kernel_groups: PD.GroupSeams, prepared before the drop and read after it (A16)
     setgroups = staticmethod(os.setgroups)
     setgid = staticmethod(os.setgid)
     setuid = staticmethod(os.setuid)
