@@ -23,7 +23,7 @@
       {
         "kind": "file",
         "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-        "lines": "40",
+        "lines": "60",
         "quote": "PROCEDURES = (\"native-execute\", \"native-review\")"
       }
     ]
@@ -39,7 +39,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "205",
+          "lines": "285",
           "quote": "def launch(self, ctx: LaunchContext) -> LaunchPlan:"
         }
       ]
@@ -53,7 +53,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "213",
+          "lines": "293",
           "quote": "\"--output-format\", \"stream-json\", \"--verbose\","
         }
       ]
@@ -83,7 +83,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "246",
+          "lines": "326",
           "quote": "return LaunchPlan(argv=tuple(argv), timeout_s=self.timeout_s,"
         }
       ]
@@ -97,7 +97,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "225",
+          "lines": "305",
           "quote": "argv += [\"--resume\", session]"
         }
       ]
@@ -141,7 +141,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "473",
+          "lines": "553",
           "quote": "error = is_error or (subtype or \"\").startswith(\"error\")"
         }
       ]
@@ -165,12 +165,12 @@
       "level": "native",
       "verification": "declared",
       "provided_by": "harness",
-      "summary": "`--allowed-tools` lists the request's tools (or a per-procedure default); for native-review it is the request's tools intersected with Read, Glob, Grep and the git-read Bash patterns, and `--disallowed-tools` always denies Edit, Write and NotebookEdit (deny wins over allow); native-execute denies the file tools on `.claude/**`; `--permission-prompts none` denies anything that would prompt; the reviewer runs `--permission-mode dontAsk`; `--settings {\"disableAllHooks\":true}` switches project hooks off. The git-read patterns are not a sandbox: the reviewer's workspace is never delivered.",
+      "summary": "`--allowed-tools` lists the request's tools (or a per-procedure default); for native-review it is the request's tools intersected with Read, Glob, Grep and the git-read Bash patterns, and `--disallowed-tools` always denies Edit, Write and NotebookEdit (deny wins over allow); native-execute denies the file tools on `.claude/**`; `--permission-prompts none` denies anything that would prompt; the reviewer runs `--permission-mode dontAsk`; `--setting-sources user` keeps the repository's settings (permission rules, env, apiKeyHelper, model) out, and `--settings {\"disableAllHooks\":true}` switches hooks off. The git-read patterns are not a sandbox: the reviewer's workspace is never delivered.",
       "references": [
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "217",
+          "lines": "297",
           "quote": "\"--permission-prompts\", \"none\","
         }
       ]
@@ -188,13 +188,13 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "215",
+          "lines": "295",
           "quote": "\"--plugin-dir\", self.plugin_dir,"
         },
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "241-242",
+          "lines": "321-322",
           "quote": "if self.credential_mode == \"api-key\": argv.append(\"--bare\")"
         }
       ]
@@ -209,7 +209,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "217",
+          "lines": "297",
           "quote": "\"--permission-prompts\", \"none\","
         }
       ]
@@ -223,7 +223,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "71",
+          "lines": "102",
           "quote": "PERMISSION_MODES = {\"native-execute\": \"acceptEdits\", \"native-review\": \"dontAsk\"}"
         }
       ]
@@ -237,13 +237,13 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "36",
+          "lines": "56",
           "quote": "API_KEY_NAME = \"ANTHROPIC_API_KEY\""
         },
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "73",
+          "lines": "104",
           "quote": "LOGIN_ACTION = \"CLAUDE_CONFIG_DIR={dir} claude auth login --claudeai\""
         }
       ]
@@ -260,7 +260,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "363",
+          "lines": "443",
           "quote": "\"cumulative_across_resume\": True,"
         }
       ]
@@ -275,7 +275,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "240",
+          "lines": "320",
           "quote": "argv += [\"--max-budget-usd\", _money(ctx.budget_usd)]"
         }
       ]
@@ -284,14 +284,14 @@
       "level": "partial",
       "verification": "declared",
       "provided_by": "harness",
-      "limitation": "Only project settings load (`--setting-sources project`); in api-key mode `--bare` also skips CLAUDE.md auto-discovery.",
-      "fallback": "The prompt carries the objective and the criteria and tells the agent to read AGENTS.md and CLAUDE.md itself.",
+      "limitation": "No repository settings load (`--setting-sources user`: the runner's own config dir only, D-SETTINGS-1), and with them CLAUDE.md is not auto-loaded (observed, 2.1.334); in api-key mode `--bare` also skips CLAUDE.md auto-discovery.",
+      "fallback": "The prompt carries the objective and the criteria and tells the agent (executor and reviewer) to read AGENTS.md and CLAUDE.md itself, as instructions that grant nothing.",
       "references": [
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "214",
-          "quote": "\"--setting-sources\", \"project\", \"--strict-mcp-config\","
+          "lines": "294",
+          "quote": "\"--setting-sources\", SETTING_SOURCES, \"--strict-mcp-config\","
         },
         {
           "kind": "file",
@@ -310,7 +310,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "215",
+          "lines": "295",
           "quote": "\"--plugin-dir\", self.plugin_dir,"
         }
       ]
@@ -325,8 +325,8 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "214",
-          "quote": "\"--setting-sources\", \"project\", \"--strict-mcp-config\","
+          "lines": "294",
+          "quote": "\"--setting-sources\", SETTING_SOURCES, \"--strict-mcp-config\","
         }
       ]
     },
@@ -339,7 +339,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "449",
+          "lines": "529",
           "quote": "out = [event(\"message\", {\"role\": etype, \"subagent\": parent is not None})]"
         }
       ]
@@ -368,7 +368,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "464",
+          "lines": "544",
           "quote": "if etype == \"result\":"
         }
       ]

@@ -229,14 +229,15 @@ class ExecutionAdapter(Protocol):
 
 ```
 [<abs claude>, "-p", <prompt>, "--output-format","stream-json","--verbose",
- "--setting-sources","project","--strict-mcp-config","--plugin-dir",<pinned wellforge-plugin>,
+ "--setting-sources","user","--strict-mcp-config","--plugin-dir",<pinned wellforge-plugin>,
+ "--settings",'{"disableAllHooks":true}',"--disallowed-tools",<deny…>,
  "--permission-mode","acceptEdits","--permission-prompts","none","--allowed-tools",<tools…>,
  "--session-id",<uuid> | "--resume",<id>, ["--model",m], ["--effort",e], ["--max-budget-usd",b]]
 ```
 
 **What this argv means:**
 - There is no `bypassPermissions`. Anything outside the request's tool allowlist is denied automatically, so nothing is ever bypassed.
-- The project's CLAUDE.md and AGENTS.md load as usual.
+- *Amended 2026-12-12 (D-SETTINGS-1; was `--setting-sources project`).* No repository settings load: only the dedicated config dir's (`user`). Verified on the pinned CLI 2.1.334 with a hostile repository: with `project`, the repository's `apiKeyHelper` ran, its `env` redirected every request to its own endpoint, its model override applied, and in a workspace the config dir trusts its allow rules gave the read-only reviewer Bash. With `user`, none of these happened (`scripts/tests/claude-code-settings-boundary.test.py`, in CI). Without the project source the CLI also stops auto-loading CLAUDE.md, so both prompts tell the agent to read AGENTS.md and CLAUDE.md as text. Readiness refuses a CLI that lacks a required control. The `auth status` probe runs in an empty private directory, because the subcommand has no `--setting-sources` and, inside a repository, it reports that repository's `apiKeyHelper` as a login.
 - User settings, user plugins, user memory and HOME are not loaded:
   - `HOME` is the fresh home the host backend makes for each attempt;
   - `CLAUDE_CONFIG_DIR` is `<state>/harness/claude-code`, set through A2.
@@ -245,7 +246,7 @@ class ExecutionAdapter(Protocol):
 
 | Mode | How it works |
 |---|---|
-| `login` (personal) | The operator signs in once, through the official flow, outside the runner: `CLAUDE_CONFIG_DIR=<dir> claude auth login`. The CLI keeps that credential itself; WellForge never reads, copies or stores it. `readiness` runs `claude auth status` (JSON) with the same environment, and gets `loggedIn` and `authMethod` only. If not logged in, it fails `credential_unavailable` with that exact command as the action. |
+| `login` (personal) | The operator signs in once, through the official flow, outside the runner: `CLAUDE_CONFIG_DIR=<dir> claude auth login`. The CLI keeps that credential itself; WellForge never reads, copies or stores it. `readiness` runs `claude auth status` (JSON) with the same environment, and gets `loggedIn` and `authMethod` only. If not logged in, it fails `credential_unavailable` with that exact command as the action. *Amended 2026-12-12:* only `authMethod: claude.ai` is the login (a key or a key helper is `credential_unavailable`, D6). The login mode is supported on Linux only; on macOS, readiness refuses with `harness_unavailable` before dispatch (D-AUTH-1: the login is in the Keychain, out of reach of the isolated HOME). |
 | `api-key` (product) | An explicitly authorized `ANTHROPIC_API_KEY` delivered as a WF-008A `env:` grant, plus `--bare`. Used only if the request names it. The live smoke test does not use it: there is no silent paid fallback. |
 
 **Decode** (stream-json):

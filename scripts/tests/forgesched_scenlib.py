@@ -278,7 +278,8 @@ try:
 except OSError:
     ifaces = None
 print(json.dumps({"type": "log", "text": "WF_WL_NETPROBE " + json.dumps(
-    {"target": "%s:%d" % TARGET, "result": res, "interfaces": ifaces}, sort_keys=True)}), flush=True)
+    {"target": "%s:%d" % TARGET, "result": res, "interfaces": ifaces, "env_names": sorted(os.environ)}, sort_keys=True)}),
+    flush=True)
 rest = sys.argv[sys.argv.index("--") + 1:]
 os.execv(rest[0], rest)
 '''

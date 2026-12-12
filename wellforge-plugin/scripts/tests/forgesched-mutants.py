@@ -132,6 +132,20 @@ def build():
     add("envelope:wf008a-code-dropped", REQ, 'reason="envelope_unsupported", refusal_code=code,', 'reason="envelope_unsupported",')
     add("envelope:node-profile-assumed", REQ, '    except Exception as e:  # noqa: BLE001 - no readable node: nothing can be checked, so nothing is accepted\n        raise SchedError(',
         '    except Exception as e:  # noqa: BLE001 - no readable node: nothing can be checked, so nothing is accepted\n        return "trusted_development"\n        raise SchedError(')
+    # ── D-NATCONT-1: native on the container backend refused at submit, first ──────────────────────
+    NC = "    # 1b. D-NATCONT-1: a native request the envelope's backend cannot verify, before anything else is touched\n    check_native_history(req)\n"
+    add("natcont:check-not-called", REQ, NC, "")
+    def _after_fetch(text):     # the same check, moved after the base fetch and the spec read (late: resources touched)
+        assert text.count(NC) == 1 and text.count("    # 5. the plan\n") == 1
+        return text.replace(NC, "").replace("    # 5. the plan\n", "    check_native_history(req)\n    # 5. the plan\n")
+    MUTANTS.append(Mutant("natcont:after-base-fetch", REQ, _after_fetch))
+    add("natcont:container-supported", REQ, 'NATIVE_HISTORY_BACKENDS = ("host",)', 'NATIVE_HISTORY_BACKENDS = ("host", "container")')
+    add("natcont:own-code", REQ, '        raise SchedError("verification_unavailable",\n                         "the native profile cannot',
+        '        raise SchedError("harness_unavailable",\n                         "the native profile cannot')
+    add("natcont:reason-dropped", REQ, '{"stage": "submit", "reason": "native_history_unavailable", "profile": "native",',
+        '{"stage": "submit", "profile": "native",')
+    add("natcont:full-refused-too", REQ, '    if req["profile"] == "native" and backend not in NATIVE_HISTORY_BACKENDS:',
+        '    if backend not in NATIVE_HISTORY_BACKENDS:')
     # ── budget_allows ─────────────────────────────────────────────────────────────────────────────
     add("budget:boundary", POL, "        if left < (minimum.get(dim) or 0):\n", "        if left <= (minimum.get(dim) or 0):\n")
     add("budget:bool-accepted", POL, "        if isinstance(left, bool) or not isinstance(left, (int, float)):\n", "        if not isinstance(left, (int, float)):\n")

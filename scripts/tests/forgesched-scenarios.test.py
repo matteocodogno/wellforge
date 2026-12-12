@@ -104,6 +104,19 @@ def scenario(fn):
     return fn
 
 
+class NotApplicable(Exception):
+    """A scenario whose subject does not exist on this backend. Reported `n/a` with the reason - never `pass`, never counted as
+    evidence (TD-SCEN-NA)."""
+
+
+def need_native(ctx):
+    """D-NATCONT-1: submit refuses `profile: native` on the container backend (verification_unavailable /
+    native_history_unavailable; s16 asserts it), so a scenario whose subject is a native run does not apply there. Its subject is
+    covered on the host backend; the refusal itself is the container's evidence."""
+    if ctx.backend == "container":
+        raise NotApplicable("native runs are refused on the container backend at submit (D-NATCONT-1, asserted by s16)")
+
+
 def run_scenario(ctx, fn):
     name = fn.__name__
     if ONLY and not any(name.startswith(o) for o in ONLY):
@@ -113,6 +126,13 @@ def run_scenario(ctx, fn):
     t0 = time.monotonic()
     try:
         fn(ctx)
+    except NotApplicable as e:
+        dt = time.monotonic() - t0
+        if C.failed != before:
+            fail("%s raised NotApplicable after a check had failed" % name)
+        RESULTS.append((ctx.backend, name, "n/a", dt))
+        print("#   [%s] %s: NOT APPLICABLE - %s (not a verification, not counted)" % (ctx.backend, name, e))
+        return
     except Exception as e:  # noqa: BLE001
         fail("%s raised %s: %s" % (name, type(e).__name__, e))
         traceback.print_exc()
@@ -174,6 +194,7 @@ def run_view_digest(v):
 def s01_fake_end_to_end(ctx):
     """AC-1.1, AC-1.2, AC-1.3: a native run submitted through the socket executes headless to `accepted`; harness success
     with a failing verify is `incomplete`."""
+    need_native(ctx)
     L = ctx.serve.launcher()
     print("#   serve launcher: %s" % L)
     C.check("s01 no TTY: serve's stdin is /dev/null (not a tty), it leads its own session, it has no controlling terminal",
@@ -241,8 +262,9 @@ def s02_dispatch_profiles(ctx):
             cl["attempts"][0]["created_at"] >= gci["attempts"][-1]["ended_at"], True)
     runs0, attempts0 = len(ctx.R.runs()), ctx.R.query("SELECT count(*) AS n FROM attempts")[0]["n"]
     rc, rep = submit(ctx, ctx.rig.request("s02 native critical", risk="critical"))
-    C.check("s02 native at critical effective risk: refused profile_not_permitted at submit",
-            (rc, rep.get("error"), rep.get("journaled")), (1, "profile_not_permitted", True))
+    first = "verification_unavailable" if ctx.backend == "container" else "profile_not_permitted"   # D-NATCONT-1 is checked first
+    C.check("s02 native at critical effective risk: refused at submit (%s)" % first,
+            (rc, rep.get("error"), rep.get("journaled")), (1, first, True))
     rc, rep = submit(ctx, ctx.rig.request("s02 full on claude code", profile="full", rigor="mvp", adapter="claude-code"))
     print("#   s02 full on claude-code: %s %s" % (rep.get("error"), [m.get("step") or m.get("task") for m in
                                                                    (rep.get("detail") or {}).get("missing", [])]))
@@ -250,13 +272,14 @@ def s02_dispatch_profiles(ctx):
             (rc, rep.get("error"), len((rep.get("detail") or {}).get("missing") or []) > 0), (1, "plan_not_executable", True))
     C.check("s02 neither refusal wrote a run or an attempt", (len(ctx.R.runs()), ctx.R.query(
         "SELECT count(*) AS n FROM attempts")[0]["n"]), (runs0, attempts0))
-    C.check("s02 both refusals are journaled", refusals(ctx.R)[-2:], ["profile_not_permitted", "plan_not_executable"])
+    C.check("s02 both refusals are journaled", refusals(ctx.R)[-2:], [first, "plan_not_executable"])
 
 
 @scenario
 def s03_concurrency_and_edges(ctx):
     """AC-3.1, AC-3.2, AC-3.3: the node bound (2) is never exceeded (sampled live and from the attempt intervals); start
     edges order each run; overlapping footprints never run together."""
+    need_native(ctx)
     samples, both, stop = [], [], threading.Event()
     runs = {}
 
@@ -310,6 +333,7 @@ def s03_concurrency_and_edges(ctx):
 def s04_restart(ctx):
     """AC-4.1, AC-4.3, AC-4.5: SIGKILL the serve process mid-attempt and restart it: recovery and reconcile run, the task is
     never dispatched twice, it continues by policy (or waits for a person), and the stored deadline survives."""
+    need_native(ctx)
     rig = ctx.rig
     st = rig.new_state("restart")
     R = S.Reader(st)
@@ -387,6 +411,7 @@ def s05_worker_death_timeout_cancel(ctx):
     """AC-4.2, AC-4.3, AC-4.4: a worker crash and a killed controller lead to reconcile, then retry; a silent sleeper is
     killed at its deadline (timeout_verified), then retried; an operator cancel reports cancel_requested before cancelled,
     then reconciled."""
+    need_native(ctx)
     rig = ctx.rig
     # (a) attempt 1: the worker crashes (exit 70, no terminal event); attempt 2: its controller is SIGKILLed
     rc, rep = submit(ctx, rig.request("s05 crash", tag="crash-kill", paths=("src/s05a/**",),
@@ -453,7 +478,8 @@ def s05_worker_death_timeout_cancel(ctx):
 def s05b_verification_unavailable(ctx):
     """AC-5.1: a verification capability the node does not have is refused verification_unavailable, with no attempt."""
     runs0 = len(ctx.R.runs())
-    rc, rep = submit(ctx, ctx.rig.request("s05b", verification=["native-gate", "sast-premium"]))
+    shape = dict(profile="full", rigor="mvp") if ctx.backend == "container" else {}     # D-NATCONT-1
+    rc, rep = submit(ctx, ctx.rig.request("s05b", verification=["native-gate", "sast-premium"], **shape))
     C.check("s05b refused verification_unavailable naming the missing capability, journaled",
             (rc, rep.get("error"), (rep.get("detail") or {}).get("missing"), rep.get("journaled")),
             (1, "verification_unavailable", ["sast-premium"], True))
@@ -464,6 +490,7 @@ def s05b_verification_unavailable(ctx):
 def s06_bounded_retry(ctx):
     """AC-6.1, AC-6.2, AC-6.3: a non-repeatable effect runs exactly once; no retry while an effect is unknown;
     max_attempts is respected."""
+    need_native(ctx)
     rig = ctx.rig
 
     def executions(run, eid):
@@ -551,6 +578,7 @@ def s07_approvals(ctx):
     """AC-7.1, AC-7.2, AC-7.3: an approval pending on run A pauses only A's gated work while run B completes; it is granted
     through the socket and A resumes; B's preauthorized gate is never asked. (s08's refusals run against A's pending
     approval.)"""
+    need_native(ctx)
     rig = ctx.rig
     rc, rep = submit(ctx, rig.request("s07 A", paths=("src/s07a/**",), preauth=()))
     run_a = rep["run_id"]
@@ -592,6 +620,7 @@ def s07b_approval_after_head_moves(ctx):
     moment: here prepare records `base:` in the spec as the real native prepare does, so the head moves before the gate.
     The approval is granted through the socket at that revision and the run is accepted; an approve naming the old
     revision (the base) is refused approval_stale and changes nothing."""
+    need_native(ctx)
     rig = ctx.rig
     rc, rep = submit(ctx, rig.request("s07b head moves", tag="moves-head", paths=("src/s07c/**",), preauth=()))
     run = rep["run_id"]
@@ -627,12 +656,17 @@ def s07b_approval_after_head_moves(ctx):
 def s09_prerequisites(ctx):
     """AC-9.1, AC-5.1: a missing harness binary, an unprovisioned Claude config dir and a missing credential grant each fail
     immediately with a named error and an operator action; nothing hangs, prompts or falls back."""
+    need_native(ctx)
     rig = ctx.rig
     st = rig.new_state("prereq")
     fake_claude = os.path.join(rig.root, "bin", "claude")
     os.makedirs(os.path.dirname(fake_claude), exist_ok=True)
-    with open(fake_claude, "w") as f:           # a stand-in binary: `auth status` reports not logged in (no model, ever)
-        f.write("#!/bin/sh\nif [ \"$1 $2\" = \"auth status\" ]; then echo '{\"loggedIn\": false}'; exit 1; fi\nexit 97\n")
+    from wellforge_harness.claude_code.adapter import REQUIRED_CONTROLS
+    with open(fake_claude, "w") as f:           # a stand-in binary: `--help` lists the D-SETTINGS-1 controls, `auth status`
+        f.write("#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo 'Usage: claude [options]  Options: %s'; exit 0; fi\n"   # reports not logged in
+                "if [ \"$1 $2\" = \"auth status\" ]; then echo '{\"loggedIn\": false}'; exit 1; fi\nexit 97\n"
+                % " ".join(REQUIRED_CONTROLS))
+    login_platform = sys.platform.startswith("linux")   # D-AUTH-1: off Linux the login mode is refused before the config dir
     os.chmod(fake_claude, 0o755)
     srv = rig.serve(st, fake_python="/nonexistent/python3",
                     claude_code={"claude": fake_claude, "plugin_dir": S.PLUGIN_DIR,
@@ -647,19 +681,22 @@ def s09_prerequisites(ctx):
     C.check("s09 missing harness binary: harness_unavailable at submit, with the operator action",
             (rc, r1.get("error"), "install" in ((r1.get("detail") or {}).get("action") or "")), (1, "harness_unavailable", True))
     C.check("s09 unprovisioned Claude config dir: credential_unavailable at submit, the action is the official login",
-            (rc2, r2.get("error"), "claude auth login" in ((r2.get("detail") or {}).get("action") or "")),
-            (1, "credential_unavailable", True))
+            (rc2, r2.get("error"), ("claude auth login" if login_platform else "D-AUTH-1")
+                                   in ((r2.get("detail") or {}).get("action") or "")),
+            (1, "credential_unavailable" if login_platform else "harness_unavailable", True))
     C.check("s09 ... both answered immediately (no hang, no prompt), no run created", (dt < 30, S.Reader(st).runs()), (True, []))
     srv.stop()
     from wellforge_harness.claude_code import ClaudeCodeExecutionAdapter
     empty = os.path.join(rig.root, "empty-config")
     os.makedirs(empty, 0o700)
     t0 = time.monotonic()
-    rd = ClaudeCodeExecutionAdapter(claude=fake_claude, plugin_dir=S.PLUGIN_DIR, config_dir=empty).readiness()
+    # platform="linux": the credential checks themselves, on every host (the D-AUTH-1 platform refusal is checked above)
+    rd = ClaudeCodeExecutionAdapter(claude=fake_claude, plugin_dir=S.PLUGIN_DIR, config_dir=empty,
+                                    platform="linux").readiness()
     rk = ClaudeCodeExecutionAdapter(claude=fake_claude, plugin_dir=S.PLUGIN_DIR, config_dir=empty,
-                                    credential_mode="api-key").readiness()
+                                    credential_mode="api-key", platform="linux").readiness()
     rb = ClaudeCodeExecutionAdapter(claude=os.path.join(rig.root, "missing", "claude"), plugin_dir=S.PLUGIN_DIR,
-                                    config_dir=empty).readiness()
+                                    config_dir=empty, platform="linux").readiness()
     print("#   s09 readiness: empty dir %s (%s); api-key without grant %s; missing binary %s (%.1fs)"
           % (rd.code, rd.action, rk.code, rb.code, time.monotonic() - t0))
     C.check("s09 the real Claude Code readiness: an empty (never logged-in) config dir is credential_unavailable, an "
@@ -687,6 +724,7 @@ def s09_prerequisites(ctx):
 def s10_terminal_outcomes(ctx):
     """AC-10.1, AC-8.2: after accepted and after incomplete the store refuses any claim and the run stays closed; a follow-up
     objective is a new run."""
+    need_native(ctx)
     acc, inc = getattr(ctx, "s01_accepted", None), getattr(ctx, "s01_incomplete", None)
     if not (acc and inc):
         fail("s10 needs s01's accepted and incomplete runs")
@@ -726,14 +764,24 @@ def s11_macos_host_unverified(ctx):
             (pr["state"], pr["state_reason"], len(pr["attempts"])), ("needs_human", "execution_status_unknown", 1))
 
 
+def _s13_shape(ctx):
+    """D-NATCONT-1: the native profile is refused on the container backend at submit, so s13 runs there on the FULL profile (its
+    gate is gate:ci, run through the adapter path; its workload the harness steps). On the host it stays native."""
+    if ctx.backend == "container":
+        return dict(profile="full", rigor="mvp"), ("gate:ci",), ("specify", "tasks", "implement", "security-review", "verify",
+                                                                 "record")
+    return {}, ("prepare", "verify"), ("execute", "review")
+
+
 def _s13_accepted(ctx):
     """D-NET-1 (plan §6): a run whose envelope is `network_policy: unrestricted` still runs its gate and verification attempts
     network-isolated where the backend can enforce that; where it cannot (host), the attempt is recorded as not isolated."""
     container = ctx.backend == "container"
     watch = ctx.rig.docker.watch_workers() if container else None
     try:
+        shape, GATES, WORKLOAD = _s13_shape(ctx)
         rc, rep = submit(ctx, ctx.rig.request("s13 gate network", tag="net-probe", paths=("src/s13/**",),
-                                              network_policy="unrestricted"))
+                                              network_policy="unrestricted", **shape))
         C.check("s13 a run whose envelope is network_policy unrestricted is accepted by submit", (rc, rep.get("ok")), (0, True))
         run = ctx.s13_run = rep["run_id"]
         v = closed(ctx, run)
@@ -746,65 +794,60 @@ def _s13_accepted(ctx):
     ids = {t["ref"]: t["attempts"][-1]["attempt_id"] for t in v["tasks"] if t["attempts"]}
     rec = {s["ref"]: s["network"] for s in ctx.R.facts(run, "attempt_summary") if s.get("network")}
     print("#   s13 attempt network records: %s" % json.dumps(rec, sort_keys=True))
-    GATES, WORKLOAD = ("prepare", "verify"), ("execute", "review")
+    kinds = {t["ref"]: (t["spec"] or {}).get("kind") for t in v["tasks"]}
+    C.check("s13 the run's launching tasks are exactly the gates and the workload this shape names",
+            (sorted(r for r, k in kinds.items() if k == "gate"), sorted(r for r, k in kinds.items() if k == "harness")),
+            (sorted(GATES), sorted(WORKLOAD)))
     C.check("s13 every attempt that reaches a backend has a network record; the record keeps the envelope's policy apart from "
             "what the attempt asked for", (sorted(rec), {r: rec[r]["envelope"] for r in rec}),
             (sorted(GATES + WORKLOAD), {r: "unrestricted" for r in GATES + WORKLOAD}))
-    C.check("s13 the workload (execute, review) asked for the envelope's `unrestricted`, and claims no isolation",
-            [(rec[r]["requested"], rec[r]["isolated"]) for r in WORKLOAD], [("unrestricted", False)] * 2)
-    C.check("s13 both gate attempts WANT `none` whatever the envelope says", [rec[r]["wanted"] for r in GATES], ["none", "none"])
+    C.check("s13 the workload (%s) asked for the envelope's `unrestricted`, and claims no isolation" % ", ".join(WORKLOAD),
+            [(rec[r]["requested"], rec[r]["isolated"]) for r in WORKLOAD], [("unrestricted", False)] * len(WORKLOAD))
+    C.check("s13 every gate attempt WANTS `none` whatever the envelope says", [rec[r]["wanted"] for r in GATES],
+            ["none"] * len(GATES))
     if not container:
         # the host backend enforces no network isolation (WF-008A ENFORCED["host"] is empty): the gate runs `unrestricted`
         # because the envelope chose that and the host accepts nothing else, and the record says so instead of claiming `none`
         C.check("s13 host: the gates ran `unrestricted`, are recorded NOT isolated, with the reason, and claim nothing",
                 [(rec[r]["requested"], rec[r]["isolated"], "cannot isolate" in rec[r].get("why", "")) for r in GATES],
-                [("unrestricted", False, True)] * 2)
+                [("unrestricted", False, True)] * len(GATES))
         return
-    C.check("s13 container: both gate attempts asked WF-008A for `none` and are recorded isolated",
-            [(rec[r]["requested"], rec[r]["isolated"], "why" in rec[r]) for r in GATES], [("none", True, False)] * 2)
+    C.check("s13 container: every gate attempt asked WF-008A for `none` and is recorded isolated",
+            [(rec[r]["requested"], rec[r]["isolated"], "why" in rec[r]) for r in GATES], [("none", True, False)] * len(GATES))
     # the EFFECTIVE configuration: what the daemon says each worker container was created with (not the policy string)
     seen = watch.by_attempt
     print("#   s13 daemon view per attempt: %s (watch errors: %s)"
           % (json.dumps({r: seen.get(ids[r]) for r in GATES + WORKLOAD}, sort_keys=True), watch.errors[:3]))
-    C.check("s13 the daemon saw a worker container for every one of the four attempts", sorted(a for a in ids.values() if a in seen),
-            sorted(ids[r] for r in GATES + WORKLOAD))
+    C.check("s13 the daemon saw a worker container for every launching attempt",
+            sorted(ids[r] for r in GATES + WORKLOAD if ids[r] in seen), sorted(ids[r] for r in GATES + WORKLOAD))
     C.check("s13 EFFECTIVE (docker inspect): each gate worker container was created with NetworkMode `none` and is attached "
-            "to no network at all", [(seen[ids[r]]["network_mode"], seen[ids[r]]["networks"]) for r in GATES], [("none", [])] * 2)
+            "to no network at all", [(seen[ids[r]]["network_mode"], seen[ids[r]]["networks"]) for r in GATES],
+            [("none", [])] * len(GATES))
     C.check("s13 EFFECTIVE (docker inspect): the unrestricted workload worker is attached to exactly one run-owned bridge network "
             "(wf-net-*) and its NetworkMode is not `none`",
             [(seen[ids[r]]["network_mode"] != "none", [n.startswith("wf-net-") for n in seen[ids[r]]["networks"]]) for r in WORKLOAD],
-            [(True, [True])] * 2)
+            [(True, [True])] * len(WORKLOAD))
     C.check("s13 the records agree with the daemon: isolated is true exactly where the container has no network",
             {r: rec[r]["isolated"] for r in GATES + WORKLOAD}, {r: seen[ids[r]]["network_mode"] == "none" for r in GATES + WORKLOAD})
     # the same fact from inside the gate attempts: no route, loopback only
-    probes = {}
-    for r in GATES:
-        path = os.path.join(ctx.main, "attempts", run, ids[r], "output.log")
-        with open(path, errors="replace") as f:
-            for ln in f:
-                if ln.startswith('{"netprobe"'):
-                    probes[r] = json.loads(ln)["netprobe"]
+    # (gate:ci runs through the adapter path, so its probe is the workload probe's TCP connect, made from inside the gate's own
+    # container: with no network it can only be `unreachable`)
+    probes = {r: _wl_probe(ctx, run, ids[r]) for r in GATES}
     print("#   s13 probes from inside the gate attempts: %s" % json.dumps(probes, sort_keys=True))
     # (Docker Desktop's kernel lists unconfigured tunnel devices (tunl0, gre0, sit0 ...) in every namespace: what matters is a route
     # and an ethernet device, and neither exists in a `none` container)
-    C.check("s13 INSIDE each gate attempt: no route to an outside address (ENETUNREACH), loopback present, no ethernet device",
-            [(probes.get(r, {}).get("route"), "lo" in (probes.get(r, {}).get("interfaces") or []),
+    C.check("s13 INSIDE each gate attempt: no route to an outside address (the metadata endpoint is unreachable), loopback "
+            "present, no ethernet device",
+            [(probes.get(r, {}).get("result"), "lo" in (probes.get(r, {}).get("interfaces") or []),
               [i for i in probes.get(r, {}).get("interfaces") or [] if i.startswith(("eth", "en", "veth"))]) for r in GATES],
-            [("ENETUNREACH", True, [])] * 2)
+            [("unreachable", True, [])] * len(GATES))
     # the workload side, from INSIDE its own container on its run-owned bridge: one TCP connect to the metadata endpoint (no byte sent, nothing read)
-    wl = {}
-    for r in WORKLOAD:
-        for ln in _s13_output(ctx, run, ids[r]).splitlines():
-            if "WF_WL_NETPROBE " in ln:
-                try:
-                    wl[r] = json.loads(json.loads(ln)["text"].split("WF_WL_NETPROBE ", 1)[1])
-                except (ValueError, KeyError, IndexError):
-                    pass
+    wl = {r: _wl_probe(ctx, run, ids[r]) for r in WORKLOAD}
     print("#   s13 probes from inside the workload attempts (TCP connect only): %s" % json.dumps(wl, sort_keys=True))
     C.check("s13 INSIDE each workload attempt, on its wf-net-* bridge: the metadata endpoint 169.254.169.254:80 is NOT reachable "
             "(the runner's block holds from the actual workload network) - refused or unreachable, never connected",
             [(wl.get(r, {}).get("target"), wl.get(r, {}).get("result") in ("refused", "unreachable", "timeout")) for r in WORKLOAD],
-            [("169.254.169.254:80", True)] * 2)
+            [("169.254.169.254:80", True)] * len(WORKLOAD))
     print("#   s13 WF-008A preflight on the same bridge PASSED for both workload attempts (each was launched after it: exit codes %s, "
           "classes %s)" % ({r: s.get("exit_code") for s in ctx.R.facts(run, "attempt_summary") for r in WORKLOAD if s.get("ref") == r},
                            {s.get("ref"): s.get("class") for s in ctx.R.facts(run, "attempt_summary") if s.get("ref") in WORKLOAD}))
@@ -817,11 +860,12 @@ def _s13_accepted(ctx):
             {r: ([], []) for r in GATES + WORKLOAD})
     C.check("s13 the requests carry the policies the records claim: gates `none`, workload `unrestricted`",
             {r: (mine.get(ids[r]) or {}).get("network_policy") for r in GATES + WORKLOAD},
-            {"prepare": "none", "verify": "none", "execute": "unrestricted", "review": "unrestricted"})
+            dict({r: "none" for r in GATES}, **{r: "unrestricted" for r in WORKLOAD}))
     envs = {r: probes.get(r, {}).get("env_names") or [] for r in GATES}
-    C.check("s13 INSIDE each gate attempt: no environment name looks like a credential (names only)",
-            {r: [n for n in envs[r] if any(k in n.upper() for k in ("TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "APIKEY", "API_KEY"))]
-             for r in GATES}, {r: [] for r in GATES})
+    C.check("s13 INSIDE each gate attempt: the probe reported its environment names, and none looks like a credential (names only)",
+            {r: (bool(envs[r]), [n for n in envs[r] if any(k in n.upper() for k in ("TOKEN", "SECRET", "PASSWORD", "CREDENTIAL",
+                                                                                     "APIKEY", "API_KEY"))]) for r in GATES},
+            {r: (True, []) for r in GATES})
 
 
 def _s13_diag_path(ctx):
@@ -852,6 +896,17 @@ def _s13_output(ctx, run, attempt_id):
         return "<unreadable: %s>" % e
 
 
+def _wl_probe(ctx, run, attempt_id):
+    """The WF_WL_NETPROBE record an attempt printed from inside its own container ({} when none)."""
+    for ln in _s13_output(ctx, run, attempt_id).splitlines():
+        if "WF_WL_NETPROBE " in ln:
+            try:
+                return json.loads(json.loads(ln)["text"].split("WF_WL_NETPROBE ", 1)[1])
+            except (ValueError, KeyError, IndexError):
+                pass
+    return {}
+
+
 def _s13_print_diag(ctx):
     """On any s13 failure: every attempt's error code and detail (and its summary and output tail), so a CI-only failure names its
     cause in the log (QE, 6145da9: the Linux `unrestricted` execute attempt failed and the log held no cause)."""
@@ -876,10 +931,14 @@ def _s13_print_diag(ctx):
 
 def _s13_refused(ctx):
     """Round-5 refusal demonstration: where this runner's containers CAN reach the metadata endpoint, WF-008A's `unrestricted`
-    preflight must refuse the unrestricted workload (unrestricted_unsafe_host, a hit on 169.254.169.254:80) while the gates still run isolated."""
+    preflight must refuse the unrestricted workload (unrestricted_unsafe_host, a hit on 169.254.169.254:80). Container backend
+    only, so on the FULL profile (D-NATCONT-1: native is refused there at submit); its first workload attempt is `specify`."""
+    shape, GATES, WORKLOAD = _s13_shape(ctx)
+    first, later = WORKLOAD[0], [r for r in WORKLOAD[1:]] + list(GATES)
     watch = ctx.rig.docker.watch_workers()
     try:
-        rc, rep = submit(ctx, ctx.rig.request("s13 gate network", tag="net-probe", paths=("src/s13/**",), network_policy="unrestricted"))
+        rc, rep = submit(ctx, ctx.rig.request("s13 gate network", tag="net-probe", paths=("src/s13/**",), network_policy="unrestricted",
+                                              **shape))
         C.check("s13 refusal demo: the unrestricted run is accepted by submit", (rc, rep.get("ok")), (0, True))
         run = ctx.s13_run = rep["run_id"]
         v = closed(ctx, run)
@@ -891,15 +950,15 @@ def _s13_refused(ctx):
     for s in sums:
         by_ref.setdefault(s.get("ref"), []).append(s)
     res_of = {d["data"].get("attempt_id"): (d["data"].get("res") or {}) for d in _s13_diag_rows(ctx, "result")}
-    exe = by_ref.get("execute", [])
+    exe = by_ref.get(first, [])
     errs = [(res_of.get(s["attempt_id"], {}).get("error") or {}) for s in exe]
-    print("#   s13 refusal demo: execute attempts %s" % json.dumps([{"attempt_id": s.get("attempt_id"), "class": s.get("class"),
-                                                                    "outcome": s.get("outcome"), "error": e} for s, e in zip(exe, errs)],
-                                                                   sort_keys=True, default=str)[:1500])
+    print("#   s13 refusal demo: %s attempts %s" % (first, json.dumps([{"attempt_id": s.get("attempt_id"), "class": s.get("class"),
+                                                                       "outcome": s.get("outcome"), "error": e} for s, e in zip(exe, errs)],
+                                                                      sort_keys=True, default=str)[:1500]))
     # AC-6.3 / D-RETRY-1: the preflight refusal surfaces from the controller as a `failed` result whose worker never launched; it is a
     # policy refusal and is NEVER retried: exactly one refused attempt of class policy_violation, the refusal code kept as evidence,
     # then the task stays failed and the rest of the run is cancelled.
-    C.check("s13 refusal demo: the execute task made exactly ONE attempt (a policy refusal is never retried, AC-6.3)", len(exe), 1)
+    C.check("s13 refusal demo: the %s task made exactly ONE attempt (a policy refusal is never retried, AC-6.3)" % first, len(exe), 1)
     C.check("s13 refusal demo: the attempt was refused with code `unrestricted_unsafe_host`",
             [e.get("code") for e in errs], ["unrestricted_unsafe_host"] * len(exe))
     C.check("s13 refusal demo: the refusal detail names a hit on the metadata endpoint 169.254.169.254:80",
@@ -912,24 +971,16 @@ def _s13_refused(ctx):
             "the durable attempt record (task.completed detail)",
             [(s.get("class"), s.get("outcome"), d.get("harness_outcome"), d.get("launched"), d.get("refusal_code"))
              for s, d in zip(exe, dets)], [("policy_violation", "failed", "refused", False, "unrestricted_unsafe_host")])
-    C.check("s13 refusal demo: the run did not proceed past the refusal: execute failed, review, verify and close cancelled, result partial",
-            (v["state"], v["result"], S.task_states(v).get("execute"), [S.task_states(v).get(r) for r in ("review", "verify", "close")]),
-            ("closed", "partial", "failed", ["cancelled"] * 3))
-    C.check("s13 refusal demo: no later workload attempt (review, verify) ran past the refusal",
-            sorted(r for r in by_ref if r in ("review", "verify")), [])
-    pre = by_ref.get("prepare", [])
-    seen = watch.by_attempt
-    print("#   s13 refusal demo daemon view: %s" % json.dumps({s["attempt_id"]: seen.get(s["attempt_id"]) for s in pre}, sort_keys=True))
-    C.check("s13 refusal demo: the prepare gate still ran isolated - network `none`, recorded isolated, NetworkMode none, attached to no network",
-            [((s.get("network") or {}).get("requested"), (s.get("network") or {}).get("isolated"),
-              (seen.get(s["attempt_id"]) or {}).get("network_mode"), (seen.get(s["attempt_id"]) or {}).get("networks")) for s in pre],
-            [("none", True, "none", [])])
+    st = S.task_states(v)
+    C.check("s13 refusal demo: the run did not proceed past the refusal: %s failed, every later launching task cancelled, result "
+            "partial" % first, (v["state"], v["result"], st.get(first), [st.get(r) for r in later]),
+            ("closed", "partial", "failed", ["cancelled"] * len(later)))
+    C.check("s13 refusal demo: no later attempt (workload or gate) ran past the refusal", sorted(r for r in by_ref if r in later), [])
     docker = ctx.rig.docker
     nets = [n.get("Name") for n in docker.list("networks", "wf.run=%s" % run)]
     left = [n.get("Name") for n in docker.json("GET", "/networks") if str(n.get("Name")).startswith("wf-net-")
             and (n.get("Labels") or {}).get("wf.runtime") == docker.rt_id]
     C.check("s13 refusal demo: no wf-net-* network is left over (by run label and by name)", (nets, left), ([], []))
-
 
 @scenario
 def s13_gate_network_isolation(ctx):
@@ -965,8 +1016,12 @@ def s12_doctor(ctx):
     st = rig.new_state("doctor")
     fake_claude = os.path.join(rig.root, "bin", "claude")
     os.makedirs(os.path.dirname(fake_claude), exist_ok=True)
-    with open(fake_claude, "w") as f:           # a stand-in binary: `auth status` reports not logged in (no model, ever)
-        f.write("#!/bin/sh\nif [ \"$1 $2\" = \"auth status\" ]; then echo '{\"loggedIn\": false}'; exit 1; fi\nexit 97\n")
+    from wellforge_harness.claude_code.adapter import REQUIRED_CONTROLS
+    with open(fake_claude, "w") as f:           # a stand-in binary: `--help` lists the D-SETTINGS-1 controls, `auth status`
+        f.write("#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo 'Usage: claude [options]  Options: %s'; exit 0; fi\n"   # reports not logged in
+                "if [ \"$1 $2\" = \"auth status\" ]; then echo '{\"loggedIn\": false}'; exit 1; fi\nexit 97\n"
+                % " ".join(REQUIRED_CONTROLS))
+    login_platform = sys.platform.startswith("linux")   # D-AUTH-1: off Linux the login mode is refused before the config dir
     os.chmod(fake_claude, 0o755)
     unprov = os.path.join(rig.root, "doctor-unprovisioned")
     cfg = json.load(open(os.path.join(st, "runner.json")))
@@ -997,10 +1052,16 @@ def s12_doctor(ctx):
             (by.get("state dir owner-only (0700) on a trusted chain", {}).get("ok"),
              {k: (d.get("node") or {}).get(k) for k in ("profile", "interpreter", "runner_session")}),
             (True, {"profile": "trusted_development", "interpreter": PY, "runner_session": "allowed"}))
-    C.check("s12 doctor reports adapter readiness with the operator action: Claude Code on an unprovisioned config dir is "
-            "credential_unavailable (the official login), the fake adapter is refused as a test double",
-            (cc.get("ready"), cc.get("code"), "claude auth login" in (cc.get("action") or ""), fk.get("ready"),
-             fk.get("code")), (False, "credential_unavailable", True, False, "harness_unavailable"))
+    if LINUX:
+        C.check("s12 doctor reports adapter readiness with the operator action: Claude Code on an unprovisioned config dir is "
+                "credential_unavailable (the official login), the fake adapter is refused as a test double",
+                (cc.get("ready"), cc.get("code"), "claude auth login" in (cc.get("action") or ""), fk.get("ready"),
+                 fk.get("code")), (False, "credential_unavailable", True, False, "harness_unavailable"))
+    else:   # D-AUTH-1: the subscription login is Linux-only; refused at once, with the reason and the way forward
+        C.check("s12 doctor reports adapter readiness with the operator action: off Linux, Claude Code's subscription login is "
+                "harness_unavailable (D-AUTH-1, naming the Keychain and a Linux node), the fake adapter is refused as a test double",
+                (cc.get("ready"), cc.get("code"), all(w in (cc.get("action") or "") for w in ("D-AUTH-1", "Keychain", "Linux")),
+                 fk.get("ready"), fk.get("code")), (False, "harness_unavailable", True, False, "harness_unavailable"))
     from forgesched import TRUST_STATEMENT
     C.check("s12 doctor states the same-UID trust assumption", d.get("trust"), TRUST_STATEMENT)
     C.check("s12 doctor states the macOS host-termination limit on darwin only",
@@ -1012,6 +1073,7 @@ def s12_doctor(ctx):
 def s14_operator_umask(ctx):
     """D-UMASK-1 (AC-5.1 readiness, AC-12.2): the runner's own state is owner-only whatever the operator's umask, a run executes
     end to end under umask 0002, 0022 and 0077, and unsafe pre-existing state is refused, never repaired."""
+    need_native(ctx)
     from forgesched import privstate as PS
     from forgeworker import fs as WFS
     for um in (0o002, 0o022, 0o077):
@@ -1122,9 +1184,9 @@ def s15_real_native_gate(ctx):
     over the validated node-pnpm acceptance fixture through the real scheduler, Git acquisition, worker and delivery; the base's
     whole ancestry is preserved, and truncated or predating history is refused explicitly."""
     if ctx.backend != "host" or not LINUX:
-        print("#   s15: host backend on Linux only. A container attempt receives WF-008A's depth-1 source bundle, so the real gate "
-              "refuses it as history incomplete; widening the history given to isolated workers is a separate design decision.")
-        return
+        raise NotApplicable("the real native gate runs on the Linux host backend only: native runs are refused on the container "
+                            "backend at submit (D-NATCONT-1), whose workers receive a depth-1 history; widening that is a separate "
+                            "design decision (WF-008C)")
     found, missing = S.realgate_tools()
     if missing:
         msg = ("the real gate's tools are missing from the worker PATH %s: %s (CI installs pinned node, pnpm, semgrep and "
@@ -1235,9 +1297,37 @@ def s15_real_native_gate(ctx):
             {"plain": [], "base64": [], "body": []})
 
 
+@scenario
+def s16_native_container_refused(ctx):
+    """D-NATCONT-1 (AC-5.1, AC-2.2): a native request on the container backend is refused at submit with verification_unavailable /
+    native_history_unavailable, journaled, before anything exists: no run, task or attempt, no worker container, no network; full on
+    the container backend and native on the host backend are unaffected."""
+    if ctx.backend != "container":
+        raise NotApplicable("the refusal is the container backend's; native on the host backend is accepted (s01, s15)")
+    runs0, att0 = len(ctx.R.runs()), ctx.R.query("SELECT count(*) AS n FROM attempts")[0]["n"]
+    docker = ctx.rig.docker
+    cont0 = len(docker.list("containers", "wf.runtime=%s" % docker.rt_id))
+    for pol in ("none", "run-local", "unrestricted"):
+        rc, rep = submit(ctx, ctx.rig.request("s16 native on container", paths=("src/s16/**",), network_policy=pol))
+        d = rep.get("detail") or {}
+        C.check("s16 native + container + %s: refused verification_unavailable / native_history_unavailable, journaled" % pol,
+                (rc, rep.get("ok"), rep.get("error"), d.get("reason"), d.get("backend"), rep.get("journaled")),
+                (1, False, "verification_unavailable", "native_history_unavailable", "container", True))
+    C.check("s16 the three refusals are journaled", refusals(ctx.R)[-3:], ["verification_unavailable"] * 3)
+    C.check("s16 nothing was created: no run, no attempt, no worker container",
+            (len(ctx.R.runs()), ctx.R.query("SELECT count(*) AS n FROM attempts")[0]["n"],
+             len(docker.list("containers", "wf.runtime=%s" % docker.rt_id))), (runs0, att0, cont0))
+    rc, rep = submit(ctx, ctx.rig.request("s16 full on container", profile="full", rigor="mvp", paths=("src/s16f/**",)))
+    C.check("s16 the full profile on the container backend is still accepted (the refusal is native-only)", (rc, rep.get("ok")),
+            (0, True))
+    S.cli(ctx.main, "cancel", rep["run_id"])
+    closed(ctx, rep["run_id"])
+
+
 ORDER = [s01_fake_end_to_end, s02_dispatch_profiles, s03_concurrency_and_edges, s05_worker_death_timeout_cancel,
          s05b_verification_unavailable, s06_bounded_retry, s07_approvals, s07b_approval_after_head_moves, s09_prerequisites, s10_terminal_outcomes,
-         s13_gate_network_isolation, s14_operator_umask, s15_real_native_gate, s12_doctor, s04_restart]
+         s13_gate_network_isolation, s14_operator_umask, s15_real_native_gate, s16_native_container_refused, s12_doctor,
+         s04_restart]
 
 
 # ═══ per backend ════════════════════════════════════════════════════════════════════════════════════════════════
@@ -1319,5 +1409,9 @@ for b in BACKENDS:
     backend_run(b)
 print("# summary (%.0fs):" % (time.monotonic() - T0))
 for b, n, r, dt in RESULTS:
-    print("#   %-9s %-34s %s %6.1fs" % (b, n, r, dt))
+    print("#   %-9s %-34s %-4s %6.1fs" % (b, n, r, dt))
+na = [(b, n) for b, n, r, _ in RESULTS if r == "n/a"]
+print("# verified: %d pass, %d FAIL; not applicable (not counted): %d%s" % (
+    sum(1 for *_x, r, _d in RESULTS if r == "pass"), sum(1 for *_x, r, _d in RESULTS if r == "FAIL"), len(na),
+    "".join("\n#   n/a %s %s" % x for x in na)))
 C.done()

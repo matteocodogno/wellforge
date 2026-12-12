@@ -67,6 +67,7 @@ synced: 2026-12-12
     - the live run reaches a native-gate verdict, **or** it is reported unverified with the prerequisite it lacked;
     - docs drift checks pass;
     - QE, security and eval pass, followed by the done gate.
+  - remediation round 2026-12-12 (D-SETTINGS-1, D-NATCONT-1, D-AUTH-1): AC-2.2, AC-5.1, AC-9.1, AC-12.1 and AC-12.2 amended; the live run must be repeated with the changed launch configuration before T12 can close (decisions.md)
 
 ## Coverage
 

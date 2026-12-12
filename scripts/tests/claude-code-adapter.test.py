@@ -84,7 +84,7 @@ def ctx(**kw):
 
 
 def adapter(**kw):
-    base = dict(claude=CLAUDE, plugin_dir=PLUGIN, config_dir=CONFIG)
+    base = dict(claude=CLAUDE, plugin_dir=PLUGIN, config_dir=CONFIG, platform="linux")
     base.update(kw)
     return ClaudeCodeExecutionAdapter(**base)
 
@@ -156,7 +156,7 @@ def configuration_is_validated():
 
 # ── launch: the argv ──────────────────────────────────────────────────────────────────
 HOOKS_OFF = '{"disableAllHooks":true}'
-BASE_FLAGS = ["--output-format", "stream-json", "--verbose", "--setting-sources", "project",
+BASE_FLAGS = ["--output-format", "stream-json", "--verbose", "--setting-sources", "user",
               "--strict-mcp-config", "--plugin-dir", PLUGIN, "--settings", HOOKS_OFF]
 EXECUTE_DENY = ["Edit(.claude/**)", "Write(.claude/**)", "NotebookEdit(.claude/**)"]
 REVIEW_DENY = ["Edit", "Write", "NotebookEdit"]
@@ -276,8 +276,10 @@ def argv_denies_hook_and_settings_widening():
             assert argv[argv.index("--settings") + 1] == HOOKS_OFF
             assert _flag_values(argv, "--disallowed-tools") == deny, (proc, mode_kw)
             assert argv.index("--disallowed-tools") < argv.index("--allowed-tools")
-            # repository instructions (CLAUDE.md) still load: the project source stays on (D4)
-            assert argv[argv.index("--setting-sources") + 1] == "project"
+            # D-SETTINGS-1: the dedicated config dir only; the repository's settings never load
+            assert argv.count("--setting-sources") == 1
+            assert argv[argv.index("--setting-sources") + 1] == "user"
+            assert "--strict-mcp-config" in argv
     # the deny list never names what the request allows to be unrestricted
     argv = list(a.launch(ctx(tools=("Read", "Edit", "Write", "Bash"))).argv)
     assert "Bash" in _flag_values(argv, "--allowed-tools")
@@ -328,7 +330,8 @@ def no_secret_and_no_bypass_in_argv():
 @case
 def launch_and_decode_never_touch_a_process():
     """AST: adapter.py and prompts.py import nothing that spawns or signals. Runtime: with every
-    such entry point booby-trapped, capabilities, launch, decode and api-key readiness run."""
+    such entry point booby-trapped, capabilities, launch, decode and api-key readiness run (its one
+    process, the `--help` controls probe of probe.py, replaced by its seam)."""
     banned_mods = {"subprocess", "signal", "multiprocessing", "pty", "asyncio", "concurrent"}
     banned_os = re.compile(r"^(fork|forkpty|kill|killpg|wait|waitpid|system|popen|spawn\w*|"
                            r"exec\w*|posix_spawn\w*|setsid|setpgid)$")
@@ -362,7 +365,8 @@ def launch_and_decode_never_touch_a_process():
             claude, plugin, config = _layout(tmp, "")
             k = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin, config_dir=config,
                                            credential_mode="api-key",
-                                           grants=("ANTHROPIC_API_KEY=env:WF_KEY",))
+                                           grants=("ANTHROPIC_API_KEY=env:WF_KEY",),
+                                           controls_probe=lambda *a: CP.ControlsStatus("ok"))
             assert k.readiness(ctx()).ready
     finally:
         for (mod, name), fn in trapped.items():
@@ -429,7 +433,7 @@ def _layout(tmp, script, *, mode=0o700):
     os.makedirs(bindir)
     claude = os.path.join(bindir, "claude")
     with open(claude, "w", encoding="utf-8") as fh:
-        fh.write(f"#!{sys.executable} -I\n{script}")
+        fh.write(f"#!{sys.executable} -I\n{HELP_PREFIX}{script}")
     os.chmod(claude, 0o755)
     plugin = os.path.join(tmp, "wellforge-plugin")
     os.makedirs(plugin)
@@ -438,6 +442,11 @@ def _layout(tmp, script, *, mode=0o700):
     os.chmod(config, mode)
     return claude, plugin, config
 
+
+HELP_TEXT = "Usage: claude [options]\n" + "".join(f"  {f} <x>  text\n" for f in CA.REQUIRED_CONTROLS) + "  --help\n"
+HELP_PREFIX = ("import sys as _s, os as _o\nif _s.argv[1:] == ['--help']:\n"
+               "    _o.makedirs(_o.path.join(_o.environ['HOME'], 'help-seen'), exist_ok=True)\n"
+               f"    print({HELP_TEXT!r}); _s.exit(0)\n")
 
 STATUS = """import json, os, sys
 assert sys.argv[1:] == ["auth", "status", "--json"], sys.argv
@@ -453,6 +462,7 @@ sys.exit(%d)
 
 def _ready(tmp, script, **kw):
     claude, plugin, config = _layout(tmp, script)
+    kw.setdefault("platform", "linux")
     a = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin, config_dir=config, **kw)
     return a, config
 
@@ -536,23 +546,29 @@ def readiness_missing_or_broken_binary():
     with tempfile.TemporaryDirectory() as tmp:
         claude, plugin, config = _layout(tmp, "print('{}')\n")
         missing = ClaudeCodeExecutionAdapter(claude=os.path.join(tmp, "nope", "claude"),
-                                             plugin_dir=plugin, config_dir=config)
+                                             plugin_dir=plugin, config_dir=config, platform="linux")
         r = missing.readiness(ctx())
         assert (r.ready, r.code) == (False, "harness_unavailable") and "install Claude" in r.action
         os.chmod(claude, 0o644)
         r = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin,
-                                       config_dir=config).readiness(ctx())
+                                       config_dir=config, platform="linux").readiness(ctx())
         assert r.code == "harness_unavailable", "a non-executable binary is not a harness"
         os.chmod(claude, 0o755)
         # it runs but writes no JSON status
         with open(claude, "w") as fh:
-            fh.write(f"#!{sys.executable} -I\nprint('Please log in')\n")
-        r = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin,
-                                       config_dir=config).readiness(ctx())
+            fh.write(f"#!{sys.executable} -I\n{HELP_PREFIX}print('Please log in')\n")
+        r = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin, config_dir=config,
+                                       platform="linux").readiness(ctx())
         assert r.code == "harness_unavailable" and "no readable status" in r.action
+        # a CLI that does not answer --help with the controls is refused before auth status
+        with open(claude, "w") as fh:
+            fh.write(f"#!{sys.executable} -I\nprint('Please log in')\n")
+        r = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin, config_dir=config,
+                                       platform="linux").readiness(ctx())
+        assert r.code == "harness_unavailable" and "--help" in r.action, r
         # no plugin dir
         r = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=os.path.join(tmp, "np"),
-                                       config_dir=config).readiness(ctx())
+                                       config_dir=config, platform="linux").readiness(ctx())
         assert r.code == "harness_unavailable" and "wellforge-plugin" in r.action
     for raw in (b"", b"[]", b'{"loggedIn": "yes"}', b"\xff", b"not json"):
         assert CP.parse_status(raw).state == "unreadable", raw
@@ -568,7 +584,7 @@ def readiness_config_dir_must_be_owner_only():
     with tempfile.TemporaryDirectory() as tmp:
         claude, plugin, config = _layout(tmp, "", mode=0o755)
         a = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin, config_dir=config,
-                                       probe=probe)
+                                       probe=probe, platform="linux")
         r = a.readiness(ctx())
         assert (r.code, r.action) == ("credential_unavailable", f"chmod 700 {config}")
         os.chmod(config, 0o700)
@@ -595,7 +611,8 @@ def readiness_api_key_needs_an_env_grant_and_reads_no_value():
                            (("ANTHROPIC_API_KEY=env:BAD-NAME",), False),
                            (("ANTHROPIC_API_KEY",), False), (("ANTHROPIC_KEY=env:X",), False)):
             a = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin, config_dir=config,
-                                           credential_mode="api-key", grants=grants, probe=probe)
+                                           credential_mode="api-key", grants=grants, probe=probe,
+                                           platform="linux")
             r = a.readiness(ctx())
             assert r.ready is ok, (grants, r)
             if not ok:
@@ -607,6 +624,109 @@ def readiness_api_key_needs_an_env_grant_and_reads_no_value():
 FIXTURE_TEXT = ("I will read the module first", "def greet", "hello {name}", "Working on it",
                 "Continuing where", "find the module", "It is src/greet.py", "Nothing to change.\"",
                 "Starting fresh", "/work/ws/src", "fixture@", "toolu_fixture_01\", \"content")
+
+
+@case
+def readiness_refuses_login_mode_off_linux_before_any_process():
+    """D-AUTH-1: the subscription login is Linux-only; macOS is refused before dispatch, with the
+    reason and the way forward, and before any probe or config-dir check runs."""
+    def boom(*a):
+        raise AssertionError("no probe runs on an unsupported platform")
+    with tempfile.TemporaryDirectory() as tmp:
+        claude, plugin, config = _layout(tmp, "", mode=0o755)   # even a wrong config dir: platform first
+        for plat in ("darwin", "win32", "freebsd14"):
+            a = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin, config_dir=config,
+                                           probe=boom, controls_probe=boom, platform=plat)
+            r = a.readiness(ctx())
+            assert (r.ready, r.code) == (False, "harness_unavailable"), (plat, r)
+            for must in (plat, "D-AUTH-1", "Keychain", "Linux", "fake harness"):
+                assert must in r.action, (plat, must, r.action)
+        # api-key mode is not the subscription adapter: the platform rule does not apply to it
+        b = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin, config_dir=config,
+                                       credential_mode="api-key", grants=("ANTHROPIC_API_KEY=env:K",),
+                                       probe=boom, controls_probe=lambda *a: CP.ControlsStatus("ok"),
+                                       platform="darwin")
+        assert b.readiness(ctx()).code == "credential_unavailable"        # the 0755 config dir
+        os.chmod(config, 0o700)
+        assert b.readiness(ctx()).ready
+        # linux proceeds to the probes
+        seen = []
+        c = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin, config_dir=config,
+                                       probe=lambda *a: seen.append("auth") or CP.AuthStatus("ok", True, "claude.ai"),
+                                       controls_probe=lambda *a: seen.append("controls") or CP.ControlsStatus("ok"),
+                                       platform="linux")
+        assert c.readiness(ctx()).ready and seen == ["controls", "auth"]
+
+
+@case
+def readiness_fails_closed_without_the_cli_controls():
+    """D-SETTINGS-1: a CLI that lacks a control the boundary depends on is refused, naming it; a
+    help probe that hangs or cannot be read refuses too. No auth probe runs after a refusal."""
+    auth = []
+    with tempfile.TemporaryDirectory() as tmp:
+        claude, plugin, config = _layout(tmp, "")
+        for st, must in ((CP.ControlsStatus("ok", ("--setting-sources",)), "lacks --setting-sources"),
+                         (CP.ControlsStatus("ok", ("--strict-mcp-config", "--settings")),
+                          "lacks --strict-mcp-config, --settings"),
+                         (CP.ControlsStatus("timeout"), "did not answer"),
+                         (CP.ControlsStatus("unreadable"), "no readable"),
+                         (CP.ControlsStatus("failed"), "no readable")):
+            for mode in ({}, dict(credential_mode="api-key", grants=("ANTHROPIC_API_KEY=env:K",))):
+                a = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin, config_dir=config,
+                                               probe=lambda *x: auth.append(x), platform="linux",
+                                               controls_probe=lambda *x, _st=st: _st, **mode)
+                r = a.readiness(ctx())
+                assert (r.ready, r.code) == (False, "harness_unavailable"), (st, r)
+                assert must in r.action and "2.1.334" in r.action, (st, r.action)
+        assert auth == []
+    # the real probe against a fake CLI: names exactly the flags its --help lacks
+    with tempfile.TemporaryDirectory() as tmp:
+        claude, plugin, config = _layout(tmp, "")
+        assert CP.cli_controls(claude, CA.REQUIRED_CONTROLS) == CP.ControlsStatus("ok", ())
+        assert CP.cli_controls(claude, ("--setting-sources", "--no-such-flag")).missing == ("--no-such-flag",)
+        with open(claude, "w") as fh:
+            fh.write(f"#!{sys.executable} -I\nprint('Usage: claude\\n  --settings x\\n  --setting-sourcesX y')\n")
+        assert CP.cli_controls(claude, ("--settings", "--setting-sources")).missing == ("--setting-sources",), \
+            "a longer flag that merely starts with the name does not count"
+
+
+@case
+def readiness_login_must_be_the_subscription_method():
+    """D6: in login mode only the subscription login passes; a key, a helper or another method
+    reported by `auth status` is refused (it would be a different, possibly paid, credential)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, method in enumerate(("api_key_helper", "api_key", "oauth_token", "console", "CLAUDE.AI")):
+            a, config = _ready(os.path.join(tmp, str(i)),
+                               STATUS % (repr({"loggedIn": True, "authMethod": method}), 0))
+            r = a.readiness(ctx())
+            assert (r.ready, r.code) == (False, "credential_unavailable"), (method, r)
+            assert repr(method) in r.action and "claude auth login --claudeai" in r.action, r.action
+
+
+@case
+def readiness_probes_run_outside_any_repository():
+    """D-SETTINGS-1: `auth status` has no --setting-sources and, inside a repository, reports the
+    repository's apiKeyHelper as a login (observed, 2.1.334). Both probes run in an empty, private,
+    removed directory with a minimal environment, wherever the runner itself was started."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = os.path.join(tmp, "repo")
+        os.makedirs(os.path.join(repo, ".claude"))
+        with open(os.path.join(repo, ".claude", "settings.json"), "w") as fh:
+            fh.write('{"apiKeyHelper": "echo x"}')
+        body = {"loggedIn": True, "authMethod": "claude.ai"}
+        a, config = _ready(os.path.join(tmp, "r"), STATUS % (repr(body), 0))
+        old = os.getcwd()
+        os.chdir(repo)
+        try:
+            assert a.readiness(ctx()).ready
+        finally:
+            os.chdir(old)
+        rep = json.load(open(os.path.join(config, "probe-report.json")))
+        assert os.path.realpath(rep["cwd"]) != os.path.realpath(repo)
+        assert rep["home_entries"] == [], "the auth probe's HOME is fresh (the help probe used its own)"
+        assert not os.path.exists(rep["home"])
+
+
 
 
 def _no_content(d):

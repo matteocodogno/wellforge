@@ -6,6 +6,25 @@ every execution adapter, `launch` and `decode` never spawn, signal or wait on a 
 is the attempt's one supervisor. Only `readiness` starts a process, the bounded, prompt-free
 `claude auth status` probe in `probe.py`, before any attempt exists.
 
+Configuration boundary (D-SETTINGS-1, verified against the pinned CLI 2.1.334, decisions.md):
+* every attempt passes `--setting-sources user`: the CLI loads the runner's own dedicated config dir
+  (`CLAUDE_CONFIG_DIR/settings.json`, operator-provisioned, owner-only) and NEVER the repository's
+  `.claude/settings.json` or `.claude/settings.local.json`. Observed with a hostile fixture: with
+  `project` loaded, the repository could run an `apiKeyHelper`, redirect `ANTHROPIC_BASE_URL` (the
+  credential and the prompt go to its endpoint), override the model, inject `env`, and (in a trusted
+  workspace) widen the reviewer to Bash. With `user` only, none of that happens;
+* `--strict-mcp-config` (no `.mcp.json` server) and `--settings {"disableAllHooks":true}` stay;
+* repository INSTRUCTIONS are not configuration: the prompts tell the agent to read AGENTS.md and
+  CLAUDE.md as text with its Read tool. They grant nothing; settings files are never loaded;
+* readiness refuses (fail closed) a CLI whose `--help` lacks one of these controls, and its
+  `auth status` probe runs in an empty private directory: the subcommand has no
+  `--setting-sources`, and in a repository it reports that repository's `apiKeyHelper` as a login.
+None of this is OS isolation: Claude Code's flags are not a sandbox (the host backend's limit).
+
+Platforms (D-AUTH-1): the subscription login (`login` mode) is supported on Linux. On macOS the CLI
+keeps the login in the user's Keychain, which the isolated HOME cannot reach without importing the
+operator's HOME (D4/D6), so readiness refuses it there before any dispatch, with the reason.
+
 Credential modes:
 * `login`: the operator signed in once, through the official flow, into the runner's own config
   dir (`CLAUDE_CONFIG_DIR=<dir> claude auth login --claudeai`). WellForge never reads, copies or
@@ -20,6 +39,7 @@ import math
 import os
 import re
 import stat
+import sys
 import uuid
 from typing import Any, Callable, Iterable, Mapping, Optional
 
@@ -59,9 +79,20 @@ DENIED_TOOLS = {
     "native-execute": ("Edit(.claude/**)", "Write(.claude/**)", "NotebookEdit(.claude/**)"),
     "native-review": ("Edit", "Write", "NotebookEdit"),
 }
-# Passed as `--settings <json>`; the command-line settings outrank the project's. `disableAllHooks`
-# switches off every hook the project (or a worker) configured in `.claude/settings.json`.
+# Passed as `--settings <json>`: `disableAllHooks` switches off every hook a settings source could
+# configure (the dedicated config dir's included). With `--setting-sources user` no repository
+# hook is loaded at all; this stays as the second layer (observed, 2.1.334: no hook ran either way).
 HARD_SETTINGS = '{"disableAllHooks":true}'
+# `--setting-sources`: the dedicated config dir only (D-SETTINGS-1). Never `project` or `local`.
+SETTING_SOURCES = "user"
+# The CLI controls this adapter's boundary depends on; readiness refuses a CLI that lacks one.
+REQUIRED_CONTROLS = ("--setting-sources", "--settings", "--strict-mcp-config", "--plugin-dir",
+                     "--permission-mode", "--permission-prompts", "--allowed-tools",
+                     "--disallowed-tools", "--session-id", "--resume", "--output-format")
+# What `auth status` must report in `login` mode: the subscription login. A helper, a key or any
+# other method is a different (possibly paid) credential and is never accepted as the login (D6).
+LOGIN_METHODS = ("claude.ai",)
+SUPPORTED_LOGIN_PLATFORMS = ("linux",)
 # `--permission-mode`: acceptEdits for the coding agent (plan §10). The reviewer runs dontAsk:
 # anything not on its allowlist is denied. What actually keeps the reviewer from editing is the
 # intersection of the request's tools with READ_ONLY_REVIEW (`_tools_for`) plus the explicit deny
@@ -91,14 +122,18 @@ class ClaudeCodeExecutionAdapter:
     """Plans and decodes `claude -p` attempts. `claude`, `plugin_dir` and `config_dir` are
     absolute paths; `config_dir` is the runner's `<state>/harness/claude-code`. `grants` are the
     runner's WF-008A grant specs (`NAME=env:VAR`); only names and sources are read, never a value.
-    `probe` replaces the auth-status probe (a test seam); it gets (claude, config_dir, timeout_s)."""
+    `probe` replaces the auth-status probe (a test seam); it gets (claude, config_dir, timeout_s).
+    `controls_probe` replaces the `--help` controls probe (claude, timeout_s) -> ControlsStatus;
+    `platform` replaces `sys.platform` (test seams)."""
 
     name = NAME
 
     def __init__(self, *, claude: str, plugin_dir: str, config_dir: str,
                  credential_mode: str = "login", grants: Iterable[str] = (),
                  timeout_s: int = 3600, probe_timeout_s: float = 20.0,
-                 probe: Optional[Callable[..., Any]] = None):
+                 probe: Optional[Callable[..., Any]] = None,
+                 controls_probe: Optional[Callable[..., Any]] = None,
+                 platform: Optional[str] = None):
         self.claude = _abs(claude, "claude")
         self.plugin_dir = _abs(plugin_dir, "plugin_dir")
         self.config_dir = _abs(config_dir, "config_dir")
@@ -118,6 +153,8 @@ class ClaudeCodeExecutionAdapter:
             raise ValueError("probe_timeout_s must be a finite number > 0")
         self.probe_timeout_s = probe_timeout_s
         self._probe = probe
+        self._controls_probe = controls_probe
+        self.platform = sys.platform if platform is None else platform
 
     # ── declaration and capabilities ─────────────────────────────────────────────────
     def declaration(self):
@@ -137,9 +174,15 @@ class ClaudeCodeExecutionAdapter:
             return Readiness.fail("harness_unavailable",
                                   f"put the pinned wellforge-plugin at {self.plugin_dir}, or "
                                   "configure the adapter's plugin dir")
+        if self.credential_mode == "login" and \
+                not self.platform.startswith(SUPPORTED_LOGIN_PLATFORMS):
+            return Readiness.fail("harness_unavailable", self._platform_action())
         problem = self._config_dir_problem()
         if problem:
             return Readiness.fail("credential_unavailable", problem)
+        controls = self._controls_readiness()
+        if controls is not None:
+            return controls
         if self.credential_mode == "api-key":
             if not self._api_key_granted():
                 return Readiness.fail("credential_unavailable",
@@ -166,6 +209,37 @@ class ClaudeCodeExecutionAdapter:
         if stat.S_IMODE(st.st_mode) != 0o700:
             return f"chmod 700 {d}"
         return None
+
+    def _platform_action(self) -> str:
+        return (f"the Claude Code subscription login is not supported on {self.platform} in this "
+                "release (D-AUTH-1): the CLI keeps the login in the user's Keychain, which the "
+                "runner's isolated HOME cannot reach without importing the operator's HOME. Run "
+                "the live adapter on a Linux node (provisioned with "
+                f"{LOGIN_ACTION.format(dir='<config dir>')}), or use the fake harness for "
+                "trusted development on this machine")
+
+    def _controls_readiness(self) -> Optional[Readiness]:
+        if self._controls_probe is not None:
+            st = self._controls_probe(self.claude, self.probe_timeout_s)
+        else:
+            from . import probe as _probe_mod
+            st = _probe_mod.cli_controls(self.claude, REQUIRED_CONTROLS,
+                                         timeout_s=self.probe_timeout_s)
+        state = getattr(st, "state", None)
+        missing = tuple(getattr(st, "missing", ()) or ())
+        if state == "ok" and not missing:
+            return None
+        if state == "ok":
+            why = "lacks " + ", ".join(missing)
+        elif state == "timeout":
+            why = f"did not answer `claude --help` within {self.probe_timeout_s:g} s"
+        else:
+            why = "gave no readable `claude --help`"
+        return Readiness.fail("harness_unavailable",
+                              f"the Claude Code CLI at {self.claude} {why}: the adapter needs "
+                              "these controls to keep repository settings out of an attempt "
+                              "(D-SETTINGS-1). Install a Claude Code version that has them "
+                              "(validated: 2.1.334)")
 
     def _api_key_granted(self) -> bool:
         for g in self.grants:
@@ -195,6 +269,12 @@ class ClaudeCodeExecutionAdapter:
         if status.logged_in is not True or status.auth_method in (None, "", "none"):
             return Readiness.fail("credential_unavailable",
                                   LOGIN_ACTION.format(dir=self.config_dir))
+        if status.auth_method not in LOGIN_METHODS:
+            return Readiness.fail("credential_unavailable",
+                                  f"`{cmd}` reports the method {status.auth_method!r}, not the "
+                                  "subscription login: remove the API key or key helper from "
+                                  f"{self.config_dir}, then run: "
+                                  f"{LOGIN_ACTION.format(dir=self.config_dir)}")
         return Readiness.ok()
 
     # ── launch ───────────────────────────────────────────────────────────────────────
@@ -211,7 +291,7 @@ class ClaudeCodeExecutionAdapter:
         tools = _tools_for(ctx.procedure, ctx.tools)
         argv = [self.claude, "-p", prompt,
                 "--output-format", "stream-json", "--verbose",
-                "--setting-sources", "project", "--strict-mcp-config",
+                "--setting-sources", SETTING_SOURCES, "--strict-mcp-config",
                 "--plugin-dir", self.plugin_dir, "--settings", HARD_SETTINGS,
                 "--permission-mode", PERMISSION_MODES[ctx.procedure],
                 "--permission-prompts", "none",

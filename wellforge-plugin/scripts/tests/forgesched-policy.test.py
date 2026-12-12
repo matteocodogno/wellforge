@@ -430,12 +430,16 @@ def submit2(profile, backend, policy):
     return rep
 
 
-def request_for(rep, ref, *, info=None, envelope_policy=None):
+def request_for(rep, ref, *, info=None, envelope_policy=None, envelope_backend=None):
     """The RunRequest the supervisor would hand WF-008A for task `ref`, built by the real `_request` and then parsed by
-    WF-008A's own strict `RunRequest.from_data` (so a field it would refuse is refused here too)."""
+    WF-008A's own strict `RunRequest.from_data` (so a field it would refuse is refused here too). `envelope_policy` /
+    `envelope_backend` rewrite the stored request: what dispatch does with a value submit refuses (a request that
+    bypassed submit), e.g. a native run on the container backend (D-NATCONT-1)."""
     view = copy.deepcopy(STORE2.run_view(rep["run_id"]))
     if envelope_policy is not None:                      # a value submit would refuse today (a future policy)
         view["request"]["request"]["envelope"]["network_policy"] = envelope_policy
+    if envelope_backend is not None:
+        view["request"]["request"]["envelope"]["backend"] = envelope_backend
     task = next(t for t in view["tasks"] if t["ref"] == ref)
     now = CLOCK.now()
     a = SV._Attempt(run_id=rep["run_id"], task_id=task["task_id"], ref=ref, spec=task["spec"], attempt_id="att-" + ref,
@@ -451,11 +455,19 @@ for backend in ("container", "host"):
         # rewritten after submit (the defense-in-depth path: what dispatch does if a request ever bypassed submit)
         bypass = policy if (backend, policy) == ("host", "none") else None
         sub_policy = "unrestricted" if bypass else policy
-        nat, full = submit2("native", backend, sub_policy), submit2("full", backend, sub_policy)
+        # D-NATCONT-1: submit refuses native on the container backend, so its dispatch-time mapping is asserted on a stored
+        # host request rewritten to the container backend (the same defense-in-depth path)
+        nb = "container" if backend == "container" else None
+        nat = submit2("native", "host", "unrestricted")
+        full = submit2("full", backend, sub_policy)
+        nat_policy = policy if nb else bypass
         label = "%s, workload %s" % (backend, policy)
         for rep, ref, kind in ((nat, "prepare", "gate"), (nat, "verify", "gate"), (full, "gate:ci", "gate"),
                                (nat, "execute", "harness"), (full, "implement", "harness")):
-            req, a = request_for(rep, ref, envelope_policy=bypass)
+            if rep is nat:
+                req, a = request_for(rep, ref, envelope_policy=nat_policy, envelope_backend=nb)
+            else:
+                req, a = request_for(rep, ref, envelope_policy=bypass)
             want = SV.attempt_network(kind, backend, policy)["requested"]
             C.check("%s: %s -> RunRequest.network_policy" % (label, ref), (req.network_policy, a.network["requested"]),
                     (want, want))
@@ -467,7 +479,8 @@ for backend in ("container", "host"):
                 C.check("%s: %s keeps the envelope's policy and claims isolation only if enforced" % (label, ref),
                         (req.network_policy, a.network["isolated"]), (policy, backend == "container" and policy == "none"))
         # an adapter that says `unrestricted` in its launch info cannot widen a gate
-        req, a = request_for(nat, "prepare", info={"network_policy": "unrestricted"}, envelope_policy=bypass)
+        req, a = request_for(nat, "prepare", info={"network_policy": "unrestricted"}, envelope_policy=nat_policy,
+                             envelope_backend=nb)
         C.check("%s: launch info naming `unrestricted` does not widen a gate" % label, req.network_policy,
                 SV.attempt_network("gate", backend, policy)["requested"])
         req, a = request_for(full, "gate:ci", info={"network_policy": "unrestricted", "grants": []}, envelope_policy=bypass)
@@ -476,12 +489,13 @@ for backend in ("container", "host"):
 
 # a policy submit would not accept today (WF-008C's controlled-egress) is never inherited by a gate
 for backend in ("container", "host"):
-    rep = submit2("native", backend, "unrestricted")
+    rep = submit2("native", "host", "unrestricted")           # D-NATCONT-1: container is the rewritten (bypass) path
+    nb = backend if backend == "container" else None
     for ref in ("prepare", "verify"):
-        req, a = request_for(rep, ref, envelope_policy="controlled-egress")
+        req, a = request_for(rep, ref, envelope_policy="controlled-egress", envelope_backend=nb)
         C.check("%s: a controlled-egress envelope leaves %s on `none`" % (backend, ref), (req.network_policy, a.network["wanted"]),
                 ("none", "none"))
-    req, a = request_for(rep, "execute", envelope_policy="controlled-egress")
+    req, a = request_for(rep, "execute", envelope_policy="controlled-egress", envelope_backend=nb)
     C.check("%s: ... while the workload keeps the envelope's value" % backend, req.network_policy, "controlled-egress")
 
 # ══ 6. D-RETRY-1: a pre-launch failure is a refusal, never retried (AC-6.3; plan §11, §17 R3/R4a) ═════════════════════
@@ -635,6 +649,8 @@ def submit_env(profile, backend, policy, node_profile, adapter):
 for profile in ("native", "full"):
     for backend, pol, prof, code in (("host", "none", TD, NPU), ("host", None, TD, NPU), ("host", "run-local", TD, NPU),
                                      ("container", "unrestricted", AUTO, CAP), ("host", "unrestricted", AUTO, CAP)):
+        if profile == "native" and backend == "container":
+            continue                                      # D-NATCONT-1 refuses it first (section below)
         spy, before = SpyStub(), run_rows()
         rep = submit_env(profile, backend, pol, prof, spy)
         label = "submit %s %s+%s on %s" % (profile, backend, pol or "(default none)", prof)
@@ -645,10 +661,44 @@ for profile in ("native", "full"):
         C.check("%s: no readiness probe (credential resolution)" % label, spy.ready_calls, 0)
     for backend, pol in (("host", "unrestricted"), ("container", "none"), ("container", "run-local"),
                          ("container", "unrestricted")):
+        if profile == "native" and backend == "container":
+            continue
         spy = SpyStub()
         rep = submit_env(profile, backend, pol, TD, spy)
         C.check("submit %s %s+%s on a trusted-development node: accepted" % (profile, backend, pol), rep.get("ok"), True)
         C.check("... after its readiness check ran", spy.ready_calls, 1)
+
+# ══ D-NATCONT-1 (AC-5.1, AC-2.2): native on the container backend is refused at submit, before anything is touched ═══════
+fetches = []
+for pol in ("none", "run-local", "unrestricted", None):
+    for prof in (TD, AUTO, None):          # None: no node record - the check needs none, it runs from the request alone
+        spy, before = SpyStub(), run_rows()
+        _n[0] += 1
+        rep = R.submit(STORE2, CFG2, {"schema": R.SCHEMA, "request_id": "nc-%d" % _n[0], "repo": SRC, "base": BASE_SHA,
+                                      "feature": "specs/0001-demo", "objective": "x", "acceptance": ["AC-1"],
+                                      "profile": "native", "rigor": "production", "declared_risk": "low",
+                                      "harness": {"adapter": "fake"}, "scope": {"paths": ["src/**"]},
+                                      "envelope": {"backend": "container"} if pol is None else
+                                      {"backend": "container", "network_policy": pol}},
+                       ME, {"fake": spy}, spec_reader=lambda *a: fetches.append(("spec", a)),
+                       fetch_base=lambda *a, **k: fetches.append(("fetch", a, k)), node_profile=prof)
+        label = "submit native container+%s on %s" % (pol or "(default)", prof)
+        C.check("%s: refused verification_unavailable / native_history_unavailable, journaled" % label,
+                (rep.get("ok"), rep.get("error"), (rep.get("detail") or {}).get("reason"),
+                 (rep.get("detail") or {}).get("backend"), rep.get("journaled")),
+                (False, "verification_unavailable", "native_history_unavailable", "container", True))
+        C.check("%s: no run, task or attempt row; no readiness probe (credential resolution)" % label,
+                (run_rows(), spy.ready_calls), (before, 0))
+C.check("D-NATCONT-1: no base was fetched and no spec was read for a refused native container request (no resource)",
+        fetches, [])
+for prof in (TD,):
+    spy = SpyStub()
+    rep = submit_env("full", "container", "none", prof, spy)
+    C.check("D-NATCONT-1 is native-only: full on container + none is still accepted", rep.get("ok"), True)
+    spy = SpyStub()
+    rep = submit_env("native", "host", "unrestricted", prof, spy)
+    C.check("D-NATCONT-1 is container-only: native on host + unrestricted is still accepted", rep.get("ok"), True)
+C.check("D-NATCONT-1: the supported backends are named in one place", R.NATIVE_HISTORY_BACKENDS, ("host",))
 
 # with no injected profile, submit reads the node record; this state has none, so it refuses rather than assume a profile
 spy, before = SpyStub(), run_rows()

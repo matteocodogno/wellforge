@@ -32,20 +32,20 @@ No local path, username or identifier from the Mac is copied into the VM or into
 
 ## 3. Isolation, from the WF-008C constraints and the operator's rules
 
-- Own Lima home, `LIMA_HOME=<ws>/.lima-wf009`, and a unique instance name, `wf009-accept`. Do not touch the default `~/.lima`, the WF-008B or WF-008C instances, or Docker Desktop.
+- Own Lima home, `LIMA_HOME=<lima-home>`, and a unique instance name, `<vm>`. Do not touch the default `~/.lima`, the WF-008B or WF-008C instances, or Docker Desktop.
 - `mounts: []`. No host HOME, no workspace mount, no forwarded sockets. `ssh.forwardAgent: false`, `containerd: {system: false, user: false}`, and every guest port forward ignored.
 - No change to the Mac's firewall, routing, DNS or VPN.
 - The envelope has no `controlled-egress` or `egress_profile`. No authz or egress verifier is registered. No WF-008B pin changes.
 - Identities inside the VM:
-  - `wfop`, the Lima admin user with sudo. It is used **only** for package install and the root-owned staging.
-  - `wfrun`, a dedicated runner user with no sudo, uid ≠ 0. It owns the state dir, the config dir and the serve process.
+  - `<admin-user>`, the Lima admin user with sudo. It is used **only** for package install and the root-owned staging.
+  - `<runner-user>`, a dedicated runner user with no sudo, uid ≠ 0. It owns the state dir, the config dir and the serve process.
 
 ## 4. Steps
 
 ### 4.1 Create the VM (needs approval A1)
 ```bash
-export LIMA_HOME=<ws>/.lima-wf009; mkdir -m 700 -p "$LIMA_HOME"
-cat > "$LIMA_HOME/wf009-accept.yaml" <<'EOF'
+export LIMA_HOME=<lima-home>; mkdir -m 700 -p "$LIMA_HOME"
+cat > "$LIMA_HOME/<vm>.yaml" <<'EOF'
 vmType: vz
 images: [{location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img", arch: aarch64}]
 cpus: 4
@@ -55,43 +55,43 @@ mounts: []
 containerd: {system: false, user: false}
 ssh: {forwardAgent: false}
 portForwards: [{guestPortRange: [1, 65535], ignore: true}]
-user: {name: wfop}
+user: {name: <admin-user>}
 EOF
-limactl create --name wf009-accept "$LIMA_HOME/wf009-accept.yaml" && limactl start wf009-accept
-limactl shell wf009-accept -- sh -c 'mount | grep -Ei "virtiofs|9p|sshfs" || echo NO-HOST-MOUNTS'   # must print NO-HOST-MOUNTS
+limactl create --name <vm> "$LIMA_HOME/<vm>.yaml" && limactl start <vm>
+limactl shell <vm> -- sh -c 'mount | grep -Ei "virtiofs|9p|sshfs" || echo NO-HOST-MOUNTS'   # must print NO-HOST-MOUNTS
 ```
-Before creating the VM, check the `user:` key against `limactl create --help` / the Lima 2.3 template docs. If it is unsupported, keep the default Lima user as the admin user. The runner identity is `wfrun` either way.
+Before creating the VM, check the `user:` key against `limactl create --help` / the Lima 2.3 template docs. If it is unsupported, keep the default Lima user as the admin user. The runner identity is `<runner-user>` either way.
 
-### 4.2 Provision, as `wfop` inside the VM
+### 4.2 Provision, as `<admin-user>` inside the VM
 - Install packages: `sudo apt-get update && sudo apt-get install -y git acl curl ca-certificates`.
-- Create the runner user: `sudo useradd -m -s /bin/bash wfrun`. Do not add it to sudo or docker.
+- Create the runner user: `sudo useradd -m -s /bin/bash <runner-user>`. Do not add it to sudo or docker.
 - Get the candidate: `git clone https://github.com/matteocodogno/wellforge /opt/src/wellforge && git -C /opt/src/wellforge checkout --detach <sha>`. Verify `git rev-parse HEAD` equals `<sha>`.
 - Install uv from its official installer, at a pinned version.
-- Stage the protected runtime: run `WF_ALLOW_PRIVILEGED_STAGING=1 scripts/stage-wellforge-runtime.sh` from the clone. This gives `/usr/lib/wellforge`, `/usr/lib/wf-node-python` and `/etc/wellforge/product_uuid`, all root-owned. The script refuses root, so `wfop` runs it with its own sudo inside.
+- Stage the protected runtime: run `WF_ALLOW_PRIVILEGED_STAGING=1 scripts/stage-wellforge-runtime.sh` from the clone. This gives `/usr/lib/wellforge`, `/usr/lib/wf-node-python` and `/etc/wellforge/product_uuid`, all root-owned. The script refuses root, so `<admin-user>` runs it with its own sudo inside.
 - Verify the closure: `scripts/check-interpreter-closure.py` on the staged tree, with `--forbid /opt/src` and `--readiness`. It must print `closure verified` and `forge-worker.py check` must return `ok: true`.
-- Install Claude Code for `wfrun`, using the official installer at the pinned version the candidate's adapter was built against (2.1.334). Record `claude --version` and `sha256sum` of the resolved binary.
+- Install Claude Code for `<runner-user>`, using the official installer at the pinned version the candidate's adapter was built against (2.1.334). Record `claude --version` and `sha256sum` of the resolved binary.
   - The binary is never modified or wrapped.
-  - It must sit on the worker's fixed PATH (`/usr/local/bin:/usr/bin:/bin`). If the installer puts it in `~/.local/bin`, `wfop` adds a root-owned symlink `/usr/local/bin/claude` pointing to it, and the realpath is recorded.
+  - It must sit on the worker's fixed PATH (`/usr/local/bin:/usr/bin:/bin`). If the installer puts it in `~/.local/bin`, `<admin-user>` adds a root-owned symlink `/usr/local/bin/claude` pointing to it, and the realpath is recorded.
 
-### 4.3 Runner state, as `wfrun`
+### 4.3 Runner state, as `<runner-user>`
 ```bash
 S=$HOME/.wellforge-runner; mkdir -m 700 -p "$S/harness/claude-code" "$S/node"   # <cfg> = $S/harness/claude-code
 /usr/lib/wf-node-python/bin/python3.13 -I /usr/lib/wellforge/wellforge-plugin/scripts/forge-worker.py node provision \
   --state-dir "$S/node" --profile trusted_development --service-uid "$(id -u)" --interpreter /usr/lib/wf-node-python/bin/python3.13
-# operators.json (600): {"operators": [{"uid": <wfrun uid>, "roles": ["operator", "approver"]}]}
+# operators.json (600): {"operators": [{"uid": <<runner-user> uid>, "roles": ["operator", "approver"]}]}
 # runner.json   (600): schema wellforge-runner/1, node.backends ["host"], verification ["native-gate"],
 #                       adapters.claude-code from /usr/lib/wellforge/adapters/runtime, settings.claude = /usr/local/bin/claude,
 #                       settings.plugin_dir = /usr/lib/wellforge/wellforge-plugin, settings.config_dir = <cfg>
 ```
 
 ### 4.4 Official login (operator, interactive; needs approval A2)
-The operator runs this in a `limactl shell wf009-accept` session as `wfrun`:
+The operator runs this in a `limactl shell <vm>` session as `<runner-user>`:
 ```bash
 CLAUDE_CONFIG_DIR=$HOME/.wellforge-runner/harness/claude-code claude auth login --claudeai
 ```
 - The operator completes the browser and code step themselves.
 - WellForge and the assistant never read, list, copy or print the config dir's contents.
-- The only thing the assistant checks is that `<cfg>` and its parent are mode 0700 and owned by `wfrun`, using `stat` on the directories only.
+- The only thing the assistant checks is that `<cfg>` and its parent are mode 0700 and owned by `<runner-user>`, using `stat` on the directories only.
 
 ### 4.5 Readiness under the adapter's exact environment (no model call)
 ```bash
@@ -106,17 +106,17 @@ Doctor must report all of the following:
 - the interpreter passes;
 - SQLite is 3.51.3 or later.
 
-Also confirm that `env` for `wfrun` contains no `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`.
+Also confirm that `env` for `<runner-user>` contains no `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`.
 
 ### 4.6 Rehearsal with the fake adapter (no model call, no spend)
-- **Target repository.** A fresh `wfrun`-owned repo is built from the scenario fixture's `SPEC`: one approved low-risk native feature `specs/0001-demo`, plus `src/.keep` and `docs/.keep`. It deliberately has **no gate stand-in**, so the **real** `native-gate.py` runs prepare and verify.
+- **Target repository.** A fresh `<runner-user>`-owned repo is built from the scenario fixture's `SPEC`: one approved low-risk native feature `specs/0001-demo`, plus `src/.keep` and `docs/.keep`. It deliberately has **no gate stand-in**, so the **real** `native-gate.py` runs prepare and verify.
 - **Run.** The same request shape is submitted with `harness.adapter = "fake"` and must close `accepted`.
 - **What it checks.** It validates the real native-gate on that repo, the approvals, delivery, Linux termination and reconcile, all before any Claude attempt is spent.
 - **If it fails,** stop and report. No product change is authorized here.
 
 ### 4.7 The live run (needs approval A3)
 ```bash
-$PY -I $F serve --state "$S" &                 # foreground process of wfrun, its own session; logged to a file in $S
+$PY -I $F serve --state "$S" &                 # foreground process of <runner-user>, its own session; logged to a file in $S
 $PY -I $F submit --state "$S" request.json      # adapter claude-code, profile native, rigor production, declared_risk low,
 #   envelope {backend: host, network_policy: unrestricted}, preauthorized [spec-approval],
 #   budgets {max_attempts: 1, max_remediation: 0, attempt_timeout_s: 900, run_wall_s: 3600, cost_ceiling_usd: 1}
@@ -138,9 +138,9 @@ $PY -I $F status --state "$S" <run>             # poll until the run is terminal
 - Exports go through `forge-sched.py status/list` and the accounting export. No transcript or final text leaves the VM. The verify gate's verdict and the `refs/heads/wf/<run>` sha are recorded.
 
 ### 4.9 Cleanup, always, including after a failure
-1. `wfrun` stops serve with SIGINT and confirms the gateway socket is gone.
-2. **Logout:** `wfrun` runs `CLAUDE_CONFIG_DIR=<cfg> claude auth logout`. If the operator wants, they also revoke the session from their account settings.
-3. On the Mac: `limactl stop wf009-accept && limactl delete wf009-accept`, then `rm -rf "$LIMA_HOME"` after listing it.
+1. `<runner-user>` stops serve with SIGINT and confirms the gateway socket is gone.
+2. **Logout:** `<runner-user>` runs `CLAUDE_CONFIG_DIR=<cfg> claude auth logout`. If the operator wants, they also revoke the session from their account settings.
+3. On the Mac: `limactl stop <vm> && limactl delete <vm>`, then `rm -rf "$LIMA_HOME"` after listing it.
 4. Tell WF-008C that the VM is deleted, so its host-safety refresh sees a clean host.
 5. Nothing from the VM is copied to the Mac except the evidence JSON, which has no secrets, no transcript and no local identifiers.
 
@@ -173,7 +173,7 @@ The operator may give A1–A3 together.
   - the `dev.wellforge.*` LaunchDaemon labels;
   - the System Keychain proof item;
   - the `wellforge-node` instance name.
-- **How this procedure complies.** It runs `limactl` as the operator, never as root, loads nothing into the launchd system domain, and deletes only `wf009-accept` by name (never `prune` or `delete --all`).
+- **How this procedure complies.** It runs `limactl` as the operator, never as root, loads nothing into the launchd system domain, and deletes only `<vm>` by name (never `prune` or `delete --all`).
 - **LIMA_HOME choice.** The procedure keeps its own operator-owned `LIMA_HOME` under the workspace, not `~/.lima`. This satisfies both peers: WF-008B asked for an operator-owned home outside its protected one, and WF-008C asked that the default `~/.lima` stay untouched.
 - **WF-008C.** No conflict. Its window opens only after WF-008B's has closed, with its own operator's approval, and it waits for the VM-deletion notice.
 - **Resulting order (the operators' decision).** WF-008B's window closes, then this run, then WF-008C. Or WF-008C first, then this run. Never concurrently with either.

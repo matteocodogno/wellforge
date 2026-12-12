@@ -243,17 +243,25 @@ trusted-development node the host backend takes only `network_policy: unrestrict
 owner-only (created so whatever the operator's umask; state found group/other-writable or foreign is refused with
 `state_unsafe` by `serve` and `doctor`, never repaired), for a `native` request a source repository with
 complete history (the base's whole ancestry is fetched and checked; a shallow clone is refused at submit with
-`history_incomplete`, and the gate never judges truncated history), and, for the
-`claude-code` adapter, a one-time official login into the runner's own config dir
-([Installation](docs/INSTALLATION.md#headless-runner-on-a-trusted-development-node)). **Trust model:**
+`history_incomplete`, and the gate never judges truncated history; a `native` request on the container backend
+is refused at submit with `verification_unavailable` / `native_history_unavailable`, since its workers get a
+depth-1 history), and, for the `claude-code` adapter, a one-time official login into the runner's own config dir,
+on **Linux** (on macOS the login sits in the Keychain, out of the isolated HOME's reach, so headless subscription
+authentication there is deferred and readiness refuses it with the reason)
+([Installation](docs/INSTALLATION.md#headless-runner-on-a-trusted-development-node)). The adapter never loads a
+repository's Claude Code settings (`--setting-sources user`: no repository permission rule, hook, key helper,
+endpoint, model or MCP server; AGENTS.md and CLAUDE.md are still read as instructions), verified against the
+pinned CLI with a hostile fixture; these are Claude Code's controls, not an OS sandbox. **Trust model:**
 the gateway authenticates the kernel peer uid and offers a closed command set, but every process
 running as your uid, host workers included, can reach it and write the run store and `repo.git`,
 approvals included; separating them is WF-008B. This is trusted automated execution, not autonomous
 operation. **Limits:** on macOS the host backend cannot prove a worker's process group has ended, so a
 host attempt there ends `needs_human` and its native verdict stays unverified, while a CLI-started
 runner cannot yet run container attempts (image and runtime provisioning is WF-008B), so on macOS no
-CLI-started run reaches a verified verdict unattended yet; the full profile is verified with the fake harness only; the
-real Claude Code adapter is unverified until its opt-in live test runs; Codex execution is unverified.
+CLI-started run reaches a verified verdict unattended yet; the full profile is verified with the fake harness only; one
+live Linux acceptance of the real Claude Code adapter ran end to end and closed `incomplete` (its review failed),
+and the adapter's launch configuration has changed since, so it is not live-verified as it stands; Codex execution
+is unverified.
 Design: `docs/adr/20261211-trusted-runner-session.md`, `docs/adr/20261211-runner-delivery-snapshot.md`.
 
 ## Documentation

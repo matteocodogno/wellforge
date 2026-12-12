@@ -575,7 +575,17 @@ workers included, can reach the gateway and write the store and `repo.git`, appr
 an opt-in live test (`scripts/tests/forgesched-live.test.py`, `WF009_LIVE=1`), never in CI; Codex
 execution is unverified (WF-005C). Verification: unit, gateway, policy and mutation suites, and an
 end-to-end scenario suite on the real `serve`, socket, store, `run_attempt` and git with the fake
-harness (host backend locally, host and container in the Linux CI job). Decisions:
+harness (host backend locally, host and container in the Linux CI job). **Configuration and platform boundaries
+(2026-12-12).** The `claude-code` adapter loads no repository-controlled Claude Code settings: every attempt
+(execute, review, resume) passes `--setting-sources user`, so only the dedicated config dir's settings and the
+adapter's own overrides apply. A CI job runs the pinned CLI 2.1.334 against a fake API in a hostile repository and
+shows the old `project` source letting the repository run its key helper, redirect the endpoint, override the model
+and, in a trusted workspace, give the reviewer Bash, and the new source letting it do none of these. AGENTS.md and
+CLAUDE.md are read as instructions. Readiness refuses a CLI missing a required control, accepts only the
+subscription login (`authMethod: claude.ai`), and refuses the login mode on macOS (the login sits in the Keychain;
+deferred, Linux is the supported live platform). A `native` request on the container backend is refused at submit
+(`verification_unavailable`, `native_history_unavailable`) before the base is fetched; on that backend the scenario
+suite reports native scenarios as not applicable, never as passed. Decisions:
 `docs/adr/20261211-trusted-runner-session.md`, `docs/adr/20261211-runner-delivery-snapshot.md`; phase
 record: `docs/plans/PLAN.md` Phase 58.
 

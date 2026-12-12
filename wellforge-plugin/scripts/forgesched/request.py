@@ -9,7 +9,9 @@ kernel; any `uid` / `user` / `caller` field in a body is dropped unread (`IDENTI
 
 1. schema (`request_invalid`); role `operator`, plus `approver` when `preauthorized` is non-empty (R12)
    (`caller_unknown`, `role_refused`); a replayed `request_id` returns the original reply when its digest
-   is identical and is `request_conflict` otherwise;
+   is identical and is `request_conflict` otherwise; then `profile: native` on a backend whose workers do not
+   receive the base's whole history (container) is `verification_unavailable`, reason `native_history_unavailable`
+   (D-NATCONT-1, `check_native_history`), before the base is fetched;
 2. `base` is a full sha, fetched from `repo` into the run repository when a `fetch_base` is wired (`base_invalid`);
    a native request fetches the base's WHOLE ancestry, verified complete: a shallow source is `base_invalid` with reason
    `history_incomplete` (D-SHALLOW-1: the native gate judges history, and truncated history is never judged as complete);
@@ -532,8 +534,31 @@ def check_envelope(node_profile, envelope, kinds):
                          dict(base, reason="envelope_unsupported", refusal_code=code, task_kind=kind, requested=requested))
 
 
+NATIVE_HISTORY_BACKENDS = ("host",)   # D-NATCONT-1: where a native gate attempt receives the base's whole history
+
+
+def check_native_history(req):
+    """D-NATCONT-1 (AC-5.1): refuse `profile: native` on a backend whose workers never receive the authorized base's whole
+    history. The native gate judges that history (the spec's first commit, work before base, the full-history secret scan);
+    WF-008A gives an isolated (container) worker a depth-1 source bundle, and that is deliberately not widened here. Checked
+    first, from the request alone: before the base is fetched, before any row, readiness or credential. Dispatch keeps its
+    own layers, unchanged: WF-008A refuses a harness config directory on the container backend (harness_config_host_only,
+    so the Claude Code adapter never starts there) and the shipped native gate refuses incomplete history
+    (history_incomplete). The trusted history-verification architecture is a separate decision (WF-008C)."""
+    backend = req["envelope"]["backend"]
+    if req["profile"] == "native" and backend not in NATIVE_HISTORY_BACKENDS:
+        raise SchedError("verification_unavailable",
+                         "the native profile cannot be verified on the %s backend: its workers receive a depth-1 history, "
+                         "and the native gate needs the authorized base's whole history. Submit with envelope.backend "
+                         "host, or use the full profile" % backend,
+                         {"stage": "submit", "reason": "native_history_unavailable", "profile": "native",
+                          "backend": backend, "supported_backends": list(NATIVE_HISTORY_BACKENDS)})
+
+
 def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock, fetch_base=None,
                     node_profile=None):
+    # 1b. D-NATCONT-1: a native request the envelope's backend cannot verify, before anything else is touched
+    check_native_history(req)
     # 2. base, present in `repo` and fetched into the run repository (hardened)
     if not _FULL_SHA.match(req["base"]):
         raise SchedError("base_invalid", "base must be a full lowercase commit sha (40 or 64 hex)", {"base": req["base"]})

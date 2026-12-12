@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import types
 
 # Lives in scripts/tests (not shipped): it drives the execution adapters in adapters/runtime, which the
 # shipped plugin never references (harness-runtime.test.py `fake_is_never_offered_to_users`).
@@ -469,13 +470,16 @@ gone = ClaudeCodeExecutionAdapter(claude="/nonexistent/claude", plugin_dir=os.pa
                                   config_dir=CONF)
 refused("claude binary missing", "harness_unavailable",
         lambda: submit(req(profile="native", harness={"adapter": "claude-code"}), adapters={"claude-code": gone}))
+# platform="linux" and an answering controls probe: these check the credential refusals themselves on every host (the
+# D-AUTH-1 platform refusal and the D-SETTINGS-1 controls refusal are covered in claude-code-adapter.test.py)
+CC_OK = dict(platform="linux", controls_probe=lambda claude, t: types.SimpleNamespace(state="ok", missing=()))
 noconf = ClaudeCodeExecutionAdapter(claude=sys.executable, plugin_dir=os.path.join(REPO_ROOT, "wellforge-plugin"),
-                                    config_dir=os.path.join(ROOT, "harness", "absent"))
+                                    config_dir=os.path.join(ROOT, "harness", "absent"), **CC_OK)
 rep = refused("claude config dir not provisioned", "credential_unavailable",
               lambda: submit(req(profile="native", harness={"adapter": "claude-code"}), adapters={"claude-code": noconf}))
 C.check("... the action names the official login", "auth login" in rep["detail"].get("action", ""), True)
 apikey = ClaudeCodeExecutionAdapter(claude=sys.executable, plugin_dir=os.path.join(REPO_ROOT, "wellforge-plugin"),
-                                    config_dir=CONF, credential_mode="api-key")
+                                    config_dir=CONF, credential_mode="api-key", **CC_OK)
 refused("api-key mode without the grant", "credential_unavailable",
         lambda: submit(req(profile="native", harness={"adapter": "claude-code"}), adapters={"claude-code": apikey}))
 rep = refused("a required verification capability this node lacks", "verification_unavailable",
@@ -577,6 +581,8 @@ for profile in ("native", "full"):
         spy = SpyAdapter(FAKE)
         env = {"backend": backend} if pol is None else {"backend": backend, "network_policy": pol}
         label = "%s %s+%s on a %s node" % (profile, backend, pol or "(default none)", prof)
+        if profile == "native" and backend == "container":
+            continue    # refused earlier, verification_unavailable / native_history_unavailable (D-NATCONT-1, forgesched-policy)
         r = req(profile=profile, envelope=env)
         rep = refused(label, "harness_unavailable", lambda r=r, spy=spy, prof=prof: submit(
             r, cfg=CFG_C, adapters={"fake": spy}, node_profile=prof))
@@ -587,9 +593,12 @@ for profile in ("native", "full"):
                                                   rep["detail"].get("network_policy"), rep["detail"].get("node_profile")),
                 ("submit", backend, pol or "none", prof))
         C.check("%s: no run exists for the request id" % label, R.find_run_by_request(STORE, r["request_id"]), None)
-    # valid combinations stay accepted, including container + run-local on a trusted-development node
+    # valid combinations stay accepted, including container + run-local on a trusted-development node (the native profile
+    # only on the host backend: native + container is refused at submit, D-NATCONT-1, covered in forgesched-policy)
     for backend, pol in (("host", "unrestricted"), ("container", "none"), ("container", "run-local"),
                          ("container", "unrestricted")):
+        if profile == "native" and backend == "container":
+            continue
         r = req(profile=profile, envelope={"backend": backend, "network_policy": pol})
         rep = submit(r, cfg=CFG_C, node_profile=TD)
         C.check("%s %s+%s on a trusted-development node: accepted" % (profile, backend, pol), rep.get("ok"), True)

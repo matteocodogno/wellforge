@@ -183,7 +183,27 @@ CLAUDE_CONFIG_DIR="$S/harness/claude-code" claude auth login --claudeai
 The CLI keeps that credential in its own store (on macOS that may be the Keychain). **WellForge
 never reads, copies or stores it**: the runner only tells the worker which config dir to use, and
 your own `~/.claude` is never used. When the login is missing, `doctor` and `submit` fail with
-`credential_unavailable` and that exact command as the action; nothing prompts or waits.
+`credential_unavailable` and that exact command as the action; nothing prompts or waits. Only the
+subscription login counts: if `auth status` reports an API key or a key helper instead, readiness
+refuses it rather than use a different (possibly paid) credential.
+
+**Platforms.** The live subscription login is supported on **Linux**. On macOS the CLI keeps the
+login in your Keychain, which the runner's isolated HOME cannot reach without importing your own
+HOME, so headless subscription authentication on macOS is deferred: `doctor` and `submit` refuse
+the `claude-code` adapter there with `harness_unavailable` and say so, before anything is
+dispatched. On macOS, use the fake harness for trusted development.
+
+**Repository settings are never loaded.** Every Claude Code attempt (execute, review, resume) runs
+with `--setting-sources user`: only the settings in the runner's own config dir apply, never the
+repository's `.claude/settings.json`, `.claude/settings.local.json` or `.mcp.json`. Through those
+files a repository cannot widen permissions, run a key helper or a hook, redirect the API endpoint,
+change the model or start an MCP server. That was observed with the npm-installed Claude Code
+2.1.334 and a hostile fixture holding those three files; other repository files (`.claude/agents`,
+`.claude/skills`, `.claude/commands`, `CLAUDE.local.md`, dotenv files) and other install forms of
+the CLI were not tested. The runner's own config dir is loaded as user settings, so an execute
+attempt, which runs as the same user, could change it for later attempts: the host trust limit. The repository's AGENTS.md and CLAUDE.md are still followed: the prompt tells the agent to
+read them, and they grant nothing. `doctor` refuses a Claude Code CLI that lacks one of the flags
+this depends on. These are Claude Code's own controls, not an OS sandbox.
 
 Then:
 
@@ -202,7 +222,10 @@ envelope_unsupported` and the worker layer's code in `refusal_code`, before any 
 any credential is checked. On a trusted-development node the host backend accepts only
 `"network_policy": "unrestricted"` (the default `none` is refused, since a host worker cannot be
 isolated); the container backend accepts `none`, `run-local` and `unrestricted`. Dispatch still
-re-checks every attempt.
+re-checks every attempt. A **native** request is accepted on the host backend only: on the
+container backend it is refused first, with `verification_unavailable` and `reason:
+native_history_unavailable` (a container worker receives a depth-1 history, and the native gate
+judges the base's whole history), before the base is fetched or anything is created.
 
 **Your umask does not matter; unsafe state is refused.** Everything the runner creates under `$S`
 (its `repo.git`, the run store, its tmp) is owner-only whatever your umask (Ubuntu's default 0002

@@ -58,6 +58,7 @@ As the operator, I want to submit a run request and have it execute to a verifie
   - A `native` request at critical effective risk is refused at submit with `profile_not_permitted`, and no attempt is created.
   - No code path changes a run's profile after submit.
 - AC-2.2: A native run goes through prepare, approval, execute, review and verify. The native gate's exit code decides its outcome.
+  - *Amended 2026-12-12 (D-NATCONT-1).* The native gate judges the authorized base's whole history, so a native run needs a backend whose workers receive it. In this milestone that is the host backend. A native request on the container backend (whose workers receive a depth-1 history, deliberately not widened) is refused at submit (AC-5.1); it never runs there.
 - AC-2.3: A full run creates one task per compiled-plan step and an edge for each plan dependency.
   - The submit check refuses the request with `plan_not_executable`, before any model call, in either case:
     - a step's procedure has no executable capability in the selected adapter;
@@ -91,7 +92,8 @@ As the operator, I want to submit a run request and have it execute to a verifie
   - a capability listed in `verification.required`;
   - the harness binary;
   - the adapter;
-  - the envelope.
+  - the envelope;
+  - *(amended 2026-12-12, D-NATCONT-1)* the history the native profile needs on the envelope's backend: `profile: native` with `envelope.backend: container` is refused with `verification_unavailable`, reason `native_history_unavailable`. This is checked first, from the request alone: before the base is fetched, before any row, readiness probe or credential lookup. Dispatch keeps its own refusals as a second layer.
 
   No attempt is created. An unavailable mandatory check is never recorded as "not applicable".
 
@@ -133,6 +135,11 @@ As the operator, I want to submit a run request and have it execute to a verifie
 - AC-9.1: A missing credential, a missing harness binary or an adapter whose login is not provisioned each fails immediately, with a named error and an action the operator can take.
   - Nothing hangs or prompts.
   - Execution never falls back to the host backend or to another credential source.
+  - *Amended 2026-12-12 (D-AUTH-1, D-SETTINGS-1).* These also fail immediately, before dispatch, with `harness_unavailable` and the action:
+    - the subscription login on a platform where it is not supported (macOS in this milestone, see AC-12.1);
+    - a Claude Code CLI that lacks a control the adapter's configuration boundary needs.
+
+    A login that `auth status` reports with any method other than the subscription login (a key, a key helper) is `credential_unavailable`: it is a different credential, never accepted in its place.
 
 ### US-10: Terminal outcomes stop
 
@@ -158,6 +165,9 @@ As the operator, I want to submit a run request and have it execute to a verifie
   - It uses a dedicated config directory that the operator provisioned through the official login flow.
   - WellForge reads no Keychain entry and does not import the operator's HOME.
   - No secret appears in argv, SQLite, logs or git.
+  - *(amended 2026-12-12, D-SETTINGS-1)* No repository-controlled Claude Code configuration is loaded, for readiness, execute, review and resume alike. Only the dedicated config directory's settings are (`--setting-sources user`), plus the adapter's command-line overrides. So a repository cannot widen permissions, change authentication, redirect the provider endpoint, add a credential helper, enable hooks or start an MCP server or plugin. Repository instructions (AGENTS.md, CLAUDE.md) are still read, as text the agent reads; they grant nothing. Claude Code's flags are not OS isolation and are not claimed as such.
+
+  *Platform scope (amended 2026-12-12, D-AUTH-1).* In this milestone the live headless subscription adapter is supported on **Linux**. Headless subscription authentication on macOS under the isolated-HOME contract is **deferred**: there the CLI keeps the login in the user's Keychain, which the runner cannot reach without importing the operator's HOME (D4/D6). On macOS, readiness refuses the subscription login before dispatch (AC-9.1). The observed macOS failure (decisions.md, 2026-12-11) stays the evidence, and no macOS authentication success is claimed. macOS remains supported for trusted-development execution with the fake harness.
 
   One live run verifies all of the following, and anything it cannot verify is reported unverified:
   - credential readiness;
@@ -173,6 +183,8 @@ As the operator, I want to submit a run request and have it execute to a verifie
   - on macOS arm64 locally, with the container backend on Docker Desktop (the development profile);
   - on Linux in CI, with the host backend, including real native-gate attempts, and the container backend on rootful dockerd.
 
+  *Amended 2026-12-12 (D-NATCONT-1).* On the container backend, in both places, the suite verifies the full profile, the network isolation of gate attempts, the refusals, and the native refusal itself (s16). Scenarios whose subject is a native run are reported **not applicable** there, with the reason: never `pass`, and never counted as evidence. Their subjects are verified on the Linux host backend.
+
   Codex execution is recorded as unverified.
 
 ## Non-goals
@@ -181,6 +193,7 @@ As the operator, I want to submit a run request and have it execute to a verifie
 - Distributed scheduling, priorities, a web UI, issue-tracker integration, a new database or queue, HTTP.
 - A Codex execution adapter, and real full-profile execution. The full profile is verified with the fake harness only.
 - Migrating `implement`, `orchestrate` or `eval` onto the store.
+- *(added 2026-12-12)* Headless subscription authentication on macOS (D-AUTH-1, deferred), and the trusted history-verification architecture that would let a native run use isolated (container) workers (D-NATCONT-1; an integration decision with WF-008C).
 
 ## Open questions
 

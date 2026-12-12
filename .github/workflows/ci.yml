@@ -1844,6 +1844,29 @@ jobs:
           # No `--with pyyaml`: pyyaml is the staged interpreter's own; the harness fails if any module resolves from the checkout.
         run: uv run --managed-python --python 3.13 python scripts/tests/forgesched-scenarios.test.py
 
+  claude-code-settings-boundary:
+    name: Claude Code settings boundary (pinned CLI 2.1.334, fake API, hostile repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # WF-009 D-SETTINGS-1. The REAL pinned CLI (exact version from the npm registry, which checks the package's integrity hash;
+      # installed into a temp prefix, never globally) runs the argv the adapter plans against a fake Messages API served by the
+      # test on 127.0.0.1, inside a hostile repository with synthetic settings and harmless marker commands. No model, no
+      # credential: the key is a fixed fake with no secret's shape, and no secret of this repository is exposed to the job.
+      - name: Install Claude Code 2.1.334 (temp prefix)
+        working-directory: ${{ runner.temp }}
+        run: npm install --prefix "$RUNNER_TEMP/cc" --no-fund --no-audit @anthropic-ai/claude-code@2.1.334
+      - name: Effective configuration boundary (fail-before with the old argv, pass-after for execute, review, resume, readiness)
+        env:
+          WF_REQUIRE_CLAUDE_CLI: "1"
+        run: WF_CLAUDE_CLI="$RUNNER_TEMP/cc/node_modules/.bin/claude" python3 scripts/tests/claude-code-settings-boundary.test.py
+
   forgeworker-docker-rootless:
     name: forgeworker real Docker (Linux, rootless dockerd as the runner user)
     runs-on: ubuntu-24.04
@@ -2308,6 +2331,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - adapter-smoke
+      - claude-code-settings-boundary
       - cli
       - evals-preflight
       - commits
