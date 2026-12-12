@@ -1,0 +1,4 @@
+/dist/
+/coverage/
+# the test runner's cache: written by every vitest run, never an input (the dependencies are vendored, so node_modules is tracked)
+/node_modules/.vite/

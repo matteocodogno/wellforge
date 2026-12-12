@@ -1064,9 +1064,180 @@ def s14_operator_umask(ctx):
     C.check("s14 unsafe: nothing was repaired (the mode is still 0775)", os.stat(bad).st_mode & 0o777, 0o775)
 
 
+
+REQUIRE_REAL = os.environ.get("WF_REQUIRE_REAL_GATE") == "1"
+REAL_MANDATORY = ("lint", "typecheck", "tests", "coverage", "cve-audit", "sast", "sast-high", "secret-scan", "linear-history",
+                  "commit-lint")
+
+
+def _s15_submit(ctx, st, tag, src, base, **kw):
+    req = ctx.rig.request("s15 %s" % tag, tag=tag, paths=("src/%s/**" % tag,), budgets={"max_remediation": 0}, **kw)
+    req["repo"], req["base"] = src, base
+    return submit(ctx, req, state=st)
+
+
+def _s15_commands(checks, cid):
+    return " ".join(str(p.get("command") or "") for p in ((checks.get(cid) or {}).get("places") or {}).values())
+
+
+def _s15_verify(st, run):
+    t = (S.gate_traces(st, run).get("verify") or [None])[-1]
+    return (t or {}).get("native") or {}
+
+
+def _s15_accepted(ctx, st, rd, run, base, tag):
+    """The real gates accepted `run`: every task succeeded, the verify trace ran every mandatory check for real and passed, the
+    prepared base is exactly the authorized revision, and the verify revision is the run head plus the evidence overlay."""
+    v = closed(ctx, run, timeout=1800, reader=rd)
+    print("#   s15 %s run %s: %s %s, tasks %s" % (tag, run, v["state"], S.close_verdict(rd, run), S.task_states(v)))
+    C.check("s15 %s: the real prepare and verify gates accept the fake-harness run" % tag,
+            (S.task_states(v), v["state"], S.close_verdict(rd, run)),
+            ({"prepare": "succeeded", "spec-approval": "succeeded", "execute": "succeeded", "review": "succeeded",
+              "verify": "succeeded", "close": "succeeded"}, "closed", "accepted"))
+    nv = _s15_verify(st, run)
+    checks = nv.get("checks") or {}
+    got = {c: (checks.get(c) or {}).get("result") for c in REAL_MANDATORY}
+    C.check("s15 %s: verify ran every mandatory production check for real and each passed (no stub, no reuse)" % tag,
+            (nv.get("outcome"), got, sorted(c for c in REAL_MANDATORY
+                                            if any(p.get("reused_from") for p in ((checks.get(c) or {}).get("places") or {}).values()))),
+            ("accepted", {c: "pass" for c in REAL_MANDATORY}, []))
+    print("#   s15 %s verify checks: %s" % (tag, {c: (checks.get(c) or {}).get("summary", "")[:60] for c in REAL_MANDATORY}))
+    print("#   s15 %s verify failing: %s; stopped: %s" % (tag, nv.get("failing"), nv.get("stopped")))
+    C.check("s15 %s: the real commands ran (secret-scan is betterleaks over the history, tests are vitest)" % tag,
+            ("betterleaks git ." in _s15_commands(checks, "secret-scan"), "vitest run" in _s15_commands(checks, "tests")), (True, True))
+    repo = os.path.join(st, "repo.git")
+    head = (v["head"] or {}).get("head_sha")
+    rev = str(nv.get("revision") or "").strip()
+    spec_head = S.git(repo, "show", "refs/heads/wf/%s:specs/0001-demo/spec.md" % run)
+    print("#   s15 %s spec frontmatter at the head: %r" % (tag, spec_head.split("\n---", 1)[0][:400]))
+    C.check("s15 %s: exact revision binding - prepare recorded the authorized revision as base, verify judged the run head" % tag,
+            (any(ln.strip() in ("base: %s" % base, 'base: "%s"' % base) for ln in spec_head.split("\n---", 1)[0].splitlines()), S.git(repo, "rev-parse", "%s^" % rev) if rev else None),
+            (True, head))
+    return v, head
+
+
+@scenario
+def s15_real_native_gate(ctx):
+    """D-SHALLOW-1 (AC-1.1, AC-12.2 readiness): the SHIPPED native-gate.py, not the stand-in, prepares and verifies fake-harness runs
+    over the validated node-pnpm acceptance fixture through the real scheduler, Git acquisition, worker and delivery; the base's
+    whole ancestry is preserved, and truncated or predating history is refused explicitly."""
+    if ctx.backend != "host" or not LINUX:
+        print("#   s15: host backend on Linux only. A container attempt receives WF-008A's depth-1 source bundle, so the real gate "
+              "refuses it as history incomplete; widening the history given to isolated workers is a separate design decision.")
+        return
+    found, missing = S.realgate_tools()
+    if missing:
+        msg = ("the real gate's tools are missing from the worker PATH %s: %s (CI installs pinned node, pnpm, semgrep and "
+               "betterleaks into /usr/local/bin)" % (S.WORKER_PATH, ", ".join(missing)))
+        if REQUIRE_REAL:
+            fail("s15: " + msg)
+        else:
+            print("#   SKIPPED s15: not a verification - " + msg)
+        return
+    print("#   s15 tools: %s" % found)
+    root = ctx.rig.root
+    t0 = time.monotonic()
+    tpl = S.make_node_template(root)
+    print("#   s15 template (frozen-lockfile install, vendored) in %.0fs" % (time.monotonic() - t0))
+    spec = "specs/0001-demo/spec.md"
+    notes = "specs/0001-demo/notes.md"
+    a_src, a_sha = S.node_case(tpl, root, "a", [("docs(spec): 0001-demo (case a)", {spec: S.REALGATE_SPEC})])
+    b_src, b_sha = S.node_case(tpl, root, "b", [("docs(spec): 0001-demo (case b)", {spec: S.REALGATE_SPEC}),
+                                                ("docs(spec): notes", {notes: "context\n"}),
+                                                ("docs(spec): clarify the goal", {spec: S.REALGATE_SPEC + "\nClarified.\n"}),
+                                                ("docs(spec): more notes", {notes: "more context\n"})])
+    c_src, c_sha = S.node_case(tpl, root, "c", [("docs(spec): 0001-demo (case c)", {spec: S.REALGATE_SPEC}),
+                                                ("feat: early work", {"src/early.ts": "export const early = 1;\n"})])
+    token = S.synthetic_token()
+    f_src, f_sha = S.node_case(tpl, root, "f", [("chore: add settings", {"docs/settings.txt": "github_token = %s\n" % token}),
+                                                ("chore: remove settings", {"docs/settings.txt": None}),
+                                                ("docs(spec): 0001-demo (case f)", {spec: S.REALGATE_SPEC})])
+    d_src = os.path.join(root, "rg-d-shallow")
+    old_umask = os.umask(0o077)         # an owner-only source (TD-SRC-PERM): the refusal must be the history's, not the mode's
+    try:
+        subprocess.run(["git", "clone", "-q", "--no-local", "--depth", "1", "file://" + a_src, d_src], check=True,
+                       capture_output=True, env=S.GITENV)
+    finally:
+        os.umask(old_umask)
+    st = ctx.rig.new_state("realgate")
+    srv = ctx.rig.serve(st, real_gate=True)
+    ln = srv.start()
+    C.check("s15 serve with the real native gate starts", ln.get("state"), "serving")
+    if ln.get("state") != "serving":
+        print(srv.tail())
+        return
+    rd = S.Reader(st)
+    repo = os.path.join(st, "repo.git")
+    # (a) the ORIGINAL failure: the run repository already holds the base as a depth-1 boundary - exactly what 7ca1a88's submit
+    #     fetched - and the worker, prepare and verify then saw one parentless commit holding the whole tree ("work predates")
+    from forgesched import delivery as DL
+    DL.RunRepo(st, allow_sticky=ctx.rig.allow_sticky).fetch_base(a_src, a_sha)
+    C.check("s15 a: setup - the run repository holds the base shallow (the pre-fix state)",
+            (os.path.exists(os.path.join(repo, "shallow")), S.git(repo, "rev-list", "--count", a_sha)), (True, "1"))
+    rc, rep_a = _s15_submit(ctx, st, "s15a", a_src, a_sha)
+    C.check("s15 a: submit accepted", (rc, rep_a.get("ok")), (0, True))
+    C.check("s15 a: submit deepened the boundary - the base's whole ancestry is in the run repository, nothing shallow",
+            (os.path.exists(os.path.join(repo, "shallow")), S.git(repo, "rev-list", "--count", a_sha)), (False, "2"))
+    runs = {}
+    for tag, src, sha in (("s15b", b_src, b_sha), ("s15c", c_src, c_sha), ("s15f", f_src, f_sha)):
+        rc, rep = _s15_submit(ctx, st, tag, src, sha)
+        C.check("s15 %s: submit accepted" % tag[3:], (rc, rep.get("ok")), (0, True))
+        runs[tag] = rep.get("run_id")
+    # (d) missing required ancestry: the source is itself a shallow clone - refused at submit, actionable, no run
+    rc, rep_d = _s15_submit(ctx, st, "s15d", d_src, a_sha)
+    det = rep_d.get("detail") or {}
+    C.check("s15 d: a shallow source is refused at submit (base_invalid / history_incomplete), with the remedy, and no run",
+            (rep_d.get("ok"), rep_d.get("error"), det.get("reason"), "--unshallow" in str(det.get("message") or rep_d.get("message")),
+             rep_d.get("run_id")), (False, "base_invalid", "history_incomplete", True, None))
+    if rep_a.get("ok"):
+        v, head = _s15_accepted(ctx, st, rd, rep_a["run_id"], a_sha, "a")
+        # history preserved across successive task inputs and delivery snapshots: every run commit carries the whole ancestry
+        commits = [r for r in S.git(repo, "for-each-ref", "--format=%(objectname)", "refs/wf/commits").split() if r]
+        counts = {c: int(S.git(repo, "rev-list", "--count", c)) for c in commits + ([head] if head else [])}
+        C.check("s15 a: every delivery snapshot and the published head descend from the complete base (no boundary anywhere)",
+                (os.path.exists(os.path.join(repo, "shallow")), bool(commits), all(n >= 3 for n in counts.values()),
+                 S.git(repo, "merge-base", "--is-ancestor", a_sha, head) == "" if head else None), (False, True, True, True))
+    if runs.get("s15b"):
+        _s15_accepted(ctx, st, rd, runs["s15b"], b_sha, "b")
+    if runs.get("s15c"):
+        v = closed(ctx, runs["s15c"], timeout=900, reader=rd)
+        pt = (S.gate_traces(st, runs["s15c"]).get("prepare") or [{}])[-1]
+        refs = ((pt.get("native") or {}).get("prepare") or {}).get("refusals") or []
+        print("#   s15 c run %s: %s %s, tasks %s; refusals %s" % (runs["s15c"], v["state"], S.close_verdict(rd, runs["s15c"]),
+                                                              S.task_states(v), refs))
+        C.check("s15 c: genuine work after the spec, before prepare, is still refused - on complete history, never as truncated",
+                (task(v, "prepare")["state"] != "succeeded", S.close_verdict(rd, runs["s15c"]) == "accepted",
+                 any("predates the prepared base" in r and "src/early.ts" in r for r in refs),
+                 any("history incomplete" in r for r in refs), "verify" in S.gate_traces(st, runs["s15c"])),
+                (True, False, True, False, False))
+    if runs.get("s15f"):
+        v = closed(ctx, runs["s15f"], timeout=1800, reader=rd)
+        nv = _s15_verify(st, runs["s15f"])
+        checks = nv.get("checks") or {}
+        print("#   s15 f run %s: %s %s, tasks %s; secret-scan %s" % (runs["s15f"], v["state"], S.close_verdict(rd, runs["s15f"]),
+                                                                  S.task_states(v), (checks.get("secret-scan") or {}).get("summary")))
+        C.check("s15 f: a secret in the base's HISTORY (added, then deleted before the spec) fails the real secret scan; the run "
+                "is not accepted and every other mandatory check passed (the failure is the history's)",
+                ((checks.get("secret-scan") or {}).get("result"), S.close_verdict(rd, runs["s15f"]) == "accepted",
+                 sorted(c for c in REAL_MANDATORY if c != "secret-scan" and (checks.get(c) or {}).get("result") != "pass")),
+                ("fail", False, []))
+    srv.stop()
+    # positive control: the value IS in the history the run repository holds (compressed in git objects, where the scan must find
+    # it), so the absence below is the redaction's, not a scan that never saw the secret
+    C.check("s15 f: control - the run repository holds the secret in the base's history (the scan had it to find)",
+            token in S.git(repo, "log", "-p", "--format=", f_sha, "--", "docs/settings.txt"), True)
+    import base64
+    hits = {form: S.tree_contains(root, needle) for form, needle in (("plain", token.encode()),
+                                                                       ("base64", base64.b64encode(token.encode())),
+                                                                       ("body", token[4:].encode()))}
+    C.check("s15 f: the synthetic secret's value (plain, base64, or without its prefix) is in no log, trace, journal, store or "
+            "evidence file of this rig (redacted); git objects hold it compressed only", hits,
+            {"plain": [], "base64": [], "body": []})
+
+
 ORDER = [s01_fake_end_to_end, s02_dispatch_profiles, s03_concurrency_and_edges, s05_worker_death_timeout_cancel,
          s05b_verification_unavailable, s06_bounded_retry, s07_approvals, s07b_approval_after_head_moves, s09_prerequisites, s10_terminal_outcomes,
-         s13_gate_network_isolation, s14_operator_umask, s12_doctor, s04_restart]
+         s13_gate_network_isolation, s14_operator_umask, s15_real_native_gate, s12_doctor, s04_restart]
 
 
 # ═══ per backend ════════════════════════════════════════════════════════════════════════════════════════════════

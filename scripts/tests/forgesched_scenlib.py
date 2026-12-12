@@ -311,6 +311,132 @@ def make_target(root):
     return src, git(src, "rev-parse", "HEAD"), older
 
 
+# ═══ the real-gate fixture (D-SHALLOW-1, s15) ════════════════════════════════════════════════════════════════════════
+# The validated WF-009 Linux acceptance fixture (v8), reproducible: a minimal node-pnpm project whose committed files live in
+# fixtures/wf009-realgate (package.json, the pnpm 10.34.9 lockfile, nodeLinker: hoisted, tsconfig, biome, one module and its tests).
+# Its dependencies are installed with `pnpm install --frozen-lockfile` (the registry is the only network) and committed into the
+# TEMPORARY target repository only - never into this repository - because the gate runs every check offline in a fresh checkout.
+# Every source repository is built under umask 077 (an owner-only source: TD-SRC-PERM).
+REALGATE_FIXTURE = os.path.join(HERE, "fixtures", "wf009-realgate")
+WORKER_PATH = "/usr/local/bin:/usr/bin:/bin"          # forgeworker.backends.host.HOST_PATH: what a host gate attempt sees
+REALGATE_TOOLS = ("git", "node", "pnpm", "semgrep", "betterleaks")
+REALGATE_SPEC = ("---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - src/**\n  - docs/**\n---\n\n"
+                 "# Demo\n\n## Goal\n\nAdd the run's file under src/.\n\n- AC-1: done\n")
+
+
+def realgate_tools():
+    """-> (found {tool: path}, missing [tool]): the real gate's tools as a host gate attempt resolves them (WORKER_PATH only)."""
+    found, missing = {}, []
+    for t in REALGATE_TOOLS:
+        p = next((os.path.join(d, t) for d in WORKER_PATH.split(":") if os.access(os.path.join(d, t), os.X_OK)), None)
+        if p:
+            found[t] = p
+        else:
+            missing.append(t)
+    return found, missing
+
+
+def _umask077(fn):
+    old = os.umask(0o077)
+    try:
+        return fn()
+    finally:
+        os.umask(old)
+
+
+def _rgit(cwd, *args):
+    return subprocess.run(["git", "-C", cwd, "-c", "user.name=wf-scen", "-c", "user.email=scen@example.invalid",
+                           "-c", "commit.gpgsign=false"] + list(args), capture_output=True, text=True, check=True,
+                          env=GITENV).stdout.strip()
+
+
+def make_node_template(root):
+    """The baseline repository every s15 case clones: the fixture, its installed dependencies and the fake worker, ONE commit."""
+    def build():
+        src = os.path.join(root, "rg-template")
+        shutil.copytree(REALGATE_FIXTURE, src)
+        os.rename(os.path.join(src, "gitignore"), os.path.join(src, ".gitignore"))
+        os.makedirs(os.path.join(src, "docs"))
+        open(os.path.join(src, "docs", ".keep"), "w").close()
+        os.makedirs(os.path.join(src, "tools"))
+        shutil.copy2(WORKER_SRC, os.path.join(src, WORKER_REL))
+        home = tempfile.mkdtemp(prefix="pnpm-home-", dir=root)
+        r = subprocess.run(["pnpm", "install", "--frozen-lockfile", "--reporter=append-only"], cwd=src, capture_output=True,
+                           text=True, env={"PATH": WORKER_PATH, "HOME": home, "LANG": "C.UTF-8"}, timeout=900)
+        if r.returncode != 0:
+            raise RuntimeError("pnpm install --frozen-lockfile failed (%d): %s" % (r.returncode, (r.stdout + r.stderr)[-800:]))
+        shutil.rmtree(home, ignore_errors=True)
+        _rgit(root, "init", "-q", "-b", "main", src)
+        _rgit(src, "add", "-A")
+        _rgit(src, "commit", "-q", "-m", "chore: baseline (node-pnpm, vendored dependencies)")
+        return src
+    return _umask077(build)
+
+
+def node_case(template, root, name, steps):
+    """A case repository: a clone of the template (no remote left) plus `steps`, each (message, {path: text or None (delete)}).
+    Returns (path, head sha)."""
+    def build():
+        dst = os.path.join(root, "rg-" + name)
+        subprocess.run(["git", "clone", "-q", "--no-tags", template, dst], check=True, capture_output=True, env=GITENV)
+        _rgit(dst, "remote", "remove", "origin")
+        for message, files in steps:
+            for rel, text in files.items():
+                p = os.path.join(dst, rel)
+                if text is None:
+                    os.unlink(p)
+                    continue
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w") as f:
+                    f.write(text)
+            _rgit(dst, "add", "-A")
+            _rgit(dst, "commit", "-q", "--allow-empty", "-m", message)
+        return dst, _rgit(dst, "rev-parse", "HEAD")
+    return _umask077(build)
+
+
+def synthetic_token():
+    """A fresh value of a well-known token SHAPE (ghp_ + 36 alphanumerics) that secret scanners flag. Generated at run time so
+    no literal of that shape ever exists in this repository; it unlocks nothing."""
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    return "ghp_" + "".join(secrets.choice(alphabet) for _ in range(36))
+
+
+def gate_traces(state, run_id):
+    """{procedure: [trace, ...]} of the native-gate traces the runner carried as evidence for `run_id`."""
+    d = os.path.join(state, "runs", run_id, "evidence")
+    out = {}
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if not n.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(d, n)) as f:
+                t = json.load(f)
+        except (OSError, ValueError):
+            continue
+        cmd = str(t.get("command") or "")
+        if cmd.startswith("native-gate "):
+            out.setdefault(cmd.split(" ", 1)[1], []).append(t)
+    return out
+
+
+def tree_contains(top, needle):
+    """Paths under `top` (recursively, no symlink followed) whose raw bytes contain `needle` (bytes)."""
+    hits = []
+    for d, dirs, files in os.walk(top, followlinks=False):
+        for n in files:
+            p = os.path.join(d, n)
+            try:
+                if os.path.islink(p) or not os.path.isfile(p):
+                    continue
+                with open(p, "rb") as f:
+                    if needle in f.read():
+                        hits.append(os.path.relpath(p, top))
+            except OSError:
+                continue
+    return hits
+
+
 # ═══ behaviours: what the fake worker does, chosen by the run's objective ═════════════════════════════════════════
 TAG = re.compile(r"\[scen:([a-z0-9-]+)\]")
 
@@ -389,10 +515,11 @@ def _scen_classes():
     class ScenSupervisor(SV.Supervisor):
         """The real supervisor; a native gate task runs the committed stand-in instead of native-gate.py."""
 
-        def __init__(self, *a, standin_python, diag=None, **kw):
+        def __init__(self, *a, standin_python, diag=None, real_gate=False, **kw):
             super().__init__(*a, **kw)
             self.standin_python = standin_python
             self.diag = diag
+            self.real_gate = real_gate     # D-SHALLOW-1 (s15): the shipped native-gate.py, no stand-in
 
         def _diag(self, what, data):
             # diagnosis only: every controller result and recovery pass, beside the serve log
@@ -419,7 +546,7 @@ def _scen_classes():
             return rep
 
         def _argv(self, store, a, input_sha):
-            if self.native_gate(a):
+            if self.native_gate(a) and not self.real_gate:
                 proc = a.spec.get("procedure")
                 req = (a.view.get("request") or {}).get("request") or {}
                 code = gate_exit(tag_of(req.get("objective")), proc)
@@ -473,7 +600,7 @@ def serve_main(cfg_path):
         contracts["claude-code"] = EXEC
     state = cfg["state"]
     extra = {"claim_s": cfg.get("claim_s", 900), "renew_s": cfg.get("renew_s", 300),
-             "standin_python": cfg["standin_python"],
+             "standin_python": cfg["standin_python"], "real_gate": bool(cfg.get("real_gate")),
              "diag": os.path.join(os.path.dirname(state), "diag-%s.jsonl" % os.path.basename(state))}
     if cfg.get("ctl"):
         # BOTH backends start their controller and verifier through the generated ctl.py. The shipped forge-worker.py runs
