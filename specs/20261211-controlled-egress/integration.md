@@ -7,6 +7,26 @@ Prepared 2026-12-12 from read-only inspection of:
 
 §2 and §3 were rewritten, and §4 and §5 added, for the maintainer's I13 and I14 decisions (2026-12-12).
 
+**Plan accepted at 8a616ad (maintainer, 2026-12-12), with these decisions** (folded into the sections named):
+- **I13 is a mandatory dependency of D7.** The Claude Code adapter is **not** extended to the full profile as a
+  workaround (§3).
+- **P-DIST: option (a), private GHCR packages** for the worker, enforcement and history-verifier images. No
+  offline image-load mechanism. No build or push is authorized yet (§5.3).
+- **P-SPEND: USD 10** is the total proposed D7 spending envelope, with Claude Haiku 5.5 preferred and no automatic
+  model escalation. It does not authorize paid execution (§3.2).
+- **I13 design and H1–H8 accepted.** Repository-controlled scanner exclusions never silently suppress a finding
+  (§4.2).
+- **Adapter.** Container API-key execution is a distinct, explicitly authorized authentication mode. It accounts for
+  WF-009's D-SETTINGS-1 remediation and Linux subscription-only readiness, and is verified against the pinned CLI with
+  synthetic credentials and a fake API before G2 (§3.1).
+- **A1.** One correctly bound, durably consumed authorization per credential-bearing attempt. Execute and review
+  never share one (§1, §3).
+- **D7.** Infrastructure acceptance and the task result are distinct. The fixture has an explicit, independently
+  verifiable criterion. No retry after a genuine paid dispatch to obtain a better verdict (§3).
+- **Critical path corrected:** WF-008B merges only after T12 is implemented and passes integrated acceptance (§5.6).
+- This round is documentation and read-only planning only. No implementation, CI, builds, publishing, VM, privileged
+  operation, credential or paid call until explicitly authorized.
+
 Nothing here is authorized to run. Each window needs its own explicit go-ahead from the operator.
 
 ## 1. Integration checklist
@@ -42,14 +62,17 @@ Nothing here is authorized to run. Each window needs its own explicit go-ahead f
 - **The record.** The approval record is administrator-controlled and immutable to the service (root-owned configuration).
 - **The binding.** It is bound to the exact run, attempt, policy snapshot (`policy_digest`), worker and enforcement
   image Ids, credential grants (names and slots) and expiry.
+- **One per credential-bearing attempt (maintainer, 2026-12-12).** Every attempt that receives a credential needs its
+  own record. `native-execute` and `native-review` are separate attempts with separate records, and a record bound to
+  one is refused for the other. A retried attempt is a new attempt and needs a new record.
 - **Consumption** is durable, transactional and replay-safe across controller crashes and restarts. It reuses
   WF-007's store and ownership mechanisms: for example, a consumption row written in the same transaction that binds
   it to the attempt, so the first committed binding wins, a replay is refused, and a crashed attempt's consumption
   stays visible to reconcile.
 - **Limits.** No separate authorization database, and no WF-010 engine.
-- **Spend.** No hard spending bound is inferred from measured retries or estimated provider usage. The structural
-  bound in §3 is a planning figure; the approved ceiling is a separate decision, and the provider limit is only a
-  backstop.
+- **Spend.** No hard spending bound is inferred from measured retries or estimated provider usage. The estimate in
+  §3.2 is a planning figure. The USD 10 envelope is accepted, but paid execution is not authorized, and the provider
+  limit is only a backstop.
 
 **Integration CI (the single remaining iteration):** the full scope is in §5.4. The minimum:
 - Run it only once I1–I10 are wired.
@@ -118,7 +141,7 @@ Mac Studio:
 
 ### 2.2 Preconditions (each confirmed immediately before a window)
 
-1. WF-009 and WF-008B are merged to `main`, and WF-008B T12 has landed (§5.2).
+1. WF-009 is merged. WF-008B T12 has passed its integrated acceptance, and WF-008B is merged (§5.6).
 2. The integrated candidate is on the WF-008C branch. Its integration CI run (§5.4) is green on that exact sha.
 3. Every image the guest needs has a digest, a provenance record and an authorized distribution path (§5.3, open decision P-DIST).
 4. Host resources have been checked again, with no other session's privileged operation or VM window running:
@@ -204,13 +227,17 @@ G2 is §3, run on the G1 guest or on a fresh guest installed the same way. If th
 
 **What satisfies D7.** A WF-009 native-profile run submitted to the scheduler on the installed guest node. It dispatches through WF-008B T12 to the container backend under `controlled-egress` and the `claude-code-anthropic` profile, and it exercises every one of these:
 1. **Real credential provisioning:** `forge-node credential set ANTHROPIC_API_KEY` as guest root, with the value on stdin from the administrator's console. It is never argv, a file, the conversation or a host variable. It is stored with `systemd-creds`, `LoadCredentialEncrypted=`, in the service's in-memory vault.
-2. **The one-shot authorization (A1):** a root-owned record bound to the run, attempt, `policy_digest`, worker and enforcement image Ids, grants and slots, and expiry. It is consumed transactionally in the WF-007 store.
+2. **The one-shot authorizations (A1):** one root-owned record **per credential-bearing attempt**, one for `native-execute` and a separate one for `native-review`. Each is bound to the run, attempt, `policy_digest`, worker and enforcement image Ids, grants and slots, and expiry, and is consumed transactionally in the WF-007 store. Neither can be reused for the other attempt.
 3. **Controlled egress (D1–D4):** the negotiated snapshot, the in-pod self-test and the relay evidence.
-4. **Actual harness execution:** Claude Code in the pinned worker image, `api-key` mode, `--bare`, the fixed non-essential-traffic variables (I10). The key is delivered over the bootstrap's stdin, inside the hold, only after negotiation, authorization and the self-test.
+4. **Actual harness execution:** Claude Code in the pinned worker image, in the distinct container API-key mode (§3.1), with the fixed non-essential-traffic variables (I10). The key is delivered over the bootstrap's stdin, inside the hold, only after negotiation, authorization and the self-test.
 5. **Trusted history verification (I13, §4):** prepare's predating check and verify's history checks run in the history-verifier container, bound to the run.
 6. **Reconciliation and cleanup:** the attempt's resources are reconciled to nothing, and the run closes with a gate-decided verdict.
 
-A manually exported key, a standalone `claude -p`, a provider smoke test, or any run that bypasses the scheduler, the service vault or the authorization record **does not satisfy D7**. A run whose verdict is `rejected` or `remediation` still satisfies D7 if every element above ran and is evidenced. D7 is about the protected path, not the model's output quality. That follows the reading WF-009 recorded for AC-12.1.
+A manually exported key, a standalone `claude -p`, a provider smoke test, or any run that bypasses the scheduler, the service vault or the authorization records **does not satisfy D7**.
+
+**Two results, reported separately and never merged:**
+- **Infrastructure acceptance (D7):** every element 1–6 ran on the protected path and is evidenced. This is what D7 decides.
+- **Task result:** the run's gate-decided verdict (`accepted`, `remediation`, `rejected` or `incomplete`) **and** the fixture's independent criterion below. A D7 pass is never reported as an accepted task, and an accepted task is never reported as a D7 pass unless elements 1–6 are evidenced too. (This follows the reading WF-009 recorded for AC-12.1.)
 
 **Why native, and why I13 first** (from the specifications, not assumed):
 - AC-6.1 (`spec.md` US-6) names no profile. It requires the harness image under controlled egress with a protected non-interactive credential, refusal, and termination and cleanup.
@@ -222,24 +249,35 @@ A manually exported key, a standalone `claude -p`, a provider smoke test, or any
 **So I13 must land before D7.** The full profile cannot satisfy D7 independently without new WF-009 adapter work (full-profile procedures for Claude Code), which is outside WF-008C and would need its own authorization. D7's acceptance requirements are not relaxed to fit the full profile instead.
 
 **Run definition:**
-- **Fixture:** a tiny repository. A baseline commit, then a spec-only commit (the base), then an objective such as "add `hello.txt` containing `hi`". It has a known-clean history.
-- **Model:** the cheapest current model that the WF-009 adapter accepts and that completes the fixture. The planning figure uses Claude Haiku 5.5 (`claude-haiku-5-5`). The model is pinned in the run configuration and recorded.
+- **Fixture:** a tiny repository. A baseline commit, then a spec-only commit (the base), then an objective: "add `hello.txt` containing `hi`". It has a known-clean history.
+- **Independent fixture criterion,** checked by the operator from the run repository on the node, not from any worker or gate output. The delivered execution revision (the runner's record) must satisfy all of these:
+  - it is a descendant of the authorized base;
+  - `git diff --name-status <base> <revision>` lists exactly `A hello.txt`;
+  - `git show <revision>:hello.txt` is byte-for-byte `hi\n`.
+
+  The result is recorded as `fixture: met | not met`, next to the gate verdict.
+- **Model:** Claude Haiku 5.5 (`claude-haiku-5-5`), pinned in the run configuration and recorded. **No automatic model escalation:** no fallback model is configured, and a model change needs a new decision.
 - **Limits:**
   - `native-execute` with `--max-turns 4`;
   - `native-review` with `--max-turns 2`;
   - `CLAUDE_CODE_MAX_OUTPUT_TOKENS=2048`;
   - the scheduler's own deadline.
+
+  Each limit's *effective* behaviour is verified against the pinned CLI before G2 (§3.1). None of them is assumed to bound the number of API requests.
 - **Profile:** `claude-code-anthropic`, which allows `api.anthropic.com:443` only, from `/etc/wellforge/egress.json`.
 
 **Positive evidence (paid):**
 - **P1, the integrated run.** Expected:
   - each harness attempt exits through the adapter with usage reported;
   - `egress.log` holds only `allowed api.anthropic.com:443` records, with SNI equal to the host;
-  - the authorization record is consumed exactly once;
+  - each attempt's own authorization record is consumed exactly once, and the review attempt's is not the execute attempt's;
   - the vault copy is delivered exactly once per harness attempt;
   - the history verdicts are bound to the run's base, revision, plan and attempt;
   - the run closes with a gate-decided verdict, and reconcile leaves nothing.
-- **P2, one retry, only if P1 is refused before launch.** Retry for an infrastructure reason, never to chase a better verdict.
+- **P2, one retry, only if P1 was refused before any paid dispatch.** A paid dispatch is a harness attempt that received the vault copy and was launched with the relay up.
+  - Before that point, a refusal (negotiation, authorization or self-test) can be retried once, for an infrastructure reason, with new authorization records.
+  - After a genuine paid dispatch there is **no retry** to obtain a better verdict, whatever the verdict or the fixture result.
+  - The scheduler's own automatic retry is disabled for the D7 run (or shown not to apply) before G2.
 
 **Negative evidence** (no paid call; each on the same installed node and integrated path):
 - **N1:** a profile without `api.anthropic.com`. The connection is denied before any byte reaches the provider. The harness fails, and the run closes without retry.
@@ -251,24 +289,98 @@ A manually exported key, a standalone `claude -p`, a provider smoke test, or any
 
 N1, N2, N4 and N6 run in G1 without the credential where possible. In G2 they are repeated only where the credential's presence changes the path, which is N3 with a present slot, and N5.
 
-**Spending controls and stop conditions:**
-- **Prices.** Planning figures are the published first-party prices as cached on 2026-11-03, re-checked at window preparation:
-  - Claude Haiku 5.5: $0.10 input / $0.50 output per MTok, for prompts up to 100K tokens ($0.50 / $2.50 beyond);
-  - Claude Sonnet 5.5 as the fallback model: $2 / $10;
-  - prompt-cache writes cost more than base input, and cache reads less. The estimate prices every input token as an uncached write at 1.25× base, so caching can only lower it.
-- **Structural bound.** Requests ≤ Σ over harness attempts of `max_turns × (1 + r)`, where `r` is the CLI's internal retries, *measured* afterwards and assumed to be at most 2 for planning. That is (4 + 2) × 3 = 18 requests per run, and at most 2 runs (P1, P2), so 36 requests.
-  - The per-request planning input is at most 60K tokens: the bare system prompt, the tools and the fixture, never more than 100K.
-  - Output is at most 2048 tokens.
-- **Estimate:**
-  - Haiku 5.5: 36 × (60K × $0.125/M + 2048 × $0.50/M) ≈ 36 × $0.0085 ≈ **$0.31**.
-  - Sonnet 5.5 instead: 36 × (60K × $2.50/M + 2048 × $10/M) ≈ 36 × $0.17 ≈ **$6.10**.
-- **Approved ceiling.** This is the operator's decision (open decision P-SPEND). Proposal: $10. The provider workspace spend limit is set at or below the ceiling as a **backstop only**. It is not a hard bound, and neither is the estimate: CLI retries and provider-side usage are measured, not bounded.
-- **Stop conditions:**
-  - **Measured usage over the per-run bound.** After P1, provider usage for the dedicated key is compared with the per-run structural bound. Any overrun, or any request to a host other than `api.anthropic.com`, stops the window: no P2, and immediate revocation.
-  - **Spend.** Any 402 or 429 from the provider, or a spend-limit hit, stops the window.
-  - **Any N5 match.** A key found anywhere stops the window and triggers immediate revocation.
-  - **Unexpected state.** Any A20 `unknown`/`foreign_mapping`, any reconcile that leaves resources, or any unexpected host-side change stops the window.
-- **Credential:** a dedicated provider key in a dedicated workspace with that spend limit. Personal OAuth tokens are refused by WF-008B.
+### 3.1 Container API-key mode (adapter; design, not implemented)
+
+- **A distinct mode.** Container API-key execution is a new, separately named authentication mode of the WF-009
+  Claude Code adapter (for example `api-key-container`). It is selectable only when **all** of these hold:
+  - the backend is `container`;
+  - the policy is `controlled-egress`;
+  - an A1 record for the attempt exists.
+
+  It is never reached by fallback from login mode.
+- **Login mode is unchanged.** WF-009's subscription contract stays exactly as remediated at 7cafce1:
+  - login mode only on Linux;
+  - readiness accepts only `authMethod: claude.ai`;
+  - a key or key helper is `credential_unavailable`;
+  - the controls probe stays.
+
+  The new mode adds its own readiness rule rather than relaxing any of these.
+- **D-SETTINGS-1 carries over.** The new mode uses the same single argv builder as execute, review and resume:
+  - `--setting-sources user` pointing at a root-owned, image-baked config directory (no project or local settings);
+  - `--strict-mcp-config`;
+  - `--settings {"disableAllHooks":true}`;
+  - the `--allowed-tools` boundary.
+
+  It never reintroduces:
+  - repository-controlled settings, permissions or `env`;
+  - `apiKeyHelper` or other credential helpers;
+  - `ANTHROPIC_BASE_URL` or any endpoint override;
+  - the `model` from the repository.
+
+  Whether `--bare` is added is decided only by the verification below. It is not assumed.
+- **Credential path.** `ANTHROPIC_API_KEY` reaches the CLI only as the A1-authorized `env:` grant over the bootstrap's
+  stdin. The bootstrap's fixed environment contains no endpoint, helper or model variable from any request or
+  repository.
+- **Readiness for the mode.** The CLI must report an API-key method from the environment variable, never
+  `api_key_helper` and never `claude.ai`. The probe runs in an empty private directory, as in WF-009.
+- **Verification before G2.** No paid call; synthetic credentials; a local fake Messages API reached through the same relay path in a test profile. It runs against the **pinned** CLI version in the worker image, and must show all of these:
+  - the hostile repository files from WF-009's D-SETTINGS-1 test (`.claude/settings.json`, `.claude/settings.local.json`, `.mcp.json`), plus the untested F2 set (`.claude/agents`, `.claude/skills`, `.claude/commands`, `CLAUDE.local.md`, dotenv files), change nothing:
+    - no helper runs;
+    - no request goes to another endpoint;
+    - no model, permission or `env` change takes effect;
+  - the synthetic key appears only in the `x-api-key` header the fake API receives, and in no output, log or evidence;
+  - the effective limits:
+    - how many requests one `--max-turns N` invocation actually makes (retries, compaction, title or background requests);
+    - whether `CLAUDE_CODE_MAX_OUTPUT_TOKENS` is the per-request `max_tokens` the fake API receives;
+    - that the scheduler deadline kills the CLI and stops further requests.
+
+  The results are recorded, and they replace every assumption in §3.2.
+
+### 3.2 Spending envelope (USD 10 accepted 2026-12-12; paid execution not authorized)
+
+**What each figure is:**
+- **Estimated** (planning): a prediction, never a control.
+- **Observed** (after the fact): provider usage for the dedicated key, plus the CLI's self-reported usage in its JSON output.
+- **Enforceable** (actually limits spend): only the controls listed as such below.
+
+**Not claimed:**
+- `--max-turns` does not bound API requests. The CLI can retry, compact or make auxiliary requests within one turn. §3.1 measures this on the fake API.
+- The CONNECT relay cannot observe API requests inside TLS, response content, token usage or cost. It sees only connection targets, SNI, durations and byte counts. One connection can carry many requests.
+
+**Prices (to recheck at G2 preparation).** The published first-party prices as cached on 2026-11-03:
+- Claude Haiku 5.5: $0.10 input / $0.50 output per MTok up to 100K-token prompts, and $0.50 / $2.50 beyond.
+- Prompt-cache writes cost more than base input, and cache reads less.
+
+**Estimate (planning only).**
+- Assumptions: at most 36 requests over P1 and a P2 refused before dispatch, with the request count replaced by the measured §3.1 figure; up to 60K input tokens priced as cache writes at 1.25×; and 2048 output tokens.
+- Result: 36 × (60K × $0.125/M + 2048 × $0.50/M) ≈ **$0.31**.
+
+**Enforceable controls** (each verified, before G2, to exist and to behave as configured):
+- **Provider workspace spend limit** on a dedicated API workspace:
+  - set at or below the remaining envelope, for example $5 so that in-flight requests stay inside USD 10;
+  - a **backstop**: its enforcement latency is not assumed to be zero.
+- **Provider rate limits** on that workspace: requests per minute and input/output tokens per minute set low. This bounds spend per unit of time, and so what can accrue between a trigger and the stop.
+- **A dedicated, revocable API key** in that workspace, used for nothing else. Revocation stops all further spend.
+- **The scheduler deadline**, which terminates the harness, and the per-request output cap if §3.1 shows it is enforced.
+- **Concurrency 1:** execute and review are sequential, with one harness attempt in flight at a time.
+
+**In-flight accounting.**
+- When a stop triggers, up to one request may still complete.
+- **Worst case per request** on Haiku 5.5 is about $0.51: a full 1M-token prompt at $0.50/MTok plus 2048 output tokens at $2.50/MTok.
+- **Stop threshold.** Stop conditions trigger at **$5 observed or estimated-at-risk**, so that with in-flight requests, rate-limited accrual and provider-reporting lag the total stays within USD 10.
+
+**Stop conditions.** Each one stops the window, prevents any further dispatch, and triggers immediate key revocation:
+- observed usage for the key above the per-run figure derived from §3.1, or above $5 in total;
+- any request count above the §3.1-measured figure for the configured limits;
+- any connection to a host other than `api.anthropic.com` in `egress.log`;
+- any 402 or 429 from the provider, or a spend-limit or rate-limit hit;
+- any N5 match;
+- any A20 `unknown`/`foreign_mapping`, a reconcile that leaves resources, or an unexpected host-side change;
+- provider usage reporting not available promptly enough to apply these rules: stop before dispatch.
+
+**Decision gate.** If the available controls cannot provide an acceptable envelope, stop and request a decision. That includes: no workspace spend limit, no adequate rate limits, unknown enforcement latency, or §3.1 showing unbounded request behaviour. Nothing proceeds on estimates alone.
+
+**Credential.** A dedicated provider key in a dedicated workspace. Personal OAuth tokens are refused by WF-008B.
 
 **Revocation and cleanup (always, including on failure):**
 1. Revoke the key at the provider.
@@ -290,6 +402,7 @@ N1, N2, N4 and N6 run in G1 without the credential where possible. In G2 they ar
 - Isolated worker repositories stay at depth 1.
 - History-dependent verification moves into a trusted runner-side verification boundary.
 - **Ownership:** WF-008C owns the integration design and its implementation on the WF-008C branch after both dependencies merge. WF-009's semantics for the scheduler and the gates (procedures, exit-code mapping, done gate) are coordinated with the WF-009 owner, not redefined here.
+- **Invariants (maintainer, 2026-12-12):** the complete authorized ancestry is preserved runner-side; every verdict is bound to an immutable revision; the worker boundary stays depth 1.
 - **Not this:** simply widening `NATIVE_HISTORY_BACKENDS`. The submit-time refusal (D-NATCONT-1) stays until the replacement path is implemented and verified end to end, H1–H7 in the integration CI and G1. Only then is the allowlist extended, for the container backend only, together with WF-009's s16 scenario and the forgesched-policy D-NATCONT-1 tests.
 
 ### 4.1 Which checks move
@@ -335,8 +448,12 @@ A missing, unbound or mismatched trusted verdict is `incomplete`, never `pass`.
   - git runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and `core.hooksPath=/dev/null`.
   - Also `--no-textconv`, `--no-ext-diff`, `GIT_NO_LAZY_FETCH=1`, `GIT_TERMINAL_PROMPT=0` and `protocol.allow=never`, the same hardening as WF-009 delivery.
   - No `.gitattributes` filters or drivers are honoured.
-  - betterleaks runs with the runner-owned `gates/betterleaks.toml` only. Repository-provided ignore or allow files (for example `.betterleaksignore`/`.gitleaksignore`) are disabled. The exact flag is verified against the pinned binary at implementation. If it cannot be disabled, the file is stripped from the scanned view and its presence recorded.
-  - **Recorded difference from the host path,** where the scanner reads the checkout: a repository allowlist no longer suppresses a finding on isolated backends. It must be shown not to turn a host-accepted fixture into a rejection in H1. If it does, that is a decision for the maintainer, not a silent change.
+  - betterleaks runs with the runner-owned `gates/betterleaks.toml` only. Repository-provided ignore or allow files (for example `.betterleaksignore`/`.gitleaksignore`), and in-source allow comments, never suppress a finding:
+    - the exact flags are verified against the pinned binary at implementation;
+    - if a mechanism cannot be disabled, the trusted verifier scans without it, by stripping the file from the scanned view or comparing with a run that ignores it;
+    - any finding the repository would have excluded is reported as a finding;
+    - the presence of every repository exclusion is recorded in the evidence.
+  - **Decided (maintainer, 2026-12-12): repository-controlled exclusions never silently suppress a finding in the trusted verifier.** This differs from the host path, where the scanner reads the checkout. H3 includes a secret covered by a repository ignore entry, which must still fail. A future need for exclusions would be a runner-owned, reviewed allowlist, as a separate decision.
 - **Binding.** Every verdict carries:
   - `base_sha`, the authorized base;
   - `revision`, the execution revision as delivered into `repo.git`. The runner's record is used, never the worker's claim;
@@ -364,7 +481,7 @@ A missing, unbound or mismatched trusted verdict is `incomplete`, never `pass`.
 |---|---|---|
 | H1 | Valid native run, container backend, depth-1 worker | worker repository shallow at the base; prepare and verify history checks `pass` from the trusted verifier; the done gate accepts; verdicts bound to base, revision, plan and attempt |
 | H2 | Genuine predating work: code committed between the spec's creating commit and the base | prepare refused "work predates the prepared base" by the trusted verifier, as on host (s15 case c) |
-| H3 | Historical secret: a secret added and removed before the base, plus one added by the execution | verify fails `secret-scan` from the trusted verifier; no secret value in any output, log, store row or evidence (canary search) |
+| H3 | Historical secret: a secret added and removed before the base, one added by the execution, and one covered by a repository `.gitleaksignore`/allow comment | verify fails `secret-scan` from the trusted verifier; no secret value in any output, log, store row or evidence (canary search) |
 | H4 | Incomplete authorized ancestry: a shallow or partial source, a missing object, a promisor | refused `history_incomplete` at submit or dispatch, before any attempt; never judged |
 | H5 | Revision or evidence mismatch: the worker reports head X but delivers Y, a verdict bound to another attempt, base or plan, or a stale verdict replayed | done gate `incomplete`; nothing accepted |
 | H6 | Worker falsifies evidence: writes a passing verdict file, `.forge/runs/*`, a fake `history_gap: None`, a `.gitleaksignore` and a `.gitattributes` filter | all ignored; verdict comes only from the trusted verifier; the filter never executes (a sentinel file is not created) |
@@ -392,10 +509,10 @@ Also:
 | Dependency | State (read-only, 2026-12-12) | What WF-008C needs from it |
 |---|---|---|
 | WF-009 merge | `wf009-headless-runner` 7cafce1: QE and security re-check after the final remediation pending | the envelope and `NETWORK_POLICIES` (I5), `GATE_NETWORK` (I6), the adapter's `api-key` mode, `_map` (I11), D-NATCONT-1 and the gate procedures that I13 extends |
-| WF-008B merge | `wf008b-autonomous-deployment` 7eaa314: A19/A20 accepted, CI 49009839102 green | Linux install, `systemd-creds`, A20, `image pull`, `credential set` |
-| WF-008B T12 | after the WF-009 merge; includes B-1, the single plan snapshot | scheduler dispatch on the node. T12's checklist already lists the WF-008C T8 additions (I1, I3, I4, the capability gate and the pin amendment) |
+| WF-008B merge (only after T12 passes integrated acceptance) | `wf008b-autonomous-deployment` 7eaa314: A19/A20 accepted, CI 49009839102 green | Linux install, `systemd-creds`, A20, `image pull`, `credential set` |
+| WF-008B T12 | after the WF-009 merge and **before** the WF-008B merge; includes B-1, the single plan snapshot, and its integrated acceptance | scheduler dispatch on the node. T12's checklist already lists the WF-008C T8 additions (I1, I3, I4, the capability gate and the pin amendment) |
 
-WF-008C rebases onto `main` only after both merges and T12. Nothing is integrated against unmerged branches.
+WF-008C rebases onto `main` only after both merges (T12 is inside WF-008B's). Nothing is integrated against unmerged branches.
 
 ### 5.3 Image and dependency provenance
 
@@ -407,14 +524,33 @@ WF-008C rebases onto `main` only after both merges and T12. Nothing is integrate
 
 **Build and distribution:**
 - Builds happen off the node, and nothing is built on the run path. The build-time network is `registry-1.docker.io`, `auth.docker.io` and the Docker CDN, `snapshot.debian.org`, `registry.npmjs.org`, and the betterleaks release host.
-- **Open decision P-DIST:** `forge-node image pull` pulls `NAME@sha256` from a registry, and publishing is not authorized. The options:
-  - (a) authorize a private registry push of the three images;
-  - (b) add an offline `image load` path to WF-008B. This is a WF-008B change: `docker load` of a tarball by sha256, then the same Id and provenance verification;
-  - (c) build inside the guest as the administrator. **Not recommended:** the build would run on the node, and its network would be broader than the run policy.
+- **P-DIST decided (maintainer, 2026-12-12): option (a), private GitHub Container Registry packages** for all three images. No offline image-load mechanism is implemented. **No build or push is authorized yet.**
+- **Requirements:**
+  1. **Build source.** Build off-node from the **exact integration candidate** sha, with the build recorded against that sha.
+  2. **Platform.** `linux/arm64`, for the Mac Studio guest.
+  3. **Pins.** For each image, pin the **platform-specific manifest digest** (not only the index), the image Id (config digest) and the dependency provenance:
+     - the Debian snapshot timestamp and package versions;
+     - the npm shrinkwrap and SBOM;
+     - the betterleaks sha256.
+
+     The library pins (`ENFORCEMENT_IMAGE`, the worker pin, `HISTORY_VERIFIER_IMAGE`) carry the manifest digest and the Id.
+  4. **CI equals guest.** The images tested in CI are the ones provisioned in the guest. The integration CI pulls the three images by the pinned manifest digests (no rebuild in CI) on a `linux/arm64` runner, and verifies Ids and provenance. G1 verifies that the guest's pulled Ids equal the CI-recorded Ids. Any mismatch stops the window.
+  5. **Visibility.** Packages stay private. The visibility is checked before and after provisioning and recorded.
+  6. **Registry credentials.**
+     - Narrowly scoped and used only during provisioning: a push token for the builder (`write:packages` on those packages only), and a read token (`read:packages`) for the guest's `forge-node image pull`.
+     - Delivered on stdin into a temporary, root- or service-private Docker config used only by the pull, never into a persistent `credsStore`.
+     - Never visible to workers, gates or the history verifier: no grant, environment, mount or file reaches any container.
+     - **Removed after provisioning:** the temporary config is deleted, `docker logout` runs, the token is revoked or expired, and a search shows no registry credential left on the node.
+     - In CI, the registry token is job-scoped and never passed to test containers.
+  7. **No mutable tags as trust anchors.** Everything is referenced as `ghcr.io/<owner>/<name>@sha256:<manifest digest>`. A tag, if present, is navigation only and never resolved for trust.
+- **WF-008B coordination:**
+  - `forge-node image pull` gains the enforcement and history-verifier selectors (I4).
+  - It gains a provisioning-only authenticated pull with the credential handling above, without changing the authority of the provenance check.
+  - It must select the platform manifest by digest.
 
 ### 5.4 Integration CI (the single remaining iteration)
 
-The integration CI runs once, on the integrated candidate, after all of I1–I10, A1, I11a, I12a/b and I13 are wired and the local deterministic suites are green.
+The integration CI runs once, on the integrated candidate, after all of I1–I10, A1, I11a, I12a/b, I13 and the §3.1 mode are wired, the local deterministic suites are green, and the authorized images are pushed (§5.3).
 
 It must include:
 - **The real-daemon section X** on rootful and rootless dockerd: X1–X4 enforcement, the run suite's X4–X6 (the I11 outcome, I12 recovery, the pin binding), never run in CI so far, the per-container nonces, and the enforcement pin.
@@ -423,7 +559,9 @@ It must include:
   - the I12b legacy-nonce mismatch;
   - the I11a operator-cancel / loss race;
   - A1 consume-once, replay, expiry and mismatch, with a crash between consume and launch;
-  - I13 H1–H8 on the container backend with the real native gate and the real history-verifier image built in CI from its definition;
+  - I13 H1–H8 on the container backend with the real native gate and the real history-verifier image;
+  - all three images pulled from private GHCR by their pinned `linux/arm64` manifest digests on an arm64 runner, never rebuilt in CI, with Ids and provenance verified and recorded for G1's comparison;
+  - the §3.1 adapter verification: hostile settings, the fake API, synthetic key, and effective limits on the pinned CLI;
   - the forgenode doctor `egress` check and the pin amendment;
   - the WF-009 suites, including s15 host parity and s16 updated with the allowlist change.
 
@@ -440,21 +578,23 @@ Any failure is diagnosed locally; there is no second CI iteration without a new 
 | The Docker Desktop dry run (development only, recorded) | nothing | any acceptance; it is not repeated |
 | The superseded Lima procedure | its verification items, carried into §2.3 step 5 | as a procedure or as evidence |
 
-### 5.6 Critical path
+### 5.6 Critical path (corrected by the maintainer, 2026-12-12)
 
-1. **WF-009 merges** to `main` (owner WF-009; maintainer approval).
-2. **WF-008B merges**, then **T12** lands (scheduler on the node, B-1 single snapshot, the T8 additions listed on its checklist).
-3. **Authorization for WF-008C integration implementation** (maintainer). WF-008C rebases onto `main` and implements:
+1. **WF-009 completes and merges** to `main`.
+2. **WF-008B implements T12**, including B-1, and passes its integrated acceptance.
+3. **WF-008B merges.** It does not merge before T12 is complete.
+4. **WF-008C integration implementation** (needs explicit authorization). WF-008C rebases onto `main` and implements:
    - T8: I1, I3, I4, the capability gate and the pin amendment, I12a/b;
-   - T9: I5, I9, I10, the I11 mapping, I11a;
-   - A1;
-   - I13 §4.
+   - T9: I5, I9, I10, the I11 mapping, I11a, and the §3.1 API-key mode;
+   - A1, one record per credential-bearing attempt;
+   - T9a: I13;
+   - the worker-image lockfile and the history-verifier definition.
 
-   Plus the worker-image lockfile and the history-verifier definition. Local suites go green.
-4. **Decisions P-DIST and P-SPEND** (maintainer), and the image builds once authorized.
-5. **The integration CI**, the single iteration (§5.4), on the candidate sha.
-6. **Window G1** (authorization): the guest, `forge-node install`, the enforcement plane, I12c, I13 H1–H7 and the credential-free negatives.
-7. **Window G2** (authorization, paid): D7 per §3, then revocation and the guest destroyed.
-8. **WF-008C done-gate review** (QE, security, eval) and the merge decision. `cloud_connected` and production verifier registration remain separate rollout decisions afterwards.
+   Local suites go green.
+5. **Authorized image builds and distribution:** private GHCR, `linux/arm64`, pinned (§5.3).
+6. **Integration CI**, the single iteration (§5.4), on the candidate sha with the pushed digests.
+7. **G1**, credential-free protected acceptance (§2.3).
+8. **G2**, real-harness acceptance (§3), after the pre-G2 checks in §3.1 and §3.2.
+9. **Final mandatory gates** (QE, security, eval) **and the merge decision.** `cloud_connected` and production verifier registration remain separate rollout decisions afterwards.
 
-Steps 3 and 4 can overlap. Everything else is strictly sequential. The longest external wait is steps 1 and 2.
+The steps are strictly sequential. Each of 4–8 needs its own explicit authorization.

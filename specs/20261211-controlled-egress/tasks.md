@@ -38,5 +38,6 @@ during T2. T8–T10 depend on integration or need a separate authorization.
   - Status: deterministic suites green locally. Not Linux-CI-verified; this goes into the integrated candidate.
 - [ ] T8: integration with WF-008B (I1, I3, I4, I7 in integration.md) — after WF-008B merges
 - [ ] T9: integration with WF-009 (I5, I6, I8–I12 in integration.md) — after WF-009 merges
-- [ ] T9a: I13 trusted runner-side history verification (integration.md §4; H1–H8) — after WF-009 merges, before D7; D-NATCONT-1 stays until H1–H8 pass end to end
+- [ ] T9a: I13 trusted runner-side history verification (integration.md §4; H1–H8; mandatory before D7) — after WF-009 and WF-008B merge; D-NATCONT-1 stays until H1–H8 pass end to end
+- [ ] T9b: distinct container API-key adapter mode (integration.md §3.1), verified on the pinned CLI with synthetic credentials and a fake API before G2
 - [ ] T10: protected Linux guest windows G1 (install, enforcement, I12c, I13) and G2 (D7 integrated acceptance, US-6), integration.md §2–3; critical path §5.6 — each window needs a separate authorization

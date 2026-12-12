@@ -209,3 +209,45 @@ The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
   - **P-SPEND:** the approved D7 ceiling. Proposal: $10. Planning estimate: about $0.31 on Haiku 5.5, about $6.10 on Sonnet 5.5.
 - **Unchanged:** A1, I11a and I12a–c. `cloud_connected` stays unavailable. Nothing authorizes general autonomous cloud execution.
 - **This round** is documentation and read-only design only.
+
+## Integration plan accepted at `8a616ad` (maintainer, 2026-12-12)
+
+- **I13 is a mandatory dependency of D7.** The Claude Code adapter is not extended to the full profile as a workaround.
+- **P-DIST: private GHCR packages** for the worker, enforcement and history-verifier images. Requirements:
+  - built off-node from the exact candidate;
+  - `linux/arm64`;
+  - platform-manifest digests, Ids and provenance pinned;
+  - the CI-tested images equal the images provisioned in the guest;
+  - packages private;
+  - provisioning-only scoped credentials, never reaching any container and removed afterwards;
+  - no mutable tag as a trust anchor.
+
+  No offline load mechanism. No build or push is authorized yet.
+- **P-SPEND: USD 10 total envelope**, Haiku 5.5, no automatic escalation. Pre-G2 obligations:
+  - recheck prices;
+  - a dedicated workspace and a revocable key;
+  - spend and rate limits as backstops;
+  - verify the effective limits on the pinned CLI;
+  - stop conditions that account for in-flight requests;
+  - estimated, observed and enforceable spending kept distinct;
+  - no claim that `--max-turns` bounds requests, or that the relay sees usage;
+  - stop and ask if the controls are inadequate.
+
+  No paid execution is authorized.
+- **I13** design and H1–H8 accepted. Repository scanner exclusions never silently suppress findings. The complete ancestry, the immutable revision binding and the depth-1 worker are preserved.
+- **Adapter:** a distinct container API-key mode that keeps WF-009's D-SETTINGS-1 boundary and its Linux subscription-only readiness unchanged. It is verified with a fake API and synthetic credentials before G2.
+- **A1:** one durably consumed authorization per credential-bearing attempt. Execute and review never share one.
+- **D7:** infrastructure acceptance is kept separate from the task result. The fixture has an explicit, independently verifiable criterion. No retry after a genuine paid dispatch.
+- **Critical path:**
+  1. WF-009 merge;
+  2. WF-008B T12 with integrated acceptance;
+  3. WF-008B merge;
+  4. WF-008C integration;
+  5. image builds;
+  6. integration CI;
+  7. G1;
+  8. G2;
+  9. final gates and merge decision.
+
+  WF-008B does not merge before T12 is complete.
+- Recorded in `integration.md`. This round is documentation and read-only planning only.
