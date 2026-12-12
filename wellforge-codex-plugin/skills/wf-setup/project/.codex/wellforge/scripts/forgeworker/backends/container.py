@@ -421,6 +421,9 @@ class _Res(workspace._Run):
         return self.backend.meta(**extra)
 
     def container(self, kind, cfg, *, nonce=None, role=None):
+        """Create one container under its obligation. `nonce` defaults to the set's; a container that shares a pod or a set with another
+        container (the sandbox, the relay, the forwarder, the egress check, a service) passes its OWN nonce: adoption (quiesce.adopt) lists
+        by nonce, and two containers of one nonce make each obligation ambiguous (`ownership_mismatch`): WF-008C I12."""
         nonce = nonce or self.nonce
         name = "wf-%s-%s-%s" % (kind, self.run8, nonce)
         cfg["Labels"] = dict(cfg["Labels"], **{runtime.LABEL_NONCE: nonce, "wf.kind": kind})
@@ -746,7 +749,7 @@ class ContainerBackend(base.ExecutionBackend):
         challenge = secrets.token_hex(8)
         cfg = profile_config(self.image.image_id, labels=self.labels, cmd=self._probe_cmd("sandbox", challenge, {"port": port}),
                              shadow=self.image.volumes, pids=SANDBOX_PIDS)
-        sid = res.container("sbx", cfg, role="sandbox")
+        sid = res.container("sbx", cfg, nonce=secrets.token_hex(16), role="sandbox")
         obs = self._probe(res, sid, "sandbox", challenge)
         return sid, judge(obs, self._expect(net="none", pids=SANDBOX_PIDS, targets=()))
 
@@ -793,7 +796,7 @@ class ContainerBackend(base.ExecutionBackend):
         cmd = [PY, "-I", "-S", "-c", relay_source(), mode, challenge, conf]
         cfg = profile_config(img.image_id, labels=labels, cmd=cmd, net=net, limits=EGRESS_LIMITS, pids=EGRESS_LIMITS.pids,
                              binds=["%s:%s:nocopy" % (vol["name"], EGRESS_MOUNT)], user=EGRESS_USER, shadow=img.volumes)
-        cid = res.container(kind, cfg, role="egress_" + mode)
+        cid = res.container(kind, cfg, nonce=secrets.token_hex(16), role="egress_" + mode)
         sess = res.attach_start(cid, read_s=self.probe_timeout_s)
         sess.egress_keep = keep is not None
         rep = self._read_report(sess, mode, challenge)
@@ -830,7 +833,7 @@ class ContainerBackend(base.ExecutionBackend):
                   "allowed": snap.destinations[0].host}
         cfg = profile_config(self.image.image_id, labels=self.labels, net="container:" + sid, shadow=self.image.volumes,
                              cmd=self._probe_cmd("egress", challenge, params), pids=base.Limits().pids)
-        cid = res.container("chk", cfg, role="egress_check")
+        cid = res.container("chk", cfg, nonce=secrets.token_hex(16), role="egress_check")
         obs = self._probe(res, cid, "egress", challenge)
         problems = judge(obs, self._expect(net="egress", targets=EGRESS_TARGETS, udp_targets=UDP_TARGETS))
         for role, ident in (("sandbox", sid), ("relay", relay_id), ("forwarder", fwd_id)):
