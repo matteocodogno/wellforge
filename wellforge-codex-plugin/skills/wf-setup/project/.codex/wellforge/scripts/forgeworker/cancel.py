@@ -269,11 +269,23 @@ def _summary(report):
 
 class Canceller:
     """Runs the controller's half of a cancellation for ONE worker handle. `grace_s` is on `clock`; `sleeper(seconds)` advances it
-    in tests (production sleeps). `witness` is a `TreeWitness` for a host worker."""
+    in tests (production sleeps). `witness` is a `TreeWitness` for a host worker. `observe()` (WF-008C I11a), when given, is called
+    while termination is not yet verified - before the first signal and on every grace poll - and returns a non-empty list when the
+    run's egress enforcement plane is lost: the list is recorded once, in the progress (`egress_lost`), NEXT TO the first request,
+    which still stands."""
 
-    def __init__(self, backend, handle, ledger, *, clock, sleeper, grace_s=10.0, poll_s=0.5, witness=None):
+    def __init__(self, backend, handle, ledger, *, clock, sleeper, grace_s=10.0, poll_s=0.5, witness=None, observe=None):
         self.backend, self.handle, self.ledger = backend, handle, ledger
         self.clock, self.sleeper, self.grace_s, self.poll_s, self.witness = clock, sleeper, grace_s, poll_s, witness
+        self.observe = observe
+
+    def _observe(self, prog):
+        if self.observe is None or prog.get("egress_lost"):
+            return
+        lost = self.observe()
+        if lost:
+            prog["egress_lost"] = list(lost)
+            self.ledger.write_progress(prog)
 
     def _sig(self, which):
         if getattr(self.backend, "name", "") == "container":
@@ -301,6 +313,7 @@ class Canceller:
         if self.witness is not None:
             self.witness.snapshot()
         self.ledger.write_progress(prog)
+        self._observe(prog)
         term = self._cancel("TERM")
         prog["stages"].append({"stage": "term", **_summary(term)})
         self.ledger.write_progress(prog)
@@ -308,7 +321,9 @@ class Canceller:
         if not term.verified:
             deadline = Deadline(self.clock, self.grace_s)
             while self._running() and not deadline.expired():
+                self._observe(prog)
                 self.sleeper(self.poll_s)
+            self._observe(prog)
             final = self._cancel("KILL")
             prog["stages"].append({"stage": "kill", **_summary(final)})
         verified = bool(final.verified)
