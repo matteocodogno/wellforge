@@ -239,7 +239,7 @@ import base64  # noqa: E402
 from forgeworker import egress as WE  # noqa: E402
 EDEF_PATH = os.path.join(T.WT.repo_root(), "adapters", "egress-image", "definition.json")
 EDEF = WI.load_definition(EDEF_PATH)
-ENAME = "ghcr.io/example/wellforge-enforcement"
+ENAME = "ghcr.io/example/wellforge-wf008c-egress"
 EDIGEST = "sha256:" + "e" * 64
 EREF = ENAME + "@" + EDIGEST
 EPROV = {"dockerfile_sha256": EDEF.dockerfile_sha256, "base_image_digest": EDEF.base_image_digest,
@@ -335,11 +335,11 @@ for desc, pin in [("a tag in the repository", epin("sha256:" + "1" * 64, reposit
                   ("a short Id", epin("sha256:" + "1" * 63))]:
     C.check("a publication pin with %s is refused" % desc, err(lambda p=pin: IMG.check_published(p)), ("artifact_unverified", "pin_invalid"))
 
-# WF-008C amendment I13-P1: a gate-runtime image (history verifier, worker-claude) carries the gate runtime digest as a
+# WF-008C amendment I13-P1: a gate-runtime image (history verifier, the published worker) carries the gate runtime digest as a
 # label, the publication pin records it, the node's record keeps it; the runner compares it with its own (forgeworker)
 HDEF_PATH = os.path.join(T.WT.repo_root(), "adapters", "history-verifier-image", "definition.json")
 HDEF = WI.load_definition(HDEF_PATH)
-HNAME = "ghcr.io/example/wellforge-history-verifier"
+HNAME = "ghcr.io/example/wellforge-wf008c-history-verifier"
 HDIGEST = "sha256:" + "7" * 64
 HREF = HNAME + "@" + HDIGEST
 GRT = "9" * 64
@@ -492,6 +492,84 @@ try:
             (("artifact_unverified", "gate_runtime_mismatch"), False))
 finally:
     fake.stop()
+
+# integration.md §7.6: the published worker (kind `worker`) is the harness-free gate-runtime image; worker-claude is never
+# pulled or adopted from a registry
+GDEF_PATH = os.path.join(T.WT.repo_root(), "adapters", "worker-image-gate", "definition.json")
+GDEF = WI.load_definition(GDEF_PATH)
+GNAME = "ghcr.io/example/wellforge-wf008c-worker"
+GDIGEST = "sha256:" + "6" * 64
+GREF = GNAME + "@" + GDIGEST
+GPROV = {"dockerfile_sha256": GDEF.dockerfile_sha256, "base_image_digest": GDEF.base_image_digest,
+         "packages": sorted("%s=1.0-synthetic" % p for p in GDEF.packages), "build_time": "2026-12-13T10:00:00Z",
+         "builder_node_id": "gha-arm64-synthetic", "gate_runtime_sha256": GRT}
+
+
+def gpin(iid, **over):
+    return dict({"repository": GNAME, "platform": "linux/arm64", "manifest_digest": GDIGEST, "image_id": iid,
+                 "gate_runtime_sha256": GRT}, **over)
+
+
+C.check("the kind `worker` is the published worker: worker-image-gate, a gate-runtime definition, no harness",
+        (IMG.KINDS["worker"][0], GDEF.gate_runtime, os.path.exists(os.path.join(os.path.dirname(GDEF_PATH), "harness.lock.json"))),
+        ("worker-image-gate/definition.json", True, False))
+fake, state = world()
+try:
+    iid = fake.publish(name=GNAME, digest=GDIGEST, labels=WI.labels_for(GPROV))
+    vi = IMG.pull(client(fake), GREF, state_dir=state, definition=GDEF_PATH, kind="worker", published=gpin(iid))
+    C.check("the published worker whose gate label equals its publication pin is pulled; the record keeps the digest",
+            (vi.image_id, vi.provenance["gate_runtime_sha256"]), (iid, GRT))
+finally:
+    fake.stop()
+for desc, defn, pin_over, labels, reason in (
+        ("a worker pin without gate_runtime_sha256", GDEF, {"gate_runtime_sha256": None}, GPROV, "pin_invalid"),
+        ("a worker pin honoured against a definition without the gate runtime (WF-008B's local worker)", DEFN, {}, PROV,
+         "definition_mismatch"),
+        ("a worker whose gate label differs from its pin", GDEF, {}, dict(GPROV, gate_runtime_sha256="8" * 64), "gate_runtime_mismatch"),
+        ("a worker image without the gate label", GDEF, {}, {k: v for k, v in GPROV.items() if k != "gate_runtime_sha256"},
+         "label_mismatch")):
+    fake, state = world()
+    try:
+        iid = fake.publish(name=GNAME, digest=GDIGEST, labels=WI.labels_for(labels))
+        pin = gpin(iid, **pin_over)
+        if pin.get("gate_runtime_sha256") is None:
+            pin.pop("gate_runtime_sha256")
+        got = err(lambda: IMG.pull(client(fake), GREF, state_dir=state, definition=defn, kind="worker", published=pin))
+        early = reason in ("pin_invalid", "definition_mismatch")
+        C.check("published worker: %s is refused%s, nothing recorded" % (desc, " before any request" if early else ""),
+                (got, os.path.isdir(os.path.join(state, "images")) and os.listdir(os.path.join(state, "images")),
+                 bool(fake.seen("POST")) if early else None),
+                (("artifact_unverified", reason), False, False if early else None))
+    finally:
+        fake.stop()
+fake, state = world()
+try:
+    iid = fake.publish()
+    vi = IMG.pull(client(fake), REF, state_dir=state, definition=DEFN_PATH)
+    C.check("without a publication pin, kind `worker` still verifies WF-008B's locally built worker (no gate rule applies)",
+            vi.image_id, iid)
+finally:
+    fake.stop()
+CDEF_PATH = os.path.join(T.WT.repo_root(), "adapters", "worker-image-claude", "definition.json")
+fake, state = world()
+try:
+    iid = fake.publish(name=GNAME, digest=GDIGEST, labels=WI.labels_for(GPROV))
+    for op in ("pull", "adopt"):
+        for pin in (None, gpin(iid)):
+            got = err(lambda op=op, pin=pin: getattr(IMG, op)(client(fake), GREF, state_dir=state, definition=CDEF_PATH,
+                                                             kind="worker-claude", published=pin))
+            C.check("worker-claude is never %s from a registry (%s): not_published, before any request" %
+                    ("pulled" if op == "pull" else "adopted", "with a pin" if pin else "without a pin"),
+                    (got, fake.seen("POST"), fake.seen("GET", r"/images/")), (("artifact_unverified", "not_published"), [], []))
+finally:
+    fake.stop()
+try:
+    IMG.adopt(None, GREF, state_dir=ROOT, definition=CDEF_PATH, kind="worker-claude", euid=1)
+    _msg = ""
+except NodeError as e:
+    _msg = e.message
+C.check("the worker-claude refusal says why (never from a registry; the binary is not redistributed; built on the node)",
+        all(w in _msg for w in ("never pulled or adopted from a registry", "not redistributed", "built on the node")), True)
 
 T.cleanup(SOCKDIR)
 T.cleanup(ROOT)

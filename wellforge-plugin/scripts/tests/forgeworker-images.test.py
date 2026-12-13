@@ -376,9 +376,10 @@ def _():
             json.dump(dict(base, **extra), f)
         e = err_of(lambda p=p: IM.load_definition(p))
         C.check("gate_runtime %r" % extra, type(e).__name__ if e else IM.load_definition(p).gate_runtime, want)
-    C.check("the two gate-runtime images declare it",
+    C.check("the gate-runtime images declare it (the published worker, worker-claude, the history verifier); WF-008B's worker and the enforcement image do not",
             [IM.load_definition(os.path.join(T.repo_root(), "adapters", n, "definition.json")).gate_runtime
-             for n in ("worker-image-claude", "history-verifier-image", "worker-image", "egress-image")], [True, True, False, False])
+             for n in ("worker-image-gate", "worker-image-claude", "history-verifier-image", "worker-image", "egress-image")],
+            [True, True, True, False, False])
 
 _wd.cancel()
 for f in FAKES:
