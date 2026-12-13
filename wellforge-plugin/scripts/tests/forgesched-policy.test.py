@@ -56,7 +56,7 @@ for cls in sorted(P.RETRYABLE_CLASSES):
 C.check("exactly three retryable classes", sorted(P.RETRYABLE_CLASSES),
         ["harness_transient", "timeout_verified", "worker_failed_verified"])
 NEVER = ["authorization_refused", "credential_unavailable", "harness_unavailable", "policy_violation",
-         "plan_not_executable", "resume_failed"]
+         "plan_not_executable", "resume_failed", "egress_enforcement_lost"]   # WF-008C I11
 C.check("the never-retried classes", sorted(P.NEVER_RETRY_CLASSES), sorted(NEVER))
 for cls in NEVER:
     # whatever else holds - even every other condition met and budget plenty - a never-retry class is refused
@@ -495,16 +495,16 @@ for backend in ("container", "host"):
         req, a = request_for(rep, ref, envelope_policy="controlled-egress", envelope_backend=nb)
         C.check("%s: a controlled-egress envelope leaves %s on `none`" % (backend, ref), (req.network_policy, a.network["wanted"]),
                 ("none", "none"))
-    # WF-008C integration: WF-008A carries controlled-egress only with its profile and enforcement image, which the
-    # scheduler does not wire yet (T9 / I5), so a workload request that bypassed submit is refused by WF-008A's strict
-    # parse - fail closed, never a controlled-egress run without its snapshot inputs.
+    # WF-008C T9: a workload under controlled-egress carries its profile and enforcement image only when the node's capability
+    # and the container config provide them; a request that bypassed submit (no profile, nothing configured) is refused -
+    # by the scheduler on the container backend, by WF-008A's strict parse on the host - never a run without its snapshot inputs.
     try:
         request_for(rep, "execute", envelope_policy="controlled-egress", envelope_backend=nb)
         refused = None
-    except ValueError as e:
+    except (ValueError, SchedError) as e:
         refused = str(e)
-    C.check("%s: ... and a workload under it without the egress profile is refused by WF-008A" % backend,
-            refused is not None and "controlled-egress" in refused, True)
+    C.check("%s: ... and a workload under it without the egress profile and enforcement image is refused" % backend,
+            refused is not None and ("controlled-egress" in refused or "controlled egress" in refused), True)
 
 # ══ 6. D-RETRY-1: a pre-launch failure is a refusal, never retried (AC-6.3; plan §11, §17 R3/R4a) ═════════════════════
 print("# 6. pre-launch refusals are never retried")
