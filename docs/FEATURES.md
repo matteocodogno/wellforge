@@ -584,8 +584,10 @@ and, in a trusted workspace, give the reviewer Bash, and the new source letting 
 CLAUDE.md are read as instructions. Readiness refuses a CLI missing a required control, accepts only the
 subscription login (`authMethod: claude.ai`), and refuses the login mode on macOS (the login sits in the Keychain;
 deferred, Linux is the supported live platform). A `native` request on the container backend is refused at submit
-(`verification_unavailable`, `native_history_unavailable`) before the base is fetched; on that backend the scenario
-suite reports native scenarios as not applicable, never as passed. Decisions:
+(`verification_unavailable`, `native_history_unavailable`) before the base is fetched, unless the node runs WF-008C's
+trusted history verifier (the published verifier image, configured on the node), which then decides every
+history-dependent check; without it the scenario suite reports native scenarios on that backend as not applicable,
+never as passed. Decisions:
 `docs/adr/20261211-trusted-runner-session.md`, `docs/adr/20261211-runner-delivery-snapshot.md`; phase
 record: `docs/plans/PLAN.md` Phase 58.
 **Node deployment (WF-008B).** WF-008 checks a node; this is the code that builds one, on

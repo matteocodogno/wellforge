@@ -714,8 +714,10 @@ rep = submit(req(envelope=egress_env()), cfg=dataclasses.replace(cfg_egress(lamb
              adapters={"fake": spy}, node_profile=AUTO)
 C.check("api-key-container on an autonomous node, container + controlled-egress: accepted", rep.get("ok"), True)
 rep = submit(req(profile="native", envelope=egress_env()), cfg=cfg_egress(lambda: cap()), node_profile=AUTO)
-C.check("native + controlled-egress stays refused by D-NATCONT-1 (until I13 replaces it)", (rep.get("error"), rep["detail"].get("reason")),
-        ("verification_unavailable", "native_history_unavailable"))
+C.check("native + controlled-egress is refused while the trusted history verifier is unusable (D-NATCONT-1 / I13): "
+        "the pin is published but this node's container config names no verifier image",
+        (rep.get("error"), rep["detail"].get("reason"), rep["detail"].get("verifier")),
+        ("verification_unavailable", "native_history_unavailable", "history_verifier_not_configured"))
 
 # with no injected profile, submit reads the node record; a node that cannot be read is refused, never assumed
 refused("no readable node record", "node_unavailable", lambda: submit(req(), node_profile=None))

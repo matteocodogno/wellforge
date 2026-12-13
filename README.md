@@ -288,8 +288,9 @@ owner-only (created so whatever the operator's umask; state found group/other-wr
 `state_unsafe` by `serve` and `doctor`, never repaired), for a `native` request a source repository with
 complete history (the base's whole ancestry is fetched and checked; a shallow clone is refused at submit with
 `history_incomplete`, and the gate never judges truncated history; a `native` request on the container backend
-is refused at submit with `verification_unavailable` / `native_history_unavailable`, since its workers get a
-depth-1 history), and, for the `claude-code` adapter, a one-time official login into the runner's own config dir,
+is accepted only where the node runs the trusted history verifier, the published verifier image named in the node's
+container config (WF-008C), and is otherwise refused at submit with `verification_unavailable` /
+`native_history_unavailable`, since its workers get a depth-1 history), and, for the `claude-code` adapter, a one-time official login into the runner's own config dir,
 on **Linux** (on macOS the login sits in the Keychain, out of the isolated HOME's reach, so headless subscription
 authentication there is deferred and readiness refuses it with the reason; the subscription login is the only
 supported credential mode, and `api-key` is a reserved mode that readiness refuses until a later feature wires it)

@@ -14,8 +14,8 @@ closure; the SHIPPED `verify.py` with the pinned scanner from the verifier image
 
 Fixtures, exactly as forgeworker-docker.test.py's controller processes: the node identity layers, the data-root evidence and
 the interpreter closure walk (this job's interpreter lives under a work directory WF-008A's path rule refuses; the staged
-installation is the scenario suite's concern, not this one's). D-NATCONT-1 still refuses native on container at submit until
-the prepared widening lands; this suite widens the allowlist IN PROCESS only (as forgesched-nativecontainer.test.py does).
+installation is the scenario suite's concern, not this one's). Submit accepts native on container here because the library
+pin is published and the node's container config names the published verifier image (`request.native_history_verifier`).
 
 H1: a valid native run on the container backend, depth-1 workers: both delegated gates run in the pinned worker image with
 network none, no grants and no mounts; the trusted verifier runs in the pinned verifier image; both history verdicts pass and
@@ -255,12 +255,9 @@ import forgesched_h1 as H  # noqa: E402
 
 
 # ═══ H1 / H7 ══════════════════════════════════════════════════════════════════════════════════════════════════════════════════
-_ALLOW = R.NATIVE_HISTORY_BACKENDS
-R.NATIVE_HISTORY_BACKENDS = ("host", "container")      # in process only (module docstring)
 w = H.world(os.path.join(TMP, "world"), clock=None)
 watch = None
 try:
-    H.runner_config(w, CF)
     t0 = time.monotonic()
     try:
         node, adopted = provision_node(TMP)
@@ -275,8 +272,10 @@ try:
     CONTAINER = {"runtime_id": DOCKER.rt_id,
                  "image": {"image_id": WPIN["image_id"], "definition": WDEF, "platform": ["linux", "arm64"]},
                  "history_verifier_image": {"image_id": HVPUB["image_id"], "definition": HVDEF, "platform": ["linux", "arm64"]}}
+    H.runner_config(w, CF, CONTAINER)
     ad, ct = H.adapters()
     rep = H.submit(w, ad)
+    C.check("submit accepted native on container (the published verifier pin, configured on this node)", rep.get("ok"), True)
     ra = RealRunAttempt(TMP)
     sup = w.supervisor(ad, ct, run_attempt=ra, node_state=node, container=CONTAINER)
     sch = SCH.Scheduler(w.store, w.cfg, sup.dispatch, w.clock, before_tick=sup.maintain, **sup.scheduler_kwargs())
@@ -313,7 +312,6 @@ except Exception as e:  # noqa: BLE001
 finally:
     if watch is not None:
         watch.stop()
-    R.NATIVE_HISTORY_BACKENDS = _ALLOW
     try:
         left, _img = DOCKER.teardown()
         print("# teardown: left on the daemon by this suite: %s" % left)

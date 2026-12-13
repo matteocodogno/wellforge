@@ -12,10 +12,12 @@ behaves as `native-gate.py --delegate-history` does (prepare records `base:`; bo
 runs the real verify.py on the input repository's one data commit, with a stub scanner (the real-scanner halves are
 forgesched-historyverify's). No daemon, no image: H1/H7 against a real daemon are forgesched-nativecontainer-docker.test.py (published images, linux/arm64).
 
-D-NATCONT-1 still refuses native on container at submit (H8; s16 asserts it end to end); this suite widens the allowlist IN
-PROCESS only, to drive the wiring the prepared widening will switch on.
+Submit accepts native on container only where the trusted verifier is usable: the library pin published and the node's
+container config naming that image. This suite publishes a synthetic pin IN PROCESS (and configures it) to drive the wiring
+against synthetic image Ids; with an unpublished pin the submit refusal stands (checked below, and by s16 end to end).
 Run: .venv/bin/python scripts/tests/forgesched-nativecontainer.test.py
 """
+import dataclasses
 import hashlib
 import json
 import os
@@ -51,9 +53,11 @@ HVID = "sha256:" + "b2" * 32
 TMP = os.path.realpath(tempfile.mkdtemp(prefix="fsnc-"))
 WORLDS = []
 
-C.check("H8: D-NATCONT-1 is unchanged in this commit (native on container refused at submit)", R.NATIVE_HISTORY_BACKENDS, ("host",))
-_ALLOW = R.NATIVE_HISTORY_BACKENDS
-R.NATIVE_HISTORY_BACKENDS = ("host", "container")      # in process only (module docstring)
+C.check("I13: native is accepted on host and, behind the trusted verifier, on container", R.NATIVE_HISTORY_BACKENDS,
+        ("host", "container"))
+_LIB = HV.HISTORY_VERIFIER_IMAGE
+# an UNPUBLISHED pin: the shipped one with its publication fields cleared (the shipped pin is published since §7.10)
+UNPUB = dict(_LIB, repository=None, manifest_digest=None, image_id=None, gate_runtime_sha256=None)
 
 
 def stub_scanner():
@@ -99,7 +103,7 @@ def world(files=None, steps=()):
     L.write_private(os.path.join(w.state, "runner.json"),
                     {"schema": CF.SCHEMA, "adapters": {}, "verification": ["native-gate"],
                      "node": {"concurrency": 4, "run_concurrency": 4, "backends": ["host", "container"]}})
-    w.cfg = CF.load(w.state, allow_sticky=w.allow_sticky)
+    w.cfg = dataclasses.replace(CF.load(w.state, allow_sticky=w.allow_sticky), container=CONTAINER)
     w.node = os.path.join(w.root, "node")
     os.makedirs(w.node, 0o700, exist_ok=True)
     record(w.node, WID, WDEF)
@@ -109,6 +113,20 @@ def world(files=None, steps=()):
 
 CONTAINER = {"runtime_id": "rt-synthetic", "image": {"image_id": WID, "definition": WDEF, "platform": ["linux", "arm64"]},
              "history_verifier_image": {"image_id": HVID, "definition": HVDEF, "platform": ["linux", "arm64"]}}
+
+
+w = world()
+HV.HISTORY_VERIFIER_IMAGE = UNPUB
+rep = R.submit(w.store, w.cfg, {"schema": R.SCHEMA, "request_id": "unpub", "repo": w.src, "base": w.base,
+                                "feature": "specs/0001-demo", "objective": "x", "acceptance": ["AC-1"], "profile": "native",
+                                "rigor": "production", "declared_risk": "low", "harness": {"adapter": "fake"},
+                                "scope": {"paths": ["src/**"]}, "envelope": {"backend": "container", "network_policy": "none"}},
+               os.geteuid(), L.fake_adapters()[0], spec_reader=R.git_blob_reader(os.path.join(w.src, ".git")),
+               node_profile="trusted_development")
+C.check("H8/D-NATCONT-1: with an unpublished verifier pin, native on container is refused at submit, naming why",
+        (rep.get("ok"), rep.get("error"), (rep.get("detail") or {}).get("reason"), (rep.get("detail") or {}).get("verifier")),
+        (False, "verification_unavailable", "native_history_unavailable", "history_verifier_unpublished"))
+HV.HISTORY_VERIFIER_IMAGE = pin()          # a synthetic publication, in process only (module docstring)
 
 
 def prep_standin(code=6, head=None):
@@ -323,7 +341,7 @@ def prepare_case(label, want, **kw):
     return w, h, by, d
 
 
-w, h, by, d = prepare_case("the library pin is unpublished", ("failed", "incomplete", "incomplete"), history_pin=HV.HISTORY_VERIFIER_IMAGE)
+w, h, by, d = prepare_case("the library pin is unpublished", ("failed", "incomplete", "incomplete"), history_pin=UNPUB)
 C.check("... no verifier attempt was launched; the reason is the unpublished pin",
         ([c for c in h.calls if "/opt/wellforge/verify.py" in c.spec["argv"]], "verification_unavailable" in d["delegated_why"]),
         ([], True))
@@ -428,7 +446,7 @@ RG_PATHS = {WID: dict(_IMG), HVID: dict(_IMG, **{HV.HISTORY_VERIFIER_IMAGE["veri
                                                  HV.HISTORY_VERIFIER_IMAGE["interpreter"]: sys.executable})}
 w = H.world(os.path.join(TMP, "rg-world"), clock=None)
 WORLDS.append(w)
-H.runner_config(w, CF)
+H.runner_config(w, CF, CONTAINER)
 w.node = os.path.join(w.root, "node")
 os.makedirs(w.node, 0o700, exist_ok=True)
 record(w.node, WID, WDEF)
@@ -453,7 +471,7 @@ for _root, _dirs, _files in os.walk(RG_STAGE):
 # integration CI job wf008c-arm64-integration under WF_REQUIRE_DOCKER (an unpublished pin FAILS there, never skips).
 print("# H1/H7 real daemon: forgesched-nativecontainer-docker.test.py (CI job wf008c-arm64-integration)")
 
-R.NATIVE_HISTORY_BACKENDS = _ALLOW
+HV.HISTORY_VERIFIER_IMAGE = _LIB
 for w in WORLDS:
     w.close()
 shutil.rmtree(TMP, ignore_errors=True)
