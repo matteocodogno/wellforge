@@ -379,3 +379,35 @@ These are choices the agents made that the spec, plan and tasks did not dictate.
 - **Privacy.** Scrubbed at the tip: the acceptance VM's instance name, its two account names, its Lima home location, and one local scratch path.
   - **Historical exposure, values not reproduced:** commit 5f0421a (all four identifier classes), e5e6772 (the instance name) and 61b6c5e (the scratch path). All three are already on the remote branch. Per the operator, there is no history rewrite and no force-push.
 - **Live evidence preserved as recorded:** the Linux live acceptance closed `incomplete`, not accepted; effort unknown; the deadline kill exercised only by the fake scenario; the argv scan sampled only after the run.
+
+## Final test-only closure (2026-12-13)
+
+Authorized by the operator after the QE re-check at f54b0e5: one test-only round (option B) plus one CI iteration. No production code change.
+
+- **The defect.** The mutant `delivery:forge-case-walk-dropped` survived the delivery suite on macOS and Linux.
+  - It disables `_walk`'s refusal of a top-level `.forge` written in another case (`.Forge`).
+  - `_with_input_forge` refuses the same name again with the same code, `forge_case`.
+  - X2 asserts only the code, so it could not tell the two layers apart.
+  - QE refuted the case-insensitive-filesystem hypothesis.
+- **The two layers are not equivalent.** The early refusal has an observable guarantee of its own: the runner never opens, counts or stores anything under a name it owns in another case. Without it, the walk reads every file under `.Forge`, counts them against the caps, stages them, and writes them into the scratch object store with the batch `hash-object`. Only then does the second layer refuse.
+- **Regression X2b** (`forgesched-delivery.test.py`). The workspace holds `.Forge/runs/x.json` and a 4 KiB payload. The test asserts:
+  - the refusal code is `forge_case`;
+  - no path under `.Forge` was read (`_read_regular`) or staged (`_stage`);
+  - `hash-object` was never run.
+
+  It spies on the instance's own methods and restores them afterwards. It asserts a security and side-effect invariant, not a mutation-score artefact. Both defence-in-depth checks are kept.
+- **Measured.**
+  - Unmodified baseline: delivery suite 396/0 on macOS, 336/0 on Linux (Ubuntu 24.04 container, umask 022 as in CI; the Linux count is lower because some cases are platform-specific).
+  - With the mutant applied: macOS 393/3 and Linux 333/3. The 3 failures are exactly X2b's read, staged and hash-object assertions; the refusal code itself still matched. The mutant is killed for the intended reason.
+  - Full mutation suite on macOS: 131 mutants, 130 killed, 0 survived, 1 documented equivalent, exit 0. The equivalent is `hist:complete-stays-depth-1`, recorded with the D-SHALLOW-1 round: a depth-1 complete-history fetch is then deepened from the same source, so it yields the same refs and history with one more round trip. It is unrelated to this defect.
+- **Evidence preservation.** `git diff --name-only 7cafce1` lists only README.md, site/index.html, the spec records and `forgesched-delivery.test.py`. Production code, runtime configuration and dependencies are byte-identical to the live-tested candidate, so window 3's live evidence still applies to the shipped code. Preserved unchanged:
+  - window 2 `incomplete`; window 3 `accepted`;
+  - effort unknown;
+  - deadline enforcement not exercised live;
+  - cost as an estimate, with actual incremental cost $0;
+  - the failed QE at 81c15f2 and f54b0e5;
+  - CI 49017733331 attempt 1 (failed: Maven 429) and attempt 2 (green).
+- **Operational incident (window 3), recorded.**
+  - What happened: stopping the argv sampler inside the VM used `pkill -u <runner-user> -f <sampler path>`, a pattern kill, against the standing rule. It matched the sampler and the shell that ran it (whose command line contained the pattern). That aborted the first cleanup invocation before it did anything.
+  - Impact: none on the evidence. The run had already closed; cleanup was rerun; the runner-user process list was empty before deletion.
+  - Rule kept: cleanup uses explicit process ids read from the process's own record (pid files, `pgrep` output inspected before `kill <pid>`) and owned resources by name only.

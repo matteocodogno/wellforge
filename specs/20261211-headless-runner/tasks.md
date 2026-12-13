@@ -70,6 +70,7 @@ synced: 2026-12-12
   - remediation round 2026-12-12 (D-SETTINGS-1, D-NATCONT-1, D-AUTH-1): AC-2.2, AC-5.1, AC-9.1, AC-12.1 and AC-12.2 amended; the live run must be repeated with the changed launch configuration before T12 can close (decisions.md)
   - live acceptance repeated 2026-12-12 at 7cafce1 (window 3): closed `accepted`, 2 of 3 attempts, review PASS, 10 real checks; evidence in linux-acceptance.md §11
   - final QE re-check 2026-12-12 at 1d5ce6e: FAIL on one defect only: mutant `delivery:forge-case-walk-dropped` survives on macOS and Linux (a redundant second-layer check; T8's done-when does not hold). T12 stays open: the fix needs an authorized round; eval and done gate not run
+  - test-only closure 2026-12-13 (option B): regression X2b kills the mutant on macOS and Linux for the intended reason; full mutation suite 131 mutants, 130 killed, 1 documented equivalent, exit 0; production code identical to 7cafce1 (decisions.md)
 
 ## Coverage
 

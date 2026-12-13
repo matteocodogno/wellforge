@@ -698,6 +698,31 @@ def _():
             lambda: rr.import_container(None, base, subject=SUBJ, body="", date=DATE, patch=patch))
 
 
+@case("X2b L5: a mis-cased top-level .forge is refused by the walk itself: nothing under it is read, staged or written as a blob")
+def _():
+    # Defence in depth: _walk refuses the entry when it meets it, and _with_input_forge refuses it again on the root entries. Both give
+    # `forge_case`, so X2 cannot tell them apart. The early refusal's own guarantee is observable: the runner never opens a file below a
+    # name it owns in another case, never counts it against the caps and never writes it into the object store (no `hash-object`).
+    rr, base = seeded(PLAIN)
+    w = workspace_of(rr, base)
+    write(os.path.join(w, ".Forge", "runs", "x.json"), "{}")
+    write(os.path.join(w, ".Forge", "zz-payload.bin"), b"\0" * 4096)
+    read, staged, git_cmds = [], [], []
+    real_read, real_stage, real_run = rr._read_regular, rr._stage, rr._run
+    rr._read_regular = lambda dir_fd, name, st, path: (read.append(path), real_read(dir_fd, name, st, path))[1]
+    rr._stage = lambda scratch, acc, path, data: (staged.append(path), real_stage(scratch, acc, path, data))[1]
+    rr._run = lambda scratch, g, args, **kw: (git_cmds.append(args[0] if args else ""), real_run(scratch, g, args, **kw))[1]
+    try:
+        refused("snapshot with a top-level .Forge holding files", "forge_case",
+                lambda: rr.snapshot(w, base, subject=SUBJ, body="", date=DATE))
+    finally:
+        del rr._read_regular, rr._stage, rr._run
+    C.check("... no file under .Forge was read", [p for p in read if p.casefold().startswith(".forge/")], [])
+    C.check("... nothing under .Forge was staged", [p for p in staged if p.casefold().startswith(".forge/")], [])
+    C.check("... and no blob was written to the object store (the refusal precedes the batch hash-object)",
+            git_cmds.count("hash-object"), 0)
+
+
 @case("X2 L5: a top-level .Forge / .FORGE (any case) is refused, not delivered; the exact .forge is still excluded and the input's kept")
 def _():
     rr, base = seeded(PLAIN)           # no .forge: on a case-insensitive file system .Forge would fold onto it
