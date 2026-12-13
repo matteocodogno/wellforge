@@ -1278,7 +1278,9 @@ def _():
         os.close(fd)
         return iid
     eid = provisioned(pin["dockerfile_sha256"], pin["base_image_digest"], ["ca-certificates=20250419+deb13u1"], "10002:10002")
-    cid = provisioned(claude.dockerfile_sha256, claude.base_image_digest, ["%s=1" % p for p in claude.packages], "10001:10001")
+    # the harness definition's base is the published worker's pin (null until it is published): a synthetic one stands in
+    cid = provisioned(claude.dockerfile_sha256, claude.base_image_digest or "sha256:" + "c" * 64,
+                      ["%s=1" % p for p in claude.packages], "10001:10001")
     client = type("Cl", (), {"image_inspect": lambda self, iid, deadline=None: json.loads(json.dumps(rig.fake.images[iid]))})()
     wimg = IM.VerifiedImage(image_id=rig.image, user="10001:10001", volumes=(), provenance={})
     claude_def = os.path.join(repo, "adapters", "worker-image-claude", "definition.json")

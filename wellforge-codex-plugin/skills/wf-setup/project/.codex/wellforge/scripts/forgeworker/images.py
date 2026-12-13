@@ -13,6 +13,9 @@ file; a pulled image's pinned digest is in `RepoDigests`; `Config.User` is a num
 credential-like name; every `Config.Volumes` path is shadowable (§9.1); the platform equals the daemon's.
 For a gate-runtime definition (WF-008C amendment I13-P1) the record and the labels also carry `gate_runtime_sha256`, and both
 must equal the digest the caller computed from its own plugin revision (`forgesched/gateruntime.py`).
+For a harness definition (WF-008C §7.7: `worker-image-claude`, derived on the node from the published worker by `forge-node
+image derive-harness`) the record and the labels also carry HARNESS_FIELDS (the harness name, version, binary sha256, signed
+manifest sha256 and signing-key fingerprint), and each must equal the definition's `harness` pin.
 
 Standard library only (and `fs`, for the protected file read).
 """
@@ -33,6 +36,11 @@ RECORD_KEYS = frozenset(FIELDS) | {"image_id"}
 # one more provenance field, the sha256 of the closure's runtime manifest (forgesched/gateruntime.py). It is required for such
 # a definition and forbidden for any other, so the label set stays exact either way.
 GATE_FIELD = "gate_runtime_sha256"
+# WF-008C §7.7: a node-derived harness image (definition `harness: {...}`) records the pinned harness it installs. Required
+# for such a definition and forbidden for any other, like GATE_FIELD; the definition's pin decides every value.
+HARNESS_FIELDS = ("harness_name", "harness_version", "harness_binary_sha256", "harness_manifest_sha256",
+                  "harness_signing_fingerprint")
+HARNESS_PIN_KEYS = ("name", "version", "platform", "binary_sha256", "binary_size", "manifest_sha256", "signing_fingerprint")
 MAX_PROVENANCE = 64 * 1024
 MAX_VOLUMES = 16
 _IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -52,11 +60,24 @@ class Definition:
     base_image_digest: str
     packages: tuple
     gate_runtime: bool = False
+    harness: tuple = ()       # a harness definition's pin as sorted (key, value) pairs (HARNESS_PIN_KEYS); () = no harness
+
+
+def harness_pin(definition):
+    """The definition's harness pin as a dict (HARNESS_PIN_KEYS), or None for an image without a harness."""
+    return dict(definition.harness) if definition.harness else None
+
+
+def harness_provenance(pin):
+    """The HARNESS_FIELDS values a harness pin dictates."""
+    return {"harness_name": pin["name"], "harness_version": pin["version"], "harness_binary_sha256": pin["binary_sha256"],
+            "harness_manifest_sha256": pin["manifest_sha256"], "harness_signing_fingerprint": pin["signing_fingerprint"]}
 
 
 def fields_for(definition):
-    """The provenance fields an image of `definition` records (FIELDS, plus GATE_FIELD for a gate-runtime image)."""
-    return FIELDS + ((GATE_FIELD,) if definition.gate_runtime else ())
+    """The provenance fields an image of `definition` records (FIELDS, plus GATE_FIELD for a gate-runtime image, plus
+    HARNESS_FIELDS for a harness image)."""
+    return FIELDS + ((GATE_FIELD,) if definition.gate_runtime else ()) + (HARNESS_FIELDS if definition.harness else ())
 
 
 @dataclass(frozen=True)
@@ -80,13 +101,37 @@ def load_definition(path):
     gate = d.get("gate_runtime", False)
     if not isinstance(gate, bool):
         raise ValueError("gate_runtime is a boolean")
+    harness = d.get("harness")
+    if harness is not None:
+        harness = _check_harness_pin(harness)
+        if not gate:
+            raise ValueError("a harness image is derived from the gate-runtime worker (gate_runtime: true)")
     return Definition(dockerfile_sha256=d["dockerfile_sha256"], base_image=d["base_image"],
-                      base_image_digest=d["base_image_digest"], packages=tuple(d["packages"]), gate_runtime=gate)
+                      base_image_digest=d["base_image_digest"], packages=tuple(d["packages"]), gate_runtime=gate,
+                      harness=tuple(sorted(harness.items())) if harness else ())
+
+
+_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+_FPR = re.compile(r"^[0-9A-F]{40}$")
+
+
+def _check_harness_pin(h):
+    """A definition's `harness` pin, checked for shape (ValueError otherwise)."""
+    if not isinstance(h, dict) or tuple(sorted(h)) != tuple(sorted(HARNESS_PIN_KEYS)):
+        raise ValueError("a harness pin is exactly %s" % (sorted(HARNESS_PIN_KEYS),))
+    if not (h["name"] == "claude-code" and isinstance(h["version"], str) and _VERSION.match(h["version"])
+            and h["platform"] == "linux-arm64"
+            and all(isinstance(h[k], str) and _SHA.match(h[k]) for k in ("binary_sha256", "manifest_sha256"))
+            and isinstance(h["binary_size"], int) and not isinstance(h["binary_size"], bool) and 0 < h["binary_size"]
+            and isinstance(h["signing_fingerprint"], str) and _FPR.match(h["signing_fingerprint"])):
+        raise ValueError("a harness pin names claude-code, an exact version, linux-arm64, sha256 digests, a size and a "
+                         "40-hex uppercase signing-key fingerprint")
+    return dict(h)
 
 
 def labels_for(prov):
     """The labels provisioning writes (and verification expects) for a provenance record (GATE_FIELD only when it has one)."""
-    keys = FIELDS + ((GATE_FIELD,) if GATE_FIELD in prov else ())
+    keys = FIELDS + ((GATE_FIELD,) if GATE_FIELD in prov else ()) + tuple(k for k in HARNESS_FIELDS if k in prov)
     return {PROVENANCE_PREFIX + k.replace("_", "-"):
             ",".join(sorted(prov[k])) if k == "packages" else prov[k] for k in keys}
 
@@ -101,7 +146,7 @@ def _pkg_names(pkgs):
     return sorted(p.split("=", 1)[0] for p in pkgs)
 
 
-def _read_record(state_dir, image_id, owners, allow_sticky, gate_runtime=False):
+def _read_record(state_dir, image_id, owners, allow_sticky, gate_runtime=False, harness=False):
     images_dir = os.path.join(state_dir, "images")
     name = os.path.basename(provenance_path(state_dir, image_id))
     try:
@@ -128,8 +173,13 @@ def _read_record(state_dir, image_id, owners, allow_sticky, gate_runtime=False):
         rec = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise _unverified("provenance_invalid", "the provenance record is not valid JSON") from None
-    if not isinstance(rec, dict) or set(rec) != (RECORD_KEYS | {GATE_FIELD} if gate_runtime else RECORD_KEYS):
+    want = RECORD_KEYS | ({GATE_FIELD} if gate_runtime else set()) | (set(HARNESS_FIELDS) if harness else set())
+    if not isinstance(rec, dict) or set(rec) != want:
         raise _unverified("provenance_invalid", "the provenance record has missing or unknown fields")
+    if harness and not (all(isinstance(rec[k], str) and rec[k] and len(rec[k]) <= 256 for k in HARNESS_FIELDS)
+                        and _SHA.match(rec["harness_binary_sha256"]) and _SHA.match(rec["harness_manifest_sha256"])
+                        and _FPR.match(rec["harness_signing_fingerprint"])):
+        raise _unverified("provenance_invalid", "a harness provenance field is malformed")
     if gate_runtime and not (isinstance(rec[GATE_FIELD], str) and _SHA.match(rec[GATE_FIELD])):
         raise _unverified("provenance_invalid", "the gate runtime digest is not a sha256")
     if not (isinstance(rec["dockerfile_sha256"], str) and _SHA.match(rec["dockerfile_sha256"])
@@ -144,12 +194,12 @@ def _read_record(state_dir, image_id, owners, allow_sticky, gate_runtime=False):
     return rec
 
 
-def recorded_provenance(state_dir, image_id, *, gate_runtime=False, owners=None, allow_sticky=False):
+def recorded_provenance(state_dir, image_id, *, gate_runtime=False, harness=False, owners=None, allow_sticky=False):
     """The node's protected provenance record of `image_id` (written by `forge-node image pull`), checked for shape and for
     naming this Id; `image_unverified` otherwise. A read of the record only: the image itself is verified at launch (`verify`)."""
     if not isinstance(image_id, str) or not _IMAGE_ID.match(image_id):
         raise _unverified("bad_image_id", "an image is identified by its Id, sha256:<64 hex>")
-    return _read_record(state_dir, image_id, owners, allow_sticky, gate_runtime)
+    return _read_record(state_dir, image_id, owners, allow_sticky, gate_runtime, harness)
 
 
 def _credential_like(name):
@@ -206,13 +256,15 @@ def verify(client, image_id, *, definition, state_dir, platform, repo_digest=Non
         raise
     if info.get("Id") != image_id:
         raise _unverified("id_mismatch", "the daemon answered for another image Id")
-    rec = _read_record(state_dir, image_id, owners, allow_sticky, definition.gate_runtime)
+    rec = _read_record(state_dir, image_id, owners, allow_sticky, definition.gate_runtime, bool(definition.harness))
     prov = {k: rec[k] for k in fields_for(definition)}
     if (prov["dockerfile_sha256"] != definition.dockerfile_sha256 or prov["base_image_digest"] != definition.base_image_digest
             or _pkg_names(prov["packages"]) != sorted(definition.packages)):
         raise _unverified("definition_mismatch", "the provenance record differs from the pinned definition")
     if definition.gate_runtime and prov[GATE_FIELD] != gate_runtime_sha256:
         raise _unverified("gate_runtime_mismatch", "the recorded gate runtime is not the control plane's own plugin revision")
+    if definition.harness and {k: prov[k] for k in HARNESS_FIELDS} != harness_provenance(harness_pin(definition)):
+        raise _unverified("harness_mismatch", "the recorded harness is not the definition's pinned harness")
     cfg = info.get("Config") if isinstance(info.get("Config"), dict) else {}
     labels = {k: v for k, v in (cfg.get("Labels") or {}).items() if str(k).startswith(PROVENANCE_PREFIX)}
     if labels != labels_for(prov):
