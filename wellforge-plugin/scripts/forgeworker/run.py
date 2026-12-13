@@ -802,7 +802,8 @@ def _drive(c):
     out["exit"] = None if exit_info is None else dataclasses.asdict(exit_info)
     if cancelled:
         prog = cancel_mod.Canceller(backend, handle, c.cancels, clock=c.clock, sleeper=c.sleeper, grace_s=req.grace_s,
-                                    poll_s=min(0.5, max(0.01, req.grace_s / 4))).execute()
+                                    poll_s=min(0.5, max(0.01, req.grace_s / 4)),
+                                    observe=(lambda: _egress_observe(c, backend, handle)) if neg.egress is not None else None).execute()
         out["cancel"] = prog
         env.point("after_cancel")
         if not prog["verified"]:
@@ -1014,13 +1015,42 @@ def _egress_lost(c, backend, handle):
     return True
 
 
+def _egress_observe(c, backend, handle):
+    """I11a: while a cancellation whose first request is NOT the enforcement loss (an operator's, a timeout) is still unverified, the
+    plane is observed again; a loss (or an unobservable plane: fail closed) is remembered and returned, and `Canceller` records it in
+    the ledger's progress next to the first request. It never re-labels that request."""
+    if getattr(c, "egress_lost", None):
+        return c.egress_lost
+    if ((c.cancels.requested() or {}).get("reason")) == EGRESS_LOST:
+        return None
+    health = getattr(backend, "health", None)
+    if health is None:
+        return None
+    try:
+        lost = health(handle)
+    except Exception:  # noqa: BLE001 - an unobservable plane is a lost one (fail closed)
+        lost = ["unobservable"]
+    if lost:
+        c.egress_lost = list(lost)
+        return c.egress_lost
+    return None
+
+
 def _egress_outcome(c, ok, error):
     """I11: the outcome of an attempt whose cancellation was requested because its enforcement plane was lost (the ledger's FIRST request
     names it, so an operator cancel that came first stays an operator cancel). Same status as any cancellation (WF-008A); never `ok`;
     the error names the loss, and an error the attempt also met is kept in its detail. Not a retry signal: nothing here retries."""
     first = c.cancels.requested() or {}
     if first.get("reason") != EGRESS_LOST:
-        return ok, error
+        if not getattr(c, "egress_lost", None):
+            return ok, error
+        # I11a: another request came first (it stands: the ledger is not re-labelled), and the plane was lost before termination was
+        # verified - the loss stays visible: never `ok`, the error names it, the first request is in its detail
+        detail = {"by": "egress-health", "lost": c.egress_lost, "first_request": {"by": first.get("by"), "reason": first.get("reason")}}
+        if error is not None:
+            detail["also"] = error
+        return False, {"code": EGRESS_LOST, "message": "the run's egress enforcement was lost while its cancellation (%s) was not yet verified"
+                       % first.get("reason"), "detail": detail}
     detail = {"by": first.get("by"), "lost": getattr(c, "egress_lost", None)}
     if error is not None:
         detail["also"] = error

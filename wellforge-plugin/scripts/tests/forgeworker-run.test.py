@@ -712,6 +712,90 @@ def _():
     C.check("a surviving (pid, start time) pair of the worker's tree blocks even a verified backend (AC-7.2, AC-10.7)", (prog["verified"], prog["survivors"]), (False, [{"pid": 7, "start_time": "1"}]))
 
 
+@case("C3a I11a Canceller.observe: a loss seen before termination is verified is recorded once in the progress, next to the first request")
+def _():
+    d = os.path.join(ROOT, uniq("cl"))
+    os.makedirs(d, mode=0o700)
+    led = CN.CancelLedger(d, allow_sticky=True)
+    led.request("operator", "user asked")
+    calls = []
+    seq = [None, ["relay"], ["relay", "forwarder"]]
+
+    def obs():
+        calls.append(1)
+        return seq[min(len(calls) - 1, len(seq) - 1)]
+    be = StubBackend([bad_report(states={"x": "running"}), ok_report()], ["running"])
+    clock = FakeClock()
+    prog = CN.Canceller(be, None, led, clock=clock, sleeper=lambda s: clock.advance(s), grace_s=4, poll_s=2, observe=obs).execute()
+    C.check("observed before TERM, then on each grace poll until a loss; the first loss is kept", (prog["egress_lost"], len(calls), prog["verified"]),
+            (["relay"], 2, True))
+    C.check("the loss is durable in the ledger's progress; the first request is unchanged", (led.progress().get("egress_lost"), led.requested()["by"], led.requested()["reason"]),
+            (["relay"], "operator", "user asked"))
+    led2 = CN.CancelLedger(os.path.join(d, "b"), allow_sticky=True)
+    os.makedirs(os.path.join(d, "b"), mode=0o700)
+    led2.request("operator", "user asked")
+    prog = CN.Canceller(StubBackend([ok_report()], ["exited"]), None, led2, clock=FakeClock(), sleeper=lambda s: None, observe=lambda: None).execute()
+    C.check("an intact plane: nothing recorded", ("egress_lost" in prog, "egress_lost" in led2.progress()), (False, False))
+    led3 = CN.CancelLedger(os.path.join(d, "c"), allow_sticky=True)
+    os.makedirs(os.path.join(d, "c"), mode=0o700)
+    led3.request("operator", "user asked")
+    prog = CN.Canceller(StubBackend([ok_report()], ["exited"]), None, led3, clock=FakeClock(), sleeper=lambda s: None, observe=lambda: ["sandbox"]).execute()
+    C.check("a loss before the first signal is recorded even when TERM verifies at once", prog["egress_lost"], ["sandbox"])
+
+
+@case("C3b I11a outcome: another first request stands; a loss observed before verification makes the attempt never ok, error egress_enforcement_lost")
+def _():
+    class Ctx:
+        pass
+
+    def ctx(first, lost=None):
+        c = Ctx()
+        d = os.path.join(ROOT, uniq("eo"))
+        os.makedirs(d, mode=0o700)
+        c.cancels = CN.CancelLedger(d, allow_sticky=True)
+        c.cancels.request(*first)
+        if lost is not None:
+            c.egress_lost = lost
+        return c
+    c = ctx(("operator", "user asked"))
+    C.check("operator cancel, plane intact: unchanged (ok, no error)", RUN._egress_outcome(c, True, None), (True, None))
+    c = ctx(("operator", "user asked"), ["relay"])
+    ok, err = RUN._egress_outcome(c, True, None)
+    C.check("operator cancel then loss: not ok, egress_enforcement_lost, the first request named, the loss listed",
+            (ok, err["code"], err["detail"]["first_request"], err["detail"]["lost"]),
+            (False, "egress_enforcement_lost", {"by": "operator", "reason": "user asked"}, ["relay"]))
+    c = ctx(("controller", "timeout"), ["unobservable"])
+    ok, err = RUN._egress_outcome(c, True, {"code": "x", "message": "m"})
+    C.check("timeout then an unobservable plane: not ok, the other error kept in the detail", (ok, err["code"], err["detail"]["also"]["code"]),
+            (False, "egress_enforcement_lost", "x"))
+    c = ctx(("egress-health", "egress_enforcement_lost"), ["relay"])
+    ok, err = RUN._egress_outcome(c, True, None)
+    C.check("the loss itself first: the I11 outcome (by egress-health)", (ok, err["code"], err["detail"]["by"], "first_request" in err["detail"]),
+            (False, "egress_enforcement_lost", "egress-health", False))
+    # _egress_observe: once, fail closed, never for the loss's own request, nothing without a health probe
+    class _EgBackend:
+        def __init__(self, health):
+            self._health = health
+
+        def health(self, handle):
+            if isinstance(self._health, Exception):
+                raise self._health
+            return self._health
+    c = ctx(("operator", "user asked"))
+    be = _EgBackend(["forwarder"])
+    C.check("observe: the backend's lost roles", (RUN._egress_observe(c, be, None), c.egress_lost), (["forwarder"], ["forwarder"]))
+    be._health = []
+    C.check("observe: a remembered loss is not forgotten", RUN._egress_observe(c, be, None), ["forwarder"])
+    c = ctx(("operator", "user asked"))
+    C.check("observe: an unobservable plane is a lost one", RUN._egress_observe(c, _EgBackend(RuntimeError("gone")), None), ["unobservable"])
+    c = ctx(("operator", "user asked"))
+    C.check("observe: an intact plane -> nothing", (RUN._egress_observe(c, _EgBackend([]), None), getattr(c, "egress_lost", None)), (None, None))
+    c = ctx(("egress-health", "egress_enforcement_lost"))
+    C.check("observe: not again when the loss is the first request", RUN._egress_observe(c, _EgBackend(["relay"]), None), None)
+    c = ctx(("operator", "user asked"))
+    C.check("observe: no health probe (not a controlled-egress backend) -> nothing", RUN._egress_observe(c, object(), None), None)
+
+
 @case("C4 the ledger: owner-only, the first request stands, a symlinked directory is refused, a missing attempt is refused, a torn record is refused (AC-10.12)")
 def _():
     base = os.path.join(ROOT, uniq("cl"))
@@ -1086,13 +1170,19 @@ def _():
     # (e) the operator cancel came FIRST and the plane is then lost: the first request stands, it is not re-labelled
     rig = egress_rig()
     rig.fake.script("POST", r"/containers/[0-9a-f]+/kill", FD.status(204), times=1)       # the worker ignores the TERM: the relay can die meanwhile
-    p, resf = rig.spawn(egress_request(rig, grace_s=0.5), slice=0.1)
+    p, resf = rig.spawn(egress_request(rig, grace_s=2.0), slice=0.1)
     rig.wait_worker_running()
     RUN.request_cancel(rig.state, rig.runs, rig.k["run_id"], rig.k["attempt_id"], by="operator", reason="user asked", env=RUN.Env(allow_sticky=True))
     rig.fake.stop_relay()
     p.wait(120)
     res = json.load(open(resf))
     C.check("(e) operator first: the ledger keeps the operator's request", ((ledger_request(rig) or {}).get("by"), res["status"]), ("operator", "cancelled"))
+    err = res.get("error") or {}
+    prog = CN.CancelLedger(os.path.join(rig.runs, rig.k["run_id"], rig.k["attempt_id"]), allow_sticky=True).progress() or {}
+    C.check("(e) I11a: the later loss is NOT hidden - never ok, error egress_enforcement_lost naming the operator's first request",
+            (res["ok"], err.get("code"), ((err.get("detail") or {}).get("first_request") or {}).get("by"), "relay" in ((err.get("detail") or {}).get("lost") or [])),
+            (False, "egress_enforcement_lost", "operator", True))
+    C.check("(e) I11a: the loss is durable in the ledger's progress, next to the first request", "relay" in (prog.get("egress_lost") or []), True)
     rig.close()
 
     # (f) an ordinary harness failure (exit 3) with the plane intact: completed with the exit code, no egress error
