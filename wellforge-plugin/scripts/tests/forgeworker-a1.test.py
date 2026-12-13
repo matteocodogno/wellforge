@@ -30,6 +30,18 @@ from forgeworker.errors import WorkerError  # noqa: E402
 
 C = T.Checker("forgeworker-a1")
 ROOT = T.make_tmp()
+# The record directory is the root-owned <etc> (attempt_auth admits no sticky or group/other-writable ancestor: it has no
+# allow_sticky seam, by design). The temporary tree must therefore sit in a protected chain; a world-writable TMPDIR (Linux
+# /tmp, 1777) cannot host this suite. That is a precondition, reported as such - never a reason to loosen the product check.
+try:
+    from forgeworker import fs as _FS
+    _FS.check_path_chain(ROOT, owners=(os.geteuid(), 0))
+except WorkerError as _e:
+    print("  FAIL: precondition: the temporary root %s is not in a protected chain (%s). Run this suite with TMPDIR set to a "
+          "directory whose every ancestor is owned by root or this user and is not group/other-writable (CI: /usr/local/wf-tmp)."
+          % (ROOT, _e))
+    T.cleanup(ROOT)
+    sys.exit(1)
 ME = (os.geteuid(), 0)      # this euid plays root (the ancestors of the temporary tree are root-owned)
 REQUEST = {"request_id": "rq-a1", "objective": "hello", "envelope": {"backend": "container"}}
 REQ = canonical.fingerprint(REQUEST)
