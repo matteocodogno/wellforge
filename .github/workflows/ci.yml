@@ -1836,6 +1836,10 @@ jobs:
   #   be skipped. No secret, no model, no paid step. The `none` network gates and verifier never reach the network.
   wf008c-arm64-integration:
     name: WF-008C integration (linux/arm64, rootful dockerd, published images)
+    # Package isolation in depth (integration.md §7.6): the private images are never pulled for a pull request from a fork,
+    # in addition to the repository's approval requirement for all external contributors and the packages' Actions access
+    # list (this repository only). A fork that edits this file still needs an owner's approval to run at all.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     permissions:
