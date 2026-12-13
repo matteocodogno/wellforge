@@ -289,3 +289,16 @@ The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
 - **Scenarios** K1–K8 are in `integration.md` §2.3 step 6a.
 - **Scope limits.** G1 success replaces neither D7 nor AC-6.1, and does not authorize production cloud-connected execution.
 - **Unchanged:** the 18:00 CET deadline, and the dependency on WF-008B's verified protected merge.
+
+## A1 binding identity (implementation refinement, 2026-12-13)
+
+- **Problem.** The A1 proposal named records `<run_id>.<attempt_id>`. Both ids are assigned by the system (at submit
+  and at claim), so no administrator can write the record before the attempt exists.
+- **Refinement, within the accepted bounds.** The record names the exact request (`request_digest`), the procedure
+  and the attempt sequence. Its first consumption binds the concrete run and attempt in a WF-007 store row. The
+  unique keys on the record and on the attempt make "first committed binding wins" and replay refusal structural.
+- **Consequences.**
+  - Execute and review still need separate records, because the procedure is part of the binding.
+  - A retried attempt still needs a new record, because the sequence is part of the binding.
+  - A resubmission of an identical request cannot reuse a consumed record.
+- **Unchanged:** the policy, the trust boundary (root writes, the service reads), and the number of authorizations. Full contract: `integration.md` §7.3.

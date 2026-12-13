@@ -713,3 +713,88 @@ The steps are strictly sequential. Each of 4–8 needs its own explicit authoriz
 - **Alternative:** a workflow job with `permissions: packages: write` and the job-scoped `GITHUB_TOKEN`. That would build and push from the exact candidate in CI. It changes the workflow and uses CI runs beyond the single integration iteration, so it needs an explicit decision.
 - **Status: stopped at this boundary** for images, as instructed.
 - Consequence: the integration CI cannot pull pinned GHCR digests, and G1 cannot provision the images, until this is decided.
+
+## 7. Completion round (operator authorization "Complete WF-008C", 2026-12-13)
+
+The authorization supersedes the 18:00 CET deadline. It accepts the integration checkpoint at 8ce434e as the base for
+one implementation round and at most two focused remediation rounds. Stop conditions: a real provider credential or
+paid call, a material scope, architecture or security-policy change, budget exhaustion, an unsatisfiable gate, an
+unresolvable external prerequisite, or completion. Every stop includes the G2/D7 readiness report (§3).
+
+### 7.1 Runtime provenance (this round)
+
+- **Orchestrating session:** Claude Code 2.1.334 with the synced wellforge plugin 2.66.0, unchanged and not reloaded (see `decisions.md`, provenance drift).
+- **Verification source:** the checkout at the recorded sha only. This covers the deterministic suites, `check-all`, the Codex regeneration, and CI on the branch's own workflows.
+- **Final gates:** QE, security, eval and the done gate run with the checkout's agents, rubric and gate scripts at the candidate sha.
+
+### 7.2 Budget ledger
+
+| # | Explicitly started run | Purpose | Sha | Result |
+|---|---|---|---|---|
+| — | (none yet) | | | |
+
+Budget: at most **5** explicitly started CI or image-publication workflow runs in total. Automatic post-merge CI on
+`main` does not count. One disposable `linux/arm64` guest for G1. Rounds: implementation 1/1 in progress,
+remediation 0/2.
+
+### 7.3 A1 contract (fixed before implementation)
+
+**Why not `<run_id>.<attempt_id>`.** Run ids are assigned by the scheduler at submit, and attempt ids by the WF-007
+claim at launch. An administrator therefore cannot name them before the attempt exists. Without a waiting state,
+which this feature does not add, a record keyed on them could never precede its launch.
+
+**The record identifies the attempt by what the operator knows in advance:**
+- the exact request (`request_digest`, computable before submit);
+- the procedure (`native-execute` or `native-review`);
+- the attempt sequence number within that task.
+
+The concrete `run_id` and `attempt_id` are bound when the record is consumed. A record can bind only one run and only
+one attempt. This is the accepted "first committed binding wins" (§1, A1 bounds).
+
+**Record contents.** One root-owned file per credential-bearing attempt,
+`<etc>/attempt-authorizations/<record_id>.json` (directory root 0755, files root 0644, removed at uninstall,
+covered by verify and doctor). Fields:
+
+| Field | Value |
+|---|---|
+| `schema` | `wellforge.attempt-authorization/v1` |
+| `record_id` | 32 hex characters from the kernel CSPRNG; also the file name |
+| `request_digest` | the exact request |
+| `procedure` | `native-execute` or `native-review` |
+| `attempt_seq` | the attempt sequence number |
+| `egress_profile` | the profile |
+| `policy_digest` | over the catalogue profile |
+| `worker_image_id`, `enforcement_image_id` | the `sha256:` image Ids |
+| `grants` | sorted list of `{name, slot}` |
+| `issued_at`, `expires_at` | UTC; expiry at most 24 h after issue |
+
+`forge-node authorize-attempt` writes the record as root. The service never writes it.
+
+**The record digest** is the canonical fingerprint of the whole record. Consumption binds that digest.
+
+**Consumption.** A WF-007 store migration adds an append-only `attempt_authorizations` table:
+- columns: `record_digest` UNIQUE, `record_id` UNIQUE, `attempt_id` PRIMARY KEY referencing `attempts`, `run_id`, `consumed_at`;
+- the row is written inside the holder-checked transaction that binds the attempt, before any credential exposure or launch;
+- the unique keys make a replay fail;
+- a crashed attempt's row stays visible to reconcile;
+- cancellation, cleanup and retirement never erase a row.
+
+**The verifier.** One production verifier serves both `authz.check_egress` and `authz.check_grants`. Its signature
+gains the two image Ids and the grant name/slot pairs. It returns True only when every one of these holds:
+- the file is a regular file, root-owned and not group- or world-writable;
+- the schema is known and every field matches exactly;
+- the record has not expired;
+- its consumption row binds exactly this attempt.
+
+Anything else is refused, and a pre-launch refusal is never retried (D-RETRY-1). The node service registers the verifier. Tests'
+production paths never register it, there is no unconditional callback, and `cloud_connected` stays unavailable.
+
+### 7.4 Work split
+
+The work runs in parallel per-task worktrees branched from this commit. Each lands as rebased commits on
+`wf008c-integration`. Shared files (README, FEATURES, the site, `check-all.sh`, the Codex package) are updated once,
+at integration:
+- **node:** T8 (I1, I3, I4, the A1 layout and command, the capability gate, the scanner amendment) and S-3;
+- **sched:** A1 store and verifier, T9 (I5, I9–I11, I11a, I12a/b), T9b API-key mode, T9c/I15;
+- **history:** T9a/I13, H1–H8;
+- **dist:** the worker-image lockfile, the GHCR publish workflow, the integration CI pull job.
