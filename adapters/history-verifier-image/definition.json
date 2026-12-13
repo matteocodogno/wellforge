@@ -7,6 +7,13 @@
     "ca-certificates",
     "git"
   ],
+  "published": {
+    "gate_runtime_sha256": "1b673459ad6c1d5ee504dab1450197bae5c5da1bfbd1af3ce97013732e66c0c8",
+    "image_id": "sha256:9e4148fc774b00d7edff8daee195496d6bbc7d7582473d8594a76d1d8804f9b8",
+    "manifest_digest": "sha256:500fc63158347313dd48b0291c9abe9c5898e8ed451af411deea8eb7c458a81f",
+    "platform": "linux/arm64",
+    "repository": "ghcr.io/matteocodogno/wellforge-wf008c-history-verifier"
+  },
   "schema": 1,
   "user": "10001:10001"
 }

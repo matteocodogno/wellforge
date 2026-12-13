@@ -8,6 +8,13 @@
     "ca-certificates",
     "git"
   ],
+  "published": {
+    "gate_runtime_sha256": "1b673459ad6c1d5ee504dab1450197bae5c5da1bfbd1af3ce97013732e66c0c8",
+    "image_id": "sha256:fc6f0f14e494b86553d1b24ebc4f96dcd9a0ab2d95bd8122c3ac8dfbf848c3a2",
+    "manifest_digest": "sha256:b6fe7648bc98c28e6307d0b096c045a84b81571fb3a7d3e990be3b3b9be169f0",
+    "platform": "linux/arm64",
+    "repository": "ghcr.io/matteocodogno/wellforge-wf008c-worker"
+  },
   "schema": 1,
   "user": "10001:10001"
 }

@@ -244,7 +244,9 @@ ENFORCEMENT_IMAGE = {"base_image": "python:3.12-slim",
                      # definition: {"repository": "ghcr.io/<owner>/<name>", "platform": "linux/arm64", "manifest_digest":
                      # the platform manifest's "sha256:<hex>", "image_id": "sha256:<hex>"}. None = not published: the node
                      # refuses to provision the enforcement image (forgenode.images). Never a tag.
-                     "published": None}
+                     "published": {"repository": "ghcr.io/matteocodogno/wellforge-wf008c-egress", "platform": "linux/arm64",
+                                   "manifest_digest": "sha256:933f8bd2907464a0b61fae789452486db0f3c886f1ac9b59869169fac962d6ea",
+                                   "image_id": "sha256:8c073fdb69dbe35d0910ffdf53fc5d6cdd4007108620e4d10c6570b3716542fe"}}
 
 
 def enforcement_provenance_ok(prov):
