@@ -5,6 +5,7 @@ No Docker, no network, no registry. The workflow is parsed with pyyaml when avai
 Run: python3 wellforge-plugin/scripts/tests/images-publish.test.py
 """
 import importlib.util
+import hashlib
 import json
 import os
 import subprocess
@@ -90,6 +91,26 @@ C.check("plan: one build per image, each linux/arm64 with max provenance, an SBO
         [all(s in ln for s in ("--platform linux/arm64", "--provenance=mode=max", "--sbom=true", "--push",
                                "org.opencontainers.image.revision=" + "c" * 40)) for ln in builds], [True, True])
 C.check("plan: no credential flag, no secret-looking argument", any(s in plan.stdout.lower() for s in ("password", "token", "secret")), False)
+# WF-008C amendment I13-P1: the gate-runtime images are built from a staged context carrying the closure and its digest
+sys.path.insert(0, os.path.join(REPO, "wellforge-plugin", "scripts"))
+from forgesched import gateruntime as GR  # noqa: E402
+GD = GR.digest(os.path.join(REPO, "wellforge-plugin"))
+plan2 = subprocess.run([sys.executable, "-I", os.path.join(REPO, "adapters", "images", "publish.py"), "--owner", "o", "--repo", "o/r",
+                        "--revision", "c" * 40, "--run-id", "7", "--out", os.path.join(tmp, "p.json"), "--plan",
+                        "--image", "history-verifier", "--image", "worker-claude", "--image", "egress-enforcement"],
+                       capture_output=True, text=True)
+b2 = {ln.rsplit(" ", 1)[1]: ln for ln in plan2.stdout.splitlines() if " buildx build " in ln}
+gated = sorted(os.path.basename(c) for c, ln in b2.items() if ("WF_GATE_RUNTIME_SHA256=%s" % GD) in ln)
+C.check("plan: the two gate-runtime images get WF_GATE_RUNTIME_SHA256 = the checkout's closure digest; the enforcement image does not",
+        (gated, any("WF_GATE_RUNTIME_SHA256" in ln for c, ln in b2.items() if c.endswith("egress-image"))),
+        (["history-verifier.context", "worker-claude.context"], False))
+ctxd = os.path.join(tmp, "history-verifier.context")
+C.check("the staged context holds the image directory, the closure, its manifest and gate-check.py",
+        all(os.path.exists(os.path.join(ctxd, x)) for x in ("Dockerfile", "verify.py", "gate/scripts/native-gate.py",
+                                                             "gate/config/gate-runtime.json", "gate-runtime.manifest.json", "gate-check.py")), True)
+with open(os.path.join(ctxd, "gate-runtime.manifest.json"), "rb") as f:
+    C.check("the staged manifest's digest is the build arg", hashlib.sha256(GR.canonical(json.loads(f.read()))).hexdigest(), GD)
+C.check("the history verifier runs as the worker uid 10001 (not the enforcement uid)", P.IMAGES["history-verifier"][2], "10001:10001")
 bad = subprocess.run([sys.executable, "-I", os.path.join(REPO, "adapters", "images", "publish.py"), "--owner", "o", "--repo", "o/r",
                       "--revision", "main", "--run-id", "7", "--out", os.path.join(tmp, "p.json"), "--plan"], capture_output=True, text=True)
 C.check("a revision that is not a full commit sha (a branch or tag name) is refused", bad.returncode != 0, True)

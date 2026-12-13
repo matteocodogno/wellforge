@@ -11,6 +11,8 @@ Checks: the answering Id equals the requested (recorded) Id; the provenance file
 the recorded fields and equals the definition (Dockerfile sha256, base image digest, package names); the labels equal the
 file; a pulled image's pinned digest is in `RepoDigests`; `Config.User` is a numeric non-root user; `Config.Env` has no
 credential-like name; every `Config.Volumes` path is shadowable (§9.1); the platform equals the daemon's.
+For a gate-runtime definition (WF-008C amendment I13-P1) the record and the labels also carry `gate_runtime_sha256`, and both
+must equal the digest the caller computed from its own plugin revision (`forgesched/gateruntime.py`).
 
 Standard library only (and `fs`, for the protected file read).
 """
@@ -27,6 +29,10 @@ from .errors import WorkerError
 PROVENANCE_PREFIX = "org.wellforge.provenance."
 FIELDS = ("dockerfile_sha256", "base_image_digest", "packages", "build_time", "builder_node_id")
 RECORD_KEYS = frozenset(FIELDS) | {"image_id"}
+# WF-008C amendment I13-P1: an image that carries the native gate runtime closure (definition `gate_runtime: true`) records
+# one more provenance field, the sha256 of the closure's runtime manifest (forgesched/gateruntime.py). It is required for such
+# a definition and forbidden for any other, so the label set stays exact either way.
+GATE_FIELD = "gate_runtime_sha256"
 MAX_PROVENANCE = 64 * 1024
 MAX_VOLUMES = 16
 _IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -45,6 +51,12 @@ class Definition:
     base_image: str
     base_image_digest: str
     packages: tuple
+    gate_runtime: bool = False
+
+
+def fields_for(definition):
+    """The provenance fields an image of `definition` records (FIELDS, plus GATE_FIELD for a gate-runtime image)."""
+    return FIELDS + ((GATE_FIELD,) if definition.gate_runtime else ())
 
 
 @dataclass(frozen=True)
@@ -65,14 +77,18 @@ def load_definition(path):
         d = json.loads(f.read().decode("utf-8"))
     if d.get("schema") != 1:
         raise ValueError("unsupported worker image definition schema")
+    gate = d.get("gate_runtime", False)
+    if not isinstance(gate, bool):
+        raise ValueError("gate_runtime is a boolean")
     return Definition(dockerfile_sha256=d["dockerfile_sha256"], base_image=d["base_image"],
-                      base_image_digest=d["base_image_digest"], packages=tuple(d["packages"]))
+                      base_image_digest=d["base_image_digest"], packages=tuple(d["packages"]), gate_runtime=gate)
 
 
 def labels_for(prov):
-    """The labels provisioning writes (and verification expects) for a provenance record."""
+    """The labels provisioning writes (and verification expects) for a provenance record (GATE_FIELD only when it has one)."""
+    keys = FIELDS + ((GATE_FIELD,) if GATE_FIELD in prov else ())
     return {PROVENANCE_PREFIX + k.replace("_", "-"):
-            ",".join(sorted(prov[k])) if k == "packages" else prov[k] for k in FIELDS}
+            ",".join(sorted(prov[k])) if k == "packages" else prov[k] for k in keys}
 
 
 def provenance_path(state_dir, image_id):
@@ -85,7 +101,7 @@ def _pkg_names(pkgs):
     return sorted(p.split("=", 1)[0] for p in pkgs)
 
 
-def _read_record(state_dir, image_id, owners, allow_sticky):
+def _read_record(state_dir, image_id, owners, allow_sticky, gate_runtime=False):
     images_dir = os.path.join(state_dir, "images")
     name = os.path.basename(provenance_path(state_dir, image_id))
     try:
@@ -112,8 +128,10 @@ def _read_record(state_dir, image_id, owners, allow_sticky):
         rec = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise _unverified("provenance_invalid", "the provenance record is not valid JSON") from None
-    if not isinstance(rec, dict) or set(rec) != RECORD_KEYS:
+    if not isinstance(rec, dict) or set(rec) != (RECORD_KEYS | {GATE_FIELD} if gate_runtime else RECORD_KEYS):
         raise _unverified("provenance_invalid", "the provenance record has missing or unknown fields")
+    if gate_runtime and not (isinstance(rec[GATE_FIELD], str) and _SHA.match(rec[GATE_FIELD])):
+        raise _unverified("provenance_invalid", "the gate runtime digest is not a sha256")
     if not (isinstance(rec["dockerfile_sha256"], str) and _SHA.match(rec["dockerfile_sha256"])
             and isinstance(rec["base_image_digest"], str) and _DIGEST.match(rec["base_image_digest"])
             and isinstance(rec["packages"], list) and rec["packages"]
@@ -154,13 +172,20 @@ def _check_config(cfg):
     return user, tuple(sorted(vols))
 
 
-def verify(client, image_id, *, definition, state_dir, platform, repo_digest=None, owners=None, allow_sticky=False, deadline=None):
+def verify(client, image_id, *, definition, state_dir, platform, repo_digest=None, owners=None, allow_sticky=False, deadline=None,
+           gate_runtime_sha256=None):
     """Verify the local image `image_id` (the recorded Id). Returns `VerifiedImage` or raises `image_unverified`.
-    `platform` is the daemon's `(os, architecture)` (required); `repo_digest` is the pinned digest of a pulled image."""
+    `platform` is the daemon's `(os, architecture)` (required); `repo_digest` is the pinned digest of a pulled image.
+    `gate_runtime_sha256` is required exactly for a gate-runtime definition: the digest the CONTROL PLANE computed from its own
+    plugin revision (forgesched/gateruntime.py), never the image's; the protected record and the label must both equal it."""
     if platform is None or len(platform) != 2:
         raise ValueError("the daemon platform (os, architecture) is required")
     if definition.dockerfile_sha256 is None or definition.base_image_digest is None or not definition.packages:
         raise ValueError("an unpinned definition cannot verify an image")
+    if definition.gate_runtime != (gate_runtime_sha256 is not None):
+        raise ValueError("a gate-runtime definition needs the control plane's gate runtime digest, and only it does")
+    if gate_runtime_sha256 is not None and not (isinstance(gate_runtime_sha256, str) and _SHA.match(gate_runtime_sha256)):
+        raise ValueError("the gate runtime digest is a sha256 (64 hex)")
     if repo_digest is not None and not _DIGEST.match(repo_digest):
         raise ValueError("a pinned digest is sha256:<64 hex>")
     if not isinstance(image_id, str) or not _IMAGE_ID.match(image_id):
@@ -173,11 +198,13 @@ def verify(client, image_id, *, definition, state_dir, platform, repo_digest=Non
         raise
     if info.get("Id") != image_id:
         raise _unverified("id_mismatch", "the daemon answered for another image Id")
-    rec = _read_record(state_dir, image_id, owners, allow_sticky)
-    prov = {k: rec[k] for k in FIELDS}
+    rec = _read_record(state_dir, image_id, owners, allow_sticky, definition.gate_runtime)
+    prov = {k: rec[k] for k in fields_for(definition)}
     if (prov["dockerfile_sha256"] != definition.dockerfile_sha256 or prov["base_image_digest"] != definition.base_image_digest
             or _pkg_names(prov["packages"]) != sorted(definition.packages)):
         raise _unverified("definition_mismatch", "the provenance record differs from the pinned definition")
+    if definition.gate_runtime and prov[GATE_FIELD] != gate_runtime_sha256:
+        raise _unverified("gate_runtime_mismatch", "the recorded gate runtime is not the control plane's own plugin revision")
     cfg = info.get("Config") if isinstance(info.get("Config"), dict) else {}
     labels = {k: v for k, v in (cfg.get("Labels") or {}).items() if str(k).startswith(PROVENANCE_PREFIX)}
     if labels != labels_for(prov):

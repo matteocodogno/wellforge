@@ -9,12 +9,15 @@ revision, nothing else). It executes nothing from that data: the repository is u
 checkout, so no `.gitattributes` filter or driver can run), git runs with no system, global or repository-chosen executable
 configuration, and the secret scanner runs with the image's own configuration only.
 
-    python3 -I verify.py --input <dir> [--git git] [--betterleaks /usr/local/bin/betterleaks] [--config <toml>]
+    python3 -I verify.py --input <dir> [--plugin /opt/wellforge/gate] [--git git] [--betterleaks /usr/local/bin/betterleaks]
 
 Output: exactly one JSON object on stdout (at most MAX_OUTPUT bytes), schema `wellforge.history-verdict/v1`:
   binding   what the verdict is about (procedure, base, revision, plan hash, run, attempt, bundle, scanner, config, this script)
   checks    {name: {result: pass | fail | incomplete, summary}} - prepare: history, predating; verify: history, predating,
-            secret-scan, linear-history, commit-lint (the native gate's history checks, with the same semantics)
+            assessment, secret-scan, linear-history, commit-lint. `predating` and `assessment` are computed by the PLUGIN'S
+            OWN forge-state.py (`--plugin`: the pinned gate runtime closure in the image, amendment I13-P1) in a private
+            checkout of the revision: `native_assessment` and `native_history_rows`, the very rows the host native done
+            gate applies (risk from base..revision, scope, diff, truncated history, predating work, authorization)
   findings  secret-scan findings: rule id, commit, path, line and an HMAC fingerprint under the run's salt. Never the secret,
             the match or the line's content (the scanner runs with --redact; those fields are dropped before output).
   repository_exclusions  every repository-controlled exclusion present in the scanned history (ignore files, scanner
@@ -24,8 +27,8 @@ Output: exactly one JSON object on stdout (at most MAX_OUTPUT bytes), schema `we
 Exit 0 when a verdict was emitted (whatever it says); 2 when the input itself is refused (then the object carries `error`).
 The runner treats anything but a well-formed, bound verdict as `incomplete`, never as a pass.
 
-Standard library only. The semantics of `predating`, `linear-history` and `commit-lint` are forge-state.py `_predating_work`
-and native-gate.py `builtin`; the parity is a test (forgesched-historyverify.test.py, H8).
+The verifier's own code is standard library only; the assessment is the plugin's (with its pinned PyYAML). The semantics of
+`linear-history` and `commit-lint` are native-gate.py `builtin`; the parity is a test (forgesched-historyverify.test.py, H8).
 """
 import argparse
 import hashlib
@@ -59,6 +62,12 @@ ALLOW_COMMENT = r"(gitleaks|betterleaks):allow"
 ORDER = ("commit the spec on its own first, then run prepare: work before the spec's commit "
          "is the baseline, work after it is assessed")
 # git with nothing ambient: no system or global configuration, no hooks, no protocol, no lazy fetch, no prompt
+# the same hardening for the plugin's own git calls (forge-state runs `git -C <checkout> ...` with the process environment)
+GIT_ENV_CONFIG = {"GIT_CONFIG_COUNT": "5", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null",
+                  "GIT_CONFIG_KEY_1": "protocol.allow", "GIT_CONFIG_VALUE_1": "never",
+                  "GIT_CONFIG_KEY_2": "core.fsmonitor", "GIT_CONFIG_VALUE_2": "false",
+                  "GIT_CONFIG_KEY_3": "core.attributesFile", "GIT_CONFIG_VALUE_3": "/dev/null",
+                  "GIT_CONFIG_KEY_4": "diff.external", "GIT_CONFIG_VALUE_4": ""}
 GIT_FLAGS = ["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "core.fsmonitor=false",
              "-c", "core.attributesFile=/dev/null", "-c", "diff.external=", "-c", "core.pager=cat",
              "-c", "log.showSignature=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
@@ -195,8 +204,47 @@ def bookkeeping(path, feature_rel):
     return path.startswith(".forge/runs/")
 
 
+def load_plugin(plugin):
+    """(forge-state, native-gate) from the pinned gate runtime closure, loaded by path (nothing from the bundle)."""
+    import importlib.util
+    sp = importlib.util.spec_from_file_location("wf_native_gate", os.path.join(plugin, "scripts", "native-gate.py"))
+    ng = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(ng)
+    return ng.FS, ng
+
+
+def checkout(git, repo, plan, work):
+    """A private checkout of the revision (a linked worktree of the private repository). No filter, driver or hook can
+    run: git has no system, global or repository-chosen configuration besides the hardening, and core.hooksPath is
+    /dev/null. Returns the worktree path or None."""
+    wt = os.path.join(work, "wt")
+    if git.run(repo, "worktree", "add", "--quiet", "--detach", wt, plan["revision"]) is None:
+        return None
+    return wt
+
+
+def assessment(fs, ng, wt, plan, procedure):
+    """(predating refusals, history rows, policy version) computed by the plugin's own forge-state at the revision."""
+    feature = os.path.basename(os.path.dirname(plan["spec_path"]))
+    spec, rel, fm, _text = ng.find_feature(wt, feature)
+    if rel.replace(os.sep, "/") != os.path.dirname(plan["spec_path"]):
+        return ["the plan's spec is not the feature's spec"], [("incomplete", "the plan's spec is not the feature's spec")], None
+    a = fs.native_assessment(spec, fm, wt, rel)
+    if procedure == "prepare":
+        head = plan["revision"]
+        pre = a.get("predates") or (fs._predating_work(spec, wt, head) if not fm.get("base") else [])
+        if a.get("history"):
+            pre = ["history incomplete: " + a["history"]]
+        return pre, [], a.get("policy")
+    rows = list(fs.native_history_rows(a))
+    if fm.get("base") != plan["base"]:
+        rows.append(("incomplete", "the spec's prepared base is not the authorized base the runner recorded"))
+    return list(a.get("predates") or []), rows, a.get("policy")
+
+
 def predating(git, repo, plan):
-    """forge-state.py `_predating_work(spec, root, base, at=revision)`, on the bare repository."""
+    """forge-state.py `_predating_work(spec, root, base, at=revision)`, on the bare repository (kept as the plugin-free
+    cross-check; the verdict uses the plugin's own result)."""
     base, at, rel = plan["base"], plan["revision"], plan["spec_path"]
     if git.run(repo, "merge-base", "--is-ancestor", base, at) is None:
         return ["base is not an ancestor of the judged revision"]
@@ -313,8 +361,11 @@ def main(argv=None):
     ap.add_argument("--input", required=True)
     ap.add_argument("--git", default="git")
     ap.add_argument("--betterleaks", default="/usr/local/bin/betterleaks")
-    ap.add_argument("--config", default="/opt/wellforge/betterleaks.toml")
+    ap.add_argument("--plugin", default="/opt/wellforge/gate")
+    ap.add_argument("--config", default=None, help="default: <plugin>/config/gates/betterleaks.toml")
     args = ap.parse_args(argv)
+    if args.config is None:
+        args.config = os.path.join(args.plugin, "config", "gates", "betterleaks.toml")
     try:
         plan = load_plan(args.input)
         bundle = os.path.join(args.input, "history.bundle")
@@ -332,7 +383,8 @@ def main(argv=None):
         binding = {"procedure": plan["procedure"], "base": plan["base"], "revision": plan["revision"],
                    "spec_path": plan["spec_path"], "plan_hash": plan["plan_hash"], "run_id": plan["run_id"],
                    "attempt_id": plan["attempt_id"], "bundle_sha256": bundle_sha, "scanner_sha256": scanner_sha,
-                   "config_sha256": config_sha, "verifier_sha256": sha256_file(os.path.abspath(__file__))}
+                   "config_sha256": config_sha, "verifier_sha256": sha256_file(os.path.abspath(__file__)),
+                   "policy_version": None}
         try:
             repo, refs = unbundle(git, bundle, work)
         except Refused as e:
@@ -344,9 +396,26 @@ def main(argv=None):
         checks = {"history": check_history(git, repo, plan, refs)}
         findings, excl = [], []
         if checks["history"]["result"] == "pass":
-            refusals = predating(git, repo, plan)
-            checks["predating"] = {"result": "fail" if refusals else "pass",
-                                   "summary": "; ".join(refusals)[:300] if refusals else "no work predates the base"}
+            wt = checkout(git, repo, plan, work)
+            if wt is None:
+                checks["history"] = {"result": "incomplete", "summary": "the revision could not be checked out privately"}
+            else:
+                os.environ.clear()
+                os.environ.update(git.env)
+                os.environ.update(GIT_ENV_CONFIG)
+                fs, ng = load_plugin(args.plugin)
+                try:
+                    refusals, rows, binding["policy_version"] = assessment(fs, ng, wt, plan, plan["procedure"])
+                except SystemExit as e:          # find_feature: no or several specs for the feature
+                    refusals, rows = [str(e)[:200]], [("incomplete", str(e)[:200])]
+                checks["predating"] = {"result": "fail" if refusals else "pass",
+                                       "summary": "; ".join(refusals)[:300] if refusals else "no work predates the base"}
+                if plan["procedure"] == "verify":
+                    kinds = {k for k, _m in rows}
+                    checks["assessment"] = {"result": "incomplete" if "incomplete" in kinds else "fail" if rows else "pass",
+                                            "summary": ("; ".join(m for _k, m in rows)[:300] if rows else
+                                                        "risk, scope, diff and authorization hold from base to revision")}
+        if checks["history"]["result"] == "pass":
             if plan["procedure"] == "verify":
                 excl = exclusions(git, repo, plan)
                 checks["secret-scan"], findings = secret_scan(git, repo, plan, args.betterleaks, args.config, work)

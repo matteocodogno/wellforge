@@ -14,6 +14,13 @@ For each image in IMAGES:
 5. a record is written to the publication file: repository, index digest, platform manifest digest, image Id, revision,
    run id, the provenance labels. Tags are navigation only: nothing downstream may resolve one for trust.
 
+A gate-runtime image (definition `gate_runtime: true`: worker-claude, history-verifier; amendment I13-P1) is built from a
+STAGED context: the image directory, the native gate runtime closure staged from this checkout's plugin
+(`forgesched/gateruntime.py`: `gate/` and `gate-runtime.manifest.json`) and `gate-check.py`. The closure digest computed here
+is passed as `WF_GATE_RUNTIME_SHA256`; the Dockerfile re-verifies every copied file, the interpreter and the wheel against it
+(build fails otherwise) and labels it; it is checked on the pulled image and recorded in the publication pin, where
+`forge-node image pull` and the runner compare it with their own.
+
 `--plan` prints the commands without running anything (the unit test uses it). Standard library only.
 """
 from __future__ import annotations
@@ -23,17 +30,21 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PLUGIN_DIR = os.path.join(REPO_ROOT, "wellforge-plugin")
+sys.path.insert(0, os.path.join(PLUGIN_DIR, "scripts"))
+from forgesched import gateruntime  # noqa: E402  - standard library only
 PLATFORM = "linux/arm64"
 # name -> (build context, extra build args source, required user)
 IMAGES = {
     "worker-claude": ("adapters/worker-image-claude", "harness", "10001:10001"),
     "egress-enforcement": ("adapters/egress-image", None, "10002:10002"),
-    "history-verifier": ("adapters/history-verifier-image", None, "10002:10002"),
+    "history-verifier": ("adapters/history-verifier-image", None, "10001:10001"),
 }
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -51,6 +62,19 @@ def load_definition(ctx):
     if not _DIGEST.match(d.get("base_image_digest", "")):
         raise SystemExit("%s: the base image is not pinned by digest" % ctx)
     return d
+
+
+def gate_context(ctx, workdir, name):
+    """The staged build context of a gate-runtime image and its closure digest (module docstring)."""
+    dest = os.path.join(workdir, "%s.context" % name)
+    if os.path.exists(dest):
+        shutil.rmtree(dest)
+    shutil.copytree(os.path.join(REPO_ROOT, ctx), dest, symlinks=True)
+    digest = gateruntime.stage(PLUGIN_DIR, dest)
+    shutil.copy2(os.path.join(REPO_ROOT, "adapters", "images", "gate-check.py"), os.path.join(dest, "gate-check.py"))
+    if digest != gateruntime.digest(PLUGIN_DIR):
+        raise SystemExit("%s: the staged gate runtime closure is not the checkout's" % name)
+    return dest, digest
 
 
 def harness_args(ctx):
@@ -114,6 +138,11 @@ def publish(name, owner, repo, revision, run_id, plan, workdir):
             "WF_PACKAGES": prov["packages"], "WF_BUILD_TIME": build_time, "WF_BUILDER_NODE_ID": prov["builder_node_id"]}
     if extra == "harness":
         args.update(harness_args(ctx))
+    context = os.path.join(REPO_ROOT, ctx)
+    if defn.get("gate_runtime") is True:
+        context, gate = gate_context(ctx, workdir, name)
+        prov["gate_runtime_sha256"] = gate
+        args["WF_GATE_RUNTIME_SHA256"] = gate
     ref = "ghcr.io/%s/wellforge-%s" % (owner, name)
     meta = os.path.join(workdir, "%s.metadata.json" % name)
     argv = ["docker", "buildx", "build", "--platform", PLATFORM, "--provenance=mode=max", "--sbom=true", "--push",
@@ -122,7 +151,7 @@ def publish(name, owner, repo, revision, run_id, plan, workdir):
             "--label", "org.opencontainers.image.source=https://github.com/%s" % repo]
     for k in sorted(args):
         argv += ["--build-arg", "%s=%s" % (k, args[k])]
-    run(argv + [os.path.join(REPO_ROOT, ctx)], plan)
+    run(argv + [context], plan)
     if plan:
         return {"image": name, "repository": ref}
     with open(meta, "rb") as f:
@@ -142,7 +171,8 @@ def publish(name, owner, repo, revision, run_id, plan, workdir):
             "provenance": dict(prov, packages=pins), "tag_is_navigation_only": "%s:%s" % (ref, revision),
             # exactly the node's publication pin (forgenode.images.check_published): definition.json "published" and,
             # for the enforcement image, forgeworker.egress.ENFORCEMENT_IMAGE["published"]
-            "pin": {"repository": ref, "platform": PLATFORM, "manifest_digest": pdig, "image_id": info["Id"]}}
+            "pin": dict({"repository": ref, "platform": PLATFORM, "manifest_digest": pdig, "image_id": info["Id"]},
+                        **({"gate_runtime_sha256": prov["gate_runtime_sha256"]} if "gate_runtime_sha256" in prov else {}))}
 
 
 def main(argv=None):
