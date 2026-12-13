@@ -1843,26 +1843,35 @@ EGRESS_SOURCE = os.environ.get("WF_DOCKER_EGRESS_IMAGE", "build")     # build | 
 def adopt_published_egress_image():
     """WF_DOCKER_EGRESS_IMAGE=published: the PINNED enforcement image (`forgeworker.egress.ENFORCEMENT_IMAGE["published"]`), already
     pulled by `<repository>@<platform manifest digest>` outside the suite (the CI job pulls it with its job token and removes the
-    credential before this runs), recorded on the suite node by forge-node's own provisioning path (`forgenode.images.adopt`: the
-    reference, the library and publication pins, the pinned Id and platform, the provenance labels, the protected record, WF-008A
-    verify). Nothing is built. An unpublished pin or an image that is not present is a FAILURE of every X section, never a skip."""
+    credential before this runs). Its protected record is written the way `forge-node image pull` writes it (this WF-008A suite
+    never imports forgenode, AC-9): the pinned Id, the digest among RepoDigests and the pinned platform are checked first, then the
+    record is the image's own provenance labels; WF-008A's `images.verify` (ERig, X4) then checks the labels, the record and the
+    library definition. Nothing is built. An unpublished pin, a missing image or any mismatch FAILS every X section."""
     from forgeworker import egress as EG
-    from forgenode import images as NI
-    from forgenode.errors import NodeError
     pin = EG.ENFORCEMENT_IMAGE.get("published")
     if pin is None:
         raise RuntimeError("WF_DOCKER_EGRESS_IMAGE=published, but the library pins no publication of the enforcement image "
                            "(ENFORCEMENT_IMAGE['published'] is None)")
     ref = "%s@%s" % (pin["repository"], pin["manifest_digest"])
-    client = D.DockerClient(SOCK, endpoint=D.EndpointPolicy([D.TrustedPeer(PEER.uid, PEER.exe)], allow_sticky=True,
-                                                            trusted_group=TRUSTED_GROUP))
-    try:
-        vi = NI.adopt(client, ref, state_dir=STATE, definition=EGRESS_DEFN_PATH, kind="enforcement", owners=None, allow_sticky=True)
-    except NodeError as e:
-        raise RuntimeError("the pinned enforcement image %s cannot be adopted: %s (%s)" % (ref, e.message, e.detail.get("reason")))
-    if vi.image_id != pin["image_id"]:
-        raise RuntimeError("the adopted enforcement image is %s, not the pinned %s" % (vi.image_id, pin["image_id"]))
-    return vi
+    st, _h, body = RAW.call("GET", "/images/%s/json" % ref)
+    if st != 200:
+        raise RuntimeError("the pinned enforcement image %s is not present on the daemon (HTTP %d)" % (ref, st))
+    info = json.loads(body)
+    if info.get("Id") != pin["image_id"]:
+        raise RuntimeError("the present enforcement image is %s, not the pinned %s" % (info.get("Id"), pin["image_id"]))
+    if not any(isinstance(d, str) and d.partition("@")[2] == pin["manifest_digest"] for d in info.get("RepoDigests") or []):
+        raise RuntimeError("the pinned manifest digest is not among the image's RepoDigests %s" % info.get("RepoDigests"))
+    if "%s/%s" % (info.get("Os"), info.get("Architecture")) != pin["platform"]:
+        raise RuntimeError("the enforcement image is %s/%s, the pin is %s" % (info.get("Os"), info.get("Architecture"), pin["platform"]))
+    lab = (info.get("Config") or {}).get("Labels") or {}
+    prov = {k: lab.get(IM.PROVENANCE_PREFIX + k.replace("_", "-")) for k in IM.FIELDS}
+    if not all(isinstance(v, str) and v for v in prov.values()):
+        raise RuntimeError("the enforcement image lacks a provenance label: %s" % sorted(k for k, v in prov.items() if not v))
+    prov["packages"] = prov["packages"].split(",")
+    fd = os.open(IM.provenance_path(STATE, info["Id"]), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, json.dumps(dict(prov, image_id=info["Id"])).encode())
+    os.close(fd)
+    return info["Id"], prov
 
 
 def provision_egress_image():
@@ -1874,13 +1883,13 @@ def provision_egress_image():
     if EGRESS_SOURCE not in ("build", "published"):
         raise RuntimeError("WF_DOCKER_EGRESS_IMAGE is build or published, not %r" % EGRESS_SOURCE)
     if EGRESS_SOURCE == "published":
-        vi = adopt_published_egress_image()
+        iid, prov = adopt_published_egress_image()
         _egress_catalogue(EG)
-        EGRESS.update(id=vi.image_id, defn=IM.load_definition(EGRESS_DEFN_PATH), pins=list(vi.provenance["packages"]))
-        print("#   egress enforcement image: %s (PUBLISHED %s@%s, adopted by forgenode.images.adopt); user %s; packages=%s"
-              % (vi.image_id, EG.ENFORCEMENT_IMAGE["published"]["repository"], EG.ENFORCEMENT_IMAGE["published"]["manifest_digest"],
-                 vi.user, ",".join(EGRESS["pins"])))
-        return vi.image_id
+        EGRESS.update(id=iid, defn=IM.load_definition(EGRESS_DEFN_PATH), pins=list(prov["packages"]))
+        print("#   egress enforcement image: %s (PUBLISHED %s@%s, recorded from its labels); packages=%s"
+              % (iid, EG.ENFORCEMENT_IMAGE["published"]["repository"], EG.ENFORCEMENT_IMAGE["published"]["manifest_digest"],
+                 ",".join(EGRESS["pins"])))
+        return iid
     defn = IM.load_definition(EGRESS_DEFN_PATH)
     base = "%s@%s" % (defn.base_image, defn.base_image_digest)
     code, out = RAW.oneshot(base, ["sh", "-c", "apt-get update -qq >/dev/null 2>&1; apt-cache policy %s" % " ".join(defn.packages)], user="0", entrypoint=[])

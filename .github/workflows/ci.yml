@@ -1825,11 +1825,13 @@ jobs:
   #   only. Each image is pulled by <repository>@<platform manifest digest> and its Id compared with the pin. The job then logs out
   #   and removes ~/.docker/config.json and checks that no credential is left, BEFORE any test step: no test process or container
   #   ever runs while a registry credential exists on the runner. The step that holds the token logs out on every exit path.
-  # - The node provenance records are written by forge-node's own provisioning code against the already-pulled local images
-  #   (forgenode.images.adopt: every pull check except the pull), inside each suite's own node state.
+  # - The node provenance records are written inside each suite's own node state, from the already-pulled local images: by
+  #   forge-node's own provisioning code in the H1/H7 suite (forgenode.images.adopt: every pull check except the pull), and in
+  #   forgeworker-docker (a WF-008A suite, which never imports forgenode: AC-9) from the image's labels after the pinned Id,
+  #   RepoDigests and platform checks, then WF-008A's own image verification.
   # - Then H1/H7 (forgesched-nativecontainer-docker.test.py) and forgeworker-docker's controlled-egress sections X1-X4 with the
-  #   pinned enforcement image (WF_DOCKER_EGRESS_IMAGE=published: adopted, never built), rootful, WF_REQUIRE_DOCKER=1: nothing
-  #   here can be skipped. No secret, no model, no paid step. The `none` network gates and verifier never reach the network.
+  #   pinned enforcement image (WF_DOCKER_EGRESS_IMAGE=published: never built), rootful, WF_REQUIRE_DOCKER=1: nothing here can
+  #   be skipped. No secret, no model, no paid step. The `none` network gates and verifier never reach the network.
   wf008c-arm64-integration:
     name: WF-008C integration (linux/arm64, rootful dockerd, published images)
     runs-on: ubuntu-24.04-arm
