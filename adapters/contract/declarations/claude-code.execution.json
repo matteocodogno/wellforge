@@ -23,7 +23,7 @@
       {
         "kind": "file",
         "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-        "lines": "68",
+        "lines": "80",
         "quote": "PROCEDURES = (\"native-execute\", \"native-review\")"
       }
     ]
@@ -39,7 +39,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "293",
+          "lines": "330",
           "quote": "def launch(self, ctx: LaunchContext) -> LaunchPlan:"
         }
       ]
@@ -53,7 +53,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "301",
+          "lines": "338",
           "quote": "\"--output-format\", \"stream-json\", \"--verbose\","
         }
       ]
@@ -83,7 +83,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "334",
+          "lines": "380",
           "quote": "return LaunchPlan(argv=tuple(argv), timeout_s=self.timeout_s,"
         }
       ]
@@ -97,7 +97,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "313",
+          "lines": "350",
           "quote": "argv += [\"--resume\", session]"
         }
       ]
@@ -141,7 +141,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "561",
+          "lines": "608",
           "quote": "error = is_error or (subtype or \"\").startswith(\"error\")"
         }
       ]
@@ -170,7 +170,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "305",
+          "lines": "342",
           "quote": "\"--permission-prompts\", \"none\","
         }
       ]
@@ -188,13 +188,13 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "303",
+          "lines": "340",
           "quote": "\"--plugin-dir\", self.plugin_dir,"
         },
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "329-330",
+          "lines": "371-372",
           "quote": "if self.credential_mode == \"api-key\": argv.append(\"--bare\")"
         }
       ]
@@ -209,7 +209,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "305",
+          "lines": "342",
           "quote": "\"--permission-prompts\", \"none\","
         }
       ]
@@ -223,7 +223,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "110",
+          "lines": "122",
           "quote": "PERMISSION_MODES = {\"native-execute\": \"acceptEdits\", \"native-review\": \"dontAsk\"}"
         }
       ]
@@ -237,19 +237,19 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "59",
+          "lines": "71",
           "quote": "API_KEY_NAME = \"ANTHROPIC_API_KEY\""
         },
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "112",
+          "lines": "124",
           "quote": "LOGIN_ACTION = \"CLAUDE_CONFIG_DIR={dir} claude auth login --claudeai\""
         },
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "200",
+          "lines": "223",
           "quote": "return Readiness.fail(\"harness_unavailable\", API_KEY_RESERVED)"
         }
       ]
@@ -266,7 +266,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "451",
+          "lines": "498",
           "quote": "\"cumulative_across_resume\": True,"
         }
       ]
@@ -281,7 +281,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "328",
+          "lines": "370",
           "quote": "argv += [\"--max-budget-usd\", _money(ctx.budget_usd)]"
         }
       ]
@@ -296,7 +296,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "302",
+          "lines": "339",
           "quote": "\"--setting-sources\", SETTING_SOURCES, \"--strict-mcp-config\","
         },
         {
@@ -316,7 +316,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "303",
+          "lines": "340",
           "quote": "\"--plugin-dir\", self.plugin_dir,"
         }
       ]
@@ -331,7 +331,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "302",
+          "lines": "339",
           "quote": "\"--setting-sources\", SETTING_SOURCES, \"--strict-mcp-config\","
         }
       ]
@@ -345,7 +345,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "537",
+          "lines": "584",
           "quote": "out = [event(\"message\", {\"role\": etype, \"subagent\": parent is not None})]"
         }
       ]
@@ -374,7 +374,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "552",
+          "lines": "599",
           "quote": "if etype == \"result\":"
         }
       ]

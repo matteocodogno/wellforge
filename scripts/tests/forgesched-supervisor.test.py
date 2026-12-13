@@ -1147,6 +1147,20 @@ calls = []
 rep = w.submit(key_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
 seen, t, det, sup = first_attempt(w, key_ad, ct, rep)
 C.check("a runner (trusted development): no A1 lookup, no grant from it", (calls, list(seen[0].grants)), ([], []))
+# (c2) T9b: the container API-key mode never dispatches outside an autonomous node's controlled-egress container attempt
+mode_ad = {"fake": _NeedsKey(ad["fake"])}
+mode_ad["fake"].credential_mode = "api-key-container"
+w = egress_world(session="scheduler")
+rep = w.submit(mode_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+w.cfg = _dc.replace(w.cfg, session="runner")
+seen, t, det, sup = first_attempt(w, mode_ad, ct, rep)
+C.check("api-key-container in a runner session (a stored request that bypassed submit): refused at dispatch, never launched",
+        (seen, det["class"], det["launched"], "api-key-container" in det["message"]), ([], "policy_violation", False, True))
+w = egress_world(session="scheduler", authorizations=lambda **kw: ([(dict(REC), "d")], []))
+rep = w.submit(mode_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+seen, t, det, sup = first_attempt(w, mode_ad, ct, rep)
+C.check("api-key-container on an autonomous node with its A1 record: dispatched with the key grant only",
+        (len(seen), list(seen[0].grants) if seen else None), (1, ["ANTHROPIC_API_KEY=env:WF_ANTHROPIC_KEY"]))
 # (d) the vault environment: exactly the slots the env grants name; never the service's own environment
 sup = egress_world(session="scheduler", credentials=lambda slots: {"WF_ANTHROPIC_KEY": "synthetic-not-a-key", "OTHER": "x",
                                                                    "WF_NUM": 3}).supervisor(ad, ct)

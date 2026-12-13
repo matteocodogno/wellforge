@@ -101,6 +101,7 @@ HEAD_PROCEDURES_GATE = ("prepare",)
 NO_HEAD_PROCEDURES = ("native-review",)
 
 
+API_KEY_CONTAINER = "api-key-container"     # WF-008C: the Claude Code adapter's container API-key mode (§3.1)
 EGRESS_LOST = "egress_enforcement_lost"     # WF-008C I11: forgeworker.run.EGRESS_LOST, a failure class of its own (never retried)
 
 
@@ -633,6 +634,11 @@ class Supervisor:
             spec["harness_config"] = list(info["harness_config"])
         net = a.network = attempt_network(a.spec.get("kind"), backend, env.get("network_policy", "none"),
                                           adapter_policy=info.get("network_policy"))
+        if (getattr(self.adapters.get(info.get("adapter")), "__dict__", None) or {}).get("credential_mode") == API_KEY_CONTAINER and (
+                backend != "container" or net["requested"] != "controlled-egress" or self.cfg.session != "scheduler"):
+            # WF-008C §3.1: the container API-key mode runs only isolated, under controlled egress, with an A1 record
+            raise SchedError("policy_violation", "the %s mode runs only on an autonomous node's container backend under "
+                             "controlled-egress" % API_KEY_CONTAINER, {"reason": "api_key_container_not_isolated"})
         who = "uid:%s" % rq.get("caller_uid")
         data = {"run_id": a.run_id, "task_id": a.task_id, "attempt_id": a.attempt_id, "holder": self.holder,
                 "token": a.token, "repo": self.repo.path, "sha": input_sha, "state_dir": self.node_state, "spec": spec,

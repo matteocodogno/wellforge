@@ -35,6 +35,17 @@ Credential modes:
   reads no OAuth login and no keychain. The scheduler does not pass credential grants to attempts,
   so readiness checks the grant's shape and then refuses `harness_unavailable` (fail closed, before
   any row or dispatch). End-to-end API-key execution is assigned to WF-008C.
+* `api-key-container` (WF-008C, integration.md §3.1): a DISTINCT mode, never reached by fallback from
+  `login` or `api-key`. The attempt runs only in the WF-008A container worker under controlled egress
+  with a one-shot A1 record (the scheduler enforces all three); `ANTHROPIC_API_KEY` reaches the CLI
+  only as the A1-authorized `env:` grant over the bootstrap's stdin, whose fixed environment names no
+  endpoint, helper or model. The argv is the same single builder (D-SETTINGS-1: `--setting-sources
+  user` reads the bootstrap's fresh, empty run-owned `CLAUDE_CONFIG_DIR`, `--strict-mcp-config`,
+  `disableAllHooks`, the tool boundary), plus `--model <the pinned model>`: a request naming another
+  model is refused, and no fallback model is ever passed. No host config dir is named (the container
+  refuses one). `--bare` is an explicit setting (default off) until the pinned CLI's verification
+  decides it. Readiness checks the configuration only (the CLI and the key exist only inside the
+  worker image); the CLI's own API-key readiness is part of the pre-G2 verification.
 """
 from __future__ import annotations
 
@@ -55,7 +66,8 @@ from . import prompts as _prompts
 NAME = "claude-code"
 DECLARATION_PATH = f"{_contract.DECLARATIONS_DIR}/claude-code.execution.json"
 
-CREDENTIAL_MODES = ("login", "api-key")
+CREDENTIAL_MODES = ("login", "api-key", "api-key-container")
+API_KEY_CONTAINER = "api-key-container"
 API_KEY_NAME = "ANTHROPIC_API_KEY"
 # WF-009 D3: api-key is a reserved extension point, not a supported mode. The scheduler does not deliver credential
 # grants to attempts in this release, so readiness refuses it after its own checks, before any row or dispatch.
@@ -136,18 +148,27 @@ class ClaudeCodeExecutionAdapter:
 
     name = NAME
 
-    def __init__(self, *, claude: str, plugin_dir: str, config_dir: str,
+    def __init__(self, *, claude: str, plugin_dir: str, config_dir: Optional[str] = None,
                  credential_mode: str = "login", grants: Iterable[str] = (),
                  timeout_s: int = 3600, probe_timeout_s: float = 20.0,
                  probe: Optional[Callable[..., Any]] = None,
                  controls_probe: Optional[Callable[..., Any]] = None,
-                 platform: Optional[str] = None):
-        self.claude = _abs(claude, "claude")
-        self.plugin_dir = _abs(plugin_dir, "plugin_dir")
-        self.config_dir = _abs(config_dir, "config_dir")
+                 platform: Optional[str] = None, model: Optional[str] = None, bare: bool = False):
         if credential_mode not in CREDENTIAL_MODES:
             raise ValueError(f"credential_mode must be one of {CREDENTIAL_MODES}")
         self.credential_mode = credential_mode
+        self.claude = _abs(claude, "claude")
+        self.plugin_dir = _abs(plugin_dir, "plugin_dir")
+        # api-key-container: the paths are the worker image's; no host config dir exists or is named
+        self.config_dir = None if credential_mode == API_KEY_CONTAINER and config_dir is None else _abs(config_dir, "config_dir")
+        if credential_mode == API_KEY_CONTAINER:
+            if not isinstance(model, str) or not _SAFE_ARG.match(model) or any(c.isspace() for c in model):
+                raise ValueError("api-key-container needs the pinned model name (`model`)")
+        elif model is not None or bare:
+            raise ValueError("model and bare are settings of the api-key-container mode only")
+        if not isinstance(bare, bool):
+            raise ValueError("bare must be a boolean")
+        self.model, self.bare = model, bare
         if isinstance(grants, (str, bytes)):
             raise TypeError("grants must be a sequence of grant specs, not one string")
         self.grants = tuple(grants)
@@ -174,6 +195,8 @@ class ClaudeCodeExecutionAdapter:
 
     # ── readiness: binary, never prompts ─────────────────────────────────────────────
     def readiness(self, ctx: Optional[LaunchContext] = None) -> Readiness:
+        if self.credential_mode == API_KEY_CONTAINER:
+            return self._container_readiness()
         if not (os.path.isfile(self.claude) and os.access(self.claude, os.X_OK)):
             return Readiness.fail("harness_unavailable",
                                   f"install Claude Code so that {self.claude} is an executable "
@@ -199,6 +222,20 @@ class ClaudeCodeExecutionAdapter:
                                       "the runner's environment")
             return Readiness.fail("harness_unavailable", API_KEY_RESERVED)
         return self._login_readiness()
+
+    def _container_readiness(self) -> Readiness:
+        """api-key-container: configuration only, never a host probe (the CLI and the key live in the worker image and the
+        node's vault). The grant must be exactly the API key from an `env:` slot; nothing else is granted."""
+        if not self._api_key_granted():
+            return Readiness.fail("credential_unavailable",
+                                  f"configure the adapter with the grant {API_KEY_NAME}=env:<SLOT> and an A1 record "
+                                  "naming that slot (forge-node authorize-attempt)")
+        others = [g.partition("=")[0] for g in self.grants if g.partition("=")[0] != API_KEY_NAME]
+        if others:
+            return Readiness.fail("credential_unavailable",
+                                  f"api-key-container grants only {API_KEY_NAME}; remove the other grant(s) "
+                                  + ", ".join(sorted(set(others))))
+        return Readiness.ok()
 
     def _config_dir_problem(self) -> Optional[str]:
         d = self.config_dir
@@ -314,7 +351,12 @@ class ClaudeCodeExecutionAdapter:
         else:
             session = self.session_for(ctx)
             argv += ["--session-id", session]
-        if ctx.model is not None:
+        if self.credential_mode == API_KEY_CONTAINER:
+            # the pinned model only: no override from the request, no escalation, no fallback model
+            if ctx.model is not None and ctx.model != self.model:
+                raise ValueError(f"api-key-container runs only the pinned model; {ctx.model!r} is refused")
+            argv += ["--model", self.model]
+        elif ctx.model is not None:
             if not _SAFE_ARG.match(ctx.model) or any(c.isspace() for c in ctx.model):
                 raise ValueError(f"model {ctx.model!r} is not a model name")
             argv += ["--model", ctx.model]
@@ -329,11 +371,16 @@ class ClaudeCodeExecutionAdapter:
         if self.credential_mode == "api-key":
             argv.append("--bare")
             names = (API_KEY_NAME,)
+        elif self.credential_mode == API_KEY_CONTAINER:
+            if self.bare:
+                argv.append("--bare")
+            names = (API_KEY_NAME,)
         else:
             names = ()
         return LaunchPlan(argv=tuple(argv), timeout_s=self.timeout_s,
                           required_credential_names=names,
-                          harness_config_dir=(CONFIG_DIR_NAME, self.config_dir),
+                          harness_config_dir=None if self.credential_mode == API_KEY_CONTAINER
+                          else (CONFIG_DIR_NAME, self.config_dir),
                           session_id=session)
 
     # ── decode ───────────────────────────────────────────────────────────────────────
