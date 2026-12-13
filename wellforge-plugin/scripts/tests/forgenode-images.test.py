@@ -335,6 +335,64 @@ for desc, pin in [("a tag in the repository", epin("sha256:" + "1" * 64, reposit
                   ("a short Id", epin("sha256:" + "1" * 63))]:
     C.check("a publication pin with %s is refused" % desc, err(lambda p=pin: IMG.check_published(p)), ("artifact_unverified", "pin_invalid"))
 
+# WF-008C amendment I13-P1: a gate-runtime image (history verifier, worker-claude) carries the gate runtime digest as a
+# label, the publication pin records it, the node's record keeps it; the runner compares it with its own (forgeworker)
+HDEF_PATH = os.path.join(T.WT.repo_root(), "adapters", "history-verifier-image", "definition.json")
+HDEF = WI.load_definition(HDEF_PATH)
+HNAME = "ghcr.io/example/wellforge-history-verifier"
+HDIGEST = "sha256:" + "7" * 64
+HREF = HNAME + "@" + HDIGEST
+GRT = "9" * 64
+HPROV = {"dockerfile_sha256": HDEF.dockerfile_sha256, "base_image_digest": HDEF.base_image_digest,
+         "packages": sorted("%s=1.0-synthetic" % p for p in HDEF.packages), "build_time": "2026-12-13T10:00:00Z",
+         "builder_node_id": "gha-arm64-synthetic", "gate_runtime_sha256": GRT}
+
+
+def hpin(iid, **over):
+    return dict({"repository": HNAME, "platform": "linux/arm64", "manifest_digest": HDIGEST, "image_id": iid,
+                 "gate_runtime_sha256": GRT}, **over)
+
+
+C.check("the history-verifier definition is a gate-runtime definition", HDEF.gate_runtime, True)
+fake, state = world()
+try:
+    iid = fake.publish(name=HNAME, digest=HDIGEST, labels=WI.labels_for(HPROV))
+    vi = IMG.pull(client(fake), HREF, state_dir=state, definition=HDEF_PATH, kind="history-verifier", published=hpin(iid))
+    with open(record_path(state, iid)) as f:
+        rec = json.load(f)
+    C.check("a gate-runtime image whose label equals the publication pin is pulled; the record keeps the digest",
+            (vi.image_id, vi.provenance["gate_runtime_sha256"], rec["gate_runtime_sha256"]), (iid, GRT, GRT))
+finally:
+    fake.stop()
+for desc, labels, pin_over, reason in (
+        ("the label differs from the publication pin", dict(HPROV, gate_runtime_sha256="8" * 64), {}, "gate_runtime_mismatch"),
+        ("the publication pin of a gate-runtime image lacks the digest", HPROV, {"gate_runtime_sha256": None}, "gate_runtime_mismatch"),
+        ("the image carries no gate-runtime label", {k: v for k, v in HPROV.items() if k != "gate_runtime_sha256"}, {}, "label_mismatch"),
+        ("a malformed gate-runtime label", dict(HPROV, gate_runtime_sha256="x" * 64), {}, "label_invalid")):
+    fake, state = world()
+    try:
+        iid = fake.publish(name=HNAME, digest=HDIGEST, labels=WI.labels_for(labels))
+        pin = hpin(iid, **pin_over)
+        if pin.get("gate_runtime_sha256") is None:
+            pin.pop("gate_runtime_sha256")
+        got = err(lambda: IMG.pull(client(fake), HREF, state_dir=state, definition=HDEF, kind="history-verifier", published=pin))
+        C.check("gate runtime: %s is refused, nothing recorded" % desc,
+                (got, os.path.isdir(os.path.join(state, "images")) and os.listdir(os.path.join(state, "images"))),
+                (("artifact_unverified", reason), False))
+    finally:
+        fake.stop()
+fake, state = world()
+try:
+    iid = epublish(fake)
+    C.check("a gate runtime digest in the pin of an image without the gate runtime is refused",
+            err(lambda: IMG.pull(client(fake), EREF, state_dir=state, definition=EDEF, kind="enforcement",
+                                 library=elib(epin(iid, gate_runtime_sha256=GRT)))), ("artifact_unverified", "pin_invalid"))
+finally:
+    fake.stop()
+C.check("a publication pin with a malformed gate runtime digest is refused",
+        err(lambda: IMG.check_published(hpin("sha256:" + "1" * 64, gate_runtime_sha256="sha256:" + GRT))), ("artifact_unverified", "pin_invalid"))
+C.check("a publication pin with a gate runtime digest is well-formed", IMG.check_published(hpin("sha256:" + "1" * 64))["gate_runtime_sha256"], GRT)
+
 # provisioning-only registry authentication: one header on one request, never stored, never echoed
 fake, state = world()
 try:

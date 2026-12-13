@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "comment": "WF-008C I13-P1: the pinned native gate runtime closure carried by the worker image (integration.md section 4.1). The interpreter is the pinned base image's (linux/arm64 platform manifest sha256:d85015f061f0c189e6cc615135bf107d344b9eedcfaaf9d13c45aca0377c6a35 of python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016); PyYAML is one hash-pinned binary wheel, installed with no dependency resolution and no build. The files are the plugin files native-gate.py loads, under /opt/wellforge/gate with the plugin's own layout.",
+  "root": "/opt/wellforge/gate",
+  "interpreter": {"path": "/usr/local/bin/python3.12", "sha256": "36727872f3be3469d83c23705431d90ab2b408a0ba1e3008ba3d4dd337b7f481"},
+  "pyyaml_wheel": {"name": "pyyaml-6.0.4-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+                   "url": "https://files.pythonhosted.org/packages/af/fb/d5ff6957db5c843151ff13196277bb8e20b2d5db2e2db3e8d051038d888b/pyyaml-6.0.4-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+                   "sha256": "45e37dd647db9d67b757444c74060c064ace5fdaa08f42bf4fda3812275d423e"},
+  "files": [
+    ".claude-plugin/plugin.json",
+    "config/eval-rubric.yml",
+    "config/evidence-policy.yml",
+    "config/gate-runtime.json",
+    "config/gates/**",
+    "config/risk-policy.yml",
+    "config/security-triggers.yml",
+    "config/spec-frontmatter.schema.json",
+    "config/verification-commands.yml",
+    "config/workflows/catalogue.json",
+    "config/workflows/native/*.json",
+    "scripts/forge-state.py",
+    "scripts/native-gate.py",
+    "scripts/run-report.py",
+    "scripts/security-triggers.py"
+  ]
+}
