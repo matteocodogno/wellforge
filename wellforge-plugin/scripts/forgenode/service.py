@@ -255,7 +255,7 @@ def target_scheduler(ctx, *, read_protected=None, serve=None):
     lay = ctx.layout
     try:
         cfg = AU.configure(state_dir=lay.state_dir, ipc_dir=lay.ipc_dir, ops_gid=ctx.config["ops"]["gid"],
-                           operators_file=lay.operators_config, read_protected=read_protected or CF.read_protected)
+                           service_uid=ctx.config["service"]["uid"], operators_file=lay.operators_config, read_protected=read_protected or CF.read_protected)
         (serve or AU.serve)(ctx.node, cfg, ctx.stop, verify_identity=ctx.verify_identity)
     except SV.DispatchRefused as e:
         cause = e.cause

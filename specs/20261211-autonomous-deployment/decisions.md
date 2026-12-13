@@ -298,7 +298,35 @@ merged at `161a856` and its gates were independently verified (evidence.md "WF-0
 - **Gate provenance.** The session's plugin is the account-synced 2.66.0, while the checkout is 2.80.0. T12's QE,
   security, evaluation and done gates follow the checkout's 2.80 definitions at the candidate revision.
 
+### T12 security review and the one remediation round (2026-12-13)
+
+The production security gate (repo `owasp-reviewer.md` 2.80.0, at candidate 64f0cbd, scope full) returned PASS WITH
+NOTES: 0 critical, 0 high, 0 medium, 4 low. The one authorized remediation round dispositions them:
+
+- **S-1 (low, A01) fixed.** The autonomous configuration accepted the service uid as an operator; a process running as
+  that uid (a rootless container's root) would then pass the gateway's peer-uid check once WF-008C lets a workload reach
+  the socket. `forgesched.config.autonomous` now takes the service uid (required) and refuses an operators file that
+  lists it (`config_invalid`, reason `service_uid_is_operator`), so the node service refuses to start. Regression tests in
+  `forgesched-autonomous` and `forgenode-service`; disabling the guard fails both (local mutant). Residual, not fixed:
+  uids in the service's subordinate (subuid) ranges are not refused here; nothing lists them by default, only an
+  administrator editing the root-owned file can, and WF-008C owns which workloads reach the socket.
+- **S-2 (low, A01/A09) documented.** `operators.json` is read once at start; adding or revoking an operator takes effect
+  on `systemctl restart wellforge-node.service`. Documented in docs/NODE-DEPLOYMENT.md and the code; live re-reading is
+  not added (it would be a second trust path into a running scheduler).
+- **S-3 (low, A05) recorded debt** below; not changed in this round, because new unit sandboxing directives can only be
+  proved on the Linux CI e2e job and the CI budget is two runs.
+- **QE (64f0cbd, FAIL) dispositions, same round.** D1 (the Linux inode-reuse test defect) fixed as above; D2 evidence row B-1 V4 corrected (a node submit reads the base, spec and plan snapshot before the `harness_unavailable` refusal, WF-009's order, nothing persisted); O2: the refusal helper of `forgesched-autonomous` section 4 now stops serving after 5 s, so a regression that lets the scheduler serve fails a named check instead of hanging (mutant M10 now a named FAIL). The operator-named base fetch runs as the service identity into its own state; operators are the root-listed uids, and WF-008C owns any widening of who reaches the gateway.
+- **S-4 (low, A04) fixed.** On Linux, `credential status` / `remove` without root reported an existing slot `absent` /
+  died with a PermissionError traceback. A permission error is now `credential_unavailable`, reason `permission_denied`,
+  and the slot is untouched. Regression test in `forgenode-secrets` (non-root runs); a local mutant fails it.
+
 ## Recorded debt
+
+- **S-3 node unit sandboxing (security review, low, defense in depth).** `wellforge-node.service` does not yet set
+  `ProtectHome`, `PrivateDevices`, `CapabilityBoundingSet=`, `RestrictNamespaces`, `RestrictAddressFamilies`,
+  `SystemCallFilter`, `ProtectKernelModules`, `ProtectKernelLogs`. The A20 kernel-credential check already refuses any
+  capability. Adding the directives the service tolerates needs a proof on the Linux CI e2e job; owner: the next node
+  change (WF-008C touches this unit).
 
 - **B8 host-backend cancel: suspected intermittent `termination_unverified` on Linux CI (unresolved reliability
   debt; WF-008A's code).** Seen once: run 48975622417 attempt 1. The `--failed` rerun of the same commit passed, and
