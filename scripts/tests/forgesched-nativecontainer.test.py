@@ -10,7 +10,7 @@ DOUBLE: `run_attempt` is a CONTAINER double. It checks what WF-008A would be ask
 the gate-runtime digest on the image, the verifier's argv) and stands in for the container: a gate attempt runs a stand-in that
 behaves as `native-gate.py --delegate-history` does (prepare records `base:`; both exit pending-verifier); the verifier attempt
 runs the real verify.py on the input repository's one data commit, with a stub scanner (the real-scanner halves are
-forgesched-historyverify's). No daemon, no image: H1/H7 against a real daemon are the WF_REQUIRE_DOCKER section at the end.
+forgesched-historyverify's). No daemon, no image: H1/H7 against a real daemon are forgesched-nativecontainer-docker.test.py (published images, linux/arm64).
 
 D-NATCONT-1 still refuses native on container at submit (H8; s16 asserts it end to end); this suite widens the allowlist IN
 PROCESS only, to drive the wiring the prepared widening will switch on.
@@ -391,19 +391,10 @@ C.check("H8 a host gate is never delegated: no --delegate-history, no verifier t
         (any("--delegate-history" in c.spec["argv"] for c in h.calls), "prepare#hv1" in by, d["gate_verdict"], d.get("delegated"),
          d["class"]), (False, False, None, None, "worker_failed_verified"))
 
-# ═══ H1/H7 against a real daemon (integration CI) ═══════════════════════════════════════════════════════════════════
-# They need the PUBLISHED verifier image (and the worker image built with the gate runtime): until the library pin is published
-# they cannot run anywhere, and the NATIVE_HISTORY_BACKENDS widening stays out of main. Once it is published, WF_REQUIRE_DOCKER
-# makes this check fail until the real-daemon scenario (depth-1 worker shallow at the base, no extra refs or objects; the
-# delegated gates and the verifier through the real controller) is added here: the widening cannot land on a skip.
-print("# H1/H7 real daemon")
-if HV.HISTORY_VERIFIER_IMAGE.get("image_id") is None:
-    print("# SKIPPED H1/H7 real-daemon halves: not a verification - the history verifier image is not published "
-          "(HISTORY_VERIFIER_IMAGE is unpinned, so native on container stays refused)")
-elif os.environ.get("WF_REQUIRE_DOCKER"):
-    C.check("WF_REQUIRE_DOCKER: the real-daemon H1/H7 scenario exists for the published verifier image", "missing", "present")
-else:
-    print("# SKIPPED H1/H7 real-daemon halves: not a verification - no daemon here (CI sets WF_REQUIRE_DOCKER=1)")
+# ═══ H1/H7 against a real daemon ════════════════════════════════════════════════════════════════════════════════════
+# They need the PUBLISHED worker and verifier images on linux/arm64: forgesched-nativecontainer-docker.test.py, run by the
+# integration CI job wf008c-arm64-integration under WF_REQUIRE_DOCKER (an unpublished pin FAILS there, never skips).
+print("# H1/H7 real daemon: forgesched-nativecontainer-docker.test.py (CI job wf008c-arm64-integration)")
 
 R.NATIVE_HISTORY_BACKENDS = _ALLOW
 for w in WORLDS:
