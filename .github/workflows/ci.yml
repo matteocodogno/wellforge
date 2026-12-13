@@ -1912,6 +1912,13 @@ jobs:
       # sha256). Ephemeral runner only; nothing is stubbed and the rigor tier is not lowered.
       - name: Provision the real native gate's pinned toolchain into /usr/local (ephemeral runner only)
         run: bash scripts/tests/ci-realgate-tools.sh
+      # WF-008C I13: the trusted history verifier (adapters/history-verifier-image/verify.py) and the runner's half
+      # (forgesched/historyverify.py), H2-H6 and H8, with the pinned betterleaks just provisioned (its absence fails here).
+      - name: forgesched-historyverify.test.py (trusted history verifier, real betterleaks 1.9.0)
+        env:
+          WF_BETTERLEAKS: /usr/local/bin/betterleaks
+          WF_REQUIRE_BETTERLEAKS: "1"
+        run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-historyverify.test.py
       - name: forgesched-scenarios.test.py (container on rootful dockerd, then host)
         env:
           WF_REQUIRE_REAL_GATE: "1"
