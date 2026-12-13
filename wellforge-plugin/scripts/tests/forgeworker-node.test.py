@@ -22,6 +22,7 @@ import forgeworker_testlib as T  # noqa: E402
 
 from forgeworker import clock as CK  # noqa: E402
 from forgeworker import node as N  # noqa: E402
+T.exercise_deferred_autonomous()   # A19: this suite exercises autonomous nodes and the deferred macOS paths on any host; the default refusal is pinned by its A19 cases
 from forgeworker.errors import WorkerError  # noqa: E402
 
 C = T.Checker("forgeworker-node")
@@ -271,6 +272,31 @@ C.check("trusted_development: a scheduler session -> capability_unavailable", in
 C.check("trusted_development: an unattended entry point -> capability_unavailable", inv(dev, euid=SVC_UID, unattended=True), ("capability_unavailable", "unattended_on_trusted_development"))
 C.check("autonomous: scheduler and unattended are the point of the profile", (inv(auto, session="scheduler"), inv(auto, unattended=True)), ((None, None), (None, None)))
 C.check("the profile comes from node.json only (no argument can override it)", "profile" in N.check_invocation.__code__.co_varnames[:N.check_invocation.__code__.co_argcount], False)
+# A19 (WF-008B platform scope amendment): one table decides where an AUTONOMOUS node may be reached at all. With the
+# production table (Linux only) a macOS host refuses an autonomous node before any identity check - whatever node.json says
+# and whatever the session - while trusted development is untouched; an environment variable changes nothing.
+for env in ({}, {"WELLFORGE_AUTONOMOUS_MACOS": "1", "WELLFORGE_PLATFORM": "linux"}):
+    saved = dict(os.environ)
+    os.environ.update(env)
+    try:
+        with T.autonomous_platforms("linux"):
+            tag = "A19%s" % (" (environment cannot re-enable)" if env else "")
+            for sess, un in (("controller", False), ("scheduler", True)):
+                C.check("%s: autonomous node on macOS (%s) -> capability_unavailable autonomous_deferred" % (tag, sess),
+                        inv(auto, platform="darwin", session=sess, unattended=un), ("capability_unavailable", "autonomous_deferred"))
+            C.check("%s: ... even for euid 0 the euid-0 refusal still comes first" % tag, inv(auto, platform="darwin", euid=0),
+                    ("identity_mismatch", "euid_0"))
+            C.check("%s: an unknown platform -> autonomous_unsupported" % tag, inv(auto, platform="sunos"),
+                    ("capability_unavailable", "autonomous_unsupported"))
+            C.check("%s: Linux passes the platform gate (the identity checks still run)" % tag,
+                    (inv(auto, platform="linux"), inv(auto, platform="linux", euid=SVC + 50)), ((None, None), ("identity_mismatch", "not_service_uid")))
+            C.check("%s: trusted development on macOS is not affected" % tag,
+                    (inv(dev, euid=SVC_UID, platform="darwin"), inv(dev, euid=SVC_UID, platform="darwin", session="scheduler")),
+                    ((None, None), ("capability_unavailable", "scheduler_on_trusted_development")))
+            C.check("%s: the default platform is the host's" % tag, inv(auto) == (None, None), sys.platform.startswith("linux"))
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
 
 print("# real accounts and console")
 acc = N.SystemAccounts()

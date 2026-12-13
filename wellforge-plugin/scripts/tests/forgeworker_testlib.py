@@ -130,3 +130,29 @@ class fake_leaf_stat:
 
     def __exit__(self, *exc):
         os.lstat = self._real
+
+
+# ── WF-008B A19: the platform scope of autonomous execution ─────────────────────────────────────────────
+# Production supports autonomous execution on Linux only (forgeworker.support). A suite that exercises autonomous nodes or
+# the deferred native-macOS paths on whatever host it runs on calls `exercise_deferred_autonomous()` once, in-process and
+# explicitly; the refusal itself is pinned by the suites' A19 cases, which run under `autonomous_platforms(...)`.
+def exercise_deferred_autonomous():
+    from forgeworker import support as SUP
+    SUP.AUTONOMOUS_PLATFORMS = ("linux", "darwin")
+
+
+class autonomous_platforms:
+    """Context manager: run a block with exactly these supported platforms (production default: `("linux",)`)."""
+
+    def __init__(self, *platforms):
+        self.platforms = tuple(platforms)
+
+    def __enter__(self):
+        from forgeworker import support as SUP
+        self.old, SUP.AUTONOMOUS_PLATFORMS = SUP.AUTONOMOUS_PLATFORMS, self.platforms
+        return self
+
+    def __exit__(self, *exc):
+        from forgeworker import support as SUP
+        SUP.AUTONOMOUS_PLATFORMS = self.old
+        return False

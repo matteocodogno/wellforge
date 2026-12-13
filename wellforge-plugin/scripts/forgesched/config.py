@@ -76,10 +76,18 @@ class Config:
     operators_file: str = ""
     node_state: str = ""
     allow_sticky: bool = False
+    session: str = "runner"                               # "scheduler" on an autonomous node (WF-008B T12)
+    ipc_dir: str = ""                                     # autonomous: the gateway's directory (`<ipc>`), else unused
+    socket_gid: object = None                             # autonomous: the ops gid (transport), else None (0600)
+
+    @property
+    def socket_dir(self):
+        """Where the gateway binds: the state dir (0600, trusted development) or the IPC dir (0660 ops, autonomous)."""
+        return self.ipc_dir or self.state_dir
 
     @property
     def socket_path(self):
-        return os.path.join(self.state_dir, SOCKET_NAME)
+        return os.path.join(self.socket_dir, SOCKET_NAME)
 
     @property
     def lock_path(self):
@@ -223,6 +231,34 @@ def validate_runner(data, state_dir):
             "verification": frozenset(ver),
             "operators_file": _abs("operators_file", data.get("operators_file", os.path.join(state_dir, OPERATORS_FILE))),
             "node_state": _abs("node.node_state", node.get("node_state", state_dir))}
+
+
+AUTONOMOUS_BACKENDS = ("container",)
+
+
+def autonomous(state_dir, *, ipc_dir, ops_gid, operators_raw, operators_file, node_state):
+    """The scheduler's configuration on an autonomous node (WF-008B T12, plan §10), from the root-owned deployment, never
+    from a file the service identity could write:
+    * `operators_raw`: the bytes of the root-owned `operators.json` (root 0644, read by the caller through
+      `forgenode.config.read_protected`), validated here like a runner's; authorization stays the kernel peer uid;
+    * the gateway in `ipc_dir` (service-owned, group `ops_gid`), socket 0660: the ops group is transport only;
+    * the container backend only, and NO execution adapter: an autonomous node runs no harness until a credential reaches
+      one from the node's vault (authenticated model execution is WF-008C, spec AC-7.4), so a submit naming an adapter is
+      refused `harness_unavailable` and nothing dispatches; recovery, status, cancel and reconcile work.
+    Everything else keeps its documented default."""
+    _abs("state_dir", state_dir)
+    _abs("ipc_dir", ipc_dir)
+    _abs("operators_file", operators_file)
+    _abs("node_state", node_state)
+    if not isinstance(ops_gid, int) or isinstance(ops_gid, bool) or not 0 < ops_gid < 2 ** 31:
+        raise _bad("the ops gid must be a positive integer", field="ops_gid")
+    try:
+        data = json.loads(operators_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, AttributeError) as e:
+        raise _bad("%s is not valid JSON: %s" % (operators_file, e), path=operators_file) from None
+    return Config(state_dir=state_dir, adapters={}, backends=AUTONOMOUS_BACKENDS, operators=validate_operators(data),
+                  operators_file=operators_file, node_state=node_state, session="scheduler", ipc_dir=ipc_dir,
+                  socket_gid=ops_gid)
 
 
 def load(state_dir, *, allow_sticky=False):

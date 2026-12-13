@@ -1097,9 +1097,18 @@ verified on the connection used, with a recorded trusted group (root-equivalent)
   trusted-development nodes; `plans` and non-obligation `tasks` are not REPLACE-guarded (`plan.md` sections 15, 19, 19.1).
 
 **Deferred, by design:**
-- ☐ **WF-008B: autonomous deployment.** Service identity, the protected installation, runtime install and boot
-  autostart, node provisioning, worker-image build/pull with provenance, persistent non-interactive Docker socket
+- ◐ **WF-008B: autonomous deployment.** Service identity, the protected installation, runtime install and boot
+  autostart, node provisioning, worker-image pull with provenance, persistent non-interactive Docker socket
   provisioning for rootless and Lima, boot recovery, real unattended harness authentication.
+  Status: in progress: Linux is the autonomous target; native macOS autonomous deployment deferred by the
+  2026-12-12 scope amendment (its real-host identity acceptance failed: the VM's Apple-launched XPC service kept
+  directory groups; recorded as failed, follow-ups QEMU/HVF feasibility and a Linux guest node); Linux kernel-credential
+  runtime identity added; WF-009 merged (161a856); T12: the scheduler runs as the node's `scheduler` target behind the
+  ops-group gateway (no execution adapter on a node until WF-008C)
+  (`specs/20261211-autonomous-deployment/`, `forge-node.py` + `forgenode/`, ADR
+  `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`). Scope narrowed by the design approval:
+  images are pulled by authorized digest, never built; no real-host evidence and no Keychain caller-isolation
+  proof yet; authenticated model execution is WF-008C's.
   - **Mandatory integration blocker B-1 (from WF-009, recorded 2026-12-11): compiled-plan double read.**
     Protected autonomous deployment must not ship until this is fixed and tested.
     - *Where:* `wellforge-plugin/scripts/forgesched/request.py` `submit` step 5 opens and `json.loads` the

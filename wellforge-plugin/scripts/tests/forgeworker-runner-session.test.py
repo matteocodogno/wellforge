@@ -105,12 +105,14 @@ class Console:
 
 
 def inv(node, **kw):
+    kw.setdefault("platform", "linux")    # autonomous results below are Linux ones; macOS is A19-deferred (case A1.4)
     kw.setdefault("accounts", Accts())
     kw.setdefault("console", Console())
     return reason_of(lambda: N.check_invocation(node, **kw))
 
 
 def sess(node, **kw):
+    kw.setdefault("platform", "linux")    # autonomous results below are Linux ones; macOS is A19-deferred (case A1.4)
     kw.setdefault("accounts", Accts())
     kw.setdefault("console", Console())
     return reason_of(lambda: AZ.check_session(node, **kw))
@@ -153,6 +155,15 @@ def _():
         C.check("[%s] autonomous, service uid is the operator" % label, f(dict(AUTON, operator_uid=SVC), session="scheduler", euid=SVC),
                 ("identity_mismatch", "service_uid_is_operator"))
         C.check("[%s] euid 0, scheduler" % label, f(TRUSTED, session="scheduler", euid=0), ("identity_mismatch", "euid_0"))
+
+
+@case("A1.4 autonomous on macOS: deferred before any identity check (WF-008B A19), whatever the session")
+def _():
+    for label, f in (("node.check_invocation", inv), ("authz.check_session", sess)):
+        C.check("[%s] darwin scheduler, service uid: autonomous_deferred" % label,
+                f(AUTON, session="scheduler", unattended=True, euid=SVC, platform="darwin"), ("capability_unavailable", "autonomous_deferred"))
+        C.check("[%s] darwin runner: still runner_on_autonomous (checked first)" % label,
+                f(AUTON, session="runner", euid=SVC, platform="darwin"), ("capability_unavailable", "runner_on_autonomous"))
 
 
 # ═══ A2. the harness config directory ════════════════════════════════════════════════════════════════════
