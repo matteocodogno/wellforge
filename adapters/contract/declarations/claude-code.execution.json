@@ -23,7 +23,7 @@
       {
         "kind": "file",
         "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-        "lines": "60",
+        "lines": "68",
         "quote": "PROCEDURES = (\"native-execute\", \"native-review\")"
       }
     ]
@@ -39,7 +39,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "285",
+          "lines": "293",
           "quote": "def launch(self, ctx: LaunchContext) -> LaunchPlan:"
         }
       ]
@@ -53,7 +53,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "293",
+          "lines": "301",
           "quote": "\"--output-format\", \"stream-json\", \"--verbose\","
         }
       ]
@@ -83,7 +83,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "326",
+          "lines": "334",
           "quote": "return LaunchPlan(argv=tuple(argv), timeout_s=self.timeout_s,"
         }
       ]
@@ -97,7 +97,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "305",
+          "lines": "313",
           "quote": "argv += [\"--resume\", session]"
         }
       ]
@@ -141,7 +141,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "553",
+          "lines": "561",
           "quote": "error = is_error or (subtype or \"\").startswith(\"error\")"
         }
       ]
@@ -170,7 +170,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "297",
+          "lines": "305",
           "quote": "\"--permission-prompts\", \"none\","
         }
       ]
@@ -179,7 +179,7 @@
       "level": "partial",
       "verification": "declared",
       "provided_by": "harness",
-      "limitation": "In login mode the pinned plugin's guard hooks load through `--plugin-dir`; in api-key mode `--bare` skips settings and plugin hooks.",
+      "limitation": "The pinned plugin's guard hooks load through `--plugin-dir` (login mode). The reserved api-key mode's launch shape would add `--bare`, which skips settings and plugin hooks; that mode is refused at readiness and never launches in this release.",
       "fallback": "WF-008A's workspace and grants bound what the process can reach, and the runner's gate verifies the delivery.",
       "guarantees": [
         "guards-fail-closed"
@@ -188,13 +188,13 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "295",
+          "lines": "303",
           "quote": "\"--plugin-dir\", self.plugin_dir,"
         },
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "321-322",
+          "lines": "329-330",
           "quote": "if self.credential_mode == \"api-key\": argv.append(\"--bare\")"
         }
       ]
@@ -209,7 +209,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "297",
+          "lines": "305",
           "quote": "\"--permission-prompts\", \"none\","
         }
       ]
@@ -223,7 +223,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "102",
+          "lines": "110",
           "quote": "PERMISSION_MODES = {\"native-execute\": \"acceptEdits\", \"native-review\": \"dontAsk\"}"
         }
       ]
@@ -232,19 +232,25 @@
       "level": "native",
       "verification": "declared",
       "provided_by": "harness",
-      "summary": "login: the CLI's own credential, provisioned by the operator into the runner's config dir and never read by WellForge; api-key: ANTHROPIC_API_KEY by a WF-008A env grant, named in the launch plan, with `--bare`. readiness runs `claude auth status` with no prompt.",
+      "summary": "login (the only supported mode): the CLI's own subscription credential, provisioned by the operator into the runner's config dir on a Linux node and never read by WellForge; readiness runs `claude auth status` with no prompt and accepts only `authMethod: claude.ai`. api-key is a reserved extension point, not supported (WF-009 D3): the scheduler delivers no credential grant to attempts, so readiness refuses it `harness_unavailable` after checking the grant's shape; end-to-end API-key execution is WF-008C's.",
       "references": [
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "56",
+          "lines": "59",
           "quote": "API_KEY_NAME = \"ANTHROPIC_API_KEY\""
         },
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "104",
+          "lines": "112",
           "quote": "LOGIN_ACTION = \"CLAUDE_CONFIG_DIR={dir} claude auth login --claudeai\""
+        },
+        {
+          "kind": "file",
+          "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
+          "lines": "200",
+          "quote": "return Readiness.fail(\"harness_unavailable\", API_KEY_RESERVED)"
         }
       ]
     },
@@ -260,7 +266,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "443",
+          "lines": "451",
           "quote": "\"cumulative_across_resume\": True,"
         }
       ]
@@ -275,7 +281,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "320",
+          "lines": "328",
           "quote": "argv += [\"--max-budget-usd\", _money(ctx.budget_usd)]"
         }
       ]
@@ -284,13 +290,13 @@
       "level": "partial",
       "verification": "declared",
       "provided_by": "harness",
-      "limitation": "No repository settings load (`--setting-sources user`: the runner's own config dir only, D-SETTINGS-1), and with them CLAUDE.md is not auto-loaded (observed, 2.1.334); in api-key mode `--bare` also skips CLAUDE.md auto-discovery.",
+      "limitation": "No repository settings load (`--setting-sources user`: the runner's own config dir only, D-SETTINGS-1), and with them CLAUDE.md is not auto-loaded (observed, 2.1.334). (The reserved api-key mode's `--bare` would also skip CLAUDE.md auto-discovery; it is refused at readiness.)",
       "fallback": "The prompt carries the objective and the criteria and tells the agent (executor and reviewer) to read AGENTS.md and CLAUDE.md itself, as instructions that grant nothing.",
       "references": [
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "294",
+          "lines": "302",
           "quote": "\"--setting-sources\", SETTING_SOURCES, \"--strict-mcp-config\","
         },
         {
@@ -310,7 +316,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "295",
+          "lines": "303",
           "quote": "\"--plugin-dir\", self.plugin_dir,"
         }
       ]
@@ -325,7 +331,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "294",
+          "lines": "302",
           "quote": "\"--setting-sources\", SETTING_SOURCES, \"--strict-mcp-config\","
         }
       ]
@@ -339,7 +345,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "529",
+          "lines": "537",
           "quote": "out = [event(\"message\", {\"role\": etype, \"subagent\": parent is not None})]"
         }
       ]
@@ -368,7 +374,7 @@
         {
           "kind": "file",
           "path": "adapters/runtime/wellforge_harness/claude_code/adapter.py",
-          "lines": "544",
+          "lines": "552",
           "quote": "if etype == \"result\":"
         }
       ]

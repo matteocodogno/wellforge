@@ -187,6 +187,13 @@ your own `~/.claude` is never used. When the login is missing, `doctor` and `sub
 subscription login counts: if `auth status` reports an API key or a key helper instead, readiness
 refuses it rather than use a different (possibly paid) credential.
 
+**API-key mode is not supported.** The subscription login (`credential_mode: login`, the default) is
+the only implemented mode. `credential_mode: api-key` is a reserved extension point: the runner does
+not deliver credential grants to attempts in this release, so readiness refuses it with
+`harness_unavailable` (after reporting a missing or malformed `ANTHROPIC_API_KEY=env:<VARIABLE>`
+grant as `credential_unavailable`), before anything is written or dispatched. End-to-end API-key
+execution is planned for a later feature (WF-008C); nothing falls back to a paid credential.
+
 **Platforms.** The live subscription login is supported on **Linux**. On macOS the CLI keeps the
 login in your Keychain, which the runner's isolated HOME cannot reach without importing your own
 HOME, so headless subscription authentication on macOS is deferred: `doctor` and `submit` refuse

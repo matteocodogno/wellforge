@@ -367,7 +367,7 @@ def launch_and_decode_never_touch_a_process():
                                            credential_mode="api-key",
                                            grants=("ANTHROPIC_API_KEY=env:WF_KEY",),
                                            controls_probe=lambda *a: CP.ControlsStatus("ok"))
-            assert k.readiness(ctx()).ready
+            assert k.readiness(ctx()).code == "harness_unavailable"     # reserved (D3), after its checks
     finally:
         for (mod, name), fn in trapped.items():
             setattr(mod, name, fn)
@@ -599,7 +599,7 @@ def readiness_config_dir_must_be_owner_only():
 
 
 @case
-def readiness_api_key_needs_an_env_grant_and_reads_no_value():
+def readiness_api_key_is_reserved_checks_its_grant_and_reads_no_value():
     def probe(*a):
         raise AssertionError("api-key readiness never runs auth status")
     with tempfile.TemporaryDirectory() as tmp:
@@ -614,10 +614,14 @@ def readiness_api_key_needs_an_env_grant_and_reads_no_value():
                                            credential_mode="api-key", grants=grants, probe=probe,
                                            platform="linux")
             r = a.readiness(ctx())
-            assert r.ready is ok, (grants, r)
+            assert r.ready is False, (grants, r)      # WF-009 D3: never ready, whatever the grant
             if not ok:
                 assert r.code == "credential_unavailable"
                 assert "ANTHROPIC_API_KEY=env:" in r.action
+            else:                                     # a well-formed grant: refused as reserved, fail closed
+                assert r.code == "harness_unavailable", (grants, r)
+                for must in ("reserved", "WF-008C", "Linux", "fake harness"):
+                    assert must in r.action, (must, r.action)
 
 
 # ── decode: every fixture ─────────────────────────────────────────────────────────────
@@ -648,7 +652,7 @@ def readiness_refuses_login_mode_off_linux_before_any_process():
                                        platform="darwin")
         assert b.readiness(ctx()).code == "credential_unavailable"        # the 0755 config dir
         os.chmod(config, 0o700)
-        assert b.readiness(ctx()).ready
+        assert b.readiness(ctx()).code == "harness_unavailable"         # then refused as reserved (D3)
         # linux proceeds to the probes
         seen = []
         c = ClaudeCodeExecutionAdapter(claude=claude, plugin_dir=plugin, config_dir=config,

@@ -29,9 +29,12 @@ Credential modes:
 * `login`: the operator signed in once, through the official flow, into the runner's own config
   dir (`CLAUDE_CONFIG_DIR=<dir> claude auth login --claudeai`). WellForge never reads, copies or
   stores that credential; the launch only names the dir (`harness_config_dir`).
-* `api-key`: an explicitly authorized `ANTHROPIC_API_KEY`, delivered by a WF-008A `env:` grant.
-  The launch names the variable (`required_credential_names`), never its value, and adds `--bare`
-  so the CLI reads no OAuth login and no keychain.
+* `api-key`: **reserved, not supported in this release** (WF-009 D3). Its intended shape: an
+  explicitly authorized `ANTHROPIC_API_KEY`, delivered by a WF-008A `env:` grant; the launch would
+  name the variable (`required_credential_names`), never its value, and add `--bare` so the CLI
+  reads no OAuth login and no keychain. The scheduler does not pass credential grants to attempts,
+  so readiness checks the grant's shape and then refuses `harness_unavailable` (fail closed, before
+  any row or dispatch). End-to-end API-key execution is assigned to WF-008C.
 """
 from __future__ import annotations
 
@@ -54,6 +57,11 @@ DECLARATION_PATH = f"{_contract.DECLARATIONS_DIR}/claude-code.execution.json"
 
 CREDENTIAL_MODES = ("login", "api-key")
 API_KEY_NAME = "ANTHROPIC_API_KEY"
+# WF-009 D3: api-key is a reserved extension point, not a supported mode. The scheduler does not deliver credential
+# grants to attempts in this release, so readiness refuses it after its own checks, before any row or dispatch.
+API_KEY_RESERVED = ("api-key mode is reserved and not supported in this release: end-to-end API-key execution "
+                    "(credential delivery to attempts) is assigned to WF-008C. Use the subscription login on a "
+                    "Linux node, or the fake harness")
 CONFIG_DIR_NAME = "CLAUDE_CONFIG_DIR"
 # The two native harness procedures, emulated by WellForge's prompts on top of `claude -p`. No
 # other procedure is executable here, so the full profile is plan_not_executable (D5).
@@ -189,7 +197,7 @@ class ClaudeCodeExecutionAdapter:
                                       f"configure the runner with the grant "
                                       f"{API_KEY_NAME}=env:<VARIABLE> and set that variable in "
                                       "the runner's environment")
-            return Readiness.ok()
+            return Readiness.fail("harness_unavailable", API_KEY_RESERVED)
         return self._login_readiness()
 
     def _config_dir_problem(self) -> Optional[str]:

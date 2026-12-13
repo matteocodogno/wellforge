@@ -247,7 +247,8 @@ complete history (the base's whole ancestry is fetched and checked; a shallow cl
 is refused at submit with `verification_unavailable` / `native_history_unavailable`, since its workers get a
 depth-1 history), and, for the `claude-code` adapter, a one-time official login into the runner's own config dir,
 on **Linux** (on macOS the login sits in the Keychain, out of the isolated HOME's reach, so headless subscription
-authentication there is deferred and readiness refuses it with the reason)
+authentication there is deferred and readiness refuses it with the reason; the subscription login is the only
+supported credential mode, and `api-key` is a reserved mode that readiness refuses until a later feature wires it)
 ([Installation](docs/INSTALLATION.md#headless-runner-on-a-trusted-development-node)). The adapter never loads a
 repository's Claude Code settings (`--setting-sources user`: no repository permission rule, hook, key helper,
 endpoint, model or MCP server; AGENTS.md and CLAUDE.md are still read as instructions), verified against the

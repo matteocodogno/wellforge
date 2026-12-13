@@ -3,6 +3,8 @@ spec: 20261211
 status: approved
 approved: 2026-12-11
 approved_by: maintainer (WF-009 design approval, D1-D7; this plan implements the accepted decision brief)
+reapproved: 2026-12-13
+reapproved_by: operator (formal re-approval of the amended baseline, WF-009 final evaluation remediation D2; the 2026-12-11 approval and every later in-body amendment are kept as recorded)
 ---
 
 # Plan: headless runner and minimal scheduler (WF-009)
@@ -247,7 +249,7 @@ class ExecutionAdapter(Protocol):
 | Mode | How it works |
 |---|---|
 | `login` (personal) | The operator signs in once, through the official flow, outside the runner: `CLAUDE_CONFIG_DIR=<dir> claude auth login`. The CLI keeps that credential itself; WellForge never reads, copies or stores it. `readiness` runs `claude auth status` (JSON) with the same environment, and gets `loggedIn` and `authMethod` only. If not logged in, it fails `credential_unavailable` with that exact command as the action. *Amended 2026-12-12:* only `authMethod: claude.ai` is the login (a key or a key helper is `credential_unavailable`, D6). The login mode is supported on Linux only; on macOS, readiness refuses with `harness_unavailable` before dispatch (D-AUTH-1: the login is in the Keychain, out of reach of the isolated HOME). |
-| `api-key` (product) | An explicitly authorized `ANTHROPIC_API_KEY` delivered as a WF-008A `env:` grant, plus `--bare`. Used only if the request names it. The live smoke test does not use it: there is no silent paid fallback. |
+| `api-key` (reserved) | *Reconciled 2026-12-13 (WF-009 D3): a reserved extension point, not supported in WF-009. The scheduler delivers no credential grant to attempts, so readiness checks the grant's shape and then refuses `harness_unavailable` before any row; end-to-end API-key execution is assigned to WF-008C.* The original intent, kept for WF-008C: an explicitly authorized `ANTHROPIC_API_KEY` delivered as a WF-008A `env:` grant, plus `--bare`. Used only if the request names it. The live smoke test does not use it: there is no silent paid fallback. |
 
 **Decode** (stream-json):
 - `system/init`: session_id, model.
@@ -361,7 +363,7 @@ The scenario tests drive the real components: store, `run_attempt` (host backend
 | Host termination on macOS is reported unverified by WF-008A (the remainder cannot be scanned), so every host attempt would go to reconcile | Check in T5. If it always reports unverified, recovery gives `needs_human`, and the live macOS run would be incomplete. In that case use the WF-008A `TreeWitness` result as it stands, and record the limit truthfully. **No weakening.** |
 | The Claude CLI ignores `CLAUDE_CONFIG_DIR` for auth | Checked 2026-12-11: `auth status` reports `loggedIn:false` in an isolated directory, so no ambient credential leaks in |
 | `--permission-prompts none` may block the native execute run | The live run reports `incomplete` rather than widening permissions |
-| **Compiled-plan double read (B-1, open, mandatory WF-008B integration blocker).** `request.submit` reads the plan once to derive tasks, edges, footprints, gates and the executability verdict, and `store.create_run(plan_path=...)` reads it again to validate and hash it. A write between the reads binds the run's `plan_sha256` to a plan the tasks were not derived from | Tolerated only under the trusted-development same-UID assumption. Fix before protected autonomous deployment: one bounded snapshot, validated once, passed as `plan_bytes` (see `docs/plans/PLAN.md`, WF-008B) |
+| **Compiled-plan double read (B-1; recorded 2026-12-11 as an open, mandatory WF-008B integration blocker; fixed in WF-009 on 2026-12-13, operator decision D1).** `request.submit` reads the plan once to derive tasks, edges, footprints, gates and the executability verdict, and `store.create_run(plan_path=...)` reads it again to validate and hash it. A write between the reads binds the run's `plan_sha256` to a plan the tasks were not derived from | Tolerated only under the trusted-development same-UID assumption. Fix before protected autonomous deployment: one bounded snapshot, validated once, passed as `plan_bytes` (see `docs/plans/PLAN.md`, WF-008B). *Done 2026-12-13 (D1):* `forgerun.store.read_plan_snapshot` in `request.submit` step 5, the same bytes to `create_run(plan_bytes=)`, the persisted digest checked; WF-008B T12 verifies the invariant after integration |
 
 ## 15. Security
 
