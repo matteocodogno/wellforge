@@ -345,3 +345,17 @@ The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
   - **No new image.**
 - **Rejected:** a separate fourth gate image, and descoping native-on-container (D7 could not run).
 - **Unchanged:** depth-1 workers, the verifier boundary (§4.2), D-NATCONT-1 until H1–H7 pass end to end, and `GATE_NETWORK = "none"`.
+
+**Operator confirmation and requirements (2026-12-13, after selection).** Option 1 is approved, with §4.1 extended
+(integration.md, amendment I13-P1).
+- **The gate container.** It reuses the same pinned worker image, in a fresh, separately controlled container, never the mutable implementation container.
+- **The runtime closure.** Pin the complete gate runtime closure: Python, PyYAML, the scripts, their imports and the policy files.
+- **Verifying the runtime.** Verify the runtime digest against trusted build provenance and the protected control-plane revision. Never trust the image's self-reported digest alone.
+- **Isolation.** The gate runs network-none and credential-free.
+- **Delegation.** Delegate all history-dependent risk, scope, authorization and specification checks to the trusted history verifier.
+- **Binding.** Bind verifier results to the exact plan, base commit, delivered revision, run, attempt and policy version.
+- **Authority.** The trusted control plane keeps final acceptance authority. Worker-generated reports cannot independently authorize promotion.
+- **Preserved:** host-native behaviour and all existing mandatory gate semantics.
+- **Fail-closed.** Native-on-container stays refused until H1–H8 and the required integration scenarios pass.
+- **Excluded:** a fourth image, host-path mounts, full-history exposure to the implementation worker, and any security-policy downgrade.
+- **Budget:** within the existing authorization and CI budgets.
