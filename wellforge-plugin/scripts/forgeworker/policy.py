@@ -266,7 +266,7 @@ def _sweep(executor, name, resources, note, deadline):
 def negotiate(node, request, *, store=None, client=None, probe_executor=None, closure_check=None, continuity_check=None,
               selftest=None, pod_selftest=None, preflight=None, registry=None, run_id=None, attempt_id=None, session="controller",
               unattended=False, euid=None, accounts=None, console=None, nonce=None, track=None, deadline=None, egress_resolve=None,
-              egress_selftest=None):
+              egress_selftest=None, binding=None):
     """Profile (the node's) x backend x network policy x capabilities -> `Negotiated`, or the §5.4 refusal. See the module
     docstring for the order; only the final probe mutates, and only through a fenced executor."""
     profile = node.profile
@@ -296,7 +296,8 @@ def negotiate(node, request, *, store=None, client=None, probe_executor=None, cl
         if egress_resolve is None or egress_selftest is None:
             raise WorkerError("unverifiable", "controlled-egress needs the egress resolver and self-test", {"check": "egress"})
         snap = egress_resolve()
-        authz.check_egress(profile, snap, registry=registry, run_id=run_id, attempt_id=attempt_id, authorization=request.authorization)
+        authz.check_egress(profile, snap, registry=registry, run_id=run_id, attempt_id=attempt_id, authorization=request.authorization,
+                           binding=binding)
         done.append("egress_authorization")
         try:
             res = egress_selftest(snap)
@@ -320,7 +321,8 @@ def negotiate(node, request, *, store=None, client=None, probe_executor=None, cl
     gd = authz.check_grants(profile, request.network_policy, tuple(request.grants), registry=registry, run_id=run_id,
                             attempt_id=attempt_id, prerequisites_verified=True,
                             enforcement_verified=c.status == ENFORCED_STATUS, authorization=request.authorization, egress=snap,
-                            egress_verified=snap is not None and "egress_selftest" in done and "egress_authorization" in done)
+                            egress_verified=snap is not None and "egress_selftest" in done and "egress_authorization" in done,
+                            binding=binding)
     if request.backend == "container":
         probe = probe_duplicate_network_name(probe_executor if probe_executor is not None else client, nonce=nonce, track=track,
                                              deadline=deadline)

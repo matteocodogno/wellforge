@@ -163,7 +163,8 @@ def child_env(cfg):
     return RUN.Env(authz_registry=registry, fence_hooks=pts, owners=None, allow_sticky=True, layers=Layers(), accounts=Accts(), console=Console(), euid=EUID,
                    data_root_reader=lambda: cfg["dr"], store_open=lambda repo: Store.open(repo, clock=StoreClock()),
                    closure_check=lambda: True, environ=cfg.get("environ") or {}, slice_s=cfg.get("slice", 0.5),
-                   disk_interval_s=cfg.get("disk_interval", 3600.0), points=pts, runtime_kw={})
+                   disk_interval_s=cfg.get("disk_interval", 3600.0), points=pts, runtime_kw={},
+                   catalogue_dir=STATE, catalogue_owners=(EUID, 0))      # I1: the suite node's STATE stands in for the root-owned <etc>
 
 
 if len(sys.argv) > 2 and sys.argv[1] == "--ctl":
@@ -1895,7 +1896,7 @@ class ERig(BRig):
         from forgeworker import egress as EG
         self.egress_image = IM.verify(self.read, EGRESS["id"], definition=EGRESS["defn"], state_dir=STATE, platform=PLAT, owners=None, allow_sticky=True)
         self.be.egress_image = self.egress_image
-        self.snap = EG.resolve(STATE, "model-anthropic", run_id=self.run, attempt_id=self.attempt, runtime_id=RT_ID, owners=None, allow_sticky=True)
+        self.snap = EG.resolve(STATE, "model-anthropic", run_id=self.run, attempt_id=self.attempt, runtime_id=RT_ID, owners=(EUID, 0), allow_sticky=True)
         self.seen = []
         real = self.be._probe
 
