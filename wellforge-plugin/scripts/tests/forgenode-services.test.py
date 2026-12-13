@@ -104,6 +104,20 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
+ProtectHome=read-only
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
 
 [Install]
 WantedBy=multi-user.target
@@ -169,10 +183,28 @@ C.check("node unit: 3 and 243 are not restarted (B4/B5)",
 FORBIDDEN = ("Sockets", "MachServices", "inetdCompatibility", "AmbientCapabilities", "CapabilityBoundingSet",
              "IPAddress", "PrivateNetwork", "RestrictAddressFamilies", "SocketBind", "ListenStream", "network",
              "egress", "Network", "Privileged", "LimitLoadToSessionType", "SessionCreate", "DYLD_", "LD_", "PYTHON")
+# WF-008C S-3, a deliberate and exact amendment: three of these keys may appear ONLY as the restriction itself, whole
+# line equal: an empty capability bounding set, an empty ambient set, and the address-family allowlist of the node unit.
+# Any other value (a capability, the `~` deny-list form, another family) is still a forbidden key.
+RESTRICTING_LINES = {"CapabilityBoundingSet=", "AmbientCapabilities=", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
+
+
+def forbidden_in(text):
+    rest = "\n".join(line for line in text.splitlines() if line not in RESTRICTING_LINES)
+    return [f for f in FORBIDDEN if f in rest]
+
+
+for desc, line in (("a bounding set with a capability", "CapabilityBoundingSet=CAP_NET_ADMIN"),
+                   ("an ambient capability", "AmbientCapabilities=CAP_NET_BIND_SERVICE"),
+                   ("the deny-list form of address families", "RestrictAddressFamilies=~AF_UNIX"),
+                   ("an extra address family", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_PACKET"),
+                   ("the allowlist with trailing text", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 "),
+                   ("a private network switch", "PrivateNetwork=no"), ("an IP allow", "IPAddressAllow=any")):
+    C.true("S-3 amendment still refuses %s" % desc, forbidden_in("[Service]\n%s\n" % line) != [])
+C.check("S-3 amendment admits exactly the restriction lines", forbidden_in("[Service]\n" + "\n".join(sorted(RESTRICTING_LINES)) + "\n"), [])
 for path, data in list(dm.items()) + list(dl.items()):
     text = data.decode()
-    C.check("%s: no network/egress/capability/loader key" % os.path.basename(path),
-            [f for f in FORBIDDEN if f in text], [])
+    C.check("%s: no network/egress/capability/loader key" % os.path.basename(path), forbidden_in(text), [])
     C.true("%s: no credential value or keychain read in a definition" % os.path.basename(path),
            "security" not in text and "find-generic-password" not in text)
 
@@ -234,7 +266,30 @@ C.check("parse(node unit) sections", sorted(pu), ["Install", "Service", "Unit"])
 C.check("parse(node unit) service keys in order", list(pu["Service"]), [
     "Type", "User", "Group", "SupplementaryGroups", "UMask", "ExecStart", "LoadCredentialEncrypted", "Restart", "RestartSec",
     "RestartPreventExitStatus", "NoNewPrivileges", "ProtectSystem", "ReadWritePaths", "PrivateTmp", "RestrictSUIDSGID",
-    "LockPersonality", "ProtectKernelTunables", "ProtectControlGroups"])
+    "LockPersonality", "ProtectKernelTunables", "ProtectControlGroups", "ProtectHome", "PrivateDevices",
+    "CapabilityBoundingSet", "AmbientCapabilities", "RestrictNamespaces", "RestrictAddressFamilies", "SystemCallArchitectures",
+    "SystemCallFilter", "SystemCallErrorNumber", "ProtectKernelModules", "ProtectKernelLogs", "ProtectClock", "ProtectHostname",
+    "RestrictRealtime"])
+# WF-008C S-3: every recorded directive is present with its exact value (a dropped or weakened one fails here and in verify)
+S3_WANT = {"ProtectHome": ["read-only"], "PrivateDevices": ["yes"], "CapabilityBoundingSet": [""], "AmbientCapabilities": [""],
+           "RestrictNamespaces": ["yes"], "RestrictAddressFamilies": ["AF_UNIX AF_INET AF_INET6"],
+           "SystemCallArchitectures": ["native"], "SystemCallFilter": ["@system-service"], "SystemCallErrorNumber": ["EPERM"],
+           "ProtectKernelModules": ["yes"], "ProtectKernelLogs": ["yes"], "ProtectClock": ["yes"], "ProtectHostname": ["yes"],
+           "RestrictRealtime": ["yes"]}
+for k, want in S3_WANT.items():
+    C.check("S-3: node unit %s=%s" % (k, want[0]), pu["Service"].get(k), want)
+C.check("S-3: the eight directives the security review named are all set",
+        sorted(k for k in ("ProtectHome", "PrivateDevices", "CapabilityBoundingSet", "RestrictNamespaces", "RestrictAddressFamilies",
+                           "SystemCallFilter", "ProtectKernelModules", "ProtectKernelLogs") if k in pu["Service"]),
+        sorted(["ProtectHome", "PrivateDevices", "CapabilityBoundingSet", "RestrictNamespaces", "RestrictAddressFamilies",
+                "SystemCallFilter", "ProtectKernelModules", "ProtectKernelLogs"]))
+C.check("S-3: ProtectHome keeps /run/user/<uid> reachable (read-only, never yes or tmpfs: the runtime socket is there)",
+        pu["Service"]["ProtectHome"], ["read-only"])
+C.check("S-3: no directive that breaks A20 or the same-uid runtime is set",
+        [k for k in ("ProtectProc", "PrivateUsers", "PrivateNetwork", "IPAddressDeny", "RemoveIPC", "MemoryDenyWriteExecute")
+         if k in pu["Service"]], [])
+C.check("S-3: no capability can be granted (empty bounding and ambient sets)",
+        (pu["Service"]["CapabilityBoundingSet"], pu["Service"]["AmbientCapabilities"]), ([""], [""]))
 C.check("parse: empty SupplementaryGroups kept", pu["Service"]["SupplementaryGroups"], [""])
 C.check("parse: ExecStart", pu["Service"]["ExecStart"][0].split(),
         [lin.python(PYV), "-I", "-S", "-B", lin.entry_script(REL), "service", "--config", lin.node_config])
