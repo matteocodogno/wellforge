@@ -4,6 +4,8 @@ slug: headless-runner
 status: in-progress
 approved: 2026-12-11
 approved_by: maintainer (WF-009 design approval and implementation authorization, decisions D1-D7)
+reapproved: 2026-12-13
+reapproved_by: operator (formal re-approval of the current amended specification, including D-AUTH-1, D-NATCONT-1 and D-SETTINGS-1; WF-009 final evaluation remediation D2; the original 2026-12-11 approval and the dated in-body amendments are kept as recorded)
 rigor: production
 risk: critical
 created: 2026-12-11

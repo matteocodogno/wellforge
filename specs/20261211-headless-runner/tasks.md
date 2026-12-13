@@ -1,7 +1,7 @@
 ---
 spec: 20261211
 generated: 2026-12-11
-synced: 2026-12-12
+synced: 2026-12-13
 ---
 
 # Tasks: headless runner and minimal scheduler (WF-009)
@@ -72,6 +72,7 @@ synced: 2026-12-12
   - final QE re-check 2026-12-12 at 1d5ce6e: FAIL on one defect only: mutant `delivery:forge-case-walk-dropped` survives on macOS and Linux (a redundant second-layer check; T8's done-when does not hold). T12 stays open: the fix needs an authorized round; eval and done gate not run
   - test-only closure 2026-12-13 (option B): regression X2b kills the mutant on macOS and Linux for the intended reason; full mutation suite 131 mutants, 130 killed, 1 documented equivalent, exit 0; production code identical to 7cafce1 (decisions.md)
   - final QE 2026-12-13 at fc2c473: PASS (all 35 ACs; CI 49047470108 green). Official eval at 6bb3046: FAIL 78.2/100 (pass 80; no dimension below floor; spec fidelity 3). T12 stays open; done gate not run; not merged
+  - final evaluation remediation 2026-12-13 (operator D1-D6, one round, one CI): B-1 fixed in WF-009 (ownership transferred from WF-008B T12), spec and plan re-approved (D2), api-key mode reconciled as reserved and refused at readiness (D3), e2e scenarios s17 (AC-3.4) and s18 (AC-4.6) added (D4); live evidence assessed still valid (linux-acceptance.md §12). T12 closes only if CI, QE, eval and the done gate pass
 
 ## Coverage
 

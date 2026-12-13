@@ -242,7 +242,7 @@ The operator may give A1–A3 together.
 - **Still owed, unchanged:**
   - AC-12.1 (Linux live), which this window would verify;
   - TD-SRC-PERM and TD-WS-PREFLIGHT;
-  - B-1, which stays with WF-008B T12;
+  - B-1, which stays with WF-008B T12 (as decided then; on 2026-12-13 the operator transferred B-1 to WF-009, decision D1, see §12);
   - the three live attempts, which stay unused until the new window.
 
 ## 10. Outcome of the second window (2026-12-12, candidate a10d5fb)
@@ -353,3 +353,20 @@ The reviewer prompt, its tool set and the gate are unchanged. The baseline is th
   - Not protected autonomous deployment (WF-008B), not controlled egress (WF-008C), not macOS (D-AUTH-1), not the container backend, not Codex.
   - The fixture is trusted development. Claude Code's configuration flags do not protect against a malicious same-uid worker that rewrites its own authentication or settings directory (decisions.md, F1).
   - Neither harness attempt had Bash, so neither could run pnpm itself. The checks were the gate's.
+
+## 12. Validity of the window 3 evidence after the final remediation (2026-12-13)
+
+The final evaluation remediation (decisions.md, "Final evaluation remediation and scope reconciliation") changed production code for the first time since the accepted candidate 7cafce1. `git diff 7cafce1` over production code touches exactly three files:
+
+- `forgesched/request.py`, submit steps 5 and 9 (B-1): the compiled plan is read once as a bounded snapshot, validated, and those bytes are persisted (`create_run(plan_bytes=)`) instead of being read a second time from the file.
+- `forgerun/store.py`: `read_plan_snapshot`; `_read_plan_file` bounded on the read; `create_run` gains `plan_source` for the provenance record.
+- `claude_code/adapter.py`: in `api-key` mode only, readiness refuses `harness_unavailable` where it answered `ready` (D3), plus docstring text.
+
+Assessment, property by property:
+
+- **Still valid, unchanged code:** the native adapter invocation (argv, `--setting-sources user`, the permission modes, `--plugin-dir`, the env names passed: CLAUDE_CONFIG_DIR, HOME, LANG, PATH, TMPDIR, TZ), the subscription-login authentication contract (login-mode readiness, both probes, the `claude.ai` method check, the Linux platform rule), stream decoding, usage and cost accounting (estimate; actual incremental cost $0), model execution, the supervisor, WF-008A attempt handling, deadlines, obligation release, the review procedure and the native gate. None of these lines changed.
+- **Valid by construction, path changed:** the plan a submitted run is bound to. Window 3's submit used the old two reads of an unchanged file, so its tasks and its stored plan came from the same bytes. The new path reads once and binds the same bytes; for an unchanged file the run, its tasks and its `plan_sha256` are identical. The new path is exercised end to end by every fake-harness scenario on Linux in CI (each submits through the socket) and by the B-1 regression.
+- **Not affected:** the api-key change. Window 3 ran in login mode; api-key mode was never used live.
+- **Preserved as recorded:** window 2 `incomplete`, window 3 `accepted`; effort unknown; deadline enforcement not exercised live; cost as an estimate with actual incremental cost $0; the pkill incident.
+
+No property the live acceptance established depends on the changed lines, so no fresh live evidence is required for this round, and none was taken: no VM, no paid usage, no model run.
