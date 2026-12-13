@@ -65,7 +65,9 @@ caller-owned and not group/other-writable.
 | `stage --out DIR` | operator, in a clone | builds the deterministic bundle (pinned, verified upstream artifacts; no image or toolchain build) |
 | `plan --bundle B --digest D --operator U --authorized-by T` | anyone | prints the exact privileged shell lines and install steps; performs nothing |
 | `install --bundle B --expect-digest D --operator U --authorized-by T [--canary-image ID]` | root, from `incoming/<digest>` only | identities, directories, release, configuration, definitions, node record, the runtime started; with `--canary-image` also the two activation steps below |
-| `image pull NAME@sha256:HEX` | the service identity | pulls the authorized worker image into the node's daemon, records and verifies its provenance (WF-008A) |
+| `image pull [--kind K] [--registry-auth-stdin] NAME@sha256:HEX` | the service identity | pulls an authorized image into the node's daemon, records and verifies its provenance (WF-008A). `K` is `worker` (default), `worker-claude`, `enforcement` or `history-verifier`; see "Images, publication pins and registry access" |
+| `catalogue set\|show` | `set`: root; `show`: anyone | `set` installs the controlled-egress catalogue from stdin (validated first, atomic, root 0644); `show` prints each profile's hosts and policy digest |
+| `authorize-attempt --request-digest D --procedure P --attempt-seq N --profile X --worker-image ID --enforcement-image ID --grant NAME=SLOT … [--ttl-s S] [--policy-digest D]` | root | writes one one-shot attempt authorization (WF-008C A1, below); prints the record and its digest, never a credential |
 | `register-runtime --canary-image sha256:ID` | root | WF-008A runtime registration (as the service identity, canary = the pulled image Id), then loads the control-plane service |
 | `proof keychain --operator U` | root, macOS, proof slot declared | the D2 Keychain proof (plan §5.3), only in the authorized window |
 | `verify` | anyone | hashes, layout ownership/modes with parent chains, native closure, definitions, identities |
@@ -99,8 +101,64 @@ in-worker digest check are WF-008C (its AC-6.2, transferred on 2026-12-13), as i
   `phase: refused` and exits **exit 0**, which neither launchd (`KeepAlive.SuccessfulExit=false`) nor systemd
   (`Restart=on-failure`, `RestartPreventExitStatus=3 243`) restarts. A transient failure exits **75** and is retried every
   30 s (`ThrottleInterval` / `RestartSec`). An internal error exits 70.
-- **Capability gate.** Only `none` and `run-local` are granted; `unrestricted` and egress are never written or accepted
-  by `forge-node` (cloud-connected execution is WF-008C).
+- **Capability gate.** Only `none` and `run-local` are granted; `unrestricted` is never written or accepted by
+  `forge-node`. Controlled egress (WF-008C) is available only when its catalogue is installed and valid and the pinned
+  enforcement image is provisioned (doctor's `egress` check is ok, reason `ready`); `cloud_connected` stays
+  `unavailable (WF-008C)` whatever that check says.
+
+## Controlled egress on the node (WF-008C T8)
+
+- **Catalogue (I1).** `/etc/wellforge/egress.json` is administrator-managed configuration, like `deployment.json`:
+  root 0644, installed with `sudo forge-node catalogue set < catalogue.json`, validated with WF-008A's grammar before
+  anything is written, replaced atomically. The service reads it under the protected-file rules and never writes it.
+  It is optional: without it every controlled-egress run is refused. `verify` checks its owner and mode when present;
+  `uninstall` keeps it (configuration) unless `--purge-state`. A catalogue change never alters a running attempt: the
+  policy snapshot and its digest are bound at negotiation.
+- **Doctor `egress` check (I3).** `ok` with reason `not_configured` when there is no catalogue; `fail` when the
+  catalogue is unsafe or invalid, when the release pins no publication of the enforcement image, or when the pinned image
+  is not provisioned (the action names the exact `image pull --kind enforcement` command); `unverifiable` for a caller who
+  cannot read the service state; `ok`, reason `ready`, otherwise. The relay's self-test runs per attempt, not in doctor.
+- **Attempt authorizations (A1).** One root-owned record per credential-bearing attempt, in
+  `/etc/wellforge/attempt-authorizations/<record_id>.json` (directory root 0755, record root 0644). `authorize-attempt`
+  writes it once (it never replaces a record) as canonical JSON, so `sha256(file)` is the record digest. It names the
+  exact request (`request_digest`), the procedure (`native-execute` or `native-review`: never shared), the attempt
+  sequence (a retry needs a new record), the catalogue profile and its policy digest (computed from the installed
+  catalogue), the worker and enforcement image Ids, the grants as `NAME=SLOT` pairs over declared slots only, and an
+  expiry of at most 24 h. The concrete run and attempt are bound when the record is consumed, exactly once, in the run
+  store. `verify` reports any other file, a link, or a wrong owner or mode there; `uninstall` removes the directory (a
+  reinstall never inherits an unconsumed authorization).
+
+## Images, publication pins and registry access (WF-008C I4)
+
+- `image pull --kind` selects the definition the image must match, shipped in the release under
+  `wellforge/<kind>/definition.json`. The `enforcement` definition must equal WF-008A's library pin
+  (`forgeworker.egress.ENFORCEMENT_IMAGE`), which is authoritative.
+- A **publication pin** (`repository`, `platform` = `linux/arm64`, the platform manifest's `manifest_digest`,
+  `image_id`) is required for `enforcement` and `history-verifier`, and honoured for the worker kinds when their
+  definition carries one. The trust anchors are checked in order, each before the next is consulted: the reference is
+  exactly the pinned repository and platform-manifest digest (before any request); the daemon pulls that platform; the
+  inspected image Id and platform are the pinned ones (before any record is written); then WF-008A provenance. A tag is
+  never resolved or trusted.
+- **Private packages.** `--registry-auth-stdin` reads exactly two lines from stdin (a terminal is refused): a username
+  and a read-only registry token. The token is sent once, as the Engine API's `X-Registry-Auth` header of the single
+  pull request, to the reference's own registry. No Docker configuration file, `credsStore` or helper is created, so
+  there is nothing to remove afterwards; no later request, record, log, error or container ever carries it (a daemon
+  message that echoes it is redacted). Revoke or let the token expire after provisioning.
+
+## Service sandboxing (S-3)
+
+`wellforge-node.service` sets, in addition to `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp` and the rest:
+`ProtectHome=read-only`, `PrivateDevices=yes`, empty `CapabilityBoundingSet=` and `AmbientCapabilities=`,
+`RestrictNamespaces=yes`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `SystemCallArchitectures=native`,
+`SystemCallFilter=@system-service` (`EPERM`), `ProtectKernelModules`, `ProtectKernelLogs`, `ProtectClock`,
+`ProtectHostname` and `RestrictRealtime`. `verify` byte-compares the unit. Deliberately not set:
+- `ProtectHome=yes|tmpfs`, which hides `/run/user/<uid>`, where the rootless runtime socket lives;
+- `ProtectProc=invisible` and `PrivateUsers`, which would hide or remap the runtime processes A20 must read;
+- `PrivateNetwork` and `IPAddressDeny`, because the scheduler fetches the operator-named base;
+- `MemoryDenyWriteExecute`, because the interpreter's libffi closures need it;
+- `RemoveIPC`, because the rootless dockerd user unit runs as the same uid.
+
+The unit renders and is byte-pinned locally; its proof on a real Linux install is the forgenode Linux end-to-end job of the WF-008C integration CI run (not yet run).
 
 ## The scheduler and the operator gateway (WF-009 integration, T12)
 
@@ -191,7 +249,9 @@ group and `adm`; a positive control) and a fail-closed run with a group added to
 - **Draining** for upgrade and `restart --when-idle` stay manual (A11): the upgrade refuses a non-quiescent store and
   never uses SIGTERM to make a node quiescent.
 - There is **no published worker image** yet, so a real host stops after `install` (runtime up, control plane not
-  loaded): `image pull` and `register-runtime` wait for one; publishing it needs separate authorization.
+  loaded): `image pull` and `register-runtime` wait for one. Publication (private GHCR, `linux/arm64`, pinned by
+  digest) is WF-008C's, through a dedicated authorized workflow; until a release carries the pins, `image pull --kind
+  enforcement|history-verifier` is refused (`unpublished`).
 - **Upgrade** is manual and never automatic: it requires quiescence (WF-007 predicates, WF-009's `sched.lock`), refuses
   an interpreter change and any rollback across the store schema's point of no return.
 - An `install` **interrupted during identity provisioning** (accounts created, `deployment.json` not yet written) is
