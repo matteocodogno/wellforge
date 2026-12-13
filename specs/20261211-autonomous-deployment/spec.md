@@ -121,6 +121,10 @@ The canonical source for each requirement is this list. Each AC names its eviden
 - **AC-7.2 Delivery to the authorized harness.** For each authorized attempt, the slot's value reaches only the granted
   worker, through WF-008A grants (`fd`), and stays available for later attempts without re-reading the source (plan §5.4).
   Verified by digest comparison inside a worker with a synthetic value; never by echoing it.
+  - *Amended 2026-12-13 (maintainer, D3 amendment in decisions.md):* the worker-delivery and in-worker verification
+    part of this criterion is transferred to WF-008C AC-6.2 / I15. WF-008B keeps the protected provisioning, storage,
+    access and integrity obligations of the slot, including its availability for later attempts without re-reading
+    the source. The text above is the original criterion.
 - **AC-7.3 Local harness readiness, where supported.** Readiness is checked through the harness's local status
   command inside the worker. It is reported `not_exercised` when the verified worker image carries no harness.
   A local status command is never treated as proof that a model API accepted the credential.

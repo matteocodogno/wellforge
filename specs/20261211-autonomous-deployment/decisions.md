@@ -17,6 +17,9 @@ Maintainer decisions are binding. Agent decisions are routine choices that the 2
   provider-independent. No personal OAuth collection or persistence. AC-7 is split into 7.1–7.4; WF-008B verifies 7.1–7.3
   where supported; 7.4 is a mandatory WF-008C/cloud-rollout scenario. Synthetic credentials only, no paid calls, no
   weakening of the capability gate.
+  - **D3 amended (maintainer, 2026-12-13): see "D3 amendment: AC-7.2 worker delivery transferred to WF-008C".** WF-008B
+    verifies 7.1, the retained part of 7.2 and 7.3; the worker-delivery part of 7.2 is WF-008C AC-6.2 / I15. The text
+    above is the original decision and stays as written.
 - **D4. Host provisioning.** Independent implementation and non-disruptive verification are approved. Real privileged
   provisioning of the Mac Studio is a separate checkpoint (no users, system directories, LaunchDaemons, System Keychain,
   Lima instance, security settings, service restarts, reboot or logout until approved). Lima 4 vCPU / 6 GB / 20 GB is
@@ -319,6 +322,28 @@ NOTES: 0 critical, 0 high, 0 medium, 4 low. The one authorized remediation round
 - **S-4 (low, A04) fixed.** On Linux, `credential status` / `remove` without root reported an existing slot `absent` /
   died with a PermissionError traceback. A permission error is now `credential_unavailable`, reason `permission_denied`,
   and the slot is untouched. Regression test in `forgenode-secrets` (non-root runs); a local mutant fails it.
+
+## D3 amendment: AC-7.2 worker delivery transferred to WF-008C (maintainer, 2026-12-13)
+
+- **Trigger.** The official evaluation at `c5b90fb` (rubric default-v4) returned **FAIL, 65.5/100**: AC satisfaction
+  below its floor because AC-7.2 was unmet (no execution adapter on the node, no published worker image, so no value
+  ever reached a worker). That FAIL stays recorded (`eval-report.md` history; commit `c5ad997`). The evaluator also
+  noted that the earlier narrowing rested on agent decision A21 rather than on the maintainer: this amendment is the
+  maintainer's decision that replaces it.
+- **Decision (option B, approved by the maintainer and confirmed to this session directly).** D3 is amended: the
+  **worker-delivery and in-worker verification** part of AC-7.2 ("for each authorized attempt, the slot's value reaches
+  only the granted worker, through WF-008A grants (`fd`) ... verified by digest comparison inside a worker with a
+  synthetic value") is transferred to **WF-008C AC-6.2 / integration item I15**, verified there in G1 (scenarios K1-K8,
+  synthetic value through the real `forge-node credential set` -> systemd-creds -> vault path).
+- **WF-008B retains** every protected credential obligation: provisioning (AC-7.1: pipe/no-echo input, never argv),
+  storage at rest (systemd encrypted credentials, root-only directory), access (the service obtains the value at start
+  with no prompt; missing, locked or inaccessible fails `credential_unavailable`; non-root `status`/`remove` refused
+  `permission_denied`, S-4), integrity (the vault never exposes a value through repr, pickling, iteration, argv, the
+  environment, logs or errors; values stay in the vault for later attempts without re-reading the source, tested in
+  `forgenode-secrets`), and AC-7.3 (local readiness, `not_exercised` while the image carries no harness).
+- **Unchanged:** the evaluation rubric and thresholds; AC-7.2's original text in `spec.md` (annotated, not rewritten);
+  AC-7.4 stays WF-008C's.
+- **Authorization:** one additional bounded remediation round; the remaining CI run; the protected PR workflow.
 
 ## Recorded debt
 

@@ -326,6 +326,8 @@ if os.geteuid() != 0:       # S-1..S-4 security review, S-4: a root-only credent
                 _got = "no error"
             except S.NodeError as e:
                 _got = (e.code, e.detail.get("reason"))
+            except Exception as e:  # noqa: BLE001 - an unclassified error is a named failure, not a crash (QE O4)
+                _got = "unclassified %s" % type(e).__name__
             C.check("%s: Linux without root on a root-only dir: credential_unavailable/permission_denied (S-4)" % _what,
                     _got, ("credential_unavailable", "permission_denied"))
     finally:

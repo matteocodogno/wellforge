@@ -356,5 +356,7 @@ on main. WF-008B was integrated as one squashed commit on `161a856` (its 42-comm
 - **Follow-ups (A19):** QEMU/HVF feasibility experiment (identity boundary only); Linux guest on a Mac as an externally
   managed node. Neither started.
 - **AC-8, AC-11 (T12):** real Linux PASS in CI run 1 (see "WF-009 integration (T12)" above); re-run on every CI run.
-- **AC-7.2 delivery and 7.3 readiness:** need a published worker image.
+- **AC-7.2:** the worker-delivery and in-worker verification part is WF-008C AC-6.2 / I15 (D3 amendment, 2026-12-13);
+  WF-008B's retained part (vault availability for later attempts without re-reading the source, no value exposure) is
+  covered by `forgenode-secrets`. **AC-7.3 readiness:** `not_exercised` until a published worker image carries a harness.
 - **AC-7.4:** WF-008C.
