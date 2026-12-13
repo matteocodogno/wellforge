@@ -313,3 +313,19 @@ The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
   So the verifier scans *without* the mechanisms; it does not merely detect them. A negative control in the tests shows the host-path command honouring the same fixture's exclusions.
 - **Verifier uid 10001.** The verifier uses uid 10001, not the 10002 of §4.2, because it runs as an ordinary WF-008A container attempt whose workspace is provisioned for uid 10001. Both uids are A20-admitted, and isolation from workers comes from separate containers and volumes, not the uid. This needs confirmation with P2 (integration.md §4.4).
 - **The allowlist is not widened.** `NATIVE_HISTORY_BACKENDS` stays `("host",)`. The native gate attempt itself has no runtime on the container backend (P1), so H1 and H7 cannot pass, and §4 forbids the widening until they do in the integration CI and G1. This is an open architecture prerequisite, not an implementation shortcut.
+## Harness lock: native platform package (implementation refinement, 2026-12-13)
+
+- **Finding.** `@anthropic-ai/claude-code` 2.1.334, the CLI pinned and validated by WF-009, is a wrapper.
+  - It has no `dependencies`, eight platform `optionalDependencies`, and a `postinstall` (`install.cjs`) that copies the matching native binary over a placeholder.
+  - The plan (integration.md §5.3) says to stop and re-plan if the version needs install scripts.
+- **Refinement.** Install the native package `@anthropic-ai/claude-code-linux-arm64@2.1.334` directly.
+  - It is one tarball, with no dependencies, no optional dependencies and no scripts. Its files are LICENSE.md, README.md, `claude` and package.json.
+  - Its registry sha512 integrity is checked before unpacking.
+  - The binary is installed root-owned 0755 at `/usr/local/bin/claude`.
+  - The wrapper is recorded in `harness.lock.json` but not installed.
+  - The image no longer needs Node.js or npm, so its packages are `ca-certificates` and `git`.
+- **Why this is not a weakening.**
+  - The full transitive closure is that one locked tarball, which is a stronger lock than a shrinkwrap of a wrapper whose script picks a binary at install time.
+  - No install script runs.
+  - The version is the one validated for D-SETTINGS-1.
+- **Unchanged:** the worker contract (uid 10001, no ENTRYPOINT/CMD/VOLUME, the bootstrap), the base image and the `claude-code-anthropic` profile.

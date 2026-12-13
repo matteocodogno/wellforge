@@ -1,0 +1,87 @@
+# WF-008C image publication (integration.md §5.3, P-DIST option a; operator authorization 2026-12-13).
+#
+# Builds the worker (Claude Code), egress-enforcement and history-verifier images for linux/arm64 on a native arm64 runner, pushes
+# them to PRIVATE GHCR packages, and records each image's platform-manifest digest, image Id and revision-bound provenance
+# (an artifact `image-publication`). Nothing downstream trusts a tag: the integration CI and G1 pull by the recorded digests.
+#
+# Trust boundary:
+# - Trigger: ONLY a push to a `publish/images-*` branch by the repository owner. There is no pull_request or pull_request_target
+#   trigger, so no untrusted PR code ever runs with these permissions; a fork cannot push here. A push to such a branch IS the
+#   explicit initiation, and each one is counted in the WF-008C run ledger (integration.md §7.2).
+# - Credential: the job-scoped GITHUB_TOKEN with `packages: write` (contents: read; nothing else). No personal credential,
+#   no repository secret. It is passed to `docker login` on stdin only, and the job logs out on every exit path.
+# - No third-party actions: the docker CLI and buildx preinstalled on the runner, plus first-party checkout/upload-artifact.
+# - Privacy: after publication, an ANONYMOUS manifest read of every pushed digest must be refused; otherwise the job fails.
+name: images-publish
+
+on:
+  push:
+    branches:
+      - 'publish/images-*'
+
+permissions: {}
+
+concurrency:
+  group: images-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish WF-008C images (linux/arm64, private GHCR)
+    if: github.repository == 'matteocodogno/wellforge' && github.actor == github.repository_owner && github.ref_type == 'branch'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: What this job runs against
+        run: |
+          set -eu
+          uname -a
+          test "$(uname -m)" = aarch64
+          docker version --format 'client={{.Client.Version}} server={{.Server.Version}}'
+          docker buildx version
+          echo "revision=${GITHUB_SHA} run=${GITHUB_RUN_ID} ref=${GITHUB_REF}"
+      - name: Builder with attestation support
+        run: docker buildx create --name wf008c --driver docker-container --use --bootstrap
+      - name: Log in to GHCR (job token on stdin)
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+      - name: Build, push, pull back by platform digest, verify
+        run: |
+          set -eu
+          owner=$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          mkdir -p "${RUNNER_TEMP}/publication"
+          python3 -I adapters/images/publish.py --owner "$owner" --repo "${GITHUB_REPOSITORY}" --revision "${GITHUB_SHA}" \
+            --run-id "${GITHUB_RUN_ID}" --out "${RUNNER_TEMP}/publication/image-publication.json"
+          cat "${RUNNER_TEMP}/publication/image-publication.json"
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io || true
+      - name: Packages are private (an anonymous manifest read is refused)
+        run: |
+          set -eu
+          anon=$(mktemp -d)
+          python3 -I - "${RUNNER_TEMP}/publication/image-publication.json" <<'PY' > "$anon/refs"
+          import json, sys
+          for i in json.load(open(sys.argv[1]))["images"]:
+              print("%s@%s" % (i["repository"], i["manifest_digest"]))
+          PY
+          while read -r ref; do
+            if DOCKER_CONFIG="$anon" docker manifest inspect "$ref" >/dev/null 2>&1; then
+              echo "PUBLIC: $ref is readable anonymously" >&2; exit 1
+            fi
+            echo "private: $ref"
+          done < "$anon/refs"
+          rm -rf "$anon"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-publication
+          path: ${{ runner.temp }}/publication/image-publication.json
+          if-no-files-found: error
+          retention-days: 90
