@@ -552,6 +552,51 @@ A missing, unbound or mismatched trusted verdict is `incomplete`, never `pass`.
 | H7 | No extra history in the worker | inside the worker container: `.git/shallow` present at the base; `rev-list --all` count equals the depth-1 bundle's commits; no refs but the run's; no unreachable objects from other history |
 | H8 | Regression | the full profile and native on host behave exactly as at the merged WF-009 sha (s15 parity); D-NATCONT-1 still refuses native on container until the allowlist change lands in the same commit as H1–H7 |
 
+### 4.4 Implementation status (completion round, 2026-12-13)
+
+**Implemented and tested:**
+- **The image definition** is `adapters/history-verifier-image`, holding the `Dockerfile`, `definition.json`, `verify.py` and `betterleaks.toml`.
+  - The base is pinned by digest (the enforcement image's base).
+  - `ca-certificates` and `git` come from the fixed Debian snapshot `20261210T000000Z`, at the versions given in `WF_PACKAGES`.
+  - betterleaks 1.9.0 is checked against the release `checksums.txt` sha256 for each architecture. The x64 value equals the security floor's pin.
+  - The `Dockerfile` checks `verify.py` and the scanner configuration by sha256, so a changed verifier is a changed definition.
+- **The library pin** is `forgesched.historyverify.HISTORY_VERIFIER_IMAGE`. Its manifest digest, Id and repository are `None` until the authorized publication. While they are, `require_published()` fails closed with `verification_unavailable` / `history_verifier_unpublished`.
+- **The verifier** (`verify.py`):
+  - **Input and output.** It reads data only (`plan.json` and `history.bundle`), verifies the bundle and refuses prerequisites, and unbundles into a private bare repository, so no checkout and no filter can run. git runs with no system, global or hook configuration. It emits one capped, digested JSON verdict.
+  - **Predating work.** The same algorithm as forge-state `_predating_work`, giving word-for-word parity.
+  - **Linear history and commit lint.** The same rules as the native-gate builtins.
+  - **Secret scan.** betterleaks runs with only the image's `--config`, the ignore path set to an empty private directory, `--ignore-gitleaks-allow` and `--redact`.
+  - **Repository exclusions** (ignore files, scanner configuration files, allow comments) are recorded, not honoured.
+  - **Findings** carry rule, commit, path, line and an HMAC fingerprint under the run's salt.
+- **The runner's half** (`forgesched/historyverify.py`):
+  - `ancestry_gap` (H4);
+  - `make_bundle` (exactly `refs/wf/base` and `refs/wf/revision`, built in a scratch repository; the run repository is never written);
+  - `make_plan`;
+  - `input_repository` (the verifier attempt's data-only workspace);
+  - `parse_output` (strict schema, size, digest and plan binding);
+  - `verdict_record` / `binding_digest`;
+  - `delegated_outcome`, the done gate's half: accepted only on a recomputed binding equal to the store's expectations, otherwise incomplete, remediation or refused.
+- **Tests.** `forgesched-historyverify.test.py` covers:
+  - H2, H3, H4 (shallow, promisor, missing object, thin bundle), H5, H6 and H8 (parity with forge-state and native-gate, and D-NATCONT-1 unchanged);
+  - the pin and definition consistency checks;
+  - a negative control showing that the host-path scan *does* honour the fixture's allow comment and ignore entry, which the trusted verifier must not.
+
+  The secret-scan halves need the pinned betterleaks. CI provides it in the `forgesched-scenarios` job, where `WF_REQUIRE_BETTERLEAKS=1` makes its absence a failure.
+
+**Open prerequisites (found at implementation; D-NATCONT-1 stays and `NATIVE_HISTORY_BACKENDS` stays `("host",)`):**
+- **P1: the native gate attempt has no container runtime.**
+  - Its argv names the runner's interpreter and the host path of `native-gate.py`, and the worker images carry neither the plugin nor `pyyaml`.
+  - Its risk, scope and authorization assessment diffs `base..HEAD` and reads the prepared spec from history (`_authorization_changes`). A depth-1 checkout holds neither, and §4.1 does not list these checks as delegated.
+  - So H1 and H7 cannot run end to end, and widening the allowlist now would admit native runs whose gates cannot execute.
+  - This needs a design decision: a gate image and the runtime for the gate attempt, and which assessment inputs move to the trusted verifier.
+- **P2: launching the verifier.**
+  - The proposed path is an ordinary fenced WF-008A attempt on the container backend, with the pinned verifier image, no grants and network `none`. Its workspace is `input_repository`'s single data commit, delivered by WF-008A's existing depth-1 provisioning, so there is no new WF-008A input path. The verdict is read from its captured stdout.
+  - WF-008A provisions workspaces for uid 10001, so the image runs as **10001**, not the 10002 of §4.2. Both are admitted by A20, and the verifier never shares a container or volume with a worker.
+  - The supervisor wiring (run the verifier after the gate attempt, store `verdict_record` in the gate step's transaction, apply `delegated_outcome` in the native done gate) follows P1.
+- **Publication.** The publish workflow must build `adapters/history-verifier-image` for `linux/arm64`:
+  - with `WF_PACKAGES` resolved against the same Debian snapshot;
+  - recording the platform manifest digest and the Id into the pin.
+
 ## 5. Integration plan and critical path
 
 ### 5.1 Preserved decisions and requirements

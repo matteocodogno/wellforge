@@ -302,3 +302,14 @@ The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
   - A retried attempt still needs a new record, because the sequence is part of the binding.
   - A resubmission of an identical request cannot reuse a consumed record.
 - **Unchanged:** the policy, the trust boundary (root writes, the service reads), and the number of authorizations. Full contract: `integration.md` §7.3.
+
+## I13 implementation findings (2026-12-13, completion round)
+
+- **Repository exclusions.** Verified against the betterleaks 1.9.0 binary (darwin/arm64, checked against the release `checksums.txt`):
+  - `--ignore-gitleaks-allow` disables allow comments;
+  - an explicit `--config` takes precedence over a repository `.betterleaks.toml` / `.gitleaks.toml`;
+  - the ignore files are read from `--gitleaks-ignore-path`, which the verifier points at an empty private directory, and a bare repository has no working tree from which they could be read.
+
+  So the verifier scans *without* the mechanisms; it does not merely detect them. A negative control in the tests shows the host-path command honouring the same fixture's exclusions.
+- **Verifier uid 10001.** The verifier uses uid 10001, not the 10002 of §4.2, because it runs as an ordinary WF-008A container attempt whose workspace is provisioned for uid 10001. Both uids are A20-admitted, and isolation from workers comes from separate containers and volumes, not the uid. This needs confirmation with P2 (integration.md §4.4).
+- **The allowlist is not widened.** `NATIVE_HISTORY_BACKENDS` stays `("host",)`. The native gate attempt itself has no runtime on the container backend (P1), so H1 and H7 cannot pass, and §4 forbids the widening until they do in the integration CI and G1. This is an open architecture prerequisite, not an implementation shortcut.
