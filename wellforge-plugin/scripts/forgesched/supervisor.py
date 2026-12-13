@@ -190,7 +190,12 @@ class _GateIncomplete(Exception):
 
 
 # native-gate.py exit codes (its EXIT table) -> what the runner makes of them, per procedure
-GATE_EXIT = {"accepted": 0, "remediation": 1, "incomplete": 2, "refused": 3, "not_ready": 4, "usage": 5}
+GATE_EXIT = {"accepted": 0, "remediation": 1, "incomplete": 2, "refused": 3, "not_ready": 4, "usage": 5,
+             # WF-008C I13-P1: a DELEGATED gate (container backend) that found nothing to stop on - never an acceptance on
+             # its own: the runner runs the trusted history verifier and applies `historyverify.delegated_outcome`
+             "pending_verifier": 6}
+HISTORY_VERIFY = "history-verify"   # the procedure of the trusted verifier's own (fenced, WF-008A) attempt
+_DELEGATED_CODE = {"accepted": 0, "remediation": 1, "incomplete": 2, "refused": 3}
 
 
 class _Attempt:
@@ -210,7 +215,7 @@ class Supervisor:
                  scratch_root=None, run_attempt=None, request_cancel=None, verifier=None, gate_runner=None,
                  python=None, plugin_dir=PLUGIN_DIR, uid=None, open_store=None, threaded=False, claim_s=CLAIM_S,
                  renew_s=RENEW_S, lease_margin_s=LEASE_MARGIN_S, container=None, min_attempt=None, billing=None,
-                 controller_python=None, gate_python=None):
+                 controller_python=None, gate_python=None, history_pin=None):
         self.store, self.cfg, self.adapters = store, cfg, dict(adapters or {})
         self.contracts = dict(contracts or {})
         self.repo = run_repo
@@ -241,6 +246,8 @@ class Supervisor:
         self.container = container if container is not None else getattr(cfg, "container", None)
         self.credentials = getattr(cfg, "credentials", None)          # WF-008C: the node's vault reader (autonomous only)
         self.authorizations = getattr(cfg, "authorizations", None)    # WF-008C: the A1 record reader (autonomous only)
+        self.history_pin = history_pin        # WF-008C I13: the verifier's library pin (historyverify's when None; tests inject)
+        self._gate_digest_memo = None
         self.min_attempt = dict(MIN_ATTEMPT, **(min_attempt or {}))
         self.billing = dict(billing or {})
         self._lock = threading.Lock()
@@ -613,6 +620,15 @@ class Supervisor:
         """The attempt's argv and launch info: `native-gate.py <procedure>` for a native gate task, the adapter's
         launch for everything else (a full-profile `gate:<producer>` runs adapter procedure `<producer>`)."""
         if self.native_gate(a):
+            if self._backend(a) == "container":
+                # WF-008C I13-P1: a fresh WF-008A container of the pinned worker image runs the image's own read-only gate
+                # closure, admitted only when the protected record, the control plane's digest and the pinned Id agree;
+                # network none (attempt_network), no grants, no mounts; history-dependent checks are the verifier's
+                from . import gateruntime as GR
+                self._admit_gate_runtime((self.container or {}).get("image"))
+                a.delegated = True
+                return (GR.gate_argv(a.spec.get("procedure"), self.feature_slug(a.view), self.plugin_dir) + ["--delegate-history"],
+                        {"gate": a.spec.get("procedure"), "delegated": True})
             return [self.gate_python, "-I", NATIVE_GATE, a.spec.get("procedure"), "--feature", self.feature_slug(a.view),
                     "--root", "."], {"gate": a.spec.get("procedure")}
         return self._launch(store, a)
@@ -653,7 +669,7 @@ class Supervisor:
             c = self.container or {}
             if not c.get("runtime_id") or not c.get("image"):
                 raise SchedError("harness_unavailable", "no container runtime is configured for this runner", {})
-            data.update(runtime_id=c["runtime_id"], image=dict(c["image"]))
+            data.update(runtime_id=c["runtime_id"], image=self._image_data(c["image"]))
             if net["requested"] == "controlled-egress":
                 data.update(self._egress_fields(env, c))
         if self.cfg.session == "scheduler" and (data["spec"]["required_credential_names"] or net["requested"] == "controlled-egress"):
@@ -719,7 +735,13 @@ class Supervisor:
         return ["%s=env:%s" % (n, s) for n, s in pairs]
 
     def _attempt(self, store, a):
+        if a.spec.get("procedure") == HISTORY_VERIFY:
+            # the verifier runs only inside its gate attempt (_history_verdict); dispatched on its own (its gate attempt was
+            # interrupted) it is never run: that gate attempt is recovered and verified again
+            return self._finish(store, a, "failed", "gate_incomplete", harness="not_run", delivery="discarded",
+                                launched=False, extra={"why": "history_verifier_orphaned"})
         a.input_sha = self._input_sha(store, a)
+        a.gate_head = a.input_sha
         try:
             if self.native_gate(a):
                 a.input_sha = self._gate_input(store, a, a.input_sha)
@@ -1204,6 +1226,8 @@ class Supervisor:
             self._decode_and_record(store, a, res, complete=True)
             self._discard_workspace(res)
             return self._finish_cancelled(store, a, harness="completed_after_cancel")
+        if a.spec.get("procedure") == HISTORY_VERIFY:
+            return self._completed_history(store, a, res)
         if self.native_gate(a):
             return self._completed_gate(store, a, res)
         return self._completed_harness(store, a, res)
@@ -1404,7 +1428,9 @@ class Supervisor:
         return self.repo.overlay_input(head, files)
 
     def _completed_gate(self, store, a, res):
-        """A native gate attempt that ran: its exit code is the gate's verdict (module docstring)."""
+        """A native gate attempt that ran: its exit code is the gate's verdict (module docstring). A delegated gate (container
+        backend, WF-008C I13-P1) never accepts on its own: its `pending_verifier` exit becomes the trusted history verifier's
+        bound verdict (`historyverify.delegated_outcome`), stored with this step; any other acceptance claim is incomplete."""
         proc, code = a.spec.get("procedure"), a.exit
         ws = (res or {}).get("workspace")
         if ws:
@@ -1413,36 +1439,248 @@ class Supervisor:
             except Exception as e:  # noqa: BLE001 - hostile evidence is not carried; the verdict still stands
                 self.events.append(("evidence_refused", a.task_id, getattr(e, "reason", type(e).__name__)))
         harness = "gate:%s" % code
+        hx = {}
+        if getattr(a, "delegated", False):
+            if code == GATE_EXIT["pending_verifier"]:
+                outcome, why, rec = self._history_verdict(store, a)
+                hx = {"delegated": outcome, "delegated_why": why, "history_verdict": rec}
+                code = _DELEGATED_CODE[outcome]
+                if proc == "prepare" and outcome == "remediation":
+                    code = GATE_EXIT["incomplete"]
+            elif code == GATE_EXIT["accepted"]:
+                hx = {"delegated": "incomplete", "delegated_why": "a delegated gate claimed acceptance on its own"}
+                code = GATE_EXIT["incomplete"]
+        elif code == GATE_EXIT["pending_verifier"]:
+            code = None                  # never on a host gate: an unknown exit (worker_failed_verified, below)
+
+        def x(d):
+            return dict(d, **hx)
         if proc == "prepare":
             if code == GATE_EXIT["accepted"]:
-                return self._deliver(store, a, res, harness=harness, extra={"gate_verdict": "accepted"})
+                return self._deliver(store, a, res, harness=harness, extra=x({"gate_verdict": "accepted"}))
             verdict, cls = {GATE_EXIT["refused"]: ("rejected", "gate_rejected"),
+                            GATE_EXIT["incomplete"]: ("incomplete", "gate_incomplete"),
                             GATE_EXIT["not_ready"]: ("incomplete", "gate_incomplete"),
                             GATE_EXIT["usage"]: ("incomplete", "policy_violation")}.get(code, (None, "worker_failed_verified"))
+            if code == GATE_EXIT["incomplete"] and not hx:
+                verdict, cls = None, "worker_failed_verified"      # host prepare never exits 2: unchanged mapping
             self._discard_workspace(res)
             return self._finish(store, a, "failed", cls, harness=harness, delivery="rejected", launched=True,
-                                retry=True, extra={"gate_verdict": verdict})
+                                retry=True, extra=x({"gate_verdict": verdict}))
         # verify
         if code == GATE_EXIT["accepted"]:
-            return self._deliver(store, a, res, harness=harness, extra={"gate_verdict": "accepted"})
+            return self._deliver(store, a, res, harness=harness, extra=x({"gate_verdict": "accepted"}))
         if code == GATE_EXIT["remediation"]:
             out = self.read_output(a) or b""
+            if hx.get("history_verdict"):
+                out += ("\ntrusted history verifier: %s\n" % json.dumps(hx["history_verdict"].get("checks"), sort_keys=True)).encode()
             self.write_evidence(a.run_id, {"verify-findings.txt": out[-16000:]})
             added = self._remediate(store, a)
             if added:
                 self._discard_workspace(res)
                 return self._finish(store, a, "succeeded", None, harness=harness, delivery="discarded", launched=True,
-                                    extra={"gate_verdict": "remediation", "remediation": added})
+                                    extra=x({"gate_verdict": "remediation", "remediation": added}))
             self._discard_workspace(res)
             return self._finish(store, a, "failed", "gate_incomplete", harness=harness, delivery="discarded",
-                                launched=True, extra={"gate_verdict": "incomplete", "why": "remediation_rounds_exhausted"})
+                                launched=True, extra=x({"gate_verdict": "incomplete", "why": "remediation_rounds_exhausted"}))
         if code == GATE_EXIT["incomplete"]:
             self._discard_workspace(res)
             return self._finish(store, a, "failed", "gate_incomplete", harness=harness, delivery="discarded",
-                                launched=True, extra={"gate_verdict": "incomplete"})
+                                launched=True, extra=x({"gate_verdict": "incomplete"}))
         self._discard_workspace(res)
         return self._finish(store, a, "failed", "worker_failed_verified", harness=harness, delivery="discarded",
-                            launched=True, retry=True, extra={"gate_verdict": None})
+                            launched=True, retry=True, extra=x({"gate_verdict": None}))
+
+    # ── WF-008C I13: the trusted history verifier (integration.md §4, amendment I13-P1) ──────────────────────────────
+    def _backend(self, a):
+        return (((a.view.get("request") or {}).get("request") or {}).get("envelope") or {}).get("backend", "host")
+
+    def _gate_digest(self):
+        """THE gate runtime digest of the control plane's own plugin revision (forgesched/gateruntime.py)."""
+        if self._gate_digest_memo is None:
+            from . import gateruntime as GR
+            self._gate_digest_memo = GR.digest(self.plugin_dir)
+        return self._gate_digest_memo
+
+    def _image_data(self, image):
+        """A container attempt's image: a gate-runtime image also carries the control plane's digest, which WF-008A's image
+        verification requires its protected record and label to equal (never the image's own claim)."""
+        from forgeworker import images as WI
+        img = dict(image)
+        if img.get("definition"):
+            try:
+                gate = WI.load_definition(img["definition"]).gate_runtime
+            except (OSError, ValueError, KeyError):
+                gate = False                 # WF-008A refuses an unreadable definition itself
+            if gate:
+                img["gate_runtime_sha256"] = self._gate_digest()
+        return img
+
+    def _admit_gate_runtime(self, image, published=None):
+        """The pre-launch three-way check: the node's protected provenance record of the pinned Id, the digest computed from
+        the control plane's own plugin and (for a published image) the publication pin must agree. -> the digest, or
+        SchedError(harness_unavailable / gate_runtime_unverified): a refusal before any launch, never retried."""
+        from forgeworker import images as WI
+
+        def refuse(why):
+            return SchedError("harness_unavailable", "the gate runtime cannot be admitted: %s" % why,
+                              {"reason": "gate_runtime_unverified", "why": why})
+        if not isinstance(image, dict) or not image.get("definition") or not image.get("image_id"):
+            raise refuse("image_unconfigured")
+        try:
+            defn = WI.load_definition(image["definition"])
+        except (OSError, ValueError, KeyError):
+            raise refuse("definition_unreadable") from None
+        if not defn.gate_runtime:
+            raise refuse("not_a_gate_runtime_image")
+        try:
+            rec = WI.recorded_provenance(self.node_state, image["image_id"], gate_runtime=True, **self.kw)
+        except WorkerError as e:
+            raise refuse("record_%s" % e.detail.get("reason", "unusable")) from None
+        local = self._gate_digest()
+        if rec[WI.GATE_FIELD] != local:
+            raise refuse("record_differs_from_control_plane")
+        if published is not None and published != local:
+            raise refuse("publication_differs_from_control_plane")
+        return local
+
+    def _policy_version(self):
+        """The control plane's risk-policy version (config/risk-policy.yml, never the project's)."""
+        import re as _re
+        try:
+            with open(os.path.join(self.plugin_dir, "config", "risk-policy.yml"), encoding="utf-8") as f:
+                m = _re.search(r"^version:\s*([A-Za-z0-9._-]+)\s*$", f.read(), _re.M)
+        except OSError:
+            return None
+        return m.group(1) if m else None
+
+    def _prepared_base(self, store, run_id):
+        """The base the run's trusted prepare verdict was bound to (the runner's record), or None."""
+        rows = _query(store, "SELECT d.detail FROM deliveries d JOIN attempts a ON a.attempt_id = d.attempt_id "
+                             "JOIN task_specs s ON s.task_id = a.task_id JOIN tasks t ON t.task_id = a.task_id "
+                             "WHERE t.run_id = ? AND s.procedure = 'prepare' AND a.state = 'succeeded' "
+                             "ORDER BY d.recorded_at DESC, d.rowid DESC LIMIT 1", (run_id,))
+        det = json.loads(rows[0]["detail"] or "{}") if rows else {}
+        rec = det.get("history_verdict") if det.get("delegated") == "accepted" else None
+        return rec.get("base") if isinstance(rec, dict) else None
+
+    def _history_verdict(self, store, a):
+        """Run the trusted history verifier for a delegated gate attempt -> (outcome, why, verdict record | None)."""
+        from . import historyverify as HV
+        proc = a.spec.get("procedure")
+        work = tempfile.mkdtemp(prefix="hv-", dir=self.scratch_root)
+        try:
+            pin = self.history_pin if self.history_pin is not None else HV.HISTORY_VERIFIER_IMAGE
+            pub = HV.require_published(pin)
+            img = (self.container or {}).get("history_verifier_image")
+            if not img or img.get("image_id") != pub["image_id"]:
+                raise SchedError("verification_unavailable", "the configured history verifier is not the pinned one",
+                                 {"reason": "history_verifier_not_configured"})
+            self._admit_gate_runtime(img, published=pub["gate_runtime_sha256"])
+            revision = a.gate_head
+            base = revision if proc == "prepare" else self._prepared_base(store, a.run_id)
+            if not base:
+                raise SchedError("verification_unavailable", "no trusted prepare verdict names the base",
+                                 {"reason": "no_prepared_base"})
+            rows = _query(store, "SELECT plan_sha256 FROM runs WHERE run_id = ?", (a.run_id,))
+            plan_sha = rows[0]["plan_sha256"] if rows else None
+            feature = (((a.view.get("request") or {}).get("request") or {}).get("feature") or "").rstrip("/")
+            bundle = os.path.join(work, "history.bundle")
+            bsha = HV.make_bundle(self.repo.path, base, revision, bundle)
+            plan = HV.make_plan(procedure=proc, base=base, revision=revision, spec_path=feature + "/spec.md", run_id=a.run_id,
+                                attempt_id=a.attempt_id, plan_digest=plan_sha or "", bundle_sha256=bsha)
+            irepo, _isha = HV.input_repository(work, bundle, plan)
+            isha = self.repo.import_input(os.path.join(irepo, ".git"), ("history.bundle", "plan.json"))
+            out, hv_attempt = self._verifier_attempt(store, a, self.repo.path, isha, img, pin)
+            v = HV.parse_output(out, plan) if out is not None else None
+            if v is None:
+                return "incomplete", "the trusted verifier gave no bound verdict", None
+            rec = HV.verdict_record(v, image_id=pub["image_id"], gate_attempt_id=a.attempt_id, verifier_attempt_id=hv_attempt)
+            outcome, why = HV.delegated_outcome(rec, {"procedure": proc, "base": base, "revision": revision,
+                                                      "plan_hash": plan_sha, "run_id": a.run_id, "attempt_id": a.attempt_id,
+                                                      "image_id": pub["image_id"], "policy_version": self._policy_version()})
+            self.events.append(("history_verdict", a.task_id, outcome))
+            return outcome, why, rec
+        except SchedError as e:
+            self.events.append(("history_verdict", a.task_id, "incomplete", e.detail.get("reason")))
+            return "incomplete", "%s: %s" % (e.code, e.detail.get("why") or e.detail.get("reason")), None
+        except (ValueError, OSError, StoreError, WorkerError) as e:
+            self.events.append(("history_verdict", a.task_id, "incomplete", type(e).__name__))
+            return "incomplete", "the trusted verifier could not run: %s" % type(e).__name__, None
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _verifier_attempt(self, store, a, irepo, isha, img, pin):
+        """The verifier as a fenced WF-008A attempt of its own task (`<gate ref>#hv<seq>`, started only by its gate attempt):
+        the pinned verifier image as uid 10001, network none, no grants, no credential, its workspace the input repository's
+        one data commit. -> (stdout bytes | None, the verifier attempt id)."""
+        from . import historyverify as HV
+        from forgeworker import run as RUN
+        ref = "%s#hv%d" % (a.ref, a.seq)
+        tid = store.add_task(request_id=self._rid("hv", a.attempt_id), run_id=a.run_id, ref=ref, ref_kind="task")["task_id"]
+        store.add_task_spec(request_id=self._rid("hv-spec", a.attempt_id), task_id=tid, kind="gate", procedure=HISTORY_VERIFY,
+                            footprint=dict(a.spec.get("footprint") or {}), retry_class=[], max_attempts=1)
+        # the start edge keeps the scheduler from ever offering it: its gate attempt is running until it is done
+        store.add_edge(request_id=self._rid("hv-edge", a.attempt_id), run_id=a.run_id, task_id=tid, prereq_task_id=a.task_id,
+                       kind="start")
+        claim = store.claim(request_id=self._rid("claim", tid, uuid.uuid4().hex[:12]), task_id=tid, holder=self.holder,
+                            duration_s=self.claim_s)
+        store.bind_execution(request_id=self._rid("bind", claim["attempt_id"]), task_id=tid, holder=self.holder,
+                             token=claim["token"], execution_id=claim["attempt_id"])
+        hv = _Attempt(run_id=a.run_id, task_id=tid, ref=ref, spec={"kind": "gate", "procedure": HISTORY_VERIFY},
+                      attempt_id=claim["attempt_id"], seq=claim["seq"], token=claim["token"], claimed_at=self._now(store),
+                      view=a.view, task={"task_id": tid}, cancel_wanted=False, cancel_delivered=False, prepared=None,
+                      started_at=None, ended_at=None, deadline=a.deadline, input_sha=isha, verifier_output=None)
+        store.set_attempt_deadline(request_id=self._rid("deadline", hv.attempt_id), task_id=tid, holder=self.holder,
+                                   token=hv.token, deadline_utc=a.deadline)
+        with self._lock:
+            self._live[hv.attempt_id] = hv
+        try:
+            try:
+                c = self.container or {}
+                net = hv.network = attempt_network("gate", "container", "none")
+                if not net["isolated"] or net["requested"] != GATE_NETWORK:
+                    raise SchedError("harness_unavailable", "the container backend does not isolate the verifier", {})
+                left = _epoch(a.deadline) - _epoch(self._now(store))
+                timeout_s = int(max(1, min(left, LEASE_MAX_S - self.lease_margin_s)))
+                hv.timeout_s = timeout_s
+                hv.lease_s = int(min(LEASE_MAX_S, max(LEASE_MIN_S, timeout_s + self.lease_margin_s)))
+                rq = a.view.get("request") or {}
+                who = "uid:%s" % rq.get("caller_uid")
+                req = RUN.RunRequest.from_data({
+                    "run_id": a.run_id, "task_id": tid, "attempt_id": hv.attempt_id, "holder": self.holder, "token": hv.token,
+                    "repo": irepo, "sha": isha, "state_dir": self.node_state,
+                    "spec": {"argv": HV.verifier_argv(pin), "timeout_s": timeout_s, "required_credential_names": []},
+                    "runs_root": self.runs_root, "scratch_root": self.scratch_root, "backend": "container",
+                    "network_policy": GATE_NETWORK, "trusted_host": False,
+                    "authorization": {"authorized_by": who, "time": rq.get("created_at") or self._now(store),
+                                      "scope": "run %s request %s" % (a.run_id, rq.get("request_sha256"))},
+                    "authorized_by": who, "grants": [], "lease_s": hv.lease_s, "harness_config_root": self.harness_root,
+                    "unattended": False, "runtime_id": c.get("runtime_id"), "image": self._image_data(img)})
+            except SchedError as e:
+                self._finish_refused(store, hv, e.code, e.message)
+                return None, hv.attempt_id
+            except (ValueError, WorkerError) as e:
+                self._finish_refused(store, hv, "policy_violation", str(getattr(e, "message", e))[:300])
+                return None, hv.attempt_id
+            hv.info = {"gate": HISTORY_VERIFY}
+            res = self._supervise(store, hv, req)
+            hv.ended_at = self._now(store)
+            self._map(store, hv, res)
+            return hv.verifier_output, hv.attempt_id
+        finally:
+            with self._lock:
+                self._live.pop(hv.attempt_id, None)
+
+    def _completed_history(self, store, a, res):
+        """The verifier's own attempt ended: its stdout is kept for its gate attempt to parse; nothing is delivered."""
+        a.verifier_output = self.read_output(a) if (a.exit == 0 and not a.cancel_wanted) else None
+        self._discard_workspace(res)
+        ok = a.verifier_output is not None
+        return self._finish(store, a, "succeeded" if ok else "failed", None if ok else "gate_incomplete",
+                            harness="verifier:%s" % a.exit, delivery="discarded", launched=True,
+                            extra={"verifier_output_sha256": __import__("hashlib").sha256(a.verifier_output).hexdigest()
+                                   if ok else None})
 
     def _remediate(self, store, a):
         """Insert one remediation round - `execute#rN`, `review#rN`, `verify#rN` (`remediation_of` the originals),
