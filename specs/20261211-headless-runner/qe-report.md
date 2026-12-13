@@ -1,5 +1,55 @@
 # QE report: WF-009 headless runner and minimal scheduler
 
+## Re-check at 161a856 (2026-12-13): QE verdict: PASS   (measured at 161a856, working tree clean)
+
+Mode: full (production rigor, critical risk, every gate blocks). Scope: the remediation round since the previous pass (fc2c473): 5d0f209 (B-1, one bounded validated compiled-plan snapshot at submit), 6bd1a1a (api-key credential mode refused at readiness as reserved), 728e370 (end-to-end scenarios s17 for AC-3.4 and s18 for AC-4.6), 161a856 (spec records). Local runs: macOS arm64, venv Python with SQLite >= 3.51.3 and `WF_REQUIRE_STORE=1`. Linux evidence is CI run 49090185766. No production code, test or other file was modified by this pass; no paid or live-model test, no VM.
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| AC coverage (35 ACs) | 35/35 met | 35 met, 0 unmet, 0 untested. 31 unchanged and re-confirmed by green suites; 4 touched by the diff re-verified individually (AC-3.4, AC-4.6, AC-5.1 plan binding, AC-9.1 credentials) | PASS |
+| CI run 49090185766 | head 161a856, all green | head sha 161a85659d52, conclusion success, 62 jobs, 59 green, 3 skipped by design (Homebrew formula advisory, prompt evals optional, release guard only on release tags). Includes `forgesched scenarios (Linux)`, `Claude Code settings boundary`, `forgeworker real Docker` rootful and rootless, CLI, plugin hooks | PASS |
+| Linux scenarios (CI log, job `forgesched scenarios (Linux)`) | s17 and s18 pass, no FAIL | `verified: 22 pass, 0 FAIL; not applicable (not counted): 14`; `forgesched-scenarios: 196 passed, 0 failed`. s17 host pass (15 claims: R1, R2, R3 each spec-approval, execute, review, verify, close); s18 host pass; both `n/a` on the container backend (D-NATCONT-1, not counted as a pass, distinct label) | PASS |
+| s17 asserts AC-3.4 (not vacuous) | tests the stated property | Two independent worlds; three runs held at an unapproved gate, serve stopped, nothing live; durable state compared equal before restart; the same approvals recorded in the same non-submit order by `request.decide`; a NEW serve per world on a node bound of 1; the claim sequence read from the journal and compared across worlds; it also asserts all three runs were dispatched (>= 9 claims) and accepted, so an empty sequence cannot pass. Limit, accepted and stated in D4: it tests the same-state, same-sequence property from a state with no live attempt; orphan timing is s04's subject | PASS |
+| s18 asserts AC-4.6 (not vacuous) | tests the stated property | Real serve; run B at an approval, run A's attempt orphaned by SIGKILL; stored plan damaged, restart gives `recovery_required` for both; a resolve of the runs to open and of the task to ready is refused (`invalid_transition` x3), socket reconciles leave both there, zero `run.reopened` journal rows; with the plan restored a new serve reopens B exactly once, reason `reconciled`, after its last obligation observation, then B closes accepted; A (task unreconciled, blocking obligation) is never reopened. Both halves of the AC (resolve alone never reopens; reopen only after reconcile and settled obligations) are covered. Recorded finding, store design and out of scope: a run that enters recovery_required with a task in flight is not auto-reopened and is left to an administrative end | PASS |
+| B-1 regression fails on the old code | fails before, passes after | Evidence log (`<local scratch dir>`, fail-before): with 7cafce1's request.py and store.py the request suite is `530 passed, 17 failed`; notably the same-steps valid replacement is ACCEPTED and bound silently (persisted digest differs from the authorized plan). With 161a856: 552/0 (re-run here) | PASS |
+| B-1 mutants | all killed | 6/6 ad hoc mutants killed (double read restored, snapshot unvalidated, unbounded read, read truncated, provenance dropped, digest check dropped), log in `<local scratch dir>`; counts 1 to 8 failures each | PASS |
+| Mutation suite (forgesched-mutants.py, final tree, log in `<local scratch dir>`) | 0 unexplained survivors | 131 mutants, 130 killed, 1 survived and documented equivalent (`hist:complete-stays-depth-1`, reason unchanged and accepted in the previous pass), 0 invalid, exit 0. Subset re-run here: `-k delivery:forge-case` 2 killed, 0 survived. A first `-k plan` matched nothing (0 mutants), not counted | PASS |
+| Focused suites (macOS, `WF_REQUIRE_STORE=1`) | all pass, none skipped | request 552/0, claude-code-adapter 35/0, workflow-compat 180/0, scheduler 120/0, supervisor 157/0, harness-contract 51/0, scenarios 11/0 (macOS runs s11/s12), accounting 28/0, gateway 161/0, history 13/0, forgerun-store 177/0, forgerun-v3 435/0, policy 529/0, delivery 396/0, ownership 29/0. 15 suites, 0 failures | PASS |
+| `scripts/check-all.sh --quick` | exit 0 | exit 0, "all run checks passed, 11 skipped". Its forgesched and forgerun suites skip under the default python3 (SQLite older than 3.51.3), which is why the suites above were run directly with the venv interpreter; its skips are all local-environment (copier, mise, Docker socket, live opt-in, evals) and are covered by CI | PASS |
+| Plan binding (AC-1.x, AC-2.x, AC-5.1) | tasks, run and persisted plan from one snapshot | Code read: `submit` step 5 takes one bounded read (`read_plan_snapshot`, at most MAX_JSON_BYTES + 1 bytes) validated by the store's authoritative validator; `create_run(plan_bytes=, plan_source=)` persists those bytes; digest cross-check before the request record; broken validator install is a structured `plan_not_executable` (`validator_unavailable`) before any row; the envelope check (AC-5.1 refusal of native on container) is unchanged and s16 passes on Linux container | PASS |
+| AC-9.1 credentials | missing, malformed and api-key all refused with a named error and action | adapter suite 35/0: a well-formed api-key grant is refused `harness_unavailable` naming the reserved reason (WF-008C); malformed or missing grants stay `credential_unavailable`; login path, argv and macOS refusal unchanged. Capability declaration, docs and references re-synced (adapter drift suites in CI green) | PASS |
+| Production-code diff scope | only the stated files | `git diff fc2c473..161a856` production files: forgerun/store.py (and its generated Codex copy), forgesched/request.py, claude_code/adapter.py (readiness refusal), the capability declaration (line refs and wording). All read. No unexpected file | PASS |
+| Privacy of added lines | no local path, username, host | grep of the added lines of the whole diff for local home paths and the local username: no match (scratch paths are cited here as `<local scratch dir>`) | PASS |
+| Security floor | no new findings | Independent review D5 in decisions.md: PASS WITH NOTES, 0 critical/high/medium, 4 low (L2 fixed with a regression, L1 reworded, L3 and L4 accepted and documented). I read the diff and found nothing contradicting it. A further owasp-reviewer pass is not needed for this diff | PASS |
+| Lint / typecheck / coverage | n/a | no gate covers these Python scripts in check-all or CI (unchanged) | n/a |
+| Live test (opt-in, paid) | n/a | SKIPPED, not counted; earlier live evidence stands for the unchanged login path | n/a |
+
+Per-AC summary: 35 ACs: 35 met, 0 failed, 0 untested, 0 blocked. AC-12.1 remains reported as the AC allows (deadline enforcement not exercised live, effort unknown), unchanged.
+
+### Defects
+
+None open. Nothing new since the fix and nothing missed earlier in this pass.
+
+### Notes (not defects, none blocks)
+
+- N1 (low, accepted by decisions D1): the snapshot read is not `O_NOFOLLOW`; a swapped link resolves once and cannot split the plans.
+- N2 (design note L3, out of scope): approval bindings and the request fingerprint do not include `plan_sha256`; acceptable now that the persisted plan equals the authorized one; later change owned by WF-008B/WF-010.
+- N3: the s17 and s18 scenarios run only on Linux host backend; macOS evidence for them is the CI log, as intended.
+- N4: the mutation suite has no mutant for dispatch-order determinism specifically (AC-3.4); s17 asserts the property end to end, and the policy and scheduler suites cover ordering rules. An order-randomizing mutant was not run here (it would need a production edit, which this pass may not make); recommended as a follow-up, not a gate.
+
+### Environment faults
+
+- Default `python3` links an older SQLite, so `check-all.sh --quick` skipped the forgesched and forgerun suites; the venv interpreter was used for them. Local setup, not a product fault.
+- First mutation filter `-k plan` matched no mutant.
+
+### Blocked rows
+
+None.
+
+---
+
+## Previous pass (kept): fc2c473
+
 Mode: full (production rigor, critical risk). Final re-check after the operator-authorized test-only round (option B). Measured at `fc2c473` (branch `wf009-headless-runner`), working tree clean before and after (the mutation script restores its edits). Local runs: macOS arm64, Python 3.13, Docker 28.5.1 for Linux.
 
 History (kept, not erased):
