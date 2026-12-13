@@ -1324,10 +1324,227 @@ def s16_native_container_refused(ctx):
     closed(ctx, rep["run_id"])
 
 
+def _durable(R, labels):
+    """The durable state of the labelled runs, free of ids and timestamps: per label, run state and per task (ref, state,
+    attempt states, approval states). Two worlds with equal `_durable` hold equivalent store state."""
+    out = {}
+    for run_id, lab in labels.items():
+        v = R.view(run_id)
+        out[lab] = (v["state"], sorted((t["ref"], t["state"], tuple(a["state"] for a in t["attempts"]),
+                                        tuple(a["state"] for a in t["approvals"])) for t in v["tasks"]))
+    return out
+
+
+def _s17_world(ctx, name):
+    """One world for s17: three runs submitted through the socket wait at their (not preauthorized) spec approval with no
+    attempt live; the serve is stopped; the three approvals are decided by `request.decide` (the gateway's own code) in a
+    fixed order while no scheduler runs; then a NEW serve starts and drives the runs to the end on a node bound of 1.
+    Returns (durable state before the restart, the restarted scheduler's dispatch sequence, the verdicts)."""
+    from forgerun import Store
+    from forgesched import config as CF
+    from forgesched import request as RQ
+    rig = ctx.rig
+    st = rig.new_state(name, concurrency=1)
+    R = S.Reader(st)
+    srv = rig.serve(st)
+    C.check("s17 %s: serve started" % name, srv.start().get("state"), "serving")
+    labels = {}
+    for lab in ("R1", "R2", "R3"):
+        rc, rep = submit(ctx, rig.request("s17 %s" % lab, paths=("src/s17/%s/**" % lab.lower(),), preauth=()), state=st)
+        labels[rep["run_id"]] = lab
+    gates = {}
+    for run_id, lab in labels.items():
+        def pending(run_id=run_id):
+            rc, stt = S.cli(st, "status", run_id)
+            g = next((t for t in stt.get("tasks") or [] if t["ref"] == "spec-approval"), None)
+            return g if g and g.get("pending_approval") else None
+        gates[lab] = (run_id, S.wait_for(pending, ctx.slow, what="%s %s waits at its approval" % (name, lab)))
+    srv.stop()
+    C.check("s17 %s: the serve is stopped and no attempt is live (nothing to reconcile at the restart)" % name,
+            (srv.proc.poll() is not None, R.live()), (True, []))
+    cfg = CF.load(st, allow_sticky=rig.allow_sticky)
+    store = Store.open(os.path.join(st, "repo.git"))
+    try:
+        for lab in ("R2", "R3", "R1"):                     # not the submit order, the same in every world
+            run_id, g = gates[lab]
+            ap = g["approval"]
+            rep = RQ.decide(store, cfg, {"run_id": run_id, "task_id": g["task_id"], "request_sha256": ap["request_sha256"],
+                                         "scope_sha256": ap["scope_sha256"], "revision": ap["revision"], "gate": ap["gate"],
+                                         "request_id": "%s-approve-%s" % (name, lab)}, S.EUID, "granted")
+            C.check("s17 %s: %s's approval granted while no scheduler runs" % (name, lab), rep.get("state"), "granted")
+    finally:
+        store.close()
+    before = _durable(R, labels)
+    cut = R.query("SELECT max(id) AS n FROM journal")[0]["n"]
+    srv2 = rig.serve(st)
+    C.check("s17 %s: a new serve started on the same state" % name, srv2.start().get("state"), "serving")
+    try:
+        for run_id in labels:
+            closed(ctx, run_id, reader=R)
+    finally:
+        srv2.stop()
+    seq = [(labels.get(r["run_id"], "?"), r["ref"]) for r in R.query(
+        "SELECT j.run_id, t.ref FROM journal j JOIN tasks t ON t.task_id = j.task_id "
+        "WHERE j.type = 'task.claimed' AND j.id > ? ORDER BY j.id", (cut,))]
+    return before, seq, {lab: S.close_verdict(R, r) for r, lab in labels.items()}
+
+
+@scenario
+def s17_deterministic_dispatch_across_restarts(ctx):
+    """AC-3.4: equivalent durable state gives the same dispatch sequence. Two independent worlds reach the same store state
+    through the socket (three runs held at an approval, nothing live), each scheduler is stopped, the same decisions are
+    recorded, and a NEW serve process in each drives the runs to the end on a node bound of 1: the restarted schedulers
+    dispatch the same tasks in the same order."""
+    need_native(ctx)
+    b1, q1, v1 = _s17_world(ctx, "s17a")
+    b2, q2, v2 = _s17_world(ctx, "s17b")
+    print("#   s17 dispatch sequence after the restart (%d claims): %s" % (len(q1), q1))
+    C.check("s17 the two worlds hold equivalent durable state before the restart", b1, b2)
+    C.check("s17 every run of both worlds was accepted", (v1, v2), ({k: "accepted" for k in v1}, {k: "accepted" for k in v1}))
+    C.check("s17 the restarted schedulers dispatched work of all three runs, serially (node bound 1)",
+            ({lab for lab, _ref in q1} == {"R1", "R2", "R3"}, len(q1) >= 9), (True, True))
+    C.check("s17 AC-3.4: the same durable state gave the same dispatch sequence across scheduler restarts", q2, q1)
+
+
+def _damage_plan(state, run_id, content=None):
+    """Replace a run's STORED plan bytes (fault injection: storage damage, the append-only guard lifted and restored around
+    the one write) and return the original. `content=None` writes bytes that are not a plan."""
+    from forgerun import Store
+    s = Store.open(os.path.join(state, "repo.git"))
+    try:
+        c = s._conn
+        sha = c.execute("SELECT plan_sha256 FROM runs WHERE run_id = ?", (run_id,)).fetchone()[0]
+        orig = c.execute("SELECT content FROM plans WHERE plan_sha256 = ?", (sha,)).fetchone()[0]
+        trig = c.execute("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'plans_no_update'").fetchone()[0]
+        new = content if content is not None else (b"not a plan" if isinstance(orig, bytes) else "not a plan")
+        c.execute("BEGIN IMMEDIATE")
+        c.execute("DROP TRIGGER plans_no_update")
+        c.execute("UPDATE plans SET content = ? WHERE plan_sha256 = ?", (new, sha))
+        c.execute(trig)
+        c.execute("COMMIT")
+        return orig
+    finally:
+        s.close()
+
+
+@scenario
+def s18_recovery_required_reopens_only_after_reconcile(ctx):
+    """AC-4.6: a run in `recovery_required` returns to `open` only after reconciliation succeeded and every blocking
+    obligation is settled; a person's resolve never makes that move. Through the real serve: run B waits at an approval
+    (nothing in flight), run A's attempt is orphaned by a SIGKILL; their stored plan is damaged and a restart moves both to
+    `recovery_required`. A resolve to open, a task resolve to ready and socket reconciles leave both there. With the plan
+    restored, a new serve's recovery reopens B (nothing unreconciled, nothing blocking), after its last obligation
+    observation, and B completes; A, whose task still waits for reconciliation and holds a blocking obligation, is never
+    reopened."""
+    need_native(ctx)
+    from forgerun import Store
+    from forgerun.errors import StoreError
+    from forgerun.clock import format_ts
+    import datetime
+    rig = ctx.rig
+    st = rig.new_state("s18")
+    R = S.Reader(st)
+    claim_s, renew_s = (90, 10) if ctx.backend == "container" else (12, 3)
+    srv = rig.serve(st, claim_s=claim_s, renew_s=renew_s)
+    C.check("s18 serve started", srv.start().get("state"), "serving")
+    rc, rep = submit(ctx, rig.request("s18 B", paths=("src/s18b/**",), preauth=()), state=st)
+    run_b = rep["run_id"]
+
+    def pending_gate():
+        rc_, stt = S.cli(st, "status", run_b)
+        g = next((t for t in stt.get("tasks") or [] if t["ref"] == "spec-approval"), None)
+        return g if g and g.get("pending_approval") else None
+    S.wait_for(pending_gate, ctx.slow, what="B waits at its approval")
+    rc, rep = submit(ctx, rig.request("s18 A", tag="restart", paths=("src/s18a/**",),
+                                      budgets={"run_wall_s": 900, "attempt_timeout_s": 300}), state=st)
+    run_a = rep["run_id"]
+    a1 = wait_live(ctx, run_a, "execute", seq=1, reader=R)
+    time.sleep(1.0)
+    srv.kill(signal.SIGKILL)
+    S.wait_for(lambda: all(a["lease_expires_at"] < format_ts(datetime.datetime.now(datetime.timezone.utc))
+                           for a in R.live() if a["run_id"] == run_a) or None, claim_s + 60, what="the dead serve's lease lapsed")
+    orig = _damage_plan(st, run_a)                     # A and B share the production plan: one damaged record
+    srv2 = rig.serve(st, claim_s=claim_s, renew_s=renew_s)
+    C.check("s18 a new serve started over the damaged store", srv2.start(timeout=180).get("state"), "serving")
+    S.wait_for(lambda: all(R.view(r)["state"] == "recovery_required" for r in (run_a, run_b)) or None, 60,
+               what="both runs recovery_required")
+
+    def blocking(run_id):
+        return R.query("SELECT count(*) AS n FROM resource_obligations WHERE run_id = ? AND state IN ('open','held','unknown') "
+                       "AND kind <> 'tombstone'", (run_id,))[0]["n"]
+
+    def reopened(run_id):
+        return R.query("SELECT id, data FROM journal WHERE run_id = ? AND type = 'run.reopened' ORDER BY id", (run_id,))
+    ex = task(R.view(run_a), "execute")
+    print("#   s18 damaged plan: A %s, A.execute %s(%s), orphan %s, blocking A %d B %d" % (
+        R.view(run_a)["state"], ex["state"], ex.get("state_reason"), ex["attempts"][0]["state"], blocking(run_a), blocking(run_b)))
+    C.check("s18 with the stored plan unusable both runs are recovery_required and A's orphan is not reconciled",
+            (ex["state"], [f for f in R.facts(run_a, "reconciled") if f.get("attempt_id") == a1["attempt_id"]]),
+            ("recovery_required", []))
+    s = Store.open(os.path.join(st, "repo.git"))
+    try:
+        refused = []
+        for kw in ({"run_id": run_a, "decision": "open"}, {"run_id": run_b, "decision": "open"},
+                   {"task_id": ex["task_id"], "decision": "ready"}):
+            try:
+                s.resolve(request_id="s18-resolve-%d" % len(refused), resolved_by="human:s18", note="try to reopen", **kw)
+                refused.append(None)
+            except (StoreError, ValueError) as e:
+                refused.append(getattr(e, "code", type(e).__name__))
+    finally:
+        s.close()
+    rcs = [S.cli(st, "reconcile", r)[0] for r in (run_a, run_b)]
+    time.sleep(3.0)
+    C.check("s18 AC-4.6 a person's resolve (runs to open, task to ready) is refused, and a socket reconcile cannot reopen a "
+            "run whose stored plan is unusable: both still recovery_required, never reopened",
+            (refused, rcs, [R.view(r)["state"] for r in (run_a, run_b)], [len(reopened(r)) for r in (run_a, run_b)]),
+            (["invalid_transition"] * 3, [0, 0], ["recovery_required"] * 2, [0, 0]))
+    srv2.stop()
+    _damage_plan(st, run_a, content=orig)               # the operator restores the stored plan
+    srv3 = rig.serve(st, claim_s=claim_s, renew_s=renew_s)
+    ln3 = srv3.start(timeout=180)
+    print("#   s18 restart over the restored store: %s" % {k: ln3.get(k) for k in ("state", "recovered")})
+    C.check("s18 a new serve started over the restored store", ln3.get("state"), "serving")
+    try:
+        how = "the serve's start-up recovery pass"
+        for _round in range(3):
+            try:
+                S.wait_for(lambda: R.view(run_b)["state"] == "open" or None, 30, what="B reopened")
+                break
+            except TimeoutError:
+                S.cli(st, "reconcile", run_b)
+                how = "a reconcile request"
+        reo_b = reopened(run_b)
+        obs_b = R.query("SELECT max(id) AS n FROM journal WHERE run_id = ? AND type = 'obligation.observed'", (run_b,))[0]["n"]
+        print("#   s18 B reopened via %s (journal %s; last obligation observation %s); A %s, blocking A %d" % (
+            how, [r["id"] for r in reo_b], obs_b, R.view(run_a)["state"], blocking(run_a)))
+        C.check("s18 AC-4.6 B (nothing unreconciled, nothing blocking) was reopened exactly once by the recovery, reason "
+                "reconciled, after its last obligation observation",
+                (len(reo_b), json.loads(reo_b[0]["data"]).get("reason") if reo_b else None, blocking(run_b),
+                 not obs_b or (bool(reo_b) and reo_b[0]["id"] > obs_b)), (1, "reconciled", 0, True))
+        C.check("s18 AC-4.6 A, whose task still waits for reconciliation and holds a blocking obligation, was NOT reopened "
+                "(the store refuses tasks_unreconciled; only a person's administrative end is left)",
+                (R.view(run_a)["state"], task(R.view(run_a), "execute")["state"], blocking(run_a) > 0, len(reopened(run_a))),
+                ("recovery_required", "recovery_required", True, 0))
+        g = pending_gate()
+        ap = g["approval"]
+        rc, rep = S.cli(st, "approve", run_b, g["task_id"], "--revision", ap["revision"], "--request-sha256",
+                        ap["request_sha256"], "--scope-sha256", ap["scope_sha256"], "--gate", ap["gate"])
+        C.check("s18 B's approval is granted after the reopen", (rc, rep.get("state")), (0, "granted"))
+        S.wait_for(lambda: (lambda x: x if x["state"] == "closed" else None)(R.view(run_b)), ctx.slow,
+                   what="B closed")
+        C.check("s18 the reopened run B continued and was accepted", S.close_verdict(R, run_b), "accepted")
+    except TimeoutError as e:
+        print("#   s18 %s; serve log tail:\n%s" % (e, srv3.tail(3000)))
+        raise
+    finally:
+        srv3.stop()
+
+
 ORDER = [s01_fake_end_to_end, s02_dispatch_profiles, s03_concurrency_and_edges, s05_worker_death_timeout_cancel,
          s05b_verification_unavailable, s06_bounded_retry, s07_approvals, s07b_approval_after_head_moves, s09_prerequisites, s10_terminal_outcomes,
          s13_gate_network_isolation, s14_operator_umask, s15_real_native_gate, s16_native_container_refused, s12_doctor,
-         s04_restart]
+         s04_restart, s17_deterministic_dispatch_across_restarts, s18_recovery_required_reopens_only_after_reconcile]
 
 
 # ═══ per backend ════════════════════════════════════════════════════════════════════════════════════════════════
