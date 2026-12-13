@@ -1,10 +1,13 @@
 {
   "name": "wellforge",
+  "displayName": "WellForge",
   "version": "2.80.0",
   "description": "Full-stack AI-assisted development: spec-driven workflow, role-based agent team, orchestrator, scaffolder, lifecycle upgrades, quality-gate and eval enforcement.",
   "author": {
     "name": "WellForge"
   },
+  "homepage": "https://wellforge.dev",
+  "repository": "https://github.com/matteocodogno/wellforge",
   "license": "MIT",
   "keywords": [
     "spec-driven",
@@ -22,5 +25,8 @@
     "adr",
     "playwright",
     "monorepo"
-  ]
+  ],
+  "icon": "./assets/icon.png",
+  "documentationUrl": "https://github.com/matteocodogno/wellforge/tree/main/docs",
+  "supportUrl": "https://github.com/matteocodogno/wellforge/issues"
 }

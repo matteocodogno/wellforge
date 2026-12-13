@@ -65,6 +65,12 @@ Rule: [the plugin series](VERSIONING.md#a-plugin-v-tag-reports-whether-the-promp
   `mise run release:plugin -- <bump> --execute --push`.
 - Pilot CI: not applicable. The pilots install the plugin from the marketplace and none of
   their workflows runs it (WF-003 plan, I-2).
+- Listing metadata: `displayName`, `homepage`, `repository`, `icon` (`./assets/icon.png`),
+  `documentationUrl` and `supportUrl` in `plugin.json` are not version-bumped; the release
+  touches only `version` and the marketplace `ref`. The icon ships because the marketplace
+  installs the whole `wellforge-plugin/` subdirectory at the tag. `claude plugin validate
+  wellforge-plugin` reports `ICON_MISSING` if it is lost. Anthropic's directory reads `icon`
+  and the two URLs only at the first portal save or submission; Claude Code ignores them.
 
 ## cli (`cli-vX.Y.Z`)
 
