@@ -61,7 +61,7 @@ synced: 2026-12-13
     - the suite passes locally on macOS arm64;
     - the CI job passes on Linux;
     - `scripts/check-all.sh --quick` passes.
-- [ ] T12: live Claude Code native smoke run (authorized, at most 3), docs, ADRs, README, site, AGENTS.md, PLAN.md, architecture map; all gates green, status done — refs: AC-12.1, AC-12.2 — deps: T11
+- [x] T12: live Claude Code native smoke run (authorized, at most 3), docs, ADRs, README, site, AGENTS.md, PLAN.md, architecture map; all gates green, status done — refs: AC-12.1, AC-12.2 — deps: T11
   - touch: `S/tests/forgesched-live.test.py`, `docs/**`, `docs/adr/20261211-*.md`, `README.md`, `site/index.html`, `AGENTS.md`, `docs/plans/PLAN.md`, `specs/20261211-headless-runner/*`
   - done when:
     - the live run reaches a native-gate verdict, **or** it is reported unverified with the prerequisite it lacked;
