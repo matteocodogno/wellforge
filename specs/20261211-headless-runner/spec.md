@@ -1,7 +1,8 @@
 ---
 id: 20261211
 slug: headless-runner
-status: in-progress
+status: done
+done: 2026-12-13
 approved: 2026-12-11
 approved_by: maintainer (WF-009 design approval and implementation authorization, decisions D1-D7)
 reapproved: 2026-12-13

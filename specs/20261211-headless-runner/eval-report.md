@@ -1,10 +1,105 @@
 ---
+spec: "20261211"
+evaluated: "2026-12-13"
+evaluated_at: "2026-12-13T09:32:30Z"
+verdict: "PASS"
+score: "81.8"
+pass_score: "80"
+rubric: "default-v4"
+revision: "38e7f9a5d4cf121902d6af867c17ff081fcb3597"
+environment: "2.80.0/default-v4"
+policy: "evidence-v1"
+---
+# Eval report: WF-009 headless runner and minimal scheduler (final evaluation, after the remediation round)
+
+Evaluated at `38e7f9a` (branch `wf009-headless-runner`). Product code last changed at `161a856`; `38e7f9a` adds only the QE report. Base `c71351d`. The previous evaluation (FAIL 78.2 at `6bb3046`) is kept unchanged below.
+
+**Provenance.**
+- **Evaluator definition.** This evaluator agent definition was loaded from the session's installed wellforge plugin, version 2.66.0. The repository's plugin is version 2.80.0 (`wellforge-plugin/.claude-plugin/plugin.json`).
+- **Rubric.** `gates/configs/eval-rubric.yml` in the repository, version `default-v4`. This was the first hit in the resolution order. It was used as written: weights, floors and `pass_score` 80 were not changed.
+- **Overrides.** None. There is no `specs/20261211-headless-runner/eval.md`.
+- **Conditional dimensions.**
+  - `design_fidelity` is **N/A** because there is no `design.md`.
+  - `ui_craft` **applies** because the diff from `c71351d` touches `site/index.html`.
+- **Weight pool.** The applicable weights sum to 110. The total is normalised over that pool.
+
+| Dimension | Weight | Score (/5) | Floor | Weighted (/weight) | Evidence |
+|---|---|---|---|---|---|
+| AC satisfaction | 35 | 4 | 4 | 28.0 | All 35 ACs met: QE PASS at 161a856 (qe-report.md:3, :9, :27). CI 49090185766: head `161a85659d52…`, 59 success and 3 skipped by design. The `forgesched scenarios (Linux)` job reports "verified: 22 pass, 0 FAIL; not applicable (not counted): 14" and "196 passed, 0 failed" (job log read here). The previously thin ACs now have end-to-end evidence: AC-3.4 through s17 (forgesched-scenarios.test.py:1393; CI shows the same 15-claim sequence in both worlds) and AC-4.6 through s18 (:1431). Still thin: AC-12.1 deadline "not exercised live" and effort "unknown" (linux-acceptance.md:337, :340); AC-12.2 container native subjects are n/a (spec.md:188); s17 and s18 are host-only |
+| Spec fidelity / no drift | 20 | 4 | 3 | 16.0 | The previous eval's three conditions for 4 are all met. (1) B-1 is fixed: one bounded, validated snapshot (store.py:100-117; request.py:591-603), the same bytes persisted (request.py:648-655), and plan.md:366 marked done. (2) api-key is reconciled as reserved and refused at readiness (adapter.py:62, :200). Plan, docstring, declaration and docs agree (plan.md:252, docs/INSTALLATION.md, the declaration). (3) Formal re-approval is in the frontmatter (spec.md:7-8, plan.md:6-7). Remaining drift is minor and documented: the unreachable `--bare` launch shape is kept as a reserved extension point (decisions.md:441, L4); there are modules/commands outside plan §1 (`privstate.py`, `ping`); the workflow-compat guard was narrowed (decisions.md:446) |
+| Test quality | 20 | 4 | 3 | 16.0 | No `mutation.json` (Python). Measured: B-1 regressions fail on the old code. I re-ran this: with 6bb3046's request.py and store.py, 14 B-1 checks FAIL, including "a same-steps valid replacement cannot be bound silently", and then the L2 case crashes. 552/0 on HEAD. Hand mutants: 131, of which 130 killed and 1 documented equivalent (qe-report.md:16). Ad hoc B-1 mutants: 6/6 killed (qe-report.md:15). Local re-runs here: request 552/0, claude-code-adapter 35/0, workflow-compat 180/0, scheduler 120/0. Gaps: no mutant for dispatch-order determinism (qe-report.md:38, N4); s17 compares only two worlds; no container deadline-kill scenario; X2b is coupled to private method names |
+| Code quality & conventions | 15 | 4 | 3 | 12.0 | Clean, stdlib, fail-closed. The bound is on the read itself, not a size check followed by a read (store.py:100-107). The broken-install case is a structured `validator_unavailable` refusal (request.py:601-603). A defence-in-depth digest check is present (request.py:651). No hallucinated APIs: the CLI flags are checked in the CI settings-boundary job, which is green. Nits remain: `MIN_ATTEMPT` cost of $0.01 (supervisor.py:98) is unchanged, and no adapter declares `min_attempt_cost_usd` (the previous recommendation 3 was not acted on); supervisor.py is 1397 lines; the catch of `RuntimeError` is broad; security lows F1-F5 and L3/L4 are open (decisions.md:366, :441) |
+| Design fidelity (UI) | 15 | N/A | 3 | (excluded) | no `design.md` |
+| UI craft | 10 | 5 | 2 | 10.0 | The UI diff is one prose line in `site/index.html`. `slop-check.py --diff-base c71351d` (re-run here) reports "ui-slop: no signs in 1 file(s)" |
+| Trajectory | 10 | 4 | 2 | 8.0 | The order is right in git: 06bdaaa (eval FAIL recorded), then the fixes 5d0f209, 6bd1a1a and 728e370, then the records in 161a856, CI 49090185766 green on 161a856, and QE PASS measured at 161a856 and recorded in 38e7f9a; this eval follows. The D5 owasp review ran before commit (decisions.md:441). Run traces (wellforge-run/v3): `20261212T1830Z-wf009-final-verify` (QE FAIL, security REVIEW REQUIRED, escalated) and `20261213T0300Z-wf009-final-eval` (QE PASS fc2c473, eval FAIL 78.2, escalated). **No trace covers this remediation round or the QE PASS at 161a856.** Earlier process slips are still in the history (privacy exposure in 5f0421a, e5e6772, 61b6c5e; the `pkill` incident) |
+| **Total** | 110 (applicable) | | | **90.0 / 110 → 81.8/100** | |
+
+**Verdict: PASS.** The weighted total is 81.8, at or above `pass_score` 80. Every applicable dimension is at or above its floor. AC satisfaction (4) sits exactly at its floor of 4.
+
+**Sensitivity.** The verdict depends on spec fidelity. At 3, the total would be 78.2 and the feature would fail. I scored it 4 because the drift the previous eval scored at 3 has been removed or turned into an approved baseline, and I checked each part in code, tests and frontmatter:
+- B-1 is fixed.
+- api-key is reconciled.
+- The amended ACs are the formally re-approved baseline.
+
+What remains is a reserved, unreachable launch shape and small helper additions. These are trivial and documented, not behavioural changes against the approved plan. One limit: the re-approval is a frontmatter record written during the remediation round. I could not observe the operator's act independently.
+
+## Findings
+
+- **AC satisfaction (4, at floor).** This round closed the evidence gap for AC-3.4 and AC-4.6.
+  - **s17 (AC-3.4).** It builds two independent worlds, stops serve with nothing live, and records identical approvals in a non-submit order. A new serve then runs with node bound 1, and the test compares the `task.claimed` sequences. It also asserts that every run was dispatched and accepted (≥ 9 claims), so a vacuous pass is impossible. The CI log shows the same sequence in both worlds: R1→R2→R3, each running spec-approval, execute, review, verify and close.
+  - **s18 (AC-4.6).** The checks run in this order:
+    - A resolve to open, and a task resolve to ready, are each refused `invalid_transition` (×3).
+    - Socket reconciles do not reopen either run.
+    - After the plan is restored, B is reopened exactly once, with reason `reconciled`. The reopen is journal row 165, after the last obligation observation at row 58.
+    - A, whose task is unreconciled, is never reopened.
+  - **To reach 5:** AC-12.1 deadline enforcement would need live evidence (a paid run was not authorized). The AC permits "reported unverified", so this is thin evidence, not an unmet AC. AC-12.2 container native subjects stay n/a by the approved amendment.
+  - **Recorded liveness gap.** It is not an AC failure: a run that enters `recovery_required` with a task in flight cannot be reopened automatically even after repair (decisions.md:438). It is assigned to WF-010. AC-4.6 is a safety property, and it holds.
+- **Spec fidelity (4).**
+  - **Residual.** Two items remain:
+    - The api-key `launch()` keeps its `--bare` shape and is not gated itself (L4). Only readiness refuses it.
+    - The workflow-compat guard (`_PLAN_WRITER_REF`, workflow-compat.test.py:1199) was narrowed in this round. Narrowing it is justified, and it comes with a positive check and a negative check. But that guard's 2026-12-11 operator approval did not cover this narrowing. The round's own record names it (decisions.md:446).
+  - **To reach 5:** remove the reserved api-key launch path, or gate it in `launch()`. Also list the extra modules (`privstate.py`) and commands (`ping`) in plan §1.
+- **Test quality (4).** The score rests on hand-listed and ad hoc mutants plus reading the tests. There is no `mutation.json`, because Python is not covered by Stryker.
+  - **Strong.** The B-1 fail-before was reproduced independently here. The regression catches the exact silent-binding failure.
+  - **Missing or weak:**
+    - No mutant breaks dispatch-order determinism. s17 would catch a hash-ordered iteration only probabilistically, since it uses two worlds.
+    - No container deadline-kill scenario.
+    - s18's reopen wait falls back to a socket reconcile. The CI run reopened through the start-up pass, and the assertions do not depend on which path reopened B.
+- **Code quality (4).** The new code is small, bounded and fail-closed. Open items:
+  - AC-11.3's per-attempt minimum is still nominal for Claude Code ($0.01 against ~$0.25 observed). Recommendation 3 of the previous eval was not addressed, and the "D6" named in decisions.md:417 is not described in that section.
+  - Lows F1-F5 and L3/L4 are open. Same-uid trust is still a documented limit.
+- **Trajectory (4).** This round can be followed in git and CI, but no v3 run trace was written for it, so recommendation 4 of the previous eval was only partly met.
+- **Not credited.** The author's self-critique and TDD claims, and the narrative in decisions.md, were not taken as evidence. Every claim used above was checked against code, tests re-run here, the CI job log, or the QE report's recorded measurements. The mutation logs live in a local scratch directory outside the repository; I took their figures from qe-report.md and decisions.md and did not re-read them.
+
+## Limitations of this evaluation
+
+- No model call, live run, VM or CI dispatch. Live AC-12.1 evidence is linux-acceptance.md §11, and its validity after the change is §12 (linux-acceptance.md:357). I checked that the changed production lines are limited to submit steps 5 and 9, `store.read_plan_snapshot`/`create_run(plan_source=)`, and api-key readiness (`git diff 6bb3046..HEAD`). The live login-mode path is untouched.
+- The full mutation suite and the full scenario suite were not re-run locally. The CI job log and the QE figures were used.
+
+## Recommended next step
+
+- PASS. The spec may move to `done` once the done gate runs (T12 closes only on CI, QE, eval and the done gate, per tasks.md). Merge per the operator's authorization.
+- Non-blocking follow-ups:
+  - Write a v3 run trace for this round.
+  - Have the Claude Code adapter declare a realistic `min_attempt_cost_usd`.
+  - Add an order-randomising mutant for AC-3.4.
+  - Gate or remove the reserved api-key `launch()` path.
+  - Track the WF-010 liveness gap (decisions.md:438).
+
+---
+
+## Previous evaluation (kept)
+
+The previous report's frontmatter, verbatim:
+
+```yaml
 spec: 20261211
 evaluated: 2026-12-13
 rubric: default-v4
 score: 78.2
 verdict: FAIL
----
+```
+
 # Eval report: WF-009 headless runner and minimal scheduler
 
 Evaluated at `6bb3046` (branch `wf009-headless-runner`; product code identical to the live-tested `7cafce1`; base `c71351d`).
