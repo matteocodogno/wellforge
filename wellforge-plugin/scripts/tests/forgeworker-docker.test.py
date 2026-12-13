@@ -1837,11 +1837,50 @@ EGRESS_HOST = "api.anthropic.com"
 EGRESS_CATALOGUE = {"schema": "wellforge.egress-catalogue/1", "profiles": {"model-anthropic": {"destinations": [{"host": EGRESS_HOST, "class": "model_provider"}]}}}
 
 
+EGRESS_SOURCE = os.environ.get("WF_DOCKER_EGRESS_IMAGE", "build")     # build | published (the WF-008C arm64 integration job)
+
+
+def adopt_published_egress_image():
+    """WF_DOCKER_EGRESS_IMAGE=published: the PINNED enforcement image (`forgeworker.egress.ENFORCEMENT_IMAGE["published"]`), already
+    pulled by `<repository>@<platform manifest digest>` outside the suite (the CI job pulls it with its job token and removes the
+    credential before this runs), recorded on the suite node by forge-node's own provisioning path (`forgenode.images.adopt`: the
+    reference, the library and publication pins, the pinned Id and platform, the provenance labels, the protected record, WF-008A
+    verify). Nothing is built. An unpublished pin or an image that is not present is a FAILURE of every X section, never a skip."""
+    from forgeworker import egress as EG
+    from forgenode import images as NI
+    from forgenode.errors import NodeError
+    pin = EG.ENFORCEMENT_IMAGE.get("published")
+    if pin is None:
+        raise RuntimeError("WF_DOCKER_EGRESS_IMAGE=published, but the library pins no publication of the enforcement image "
+                           "(ENFORCEMENT_IMAGE['published'] is None)")
+    ref = "%s@%s" % (pin["repository"], pin["manifest_digest"])
+    client = D.DockerClient(SOCK, endpoint=D.EndpointPolicy([D.TrustedPeer(PEER.uid, PEER.exe)], allow_sticky=True,
+                                                            trusted_group=TRUSTED_GROUP))
+    try:
+        vi = NI.adopt(client, ref, state_dir=STATE, definition=EGRESS_DEFN_PATH, kind="enforcement", owners=None, allow_sticky=True)
+    except NodeError as e:
+        raise RuntimeError("the pinned enforcement image %s cannot be adopted: %s (%s)" % (ref, e.message, e.detail.get("reason")))
+    if vi.image_id != pin["image_id"]:
+        raise RuntimeError("the adopted enforcement image is %s, not the pinned %s" % (vi.image_id, pin["image_id"]))
+    return vi
+
+
 def provision_egress_image():
-    """TEST SETUP, as `provision_image`: build `adapters/egress-image` (the enforcement image) with its pins and record its provenance."""
+    """TEST SETUP, as `provision_image`: build `adapters/egress-image` (the enforcement image) with its pins and record its provenance
+    (or, with WF_DOCKER_EGRESS_IMAGE=published, adopt the pinned published image: `adopt_published_egress_image`)."""
     if EGRESS:
         return EGRESS["id"]
     from forgeworker import egress as EG
+    if EGRESS_SOURCE not in ("build", "published"):
+        raise RuntimeError("WF_DOCKER_EGRESS_IMAGE is build or published, not %r" % EGRESS_SOURCE)
+    if EGRESS_SOURCE == "published":
+        vi = adopt_published_egress_image()
+        _egress_catalogue(EG)
+        EGRESS.update(id=vi.image_id, defn=IM.load_definition(EGRESS_DEFN_PATH), pins=list(vi.provenance["packages"]))
+        print("#   egress enforcement image: %s (PUBLISHED %s@%s, adopted by forgenode.images.adopt); user %s; packages=%s"
+              % (vi.image_id, EG.ENFORCEMENT_IMAGE["published"]["repository"], EG.ENFORCEMENT_IMAGE["published"]["manifest_digest"],
+                 vi.user, ",".join(EGRESS["pins"])))
+        return vi.image_id
     defn = IM.load_definition(EGRESS_DEFN_PATH)
     base = "%s@%s" % (defn.base_image, defn.base_image_digest)
     code, out = RAW.oneshot(base, ["sh", "-c", "apt-get update -qq >/dev/null 2>&1; apt-cache policy %s" % " ".join(defn.packages)], user="0", entrypoint=[])
@@ -1873,14 +1912,18 @@ def provision_egress_image():
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     os.write(fd, json.dumps(dict(prov, image_id=info["Id"])).encode())
     os.close(fd)
+    _egress_catalogue(EG)
+    EGRESS.update(id=info["Id"], defn=defn, pins=pins)
+    print("#   egress enforcement image: %s (tag %s); Config.User=%s; packages=%s" % (info["Id"], EGRESS_TAG, info["Config"].get("User"), ",".join(pins)))
+    return info["Id"]
+
+
+def _egress_catalogue(EG):
     cat = os.path.join(STATE, EG.CATALOGUE_FILE)
     if not os.path.exists(cat):
         fd = os.open(cat, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.write(fd, json.dumps(EGRESS_CATALOGUE).encode())
         os.close(fd)
-    EGRESS.update(id=info["Id"], defn=defn, pins=pins)
-    print("#   egress enforcement image: %s (tag %s); Config.User=%s; packages=%s" % (info["Id"], EGRESS_TAG, info["Config"].get("User"), ",".join(pins)))
-    return info["Id"]
 
 
 def egress_req():
