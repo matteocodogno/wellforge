@@ -834,11 +834,11 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 |---|---|---|---|---|
 | 1 | images-publish 49157250581 | publish the worker, enforcement and history-verifier images (linux/arm64, private GHCR) | 7752fa3 | **failed closed: packages PUBLIC** (§7.5) |
 | 2 | images-publish 49168847610 | pre-flight (private bootstrap packages, authenticated read, anonymous refusal), then publish worker (harness-free), egress and history-verifier | 34c1e18 | **success**: pre-flight passed (job-token read ok, anonymous refused), three images pushed, pulled back and verified, post-push anonymous refusal; pins committed (§7.8) |
-| 3 | ci 49172013494 (workflow_dispatch) | the single integration CI on the candidate: every ci.yml job, including wf008c-arm64-integration (pull by pinned digests, H1/H7, X sections on the published enforcement image) | fb40007 | in progress |
+| 3 | ci 49172013494 (workflow_dispatch) | the single integration CI on the candidate: every ci.yml job, including wf008c-arm64-integration (pull by pinned digests, H1/H7, X sections on the published enforcement image) | fb40007 | **failed**: H1/H7 (arm64), forgeworker real Docker (rootful, rootless), plugin hooks (forgeworker-a1); root causes and fixes in §7.9 |
 
 Budget: at most **5** explicitly started CI or image-publication workflow runs in total. Automatic post-merge CI on
-`main` does not count. One disposable `linux/arm64` guest for G1. Rounds: implementation 1/1 in progress,
-remediation 0/2.
+`main` does not count. One disposable `linux/arm64` guest for G1. Rounds: implementation 1/1 done,
+remediation 1/2 (§7.9).
 
 ### 7.3 A1 contract (fixed before implementation)
 
@@ -1050,3 +1050,34 @@ This approves the architecture and its deterministic implementation, not credent
 - `forgesched.historyverify.HISTORY_VERIFIER_IMAGE`.
 
 **These digests are the ones the integration CI and G1 must pull and match.**
+
+### 7.9 Remediation round 1 (CI 49172013494)
+
+Each failure was reproduced without Docker before it was fixed; no test, gate or scanner was relaxed.
+
+1. **H1/H7: the shipped delegated `prepare` exited 4 (not-ready), never 6.** The supervisor maps exit 4 to
+   `gate_incomplete` with no delegated verdict, so no verifier attempt ran and the suite indexed a missing verify attempt.
+   Reproduced with the staged closure on H1's depth-1 docs-only workspace (`python -I`, HOME missing, PATH with git only).
+   There were two product defects in `native-gate.py`:
+   - In delegated mode, `prepare` still required the history checks to be ready in the worker image. The secret scan
+     needs `betterleaks`, which ships in the verifier image, not the worker's. `verify` already reported them delegated.
+     Prepare now reports them as the verifier's; host prepare is unchanged.
+   - `footprint_paths` turned `docs/**` into the bare path `docs`, which `DOC_PATH` (`^docs/`) does not classify as
+     documentation. So every stack check was blocked as "changed code no known stack owns", in prepare and in verify,
+     on the host as well. A directory now keeps its trailing `/`. Code no stack owns still blocks every stack check.
+   - Regression tests DX5–DX8 in `native-gate-history.test.py` run the staged closure on the real verification
+     commands. They fail on the old gate and pass on the fixed one.
+   - Both changes alter the gate-runtime closure. The digest moves from `1b673459…` to `b2db6a89eb5e4856a5d5e4545f47dcb38a53cd1d4e4f6d255c8e47346e6f95f2`,
+     so the worker and history-verifier images must be **republished** and re-pinned before the next integration CI.
+   - The H1/H7 suite now prints every attempt's exit code and a bounded, masked output tail when the run does not close
+     accepted. A missing gate or execute attempt is a FAIL check, not an `IndexError`. The X1–X4 step runs after an
+     H1/H7 failure, but only when the no-credential check passed.
+2. **forgeworker real Docker (both jobs): `NameError: STATE` in the controller child.** The I1 seam read the module-level
+   `STATE`, which is defined after the `--ctl` branch has exited. The parent now passes the catalogue directory in the
+   child's configuration. A static check of every name reachable from each suite's controller-child path, and from
+   module-level call order, found nothing else.
+3. **plugin hooks: `forgeworker-a1` under `/tmp` (1777).** `attempt_auth` reads the root-owned `<etc>` and admits no
+   sticky ancestor, by design. The suite now checks that its temporary root sits in a protected chain, and fails with
+   the remedy if it does not. CI runs it with the existing protected `TMPDIR` (`/usr/local/wf-tmp`). `forgerun-a1` and
+   `forgeworker-i15` pass under a sticky TMPDIR. `forgenode-egress` needs the protected TMPDIR and already has it in CI.
+
