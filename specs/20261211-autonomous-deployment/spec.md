@@ -1,7 +1,8 @@
 ---
 id: 20261211
 slug: autonomous-deployment
-status: in-progress
+status: done
+done: 2026-12-13
 approved: 2026-12-11
 approved_by: maintainer (WF-008B design approval and bounded implementation, decisions D1-D6, 2026-12-11)
 rigor: production
