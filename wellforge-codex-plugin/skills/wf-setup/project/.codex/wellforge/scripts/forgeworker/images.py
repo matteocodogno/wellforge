@@ -144,6 +144,14 @@ def _read_record(state_dir, image_id, owners, allow_sticky, gate_runtime=False):
     return rec
 
 
+def recorded_provenance(state_dir, image_id, *, gate_runtime=False, owners=None, allow_sticky=False):
+    """The node's protected provenance record of `image_id` (written by `forge-node image pull`), checked for shape and for
+    naming this Id; `image_unverified` otherwise. A read of the record only: the image itself is verified at launch (`verify`)."""
+    if not isinstance(image_id, str) or not _IMAGE_ID.match(image_id):
+        raise _unverified("bad_image_id", "an image is identified by its Id, sha256:<64 hex>")
+    return _read_record(state_dir, image_id, owners, allow_sticky, gate_runtime)
+
+
 def _credential_like(name):
     tokens = [t for t in re.split(r"[^A-Za-z0-9]+", name.upper()) if t]
     pairs = set(zip(tokens, tokens[1:]))
