@@ -7,6 +7,11 @@ Prepared 2026-12-12 from read-only inspection of:
 
 §2 and §3 were rewritten, and §4 and §5 added, for the maintainer's I13 and I14 decisions (2026-12-12).
 
+**Ownership update (maintainer, 2026-12-13):**
+- B-1 moved from WF-008B to WF-009, which also has a final evaluation remediation authorized.
+- The end-to-end container API-key mode (§3.1) stays with WF-008C. WF-009 reconciles its documented contract with its implemented subscription-only mode. WF-008C adds the API-key mode as a distinct mode on top of it.
+- I13/I14, P-DIST, P-SPEND and D7 are unchanged.
+
 **Plan accepted at 8a616ad (maintainer, 2026-12-12), with these decisions** (folded into the sections named):
 - **I13 is a mandatory dependency of D7.** The Claude Code adapter is **not** extended to the full profile as a
   workaround (§3).
@@ -39,7 +44,7 @@ Nothing here is authorized to run. Each window needs its own explicit go-ahead f
 | I4 | Enforcement image provisioning | WF-008B: `forge-node image pull` has its definition path fixed to the worker image | Add a selector (e.g. `--enforcement`) that pulls by digest and records provenance against `adapters/egress-image/definition.json`, plus a bundle entry. The library pin (`egress.ENFORCEMENT_IMAGE`) is authoritative. |
 | I5 | Request-envelope authorization | WF-009: `NETWORK_POLICIES` has no `controlled-egress`. The envelope has exactly `backend`, `network_policy`, `effect_scope`. Identity is the peer uid; nothing is signed. | Add `controlled-egress` and `egress_profile` to the envelope. `scope_digest` and the post-submit freeze then cover them. The enforcement image comes from runner and node configuration, never the request. Refuse `controlled-egress` with the host backend at submit (an open WF-009 item). |
 | I6 | Gate networking fixed to `none` | WF-009: fixed in caf250a (`GATE_NETWORK = "none"`). It is tested, including the `controlled-egress` rows. | None. Keep the test rows pinned when `controlled-egress` enters the envelope. |
-| I7 | Compiled-plan single snapshot | WF-008B T12 (pending, deferred until WF-009 merges); WF-009 blocker B-1 (plan read twice) | The egress policy snapshot must not be a second read of the plan. It is taken once per attempt from the catalogue and recorded with the plan hash. WF-008C changes nothing here; it depends on T12 landing first. |
+| I7 | Compiled-plan single snapshot | **B-1 (plan read twice) now owned by WF-009** (maintainer, 2026-12-13; moved from WF-008B T12) | The egress policy snapshot must not be a second read of the plan. It is taken once per attempt from the catalogue and recorded with the plan hash. WF-008C changes nothing here; it depends on T12 landing first. |
 | I8 | Trusted verifier registration | Nobody: no production egress verifier exists. WF-009 registers no authz verifier; its `runner` session is attended and trusted-development only. | The autonomous cell stays unavailable. Registering a production verifier is a rollout decision. The test verifier stays in the tests (X4, `child_env`) and must never ship in forgenode or forgesched. |
 | I9 | Container harness execution | WF-009: claude-code is host only. The container backend refuses `harness_config` (`login` mode); `serve` passes no container configuration. | Container plus `api-key` mode only: `ANTHROPIC_API_KEY` as an `env:` grant over bootstrap stdin, `--bare`. `serve` gets the worker and enforcement image configuration. `--plugin-dir` must exist in the image or the workspace. The fixed non-secret variables (I10) go into the bootstrap. |
 | I10 | Harness non-essential traffic | WF-008C plus WF-009 adapter | Under `--egress-proxy`, the bootstrap must set fixed values `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1`. They are not grants. This is a product change, made at T9. |
@@ -513,7 +518,7 @@ Also:
 |---|---|---|
 | WF-009 merge | `wf009-headless-runner` 7cafce1: QE and security re-check after the final remediation pending | the envelope and `NETWORK_POLICIES` (I5), `GATE_NETWORK` (I6), the adapter's `api-key` mode, `_map` (I11), D-NATCONT-1 and the gate procedures that I13 extends |
 | WF-008B merge (only after T12 passes integrated acceptance) | `wf008b-autonomous-deployment` 7eaa314: A19/A20 accepted, CI 49009839102 green | Linux install, `systemd-creds`, A20, `image pull`, `credential set` |
-| WF-008B T12 | after the WF-009 merge and **before** the WF-008B merge; includes B-1, the single plan snapshot, and its integrated acceptance | scheduler dispatch on the node. T12's checklist already lists the WF-008C T8 additions (I1, I3, I4, the capability gate and the pin amendment) |
+| WF-008B T12 | after the WF-009 merge and **before** the WF-008B merge, with its integrated acceptance. B-1 (the single plan snapshot) moved to WF-009 on 2026-12-13 | scheduler dispatch on the node. T12's checklist already lists the WF-008C T8 additions (I1, I3, I4, the capability gate and the pin amendment) |
 
 WF-008C rebases onto `main` only after both merges (T12 is inside WF-008B's). Nothing is integrated against unmerged branches.
 
@@ -591,7 +596,7 @@ Any failure is diagnosed locally; there is no second CI iteration without a new 
 ### 5.6 Critical path (corrected by the maintainer, 2026-12-12)
 
 1. **WF-009 completes and merges** to `main`.
-2. **WF-008B implements T12**, including B-1, and passes its integrated acceptance.
+2. **WF-008B implements T12** and passes its integrated acceptance. B-1 is delivered by WF-009, as part of step 1, since 2026-12-13.
 3. **WF-008B merges.** It does not merge before T12 is complete.
 4. **WF-008C integration implementation** (needs explicit authorization). WF-008C rebases onto `main` and implements:
    - T8: I1, I3, I4, the capability gate and the pin amendment, I12a/b;
