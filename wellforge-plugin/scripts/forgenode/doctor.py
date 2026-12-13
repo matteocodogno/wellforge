@@ -10,7 +10,7 @@ is ok. The release hashes, the layout chain, the native closure, the inventory, 
 Lima config are T3's `install.verify` (plan §4), injected as `verify_fn`: doctor does not restate them.
 
 Checks: `config`, `install`, the service manager's view of each definition, on macOS `lima_identity` (the running Lima
-job's kernel credential, A18), `identities`, `ipc`, `status`, `credentials`, `boot_recovery`. Always reported: `cloud_connected: unavailable (WF-008C)` (AC-10) and the same-uid
+job's kernel credential, A18), `identities`, `ipc`, `status`, `credentials`, `boot_recovery`, `egress` (WF-008C I3). Always reported: `cloud_connected: unavailable (WF-008C)` (AC-10) and the same-uid
 runtime residual (D1). Credential VALUES are never read here; names from the status file are echoed only when they are
 well-formed names, so a value written there by mistake is never repeated.
 """
@@ -523,7 +523,7 @@ def _runtime_identity(runtime, cfg, manager):
 
 
 def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, owners=(0,), ids=None, accounts=None,
-        proc=None, runtime=None):
+        proc=None, runtime=None, egress_pin=None):
     """The readiness report. `owners` (config file owners), `ids` ({owner,group} symbol -> number), `accounts` (pwd/grp),
     `proc` (pid -> kernel credential) and `runtime` ((uid, gid, user) -> runtimeid result) are test seams of the in-process
     API only; production passes none of them."""
@@ -611,11 +611,19 @@ def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, o
     # 7. boot recovery
     checks.append(_guard("boot_recovery", lambda: _boot_recovery(layout, q, notes)))
 
+    # 8. WF-008C I3: the controlled-egress catalogue and enforcement image (readiness only; never a cloud claim)
+    checks.append(_guard("egress", lambda: _egress_check(layout, owners, egress_pin)))
+
     notes.append("cloud_connected: %s" % CLOUD_CONNECTED)
     notes.append("same-uid runtime (D1): the %s runs as the service identity, so a VM, hypervisor or rootlesskit escape is "
                  "a control-plane compromise" % ("Lima VM" if layout.platform == "darwin" else "rootless dockerd"))
     return {"ok": all(c["outcome"] == "ok" for c in checks), "checks": checks, "notes": notes,
             "cloud_connected": CLOUD_CONNECTED, "commands": q.argvs}
+
+
+def _egress_check(layout, owners, pin):
+    from . import egress as EG
+    return EG.check(layout, owners=owners, pin=pin)[0]
 
 
 def _verify(verify_fn, layout, cfg, ids, euid):

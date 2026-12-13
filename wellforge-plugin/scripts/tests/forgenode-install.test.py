@@ -367,6 +367,39 @@ for desc, act, undo, want in TAMPER:
     C.true("verify catches %s (want %s, got %s)" % (desc, sorted(want), got), want <= set(got) and got)
     undo()
     C.check("verify clean again after undoing %s" % desc, v(), [])
+# ── WF-008C I1 / A1: the optional catalogue and the attempt-authorization records ───────────────────────
+from forgenode import authorizations as AZ  # noqa: E402
+C.check("A1: the authorizations directory is installed root 0755", (os.path.isdir(lay.authorizations_dir),
+        T.mode(lay.authorizations_dir)), (True, 0o755))
+C.check("I1: no catalogue is installed by default (optional, administrator-managed)", os.path.exists(lay.egress_catalogue), False)
+write(lay.egress_catalogue, b'{"schema": "x"}\n', 0o644)
+C.check("I1: a present catalogue with the right owner and mode is clean (content is doctor's, not verify's)", v(), [])
+os.chmod(lay.egress_catalogue, 0o664)
+C.check("I1: a group-writable catalogue is a finding", reasons(v()), ["group_other_writable", "mode"])
+os.unlink(lay.egress_catalogue)
+os.symlink(ROOT, lay.egress_catalogue)
+C.true("I1: a symlinked catalogue is a finding", "kind" in reasons(v()) or "symlink" in reasons(v()))
+os.unlink(lay.egress_catalogue)
+C.check("I1: verify clean again with no catalogue", v(), [])
+_rec = AZ.build(request_digest="a" * 64, procedure="native-execute", attempt_seq=1, egress_profile="anthropic",
+                policy_digest="b" * 64, worker_image_id="sha256:" + "1" * 64, enforcement_image_id="sha256:" + "2" * 64,
+                grants=[("ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY")], ttl_s=600, now=1_800_000_000, record_id="c" * 32)
+_rpath, _ = AZ.write(lay.authorizations_dir, _rec, euid=0, root_ids=(EUID, EGID))
+C.check("A1: a written record is clean under verify", v(), [])
+os.chmod(_rpath, 0o664)
+C.check("A1: a group-writable record is a finding", reasons(v()), ["mode"])
+os.chmod(_rpath, 0o644)
+write(lay.authorizations_dir + "/.cccc.tmp", b"x", 0o600)
+C.check("A1: a stray temporary file is a finding", reasons(v()), ["unexpected_name"])
+os.unlink(lay.authorizations_dir + "/.cccc.tmp")
+os.symlink(_rpath, lay.authorizations_dir + "/" + "d" * 32 + ".json")
+C.check("A1: a symlinked record is a finding", reasons(v()), ["kind"])
+os.unlink(lay.authorizations_dir + "/" + "d" * 32 + ".json")
+os.link(_rpath, ROOT + "/hardlink")
+C.check("A1: a hard-linked record is a finding", reasons(v()), ["kind"])
+os.unlink(ROOT + "/hardlink")
+C.check("A1: verify clean again", v(), [])
+
 C.check("verify catches an admin service identity", reasons(v(accounts=accounts_for(
     lay, cfg, groups=[ID.group("_wellforge", 401), ID.group("_wellforge_ops", 402, [OPERATOR]), ID.group("admin", 80, ["_wellforge"])]))),
     ["admin", "supplementary_groups"])
@@ -481,6 +514,10 @@ I.apply(ups, uex)
 C.check("uninstall keeps state and deployment.json, removes releases and definitions",
         (os.path.isdir(lay.state_dir), os.path.isfile(lay.node_config), os.path.exists(lay.releases_dir),
          any(os.path.exists(p) for p in lay.service_definitions.values())), (True, True, False, False))
+C.check("WF-008C A1: uninstall removes every attempt authorization (a reinstall never inherits one); I1: the catalogue, "
+        "configuration like deployment.json, is not in the plan", (os.path.exists(lay.authorizations_dir),
+        [s.args.get("path") for s in ups if s.kind == "remove_path" and s.args.get("path") == lay.egress_catalogue]),
+        (False, []))
 C.true("uninstall records the identity removal", ["/usr/bin/dscl", ".", "-delete", "/Users/_wellforge"] in [c for c, _u, _e in uex.commands])
 pups = I.uninstall_plan(lay, cfg, purge_state=True)
 C.check("purge starts with the quiescence check", pups[0].kind, "require_quiescent")

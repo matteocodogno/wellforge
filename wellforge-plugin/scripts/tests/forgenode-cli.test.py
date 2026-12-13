@@ -85,6 +85,11 @@ try:
     _cfg = copy.deepcopy(T.sample_config(lay.platform))
     _cfg["service"]["uid"] = os.geteuid()
     _cfg["runtime"]["socket"] = os.path.join(ROOT, "docker.sock")
+    _defdir = os.path.join(lay.release_dir(_cfg["release_id"]), "wellforge", "worker-image")
+    os.makedirs(_defdir, exist_ok=True)
+    with open(os.path.join(T.WT.repo_root(), "adapters", "worker-image", "definition.json"), "rb") as _src, \
+            open(os.path.join(_defdir, "definition.json"), "wb") as _dst:
+        _dst.write(_src.read())
     with redirect_stdout(io.StringIO()):
         _rc = cli._image_pull(lay, _cfg, "registry.example/worker@sha256:" + "a" * 64)
     C.check("image pull as the service identity builds a valid endpoint policy (peer = its own uid)",
@@ -155,6 +160,10 @@ AUTONOMOUS = {
     "image": ["image", "pull", "example@sha256:" + "d" * 64],
     "credential": ["credential", "status", "A_KEY"],
     "proof": ["proof", "keychain", "--operator", "x"],
+    "catalogue": ["catalogue", "show"],                                                   # WF-008C I1
+    "authorize-attempt": ["authorize-attempt", "--request-digest", DIG, "--procedure", "native-execute",   # WF-008C A1
+                          "--attempt-seq", "1", "--profile", "p", "--worker-image", "sha256:" + "a" * 64,
+                          "--enforcement-image", "sha256:" + "b" * 64, "--grant", "A_KEY=A_KEY"],
 }
 C.check("A19: the gated command set is exactly the autonomous one", sorted(cli.AUTONOMOUS_COMMANDS), sorted(AUTONOMOUS))
 for env in ({}, {"WELLFORGE_AUTONOMOUS_MACOS": "1", "WELLFORGE_PLATFORM": "linux"}):

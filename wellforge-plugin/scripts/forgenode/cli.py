@@ -19,7 +19,8 @@ EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 # Commands that create, extend or exercise an AUTONOMOUS deployment: refused where autonomous execution is not supported
 # (decision A19: native macOS is deferred). `check`, `stage`, `verify`, `doctor` and `uninstall` stay available everywhere:
 # they build, inspect or remove, and an existing macOS install must remain diagnosable and removable.
-AUTONOMOUS_COMMANDS = ("plan", "install", "register-runtime", "image", "credential", "proof")
+AUTONOMOUS_COMMANDS = ("plan", "install", "register-runtime", "image", "credential", "proof", "catalogue",
+                       "authorize-attempt")
 
 
 class _Usage(Exception):
@@ -63,13 +64,61 @@ def _parser():
     s.add_argument("name")
     s = sub.add_parser("image", add_help=False)
     s.add_argument("action", choices=("pull",))
+    s.add_argument("--kind", default="worker", choices=("worker", "worker-claude", "enforcement", "history-verifier"))
+    s.add_argument("--registry-auth-stdin", action="store_true")   # two lines on stdin: username, token (provisioning only)
     s.add_argument("ref")
+    # WF-008C I1: the protected controlled-network catalogue (<etc>/egress.json), root writes, the service reads
+    s = sub.add_parser("catalogue", add_help=False)
+    s.add_argument("action", choices=("set", "show"))
+    # WF-008C A1: one root-owned, one-shot authorization per credential-bearing attempt
+    s = sub.add_parser("authorize-attempt", add_help=False)
+    s.add_argument("--request-digest", required=True)
+    s.add_argument("--procedure", required=True)
+    s.add_argument("--attempt-seq", required=True, type=_int_arg)
+    s.add_argument("--profile", required=True)
+    s.add_argument("--policy-digest")                  # optional: computed from the installed catalogue, must match if given
+    s.add_argument("--worker-image", required=True)
+    s.add_argument("--enforcement-image", required=True)
+    s.add_argument("--grant", action="append", default=[], required=True)     # NAME=SLOT
+    s.add_argument("--ttl-s", type=_int_arg, default=3600)
     s = sub.add_parser("doctor", add_help=False)
     s.add_argument("--json", action="store_true")
     s = sub.add_parser("proof", add_help=False)
     s.add_argument("what", choices=("keychain",))
     s.add_argument("--operator", required=True)
     return p
+
+
+def _int_arg(text):
+    try:
+        return int(text, 10)
+    except (TypeError, ValueError):
+        raise _Usage("not a decimal integer: %r" % (text,)) from None
+
+
+def _read_stdin(limit):
+    """Bounded bytes from stdin; a terminal is refused (a pasted secret would be echoed and kept in scrollback)."""
+    stream = sys.stdin.buffer
+    if stream.isatty():
+        raise _Usage("pipe the input on stdin (a terminal is refused)")
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise _Usage("stdin is larger than %d bytes" % limit)
+    return data
+
+
+def _registry_auth():
+    """(username, token) from stdin: exactly two lines. The token is never echoed, logged or written."""
+    from . import images as IM
+    raw = _read_stdin(IM.MAX_AUTH + 2)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _Usage("registry authentication on stdin is UTF-8") from None
+    lines = text[:-1].split("\n") if text.endswith("\n") else text.split("\n")
+    if len(lines) != 2:
+        raise _Usage("registry authentication on stdin is two lines: username, token")
+    return lines[0], lines[1]
 
 
 def _out(obj):
@@ -190,7 +239,20 @@ def _run(args, layout, package_dir):
         _out({"ok": True, "applied": result})
         return EXIT_OK
     if args.cmd == "image":
-        return _image_pull(layout, cfg, args.ref)
+        return _image_pull(layout, cfg, args.ref, kind=args.kind,
+                           registry_auth=_registry_auth() if args.registry_auth_stdin else None)
+    if args.cmd == "catalogue":
+        from . import egress as EG
+        if args.action == "set":
+            _out({"ok": True, "catalogue": layout.egress_catalogue,
+                  "profiles": EG.install(layout, _read_stdin(EG.MAX_CATALOGUE_STDIN))})
+            return EXIT_OK
+        got = EG.read(layout)
+        _out({"ok": True, "catalogue": layout.egress_catalogue,
+              "profiles": None if got is None else EG.summary(got[1])})
+        return EXIT_OK
+    if args.cmd == "authorize-attempt":
+        return _authorize_attempt(layout, cfg, args)
     if args.cmd == "credential":
         from . import secrets as SE
         fn = {"set": SE.credential_set, "remove": SE.credential_remove, "status": SE.credential_status}[args.action]
@@ -199,7 +261,40 @@ def _run(args, layout, package_dir):
     raise _Usage("unknown command")
 
 
-def _image_pull(layout, cfg, ref):
+def _authorize_attempt(layout, cfg, args):
+    """`authorize-attempt` (root): the §7.3 record for one credential-bearing attempt, bound to the installed catalogue's
+    profile digest and to declared slots only. Prints the record and its digest; never a credential."""
+    import time
+    from . import authorizations as AZ
+    from . import config as CF
+    from . import egress as EG
+    if os.geteuid() != 0:
+        raise NodeError("not_root", "attempt authorizations are written by root only", "run as root (sudo forge-node ...)")
+    got = EG.read(layout)
+    if got is None:
+        raise NodeError("config_invalid", "no catalogue is installed (%s)" % layout.egress_catalogue,
+                        "run as root: forge-node catalogue set < catalogue.json")
+    digest = EG.policy_digest(got[1], args.profile)
+    if args.policy_digest is not None and args.policy_digest != digest:
+        raise NodeError("config_invalid", "the policy digest is not the installed profile's",
+                        "omit --policy-digest or pass the one `forge-node catalogue show` prints",
+                        {"reason": "policy_digest_mismatch"})
+    grants = []
+    for g in args.grant:
+        name, sep, slot = g.partition("=")
+        if not sep:
+            raise _Usage("--grant is NAME=SLOT")
+        grants.append((name, slot))
+    rec = AZ.build(request_digest=args.request_digest, procedure=args.procedure, attempt_seq=args.attempt_seq,
+                   egress_profile=args.profile, policy_digest=digest, worker_image_id=args.worker_image,
+                   enforcement_image_id=args.enforcement_image, grants=grants, ttl_s=args.ttl_s, now=time.time(),
+                   record_id=AZ.new_id(), slots=CF.slot_names(cfg))
+    path, rdig = AZ.write(layout.authorizations_dir, rec, slots=CF.slot_names(cfg))
+    _out({"ok": True, "path": path, "record_digest": rdig, "record": rec})
+    return EXIT_OK
+
+
+def _image_pull(layout, cfg, ref, *, kind="worker", registry_auth=None):
     """`image pull NAME@sha256:<hex>` as the service identity (images.pull refuses root): before `register_runtime` there
     is no registered runtime to borrow a client from, so the client is built the way WF-008A's `Runtime.register`
     builds its probe: the configured socket's real path, the caller's own uid as the only trusted peer."""
@@ -209,9 +304,14 @@ def _image_pull(layout, cfg, ref):
         raise NodeError("identity_conflict", "image pull runs as the service identity %s" % cfg["service"]["user"],
                         "run it with sudo -u %s" % cfg["service"]["user"], {"reason": "not_service_identity"})
     client = D.DockerClient(os.path.realpath(cfg["runtime"]["socket"]), endpoint=D.EndpointPolicy([{"uid": os.geteuid()}]))   # a peer is {uid, exe?}, not a bare uid
-    definition = os.path.join(layout.release_dir(cfg["release_id"]), "wellforge", "worker-image", "definition.json")
-    verified = IM.pull(client, ref, layout=layout, definition=definition)
-    _out({"ok": True, "image": ref, "id": verified.image_id})
+    definition = os.path.join(layout.release_dir(cfg["release_id"]), "wellforge", IM.KINDS[kind][0])
+    if not os.path.isfile(definition):
+        raise NodeError("artifact_unverified", "this release has no %s image definition" % kind,
+                        "install a release that ships it", {"reason": "definition_missing", "kind": kind})
+    verified = IM.pull(client, ref, layout=layout, definition=definition, kind=kind,
+                       published=IM.definition_published(definition), registry_auth=registry_auth)
+    registry_auth = None
+    _out({"ok": True, "image": ref, "kind": kind, "id": verified.image_id})
     return EXIT_OK
 
 

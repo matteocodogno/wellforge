@@ -213,7 +213,7 @@ shape("mac green", r)
 C.check("mac green: ok", r["ok"], True)
 C.check("mac green: check names", [c["name"] for c in r["checks"]],
         ["platform", "config", "install", "service:dev.wellforge.node", "service:dev.wellforge.lima", "lima_identity", "identities",
-         "ipc", "status", "credentials", "boot_recovery"])
+         "ipc", "status", "credentials", "boot_recovery", "egress"])
 C.check("mac green: nothing written", fx.snapshot(), before)
 C.true("mac green: render says ok", D.render(r).rstrip().endswith("doctor: ok"))
 C.true("mac green: class A reported", "class A" in check_of(r, "boot_recovery")["detail"])
@@ -420,7 +420,7 @@ C.check("linux green: nothing written", fx.snapshot(), before)
 C.true("linux green: class A", "class A" in check_of(r, "boot_recovery")["detail"])
 C.check("linux green: check names (platform first; runtime_identity after the unit views)", [c["name"] for c in r["checks"]],
         ["platform", "config", "install", "service:wellforge-node.service", "service:user@401.service", "runtime_identity",
-         "identities", "ipc", "status", "credentials", "boot_recovery"])
+         "identities", "ipc", "status", "credentials", "boot_recovery", "egress"])
 C.true("linux green: runtime_identity names the judged kinds", "userns_runtime" in check_of(r, "runtime_identity")["detail"])
 r_green = r
 # A20: an unclean, incomplete or unreadable runtime fails doctor with the process and an action; a stopped unit is still judged (without the node process)
@@ -461,7 +461,7 @@ with T.autonomous_platforms("linux"):
     c = expect("A19 macOS", r, "platform", "fail", "unsupported_platform")
     C.true("A19 macOS: the detail names the deferral and the VM service", "deferred" in c["detail"] and "Virtualization" in c["detail"])
     C.true("A19 macOS: the action points to Linux and keeps trusted development", "Linux" in c["action"] and "trusted development" in c["action"])
-    C.check("A19 macOS: doctor not ok, the other checks still run", (r["ok"], len(r["checks"])), (False, 11))
+    C.check("A19 macOS: doctor not ok, the other checks still run", (r["ok"], len(r["checks"])), (False, 12))
     C.check("A19 macOS: platform is the first check", r["checks"][0]["name"], "platform")
     mfx.close()
     expect("A19 Linux", fx.run(), "platform", "ok")

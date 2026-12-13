@@ -508,6 +508,9 @@ def uninstall_plan(layout, cfg, *, purge_state=False):
         steps.append(Step("remove_path", path=d[key]))
     if plat == "linux":
         steps.append(Step("remove_path", path=layout.ipc_dir))      # created by tmpfiles at boot, not by us: nothing else removes it
+    # WF-008C A1: one-shot attempt authorizations never survive an uninstall (a reinstall must not inherit an unconsumed
+    # one). The egress catalogue is configuration like deployment.json: it stays, unless the state is purged with etc.
+    steps.append(Step("remove_path", path=layout.authorizations_dir))
     for p in (layout.releases_dir, layout.install_root + "/python", layout.incoming_dir) + \
             ((layout.install_root + "/lima",) if plat == "darwin" else ()):
         steps.append(Step("remove_path", path=p))
@@ -1109,6 +1112,8 @@ def _tree_findings(top, expected, mode_of, uid, gid, policy):
 
 def _entry_findings(e, ids, policy):
     from forgeworker import closure as CL
+    if e.optional and not os.path.lexists(e.path):
+        return []                                        # administrator-managed and absent: the capability is unavailable
     out = CL.check_path(e.path, policy, "layout")
     try:
         s = os.lstat(e.path)
@@ -1121,6 +1126,35 @@ def _entry_findings(e, ids, policy):
         out.append(_finding(e.path, "layout", "owner", uid=s.st_uid, gid=s.st_gid))
     if stat.S_IMODE(s.st_mode) != e.mode:
         out.append(_finding(e.path, "layout", "mode", mode="%04o" % stat.S_IMODE(s.st_mode), want="%04o" % e.mode))
+    return out
+
+
+def _authorization_findings(layout, ids):
+    """WF-008C A1: every entry of the authorizations directory is a `<record_id>.json` regular file, root-owned, mode
+    0644, one link. Anything else (a temporary file, a symlink, a writable or foreign-owned record) is a finding: the
+    service would refuse the record anyway, and a stray file is how a tampering attempt shows."""
+    from . import authorizations as AU
+    d = layout.authorizations_dir
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return []                                        # the directory itself is an entry: its absence is reported there
+    out, want = [], (ids["owner"]["root"], ids["group"]["root"])
+    for n in names:
+        p = os.path.join(d, n)
+        try:
+            s = os.lstat(p)
+        except OSError:
+            continue
+        if AU.record_id_of(n) is None:
+            out.append(_finding(p, "authorization", "unexpected_name"))
+        elif not stat.S_ISREG(s.st_mode) or s.st_nlink != 1:
+            out.append(_finding(p, "authorization", "kind"))
+        elif (s.st_uid, s.st_gid) != want:
+            out.append(_finding(p, "authorization", "owner", uid=s.st_uid, gid=s.st_gid))
+        elif stat.S_IMODE(s.st_mode) != AU.RECORD_MODE:
+            out.append(_finding(p, "authorization", "mode", mode="%04o" % stat.S_IMODE(s.st_mode),
+                                want="%04o" % AU.RECORD_MODE))
     return out
 
 
@@ -1157,6 +1191,7 @@ def verify(layout, cfg, *, ids, closure_policy=None, definitions=None, accounts=
         out.extend(_native(layout, release, policy))
     for e in layout.entries():
         out.extend(_entry_findings(e, ids, policy))
+    out.extend(_authorization_findings(layout, ids))
     if layout.platform == "linux":                      # created at boot by systemd-tmpfiles (N5): checked live
         out.extend(_entry_findings(Entry("ipc", layout.ipc_dir, "dir", "service", "ops", 0o2750), ids, policy))
     if release is not None or definitions is not None:
