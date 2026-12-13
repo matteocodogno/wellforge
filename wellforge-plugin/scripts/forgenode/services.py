@@ -135,6 +135,24 @@ def _unit(sections):
     return "".join(out).encode("utf-8")
 
 
+# WF-008B security finding S-3 (defense in depth; owner WF-008C): the sandboxing the node service tolerates. A20 already
+# refuses any capability and foreign group at runtime; these make the same promises at the service manager. Each value
+# is fixed (no input reaches it) and byte-pinned by `verify` through the rendered unit. Deliberately NOT set, with the
+# reason (docs/NODE-DEPLOYMENT.md, "Service sandboxing"):
+#   ProtectHome=yes|tmpfs  hides /run/user/<uid>, where the rootless runtime socket lives (read-only keeps connect()).
+#   ProtectProc=invisible  hides the runtime's processes (other subordinate uids) that A20 must read in /proc.
+#   PrivateUsers           remaps the uids A20 compares against the subordinate range.
+#   PrivateNetwork, IPAddressDeny  the scheduler fetches the operator-named base over the network.
+#   MemoryDenyWriteExecute libffi closures (ctypes) in the interpreter need writable-executable pages.
+#   RemoveIPC              the rootless dockerd user unit runs as the same uid; stopping the node must not touch it.
+S3_HARDENING = [("ProtectHome", "read-only"), ("PrivateDevices", "yes"), ("CapabilityBoundingSet", ""),
+                ("AmbientCapabilities", ""), ("RestrictNamespaces", "yes"),
+                ("RestrictAddressFamilies", "AF_UNIX AF_INET AF_INET6"), ("SystemCallArchitectures", "native"),
+                ("SystemCallFilter", "@system-service"), ("SystemCallErrorNumber", "EPERM"),
+                ("ProtectKernelModules", "yes"), ("ProtectKernelLogs", "yes"), ("ProtectClock", "yes"),
+                ("ProtectHostname", "yes"), ("RestrictRealtime", "yes")]
+
+
 def _linux(prod, cfg, python_version):
     svc, ops = cfg["service"], cfg["ops"]
     user = _spec(svc["user"], "service.user")
@@ -155,7 +173,7 @@ def _linux(prod, cfg, python_version):
                      ("NoNewPrivileges", "yes"), ("ProtectSystem", "strict"),
                      ("ReadWritePaths", "%s %s" % (_spec(prod.data_root, "data root"), _spec(prod.ipc_dir, "ipc dir"))),
                      ("PrivateTmp", "yes"), ("RestrictSUIDSGID", "yes"), ("LockPersonality", "yes"),
-                     ("ProtectKernelTunables", "yes"), ("ProtectControlGroups", "yes")]),
+                     ("ProtectKernelTunables", "yes"), ("ProtectControlGroups", "yes")] + S3_HARDENING),
         ("Install", [("WantedBy", "multi-user.target")]),
     ])
     docker = _unit([
