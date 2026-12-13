@@ -1233,6 +1233,33 @@ def _():
         rig.close()
 
 
+@case("X5b I12a run-local crash recovery (WF-008A pods): the controller dies after launch; every pod container has its OWN nonce, is held, and reconcile removes the pod")
+def _():
+    for point, kill in (("after_launch", True), ("before_wait", False)):
+        fake = XFake(os.path.join(SOCKDIR, uniq("x")), daemon_id=uniq("daemon-")).start()
+        FAKES.append(fake)
+        rig = Rig(fake=fake)
+        foreign = rig.fake.seed_canary(name="somebody-elses-pod", labels={"app": "theirs"})
+        rc, res = rig.run_child(rig.request(network_policy="run-local"), crash_at=point, kill=kill)
+        tag = "%s%s" % (point, " (SIGKILL)" if kill else "")
+        C.check("run-local %s: the controller died (no result)" % tag, (rc, res), (-signal.SIGKILL if kill else 77, None))
+        ours = [c for c in rig.fake.containers.values() if c["Id"] != foreign and not c["Name"].startswith("/wf-canary")]
+        nonces = [(c.get("Config", {}).get("Labels") or {}).get("wf.nonce") for c in ours]
+        C.check("run-local %s: a sandbox and a worker, still running (the crash proved nothing)" % tag,
+                (len(ours) >= 2, all(c["State"]["Running"] for c in ours)), (True, True))
+        C.check("run-local %s: one nonce per container (the shared-nonce defect stays fixed)" % tag,
+                (None in nonces, len(set(nonces)) == len(nonces)), (False, True))
+        C.check("run-local %s: every pod resource is HELD by identity (never ambiguous)" % tag,
+                sorted({r["state"] for r in rig.blocking()}), ["held"])
+        rep = rig.reconcile(advance=100000)
+        C.check("run-local %s: reconcile converged, nothing blocks" % tag, (rep["complete"], rig.blocking()), (True, []))
+        left = rig.empty()
+        left.get("containers", {}).pop(foreign, None)
+        C.check("run-local %s: nothing of the attempt is left" % tag, {k: v for k, v in left.items() if v}, {})
+        C.check("run-local %s: the foreign container was never touched" % tag, foreign in rig.fake.containers, True)
+        rig.close()
+
+
 @case("X6 the enforcement image is verified against the LIBRARY pin: a request cannot redefine it (its `definition` is ignored); the verified Id is the one run")
 def _():
     from forgeworker import egress as EG
