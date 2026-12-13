@@ -325,6 +325,16 @@ N1, N2, N4 and N6 run in G1 without the credential where possible. In G2 they ar
   - the `model` from the repository.
 
   Whether `--bare` is added is decided only by the verification below. It is not assumed.
+- **WF-009 D3 (operator, 2026-12-13; reported by WF-009, not yet merged).** WF-009 supports subscription login only. `api-key` is a reserved extension point:
+  - readiness runs its existing checks, including the grant shape `ANTHROPIC_API_KEY=env:<VAR>`, then refuses `harness_unavailable` ("reserved; end-to-end API-key execution is WF-008C's");
+  - the reserved launch shape adds `--bare` and `required_credential_names=("ANTHROPIC_API_KEY",)`;
+  - `supervisor._launch` passes no `grants` to WF-008A, although the config schema accepts adapter `grants`.
+
+  **WF-008C work at integration:**
+  - wire the adapter's configured grants into the WF-008A attempt request, only for the distinct mode and only with an A1 record;
+  - replace the reserved refusal with this mode's own readiness check;
+  - decide `--bare` by the verification below, not by the reserved shape;
+  - leave login mode untouched.
 - **Credential path.** `ANTHROPIC_API_KEY` reaches the CLI only as the A1-authorized `env:` grant over the bootstrap's
   stdin. The bootstrap's fixed environment contains no endpoint, helper or model variable from any request or
   repository.
