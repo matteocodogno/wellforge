@@ -179,7 +179,7 @@
       "level": "partial",
       "verification": "declared",
       "provided_by": "harness",
-      "limitation": "The pinned plugin's guard hooks load through `--plugin-dir` (login mode). The reserved api-key mode's launch shape would add `--bare`, which skips settings and plugin hooks; that mode is refused at readiness and never launches in this release.",
+      "limitation": "The pinned plugin's guard hooks load through `--plugin-dir` (login mode). api-key-container keeps WF-009's D-SETTINGS-1 boundary (`--setting-sources user`, `--strict-mcp-config`, hooks disabled; no repository settings, apiKeyHelper, endpoint or model override); `--bare` is an explicit setting, off by default, decided by the pinned-CLI verification. The host api-key mode is refused at readiness and never launches.",
       "fallback": "WF-008A's workspace and grants bound what the process can reach, and the runner's gate verifies the delivery.",
       "guarantees": [
         "guards-fail-closed"
@@ -232,7 +232,7 @@
       "level": "native",
       "verification": "declared",
       "provided_by": "harness",
-      "summary": "login (the only supported mode): the CLI's own subscription credential, provisioned by the operator into the runner's config dir on a Linux node and never read by WellForge; readiness runs `claude auth status` with no prompt and accepts only `authMethod: claude.ai`. api-key is a reserved extension point, not supported (WF-009 D3): the scheduler delivers no credential grant to attempts, so readiness refuses it `harness_unavailable` after checking the grant's shape; end-to-end API-key execution is WF-008C's.",
+      "summary": "login: the CLI's own subscription credential, provisioned by the operator into the runner's config dir on a Linux node and never read by WellForge; readiness runs `claude auth status` with no prompt and accepts only `authMethod: claude.ai`. api-key-container (WF-008C, a distinct mode, never a fallback): container backend, controlled-egress and the scheduler session only; ANTHROPIC_API_KEY reaches the CLI only as the A1-authorized `env:` grant over the bootstrap's stdin, one root-owned authorization per credential-bearing attempt; readiness checks configuration only (exactly that one grant, the pinned model). api-key (host) stays a reserved extension point, refused `harness_unavailable`.",
       "references": [
         {
           "kind": "file",
@@ -290,7 +290,7 @@
       "level": "partial",
       "verification": "declared",
       "provided_by": "harness",
-      "limitation": "No repository settings load (`--setting-sources user`: the runner's own config dir only, D-SETTINGS-1), and with them CLAUDE.md is not auto-loaded (observed, 2.1.334). (The reserved api-key mode's `--bare` would also skip CLAUDE.md auto-discovery; it is refused at readiness.)",
+      "limitation": "No repository settings load (`--setting-sources user`: the runner's own config dir only, D-SETTINGS-1), and with them CLAUDE.md is not auto-loaded (observed, 2.1.334). (`--bare`, off by default in api-key-container, would also skip CLAUDE.md auto-discovery.)",
       "fallback": "The prompt carries the objective and the criteria and tells the agent (executor and reviewer) to read AGENTS.md and CLAUDE.md itself, as instructions that grant nothing.",
       "references": [
         {

@@ -12,7 +12,8 @@ import re
 import time
 import uuid
 
-from . import canonical, hooks, lifecycle
+from . import canonical, hooks, lifecycle, migrations
+from . import clock as clock_mod
 from . import store as store_mod
 from .errors import StoreError
 
@@ -173,16 +174,25 @@ def _optional_request(request_id):
 
 # ── attempt_bindings ────────────────────────────────────────────────────────────────────────
 def bind_attempt(store, *, attempt_id, holder, token, node_id, node_binding_digest, runtime_id, profile,
-                 request_id=None):
+                 request_id=None, authorization=None):
     """Record which node and runtime an attempt runs on, once, before its first obligation (plan
     7.1). `profile` is the node's, read from `node.json` by the caller. Holder, token and expiry are
-    checked in this transaction; a second binding of the attempt is `conflict`."""
+    checked in this transaction; a second binding of the attempt is `conflict`.
+
+    `authorization` (WF-008C A1, integration.md 7.3): the verified identity of a root-owned one-shot
+    attempt authorization record (`AUTHORIZATION_FIELDS`). It is consumed in THIS transaction, before
+    the binding row: the record must name this attempt's request digest, procedure and sequence, must
+    not have expired, and must never have been consumed (by id or by digest); anything else rolls the
+    whole binding back (`authorization_mismatch` / `authorization_expired` / `authorization_consumed`)."""
     _optional_request(request_id)
     for name, v in (("node_id", node_id), ("node_binding_digest", node_binding_digest),
                     ("runtime_id", runtime_id), ("profile", profile)):
         store_mod._text(name, v)
+    auth = _authorization_shape(authorization)
     payload = {"attempt_id": attempt_id, "holder": holder, "token": token, "node_id": node_id,
                "node_binding_digest": node_binding_digest, "runtime_id": runtime_id, "profile": profile}
+    if auth is not None:
+        payload["authorization"] = auth
     with store._write() as c:
         fp = None
         if request_id is not None:
@@ -191,6 +201,8 @@ def bind_attempt(store, *, attempt_id, holder, token, node_id, node_binding_dige
                 return seen
         now = store.clock.now()
         a = _controller_attempt(store, c, attempt_id, holder, token, "bind_attempt", now, request_id)
+        if auth is not None:
+            _consume_authorization(store, c, a, auth, now, request_id)
         c.execute("INSERT INTO attempt_bindings (attempt_id, node_id, node_binding_digest, runtime_id, "
                   "profile, bound_at) VALUES (?, ?, ?, ?, ?, ?)",
                   (attempt_id, node_id, node_binding_digest, runtime_id, profile, now))
@@ -199,6 +211,70 @@ def bind_attempt(store, *, attempt_id, holder, token, node_id, node_binding_dige
         store._journal(c, now, "attempt.bound", data, request_id=request_id, **_ev(a))
         hooks.point("mid_txn_after_event")
         return _remember_if_written(store, c, request_id, "bind_attempt", fp, data)
+
+
+# ── one-shot attempt authorizations (WF-008C A1, schema v4) ─────────────────────────────────────
+AUTHORIZATION_FIELDS = ("record_id", "record_digest", "request_sha256", "procedure", "attempt_seq", "expires_at")
+_HEX32, _HEX64 = re.compile(r"^[0-9a-f]{32}$"), re.compile(r"^[0-9a-f]{64}$")
+
+
+def _authorization_shape(auth):
+    """The consumption identity, exactly `AUTHORIZATION_FIELDS`, well formed (a ValueError otherwise: a programming error
+    of the caller, never a refusal of the record, which the caller has already parsed and verified)."""
+    if auth is None:
+        return None
+    if not isinstance(auth, dict) or set(auth) != set(AUTHORIZATION_FIELDS):
+        raise ValueError("authorization is exactly %s" % ", ".join(AUTHORIZATION_FIELDS))
+    if not (isinstance(auth["record_id"], str) and _HEX32.match(auth["record_id"])):
+        raise ValueError("authorization.record_id is 32 lowercase hex characters")
+    for k in ("record_digest", "request_sha256"):
+        if not (isinstance(auth[k], str) and _HEX64.match(auth[k])):
+            raise ValueError("authorization.%s is 64 lowercase hex characters" % k)
+    if auth["procedure"] not in migrations.A1_PROCEDURES:
+        raise ValueError("authorization.procedure is one of %s" % ", ".join(migrations.A1_PROCEDURES))
+    if isinstance(auth["attempt_seq"], bool) or not isinstance(auth["attempt_seq"], int) or auth["attempt_seq"] < 1:
+        raise ValueError("authorization.attempt_seq is a positive integer")
+    try:
+        clock_mod.parse_ts(auth["expires_at"])
+    except (TypeError, ValueError):
+        raise ValueError("authorization.expires_at is a store timestamp") from None
+    return dict(auth)
+
+
+def _consume_authorization(store, c, a, auth, now, request_id):
+    """Inside bind_attempt's transaction: compare the record's binding with what the store says this attempt is, then
+    insert the consumption row. Every refusal raises, so the binding (and this row) roll back together."""
+    row = store_mod._one(c, "SELECT a.seq, q.request_sha256, s.procedure FROM attempts a "
+                            "JOIN tasks t ON t.task_id = a.task_id "
+                            "LEFT JOIN run_requests q ON q.run_id = t.run_id "
+                            "LEFT JOIN task_specs s ON s.task_id = a.task_id WHERE a.attempt_id = ?", (a["attempt_id"],))
+    have = {"request_sha256": row["request_sha256"], "procedure": row["procedure"], "attempt_seq": row["seq"]}
+    wrong = sorted(k for k, v in have.items() if auth[k] != v)
+    if wrong:
+        raise StoreError("authorization_mismatch", "the attempt authorization record %s is bound to another %s"
+                         % (auth["record_id"], ", ".join(wrong)), {"attempt_id": a["attempt_id"], "fields": wrong,
+                                                                     "record_id": auth["record_id"]})
+    if not now < auth["expires_at"]:
+        raise StoreError("authorization_expired", "the attempt authorization record %s expired at %s"
+                         % (auth["record_id"], auth["expires_at"]), {"attempt_id": a["attempt_id"], "record_id": auth["record_id"]})
+    used = store_mod._one(c, "SELECT attempt_id FROM attempt_authorizations WHERE record_id = ? OR record_digest = ? "
+                             "OR attempt_id = ?", (auth["record_id"], auth["record_digest"], a["attempt_id"]))
+    if used is not None:
+        raise StoreError("authorization_consumed", "the attempt authorization record %s, or this attempt's authorization, "
+                         "was already consumed" % auth["record_id"],
+                         {"attempt_id": a["attempt_id"], "record_id": auth["record_id"], "consumed_by": used["attempt_id"]})
+    data = dict(auth, attempt_id=a["attempt_id"], run_id=a["run_id"], consumed_at=now)
+    c.execute("INSERT INTO attempt_authorizations (attempt_id, run_id, record_id, record_digest, request_sha256, "
+              "procedure, attempt_seq, expires_at, consumed_at) VALUES (:attempt_id, :run_id, :record_id, "
+              ":record_digest, :request_sha256, :procedure, :attempt_seq, :expires_at, :consumed_at)", data)
+    store._journal(c, now, "attempt.authorization_consumed", data, request_id=request_id, **_ev(a))
+    hooks.point("mid_txn_after_authorization")
+
+
+def attempt_authorization(store, attempt_id):
+    """The consumption row of the attempt (a dict), or None. Read-only."""
+    with store._read() as c:
+        return store_mod._one(c, "SELECT * FROM attempt_authorizations WHERE attempt_id = ?", (attempt_id,))
 
 
 # ── seals ───────────────────────────────────────────────────────────────────────────────────
