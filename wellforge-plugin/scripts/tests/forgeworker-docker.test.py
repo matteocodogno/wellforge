@@ -164,7 +164,7 @@ def child_env(cfg):
                    data_root_reader=lambda: cfg["dr"], store_open=lambda repo: Store.open(repo, clock=StoreClock()),
                    closure_check=lambda: True, environ=cfg.get("environ") or {}, slice_s=cfg.get("slice", 0.5),
                    disk_interval_s=cfg.get("disk_interval", 3600.0), points=pts, runtime_kw={},
-                   catalogue_dir=STATE, catalogue_owners=(EUID, 0))      # I1: the suite node's STATE stands in for the root-owned <etc>
+                   catalogue_dir=cfg["catalogue_dir"], catalogue_owners=(EUID, 0))  # I1: the parent's node STATE stands in for the root-owned <etc>
 
 
 if len(sys.argv) > 2 and sys.argv[1] == "--ctl":
@@ -557,7 +557,8 @@ class Rig:
         return RUN.RunRequest.from_data(d)
 
     def spawn(self, req, **cfg):
-        cfg.update(request=req.to_data(), dr=DR, result=os.path.join(self.dir, uniq("res") + ".json"))
+        # the controller child exits before the module defines STATE: the protected catalogue directory is passed, never re-derived
+        cfg.update(request=req.to_data(), dr=DR, catalogue_dir=STATE, result=os.path.join(self.dir, uniq("res") + ".json"))
         extra = cfg.pop("child_vars", None) or {}
         p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--ctl", json.dumps(cfg)], start_new_session=True, close_fds=True, stdin=subprocess.DEVNULL,
                              env=dict(os.environ, **extra))

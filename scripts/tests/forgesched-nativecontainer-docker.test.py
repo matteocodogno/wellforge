@@ -198,7 +198,7 @@ class RealRunAttempt:
     forgeworker-docker.test.py's controllers. A controller that ends without a result is `controller_died`."""
 
     def __init__(self, root):
-        self.root, self.n, self.requests = root, 0, []
+        self.root, self.n, self.requests, self.results = root, 0, [], {}
 
     def __call__(self, req, *, timeout=None, popen=None):
         self.n += 1
@@ -216,10 +216,12 @@ class RealRunAttempt:
                     "pid": p.pid, "blocking": None}
         try:
             with open(result) as f:
-                return json.load(f)
+                out = json.load(f)
         except (OSError, ValueError):
-            return {"ok": False, "status": "controller_died", "run_id": req.run_id, "attempt_id": req.attempt_id,
-                    "returncode": p.returncode, "blocking": None}
+            out = {"ok": False, "status": "controller_died", "run_id": req.run_id, "attempt_id": req.attempt_id,
+                   "returncode": p.returncode, "blocking": None}
+        self.results[req.attempt_id] = out
+        return out
 
 
 class Watch:
@@ -320,6 +322,20 @@ def output_of(w, run_id, attempt_id):
         return ""
 
 
+def tail(text, lines=25, chars=1500):
+    """A bounded tail of an attempt's output for the CI log. The output is WF-008A's combined, redacted output.log; this suite
+    grants no credential, and anything shaped like one is masked again here (a diagnostic never prints a secret)."""
+    import re
+    t = "\n".join((text or "").splitlines()[-lines:])[-chars:]
+    return re.sub(r"(?i)((?:token|secret|password|passwd|authorization|api[_-]?key)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+", r"\1***", t)
+
+
+def last_attempt(by, ref):
+    """The task's last attempt, or None when the task or its attempt never existed (a FAIL check, never an IndexError)."""
+    atts = (by.get(ref) or {}).get("attempts") or []
+    return atts[-1] if atts else None
+
+
 def probe_of(text):
     for ln in text.splitlines():
         if "WF_H7 " in ln:
@@ -379,6 +395,15 @@ try:
             d = detail_of(w, a["attempt_id"]) or {}
             print("#     %-12s %s %s class=%s delegated=%s why=%s" % (r_, a["attempt_id"][:16], a.get("state"), d.get("class"),
                                                                      d.get("delegated"), str(d.get("delegated_why"))[:160]))
+    if (v["state"], reason(w, rep)) != ("closed", "accepted"):
+        # diagnosable from the CI log alone: every attempt's exit code and the bounded tail of its combined output
+        for r_, t in sorted(by.items()):
+            for a in t.get("attempts") or []:
+                res = ra.results.get(a["attempt_id"]) or {}
+                print("#   [diag] %-12s %s status=%s exit=%s" % (r_, a["attempt_id"], res.get("status"),
+                                                                 (res.get("exit") or {}).get("exit_code")))
+                for ln in tail(output_of(w, rep["run_id"], a["attempt_id"])).splitlines():
+                    print("#   [diag]   | %s" % ln)
 
     C.check("H1 every task succeeded (prepare, execute, review, verify, close; one verifier task per gate), the run closed accepted",
             (sorted((r_, t["state"]) for r_, t in by.items()), v["state"], reason(w, rep)),
@@ -407,19 +432,22 @@ try:
     gate_outs = {q.spec["argv"][q.spec["argv"].index(GATE) + 1]: output_of(w, q.run_id, q.attempt_id) for q in gates}
     C.check("H1 the SHIPPED native-gate.py in the image delegated history and never accepted on its own (pending-verifier)",
             {p: '"pending-verifier"' in o for p, o in gate_outs.items()}, {"prepare": True, "verify": True})
-    pdet = detail_of(w, by["prepare"]["attempts"][-1]["attempt_id"]) or {}
-    vdet = detail_of(w, by["verify"]["attempts"][-1]["attempt_id"]) or {}
+    patt, vatt_ = last_attempt(by, "prepare"), last_attempt(by, "verify")
+    C.check("H1 both gate steps ran (prepare and verify each have an attempt)", (patt is not None, vatt_ is not None), (True, True))
+    pdet = (detail_of(w, patt["attempt_id"]) if patt else None) or {}
+    vdet = (detail_of(w, vatt_["attempt_id"]) if vatt_ else None) or {}
     C.check("H1 both gate steps record the trusted verdict and its decision in their own completion",
             (pdet.get("delegated"), pdet.get("gate_verdict"), vdet.get("delegated"), vdet.get("gate_verdict")),
             ("accepted", "accepted", "accepted", "accepted"))
     prec, vrec = pdet.get("history_verdict") or {}, vdet.get("history_verdict") or {}
     plan_sha = _query(w.store, "SELECT plan_sha256 FROM runs WHERE run_id = ?", (rep["run_id"],))[0]["plan_sha256"]
-    vatt = by["verify"]["attempts"][-1]["attempt_id"]
+    vatt = vatt_["attempt_id"] if vatt_ else None
+    eatt = last_attempt(by, "execute")
     C.check("H1 verdicts bound to the base, the revision, the plan, the run, the gate attempt, the image and the policy version",
             (prec.get("base"), prec.get("revision"), vrec.get("base"), vrec.get("revision"), vrec.get("plan_hash"),
              vrec.get("run_id"), vrec.get("attempt_id"), vrec.get("gate_attempt_id"), vrec.get("image_id"),
              vrec.get("policy_version")),
-            (w.base, w.base, w.base, by["execute"]["attempts"][-1]["delivery"]["output_sha"], plan_sha, rep["run_id"], vatt, vatt,
+            (w.base, w.base, w.base, ((eatt or {}).get("delivery") or {}).get("output_sha", "<no execute delivery>"), plan_sha, rep["run_id"], vatt, vatt,
              HVPUB["image_id"], sup._policy_version()))
     C.check("H1 prepare: history and predating pass; verify: every delegated check passes (real scanner, real git, in the image)",
             (prec.get("checks"), vrec.get("checks")),
@@ -431,19 +459,21 @@ try:
     print("#   verifier binding: scanner %s, config %s" % (vrec.get("scanner_sha256"), vrec.get("config_sha256")))
 
     # H7: what history the execute worker had, read from inside its own container
-    eatt = by["execute"]["attempts"][-1]
-    einput = next((q.sha for q in ra.requests if q.attempt_id == eatt["attempt_id"]), None)
-    pr = probe_of(output_of(w, rep["run_id"], eatt["attempt_id"])) or {}
+    C.check("H7 the execute step ran (it has an attempt)", eatt is not None, True)
+    eid = (eatt or {}).get("attempt_id")
+    einput = next((q.sha for q in ra.requests if q.attempt_id == eid), None)
+    pr = (probe_of(output_of(w, rep["run_id"], eid)) if eid else None) or {}
     print("#   H7 probe: %s" % json.dumps(pr, sort_keys=True)[:1200])
     C.check("H7 the probe ran inside the execute worker's container (its record is in the attempt output)", bool(pr), True)
     C.check("H7 the worker's HEAD is its input commit, which descends from the base (the run's history is complete runner-side)",
-            (pr.get("head"), L.git(w.run_repo.path, "merge-base", "--is-ancestor", w.base, einput) == ""), (einput, True))
+            (pr.get("head"), bool(einput) and L.git(w.run_repo.path, "merge-base", "--is-ancestor", w.base, einput) == ""),
+            (einput or "<no execute input>", True))
     C.check("H7 .git/shallow holds exactly the input commit; rev-list --all counts 1",
             (pr.get("shallow"), pr.get("rev_list_all")), ([einput], "1"))
     C.check("H7 the object database holds no other commit (the base, when it is not the input, and all earlier history are absent)",
             (pr.get("commits"), w.base in (pr.get("commits") or []) and w.base != einput), ([einput], False))
     C.check("H7 control: runner-side the input has history (so the absence above is the depth-1 workspace's)",
-            int(L.git(w.run_repo.path, "rev-list", "--count", einput)) > 1, True)
+            bool(einput) and int(L.git(w.run_repo.path, "rev-list", "--count", einput)) > 1, True)
     C.check("H7 every ref names the input commit (no other run's or source's ref), no unreachable object, no alternates or promisor",
             (sorted({r_[0] for r_ in pr.get("refs") or []}), pr.get("unreachable"), pr.get("alternates"),
              str(pr.get("promisor")).startswith("rc=")), ([einput], [], False, True))
