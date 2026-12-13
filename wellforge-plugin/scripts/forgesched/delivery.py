@@ -764,6 +764,27 @@ class RunRepo:
             sha = self._commit(s, g, tree, head_sha, (OVERLAY_SUBJECT + "\n").encode(), _check_date(ts))
             return self._publish_into_repo(s, g, sha, "ephemeral")
 
+    def import_input(self, git_dir, names):
+        """WF-008C I13: an EPHEMERAL, parentless data commit built by the runner (`historyverify.input_repository`) brought into
+        repo.git, so a WF-008A attempt (whose store and source are repo.git) can be provisioned from it. Its HEAD must be one
+        commit with no parent whose tree is exactly the regular files `names`. Anchored at `refs/wf/ephemeral/<sha>`."""
+        with _Scratch(self.tmp) as s:
+            head = self._rev(s, git_dir, "HEAD^{commit}")
+            if head is None:
+                raise _refuse("unknown_input", "the data commit has no HEAD")
+            raw = self._run(s, git_dir, ["cat-file", "commit", head])
+            if any(line.startswith(b"parent ") for line in raw.split(b"\n\n", 1)[0].split(b"\n")):
+                raise _refuse("bad_input", "the data commit has a parent")
+            rows = self._ls_tree(s, git_dir, head + "^{tree}")
+            if sorted((m, t, n) for m, t, _o, n in rows) != sorted(("100644", "blob", n.encode()) for n in names):
+                raise _refuse("bad_input", "the data commit holds other than %s" % sorted(names))
+            self._check_repo()
+            ref = "refs/wf/ephemeral/%s" % head
+            self._fetch(s, self.path, self._url(git_dir), "HEAD", ref)
+            if self._rev(s, self.path, ref + "^{commit}") != head:
+                raise _failed("fetch_back", "the data commit did not reach repo.git")
+            return head
+
     def publish(self, run_id, sha):
         """Expose `sha` as `refs/heads/wf/<run_id>` in repo.git (the operator fetches it)."""
         check_run_id(run_id)

@@ -250,15 +250,16 @@ _RUNTIME_ID = __import__("re").compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 
 
 def container_config(c):
-    """The injected container execution config: `{"runtime_id", "image": {"image_id", ...}, "egress_image"?: {"image_id", ...}}`
-    (the WF-008A RunRequest's own shapes). None stays None (no container execution)."""
+    """The injected container execution config: `{"runtime_id", "image": {"image_id", ...}, "egress_image"?: {"image_id", ...},
+    "history_verifier_image"?: {"image_id", ...}}` (the WF-008A RunRequest's own shapes; the history verifier is WF-008C I13's
+    trusted image, absent = native gates on this backend are incomplete). None stays None (no container execution)."""
     if c is None:
         return None
-    _only(c, ("runtime_id", "image", "egress_image"), "container")
+    _only(c, ("runtime_id", "image", "egress_image", "history_verifier_image"), "container")
     if not isinstance(c.get("runtime_id"), str) or not _RUNTIME_ID.match(c["runtime_id"]):
         raise _bad("container.runtime_id must be a runtime id", field="container.runtime_id")
     out = {"runtime_id": c["runtime_id"]}
-    for k in ("image", "egress_image"):
+    for k in ("image", "egress_image", "history_verifier_image"):
         if k not in c:
             continue
         v = c[k]
@@ -269,6 +270,8 @@ def container_config(c):
         raise _bad("container.image is required", field="container.image")
     if out.get("egress_image", {}).get("image_id") == out["image"]["image_id"]:
         raise _bad("the enforcement image is never the worker image", field="container.egress_image")
+    if out.get("history_verifier_image", {}).get("image_id") in (out["image"]["image_id"], out.get("egress_image", {}).get("image_id")):
+        raise _bad("the history verifier is its own image", field="container.history_verifier_image")
     return out
 
 
