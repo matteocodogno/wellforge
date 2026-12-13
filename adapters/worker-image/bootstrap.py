@@ -31,6 +31,11 @@ FIXED_PATH = "/usr/local/bin:/usr/bin:/bin"
 ENV_ALLOWLIST = (("PATH", FIXED_PATH), ("LANG", "C.UTF-8"), ("TZ", "UTC"), ("HOME", HOME), ("TMPDIR", "/tmp"),
                  ("CLAUDE_CONFIG_DIR", HOME + "/.claude"), ("CODEX_HOME", HOME + "/.codex"))
 
+# WF-008C: under controlled-egress the controller passes `--egress-proxy` (a flag: it carries no value, so no input reaches the
+# environment through it) and the harness gets exactly these fixed variables. HTTPS only: the forwarder speaks CONNECT, and a
+# plain-HTTP proxy variable would hand cleartext requests to whatever holds the port. They are a convenience, never the boundary.
+EGRESS_PROXY_ENV = (("HTTPS_PROXY", "http://127.0.0.1:3128"), ("https_proxy", "http://127.0.0.1:3128"))
+
 NAME_PATTERN = r"^[A-Z][A-Z0-9_]{0,63}$"
 _NAME = re.compile(NAME_PATTERN)
 # The denylist (plan 10.1), compared case-folded. Kept equal to forgeworker/credentials.py by the suite.
@@ -197,13 +202,18 @@ def run(argv, *, stdin_fd=0, deadline_s=DEADLINE_S, harden=harden, execve=os.exe
     library function; the script's `main()` takes no flag and reads no variable."""
     err = stderr if stderr is not None else sys.stderr
     try:
+        egress_proxy = bool(argv) and argv[0] == "--egress-proxy"
+        if egress_proxy:
+            argv = argv[1:]
         if not argv or argv[0] != "--" or len(argv) < 2:
-            raise BootstrapError("usage", "usage: bootstrap.py -- <command> [args...]")
+            raise BootstrapError("usage", "usage: bootstrap.py [--egress-proxy] -- <command> [args...]")
         cmd = argv[1:]
         harden()
         grants = parse_payload(read_payload(stdin_fd, deadline_s=deadline_s))
         _detach_stdin(stdin_fd)
         env = build_env(grants)
+        if egress_proxy:
+            env.update(EGRESS_PROXY_ENV)        # after the grants: a grant can never name these (proxy names are reserved)
         path = _resolve(cmd[0])
         if path is None:
             raise BootstrapError("not_found", "command not found: %s" % cmd[0].split(os.sep)[-1][:64])

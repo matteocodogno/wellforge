@@ -1,0 +1,291 @@
+# WF-008C decisions
+
+## Maintainer decisions (2026-12-11, design approval)
+
+- **D1:** use option A: a loopback-only pod, a trusted forwarder, a private Unix socket, and a per-run relay that is the
+  only component with external connectivity.
+  - No host firewall and no privileged enforcement.
+  - Proxy variables are never the boundary.
+- **D2:** a minimal stdlib CONNECT relay. Its requirements:
+  - strict, bounded parsing;
+  - port 443 only;
+  - the ClientHello SNI must equal the host, and missing SNI or ECH is refused;
+  - every resource bounded;
+  - one resolution, and the connection goes only to a validated address;
+  - IPv6 translation forms refused;
+  - no TLS interception;
+  - no secrets in logs.
+
+  It needs adversarial, resource-exhaustion and targeted mutation tests. **Stop rule:** if substantial protocol
+  machinery becomes necessary, reconsider a mature component.
+- **D3:** controlled-egress v1. `allowlist` stays fail-closed and is never reinterpreted. Destinations are exact FQDNs,
+  port 443, a bounded count, no wildcards and no IP literals. There is no downgrade path.
+- **D4:** a protected node catalogue with named profiles. The snapshot and its digest are bound to the request, run,
+  attempt, relay configuration, resources and evidence.
+  - The verifier is trusted. An untrusted boolean or a self-test the worker produced is never enough.
+  - Credentials are refused before delivery when enforcement is not established.
+  - The autonomous gate stays fail-closed.
+- **D5:** Linux CI on rootful and rootless dockerd is approved. The disposable Lima instance is approved in principle,
+  but the window is separate: no instance now, and no change to the WF-008B node. Do not reuse evidence across
+  topologies.
+- **D6:** accepted residuals:
+  - data sent to an authorized destination;
+  - misuse of a granted credential;
+  - CONNECT plus SNI cannot establish the application-level destination.
+
+  Domain fronting is a documented limitation. The narrowest model-provider set is used, and there are no broad CDN
+  profiles for convenience.
+- **D7:** a real isolated harness run is mandatory before done, in a separate authorization window. The image
+  definition may be prepared now, but not built or published. No credentials and no paid calls.
+
+## Implementation decisions
+
+- **Two new error codes** (`egress_not_authorized`, `egress_enforcement_lost`), added to WF-008A plan §5.4. Everything
+  else reuses existing codes.
+  - Why: the closed set is pinned, and the egress failures map onto existing classes.
+  - Where: errors.py, and specs/20261207-workspace-isolation/plan.md §5.4.
+- **The catalogue is `egress.json` in the node state directory**, read under the same `fs` owner checks as `node.json`.
+  - Why: it is the protected, node-owned location WF-008A already trusts. The WF-008B deployment-contract location is
+    an integration decision (T8).
+  - Where: egress.py.
+- **The relay and forwarder use a separate verified ENFORCEMENT image (`adapters/egress-image`), at uid 10002.**
+  Superseded: the first plan used the worker image's Python (design review, finding 1).
+  - Why: a worker image carries untrusted build-time dependencies that could replace the standard library the relay
+    runs on. The enforcement image is verified with `images.verify` exactly like the worker image and is refused if it
+    is the worker image. The relay code is still shipped as data. A distinct uid keeps both out of the worker uid's reach.
+  - Where: container.py, run.py (`egress_image` in the request), adapters/egress-image.
+- **The socket volume is a tmpfs-backed local volume** with `uid=10002,mode=0700`.
+  - Why: no root chown helper is needed, and nothing reaches disk.
+  - Where: container.py.
+- **The relay refuses when ANY resolved address is forbidden**, not only the one it would pick.
+  - Why: a mixed answer is a rebinding signal, and the stricter rule is simpler to verify.
+  - Where: egress_relay.py.
+- **The autonomous cell is ENFORCED but has no production verifier**, so it is unavailable in practice.
+  - Why: it reuses the "verifier necessary, not sufficient" gate. Rollout stays off without a special flag.
+  - Where: policy.py, authz.py.
+- **The real-daemon tests are a section of `forgeworker-docker.test.py` (X1–X4)**, not a second suite.
+  - Why: both CI jobs already run that suite with `WF_REQUIRE_DOCKER=1`; the section reuses its node, runtime, rigs,
+    label sweep and teardown, so no CI wiring changes and nothing can be skipped.
+  - Where: wellforge-plugin/scripts/tests/forgeworker-docker.test.py.
+- **The run-level real test (X4) registers a TEST egress verifier** through the production API in the controller child.
+  - Why: no production verifier exists (the autonomous rollout stays off); the same case first shows the refusal
+    without one. The test double proves the plumbing, not an authorization policy.
+  - Where: forgeworker-docker.test.py `child_env`.
+
+## Design review (1 round, independent reviewer, 2026-12-11)
+
+All 13 findings were adopted:
+
+| # | Finding | Disposition |
+|---|---|---|
+| 1 | Relay on the worker image: untrusted dependencies under trusted code | Separate verified enforcement image `adapters/egress-image` |
+| 2 | No lifetime after controller loss | `ttl_s` in the relay configuration; both processes `os._exit` at expiry |
+| 3 | The trusted-development grant gate skipped the egress check | The egress gate runs before the trusted-development branch of `check_grants` |
+| 4 | Launch could take a snapshot not produced by negotiation | `run.py` passes only `neg.egress`; the backend refuses an unbound snapshot |
+| 5 | Readiness and log share one stream | Readiness is the first line; the rest (including bytes read past it) goes to the log pump |
+| 6 | Resolver claim too strong | Absolute name `host.`, nameservers in the readiness line, wording narrowed |
+| 7 | The grant verifier could not see the egress policy | It receives `egress_profile` and `policy_digest` under controlled-egress |
+| 8 | ADR and plan overstated prior evidence | "Already proven" removed; the real-daemon section X carries the new primitives |
+| 9 | Missing IPv6 prefixes | `3fff::/20`, `5f00::/16`, `::ffff:0:0:0/96`, with table-only tests |
+| 10 | Canonicalization edge cases | ASCII-first, `\Z` anchors; tests added |
+| 11 | Plain HTTP proxy variables and service uid collision | `HTTPS_PROXY`/`https_proxy` only; services at uid or gid 10002 refused |
+| 12 | Volume options unchecked | `Options` verified, `nocopy` mount; a mismatched volume of ours is recorded then refused |
+| 13 | Missing tests | Added in the egress, policy, backends, run and real-daemon suites |
+
+Found during implementation: bytes that arrived in the same frame as the relay's readiness line were dropped from
+the log (C35 caught it). The backend now hands them to the log pump first.
+
+## Independent implementation acceptance (2026-12-12)
+
+The maintainer accepted T1–T7 and the Linux evidence of CI run 48897597400 (commit 1753a5e). WF-008C stays incomplete
+until T8, T9 and the real-harness acceptance (T10).
+
+- **CI provenance.** 1753a5e..af49932 changes `tasks.md` only. Anything after af49932 is NOT CI-verified until the next
+  (integration) iteration runs it.
+- **Defect found by the acceptance check, fixed:** the request named the enforcement image's definition, so a node-built
+  image of ANY pinned definition (a worker image above all) could become the relay's image, as long as it was not this
+  run's worker image. The library now pins the enforcement identity (`egress.ENFORCEMENT_IMAGE`) and `run.py` refuses
+  any other provenance (`unverifiable`, `egress_image_not_enforcement`).
+  - Tested deterministically: the run suite (5 negatives) and the egress suite (the pin equals
+    `adapters/egress-image/definition.json`; the `worker-image-claude` provenance is refused).
+  - A mutant that removes the check fails the run suite.
+  - The real-daemon X4 builds from that definition, so it should still pass. It is not CI-verified yet.
+- **Sandbox on the worker image.** The pod sandbox (the network-namespace anchor) runs the worker image, as in WF-008A.
+  - It is no more privileged than the worker: `NetworkMode=none`, the worker profile, and no egress volume.
+  - A hostile sandbox can at most occupy port 3128 first; the forwarder then cannot bind and the stack is refused (fail
+    closed).
+  - It never reaches the socket.
+- **Development dry run.** A Docker Desktop run of section X (29/0) exceeded the initial local verification authorization.
+  - It used only its own `wf-t14-*` resources, and none remain (checked read-only on 2026-12-12).
+  - The `wf-t11-*` objects present belong to another session's runtime and were not touched.
+  - It will not be repeated.
+- **Enforcement loss, what is and is not proven:**
+  - Proven: a loss requests cancellation `egress_enforcement_lost` (run X2); health names the lost role and cancel is
+    verified on both Linux daemons (X3); every egress resource is tracked through the existing obligation kinds (C30).
+  - The attempt then ends `status: cancelled` with `cancel.request.reason = egress_enforcement_lost`. `ok` follows
+    cleanup, so it can be `true`, and outputs are still collected into quarantine, as for any cancel.
+  - Not proven: a run-level test of that outcome, and reconciliation of a live relay after a controller crash
+    (AC-5.2, last bullet). Both are integration items (see the integration checklist).
+
+## Acceptance follow-up (2026-12-12, second checkpoint)
+
+- **Enforcement image binding.** The maintainer approved the correction (2f6d933) and the regenerated Codex package.
+  The binding is now:
+  - verification always uses the library pin `egress.ENFORCEMENT_IMAGE`. A `definition` in the request is ignored; the
+    request only selects which provisioned build (its Id) to use;
+  - the provenance record is read from the protected state directory, keyed by that Id, and must equal the pin;
+  - the container is created with that Id, and `_verify_created` refuses another image;
+  - the evidence records `negotiated.egress.enforcement_image` (Id and pinned Dockerfile sha).
+  - Tests: run X3 and X6, egress pin tests, run X4(a). Not Linux-CI-verified until the integrated candidate passes.
+- **I11 outcome.** A loss detected while waiting, or right after the worker exits, records the cancel request
+  `egress-health` / `egress_enforcement_lost`. The attempt ends:
+  - `status: cancelled` (the WF-008A status);
+  - `ok: false`;
+  - `error.code: egress_enforcement_lost`, with the lost roles and any other error in its detail.
+
+  Cancellation, termination verification, collection into quarantine and cleanup are unchanged. The first request
+  stands, so an operator cancel stays `cancelled` and `ok`. A harness failure is `completed` with its exit code.
+  Nothing retries. Scheduler mapping (WF-009 `_map`) is T9. Tests: run X4 (a)–(f); three mutants killed.
+- **I12: confirmed defect, fixed narrowly.** Every container of one launch shared the set's nonce: sandbox, relay,
+  forwarder, egress check and worker.
+  - Nonce adoption therefore found several "ours". Each obligation went `unknown` (`ownership_mismatch`) at creation,
+    and reconcile after a crash could never converge. It failed safe: everything stayed blocking.
+  - Fix: the sandbox, relay, forwarder and check get their own nonce, as services already did (`container.py`, 3 call
+    sites).
+  - This also corrects the WF-008A `run-local` pod, where the sandbox and worker shared a nonce. No separate
+    `run-local` crash test exists yet.
+  - Tests: run X5, a real controller killed (SIGKILL or exit) after launch and before the wait. Results:
+    - relay, forwarder and sandbox are still running, and nothing is assumed dead;
+    - every plane obligation is `held`;
+    - a second claim of the task is refused;
+    - the relay's configuration is the bound snapshot, even after the catalogue grows;
+    - reconcile completes and creates nothing;
+    - no egress resource is left, and a foreign container is untouched.
+
+  The shared-nonce mutant fails X5. Runtime crash-recovery on a real daemon is reserved for the integration CI or the
+  Lima window.
+- **Test harness.** The in-container kernel model moved, unchanged, from `forgeworker-backends.test.py` to
+  `tests/forgeworker_kernel.py` (test-only), so the run suite drives controlled-egress through real controller
+  processes. The backends suite is unchanged at 762/0.
+
+## Independent checkpoint accepted (2026-12-12, `6323277`)
+
+The maintainer accepted the enforcement-image binding, the I11 outcome correction and the I12 ownership correction.
+The independent phase is complete. WF-008C stays incomplete until integration and the mandatory real-runtime
+acceptance. The new requirements I11a, I12a–c and A1 are in `integration.md` §1.
+
+- **Unresolved observation (not reproduced): run suite case C1.**
+  - What happened: one full run of `forgeworker-run.test.py` during I11 development failed in the existing
+    operator-cancel case C1 with `TypeError: 'NoneType' object is not subscriptable`. No traceback was captured.
+  - Reproduction attempts, none of which failed: 5 isolated C-section runs, 6 parallel C1 stress runs, and 5 further
+    full runs (2 traced, 3 at 347/0).
+  - Status: not explained and not shown to be pre-existing or new. It stays open in the evidence; it is not a pass.
+- **Cross-session notice.** The WF-008B and WF-009 sessions were told about the shared-nonce defect (`run-local`
+  included) and its correction 511a6ab. WF-008C remains the owner.
+
+## I13 and I14 architecture decisions (maintainer, 2026-12-12, at `56186ea`)
+
+The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
+
+- **I13: option (c).**
+  - Isolated workers stay at depth 1.
+  - History-dependent verification moves into a trusted runner-side boundary: revision validation, predating work, the full-history secret scan, `linear-history` and `commit-lint`.
+  - WF-008C owns the integration design, coordinating with WF-009 on scheduler and gate semantics.
+  - `NATIVE_HISTORY_BACKENDS` is not simply widened. D-NATCONT-1 stays until the replacement is verified end to end.
+  - Design and scenarios H1–H8 are in `integration.md` §4. The proposed boundary is a pinned history-verifier container with no network, launched by the runner over a data-only git bundle.
+- **I14: protected Linux guest.**
+  - A dedicated disposable Linux VM on the Mac Studio. The host and hypervisor are trusted, and the boundary lies entirely inside Linux.
+  - Requirements: a real `forge-node install`, systemd, systemd-creds, rootless Docker and A20; no host mounts, agent forwarding or host credentials; no host changes; no reuse of another session's VM.
+  - Procedure: `integration.md` §2, windows G1 and G2.
+- **D7.** It is the integrated protected path only. A manually exported key or a standalone provider smoke test does not satisfy it.
+- **Sequencing, checked against the specifications.**
+  - AC-6.1 is profile-agnostic.
+  - The integrated path is the WF-009 scheduler, via WF-008B T12.
+  - WF-009's Claude Code adapter runs only the native procedures (a full profile → `plan_not_executable`; real full-profile execution is a WF-009 non-goal).
+  - `controlled-egress` is container-only.
+  - **Therefore I13 must land before D7.** The full profile cannot satisfy D7 without new WF-009 adapter work.
+- **Open decisions raised for the maintainer:**
+  - **P-DIST:** how images reach the guest without publishing.
+  - **P-SPEND:** the approved D7 ceiling. Proposal: $10. Planning estimate: about $0.31 on Haiku 5.5, about $6.10 on Sonnet 5.5.
+- **Unchanged:** A1, I11a and I12a–c. `cloud_connected` stays unavailable. Nothing authorizes general autonomous cloud execution.
+- **This round** is documentation and read-only design only.
+
+## Integration plan accepted at `8a616ad` (maintainer, 2026-12-12)
+
+- **I13 is a mandatory dependency of D7.** The Claude Code adapter is not extended to the full profile as a workaround.
+- **P-DIST: private GHCR packages** for the worker, enforcement and history-verifier images. Requirements:
+  - built off-node from the exact candidate;
+  - `linux/arm64`;
+  - platform-manifest digests, Ids and provenance pinned;
+  - the CI-tested images equal the images provisioned in the guest;
+  - packages private;
+  - provisioning-only scoped credentials, never reaching any container and removed afterwards;
+  - no mutable tag as a trust anchor.
+
+  No offline load mechanism. No build or push is authorized yet.
+- **P-SPEND: USD 10 total envelope**, Haiku 5.5, no automatic escalation. Pre-G2 obligations:
+  - recheck prices;
+  - a dedicated workspace and a revocable key;
+  - spend and rate limits as backstops;
+  - verify the effective limits on the pinned CLI;
+  - stop conditions that account for in-flight requests;
+  - estimated, observed and enforceable spending kept distinct;
+  - no claim that `--max-turns` bounds requests, or that the relay sees usage;
+  - stop and ask if the controls are inadequate.
+
+  No paid execution is authorized.
+- **I13** design and H1–H8 accepted. Repository scanner exclusions never silently suppress findings. The complete ancestry, the immutable revision binding and the depth-1 worker are preserved.
+- **Adapter:** a distinct container API-key mode that keeps WF-009's D-SETTINGS-1 boundary and its Linux subscription-only readiness unchanged. It is verified with a fake API and synthetic credentials before G2.
+- **A1:** one durably consumed authorization per credential-bearing attempt. Execute and review never share one.
+- **D7:** infrastructure acceptance is kept separate from the task result. The fixture has an explicit, independently verifiable criterion. No retry after a genuine paid dispatch.
+- **Critical path:**
+  1. WF-009 merge;
+  2. WF-008B T12 with integrated acceptance;
+  3. WF-008B merge;
+  4. WF-008C integration;
+  5. image builds;
+  6. integration CI;
+  7. G1;
+  8. G2;
+  9. final gates and merge decision.
+
+  WF-008B does not merge before T12 is complete.
+- Recorded in `integration.md`. This round is documentation and read-only planning only.
+
+## Runtime provenance and plugin drift (read-only investigation, 2026-12-13)
+
+**Facts, as observed:**
+- **Session runtime.** This WF-008C session runs Claude Code 2.1.334 (session process started 2026-12-11 21:52).
+- **Loaded plugin.** Its WellForge plugin is the account-synced `wellforge` **2.66.0**. The synced copy's in-use markers name this session's process, and also the WF-009 and WF-008B processes. 2.66.0 is tag `plugin-v2.66.0` at b7e4a07 (2026-11-25).
+- **Development checkout.** It is not loaded as a plugin: no local marketplace, no WellForge CLI on PATH. Its `plugin.json` says 2.80.0 (branch and `main` c71351d).
+- **Published 2.80.0.** It is tag `plugin-v2.80.0` at 303562b (2026-12-07), **before** WF-024 landed (WF-024 closed at 184e67f, 2026-12-11).
+  - The WF-024 changes on `main` (context packs, compact decisions, targeted vs full verification, the native profile and gate, the post-spec-guard native rule, the reviewer agent) are **unreleased**.
+  - They are therefore in neither the synced 2.66.0 nor the published 2.80.0.
+- **Drift, synced 2.66.0 against the checkout.** These differ: `pre-bash-guard`, `pre-file-guard`, `post-lint`, `post-spec-guard`, `post-test-silencer-guard`, `session-start`, `stop-verify` and `eval-rubric.yml`. The checkout adds the hook `lib`, the `reviewer` agent and three skills.
+
+**What this feature actually used** (from this session's transcript):
+- **Orchestration.** None by the plugin. No `/wellforge:*` command or WellForge skill was invoked. The only Skill call was `claude-api`, for a pricing lookup.
+  - Subagents were built-in only: 4 `Explore` and 1 `general-purpose`, the latter for the one focused design review. No WellForge agent ran: no QE, owasp-reviewer or evaluator.
+  - The spec, plan, tasks and decisions were written by the main loop, following the conventions by hand.
+- **Hooks.** The 2.66.0 hooks were registered for this session: PreToolUse guards, PostToolUse lint/spec/test-silencer, Stop `stop-verify`, SubagentStop, PreCompact.
+  - The transcript records only one hook execution, a non-WellForge SessionStart hook. Silent PreToolUse and PostToolUse passes are not recorded.
+  - So per-call execution of the 2.66.0 guards is **likely but not confirmed**. No guard denial or warning appears in the transcript.
+- **Gate scripts and tests.** All verification ran from the **development checkout**: the deterministic suites, `check-all`, the Codex regeneration, and the real-Docker section. CI run 48897597400 ran the branch's own code and workflows. None of it ran from the synced plugin.
+- **Evaluator.** None has run for WF-008C yet.
+
+**WF-024 optimizations.** Not available through the loaded plugin, and not applied. This feature used neither context packs, the native profile and gate, compact decisions, nor targeted verification. Its gates are the checkout's own test suites, which do contain the WF-024 code, since the branch is based on c71351d.
+
+**Impact assessment:**
+- **Acceptance evidence.** Not invalidated. The test and CI evidence comes from the checkout at recorded shas, independent of the session plugin.
+- **Guards were older.** Guard behaviour during development (what the 2.66.0 hooks would ask about or deny) was older than the checkout's. In particular, the WF-024 `post-spec-guard` native-authorization rule was absent. Development was therefore guarded by older rules, not unguarded, and edits were never checked against that newer spec rule.
+- **Performance.** WF-024's efficiency features did not shape this session's token use or flow. No measurement exists to quantify the difference, and none is claimed.
+- **Future gates.** The QE, security and eval gates for WF-008C must run with the checkout's agents, rubric and gate scripts at the candidate sha, and record that version, never the synced 2.66.0 ones. The integration CI already uses the checkout.
+- **No action taken.** Nothing was updated, installed, reloaded or restarted.
+
+## AC-7.2 transfer and G1 synthetic credential (operator, 2026-12-13)
+
+- **Decision.** Option B approved: WF-008C owns the worker-delivery portion of WF-008B AC-7.2. It is WF-008C AC-6.2 / I15, traced to the original text in `spec.md` and `integration.md`.
+- **G1 synthetic credential.** A high-entropy synthetic non-provider value is authorized in G1, through the real protected provisioning and delivery path, not a mock. "Credential-free" means no real provider credential, production secret, reusable access token or paid model call.
+- **Scenarios** K1–K8 are in `integration.md` §2.3 step 6a.
+- **Scope limits.** G1 success replaces neither D7 nor AC-6.1, and does not authorize production cloud-connected execution.
+- **Unchanged:** the 18:00 CET deadline, and the dependency on WF-008B's verified protected merge.
