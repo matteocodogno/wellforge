@@ -637,6 +637,27 @@ is never changed. **Nothing existing changes:** it is opt-in and run by an admin
 `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`; spec
 `specs/20261211-autonomous-deployment/`.
 
+**Controlled egress (WF-008C, in progress: not done).** A new network policy, `controlled-egress`, for a
+cloud-connected harness that needs its model API. The worker stays in the WF-008A pod (loopback only, no
+interface); a trusted forwarder in the pod hands bytes over a private Unix socket to a per-run CONNECT relay,
+the only component with an external interface, on its own run bridge. The relay allows exactly the hosts of a
+named profile from the node's protected catalogue (`egress.json` in the node state directory): exact FQDNs,
+port 443, the TLS ClientHello SNI equal to the CONNECT host (missing SNI and ECH refused), one resolution, and
+a connection only to global addresses. It runs on a separate verified enforcement image, whose identity the library pins, with a hard lifetime.
+The policy is authorized by a trusted component (a registered egress verifier on an autonomous node; none
+exists, so it stays unavailable there) and verified from inside the run's own pod before any service, worker
+or credential exists; losing the relay cancels the run, it never falls back: the attempt ends `cancelled`, never
+`ok`, with error `egress_enforcement_lost` (also when the loss happens in the slice in which the worker exits),
+the reason in the durable cancel ledger, and no retry of its own; an operator cancel keeps its own outcome. `allowlist` stays refused and
+is never reinterpreted. **Limits:** only the connection target is authorized: data sent to an allowed host,
+misuse of a granted credential and domain fronting through the HTTP `Host` header are not prevented, and
+there is no TLS interception or DLP. Status: deterministic suites and the real-Docker section are on the
+WF-008C branch, and Linux CI passed for T1–T7. Integration, trusted runner-side history verification for isolated
+native runs (I13), credential delivery to the authorized isolated worker (AC-6.2, transferred from WF-008B AC-7.2), and the
+mandatory real-harness run on a protected Linux guest (I14) are pending, so the statement
+above stands: a cloud-connected harness is unavailable until WF-008C is done. Decision:
+`docs/adr/20261211-controlled-egress-relay.md`; spec `specs/20261211-controlled-egress/`.
+
 ## 6. Project lifecycle
 
 Generated projects are not snapshots — they follow the template:

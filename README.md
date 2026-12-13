@@ -219,6 +219,14 @@ in the node's vault, but delivering it into a worker is WF-008C's; no cloud-conn
 published worker image yet; the runtime shares the service identity (a VM escape is a control-plane
 compromise). Decision: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`.
 
+**Controlled egress (WF-008C, in progress).** A `controlled-egress` network policy: the worker keeps a
+loopback-only pod, and a trusted per-run CONNECT relay on its own image is the only component with an
+external interface. It allows exactly the hosts of a named node profile, port 443, SNI bound to the
+host, global addresses only. Losing the relay cancels the attempt, which is then never reported as `ok`
+(error `egress_enforcement_lost`). Only the connection target is authorized: data sent to an allowed host and
+domain fronting are not prevented. It is not done (integration, trusted history verification for
+isolated native runs, and the real-harness run on a protected Linux guest are pending), so the limit above still holds. Design: `docs/adr/20261211-controlled-egress-relay.md`.
+
 **Factory performance (WF-024).** A feature is authorized once: `spec.md` may carry `risk:`
 (`low | standard | critical`, separate from `rigor:`, never lowered by edit) and an `envelope:`
 of preauthorized operations and budgets, and the agents ask the operator only about four fixed

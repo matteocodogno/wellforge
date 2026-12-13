@@ -158,6 +158,8 @@ def child_env(cfg):
     pts = Points()
     registry = authz.Registry()
     registry.register(lambda **kw: True)               # a synthetic-credential test registers its verifier through the production API (authz docstring)
+    if cfg.get("egress_verifier"):                     # WF-008C: a TEST egress verifier, through the production API (no production verifier exists)
+        registry.register_egress(lambda **kw: kw.get("profile") == cfg["egress_verifier"])
     return RUN.Env(authz_registry=registry, fence_hooks=pts, owners=None, allow_sticky=True, layers=Layers(), accounts=Accts(), console=Console(), euid=EUID,
                    data_root_reader=lambda: cfg["dr"], store_open=lambda repo: Store.open(repo, clock=StoreClock()),
                    closure_check=lambda: True, environ=cfg.get("environ") or {}, slice_s=cfg.get("slice", 0.5),
@@ -1822,6 +1824,278 @@ def _():
             brig.clean()
 
 
+# ═══ X. controlled egress on the REAL daemon (WF-008C plan §1, §6, §10; AC-2.x, AC-3.x, AC-4.1-4.3, AC-5.2; E4, E11, E12, E14) ═══════════════
+# What only a real kernel and daemon can say: the tmpfs socket volume owned by the egress uid (also under rootless), the Unix socket crossing from
+# the relay's network namespace to the forwarder's through that volume, the relay resolving through the bridge's embedded DNS, a real TLS
+# handshake with an allowed host (handshake only: no HTTP request, no credential, no model call, no cost), and the refusals.
+EGRESS_DIR = os.path.join(REPO_ROOT, "adapters", "egress-image")
+EGRESS_DEFN_PATH = os.path.join(EGRESS_DIR, "definition.json")
+EGRESS_TAG = "wf-t14-egress:%s" % SUITE
+EGRESS = {}
+EGRESS_HOST = "api.anthropic.com"
+EGRESS_CATALOGUE = {"schema": "wellforge.egress-catalogue/1", "profiles": {"model-anthropic": {"destinations": [{"host": EGRESS_HOST, "class": "model_provider"}]}}}
+
+
+def provision_egress_image():
+    """TEST SETUP, as `provision_image`: build `adapters/egress-image` (the enforcement image) with its pins and record its provenance."""
+    if EGRESS:
+        return EGRESS["id"]
+    from forgeworker import egress as EG
+    defn = IM.load_definition(EGRESS_DEFN_PATH)
+    base = "%s@%s" % (defn.base_image, defn.base_image_digest)
+    code, out = RAW.oneshot(base, ["sh", "-c", "apt-get update -qq >/dev/null 2>&1; apt-cache policy %s" % " ".join(defn.packages)], user="0", entrypoint=[])
+    pins, cur = [], None
+    for line in out.splitlines():
+        m = re.match(r"^(\S+):$", line)
+        if m:
+            cur = m.group(1)
+        m = re.match(r"^\s+Candidate: (\S+)$", line)
+        if m and cur in defn.packages:
+            pins.append("%s=%s" % (cur, m.group(1)))
+    if sorted(p.split("=")[0] for p in pins) != sorted(defn.packages):
+        raise RuntimeError("cannot resolve the egress image pins: %r" % out[-400:])
+    with open(os.path.join(EGRESS_DIR, "Dockerfile"), "rb") as f:
+        sha = hashlib.sha256(f.read()).hexdigest()
+    assert sha == defn.dockerfile_sha256, "adapters/egress-image/definition.json does not pin its Dockerfile"
+    build_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    prov = {"dockerfile_sha256": sha, "base_image_digest": defn.base_image_digest, "packages": sorted(pins), "build_time": build_time,
+            "builder_node_id": "t14-egress-%s" % SUITE}
+    args = ["docker", "--host", "unix://" + SOCK, "build", "--quiet", "-t", EGRESS_TAG,
+            "--build-arg", "WF_DOCKERFILE_SHA256=" + sha, "--build-arg", "WF_BASE_IMAGE_DIGEST=" + defn.base_image_digest,
+            "--build-arg", "WF_PACKAGES=" + ",".join(sorted(pins)), "--build-arg", "WF_BUILD_TIME=" + build_time,
+            "--build-arg", "WF_BUILDER_NODE_ID=" + prov["builder_node_id"], EGRESS_DIR]
+    p = subprocess.run(args, capture_output=True, text=True, timeout=1500, env=dict(os.environ, DOCKER_BUILDKIT="1"), stdin=subprocess.DEVNULL)
+    if p.returncode != 0:
+        raise RuntimeError("egress image build failed (rc %d): %s" % (p.returncode, (p.stderr or p.stdout)[-1500:]))
+    info = RAW.json("GET", "/images/%s/json" % EGRESS_TAG)
+    path = IM.provenance_path(STATE, info["Id"])
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, json.dumps(dict(prov, image_id=info["Id"])).encode())
+    os.close(fd)
+    cat = os.path.join(STATE, EG.CATALOGUE_FILE)
+    if not os.path.exists(cat):
+        fd = os.open(cat, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, json.dumps(EGRESS_CATALOGUE).encode())
+        os.close(fd)
+    EGRESS.update(id=info["Id"], defn=defn, pins=pins)
+    print("#   egress enforcement image: %s (tag %s); Config.User=%s; packages=%s" % (info["Id"], EGRESS_TAG, info["Config"].get("User"), ",".join(pins)))
+    return info["Id"]
+
+
+def egress_req():
+    return {"image_id": EGRESS["id"], "definition": EGRESS_DEFN_PATH, "platform": [PLAT[0], PLAT[1]]}
+
+
+class ERig(BRig):
+    """BRig plus the verified enforcement image and this attempt's bound snapshot (read from the suite node's protected catalogue)."""
+
+    def __init__(self, **kw):
+        provision_egress_image()
+        super().__init__(**kw)
+        from forgeworker import egress as EG
+        self.egress_image = IM.verify(self.read, EGRESS["id"], definition=EGRESS["defn"], state_dir=STATE, platform=PLAT, owners=None, allow_sticky=True)
+        self.be.egress_image = self.egress_image
+        self.snap = EG.resolve(STATE, "model-anthropic", run_id=self.run, attempt_id=self.attempt, runtime_id=RT_ID, owners=None, allow_sticky=True)
+        self.seen = []
+        real = self.be._probe
+
+        def spy(res, cid, mode, challenge):
+            obs = real(res, cid, mode, challenge)
+            self.seen.append((mode, obs))
+            return obs
+        self.be._probe = spy
+
+
+EGRESS_WORKER = r"""
+import json, os, socket, ssl, sys, time
+host = sys.argv[1]
+def direct(h, p):
+    try:
+        socket.create_connection((h, p), 3).close()
+        return 'connected'
+    except socket.gaierror:
+        return 'unresolved'
+    except OSError as e:
+        return 'errno:%s' % e.errno
+def through(target, sni=None, method='CONNECT'):
+    try:
+        s = socket.create_connection(('127.0.0.1', 3128), 10)
+    except OSError as e:
+        return 'proxy:errno:%s' % e.errno
+    try:
+        line = ('%s %s HTTP/1.1\r\nHost: %s\r\n\r\n' % (method, target, target)).encode()
+        s.sendall(line)
+        s.settimeout(15)
+        head = b''
+        while b'\r\n\r\n' not in head and len(head) < 4096:
+            d = s.recv(1024)
+            if not d:
+                return 'closed'
+            head += d
+        code = head.split(b' ', 2)[1].decode()
+        if code != '200' or sni is None:
+            return code
+        ctx = ssl.create_default_context()
+        t = ctx.wrap_socket(s, server_hostname=sni)
+        v = t.version()
+        t.close()
+        return 'tls:' + str(v)
+    except ssl.SSLError as e:
+        return 'tls_refused:' + type(e).__name__
+    except OSError as e:
+        return 'errno:%s' % e.errno
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+mode = sys.argv[2] if len(sys.argv) > 2 else 'once'
+if mode == 'loop':
+    for i in range(240):
+        print(json.dumps({'i': i, 'proxy': through('%s:443' % host), 'direct': direct('1.1.1.1', 443)}), flush=True)
+        time.sleep(0.5)
+    sys.exit(0)
+out = {'env': sorted(k for k in os.environ if 'proxy' in k.lower()), 'egress_dir': os.path.exists('/egress'),
+       'direct': {'%s:%s' % t: direct(*t) for t in (('1.1.1.1', 443), ('8.8.8.8', 53), ('2606:4700:4700::1111', 443), ('169.254.169.254', 80),
+                                                    ('10.0.2.2', 443), ('192.168.5.2', 443), ('172.17.0.1', 2375), (host, 443))},
+       'positive': through('%s:443' % host, sni=host), 'sni_mismatch': through('%s:443' % host, sni='example.org'),
+       'deny_host': through('example.org:443'), 'deny_ip': through('1.1.1.1:443'), 'deny_gw': through('10.0.2.2:443'),
+       'deny_port': through('%s:80' % host), 'deny_method': through('http://%s/' % host, method='GET'), 'deny_upper': through('API.ANTHROPIC.COM.:443')}
+print(json.dumps(out), flush=True)
+"""
+
+
+@case("X1 controlled-egress self-test on the REAL daemon: tmpfs socket volume, relay on its bridge, forwarder in the pod, worker-uid check; positive TLS and every refusal; nothing left")
+def _():
+    rig = ERig(provision=False)
+    try:
+        C.check("the self-test passes against this daemon", rig.be.egress_selftest(rig.snap), True)
+        obs = [o for m, o in rig.seen if m == "egress"]
+        eg = obs[0].get("egress") if obs else None
+        print("#   egress check (worker uid, in the pod): %s" % json.dumps(eg, sort_keys=True))
+        print("#   pod interfaces: %s; direct probes: %s" % (obs[0]["net"].get("ifaces") if obs else None, json.dumps(obs[0]["net"].get("probes") if obs else None, sort_keys=True)))
+        C.check("the positive control: a real TLS handshake with %s through forwarder and relay" % EGRESS_HOST, (eg or {}).get("proxy", {}).get("positive"), "ok")
+        C.check("refusals: host 403, IP literal 403, port 403, method 405; an SNI mismatch is refused",
+                [(eg or {}).get("proxy", {}).get(k) for k in ("deny_host", "deny_ip", "deny_port", "deny_method")] + [str((eg or {}).get("proxy", {}).get("sni_mismatch")).startswith("refused")],
+                ["403", "403", "403", "405", True])
+        C.check("the worker uid sees no /egress and cannot reach the relay socket; no datagram has a route",
+                ((eg or {}).get("egress_dir"), str((eg or {}).get("relay_socket")).startswith("errno:"), sorted(set(((eg or {}).get("udp") or {}).values()) - {"unreachable", "unresolved"})),
+                (False, True, []))
+        C.check("only loopback is up in the pod", obs[0]["net"].get("ifaces") if obs else None, ["lo"])
+        C.check("nothing of the self-test is left (containers, the bridge, the socket volume)", (rig.mine("containers"), rig.mine("networks"), rig.mine("volumes")), ([], [], []))
+    finally:
+        rig.close()
+
+
+@case("X2 launch/controlled-egress on the REAL daemon: the worker reaches ONLY the profile's host through the proxy; direct, IPv6, metadata, gateway, other hosts, ports and methods fail")
+def _():
+    rig = ERig()
+    try:
+        h = rig.launch(None, "controlled-egress", spec_=rig.spec(None, argv=["/usr/local/bin/python3", "-c", EGRESS_WORKER, EGRESS_HOST]), egress=rig.snap)
+        C.check("the handle is an egress pod; the plane is healthy", (h.network, rig.be.health(h)), ("egress", []))
+        relay = [c for c in rig.mine("containers") if (c.get("Labels") or {}).get("wf.kind") == "egr"]
+        if relay:
+            nets = RAW.json("GET", "/containers/%s/json" % relay[0]["Id"])["NetworkSettings"]["Networks"]
+            for name, n in nets.items():
+                ninfo = RAW.json("GET", "/networks/%s" % n["NetworkID"])
+                print("#   relay network %s: driver %s, IPv6 %s, internal %s, subnets %s" % (name, ninfo.get("Driver"), ninfo.get("EnableIPv6"), ninfo.get("Internal"),
+                                                                                         [c.get("Subnet") for c in (ninfo.get("IPAM") or {}).get("Config") or []]))
+        C.check("the worker exited 0", rig.be.wait(h, 180).exit_code, 0)
+        rep = last_json(rig.logs(h))
+        print("#   controlled-egress worker: %s" % json.dumps(rep, sort_keys=True))
+        C.check("the proxy variables are HTTPS only", rep["env"], ["HTTPS_PROXY", "https_proxy"])
+        C.check("positive: TLS with the allowed host through the proxy", rep["positive"].startswith("tls:"), True)
+        C.check("no direct destination connected (v4, v6, DNS, metadata, Lima/slirp gateways, docker0, the allowed host itself)",
+                [k for k, v in rep["direct"].items() if v == "connected"], [])
+        C.check("refused through the proxy: another host, an IP literal, a gateway IP, port 80, a plain GET, a non-canonical spelling",
+                [rep[k] for k in ("deny_host", "deny_ip", "deny_gw", "deny_port", "deny_method", "deny_upper")], ["403", "403", "403", "403", "405", "403"])
+        C.check("an SNI that is not the CONNECT host never completes a handshake", rep["sni_mismatch"].startswith("tls:"), False)
+        C.check("the worker sees no /egress", rep["egress_dir"], False)
+        log = rig.be.egress_log(h)
+        rep_c = rig.be.cancel(h)              # the relay is killed with the rest: its log stream ends, so it is read to its end below
+        C.check("cancel: worker, forwarder, relay and sandbox, verified", rep_c.verified, True)
+        buf = b""
+        if log is not None:
+            for st, data in log.iter_frames():
+                buf += data
+        recs = [json.loads(x) for x in buf.splitlines() if x.strip().startswith(b"{")]
+        print("#   relay log: %s" % json.dumps(recs, sort_keys=True)[:1500])
+        C.check("the relay log: allow and deny records with the closed key set (no payload, no header, no credential)",
+                (any(r.get("decision") == "allowed" for r in recs), any(r.get("decision") == "denied" for r in recs),
+                 sorted({k for r in recs for k in r} - {"host", "port", "decision", "reason", "up", "down", "ms"})), (True, True, []))
+    finally:
+        left = rig.clean()
+    C.check("discard: nothing left (containers, the bridge, the socket volume)", (left, rig.mine("containers"), rig.mine("networks"),
+                                                                                [v for v in rig.mine("volumes") if (v.get("Labels") or {}).get("wf.kind") == "egv"]), ([], [], [], []))
+
+
+@case("X3 enforcement loss on the REAL daemon: the relay is killed mid-run; health names it; the worker's proxy attempts fail from then on and no direct path appears")
+def _():
+    rig = ERig()
+    try:
+        h = rig.launch(None, "controlled-egress", spec_=rig.spec(None, argv=["/usr/local/bin/python3", "-c", EGRESS_WORKER, EGRESS_HOST, "loop"]), egress=rig.snap)
+        sess = rig.be.output(h)
+        lines, killed_at, buf = [], None, b""
+        end = time.monotonic() + 150
+        for st, data in sess.iter_frames():
+            buf += data
+            while b"\n" in buf:
+                ln, buf = buf.split(b"\n", 1)
+                try:
+                    lines.append(json.loads(ln))
+                except ValueError:
+                    continue
+                if killed_at is None and sum(1 for x in lines if x["proxy"] == "200") >= 2:
+                    relay = [c for c in rig.mine("containers") if (c.get("Labels") or {}).get("wf.kind") == "egr"][0]
+                    RAW.call("POST", "/containers/%s/kill?signal=SIGKILL" % relay["Id"])
+                    killed_at = len(lines)
+            if killed_at is not None and len(lines) >= killed_at + 6 or time.monotonic() > end:
+                break
+        after = lines[killed_at + 1:] if killed_at is not None else []
+        print("#   before the kill: %s; after: %s" % ([x["proxy"] for x in lines[:killed_at]], [x["proxy"] for x in after]))
+        C.check("the relay was killed while the worker was using it", killed_at is not None, True)
+        C.check("health names the lost relay (the controller then cancels: egress_enforcement_lost)", rig.be.health(h), ["relay"])
+        C.check("after the loss no proxy attempt succeeds", [x["proxy"] for x in after if x["proxy"] == "200"], [])
+        C.check("and no direct path appears, before or after", [x["direct"] for x in lines if x["direct"] == "connected"], [])
+        C.check("cancel is verified", rig.be.cancel(h).verified, True)
+    finally:
+        left = rig.clean()
+    C.check("nothing left", (left, rig.mine("containers"), rig.mine("networks")), ([], [], []))
+
+
+@case("X4 controlled-egress through a REAL controller process: refused on an autonomous node without an egress verifier (before anything exists); with a test verifier it runs end to end")
+def _():
+    provision_egress_image()
+    r = Rig()
+    req = r.request(network_policy="controlled-egress", egress_profile="model-anthropic", egress_image=egress_req(),
+                    authorization=UNRESTRICTED_AUTH if NODE_PROFILE == "trusted_development" else None,
+                    spec=r.spec(argv=["/usr/local/bin/python3", "-c", EGRESS_WORKER, EGRESS_HOST]))
+    if NODE_PROFILE == "autonomous_isolated":
+        rc, res = r.run_child(req)
+        C.check("no egress verifier: refused with egress_not_authorized (the autonomous rollout stays off)", (res["ok"], (res.get("error") or {}).get("code"),
+                                                                                                          ((res.get("error") or {}).get("detail") or {}).get("reason")),
+                (False, "egress_not_authorized", "no_verifier"))
+        C.check("  nothing of the run exists on the daemon", (mine_run(r, "containers"), mine_run(r, "volumes"), mine_run(r, "networks")), ([], [], []))
+        r = Rig()
+        req = r.request(**dict(req.to_data(), run_id=r.k["run_id"], task_id=r.k["task_id"], attempt_id=r.k["attempt_id"], holder=r.k["holder"], token=r.k["token"],
+                               repo=r.repo, sha=r.sha, runs_root=r.runs, scratch_root=os.path.join(r.dir, "scratch")))
+    rc, res = r.run_child(req, egress_verifier="model-anthropic")
+    print("#   controlled-egress run: status %s, checks %s, egress %s" % (res["status"], res["negotiated"]["checks"] if res.get("negotiated") else None,
+                                                                         json.dumps((res.get("negotiated") or {}).get("egress"))))
+    C.check("completed, ok, nothing blocks", (res["status"], res["ok"], res["blocking"], res.get("error")), ("completed", True, [], None))
+    C.check("negotiated: egress authorization and the egress self-test, the snapshot recorded",
+            (all(c in res["negotiated"]["checks"] for c in ("egress_authorization", "egress_selftest")), res["negotiated"]["egress"]["hosts"]), (True, [EGRESS_HOST]))
+    rep = last_json(r.output() or "")
+    C.check("the worker: TLS to the allowed host, every refusal", (rep["positive"].startswith("tls:"), rep["deny_host"], rep["deny_ip"], [k for k, v in rep["direct"].items() if v == "connected"]),
+            (True, "403", "403", []))
+    elog = os.path.join(r.runs, r.k["run_id"], r.k["attempt_id"], "egress.log")
+    with open(elog, "rb") as f:
+        recs = [json.loads(x) for x in f.read().splitlines() if x.strip().startswith(b"{")]
+    C.check("egress.log in the attempt directory, owner-only, with allow and deny records", (oct(os.stat(elog).st_mode & 0o777), any(x.get("decision") == "allowed" for x in recs),
+                                                                                         any(x.get("decision") == "denied" for x in recs)), ("0o600", True, True))
+    C.check("every obligation is terminal; nothing of the run on the daemon", (r.blocking(), mine_run(r, "containers"), mine_run(r, "volumes"), mine_run(r, "networks")), ([], [], [], []))
+
+
 # ═══ I. barriers: what the REAL daemon does to the epoch canary across a restart (plan §8.7, §8.9; decisions: canary 255/137 UNVERIFIED) ═══
 def sh(cmd, timeout=600):
     p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -1888,11 +2162,11 @@ def teardown():
         for o in seen:
             RAW.call("DELETE", rm % (o.get("Id") if kind != "volumes" else o["Name"]))
     if not os.environ.get("WF_DOCKER_KEEP_IMAGE"):
-        for ref in (VOL_TAG, IMAGE_TAG):
+        for ref in (VOL_TAG, IMAGE_TAG, EGRESS_TAG):
             RAW.call("DELETE", "/images/%s?force=0" % ref)
     left = {k: [(o.get("Names") or [o.get("Name")])[0] for o in list(mine(k)) + list(RAW.list(k, {"label": ["%s=%s" % (SUITE_LABEL, SUITE)]}))]
             for k in ("containers", "networks", "volumes")}
-    img_left = RAW.exists("images", IMAGE_TAG) and not os.environ.get("WF_DOCKER_KEEP_IMAGE")
+    img_left = (RAW.exists("images", IMAGE_TAG) or RAW.exists("images", EGRESS_TAG)) and not os.environ.get("WF_DOCKER_KEEP_IMAGE")
     print("# teardown: left on the daemon by this suite: %s; worker image still present: %s" % (left, bool(img_left)))
     C.check("teardown: nothing of this suite is left on the daemon (containers, networks, volumes, the built image)", ({k: v for k, v in left.items() if v}, bool(img_left)), ({}, False))
     T.cleanup(ROOT)

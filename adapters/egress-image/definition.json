@@ -1,0 +1,10 @@
+{
+  "base_image": "python:3.12-slim",
+  "base_image_digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+  "dockerfile_sha256": "999edb5d71e2590536e100a94669cf8a117f531c51afeb6ad61717932e16e87a",
+  "packages": [
+    "ca-certificates"
+  ],
+  "schema": 1,
+  "user": "10002:10002"
+}
