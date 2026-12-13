@@ -66,6 +66,7 @@ caller-owned and not group/other-writable.
 | `plan --bundle B --digest D --operator U --authorized-by T` | anyone | prints the exact privileged shell lines and install steps; performs nothing |
 | `install --bundle B --expect-digest D --operator U --authorized-by T [--canary-image ID]` | root, from `incoming/<digest>` only | identities, directories, release, configuration, definitions, node record, the runtime started; with `--canary-image` also the two activation steps below |
 | `image pull [--kind K] [--registry-auth-stdin] NAME@sha256:HEX` | the service identity | pulls an authorized image into the node's daemon, records and verifies its provenance (WF-008A). `K` is `worker` (default: the published worker), `enforcement` or `history-verifier`; `worker-claude` is always refused (`not_published`); see "Images, publication pins and registry access" |
+| `image derive-harness --harness claude-code` | root | derives the node-local Claude Code worker image from the exact published worker: downloads, as root and outside any container, the official release's signed manifest and binary, verifies them against the pinned key fingerprint and digests (gpg required), builds the image through the node's daemon as the service identity and writes its protected provenance record; never pushes, saves, exports or tags it; see "The harness image (derive-harness)" |
 | `catalogue set\|show` | `set`: root; `show`: anyone | `set` installs the controlled-egress catalogue from stdin (validated first, atomic, root 0644); `show` prints each profile's hosts and policy digest |
 | `authorize-attempt --request-digest D --procedure P --attempt-seq N --profile X --worker-image ID --enforcement-image ID --grant NAME=SLOT … [--ttl-s S] [--policy-digest D]` | root | writes one one-shot attempt authorization (WF-008C A1, below); prints the record and its digest, never a credential |
 | `register-runtime --canary-image sha256:ID` | root | WF-008A runtime registration (as the service identity, canary = the pulled image Id), then loads the control-plane service |
@@ -140,8 +141,8 @@ in-worker digest check are WF-008C (its AC-6.2, transferred on 2026-12-13), as i
   The `enforcement` definition must equal WF-008A's library pin (`forgeworker.egress.ENFORCEMENT_IMAGE`), which is
   authoritative.
 - **No harness from a registry.** The Claude Code binary is not redistributed. `--kind worker-claude` is refused
-  (`not_published`), for a pull and for an adoption alike. The harness image is proposed as a node-local derivation of
-  the published worker (WF-008C integration.md §7.6).
+  (`not_published`), for a pull and for an adoption alike, whatever definition is given. The harness image is derived on
+  the node from the published worker (below).
 - The images are published only to the private packages `ghcr.io/<owner>/wellforge-wf008c-{worker,egress,history-verifier}`.
   The operator creates these beforehand; the publish workflow never creates them. The workflow's pre-flight refuses to
   build unless an authenticated read of each package succeeds and every anonymous read is refused.
@@ -157,6 +158,49 @@ in-worker digest check are WF-008C (its AC-6.2, transferred on 2026-12-13), as i
   pull request, to the reference's own registry. No Docker configuration file, `credsStore` or helper is created, so
   there is nothing to remove afterwards; no later request, record, log, error or container ever carries it (a daemon
   message that echoes it is redacted). Revoke or let the token expire after provisioning.
+
+## The harness image (derive-harness, WF-008C integration.md §7.7)
+
+Published images stay harness-independent. The image the Claude Code `api-key-container` mode runs is built on the node,
+from the exact published worker, by a provisioning step run once per release (and again after any worker publication):
+
+```sh
+sudo -u <service> forge-node image pull --kind worker --registry-auth-stdin <worker repository>@<platform digest>  # first
+sudo forge-node image derive-harness --harness claude-code
+```
+
+- **Prerequisites.** The published worker is pulled and verified (`image pull --kind worker`), and the release's
+  `worker-image-gate/definition.json` carries its publication pin. `gpg` and `gpgv` are installed at `/usr/bin`
+  (root-owned; on Ubuntu, the `gnupg` and `gpgv` packages); without them the command refuses (`gpg_missing`) before any
+  download. The node reaches `https://downloads.claude.ai` directly (no proxy is used).
+- **What it pins.** `wellforge/worker-image-claude/definition.json` `harness` (mirrored with its sources in
+  `adapters/worker-image-claude/harness.lock.json`): Claude Code `2.1.334`, `linux-arm64`, the binary's sha256 and size,
+  the signed `manifest.json`'s sha256, and the Anthropic signing-key fingerprint
+  `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`, as published in the Claude Code setup documentation. Its `base` is
+  the published worker's repository and platform-manifest digest; a definition whose base differs from the worker's pin is
+  refused before any download.
+- **As root, outside any container.** Into a fresh root-owned 0700 directory under `/var/tmp`, with size caps and a
+  deadline, over HTTPS from `downloads.claude.ai` only: the public key, `manifest.json`, `manifest.json.sig`. The key's
+  only primary key must be the pinned fingerprint (`gpg --show-keys`); `gpgv` must report one good, valid signature
+  whose primary key is that fingerprint (a throwaway GNUPGHOME, removed afterwards); the manifest's sha256 and its
+  `linux-arm64` checksum and size must equal the pin. Only then is the binary downloaded (at most its pinned size) and
+  its sha256 checked. Any mismatch refuses (`bad_signature`, `wrong_fingerprint`, `manifest_mismatch`,
+  `binary_mismatch`, `download_too_large`, ...) and nothing is built.
+- **As the service identity.** A forked child, dropped to the service user, re-verifies the published worker under the
+  adoption rules (pinned Id, platform, provenance, gate runtime digest), then makes one classic build through the
+  node's rootless daemon: the context is exactly the pinned Dockerfile and the verified binary (re-hashed as it is
+  sent), `FROM <worker repository>@<platform digest>`, the binary unmodified at `/usr/local/bin/claude` (root 0755),
+  `DISABLE_AUTOUPDATER=1` and `DISABLE_UPDATES=1`, no RUN step, no tag, network none. The built image must be the
+  worker's layers plus exactly one, with updates disabled and exactly the expected provenance labels. Its protected
+  record `<state>/images/sha256-<hex>.json` adds the harness name, version, binary and manifest digests and the
+  fingerprint to the WF-008A fields and the gate runtime digest; WF-008A verification then runs on the new Id.
+- **Never published.** The command makes only `/_ping`, `/version`, image inspects and the one `/build` request: no
+  push, save, export, load, commit, tag, pull or delete. The image has no registry name.
+- **Output.** The derived image Id, its base, the harness version, the binary and manifest digests, the fingerprint
+  and the gate runtime digest. Configure the Id as the scheduler's `container.harness_image` (with
+  `wellforge/worker-image-claude/definition.json`), and name it as `--worker-image` in each `authorize-attempt` of the
+  API-key mode: the scheduler admits that mode only with this image, after checking its record against the definition's
+  pin, and WF-008A verifies it again at launch.
 
 ## Service sandboxing (S-3)
 

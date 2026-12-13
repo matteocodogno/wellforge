@@ -119,8 +119,9 @@ def parse_ref(ref):
 
 
 # ── one verified request through the WF-008A connection ──────────────────────────────────────────────
-def _request(client, method, path, query, *, deadline, cap, extra_headers=None):
-    """(status, body bytes) of one request on the client's verified endpoint. The body is read to the end, at most `cap`."""
+def _request(client, method, path, query, *, deadline, cap, extra_headers=None, body=None, body_length=None):
+    """(status, body bytes) of one request on the client's verified endpoint. The body is read to the end, at most `cap`.
+    `body` (bytes or an iterable of bytes, `body_length` bytes in total) is sent with that Content-Length, never chunked."""
     if client.daemon is None:
         try:
             client.negotiate(deadline=deadline)
@@ -141,7 +142,9 @@ def _request(client, method, path, query, *, deadline, cap, extra_headers=None):
         try:
             headers = {"Connection": "close", "Accept": "application/json"}
             headers.update(extra_headers or {})
-            conn.request(method, target, headers=headers)
+            if body is not None:
+                headers["Content-Length"] = str(len(body) if body_length is None else body_length)
+            conn.request(method, target, body=body, headers=headers)
             resp = conn.getresponse()
             D.DockerClient._check_headers(resp)
             declared = resp.getheader("Content-Length")
@@ -349,6 +352,8 @@ def _prologue(ref, layout, state_dir, definition, euid, kind, published, library
         if layout is None:
             raise TypeError("image provisioning needs the node layout or the state directory")
         state_dir = layout.state_dir
+    if kind in NEVER_PULLED:                             # before anything is read: no definition makes it pullable
+        _pin_for(kind, None, None, None)
     name, digest = parse_ref(ref)
     defn = _definition(definition)
     if defn.dockerfile_sha256 is None or defn.base_image_digest is None or not defn.packages:

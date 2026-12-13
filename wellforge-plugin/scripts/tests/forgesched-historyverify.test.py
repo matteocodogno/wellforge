@@ -442,6 +442,14 @@ for d in ("history-verifier-image", "worker-image-gate", "worker-image-claude"):
         df = f.read()
     check("%s: definition.json declares the gate runtime (gate_runtime: true)" % d,
           WI.load_definition(os.path.join(REPO, "adapters", d, "definition.json")).gate_runtime, True)
+    if d == "worker-image-claude":
+        # §7.7: derived on the node FROM the published worker: it INHERITS that image's built and checked closure, builds no
+        # closure of its own (no gate COPY, no wheel, no RUN), and re-labels the published worker's gate runtime digest
+        check("%s: inherits the published worker's gate runtime (FROM it, labels WF_GATE_RUNTIME_SHA256, no closure build)" % d,
+              (b"FROM ${WF_BASE_REF}" in df, b"ARG WF_GATE_RUNTIME_SHA256" in df, b"org.wellforge.provenance.gate-runtime-sha256=" in df,
+               b"COPY --chown=0:0 gate/" in df, b"--no-deps --no-index" in df, b"\nRUN " in df),
+              (True, True, True, False, False, False))
+        continue
     check("%s: the Dockerfile takes WF_GATE_RUNTIME_SHA256, labels it, pins gate-check.py and the wheel check" % d,
           (b"ARG WF_GATE_RUNTIME_SHA256" in df, b"org.wellforge.provenance.gate-runtime-sha256=" in df, GC_SHA.encode() in df,
            b"sha256sum -c" in df, b"--no-deps --no-index" in df, b"COPY --chown=0:0 gate/ /opt/wellforge/gate/" in df),

@@ -1032,6 +1032,8 @@ This approves the architecture and its deterministic implementation, not credent
 
 **Residual risk.** An approved fork PR that edits the workflow could still request a read-only package token. The owner approves no outside PR that touches `.github/`.
 
+**Implementation (2026-12-13).** `forge-node image derive-harness --harness claude-code`, specified in docs/NODE-DEPLOYMENT.md, "The harness image". Sources, the fingerprint confirmation and the refinements are in decisions.md, "G2 harness provisioning".
+
 ### 7.8 Publication 2 (run 49168847610, revision 34c1e18, linux/arm64, private)
 
 | Image | Repository | Platform manifest digest | Image Id | Gate runtime |

@@ -1156,11 +1156,90 @@ w.cfg = _dc.replace(w.cfg, session="runner")
 seen, t, det, sup = first_attempt(w, mode_ad, ct, rep)
 C.check("api-key-container in a runner session (a stored request that bypassed submit): refused at dispatch, never launched",
         (seen, det["class"], det["launched"], "api-key-container" in det["message"]), ([], "policy_violation", False, True))
-w = egress_world(session="scheduler", authorizations=lambda **kw: ([(dict(REC), "d")], []))
+# (c3) WF-008C §7.7: the container API-key mode runs ONLY the node-derived harness image (forge-node image derive-harness),
+# admitted by the node's protected provenance record of its Id; never the published worker, never a pulled image
+from forgeworker import images as _WI  # noqa: E402
+H_ID, H_BASE = "sha256:" + "d" * 64, "sha256:" + "9" * 64
+HPIN = {"name": "claude-code", "version": "2.1.334", "platform": "linux-arm64", "binary_sha256": "1" * 64, "binary_size": 4096,
+        "manifest_sha256": "2" * 64, "signing_fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"}
+_hn = [0]
+
+
+def harness_configured(w, *, defn=None, record=None, write_record=True, configure=True):
+    _hn[0] += 1
+    d = {"schema": 1, "base_image": "ghcr.io/o/wellforge-wf008c-worker", "base_image_digest": H_BASE, "dockerfile_sha256": "3" * 64,
+         "gate_runtime": True, "harness": dict(HPIN), "packages": ["ca-certificates", "git"]}
+    d.update(defn or {})
+    path = os.path.join(w.root, "claude-definition-%d.json" % _hn[0])
+    with open(path, "w") as f:
+        json.dump(d, f)
+    images = os.path.join(w.root, "node", "images")
+    os.makedirs(images, mode=0o700, exist_ok=True)
+    os.chmod(os.path.join(w.root, "node"), 0o700)
+    os.chmod(images, 0o700)
+    rec = dict({"image_id": H_ID, "dockerfile_sha256": "3" * 64, "base_image_digest": H_BASE, "packages": ["ca-certificates=1", "git=1"],
+                "build_time": "2026-12-13T00:00:00Z", "builder_node_id": "forge-node:test", "gate_runtime_sha256": "4" * 64},
+               **_WI.harness_provenance(HPIN))
+    rec.update(record or {})
+    rp = _WI.provenance_path(os.path.join(w.root, "node"), H_ID)
+    if os.path.exists(rp):
+        os.unlink(rp)
+    if write_record:
+        fd = os.open(rp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, json.dumps(rec).encode())
+        os.close(fd)
+    if configure:
+        w.cfg = _dc.replace(w.cfg, container=dict(CONT, harness_image={"image_id": H_ID, "definition": path}))
+
+
+H_REC = dict(REC, worker_image_id=H_ID)
+w = egress_world(session="scheduler", authorizations=lambda **kw: ([(dict(H_REC), "d")], []))
+harness_configured(w)
 rep = w.submit(mode_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
 seen, t, det, sup = first_attempt(w, mode_ad, ct, rep)
 C.check("api-key-container on an autonomous node with its A1 record: dispatched with the key grant only",
         (len(seen), list(seen[0].grants) if seen else None), (1, ["ANTHROPIC_API_KEY=env:WF_ANTHROPIC_KEY"]))
+C.check("api-key-container: the attempt's image is the derived harness image (never the published worker), with the control "
+        "plane's gate runtime digest for WF-008A's launch verification",
+        (seen[0].image["image_id"], seen[0].image.get("gate_runtime_sha256") == sup._gate_digest()) if seen else None, (H_ID, True))
+w = egress_world(session="scheduler", authorizations=lambda **kw: ([(dict(REC), "d")], []))
+harness_configured(w)
+rep = w.submit(mode_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+seen, t, det, sup = first_attempt(w, mode_ad, ct, rep)
+C.check("api-key-container: an A1 record bound to the published worker's Id does not authorize the harness image",
+        (seen, det["class"], "authorization_mismatch" in det["message"]), ([], "authorization_refused", True))
+for label, kw, why in (("no harness image configured", {"configure": False}, "harness_image_unconfigured"),
+                       ("no protected record of the derived Id", {"write_record": False}, "record_provenance_missing"),
+                       ("a definition without a harness pin (the published worker's)", {"defn": {"harness": None}},
+                        "not_a_derived_harness_image"),
+                       ("a definition whose base is not pinned", {"defn": {"base_image_digest": None}}, "not_a_derived_harness_image"),
+                       ("a record of another binary", {"record": {"harness_binary_sha256": "5" * 64}}, "record_differs_from_pin"),
+                       ("a record of another harness version", {"record": {"harness_version": "2.1.333"}}, "record_differs_from_pin"),
+                       ("a record signed by another key", {"record": {"harness_signing_fingerprint": "A" * 40}}, "record_differs_from_pin"),
+                       ("a record derived from another base", {"record": {"base_image_digest": "sha256:" + "8" * 64}},
+                        "record_base_differs_from_pin"),
+                       ("a record without the harness fields (a pulled or published image)",
+                        {"record": {k: None for k in _WI.HARNESS_FIELDS}}, "record_provenance_invalid")):
+    w = egress_world(session="scheduler", authorizations=lambda **kw: ([(dict(H_REC), "d")], []))
+    harness_configured(w, **kw)
+    if label.startswith("a record without"):
+        rp = _WI.provenance_path(os.path.join(w.root, "node"), H_ID)
+        with open(rp) as f:
+            r = {k: v for k, v in json.load(f).items() if v is not None}
+        os.unlink(rp)
+        fd = os.open(rp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, json.dumps(r).encode())
+        os.close(fd)
+    rep = w.submit(mode_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+    seen, t, det, sup = first_attempt(w, mode_ad, ct, rep)
+    C.check("api-key-container, %s: refused harness_unavailable (%s) before any launch, never retried" % (label, why),
+            (seen, det["class"], det["launched"], why in det["message"], t["state"]), ([], "harness_unavailable", False, True, "failed"))
+w = egress_world(session="runner")
+harness_configured(w)
+rep = w.submit(ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+seen, t, det, sup = first_attempt(w, ad, ct, rep)
+C.check("another adapter's container attempt still runs the configured (published) worker image, never the harness image",
+        seen[0].image["image_id"] if seen else None, W_ID)
 # (d) the vault environment: exactly the slots the env grants name; never the service's own environment
 sup = egress_world(session="scheduler", credentials=lambda slots: {"WF_ANTHROPIC_KEY": "synthetic-not-a-key", "OTHER": "x",
                                                                    "WF_NUM": 3}).supervisor(ad, ct)

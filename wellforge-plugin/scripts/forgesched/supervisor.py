@@ -650,8 +650,8 @@ class Supervisor:
             spec["harness_config"] = list(info["harness_config"])
         net = a.network = attempt_network(a.spec.get("kind"), backend, env.get("network_policy", "none"),
                                           adapter_policy=info.get("network_policy"))
-        if (getattr(self.adapters.get(info.get("adapter")), "__dict__", None) or {}).get("credential_mode") == API_KEY_CONTAINER and (
-                backend != "container" or net["requested"] != "controlled-egress" or self.cfg.session != "scheduler"):
+        key_container = (getattr(self.adapters.get(info.get("adapter")), "__dict__", None) or {}).get("credential_mode") == API_KEY_CONTAINER
+        if key_container and (backend != "container" or net["requested"] != "controlled-egress" or self.cfg.session != "scheduler"):
             # WF-008C §3.1: the container API-key mode runs only isolated, under controlled egress, with an A1 record
             raise SchedError("policy_violation", "the %s mode runs only on an autonomous node's container backend under "
                              "controlled-egress" % API_KEY_CONTAINER, {"reason": "api_key_container_not_isolated"})
@@ -669,7 +669,9 @@ class Supervisor:
             c = self.container or {}
             if not c.get("runtime_id") or not c.get("image"):
                 raise SchedError("harness_unavailable", "no container runtime is configured for this runner", {})
-            data.update(runtime_id=c["runtime_id"], image=self._image_data(c["image"]))
+            # WF-008C §7.7: the container API-key mode runs the node-derived harness image only (never the published worker,
+            # never a pulled image); every other container attempt runs the configured worker image
+            data.update(runtime_id=c["runtime_id"], image=self._harness_image(c) if key_container else self._image_data(c["image"]))
             if net["requested"] == "controlled-egress":
                 data.update(self._egress_fields(env, c))
         if self.cfg.session == "scheduler" and (data["spec"]["required_credential_names"] or net["requested"] == "controlled-egress"):
@@ -1515,6 +1517,37 @@ class Supervisor:
             if gate:
                 img["gate_runtime_sha256"] = self._gate_digest()
         return img
+
+    def _harness_image(self, c):
+        """WF-008C §7.7: the api-key-container mode's image is the node-derived harness image (`forge-node image derive-harness`),
+        admitted only when its definition pins a harness and the node's protected provenance record of its Id is that
+        derivation: the record's harness fields equal the definition's pin and its base is the pinned published worker.
+        Nothing is pulled; WF-008A then verifies the image itself at launch, against the same definition and the control
+        plane's gate runtime digest. -> the image data, or SchedError(harness_unavailable / harness_image_unverified)."""
+        from forgeworker import images as WI
+
+        def refuse(why):
+            return SchedError("harness_unavailable", "the harness image cannot be admitted: %s" % why,
+                              {"reason": "harness_image_unverified", "why": why})
+        img = c.get("harness_image")
+        if not isinstance(img, dict) or not img.get("image_id") or not img.get("definition"):
+            raise refuse("harness_image_unconfigured")
+        try:
+            defn = WI.load_definition(img["definition"])
+        except (OSError, ValueError, KeyError):
+            raise refuse("definition_unreadable") from None
+        pin = WI.harness_pin(defn)
+        if pin is None or not defn.gate_runtime or defn.base_image_digest is None:
+            raise refuse("not_a_derived_harness_image")
+        try:
+            rec = WI.recorded_provenance(self.node_state, img["image_id"], gate_runtime=True, harness=True, **self.kw)
+        except WorkerError as e:
+            raise refuse("record_%s" % e.detail.get("reason", "unusable")) from None
+        if {k: rec[k] for k in WI.HARNESS_FIELDS} != WI.harness_provenance(pin):
+            raise refuse("record_differs_from_pin")
+        if rec["base_image_digest"] != defn.base_image_digest:
+            raise refuse("record_base_differs_from_pin")
+        return self._image_data(img)
 
     def _admit_gate_runtime(self, image, published=None):
         """The pre-launch three-way check: the node's protected provenance record of the pinned Id, the digest computed from

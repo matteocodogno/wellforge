@@ -1,18 +1,36 @@
 {
-  "schema": 1,
-  "package": "@anthropic-ai/claude-code-linux-arm64",
+  "schema": 2,
+  "harness": "claude-code",
+  "distribution": "official",
   "version": "2.1.334",
-  "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.334.tgz",
-  "integrity": "sha512-usyLSi9ubwuQgJJTG6yJ0jJZ4V6eGT/13gBTf+eSch45BN6FuF/WbFxr4ZKlT6YWFOctwAm7YApglGWXHuIheQ==",
-  "sha512_hex": "bacc8b4a2f6e6f0b908092531bac89d23259e15e9e193ff5de00537fe792721e3904de85b85fd66c5c6be192a54fa61614e72dc009bb600a609465971ee22179",
-  "platform": {"os": "linux", "cpu": "arm64", "libc": "glibc"},
-  "closure": {"dependencies": {}, "optionalDependencies": {}, "scripts": {}, "files": ["LICENSE.md", "README.md", "claude", "package.json"]},
-  "wrapper": {
-    "package": "@anthropic-ai/claude-code",
-    "version": "2.1.334",
-    "integrity": "sha512-yMCkuvXBNicF9La9cXZyo2J1Szz1tbiihk5Bu9bGf5+QkC+xvd7ECx5UEuHVFY/f8w+pVN90HRKyWYtyMZuHRw==",
-    "installed": false,
-    "reason": "its postinstall script (install.cjs) only copies this native package's binary into place; install scripts are excluded"
+  "platform": "linux-arm64",
+  "signing": {
+    "fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",
+    "key_url": "https://downloads.claude.ai/keys/claude-code.asc",
+    "fingerprint_source": "https://code.claude.com/docs/en/setup (Verify the manifest signature; apt key fingerprint), retrieved 2026-12-13",
+    "signature": "detached OpenPGP v4 signature over manifest.json, RSA-4096 key, SHA-512"
+  },
+  "manifest": {
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.334/manifest.json",
+    "signature_url": "https://downloads.claude.ai/claude-code-releases/2.1.334/manifest.json.sig",
+    "sha256": "e0e8e25329cdaa069a9cc0663cc7e7d25ba4ff0c817f000b3afd862f9fd0a722"
+  },
+  "binary": {
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.334/linux-arm64/claude",
+    "sha256": "a15c00ae43f61525d9820ba3b7c723093228dcb5ed26c1285ca9760f7c95adf9",
+    "size": 400025168
+  },
+  "install": {"path": "/usr/local/bin/claude", "owner": "0:0", "mode": "0755", "modified": false},
+  "updates": {"DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1"},
+  "cross_reference": {
+    "npm": {
+      "package": "@anthropic-ai/claude-code-linux-arm64",
+      "version": "2.1.334",
+      "integrity": "sha512-usyLSi9ubwuQgJJTG6yJ0jJZ4V6eGT/13gBTf+eSch45BN6FuF/WbFxr4ZKlT6YWFOctwAm7YApglGWXHuIheQ==",
+      "binary_sha256": "a15c00ae43f61525d9820ba3b7c723093228dcb5ed26c1285ca9760f7c95adf9",
+      "used": false,
+      "note": "the npm package's package/claude is byte-identical to the signed manifest's binary; recorded as a cross-reference only, the signed manifest is authoritative"
+    }
   },
   "validated_against": "Claude Code 2.1.334, the CLI pinned by the WF-009 adapter (D-SETTINGS-1)"
 }

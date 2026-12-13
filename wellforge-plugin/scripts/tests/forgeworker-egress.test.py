@@ -745,14 +745,21 @@ for _d, _user in (("egress-image", "10002:10002"), ("worker-image-gate", "10001:
     with open(os.path.join(_dir, "Dockerfile"), "rb") as _f:
         _df = _f.read()
     C.check("%s: definition.json pins its Dockerfile" % _d, hashlib.sha256(_df).hexdigest(), _defn.dockerfile_sha256)
+    if _d == "worker-image-claude":     # §7.7: derived on the node FROM the published worker, never from the base image
+        with open(os.path.join(_REPO, "adapters", "worker-image-gate", "definition.json"), "rb") as _f:
+            _gpub = json.loads(_f.read()).get("published")
+        C.check("%s: its base is exactly the published worker's pin (repository, platform-manifest digest; null until published)" % _d,
+                (_defn.base_image, _defn.base_image_digest),
+                (None, None) if _gpub is None else (_gpub["repository"], _gpub["manifest_digest"]))
+        continue
     C.check("%s: the same digest-pinned base as the worker image" % _d, _defn.base_image_digest,
             IMG.load_definition(os.path.join(_REPO, "adapters", "worker-image", "definition.json")).base_image_digest)
     C.check("%s: runs as %s, never root" % (_d, _user), ("USER %s" % _user).encode() in _df and b"USER 0" not in _df and b"USER root" not in _df, True)
     C.check("%s: no ENTRYPOINT, CMD or VOLUME" % _d, [k for k in (b"\nENTRYPOINT", b"\nCMD", b"\nVOLUME") if k in _df], [])
-with open(os.path.join(_REPO, "adapters", "worker-image", "bootstrap.py"), "rb") as _a, \
-        open(os.path.join(_REPO, "adapters", "worker-image-claude", "bootstrap.py"), "rb") as _b:
+with open(os.path.join(_REPO, "adapters", "worker-image", "bootstrap.py"), "rb") as _a:
     _wb = _a.read()
-    C.check("worker-image-claude ships the worker image's bootstrap, byte for byte", _wb == _b.read(), True)
+C.check("worker-image-claude ships no bootstrap of its own: it inherits the published worker's (§7.7)",
+        os.path.exists(os.path.join(_REPO, "adapters", "worker-image-claude", "bootstrap.py")), False)
 with open(os.path.join(_REPO, "adapters", "worker-image-gate", "bootstrap.py"), "rb") as _g:
     C.check("worker-image-gate (the published worker) ships the worker image's bootstrap, byte for byte", _g.read() == _wb, True)
 # integration.md §7.6: the published worker carries no harness (the Claude Code binary is never published)
@@ -771,23 +778,36 @@ C.check("worker-image-gate: the worker contract's packages, user, bootstrap path
         [{k: _wjson["worker-image"][k] for k in ("packages", "user", "bootstrap_path", "base_image", "base_image_digest")}])
 with open(os.path.join(_REPO, "adapters", "worker-image-claude", "Dockerfile"), "rb") as _f:
     _df = _f.read()
-C.check("worker-image-claude: the native harness tarball's sha512 is checked before it is unpacked; no npm, no install scripts",
-        (b"sha512sum -c" in _df, _df.index(b"sha512sum -c") < _df.index(b"tar -xzf"), b"npm " in _df.split(b"\nFROM ", 1)[1],
-         b"nodejs" in _df.split(b"\nFROM ", 1)[1], b"install -m 0755 -o 0 -g 0 /tmp/h/package/claude /usr/local/bin/claude" in _df),
-        (True, True, False, False, True))
+_body = b"\n".join(ln for ln in _df.split(b"\n") if not ln.startswith(b"#"))
+C.check("worker-image-claude (§7.7): FROM the published worker by build argument, no RUN, no fetch, no npm; the verified binary "
+        "copied unmodified to /usr/local/bin/claude; updates disabled",
+        (_body.count(b"\nFROM ") + _body.startswith(b"FROM "), b"FROM ${WF_BASE_REF}" in _body, b"RUN " in _body,
+         [k for k in (b"curl", b"wget", b"urllib", b"npm", b"registry.npmjs.org", b"ADD ", b"--chmod") if k in _body],
+         b"COPY claude /usr/local/bin/claude" in _body, b"DISABLE_AUTOUPDATER=1" in _body, b"DISABLE_UPDATES=1" in _body),
+        (1, True, False, [], True, True, True))
 import json as _json  # noqa: E402
 with open(os.path.join(_REPO, "adapters", "worker-image-claude", "harness.lock.json"), "rb") as _f:
     _lock = _json.loads(_f.read())
-C.check("harness.lock.json: the native linux-arm64 package, an exact version, a closure with no dependencies or scripts",
-        (_lock["package"], bool(__import__("re").match(r"^\d+\.\d+\.\d+$", _lock["version"])), _lock["platform"], _lock["closure"]["dependencies"],
-         _lock["closure"]["optionalDependencies"], _lock["closure"]["scripts"], _lock["wrapper"]["installed"]),
-        ("@anthropic-ai/claude-code-linux-arm64", True, {"os": "linux", "cpu": "arm64", "libc": "glibc"}, {}, {}, {}, False))
-import base64 as _b64  # noqa: E402
-C.check("harness.lock.json: sha512_hex is the registry integrity, and the tarball URL names the locked version",
-        (_b64.b64decode(_lock["integrity"].split("-", 1)[1]).hex(), _lock["tarball"].endswith("-%s.tgz" % _lock["version"])),
-        (_lock["sha512_hex"], True))
-C.check("the worker-image-claude Dockerfile fetches only the locked package's registry tarball",
-        b"https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-${WF_HARNESS_VERSION}.tgz" in _df, True)
+_hpin = IMG.harness_pin(_wdef_c := IMG.load_definition(os.path.join(_REPO, "adapters", "worker-image-claude", "definition.json")))
+C.check("harness.lock.json: the OFFICIAL distribution, an exact version, linux-arm64, the signed manifest and the binary pinned",
+        (_lock["schema"], _lock["harness"], _lock["distribution"], bool(__import__("re").match(r"^\d+\.\d+\.\d+$", _lock["version"])),
+         _lock["platform"], _lock["install"]["modified"], _lock["cross_reference"]["npm"]["used"]),
+        (2, "claude-code", "official", True, "linux-arm64", False, False))
+C.check("harness.lock.json and definition.json `harness` pin the same release (the definition is what the node enforces)",
+        (_lock["version"], _lock["platform"], _lock["binary"]["sha256"], _lock["binary"]["size"], _lock["manifest"]["sha256"],
+         _lock["signing"]["fingerprint"]),
+        (_hpin["version"], _hpin["platform"], _hpin["binary_sha256"], _hpin["binary_size"], _hpin["manifest_sha256"],
+         _hpin["signing_fingerprint"]))
+C.check("harness.lock.json: its URLs are the official distribution's, for the pinned version and platform",
+        (_lock["signing"]["key_url"], _lock["manifest"]["url"], _lock["manifest"]["signature_url"], _lock["binary"]["url"]),
+        ("https://downloads.claude.ai/keys/claude-code.asc",
+         "https://downloads.claude.ai/claude-code-releases/%s/manifest.json" % _hpin["version"],
+         "https://downloads.claude.ai/claude-code-releases/%s/manifest.json.sig" % _hpin["version"],
+         "https://downloads.claude.ai/claude-code-releases/%s/%s/claude" % (_hpin["version"], _hpin["platform"])))
+C.check("harness.lock.json: the pinned signing key is the fingerprint the official docs publish",
+        _lock["signing"]["fingerprint"], "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE")
+C.check("harness.lock.json: the npm cross-reference names the same binary (never used to install)",
+        _lock["cross_reference"]["npm"]["binary_sha256"], _lock["binary"]["sha256"])
 _edef = IMG.load_definition(os.path.join(_REPO, "adapters", "egress-image", "definition.json"))
 C.check("the library's enforcement-image pin is adapters/egress-image/definition.json",
         (E.ENFORCEMENT_IMAGE["base_image"], E.ENFORCEMENT_IMAGE["dockerfile_sha256"], E.ENFORCEMENT_IMAGE["base_image_digest"], E.ENFORCEMENT_IMAGE["packages"]),

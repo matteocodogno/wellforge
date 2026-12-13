@@ -8,7 +8,8 @@ and compare Ids. The pins are the committed ones, never a tag or a registry answ
   egress            forgeworker.egress.ENFORCEMENT_IMAGE["published"] (and definition.json `published`, if any, equal)
 A gate-runtime image's pinned closure digest must also be this checkout's (forgesched.gateruntime). Every pin names a
 `ghcr.io/<owner>/wellforge-wf008c-<name>` package (integration.md §7.6). The harness image (worker-image-claude) is never
-pulled from a registry: a `published` pin in its definition is itself a failure.
+pulled from a registry: a `published` pin in its definition is itself a failure, and its base must be exactly the published
+worker's pin (repository, platform-manifest digest), the image `forge-node image derive-harness` derives from (§7.7).
 
 Exit 1, naming every problem, when any pin is missing, malformed or disagrees: the job then fails before it logs in.
 Run: python3 -I scripts/tests/wf008c-pinned-images.py
@@ -55,13 +56,19 @@ def main():
             problems.append("%s: pinned repository %s is not ghcr.io/<owner>/wellforge-wf008c-%s" % (name, pin["repository"], name))
         out.append("%s@%s %s %s" % (pin["repository"], pin["manifest_digest"], pin["image_id"], name))
 
+    wpin = None
     try:
-        check("worker", definition_pin("worker-image-gate"), True)
+        wpin = definition_pin("worker-image-gate")
+        check("worker", wpin, True)
     except ValueError as e:
         problems.append(str(e))
     with open(os.path.join(REPO_ROOT, "adapters", "worker-image-claude", "definition.json"), "rb") as f:
-        if "published" in json.loads(f.read()):
-            problems.append("worker-claude: its definition carries a publication pin; the harness image is never published")
+        cdef = json.loads(f.read())
+    if "published" in cdef:
+        problems.append("worker-claude: its definition carries a publication pin; the harness image is never published")
+    if wpin is not None and (cdef.get("base_image"), cdef.get("base_image_digest")) != (wpin["repository"], wpin["manifest_digest"]):
+        problems.append("worker-claude: its base (%s@%s) is not the published worker's pin; derive-harness derives from exactly "
+                        "that pin (integration.md §7.7)" % (cdef.get("base_image"), cdef.get("base_image_digest")))
     lib = {k: HV.HISTORY_VERIFIER_IMAGE.get(k) for k in KEYS}
     lib = None if lib.get("image_id") is None else lib
     try:

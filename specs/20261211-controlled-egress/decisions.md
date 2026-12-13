@@ -373,3 +373,91 @@ The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
 - **Image verification at launch.** `forgeworker.run` passes the request image's `gate_runtime_sha256` (set by the runner from its own plugin) to `images.verify`; without it a gate-runtime image cannot be verified at all.
 - **Verifier fix.** `verify.py` makes `--input` and `--plugin` absolute: with the image's `--input .` the bundle path was resolved inside the private repository and every verdict would have been `bundle_invalid`.
 
+
+## G2 harness provisioning: official distribution, node-local derivation (implementation, 2026-12-13)
+
+Implements the operator's §7.7 decision. It supersedes "Harness lock: native platform package" above: npm is no longer an
+install source.
+
+**Official sources (retrieved 2026-12-13, about 21:54Z, GET only):**
+- Documentation: `https://code.claude.com/docs/en/setup`, section "Verify the manifest signature":
+  - "Each release publishes a `manifest.json` containing SHA256 checksums for every platform binary. The manifest is
+    signed with an Anthropic GPG key, so verifying the signature on the manifest transitively verifies every binary it
+    lists."
+  - "Confirm the output includes this fingerprint: 31DD DE24 DDFA B679 F42D  7BD2 BAA9 29FF 1A7E CACE".
+  - The apt section of the same page repeats it: "The only fingerprint gpg prints should be
+    `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`".
+  - Manifest signatures exist "for releases from `2.1.89` onward"; Linux binaries are not code-signed individually.
+- Public key: `https://downloads.claude.ai/keys/claude-code.asc`.
+- Release base: `https://downloads.claude.ai/claude-code-releases` (the official `install.sh` uses the same
+  `DOWNLOAD_BASE_URL`), so for 2.1.334: `<base>/2.1.334/manifest.json`, `<base>/2.1.334/manifest.json.sig` and
+  `<base>/2.1.334/linux-arm64/claude`.
+- Update controls, same page, "Disable auto-updates": `DISABLE_AUTOUPDATER` "only stops the background check";
+  `DISABLE_UPDATES` blocks "all update paths, including manual updates", for distributing Claude Code "through your own
+  channels". The derived image sets both.
+
+**Fingerprint confirmed: equal to the pin.**
+- The downloaded key is RSA-4096, v4; its primary-key fingerprint is `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`.
+- The signature is a v4 binary-document signature, SHA-512, whose issuer fingerprint is that primary key.
+- **Verification method.** gpg is not installed on the development host, and was not installed (no host toolchain
+  changes). The signature was checked with a throwaway standard-library OpenPGP verifier (v4 packet parsing, the v4
+  fingerprint, RSA PKCS#1 v1.5 over SHA-512): valid for the published manifest, invalid for a one-byte-tampered copy.
+- **Not committed.** That verifier and the downloads were deleted afterwards. The node always uses gpg/gpgv and refuses
+  without them.
+
+**Lock (adapters/worker-image-claude/harness.lock.json, schema 2):**
+- version `2.1.334`, platform `linux-arm64`;
+- `manifest.json` sha256 `e0e8e25329cdaa069a9cc0663cc7e7d25ba4ff0c817f000b3afd862f9fd0a722`;
+- binary sha256 `a15c00ae43f61525d9820ba3b7c723093228dcb5ed26c1285ca9760f7c95adf9`, size 400025168: the manifest's
+  `platforms.linux-arm64` entry, and the sha256 of the official binary downloaded once to a temporary directory (never
+  executed, deleted);
+- **npm cross-reference.** The previous lock's npm tarball (`sha512-usyL…`, unchanged) contains a `package/claude`
+  with the same sha256, so all three channels agree. It is recorded as a cross-reference and never used.
+- `definition.json` `harness` carries the enforced subset (name, version, platform, binary sha256 and size, manifest
+  sha256, fingerprint); the suites pin it to the lock.
+
+**Implementation refinements:**
+- **Two identities, one command.** `forge-node image derive-harness` is root-only.
+  - Download and verification run as root, outside any container, in a root-owned 0700 directory under `/var/tmp`
+    with size caps and a deadline.
+  - The build runs in a forked child dropped to the service identity, because the rootless daemon and the protected
+    state are the service's. The verified binary crosses the drop as an open read-only descriptor and is re-hashed
+    before and while it is sent.
+- **gpg split.** `gpg --show-keys` checks that the key file holds exactly one primary key, the pinned one. `gpg --dearmor`
+  converts it, and `gpgv --status-fd` with that keyring verifies the signature: one GOODSIG and one VALIDSIG whose
+  primary-key field is the pin, and no BADSIG, ERRSIG, EXPKEYSIG, REVKEYSIG or NO_PUBKEY.
+  - A throwaway GNUPGHOME is used, stopped with `gpgconf --kill all` when available.
+  - The binaries are taken from fixed root-owned paths. Missing gpg or gpgv is `gpg_missing`, before any download.
+- **The binary is downloaded only after** the signature, the manifest sha256 and the manifest's linux-arm64 entry pass.
+- **The build.**
+  - It is a classic Engine API build with no tag, network none and no cache. The Dockerfile has no RUN step.
+  - `FROM ${WF_BASE_REF}`, set to the pinned `<repository>@<platform digest>`, keeps the Dockerfile's sha256 stable
+    across worker publications.
+  - Mode 0755 and owner 0 are set in the context, because classic COPY keeps the mode and makes root the owner.
+  - The result must be the worker's layers plus exactly one, on the same platform, with both update variables and
+    exactly the expected provenance labels.
+- **WF-008A provenance.** A harness definition adds five record and label fields: `harness_name`, `harness_version`,
+  `harness_binary_sha256`, `harness_manifest_sha256` and `harness_signing_fingerprint`.
+  - They are required for a harness definition and forbidden otherwise, like `gate_runtime_sha256`, and verified
+    against the definition's pin.
+  - The base digest is the existing `base_image_digest`, which for this image is the published worker's
+    platform-manifest digest.
+- **The harness definition's base.** Its `base_image`/`base_image_digest` are the published worker's repository and
+  platform-manifest digest. They are null until the worker is pinned, so the command refuses (`unpublished` /
+  `definition_mismatch`) until both pins land together; `scripts/tests/wf008c-pinned-images.py` checks the pair.
+- **What the release carries.** It ships `worker-image-claude/Dockerfile`, never the binary. That image's `bootstrap.py`
+  copy is removed, because the bootstrap is inherited from the published worker.
+- **Scheduler side.** The `api-key-container` mode runs only `container.harness_image`. It is admitted when:
+  - its definition pins a harness;
+  - the node's protected record of its Id is a harness record equal to that pin;
+  - the record's base is the pinned one.
+
+  WF-008A verifies the image again at launch, with the control plane's gate runtime digest. The A1 record names the
+  derived Id as its worker image.
+- **Engine API surface:** `/_ping`, `/version`, image inspects and one `/build`. A test asserts that no other endpoint
+  is used: no push, save, get, export, load, commit, tag, pull or delete.
+
+**Not covered here (needs the operator):**
+- the real build on a Linux node's rootless daemon (classic builder availability, real gpg);
+- the derived-image Id recorded in G2;
+- G2/D7 itself, real credentials and paid calls.
