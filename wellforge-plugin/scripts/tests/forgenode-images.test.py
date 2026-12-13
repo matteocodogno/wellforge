@@ -449,6 +449,50 @@ for desc, auth, ref, reason in [("a token with whitespace", ("u", "a b"), EREF, 
     finally:
         fake.stop()
 
+# ── adopt: an image the daemon already holds (WF-008C integration CI: no registry credential while tests run) ──
+print("# adopt")
+fake, state = world()
+try:
+    iid = epublish(fake)
+    C.check("adopt: an image the daemon does not hold is image_missing, nothing recorded, nothing pulled",
+            (err(lambda: IMG.adopt(client(fake), EREF, state_dir=state, definition=EDEF, kind="enforcement",
+                                   library=elib(epin(iid)))), fake.seen("POST"),
+             os.path.isdir(os.path.join(state, "images")) and os.listdir(os.path.join(state, "images"))),
+            (("artifact_unverified", "image_missing"), [], False))
+    n0 = len(fake.seen())
+    C.check("adopt: the pin anchors hold before any request (another digest, no library publication)",
+            (err(lambda: IMG.adopt(client(fake), ENAME + "@sha256:" + "f" * 64, state_dir=state, definition=EDEF,
+                                   kind="enforcement", library=elib(epin(iid)))),
+             err(lambda: IMG.adopt(client(fake), EREF, state_dir=state, definition=EDEF, kind="enforcement",
+                                   library=dict(WE.ENFORCEMENT_IMAGE, published=None))), len(fake.seen()) - n0),
+            (("artifact_unverified", "pin_mismatch"), ("artifact_unverified", "unpublished"), 0))
+    C.check("adopt: refused as root, like a pull", err(lambda: IMG.adopt(client(fake), EREF, state_dir=state, definition=EDEF,
+                                                                         kind="enforcement", euid=0, library=elib(epin(iid)))),
+            ("identity_conflict", "root"))
+    with fake.lock:
+        fake.images[iid] = fake.registry[(ENAME, EDIGEST)]       # `docker pull <repository>@<digest>` happened outside
+    C.check("adopt: a present image whose Id is not the pin's is refused before any record",
+            (err(lambda: IMG.adopt(client(fake), EREF, state_dir=state, definition=EDEF, kind="enforcement",
+                                   library=elib(epin("sha256:" + "0" * 64)))), os.path.exists(record_path(state, iid))),
+            (("artifact_unverified", "image_id_mismatch"), False))
+    vi = IMG.adopt(client(fake), EREF, state_dir=state, definition=EDEF_PATH, kind="enforcement", library=elib(epin(iid)))
+    C.check("adopt: the present pinned image is recorded and verified exactly as a pull records it, and nothing was pulled",
+            (vi.image_id, vi.user, os.path.exists(record_path(state, iid)), fake.seen("POST")),
+            (iid, "10002:10002", True, []))
+finally:
+    fake.stop()
+fake, state = world()
+try:
+    iid = fake.publish(name=HNAME, digest=HDIGEST, labels=WI.labels_for(dict(HPROV, gate_runtime_sha256="8" * 64)))
+    with fake.lock:
+        fake.images[iid] = fake.registry[(HNAME, HDIGEST)]
+    C.check("adopt: a gate-runtime label that differs from the publication pin is refused, nothing recorded",
+            (err(lambda: IMG.adopt(client(fake), HREF, state_dir=state, definition=HDEF, kind="history-verifier",
+                                   published=hpin(iid))), os.path.exists(record_path(state, iid))),
+            (("artifact_unverified", "gate_runtime_mismatch"), False))
+finally:
+    fake.stop()
+
 T.cleanup(SOCKDIR)
 T.cleanup(ROOT)
 C.done()
