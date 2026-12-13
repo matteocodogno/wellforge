@@ -210,7 +210,12 @@ def resolve(state_dir, profile, *, run_id, attempt_id, runtime_id, owners=None, 
 ENFORCEMENT_IMAGE = {"base_image": "python:3.12-slim",
                      "dockerfile_sha256": "999edb5d71e2590536e100a94669cf8a117f531c51afeb6ad61717932e16e87a",
                      "base_image_digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
-                     "packages": ("ca-certificates",)}
+                     "packages": ("ca-certificates",),
+                     # WF-008C P-DIST: the publication pin, filled from the authorized private GHCR publication of THIS
+                     # definition: {"repository": "ghcr.io/<owner>/<name>", "platform": "linux/arm64", "manifest_digest":
+                     # the platform manifest's "sha256:<hex>", "image_id": "sha256:<hex>"}. None = not published: the node
+                     # refuses to provision the enforcement image (forgenode.images). Never a tag.
+                     "published": None}
 
 
 def enforcement_provenance_ok(prov):

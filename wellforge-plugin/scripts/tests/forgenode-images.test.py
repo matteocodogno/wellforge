@@ -233,6 +233,164 @@ fake, _ = refused("a pull connection whose peer is not on the endpoint allowlist
                   lambda f: f.publish(), endpoint=T.WT.peer_policy(peers=[D.TrustedPeer(uid=os.geteuid() + 1)]))
 C.check("... no pull reached the daemon", fake.seen("POST"), [])
 
+# ── WF-008C I4: kinds, publication pins (trust order) and provisioning-only registry authentication ──────────
+print("# WF-008C kinds, publication pins, registry authentication")
+import base64  # noqa: E402
+from forgeworker import egress as WE  # noqa: E402
+EDEF_PATH = os.path.join(T.WT.repo_root(), "adapters", "egress-image", "definition.json")
+EDEF = WI.load_definition(EDEF_PATH)
+ENAME = "ghcr.io/example/wellforge-enforcement"
+EDIGEST = "sha256:" + "e" * 64
+EREF = ENAME + "@" + EDIGEST
+EPROV = {"dockerfile_sha256": EDEF.dockerfile_sha256, "base_image_digest": EDEF.base_image_digest,
+         "packages": sorted("%s=1.0-synthetic" % p for p in EDEF.packages), "build_time": "2026-12-13T10:00:00Z",
+         "builder_node_id": "gha-arm64-synthetic"}
+TOKEN = "ghp_" + "Zq9" * 12                                   # synthetic: never a real registry token
+
+
+def epublish(fake, **over):
+    iid = fake.publish(name=ENAME, digest=EDIGEST, labels=WI.labels_for(EPROV), User="10002:10002")
+    fake.registry[(ENAME, EDIGEST)].update(over)
+    return iid
+
+
+def epin(iid, **over):
+    return dict({"repository": ENAME, "platform": "linux/arm64", "manifest_digest": EDIGEST, "image_id": iid}, **over)
+
+
+def elib(pin):
+    return dict(WE.ENFORCEMENT_IMAGE, published=pin)
+
+
+C.check("the library pin carries a publication field (None until the authorized publication)",
+        "published" in WE.ENFORCEMENT_IMAGE, True)
+C.check("the release definition of the enforcement image equals the library pin",
+        (EDEF.dockerfile_sha256, EDEF.base_image_digest, tuple(EDEF.packages)),
+        (WE.ENFORCEMENT_IMAGE["dockerfile_sha256"], WE.ENFORCEMENT_IMAGE["base_image_digest"], WE.ENFORCEMENT_IMAGE["packages"]))
+fake, state = world()
+try:
+    iid = epublish(fake)
+    C.check("enforcement without a library publication pin: refused before any request",
+            err(lambda: IMG.pull(client(fake), EREF, state_dir=state, definition=EDEF, kind="enforcement",
+                                 library=dict(WE.ENFORCEMENT_IMAGE, published=None))), ("artifact_unverified", "unpublished"))
+    C.check("history-verifier without a publication pin: refused", err(lambda: IMG.pull(
+        client(fake), EREF, state_dir=state, definition=EDEF, kind="history-verifier")), ("artifact_unverified", "unpublished"))
+    C.check("an unknown kind is refused", err(lambda: IMG.pull(client(fake), EREF, state_dir=state, definition=EDEF, kind="relay")),
+            ("artifact_unverified", "kind_unknown"))
+    C.check("anchor 1: another digest than the pinned platform manifest is refused before any request",
+            err(lambda: IMG.pull(client(fake), ENAME + "@sha256:" + "f" * 64, state_dir=state, definition=EDEF,
+                                 kind="enforcement", library=elib(epin(iid)))), ("artifact_unverified", "pin_mismatch"))
+    C.check("anchor 1: another repository is refused before any request",
+            err(lambda: IMG.pull(client(fake), "ghcr.io/example/other@" + EDIGEST, state_dir=state, definition=EDEF,
+                                 kind="enforcement", library=elib(epin(iid)))), ("artifact_unverified", "pin_mismatch"))
+    C.check("the worker definition offered as the enforcement image: refused (library pin authoritative)",
+            err(lambda: IMG.pull(client(fake), EREF, state_dir=state, definition=DEFN, kind="enforcement",
+                                 library=elib(epin(iid)))), ("artifact_unverified", "definition_mismatch"))
+    C.check("a definition publication pin that differs from the library's: refused",
+            err(lambda: IMG.pull(client(fake), EREF, state_dir=state, definition=EDEF, kind="enforcement",
+                                 published=epin("sha256:" + "0" * 64), library=elib(epin(iid)))), ("artifact_unverified", "pin_mismatch"))
+    C.check("no request reached the daemon for any refusal above", fake.seen("POST"), [])
+    vi = IMG.pull(client(fake), EREF, state_dir=state, definition=EDEF_PATH, kind="enforcement", library=elib(epin(iid)))
+    C.check("the pinned enforcement image is pulled, recorded and verified (uid 10002)", (vi.image_id, vi.user), (iid, "10002:10002"))
+    q = fake.seen("POST", r"^/images/create$")[-1]["query"]
+    C.check("the pull names the pinned platform", "platform=linux%2Farm64" in q, True)
+    C.check("an anonymous pull sends no registry credential", "x-registry-auth" in fake.seen("POST")[-1]["headers"], False)
+finally:
+    fake.stop()
+
+for desc, over, reason in (("anchor 2: the daemon's image Id is not the pinned Id", {"image_id": "sha256:" + "0" * 64}, "image_id_mismatch"),):
+    fake, state = world()
+    try:
+        iid = epublish(fake)
+        C.check(desc, err(lambda: IMG.pull(client(fake), EREF, state_dir=state, definition=EDEF, kind="enforcement",
+                                           library=elib(epin(iid, **over)))), ("artifact_unverified", reason))
+        C.check("%s: no record is written" % desc, os.path.isdir(os.path.join(state, "images")) and os.listdir(os.path.join(state, "images")), False)
+    finally:
+        fake.stop()
+fake, state = world()
+try:
+    iid = epublish(fake, Architecture="amd64")
+    C.check("anchor 2: an image of another platform than the pin is refused before any record",
+            err(lambda: IMG.pull(client(fake), EREF, state_dir=state, definition=EDEF, kind="enforcement", library=elib(epin(iid)))),
+            ("artifact_unverified", "platform_mismatch"))
+    C.check("... no record", os.path.isdir(os.path.join(state, "images")) and os.listdir(os.path.join(state, "images")), False)
+finally:
+    fake.stop()
+fake, state = world()
+try:
+    iid = epublish(fake, Config={"User": "10002:10002", "Env": ["PATH=/usr/bin"], "Volumes": None,
+                                 "Labels": WI.labels_for(dict(EPROV, dockerfile_sha256="f" * 64))})
+    C.check("anchor 3: right digest and Id, provenance of another definition: refused, nothing recorded",
+            (err(lambda: IMG.pull(client(fake), EREF, state_dir=state, definition=EDEF, kind="enforcement", library=elib(epin(iid)))),
+             os.path.isdir(os.path.join(state, "images")) and os.listdir(os.path.join(state, "images"))),
+            (("artifact_unverified", "label_mismatch"), False))
+finally:
+    fake.stop()
+
+for desc, pin in [("a tag in the repository", epin("sha256:" + "1" * 64, repository=ENAME + ":latest")),
+                  ("no registry domain", epin("sha256:" + "1" * 64, repository="example/enforcement")),
+                  ("another platform", epin("sha256:" + "1" * 64, platform="linux/amd64")),
+                  ("the Id equal to the digest", epin(EDIGEST)),
+                  ("an extra key", dict(epin("sha256:" + "1" * 64), tag="v1")),
+                  ("a short Id", epin("sha256:" + "1" * 63))]:
+    C.check("a publication pin with %s is refused" % desc, err(lambda p=pin: IMG.check_published(p)), ("artifact_unverified", "pin_invalid"))
+
+# provisioning-only registry authentication: one header on one request, never stored, never echoed
+fake, state = world()
+try:
+    iid = epublish(fake)
+    env_before = dict(os.environ)
+    vi = IMG.pull(client(fake), EREF, state_dir=state, definition=EDEF, kind="enforcement", library=elib(epin(iid)),
+                  registry_auth=("wellforge-provisioner", TOKEN))
+    creates = fake.seen("POST", r"^/images/create$")
+    auth = json.loads(base64.urlsafe_b64decode(creates[-1]["headers"]["x-registry-auth"]))
+    C.check("the pull request carries X-Registry-Auth for the reference's own registry",
+            auth, {"username": "wellforge-provisioner", "password": TOKEN, "serveraddress": "ghcr.io"})
+    others = [e for e in fake.seen() if e is not creates[-1]]
+    C.check("no other request carries a credential (inspect, version, ...)",
+            [e["path"] for e in others if "x-registry-auth" in e["headers"] or TOKEN in json.dumps(e["headers"])], [])
+    leaked = []
+    for d, _, names in os.walk(state):
+        for n in names:
+            with open(os.path.join(d, n), "rb") as f:
+                if TOKEN.encode() in f.read():
+                    leaked.append(n)
+    C.check("the token is in no file of the state (the provenance record included)", leaked, [])
+    C.check("no Docker configuration was created anywhere in the state", [n for _, _, ns in os.walk(state) for n in ns
+                                                                       if n == "config.json"], [])
+    C.check("the environment is unchanged (no DOCKER_CONFIG, no token)", (dict(os.environ) == env_before,
+            any(TOKEN in v for v in os.environ.values())), (True, False))
+    C.check("the result carries no credential", TOKEN in repr(vi.__dict__) if hasattr(vi, "__dict__") else TOKEN in repr(vi), False)
+finally:
+    fake.stop()
+fake, state = world()
+try:
+    epublish(fake)
+    fake.stream_error = "denied: token %s is not authorized" % TOKEN
+    try:
+        IMG.pull(client(fake), EREF, state_dir=state, definition=EDEF, kind="enforcement",
+                 library=elib(epin(fake.registry[(ENAME, EDIGEST)]["Id"])), registry_auth=("u", TOKEN))
+        e = None
+    except NodeError as x:
+        e = x
+    C.check("a daemon message echoing the token is redacted in the refusal",
+            (e is not None and e.detail.get("reason"), TOKEN in json.dumps(e.to_dict()) if e else True,
+             "[redacted]" in json.dumps(e.to_dict()) if e else False), ("pull_failed", False, True))
+finally:
+    fake.stop()
+for desc, auth, ref, reason in [("a token with whitespace", ("u", "a b"), EREF, "auth_invalid"),
+                                ("an empty username", ("", TOKEN), EREF, "auth_invalid"),
+                                ("a list instead of a pair", ["u", TOKEN], EREF, "auth_invalid"),
+                                ("a reference without its registry", ("u", TOKEN), "example/worker@" + DIGEST, "auth_registry")]:
+    fake, state = world()
+    try:
+        fake.publish()
+        C.check("registry authentication refuses %s, before any request" % desc,
+                (err(lambda a=auth, r=ref: IMG.pull(client(fake), r, state_dir=state, definition=DEFN, registry_auth=a)),
+                 fake.seen("POST")), ((("artifact_unverified", reason)), []))
+    finally:
+        fake.stop()
+
 T.cleanup(SOCKDIR)
 T.cleanup(ROOT)
 C.done()
