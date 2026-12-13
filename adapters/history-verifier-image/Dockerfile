@@ -78,6 +78,6 @@ RUN set -eux; \
 COPY --chmod=0444 --chown=0:0 verify.py /opt/wellforge/verify.py
 
 RUN set -eux; \
-    echo "7a9ec3aba060b76f4e802359a91ad8d5482f8444958db5eb060e32b2a6265c3a  /opt/wellforge/verify.py" | sha256sum -c -
+    echo "d93884625febdf02ac96a6058a7c5473b44352fd2e61f9dbf08f365f0d858118  /opt/wellforge/verify.py" | sha256sum -c -
 
 USER 10001:10001
