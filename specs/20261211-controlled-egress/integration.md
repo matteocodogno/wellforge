@@ -832,7 +832,7 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 
 | # | Explicitly started run | Purpose | Sha | Result |
 |---|---|---|---|---|
-| — | (none yet) | | | |
+| 1 | images-publish 49157250581 | publish the worker, enforcement and history-verifier images (linux/arm64, private GHCR) | 7752fa3 | **failed closed: packages PUBLIC** (§7.5) |
 
 Budget: at most **5** explicitly started CI or image-publication workflow runs in total. Automatic post-merge CI on
 `main` does not count. One disposable `linux/arm64` guest for G1. Rounds: implementation 1/1 in progress,
@@ -899,3 +899,32 @@ at integration:
 - **sched:** A1 store and verifier, T9 (I5, I9–I11, I11a, I12a/b), T9b API-key mode, T9c/I15;
 - **history:** T9a/I13, H1–H8;
 - **dist:** the worker-image lockfile, the GHCR publish workflow, the integration CI pull job.
+
+### 7.5 Incident: the first publication created PUBLIC packages (2026-12-13)
+
+**What happened.**
+- Publish run 49157250581, at candidate 7752fa3, built and pushed all three images for linux/arm64. Each image was pulled back by its platform digest and its Id, platform and provenance labels were checked. Its job then failed at the privacy check: an anonymous manifest read of `wellforge-egress-enforcement` succeeded.
+- A read-only anonymous check afterwards (an anonymous token, then `tags/list`) returned HTTP 200 for **all three** packages: `wellforge-egress-enforcement`, `wellforge-history-verifier` and `wellforge-worker-claude`.
+- The packages have been publicly readable since about 20:06Z.
+
+| Package | Platform manifest digest | Image Id |
+|---|---|---|
+| `wellforge-egress-enforcement` | `sha256:c29dab9c…` | recorded in the run log |
+| `wellforge-history-verifier` | recorded in the run log | recorded in the run log |
+| `wellforge-worker-claude` | recorded in the run log | recorded in the run log |
+
+**Cause.** The plan assumed that a container package first published by a user account is private by default. That holds for a package created from a personal credential. A package created by a workflow's `GITHUB_TOKEN` in a **public** repository is linked to that repository and inherited its public visibility. The workflow's anonymous-read check detected this, but only after the push.
+
+**Exposure.**
+- **No credential or secret was published.** The images contain no credential. The job token was used only on stdin and logged out.
+- **Contents:**
+  - the public repository's code at 7752fa3 and public Debian packages;
+  - in the worker image, the Claude Code native binary 2.1.334. That is a third-party proprietary binary, now publicly redistributable from these packages, which is a licensing concern.
+
+**Containment.** It needs the operator.
+- This session holds no credential that can change package visibility or delete a package. The GitHub CLI token has no packages scope, and expanding it is not authorized.
+- The operator must set each of the three packages to private, or delete them, in the GitHub UI: the package's settings, then visibility.
+
+**Stop.** Publication and everything after it (pins, the integration CI, G1) are stopped until the packages are confirmed private.
+- The next publish run (2 of 5) will run the same anonymous check and fail closed if any package is still public.
+- Before the next push, the workflow needs a pre-push visibility check, so a new package is never pushed into a public namespace. The operator decides between private-by-default and deleting and recreating the packages.
