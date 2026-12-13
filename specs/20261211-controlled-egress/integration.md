@@ -835,10 +835,13 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 | 1 | images-publish 49157250581 | publish the worker, enforcement and history-verifier images (linux/arm64, private GHCR) | 7752fa3 | **failed closed: packages PUBLIC** (§7.5) |
 | 2 | images-publish 49168847610 | pre-flight (private bootstrap packages, authenticated read, anonymous refusal), then publish worker (harness-free), egress and history-verifier | 34c1e18 | **success**: pre-flight passed (job-token read ok, anonymous refused), three images pushed, pulled back and verified, post-push anonymous refusal; pins committed (§7.8) |
 | 3 | ci 49172013494 (workflow_dispatch) | the single integration CI on the candidate: every ci.yml job, including wf008c-arm64-integration (pull by pinned digests, H1/H7, X sections on the published enforcement image) | fb40007 | **failed**: H1/H7 (arm64), forgeworker real Docker (rootful, rootless), plugin hooks (forgeworker-a1); root causes and fixes in §7.9 |
+| 4 | images-publish 49177442391 | republish after remediation round 1 changed the gate-runtime closure (`1b673459…` → `b2db6a89…`); same pre-flight | b1900bb | **success**: pre-flight passed, three images pushed and verified, post-push anonymous refusal; independent anonymous check at 23:16:11Z: token 401, package page 404 for all three; pins committed (§7.10) |
 
-Budget: at most **5** explicitly started CI or image-publication workflow runs in total. Automatic post-merge CI on
-`main` does not count. One disposable `linux/arm64` guest for G1. Rounds: implementation 1/1 done,
-remediation 1/2 (§7.9).
+Budget: originally at most **5** explicitly started CI or image-publication workflow runs. The operator's
+"Autonomous WF-008C completion" authorization (2026-12-13, after run 4) extends this to **8** in total, including the
+runs above, with at least one kept for the final protected-PR verification, and to **3** focused remediation rounds
+in total. Automatic post-merge CI on `main` does not count. One disposable `linux/arm64` guest for G1. Rounds:
+implementation 1/1 done, remediation 1/3 (§7.9).
 
 ### 7.3 A1 contract (fixed before implementation)
 
@@ -1081,3 +1084,27 @@ Each failure was reproduced without Docker before it was fixed; no test, gate or
    the remedy if it does not. CI runs it with the existing protected `TMPDIR` (`/usr/local/wf-tmp`). `forgerun-a1` and
    `forgeworker-i15` pass under a sticky TMPDIR. `forgenode-egress` needs the protected TMPDIR and already has it in CI.
 
+### 7.10 Publication 4 (run 49177442391, revision b1900bb, linux/arm64, private)
+
+Republished because remediation round 1 changed `native-gate.py`, part of the gate-runtime closure. The §7.8 digests
+are superseded; they stay recorded as evidence.
+
+| Image | Platform manifest digest | Image Id | Gate runtime |
+|---|---|---|---|
+| worker (harness-free, gate runtime) | `sha256:b2a985548cdc5a8a3f1f2b1976a4a8f2789149f1384a6f73b8b24eaa070644bc` | `sha256:a9fa2686212943b7a961140127b7492d557cf878df5be2f27404116730ce8594` | `b2db6a89eb5e4856a5d5e4545f47dcb38a53cd1d4e4f6d255c8e47346e6f95f2` |
+| egress enforcement | `sha256:0f09f96b15ea55e1680bee30f4462a08034e1e15b6413c26f1623cde43c35a1d` | `sha256:d94095e2cea298fde10c5ee46ade469ec2d73af9a156ff43c9b5d5b7de6bb2a5` | — |
+| history verifier | `sha256:b7173ece0e342e77656e8982d35ce0e4d009a6e4c0b90341a9d0991c0568b9f4` | `sha256:dd781bba3b297c9476a2b7a313c0ff34223918663bdcb7513381930bfd371c54` | `b2db6a89eb5e4856a5d5e4545f47dcb38a53cd1d4e4f6d255c8e47346e6f95f2` |
+
+**Index digests:**
+- worker `sha256:362f669ddd40…`;
+- egress `sha256:6837919185e2…`;
+- history verifier `sha256:4a346ed621ef…`.
+
+**Provenance:**
+- builder `gha-49177442391`;
+- base `python:3.12-slim@sha256:5b5fe805…`;
+- packages `ca-certificates=20250419+deb13u1`, plus `git=1:2.47.3-0+deb13u1` for the worker and the verifier;
+- revision label `b1900bb`;
+- users: egress `10002`, worker and verifier `10001`.
+
+The pins live in the same places as in §7.8.

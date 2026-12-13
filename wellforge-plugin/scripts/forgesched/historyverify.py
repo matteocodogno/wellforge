@@ -80,9 +80,9 @@ HISTORY_VERIFIER_IMAGE = {"base_image": "python:3.12-slim",
                           "user": "10001:10001",
                           "platform": "linux/arm64",
                           "repository": "ghcr.io/matteocodogno/wellforge-wf008c-history-verifier",
-                          "manifest_digest": "sha256:500fc63158347313dd48b0291c9abe9c5898e8ed451af411deea8eb7c458a81f",
-                          "image_id": "sha256:9e4148fc774b00d7edff8daee195496d6bbc7d7582473d8594a76d1d8804f9b8",
-                          "gate_runtime_sha256": "1b673459ad6c1d5ee504dab1450197bae5c5da1bfbd1af3ce97013732e66c0c8"}   # the publication record's closure digest (I13-P1), with the Id
+                          "manifest_digest": "sha256:b7173ece0e342e77656e8982d35ce0e4d009a6e4c0b90341a9d0991c0568b9f4",
+                          "image_id": "sha256:dd781bba3b297c9476a2b7a313c0ff34223918663bdcb7513381930bfd371c54",
+                          "gate_runtime_sha256": "b2db6a89eb5e4856a5d5e4545f47dcb38a53cd1d4e4f6d255c8e47346e6f95f2"}   # the publication record's closure digest (I13-P1), with the Id
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
