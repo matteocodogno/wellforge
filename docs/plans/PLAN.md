@@ -1120,10 +1120,12 @@ verified on the connection used, with a recorded trusted group (root-equivalent)
   trusted-development nodes; `plans` and non-obligation `tasks` are not REPLACE-guarded (`plan.md` sections 15, 19, 19.1).
 
 **Deferred, by design:**
-- ◐ **WF-008B: autonomous deployment.** Service identity, the protected installation, runtime install and boot
+- ☑ **WF-008B: autonomous deployment.** Service identity, the protected installation, runtime install and boot
   autostart, node provisioning, worker-image pull with provenance, persistent non-interactive Docker socket
   provisioning for rootless and Lima, boot recovery, real unattended harness authentication.
-  Status: in progress: Linux is the autonomous target; native macOS autonomous deployment deferred by the
+  Status: done (2026-12-13; QE PASS, security PASS WITH NOTES, eval PASS after the maintainer's D3 amendment that
+  moved AC-7.2's worker delivery to WF-008C AC-6.2 / I15; the earlier eval FAIL 65.5 is kept; landed through a protected
+  PR with a rebase merge): Linux is the autonomous target; native macOS autonomous deployment deferred by the
   2026-12-12 scope amendment (its real-host identity acceptance failed: the VM's Apple-launched XPC service kept
   directory groups; recorded as failed, follow-ups QEMU/HVF feasibility and a Linux guest node); Linux kernel-credential
   runtime identity added; WF-009 merged (161a856); T12: the scheduler runs as the node's `scheduler` target behind the

@@ -1,12 +1,13 @@
-# Security review (OWASP): WF-008B autonomous deployment (final pre-eval revision)
+# Security review (OWASP): WF-008B autonomous deployment (ADR annotated with the D3 amendment)
 
 **Verdict: PASS WITH NOTES** (low-severity only). Run-trace mapping: `verdicts.security: "PASS"`, with the two open
 low findings below (S-2, S-3) copied verbatim into `security.notes[]`.
 
-- Reviewed revision: `c5b90fb83e56aadb87ade1ae2478221667c94eb9`
+- Reviewed revision: `8fda6498cab8c937892e78abe93fd46b6666f9fc`
 - Base: `b322e9d648f6c680dbb790b796f15af890164fe3` (main)
-- Scope: `full` (`git diff origin/main HEAD`: 84 files, about 19.2k lines added; three feature commits `5807d7d`, `8f7c683`, `c5b90fb`)
-- Definition: repo wellforge-plugin/agents/owasp-reviewer.md @ c5b90fb, plugin 2.80.0, run via general-purpose agent
+- Scope: `full` (`git diff origin/main HEAD`: 87 files, 19,627 lines added, 126 removed; feature commits `5807d7d`,
+  `8f7c683`, `c5b90fb`, `c5ad997`, `2615798`, `8fda649`)
+- Definition: repo wellforge-plugin/agents/owasp-reviewer.md @ 8fda649, plugin 2.80.0, run via general-purpose agent
 - Rigor / risk: production / critical
 - Date: 2026-12-13
 
@@ -16,70 +17,80 @@ low findings below (S-2, S-3) copied verbatim into `security.notes[]`.
 |-------|----------|---------|---------|
 | 1 | `64f0cbd` (base `161a856`) | PASS WITH NOTES | 4 lows: S-1 (service uid accepted as operator), S-2 (operators read once, revocation needs a restart), S-3 (node unit sandboxing), S-4 (`credential status`/`remove` without root) |
 | 2 | `8f7c683` (base `b322e9d`) | PASS WITH NOTES | S-1 and S-4 fixed and verified (tests plus mutants); S-2 documented, accepted by design; S-3 recorded debt (owner WF-008C); operator-named base fetch judged acceptable on the node; no new findings |
-| 3 (this) | `c5b90fb` (base `b322e9d`) | PASS WITH NOTES | records-only delta; no new findings |
+| 3 | `c5b90fb` (base `b322e9d`) | PASS WITH NOTES | records-only delta; no new findings |
+| 4 | `2615798` (base `b322e9d`) | PASS WITH NOTES | D3 amendment (AC-7.2 worker delivery to WF-008C AC-6.2 / I15), docs wording, one test-only change; no unowned credential obligation; no new findings |
+| 5 (this) | `8fda649` (base `b322e9d`) | PASS WITH NOTES | ADR-only delta (D3 annotated with the amendment, one history entry); text matches code, no overclaim; no new findings |
 
-## Delta since round 2 (`git diff 8f7c683 HEAD`)
+## Delta since round 4 (`git diff 2615798 8fda649`)
 
-- Only two files change, both under `specs/20261211-autonomous-deployment/`, with 4 lines added and 4 removed:
-  - `tasks.md`: T11 (descoped, A19) and T12 ticked; T13's line gains the closing phrase "all gates green, spec status → done".
-  - `evidence.md`: one row's suite counts updated to the remediation-round numbers (57 / 169 / 190).
-- **The code is byte-identical.** The blob of every file in the feature diff outside `specs/` is the same at `8f7c683` and `HEAD` (checked per file with `git rev-parse <rev>:<path>`), and `git diff 8f7c683 HEAD -- . ':!specs'` is empty.
+- One file: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`, 2 lines added, 0 removed.
+  `git diff --stat 2615798 8fda649 -- . ':!docs/adr'` is empty.
+- **All code is byte-identical to round 4** (and product code to round 2). I carry forward round 4's full-diff review
+  and its executed evidence (and round 2's line-level review and S-1/S-4 mutants) for that code.
 - The delta adds no input, file, socket, subprocess, environment read, CI step or permission.
+- Privacy: the diff contains no local paths, usernames, emails, infrastructure ids or personal data.
 
-## Re-confirmation of the full-diff review
+## Assessment of the ADR text
 
-The code is identical, so I rely on round 2's executed evidence (mutants for S-1 and S-4, the line-level review of every focus area) and say so here. I re-read these points at `HEAD` and re-ran the key suites (below).
+The amendment annotates D3 (the original text stays, marked "The text above is the original decision") and adds a
+history entry. It matches `decisions.md` ("D3 amendment: AC-7.2 worker delivery transferred to WF-008C").
 
-- **Privilege boundaries / A19 / A20.** `check_invocation` refuses euid 0 first. A19 keeps macOS autonomous mode refused at the CLI, the root entry points and the service, before any service-uid check. A20 (`serve.guarded` → `verify_identity` before each dispatch) fails closed into a permanent `phase: refused`. Recovery precedes the gateway.
-- **Gateway socket place and peer-uid authorization** (`forgesched/gateway.py`):
-  - The IPC directory must be owned by the euid, belong to the ops group, have mode 0750 or 2750 and sit on a trusted chain.
-  - The socket must be `S_ISSOCK`, owned by the euid, belong to the ops gid, have mode exactly 0660 (`SHARED_SOCKET_MODE`, :195), nlink 1, and the same (dev, ino) as at bind (:232-236).
-  - This is checked at bind, which fails closed with unlink, and before each accepted connection.
-  - An unlisted peer uid is refused `caller_unknown` before its frame is read (:413, :432).
-- **Operators file.**
-  - `read_protected` checks the root chain, opens the file with `O_NOFOLLOW`, checks it with fstat and reads it bounded. Parsing is strict.
-  - `autonomous()` (`forgesched/config.py:239-268`) validates `service_uid` and refuses it as an operator (`service_uid_is_operator`), which keeps S-1 fixed.
-- **Credentials.**
-  - Values travel on stdin only, never in argv, the environment, logs or errors.
-  - `CREDENTIALS_DIRECTORY` is the only environment variable read.
-  - `secrets.py:588, 616` map `PermissionError` to `credential_unavailable/permission_denied` (S-4 stays fixed).
-- **Installer and units.**
-  - `manifest.extract` path guards, `O_EXCL|O_NOFOLLOW` writes, setuid/setgid stripping and `bundle._git` env scrubbing are unchanged.
-  - The node unit (`forgenode/services.py:151-158`) is unchanged, so S-3 is still open.
-- **Shell and CI.**
-  - Product code has no shell: no added line in the diff contains `shell=True`, `os.system` or `eval(`. The only `pickle` lines are tests that assert pickling is refused.
-  - `ci.yml` has no `pull_request_target` and no `github.event` interpolation, and keeps `permissions: contents: read`.
-  - The e2e script refuses to run outside a GitHub-hosted runner.
-- **Operator-named base fetch** (`forgesched/request.py`): the round-2 judgment stands unchanged, since the code is identical. The source must be owned by the service uid on a safe chain; the fetch is hardened (file protocol only, empty config, fsck); nothing executes on the node. Any widening of `resolve_common_dir`'s owner rule in WF-008C is the point to re-review.
+**Claims checked against the code:**
+
+- "worker-delivery and in-worker verification part of 7.2 ... moved to WF-008C AC-6.2 / I15": consistent with the code.
+  The only modules that reference the vault are `forgenode/secrets.py` and `forgenode/service.py`. `forgesched/config.py:246`
+  mentions it only in the comment explaining why an execution adapter is refused on an autonomous node
+  (`harness_unavailable`). Nothing in WF-008B delivers a value into a worker, and the ADR no longer implies it does.
+- "WF-008B keeps the protected provisioning, storage, access and integrity of a slot": these match round 4's verified
+  mapping: `systemd-creds encrypt` from stdin, never argv; `LoadCredentialEncrypted=` with a `root:root 0700` credentials
+  directory; `$CREDENTIALS_DIRECTORY` as the only environment read; S-4 `permission_denied`; the `Vault` refusing repr,
+  str, pickling, iteration and `keys`.
+- "including the vault keeping the value for later attempts without re-reading the source": `Vault` is documented as
+  "read once at service start and never consumed". `forgenode-secrets.test.py` (section "Vault: N attempts, both grant
+  kinds, never consumed") asserts that `from_fd` closes the source descriptor, and that four `open_fd`/`environ`
+  attempts plus three WF-008A resolver attempts over both grant kinds keep serving the value.
+- **No overclaim about delivery or protection.** The amendment claims no worker isolation, in-worker digest check or
+  cross-attempt protection for WF-008B. Those are explicitly assigned to WF-008C.
+- The original D3 sentence about the value never reaching "argv, environment, logs, errors, the status file or the
+  store" is unchanged and still describes the service process. `VaultEnviron` is a mapping object, not `os.environ`.
+  Only the delivery to a worker, which WF-008B does not perform, would change that surface.
+
+Informational, carried from round 4: WF-008C's acceptance of AC-6.2 / I15 lives on an unmerged branch, so the transfer
+is complete on both sides only once WF-008C merges. Its grant wiring and in-worker probe are the first path by which a
+vault value leaves the service process, and they need their own review.
 
 ## Findings
 
 | id | severity | OWASP | file:line | description | recommendation | status |
 |----|----------|-------|-----------|-------------|----------------|--------|
 | S-1 | Low | A01 Broken Access Control | `wellforge-plugin/scripts/forgesched/config.py:239-268`; `forgesched/autonomous.py:37-48`; `forgenode/service.py:257-258` | The service uid was accepted as an operator. | Refuse it (`config_invalid`), with a regression test. | **Fixed** in 8f7c683, verified in round 2 (tests plus mutant); code unchanged since then. Residual: subuid ranges are not refused; accepted, informational, owned by WF-008C. |
-| S-2 | Low | A01 / A09 | `wellforge-plugin/scripts/forgesched/autonomous.py:37-48`; `docs/NODE-DEPLOYMENT.md:123-125` | `operators.json` is read once at scheduler start, so a revocation takes effect only on `systemctl restart wellforge-node.service`. | Keep the documented restart procedure. Optionally re-read the file through `read_protected` when its (dev, ino, mtime, size) changes, failing closed. | **Open (documented, accepted by design)** |
+| S-2 | Low | A01 / A09 | `wellforge-plugin/scripts/forgesched/autonomous.py:37-48`; `docs/NODE-DEPLOYMENT.md` (operators section) | `operators.json` is read once at scheduler start, so a revocation takes effect only on `systemctl restart wellforge-node.service`. | Keep the documented restart procedure. Optionally re-read the file through `read_protected` when its (dev, ino, mtime, size) changes, failing closed. | **Open (documented, accepted by design)** |
 | S-3 | Low | A05 Security Misconfiguration | `wellforge-plugin/scripts/forgenode/services.py:151-158` | The node unit lacks `ProtectHome`, `PrivateDevices`, `CapabilityBoundingSet=`, `RestrictNamespaces`, `RestrictAddressFamilies`, `SystemCallFilter`, `ProtectKernelModules` and `ProtectKernelLogs`. This is defense in depth only, because A20 refuses capabilities and foreign groups at runtime. | Add the directives the service tolerates, byte-pin them in `verify` and prove them on the Linux CI e2e job. | **Open (recorded debt, owner: next node change / WF-008C)** |
-| S-4 | Low | A04 Insecure Design | `wellforge-plugin/scripts/forgenode/secrets.py:585-597, 600-617` | Without root, `credential status` reported an existing slot `absent`, and `remove` raised a traceback. | Classify EACCES as `credential_unavailable/permission_denied`. | **Fixed** in 8f7c683, verified in round 2 (tests plus mutant); code unchanged since then. |
+| S-4 | Low | A04 Insecure Design | `wellforge-plugin/scripts/forgenode/secrets.py:585-597, 600-617` | Without root, `credential status` reported an existing slot `absent`, and `remove` raised a traceback. | Classify EACCES as `credential_unavailable/permission_denied`. | **Fixed** in 8f7c683; code unchanged. Mutant killed in rounds 2 and 4 (2 named failures); not re-run, because the code is byte-identical. |
 
-No new findings in round 3.
+No new findings in round 5.
 
-Not a security item, and outside the security scope: `tasks.md` now ticks T11 `[x]` while its text says it was descoped
-with a FAIL recorded. Whether a descoped task counts as complete is for QE and the eval, not this review.
+## Evidence
 
-## Evidence (re-run locally at c5b90fb, all green)
+Re-run at `8fda649` as a sanity check, both green:
 
-| suite | passed | failed | round 2 |
+| suite | passed | failed | round 4 |
 |-------|-------:|-------:|--------:|
-| forgesched-autonomous | 57 | 0 | 57 |
 | forgenode-secrets | 190 | 0 | 190 |
-| forgenode-service | 169 | 0 | 169 |
-| forgenode-runtimeid | 65 | 0 | 65 |
-| forgeworker-node | 168 | 0 | 168 |
-| forgenode-services | 124 | 0 | 124 |
+| forgesched-autonomous | 57 | 0 | 57 |
 
-Notes on the evidence:
-- On macOS, `forgenode-runtimeid` skips its real `/proc` reads and `forgenode-services` skips `systemd-analyze`. Those run on the Linux CI job.
-- No mutants were re-run, because the code is byte-identical to round 2, where both the S-1 and S-4 mutants were killed.
+Carried forward from round 4 (`2615798`, byte-identical code), not re-run:
+
+| suite | passed | failed |
+|-------|-------:|-------:|
+| forgenode-service | 169 | 0 |
+| forgeworker-node | 168 | 0 |
+| forgenode-runtimeid | 65 | 0 |
+| forgenode-services | 124 | 0 |
+
+- On macOS, `forgenode-runtimeid` skips its real `/proc` reads and `forgenode-services` skips `systemd-analyze`. Those
+  run on the Linux CI job.
+- No mutants were run this round. No code changed, and the S-1 and S-4 mutants are recorded in rounds 2 and 4.
 - No file other than this report was written.
 
 Summary: 0 critical · 0 high · 0 medium · 2 low open (S-2, S-3) · 2 low fixed (S-1, S-4)
