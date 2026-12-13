@@ -136,8 +136,8 @@ def build():
     NC = "    # 1b. D-NATCONT-1: a native request the envelope's backend cannot verify, before anything else is touched\n    check_native_history(req)\n"
     add("natcont:check-not-called", REQ, NC, "")
     def _after_fetch(text):     # the same check, moved after the base fetch and the spec read (late: resources touched)
-        assert text.count(NC) == 1 and text.count("    # 5. the plan\n") == 1
-        return text.replace(NC, "").replace("    # 5. the plan\n", "    check_native_history(req)\n    # 5. the plan\n")
+        assert text.count(NC) == 1 and text.count("    # 5. the plan: ") == 1
+        return text.replace(NC, "").replace("    # 5. the plan: ", "    check_native_history(req)\n    # 5. the plan: ")
     MUTANTS.append(Mutant("natcont:after-base-fetch", REQ, _after_fetch))
     add("natcont:container-supported", REQ, 'NATIVE_HISTORY_BACKENDS = ("host",)', 'NATIVE_HISTORY_BACKENDS = ("host", "container")')
     add("natcont:own-code", REQ, '        raise SchedError("verification_unavailable",\n                         "the native profile cannot',

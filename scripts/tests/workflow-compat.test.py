@@ -1194,7 +1194,9 @@ READ_ONLY_PLAN_CONSUMERS = frozenset({"scripts/forgesched/request.py"})
 _PLAN_REF = re.compile(r"COMPILED_DIR|_plan_path|\bplan_path\b|(?<![.\w])path\b|\.plan\.json|compiled")
 _WRITE_CALLS = {"replace", "rename", "remove", "unlink", "truncate", "chmod", "chown", "utime", "link", "symlink", "rmtree", "copy",
                 "copy2", "copyfile", "copytree", "move", "write_text", "write_bytes", "open", "fdopen", "rmdir", "removedirs"}
-_PLAN_WRITER_REF = re.compile(r"\bworkflow\.py\b|\bcompile_tier\b|\bplan_bytes\b|\bimport workflow\b|\bfrom workflow\b")
+# `plan_bytes(` is workflow.py's plan serializer, called; the store's `create_run(plan_bytes=...)` keyword is not a writer of a
+# compiled plan (it persists the snapshot request.py read, WF-009 D1 / B-1), so only a call is the writer reference
+_PLAN_WRITER_REF = re.compile(r"\bworkflow\.py\b|\bcompile_tier\b|\bplan_bytes\s*\(|\bimport workflow\b|\bfrom workflow\b")
 
 
 def plan_write_problems(rel, text):
@@ -1506,6 +1508,10 @@ def compat_tests():
           run_time_problems(plugin_texts({REQ: req_text + "\n\ndef _tamper(path, m):\n    open(path, m)\n"})), "writes or alters")
     fails("request.py reaching for workflow.py's plan writer is reported",
           run_time_problems(plugin_texts({REQ: req_text + "\n\n# loads workflow.py and calls compile_tier\n"})), "plan writer")
+    fails("request.py calling workflow.py's plan serializer plan_bytes() is reported",
+          run_time_problems(plugin_texts({REQ: req_text + "\n\ndef _tamper(wf, plan):\n    return wf.plan_bytes(plan)\n"})), "plan writer")
+    check("request.py passing its snapshot to the store as create_run(plan_bytes=...) stays allowed (B-1)",
+          plan_write_problems(REQ, "def f(store, raw):\n    return store.create_run(plan_bytes=raw)\n"), [])
     check("request.py writing something that is not a plan (its own temp files) stays allowed",
           plan_write_problems(REQ, "def f(tmp):\n    with open(tmp, 'wb') as fh:\n        fh.write(b'x')\n"), [])
     with open(os.path.join(PLUGIN, "scripts", "workflow.py"), encoding="utf-8") as fh:

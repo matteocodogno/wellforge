@@ -832,6 +832,164 @@ C.check("defaults: concurrency 2, run bound <= node bound, host backend", (CFG.c
 C.check("a configured test double is refused by serve's adapter loader: harness_unavailable, never offered to users",
         CF.adapter_wiring_problems(CFG), {"fake": CF.TEST_DOUBLE_REFUSAL})
 
+print("# B-1 (WF-009 D1): one bounded plan snapshot; a compiled-plan file replaced during submit cannot split the plans")
+_REAL_COMPILED = R.COMPILED_DIR
+PLAN_DIR = os.path.join(ROOT, "compiled-b1")
+os.makedirs(PLAN_DIR, 0o700)
+with open(os.path.join(_REAL_COMPILED, "production.plan.json"), "rb") as f:
+    AUTH_BYTES = f.read()
+with open(os.path.join(_REAL_COMPILED, "mvp.plan.json"), "rb") as f:
+    SWAP_BYTES = f.read()
+AUTH_SHA, SWAP_SHA = json.loads(AUTH_BYTES)["plan_sha256"], json.loads(SWAP_BYTES)["plan_sha256"]
+C.check("the two compiled plans differ (a swap is observable)", AUTH_SHA != SWAP_SHA, True)
+PLAN_FILE = os.path.join(PLAN_DIR, "production.plan.json")
+
+
+class SwapAfterRead:
+    """capabilities() runs after submit's plan read and before create_run: it replaces the plan file there, the window
+    in which the old code read the file a second time."""
+
+    def __init__(self, inner):
+        self.inner, self.swapped = inner, 0
+
+    def capabilities(self):
+        tmp = PLAN_FILE + ".new"
+        with open(tmp, "wb") as f:
+            f.write(SWAP_BYTES)
+        os.replace(tmp, PLAN_FILE)
+        self.swapped += 1
+        return self.inner.capabilities()
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def stored_plan(run_id):
+    rows_ = R._query(STORE, "SELECT p.plan_sha256, p.content FROM runs r JOIN plans p USING (plan_sha256) WHERE r.run_id = ?",
+                     (run_id,))
+    return (rows_[0]["plan_sha256"], bytes(rows_[0]["content"])) if rows_ else (None, None)
+
+
+R.COMPILED_DIR = PLAN_DIR
+try:
+    with open(PLAN_FILE, "wb") as f:
+        f.write(AUTH_BYTES)
+    swap = SwapAfterRead(FAKE)
+    rb = req()
+    rep = submit(rb, adapters={"fake": swap})
+    C.check("B-1: submit succeeds while the plan file is replaced mid-submit", (rep.get("ok"), swap.swapped), (True, 1))
+    C.check("B-1: the reply's plan digest is the authorized snapshot's", rep.get("plan_sha256"), AUTH_SHA)
+    sha, content = stored_plan(rep["run_id"]) if rep.get("ok") else (None, None)
+    C.check("B-1: the persisted plan is the authorized snapshot (same digest, same bytes), not the replacement",
+            (sha, content == AUTH_BYTES, content == SWAP_BYTES), (AUTH_SHA, True, False))
+    auth_steps = {s_["id"] for s_ in json.loads(AUTH_BYTES)["steps"]}
+    step_refs = {t["ref"] for t in view(rep["run_id"])["tasks"] if t.get("ref_kind") == "step"} if rep.get("ok") else set()
+    C.check("B-1: every step task comes from the authorized plan", step_refs <= auth_steps and bool(step_refs), True)
+    prov = R._query(STORE, "SELECT provenance FROM plans WHERE plan_sha256 = ?", (AUTH_SHA,))
+    C.check("B-1: the provenance names the compiled plan the snapshot was read from",
+            bool(prov) and json.loads(prov[0]["provenance"]).get("source") in (PLAN_FILE, os.path.join(_REAL_COMPILED, "production.plan.json")), True)
+    # the dangerous swap: a VALID plan with the same steps but different content (here, its budget). The old double read
+    # accepted it silently: tasks from one plan, the run bound to another.
+    from forgerun import store as _FS
+    variant = json.loads(AUTH_BYTES)
+    variant["budget"]["values"]["cost_per_run_usd"] = "99.00"
+    variant.pop("plan_sha256")
+    variant["plan_sha256"] = _FS._workflow().plan_hash(variant)
+    SAME_STEPS_BYTES = json.dumps(variant, indent=2, sort_keys=True).encode()
+    _FS._validate_plan(SAME_STEPS_BYTES)           # it is a valid plan in its own right
+    SWAP_BYTES_SAVED, SWAP_BYTES = SWAP_BYTES, SAME_STEPS_BYTES
+    with open(PLAN_FILE, "wb") as f:
+        f.write(AUTH_BYTES)
+    swap2 = SwapAfterRead(FAKE)
+    rep_v = submit(req(), adapters={"fake": swap2})
+    sha_v, content_v = stored_plan(rep_v["run_id"]) if rep_v.get("ok") else (None, None)
+    C.check("B-1: a same-steps valid replacement cannot be bound silently: the run keeps the authorized plan",
+            (rep_v.get("ok"), rep_v.get("plan_sha256"), sha_v, content_v == AUTH_BYTES), (True, AUTH_SHA, AUTH_SHA, True))
+    SWAP_BYTES = SWAP_BYTES_SAVED
+    # an invalid plan is refused at submit by the same validator create_run uses, before any row
+    bad = json.loads(AUTH_BYTES)
+    bad["tier"] = "mvp" if bad.get("tier") != "mvp" else "production"   # content changed, recorded hash kept
+    with open(PLAN_FILE, "wb") as f:
+        f.write(json.dumps(bad).encode())
+    before = rows()
+    rb2 = req()
+    rep2 = refused("B-1: a compiled plan whose recorded hash does not match its content", "plan_not_executable",
+                   lambda: submit(rb2))
+    C.check("... the reason is the validator's", ((rep2 or {}).get("detail") or {}).get("missing", [{}])[0].get("reason"),
+            "hash_mismatch")
+    C.check("... no run row", (rows()["runs"], R.find_run_by_request(STORE, rb2["request_id"])), (before["runs"], None))
+    with open(PLAN_FILE, "wb") as f:
+        f.write(AUTH_BYTES + b" " * (1 << 22))      # over the bound: refused without reading past it
+    rep3 = refused("B-1: a compiled plan over the size bound", "plan_not_executable", lambda: submit(req()))
+    C.check("... reason too_large", ((rep3 or {}).get("detail") or {}).get("missing", [{}])[0].get("reason"), "too_large")
+    # the snapshot never reads past the bound: an oversized file is refused after at most MAX_JSON_BYTES + 1 bytes
+    from forgerun import store as _FS2
+    asked = []
+
+    class _Bounded:
+        def __init__(self, path):
+            self.f = open(path, "rb")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.f.close()
+
+        def read(self, n=-1):
+            asked.append(n)
+            return self.f.read(n)
+    _FS2.open = lambda path, mode="r", *a, **k: _Bounded(path)
+    try:
+        refused("B-1: an oversized plan read through the snapshot", "plan_not_executable", lambda: submit(req()))
+    finally:
+        del _FS2.open
+    limit = _FS2._workflow().MAX_JSON_BYTES
+    C.check("... the snapshot asked for at most MAX_JSON_BYTES + 1 bytes, once", asked, [limit + 1])
+    # a broken install (the validator cannot load the plan schema) is a structured refusal, before any row
+    with open(PLAN_FILE, "wb") as f:
+        f.write(AUTH_BYTES)
+    _real_validate = _FS2._validate_plan
+
+    def _broken(raw):
+        raise RuntimeError("plan schema unreadable")
+    _FS2._validate_plan = _broken
+    try:
+        rep5 = refused("B-1: a validator that cannot run (broken install)", "plan_not_executable", lambda: submit(req()))
+    finally:
+        _FS2._validate_plan = _real_validate
+    C.check("... reason validator_unavailable", ((rep5 or {}).get("detail") or {}).get("missing", [{}])[0].get("reason"),
+            "validator_unavailable")
+    # the persisted digest is checked against the authorized one: a store that bound a different plan is refused, no run
+    with open(PLAN_FILE, "wb") as f:
+        f.write(AUTH_BYTES)
+    real_create = STORE.create_run
+
+    def _lying_create(**kw):
+        out = dict(real_create(**kw))
+        out["plan_sha256"] = "0" * 64
+        return out
+    STORE.create_run = _lying_create
+    try:
+        before = rows()
+        rb4 = req()
+        rep4 = submit(rb4)
+    finally:
+        del STORE.create_run
+    C.check("B-1: a persisted plan digest that differs from the authorized snapshot's is refused plan_not_executable, journaled",
+            (rep4.get("ok"), rep4.get("error"), refusals()[-1]["code"]), (False, "plan_not_executable", "plan_not_executable"))
+    C.check("... it names both digests", ((rep4.get("detail") or {}).get("authorized"),
+                                         (rep4.get("detail") or {}).get("persisted")), (AUTH_SHA, "0" * 64))
+    # submit's writes are idempotent journal steps (a crash between two is resumed by replaying the request), not one
+    # transaction: the refusal stops before the request, tasks, edges and head are written, so nothing is submitted
+    after = rows()
+    C.check("... nothing is submitted: no request record, no task, no edge, no head",
+            ({k: after[k] - before[k] for k in ("run_requests", "tasks", "task_edges", "run_heads", "budgets")},
+             R.find_run_by_request(STORE, rb4["request_id"])),
+            ({"run_requests": 0, "tasks": 0, "task_edges": 0, "run_heads": 0, "budgets": 0}, None))
+finally:
+    R.COMPILED_DIR = _REAL_COMPILED
+
 STORE.close()
 shutil.rmtree(ROOT, ignore_errors=True)
 C.done()

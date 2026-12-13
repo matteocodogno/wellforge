@@ -98,13 +98,23 @@ def _plan_invalid(reason, message, **detail):
 
 
 def _read_plan_file(path, limit):
+    """The file's bytes, read once and never more than `limit` + 1: the bound is on the read itself, so a file that
+    grows after a size check cannot slip past it. More than `limit` bytes is refused `too_large` by `_validate_plan`,
+    which every caller runs on these bytes."""
     try:
-        if os.path.getsize(path) > limit:
-            raise _plan_invalid("too_large", "plan file is larger than %d bytes" % limit)
         with open(path, "rb") as f:
-            return f.read()
+            return f.read(limit + 1)
     except OSError as exc:
         raise _plan_invalid("unreadable", "cannot read the plan file: %s" % (exc.strerror or exc))
+
+
+def read_plan_snapshot(path):
+    """One bounded, immutable snapshot of the plan file at `path` (WF-009 D1, B-1): its exact bytes, read once and
+    never more than MAX_JSON_BYTES + 1, and the plan parsed from THOSE bytes by the authoritative validator below.
+    A caller derives everything from the returned plan and persists the returned bytes (`create_run(plan_bytes=)`),
+    so a file replaced after this read cannot split the authorized plan from the persisted one."""
+    raw = _read_plan_file(path, _workflow().MAX_JSON_BYTES)
+    return raw, _validate_plan(raw)
 
 
 def _validate_plan(raw):
@@ -563,12 +573,13 @@ class Store:
 
     # ── runs ────────────────────────────────────────────────────────────────────────
     def create_run(self, *, request_id, feature, command, plan_path=None, plan_bytes=None,
-                   worktree=None):
+                   worktree=None, plan_source=None):
         """Start a native run bound to a compiled plan (AC-1.1). The plan is validated before
         any transaction - JSON, `workflow-plan/0.1`, its recorded hash equal to workflow.py's
         `plan_hash()` of its content, the plan schema - and refused as `plan_invalid`
         otherwise. Its exact bytes are stored once, by content hash; the run keeps the hash.
-        The run id is today's `<UTC ts, ':'->'-'>-<command>-<feature>` plus a random suffix."""
+        The run id is today's `<UTC ts, ':'->'-'>-<command>-<feature>` plus a random suffix.
+        `plan_source` (with `plan_bytes` only) names where a caller's snapshot came from, for the provenance record."""
         _text("request_id", request_id)
         _text("feature", feature)
         _text("command", command)
@@ -576,6 +587,8 @@ class Store:
             raise ValueError("pass exactly one of plan_path and plan_bytes")
         if plan_bytes is not None and not isinstance(plan_bytes, (bytes, bytearray)):
             raise ValueError("plan_bytes must be bytes")
+        if plan_source is not None and plan_bytes is None:
+            raise ValueError("plan_source goes with plan_bytes")
         wf = _workflow()
         raw = bytes(plan_bytes) if plan_bytes is not None \
             else _read_plan_file(plan_path, wf.MAX_JSON_BYTES)
@@ -594,7 +607,8 @@ class Store:
             run_id = "%s-%s" % (stem, secrets.token_hex(4))
             while c.execute("SELECT 1 FROM runs WHERE run_id = ?", (run_id,)).fetchone():
                 run_id = "%s-%s" % (stem, secrets.token_hex(4))
-            provenance = canonical.dumps({"source": plan_path, "definition": plan.get("definition")})
+            provenance = canonical.dumps({"source": plan_path if plan_path is not None else plan_source,
+                                          "definition": plan.get("definition")})
             stored = c.execute(
                 "INSERT OR IGNORE INTO plans (plan_sha256, plan_schema, tier, content, provenance, "
                 "stored_at) VALUES (?, ?, ?, ?, ?, ?)",

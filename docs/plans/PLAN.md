@@ -969,6 +969,8 @@ Decisions (maintainer, 2026-12-11):
 - **D5:** the full profile with a real harness is verified with the fake harness only.
 - **D6:** credentials for live runs come from the official login into the runner's own config dir
   (or an explicitly granted API key); WellForge reads no Keychain entry and persists nothing (R13).
+  *Reconciled 2026-12-13 (WF-009 D3):* the API-key mode is a reserved extension point in WF-009, refused at
+  readiness; end-to-end API-key execution is assigned to WF-008C.
 - **D7:** authorized external operations: feature-branch push and CI, at most three live runs within
   USD 6, a fast-forward to main once every gate passes; release and tag excluded.
 
@@ -1124,6 +1126,14 @@ verified on the connection used, with a recorded trusted group (root-equivalent)
     - *Done when:* a regression test swaps the plan file between the derivation and the store write and shows
       the run is either consistent with the snapshot or refused, never mixed; and a test shows an invalid plan
       is refused before any task is derived.
+    - *Status (2026-12-13): fixed in WF-009.* The operator transferred B-1 to WF-009 (final evaluation
+      remediation, decision D1), superseding the earlier assignment to WF-008B T12. `submit` now takes one
+      bounded snapshot (`forgerun.store.read_plan_snapshot`: `_read_plan_file`, now bounded on the read itself,
+      then `_validate_plan`), derives everything from it, persists the same bytes with `create_run(plan_bytes=)`
+      and refuses `plan_not_executable` if the recorded `plan_sha256` differs from the snapshot's. Regressions in
+      `scripts/tests/forgesched-request.test.py` (B-1 section) fail on the old code and pass on the new. The plan
+      read is not no-follow (no existing guarantee required it; the single read resolves a link once).
+      WF-008B T12 now verifies the invariant after integration and does not implement a competing fix.
 - ☐ **WF-008C: controlled egress.** An enforced outbound policy; until then no cloud-connected isolated harness.
 - ☐ **WF-009 / WF-010.** The scheduler, the operator-to-service channel, automatic reconciliation, credential
   renewal and revocation, the authorization verifier and policy enforcement.

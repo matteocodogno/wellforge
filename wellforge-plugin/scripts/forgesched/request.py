@@ -20,7 +20,7 @@ kernel; any `uid` / `user` / `caller` field in a body is dropped unread (`IDENTI
 4. effective risk = max(declared, spec `risk:`) by forge-state's `RISK_RANK`; `native` only when
    forge-state's `native_assessment` allows it and the risk is not critical (`profile_not_permitted`);
    the profile is never changed;
-5. the plan `compiled/[native/]<rigor>.plan.json`;
+5. the plan `compiled/[native/]<rigor>.plan.json`: one bounded snapshot, validated once (B-1);
 6. `dispatch.build_tasks` - the executability check (`plan_not_executable`);
 7. adapter, backend, the **execution envelope** and `readiness()` and `verification.required` against this node
    (`harness_unavailable`, `node_unavailable`, `credential_unavailable`, `verification_unavailable`). The envelope check (`check_envelope`, AC-5.1) asks
@@ -30,7 +30,7 @@ kernel; any `uid` / `user` / `caller` field in a body is dropped unread (`IDENTI
    code in `detail.refusal_code`) before any row, readiness probe or credential lookup. Dispatch still negotiates every attempt with WF-008A (defense in depth);
 8. the budget cap kind from the adapter (`soft` unless it declares `strict`);
 9. the writes, each under a request id derived from `request_id`, so a crash part-way is finished by a
-   replay: run (`create_run(plan_path=...)`), `run_request` (fingerprint = `canonical.fingerprint`), tasks,
+   replay: run (`create_run(plan_bytes=...)`, the step-5 snapshot), `run_request` (fingerprint = `canonical.fingerprint`), tasks,
    specs, edges, budget (`run_deadline_utc = now + run_wall_s`), the `granted` approval rows of the
    preauthorized gates, and last the run head = base, which marks the submit complete.
 
@@ -69,6 +69,7 @@ if _SCRIPTS not in sys.path:
 from forgerun import canonical  # noqa: E402
 from forgerun.clock import format_ts, parse_ts  # noqa: E402
 from forgerun.errors import StoreError  # noqa: E402
+from forgerun import store as rstore  # noqa: E402
 
 SCHEMA = "wellforge-run-request/1"
 PLUGIN_DIR = os.path.dirname(_SCRIPTS)
@@ -587,14 +588,19 @@ def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, 
         if not ok:
             raise SchedError("profile_not_permitted", "the native profile is not permitted for this request",
                              {"profile": "native", "effective_risk": effective, "reasons": reasons[:8]})
-    # 5. the plan
+    # 5. the plan: ONE bounded snapshot, validated by the store's authoritative validator (B-1, WF-009 D1). Tasks,
+    # edges, footprints, gates and approval bindings are derived from this plan only, and these exact bytes are
+    # what create_run persists (plan_bytes): a compiled-plan file replaced after this read cannot split them.
     path = _plan_path(req)
     try:
-        with open(path, "rb") as f:
-            plan = json.loads(f.read().decode("utf-8"))
-    except (OSError, ValueError) as e:
-        raise SchedError("plan_not_executable", "the compiled plan %s cannot be read: %s" % (path, e),
-                         {"plan": path, "missing": [{"plan": path, "reason": "unreadable"}]})
+        plan_raw, plan = rstore.read_plan_snapshot(path)
+    except StoreError as e:
+        reason = e.detail.get("reason", "unreadable")
+        raise SchedError("plan_not_executable", "the compiled plan %s cannot be used: %s" % (path, e.message),
+                         {"plan": path, "missing": [{"plan": path, "reason": reason}]}) from None
+    except RuntimeError as e:      # a broken install (the plan schema unreadable): fail closed, structured, before any row
+        raise SchedError("plan_not_executable", "the compiled plan %s cannot be validated: %s" % (path, str(e)[:200]),
+                         {"plan": path, "missing": [{"plan": path, "reason": "validator_unavailable"}]}) from None
     # 6. executability (before any row)
     name = req["harness"]["adapter"]
     adapter = (adapters or {}).get(name)
@@ -632,16 +638,21 @@ def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, 
     # 8. cap kind
     cap_kind = "strict" if caps.get("cap_kind") == "strict" else "soft"
     # 9. writes
-    return _write(store, req, digest, caller_uid, plan, path, built, effective, cap_kind, clock)
+    return _write(store, req, digest, caller_uid, plan, plan_raw, path, built, effective, cap_kind, clock)
 
 
-def _write(store, req, digest, caller_uid, plan, path, built, effective, cap_kind, clock):
+def _write(store, req, digest, caller_uid, plan, plan_raw, path, built, effective, cap_kind, clock):
     rid = req["request_id"]
 
     def sub(*parts):
         return "submit:%s:%s" % (rid, ":".join(parts))
-    run_id = store.create_run(request_id=sub("run"), feature=req["feature"].split("/", 1)[1], command="headless",
-                              plan_path=path)["run_id"]
+    created = store.create_run(request_id=sub("run"), feature=req["feature"].split("/", 1)[1], command="headless",
+                               plan_bytes=plan_raw, plan_source=path)
+    # defense in depth: create_run validated these same bytes, so the digests agree unless the store itself is defective
+    if created["plan_sha256"] != plan["plan_sha256"]:
+        raise SchedError("plan_not_executable", "the persisted plan differs from the authorized one",
+                         {"plan": path, "authorized": plan["plan_sha256"], "persisted": created["plan_sha256"]})
+    run_id = created["run_id"]
     store.record_run_request(request_id=sub("request"), run_id=run_id, request=req, request_sha256=digest,
                              caller_uid=caller_uid, profile=req["profile"], base_sha=req["base"],
                              effective_risk=effective)
