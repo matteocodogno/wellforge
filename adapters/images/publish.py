@@ -139,7 +139,10 @@ def publish(name, owner, repo, revision, run_id, plan, workdir):
         raise SystemExit("%s: platform or user mismatch" % name)
     return {"image": name, "repository": ref, "index_digest": index, "platform": PLATFORM, "manifest_digest": pdig,
             "image_id": info["Id"], "revision": revision, "run_id": run_id, "user": user,
-            "provenance": dict(prov, packages=pins), "tag_is_navigation_only": "%s:%s" % (ref, revision)}
+            "provenance": dict(prov, packages=pins), "tag_is_navigation_only": "%s:%s" % (ref, revision),
+            # exactly the node's publication pin (forgenode.images.check_published): definition.json "published" and,
+            # for the enforcement image, forgeworker.egress.ENFORCEMENT_IMAGE["published"]
+            "pin": {"repository": ref, "platform": PLATFORM, "manifest_digest": pdig, "image_id": info["Id"]}}
 
 
 def main(argv=None):
