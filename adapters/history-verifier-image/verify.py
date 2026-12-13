@@ -364,6 +364,8 @@ def main(argv=None):
     ap.add_argument("--plugin", default="/opt/wellforge/gate")
     ap.add_argument("--config", default=None, help="default: <plugin>/config/gates/betterleaks.toml")
     args = ap.parse_args(argv)
+    # absolute: git runs with -C in private repositories, where a relative `--input .` (the image's argv) would not resolve
+    args.input, args.plugin = os.path.abspath(args.input), os.path.abspath(args.plugin)
     if args.config is None:
         args.config = os.path.join(args.plugin, "config", "gates", "betterleaks.toml")
     try:

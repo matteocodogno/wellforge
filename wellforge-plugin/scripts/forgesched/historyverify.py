@@ -69,7 +69,7 @@ REFUSING = ("predating",)              # a failing check that refuses (prepare's
 # `manifest_digest` and `image_id` are recorded from the authorized publication workflow; None = unpublished = unusable.
 HISTORY_VERIFIER_IMAGE = {"base_image": "python:3.12-slim",
                           "base_image_digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
-                          "dockerfile_sha256": "cfb25c2192dbbcab81725dbe0884aa77d4bbe05cbdc1b8c7f5ac5e8262903a2c",
+                          "dockerfile_sha256": "f1fbae987aca68627931075aa284b51b925cb4cae5022bcd11c8e02770281029",
                           "packages": ("ca-certificates", "git"),
                           "betterleaks": {"version": "1.9.0",
                                           "linux_arm64_sha256": "1d39116e0a58dc94574715e2aa12a2dbd5062f193eee3fec011fef6ba06bd13b",
