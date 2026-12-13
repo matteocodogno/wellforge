@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""The cloud-execution pin (WF-008B T7; AC-10, AC-9; plan §8, §9).
+
+1. Static scan: no code path in `forgenode/*.py`, `forge-node.py` or `config/node/**` sets a network policy of
+   `unrestricted`/`allowlist` or any egress switch. The scanner itself is tested on fixtures, so an injected
+   `network_policy = "unrestricted"` fails it.
+2. `config.validate` refuses any extra key (a network policy, an egress switch, ...), at every level.
+3. Import graph: nothing in forgeworker/, forgerun/, hooks/ or the other plugin scripts imports forgenode (AST).
+4. `doctor` always reports `cloud_connected: unavailable (WF-008C)`, whatever the host state.
+"""
+import ast
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import forgenode_testlib as T  # noqa: E402
+
+from forgenode import config as CF  # noqa: E402
+from forgenode import doctor as D  # noqa: E402
+from forgenode import layout as L  # noqa: E402
+
+C = T.Checker("forgenode-policy")
+SCRIPTS = os.path.dirname(HERE)
+PLUGIN = os.path.dirname(SCRIPTS)
+TMP = T.make_tmp()
+
+# ── 1. the static scanner ────────────────────────────────────────────────────────────────────────────
+# A capability value, or a name that switches network access. Matched in identifiers and in string constants.
+VALUE = re.compile(r"\b(unrestricted|allowlist)\b", re.I)
+NAME = re.compile(r"network_?policy|egress|network_?mode|allow_?network|internet_?access", re.I)
+SAFE_VALUES = ("none",)                     # the only network policy forgenode may ever name (WF-008A `none`)
+DENY_NAME = re.compile(r"^_?(REFUSED|DENIED|FORBIDDEN)_")   # module-level denylists: listing a value there refuses it
+
+
+def _docstrings(tree):
+    out = set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.body:
+            b = n.body[0]
+            if isinstance(b, ast.Expr) and isinstance(getattr(b, "value", None), ast.Constant) and isinstance(b.value.value, str):
+                out.add(id(b.value))
+    return out
+
+
+def _subtree(node):
+    return {id(x) for x in ast.walk(node)}
+
+
+def _allowed_nodes(tree):
+    """Nodes in a justified refusal/denylist context:
+    - the test of an `if` whose body starts with `raise` (the value is compared in order to refuse it);
+    - a `raise` statement (its message names what is refused; an exception sets nothing);
+    - the value of a module-level `REFUSED_*`/`DENIED_*`/`FORBIDDEN_*` assignment (a denylist);
+    - a network-policy name assigned/passed/keyed with exactly the safe value `none`."""
+    ok = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.If) and n.body and isinstance(n.body[0], ast.Raise):
+            ok |= _subtree(n.test)
+        elif isinstance(n, ast.Raise):
+            ok |= _subtree(n)
+        elif isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and DENY_NAME.match(t.id) for t in n.targets):
+            ok |= _subtree(n)
+        if isinstance(n, ast.keyword) and n.arg and NAME.search(n.arg) and _is_safe(n.value):
+            ok |= _subtree(n)
+        elif isinstance(n, ast.Assign) and _is_safe(n.value) and all(_name_of(t) and NAME.search(_name_of(t)) for t in n.targets):
+            ok |= _subtree(n)
+        elif isinstance(n, ast.Dict):
+            for k, v in zip(n.keys, n.values):
+                if isinstance(k, ast.Constant) and isinstance(k.value, str) and NAME.search(k.value) and _is_safe(v):
+                    ok |= _subtree(k) | _subtree(v)
+    return ok
+
+
+def _is_safe(v):
+    return isinstance(v, ast.Constant) and v.value in SAFE_VALUES
+
+
+def _name_of(n):
+    return n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else None
+
+
+def scan_python(text, label):
+    tree = ast.parse(text, label)
+    skip, ok = _docstrings(tree), _allowed_nodes(tree)
+    found = []
+    for n in ast.walk(tree):
+        if id(n) in ok or id(n) in skip:
+            continue
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            if VALUE.search(n.value) or NAME.search(n.value):
+                found.append("%s:%d string %r" % (label, n.lineno, n.value[:60]))
+            continue
+        ident = (n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else
+                 n.arg if isinstance(n, (ast.keyword, ast.arg)) else
+                 n.name if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else None)
+        if ident and (NAME.search(ident) or VALUE.search(ident)):
+            found.append("%s:%d name %s" % (label, getattr(n, "lineno", 0), ident))
+    return found
+
+
+def scan_data(text, label):
+    """config/node/**: JSON is walked (keys and string values); anything else is scanned line by line, comments removed."""
+    found = []
+    if label.endswith(".json"):
+        def walk(v, where):
+            if isinstance(v, dict):
+                for k, x in v.items():
+                    if NAME.search(k) or VALUE.search(k):
+                        found.append("%s: key %s" % (label, where + "/" + k))
+                    walk(x, where + "/" + k)
+            elif isinstance(v, list):
+                for i, x in enumerate(v):
+                    walk(x, "%s[%d]" % (where, i))
+            elif isinstance(v, str) and (VALUE.search(v) or NAME.search(v)):
+                found.append("%s: value at %s" % (label, where))
+        walk(json.loads(text), "")
+        return found
+    for i, line in enumerate(text.splitlines(), 1):
+        code = re.sub(r"(^|\s)#.*$", "", line)
+        if VALUE.search(code) or NAME.search(code):
+            found.append("%s:%d %s" % (label, i, code.strip()[:80]))
+    return found
+
+
+def scan_tree():
+    found, scanned = [], []
+    pkg = os.path.join(SCRIPTS, "forgenode")
+    files = [os.path.join(pkg, n) for n in sorted(os.listdir(pkg)) if n.endswith(".py")]
+    cli = os.path.join(SCRIPTS, "forge-node.py")
+    if os.path.exists(cli):
+        files.append(cli)
+    for p in files:
+        with open(p, encoding="utf-8") as f:
+            found += scan_python(f.read(), os.path.relpath(p, PLUGIN))
+        scanned.append(p)
+    cfg = os.path.join(PLUGIN, "config", "node")
+    for d, _, names in os.walk(cfg):
+        for n in sorted(names):
+            p = os.path.join(d, n)
+            with open(p, encoding="utf-8", errors="replace") as f:
+                found += scan_data(f.read(), os.path.relpath(p, PLUGIN))
+            scanned.append(p)
+    return found, scanned
+
+
+# the scanner on fixtures: every injected capability is found, every justified context is not
+BAD = {
+    "assign": 'network_policy = "unrestricted"\n',
+    "keyword": 'run(task, network_policy="allowlist")\n',
+    "attribute": 'req.network_policy = "unrestricted"\n',
+    "dict key": 'cfg = {"network_policy": "unrestricted"}\n',
+    "egress switch": 'cfg = {"egress": True}\n',
+    "egress attr": 'node.egress_enabled = 1\n',
+    "egress function": 'def enable_egress():\n    pass\n',
+    "value alone": 'POLICY = "unrestricted"\n',
+    "compare without refusal": 'if p == "unrestricted":\n    enable()\n',
+    "set before a raise": 'req.network_policy = "unrestricted"\nraise NodeError("x", "y")\n',
+    "network mode": 'spec["NetworkMode"] = "bridge"\n',
+}
+for desc, src in BAD.items():
+    C.true("scanner finds an injected capability (%s)" % desc, scan_python(src, "fixture.py"))
+GOOD = {
+    "docstring": '"""Never `unrestricted`, never egress (AC-10)."""\n',
+    "comment": '# network_policy = "unrestricted" is refused by WF-008A\nx = 1\n',
+    "refusal": 'if req.network_policy in ("unrestricted", "allowlist"):\n    raise NodeError("config_invalid", "no egress")\n',
+    "denylist": 'REFUSED_POLICIES = ("unrestricted", "allowlist")\n',
+    "the safe value": 'run(task, network_policy="none")\nnetwork_policy = "none"\nd = {"network_policy": "none"}\n',
+}
+for desc, src in GOOD.items():
+    C.check("scanner allows a justified context (%s)" % desc, scan_python(src, "fixture.py"), [])
+C.true("data scanner finds a JSON key", scan_data('{"vm": {"network_policy": "none"}}', "x.json"))
+C.true("data scanner finds a JSON value", scan_data('{"mode": "unrestricted"}', "x.json"))
+C.true("data scanner finds a YAML key", scan_data("networks:\n  egress: allow\n", "x.yaml"))
+C.check("data scanner ignores YAML comments", scan_data("# no egress here\nmounts: []\n", "x.yaml"), [])
+
+# an injected file in a copy of the package fails the pin (the done-when of T7)
+inj = os.path.join(TMP, "injected.py")
+with open(inj, "w") as f:
+    f.write('"""A module."""\nfrom .errors import NodeError\n\n\ndef configure(rec):\n    rec["x"] = 1\n    network_policy = "unrestricted"\n    return network_policy\n')
+with open(inj, encoding="utf-8") as f:
+    C.true("the pin fails on an injected `network_policy = \"unrestricted\"`", scan_python(f.read(), "forgenode/injected.py"))
+
+# the real tree
+found, scanned = scan_tree()
+C.check("forgenode, forge-node.py and config/node set no network capability (AC-10)", found, [])
+C.true("the scan covers the package (doctor, config, layout)",
+       {"doctor.py", "config.py", "layout.py"} <= {os.path.basename(p) for p in scanned})
+
+# ── 2. config.validate refuses any extra key, at every level ─────────────────────────────────────────
+for key, val in [("network_policy", "unrestricted"), ("network_policy", "none"), ("egress", True), ("allowlist", ["x"]),
+                 ("network", {"mode": "unrestricted"}), ("cloud_connected", True), ("capabilities", ["net"])]:
+    C.raises("top-level %s refused" % key, "config_invalid", lambda k=key, v=val: CF.validate(T.sample_config(**{k: v})))
+base = T.sample_config()
+for section in ("service", "ops", "operator", "runtime"):
+    rec = T.sample_config()
+    rec[section] = dict(base[section], egress=True)
+    C.raises("%s.egress refused" % section, "config_invalid", lambda r=rec: CF.validate(r))
+rec = T.sample_config(credentials=[{"name": "ANTHROPIC_API_KEY", "purpose": "harness:claude-code", "network_policy": "unrestricted"}])
+C.raises("slot with a network policy refused", "config_invalid", lambda: CF.validate(rec))
+for target in ("unrestricted", "allowlist", "cloud"):
+    C.raises("target %s refused" % target, "config_invalid", lambda t=target: CF.validate(T.sample_config(target=t)))
+
+# ── 3. import graph: nothing outside forgenode imports it (AC-9) ─────────────────────────────────────
+MOD = re.compile(r"^forgenode(\.|$)")
+
+
+def imports_forgenode(text, label):
+    tree = ast.parse(text, label)
+    hits = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            hits += ["%s:%d import %s" % (label, n.lineno, a.name) for a in n.names if MOD.match(a.name)]
+        elif isinstance(n, ast.ImportFrom):
+            if n.module and MOD.match(n.module):
+                hits.append("%s:%d from %s" % (label, n.lineno, n.module))
+            elif any(MOD.match(a.name) for a in n.names):
+                hits.append("%s:%d from %s import forgenode" % (label, n.lineno, "." * n.level + (n.module or "")))
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and MOD.match(n.value):
+            hits.append("%s:%d dynamic %r" % (label, n.lineno, n.value))      # importlib / __import__ by name
+    return hits
+
+
+for desc, src in {"import": "import forgenode\n", "import sub": "import forgenode.config as c\n",
+                  "from": "from forgenode import doctor\n", "from sub": "from forgenode.layout import Layout\n",
+                  "relative": "from .. import forgenode\n", "dynamic": "importlib.import_module('forgenode.service')\n",
+                  "__import__": "__import__('forgenode')\n"}.items():
+    C.true("import scanner finds %s" % desc, imports_forgenode(src, "fixture.py"))
+C.check("import scanner ignores forgeworker", imports_forgenode("from forgeworker import node\nimport forgerun\n", "f.py"), [])
+
+
+def outside_files():
+    """Every .py of the plugin except forgenode itself, its CLI and its own suites; plus every hook file."""
+    out = []
+    for top in (SCRIPTS, os.path.join(PLUGIN, "hooks")):
+        for d, dirs, names in os.walk(top):
+            dirs[:] = [x for x in dirs if x not in ("forgenode", "__pycache__")]
+            for n in names:
+                if n == "forge-node.py" or n.startswith(("forgenode-", "forgenode_")):
+                    continue
+                out.append(os.path.join(d, n))
+    return sorted(out)
+
+
+hits, n_py, n_hook = [], 0, 0
+for p in outside_files():
+    rel = os.path.relpath(p, PLUGIN)
+    if p.endswith(".py"):
+        n_py += 1
+        with open(p, encoding="utf-8") as f:
+            hits += imports_forgenode(f.read(), rel)
+    elif rel.startswith("hooks" + os.sep):
+        n_hook += 1
+        with open(p, encoding="utf-8", errors="replace") as f:
+            if re.search(r"forgenode|forge-node\.py", f.read()):
+                hits.append("%s mentions forgenode" % rel)
+C.check("no forgeworker/forgerun/hook/plugin-script module imports forgenode (AC-9)", hits, [])
+C.true("the import scan covers forgeworker, forgerun and the hooks",
+       n_py > 50 and n_hook > 5 and any("forgeworker" in p for p in outside_files())
+       and any("forgerun" + os.sep in p for p in outside_files()))
+
+# ── 4. doctor always reports cloud_connected unavailable (AC-10) ─────────────────────────────────────
+C.check("the constant", L.CLOUD_CONNECTED, "unavailable (WF-008C)")
+
+
+def boom(argv):
+    raise OSError(5, "no service manager")
+
+
+for platform in ("darwin", "linux"):
+    empty = os.path.join(TMP, "empty-" + platform)
+    os.mkdir(empty, 0o700)
+    for desc, runner in (("nothing installed", lambda argv: (1, "", "")), ("runner broken", boom)):
+        r = D.run(L.Layout(platform, root=empty), runner=runner, owners=(0, os.geteuid()), now=0)
+        C.check("%s %s: cloud_connected" % (platform, desc), r["cloud_connected"], L.CLOUD_CONNECTED)
+        C.true("%s %s: rendered" % (platform, desc), "cloud_connected: unavailable (WF-008C)" in D.render(r))
+        C.check("%s %s: not ok" % (platform, desc), r["ok"], False)
+C.check("doctor names no other cloud state",
+        [n.value for n in ast.walk(ast.parse(open(D.__file__, encoding="utf-8").read()))
+         if isinstance(n, ast.Constant) and isinstance(n.value, str) and re.search(r"cloud.?connected\b.*\b(on|true|yes|available)\b", n.value, re.I)],
+        [])
+
+T.cleanup(TMP)
+C.done()

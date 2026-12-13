@@ -231,7 +231,7 @@ elif python3 -c "import yaml" >/dev/null 2>&1 || have uv; then
     # The run-state suites (WF-007) refuse a Python whose linked SQLite is older than 3.51.3
     # (a system Python often is), so they get their own runner just below.
     # (forgerun-adr and forgeworker-adr are document-only and need no SQLite, so the generic runner keeps them.)
-    case "$(basename "$t")" in forgerun-adr.test.py|forgeworker-adr.test.py) ;; forgerun-*.test.py|forgeworker-*.test.py|forgesched-*.test.py) continue ;; esac
+    case "$(basename "$t")" in forgerun-adr.test.py|forgeworker-adr.test.py) ;; forgerun-*.test.py|forgeworker-*.test.py|forgesched-*.test.py|forgenode-*.test.py) continue ;; esac
     run "$(basename "$t")" pyrun "$t"
   done
 else
@@ -308,7 +308,7 @@ fi
 # forgesched writes the WF-007 store (SQLite >= 3.51.3) and reads spec frontmatter through
 # forge-state.py (pyyaml), so it runs on forgerun's runner. Named as well as globbed, like the
 # suites above, so a deleted or renamed one fails instead of quietly shrinking the sweep.
-FORGESCHED_SUITES="forgesched-request forgesched-gateway forgesched-scheduler forgesched-ownership forgesched-delivery forgesched-policy forgesched-supervisor forgesched-accounting forgesched-privstate forgesched-history forgesched-scenarios"
+FORGESCHED_SUITES="forgesched-request forgesched-gateway forgesched-scheduler forgesched-ownership forgesched-delivery forgesched-policy forgesched-supervisor forgesched-accounting forgesched-privstate forgesched-history forgesched-scenarios forgesched-autonomous"
 # The suites that drive the execution adapters live in scripts/tests (never shipped: the plugin must not
 # reference adapters/runtime); the others in wellforge-plugin/scripts/tests.
 for t in $FORGESCHED_SUITES; do
@@ -344,6 +344,24 @@ if [ "${WF009_LIVE:-}" = 1 ] && [ -n "${WF009_CLAUDE_CONFIG_DIR:-}" ]; then
   run "forgesched-live.test.py (LIVE: one paid Claude Code attempt)" forgerun_py scripts/tests/forgesched-live.test.py
 else
   skip "forgesched-live.test.py (live Claude Code)" "WF009_LIVE=1 and WF009_CLAUDE_CONFIG_DIR are not both set: NOT a verification of the Claude Code adapter; opt-in and paid, never in CI"
+fi
+
+# ── 3a'''. the node-deployment suites (WF-008B) ──────────────────────────────────────
+# forgenode is standard library only, like forgeworker, so it shares that runner. Everything here
+# runs against a staging root and fake system seams: none of it installs, provisions or reads a
+# credential on this host, and none of it is real-host evidence (that is the provisioning window,
+# docs/NODE-PROVISIONING.md). forgenode-install's store section needs SQLite >= 3.51.3 and says
+# "SKIPPED: not a verification" without it. Named as well as globbed, as above.
+for t in forgenode-layout forgenode-bundle forgenode-identity forgenode-install forgenode-services forgenode-secrets forgenode-bootstrap forgenode-limalaunch forgenode-runtimeid forgenode-doctor forgenode-policy forgenode-cli forgenode-service forgenode-images forgenode-docs forgenode-proof; do
+  [ -f "wellforge-plugin/scripts/tests/$t.test.py" ] \
+    || { skip "$t.test.py" "missing - did the layout move?"; FAILED=$((FAILED + 1)); }
+done
+if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1 || have uv; then
+  for t in wellforge-plugin/scripts/tests/forgenode-*.test.py; do
+    run "$(basename "$t")" forgeworker_py "$t"
+  done
+else
+  skip "node-deployment suites (forgenode-*)" "no python3 >= 3.9 and no uv for a managed Python"
 fi
 
 # The shipped layout (WF-007 T10): generates the Codex layout and runs forge-run.py from it. The

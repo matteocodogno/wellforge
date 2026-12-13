@@ -8,14 +8,26 @@ worker lifecycle it drives). Modules:
 * `dispatch` - a compiled plan to tasks, edges and specs, with the executability check;
 * `gateway`  - the local `AF_UNIX` gateway (peer uid from the kernel, a closed command set);
 * `policy`   - pure scheduling functions (ready set, footprint overlap, completion edges, retry stub);
-* `scheduler`- ownership of a state directory and the dispatch tick.
+* `scheduler`- ownership of a state directory and the dispatch tick;
+* `serve`    - the serving sequence both sessions share (recovery before the gateway and any dispatch);
+* `autonomous` - the `scheduler` session on a WF-008B autonomous node (T12).
 
 Trust statement (plan §5): the gateway authenticates the caller's uid; every process running as an
 operator uid, including host-backend workers, can connect; protected separation requires WF-008B.
+On an autonomous node (WF-008B T12) the scheduler runs as the service identity and the statement is
+`AUTONOMOUS_TRUST_STATEMENT`.
 """
 
 TRUST_STATEMENT = ("the gateway authenticates the caller's uid; every process running as an operator uid, "
                    "including host-backend workers, can connect; protected separation requires WF-008B")
+AUTONOMOUS_TRUST_STATEMENT = ("the gateway authenticates the caller's kernel peer uid against the root-owned operators "
+                              "file; the ops group only grants the connection; the scheduler, its state and its store "
+                              "belong to the service identity, which no operator or worker runs as")
+
+
+def trust_statement(cfg):
+    """The statement for this configuration's session."""
+    return AUTONOMOUS_TRUST_STATEMENT if getattr(cfg, "session", "runner") == "scheduler" else TRUST_STATEMENT
 
 
 class SchedError(Exception):
@@ -31,4 +43,4 @@ class SchedError(Exception):
         return {"ok": False, "error": self.code, "detail": dict(self.detail, message=self.message)}
 
 
-__all__ = ["SchedError", "TRUST_STATEMENT"]
+__all__ = ["SchedError", "TRUST_STATEMENT", "AUTONOMOUS_TRUST_STATEMENT", "trust_statement"]

@@ -200,6 +200,23 @@ that WF-008B provisions (WF-008 checks and fails closed), Docker Desktop is deve
 unavailable until WF-008C, and the real-Docker suite passed 193/0 in both mandatory Linux CI jobs (CI run 48285329759: rootless on Docker 29.10.1, rootful on Docker 28.0.4) and on a macOS Lima rootless run; Docker Desktop and Docker-in-Docker stand-ins are not CI, and no CI run covers WF-008B provisioning or macOS. Design and limits: `docs/adr/20261207-*.md`, `docs/adr/20261209-*.md`,
 [Features](docs/FEATURES.md).
 
+**Node deployment (WF-008B, in progress).** `wellforge-plugin/scripts/forge-node.py` builds the node WF-008
+checks for: a deterministic release bundle verified against the CI digest for its commit, an
+administrator-run install (service identity, protected trees, launchd/systemd definitions), read-only
+`verify` and `doctor`, and credential slots stored in the macOS System Keychain or systemd encrypted
+credentials, never in argv or a plaintext file. It is opt-in: nothing existing changes. **Linux is the
+autonomous target**; on Linux the node checks the real kernel credentials of its service and rootless Docker
+processes (not unit settings) and refuses to start on an unexpected group or process. **Native macOS autonomous
+deployment is deferred** (scope amendment 2026-12-12): on the real Mac the VM's Apple-launched helper kept the
+account's directory groups, so that acceptance failed and is recorded as failed; every autonomous `forge-node`
+entry point refuses on macOS, while trusted development on macOS is unchanged. A Linux node runs the WF-009
+scheduler as its service (recovery before any dispatch, the kernel-credential check again before every dispatch),
+behind a gateway socket that only the ops group can connect to and that authorizes only the uids listed in a
+root-owned operators file; the scheduler, its state and its store belong to the service identity. Honest limits: no
+execution adapter runs on a node yet, so it dispatches nothing until WF-008C; no cloud-connected execution before WF-008C; no
+published worker image yet; the runtime shares the service identity (a VM escape is a control-plane
+compromise). Decision: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`.
+
 **Factory performance (WF-024).** A feature is authorized once: `spec.md` may carry `risk:`
 (`low | standard | critical`, separate from `rigor:`, never lowered by edit) and an `envelope:`
 of preauthorized operations and budgets, and the agents ask the operator only about four fixed
@@ -255,8 +272,8 @@ endpoint, model or MCP server; AGENTS.md and CLAUDE.md are still read as instruc
 pinned CLI with a hostile fixture; these are Claude Code's controls, not an OS sandbox. **Trust model:**
 the gateway authenticates the kernel peer uid and offers a closed command set, but every process
 running as your uid, host workers included, can reach it and write the run store and `repo.git`,
-approvals included; separating them is WF-008B. This is trusted automated execution, not autonomous
-operation. **Limits:** on macOS the host backend cannot prove a worker's process group has ended, so a
+approvals included; on a WF-008B Linux node the same scheduler runs as a separate service identity instead (see
+above). This is trusted automated execution, not autonomous operation. **Limits:** on macOS the host backend cannot prove a worker's process group has ended, so a
 host attempt there ends `needs_human` and its native verdict stays unverified, while a CLI-started
 runner cannot yet run container attempts (image and runtime provisioning is WF-008B), so on macOS no
 CLI-started run reaches a verified verdict unattended yet; the full profile is verified with the fake harness only; one

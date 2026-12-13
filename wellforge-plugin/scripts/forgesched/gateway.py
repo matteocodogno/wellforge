@@ -16,6 +16,10 @@
 * **Trust.** The socket's mode keeps other uids out, nothing more: every process running as an operator
   uid, including a host-backend worker and the harness it runs, can connect and is authorized by its
   uid's roles alone. Protected separation requires WF-008B (`TRUST_STATEMENT`).
+* **Autonomous node (WF-008B T12).** With `cfg.socket_gid` the socket is `<ipc>/sched.sock` instead: owned by the
+  service identity, of the ops group, mode 0660, in a 0750/2750 directory of that group (`verify_shared_place`), checked
+  at bind and before every accepted connection like the trusted-development place. The group grants the connection
+  only; who may speak is still the peer uid against the root-owned operators file (`AUTONOMOUS_TRUST_STATEMENT`).
 
 The gateway is a thread. It opens its own store handle in that thread (SQLite handles are per thread)
 and serves one connection at a time; no store transaction is open while it waits for a connection or
@@ -37,7 +41,7 @@ import threading
 import time
 import uuid
 
-from . import SchedError, TRUST_STATEMENT, request as R
+from . import SchedError, TRUST_STATEMENT, request as R, trust_statement  # noqa: F401
 
 _SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SCRIPTS not in sys.path:
@@ -164,9 +168,14 @@ def send_frame(conn, obj, *, timeout=READ_DEADLINE_S):
 
 
 # ── the socket's place ─────────────────────────────────────────────────────────────────────────
-def verify_place(state_dir, sock_path, *, allow_sticky=False, expect=None):
+def verify_place(state_dir, sock_path, *, allow_sticky=False, expect=None, group=None):
     """The state dir is owner-only on a trusted chain; the socket is ours, not a link, mode 0600 exactly
-    (no group/other bit); with `expect` = (dev, ino), still the socket we bound."""
+    (no group/other bit); with `expect` = (dev, ino), still the socket we bound.
+
+    With `group` (an autonomous node, WF-008B T12) the socket lives in the IPC directory instead (`state_dir` is then
+    that directory): see `verify_shared_place`."""
+    if group is not None:
+        return verify_shared_place(state_dir, sock_path, group, allow_sticky=allow_sticky, expect=expect)
     try:
         os.close(_fs.open_dir_chain(state_dir, private_leaf=True, allow_sticky=allow_sticky))
         _fs.check_socket_path(sock_path, allow_sticky=allow_sticky)
@@ -183,14 +192,73 @@ def verify_place(state_dir, sock_path, *, allow_sticky=False, expect=None):
     return st
 
 
-def bind_socket(state_dir, sock_path, *, allow_sticky=False):
-    """Bind the gateway socket (0600) in the verified state dir. A stale socket of ours is replaced; anything
-    else at that name is refused."""
+SHARED_SOCKET_MODE = 0o660
+
+
+def _shared_dir(ipc_dir, group, allow_sticky):
+    """The IPC directory of an autonomous node (WF-008B plan §2, §10): a trusted chain, the leaf owned by this euid and
+    group `group`, no write bit for group or other and nothing for other (0750 or 2750). Returns its stat."""
     try:
-        os.close(_fs.open_dir_chain(state_dir, private_leaf=True, allow_sticky=allow_sticky))
+        dfd = _fs.open_dir_chain(ipc_dir, allow_sticky=allow_sticky)
     except WorkerError as e:
-        raise SchedError("gateway_unsafe", "the state dir cannot be trusted: %s" % e.message,
-                         dict(e.detail, path=state_dir)) from None
+        raise SchedError("gateway_unsafe", "the gateway's directory cannot be trusted: %s" % e.message,
+                         dict(e.detail, path=ipc_dir)) from None
+    try:
+        st = os.fstat(dfd)
+    finally:
+        os.close(dfd)
+    problem = ("owner" if st.st_uid != os.geteuid() else
+               "group" if st.st_gid != group else
+               "mode" if st.st_mode & 0o027 or (st.st_mode & 0o7777) & ~0o2750 else None)
+    if problem:
+        raise SchedError("gateway_unsafe", "%s must be ours, of group %d, mode 0750 or 2750 (%s: uid %d gid %d mode %04o)"
+                         % (ipc_dir, group, problem, st.st_uid, st.st_gid, st.st_mode & 0o7777),
+                         {"reason": "dir_" + problem, "path": ipc_dir})
+    return st
+
+
+def verify_shared_place(ipc_dir, sock_path, group, *, allow_sticky=False, expect=None):
+    """The autonomous gateway's place (WF-008B T12, AC-11): `<ipc>/sched.sock`, a socket (not a link, one name) owned by
+    this euid, of the ops group `group`, mode 0660 exactly, in the IPC directory `_shared_dir` accepts. The group grants
+    TRANSPORT only: who may speak is still the kernel peer uid against the operators file. Checked at bind and before
+    every accepted connection is served."""
+    _shared_dir(ipc_dir, group, allow_sticky)
+    if os.path.dirname(sock_path) != ipc_dir:
+        raise SchedError("gateway_unsafe", "the socket must live directly in the IPC directory", {"path": sock_path})
+    try:
+        st = os.lstat(sock_path)
+    except FileNotFoundError:
+        raise SchedError("gateway_unsafe", "the socket %s is gone" % sock_path, {"reason": "missing", "path": sock_path}) from None
+    problem = ("not_socket" if not stat.S_ISSOCK(st.st_mode) else
+               "owner" if st.st_uid != os.geteuid() else
+               "group" if st.st_gid != group else
+               "mode" if (st.st_mode & 0o7777) != SHARED_SOCKET_MODE else
+               "nlink" if st.st_nlink != 1 else None)
+    if problem:
+        raise SchedError("gateway_unsafe", "the socket must be ours, of group %d, mode 0660 (%s: uid %d gid %d mode %04o)"
+                         % (group, problem, st.st_uid, st.st_gid, st.st_mode & 0o7777),
+                         {"reason": problem, "path": sock_path})
+    if expect is not None and (st.st_dev, st.st_ino) != expect:
+        raise SchedError("gateway_unsafe", "the socket at %s is not the one the gateway bound" % sock_path,
+                         {"reason": "replaced", "path": sock_path})
+    return st
+
+
+def bind_socket(state_dir, sock_path, *, allow_sticky=False, group=None):
+    """Bind the gateway socket (0600) in the verified state dir. A stale socket of ours is replaced; anything
+    else at that name is refused.
+
+    With `group` (autonomous node, T12): bind in the IPC directory `state_dir` (verified as `_shared_dir`), mode 0660.
+    The ops group is never set by chown (the service identity is in no supplementary group): the directory is setgid on
+    Linux and a BSD directory always gives its group, so the socket inherits it; anything else is refused."""
+    if group is not None:
+        _shared_dir(state_dir, group, allow_sticky)
+    else:
+        try:
+            os.close(_fs.open_dir_chain(state_dir, private_leaf=True, allow_sticky=allow_sticky))
+        except WorkerError as e:
+            raise SchedError("gateway_unsafe", "the state dir cannot be trusted: %s" % e.message,
+                             dict(e.detail, path=state_dir)) from None
     if os.path.dirname(sock_path) != state_dir:
         raise SchedError("gateway_unsafe", "the socket must live directly in the state dir", {"path": sock_path})
     try:
@@ -202,7 +270,7 @@ def bind_socket(state_dir, sock_path, *, allow_sticky=False):
     except FileNotFoundError:
         pass
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    old = os.umask(0o177)
+    old = os.umask(0o177 if group is None else 0o117)
     try:
         s.bind(sock_path)
     except OSError:
@@ -210,9 +278,17 @@ def bind_socket(state_dir, sock_path, *, allow_sticky=False):
         raise
     finally:
         os.umask(old)
-    os.chmod(sock_path, 0o600)
+    os.chmod(sock_path, 0o600 if group is None else SHARED_SOCKET_MODE)
     s.listen(16)
-    st = verify_place(state_dir, sock_path, allow_sticky=allow_sticky)
+    try:
+        st = verify_place(state_dir, sock_path, allow_sticky=allow_sticky, group=group)
+    except SchedError:
+        s.close()
+        try:
+            os.unlink(sock_path)
+        except OSError:
+            pass
+        raise
     return s, (st.st_dev, st.st_ino)
 
 
@@ -257,7 +333,8 @@ class Gateway:
         return self.cfg.socket_path
 
     def bind(self):
-        self._sock, self._ident = bind_socket(self.cfg.state_dir, self.socket_path, allow_sticky=self.cfg.allow_sticky)
+        self._sock, self._ident = bind_socket(self.cfg.socket_dir, self.socket_path, allow_sticky=self.cfg.allow_sticky,
+                                              group=self.cfg.socket_gid)
         return self
 
     def start(self):
@@ -329,7 +406,8 @@ class Gateway:
         """One connection: re-verify the place, read the peer uid, read one frame, reply once."""
         uid, command = None, "?"
         try:
-            verify_place(self.cfg.state_dir, self.socket_path, allow_sticky=self.cfg.allow_sticky, expect=self._ident)
+            verify_place(self.cfg.socket_dir, self.socket_path, allow_sticky=self.cfg.allow_sticky, expect=self._ident,
+                         group=self.cfg.socket_gid)
             uid, self.last_peer_method = self.peer(conn)
             if self.cfg.roles_of(uid) is None:     # L4: an unlisted uid is refused before a byte of its frame is read
                 raise SchedError("caller_unknown", "uid %s is not listed in the operators file" % uid, {"uid": uid})
@@ -361,7 +439,7 @@ class Gateway:
                 return R.decide(store, self.cfg, args, uid, "granted" if command == "approve" else "rejected")
             roles = R.check_role(self.cfg, uid, command)
             if command == "ping":
-                return {"ok": True, "command": "ping", "uid": uid, "roles": sorted(roles), "trust": TRUST_STATEMENT}
+                return {"ok": True, "command": "ping", "uid": uid, "roles": sorted(roles), "trust": trust_statement(self.cfg)}
             if command == "list":
                 return {"ok": True, "command": "list", "runs": list_runs(store)}
             if command == "status":

@@ -11,6 +11,8 @@
   forge-sched.py reconcile --state DIR [<run>]
   forge-sched.py ping      --state DIR
   forge-sched.py doctor    --state DIR
+Every client command takes `--socket PATH` instead of `--state DIR`: on an autonomous node (WF-008B) the scheduler is the
+node service's `scheduler` session and operators reach `/run/wellforge/sched.sock` through the ops group.
 
 `serve` is a foreground process the operator starts (it never daemonizes): the runner session check, the
 ownership lock, the gateway thread and the scheduler loop, until SIGINT/SIGTERM. Every client command sends
@@ -50,38 +52,9 @@ def _state(args):
     return os.path.realpath(os.path.abspath(args.state))
 
 
-def _open_store(cfg):
-    from forgerun import Store
-    ensure_run_repo(cfg.run_repo)
-    return Store.open(cfg.run_repo)
-
-
-def ensure_run_repo(path):
-    """`<state>/repo.git`: the runner's own bare repository, where the store lives (R11). Created once, owner-only whatever the
-    operator's umask: git runs with a private umask in the child only (`privstate`), and the store's parent directory
-    (`repo.git/wellforge`, which forgerun would otherwise create with the process umask) is made 0700 before the store opens."""
-    from forgesched import privstate as PS
-    if not os.path.isdir(path):
-        import subprocess
-        env = R._git_env()
-        subprocess.run(["git", "init", "-q", "--bare", path], check=True, capture_output=True, env=env, umask=PS.PRIVATE_UMASK)
-        os.chmod(path, 0o700)
-    PS.mkdir_private(os.path.join(path, "wellforge"))
-    return path
-
-
-def check_private_state(state):
-    """Refuse runner state that is group/other-writable or not ours (`privstate.check_state`); never repaired here."""
-    from forgesched import privstate as PS
-    findings, count = PS.check_state(state)
-    if count:
-        raise SchedError("state_unsafe", "%d runner-owned path(s) under %s are group/other-writable or not owned by this uid"
-                         % (count, state), {"count": count, "findings": findings, "action": PS.ACTION})
-
-
-def _spec_reader(cfg):
-    # the hardened reader over the run repository; submit fetches the base into it first (`fetch_base`)
-    return R.git_blob_reader(cfg.run_repo)
+from forgesched.serve import check_private_state, ensure_run_repo  # noqa: E402,F401 - the CLI's names, kept
+from forgesched.serve import open_store as _open_store  # noqa: E402,F401
+from forgesched.serve import spec_reader as _spec_reader  # noqa: E402,F401
 
 
 def cmd_serve(args):
@@ -89,13 +62,15 @@ def cmd_serve(args):
 
 
 def serve(state, *, concurrency=None, allow_sticky=False, adapters=None, contracts=None, supervisor_factory=None):
-    """The `serve` command. The command line never passes `adapters`: they come from runner.json, and a test double
-    is refused there. A test suite that runs a real `serve` process with the fake adapter injects it here, in its
-    own process (`adapters`, `contracts`), together with its supervisor wiring (`supervisor_factory(**kw)`, which
-    receives exactly the arguments the default `Supervisor(...)` would)."""
+    """The `serve` command (the `runner` session). The command line never passes `adapters`: they come from runner.json,
+    and a test double is refused there. A test suite that runs a real `serve` process with the fake adapter injects it
+    here, in its own process (`adapters`, `contracts`), together with its supervisor wiring (`supervisor_factory(**kw)`,
+    which receives exactly the arguments the default `Supervisor(...)` would). The serving sequence itself is
+    `forgesched.serve.run`, shared with the autonomous node's `scheduler` session (WF-008B T12)."""
     from forgerun.errors import StoreError
     from forgeworker import node as N
     from forgesched import scheduler as SC   # T6
+    from forgesched import serve as SV
     try:
         cfg = CF.load(state, allow_sticky=allow_sticky)
         check_private_state(state)        # before anything is created or dispatched: unsafe state is refused, never repaired
@@ -113,44 +88,16 @@ def serve(state, *, concurrency=None, allow_sticky=False, adapters=None, contrac
     except SchedError as e:
         out(e.to_reply(), line=True)
         return EXIT_REFUSED
-    store = None
-    gw = None
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_a: stop.set())
+    signal.signal(signal.SIGINT, lambda *_a: stop.set())
     try:
-        store = _open_store(cfg)
-        store.journal_node(request_id="ownership:" + own.token, kind="ownership",
-                           data=dict(own.record(), event="acquired", state_dir=state))
-        from forgesched import delivery as DL
-        from forgesched import supervisor as SV  # T8
         if adapters is None:
             adapters, contracts, refused = CF.load_adapters(cfg)
         else:
             refused = {}
-        problems = {name: p["action"] for name, p in refused.items()}
-        sup = (supervisor_factory or SV.Supervisor)(
-            store, cfg, adapters, contracts=contracts, run_repo=DL.RunRepo(state, allow_sticky=cfg.allow_sticky),
-            threaded=True, open_store=lambda: _open_store(cfg))
-        sched = SC.Scheduler(store, cfg, dispatch=sup.dispatch, before_tick=sup.maintain, **sup.scheduler_kwargs())
-        sup.wake = sched.wake
-        recovered = sup.reconcile(store, request_id="serve-start:" + own.token)     # R4: before any dispatch
-        gw = GW.Gateway(cfg, lambda: _open_store(cfg), adapters, spec_reader=_spec_reader(cfg),
-                        on_cancel=sup.request_cancel, on_reconcile=sup.request_reconcile, wake=sched.wake,
-                        fetch_base=DL.RunRepo(state, allow_sticky=cfg.allow_sticky).fetch_base,
-                        node_profile=nd.profile)
-        gw.start()
-        stop = threading.Event()
-
-        def _stop(*_a):
-            stop.set()
-            sched.wake()
-        signal.signal(signal.SIGTERM, _stop)
-        signal.signal(signal.SIGINT, _stop)
-        out({"ok": True, "command": "serve", "state": "serving", "socket": cfg.socket_path, "pid": own.pid,
-             "holder_token": own.token, "adapters": sorted(adapters), "adapter_problems": problems,
-             "recovered": {"reconciled": [r["attempt_id"] for r in recovered["reconciled"]],
-                           "reopened": recovered["reopened"]},
-             "dispatch": "attempt supervisor", "trust": TRUST_STATEMENT}, line=True)
-        sched.run_forever(stop)
-        sup.join(5)
+        SV.run(cfg, nd, own, stop, state=state, adapters=adapters, contracts=contracts, refused=refused,
+               supervisor_factory=supervisor_factory, emit=lambda line: out(line, line=True))
         return EXIT_OK
     except SchedError as e:
         out(e.to_reply(), line=True)
@@ -159,20 +106,11 @@ def serve(state, *, concurrency=None, allow_sticky=False, adapters=None, contrac
         out({"ok": False, "error": e.code, "detail": {"message": e.message}}, line=True)
         return EXIT_REFUSED
     finally:
-        if gw is not None:
-            gw.stop()
-        if store is not None:
-            try:
-                store.journal_node(request_id="ownership:%s:released" % own.token, kind="ownership",
-                                   data=dict(own.record(), event="released", state_dir=state))
-            except Exception:  # noqa: BLE001
-                pass
-            store.close()
         own.release()
 
 
 def _client(args, command, payload):
-    sock = os.path.join(_state(args), CF.SOCKET_NAME)
+    sock = os.path.abspath(args.socket) if getattr(args, "socket", None) else os.path.join(_state(args), CF.SOCKET_NAME)
     try:
         reply = GW.call(sock, command, payload)
     except SchedError as e:
@@ -285,12 +223,18 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="forge-sched.py", description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    def add(name, **kw):
+    def add(name, *, client=True, **kw):
         sp = sub.add_parser(name, **kw)
-        sp.add_argument("--state", required=True, help="the runner's owner-only state directory")
+        if client:
+            where = sp.add_mutually_exclusive_group(required=True)
+            where.add_argument("--state", help="the runner's owner-only state directory (its socket is <state>/sched.sock)")
+            where.add_argument("--socket", help="the gateway socket itself: an autonomous node's /run/wellforge/sched.sock, "
+                                                "reached through the ops group (WF-008B)")
+        else:
+            sp.add_argument("--state", required=True, help="the runner's owner-only state directory")
         sp.add_argument("--allow-sticky", action="store_true", help=argparse.SUPPRESS)
         return sp
-    s = add("serve")
+    s = add("serve", client=False)
     s.add_argument("--concurrency", type=int, choices=range(1, CF.MAX_CONCURRENCY + 1), metavar="N")
     add("submit").add_argument("file")
     add("status").add_argument("run")
@@ -305,7 +249,7 @@ def main(argv=None):
         d.add_argument("--request-id")
     add("reconcile").add_argument("run", nargs="?")
     add("ping")
-    add("doctor")
+    add("doctor", client=False)
     a = p.parse_args(argv)
     if a.cmd == "serve":
         return cmd_serve(a)
