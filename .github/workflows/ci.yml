@@ -1818,6 +1818,91 @@ jobs:
           WF_DOCKER_KILL_CMD: sudo systemctl kill --signal=SIGKILL docker.service containerd.service 'docker-*.scope'; sudo systemctl reset-failed docker.service containerd.service docker.socket; sudo systemctl start containerd docker
         run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
 
+  # WF-008C integration (integration.md §4.3, §5.3): the PUBLISHED images on their own platform, linux/arm64, rootful dockerd.
+  # - The images are the committed pins only (wf008c-pinned-images.py: definition.json `published`, HISTORY_VERIFIER_IMAGE,
+  #   ENFORCEMENT_IMAGE["published"]); an unpublished, malformed or disagreeing pin fails the job before it logs in.
+  # - Registry credential: the job-scoped GITHUB_TOKEN with packages: read (contents: read; nothing else), on docker login's stdin
+  #   only. Each image is pulled by <repository>@<platform manifest digest> and its Id compared with the pin. The job then logs out
+  #   and removes ~/.docker/config.json and checks that no credential is left, BEFORE any test step: no test process or container
+  #   ever runs while a registry credential exists on the runner. The step that holds the token logs out on every exit path.
+  # - The node provenance records are written by forge-node's own provisioning code against the already-pulled local images
+  #   (forgenode.images.adopt: every pull check except the pull), inside each suite's own node state.
+  # - Then H1/H7 (forgesched-nativecontainer-docker.test.py) and forgeworker-docker's controlled-egress sections X1-X4 with the
+  #   pinned enforcement image (WF_DOCKER_EGRESS_IMAGE=published: adopted, never built), rootful, WF_REQUIRE_DOCKER=1: nothing
+  #   here can be skipped. No secret, no model, no paid step. The `none` network gates and verifier never reach the network.
+  wf008c-arm64-integration:
+    name: WF-008C integration (linux/arm64, rootful dockerd, published images)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: What this job runs against
+        run: |
+          set -eu
+          uname -a
+          test "$(uname -m)" = aarch64
+          grep PRETTY_NAME /etc/os-release
+          id
+          docker version
+          docker info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}'
+          ls -l /var/run/docker.sock
+          test -z "${PYTHONDONTWRITEBYTECODE:-}"
+      - name: The pinned images (fails while any pin is unpublished or disagrees)
+        run: |
+          set -eu
+          python3 -I scripts/tests/wf008c-pinned-images.py > "$RUNNER_TEMP/wf008c-pins.txt"
+          cat "$RUNNER_TEMP/wf008c-pins.txt"
+          test "$(wc -l < "$RUNNER_TEMP/wf008c-pins.txt")" -eq 3
+      - name: Pull every pinned image by digest with the job token, verify its Id, log out
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          cleanup() { docker logout ghcr.io >/dev/null 2>&1 || true; rm -f "$HOME/.docker/config.json"; }
+          trap cleanup EXIT
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          unset TOKEN
+          while read -r ref id name; do
+            case "$ref" in ghcr.io/*@sha256:*) ;; *) echo "refused: $name is not pinned as ghcr.io/...@sha256: ($ref)" >&2; exit 1 ;; esac
+            docker pull --quiet --platform linux/arm64 "$ref"
+            got=$(docker image inspect --format '{{.Id}}' "$ref")
+            if [ "$got" != "$id" ]; then echo "refused: $name pulled as $got, the pin is $id" >&2; exit 1; fi
+            echo "verified: $name $ref -> $got"
+          done < "$RUNNER_TEMP/wf008c-pins.txt"
+      - name: No registry credential is left on the runner (before any test)
+        if: always()
+        run: |
+          set -eu
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          rm -f "$HOME/.docker/config.json"
+          test ! -e "$HOME/.docker/config.json"
+          if [ -d "$HOME/.docker" ] && grep -rqsE '"auths"|"credsStore"|"credHelpers"' "$HOME/.docker"; then
+            echo "refused: a registry credential configuration is still present under ~/.docker" >&2; exit 1
+          fi
+          if [ -n "${DOCKER_CONFIG:-}" ] && [ -e "$DOCKER_CONFIG/config.json" ]; then echo "refused: $DOCKER_CONFIG/config.json exists" >&2; exit 1; fi
+          echo "no registry credential on the runner"
+      - name: forgesched-nativecontainer-docker.test.py (H1/H7, published worker and verifier images)
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_SOCKET: /var/run/docker.sock
+          WF_DOCKER_PROFILE: linux-rootful
+        run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-nativecontainer-docker.test.py
+      - name: forgeworker-docker.test.py X1-X4 (controlled egress, pinned published enforcement image, rootful)
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_SOCKET: /var/run/docker.sock
+          WF_DOCKER_PROFILE: linux-rootful
+          WF_DOCKER_LABEL: GitHub-hosted ubuntu-24.04-arm, rootful dockerd (CI)
+          WF_DOCKER_EGRESS_IMAGE: published
+          WF_ONLY: X
+        run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
+
   # WF-009 T11: the headless runner end to end (specs/20261211-headless-runner, AC-1.1-AC-10.1). A real `serve` process (real store,
   # gateway socket, scheduler, supervisor), real WF-008A controllers, real git and the fake execution adapter, on BOTH backends: the
   # container backend against this rootful dockerd (the suite builds its own labelled worker image and removes everything it labelled),
@@ -1925,10 +2010,8 @@ jobs:
           WF_REQUIRE_BETTERLEAKS: "1"
         run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-historyverify.test.py
       # WF-008C I13-P1: the supervisor wiring for native on container (three-way gate-runtime admission, delegated gates, the
-      # verifier's fenced attempt, the bound verdict in the gate step); its real-daemon H1/H7 half is required here once published.
+      # verifier's fenced attempt, the bound verdict in the gate step); its real-daemon H1/H7 half is wf008c-arm64-integration.
       - name: forgesched-nativecontainer.test.py (native on container through the supervisor, I13-P1)
-        env:
-          WF_REQUIRE_DOCKER: "1"
         run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-nativecontainer.test.py
       - name: forgesched-scenarios.test.py (container on rootful dockerd, then host)
         env:
@@ -2568,6 +2651,7 @@ jobs:
       - forgesched-scenarios
       - forgenode-bundle-digest
       - forgenode-linux-e2e
+      - wf008c-arm64-integration
       - subdir-release
       - subdir-isolation
       - skill-examples
