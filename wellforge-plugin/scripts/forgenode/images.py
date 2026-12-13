@@ -16,6 +16,9 @@ its own, owner-only). It is never on the run path: `forgeworker` only verifies. 
 5. `forgeworker.images.verify` on the Id (an independent read and every WF-008A check); its result is returned. A record
    this call wrote for an image that then fails verification is removed again.
 
+`adopt(client, ref, ...)` is `pull` without step 2, for an image the daemon already holds (the WF-008C integration CI pulls
+by digest with a job-scoped credential, then removes it before any test runs): every other step and check is the same.
+
 The WF-008A `DockerClient` deliberately has no pull operation and no generic request method (its operation table is closed).
 This module does not edit it: it opens ONE connection through the client's own verified connection class
 (`dockerapi._Conn`: socket chain, owner, mode and the kernel-reported peer checked against the client's `EndpointPolicy`
@@ -320,18 +323,14 @@ def _pin_for(kind, defn, published, library):
     return published
 
 
-def pull(client, ref, *, layout=None, state_dir=None, definition, owners=None, allow_sticky=False, clock=None,
-         timeout=PULL_TIMEOUT_S, euid=None, kind="worker", published=None, library=None, registry_auth=None):
-    """Pull `ref` (`name@sha256:<hex>`), record its provenance, verify it with WF-008A. Returns `VerifiedImage`.
-    `kind` selects the trust rules (module docstring); `published` is the definition's publication pin (the CLI reads
-    it from the release's definition.json) and `library` the WF-008A library pin (`library_pin(kind)` when omitted;
-    tests inject one). `registry_auth` = (username, token), provisioning only."""
+def _prologue(ref, layout, state_dir, definition, euid, kind, published, library):
+    """The checks every provisioning path makes before it touches the daemon -> (state_dir, name, digest, defn, pin)."""
     if (os.geteuid() if euid is None else euid) == 0:
         raise NodeError("identity_conflict", "image provisioning runs as the service identity, never as root",
                         "run it as the service identity", {"reason": "root"})
     if state_dir is None:
         if layout is None:
-            raise TypeError("pull needs the node layout or the state directory")
+            raise TypeError("image provisioning needs the node layout or the state directory")
         state_dir = layout.state_dir
     name, digest = parse_ref(ref)
     defn = _definition(definition)
@@ -340,10 +339,21 @@ def pull(client, ref, *, layout=None, state_dir=None, definition, owners=None, a
     if published is not None:
         check_published(published)
     pin = _pin_for(kind, defn, published, library_pin(kind) if library is None else library)
-    query = {"fromImage": name, "tag": digest}
     if pin is not None:                                  # anchor 1: the exact repository and platform-manifest digest
         if (name, digest) != (pin["repository"], pin["manifest_digest"]):
             raise _refused("pin_mismatch", "only the pinned %s@<platform manifest digest> may be pulled" % pin["repository"])
+    return state_dir, name, digest, defn, pin
+
+
+def pull(client, ref, *, layout=None, state_dir=None, definition, owners=None, allow_sticky=False, clock=None,
+         timeout=PULL_TIMEOUT_S, euid=None, kind="worker", published=None, library=None, registry_auth=None):
+    """Pull `ref` (`name@sha256:<hex>`), record its provenance, verify it with WF-008A. Returns `VerifiedImage`.
+    `kind` selects the trust rules (module docstring); `published` is the definition's publication pin (the CLI reads
+    it from the release's definition.json) and `library` the WF-008A library pin (`library_pin(kind)` when omitted;
+    tests inject one). `registry_auth` = (username, token), provisioning only."""
+    state_dir, name, digest, defn, pin = _prologue(ref, layout, state_dir, definition, euid, kind, published, library)
+    query = {"fromImage": name, "tag": digest}
+    if pin is not None:
         query["platform"] = pin["platform"]
     headers, token = _auth_header(registry_auth, name)
     clock = clock or MonotonicClock()
@@ -359,11 +369,27 @@ def pull(client, ref, *, layout=None, state_dir=None, definition, owners=None, a
     if err is not None:
         raise _refused("pull_failed", "the pull did not complete", daemon_message=_redact(err, token))
     token = None
+    return _record_present(client, ref, digest, defn, pin, state_dir, owners, allow_sticky, clock)
 
+
+def adopt(client, ref, *, layout=None, state_dir=None, definition, owners=None, allow_sticky=False, clock=None, euid=None,
+          kind="worker", published=None, library=None):
+    """`pull` for an image the daemon ALREADY holds (WF-008C integration CI: the registry credential is gone before any
+    test runs, so the image is pulled by `docker pull <repository>@<platform manifest digest>` first and then adopted
+    here). Every check `pull` makes is made, in the same order, except the pull request itself: the reference, the
+    definition and the publication pin, then the local inspect, the RepoDigests entry, the pinned Id and platform, the
+    WF-008A provenance labels and the gate runtime digest, then the protected record and `forgeworker.images.verify`.
+    A missing image is `image_missing`; nothing is fetched. Returns `VerifiedImage`."""
+    state_dir, _name, digest, defn, pin = _prologue(ref, layout, state_dir, definition, euid, kind, published, library)
+    return _record_present(client, ref, digest, defn, pin, state_dir, owners, allow_sticky, clock or MonotonicClock())
+
+
+def _record_present(client, ref, digest, defn, pin, state_dir, owners, allow_sticky, clock):
+    """The image `ref` names, present in the daemon: inspect it, check anchors 2 and 3, write the protected record, verify."""
     status, ctype, body = _request(client, "GET", "/images/%s/json" % urllib.parse.quote(ref, safe="/:@"), None,
                                    deadline=Deadline(clock, INSPECT_TIMEOUT_S), cap=INSPECT_CAP)
     if status == 404:
-        raise _refused("image_missing", "the daemon has no image for the pinned digest after the pull")
+        raise _refused("image_missing", "the daemon has no image for the pinned digest")
     if status != 200 or ctype != "application/json":
         raise _unavailable("inspect_failed", "the image inspect answered HTTP %d (%s)" % (status, ctype or "no type"))
     try:
