@@ -1,6 +1,7 @@
 ---
 spec: 20261211
 generated: 2026-12-11
+status: approved
 ---
 
 # Plan: autonomous deployment (WF-008B)
@@ -490,5 +491,6 @@ scope amendment. The window is closed; outcomes 1, 3, 4 and 6 are not pursued in
   the docs and in `doctor`'s notes.
 - **macOS Keychain caller isolation** is unproven until §5.3 runs.
 - **Worker image.** There is no published worker image to pull by digest yet; publishing one is an external operation
-  that needs authorization. AC-7.2 real delivery uses the WF-008A test image procedure in CI.
+  that needs authorization. AC-7.2 real delivery uses the WF-008A test image procedure in CI. *(Superseded 2026-12-13:
+  worker delivery and its in-worker check moved to WF-008C AC-6.2 / I15, D3 amendment.)*
 - **Shared `check-all.sh` and `ci.yml`:** WF-009 edits them too, so these edits are kept additive and rebased after it merges.

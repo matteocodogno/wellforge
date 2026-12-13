@@ -85,9 +85,10 @@ gets a fresh copy (an environment mapping or a fresh pipe), so a second run does
 Rotation is `credential set` and then a restart of the service once it is quiescent; revocation at the provider is the
 administrator's job.
 
-AC-7 is split: WF-008B covers protected provisioning (7.1), delivery to the authorized harness (7.2) and local harness
-readiness (7.3, `not_exercised` while the verified image has no harness). Authenticated model execution (7.4) is
-WF-008C. A local "auth status" is not evidence that a model API accepted a credential.
+AC-7 is split: WF-008B covers protected provisioning, storage, access and integrity of a slot (7.1 and the retained part
+of 7.2: the value stays in the vault for later attempts and is never exposed) and local harness readiness (7.3,
+`not_exercised` while the verified image has no harness). Delivery of the value into a granted worker and its
+in-worker digest check are WF-008C (its AC-6.2, transferred on 2026-12-13), as is authenticated model execution (7.4). A local "auth status" is not evidence that a model API accepted a credential.
 
 ## Service behaviour
 

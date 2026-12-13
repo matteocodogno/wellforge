@@ -628,7 +628,8 @@ more and ends in `phase: refused`. The gateway is `/run/wellforge/sched.sock` (s
 `wellforge-ops`, 0660, owner/group/mode/inode checked at bind and before every connection); the ops group grants the
 connection only, and the kernel peer uid must be listed in the root-owned `/etc/wellforge/operators.json` (`uid` +
 `roles`). Operators use `forge-sched.py ... --socket`. No execution adapter runs on a node yet (credentials reach a
-harness only from the vault; model execution is WF-008C), so a node dispatches nothing; restart-when-idle and upgrade
+harness only from the vault; delivering a value into a granted worker and checking it there, and model execution, are
+WF-008C), so a node dispatches nothing; restart-when-idle and upgrade
 draining stay manual. There is no
 published worker image to pull by digest yet. The runtime shares the service identity (D1): a VM or
 rootlesskit escape is a control-plane compromise, a residual stated in the ADR and by `doctor`. FileVault

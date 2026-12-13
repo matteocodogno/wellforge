@@ -214,7 +214,8 @@ scheduler as its service (recovery before any dispatch, the kernel-credential ch
 behind a gateway socket that only the ops group can connect to and that authorizes only the uids listed in a
 root-owned operators file (never the service identity; a change takes effect on restart); the scheduler,
 its state and its store belong to the service identity. Honest limits: no
-execution adapter runs on a node yet, so it dispatches nothing until WF-008C; no cloud-connected execution before WF-008C; no
+execution adapter runs on a node yet, so it dispatches nothing until WF-008C; a stored credential is protected and kept
+in the node's vault, but delivering it into a worker is WF-008C's; no cloud-connected execution before WF-008C; no
 published worker image yet; the runtime shares the service identity (a VM escape is a control-plane
 compromise). Decision: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`.
 
