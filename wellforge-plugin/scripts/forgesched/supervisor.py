@@ -101,6 +101,9 @@ HEAD_PROCEDURES_GATE = ("prepare",)
 NO_HEAD_PROCEDURES = ("native-review",)
 
 
+EGRESS_LOST = "egress_enforcement_lost"     # WF-008C I11: forgeworker.run.EGRESS_LOST, a failure class of its own (never retried)
+
+
 def refusal_class(code):
     """A WF-008A refusal code -> the failure class (never retried: AC-6.3)."""
     c = str(code or "")
@@ -234,7 +237,9 @@ class Supervisor:
         self.open_store = open_store
         self.threaded = threaded
         self.claim_s, self.renew_s, self.lease_margin_s = claim_s, renew_s, lease_margin_s
-        self.container = container
+        self.container = container if container is not None else getattr(cfg, "container", None)
+        self.credentials = getattr(cfg, "credentials", None)          # WF-008C: the node's vault reader (autonomous only)
+        self.authorizations = getattr(cfg, "authorizations", None)    # WF-008C: the A1 record reader (autonomous only)
         self.min_attempt = dict(MIN_ATTEMPT, **(min_attempt or {}))
         self.billing = dict(billing or {})
         self._lock = threading.Lock()
@@ -643,8 +648,69 @@ class Supervisor:
             if not c.get("runtime_id") or not c.get("image"):
                 raise SchedError("harness_unavailable", "no container runtime is configured for this runner", {})
             data.update(runtime_id=c["runtime_id"], image=dict(c["image"]))
+            if net["requested"] == "controlled-egress":
+                data.update(self._egress_fields(env, c))
+        if self.cfg.session == "scheduler" and (data["spec"]["required_credential_names"] or net["requested"] == "controlled-egress"):
+            data["grants"] = self._a1_grants(store, a, data)
         a.timeout_s, a.lease_s = timeout_s, lease_s
         return data
+
+    def _egress_fields(self, env, c):
+        """WF-008C T9: a controlled-egress workload attempt carries the envelope's catalogue profile and the configured enforcement
+        image, re-checked against the node's capability at dispatch (the catalogue or the image may have changed since submit).
+        A gate attempt never gets here: `attempt_network` keeps it on `none`."""
+        from .request import egress_capability
+        eimg = c.get("egress_image") or {}
+        cap = egress_capability(self.cfg)
+        why = None
+        if not eimg.get("image_id"):
+            why = "egress_image_missing"
+        elif not cap["available"]:
+            why = "egress_unavailable"
+        elif env.get("egress_profile") not in cap["profiles"]:
+            why = "egress_profile_unknown"
+        elif cap["enforcement_image_id"] != eimg["image_id"]:
+            why = "egress_image_mismatch"
+        if why:
+            raise SchedError("harness_unavailable", "controlled egress cannot run this attempt (%s)" % why,
+                             {"reason": why, "capability_reason": cap["reason"]})
+        return {"egress_profile": env["egress_profile"], "egress_image": dict(eimg)}
+
+    def _a1_grants(self, store, a, data):
+        """WF-008C A1 (integration.md §7.3), autonomous node: a credential-bearing or controlled-egress attempt needs exactly ONE
+        administrator record for (request digest, procedure, attempt sequence), read through the injected reader. Its grants
+        become the attempt's `NAME=env:SLOT` grants (no record: no grant); it must cover the adapter's required credentials and
+        name this attempt's profile and both image Ids. Pre-checked here so a wrong record refuses before a controller starts;
+        expiry and the one-shot consumption stay the controller's verifier's (the record is re-read and consumed there)."""
+        from forgeworker import attempt_auth as AA
+
+        def refuse(why, **d):
+            return SchedError("authorization_refused", "no usable attempt authorization: %s" % why, dict(d, reason=why))
+        if self.authorizations is None:
+            raise refuse("authorization_reader_missing")
+        ident = AA.store_identity(store, a.attempt_id)
+        if ident is None or None in ident:
+            raise refuse("authorization_missing")
+        try:
+            found, bad = self.authorizations(request_digest=ident[0], procedure=ident[1], attempt_seq=ident[2])
+        except Exception as e:  # noqa: BLE001 - an unreadable record directory authorizes nothing
+            raise refuse("authorization_unreadable", error=type(e).__name__) from None
+        if len(found or ()) != 1:
+            raise refuse("authorization_ambiguous" if found else "authorization_missing",
+                         unusable=[str(b[0])[:64] for b in (bad or ())][:8])
+        rec = found[0][0] if isinstance(found[0], (list, tuple)) else None
+        if not isinstance(rec, dict) or not isinstance(rec.get("grants"), list):
+            raise refuse("authorization_invalid")
+        pairs = sorted((g.get("name"), g.get("slot")) for g in rec["grants"] if isinstance(g, dict))
+        names = {n for n, _s in pairs}
+        missing = sorted(set(data["spec"]["required_credential_names"]) - names)
+        if missing:
+            raise refuse("authorization_mismatch", field="grants", missing=missing)
+        for field, want in (("egress_profile", data.get("egress_profile")), ("worker_image_id", data["image"]["image_id"]),
+                            ("enforcement_image_id", (data.get("egress_image") or {}).get("image_id"))):
+            if rec.get(field) != want:
+                raise refuse("authorization_mismatch", field=field)
+        return ["%s=env:%s" % (n, s) for n, s in pairs]
 
     def _attempt(self, store, a):
         a.input_sha = self._input_sha(store, a)
@@ -727,8 +793,23 @@ class Supervisor:
     def _default_run_attempt(self, req, *, timeout=None, popen=None):
         from forgeworker import run as RUN
         kw = {"popen": popen} if popen is not None else {}
+        if self.cfg.session == "scheduler":
+            kw["environ"] = self.vault_environ(req)        # never the service's own environment (WF-008C I15)
         return RUN.run_attempt(req, timeout=timeout, env=RUN.Env(allow_sticky=self.cfg.allow_sticky),
                                interpreter=self.controller_python, **kw)
+
+    def vault_environ(self, req):
+        """The controller's credential environment on an autonomous node: exactly the slots the attempt's `env:` grants name, read
+        from the injected vault reader (nothing injected, or a reader that fails: no value; the controller then refuses
+        `credential_unavailable`). Values pass straight to the controller process; nothing here records them."""
+        slots = sorted({g.partition("=")[2].partition(":")[2] for g in req.grants if g.partition("=")[2].startswith("env:")})
+        if not slots or self.credentials is None:
+            return {}
+        try:
+            got = self.credentials(slots) or {}
+        except Exception:  # noqa: BLE001 - an unreadable vault grants nothing
+            return {}
+        return {k: v for k, v in got.items() if k in slots and isinstance(v, str)}
 
     def _node_interpreter(self):
         """The node's protected interpreter (node.json `interpreter`): the controller and wsinit run under it."""
@@ -750,6 +831,15 @@ class Supervisor:
         if status == "cancelled":
             self._decode_and_record(store, a, res, complete=False)
             led = self.ledger_reason(a.run_id, a.attempt_id)
+            err = (res or {}).get("error")
+            err = err if isinstance(err, dict) else {}
+            if err.get("code") == EGRESS_LOST or (led is not None and led[1] == EGRESS_LOST):
+                # WF-008C I11/I11a: the run's egress enforcement was lost - its own failure, never retried, never an operator
+                # cancel. A first request by someone else (an operator, a timeout) stands and is named next to the loss.
+                d = err.get("detail") if isinstance(err.get("detail"), dict) else {}
+                return self._finish(store, a, "failed", EGRESS_LOST, harness=EGRESS_LOST, delivery="discarded", launched=True,
+                                    retry=False, extra={"ledger": list(led or []), "lost": d.get("lost"),
+                                                        "first_request": d.get("first_request")})
             if led == ("controller", "timeout") and not a.cancel_wanted:
                 return self._finish(store, a, "failed", "timeout_verified", harness="timeout", delivery="discarded",
                                     launched=True, retry=True)
