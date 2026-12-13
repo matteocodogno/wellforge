@@ -979,6 +979,138 @@ def fixtures_are_synthetic():
         assert re.search(r"sk-ant|oauth|Bearer|/Users/", text) is None, p.name
 
 
+# ── WF-008C T9b: the distinct container API-key mode (integration.md §3.1) ─────────────────────────
+PINNED = "claude-haiku-5-5"
+KEY_GRANT = ("ANTHROPIC_API_KEY=env:WF_ANTHROPIC_KEY",)
+
+
+def container_adapter(**kw):
+    base = dict(claude="/usr/local/bin/claude", plugin_dir="/opt/wellforge/plugin", credential_mode="api-key-container",
+                grants=KEY_GRANT, model=PINNED, platform="linux")
+    base.update(kw)
+    return ClaudeCodeExecutionAdapter(**base)
+
+
+@case
+def api_key_container_is_a_distinct_configured_mode():
+    assert "api-key-container" in CA.CREDENTIAL_MODES and CA.CREDENTIAL_MODES[:2] == ("login", "api-key")
+    raises(ValueError, container_adapter, model=None)                      # the pinned model is mandatory
+    raises(ValueError, container_adapter, model="--fallback-model x")
+    raises(ValueError, container_adapter, model="haiku 5")
+    raises(ValueError, container_adapter, bare="yes")
+    for mode in ("login", "api-key"):                                       # model/bare are this mode's settings only
+        raises(ValueError, adapter, credential_mode=mode, model=PINNED)
+        raises(ValueError, adapter, credential_mode=mode, bare=True)
+    raises(ValueError, adapter, credential_mode="login", config_dir=None)  # login keeps its host config dir
+    assert container_adapter().config_dir is None
+
+
+@case
+def api_key_container_argv_is_the_d_settings_1_builder_with_the_pinned_model():
+    a = container_adapter()
+    for proc in CA.PROCEDURES:
+        plan = a.launch(ctx(procedure=proc))
+        argv = list(plan.argv)
+        assert argv[3:3 + len(BASE_FLAGS)] == [("/opt/wellforge/plugin" if x == PLUGIN else x) for x in BASE_FLAGS], proc
+        assert _flag_values(argv, "--setting-sources") == ["user"] and "--strict-mcp-config" in argv
+        assert _flag_values(argv, "--settings") == [CA.HARD_SETTINGS]
+        assert _flag_values(argv, "--model") == [PINNED] and argv.count("--model") == 1
+        assert "--bare" not in argv and "--fallback-model" not in argv
+        assert plan.required_credential_names == ("ANTHROPIC_API_KEY",)
+        assert plan.harness_config_dir is None                             # the container refuses a host config dir
+        joined = " ".join(argv[3:])
+        for banned in ("apiKeyHelper", "ANTHROPIC_BASE_URL", "--api-key", "bypassPermissions", "--mcp-config",
+                       "ANTHROPIC_API_KEY="):
+            assert banned not in joined, banned
+        _check_plan_crosses_to_the_worker(plan)
+    assert a.launch(ctx(model=PINNED)).argv == a.launch(ctx()).argv       # naming the pinned model changes nothing
+    for other in ("claude-opus-5-5", "opus", "sonnet"):                    # no override, no escalation
+        raises(ValueError, a.launch, ctx(model=other))
+    assert "--bare" in container_adapter(bare=True).launch(ctx()).argv    # an explicit setting, decided by verification
+
+
+@case
+def api_key_container_readiness_is_configuration_only():
+    def boom(*a, **k):
+        raise AssertionError("the container mode never probes the host CLI")
+    a = container_adapter(probe=boom, controls_probe=boom, claude="/nonexistent/claude", plugin_dir="/nonexistent/plugin")
+    assert a.readiness().ready                                              # image paths: never looked up on the host
+    for grants, code in (((), "credential_unavailable"), (("ANTHROPIC_API_KEY=file:/k",), "credential_unavailable"),
+                         (KEY_GRANT + ("GH_TOKEN=env:WF_GH",), "credential_unavailable")):
+        r = container_adapter(grants=grants, probe=boom, controls_probe=boom).readiness()
+        assert not r.ready and r.code == code, grants
+    # login mode is unchanged: still the platform rule, the config dir, the controls and auth status
+    r = adapter(platform="darwin").readiness()
+    assert not r.ready and r.code == "harness_unavailable"
+
+
+@case
+def api_key_container_delivery_reaches_only_a_fake_api_with_a_synthetic_key():
+    """The delivery path with no network beyond loopback and no real key: the worker bootstrap (the image's own script,
+    run as a library with its exec replaced) receives the synthetic key over stdin, builds the harness environment, and
+    a stand-in CLI (NOT the pinned CLI: that verification is G1's) sends one Messages request to a local fake API. The
+    key appears only in the x-api-key header the fake receives - never in argv, the plan, output, or the environment's
+    other entries - and the environment carries no endpoint, helper or model variable."""
+    import http.server
+    import threading
+    spec = importlib.util.spec_from_file_location("wf_boot_t9b", str(ROOT / "adapters" / "worker-image" / "bootstrap.py"))
+    B = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(B)
+    key = "wf-synthetic-" + uuid.uuid4().hex                                # never a real credential
+    seen = []
+
+    class FakeAPI(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            seen.append({"path": self.path, "x-api-key": self.headers.get("x-api-key"), "model": body.get("model"),
+                         "authorization": self.headers.get("authorization")})
+            out = json.dumps({"type": "message", "content": [{"type": "text", "text": "ok"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), FakeAPI)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    tmp = tempfile.mkdtemp(prefix="t9b")
+    try:
+        stub = os.path.join(tmp, "claude")
+        with open(stub, "w") as f:
+            f.write("#!%s -I\nimport json, os, sys, urllib.request\n"
+                    "argv = sys.argv[1:]\nmodel = argv[argv.index('--model') + 1]\n"
+                    "req = urllib.request.Request('http://127.0.0.1:%d/v1/messages', data=json.dumps({'model': model}).encode(),"
+                    " headers={'x-api-key': os.environ['ANTHROPIC_API_KEY'], 'content-type': 'application/json'})\n"
+                    "opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+                    "opener.open(req, timeout=10).read()\n"
+                    "print(json.dumps({'type': 'result', 'subtype': 'success', 'model': model}))\n" % (sys.executable, srv.server_port))
+        os.chmod(stub, 0o755)
+        plan = container_adapter(claude=stub).launch(ctx())
+        r, w = os.pipe()
+        os.write(w, json.dumps({"ANTHROPIC_API_KEY": key}).encode())
+        os.close(w)
+        ran = {}
+
+        def execve(path, args, env):
+            ran["env"] = dict(env)
+            ran["proc"] = subprocess.run(args, env=env, capture_output=True, timeout=60)
+        rc = B.run(["--egress-proxy", "--"] + list(plan.argv), stdin_fd=r, harden=lambda: None, execve=execve,
+                   prepare_home=lambda env: None)
+        assert rc is None and ran["proc"].returncode == 0, ran.get("proc")
+        assert seen == [{"path": "/v1/messages", "x-api-key": key, "model": PINNED, "authorization": None}], seen
+        env = ran["env"]
+        assert env["ANTHROPIC_API_KEY"] == key
+        assert not [k for k in env if k.endswith("_BASE_URL") or "HELPER" in k or k in ("ANTHROPIC_MODEL", "ANTHROPIC_AUTH_TOKEN")], env.keys()
+        assert key not in json.dumps({k: v for k, v in env.items() if k != "ANTHROPIC_API_KEY"})
+        out = ran["proc"].stdout + ran["proc"].stderr
+        assert key.encode() not in out and key not in " ".join(plan.argv) and key not in json.dumps(plan.to_json())
+    finally:
+        srv.shutdown()
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
 if __name__ == "__main__":
     wanted = sys.argv[1:]
     todo = [c for c in CASES if not wanted or c.__name__ in wanted]

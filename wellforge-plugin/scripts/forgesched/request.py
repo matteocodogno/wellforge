@@ -664,6 +664,13 @@ def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, 
     except Exception as e:  # noqa: BLE001 - an adapter that cannot say what it does runs nothing
         raise SchedError("harness_unavailable", "adapter %s capabilities failed: %s" % (name, type(e).__name__),
                          {"adapter": name}) from None
+    if (getattr(adapter, "__dict__", None) or {}).get("credential_mode") == "api-key-container" and (
+            req["envelope"]["backend"] != "container" or req["envelope"]["network_policy"] != EGRESS_POLICY
+            or getattr(cfg, "session", "runner") != "scheduler"):
+        # WF-008C §3.1: never reached by fallback; only isolated, under controlled egress, on an autonomous node (A1)
+        raise SchedError("harness_unavailable", "adapter %s runs its container API-key mode only on an autonomous node's "
+                         "container backend under controlled-egress" % name,
+                         {"adapter": name, "reason": "api_key_container_not_isolated"})
     built = dispatch.build_tasks(plan, req["profile"], req, caps)
     approval_refs = set(built.approvals)
     unknown = [g for g in req["preauthorized"] if g not in approval_refs]
