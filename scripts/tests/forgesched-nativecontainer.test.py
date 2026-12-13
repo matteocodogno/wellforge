@@ -42,7 +42,7 @@ SV, R = L.SV, L.R
 C = T.Checker("forgesched-nativecontainer")
 PLUGIN = os.path.join(L.REPO_ROOT, "wellforge-plugin")
 VERIFY = os.path.join(L.REPO_ROOT, "adapters", "history-verifier-image", "verify.py")
-WCDEF = os.path.join(L.REPO_ROOT, "adapters", "worker-image-claude", "definition.json")
+WDEF = os.path.join(L.REPO_ROOT, "adapters", "worker-image-gate", "definition.json")   # the published worker (no harness)
 HVDEF = os.path.join(L.REPO_ROOT, "adapters", "history-verifier-image", "definition.json")
 GATE = GR.load_pins(PLUGIN)["root"] + "/scripts/native-gate.py"
 DIGEST = GR.digest(PLUGIN)
@@ -68,7 +68,7 @@ STUB = stub_scanner()
 
 
 def pin(**over):
-    return dict(dict(HV.HISTORY_VERIFIER_IMAGE, repository="ghcr.io/example/wellforge-history-verifier",
+    return dict(dict(HV.HISTORY_VERIFIER_IMAGE, repository="ghcr.io/example/wellforge-wf008c-history-verifier",
                      manifest_digest="sha256:" + "c3" * 32, image_id=HVID, gate_runtime_sha256=DIGEST), **over)
 
 
@@ -102,12 +102,12 @@ def world(files=None, steps=()):
     w.cfg = CF.load(w.state, allow_sticky=w.allow_sticky)
     w.node = os.path.join(w.root, "node")
     os.makedirs(w.node, 0o700, exist_ok=True)
-    record(w.node, WID, WCDEF)
+    record(w.node, WID, WDEF)
     record(w.node, HVID, HVDEF)
     return w
 
 
-CONTAINER = {"runtime_id": "rt-synthetic", "image": {"image_id": WID, "definition": WCDEF, "platform": ["linux", "arm64"]},
+CONTAINER = {"runtime_id": "rt-synthetic", "image": {"image_id": WID, "definition": WDEF, "platform": ["linux", "arm64"]},
              "history_verifier_image": {"image_id": HVID, "definition": HVDEF, "platform": ["linux", "arm64"]}}
 
 
@@ -266,10 +266,10 @@ C.check("H6 the worker's forged .forge/runs verdict never decided: the decision 
 # ═══ pre-launch three-way admission: protected record, control plane digest, pinned Id ═══════════════════════════════
 print("# the pre-launch three-way gate-runtime check")
 for label, mutate, why in (
-        ("the record's digest differs from the control plane's", lambda w: record(w.node, WID, WCDEF, gate="0" * 64),
+        ("the record's digest differs from the control plane's", lambda w: record(w.node, WID, WDEF, gate="0" * 64),
          "record_differs_from_control_plane"),
         ("no protected record for the pinned Id", lambda w: os.unlink(WI.provenance_path(w.node, WID)), "record_provenance_missing"),
-        ("a record without the gate runtime field", lambda w: record(w.node, WID, WCDEF, gate=None) or _strip(w),
+        ("a record without the gate runtime field", lambda w: record(w.node, WID, WDEF, gate=None) or _strip(w),
          "record_provenance_invalid")):
     def _strip(w):
         p = WI.provenance_path(w.node, WID)

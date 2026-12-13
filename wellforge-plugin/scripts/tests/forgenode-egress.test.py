@@ -220,7 +220,7 @@ C.check("read refuses a catalogue (and chain) owned by another uid", err(lambda:
 # ── 3. I3 doctor check and readiness ──────────────────────────────────────────────────────────────────
 print("# I3 doctor egress check")
 IMG_ID = "sha256:" + "9" * 64
-PIN = {"repository": "ghcr.io/example/wellforge-enforcement", "platform": "linux/arm64",
+PIN = {"repository": "ghcr.io/example/wellforge-wf008c-egress", "platform": "linux/arm64",
        "manifest_digest": "sha256:" + "8" * 64, "image_id": IMG_ID}
 lay = staged("doc")
 
@@ -242,7 +242,7 @@ C.check("no publication pin in the library: fail artifact_unverified", chk(None 
 C.check("a malformed pin: fail", chk({"image_id": "x"}), ("fail", "artifact_unverified", "enforcement_unpinned", False))
 c, cap = EG.check(lay, owners=OWN, pin=PIN)
 C.check("pinned but not provisioned: fail, with the pull command as the action",
-        (c["outcome"], cap["reason"], "--kind enforcement ghcr.io/example/wellforge-enforcement@sha256:" + "8" * 64 in c["action"]),
+        (c["outcome"], cap["reason"], "--kind enforcement ghcr.io/example/wellforge-wf008c-egress@sha256:" + "8" * 64 in c["action"]),
         ("fail", "enforcement_missing", True))
 os.makedirs(os.path.join(lay.state_dir, "images"), mode=0o700)
 with open(WI.provenance_path(lay.state_dir, IMG_ID), "w") as f:

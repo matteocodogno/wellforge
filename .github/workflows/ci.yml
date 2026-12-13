@@ -1819,8 +1819,10 @@ jobs:
         run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
 
   # WF-008C integration (integration.md §4.3, §5.3): the PUBLISHED images on their own platform, linux/arm64, rootful dockerd.
-  # - The images are the committed pins only (wf008c-pinned-images.py: definition.json `published`, HISTORY_VERIFIER_IMAGE,
-  #   ENFORCEMENT_IMAGE["published"]); an unpublished, malformed or disagreeing pin fails the job before it logs in.
+  # - The images are the committed pins only (wf008c-pinned-images.py: worker-image-gate's definition.json `published`,
+  #   HISTORY_VERIFIER_IMAGE, ENFORCEMENT_IMAGE["published"]), all in the private `wellforge-wf008c-*` packages; an unpublished,
+  #   malformed or disagreeing pin fails the job before it logs in. The worker is the PUBLISHED worker (worker contract plus the
+  #   I13-P1 gate runtime, no harness, integration.md §7.6); the harness image is never pulled from a registry.
   # - Registry credential: the job-scoped GITHUB_TOKEN with packages: read (contents: read; nothing else), on docker login's stdin
   #   only. Each image is pulled by <repository>@<platform manifest digest> and its Id compared with the pin. The job then logs out
   #   and removes ~/.docker/config.json and checks that no credential is left, BEFORE any test step: no test process or container
@@ -1861,6 +1863,8 @@ jobs:
           python3 -I scripts/tests/wf008c-pinned-images.py > "$RUNNER_TEMP/wf008c-pins.txt"
           cat "$RUNNER_TEMP/wf008c-pins.txt"
           test "$(wc -l < "$RUNNER_TEMP/wf008c-pins.txt")" -eq 3
+          test "$(cut -d' ' -f3 "$RUNNER_TEMP/wf008c-pins.txt" | sort | tr '\n' ' ')" = "egress history-verifier worker "
+          if grep -q claude "$RUNNER_TEMP/wf008c-pins.txt"; then echo "refused: a harness image is pinned for a registry pull" >&2; exit 1; fi
       - name: Pull every pinned image by digest with the job token, verify its Id, log out
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1871,7 +1875,7 @@ jobs:
           printf '%s' "$TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
           unset TOKEN
           while read -r ref id name; do
-            case "$ref" in ghcr.io/*@sha256:*) ;; *) echo "refused: $name is not pinned as ghcr.io/...@sha256: ($ref)" >&2; exit 1 ;; esac
+            case "$ref" in ghcr.io/*/wellforge-wf008c-"$name"@sha256:*) ;; *) echo "refused: $name is not pinned as ghcr.io/<owner>/wellforge-wf008c-$name@sha256: ($ref)" >&2; exit 1 ;; esac
             docker pull --quiet --platform linux/arm64 "$ref"
             got=$(docker image inspect --format '{{.Id}}' "$ref")
             if [ "$got" != "$id" ]; then echo "refused: $name pulled as $got, the pin is $id" >&2; exit 1; fi
@@ -1889,7 +1893,7 @@ jobs:
           fi
           if [ -n "${DOCKER_CONFIG:-}" ] && [ -e "$DOCKER_CONFIG/config.json" ]; then echo "refused: $DOCKER_CONFIG/config.json exists" >&2; exit 1; fi
           echo "no registry credential on the runner"
-      - name: forgesched-nativecontainer-docker.test.py (H1/H7, published worker and verifier images)
+      - name: forgesched-nativecontainer-docker.test.py (H1/H7, published harness-free worker and verifier images)
         env:
           WF_REQUIRE_DOCKER: "1"
           WF_DOCKER_SOCKET: /var/run/docker.sock

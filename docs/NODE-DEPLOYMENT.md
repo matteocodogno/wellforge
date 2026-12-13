@@ -65,7 +65,7 @@ caller-owned and not group/other-writable.
 | `stage --out DIR` | operator, in a clone | builds the deterministic bundle (pinned, verified upstream artifacts; no image or toolchain build) |
 | `plan --bundle B --digest D --operator U --authorized-by T` | anyone | prints the exact privileged shell lines and install steps; performs nothing |
 | `install --bundle B --expect-digest D --operator U --authorized-by T [--canary-image ID]` | root, from `incoming/<digest>` only | identities, directories, release, configuration, definitions, node record, the runtime started; with `--canary-image` also the two activation steps below |
-| `image pull [--kind K] [--registry-auth-stdin] NAME@sha256:HEX` | the service identity | pulls an authorized image into the node's daemon, records and verifies its provenance (WF-008A). `K` is `worker` (default), `worker-claude`, `enforcement` or `history-verifier`; see "Images, publication pins and registry access" |
+| `image pull [--kind K] [--registry-auth-stdin] NAME@sha256:HEX` | the service identity | pulls an authorized image into the node's daemon, records and verifies its provenance (WF-008A). `K` is `worker` (default: the published worker), `enforcement` or `history-verifier`; `worker-claude` is always refused (`not_published`); see "Images, publication pins and registry access" |
 | `catalogue set\|show` | `set`: root; `show`: anyone | `set` installs the controlled-egress catalogue from stdin (validated first, atomic, root 0644); `show` prints each profile's hosts and policy digest |
 | `authorize-attempt --request-digest D --procedure P --attempt-seq N --profile X --worker-image ID --enforcement-image ID --grant NAME=SLOT … [--ttl-s S] [--policy-digest D]` | root | writes one one-shot attempt authorization (WF-008C A1, below); prints the record and its digest, never a credential |
 | `register-runtime --canary-image sha256:ID` | root | WF-008A runtime registration (as the service identity, canary = the pulled image Id), then loads the control-plane service |
@@ -131,11 +131,24 @@ in-worker digest check are WF-008C (its AC-6.2, transferred on 2026-12-13), as i
 ## Images, publication pins and registry access (WF-008C I4)
 
 - `image pull --kind` selects the definition the image must match, shipped in the release under
-  `wellforge/<kind>/definition.json`. The `enforcement` definition must equal WF-008A's library pin
-  (`forgeworker.egress.ENFORCEMENT_IMAGE`), which is authoritative.
+  `wellforge/<image directory>/definition.json`:
+  - `worker` uses `worker-image-gate`, the published worker: the worker contract plus the I13-P1 gate runtime, with no
+    harness;
+  - `enforcement` uses `egress-image`;
+  - `history-verifier` uses `history-verifier-image`.
+
+  The `enforcement` definition must equal WF-008A's library pin (`forgeworker.egress.ENFORCEMENT_IMAGE`), which is
+  authoritative.
+- **No harness from a registry.** The Claude Code binary is not redistributed. `--kind worker-claude` is refused
+  (`not_published`), for a pull and for an adoption alike. The harness image is proposed as a node-local derivation of
+  the published worker (WF-008C integration.md §7.6).
+- The images are published only to the private packages `ghcr.io/<owner>/wellforge-wf008c-{worker,egress,history-verifier}`.
+  The operator creates these beforehand; the publish workflow never creates them. The workflow's pre-flight refuses to
+  build unless an authenticated read of each package succeeds and every anonymous read is refused.
 - A **publication pin** (`repository`, `platform` = `linux/arm64`, the platform manifest's `manifest_digest`,
-  `image_id`) is required for `enforcement` and `history-verifier`, and honoured for the worker kinds when their
-  definition carries one. The trust anchors are checked in order, each before the next is consulted: the reference is
+  `image_id`) is required for `enforcement` and `history-verifier`, and honoured for `worker` when its definition
+  carries one. A gate-runtime image's pin also records `gate_runtime_sha256`. A `worker` pin without it, or a `worker`
+  pin offered with a definition that has no gate runtime, is refused before any request. The trust anchors are checked in order, each before the next is consulted: the reference is
   exactly the pinned repository and platform-manifest digest (before any request); the daemon pulls that platform; the
   inspected image Id and platform are the pinned ones (before any record is written); then WF-008A provenance. A tag is
   never resolved or trusted.

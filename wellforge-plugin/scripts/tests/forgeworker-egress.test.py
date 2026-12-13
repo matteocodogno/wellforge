@@ -739,7 +739,7 @@ print("# the image definitions WF-008C adds (prepared files, pinned; nothing is 
 import hashlib  # noqa: E402
 from forgeworker import images as IMG  # noqa: E402
 _REPO = T.repo_root()
-for _d, _user in (("egress-image", "10002:10002"), ("worker-image-claude", "10001:10001")):
+for _d, _user in (("egress-image", "10002:10002"), ("worker-image-gate", "10001:10001"), ("worker-image-claude", "10001:10001")):
     _dir = os.path.join(_REPO, "adapters", _d)
     _defn = IMG.load_definition(os.path.join(_dir, "definition.json"))
     with open(os.path.join(_dir, "Dockerfile"), "rb") as _f:
@@ -751,7 +751,24 @@ for _d, _user in (("egress-image", "10002:10002"), ("worker-image-claude", "1000
     C.check("%s: no ENTRYPOINT, CMD or VOLUME" % _d, [k for k in (b"\nENTRYPOINT", b"\nCMD", b"\nVOLUME") if k in _df], [])
 with open(os.path.join(_REPO, "adapters", "worker-image", "bootstrap.py"), "rb") as _a, \
         open(os.path.join(_REPO, "adapters", "worker-image-claude", "bootstrap.py"), "rb") as _b:
-    C.check("worker-image-claude ships the worker image's bootstrap, byte for byte", _a.read() == _b.read(), True)
+    _wb = _a.read()
+    C.check("worker-image-claude ships the worker image's bootstrap, byte for byte", _wb == _b.read(), True)
+with open(os.path.join(_REPO, "adapters", "worker-image-gate", "bootstrap.py"), "rb") as _g:
+    C.check("worker-image-gate (the published worker) ships the worker image's bootstrap, byte for byte", _g.read() == _wb, True)
+# integration.md §7.6: the published worker carries no harness (the Claude Code binary is never published)
+with open(os.path.join(_REPO, "adapters", "worker-image-gate", "Dockerfile"), "rb") as _f:
+    _gdf = _f.read()
+C.check("worker-image-gate: no harness (no lock file, no harness label or install, no npm or registry tarball), arm64 only",
+        (os.path.exists(os.path.join(_REPO, "adapters", "worker-image-gate", "harness.lock.json")),
+         [k for k in (b"org.wellforge.harness", b"WF_HARNESS", b"/usr/local/bin/claude", b"registry.npmjs.org", b"npm ", b"nodejs")
+          if k in _gdf.split(b"\nFROM ", 1)[1]], b'test "$(uname -m)" = aarch64' in _gdf),
+        (False, [], True))
+import json as _json_mod  # noqa: E402
+_wjson = {n: _json_mod.loads(open(os.path.join(_REPO, "adapters", n, "definition.json"), "rb").read())
+          for n in ("worker-image", "worker-image-gate")}
+C.check("worker-image-gate: the worker contract's packages, user, bootstrap path and base, identical to adapters/worker-image",
+        [{k: _wjson[n][k] for k in ("packages", "user", "bootstrap_path", "base_image", "base_image_digest")} for n in ("worker-image-gate",)],
+        [{k: _wjson["worker-image"][k] for k in ("packages", "user", "bootstrap_path", "base_image", "base_image_digest")}])
 with open(os.path.join(_REPO, "adapters", "worker-image-claude", "Dockerfile"), "rb") as _f:
     _df = _f.read()
 C.check("worker-image-claude: the native harness tarball's sha512 is checked before it is unpacked; no npm, no install scripts",

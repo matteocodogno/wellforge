@@ -25,11 +25,15 @@ This module does not edit it: it opens ONE connection through the client's own v
 before a byte is sent) and its strict response class. Nothing ambient (environment, contexts, registry credentials) is
 consulted (D5); authentication is only the explicit `registry_auth` above.
 
-**Kinds and publication pins (WF-008C I4, P-DIST).** `kind` selects the definition the image must match: `worker`
-(WF-008B's), `worker-claude`, `enforcement` (the controlled-egress relay and forwarder) and `history-verifier`. A
-publication pin `{repository, platform, manifest_digest, image_id}` (the platform manifest of an authorized private GHCR
-publication, never a tag) is REQUIRED for `enforcement` and `history-verifier` and honoured for the worker kinds when
-their definition carries one. With a pin the trust anchors are checked in order, each before the next is consulted:
+**Kinds and publication pins (WF-008C I4, P-DIST; integration.md §7.6).** `kind` selects the definition the image must
+match: `worker` (the published worker, `worker-image-gate`: the WF-008B worker contract plus the I13-P1 gate runtime,
+no harness), `enforcement` (the controlled-egress relay and forwarder) and `history-verifier`. `worker-claude` stays a
+definition the release ships, but it is NEVER pulled or adopted from a registry (`not_published`): the Claude Code binary
+is not redistributed, and that image is the node-local derivation of the published worker. A publication pin
+`{repository, platform, manifest_digest, image_id}` (the platform manifest of an authorized private GHCR publication, never
+a tag) is REQUIRED for `enforcement` and `history-verifier` and honoured for `worker` when its definition carries one; a
+`worker` pin follows the gate-runtime rules: it records `gate_runtime_sha256` and is honoured only against a gate-runtime
+definition (`pin_invalid` / `definition_mismatch` otherwise, before any request). With a pin the trust anchors are checked in order, each before the next is consulted:
 the reference is exactly the pinned repository and platform-manifest digest (before any request), the daemon pulls
 that platform (`platform=`), the inspected image Id is the pinned Id and its platform the pinned one (before any record
 is written), then WF-008A provenance against the definition. The enforcement definition must also equal the WF-008A
@@ -80,10 +84,14 @@ MAX_NAME = 255
 MAX_AUTH = 4096
 # kind -> (definition path under <release>/wellforge, a publication pin is required). The history verifier's definition
 # lands with WF-008C T9a; until its file is in the release, that kind is refused (`definition_missing`).
-KINDS = {"worker": ("worker-image/definition.json", False),
+KINDS = {"worker": ("worker-image-gate/definition.json", False),
          "worker-claude": ("worker-image-claude/definition.json", False),
          "enforcement": ("egress-image/definition.json", True),
          "history-verifier": ("history-verifier-image/definition.json", True)}
+# Kinds a release ships a definition for that are never pulled or adopted from a registry (integration.md §7.6).
+NEVER_PULLED = ("worker-claude",)
+# Kinds whose publication pin must record the gate runtime digest (amendment I13-P1), checked before any request.
+GATE_PINNED = ("worker",)
 PUBLISHED_KEYS = ("image_id", "manifest_digest", "platform", "repository")
 PLATFORMS = ("linux/arm64",)
 _PLATFORM = {"linux/arm64": ("linux", "arm64")}
@@ -307,6 +315,15 @@ def _pin_for(kind, defn, published, library):
     """The publication pin this pull must satisfy (or None), after the definition/library agreement checks."""
     if kind not in KINDS:
         raise _refused("kind_unknown", "the image kind is one of %s" % (sorted(KINDS),))
+    if kind in NEVER_PULLED:
+        raise _refused("not_published", "the %s image is never pulled or adopted from a registry: the Claude Code binary is not "
+                       "redistributed; it is built on the node from the published worker (integration.md §7.6)" % kind)
+    if kind in GATE_PINNED and published is not None:
+        if not defn.gate_runtime:
+            raise _refused("definition_mismatch", "a published %s is the gate-runtime worker: its definition declares "
+                           "gate_runtime" % kind)
+        if WI.GATE_FIELD not in published:
+            raise _refused("pin_invalid", "the %s publication pin records no %s" % (kind, WI.GATE_FIELD))
     if library is not None:
         if (defn.dockerfile_sha256, defn.base_image_digest, tuple(sorted(defn.packages))) != (
                 library["dockerfile_sha256"], library["base_image_digest"], tuple(sorted(library["packages"]))):

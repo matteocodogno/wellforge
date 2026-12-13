@@ -3,10 +3,12 @@
 
 Prints one line per pinned image, `<repository>@<platform manifest digest> <image Id> <name>`, for the job to pull by digest
 and compare Ids. The pins are the committed ones, never a tag or a registry answer:
-  worker-claude       adapters/worker-image-claude/definition.json `published`
-  history-verifier    forgesched.historyverify.HISTORY_VERIFIER_IMAGE (and definition.json `published`, which must equal it)
-  egress-enforcement  forgeworker.egress.ENFORCEMENT_IMAGE["published"] (and definition.json `published`, if any, equal)
-A gate-runtime image's pinned closure digest must also be this checkout's (forgesched.gateruntime).
+  worker            adapters/worker-image-gate/definition.json `published` (the harness-free published worker)
+  history-verifier  forgesched.historyverify.HISTORY_VERIFIER_IMAGE (and definition.json `published`, which must equal it)
+  egress            forgeworker.egress.ENFORCEMENT_IMAGE["published"] (and definition.json `published`, if any, equal)
+A gate-runtime image's pinned closure digest must also be this checkout's (forgesched.gateruntime). Every pin names a
+`ghcr.io/<owner>/wellforge-wf008c-<name>` package (integration.md §7.6). The harness image (worker-image-claude) is never
+pulled from a registry: a `published` pin in its definition is itself a failure.
 
 Exit 1, naming every problem, when any pin is missing, malformed or disagrees: the job then fails before it logs in.
 Run: python3 -I scripts/tests/wf008c-pinned-images.py
@@ -49,12 +51,17 @@ def main():
             problems.append("%s: pinned platform %s, this job is linux/arm64" % (name, pin["platform"]))
         if gate and pin.get("gate_runtime_sha256") != DIGEST:
             problems.append("%s: pinned gate runtime %s, this checkout's is %s" % (name, pin.get("gate_runtime_sha256"), DIGEST))
+        if not (pin["repository"].startswith("ghcr.io/") and pin["repository"].rsplit("/", 1)[1] == "wellforge-wf008c-" + name):
+            problems.append("%s: pinned repository %s is not ghcr.io/<owner>/wellforge-wf008c-%s" % (name, pin["repository"], name))
         out.append("%s@%s %s %s" % (pin["repository"], pin["manifest_digest"], pin["image_id"], name))
 
     try:
-        check("worker-claude", definition_pin("worker-image-claude"), True)
+        check("worker", definition_pin("worker-image-gate"), True)
     except ValueError as e:
         problems.append(str(e))
+    with open(os.path.join(REPO_ROOT, "adapters", "worker-image-claude", "definition.json"), "rb") as f:
+        if "published" in json.loads(f.read()):
+            problems.append("worker-claude: its definition carries a publication pin; the harness image is never published")
     lib = {k: HV.HISTORY_VERIFIER_IMAGE.get(k) for k in KEYS}
     lib = None if lib.get("image_id") is None else lib
     try:
@@ -69,10 +76,10 @@ def main():
     try:
         edef = definition_pin("egress-image")
         if edef is not None and edef != epin:
-            problems.append("egress-enforcement: definition.json `published` differs from ENFORCEMENT_IMAGE['published']")
+            problems.append("egress: definition.json `published` differs from ENFORCEMENT_IMAGE['published']")
     except ValueError as e:
         problems.append(str(e))
-    check("egress-enforcement", epin, False)
+    check("egress", epin, False)
     if problems:
         for p in problems:
             print("FAIL: pinned image: %s" % p, file=sys.stderr)
