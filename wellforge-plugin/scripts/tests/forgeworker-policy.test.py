@@ -656,7 +656,8 @@ if HAVE_STORE:
             ["continuity", "pod_selftest", "egress_authorization", "egress_selftest"])
     C.check("  resolve, then the self-test of THAT snapshot", order, ["resolve", ("selftest", esnap.binding_digest)])
     C.check("  egress_verified(neg) holds", P.egress_verified(r), True)
-    C.check("  the guarantee column is controlled-egress's", r.guarantees["no_outbound_network"].startswith("E for the connection target only"), True)
+    C.check("  the guarantee column is controlled-egress's", r.guarantees["no_outbound_network"].startswith("P (partial: NOT no-outbound; enforced for the connection target only)"), True)
+    C.check("  controlled-egress never reads as no-outbound (an 'E' prefix would tell a scheduler it is isolated)", r.guarantees["no_outbound_network"].startswith("E"), False)
     C.check("egress_verified of a non-egress negotiation is False", P.egress_verified(go(TD, P.Request(backend="container", network_policy="none"), fresh())[0]), False)
     C.check("egress_verified of a plain object is False", P.egress_verified(object()), False)
     for desc, req_, kw, want in (

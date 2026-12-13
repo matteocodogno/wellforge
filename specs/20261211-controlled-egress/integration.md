@@ -677,3 +677,39 @@ The steps are strictly sequential. Each of 4–8 needs its own explicit authoriz
 - Coordinate with WF-009's documentation-only closure PR and with any separately authorized plugin release touching `main`.
 - The integration CI iteration (§5.4) is the candidate's verification. A merge PR is opened only at step 9, after D7 and the mandatory gates.
 - WF-009 is on `main` at 161a856, where CI 49090185766 and push run 49093610399 were green. Its closure records (38e7f9a, 576f965) are still on its branch, awaiting that closure PR.
+
+## 6. Integration progress (2026-12-13, overnight/day authorization; checkpoint)
+
+**Dependencies, verified independently:**
+- **WF-009** is on `main` at 161a856 (CI 49090185766 and push run 49093610399 green). Its closure records came in via PR #5 → b322e9d.
+- **WF-008B**, including T12, came in via protected PR #6 → `main` 0fc28b9 (rebase merge at 15:07:47Z).
+  - The merged tree is byte-identical to the tested PR head cd90f89.
+  - PR CI 49124382779 and main push CI 49125712451 are green.
+  - Spec `status: done`, eval PASS 81.8.
+
+**Integration base.**
+- Branch `wf008c-integration`, created from `main` 0fc28b9. The work of `wf008c-controlled-egress` was squashed into one commit and rebased once. The per-commit history stays on `wf008c-controlled-egress`, which is not force-pushed.
+- **Conflicts resolved by keeping both sides:**
+  - `authz.py`: WF-009's `runner` session and WF-008C's egress verifier;
+  - `run.py`: request fields `lease_s` and `harness_config_root` alongside `egress_profile` and `egress_image`;
+  - `container.py`: `launch(..., egress=None)` with WF-009's `harness_config_host_only` refusal kept first;
+  - `check-all.sh`, `ci.yml`, README, FEATURES and the site.
+- The Codex package was regenerated.
+
+**Integration defect found and fixed (`forgesched-policy`, the first check-all on the integrated tree):**
+- **Cause.** WF-009's `supervisor.network_isolated` treats a backend/policy column as "no outbound network" when its `no_outbound_network` cell starts with `E`. WF-008C's `controlled-egress` cell started with "E for the connection target only", so a controlled-egress workload was reported `isolated: True`. That is wrong: controlled egress has outbound connectivity through the relay.
+- **Fix.** The cell now starts with `P (partial: NOT no-outbound; enforced for the connection target only)`. A regression check asserts that it never starts with `E`. The `forgeworker-policy` expectation is updated to match.
+- **The test's bypass path.** WF-009's forgesched-policy test rewrote a stored envelope to `controlled-egress` (a bypass of submit). WF-008A's strict request parse now refuses that, because a controlled-egress request needs its profile and enforcement image, which the scheduler does not wire until T9/I5. The test now asserts that refusal, which is fail-closed. The gate rows still assert `none`.
+
+**Still to do** (authorized; not started at this checkpoint):
+- **T8:** the I1 catalogue layout row, the I3 doctor `egress` check, and the deliberate amendment of the forgenode policy scanner (it refuses any `egress` name in forgenode code). Also the I4 image-pull selectors and manifest selection, and the A1 record layout (WF-008B handed these over as proposals).
+- **T9:** I5 envelope and `egress_profile`, the I9/I10 container adapter, the I11 mapping, I11a, and the §3.1 API-key mode (replacing WF-009's reserved refusal).
+- **Remaining tasks:** T9a (I13 + H1–H8), T9c (AC-6.2 / I15).
+- **Then:** image builds and pushes (private GHCR; stop if registry authorization is missing), the single integration CI run, and G1.
+
+**Registry boundary (read-only check, 2026-12-13).** The operator's existing GitHub CLI credential has the scopes `repo`, `workflow`, `read:org`, `gist` and `admin:ssh_signing_key`. It has **no `write:packages` or `read:packages`**.
+- So an off-node push to private GHCR with the existing local credential is **not possible**.
+- Adding the scope would be a new access grant, which is not authorized.
+- **Alternative:** a workflow job with `permissions: packages: write` and the job-scoped `GITHUB_TOKEN`. That would build and push from the exact candidate in CI. It changes the workflow and uses CI runs beyond the single integration iteration, so it needs an explicit decision.
+- **Status: stopped at this boundary** for images, as instructed.
+- Consequence: the integration CI cannot pull pinned GHCR digests, and G1 cannot provision the images, until this is decided.
