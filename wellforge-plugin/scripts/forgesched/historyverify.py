@@ -79,10 +79,10 @@ HISTORY_VERIFIER_IMAGE = {"base_image": "python:3.12-slim",
                           "plugin_path": "/opt/wellforge/gate",          # the closure; the scanner config is its gates/betterleaks.toml
                           "user": "10001:10001",
                           "platform": "linux/arm64",
-                          "repository": None,
-                          "manifest_digest": None,
-                          "image_id": None,
-                          "gate_runtime_sha256": None}   # the publication record's closure digest (I13-P1), with the Id
+                          "repository": "ghcr.io/matteocodogno/wellforge-wf008c-history-verifier",
+                          "manifest_digest": "sha256:500fc63158347313dd48b0291c9abe9c5898e8ed451af411deea8eb7c458a81f",
+                          "image_id": "sha256:9e4148fc774b00d7edff8daee195496d6bbc7d7582473d8594a76d1d8804f9b8",
+                          "gate_runtime_sha256": "1b673459ad6c1d5ee504dab1450197bae5c5da1bfbd1af3ce97013732e66c0c8"}   # the publication record's closure digest (I13-P1), with the Id
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")

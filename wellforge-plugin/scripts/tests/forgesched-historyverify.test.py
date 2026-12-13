@@ -521,11 +521,18 @@ check("the base image is the enforcement image's base (one pinned base)",
       DEFN["base_image_digest"], __import__("forgeworker.egress", fromlist=["x"]).ENFORCEMENT_IMAGE["base_image_digest"])
 check("the image runs as a numeric non-root user, no ENTRYPOINT/CMD/VOLUME",
       (b"USER 10001:10001" in DF, b"\nENTRYPOINT" in DF, b"\nCMD" in DF, b"\nVOLUME" in DF), (True, False, False, False))
-try:
-    HV.require_published()
-    check("an unpublished pin fails closed", "usable", "verification_unavailable")
-except SchedError as e:
-    check("an unpublished pin fails closed", (e.code, e.detail.get("reason")), ("verification_unavailable", "history_verifier_unpublished"))
+for _k in ("repository", "manifest_digest", "image_id", "gate_runtime_sha256"):
+    try:
+        HV.require_published(dict(HV.HISTORY_VERIFIER_IMAGE, **{_k: None}))
+        check("a pin without %s fails closed" % _k, "usable", "verification_unavailable")
+    except SchedError as e:
+        check("a pin without %s fails closed" % _k, (e.code, e.detail.get("reason")),
+              ("verification_unavailable", "history_verifier_unpublished"))
+_pub = HV.require_published()
+check("the shipped pin is the authorized publication recorded in definition.json (repository, manifest digest, Id, gate runtime)",
+      {"repository": HV.HISTORY_VERIFIER_IMAGE["repository"], "manifest_digest": _pub["manifest_digest"], "image_id": _pub["image_id"],
+       "gate_runtime_sha256": _pub["gate_runtime_sha256"], "platform": "linux/arm64"},
+      json.load(open(os.path.join(REPO, "adapters", "history-verifier-image", "definition.json")))["published"])
 GOOD = {"repository": "ghcr.io/o/hv", "manifest_digest": "sha256:" + "1" * 64, "image_id": "sha256:" + "2" * 64,
         "gate_runtime_sha256": "3" * 64}
 for bad in ({"repository": "ghcr.io/o/hv", "manifest_digest": "sha256:" + "1" * 64, "image_id": None},
