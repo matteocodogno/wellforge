@@ -697,6 +697,22 @@ for prof in (TD, AUTO):
     C.check("controlled-egress with the capability, profile and enforcement image (%s): accepted" % prof, rep.get("ok"), True)
     C.check("... the stored envelope names the profile", view(rep["run_id"])["request"]["request"]["envelope"].get("egress_profile")
             if rep.get("ok") else None, EGP)
+# T9b: the container API-key mode is selectable only on an autonomous node (scheduler session), container + controlled-egress
+for label, env, session in (("a runner session", egress_env(), "runner"), ("network none", {"backend": "container", "network_policy": "none"},
+                                                                          "scheduler"),
+                            ("the host backend", {"backend": "host", "network_policy": "unrestricted"}, "scheduler")):
+    spy = SpyAdapter(FAKE)
+    spy.credential_mode = "api-key-container"
+    cfg = dataclasses.replace(cfg_egress(lambda: cap()), session=session)
+    rep = refused("api-key-container, %s" % label, "harness_unavailable",
+                  lambda env=env, cfg=cfg, spy=spy: submit(req(envelope=env), cfg=cfg, adapters={"fake": spy}, node_profile=AUTO))
+    C.check("api-key-container, %s: reason api_key_container_not_isolated, no readiness probe" % label,
+            (rep["detail"].get("reason"), spy.calls), ("api_key_container_not_isolated", []))
+spy = SpyAdapter(FAKE)
+spy.credential_mode = "api-key-container"
+rep = submit(req(envelope=egress_env()), cfg=dataclasses.replace(cfg_egress(lambda: cap()), session="scheduler"),
+             adapters={"fake": spy}, node_profile=AUTO)
+C.check("api-key-container on an autonomous node, container + controlled-egress: accepted", rep.get("ok"), True)
 rep = submit(req(profile="native", envelope=egress_env()), cfg=cfg_egress(lambda: cap()), node_profile=AUTO)
 C.check("native + controlled-egress stays refused by D-NATCONT-1 (until I13 replaces it)", (rep.get("error"), rep["detail"].get("reason")),
         ("verification_unavailable", "native_history_unavailable"))
