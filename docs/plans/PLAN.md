@@ -957,8 +957,19 @@ contract 0.2, `forgesched` standard library only. Trusted automated execution on
 `trusted_development` node; **not** protected autonomous operation. ADRs
 `docs/adr/20261211-trusted-runner-session.md` and `docs/adr/20261211-runner-delivery-snapshot.md`.
 
-**Status: in progress, pending the closing gates** (QE, security review, eval, done gate). T1–T11
-integrated (88803c9); T12 adds docs and the opt-in live test.
+**Status: ☑ closed 2026-12-13, product code on main at 161a856.** QE PASS 35/35 at 161a856, security
+review PASS WITH NOTES, official evaluation PASS 81.8/100 on the unchanged default-v4 rubric (the earlier
+78.2 FAIL stays in `eval-report.md`), T12 checked, done gate passed and `status: done`. The closure
+records (QE and eval reports, T12, status) reached main through a documentation-only pull request.
+
+*Branch-protection incident (2026-12-13), recorded as a procedural violation, not an authorized
+exception.* The product code reached main by a direct fast-forward push of 161a856 from an admin
+account. Every required check was green on that commit, but because admins are not covered by the
+protection the push was accepted and logged by GitHub as a bypass of the 27 required status checks,
+which broke the condition that a merge must not bypass protection. The operator acknowledged it; the
+product code was not reverted and history was not rewritten. The push-to-main CI on 161a856 then
+passed. Corrective rule: integrate into main only through a pull request whose own required checks
+are green; no direct push, admin merge or bypass, even for a commit whose checks already passed.
 
 Decisions (maintainer, 2026-12-11):
 - **D1:** a `runner` session for trusted-development nodes; `scheduler` and the unattended refusals
@@ -985,6 +996,18 @@ Known limits: on macOS the host backend cannot verify termination (R2), so host 
 cannot run container attempts until WF-008B provisioning. Codex execution is unverified.
 
 ### Debt (filled at close)
+
+- API-key mode is reserved and refused at readiness; end-to-end API-key execution, and gating or removing
+  the reserved `launch()` path, belong to WF-008C.
+- WF-010 liveness: a run that enters `recovery_required` with a task in flight is never reopened
+  automatically (the store does not reconcile the tasks of a run that is not open).
+- Native execution on the container backend is refused (D-NATCONT-1, WF-008C); macOS live login deferred
+  (D-AUTH-1); deadline enforcement verified with the fake harness only; effort not observable.
+- AC-3.4 has an end-to-end scenario but no order-randomising mutant; the Claude Code adapter's minimum
+  attempt cost is nominal; approvals do not bind `plan_sha256` yet (WF-008B, security note L3).
+- Evidence freshness on main: the branding commit 6add177 (plugin metadata, docs) landed after 161a856,
+  so under evidence-v1 `forge-state` reports the QE, security and eval evidence as no longer applying
+  on main. The verdicts stand for 161a856; no new evaluation was run.
 
 ## Phase 57 — WF-024: factory performance and workflow optimization (added 2026-12-10)
 
