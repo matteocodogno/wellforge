@@ -170,6 +170,48 @@ try:
         except SchedError as e:
             got = e.code
         C.check("config.autonomous refuses %s" % desc, got, code)
+    # WF-008C: the execution config, the egress capability probe, the vault reader and the A1 reader are injected by the node
+    # service (never read from a service-writable file; forgesched never imports forgenode, AC-9); absent = refused capability
+    W_ID, E_ID = "sha256:" + "a" * 64, "sha256:" + "e" * 64
+    CONT = {"runtime_id": "rt-1", "image": {"image_id": W_ID}, "egress_image": {"image_id": E_ID}}
+    C.check("nothing injected: no container config, no egress probe, no vault, no A1 reader",
+            (cfg.container, cfg.egress, cfg.credentials, cfg.authorizations), (None, None, None, None))
+    probe, vault, reader = (lambda: {}), (lambda slots: {}), (lambda **kw: ([], []))
+    base_args = dict(ipc_dir=ipc, ops_gid=GID, operators_raw=ops_raw(), operators_file="/etc/wellforge/operators.json",
+                     node_state=st, service_uid=SVC_UID)
+    got = CF.autonomous(st, container=CONT, egress=probe, credentials=vault, authorizations=reader, **base_args)
+    C.check("injected: kept as given (the container config validated and copied)",
+            (got.container, got.egress is probe, got.credentials is vault, got.authorizations is reader), (CONT, True, True, True))
+    C.check("an injected callable never takes part in Config equality", got == CF.autonomous(st, container=CONT, **base_args), True)
+    for desc, kw in (("an unknown container key", {"container": dict(CONT, network="host")}),
+                     ("no worker image", {"container": {"runtime_id": "rt-1"}}),
+                     ("a worker image by tag", {"container": dict(CONT, image={"image_id": "alpine:latest"})}),
+                     ("a bad runtime id", {"container": dict(CONT, runtime_id="")}),
+                     ("the worker image as the enforcement image", {"container": dict(CONT, egress_image={"image_id": W_ID})}),
+                     ("a non-callable egress probe", {"egress": {"available": True}}),
+                     ("a non-callable vault", {"credentials": "env"}),
+                     ("a non-callable A1 reader", {"authorizations": "/etc/wellforge/attempt-authorizations"})):
+        try:
+            CF.autonomous(st, **dict(base_args, **kw))
+            r = "accepted"
+        except SchedError as e:
+            r = e.code
+        C.check("config.autonomous refuses %s" % desc, r, "config_invalid")
+    calls = []
+
+    def rp(path):
+        calls.append(path)
+        return ops_raw()
+    got = AU.configure(state_dir=st, ipc_dir=ipc, ops_gid=GID, service_uid=SVC_UID, operators_file="/etc/wellforge/operators.json",
+                       read_protected=rp, container=CONT, egress=probe, credentials=vault, authorizations=reader)
+    C.check("autonomous.configure passes the injections through", (got.container, got.egress is probe, got.credentials is vault,
+                                                                   got.authorizations is reader, calls),
+            (CONT, True, True, True, ["/etc/wellforge/operators.json"]))
+    import re as _re
+    _src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "forgesched")
+    C.check("no forgesched module imports forgenode (AC-9)", sorted(
+        f for f in os.listdir(_src) if f.endswith(".py") and _re.search(r"^\s*(from|import)\s+forgenode\b",
+                                                                         open(os.path.join(_src, f)).read(), _re.M)), [])
     C.check("the runner configuration keeps its place: <state>/sched.sock, no group",
             (CF.Config(state_dir=st).socket_path, CF.Config(state_dir=st).socket_gid), (os.path.join(st, "sched.sock"), None))
 

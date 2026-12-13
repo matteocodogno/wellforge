@@ -168,6 +168,9 @@ class HostDouble:
             if res is not None:
                 if res.pop("_ledger_timeout", False):
                     CN.CancelLedger(adir, allow_sticky=self.w.allow_sticky).request("controller", "timeout")
+                led = res.pop("_ledger", None)
+                if led is not None:                  # (by, reason): the first cancellation request, as the controller records it
+                    CN.CancelLedger(adir, allow_sticky=self.w.allow_sticky).request(*led)
                 out = res.pop("_output", None)
                 if out is not None:
                     with open(os.path.join(adir, "output.log"), "wb") as f:

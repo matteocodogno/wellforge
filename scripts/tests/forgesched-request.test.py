@@ -10,6 +10,7 @@ conflict, mismatch); idempotency and `request_conflict`; `scope_change_refused`;
 the configuration files' own checks. Every refusal is shown journaled and to leave every run row unchanged.
 Run: .venv/bin/python wellforge-plugin/scripts/tests/forgesched-request.test.py
 """
+import dataclasses
 import json
 import os
 import shutil
@@ -534,6 +535,9 @@ EXPECT = {
     (TD, "container", "none"): None, (TD, "container", "run-local"): None, (TD, "container", "unrestricted"): None,
     (AUTO, "host", "unrestricted"): CAP, (AUTO, "host", "none"): NPU, (AUTO, "host", "run-local"): NPU,
     (AUTO, "container", "none"): None, (AUTO, "container", "run-local"): None, (AUTO, "container", "unrestricted"): CAP,
+    # WF-008C: controlled-egress is a container policy (the host backend never enforces it)
+    (TD, "host", "controlled-egress"): NPU, (TD, "container", "controlled-egress"): None,
+    (AUTO, "host", "controlled-egress"): NPU, (AUTO, "container", "controlled-egress"): None,
 }
 C.check("the AC-5.1 table covers every node profile x backend x request network policy",
         sorted(EXPECT), sorted((p, b, n) for p in WP.PROFILES for b in R.BACKENDS for n in R.NETWORK_POLICIES))
@@ -607,6 +611,95 @@ for profile in ("native", "full"):
 for backend, pol in (("container", "none"), ("container", "run-local")):
     rep = submit(req(envelope={"backend": backend, "network_policy": pol}), cfg=CFG_C, node_profile=AUTO)
     C.check("full %s+%s on an autonomous-isolated node: accepted" % (backend, pol), rep.get("ok"), True)
+
+# ── WF-008C T9: controlled-egress in the envelope (parse), and the node's injected capability gate (submit) ──
+EGP = "anthropic-api"
+E_ID, W_ID = "sha256:" + "e" * 64, "sha256:" + "a" * 64
+
+
+def egress_env(**over):
+    return dict({"backend": "container", "network_policy": "controlled-egress", "egress_profile": EGP}, **over)
+
+
+def parse_err(r):
+    try:
+        R.parse_request(r)
+        return None
+    except SchedError as e:
+        return (e.code, e.detail.get("field"))
+
+
+C.check("controlled-egress + container + a profile parses; the profile is kept in the envelope",
+        R.parse_request(req(envelope=egress_env()))["envelope"], egress_env(effect_scope="workspace"))
+for label, env, want in (
+        ("no profile", {"backend": "container", "network_policy": "controlled-egress"}, ("request_invalid", "envelope.egress_profile")),
+        ("the host backend", egress_env(backend="host"), ("request_invalid", "envelope.backend")),
+        ("a profile with another policy", {"backend": "container", "network_policy": "none", "egress_profile": EGP},
+         ("request_invalid", "envelope.egress_profile")),
+        ("a destination list instead of a profile name", egress_env(egress_profile=["api.anthropic.com"]),
+         ("request_invalid", "envelope.egress_profile")),
+        ("a host name instead of a profile name", egress_env(egress_profile="api.anthropic.com"), ("request_invalid", "envelope.egress_profile")),
+        ("an upper-case profile", egress_env(egress_profile="Anthropic"), ("request_invalid", "envelope.egress_profile")),
+        ("a profile with a trailing newline", egress_env(egress_profile=EGP + "\n"), ("request_invalid", "envelope.egress_profile")),
+        ("the allowlist placeholder (never reinterpreted)", {"backend": "container", "network_policy": "allowlist"},
+         ("request_invalid", "envelope.network_policy"))):
+    C.check("controlled-egress parse refuses %s" % label, parse_err(req(envelope=env)), want)
+C.check("the approval scope digest covers the egress profile",
+        R.scope_digest(R.parse_request(req(envelope=egress_env()))) != R.scope_digest(R.parse_request(req(envelope=egress_env(egress_profile="other")))),
+        True)
+C.check("the request digest covers the egress profile",
+        R.request_digest(R.parse_request(req(request_id="same", envelope=egress_env()))) !=
+        R.request_digest(R.parse_request(req(request_id="same", envelope=egress_env(egress_profile="other")))), True)
+C.check("a gate attempt of a controlled-egress run stays on network none (container)",
+        SV.attempt_network("gate", "container", "controlled-egress")["requested"], "none")
+C.check("a workload attempt keeps controlled-egress", SV.attempt_network("harness", "container", "controlled-egress")["requested"],
+        "controlled-egress")
+
+
+def cap(**over):
+    return dict({"available": True, "reason": None, "profiles": [EGP], "enforcement_image_id": E_ID}, **over)
+
+
+def cfg_egress(probe, egress_image=E_ID):
+    c = {"runtime_id": "rt-1", "image": {"image_id": W_ID}}
+    if egress_image:
+        c["egress_image"] = {"image_id": egress_image}
+    return dataclasses.replace(CFG_C, egress=probe, container=c)
+
+
+def boom():
+    raise OSError("probe failed")
+
+
+for label, cfg, reason in (("nothing injected", dataclasses.replace(CFG_C, egress=None), "egress_unavailable"),
+                           ("a probe that fails", cfg_egress(boom), "egress_unavailable"),
+                           ("a probe that answers garbage", cfg_egress(lambda: "yes"), "egress_unavailable"),
+                           ("the capability unavailable", cfg_egress(lambda: cap(available=False, reason="relay_image_missing")),
+                            "egress_unavailable"),
+                           ("available as a truthy non-True", cfg_egress(lambda: cap(available=1)), "egress_unavailable"),
+                           ("a profile not in the catalogue", cfg_egress(lambda: cap(profiles=["other"])), "egress_profile_unknown"),
+                           ("another enforcement image", cfg_egress(lambda: cap(enforcement_image_id="sha256:" + "f" * 64)),
+                            "egress_image_mismatch"),
+                           ("no enforcement image configured", cfg_egress(lambda: cap(), egress_image=None), "egress_image_mismatch")):
+    for prof in (TD, AUTO):
+        spy = SpyAdapter(FAKE)
+        r = req(envelope=egress_env())
+        rep = refused("controlled-egress, %s (%s)" % (label, prof), "harness_unavailable",
+                      lambda r=r, cfg=cfg, spy=spy, prof=prof: submit(r, cfg=cfg, adapters={"fake": spy}, node_profile=prof))
+        C.check("controlled-egress, %s (%s): reason %s, no run" % (label, prof, reason),
+                (rep["detail"].get("reason"), R.find_run_by_request(STORE, r["request_id"])), (reason, None))
+C.check("an unavailable capability names the node's reason",
+        refused("unavailable reason", "harness_unavailable", lambda: submit(
+            req(envelope=egress_env()), cfg=cfg_egress(lambda: cap(available=False, reason="relay_image_missing")),
+            node_profile=AUTO))["detail"]["capability_reason"], "relay_image_missing")
+for prof in (TD, AUTO):
+    rep = submit(req(envelope=egress_env()), cfg=cfg_egress(lambda: cap()), node_profile=prof)
+    C.check("controlled-egress with the capability, profile and enforcement image (%s): accepted" % prof, rep.get("ok"), True)
+    C.check("... the stored envelope names the profile", view(rep["run_id"])["request"]["request"]["envelope"].get("egress_profile")
+            if rep.get("ok") else None, EGP)
+rep = submit(req(profile="native", envelope=egress_env()), cfg=cfg_egress(lambda: cap()), node_profile=AUTO)
+C.check("native + controlled-egress stays refused by D-NATCONT-1 (until I13 replaces it)", (rep.get("error"), rep["detail"].get("reason")),
+        ("verification_unavailable", "native_history_unavailable"))
 
 # with no injected profile, submit reads the node record; a node that cannot be read is refused, never assumed
 refused("no readable node record", "node_unavailable", lambda: submit(req(), node_profile=None))

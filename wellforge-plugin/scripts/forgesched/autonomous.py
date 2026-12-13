@@ -34,8 +34,11 @@ def check_scheduler_session(node, **kw):
         raise SchedError(e.code, e.message, e.detail) from None
 
 
-def configure(*, state_dir, ipc_dir, ops_gid, service_uid, operators_file, read_protected):
+def configure(*, state_dir, ipc_dir, ops_gid, service_uid, operators_file, read_protected, container=None, egress=None,
+              credentials=None, authorizations=None):
     """The autonomous `Config`; `read_protected(path) -> bytes` is the root-owned-file reader (forgenode.config).
+    WF-008C: `container`, `egress`, `credentials` and `authorizations` are injected the same way (`config.autonomous`;
+    forgesched never imports forgenode, AC-9); each absent one leaves its capability refused.
     The operators file is read once, here, when the scheduler starts: a change to it (adding or revoking an operator)
     takes effect when the node service restarts (`systemctl restart`), documented in docs/NODE-DEPLOYMENT.md."""
     try:
@@ -45,7 +48,8 @@ def configure(*, state_dir, ipc_dir, ops_gid, service_uid, operators_file, read_
                          "%s cannot be trusted or read: %s" % (operators_file, getattr(e, "message", e)),
                          {"path": operators_file}) from None
     return CF.autonomous(state_dir, ipc_dir=ipc_dir, ops_gid=ops_gid, operators_raw=raw, operators_file=operators_file,
-                         node_state=state_dir, service_uid=service_uid)
+                         node_state=state_dir, service_uid=service_uid, container=container, egress=egress,
+                         credentials=credentials, authorizations=authorizations)
 
 
 def serve(node, cfg, stop, *, verify_identity, adapters=None, contracts=None, supervisor_factory=None, emit=None,

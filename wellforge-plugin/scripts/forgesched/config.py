@@ -79,6 +79,15 @@ class Config:
     session: str = "runner"                               # "scheduler" on an autonomous node (WF-008B T12)
     ipc_dir: str = ""                                     # autonomous: the gateway's directory (`<ipc>`), else unused
     socket_gid: object = None                             # autonomous: the ops gid (transport), else None (0600)
+    # WF-008C, injected by the node service (never read from a file the service identity could write; forgesched never
+    # imports forgenode, AC-9): the container execution config {"runtime_id", "image", "egress_image"?}; the controlled-egress
+    # capability probe `() -> {available, reason, profiles, enforcement_image_id}` (nothing injected: controlled-egress is
+    # refused); the vault reader `(slots) -> {slot: value}` for an attempt's `env:` grants; the A1 record reader
+    # `(request_digest=, procedure=, attempt_seq=) -> ([(record, record_digest)], [(bad_id, reason)])`.
+    container: object = field(default=None, compare=False, repr=False)
+    egress: object = field(default=None, compare=False, repr=False)
+    credentials: object = field(default=None, compare=False, repr=False)
+    authorizations: object = field(default=None, compare=False, repr=False)
 
     @property
     def socket_dir(self):
@@ -236,7 +245,41 @@ def validate_runner(data, state_dir):
 AUTONOMOUS_BACKENDS = ("container",)
 
 
-def autonomous(state_dir, *, ipc_dir, ops_gid, operators_raw, operators_file, node_state, service_uid):
+_IMAGE_ID = __import__("re").compile(r"\Asha256:[0-9a-f]{64}\Z")
+_RUNTIME_ID = __import__("re").compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+
+
+def container_config(c):
+    """The injected container execution config: `{"runtime_id", "image": {"image_id", ...}, "egress_image"?: {"image_id", ...}}`
+    (the WF-008A RunRequest's own shapes). None stays None (no container execution)."""
+    if c is None:
+        return None
+    _only(c, ("runtime_id", "image", "egress_image"), "container")
+    if not isinstance(c.get("runtime_id"), str) or not _RUNTIME_ID.match(c["runtime_id"]):
+        raise _bad("container.runtime_id must be a runtime id", field="container.runtime_id")
+    out = {"runtime_id": c["runtime_id"]}
+    for k in ("image", "egress_image"):
+        if k not in c:
+            continue
+        v = c[k]
+        if not isinstance(v, dict) or not isinstance(v.get("image_id"), str) or not _IMAGE_ID.match(v["image_id"]):
+            raise _bad("container.%s must be an object with image_id sha256:<64 hex>" % k, field="container." + k)
+        out[k] = dict(v)
+    if "image" not in out:
+        raise _bad("container.image is required", field="container.image")
+    if out.get("egress_image", {}).get("image_id") == out["image"]["image_id"]:
+        raise _bad("the enforcement image is never the worker image", field="container.egress_image")
+    return out
+
+
+def _callable(name, f):
+    if f is not None and not callable(f):
+        raise _bad("%s must be callable" % name, field=name)
+    return f
+
+
+def autonomous(state_dir, *, ipc_dir, ops_gid, operators_raw, operators_file, node_state, service_uid, container=None,
+               egress=None, credentials=None, authorizations=None):
     """The scheduler's configuration on an autonomous node (WF-008B T12, plan §10), from the root-owned deployment, never
     from a file the service identity could write:
     * `operators_raw`: the bytes of the root-owned `operators.json` (root 0644, read by the caller through
@@ -247,6 +290,9 @@ def autonomous(state_dir, *, ipc_dir, ops_gid, operators_raw, operators_file, no
       refused `harness_unavailable` and nothing dispatches; recovery, status, cancel and reconcile work;
     * `service_uid` (the node's service identity) is never an operator: a process that runs as the service identity, such
       as a rootless container's root, would otherwise pass the gateway's peer-uid check (security review S-1).
+    * WF-008C (all injected by the node service, each optional, each absent = that capability refused): `container` the
+      execution config, `egress` the controlled-egress capability probe, `credentials` the vault reader, `authorizations`
+      the A1 record reader (see `Config`).
     Everything else keeps its documented default."""
     _abs("state_dir", state_dir)
     _abs("ipc_dir", ipc_dir)
@@ -266,7 +312,8 @@ def autonomous(state_dir, *, ipc_dir, ops_gid, operators_raw, operators_file, no
                    field="operators", reason="service_uid_is_operator")
     return Config(state_dir=state_dir, adapters={}, backends=AUTONOMOUS_BACKENDS, operators=operators,
                   operators_file=operators_file, node_state=node_state, session="scheduler", ipc_dir=ipc_dir,
-                  socket_gid=ops_gid)
+                  socket_gid=ops_gid, container=container_config(container), egress=_callable("egress", egress),
+                  credentials=_callable("credentials", credentials), authorizations=_callable("authorizations", authorizations))
 
 
 def load(state_dir, *, allow_sticky=False):
