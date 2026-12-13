@@ -591,11 +591,11 @@ A missing, unbound or mismatched trusted verdict is `incomplete`, never `pass`.
 ### 4.4 Implementation status (completion round, 2026-12-13)
 
 **Implemented and tested:**
-- **The image definition** is `adapters/history-verifier-image`, holding the `Dockerfile`, `definition.json`, `verify.py` and `betterleaks.toml`.
+- **The image definition** is `adapters/history-verifier-image`, holding the `Dockerfile`, `definition.json` and `verify.py`.
   - The base is pinned by digest (the enforcement image's base).
-  - `ca-certificates` and `git` come from the fixed Debian snapshot `20261210T000000Z`, at the versions given in `WF_PACKAGES`.
+  - `ca-certificates` and `git` are pinned at the versions `publish.py` resolves in the pinned base (`WF_PACKAGES`), like the other two images. The earlier fixed Debian snapshot was dropped: `publish.py` resolves against the base's own sources, and two resolution paths for one definition would not agree.
   - betterleaks 1.9.0 is checked against the release `checksums.txt` sha256 for each architecture. The x64 value equals the security floor's pin.
-  - The `Dockerfile` checks `verify.py` and the scanner configuration by sha256, so a changed verifier is a changed definition.
+  - The `Dockerfile` checks `verify.py` by sha256, so a changed verifier is a changed definition. The scanner configuration is no longer a separate copy: it is the gate runtime closure's `config/gates/betterleaks.toml` (below), verified with the closure.
 - **The library pin** is `forgesched.historyverify.HISTORY_VERIFIER_IMAGE`. Its manifest digest, Id and repository are `None` until the authorized publication. While they are, `require_published()` fails closed with `verification_unavailable` / `history_verifier_unpublished`.
 - **The verifier** (`verify.py`):
   - **Input and output.** It reads data only (`plan.json` and `history.bundle`), verifies the bundle and refuses prerequisites, and unbundles into a private bare repository, so no checkout and no filter can run. git runs with no system, global or hook configuration. It emits one capped, digested JSON verdict.
@@ -619,8 +619,17 @@ A missing, unbound or mismatched trusted verdict is `incomplete`, never `pass`.
 
   The secret-scan halves need the pinned betterleaks. CI provides it in the `forgesched-scenarios` job, where `WF_REQUIRE_BETTERLEAKS=1` makes its absence a failure.
 
-**Open prerequisites (found at implementation; D-NATCONT-1 stays and `NATIVE_HISTORY_BACKENDS` stays `("host",)`):**
-- **P1: the native gate attempt has no container runtime.**
+**Amendment I13-P1, implemented (2026-12-13, `wf008c-int-history`):**
+- **The closure.** `wellforge-plugin/config/gate-runtime.json` pins the gate runtime: the base's `/usr/local/bin/python3.12` (binary sha256, linux/arm64 platform manifest of the pinned base), the PyYAML 6.0.4 cp312 manylinux aarch64 wheel (sha256), and the 17 plugin files `native-gate.py` loads (scripts, the risk/evidence/verification policies, the gate configs, the workflow catalogue). `forgesched/gateruntime.py` computes THE gate runtime digest (sha256 of the canonical manifest: interpreter, wheel, `{path: sha256}`) and stages the closure.
+- **The images.** `worker-image-claude` and `history-verifier-image` declare `gate_runtime: true`. Their Dockerfiles copy the staged closure root-owned to `/opt/wellforge/gate` (the plugin's own layout: `scripts/native-gate.py`), install the wheel offline after `sha256sum -c`, and run `adapters/images/gate-check.py` (itself sha256-pinned), which fails the build unless the interpreter, the wheel and every file equal the manifest and the manifest's digest equals `WF_GATE_RUNTIME_SHA256`; the closure is then made read-only. The digest is the label `org.wellforge.provenance.gate-runtime-sha256`.
+- **Provenance.** `forgeworker.images`: `gate_runtime_sha256` is a provenance field required exactly for a gate-runtime definition (record keys and labels stay exact); `verify(..., gate_runtime_sha256=)` takes the CONTROL PLANE's digest and refuses `gate_runtime_mismatch` unless the protected record and the label equal it. `forge-node image pull` accepts the label only for a gate-runtime definition and refuses it unless it equals the publication pin's `gate_runtime_sha256`. `publish.py` stages the context, passes the build arg, checks the label on the pulled image and records the digest in the pin. The history verifier's library pin requires it (`require_published`).
+- **Delegated mode.** `native-gate.py prepare|verify --delegate-history` (set only by the runner on an isolated backend): the history-dependent assessment and checks (`secret-scan`, `linear-history`, `commit-lint`) are reported `delegated`; risk is the declared/footprint risk; stacks are the authorized footprint's; and a gate that would accept exits `pending-verifier` (6), never `accepted`: only the runner's binding of the verifier's verdict accepts (item 7). Host mode is unchanged (native-gate, native-gate-history and forge-state suites; DX1–DX4 compare both modes on the same clones).
+- **The verifier's assessment** is forge-state's own `native_history_rows` (one definition for the host done gate and the verifier), run in the verifier image from the same closure; verdicts are bound to the risk-policy version as well.
+- **Verifier uid** 10001 (P2); `publish.py` corrected accordingly.
+- **Still open:** the supervisor wiring (run the gate attempt from the closure with `--delegate-history` on the container backend after the three-way admission check; run the verifier attempt; store `verdict_record` with the gate step; apply `delegated_outcome` in the done gate; map exit 6), H1 and H7 (real daemon, integration CI with `WF_REQUIRE_DOCKER`), the publication, and the widening of `NATIVE_HISTORY_BACKENDS`, prepared as a separate commit that lands only after the integration CI proves H1/H7.
+
+**Prerequisites found at implementation (P1 resolved by amendment I13-P1 above; D-NATCONT-1 stays and `NATIVE_HISTORY_BACKENDS` stays `("host",)`):**
+- **P1: the native gate attempt has no container runtime** (resolved by the closure and delegated mode; wiring open).
   - Its argv names the runner's interpreter and the host path of `native-gate.py`, and the worker images carry neither the plugin nor `pyyaml`.
   - Its risk, scope and authorization assessment diffs `base..HEAD` and reads the prepared spec from history (`_authorization_changes`). A depth-1 checkout holds neither, and §4.1 does not list these checks as delegated.
   - So H1 and H7 cannot run end to end, and widening the allowlist now would admit native runs whose gates cannot execute.
