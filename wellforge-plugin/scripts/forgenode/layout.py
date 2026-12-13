@@ -50,13 +50,16 @@ REFUSED_GIT = {"darwin": ("/usr/bin/git",), "linux": ()}
 
 @dataclass(frozen=True)
 class Entry:
-    """One installer-created path: `kind` dir|file, symbolic `owner`/`group`, exact `mode`."""
+    """One installer-created path: `kind` dir|file, symbolic `owner`/`group`, exact `mode`. An `optional` entry is
+    administrator-managed configuration the installer does not create: `verify` accepts its absence, never a wrong owner,
+    mode or kind when present."""
     key: str
     path: str
     kind: str
     owner: str
     group: str
     mode: int
+    optional: bool = False
 
 
 class Layout:
@@ -134,6 +137,18 @@ class Layout:
     @property
     def operators_config(self):
         return self.etc_dir + "/operators.json"
+
+    @property
+    def egress_catalogue(self):
+        """WF-008C I1: the protected controlled-egress catalogue, administrator-managed like `deployment.json` (root 0644;
+        the service reads it, never writes it). Optional: a node without it refuses every controlled-egress run."""
+        return self.etc_dir + "/egress.json"
+
+    @property
+    def authorizations_dir(self):
+        """WF-008C A1: the one-shot attempt authorizations, one root-owned file per credential-bearing attempt
+        (`<record_id>.json`, root 0644), written by `forge-node authorize-attempt`; the service reads, never writes."""
+        return self.etc_dir + "/attempt-authorizations"
 
     @property
     def credentials_dir(self):
@@ -232,6 +247,8 @@ class Layout:
             Entry("etc", self.etc_dir, "dir", "root", "root", 0o755),
             Entry("node_config", self.node_config, "file", "root", "root", 0o644),
             Entry("operators_config", self.operators_config, "file", "root", "root", 0o644),
+            Entry("egress_catalogue", self.egress_catalogue, "file", "root", "root", 0o644, optional=True),
+            Entry("authorizations", self.authorizations_dir, "dir", "root", "root", 0o755),
             Entry("data_root", self.data_root, "dir", "root", "root", 0o755),
             Entry("state", self.state_dir, "dir", "service", "service", 0o700),
             Entry("home", self.home_dir, "dir", "service", "service", 0o700),

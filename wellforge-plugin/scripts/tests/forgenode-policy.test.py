@@ -3,7 +3,9 @@
 
 1. Static scan: no code path in `forgenode/*.py`, `forge-node.py` or `config/node/**` sets a network policy of
    `unrestricted`/`allowlist` or any egress switch. The scanner itself is tested on fixtures, so an injected
-   `network_policy = "unrestricted"` fails it.
+   `network_policy = "unrestricted"` fails it. WF-008C T8 amends it deliberately with an explicit capability boundary
+   (`ADMITTED_MODULE`, `ADMITTED`): the node may name controlled egress in exactly the listed places, never set a
+   network policy or mode; negative regressions prove everything else is still refused.
 2. `config.validate` refuses any extra key (a network policy, an egress switch, ...), at every level.
 3. Import graph: nothing in forgeworker/, forgerun/, hooks/ or the other plugin scripts imports forgenode (AST).
 4. `doctor` always reports `cloud_connected: unavailable (WF-008C)`, whatever the host state.
@@ -30,7 +32,8 @@ TMP = T.make_tmp()
 # ── 1. the static scanner ────────────────────────────────────────────────────────────────────────────
 # A capability value, or a name that switches network access. Matched in identifiers and in string constants.
 VALUE = re.compile(r"\b(unrestricted|allowlist)\b", re.I)
-NAME = re.compile(r"network_?policy|egress|network_?mode|allow_?network|internet_?access", re.I)
+# WF-008C T8: the separators also cover `-` (a CLI flag `--network-policy` was not matched before).
+NAME = re.compile(r"network[_-]?policy|egress|network[_-]?mode|allow[_-]?network|internet[_-]?access", re.I)
 SAFE_VALUES = ("none",)                     # the only network policy forgenode may ever name (WF-008A `none`)
 DENY_NAME = re.compile(r"^_?(REFUSED|DENIED|FORBIDDEN)_")   # module-level denylists: listing a value there refuses it
 
@@ -82,7 +85,45 @@ def _name_of(n):
     return n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else None
 
 
-def scan_python(text, label):
+# ── WF-008C T8: the explicit capability boundary (integration.md I1, I3, I4, A1; deliberate amendment) ─────────────
+# The node may NAME the controlled-egress capability: place and read its root-owned catalogue, report its readiness in
+# doctor, provision its enforcement image, write one-shot attempt authorizations. It may never SET a network policy,
+# a network mode or an unrestricted capability. So exactly two things are admitted, and nothing else changes:
+#   1. one module, forgenode/egress.py, may use names whose only match is `egress` (never network_policy, network_mode,
+#      allow_network, internet_access, and never a VALUE such as unrestricted/allowlist);
+#   2. in the other files, exactly the listed identifiers and string constants, compared whole.
+# Every admitted token must still occur in the tree (a stale admission fails), and import aliases are scanned too
+# (`from . import egress` outside the admitted files is a finding). Never widen this by pattern.
+ADMITTED_MODULE = "forgenode/egress.py"
+ADMITTED = {
+    "forgenode/layout.py": {"egress_catalogue", "/egress.json"},
+    "forgenode/authorizations.py": {"egress_profile"},
+    "forgenode/cli.py": {"egress", "egress_catalogue", "egress_profile"},
+    "forgenode/doctor.py": {"egress", "_egress_check", "egress_pin"},
+    "forgenode/bundle.py": {"adapters/egress-image/definition.json", "wellforge/egress-image/definition.json"},
+    "forgenode/images.py": {"egress", "egress-image/definition.json"},
+}
+
+
+def _admitted_key(label):
+    for key in list(ADMITTED) + [ADMITTED_MODULE]:
+        if label == key or label.endswith("/" + key):
+            return key
+    return None
+
+
+def _admitted(label, token):
+    """True when this whole token is inside the explicit boundary for this file."""
+    key = _admitted_key(label)
+    if key is None or VALUE.search(token):
+        return False
+    if key == ADMITTED_MODULE:
+        return not NAME.search(re.sub(r"egress", "", token, flags=re.I))
+    return token in ADMITTED[key]
+
+
+def _raw_python(text, label):
+    """[(line, kind, token)] of every capability-looking token outside a justified context, import aliases included."""
     tree = ast.parse(text, label)
     skip, ok = _docstrings(tree), _allowed_nodes(tree)
     found = []
@@ -91,13 +132,32 @@ def scan_python(text, label):
             continue
         if isinstance(n, ast.Constant) and isinstance(n.value, str):
             if VALUE.search(n.value) or NAME.search(n.value):
-                found.append("%s:%d string %r" % (label, n.lineno, n.value[:60]))
+                found.append((n.lineno, "string", n.value))
             continue
-        ident = (n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else
-                 n.arg if isinstance(n, (ast.keyword, ast.arg)) else
-                 n.name if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else None)
-        if ident and (NAME.search(ident) or VALUE.search(ident)):
-            found.append("%s:%d name %s" % (label, getattr(n, "lineno", 0), ident))
+        if isinstance(n, ast.ImportFrom) and n.module:
+            for part in n.module.split("."):
+                if NAME.search(part) or VALUE.search(part):
+                    found.append((n.lineno, "import", part))
+            continue
+        idents = ([n.name, n.asname] if isinstance(n, ast.alias) else
+                  [n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else
+                   n.arg if isinstance(n, (ast.keyword, ast.arg)) else
+                   n.name if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else None])
+        for ident in idents:
+            for part in (ident or "").split("."):
+                if part and (NAME.search(part) or VALUE.search(part)):
+                    found.append((getattr(n, "lineno", 0), "name", part))
+    return found
+
+
+def scan_python(text, label, used=None):
+    found = []
+    for line, kind, token in _raw_python(text, label):
+        if _admitted(label, token):
+            if used is not None:
+                used.add((_admitted_key(label), token))
+            continue
+        found.append("%s:%d %s %r" % (label, line, kind, token[:60]))
     return found
 
 
@@ -125,7 +185,7 @@ def scan_data(text, label):
     return found
 
 
-def scan_tree():
+def scan_tree(used=None):
     found, scanned = [], []
     pkg = os.path.join(SCRIPTS, "forgenode")
     files = [os.path.join(pkg, n) for n in sorted(os.listdir(pkg)) if n.endswith(".py")]
@@ -134,7 +194,7 @@ def scan_tree():
         files.append(cli)
     for p in files:
         with open(p, encoding="utf-8") as f:
-            found += scan_python(f.read(), os.path.relpath(p, PLUGIN))
+            found += scan_python(f.read(), os.path.relpath(p, PLUGIN), used)
         scanned.append(p)
     cfg = os.path.join(PLUGIN, "config", "node")
     for d, _, names in os.walk(cfg):
@@ -183,9 +243,57 @@ with open(inj, "w") as f:
 with open(inj, encoding="utf-8") as f:
     C.true("the pin fails on an injected `network_policy = \"unrestricted\"`", scan_python(f.read(), "forgenode/injected.py"))
 
+# ── WF-008C T8: the amended boundary admits only what it names (negative regressions) ──────────────────────────
+STILL_REFUSED = {
+    # the admitted module may name egress, never set a policy, a mode or a value
+    ("forgenode/egress.py", "policy assignment"): 'network_policy = "unrestricted"\n',
+    ("forgenode/egress.py", "policy keyword"): 'run(task, network_policy="controlled-egress")\n',
+    ("forgenode/egress.py", "network mode"): 'spec["NetworkMode"] = "bridge"\n',
+    ("forgenode/egress.py", "allowlist value"): 'POLICY = "allowlist"\n',
+    ("forgenode/egress.py", "egress plus a policy name"): 'egress_network_policy = 1\n',
+    ("forgenode/egress.py", "internet switch"): 'allow_internet_access = True\n',
+    ("forgenode/egress.py", "allow_network switch"): 'egress_allow_network = True\n',
+    # an admitted file admits only its exact tokens
+    ("forgenode/layout.py", "another egress name"): 'egress_enabled = True\n',
+    ("forgenode/layout.py", "another egress string"): 'path = "/etc/egress-override.json"\n',
+    ("forgenode/doctor.py", "an egress switch key"): 'cfg = {"egress_on": True}\n',
+    ("forgenode/cli.py", "a policy argument"): 's.add_argument("--network-policy")\n',
+    ("forgenode/cli.py", "an egress flag"): 's.add_argument("--allow-egress")\n',
+    ("forgenode/images.py", "another egress image path"): 'p = "egress-image/Dockerfile"\n',
+    ("forgenode/bundle.py", "an egress source outside the pair"): 'S = ("adapters/egress-image/Dockerfile", "x", True)\n',
+    ("forgenode/authorizations.py", "an egress switch"): 'rec["egress_enabled"] = True\n',
+    # files outside the boundary admit nothing
+    ("forgenode/service.py", "importing the node egress module"): 'from . import egress as EG\n',
+    ("forgenode/service.py", "importing the WF-008A egress module"): 'from forgeworker import egress\n',
+    ("forgenode/service.py", "importing from it"): 'from forgeworker.egress import resolve\n',
+    ("forgenode/config.py", "naming the network policy value"): 'POL = "controlled-egress"\n',
+    ("forgenode/config.py", "a target"): 'TARGETS = ("none", "scheduler", "egress")\n',
+    ("forgenode/install.py", "the catalogue property"): 'p = layout.egress_catalogue\n',
+    ("forgenode/egress2.py", "a second egress module"): 'def egress_check():\n    pass\n',
+    ("forgenode/egress_extra.py", "a lookalike module name"): 'egress = 1\n',
+}
+for (label, desc), src in STILL_REFUSED.items():
+    C.true("amended boundary still refuses %s in %s" % (desc, label), scan_python(src, "scripts/" + label))
+STILL_ADMITTED = {
+    ("forgenode/egress.py", "its own names"): 'def check(layout):\n    return layout.egress_catalogue, "controlled-egress"\n',
+    ("forgenode/layout.py", "the catalogue property"): 'def egress_catalogue(self):\n    return self.etc_dir + "/egress.json"\n',
+    ("forgenode/doctor.py", "the check"): 'from . import egress as EG\nchecks.append(_guard("egress", lambda: _egress_check(1)))\n',
+    ("forgenode/bundle.py", "the definition pair"): 'S = ("adapters/egress-image/definition.json", "wellforge/egress-image/definition.json", True)\n',
+}
+for (label, desc), src in STILL_ADMITTED.items():
+    C.check("amended boundary admits %s in %s" % (desc, label), scan_python(src, "scripts/" + label), [])
+C.true("the boundary is exact strings, never a pattern (no regex, no wildcard among the admitted tokens)",
+       all(isinstance(t, str) and not re.search(r"[*?\[\]^$\\]", t) for v in ADMITTED.values() for t in v))
+C.check("a fixture outside forgenode is never admitted", scan_python('x = "egress_catalogue"\n', "fixture.py") != [], True)
+
 # the real tree
-found, scanned = scan_tree()
+used = set()
+found, scanned = scan_tree(used)
 C.check("forgenode, forge-node.py and config/node set no network capability (AC-10)", found, [])
+C.check("WF-008C: every admitted token is still used (no stale admission)",
+        sorted((k, t) for k, v in ADMITTED.items() for t in v if (k, t) not in used), [])
+C.true("WF-008C: the admitted module exists and was scanned",
+       any(p.endswith(os.path.join("forgenode", "egress.py")) for p in scanned))
 C.true("the scan covers the package (doctor, config, layout)",
        {"doctor.py", "config.py", "layout.py"} <= {os.path.basename(p) for p in scanned})
 
