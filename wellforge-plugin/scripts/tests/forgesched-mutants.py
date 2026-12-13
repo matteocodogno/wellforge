@@ -117,8 +117,9 @@ def build():
     # ── AC-5.1: the submit-time envelope check against WF-008A's matrix ─────────────────────────────
     CALL = '    check_envelope(node_profile if node_profile is not None else _node_profile(cfg), req["envelope"],\n                   [s["kind"] for s in built.specs.values()])\n'
     add("envelope:check-not-called", REQ, CALL, "")
-    add("envelope:after-readiness", REQ, CALL + "    try:\n        ready = adapter.readiness(None)\n",
-        "    try:\n        ready = adapter.readiness(None)\n" )
+    EGATE = '    if req["envelope"]["network_policy"] == EGRESS_POLICY:\n        check_egress_capability(cfg, req["envelope"])\n'
+    add("envelope:after-readiness", REQ, CALL + EGATE + "    try:\n        ready = adapter.readiness(None)\n",
+        EGATE + "    try:\n        ready = adapter.readiness(None)\n" )
     add("envelope:unavailable-accepted", REQ, "            if c.status != wp.UNAVAILABLE:\n                continue\n",
         "            continue\n")
     add("envelope:no-attempt-network", REQ, '        requested = attempt_network(kind, backend, policy)["requested"]',
@@ -128,7 +129,7 @@ def build():
     add("envelope:all-kinds-launch", REQ, "for k in kinds if k in LAUNCHING_KINDS", "for k in kinds")
     add("envelope:unknown-profile-accepted", REQ, '        except ValueError:\n            code = "capability_unavailable"       # an unknown node profile is never permissive\n',
         '        except ValueError:\n            continue\n')
-    add("envelope:own-code", REQ, "        raise SchedError(ENVELOPE_REFUSAL, ", "        raise SchedError(code, ")
+    add("envelope:own-code", REQ, "        raise SchedError(ENVELOPE_REFUSAL, ", "        raise SchedError(code, ", nth=0)
     add("envelope:wf008a-code-dropped", REQ, 'reason="envelope_unsupported", refusal_code=code,', 'reason="envelope_unsupported",')
     add("envelope:node-profile-assumed", REQ, '    except Exception as e:  # noqa: BLE001 - no readable node: nothing can be checked, so nothing is accepted\n        raise SchedError(',
         '    except Exception as e:  # noqa: BLE001 - no readable node: nothing can be checked, so nothing is accepted\n        return "trusted_development"\n        raise SchedError(')
