@@ -992,3 +992,37 @@ Observed: a package created by a `GITHUB_TOKEN` push from a workflow in this pub
 
 **Budget:** 1 of 5 runs used. The bootstrap is done locally by the operator and uses no workflow run. Planned: run 2 publishes the three images after the pre-flight; run 3 is the integration CI. No additional run is needed for the bootstrap.
 
+
+### 7.7 Bootstrap verification and G2 harness decision (2026-12-13)
+
+**Operator decision.** The node-local official harness installation for G2 is approved, with these requirements:
+- Published images stay harness-independent. No Claude Code binary is published to any registry.
+- The harness comes from Anthropic's official distribution:
+  - the signing-key fingerprint is checked against current official documentation;
+  - the signed release manifest and the exact binary sha256 are checked against the lock;
+  - the binary is pinned and unmodified, installed during trusted provisioning.
+- The local image is derived from the exact published worker digest. Its image Id, harness version, binary digest and gate-runtime provenance are recorded.
+- Updates are disabled.
+- The harness-containing image is never published or exported.
+- Download and installation stay outside the untrusted execution boundary.
+- All credential, isolation and controlled-egress requirements are unchanged.
+
+This approves the architecture and its deterministic implementation, not credentials or paid execution.
+
+**Bootstrap verification, independent and read-only, at 21:52:30Z:**
+- **The three packages exist and are private.** For `wellforge-wf008c-{worker,egress,history-verifier}`:
+  - an anonymous token request answers **401**, where a nonexistent or deleted package answers 403 (checked against a random name and the three deleted names);
+  - an anonymous manifest read of `bootstrap` answers 403, and without a token 401;
+  - the public package page answers 404.
+- **Repository settings:** fork-PR approval is `all_external_contributors`, and the default workflow token is `read`.
+- **Authenticated access** needs a packages scope this session does not hold and will not acquire. It is verified by publish run 2's pre-flight with the job token, before any build or push. The run fails closed there otherwise.
+- **The Actions access list** (this repository only, role Write) is operator-attested. This session cannot read it.
+
+**Package isolation does not rest on fork approval alone:**
+- the packages hold no proprietary binary;
+- they are private;
+- their Actions access names only this repository;
+- the publish workflow has no PR trigger and an owner-only guard;
+- the integration job that pulls them is skipped for pull requests from forks (`ci.yml`), in addition to the approval requirement for all external contributors.
+
+**Residual risk.** An approved fork PR that edits the workflow could still request a read-only package token. The owner approves no outside PR that touches `.github/`.
