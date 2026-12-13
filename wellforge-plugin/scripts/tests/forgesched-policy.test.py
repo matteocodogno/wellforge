@@ -706,7 +706,39 @@ for prof in (TD,):
     spy = SpyStub()
     rep = submit_env("native", "host", "unrestricted", prof, spy)
     C.check("D-NATCONT-1 is container-only: native on host + unrestricted is still accepted", rep.get("ok"), True)
-C.check("D-NATCONT-1: the supported backends are named in one place", R.NATIVE_HISTORY_BACKENDS, ("host",))
+C.check("D-NATCONT-1/I13: the supported backends are named in one place; container only behind the trusted verifier",
+        (R.NATIVE_HISTORY_BACKENDS, R.VERIFIED_HISTORY_BACKENDS), (("host", "container"), ("container",)))
+# I13: native on container is accepted exactly where the trusted history verifier is usable (published pin, configured image)
+import dataclasses  # noqa: E402
+from forgesched import historyverify as HVM  # noqa: E402
+_PIN = HVM.HISTORY_VERIFIER_IMAGE
+_UNPUB = dict(_PIN, repository=None, manifest_digest=None, image_id=None, gate_runtime_sha256=None)   # the shipped pin is published
+_PUB = dict(_PIN, repository="ghcr.io/example/wellforge-history-verifier", manifest_digest="sha256:" + "c3" * 32,
+            image_id="sha256:" + "b2" * 32, gate_runtime_sha256="d4" * 32)
+_HVC = {"runtime_id": "rt-1", "image": {"image_id": "sha256:" + "a1" * 32},
+        "history_verifier_image": {"image_id": "sha256:" + "b2" * 32}}
+for label, pin, container, want in (
+        ("the pin unpublished, the verifier configured", _UNPUB, _HVC, "history_verifier_unpublished"),
+        ("the pin published, no verifier configured", _PUB, dict(_HVC, history_verifier_image=None), "history_verifier_not_configured"),
+        ("the pin published, another verifier image configured", _PUB,
+         dict(_HVC, history_verifier_image={"image_id": "sha256:" + "e5" * 32}), "history_verifier_not_configured"),
+        ("the pin published and the pinned verifier configured", _PUB, _HVC, None)):
+    HVM.HISTORY_VERIFIER_IMAGE = pin
+    try:
+        cfg = dataclasses.replace(CFG2, container={k: v for k, v in container.items() if v is not None})
+        C.check("I13: %s -> %s" % (label, want or "usable"), R.native_history_verifier(cfg), want)
+        rq = {"profile": "native", "envelope": {"backend": "container"}}
+        try:
+            R.check_native_history(rq, cfg)
+            got = None
+        except Exception as e:  # noqa: BLE001
+            got = (e.code, e.detail.get("reason"), e.detail.get("verifier"))
+        C.check("I13: %s: submit's check %s" % (label, "refuses, naming why" if want else "accepts"), got,
+                ("verification_unavailable", "native_history_unavailable", want) if want else None)
+    finally:
+        HVM.HISTORY_VERIFIER_IMAGE = _PIN
+C.check("I13: the full profile on container never needs the verifier", R.check_native_history(
+    {"profile": "full", "envelope": {"backend": "container"}}, CFG2), None)
 
 # with no injected profile, submit reads the node record; this state has none, so it refuses rather than assume a profile
 spy, before = SpyStub(), run_rows()
