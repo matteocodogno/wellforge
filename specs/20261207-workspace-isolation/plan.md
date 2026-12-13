@@ -254,7 +254,8 @@ current `daemon_epoch` at start), `credential_unavailable`, `credential_locked`,
 `handoff_rejected`, `required_output_missing`, `termination_unverified`, `ownership_mismatch`,
 `tombstone_not_established`, `lock_owner_unidentified`, `verifier_busy`, `attempt_sealed`, `role_conflict` (§5.2),
 `retirement_refused` (§7.7), `cleanup_incomplete`, `fs_unsafe_path`, `disk_quota_exceeded` (volume monitoring over its
-threshold → cancellation, §9.1), `timeout`. WF-007 codes used: `invalid_transition` (a pair outside §7.2),
+threshold → cancellation, §9.1), `timeout`, `egress_not_authorized` (WF-008C: no or refusing egress verifier, or no
+authorization record), `egress_enforcement_lost` (WF-008C: the relay, forwarder or sandbox stopped mid-run). WF-007 codes used: `invalid_transition` (a pair outside §7.2),
 `schema_unsupported`, `store_corrupted` (v2 trigger/table missing or altered; rollback, §8.9), `historical_readonly`,
 `stale_lease`, `lease_expired`; new in v2: `resource_obligation_open`, `observation_stale`, `inspector_unregistered`.
 Findings, not errors: `untracked`, `tombstone_lost` (§8.6).
