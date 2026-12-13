@@ -281,3 +281,11 @@ The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
 - **Performance.** WF-024's efficiency features did not shape this session's token use or flow. No measurement exists to quantify the difference, and none is claimed.
 - **Future gates.** The QE, security and eval gates for WF-008C must run with the checkout's agents, rubric and gate scripts at the candidate sha, and record that version, never the synced 2.66.0 ones. The integration CI already uses the checkout.
 - **No action taken.** Nothing was updated, installed, reloaded or restarted.
+
+## AC-7.2 transfer and G1 synthetic credential (operator, 2026-12-13)
+
+- **Decision.** Option B approved: WF-008C owns the worker-delivery portion of WF-008B AC-7.2. It is WF-008C AC-6.2 / I15, traced to the original text in `spec.md` and `integration.md`.
+- **G1 synthetic credential.** A high-entropy synthetic non-provider value is authorized in G1, through the real protected provisioning and delivery path, not a mock. "Credential-free" means no real provider credential, production secret, reusable access token or paid model call.
+- **Scenarios** K1–K8 are in `integration.md` §2.3 step 6a.
+- **Scope limits.** G1 success replaces neither D7 nor AC-6.1, and does not authorize production cloud-connected execution.
+- **Unchanged:** the 18:00 CET deadline, and the dependency on WF-008B's verified protected merge.

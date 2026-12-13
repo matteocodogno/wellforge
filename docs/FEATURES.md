@@ -560,7 +560,8 @@ is never reinterpreted. **Limits:** only the connection target is authorized: da
 misuse of a granted credential and domain fronting through the HTTP `Host` header are not prevented, and
 there is no TLS interception or DLP. Status: deterministic suites and the real-Docker section are on the
 WF-008C branch, and Linux CI passed for T1–T7. Integration, trusted runner-side history verification for isolated
-native runs (I13), and the mandatory real-harness run on a protected Linux guest (I14) are pending, so the statement
+native runs (I13), credential delivery to the authorized isolated worker (AC-6.2, transferred from WF-008B AC-7.2), and the
+mandatory real-harness run on a protected Linux guest (I14) are pending, so the statement
 above stands: a cloud-connected harness is unavailable until WF-008C is done. Decision:
 `docs/adr/20261211-controlled-egress-relay.md`; spec `specs/20261211-controlled-egress/`.
 

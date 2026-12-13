@@ -40,4 +40,5 @@ during T2. T8–T10 depend on integration or need a separate authorization.
 - [ ] T9: integration with WF-009 (I5, I6, I8–I12 in integration.md) — after WF-009 merges
 - [ ] T9a: I13 trusted runner-side history verification (integration.md §4; H1–H8; mandatory before D7) — after WF-009 and WF-008B merge; D-NATCONT-1 stays until H1–H8 pass end to end
 - [ ] T9b: distinct container API-key adapter mode (integration.md §3.1), verified on the pinned CLI with synthetic credentials and a fake API before G2
+- [ ] T9c: AC-6.2 / I15 credential delivery to the authorized isolated worker (transferred from WF-008B AC-7.2): A1-gated grant wiring, the in-worker digest probe, and K1–K8 in G1 with a synthetic value
 - [ ] T10: protected Linux guest windows G1 (install, enforcement, I12c, I13) and G2 (D7 integrated acceptance, US-6), integration.md §2–3; critical path §5.6 — each window needs a separate authorization

@@ -189,6 +189,14 @@ No other external path exists from the pod: there is no network interface beside
   - verified termination and cleanup.
 
   Its definition may be prepared now. Build, credentials and paid calls need a separate authorization.
+- **AC-6.2: Credential delivery to the authorized isolated worker.**
+  - *Traceability:* this is the worker-delivery portion of WF-008B AC-7.2 ("Delivery to the authorized harness"), transferred to WF-008C by operator decision on 2026-12-13 (option B).
+    - Provisioning (AC-7.1) and local readiness (AC-7.3) stay with WF-008B.
+    - Authenticated model execution (AC-7.4) is AC-6.1.
+  - *What must hold:* for each authorized attempt, the slot's value reaches **only** the granted isolated worker, through WF-008A grants. It stays available to later authorized attempts without re-reading the source (WF-008B plan §5.4).
+  - *How it is verified:* by digest comparison inside the worker against trusted expected evidence, never by echoing the value.
+  - *Where:* the protected provisioning and delivery path on an installed node, with a high-entropy synthetic non-provider value (G1). The details are in `integration.md` §2.3, scenarios K1–K8.
+  - *What it does not cover:* passing AC-6.2 does not satisfy AC-6.1 or D7.
 
 ## Non-goals
 

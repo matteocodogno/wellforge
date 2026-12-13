@@ -7,6 +7,13 @@ Prepared 2026-12-12 from read-only inspection of:
 
 §2 and §3 were rewritten, and §4 and §5 added, for the maintainer's I13 and I14 decisions (2026-12-12).
 
+**AC-7.2 transfer (operator, 2026-12-13, option B).**
+- WF-008C now owns the worker-delivery portion of WF-008B's AC-7.2 ("for each authorized attempt, the slot's value reaches only the granted worker, through WF-008A grants, and stays available for later attempts without re-reading the source; verified by digest comparison inside a worker with a synthetic value; never by echoing it").
+- It is WF-008C **AC-6.2** (`spec.md`) and integration item **I15**, verified in G1 by scenarios K1–K8 (§2.3).
+- WF-008B keeps AC-7.1 (provisioning) and AC-7.3 (readiness). AC-7.4 (authenticated execution) is WF-008C AC-6.1 / D7.
+- **G1 synthetic credential:** explicitly authorized. In G1, "credential-free" means no real provider credential, production secret, reusable access token or paid model call.
+- G1 success does not replace D7 and does not authorize production cloud-connected execution.
+
 **Ownership update (maintainer, 2026-12-13):**
 - B-1 moved from WF-008B to WF-009, which also has a final evaluation remediation authorized.
 - The end-to-end container API-key mode (§3.1) stays with WF-008C. WF-009 reconciles its documented contract with its implemented subscription-only mode. WF-008C adds the API-key mode as a distinct mode on top of it.
@@ -50,6 +57,8 @@ Nothing here is authorized to run. Each window needs its own explicit go-ahead f
 | I10 | Harness non-essential traffic | WF-008C plus WF-009 adapter | Under `--egress-proxy`, the bootstrap must set fixed values `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1`. They are not grants. This is a product change, made at T9. |
 | I11 | Outcome of an enforcement loss | Library side: **done** (`cancelled`, never `ok`, error `egress_enforcement_lost`, reason in the durable cancel ledger; run X4). WF-009 `_map`: a cancel other than a timeout becomes `cancelled`, hard-coded `"cancel": "operator"` | T9: map `error.code == egress_enforcement_lost` (or the ledger reason) to its own non-retried failure, never an operator cancel. |
 | I12 | Reconciliation after a controller crash | **Done, deterministically** (a shared-nonce defect was fixed; run X5). | A real-daemon crash recovery runs in the integration CI and in guest window G1 (§2.3). The relay's `ttl_s` stays the backstop. |
+
+| I15 | Credential delivery to the authorized isolated worker (WF-008B AC-7.2 worker-delivery portion; transferred 2026-12-13) | WF-008C: AC-6.2. Builds on WF-008B AC-7.1 provisioning (`forge-node credential set`, `systemd-creds`, the in-memory vault) | T9 grants wiring (A1-gated, per attempt) plus an in-worker digest probe. Verified in G1 by K1–K8 with a synthetic value. Never a mock of the provisioning or delivery path |
 
 **Requirements recorded at the accepted checkpoint `6323277` (maintainer, 2026-12-12):**
 
@@ -207,6 +216,43 @@ Wall time: at most 3 hours.
       - Reconcile completes, creates nothing, and leaves no `wf-egr`/`wf-fwd`/`wf-sbx`/`wf-egv` container or bridge.
    8. **I12b:** two containers seeded on one nonce resolve to `ownership_mismatch` and block. They are never adopted.
 6. **I13 scenarios §4.3 H1–H7** on the installed node, with the fixture repositories copied in as `git bundle`s. No model call: the execute step is the fake harness.
+6a. **I15 / AC-6.2: synthetic credential delivery (K1–K8).** Authorized by the operator on 2026-12-13.
+   - **The value:**
+     - generated **inside the guest** by root from the kernel CSPRNG: 32 random bytes, encoded, with a non-provider prefix such as `wf008c-synthetic-`;
+     - never in the provider's key format, never printed, never leaving the guest, never written outside the credential store;
+     - only its SHA-256 is recorded, as the trusted expected digest in a root-owned evidence file.
+   - **The path:** the real protected path end to end. A slot `WF008C_SYNTHETIC` is declared in the node configuration with a non-harness test purpose (so not the `ANTHROPIC_API_KEY` slot), set with `forge-node credential set` on stdin, and loaded through `systemd-creds` into the service vault. It reaches the worker through WF-008A grants after A1 authorization, over the bootstrap's stdin.
+   - **The workload:** in-worker digest verification by a fixed probe in the worker image. The probe hashes the delivered value and compares it with the expected digest passed as a non-secret argument. It emits only `match` or `mismatch` plus the digest prefix of the *expected* value, never the delivered value or its full digest. The run uses the fake harness: no model, no paid call.
+   - **K1, protected provisioning:**
+     - the slot is set from stdin and stored encrypted under `/etc/wellforge/credentials`;
+     - `credential status` reports `present` only;
+     - the service loads it at start without a prompt.
+   - **K2, bound authorization:**
+     - an A1 record bound to the exact run, attempt, `policy_digest`, image Ids, grant and slot is consumed exactly once in the WF-007 store;
+     - the worker reports `match`.
+   - **K3, delivery only to the authorized isolated worker:**
+     - the value is present only in the granted worker's process;
+     - it is absent from the relay, the forwarder, the sandbox's other containers, the history verifier, gate attempts and an ungranted concurrent worker, each checked with the same digest probe and expecting `absent`.
+   - **K4, in-worker digest verification against trusted expected evidence:** the expected digest comes from the root-owned evidence file, never from the worker. A deliberately wrong expected digest yields `mismatch`, and the attempt does not count as passed.
+   - **K5, refusals:**
+     - a missing, expired, mismatched (another run, attempt, policy, image or slot) or already-consumed grant or record is refused before any vault copy is made;
+     - a delivery record exists only for authorized attempts.
+   - **K6, no cross-run or cross-attempt access:**
+     - a second run, and a second attempt of the same run, without their own records get nothing;
+     - a later authorized attempt gets a fresh copy, so the source is not re-read: the vault copy is not exhausted (WF-008B plan §5.4).
+   - **K7, no plaintext leakage.** A non-printing search for the value and its base encodings reports match counts only and must find none in:
+     - journald and all service and attempt logs;
+     - every process's argv and environment snapshot (sampled while live);
+     - the WF-007 store and all durable state;
+     - the repository and worker workspace;
+     - `egress.log`, results and exported evidence;
+     - image layers and the guest's `/tmp`.
+   - **K8, cleanup, revocation and reconciliation:**
+     - after the run, reconcile leaves no attempt resources;
+     - `forge-node credential remove WF008C_SYNTHETIC`, then a restart once quiescent, drops the vault copy;
+     - a new authorized attempt is refused `credential_unavailable`;
+     - the authorization records are expired, with their consumption rows kept as evidence.
+   - **Evidence is secret-safe:** the expected digest's prefix, match/absent/refusal codes, record ids and search counts. The value is never published, and the guest is destroyed at the end of G1.
 7. **Negative authorization checks** that need no credential:
    - N3: no record, or an expired, mismatched or consumed record. The run is refused before any vault access.
    - N6: a test bootstrap without the proxy variables has no route.
@@ -223,7 +269,7 @@ Wall time: at most 3 hours.
 - the reconcile records;
 - the confirmation that the host's `~/.lima`, the Docker context and the paused macOS installation are unchanged.
 
-**What G1 evidence is:** protected-node evidence for enforcement, recovery and I13. **What it is not:** D7, because no credential and no model execution are involved.
+**What G1 evidence is:** protected-node evidence for enforcement, recovery, I13 and the credential-delivery mechanism (AC-6.2, with a synthetic value). **What it is not:** D7, because no credential and no model execution are involved.
 
 ### 2.4 Window G2: D7 (credential, paid)
 
