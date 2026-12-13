@@ -64,12 +64,12 @@ C.check("a trigger altered in place (same name) is detected: store_corrupted", c
 W = T.World(ROOT, "reval3")
 W.task()
 ext = W.raw()
-ext.execute("PRAGMA user_version = 4")
-C.check("a store whose user_version is no longer 3 is refused by the next write: schema_unsupported",
+ext.execute("PRAGMA user_version = 5")
+C.check("a store whose user_version is no longer 4 is refused by the next write: schema_unsupported",
         code_of(lambda: W.task()), "schema_unsupported")
 ext.execute("PRAGMA user_version = 2")
 C.check("... and a downgraded user_version too", code_of(lambda: W.task()), "schema_unsupported")
-ext.execute("PRAGMA user_version = 3")
+ext.execute("PRAGMA user_version = 4")
 C.check("restored, writes work again", code_of(lambda: W.task()), None)
 
 W = T.World(ROOT, "reval4")
@@ -615,7 +615,7 @@ C.check("observe() takes no state, outcome or finding argument from the caller",
 C.check("there is no public function that writes an obligation state",
         sorted(n for n in dir(OB) if not n.startswith("_") and callable(getattr(OB, n))
                and getattr(getattr(OB, n), "__module__", "") == OB.__name__ and n[0].islower()),
-        sorted(["bind_attempt", "inspect_attempt", "list_obligations", "observe", "open", "reconcile_attempt",
+        sorted(["attempt_authorization", "bind_attempt", "inspect_attempt", "list_obligations", "observe", "open", "reconcile_attempt",
                 "record_credential_exposure", "register_inspector", "retire_runtime", "seal_attempt"]))
 for bad_mode, bad_auth in (("confirm", None), ("reconcile", OB.Controller("w", 1)), ("bogus", OB.Controller("w", 1)),
                            ("bogus", OB.Verifier("s", "ops")), ("confirm", OB.Verifier("s", "ops"))):

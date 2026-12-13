@@ -2,8 +2,8 @@
 """forgerun migrations: ordered, transactional, concurrent-safe, forward-only.
 
 Schema v1 is exercised through the RELEASED v1 client (fixtures/forgerun-v1, plugin-v2.80.0) and schema v2
-through the last v2 client (fixtures/forgerun-v2, the WF-009 base); schema v3 (WF-009 T1) is the real one -
-there is no synthetic migration any more.
+through the last v2 client (fixtures/forgerun-v2, the WF-009 base); schemas v3 (WF-009 T1) and v4 (WF-008C A1) are
+the real ones - there is no synthetic migration any more.
 
 Covers AC-2.4 and AC-10.9. Crashes come from a driver *process* that installs a crash hook
 (forgerun_testlib.py); production code reads no environment variable for it.
@@ -56,6 +56,7 @@ V1_TABLES = sorted(["meta", "plans", "runs", "tasks", "attempts", "executions", 
                     "runtime_events", "effects", "requests"])
 V2_ALL = sorted(V1_TABLES + list(T.V2_TABLES))
 V3_ALL = sorted(V2_ALL + list(T.V3_TABLES))
+V4_ALL = sorted(V3_ALL + list(T.V4_TABLES))
 
 
 def v1_store(name):
@@ -78,16 +79,17 @@ v1.close()
 # ── schema v3: a new store, every table, both contracts in meta ──────────────────────────
 r0 = T.make_repo(ROOT, "r0")
 s = Store.open(r0)
-C.check("a new store is at schema version 3", s.info()["schema_version"], 3)
+C.check("a new store is at schema version 4", s.info()["schema_version"], 4)
 C.check("a new store reports it migrated", s.migrated, True)
-C.check("schema v3 creates every v1, v2 and v3 table", tables(s.info()["path"]), V3_ALL)
+C.check("schema v4 creates every v1, v2, v3 and v4 table", tables(s.info()["path"]), V4_ALL)
 meta = dict(s._conn.execute("SELECT key, value FROM meta").fetchall())
 C.check("meta records the identity keys and the schema contracts", sorted(meta),
-        ["common_dir", "created_at", "created_by", "repository_id", "schema_contract", "schema_contract_v3", "store_kind"])
+        ["common_dir", "created_at", "created_by", "repository_id", "schema_contract", "schema_contract_v3", "schema_contract_v4", "store_kind"])
 C.check("store_kind meta is git", meta["store_kind"], "git")
 C.check("the recorded contract is the schema's digest", meta["schema_contract"], migrations.contract(s._conn))
 C.check("the recorded v3 contract is the v3 schema's digest", meta["schema_contract_v3"], migrations.contract_v3(s._conn))
-C.check("the migrations are v1, v2, v3 in order", [v for v, _ in migrations.MIGRATIONS], [1, 2, 3])
+C.check("the recorded v4 contract is the v4 schema's digest", meta["schema_contract_v4"], migrations.contract_v4(s._conn))
+C.check("the migrations are v1, v2, v3, v4 in order", [v for v, _ in migrations.MIGRATIONS], [1, 2, 3, 4])
 rid0 = s.repository_id
 s.close()
 s = Store.open(r0)
@@ -97,12 +99,12 @@ s.close()
 
 # ── older store: ordered steps, state preserved ──────────────────────────────────────────
 code, out, err = run(["open", repo])
-C.check("a v3 client migrates the v1 store", (code, json.loads(out)["migrated"], json.loads(out)["schema_version"]), (0, True, 3))
-C.check("the v2 and v3 steps ran", raw_version(store_path(repo)), 3)
-C.check("the v2 and v3 tables exist and v1 data is intact", (tables(store_path(repo)),
-        sqlite3.connect(store_path(repo)).execute("SELECT value FROM meta WHERE key='repository_id'").fetchone()[0]), (V3_ALL, rid))
+C.check("a v4 client migrates the v1 store", (code, json.loads(out)["migrated"], json.loads(out)["schema_version"]), (0, True, 4))
+C.check("the v2, v3 and v4 steps ran", raw_version(store_path(repo)), 4)
+C.check("the v2, v3 and v4 tables exist and v1 data is intact", (tables(store_path(repo)),
+        sqlite3.connect(store_path(repo)).execute("SELECT value FROM meta WHERE key='repository_id'").fetchone()[0]), (V4_ALL, rid))
 code, out, err = run(["open", repo])
-C.check("a second open at v3 migrates nothing", (code, json.loads(out)["migrated"]), (0, False))
+C.check("a second open at v4 migrates nothing", (code, json.loads(out)["migrated"]), (0, False))
 
 # ── AC-2.4: an older client (the released v1, the last v2) refuses a newer store and writes nothing ──
 before = open(store_path(repo), "rb").read()
@@ -110,11 +112,11 @@ for label, client, n in (("the released v1 client", T.V1Client, 1), ("the last v
     old = client()
     r = old.open(repo)
     C.check("%s gets schema_unsupported" % label, r, {"error": "schema_unsupported",
-            "message": "the store is at schema version 3, newer than this client (%d); upgrade the plugin - there is "
+            "message": "the store is at schema version 4, newer than this client (%d); upgrade the plugin - there is "
                        "no automatic downgrade" % n})
     old.close()
     C.check("%s: the newer store is byte-identical afterwards" % label, open(store_path(repo), "rb").read(), before)
-    C.check("%s: and still at version 3" % label, raw_version(store_path(repo)), 3)
+    C.check("%s: and still at version 4" % label, raw_version(store_path(repo)), 4)
 
 # ── v2 -> v3: a store the v2 client created and used migrates, its rows untouched ─────────
 r6 = T.make_repo(ROOT, "r6")
@@ -129,7 +131,7 @@ def rows_of(path, names):
     c = sqlite3.connect(path)
     try:
         return {t: [tuple(r) for r in c.execute("SELECT * FROM %s%s ORDER BY rowid" % (
-            t, " WHERE key <> 'schema_contract_v3'" if t == "meta" else ""))] for t in names}
+            t, " WHERE key NOT IN ('schema_contract_v3', 'schema_contract_v4')" if t == "meta" else ""))] for t in names}
     finally:
         c.close()
 
@@ -144,9 +146,9 @@ v2 = T.V2Client()
 C.check("and the v2 client still opens it", v2.open(r6).get("ok"), {"schema_version": 2, "migrated": False})
 v2.close()
 code, out, err = run(["open", r6])
-C.check("the next open migrates v2 -> v3", (code, json.loads(out)["migrated"], raw_version(p6)), (0, True, 3))
-C.check("every v2 row is untouched by the v3 step", rows_of(p6, V2_ALL) == v2_rows, True)
-C.check("the v3 tables start empty", [t for t in T.V3_TABLES if rows_of(p6, [t])[t]], [])
+C.check("the next open migrates v2 -> v4", (code, json.loads(out)["migrated"], raw_version(p6)), (0, True, 4))
+C.check("every v2 row is untouched by the v3 and v4 steps", rows_of(p6, V2_ALL) == v2_rows, True)
+C.check("the v3 and v4 tables start empty", [t for t in T.V3_TABLES + T.V4_TABLES if rows_of(p6, [t])[t]], [])
 s6 = Store.open(r6)
 C.check("the migrated store replays identically", s6.replay()["identical"], True)
 C.check("and the v2 history is still usable: the run takes a v3 request", s6.cas_run_head(
@@ -161,8 +163,8 @@ p2 = store_path(r2)
 C.check("a crash during the first migration leaves version 0", raw_version(p2), 0)
 C.check("and no tables", tables(p2), [])
 code, out, err = run(["open", r2])
-C.check("the next open migrates", (code, json.loads(out)["migrated"], json.loads(out)["schema_version"]), (0, True, 3))
-C.check("and the schema is complete", tables(p2), V3_ALL)
+C.check("the next open migrates", (code, json.loads(out)["migrated"], json.loads(out)["schema_version"]), (0, True, 4))
+C.check("and the schema is complete", tables(p2), V4_ALL)
 
 r5, v1 = v1_store("r5")
 v1.close()
@@ -171,13 +173,13 @@ rid5 = sqlite3.connect(p5).execute("SELECT value FROM meta WHERE key='repository
 code, out, err = run(["crash-open", "mid_migration", r5])
 C.check("a crash during v1->v3 (exit 137)", code, 137)
 C.check("leaves the previous version intact", raw_version(p5), 1)
-C.check("and none of the v2 or v3 steps", sorted(set(tables(p5)) & set(T.V2_TABLES + T.V3_TABLES)), [])
+C.check("and none of the v2 or v3 steps", sorted(set(tables(p5)) & set(T.V2_TABLES + T.V3_TABLES + T.V4_TABLES)), [])
 C.check("and the data intact", sqlite3.connect(p5).execute("SELECT value FROM meta WHERE key='repository_id'").fetchone()[0], rid5)
 v1 = T.V1Client()
 C.check("and the released client still opens it", v1.open(r5)["ok"]["schema_version"], 1)
 v1.close()
 code, out, err = run(["open", r5])
-C.check("the next open completes the migration", (code, json.loads(out)["migrated"], raw_version(p5)), (0, True, 3))
+C.check("the next open completes the migration", (code, json.loads(out)["migrated"], raw_version(p5)), (0, True, 4))
 
 # ── two concurrent openers migrate once ──────────────────────────────────────────────────
 for label, args in (("fresh store", ["open-wait"]), ("v1 store to v3", ["open-wait"])):
@@ -197,10 +199,10 @@ for label, args in (("fresh store", ["open-wait"]), ("v1 store to v3", ["open-wa
     C.check("%s: both openers succeed" % label, [(r[0], r[1] if r[0] else "") for r in results], [(0, ""), (0, "")])
     C.check("%s: exactly one migrated" % label, sorted(r[1]["migrated"] for r in results), [False, True])
     C.check("%s: both see one repository id" % label, len({r[1]["repository_id"] for r in results}), 1)
-    C.check("%s: both report the final version" % label, {r[1]["schema_version"] for r in results}, {3})
+    C.check("%s: both report the final version" % label, {r[1]["schema_version"] for r in results}, {4})
     pth = store_path(repo3)
     c = sqlite3.connect(pth)
-    C.check("%s: one meta row set" % label, c.execute("SELECT count(*) FROM meta").fetchone()[0], 7)
+    C.check("%s: one meta row set" % label, c.execute("SELECT count(*) FROM meta").fetchone()[0], 8)
     c.close()
 
 T.cleanup(ROOT)
