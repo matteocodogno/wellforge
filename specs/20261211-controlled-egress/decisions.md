@@ -368,4 +368,8 @@ The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
 - **Scanner configuration.** One copy: the closure's `config/gates/betterleaks.toml`, verified with the closure; the image directory's copy is removed.
 - **Verifier uid 10001**, confirmed by P2's WF-008A attempt model; `publish.py` checks 10001 for the history verifier.
 - **Publication pin.** A gate-runtime image's publication pin carries `gate_runtime_sha256`; `forge-node image pull` refuses an image whose label differs from it, and refuses the field on an image without the gate runtime.
+- **Gate interpreter.** The gate argv names the closure's pinned interpreter (`/usr/local/bin/python3.12`, whose binary sha256 is pinned), not `/usr/local/bin/python3`, the base's symlink to it.
+- **The verifier's attempt.** WF-008A fences an attempt against the run store, so the verifier is an attempt of its own task (`<gate ref>#hv<seq>`, a start edge on its gate task, claimed by the gate's supervisor), and its workspace is a parentless data commit imported into `repo.git` (`RunRepo.import_input`), not a separate repository.
+- **Image verification at launch.** `forgeworker.run` passes the request image's `gate_runtime_sha256` (set by the runner from its own plugin) to `images.verify`; without it a gate-runtime image cannot be verified at all.
+- **Verifier fix.** `verify.py` makes `--input` and `--plugin` absolute: with the image's `--input .` the bundle path was resolved inside the private repository and every verdict would have been `bundle_invalid`.
 
