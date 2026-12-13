@@ -131,9 +131,11 @@ def check_unrestricted(profile, backend, *, authorization=None, trusted_host=Fal
         raise WorkerError("unrestricted_unsafe_host", "the preflight reached %d denied address(es)" % len(hits), {"hits": hits})
 
 
-def check_session(node, *, session="controller", unattended=False, euid=None, accounts=None, console=None):
+def check_session(node, *, session="controller", unattended=False, euid=None, accounts=None, console=None, platform=None):
     """The trusted invocation boundary (§5.1): euid 0 refused; trusted-development refuses a `scheduler` session and any
     unattended entry point (`capability_unavailable`); autonomous passes only the service identity (`identity_mismatch`).
     `runner` (A1): allowed only attended on trusted-development; refused on autonomous (`runner_on_autonomous`) and
-    whenever unattended (`runner_unattended`), both `capability_unavailable`."""
-    return _node.check_invocation(node, euid=euid, accounts=accounts, console=console, session=session, unattended=unattended)
+    whenever unattended (`runner_unattended`), both `capability_unavailable`. `platform` is the A19 test seam (default: this
+    host), passed through to `check_invocation`."""
+    return _node.check_invocation(node, euid=euid, accounts=accounts, console=console, session=session, unattended=unattended,
+                                  platform=platform)

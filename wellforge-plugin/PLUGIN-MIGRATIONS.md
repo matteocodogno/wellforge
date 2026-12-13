@@ -32,6 +32,20 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.83.0 — node deployment (WF-008B)
+
+**Additive, opt-in, administrator-run; nothing to migrate.** (specs/20261211-autonomous-deployment; the minor is
+provisional and moves to the release this lands in.) The plugin gains `scripts/forgenode/` (a standard-library
+Python package) and `scripts/forge-node.py` (its command line: `stage`, `plan`, `install`, `verify`, `uninstall`,
+`credential set|remove|status`, `doctor`, and the service-manager modes `bootstrap` and `service`).
+- **No existing behaviour changes.** No command, hook, guard, skill flow, `.forge/` file or run-state store is
+  different; nothing in `implement`, `orchestrate`, `eval` or `spike` calls the new code, and `forge-worker.py`'s
+  checks are unchanged. A project set up by an older plugin is neither wrong, incomplete nor noisier under this one.
+- **Host-level, not project-level.** `forge-node.py` provisions a dedicated execution node (service identity,
+  protected installation, launchd/systemd definitions, credential slots). Only an administrator runs it, on purpose;
+  `install`, `uninstall` and `credential` refuse to run without root, and `plan`, `verify` and `doctor` change nothing.
+- **Project-side action:** none.
+
 ## 2.82.0 — factory performance (WF-024)
 
 **Nothing to run; one behaviour a feature in flight will notice.** (specs/20261210-factory-performance)

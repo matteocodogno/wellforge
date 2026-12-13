@@ -1,0 +1,65 @@
+{
+  "schema": "wellforge-node-artifacts/1",
+  "artifacts": [
+    {
+      "name": "cpython-3.13.18+20261208-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "version": "cpython-3.13.18+20261208",
+      "platform": "darwin",
+      "arch": "arm64",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261208/cpython-3.13.18%2B20261208-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "size": 22533496,
+      "sha256": "84822e190b61355cb221ae0f376a29e386f0017e908876914c6bc0a15886b45a",
+      "sha256_sources": [
+        "https://github.com/astral-sh/python-build-standalone/releases/download/20261208/SHA256SUMS (line for this asset name), read 2026-12-11",
+        "GitHub API asset digest, repos/astral-sh/python-build-standalone/releases/tags/20261208 (assets[].digest), read 2026-12-11"
+      ],
+      "extract_to": "python",
+      "strip_components": 1
+    },
+    {
+      "name": "cpython-3.13.18+20261208-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "version": "cpython-3.13.18+20261208",
+      "platform": "linux",
+      "arch": "x86_64",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261208/cpython-3.13.18%2B20261208-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "size": 31121343,
+      "sha256": "7bbc44ee15a9fc40f164506682064d1014695a9cbec99e3c1cba7ae7e37a2f4b",
+      "sha256_sources": [
+        "https://github.com/astral-sh/python-build-standalone/releases/download/20261208/SHA256SUMS (line for this asset name), read 2026-12-11",
+        "GitHub API asset digest, repos/astral-sh/python-build-standalone/releases/tags/20261208 (assets[].digest), read 2026-12-11"
+      ],
+      "extract_to": "python",
+      "strip_components": 1
+    },
+    {
+      "name": "cpython-3.13.18+20261208-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "version": "cpython-3.13.18+20261208",
+      "platform": "linux",
+      "arch": "arm64",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261208/cpython-3.13.18%2B20261208-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "size": 26821183,
+      "sha256": "a430cb35e503b93af0722a968e98e04eeb708b088de08b5c9961efe345cd7083",
+      "sha256_sources": [
+        "https://github.com/astral-sh/python-build-standalone/releases/download/20261208/SHA256SUMS (line for this asset name), read 2026-12-11",
+        "GitHub API asset digest, repos/astral-sh/python-build-standalone/releases/tags/20261208 (assets[].digest), read 2026-12-11"
+      ],
+      "extract_to": "python",
+      "strip_components": 1
+    },
+    {
+      "name": "lima-2.3.0-Darwin-arm64.tar.gz",
+      "version": "2.3.0",
+      "platform": "darwin",
+      "arch": "arm64",
+      "url": "https://github.com/lima-vm/lima/releases/download/v2.3.0/lima-2.3.0-Darwin-arm64.tar.gz",
+      "size": 50317981,
+      "sha256": "b7af444bd8f91d3c307477e562f2cf3bd7595d62b9429185e4fa841563578cfc",
+      "sha256_sources": [
+        "https://github.com/lima-vm/lima/releases/download/v2.3.0/SHA256SUMS (line for this asset name; SHA256SUMS.asc signature NOT verified), read 2026-12-11",
+        "GitHub API asset digest, repos/lima-vm/lima/releases/tags/v2.3.0 (assets[].digest), read 2026-12-11"
+      ],
+      "extract_to": "lima",
+      "strip_components": 0
+    }
+  ]
+}

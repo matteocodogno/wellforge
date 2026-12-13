@@ -569,7 +569,7 @@ with no transcript text. Execution adapters: `fake` (tests only, refused in `run
 `claude-code` (`native-execute`, `native-review`; official login into a dedicated config dir that
 WellForge never reads). **Limits, stated plainly:** any process running as the operator's uid, host
 workers included, can reach the gateway and write the store and `repo.git`, approvals included
-(WF-008B separates them); on macOS the host backend cannot verify termination, so a host attempt ends
+(on a WF-008B Linux node the scheduler runs as the separate service identity instead); on macOS the host backend cannot verify termination, so a host attempt ends
 `needs_human`; a CLI-started runner cannot run container attempts until WF-008B provisioning; the
 `full` profile is verified with the fake harness only; the real Claude Code adapter is verified only by
 an opt-in live test (`scripts/tests/forgesched-live.test.py`, `WF009_LIVE=1`), never in CI; Codex
@@ -588,6 +588,53 @@ deferred, Linux is the supported live platform). A `native` request on the conta
 suite reports native scenarios as not applicable, never as passed. Decisions:
 `docs/adr/20261211-trusted-runner-session.md`, `docs/adr/20261211-runner-delivery-snapshot.md`; phase
 record: `docs/plans/PLAN.md` Phase 58.
+**Node deployment (WF-008B, in progress).** WF-008 checks a node; this is the code that builds one, on
+a single Linux host. **Platform support** (scope amendment 2026-12-12, decision A19):
+
+| Platform | Autonomous node | Trusted development |
+|---|---|---|
+| Linux (systemd, rootless Docker) | supported (the milestone target) | supported |
+| macOS (Apple silicon) | deferred: outstanding, its real-host acceptance failed | supported |
+
+One table (`forgeworker/support.py`) refuses every autonomous entry point on macOS (`forge-node`
+plan/install/register-runtime/image/credential/proof, the root bootstrap and launcher, the node service and
+WF-008A `check_invocation`), with no flag or variable to re-enable it; `doctor`, `verify` and `uninstall`
+still work there. On Linux the service checks the kernel credentials of itself and of every runtime
+process (uids, gids, supplementary groups, capabilities, user-namespace maps against the account's
+subordinate ranges) before it reports ready, because systemd's `SupplementaryGroups=` does not remove the
+groups the account database gives; an unexpected group or process refuses (A20). `wellforge-plugin/scripts/forgenode/` (standard library only)
+and its CLI `forge-node.py` (same `-I -S` first stage as `forge-worker.py`): `stage` builds a deterministic
+release bundle from committed sources and pinned upstream artifacts (standalone Python, Lima), whose
+digest must equal the one CI publishes for the same commit; `plan` prints the privileged commands and
+install steps and performs nothing; `install` (root, from a copy verified with system binaries) creates
+the service identity and ops group, the protected trees, `deployment.json` and the launchd/systemd
+definitions; `verify` and `doctor` are read-only (`doctor` reports readiness, boot-recovery class and
+the limits below); `uninstall` keeps state unless `--purge-state`; `credential set|remove|status` stores
+a slot (`ANTHROPIC_API_KEY` is the reference; personal OAuth tokens are refused) from a pipe or a no-echo
+prompt, never argv, in the macOS System Keychain or a systemd encrypted credential. On macOS a root
+`bootstrap` hands the slots to the `service` over a pipe and drops privileges; the service holds them in
+memory, verifies the WF-008A closure and node, waits (bounded) for its runtime and writes a status file.
+A permanent refusal exits 0 with `phase: refused`, a transient failure 75, so a service manager never
+restarts a refusal in a loop. **Limits, stated plainly:** native macOS autonomous deployment is
+deferred — on the real Mac the Lima launcher held the identity boundary but the VM's Apple-launched XPC
+service kept the account's directory groups, so that acceptance failed and stays recorded as failed; the
+macOS code (launcher, bootstrap, Keychain) is kept but gated off, and Keychain caller isolation was never
+proven. Follow-ups, not started: a QEMU/HVF identity feasibility experiment and a Linux guest on a Mac as
+an externally managed node. No cloud-connected execution (WF-008C). **Scheduler (T12, WF-009 integrated).**
+The service's target is `scheduler`: WF-009's scheduler in the `scheduler` session, as the service identity, with
+the serving sequence `forge-sched.py serve` uses (`forgesched/serve.py`: recovery and reconcile before the gateway
+and any dispatch). The A20 kernel-credential check runs again before every dispatch; a refusal dispatches nothing
+more and ends in `phase: refused`. The gateway is `/run/wellforge/sched.sock` (service-owned, group
+`wellforge-ops`, 0660, owner/group/mode/inode checked at bind and before every connection); the ops group grants the
+connection only, and the kernel peer uid must be listed in the root-owned `/etc/wellforge/operators.json` (`uid` +
+`roles`). Operators use `forge-sched.py ... --socket`. No execution adapter runs on a node yet (credentials reach a
+harness only from the vault; model execution is WF-008C), so a node dispatches nothing; restart-when-idle and upgrade
+draining stay manual. There is no
+published worker image to pull by digest yet. The runtime shares the service identity (D1): a VM or
+rootlesskit escape is a control-plane compromise, a residual stated in the ADR and by `doctor`. FileVault
+is never changed. **Nothing existing changes:** it is opt-in and run by an administrator. Decision:
+`docs/adr/20261211-node-deployment-and-credential-bootstrap.md`; spec
+`specs/20261211-autonomous-deployment/`.
 
 ## 6. Project lifecycle
 
