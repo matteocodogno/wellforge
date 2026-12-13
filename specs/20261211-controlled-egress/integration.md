@@ -833,6 +833,7 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 | # | Explicitly started run | Purpose | Sha | Result |
 |---|---|---|---|---|
 | 1 | images-publish 49157250581 | publish the worker, enforcement and history-verifier images (linux/arm64, private GHCR) | 7752fa3 | **failed closed: packages PUBLIC** (§7.5) |
+| 2 | images-publish 49168847610 | pre-flight (private bootstrap packages, authenticated read, anonymous refusal), then publish worker (harness-free), egress and history-verifier | 34c1e18 | in progress |
 
 Budget: at most **5** explicitly started CI or image-publication workflow runs in total. Automatic post-merge CI on
 `main` does not count. One disposable `linux/arm64` guest for G1. Rounds: implementation 1/1 in progress,
