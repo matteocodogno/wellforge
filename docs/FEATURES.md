@@ -641,21 +641,30 @@ is never changed. **Nothing existing changes:** it is opt-in and run by an admin
 cloud-connected harness that needs its model API. The worker stays in the WF-008A pod (loopback only, no
 interface); a trusted forwarder in the pod hands bytes over a private Unix socket to a per-run CONNECT relay,
 the only component with an external interface, on its own run bridge. The relay allows exactly the hosts of a
-named profile from the node's protected catalogue (`egress.json` in the node state directory): exact FQDNs,
+named profile from the node's protected catalogue (`/etc/wellforge/egress.json`, root-owned 0644, read and never written by the service): exact FQDNs,
 port 443, the TLS ClientHello SNI equal to the CONNECT host (missing SNI and ECH refused), one resolution, and
 a connection only to global addresses. It runs on a separate verified enforcement image, whose identity the library pins, with a hard lifetime.
-The policy is authorized by a trusted component (a registered egress verifier on an autonomous node; none
-exists, so it stays unavailable there) and verified from inside the run's own pod before any service, worker
+The policy is authorized by a trusted component: on an autonomous node, an attempt that uses controlled egress or receives a credential needs its own root-owned authorization record (`forge-node authorize-attempt`). The record binds the exact request, procedure and attempt number, the profile's policy digest, the worker and enforcement image Ids, and the grants. It expires within 24 hours and is consumed once, in the same store transaction that binds it to the attempt. A replay, another attempt (execute and review never share one), a mismatch or an expired record is refused before any credential is read and verified from inside the run's own pod before any service, worker
 or credential exists; losing the relay cancels the run, it never falls back: the attempt ends `cancelled`, never
 `ok`, with error `egress_enforcement_lost` (also when the loss happens in the slice in which the worker exits),
 the reason in the durable cancel ledger, and no retry of its own; an operator cancel keeps its own outcome. `allowlist` stays refused and
 is never reinterpreted. **Limits:** only the connection target is authorized: data sent to an allowed host,
 misuse of a granted credential and domain fronting through the HTTP `Host` header are not prevented, and
-there is no TLS interception or DLP. Status: deterministic suites and the real-Docker section are on the
-WF-008C branch, and Linux CI passed for T1–T7. Integration, trusted runner-side history verification for isolated
-native runs (I13), credential delivery to the authorized isolated worker (AC-6.2, transferred from WF-008B AC-7.2), and the
-mandatory real-harness run on a protected Linux guest (I14) are pending, so the statement
-above stands: a cloud-connected harness is unavailable until WF-008C is done. Decision:
+there is no TLS interception or DLP. **Also integrated on the WF-008C branch:**
+- **Credential delivery.** An authorized grant reaches only the granted worker, over the bootstrap's stdin. A fixed probe checks its digest in the worker and prints only `match`, `mismatch` or `absent`.
+- **API-key mode.** Claude Code has a distinct `api-key-container` mode: container backend, controlled egress, the pinned model only, no fallback. It keeps the `--setting-sources user` / strict-MCP / no-hooks boundary.
+- **Trusted history verifier** for isolated native runs. It is a pinned container with network `none` and no grants. It receives a data-only bundle and decides every history-dependent check. A repository's own scanner exclusions are reported as findings, never honoured.
+- **Native gate.** It runs from a pinned runtime inside the worker image, in a fresh gate container. The runtime's digest must match the build provenance and the control plane's own copy.
+- **Images.** Built and published to private GHCR for linux/arm64 by a dedicated workflow, and pulled by platform-manifest digest (`forge-node image pull --kind`).
+- **Node hardening.** The node unit is sandboxed.
+
+**Pending:**
+- the integration CI;
+- the credential-free run on a protected Linux guest;
+- the mandatory real-harness run.
+
+Native runs on the container backend stay refused until the history scenarios pass end to end. The statement above
+stands: a cloud-connected harness is unavailable until WF-008C is done. Decision:
 `docs/adr/20261211-controlled-egress-relay.md`; spec `specs/20261211-controlled-egress/`.
 
 ## 6. Project lifecycle

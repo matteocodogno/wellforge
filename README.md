@@ -224,8 +224,18 @@ loopback-only pod, and a trusted per-run CONNECT relay on its own image is the o
 external interface. It allows exactly the hosts of a named node profile, port 443, SNI bound to the
 host, global addresses only. Losing the relay cancels the attempt, which is then never reported as `ok`
 (error `egress_enforcement_lost`). Only the connection target is authorized: data sent to an allowed host and
-domain fronting are not prevented. It is not done (integration, trusted history verification for
-isolated native runs, and the real-harness run on a protected Linux guest are pending), so the limit above still holds. Design: `docs/adr/20261211-controlled-egress-relay.md`.
+domain fronting are not prevented. The node side is integrated:
+- a root-owned profile catalogue (`/etc/wellforge/egress.json`), with a doctor `egress` check;
+- one root-owned, single-use authorization per credential-bearing attempt (`forge-node authorize-attempt`), consumed
+  once in the run store;
+- delivery of an authorized credential into the isolated worker, with an in-worker digest check;
+- a distinct container API-key mode for Claude Code under the same configuration boundary;
+- a trusted history verifier, so isolated native runs keep depth-1 workers;
+- a dedicated workflow that publishes the images privately to GHCR for linux/arm64; nodes pull them by platform-manifest digest.
+
+It is not done: the integration CI, the protected Linux guest run and the real-harness run are pending, so the
+limit above still holds.
+Design: `docs/adr/20261211-controlled-egress-relay.md`.
 
 **Factory performance (WF-024).** A feature is authorized once: `spec.md` may carry `risk:`
 (`low | standard | critical`, separate from `rigor:`, never lowered by edit) and an `envelope:`
