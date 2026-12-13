@@ -34,14 +34,16 @@ V2_MATERIALIZED = ("resource_obligations", "attempt_bindings", "attempt_seals", 
 # schema v3 (WF-009): the same rule - an empty v3 table is left out, so a store that never used one replays as before
 V3_MATERIALIZED = ("run_requests", "task_specs", "task_edges", "approvals", "budgets", "attempt_deadlines",
                    "usage_snapshots", "deliveries", "run_heads", "node_journal")
-MATERIALIZED = V1_MATERIALIZED + V2_MATERIALIZED + V3_MATERIALIZED
+# schema v4 (WF-008C A1): the same rule
+V4_MATERIALIZED = ("attempt_authorizations",)
+MATERIALIZED = V1_MATERIALIZED + V2_MATERIALIZED + V3_MATERIALIZED + V4_MATERIALIZED
 PK = {"run_requests": "run_id", "task_specs": "task_id", "task_edges": "edge_id", "approvals": "approval_id",
       "budgets": "run_id", "attempt_deadlines": "attempt_id", "usage_snapshots": "snapshot_id",
       "deliveries": "delivery_id", "run_heads": "run_id", "node_journal": "entry_id",
       "runs": "run_id", "tasks": "task_id", "attempts": "attempt_id", "executions": "execution_id",
       "effects": "effect_id", "requests": "request_id", "resource_obligations": "obligation_id",
       "attempt_bindings": "attempt_id", "attempt_seals": "attempt_id", "runtime_retirements": "runtime_id",
-      "credential_exposures": "exposure_id"}
+      "credential_exposures": "exposure_id", "attempt_authorizations": "attempt_id"}
 
 
 class _NotApplicable(Exception):
@@ -371,6 +373,12 @@ def _credential_exposed(x, ev, d):
           ":declared_lifetime, :declared_revocation, :scope_note, :profile, :recorded_at)", d)
 
 
+def _authorization_consumed(x, ev, d):
+    x.put("INSERT INTO attempt_authorizations (attempt_id, run_id, record_id, record_digest, request_sha256, procedure, "
+          "attempt_seq, expires_at, consumed_at) VALUES (:attempt_id, :run_id, :record_id, :record_digest, :request_sha256, "
+          ":procedure, :attempt_seq, :expires_at, :consumed_at)", d)
+
+
 # ── schema v3 (WF-009) ──────────────────────────────────────────────────────────────────────
 def _run_request_recorded(x, ev, d):
     x.put("INSERT INTO run_requests (run_id, request_sha256, request_json, caller_uid, profile, base_sha, "
@@ -496,6 +504,10 @@ V2_HANDLERS = {
 }
 
 # schema v3 (WF-009): the headless runner's state
+V4_HANDLERS = {
+    "attempt.authorization_consumed": _authorization_consumed,
+}
+
 V3_HANDLERS = {
     "run.request_recorded": _run_request_recorded,
     "task.spec_added": _task_spec_added,
@@ -525,7 +537,7 @@ _ALL = {"runs": "SELECT * FROM runs ORDER BY run_id", "tasks": "SELECT * FROM ta
         "attempt_seals": "SELECT * FROM attempt_seals ORDER BY attempt_id",
         "runtime_retirements": "SELECT * FROM runtime_retirements ORDER BY runtime_id",
         "credential_exposures": "SELECT * FROM credential_exposures ORDER BY exposure_id"}
-_ALL.update({t: "SELECT * FROM %s ORDER BY %s" % (t, PK[t]) for t in V3_MATERIALIZED})
+_ALL.update({t: "SELECT * FROM %s ORDER BY %s" % (t, PK[t]) for t in V3_MATERIALIZED + V4_MATERIALIZED})
 
 
 # ── applying records ────────────────────────────────────────────────────────────────────────
@@ -534,7 +546,8 @@ def apply(records):
     Returns {"tables": {table: [row dicts by key]}, "problems": [...], "events": n}."""
     x = _Run(records)
     for ev in records["journal"]:
-        handler = HANDLERS.get(ev["type"]) or V2_HANDLERS.get(ev["type"]) or V3_HANDLERS.get(ev["type"])
+        handler = (HANDLERS.get(ev["type"]) or V2_HANDLERS.get(ev["type"]) or V3_HANDLERS.get(ev["type"])
+                   or V4_HANDLERS.get(ev["type"]))
         if handler is None:
             x.problem("unreplayable_event", ev, "no replay handler for event type %r" % ev["type"])
             continue
@@ -590,6 +603,7 @@ _SCOPE = {
     "credential_exposures": "SELECT * FROM credential_exposures WHERE attempt_id IN (SELECT attempt_id FROM "
                             "attempts WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?)) "
                             "ORDER BY exposure_id",
+    "attempt_authorizations": "SELECT * FROM attempt_authorizations WHERE run_id = ? ORDER BY attempt_id",
     "run_requests": "SELECT * FROM run_requests WHERE run_id = ? ORDER BY run_id",
     "task_specs": "SELECT * FROM task_specs WHERE task_id IN (SELECT task_id FROM tasks WHERE run_id = ?) "
                   "ORDER BY task_id",

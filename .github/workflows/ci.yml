@@ -1434,6 +1434,7 @@ jobs:
       # resolve, recover and the claim boundary, with the administrative-closure record exact.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-effects.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-replay.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-a1.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgerun-export.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-import.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-cli.test.py
@@ -1641,6 +1642,9 @@ jobs:
       # address table, real `ssl` ClientHellos and a hostile corpus, the relay over socketpairs and as real processes, and targeted
       # mutants that must all be killed. Its real-daemon half is section X of forgeworker-docker.test.py (both jobs below).
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-egress.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-a1.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-i15.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/images-publish.test.py
       # WF-008 T16: the shipped layout. Renders forgeworker + forge-worker.py through the Codex generator and the
       # OpenCode/Copilot ship(), asserts the file set equals the source set (no __pycache__, test or fixture),
       # imports every submodule from the copy and runs `check`/`--help` from it. The generator needs pyyaml.
@@ -1696,6 +1700,7 @@ jobs:
           TMPDIR: /usr/local/wf-tmp
       # WF-008B T6: pull by authorized digest and the WF-008A provenance record, against the fake Engine API.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-images.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-egress.test.py
         env:
           TMPDIR: /usr/local/wf-tmp
       # WF-008B T7: every doctor check reports ok/fail/unverifiable on a staging layout; unit exit 243 maps to credential_unavailable.

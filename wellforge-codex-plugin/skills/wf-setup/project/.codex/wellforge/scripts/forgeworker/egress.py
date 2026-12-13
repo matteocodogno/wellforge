@@ -1,8 +1,10 @@
 """The controlled-egress policy contract (WF-008C T2; spec AC-1.2-1.4; plan §2).
 
 The effective network policy of a `controlled-egress` run comes from the NODE, never from the request. A request names a
-profile; the destinations are read from `egress.json` in the protected node state directory, under the same `fs` owner
-checks as `node.json`. The result is an immutable `Snapshot` with two digests:
+profile; the destinations are read from `egress.json` in the ROOT-OWNED node configuration directory (I1:
+`/etc/wellforge/egress.json`, root 0644; never in service state, which the service itself could rewrite): every
+directory component a real directory owned by root and not group/other-writable, the file a single-link regular file
+owned by root and not group/other-writable (world-readable by design). The result is an immutable `Snapshot` with two digests:
 
 * `policy_digest`: sha256 of the canonical JSON `{schema, profile, destinations}`. Equal policies have equal digests on
   every node.
@@ -25,11 +27,13 @@ Standard library only. Nothing here reads the environment, and nothing holds a c
 from __future__ import annotations
 
 import dataclasses
+import errno
 import hashlib
 import ipaddress
 import json
 import os
 import re
+import stat
 
 from . import fs
 from .errors import WorkerError
@@ -167,18 +171,43 @@ def _no_duplicates(pairs):
     return dict(pairs)
 
 
-def read_catalogue(state_dir, *, owners=None, allow_sticky=False):
-    """The protected catalogue: the state directory's chain and the file are checked like `node.json` (owner, mode, no
-    symlink, nlink 1). An absent file is `egress_catalogue_missing`; an unsafe path is `fs_unsafe_path`."""
-    dfd = fs.open_dir_chain(state_dir, private_leaf=True, owners=owners, allow_sticky=allow_sticky)
+CATALOGUE_DIR = "/etc/wellforge"       # I1: the root-owned node configuration directory (Linux autonomous nodes)
+CATALOGUE_OWNERS = (0,)                # root only: the service identity can never author the catalogue
+
+
+def _unsafe(reason, message):
+    return WorkerError("fs_unsafe_path", "egress catalogue: %s" % message, {"reason": reason, "component": CATALOGUE_FILE})
+
+
+def read_catalogue(etc_dir=CATALOGUE_DIR, *, owners=CATALOGUE_OWNERS, allow_sticky=False):
+    """The protected catalogue (I1): `<etc>/egress.json`, root-written, service-read. Every directory component owned by
+    `owners` and not group/other-writable; the file regular, no symlink, one link, owned by `owners`, not group/other-
+    WRITABLE. An absent file is `egress_catalogue_missing`; anything unsafe is `fs_unsafe_path`."""
+    owners = frozenset(owners)
+    dfd = fs.open_dir_chain(etc_dir, owners=owners, allow_sticky=allow_sticky)
     try:
         try:
-            data = fs.read_file_at(dfd, CATALOGUE_FILE, MAX_CATALOGUE, owners=owners)
-        except WorkerError as e:
-            if e.code == "fs_unsafe_path" and e.detail.get("reason") == "missing":
-                raise WorkerError("network_policy_unsupported", "no egress catalogue in the node state directory",
+            fd = os.open(CATALOGUE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
+        except OSError as e:
+            if e.errno == errno.ENOENT:
+                raise WorkerError("network_policy_unsupported", "no egress catalogue in the node configuration directory",
                                   {"reason": "egress_catalogue_missing"}) from None
-            raise
+            if e.errno in (errno.ELOOP, errno.EMLINK):
+                raise _unsafe("symlink", "a symlink where the catalogue is expected") from None
+            raise _unsafe("open", "cannot open: %s" % errno.errorcode.get(e.errno, e.errno)) from None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise _unsafe("not_regular", "not a regular file")
+            if st.st_uid not in owners:
+                raise _unsafe("owner", "owned by uid %d" % st.st_uid)
+            if st.st_mode & 0o022:
+                raise _unsafe("mode", "group- or world-writable (mode %04o)" % (st.st_mode & 0o7777))
+            if st.st_nlink != 1:
+                raise _unsafe("nlink", "%d hard links" % st.st_nlink)
+            data = os.read(fd, MAX_CATALOGUE + 1)
+        finally:
+            os.close(fd)
     finally:
         os.close(dfd)
     return parse_catalogue(data)
@@ -199,8 +228,8 @@ def snapshot(catalogue, profile, *, run_id, attempt_id, runtime_id):
     return Snapshot(profile, dests, pd, bd, run_id, attempt_id, runtime_id)
 
 
-def resolve(state_dir, profile, *, run_id, attempt_id, runtime_id, owners=None, allow_sticky=False):
-    return snapshot(read_catalogue(state_dir, owners=owners, allow_sticky=allow_sticky), profile, run_id=run_id,
+def resolve(etc_dir, profile, *, run_id, attempt_id, runtime_id, owners=CATALOGUE_OWNERS, allow_sticky=False):
+    return snapshot(read_catalogue(etc_dir, owners=owners, allow_sticky=allow_sticky), profile, run_id=run_id,
                     attempt_id=attempt_id, runtime_id=runtime_id)
 
 
@@ -210,7 +239,12 @@ def resolve(state_dir, profile, *, run_id, attempt_id, runtime_id, owners=None, 
 ENFORCEMENT_IMAGE = {"base_image": "python:3.12-slim",
                      "dockerfile_sha256": "999edb5d71e2590536e100a94669cf8a117f531c51afeb6ad61717932e16e87a",
                      "base_image_digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
-                     "packages": ("ca-certificates",)}
+                     "packages": ("ca-certificates",),
+                     # WF-008C P-DIST: the publication pin, filled from the authorized private GHCR publication of THIS
+                     # definition: {"repository": "ghcr.io/<owner>/<name>", "platform": "linux/arm64", "manifest_digest":
+                     # the platform manifest's "sha256:<hex>", "image_id": "sha256:<hex>"}. None = not published: the node
+                     # refuses to provision the enforcement image (forgenode.images). Never a tag.
+                     "published": None}
 
 
 def enforcement_provenance_ok(prov):

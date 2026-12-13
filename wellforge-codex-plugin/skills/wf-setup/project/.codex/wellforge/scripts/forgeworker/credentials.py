@@ -343,14 +343,14 @@ class Prepared:
 
 def prepare(specs, *, declared, profile, network_policy, run_id, attempt_id, environ, fds=None, clock=None, timeout=10.0,
             fault=None, expiries=None, registry=None, prerequisites_verified=False, enforcement_verified=False, authorization=None,
-            egress=None, egress_verified=False):
+            egress=None, egress_verified=False, binding=None):
     """Parse -> grant gate (T8, before any value is read) -> resolve all-or-nothing. Raises `WorkerError`; returns `Prepared`.
     Under controlled-egress the gate also needs the negotiated, verified snapshot (`egress`, `egress_verified`; WF-008C AC-4.4)."""
     grants = parse_grants(specs, declared=declared)
     authz.check_grants(profile, network_policy, tuple(g.name for g in grants), registry=registry, run_id=run_id,
                        attempt_id=attempt_id, prerequisites_verified=prerequisites_verified,
                        enforcement_verified=enforcement_verified, authorization=authorization, egress=egress,
-                       egress_verified=egress_verified)
+                       egress_verified=egress_verified, binding=binding)
     values = Resolver(environ, fds=fds, clock=clock, timeout=timeout, fault=fault).resolve(grants, expiries=expiries) if grants else {}
     p = Prepared(grants, values)
     if len(p._payload()) > MAX_PAYLOAD:
