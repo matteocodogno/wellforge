@@ -479,12 +479,48 @@ Read-only inspection of `wf009-headless-runner` 7cafce1:
 | Full-history secret scan (verify, security floor) | `betterleaks git . --redact --config {gates}/betterleaks.toml` in the gate checkout | trusted verifier, same pinned tool and runner-owned config |
 | `linear-history`, `commit-lint` (verify, `base..HEAD`) | native-gate builtins in the gate checkout | trusted verifier. They are computable at depth 1, but a worker-side result is not authoritative |
 | Lint, typecheck, tests, coverage, cve-audit, sast | the gate attempt, `GATE_NETWORK = "none"` | **unchanged**: the gate attempt on the depth-1 checkout. These judge the tree, not history |
+| Risk, scope and authorization assessment (`base..HEAD` footprint, `_authorization_changes`) and every check that reads the prepared spec from history | `native-gate.py` in the gate checkout, with complete history | **trusted verifier** (amendment I13-P1, 2026-12-13), from the bundle's `base..revision` and the spec at the base |
 
 The gate attempt's `history_gap` refusal is replaced, on isolated backends only, by an explicit result for every history check: *delegated to the trusted verifier*. WF-009 confirmed these gate and done-gate semantics (2026-12-12) and asked to review the delegated-verifier change before it is implemented. The native done gate accepts only when both hold:
 - the gate attempt passes;
 - every delegated check has a trusted verdict whose binding matches.
 
 A missing, unbound or mismatched trusted verdict is `incomplete`, never `pass`.
+
+**Amendment I13-P1 (operator, 2026-12-13): the native gate runtime on isolated backends.**
+- **Where it runs.**
+  - The gate attempt reuses the same pinned worker image. No fourth image.
+  - It runs in a fresh, separately controlled WF-008A gate container, never inside the mutable implementation container.
+  - It has network `none` and no grants, credentials or host-path mounts.
+- **What is pinned.** The image carries the complete gate runtime closure, root-owned and read-only:
+  - the Python interpreter (the digest-pinned base);
+  - PyYAML from a hash-pinned wheel;
+  - `native-gate.py` and every script, import and policy or config file it loads.
+- **How it is verified.** The runner admits a gate attempt only if all of these agree:
+  - the runtime manifest digest in the image's **trusted build provenance**: the publication record and the node's protected provenance record, written by `forge-node image pull` and bound to the pinned Id and platform-manifest digest;
+  - the digest computed from the **protected control plane's own plugin revision**;
+  - the pinned image Id.
+
+  A digest the image reports about itself is never sufficient.
+- **History-dependent checks are delegated.**
+  - On isolated backends, the gate reports every history-dependent check as *delegated*: risk, scope, authorization, the specification checks, predating work, secret scan, linear history and commit lint.
+  - The trusted history verifier computes them.
+  - The worker repository stays at depth 1. No full history reaches any worker or gate container.
+- **Binding.** Each verifier verdict is bound to:
+  - the exact plan;
+  - the base commit and the delivered revision (the runner's record);
+  - the run and attempt;
+  - the policy version;
+  - the verifier image Id and the scanner and config digests.
+- **Authority.**
+  - The trusted control plane keeps final acceptance authority. Worker- and gate-generated reports never authorize promotion on their own.
+  - The done gate accepts only when the gate attempt passes and every delegated check has a matching trusted verdict. Anything else is `incomplete`.
+- **Unchanged:**
+  - host-native behaviour;
+  - all existing mandatory gate semantics;
+  - `GATE_NETWORK = "none"`.
+- **Fail-closed.** Native-on-container stays refused (D-NATCONT-1) until H1–H8 and the required integration scenarios (§5.4) pass.
+- **Out of scope:** a fourth image, host-path mounts, full-history exposure to the implementation worker, and any security-policy downgrade.
 
 ### 4.2 Boundary design
 
