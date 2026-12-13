@@ -585,8 +585,16 @@ def credential_set(layout, cfg, name, *, runner=None, read_value=None):
 def _file_present(layout, name):
     try:
         return stat.S_ISREG(os.lstat(layout.credential_file(name)).st_mode)
+    except PermissionError:
+        raise _denied(name) from None
     except OSError:
         return False
+
+
+def _denied(name):
+    # the credentials directory is root 0700: without root a slot can be neither seen nor removed, never reported absent
+    return _unavailable("slot %s cannot be read without root (the credentials directory is root-only); run it with sudo"
+                        % name, slots=[name], reason="permission_denied")
 
 
 def credential_remove(layout, cfg, name, *, runner=None, read_value=None):
@@ -605,6 +613,8 @@ def credential_remove(layout, cfg, name, *, runner=None, read_value=None):
         return {"slot": name, "state": "absent", "removed": True}
     except FileNotFoundError:
         return {"slot": name, "state": "absent", "removed": False}
+    except PermissionError:
+        raise _denied(name) from None
 
 
 def credential_status(layout, cfg, name, *, runner=None, read_value=None):

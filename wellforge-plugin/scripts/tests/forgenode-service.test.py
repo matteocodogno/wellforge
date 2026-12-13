@@ -907,6 +907,14 @@ with open(w.lay.operators_config, "w") as f:
 code, sx = sched_run(w, stop_after=None, target_fn=target_with(fake_serve))
 C.check("scheduler target: the pre-T12 operators.json shape (uid + user, no roles) is refused config_invalid",
         (code, w.status()["phase"], w.status()["code"]), (EXIT_STOPPED, "refused", "config_invalid"))
+w = sched_world()
+with open(w.lay.operators_config, "w") as f:
+    json.dump({"operators": [{"uid": w.cfg["operator"]["uid"], "roles": ["operator"]},
+                             {"uid": w.cfg["service"]["uid"], "roles": ["operator", "approver"]}]}, f)
+served = []
+code, sx = sched_run(w, stop_after=None, target_fn=target_with(lambda *a, **k: served.append(1)))
+C.check("scheduler target: the service uid listed as an operator is refused config_invalid before serving (S-1)",
+        (code, w.status()["phase"], w.status()["code"], served), (EXIT_STOPPED, "refused", "config_invalid", []))
 
 T.cleanup(ROOT)
 C.done()

@@ -314,6 +314,24 @@ st = S.credential_status(lin, cfg_lin, SLOT)
 C.check("status: Linux present, declared, nothing else", st, {"slot": SLOT, "state": "present", "declared": True})
 C.check("remove: Linux", S.credential_remove(lin, cfg_lin, SLOT), {"slot": SLOT, "state": "absent", "removed": True})
 C.check("remove: Linux again", S.credential_remove(lin, cfg_lin, SLOT)["removed"], False)
+if os.geteuid() != 0:       # S-1..S-4 security review, S-4: a root-only credentials dir is never reported "absent"
+    with open(lin.credential_file(SLOT), "w") as f:
+        f.write("ciphertext")
+    _cd = os.path.dirname(lin.credential_file(SLOT))
+    os.chmod(_cd, 0)
+    try:
+        for _what, _fn in (("status", S.credential_status), ("remove", S.credential_remove)):
+            try:
+                _fn(lin, cfg_lin, SLOT)
+                _got = "no error"
+            except S.NodeError as e:
+                _got = (e.code, e.detail.get("reason"))
+            C.check("%s: Linux without root on a root-only dir: credential_unavailable/permission_denied (S-4)" % _what,
+                    _got, ("credential_unavailable", "permission_denied"))
+    finally:
+        os.chmod(_cd, 0o700)
+    C.check("  the slot is untouched (S-4)", os.path.exists(lin.credential_file(SLOT)), True)
+    os.unlink(lin.credential_file(SLOT))
 fr = FakeRunner()
 C.check("remove: macOS", S.credential_remove(mac, cfg, SLOT, runner=fr)["removed"], True)
 C.check("remove: macOS argv", fr.calls[0]["argv"],

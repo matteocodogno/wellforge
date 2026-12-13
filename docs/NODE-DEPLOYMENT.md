@@ -118,7 +118,11 @@ session** (unattended, as the service identity; the WF-009 `runner` session stay
   (root 0644): `{"operators": [{"uid": N, "roles": ["operator", "approver"]}]}`. `install` lists the recorded operator
   with both roles; an administrator adds others by editing that file (`verify` then reports the change). An ops-group
   member that is not listed is refused `caller_unknown`; a uid outside the group cannot connect at all; root is never an
-  operator. Workers never see the socket (it is not in a container's mount namespace).
+  operator, and neither is the service identity (a rootless container's root runs as that uid): a file listing it makes
+  the service refuse to start (`config_invalid`). Workers never see the socket (it is not in a container's mount namespace).
+- **Changing operators.** The file is read once, when the service starts. After adding or revoking an operator, restart
+  the service (`sudo systemctl restart wellforge-node.service`): until then the running scheduler keeps the list it
+  started with. Revocation is therefore not immediate; the restart is the revocation.
 - **State** (`sched.lock`, the run repository and its store) stays in the service-owned `state` directory.
 - **Client.** Operators use the release's client with `--socket`:
   `python3.13 -I -S -B /opt/wellforge/releases/<id>/wellforge/forge-sched.py ping --socket /run/wellforge/sched.sock`

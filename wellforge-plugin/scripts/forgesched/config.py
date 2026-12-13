@@ -236,7 +236,7 @@ def validate_runner(data, state_dir):
 AUTONOMOUS_BACKENDS = ("container",)
 
 
-def autonomous(state_dir, *, ipc_dir, ops_gid, operators_raw, operators_file, node_state):
+def autonomous(state_dir, *, ipc_dir, ops_gid, operators_raw, operators_file, node_state, service_uid):
     """The scheduler's configuration on an autonomous node (WF-008B T12, plan §10), from the root-owned deployment, never
     from a file the service identity could write:
     * `operators_raw`: the bytes of the root-owned `operators.json` (root 0644, read by the caller through
@@ -244,7 +244,9 @@ def autonomous(state_dir, *, ipc_dir, ops_gid, operators_raw, operators_file, no
     * the gateway in `ipc_dir` (service-owned, group `ops_gid`), socket 0660: the ops group is transport only;
     * the container backend only, and NO execution adapter: an autonomous node runs no harness until a credential reaches
       one from the node's vault (authenticated model execution is WF-008C, spec AC-7.4), so a submit naming an adapter is
-      refused `harness_unavailable` and nothing dispatches; recovery, status, cancel and reconcile work.
+      refused `harness_unavailable` and nothing dispatches; recovery, status, cancel and reconcile work;
+    * `service_uid` (the node's service identity) is never an operator: a process that runs as the service identity, such
+      as a rootless container's root, would otherwise pass the gateway's peer-uid check (security review S-1).
     Everything else keeps its documented default."""
     _abs("state_dir", state_dir)
     _abs("ipc_dir", ipc_dir)
@@ -256,7 +258,13 @@ def autonomous(state_dir, *, ipc_dir, ops_gid, operators_raw, operators_file, no
         data = json.loads(operators_raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, AttributeError) as e:
         raise _bad("%s is not valid JSON: %s" % (operators_file, e), path=operators_file) from None
-    return Config(state_dir=state_dir, adapters={}, backends=AUTONOMOUS_BACKENDS, operators=validate_operators(data),
+    if not isinstance(service_uid, int) or isinstance(service_uid, bool) or not 0 < service_uid < 2 ** 32 - 1:
+        raise _bad("the service uid must be a positive integer", field="service_uid")
+    operators = validate_operators(data)
+    if service_uid in operators:
+        raise _bad("uid %d is the node's service identity and can never be an operator" % service_uid,
+                   field="operators", reason="service_uid_is_operator")
+    return Config(state_dir=state_dir, adapters={}, backends=AUTONOMOUS_BACKENDS, operators=operators,
                   operators_file=operators_file, node_state=node_state, session="scheduler", ipc_dir=ipc_dir,
                   socket_gid=ops_gid)
 

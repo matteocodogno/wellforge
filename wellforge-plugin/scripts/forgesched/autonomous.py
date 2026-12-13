@@ -9,7 +9,7 @@ serving path and no second recovery state machine: it builds the autonomous conf
   (`authz.check_session`); the WF-009 `runner` session stays refused here (`runner_on_autonomous`).
 * **Configuration.** From the root-owned deployment only (`config.autonomous`): the operators file is
   `<etc>/operators.json` (root 0644, read with `forgenode.config.read_protected`), the gateway is `<ipc>/sched.sock`
-  (service-owned, ops group, 0660), the backend is `container`, and there is no execution adapter (AC-7.4: authenticated
+  (service-owned, ops group, 0660), the service uid is never an operator, the backend is `container`, and there is no execution adapter (AC-7.4: authenticated
   model execution is WF-008C's).
 * **State.** `<state>` (service 0700): `sched.lock`, `repo.git` and the store, never reachable by an operator.
 * **Identity before every dispatch.** `verify_identity` (A20) runs before each dispatch; a refusal dispatches nothing
@@ -34,8 +34,10 @@ def check_scheduler_session(node, **kw):
         raise SchedError(e.code, e.message, e.detail) from None
 
 
-def configure(*, state_dir, ipc_dir, ops_gid, operators_file, read_protected):
-    """The autonomous `Config`; `read_protected(path) -> bytes` is the root-owned-file reader (forgenode.config)."""
+def configure(*, state_dir, ipc_dir, ops_gid, service_uid, operators_file, read_protected):
+    """The autonomous `Config`; `read_protected(path) -> bytes` is the root-owned-file reader (forgenode.config).
+    The operators file is read once, here, when the scheduler starts: a change to it (adding or revoking an operator)
+    takes effect when the node service restarts (`systemctl restart`), documented in docs/NODE-DEPLOYMENT.md."""
     try:
         raw = read_protected(operators_file)
     except Exception as e:  # noqa: BLE001 - NodeError or OSError: the operators file cannot be trusted
@@ -43,7 +45,7 @@ def configure(*, state_dir, ipc_dir, ops_gid, operators_file, read_protected):
                          "%s cannot be trusted or read: %s" % (operators_file, getattr(e, "message", e)),
                          {"path": operators_file}) from None
     return CF.autonomous(state_dir, ipc_dir=ipc_dir, ops_gid=ops_gid, operators_raw=raw, operators_file=operators_file,
-                         node_state=state_dir)
+                         node_state=state_dir, service_uid=service_uid)
 
 
 def serve(node, cfg, stop, *, verify_identity, adapters=None, contracts=None, supervisor_factory=None, emit=None,

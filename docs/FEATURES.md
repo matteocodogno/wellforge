@@ -588,7 +588,7 @@ deferred, Linux is the supported live platform). A `native` request on the conta
 suite reports native scenarios as not applicable, never as passed. Decisions:
 `docs/adr/20261211-trusted-runner-session.md`, `docs/adr/20261211-runner-delivery-snapshot.md`; phase
 record: `docs/plans/PLAN.md` Phase 58.
-**Node deployment (WF-008B, in progress).** WF-008 checks a node; this is the code that builds one, on
+**Node deployment (WF-008B).** WF-008 checks a node; this is the code that builds one, on
 a single Linux host. **Platform support** (scope amendment 2026-12-12, decision A19):
 
 | Platform | Autonomous node | Trusted development |

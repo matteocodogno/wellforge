@@ -200,7 +200,7 @@ that WF-008B provisions (WF-008 checks and fails closed), Docker Desktop is deve
 unavailable until WF-008C, and the real-Docker suite passed 193/0 in both mandatory Linux CI jobs (CI run 48285329759: rootless on Docker 29.10.1, rootful on Docker 28.0.4) and on a macOS Lima rootless run; Docker Desktop and Docker-in-Docker stand-ins are not CI, and no CI run covers WF-008B provisioning or macOS. Design and limits: `docs/adr/20261207-*.md`, `docs/adr/20261209-*.md`,
 [Features](docs/FEATURES.md).
 
-**Node deployment (WF-008B, in progress).** `wellforge-plugin/scripts/forge-node.py` builds the node WF-008
+**Node deployment (WF-008B).** `wellforge-plugin/scripts/forge-node.py` builds the node WF-008
 checks for: a deterministic release bundle verified against the CI digest for its commit, an
 administrator-run install (service identity, protected trees, launchd/systemd definitions), read-only
 `verify` and `doctor`, and credential slots stored in the macOS System Keychain or systemd encrypted
@@ -212,7 +212,8 @@ account's directory groups, so that acceptance failed and is recorded as failed;
 entry point refuses on macOS, while trusted development on macOS is unchanged. A Linux node runs the WF-009
 scheduler as its service (recovery before any dispatch, the kernel-credential check again before every dispatch),
 behind a gateway socket that only the ops group can connect to and that authorizes only the uids listed in a
-root-owned operators file; the scheduler, its state and its store belong to the service identity. Honest limits: no
+root-owned operators file (never the service identity; a change takes effect on restart); the scheduler,
+its state and its store belong to the service identity. Honest limits: no
 execution adapter runs on a node yet, so it dispatches nothing until WF-008C; no cloud-connected execution before WF-008C; no
 published worker image yet; the runtime shares the service identity (a VM escape is a control-plane
 compromise). Decision: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`.

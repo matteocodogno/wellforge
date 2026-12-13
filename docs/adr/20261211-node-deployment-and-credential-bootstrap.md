@@ -1,7 +1,7 @@
 # 20261211 - A Node Is Deployed from a Verified Bundle by an Independent Privileged Path; Credentials Reach the Service Without a Prompt, a Broker or a Plaintext File
 
 **Date:** 2026-12-11  
-**Status:** Accepted for implementation (WF-008B, independent implementation in progress; the real-host parts — the D2 Keychain proof, macOS provisioning and the plan §11 outcomes — are pending the separately authorized provisioning window)  
+**Status:** Accepted (WF-008B implemented for Linux nodes, with WF-009's scheduler as the node's target, decision A21; unattended macOS nodes are deferred, decision A19, and the paused macOS installation stays out of scope)  
 **Deciders:** WellForge maintainer (WF-008B owner; design approval 2026-12-11, decisions D1–D6 in `specs/20261211-autonomous-deployment/decisions.md`; routine agent decisions A1–A21 under that approval)  
 **Project:** wellforge (`wellforge-plugin/scripts/forge-node.py`, `forgenode/`: `bundle.py`, `manifest.py`, `install.py`, `identity.py`, `lifecycle.py`, `services.py`, `bootstrap.py`, `secrets.py`, `proof.py`, `service.py`, `images.py`, `doctor.py`)
 

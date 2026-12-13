@@ -113,6 +113,9 @@ def make_node(profile="autonomous_isolated", service_uid=ME):
     return st, N.load(st, allow_sticky=STICKY)
 
 
+SVC_UID = ME + 1000      # the node's service identity in these cases: never the operator (S-1)
+
+
 def make_ipc(mode=0o2750):
     d = fresh("i")
     os.mkdir(d)
@@ -127,7 +130,7 @@ def ops_raw(uids=(ME,), **extra):
 
 def config(st, ipc, *, uids=(ME,), gid=GID):
     cfg = CF.autonomous(st, ipc_dir=ipc, ops_gid=gid, operators_raw=ops_raw(uids), operators_file="/etc/wellforge/operators.json",
-                        node_state=st)
+                        node_state=st, service_uid=SVC_UID)
     return CF.Config(**dict(cfg.__dict__, allow_sticky=STICKY))
 
 
@@ -153,9 +156,13 @@ try:
             ("an empty list", {"operators_raw": b'{"operators": []}'}, "config_invalid"),
             ("a gid of 0", {"ops_gid": 0}, "config_invalid"),
             ("a boolean gid", {"ops_gid": True}, "config_invalid"),
-            ("a relative ipc dir", {"ipc_dir": "run/wellforge"}, "config_invalid")):
+            ("a relative ipc dir", {"ipc_dir": "run/wellforge"}, "config_invalid"),
+            ("the service uid as an operator (S-1)", {"service_uid": ME}, "config_invalid"),
+            ("the service uid among several operators (S-1)", {"operators_raw": ops_raw((ME, SVC_UID))}, "config_invalid"),
+            ("a missing service uid", {"service_uid": None}, "config_invalid"),
+            ("a boolean service uid", {"service_uid": True}, "config_invalid")):
         args = dict(ipc_dir=ipc, ops_gid=GID, operators_raw=ops_raw(), operators_file="/etc/wellforge/operators.json",
-                    node_state=st)
+                    node_state=st, service_uid=SVC_UID)
         args.update(kw)
         try:
             CF.autonomous(st, **args)
@@ -198,12 +205,17 @@ try:
         C.check("an IPC directory of mode %04o is refused (%s)" % (m, why),
                 refused(lambda: GW.verify_place(ipc, sock, allow_sticky=STICKY, group=GID)), ("gateway_unsafe", why))
     os.chmod(ipc, 0o2750)
-    s.close()
-    os.unlink(sock)
+    # the bound socket is moved aside, not unlinked, so its inode stays allocated: an unlinked inode number may be reused
+    # at once by the next bind (Linux does), which would make the replacement indistinguishable by (dev, ino)
+    aside = os.path.join(ipc, "bound.sock")
+    os.rename(sock, aside)
     s2, ident2 = GW.bind_socket(ipc, sock, allow_sticky=STICKY, group=GID)
+    C.check("the replacement really is another inode", ident2 != ident, True)
     C.check("a replaced socket (another inode at the name) is refused against the bound identity",
             refused(lambda: GW.verify_place(ipc, sock, allow_sticky=STICKY, group=GID, expect=ident)), ("gateway_unsafe", "replaced"))
+    s.close()
     s2.close()
+    os.unlink(aside)
     os.unlink(sock)
     os.symlink("/nonexistent", sock)
     C.check("a symlink at the socket's name is refused at bind", refused(lambda: GW.bind_socket(ipc, sock, allow_sticky=STICKY,
@@ -414,12 +426,20 @@ try:
 
         # refusals before anything is served
         def outcome(nd, cfg, verify=lambda: None, **kw):
+            # a refusal must happen before serving; if a regression lets it serve, a bounded stop turns the would-be
+            # hang into a named failure ("served") instead of a CI job timeout (QE observation O2)
+            stop = threading.Event()
+            timer = threading.Timer(5.0, stop.set)
+            timer.daemon = True
+            timer.start()
             try:
-                AU.serve(nd, cfg, threading.Event(), verify_identity=verify, supervisor_factory=FakeSupervisor,
+                AU.serve(nd, cfg, stop, verify_identity=verify, supervisor_factory=FakeSupervisor,
                          session_kw=kw.pop("session_kw", SEAMS), **kw)
                 return "served"
             except SchedError as e:
                 return (e.code, e.detail.get("reason"))
+            finally:
+                timer.cancel()
         st, nd = make_node(profile="trusted_development")
         ipc = make_ipc()
         C.check("a trusted-development node: the scheduler session is refused (scheduler_on_trusted_development)",
