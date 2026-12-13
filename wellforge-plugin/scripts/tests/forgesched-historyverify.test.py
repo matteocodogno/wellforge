@@ -437,7 +437,7 @@ GC = os.path.join(REPO, "adapters", "images", "gate-check.py")
 with open(GC, "rb") as f:
     GC_SHA = hashlib.sha256(f.read()).hexdigest()
 PINS = GR.load_pins(PLUGIN)
-for d in ("history-verifier-image", "worker-image-claude"):
+for d in ("history-verifier-image", "worker-image-gate", "worker-image-claude"):
     with open(os.path.join(REPO, "adapters", d, "Dockerfile"), "rb") as f:
         df = f.read()
     check("%s: definition.json declares the gate runtime (gate_runtime: true)" % d,

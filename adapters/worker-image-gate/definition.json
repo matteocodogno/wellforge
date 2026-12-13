@@ -1,0 +1,13 @@
+{
+  "base_image": "python:3.12-slim",
+  "base_image_digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+  "bootstrap_path": "/opt/wellforge/bootstrap.py",
+  "dockerfile_sha256": "abdc34e6197da74df1a76600479c6c0e7e033c08a6170f61ac4e79c52e5e9367",
+  "gate_runtime": true,
+  "packages": [
+    "ca-certificates",
+    "git"
+  ],
+  "schema": 1,
+  "user": "10001:10001"
+}

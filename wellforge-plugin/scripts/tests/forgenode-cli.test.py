@@ -85,9 +85,9 @@ try:
     _cfg = copy.deepcopy(T.sample_config(lay.platform))
     _cfg["service"]["uid"] = os.geteuid()
     _cfg["runtime"]["socket"] = os.path.join(ROOT, "docker.sock")
-    _defdir = os.path.join(lay.release_dir(_cfg["release_id"]), "wellforge", "worker-image")
+    _defdir = os.path.join(lay.release_dir(_cfg["release_id"]), "wellforge", "worker-image-gate")   # the default kind: the published worker
     os.makedirs(_defdir, exist_ok=True)
-    with open(os.path.join(T.WT.repo_root(), "adapters", "worker-image", "definition.json"), "rb") as _src, \
+    with open(os.path.join(T.WT.repo_root(), "adapters", "worker-image-gate", "definition.json"), "rb") as _src, \
             open(os.path.join(_defdir, "definition.json"), "wb") as _dst:
         _dst.write(_src.read())
     with redirect_stdout(io.StringIO()):

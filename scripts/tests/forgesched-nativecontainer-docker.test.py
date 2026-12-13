@@ -2,7 +2,8 @@
 """WF-008C I13 / I13-P1, H1 and H7 on a REAL daemon with the PUBLISHED images (integration.md §4.3; the integration CI job
 `wf008c-arm64-integration`, linux/arm64, rootful dockerd).
 
-What is real: the daemon; the pinned worker image (`adapters/worker-image-claude`, definition.json `published`) and the pinned
+What is real: the daemon; the pinned PUBLISHED worker image (`adapters/worker-image-gate`, definition.json `published`: the
+worker contract plus the gate runtime closure, no harness; integration.md §7.6) and the pinned
 history-verifier image (`forgesched.historyverify.HISTORY_VERIFIER_IMAGE`, its definition.json `published` equal), already
 pulled by `<repository>@<platform manifest digest>` OUTSIDE this suite and recorded on the node by forge-node's own provisioning
 path (`forgenode.images.adopt`); WF-008A's `controller_main` in a dedicated controller process per attempt (real fence, real
@@ -117,7 +118,7 @@ from wellforge_harness.fake import FakeExecutionAdapter  # noqa: E402
 
 SV, R = L.SV, L.R
 PLUGIN = os.path.join(L.REPO_ROOT, "wellforge-plugin")
-WCDEF = os.path.join(L.REPO_ROOT, "adapters", "worker-image-claude", "definition.json")
+WDEF = os.path.join(L.REPO_ROOT, "adapters", "worker-image-gate", "definition.json")   # the published worker (no harness)
 HVDEF = os.path.join(L.REPO_ROOT, "adapters", "history-verifier-image", "definition.json")
 VERIFY = os.path.join(L.REPO_ROOT, "adapters", "history-verifier-image", "verify.py")
 EXEC_WORKER = os.path.join(L.RUNTIME, "wellforge_harness", "fake", "exec_worker.py")
@@ -131,11 +132,11 @@ if not SOCK or not os.path.exists(SOCK):
     refuse("no Docker endpoint (WF_DOCKER_SOCKET %s)" % ("is not set" if not SOCK else "names %s, which does not exist" % SOCK))
 SOCK = os.path.realpath(SOCK)
 try:
-    WPIN = NI.definition_published(WCDEF)
+    WPIN = NI.definition_published(WDEF)
 except NodeError as e:
     refuse("the worker image's publication pin is malformed: %s" % e.message)
 if WPIN is None:
-    refuse("the worker image (adapters/worker-image-claude/definition.json) is not published")
+    refuse("the worker image (adapters/worker-image-gate/definition.json) is not published")
 try:
     HVPUB = HV.require_published()
 except SchedError as e:
@@ -181,7 +182,7 @@ def provision_node(root):
     client = D.DockerClient(SOCK, endpoint=D.EndpointPolicy([D.TrustedPeer(DOCKER.peer.uid, DOCKER.peer.exe)], allow_sticky=True,
                                                             trusted_group=GROUP))
     out = {}
-    for kind, defn, pin in (("worker-claude", WCDEF, WPIN), ("history-verifier", HVDEF, HVDEF_PUB)):
+    for kind, defn, pin in (("worker", WDEF, WPIN), ("history-verifier", HVDEF, HVDEF_PUB)):
         ref = "%s@%s" % (pin["repository"], pin["manifest_digest"])
         vi = NI.adopt(client, ref, state_dir=node, definition=defn, kind=kind, published=pin, owners=None, allow_sticky=True)
         out[kind] = vi
@@ -352,9 +353,9 @@ try:
         raise SystemExit
     C.check("the adopted images are exactly the pinned Ids, with this checkout's gate runtime",
             {k: (v.image_id, v.provenance.get(WI.GATE_FIELD)) for k, v in adopted.items()},
-            {"worker-claude": (WPIN["image_id"], DIGEST), "history-verifier": (HVPUB["image_id"], DIGEST)})
+            {"worker": (WPIN["image_id"], DIGEST), "history-verifier": (HVPUB["image_id"], DIGEST)})
     CONTAINER = {"runtime_id": DOCKER.rt_id,
-                 "image": {"image_id": WPIN["image_id"], "definition": WCDEF, "platform": ["linux", "arm64"]},
+                 "image": {"image_id": WPIN["image_id"], "definition": WDEF, "platform": ["linux", "arm64"]},
                  "history_verifier_image": {"image_id": HVPUB["image_id"], "definition": HVDEF, "platform": ["linux", "arm64"]}}
     ad = {"fake": ProbeFake(python=IMAGE_PYTHON, worker=WORKER_REL, script=script, timeout_s=300.0,
                             path_exists=lambda p: p in (IMAGE_PYTHON, WORKER_REL) or p.endswith("/" + WORKER_REL))}
