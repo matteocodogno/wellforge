@@ -733,8 +733,23 @@ with open(os.path.join(_REPO, "adapters", "worker-image", "bootstrap.py"), "rb")
     C.check("worker-image-claude ships the worker image's bootstrap, byte for byte", _a.read() == _b.read(), True)
 with open(os.path.join(_REPO, "adapters", "worker-image-claude", "Dockerfile"), "rb") as _f:
     _df = _f.read()
-C.check("worker-image-claude: the harness tarball digest is checked before it is installed, scripts never run",
-        (b"sha512sum -c" in _df, _df.index(b"sha512sum -c") < _df.index(b"npm install -g"), _df.count(b"--ignore-scripts") >= 2), (True, True, True))
+C.check("worker-image-claude: the native harness tarball's sha512 is checked before it is unpacked; no npm, no install scripts",
+        (b"sha512sum -c" in _df, _df.index(b"sha512sum -c") < _df.index(b"tar -xzf"), b"npm " in _df.split(b"\nFROM ", 1)[1],
+         b"nodejs" in _df.split(b"\nFROM ", 1)[1], b"install -m 0755 -o 0 -g 0 /tmp/h/package/claude /usr/local/bin/claude" in _df),
+        (True, True, False, False, True))
+import json as _json  # noqa: E402
+with open(os.path.join(_REPO, "adapters", "worker-image-claude", "harness.lock.json"), "rb") as _f:
+    _lock = _json.loads(_f.read())
+C.check("harness.lock.json: the native linux-arm64 package, an exact version, a closure with no dependencies or scripts",
+        (_lock["package"], bool(__import__("re").match(r"^\d+\.\d+\.\d+$", _lock["version"])), _lock["platform"], _lock["closure"]["dependencies"],
+         _lock["closure"]["optionalDependencies"], _lock["closure"]["scripts"], _lock["wrapper"]["installed"]),
+        ("@anthropic-ai/claude-code-linux-arm64", True, {"os": "linux", "cpu": "arm64", "libc": "glibc"}, {}, {}, {}, False))
+import base64 as _b64  # noqa: E402
+C.check("harness.lock.json: sha512_hex is the registry integrity, and the tarball URL names the locked version",
+        (_b64.b64decode(_lock["integrity"].split("-", 1)[1]).hex(), _lock["tarball"].endswith("-%s.tgz" % _lock["version"])),
+        (_lock["sha512_hex"], True))
+C.check("the worker-image-claude Dockerfile fetches only the locked package's registry tarball",
+        b"https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-${WF_HARNESS_VERSION}.tgz" in _df, True)
 _edef = IMG.load_definition(os.path.join(_REPO, "adapters", "egress-image", "definition.json"))
 C.check("the library's enforcement-image pin is adapters/egress-image/definition.json",
         (E.ENFORCEMENT_IMAGE["base_image"], E.ENFORCEMENT_IMAGE["dockerfile_sha256"], E.ENFORCEMENT_IMAGE["base_image_digest"], E.ENFORCEMENT_IMAGE["packages"]),

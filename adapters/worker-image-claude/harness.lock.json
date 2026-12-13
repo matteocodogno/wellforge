@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "package": "@anthropic-ai/claude-code-linux-arm64",
+  "version": "2.1.334",
+  "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.334.tgz",
+  "integrity": "sha512-usyLSi9ubwuQgJJTG6yJ0jJZ4V6eGT/13gBTf+eSch45BN6FuF/WbFxr4ZKlT6YWFOctwAm7YApglGWXHuIheQ==",
+  "sha512_hex": "bacc8b4a2f6e6f0b908092531bac89d23259e15e9e193ff5de00537fe792721e3904de85b85fd66c5c6be192a54fa61614e72dc009bb600a609465971ee22179",
+  "platform": {"os": "linux", "cpu": "arm64", "libc": "glibc"},
+  "closure": {"dependencies": {}, "optionalDependencies": {}, "scripts": {}, "files": ["LICENSE.md", "README.md", "claude", "package.json"]},
+  "wrapper": {
+    "package": "@anthropic-ai/claude-code",
+    "version": "2.1.334",
+    "integrity": "sha512-yMCkuvXBNicF9La9cXZyo2J1Szz1tbiihk5Bu9bGf5+QkC+xvd7ECx5UEuHVFY/f8w+pVN90HRKyWYtyMZuHRw==",
+    "installed": false,
+    "reason": "its postinstall script (install.cjs) only copies this native package's binary into place; install scripts are excluded"
+  },
+  "validated_against": "Claude Code 2.1.334, the CLI pinned by the WF-009 adapter (D-SETTINGS-1)"
+}
