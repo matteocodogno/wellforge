@@ -902,29 +902,93 @@ at integration:
 
 ### 7.5 Incident: the first publication created PUBLIC packages (2026-12-13)
 
-**What happened.**
-- Publish run 49157250581, at candidate 7752fa3, built and pushed all three images for linux/arm64. Each image was pulled back by its platform digest and its Id, platform and provenance labels were checked. Its job then failed at the privacy check: an anonymous manifest read of `wellforge-egress-enforcement` succeeded.
-- A read-only anonymous check afterwards (an anonymous token, then `tags/list`) returned HTTP 200 for **all three** packages: `wellforge-egress-enforcement`, `wellforge-history-verifier` and `wellforge-worker-claude`.
-- The packages have been publicly readable since about 20:06Z.
+**Timeline (UTC).**
 
-| Package | Platform manifest digest | Image Id |
-|---|---|---|
-| `wellforge-egress-enforcement` | `sha256:c29dab9c…` | recorded in the run log |
-| `wellforge-history-verifier` | recorded in the run log | recorded in the run log |
-| `wellforge-worker-claude` | recorded in the run log | recorded in the run log |
+| Time | Event |
+|---|---|
+| 20:04:46 | Owner push of 7752fa3 to `publish/images-wf008c-1` starts `images-publish` run 49157250581 (workflow `.github/workflows/images-publish.yml` at 7752fa3). The `GITHUB_TOKEN` job token is scoped `contents: read, packages: write`. |
+| ~20:06 | All three images are built, pushed, pulled back by platform digest and verified (Id, platform, provenance labels). The packages are created by that push. |
+| 20:06:43 | The workflow's own privacy step reads `wellforge-egress-enforcement` anonymously, finds it readable, and fails the job (fail closed after the push). |
+| ~20:30 | A read-only anonymous check from the operator's host (an anonymous token, then `tags/list`) returns HTTP 200 for all three packages. This session stops and reports. |
+| before 20:50 | The operator deletes the three packages. |
+| 20:50:47 | Independent verification: for each package, the anonymous token request, both manifests (index and platform) and `tags/list` return HTTP 403. |
 
-**Cause.** The plan assumed that a container package first published by a user account is private by default. That holds for a package created from a personal credential. A package created by a workflow's `GITHUB_TOKEN` in a **public** repository is linked to that repository and inherited its public visibility. The workflow's anonymous-read check detected this, but only after the push.
+**Affected digests:**
 
-**Exposure.**
-- **No credential or secret was published.** The images contain no credential. The job token was used only on stdin and logged out.
-- **Contents:**
-  - the public repository's code at 7752fa3 and public Debian packages;
-  - in the worker image, the Claude Code native binary 2.1.334. That is a third-party proprietary binary, now publicly redistributable from these packages, which is a licensing concern.
+| Package | Index digest | Platform manifest digest (linux/arm64) | Image Id |
+|---|---|---|---|
+| `ghcr.io/<owner>/wellforge-egress-enforcement` | `sha256:39c31e01676139ff717ae7175d9c0acc81ccdca52b7fa01472080b359153ec85` | `sha256:c29dab9ca24539b1109bd1f7d937e0ec3cbcfcaaae82396b23153bfed6e44dd1` | `sha256:5cdd6ededf03b25d871fd3b4f1cc19cba22c3dc463cdd5e24414c13c44da52b6` |
+| `ghcr.io/<owner>/wellforge-history-verifier` | `sha256:bf453ddcea749e75d2aadac5b95ebeff85a518b7f4ede61ad90d8636f546b11c` | `sha256:b19b7e18a217efa215fffd8a80d83a76da71da20868c563274f279da9ff83255` | `sha256:54aa2d27ac4b5e63a5511546182336d596eb247abdfc9e3442385f9977f9f3f6` |
+| `ghcr.io/<owner>/wellforge-worker-claude` | `sha256:bdf2cc736ae307cdddfa745344cafcaf10cbac46dbcf4d18e35bd8d276b38908` | `sha256:0db713feb09d7bf41b1ae9043b962a70e5be39ce751faa6ab3eb56d6467abe92` | `sha256:8528e79625af375d4166e0e849bbbb93734b136c865e57cb3d81ba9e243c7f4d` |
 
-**Containment.** It needs the operator.
-- This session holds no credential that can change package visibility or delete a package. The GitHub CLI token has no packages scope, and expanding it is not authorized.
-- The operator must set each of the three packages to private, or delete them, in the GitHub UI: the package's settings, then visibility.
+**Download statistics.** Not available to this session. The package API needs a packages scope this session does not hold, and the packages are deleted. Any counts the operator saw in the package UI before deletion are the only record.
 
-**Stop.** Publication and everything after it (pins, the integration CI, G1) are stopped until the packages are confirmed private.
-- The next publish run (2 of 5) will run the same anonymous check and fail closed if any package is still public.
-- Before the next push, the workflow needs a pre-push visibility check, so a new package is never pushed into a public namespace. The operator decides between private-by-default and deleting and recreating the packages.
+**Contents exposed:**
+- the public repository's code at 7752fa3;
+- public Debian and PyPI packages, and betterleaks;
+- in `wellforge-worker-claude`, the unmodified Claude Code 2.1.334 native linux-arm64 binary.
+
+No credential or secret was in any image or log.
+
+**Deletion does not revoke copies.** Anyone who pulled a digest during the exposure window (about 20:06 to the deletion) may still hold it. That cannot be undone, and no claim otherwise is made.
+
+**Cause.** GitHub's documentation is inconsistent:
+- The access-control page says a first-published package is private and inherits only access, not visibility.
+- The Actions publishing page says a package "inherits the visibility and permissions model of the repository where the workflow is run".
+
+Observed: a package created by a `GITHUB_TOKEN` push from a workflow in this public repository, carrying an `org.opencontainers.image.source` label for it, was public. So package creation by this repository's workflow is **not** a demonstrably private path, and the plan's assumption that a user-owned package is private by default was wrong for this path. The post-push anonymous check worked, but it was the wrong place for the only check.
+
+### 7.6 Remediation (operator decision, 2026-12-13)
+
+**Private namespace, established before any content upload.**
+- **Bootstrap.** The packages are created by the operator, never by the workflow. From a trusted machine, the operator uses their own short-lived credential with `write:packages` only, never shared with this session. They push a harmless bootstrap image (`FROM scratch` with one text file, no repository link label) under the tag `bootstrap` to new names:
+  - `wellforge-wf008c-worker`;
+  - `wellforge-wf008c-egress`;
+  - `wellforge-wf008c-history-verifier`.
+
+  New names avoid the deleted namespaces and their 30-day restore window.
+- **Operator checks in each package's settings:**
+  - visibility is Private;
+  - "Manage Actions access" lists only this repository, with role Write;
+  - no other user or repository has access.
+
+  Then they revoke the bootstrap credential.
+- **Fail-closed pre-flight in the publish workflow**, before any build output is pushed. For each package, it requires:
+  - an authenticated read of `bootstrap` with the job token to succeed;
+  - an anonymous token request and an anonymous manifest read of `bootstrap` to be refused.
+
+  A missing package (a push would create it, with unknown visibility) or any anonymous success stops the job before an image is pushed. The post-push anonymous check stays.
+- **No repository link label** on pushed images. `org.opencontainers.image.source` is removed; access comes only from the explicit Actions access grant.
+
+**Forks and untrusted PRs (read-only check, 2026-12-13):**
+- **Repository settings found:** `default_workflow_permissions: read`, and fork-PR approval policy `first_time_contributors`.
+- **The workflow side:** the publish workflow has no `pull_request` or `pull_request_target` trigger, an owner-only `if:`, and a dedicated `publish/images-*` branch trigger. A fork cannot push there.
+- **The residual risk.** A fork PR's `pull_request` workflow runs that PR's own workflow file with a read-only token. GitHub warns that granting a public repository access to private packages may let its forks read them. With `first_time_contributors`, a returning outside contributor's PR workflow runs without approval.
+- **Required control (operator):** set the fork-PR approval policy to "Require approval for all external contributors" before the private packages are created, and approve no outside PR that touches `.github/`.
+
+  The workflow pre-flight reads the policy through the API with the job token. If it cannot read it, or it is weaker, the job fails closed.
+
+**Claude Code licensing (checked 2026-12-13):**
+- **The licence text.** The package `LICENSE.md` reads "All rights reserved. Use is subject to the Legal Agreements" (code.claude.com/docs/en/legal-and-compliance).
+- **Commercial Terms.** They grant permission to *use* the Services, and grant no other IP rights "by implication or otherwise" (§F). They forbid duplicating the Services (§D.4(b)).
+- **Preinstalling.** The legal page allows preinstalling or running Claude Code in one's products or services only under the Commercial Terms, with the binary unmodified and installed and run as published.
+- **No explicit right to redistribute** the binary, publicly or privately, was found.
+
+**Decision: the Claude Code binary is not published again**, in any registry.
+
+**Compliant alternative (proposed; needs operator approval before G2, and not needed for G1):**
+- **The published worker image carries no harness.** `wellforge-wf008c-worker` is the worker contract plus the I13-P1 gate runtime closure, with no Claude Code.
+- **Official installation at provisioning, on the node and in CI.** A node-local derivation, `FROM <published worker>@<platform digest>`, installs the pinned Claude Code release from Anthropic's official distribution:
+  - It reads the release `manifest.json` and its signature, and verifies the signature against the pinned Anthropic key fingerprint `31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE`.
+  - It requires the linux-arm64 binary's sha256 to equal both the signed manifest and `harness.lock.json`.
+  - It installs the binary unmodified, root-owned, at `/usr/local/bin/claude`.
+  - Each node does this itself, as a provisioning act by its administrator, with no prompt. The derived image is never pushed.
+  - Its provenance records the base digest, the harness version, the binary sha256, the manifest sha256 and the signing fingerprint.
+  - CI derives the same way.
+- **What it preserves:** exact version pinning, runtime integrity (signature plus digest, checked twice) and unattended provisioning, without redistribution.
+- **What CI and G1 compare:** the published images' digests and the harness binary digest. The derived image's Id differs per build, so the derived image is verified by provenance, not by Id.
+
+**G1 does not need the harness.** It uses the fake harness on `wellforge-wf008c-worker`. So G1 and H1–H8 continue on the published worker, egress and history-verifier images.
+
+**Budget:** 1 of 5 runs used. The bootstrap is done locally by the operator and uses no workflow run. Planned: run 2 publishes the three images after the pre-flight; run 3 is the integration CI. No additional run is needed for the bootstrap.
+
