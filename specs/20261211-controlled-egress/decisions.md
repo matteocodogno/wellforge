@@ -251,3 +251,33 @@ The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
 
   WF-008B does not merge before T12 is complete.
 - Recorded in `integration.md`. This round is documentation and read-only planning only.
+
+## Runtime provenance and plugin drift (read-only investigation, 2026-12-13)
+
+**Facts, as observed:**
+- **Session runtime.** This WF-008C session runs Claude Code 2.1.334 (session process started 2026-12-11 21:52).
+- **Loaded plugin.** Its WellForge plugin is the account-synced `wellforge` **2.66.0**. The synced copy's in-use markers name this session's process, and also the WF-009 and WF-008B processes. 2.66.0 is tag `plugin-v2.66.0` at b7e4a07 (2026-11-25).
+- **Development checkout.** It is not loaded as a plugin: no local marketplace, no WellForge CLI on PATH. Its `plugin.json` says 2.80.0 (branch and `main` c71351d).
+- **Published 2.80.0.** It is tag `plugin-v2.80.0` at 303562b (2026-12-07), **before** WF-024 landed (WF-024 closed at 184e67f, 2026-12-11).
+  - The WF-024 changes on `main` (context packs, compact decisions, targeted vs full verification, the native profile and gate, the post-spec-guard native rule, the reviewer agent) are **unreleased**.
+  - They are therefore in neither the synced 2.66.0 nor the published 2.80.0.
+- **Drift, synced 2.66.0 against the checkout.** These differ: `pre-bash-guard`, `pre-file-guard`, `post-lint`, `post-spec-guard`, `post-test-silencer-guard`, `session-start`, `stop-verify` and `eval-rubric.yml`. The checkout adds the hook `lib`, the `reviewer` agent and three skills.
+
+**What this feature actually used** (from this session's transcript):
+- **Orchestration.** None by the plugin. No `/wellforge:*` command or WellForge skill was invoked. The only Skill call was `claude-api`, for a pricing lookup.
+  - Subagents were built-in only: 4 `Explore` and 1 `general-purpose`, the latter for the one focused design review. No WellForge agent ran: no QE, owasp-reviewer or evaluator.
+  - The spec, plan, tasks and decisions were written by the main loop, following the conventions by hand.
+- **Hooks.** The 2.66.0 hooks were registered for this session: PreToolUse guards, PostToolUse lint/spec/test-silencer, Stop `stop-verify`, SubagentStop, PreCompact.
+  - The transcript records only one hook execution, a non-WellForge SessionStart hook. Silent PreToolUse and PostToolUse passes are not recorded.
+  - So per-call execution of the 2.66.0 guards is **likely but not confirmed**. No guard denial or warning appears in the transcript.
+- **Gate scripts and tests.** All verification ran from the **development checkout**: the deterministic suites, `check-all`, the Codex regeneration, and the real-Docker section. CI run 48897597400 ran the branch's own code and workflows. None of it ran from the synced plugin.
+- **Evaluator.** None has run for WF-008C yet.
+
+**WF-024 optimizations.** Not available through the loaded plugin, and not applied. This feature used neither context packs, the native profile and gate, compact decisions, nor targeted verification. Its gates are the checkout's own test suites, which do contain the WF-024 code, since the branch is based on c71351d.
+
+**Impact assessment:**
+- **Acceptance evidence.** Not invalidated. The test and CI evidence comes from the checkout at recorded shas, independent of the session plugin.
+- **Guards were older.** Guard behaviour during development (what the 2.66.0 hooks would ask about or deny) was older than the checkout's. In particular, the WF-024 `post-spec-guard` native-authorization rule was absent. Development was therefore guarded by older rules, not unguarded, and edits were never checked against that newer spec rule.
+- **Performance.** WF-024's efficiency features did not shape this session's token use or flow. No measurement exists to quantify the difference, and none is claimed.
+- **Future gates.** The QE, security and eval gates for WF-008C must run with the checkout's agents, rubric and gate scripts at the candidate sha, and record that version, never the synced 2.66.0 ones. The integration CI already uses the checkout.
+- **No action taken.** Nothing was updated, installed, reloaded or restarted.
