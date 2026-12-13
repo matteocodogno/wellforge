@@ -27,7 +27,7 @@ SCRIPTS = os.path.dirname(HERE)
 PLUGIN = os.path.dirname(SCRIPTS)
 sys.path.insert(0, SCRIPTS)
 
-MAIN = ["forgerun-v3.test.py", "forgerun-lifecycle.test.py"]
+MAIN = ["forgerun-v3.test.py", "forgerun-lifecycle.test.py", "forgerun-a1.test.py"]
 BASELINE = MAIN + ["forgerun-v2client.test.py", "forgerun-replay.test.py"]
 TIMEOUT = 240
 
@@ -76,17 +76,30 @@ MIG, STO, REC, LIF, REP = ("forgerun/migrations.py", "forgerun/store.py", "forge
 def build():
     from forgerun import migrations
     # 1. every v3 trigger switched off (its WHEN becomes false)
-    for typ, name in migrations.V3_OBJECTS:
+    for typ, name in migrations.V3_OBJECTS + migrations.V4_OBJECTS:     # v4 (WF-008C A1): the same rule
         if typ == "trigger":
             add("trigger-off:" + name, MIG,
                 '    return Guard("CREATE TRIGGER %s BEFORE %s ON %s WHEN %s BEGIN SELECT RAISE(ABORT, \'%s/%s\'); END"',
                 '    if name == "%s":\n        when = "0"\n' % name +
                 '    return Guard("CREATE TRIGGER %s BEFORE %s ON %s WHEN %s BEGIN SELECT RAISE(ABORT, \'%s/%s\'); END"')
-    add("contract-v3:not-verified", MIG, '_CONTRACTS = (("schema_contract", "v2", contract), ("schema_contract_v3", "v3", contract_v3))',
-        '_CONTRACTS = (("schema_contract", "v2", contract),)')
+    add("contract-v3:not-verified", MIG, '("schema_contract_v3", "v3", contract_v3),\n', '\n')
     add("contract-v3:objects-empty", MIG, "V3_OBJECTS = _objects(V3)", "V3_OBJECTS = ()")
-    add("schema:version-not-bumped", MIG, "SCHEMA_VERSION = 3", "SCHEMA_VERSION = 2",
+    add("contract-v4:not-verified", MIG, ',\n              ("schema_contract_v4", "v4", contract_v4))', ")")
+    add("contract-v4:objects-empty", MIG, "V4_OBJECTS = _objects(V4)", "V4_OBJECTS = ()")
+    add("schema:version-not-bumped", MIG, "SCHEMA_VERSION = 4", "SCHEMA_VERSION = 3",
         suites=MAIN + ["forgerun-v2client.test.py"])
+    # 1b. the A1 consumption guards (WF-008C, schema v4): each one load-bearing
+    OBL = "forgerun/obligations.py"
+    add("a1:mismatch-unchecked", OBL, "    if wrong:\n        raise StoreError(\"authorization_mismatch\"",
+        "    if False:\n        raise StoreError(\"authorization_mismatch\"")
+    add("a1:procedure-unchecked", OBL, '"procedure": row["procedure"], ', "")
+    add("a1:seq-unchecked", OBL, ', "attempt_seq": row["seq"]}', "}")
+    add("a1:expiry-unchecked", OBL, '    if not now < auth["expires_at"]:', "    if False:")
+    add("a1:expiry-inclusive", OBL, '    if not now < auth["expires_at"]:', '    if not now <= auth["expires_at"]:')
+    add("a1:replay-unchecked", OBL, "    if used is not None:\n        raise StoreError(\"authorization_consumed\"",
+        "    if False:\n        raise StoreError(\"authorization_consumed\"")
+    add("a1:digest-replay-unchecked", OBL, "WHERE record_id = ? OR record_digest = ? ", "WHERE record_id = ? OR '' = ? ")
+    add("a1:consumed-after-binding", OBL, "        if auth is not None:\n            _consume_authorization(store, c, a, auth, now, request_id)\n", "")
 
     # 2. the transition table: rows, per-transition reasons
     add("table:requeue-row-removed", LIF, '        ("failed", "ready"): "requeue",\n', "")
