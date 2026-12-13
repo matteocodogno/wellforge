@@ -623,3 +623,11 @@ Any failure is diagnosed locally; there is no second CI iteration without a new 
 9. **Final mandatory gates** (QE, security, eval) **and the merge decision.** `cloud_connected` and production verifier registration remain separate rollout decisions afterwards.
 
 The steps are strictly sequential. Each of 4–8 needs its own explicit authorization.
+
+**Merge governance (maintainer, 2026-12-13, after WF-009's merge):**
+- WF-008C lands only through a **protected pull request**, merged with rebase (linear history). No direct or administrative push to `main`, and no branch-protection bypass.
+- The merge candidate includes every closure record: QE report, security result, eval report and `status: done`.
+- The required CI checks must pass on that exact candidate.
+- Coordinate with WF-009's documentation-only closure PR and with any separately authorized plugin release touching `main`.
+- The integration CI iteration (§5.4) is the candidate's verification. A merge PR is opened only at step 9, after D7 and the mandatory gates.
+- WF-009 is on `main` at 161a856, where CI 49090185766 and push run 49093610399 were green. Its closure records (38e7f9a, 576f965) are still on its branch, awaiting that closure PR.
