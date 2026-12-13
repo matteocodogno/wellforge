@@ -587,31 +587,54 @@ def check_egress_capability(cfg, envelope):
                          dict(base, reason="egress_image_mismatch"))
 
 
-NATIVE_HISTORY_BACKENDS = ("host",)   # D-NATCONT-1: where a native gate attempt receives the base's whole history
+# D-NATCONT-1, replaced by I13 (WF-008C amendment I13-P1): host gates judge the base's whole history; container gates delegate
+# it to the trusted history verifier, so native on container is accepted only where that verifier is usable (below)
+NATIVE_HISTORY_BACKENDS = ("host", "container")
+VERIFIED_HISTORY_BACKENDS = ("container",)
 
 
-def check_native_history(req):
+def native_history_verifier(cfg):
+    """None when this node can run the trusted history verifier (the library pin is published and the node's container config
+    names exactly that image), else why not. Read at submit; the supervisor re-checks it, three-way, before every gate."""
+    from . import historyverify as HV
+    try:
+        pub = HV.require_published()
+    except SchedError:
+        return "history_verifier_unpublished"
+    img = ((getattr(cfg, "container", None) or {}).get("history_verifier_image") or {})
+    if img.get("image_id") != pub["image_id"]:
+        return "history_verifier_not_configured"
+    return None
+
+
+def check_native_history(req, cfg=None):
     """D-NATCONT-1 (AC-5.1): refuse `profile: native` on a backend whose workers never receive the authorized base's whole
     history. The native gate judges that history (the spec's first commit, work before base, the full-history secret scan);
     WF-008A gives an isolated (container) worker a depth-1 source bundle, and that is deliberately not widened here. Checked
     first, from the request alone: before the base is fetched, before any row, readiness or credential. Dispatch keeps its
     own layers, unchanged: WF-008A refuses a harness config directory on the container backend (harness_config_host_only,
     so the Claude Code adapter never starts there) and the shipped native gate refuses incomplete history
-    (history_incomplete). The trusted history-verification architecture is a separate decision (WF-008C)."""
+    (history_incomplete). WF-008C I13 replaces the refusal on the container backend where the trusted history verifier is
+    usable (`native_history_verifier`): there the gates delegate every history-dependent check to it; elsewhere, and on any
+    other backend, native stays refused (`verifier` names why)."""
     backend = req["envelope"]["backend"]
-    if req["profile"] == "native" and backend not in NATIVE_HISTORY_BACKENDS:
+    why = None
+    if req["profile"] == "native" and backend in VERIFIED_HISTORY_BACKENDS:
+        why = native_history_verifier(cfg)
+    if req["profile"] == "native" and (backend not in NATIVE_HISTORY_BACKENDS or why):
         raise SchedError("verification_unavailable",
                          "the native profile cannot be verified on the %s backend: its workers receive a depth-1 history, "
                          "and the native gate needs the authorized base's whole history. Submit with envelope.backend "
                          "host, or use the full profile" % backend,
                          {"stage": "submit", "reason": "native_history_unavailable", "profile": "native",
-                          "backend": backend, "supported_backends": list(NATIVE_HISTORY_BACKENDS)})
+                          "backend": backend, "supported_backends": list(NATIVE_HISTORY_BACKENDS),
+                          **({"verifier": why} if why else {})})
 
 
 def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock, fetch_base=None,
                     node_profile=None):
     # 1b. D-NATCONT-1: a native request the envelope's backend cannot verify, before anything else is touched
-    check_native_history(req)
+    check_native_history(req, cfg)
     # 2. base, present in `repo` and fetched into the run repository (hardened)
     if not _FULL_SHA.match(req["base"]):
         raise SchedError("base_invalid", "base must be a full lowercase commit sha (40 or 64 hex)", {"base": req["base"]})

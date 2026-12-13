@@ -78,11 +78,14 @@ def world(root, **kw):
                    files={"specs/0001-demo/spec.md": SPEC}, **kw)
 
 
-def runner_config(w, CF):
+def runner_config(w, CF, container):
+    """The node's runner config, with the node's container config (submit accepts native on container only where it names the
+    published verifier image: `request.native_history_verifier`)."""
+    import dataclasses
     L.write_private(os.path.join(w.state, "runner.json"),
                     {"schema": CF.SCHEMA, "adapters": {}, "verification": ["native-gate"],
                      "node": {"concurrency": 1, "run_concurrency": 1, "backends": ["container"]}})
-    w.cfg = CF.load(w.state, allow_sticky=w.allow_sticky)
+    w.cfg = dataclasses.replace(CF.load(w.state, allow_sticky=w.allow_sticky), container=container)
 
 
 def adapters():

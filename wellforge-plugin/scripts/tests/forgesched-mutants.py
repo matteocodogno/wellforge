@@ -134,19 +134,23 @@ def build():
     add("envelope:node-profile-assumed", REQ, '    except Exception as e:  # noqa: BLE001 - no readable node: nothing can be checked, so nothing is accepted\n        raise SchedError(',
         '    except Exception as e:  # noqa: BLE001 - no readable node: nothing can be checked, so nothing is accepted\n        return "trusted_development"\n        raise SchedError(')
     # ── D-NATCONT-1: native on the container backend refused at submit, first ──────────────────────
-    NC = "    # 1b. D-NATCONT-1: a native request the envelope's backend cannot verify, before anything else is touched\n    check_native_history(req)\n"
+    NC = "    # 1b. D-NATCONT-1: a native request the envelope's backend cannot verify, before anything else is touched\n    check_native_history(req, cfg)\n"
     add("natcont:check-not-called", REQ, NC, "")
     def _after_fetch(text):     # the same check, moved after the base fetch and the spec read (late: resources touched)
         assert text.count(NC) == 1 and text.count("    # 5. the plan: ") == 1
-        return text.replace(NC, "").replace("    # 5. the plan: ", "    check_native_history(req)\n    # 5. the plan: ")
+        return text.replace(NC, "").replace("    # 5. the plan: ", "    check_native_history(req, cfg)\n    # 5. the plan: ")
     MUTANTS.append(Mutant("natcont:after-base-fetch", REQ, _after_fetch))
-    add("natcont:container-supported", REQ, 'NATIVE_HISTORY_BACKENDS = ("host",)', 'NATIVE_HISTORY_BACKENDS = ("host", "container")')
+    add("natcont:container-unsupported", REQ, 'NATIVE_HISTORY_BACKENDS = ("host", "container")', 'NATIVE_HISTORY_BACKENDS = ("host",)')
+    add("natcont:verifier-not-required", REQ, '        why = native_history_verifier(cfg)\n', '        why = None\n')
+    add("natcont:verifier-any-image", REQ, '    if img.get("image_id") != pub["image_id"]:\n', '    if not img.get("image_id"):\n')
+    add("natcont:unpublished-accepted", REQ, '        return "history_verifier_unpublished"\n', '        return None\n')
     add("natcont:own-code", REQ, '        raise SchedError("verification_unavailable",\n                         "the native profile cannot',
         '        raise SchedError("harness_unavailable",\n                         "the native profile cannot')
     add("natcont:reason-dropped", REQ, '{"stage": "submit", "reason": "native_history_unavailable", "profile": "native",',
         '{"stage": "submit", "profile": "native",')
-    add("natcont:full-refused-too", REQ, '    if req["profile"] == "native" and backend not in NATIVE_HISTORY_BACKENDS:',
-        '    if backend not in NATIVE_HISTORY_BACKENDS:')
+    # with both backends supported, "full refused too" means refusing full on container
+    add("natcont:full-refused-too", REQ, '    if req["profile"] == "native" and (backend not in NATIVE_HISTORY_BACKENDS or why):',
+        '    if backend not in ("host",) or why:')
     # ── budget_allows ─────────────────────────────────────────────────────────────────────────────
     add("budget:boundary", POL, "        if left < (minimum.get(dim) or 0):\n", "        if left <= (minimum.get(dim) or 0):\n")
     add("budget:bool-accepted", POL, "        if isinstance(left, bool) or not isinstance(left, (int, float)):\n", "        if not isinstance(left, (int, float)):\n")
