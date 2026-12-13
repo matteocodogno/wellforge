@@ -76,7 +76,7 @@ GUARANTEES = {
     "process_isolation": {_H: "N", _N: "E", _R: "E", _X: "E", _G: "E"},
     "no_other_run_services": {_H: "N", _N: "E", _R: "E (own pod only)", _X: "N", _G: "E (own pod only)"},
     "no_outbound_network": {_H: "N", _N: "E: no network path; artifact channel N for granted values", _R: "E (no external route); artifact channel N as for none",
-                            _X: "N", _G: "E for the connection target only: TLS on 443 to the profile's exact hosts through the run's relay; "
+                            _X: "N", _G: "P (partial: NOT no-outbound; enforced for the connection target only): TLS on 443 to the profile's exact hosts through the run's relay; "
                                          "data sent to them, domain fronting and credential misuse N"},
     "resource_limits": {_H: "N", _N: "E", _R: "E", _X: "E", _G: "E"},
     "disk": {_H: "N", _N: "E/monitored", _R: "E/monitored", _X: "E/monitored", _G: "E/monitored"},
