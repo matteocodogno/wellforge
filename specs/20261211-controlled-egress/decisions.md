@@ -329,3 +329,19 @@ The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
   - No install script runs.
   - The version is the one validated for D-SETTINGS-1.
 - **Unchanged:** the worker contract (uid 10001, no ENTRYPOINT/CMD/VOLUME, the bootstrap), the base image and the `claude-code-anthropic` profile.
+
+## I13-P1: native gate runtime in the worker image (operator, 2026-12-13)
+
+- **Context.** On the container backend, a native-profile gate attempt cannot run.
+  - Its argv names `native-gate.py` at a host path, with the runner's Python and pyyaml.
+  - Its risk, scope and authorization assessment reads `base..HEAD` and the spec from history, which a depth-1 worker
+    checkout lacks.
+  - D7 (the Claude adapter is native-only), H1 and H7 all need it.
+- **Decision (operator, selecting the recommended option).** The gate runtime goes into the worker image:
+  - **The copy.** The worker image carries a pinned, root-owned, read-only copy of `native-gate.py` and the plugin files it loads, plus a hash-pinned pyyaml.
+  - **The digest check.** The runner refuses a gate attempt unless the image's gate-runtime digest equals its own plugin's.
+  - **Network.** The gate attempt keeps network `none`.
+  - **Delegation.** The history-based assessment (the `base..HEAD` diff, the spec from history) moves to the trusted history verifier. This widens the §4.1 table.
+  - **No new image.**
+- **Rejected:** a separate fourth gate image, and descoping native-on-container (D7 could not run).
+- **Unchanged:** depth-1 workers, the verifier boundary (§4.2), D-NATCONT-1 until H1–H7 pass end to end, and `GATE_NETWORK = "none"`.
