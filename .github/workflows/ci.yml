@@ -1924,6 +1924,12 @@ jobs:
           WF_BETTERLEAKS: /usr/local/bin/betterleaks
           WF_REQUIRE_BETTERLEAKS: "1"
         run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-historyverify.test.py
+      # WF-008C I13-P1: the supervisor wiring for native on container (three-way gate-runtime admission, delegated gates, the
+      # verifier's fenced attempt, the bound verdict in the gate step); its real-daemon H1/H7 half is required here once published.
+      - name: forgesched-nativecontainer.test.py (native on container through the supervisor, I13-P1)
+        env:
+          WF_REQUIRE_DOCKER: "1"
+        run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-nativecontainer.test.py
       - name: forgesched-scenarios.test.py (container on rootful dockerd, then host)
         env:
           WF_REQUIRE_REAL_GATE: "1"
