@@ -109,37 +109,58 @@ BAD_DOCS = [
 for label, data in BAD_DOCS:
     C.raises("E1- catalogue refused: %s" % label, "network_policy_unsupported", lambda data=data: E.parse_catalogue(data))
 
-# the protected file: the same checks as node.json
-state = os.path.join(ROOT, "state")
-os.mkdir(state, 0o700)
-C.raises("E1- absent catalogue", "network_policy_unsupported", lambda: E.read_catalogue(state, allow_sticky=True))
+# the protected file (I1): <etc>/egress.json, root-owned, world-readable, never writable by anyone else; this euid plays root
+# through the owners seam (the ancestors of the temporary tree are root-owned); production owners are root only
+OWN = (os.geteuid(), 0)
+C.check("E1 the catalogue lives in the root-owned /etc/wellforge, never in service state", (E.CATALOGUE_DIR, E.CATALOGUE_OWNERS), ("/etc/wellforge", (0,)))
+etc = os.path.join(ROOT, "etc")
+os.mkdir(etc, 0o755)
+os.chmod(etc, 0o755)
+C.raises("E1- absent catalogue", "network_policy_unsupported", lambda: E.read_catalogue(etc, owners=OWN, allow_sticky=True))
 try:
-    E.read_catalogue(state, allow_sticky=True)
+    E.read_catalogue(etc, owners=OWN, allow_sticky=True)
 except WorkerError as e:
     C.check("E1- absent catalogue reason", e.detail.get("reason"), "egress_catalogue_missing")
-path = os.path.join(state, E.CATALOGUE_FILE)
+path = os.path.join(etc, E.CATALOGUE_FILE)
 with open(path, "wb") as f:
     f.write(cat(GOOD))
-os.chmod(path, 0o600)
-C.check("E1+ a protected catalogue resolves", E.resolve(state, "claude", run_id="r1", attempt_id="a1", runtime_id="rt", allow_sticky=True), s1)
-os.chmod(path, 0o640)
-C.raises("E1- a group-readable catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(state, allow_sticky=True))
-os.chmod(path, 0o600)
+os.chmod(path, 0o644)
+C.check("E1+ a root-owned 0644 catalogue resolves", E.resolve(etc, "claude", run_id="r1", attempt_id="a1", runtime_id="rt", owners=OWN, allow_sticky=True), s1)
+C.check("E1+ ... and 0600 too", (os.chmod(path, 0o600), E.read_catalogue(etc, owners=OWN, allow_sticky=True) is not None)[1], True)
+for mode in (0o664, 0o646, 0o666):
+    os.chmod(path, mode)
+    C.raises("E1- a catalogue with mode %04o (writable by others) is refused" % mode, "fs_unsafe_path", lambda: E.read_catalogue(etc, owners=OWN, allow_sticky=True))
+os.chmod(path, 0o644)
+C.raises("E1- a catalogue not owned by root (production owners: the service's own file) is refused", "fs_unsafe_path",
+         lambda: E.read_catalogue(etc, allow_sticky=True))
+C.raises("E1- a catalogue owned by someone else is refused", "fs_unsafe_path",
+         lambda: E.read_catalogue(etc, owners=(os.geteuid() + 1, 0), allow_sticky=True))
 os.link(path, path + ".2")
-C.raises("E1- a hard-linked catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(state, allow_sticky=True))
+C.raises("E1- a hard-linked catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(etc, owners=OWN, allow_sticky=True))
 os.unlink(path + ".2")
 os.rename(path, path + ".real")
 os.symlink(path + ".real", path)
-C.raises("E1- a symlinked catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(state, allow_sticky=True))
+C.raises("E1- a symlinked catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(etc, owners=OWN, allow_sticky=True))
 os.unlink(path)
 os.rename(path + ".real", path)
-C.raises("E1- a catalogue owned by someone else is refused", "fs_unsafe_path",
-         lambda: E.read_catalogue(state, owners=(os.geteuid() + 1,), allow_sticky=True))
-os.chmod(state, 0o750)
-C.raises("E1- a catalogue in a group-accessible state dir is refused", "fs_unsafe_path", lambda: E.read_catalogue(state, allow_sticky=True))
-os.chmod(state, 0o700)
+os.mkdir(path + ".d")
+os.rename(path, path + ".f")
+os.rename(path + ".d", path)
+C.raises("E1- a directory in place of the catalogue is refused", "fs_unsafe_path", lambda: E.read_catalogue(etc, owners=OWN, allow_sticky=True))
+os.rmdir(path)
+os.rename(path + ".f", path)
+os.chmod(etc, 0o775)
+C.raises("E1- a catalogue in a group-writable directory is refused", "fs_unsafe_path", lambda: E.read_catalogue(etc, owners=OWN))
+os.chmod(etc, 0o755)
 C.check("E1+ restored: the same catalogue resolves again (so each refusal above was its own cause, not the temp path)",
-        E.resolve(state, "claude", run_id="r1", attempt_id="a1", runtime_id="rt", allow_sticky=True), s1)
+        E.resolve(etc, "claude", run_id="r1", attempt_id="a1", runtime_id="rt", owners=OWN, allow_sticky=True), s1)
+state = os.path.join(ROOT, "state")
+os.mkdir(state, 0o700)
+with open(os.path.join(state, E.CATALOGUE_FILE), "wb") as f:
+    f.write(cat({"claude": {"destinations": [{"host": "evil.example.com", "class": "project"}]}}))
+C.check("E1 a catalogue in service state is never consulted (the etc one is)",
+        [d.host for d in E.resolve(etc, "claude", run_id="r1", attempt_id="a1", runtime_id="rt", owners=OWN, allow_sticky=True).hosts and
+         E.read_catalogue(etc, owners=OWN, allow_sticky=True)["claude"]], [d.host for d in E.parse_catalogue(cat(GOOD))["claude"]])
 
 C.check("E1 canonical_host is the same function in egress.py and the relay",
         inspect.getsource(E.canonical_host), inspect.getsource(R.canonical_host))
@@ -760,6 +781,36 @@ C.check("a provenance record of the worker-image-claude definition is not an enf
                                       "packages": list(_wdef.packages)}), False)
 C.check("the enforcement image installs exactly ca-certificates (no harness, no git, no npm)",
         IMG.load_definition(os.path.join(_REPO, "adapters", "egress-image", "definition.json")).packages, ("ca-certificates",))
+
+# I10: under --egress-proxy the bootstrap sets fixed, non-secret values, never grants, never shadowed by a grant
+import importlib.util as _ilu  # noqa: E402
+import io as _io  # noqa: E402
+_spec = _ilu.spec_from_file_location("wf_boot_i10", os.path.join(_REPO, "adapters", "worker-image", "bootstrap.py"))
+_B = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_B)
+
+
+def _boot(argv, payload):
+    r, w = os.pipe()
+    os.write(w, payload)
+    os.close(w)
+    got, err = {}, _io.StringIO()
+    rc = _B.run(argv, stdin_fd=r, harden=lambda: None, execve=lambda p, a, e: got.update(e), prepare_home=lambda env: None, stderr=err)
+    return rc, got, err.getvalue()
+
+
+_rc, _env, _ = _boot(["--egress-proxy", "--", "/bin/sh"], b'{"ANTHROPIC_API_KEY": "wf-synthetic-not-a-key"}')
+C.check("I10 under controlled egress: the fixed values are set", (_rc, _env.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"),
+                                                                 _env.get("DISABLE_AUTOUPDATER"), _env.get("HTTPS_PROXY")),
+        (None, "1", "1", "http://127.0.0.1:3128"))
+C.check("I10 the fixed set is exactly the two values plus the proxy and the allowlist", sorted(set(_env) - set(dict(_B.ENV_ALLOWLIST)) - {"ANTHROPIC_API_KEY"}),
+        sorted(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER", "HTTPS_PROXY", "https_proxy"]))
+_rc, _env, _ = _boot(["--", "/bin/sh"], b'{}')
+C.check("I10 without controlled egress nothing is added", [k for k in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER", "HTTPS_PROXY") if k in _env], [])
+for _k in ("DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"):
+    _rc, _env, _err = _boot(["--egress-proxy", "--", "/bin/sh"], json.dumps({_k: "0"}).encode())
+    C.check("I10 a grant can never set %s: refused, nothing executed" % _k, (_rc, _env), (_B.EXIT["reserved_name"], {}))
+    C.check("I10 ... the diagnostic names the name, never a value", ("0" not in _err.replace(_k, ""), _k in _err), (True, True))
 
 T.cleanup(ROOT)
 C.done()

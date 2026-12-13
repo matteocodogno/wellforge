@@ -190,6 +190,13 @@ def child_env(cfg):
             provenance={"dockerfile_sha256": _pin["dockerfile_sha256"], "base_image_digest": _pin["base_image_digest"],
                         "packages": ["ca-certificates=20250419+deb13u1"], "build_time": "t", "builder_node_id": "n"})
     sim = SIM if cfg.get("sim") else {}
+    extra.update(catalogue_dir=cfg.get("catalogue_dir"), catalogue_owners=(EUID, 0))   # I1: the rig's state stands in for the root-owned <etc>
+    for k in ("attempt_auth_dir",):
+        if cfg.get(k):
+            extra[k] = cfg[k]
+    if cfg.get("attempt_auth_dir"):
+        extra["attempt_auth_owners"] = (EUID, 0)
+        extra["attempt_auth_now"] = lambda: __import__("datetime").datetime(2026, 1, 1, 0, 30, tzinfo=__import__("datetime").timezone.utc)
     return RUN.Env(fence_hooks=die, owners=None, allow_sticky=True, layers=Layers(), accounts=Accts(), console=Console(), euid=EUID, **sim,
                    data_root_reader=lambda: cfg["dr"], store_open=lambda repo: Store.open(repo, clock=StoreClock()),
                    image_verify=lambda client, req: IM.VerifiedImage(image_id=img, user="10001:10001", volumes=(), provenance={}),
@@ -382,6 +389,7 @@ class Rig:
     def spawn(self, req, **cfg):
         if getattr(req, "egress_image", None):      # WF-008C: the test wiring verifies the request's enforcement image (child_env)
             cfg.setdefault("egress_image", req.egress_image["image_id"])
+        cfg.setdefault("catalogue_dir", self.state)
         cfg.update(request=req.to_data(), image=self.image, dr=self.dr, slice=self.slice,
                    result=os.path.join(self.dir, uniq("res") + ".json"))
         p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--ctl", json.dumps(cfg)], start_new_session=True, close_fds=True, stdin=subprocess.DEVNULL)
@@ -962,7 +970,8 @@ def _():
     ctx.req = rig.request()
     C.check("no enforcement image outside controlled-egress", RUN._verify_egress_image(ctx, wimg), None)
     ctx.req = req
-    C.check("no catalogue in the node state directory -> egress_catalogue_missing", reason_of(RUN._egress_resolve(ctx, req)), ("network_policy_unsupported", "egress_catalogue_missing"))
+    ctx.env = RUN.Env(egress_image_verify=lambda client, r: eimg, allow_sticky=True, catalogue_dir=rig.state, catalogue_owners=(EUID, 0))
+    C.check("no catalogue in the node configuration directory -> egress_catalogue_missing", reason_of(RUN._egress_resolve(ctx, req)), ("network_policy_unsupported", "egress_catalogue_missing"))
     fd = os.open(os.path.join(rig.state, EG.CATALOGUE_FILE), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     os.write(fd, json.dumps({"schema": EG.CATALOGUE_SCHEMA, "profiles": {"anthropic": {"destinations": [{"host": "api.anthropic.com", "class": "model_provider"}]}}}).encode())
     os.close(fd)
