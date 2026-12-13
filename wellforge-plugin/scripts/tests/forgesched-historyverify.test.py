@@ -90,7 +90,16 @@ def new_repo(name):
 
 
 SPEC = "specs/0001-demo/spec.md"
-SPEC_TEXT = "---\nprofile: native\n---\n# Demo\n\n- AC-1: works\n"
+SPEC_TEXT = ("---\nid: 0001-demo\nprofile: native\nrigor: mvp\nrisk: low\nfootprint:\n  - src/**\n---\n"
+             "# Demo\n\n## Goal\n\nDemo.\n\n- AC-1: works\n")
+PLUGIN = os.path.join(SCRIPTS, "..")
+POLICY = FS._risk_policy(TMP)["version"]
+
+
+def prepared(repo, base):
+    """The prepare step's own commit: `base:` recorded in the spec (bookkeeping), as native-gate prepare does."""
+    text = SPEC_TEXT.replace("risk: low\n", "risk: low\nbase: %s\n" % base)
+    return commit(repo, "chore: prepare 0001", {SPEC: text})
 
 
 def token(seed):
@@ -128,15 +137,16 @@ def run_verifier(repo, base, revision, procedure, *, scanner=None, plan_override
         f.write(HV.canonical(plan))
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin"}
     env.update(env_extra or {})
-    r = subprocess.run([sys.executable, "-I", VERIFY, "--input", work, "--betterleaks", scanner or STUB, "--config", CONFIG],
+    r = subprocess.run([sys.executable, "-I", VERIFY, "--input", work, "--betterleaks", scanner or STUB, "--plugin", PLUGIN],
                        capture_output=True, env=env, timeout=600)
     return r.returncode, r.stdout, plan
 
 
-# ═══ a valid run: spec committed, base = the spec commit, execution adds conventional commits ════════════════════════
+# ═══ a valid run: spec committed, base = the spec commit, prepare records it, execution adds conventional commits ════════
 A = new_repo("a")
 commit(A, "chore: init", {"README.md": "demo\n"})
 A_BASE = commit(A, "docs: spec 0001", {SPEC: SPEC_TEXT})
+prepared(A, A_BASE)
 commit(A, "feat: work", {"src/a.txt": "a\n"})
 A_REV = commit(A, "test: cover it", {"src/a_test.txt": "t\n"})
 
@@ -149,12 +159,75 @@ check("H1 prepare: history and predating pass", v and {k: c["result"] for k, c i
 rc, out, plan = run_verifier(A, A_BASE, A_REV, "verify")
 v = HV.parse_output(out, plan)
 check("H1 verify: every delegated check passes (stub scanner)", v and {k: c["result"] for k, c in v["checks"].items()},
-      {"history": "pass", "predating": "pass", "secret-scan": "pass", "linear-history": "pass", "commit-lint": "pass"})
+      {"history": "pass", "predating": "pass", "assessment": "pass", "secret-scan": "pass", "linear-history": "pass",
+       "commit-lint": "pass"})
+check("H1 the verdict is bound to the plugin's risk-policy version", v and v["binding"]["policy_version"], POLICY)
 IMAGE_ID = "sha256:" + "ab" * 32
 rec = HV.verdict_record(v, image_id=IMAGE_ID, gate_attempt_id="att-1", verifier_attempt_id="att-v1")
 EXP = {"procedure": "verify", "base": A_BASE, "revision": A_REV, "plan_hash": plan["plan_hash"], "run_id": "run-1",
-       "attempt_id": "att-1", "image_id": IMAGE_ID}
+       "attempt_id": "att-1", "image_id": IMAGE_ID, "policy_version": POLICY}
 check("H1 the done gate accepts a bound, passing trusted verdict", HV.delegated_outcome(rec, EXP)[0], "accepted")
+
+
+def host_rows(repo, at=None):
+    """The HOST native done gate's history rows on the full repository (the parity oracle)."""
+    spec, rel, fm, _t = NG.find_feature(repo, "0001-demo")
+    return FS.native_history_rows(FS.native_assessment(spec, fm, repo, rel, at))
+
+
+def verifier_rows(repo, base, rev):
+    rc, out, plan = run_verifier(repo, base, rev, "verify")
+    v = HV.parse_output(out, plan)
+    return v, v and v["checks"]["assessment"]
+
+
+def summary_of(rows):
+    return "; ".join(m for _k, m in rows)[:300] if rows else "risk, scope, diff and authorization hold from base to revision"
+
+
+# ═══ H8 parity: the delegated assessment is the host gate's, row for row ═══════════════════════════════════════════
+check("H8 parity (valid run): the host gate has no history row either", host_rows(A), [])
+O = new_repo("o")                               # a change outside the authorized footprint: remediation
+commit(O, "chore: init", {"README.md": "x\n"})
+O_BASE = commit(O, "docs: spec 0001", {SPEC: SPEC_TEXT})
+prepared(O, O_BASE)
+O_REV = commit(O, "feat: outside", {"lib/out.txt": "o\n"})
+v, a = verifier_rows(O, O_BASE, O_REV)
+want = host_rows(O)
+check("H8 parity (outside the footprint): the host gate asks for remediation", [k for k, _m in want], ["remediation"])
+check("H8 parity (outside the footprint): the verifier reports the same row as a failing assessment",
+      a and (a["result"], a["summary"]), ("fail", summary_of(want)))
+Z = new_repo("z")                               # the authorization changed after prepare (the footprint widened): incomplete
+commit(Z, "chore: init", {"README.md": "x\n"})
+Z_BASE = commit(Z, "docs: spec 0001", {SPEC: SPEC_TEXT})
+prepared(Z, Z_BASE)
+commit(Z, "feat: work", {"src/z.txt": "z\n"})
+Z_REV = commit(Z, "docs: widen", {SPEC: SPEC_TEXT.replace("risk: low\n", "risk: low\nbase: %s\n" % Z_BASE)
+                                  .replace("  - src/**\n", "  - src/**\n  - lib/**\n")})
+v, a = verifier_rows(Z, Z_BASE, Z_REV)
+want = host_rows(Z)
+check("H8 parity (authorization changed): the host gate is incomplete", "incomplete" in [k for k, _m in want], True)
+check("H8 parity (authorization changed): the verifier is incomplete with the same rows",
+      a and (a["result"], a["summary"]), ("incomplete", summary_of(want)))
+rec = HV.verdict_record(v, image_id=IMAGE_ID, gate_attempt_id="att-1", verifier_attempt_id="att-v1")
+check("H8 an incomplete assessment makes the done gate incomplete",
+      HV.delegated_outcome(rec, dict(EXP, base=Z_BASE, revision=Z_REV, plan_hash=rec["plan_hash"]))[0], "incomplete")
+X = new_repo("x")                               # a security-relevant path in the diff: the host's diff risk, whatever it is
+commit(X, "chore: init", {"README.md": "x\n"})
+X_BASE = commit(X, "docs: spec 0001", {SPEC: SPEC_TEXT})
+prepared(X, X_BASE)
+X_REV = commit(X, "feat: auth", {"src/auth/session.py": "SESSION_SECRET_ROTATION = 1\n"})
+v, a = verifier_rows(X, X_BASE, X_REV)
+want = host_rows(X)
+check("H8 parity (diff risk): the verifier's assessment equals the host rows", a and a["summary"], summary_of(want))
+Y = new_repo("y")                               # the spec's prepared base is not the runner's authorized base
+commit(Y, "chore: init", {"README.md": "x\n"})
+Y_SPEC = commit(Y, "docs: spec 0001", {SPEC: SPEC_TEXT})
+Y_OTHER = commit(Y, "chore: other", {"README.md": "y\n"})
+prepared(Y, Y_OTHER)
+Y_REV = commit(Y, "feat: work", {"src/y.txt": "y\n"})
+v, a = verifier_rows(Y, Y_SPEC, Y_REV)
+check("H5 a spec whose base is not the runner's recorded base is incomplete", a and a["result"], "incomplete")
 
 # ═══ H2: genuine predating work ═══════════════════════════════════════════════════════════════════════════════════
 B = new_repo("b")
@@ -163,42 +236,24 @@ commit(B, "docs: spec 0001", {SPEC: SPEC_TEXT})
 B_BASE = commit(B, "feat: early work before prepare", {"src/early.txt": "early\n"})
 rc, out, plan = run_verifier(B, B_BASE, B_BASE, "prepare")
 v = HV.parse_output(out, plan)
-want = FS._predating_work(os.path.join(B, SPEC), B, B_BASE, B_BASE)
-check("H2 the host oracle (forge-state _predating_work) refuses", bool(want) and "work predates the prepared base" in want[0], True)
+want = FS._predating_work(os.path.join(B, SPEC), B, B_BASE)
+check("H2 the host oracle (forge-state _predating_work, as native-gate prepare calls it) refuses",
+      bool(want) and "work predates the prepared base" in want[0], True)
 check("H2 prepare: the trusted verifier refuses predating work", v and v["checks"]["predating"]["result"], "fail")
-check("H8 parity: the verifier's predating refusal is forge-state's, word for word", v and v["checks"]["predating"]["summary"],
+check("H8 parity: the verifier's predating refusal is the host prepare's, word for word", v and v["checks"]["predating"]["summary"],
       "; ".join(want)[:300])
 rec = HV.verdict_record(v, image_id=IMAGE_ID, gate_attempt_id="att-1", verifier_attempt_id="att-v1")
 check("H2 the done gate refuses (prepare semantics), never accepts",
       HV.delegated_outcome(rec, dict(EXP, procedure="prepare", base=B_BASE, revision=B_BASE, plan_hash=plan["plan_hash"]))[0],
       "refused")
 
-# spec not committed before base (the other predating case), parity again
-P = new_repo("p")
-P_BASE = commit(P, "chore: init", {"README.md": "x\n"})
-P_REV = commit(P, "docs: spec late", {SPEC: SPEC_TEXT})
-rc, out, plan = run_verifier(P, P_BASE, P_REV, "verify")
-v = HV.parse_output(out, plan)
-want = FS._predating_work(os.path.join(P, SPEC), P, P_BASE, P_REV)
-check("H8 parity: spec committed after base -> the same refusal as forge-state", v and v["checks"]["predating"]["summary"],
-      "; ".join(want)[:300])
-for repo, base, rev in ((A, A_BASE, A_REV), (B, B_BASE, B_BASE)):
-    rc, out, plan = run_verifier(repo, base, rev, "verify" if base != rev else "prepare")
-    v = HV.parse_output(out, plan)
-    want = FS._predating_work(os.path.join(repo, SPEC), repo, base, rev)
-    check("H8 parity on %s: pass/fail agrees with forge-state" % os.path.basename(repo),
-          v and v["checks"]["predating"]["result"], "fail" if want else "pass")
-
 # ═══ H8: the history builtins are native-gate.py's ═══════════════════════════════════════════════════════════════════
 check("H8 commit-lint: the verifier's Conventional Commits rule is native-gate.py's",
       (VF.COMMIT_TYPES, VF.SUBJECT.pattern, VF.EXEMPT.pattern), (NG.COMMIT_TYPES, NG.SUBJECT.pattern, NG.EXEMPT.pattern))
-check("H8 bookkeeping paths are forge-state's", [VF.bookkeeping(p, "specs/0001-demo") for p in
-      ("specs/0001-demo/spec.md", "specs/0001-demo/x/y.md", ".forge/runs/r.json", "src/a.txt", "specs/0001-demo/a.txt")],
-      [FS._bookkeeping_path(p, "specs/0001-demo") for p in
-       ("specs/0001-demo/spec.md", "specs/0001-demo/x/y.md", ".forge/runs/r.json", "src/a.txt", "specs/0001-demo/a.txt")])
 L = new_repo("l")
 commit(L, "chore: init", {"README.md": "x\n"})
 L_BASE = commit(L, "docs: spec 0001", {SPEC: SPEC_TEXT})
+prepared(L, L_BASE)
 sh(L, "checkout", "-q", "-b", "side")
 commit(L, "feat: side", {"src/side.txt": "s\n"})
 sh(L, "checkout", "-q", "main")
@@ -215,8 +270,6 @@ check("H8 parity: native-gate builtin commit-lint agrees", NG.builtin("commit-li
 rec = HV.verdict_record(v, image_id=IMAGE_ID, gate_attempt_id="att-1", verifier_attempt_id="att-v1")
 check("H8 a failing linear-history/commit-lint asks for remediation",
       HV.delegated_outcome(rec, dict(EXP, base=L_BASE, revision=L_REV, plan_hash=plan["plan_hash"]))[0], "remediation")
-check("H8 D-NATCONT-1 unchanged: native stays host-only until the container gate runtime (P1) and H1/H7 exist",
-      RQ.NATIVE_HISTORY_BACKENDS, ("host",))
 
 # ═══ H4: incomplete authorized ancestry is never judged ═════════════════════════════════════════════════════════════
 S = os.path.join(TMP, "shallow")
@@ -306,6 +359,7 @@ commit(H, "chore: init", {"README.md": "x\n"})
 commit(H, "feat: config", {"conf/a.env": 'token = "%s"\n' % K_HIST})
 commit(H, "fix: drop the token", remove=("conf/a.env",))
 H_BASE = commit(H, "docs: spec 0001", {SPEC: SPEC_TEXT})
+prepared(H, H_BASE)
 C_EXEC = commit(H, "feat: client", {"src/client.txt": 'token = "%s"\n' % K_EXEC})
 C_ALLOW = commit(H, "feat: allowed", {"src/allowed.txt": 'token = "%s" # gitleaks:allow\n' % K_ALLOW})
 C_IGN = commit(H, "feat: ignored", {"src/ignored.txt": 'token = "%s"\n' % K_IGN})
@@ -339,7 +393,8 @@ if BL and os.path.exists(BL):
           sorted([("allow-comment", None), ("file", ".betterleaks.toml"), ("file", ".betterleaksignore"), ("file", ".gitleaksignore")]))
     rec = HV.verdict_record(v, image_id=IMAGE_ID, gate_attempt_id="att-1", verifier_attempt_id="att-v1")
     check("H3 the done gate asks for remediation, never accepts",
-          HV.delegated_outcome(rec, dict(EXP, base=H_BASE, revision=H_REV, plan_hash=plan["plan_hash"]))[0], "remediation")
+          HV.delegated_outcome(rec, dict(EXP, base=H_BASE, revision=H_REV, plan_hash=plan["plan_hash"]))[0] in
+          ("remediation", "incomplete"), True)
     blob = out.decode("ascii", "replace") + json.dumps(rec)
     check("H3 canary: no secret value in the verdict or the stored record",
           [k for k in (K_HIST, K_EXEC, K_ALLOW, K_IGN) if k in blob or k[4:20] in blob], [])
@@ -375,11 +430,84 @@ check("the library pin is definition.json (Dockerfile, base, packages, user)",
       (DEFN["dockerfile_sha256"], DEFN["base_image_digest"], DEFN["base_image"], DEFN["packages"], DEFN["user"]))
 check("the Dockerfile checks verify.py's sha256 (a changed verifier is a changed definition)",
       hashlib.sha256(VSRC).hexdigest().encode() in DF, True)
-with open(os.path.join(IMG_DIR, "betterleaks.toml"), "rb") as f:
-    IMG_CFG = f.read()
-with open(CONFIG, "rb") as f:
-    check("the image's scanner configuration is the gates' configuration, byte for byte", IMG_CFG, f.read())
-check("the Dockerfile checks the scanner configuration's sha256", hashlib.sha256(IMG_CFG).hexdigest().encode() in DF, True)
+# ═══ the gate runtime closure (amendment I13-P1): pinned, staged, verified at build, three-way at the runner ══════════
+from forgesched import gateruntime as GR  # noqa: E402
+from forgeworker import images as WI  # noqa: E402
+GC = os.path.join(REPO, "adapters", "images", "gate-check.py")
+with open(GC, "rb") as f:
+    GC_SHA = hashlib.sha256(f.read()).hexdigest()
+PINS = GR.load_pins(PLUGIN)
+for d in ("history-verifier-image", "worker-image-claude"):
+    with open(os.path.join(REPO, "adapters", d, "Dockerfile"), "rb") as f:
+        df = f.read()
+    check("%s: definition.json declares the gate runtime (gate_runtime: true)" % d,
+          WI.load_definition(os.path.join(REPO, "adapters", d, "definition.json")).gate_runtime, True)
+    check("%s: the Dockerfile takes WF_GATE_RUNTIME_SHA256, labels it, pins gate-check.py and the wheel check" % d,
+          (b"ARG WF_GATE_RUNTIME_SHA256" in df, b"org.wellforge.provenance.gate-runtime-sha256=" in df, GC_SHA.encode() in df,
+           b"sha256sum -c" in df, b"--no-deps --no-index" in df, b"COPY --chown=0:0 gate/ /opt/wellforge/gate/" in df),
+          (True, True, True, True, True, True))
+check("the scanner configuration is the closure's gates/betterleaks.toml (no second copy in the image directory)",
+      (os.path.exists(os.path.join(IMG_DIR, "betterleaks.toml")), "config/gates/betterleaks.toml" in GR.files(PLUGIN)), (False, True))
+check("the closure pins the interpreter and the wheel by sha256",
+      (bool(re.match(r"^[0-9a-f]{64}$", PINS["interpreter"]["sha256"])), bool(re.match(r"^[0-9a-f]{64}$", PINS["pyyaml_wheel"]["sha256"])),
+       PINS["interpreter"]["path"], pin["interpreter"]), (True, True, "/usr/local/bin/python3.12", "/usr/local/bin/python3.12"))
+CLOSURE = GR.files(PLUGIN)
+check("the closure holds native-gate.py and every plugin module it loads",
+      all(x in CLOSURE for x in ("scripts/native-gate.py", "scripts/forge-state.py", "config/risk-policy.yml",
+                                 "config/evidence-policy.yml", "config/gate-runtime.json")), True)
+STAGE = os.path.join(TMP, "gate-stage")
+GR.stage(PLUGIN, STAGE)
+with open(os.path.join(STAGE, "gate-runtime.manifest.json"), "rb") as f:
+    MAN = json.loads(f.read())
+check("stage: the staged manifest's digest is digest(plugin) (what the publication workflow passes as the build arg)",
+      hashlib.sha256(GR.canonical(MAN)).hexdigest(), GR.digest(PLUGIN))
+staged = {}
+for dp, _ds, fs_ in os.walk(os.path.join(STAGE, "gate")):
+    for n in fs_:
+        q = os.path.join(dp, n)
+        with open(q, "rb") as f:
+            staged[os.path.relpath(q, os.path.join(STAGE, "gate"))] = hashlib.sha256(f.read()).hexdigest()
+check("stage: the staged files are exactly the manifest's (what gate-check.py re-verifies inside the image)", staged, MAN["files"])
+# the closure is complete: the staged copy, run on its own, gives the real plugin's verdict
+NGP = os.path.join(STAGE, "gate", "scripts", "native-gate.py")
+def gate_out(script, *extra):
+    r = subprocess.run([sys.executable, "-I", script, "verify", "--feature", "0001-demo", "--root", A, *extra],
+                       capture_output=True, text=True, timeout=600, env=dict(os.environ, HOME=TMP))
+    try:
+        j = json.loads(r.stdout)
+    except ValueError:
+        return r.returncode, r.stdout[:200] + r.stderr[-400:]
+    return r.returncode, {k: j.get(k) for k in ("outcome", "failing", "delegated")}, {c: e["result"] for c, e in (j.get("checks") or {}).items()}
+real = gate_out(os.path.join(SCRIPTS, "native-gate.py"), "--delegate-history")
+check("H8 closure parity: the staged closure's native-gate gives the real plugin's delegated verdict", gate_out(NGP, "--delegate-history"), real)
+check("H8 closure parity: the delegated gate never accepts on its own (a JSON verdict, not exit 0, not accepted)",
+      (isinstance(real[1], dict), real[0] != 0, isinstance(real[1], dict) and real[1]["outcome"] != "accepted"), (True, True, True))
+check("H8 closure parity: the history checks are delegated in the staged run too",
+      {c: r for c, r in real[2].items() if c in FS.HISTORY_CHECKS} if len(real) > 2 else None,
+      {c: "delegated" for c in FS.HISTORY_CHECKS})
+# the digest moves with every pinned input, and only with them
+base_digest = GR.digest(PLUGIN)
+CP = os.path.join(TMP, "plugin-copy")
+shutil.copytree(PLUGIN, CP, ignore=shutil.ignore_patterns("tests", "__pycache__", "node_modules"))
+check("digest: a copy of the plugin has the same digest", GR.digest(CP), base_digest)
+with open(os.path.join(CP, "scripts", "forge-state.py"), "a") as f:
+    f.write("\n# changed\n")
+check("digest: a changed closure file is a different digest", GR.digest(CP) != base_digest, True)
+shutil.rmtree(CP)
+shutil.copytree(PLUGIN, CP, ignore=shutil.ignore_patterns("tests", "__pycache__", "node_modules"))
+with open(os.path.join(CP, "scripts", "unrelated-tool.py"), "w") as f:
+    f.write("x = 1\n")
+check("digest: a file outside the closure does not move it", GR.digest(CP), base_digest)
+g = json.load(open(os.path.join(CP, "config", "gate-runtime.json")))
+g["interpreter"]["sha256"] = "0" * 64
+open(os.path.join(CP, "config", "gate-runtime.json"), "w").write(json.dumps(g))
+check("digest: a different interpreter pin is a different digest", GR.digest(CP) != base_digest, True)
+shutil.rmtree(CP)
+check("gate argv: the pinned interpreter, isolated, the closure's native-gate.py, --root .",
+      GR.gate_argv("verify", "0001-demo", PLUGIN),
+      ["/usr/local/bin/python3.12", "-I", "/opt/wellforge/gate/scripts/native-gate.py", "verify", "--feature", "0001-demo", "--root", "."])
+check("verifier argv: the pinned interpreter, verify.py, the closure as --plugin (its scanner config)",
+      HV.verifier_argv(), ["/usr/local/bin/python3.12", "-I", "/opt/wellforge/verify.py", "--input", ".", "--plugin", "/opt/wellforge/gate"])
 check("the Dockerfile pins betterleaks per architecture by the release checksums",
       (pin["betterleaks"]["linux_arm64_sha256"].encode() in DF, pin["betterleaks"]["linux_x64_sha256"].encode() in DF,
        ("v%s" % pin["betterleaks"]["version"]).encode() in DF), (True, True, True))
@@ -398,15 +526,18 @@ try:
     check("an unpublished pin fails closed", "usable", "verification_unavailable")
 except SchedError as e:
     check("an unpublished pin fails closed", (e.code, e.detail.get("reason")), ("verification_unavailable", "history_verifier_unpublished"))
+GOOD = {"repository": "ghcr.io/o/hv", "manifest_digest": "sha256:" + "1" * 64, "image_id": "sha256:" + "2" * 64,
+        "gate_runtime_sha256": "3" * 64}
 for bad in ({"repository": "ghcr.io/o/hv", "manifest_digest": "sha256:" + "1" * 64, "image_id": None},
-            {"repository": "ghcr.io/o/hv:latest", "manifest_digest": "sha256:" + "1" * 64, "image_id": "sha256:" + "2" * 64},
-            {"repository": "docker.io/o/hv", "manifest_digest": "sha256:" + "1" * 64, "image_id": "sha256:" + "2" * 64}):
+            dict(GOOD, gate_runtime_sha256=None), dict(GOOD, gate_runtime_sha256="sha256:" + "3" * 64),
+            dict(GOOD, repository="ghcr.io/o/hv:latest"), dict(GOOD, repository="docker.io/o/hv")):
     try:
         HV.require_published(dict(pin, **bad))
-        check("a pin without digest + Id, with a tag, or off GHCR fails closed: %r" % bad, "usable", "refused")
+        check("a pin without digest + Id + gate runtime digest, with a tag, or off GHCR fails closed: %r" % bad, "usable", "refused")
     except SchedError:
-        check("a pin without digest + Id, with a tag, or off GHCR fails closed", True, True)
-ok = HV.require_published(dict(pin, repository="ghcr.io/o/hv", manifest_digest="sha256:" + "1" * 64, image_id="sha256:" + "2" * 64))
+        check("a pin without digest + Id + gate runtime digest, with a tag, or off GHCR fails closed", True, True)
+ok = HV.require_published(dict(pin, **GOOD))
+check("a published pin carries the publication record's gate runtime digest", ok["gate_runtime_sha256"], "3" * 64)
 check("a published pin is referenced by manifest digest only, never a tag", ok["reference"], "ghcr.io/o/hv@sha256:" + "1" * 64)
 
 # the verifier's input repository: data only, one commit

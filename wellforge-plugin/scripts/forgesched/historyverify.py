@@ -60,25 +60,29 @@ RECORD_SCHEMA = "wellforge.history-verdict-record/v1"
 MAX_OUTPUT = 64 * 1024
 MAX_FINDINGS = 200
 DELEGATED = {"prepare": ("history", "predating"),
-             "verify": ("history", "predating", "secret-scan", "linear-history", "commit-lint")}
+             "verify": ("history", "predating", "assessment", "secret-scan", "linear-history", "commit-lint")}
 REFUSING = ("predating",)              # a failing check that refuses (prepare's semantics); the others ask for remediation
+# `assessment` is forge-state's `native_history_rows` at the revision (risk from base..revision, scope, diff, truncated
+# history, predating work, authorization since prepare): `incomplete` when any row is, `fail` when only remediation rows
 
 # The pinned trusted image (adapters/history-verifier-image/definition.json; forgesched-historyverify.test.py asserts the equality).
 # `manifest_digest` and `image_id` are recorded from the authorized publication workflow; None = unpublished = unusable.
 HISTORY_VERIFIER_IMAGE = {"base_image": "python:3.12-slim",
                           "base_image_digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
-                          "dockerfile_sha256": "6ea5c84c7062e0684e761fd86a4f9e93694b94a92b30e2c4f2534699e7115f7f",
+                          "dockerfile_sha256": "cfb25c2192dbbcab81725dbe0884aa77d4bbe05cbdc1b8c7f5ac5e8262903a2c",
                           "packages": ("ca-certificates", "git"),
                           "betterleaks": {"version": "1.9.0",
                                           "linux_arm64_sha256": "1d39116e0a58dc94574715e2aa12a2dbd5062f193eee3fec011fef6ba06bd13b",
                                           "linux_x64_sha256": "f8b185a39ffcece2a1ca82bf3a4e7435cd81963ffd16b7a9128daf75f35f6de7"},
                           "verifier_path": "/opt/wellforge/verify.py",
-                          "config_path": "/opt/wellforge/betterleaks.toml",
+                          "interpreter": "/usr/local/bin/python3.12",   # the gate runtime closure's pinned interpreter
+                          "plugin_path": "/opt/wellforge/gate",          # the closure; the scanner config is its gates/betterleaks.toml
                           "user": "10001:10001",
                           "platform": "linux/arm64",
                           "repository": None,
                           "manifest_digest": None,
-                          "image_id": None}
+                          "image_id": None,
+                          "gate_runtime_sha256": None}   # the publication record's closure digest (I13-P1), with the Id
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -106,13 +110,14 @@ def _unavailable(reason, message, **detail):
 def require_published(pin=None):
     """The pinned image reference `ghcr...@sha256:<manifest>` and its Id, or `verification_unavailable`."""
     pin = HISTORY_VERIFIER_IMAGE if pin is None else pin
-    md, iid, ref = pin.get("manifest_digest"), pin.get("image_id"), pin.get("repository")
+    md, iid, ref, grt = pin.get("manifest_digest"), pin.get("image_id"), pin.get("repository"), pin.get("gate_runtime_sha256")
     if not (isinstance(md, str) and _IMAGE_ID.match(md) and isinstance(iid, str) and _IMAGE_ID.match(iid)
-            and isinstance(ref, str) and ref.startswith("ghcr.io/") and "@" not in ref and ":" not in ref.rsplit("/", 1)[-1]):
+            and isinstance(ref, str) and ref.startswith("ghcr.io/") and "@" not in ref and ":" not in ref.rsplit("/", 1)[-1]
+            and isinstance(grt, str) and _HEX64.match(grt)):
         raise _unavailable("history_verifier_unpublished",
                            "the trusted history-verifier image is not published: no pinned manifest digest and Id "
                            "(integration.md §5.3); history-dependent native verification is unavailable on isolated backends")
-    return {"reference": "%s@%s" % (ref, md), "manifest_digest": md, "image_id": iid}
+    return {"reference": "%s@%s" % (ref, md), "manifest_digest": md, "image_id": iid, "gate_runtime_sha256": grt}
 
 
 def _git(repo, *args, check=True, env=None, timeout=600):
@@ -215,12 +220,12 @@ def input_repository(parent, bundle_path, plan):
 
 def verifier_argv(pin=None):
     pin = HISTORY_VERIFIER_IMAGE if pin is None else pin
-    return ["python3", "-I", pin["verifier_path"], "--input", ".", "--config", pin["config_path"]]
+    return [pin["interpreter"], "-I", pin["verifier_path"], "--input", ".", "--plugin", pin["plugin_path"]]
 
 
 # ── the verifier's output ────────────────────────────────────────────────────────────────────────────
 _BINDING_KEYS = {"procedure", "base", "revision", "spec_path", "plan_hash", "run_id", "attempt_id", "bundle_sha256",
-                 "scanner_sha256", "config_sha256", "verifier_sha256"}
+                 "scanner_sha256", "config_sha256", "verifier_sha256", "policy_version"}
 _TOP = {"schema", "binding", "checks", "findings", "findings_total", "repository_exclusions", "digest"}
 
 
@@ -252,6 +257,10 @@ def parse_output(stdout, plan):
         if b[k] != plan[k if k != "plan_hash" else "plan_hash"]:
             return None
     if not isinstance(b["verifier_sha256"], str) or not _HEX64.match(b["verifier_sha256"]):
+        return None
+    pv = b["policy_version"]
+    if not (pv is None or (isinstance(pv, (str, int)) and not isinstance(pv, bool) and len(str(pv)) <= 64
+                           and str(pv).isprintable())):
         return None
     for k in ("scanner_sha256", "config_sha256"):
         if not (b[k] is None and plan["procedure"] == "prepare") and not (isinstance(b[k], str) and _HEX64.match(b[k])):
@@ -302,7 +311,7 @@ def verdict_record(parsed, *, image_id, gate_attempt_id, verifier_attempt_id):
            "spec_path": b["spec_path"], "plan_hash": b["plan_hash"], "run_id": b["run_id"], "attempt_id": b["attempt_id"],
            "gate_attempt_id": gate_attempt_id, "verifier_attempt_id": verifier_attempt_id, "image_id": image_id,
            "bundle_sha256": b["bundle_sha256"], "scanner_sha256": b["scanner_sha256"], "config_sha256": b["config_sha256"],
-           "verifier_sha256": b["verifier_sha256"], "verdict_digest": parsed["digest"],
+           "verifier_sha256": b["verifier_sha256"], "policy_version": b["policy_version"], "verdict_digest": parsed["digest"],
            "checks": {k: c["result"] for k, c in sorted(parsed["checks"].items())},
            "findings_total": parsed["findings_total"], "exclusions_total": len(parsed["repository_exclusions"])}
     rec["binding_digest"] = binding_digest(rec)
@@ -311,13 +320,14 @@ def verdict_record(parsed, *, image_id, gate_attempt_id, verifier_attempt_id):
 
 def delegated_outcome(record, expected):
     """The done gate's decision on the delegated history checks of one gate step: (outcome, why).
-    `expected` comes from the STORE (procedure, base, revision, plan_hash, run_id, attempt_id = the gate attempt, image_id =
-    the pin's, and optionally scanner/config digests). accepted | remediation | refused | incomplete."""
+    `expected` comes from the STORE and the runner's own plugin (procedure, base, revision, plan_hash, run_id, attempt_id = the
+    gate attempt, image_id = the pin's, policy_version = the runner's risk policy version, and optionally scanner/config
+    digests). accepted | remediation | refused | incomplete."""
     if not isinstance(record, dict) or record.get("schema") != RECORD_SCHEMA:
         return "incomplete", "no trusted verdict"
     if record.get("binding_digest") != binding_digest(record):
         return "incomplete", "the verdict's binding does not recompute"
-    for k in ("procedure", "base", "revision", "plan_hash", "run_id"):
+    for k in ("procedure", "base", "revision", "plan_hash", "run_id", "policy_version"):
         if record.get(k) != expected.get(k):
             return "incomplete", "the verdict is bound to another %s" % k
     if record.get("gate_attempt_id") != expected.get("attempt_id") or record.get("attempt_id") != expected.get("attempt_id"):

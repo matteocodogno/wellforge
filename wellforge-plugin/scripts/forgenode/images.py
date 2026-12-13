@@ -192,13 +192,19 @@ _LABELS = tuple(sorted(WI.labels_for({k: ["x=1"] if k == "packages" else "x" for
 def _provenance(labels, definition):
     """The provenance record's fields from the image labels, checked for shape and against the pinned definition."""
     got = {k: v for k, v in (labels or {}).items() if str(k).startswith(WI.PROVENANCE_PREFIX)}
-    if tuple(sorted(got)) != _LABELS or not all(isinstance(v, str) for v in got.values()):
-        raise _refused("label_mismatch", "the image does not carry exactly the provenance labels",
-                       missing=sorted(set(_LABELS) - set(got)), unknown=sorted(set(got) - set(_LABELS)))
     pfx = WI.PROVENANCE_PREFIX
+    gate = pfx + WI.GATE_FIELD.replace("_", "-")
+    want = tuple(sorted(_LABELS + ((gate,) if definition.gate_runtime else ())))
+    if tuple(sorted(got)) != want or not all(isinstance(v, str) for v in got.values()):
+        raise _refused("label_mismatch", "the image does not carry exactly the provenance labels",
+                       missing=sorted(set(want) - set(got)), unknown=sorted(set(got) - set(want)))
     prov = {"dockerfile_sha256": got[pfx + "dockerfile-sha256"], "base_image_digest": got[pfx + "base-image-digest"],
             "packages": got[pfx + "packages"].split(","), "build_time": got[pfx + "build-time"],
             "builder_node_id": got[pfx + "builder-node-id"]}
+    if definition.gate_runtime:             # WF-008C I13-P1: recorded as built; the runner compares it with its own digest
+        if not _SHA.match(got[gate]):
+            raise _refused("label_invalid", "the gate runtime label is not a sha256")
+        prov[WI.GATE_FIELD] = got[gate]
     if not (_SHA.match(prov["dockerfile_sha256"]) and _IMAGE_ID.match(prov["base_image_digest"])
             and all(_PACKAGE.match(p) for p in prov["packages"])
             and all(prov[k].strip() and len(prov[k]) <= 256 for k in ("build_time", "builder_node_id"))):
@@ -230,8 +236,12 @@ def _write_record(state_dir, image_id, record, owners, allow_sticky):
 
 def check_published(pin):
     """`pin` if it is a well-formed publication pin, else `artifact_unverified` (`pin_invalid`)."""
-    if not isinstance(pin, dict) or tuple(sorted(pin)) != PUBLISHED_KEYS:
-        raise _refused("pin_invalid", "a publication pin is exactly %s" % (list(PUBLISHED_KEYS),))
+    keys = tuple(sorted(set(pin) - {WI.GATE_FIELD})) if isinstance(pin, dict) else None
+    if keys != PUBLISHED_KEYS:
+        raise _refused("pin_invalid", "a publication pin is exactly %s (and %s for a gate-runtime image)"
+                       % (list(PUBLISHED_KEYS), WI.GATE_FIELD))
+    if WI.GATE_FIELD in pin and not (isinstance(pin[WI.GATE_FIELD], str) and _SHA.match(pin[WI.GATE_FIELD])):
+        raise _refused("pin_invalid", "the pinned gate runtime digest is a sha256 (64 hex)")
     if pin["platform"] not in PLATFORMS:
         raise _refused("pin_invalid", "the pinned platform is one of %s" % (PLATFORMS,))
     if not all(isinstance(pin[k], str) and _IMAGE_ID.match(pin[k]) for k in ("image_id", "manifest_digest")):
@@ -372,13 +382,21 @@ def pull(client, ref, *, layout=None, state_dir=None, definition, owners=None, a
             raise _refused("platform_mismatch", "the pulled image is not the pinned platform %s" % pin["platform"])
     cfg = info.get("Config") if isinstance(info.get("Config"), dict) else {}
     prov = _provenance(cfg.get("Labels"), defn)          # anchor 3: WF-008A provenance against the definition
+    gate = None
+    if defn.gate_runtime:                                # WF-008C I13-P1: the publication record's gate runtime digest
+        gate = prov[WI.GATE_FIELD]
+        if pin is not None and pin.get(WI.GATE_FIELD) != gate:
+            raise _refused("gate_runtime_mismatch", "the image's gate runtime is not the publication record's")
+    elif pin is not None and WI.GATE_FIELD in pin:
+        raise _refused("pin_invalid", "only a gate-runtime image's publication pin records a gate runtime digest")
 
     path = _write_record(state_dir, image_id, dict(prov, image_id=image_id), owners, allow_sticky)
     try:
         version = client.version(deadline=Deadline(clock, INSPECT_TIMEOUT_S))
         platform = (version.get("Os"), version.get("Arch"))
         return WI.verify(client, image_id, definition=defn, state_dir=state_dir, platform=platform, repo_digest=digest,
-                         owners=owners, allow_sticky=allow_sticky, deadline=Deadline(clock, INSPECT_TIMEOUT_S))
+                         owners=owners, allow_sticky=allow_sticky, deadline=Deadline(clock, INSPECT_TIMEOUT_S),
+                         gate_runtime_sha256=gate)
     except BaseException as e:
         with contextlib.suppress(OSError):
             os.unlink(path)
