@@ -966,7 +966,7 @@ Observed: a package created by a `GITHUB_TOKEN` push from a workflow in this pub
 - **The residual risk.** A fork PR's `pull_request` workflow runs that PR's own workflow file with a read-only token. GitHub warns that granting a public repository access to private packages may let its forks read them. With `first_time_contributors`, a returning outside contributor's PR workflow runs without approval.
 - **Required control (operator):** set the fork-PR approval policy to "Require approval for all external contributors" before the private packages are created, and approve no outside PR that touches `.github/`.
 
-  The workflow pre-flight reads the policy through the API with the job token. If it cannot read it, or it is weaker, the job fails closed.
+  A job token cannot read this administrative setting. So this session reads it read-only through the API immediately before every explicitly started publish or CI run, and starts no run if it is weaker or unreadable.
 
 **Claude Code licensing (checked 2026-12-13):**
 - **The licence text.** The package `LICENSE.md` reads "All rights reserved. Use is subject to the Legal Agreements" (code.claude.com/docs/en/legal-and-compliance).
