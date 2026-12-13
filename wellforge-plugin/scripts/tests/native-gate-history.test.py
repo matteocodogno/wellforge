@@ -269,5 +269,117 @@ code, data, err = run("prepare", clone(d, "--depth", "1"))
 check("DX4: host prepare on the same depth-1 clone still refuses (unchanged)", code, 3)
 cleanup(c, d)
 
+
+# ── DX5–DX8: WF-008C CI-3 (run 49172013494, H1): the SHIPPED gate on the REAL verification commands ───────────────────────────
+# The published worker image's delegated prepare exited 4 (not-ready), never 6, for H1's docs-only production feature: (a) the
+# delegated history checks were still required to be READY in the worker image (secret-scan: betterleaks is the verifier's
+# tool, not the worker's), and (b) footprint_paths turned `docs/**` into the bare path `docs`, which DOC_PATH (`^docs/`) does
+# not classify as documentation, so every stack check was blocked as "changed code no known stack owns (docs, docs)". DX1-DX4
+# above use stand-in commands with no tools, so neither showed. Here: the staged gate-runtime closure (the bytes the image
+# carries), the real config/verification-commands.yml, `python -I`, HOME that does not exist, a PATH holding git only, and the
+# depth-1 workspace the runner gives a container attempt - the CI shape, without Docker.
+sys.path.insert(0, os.path.join(HERE, ".."))
+from forgesched import gateruntime as GR  # noqa: E402
+
+PLUGIN_DIR = os.path.normpath(os.path.join(HERE, "..", ".."))
+CI3_SLUG = "0001-demo"
+CI3_SPEC = ("---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - docs/**\n---\n\n# Demo\n\n"
+            "## Goal\n\nDocument it.\n\n- AC-1: done\n")
+
+
+def ci3_repo(spec=CI3_SPEC, files=(("docs/.keep", ""),)):
+    d = tempfile.mkdtemp(prefix="ng-ci3-")
+    subprocess.run(["git", "init", "-q", "-b", "main", d], check=True, capture_output=True)
+    for k, v in (("user.email", "t@t"), ("user.name", "T"), ("commit.gpgsign", "false")):
+        sh(d, "config", k, v)
+    for rel, text in files:
+        write(d, rel, text)
+    commit(d, "chore: baseline")
+    write(d, f"specs/{CI3_SLUG}/spec.md", spec)
+    commit(d, "docs(spec): 0001-demo")
+    return d
+
+
+def staged_gate(proc, ws, *extra):
+    """The staged closure's native-gate.py, as the container runs it (gateruntime.gate_argv with this interpreter)."""
+    argv = [sys.executable] + GR.gate_argv(proc, CI3_SLUG, PLUGIN_DIR)[1:]
+    argv[2] = os.path.join(STAGE, "gate", "scripts", "native-gate.py")
+    env = {"PATH": GITBIN, "HOME": os.path.join(STAGE, "no-such-home"), "LANG": "C.UTF-8",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    r = subprocess.run(argv + list(extra), cwd=ws, capture_output=True, text=True, env=env, timeout=300)
+    try:
+        data = json.loads(r.stdout) if r.stdout.strip().startswith("{") else {}
+    except json.JSONDecodeError:
+        data = {}
+    return r.returncode, data, r.stderr
+
+
+STAGE = tempfile.mkdtemp(prefix="ng-ci3-stage-")
+GITBIN = os.path.join(STAGE, "bin")
+os.makedirs(GITBIN)
+os.symlink(shutil.which("git"), os.path.join(GITBIN, "git"))
+GR.stage(PLUGIN_DIR, STAGE)
+check("DX5: setup - the history checks' tools are absent (the worker image's PATH has none of them)",
+      [t for t in ("betterleaks",) if shutil.which(t, path=GITBIN)], [])
+src = ci3_repo()
+ws = clone(src, "--depth", "1")
+code, data, err = staged_gate("prepare", ws, "--delegate-history")
+rd = {c["check"]: c for c in data.get("readiness", [])}
+check("DX5: the shipped delegated prepare on CI-3 H1's depth-1 docs-only workspace is pending-verifier (exit 6), nothing blocked",
+      (code, data.get("outcome"), data.get("blocked")), (NG.EXIT["pending-verifier"], "ready", []))
+check("DX5: ... the history checks are the verifier's (ready here as delegated, not because a tool was found)",
+      {c: rd.get(c, {}).get("reason", "").startswith("delegated:") for c in FS.HISTORY_CHECKS},
+      {c: True for c in FS.HISTORY_CHECKS})
+check("DX5: ... and every stack check is not applicable (docs/** is documentation, not code no stack owns)",
+      sorted({c["reason"] for c in data.get("readiness", []) if c["check"] not in FS.HISTORY_CHECKS}),
+      ["no changed code in a service directory"])
+# the delivered revision: the prepared base recorded, the run's docs change, then depth 1 again as verify's workspace
+base = sh(src, "rev-parse", "HEAD")
+spec_path = os.path.join(src, "specs", CI3_SLUG, "spec.md")
+open(spec_path, "w").write(CI3_SPEC.replace("id: 1\n", f"id: 1\nbase: {base}\n", 1))
+commit(src, "chore(spec): prepare 0001-demo")
+write(src, "docs/h1.md", "# H1\n\nWritten by the run.\n")
+rev = commit(src, "docs: h1")
+vws = clone(src, "--depth", "1")
+rf = os.path.join(STAGE, "review.txt")
+open(rf, "w").write(f"Looks fine.\n\nREVIEW:\nrevision: {rev}\nverdict: PASS\nacs:\n- AC-1: met\nblocking: none\n")
+rcode, _d, rerr = staged_gate("record-review", vws, "--file", rf, "--context", "ci3-review")
+check("DX6: setup - the review is recorded in the verify workspace", rcode, 0)
+code, data, err = staged_gate("verify", vws, "--delegate-history")
+check("DX6: the shipped delegated verify on the delivered depth-1 revision is pending-verifier (exit 6), nothing failing",
+      (code, data.get("outcome"), data.get("failing")), (NG.EXIT["pending-verifier"], "pending-verifier", []))
+check("DX6: ... its history checks are delegated, its stack checks not applicable",
+      {c: v["result"] for c, v in (data.get("checks") or {}).items()},
+      dict({c: "delegated" for c in FS.HISTORY_CHECKS},
+           **{c: "not-applicable" for c in (data.get("checks") or {}) if c not in FS.HISTORY_CHECKS}))
+cleanup(ws, vws)
+# negative controls: nothing else became ready
+code, data, err = staged_gate("prepare", clone(src))
+check("DX7: host prepare (no delegation) still requires the secret scanner's tool here: not-ready on secret-scan only",
+      (code, data.get("blocked")), (NG.EXIT["not-ready"], ["secret-scan @ repo: tool(s) not on PATH: betterleaks"]))
+cleanup(src)
+src = ci3_repo(spec=CI3_SPEC.replace("docs/**", "src/**"), files=(("src/a.py", "x = 1\n"),))
+ws = clone(src, "--depth", "1")
+code, data, err = staged_gate("prepare", ws, "--delegate-history")
+check("DX7: delegated prepare with code no stack owns (src/**) is still not-ready, every stack check blocked",
+      (code, sorted({b.split(" @ ")[0] for b in data.get("blocked", [])}),
+       all("changed code no known stack owns (src/" in b for b in data.get("blocked", []))),
+      (NG.EXIT["not-ready"], sorted(c["check"] for c in data.get("readiness", []) if c["check"] not in FS.HISTORY_CHECKS), True))
+cleanup(src, ws)
+# footprint_paths: a directory keeps its trailing '/', a file keeps its name, nothing else is reclassified
+d = tempfile.mkdtemp(prefix="ng-fp-")
+for rel in ("docs/x.txt", "docs/sub/y.txt", "specs/s.md", "src/a.py", "LICENSE.d/t.py", "notes.md.d/z.py"):
+    write(d, rel, "")
+write(d, "docs.py", "")
+check("DX8: footprint_paths keeps directories as trees (docs/, docs/sub/), files as files",
+      sorted(set(NG.footprint_paths(d, ["docs/**"]))), ["docs/", "docs/sub/", "docs/sub/y.txt", "docs/x.txt"])
+check("DX8: docs/** and specs/** are documentation (no orphan); a plain-named file that is not under docs/ stays code",
+      [sorted(set(NG.touched_dirs(NG.footprint_paths(d, g), {})[1])) for g in (["docs/**"], ["specs/**"], ["docs.py"])],
+      [[], [], ["docs.py"]])
+check("DX8: a directory never earns a documentation suffix match (LICENSE.d/, notes.md.d/ are still code no stack owns)",
+      sorted(set(NG.touched_dirs(NG.footprint_paths(d, ["LICENSE.d/**", "notes.md.d/**"]), {})[1])),
+      ["LICENSE.d/", "LICENSE.d/t.py", "notes.md.d/", "notes.md.d/z.py"])
+cleanup(d, STAGE)
+
 print(f"\nnative-gate-history: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

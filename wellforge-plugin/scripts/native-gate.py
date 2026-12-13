@@ -200,12 +200,22 @@ def touched_dirs(paths, dirs):
 
 
 def footprint_paths(root, footprint):
-    """The footprint as paths for stack resolution: each glob's literal prefix plus its matches."""
+    """The footprint as paths for stack resolution: each glob's literal prefix plus its matches. A directory keeps its
+    trailing '/' so it is classified as the tree it names: `docs/**` is the documentation tree `docs/`, never a path `docs`
+    no stack owns (DOC_PATH matches `docs/`, not `docs`), which made a docs-only footprint block every stack check."""
     out = []
     for g in footprint:
-        prefix = re.split(r"[*?\[]", g, 1)[0].rstrip("/")
-        out.append(prefix or ".")
-        out += [os.path.relpath(h, root) for h in glob.glob(os.path.join(root, g), recursive=True)]
+        lit = re.split(r"[*?\[]", g, maxsplit=1)[0]
+        prefix = lit.rstrip("/")
+        if not prefix:
+            out.append(".")
+        elif lit.endswith("/") or os.path.isdir(os.path.join(root, prefix)):
+            out.append(prefix + "/")
+        else:
+            out.append(prefix)
+        for h in glob.glob(os.path.join(root, g), recursive=True):
+            rel = os.path.relpath(h, root)
+            out.append(rel + "/" if os.path.isdir(h) and rel != "." else rel)
     return [p for p in out if p and p != "."] or ["."]
 
 
@@ -423,7 +433,11 @@ def cmd_prepare(args):
     blocked = []
     for cid, sdir, stack, cspec, why in plan_checks(obligations["mandatory"], cmds, root, paths,
                                                      obligations["mandatory"]):
-        if cspec is None:
+        if delegated and cid in FS.HISTORY_CHECKS:
+            # WF-008C I13: run by the trusted history verifier in its own pinned image (verify reports them `delegated`,
+            # never passed); whether the WORKER image carries their tools says nothing about whether they can run
+            ready, reason = True, "delegated: judged by the trusted history verifier (WF-008C I13)"
+        elif cspec is None:
             ready, reason = False, why
         elif cspec.get("not_applicable"):
             ready, reason = True, why
