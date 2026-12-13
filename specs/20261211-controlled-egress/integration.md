@@ -833,7 +833,7 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 | # | Explicitly started run | Purpose | Sha | Result |
 |---|---|---|---|---|
 | 1 | images-publish 49157250581 | publish the worker, enforcement and history-verifier images (linux/arm64, private GHCR) | 7752fa3 | **failed closed: packages PUBLIC** (§7.5) |
-| 2 | images-publish 49168847610 | pre-flight (private bootstrap packages, authenticated read, anonymous refusal), then publish worker (harness-free), egress and history-verifier | 34c1e18 | in progress |
+| 2 | images-publish 49168847610 | pre-flight (private bootstrap packages, authenticated read, anonymous refusal), then publish worker (harness-free), egress and history-verifier | 34c1e18 | **success**: pre-flight passed (job-token read ok, anonymous refused), three images pushed, pulled back and verified, post-push anonymous refusal; pins committed (§7.8) |
 
 Budget: at most **5** explicitly started CI or image-publication workflow runs in total. Automatic post-merge CI on
 `main` does not count. One disposable `linux/arm64` guest for G1. Rounds: implementation 1/1 in progress,
@@ -1027,3 +1027,25 @@ This approves the architecture and its deterministic implementation, not credent
 - the integration job that pulls them is skipped for pull requests from forks (`ci.yml`), in addition to the approval requirement for all external contributors.
 
 **Residual risk.** An approved fork PR that edits the workflow could still request a read-only package token. The owner approves no outside PR that touches `.github/`.
+
+### 7.8 Publication 2 (run 49168847610, revision 34c1e18, linux/arm64, private)
+
+| Image | Repository | Platform manifest digest | Image Id | Gate runtime |
+|---|---|---|---|---|
+| worker (harness-free, gate runtime) | `ghcr.io/<owner>/wellforge-wf008c-worker` | `sha256:b6fe7648bc98c28e6307d0b096c045a84b81571fb3a7d3e990be3b3b9be169f0` | `sha256:fc6f0f14e494b86553d1b24ebc4f96dcd9a0ab2d95bd8122c3ac8dfbf848c3a2` | `1b673459ad6c1d5ee504dab1450197bae5c5da1bfbd1af3ce97013732e66c0c8` |
+| egress enforcement | `ghcr.io/<owner>/wellforge-wf008c-egress` | `sha256:933f8bd2907464a0b61fae789452486db0f3c886f1ac9b59869169fac962d6ea` | `sha256:8c073fdb69dbe35d0910ffdf53fc5d6cdd4007108620e4d10c6570b3716542fe` | — |
+| history verifier | `ghcr.io/<owner>/wellforge-wf008c-history-verifier` | `sha256:500fc63158347313dd48b0291c9abe9c5898e8ed451af411deea8eb7c458a81f` | `sha256:9e4148fc774b00d7edff8daee195496d6bbc7d7582473d8594a76d1d8804f9b8` | `1b673459ad6c1d5ee504dab1450197bae5c5da1bfbd1af3ce97013732e66c0c8` |
+
+**Index digests:**
+- worker `sha256:fba34f3c845b…`;
+- egress `sha256:f376df683023…`;
+- history verifier `sha256:e07546940cba…`.
+
+**Independent check at 21:55:17Z.** For every platform and index digest, the anonymous token request and both manifest reads answer HTTP 401.
+
+**Where the pins live:**
+- each image's `definition.json` `published` entry;
+- `forgeworker.egress.ENFORCEMENT_IMAGE["published"]`;
+- `forgesched.historyverify.HISTORY_VERIFIER_IMAGE`.
+
+**These digests are the ones the integration CI and G1 must pull and match.**
