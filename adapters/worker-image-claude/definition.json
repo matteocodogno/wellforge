@@ -1,9 +1,19 @@
 {
-  "base_image": "python:3.12-slim",
-  "base_image_digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+  "base_image": "ghcr.io/matteocodogno/wellforge-wf008c-worker",
+  "base_image_digest": "sha256:b2a985548cdc5a8a3f1f2b1976a4a8f2789149f1384a6f73b8b24eaa070644bc",
   "bootstrap_path": "/opt/wellforge/bootstrap.py",
-  "dockerfile_sha256": "140dda34a8959aa69de25fe74a8258cc0052359d6edce3f4e9870488b98c4887",
+  "derived_from": "worker",
+  "dockerfile_sha256": "4336c62354b8bf6bdde6e06cf506a4c309b5456caddaa907f34c866971617428",
   "gate_runtime": true,
+  "harness": {
+    "binary_sha256": "a15c00ae43f61525d9820ba3b7c723093228dcb5ed26c1285ca9760f7c95adf9",
+    "binary_size": 400025168,
+    "manifest_sha256": "e0e8e25329cdaa069a9cc0663cc7e7d25ba4ff0c817f000b3afd862f9fd0a722",
+    "name": "claude-code",
+    "platform": "linux-arm64",
+    "signing_fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",
+    "version": "2.1.334"
+  },
   "packages": [
     "ca-certificates",
     "git"

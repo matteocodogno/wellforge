@@ -251,15 +251,17 @@ _RUNTIME_ID = __import__("re").compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 
 def container_config(c):
     """The injected container execution config: `{"runtime_id", "image": {"image_id", ...}, "egress_image"?: {"image_id", ...},
-    "history_verifier_image"?: {"image_id", ...}}` (the WF-008A RunRequest's own shapes; the history verifier is WF-008C I13's
-    trusted image, absent = native gates on this backend are incomplete). None stays None (no container execution)."""
+    "history_verifier_image"?: {"image_id", ...}, "harness_image"?: {"image_id", "definition"}}` (the WF-008A RunRequest's own
+    shapes; the history verifier is WF-008C I13's trusted image, absent = native gates on this backend are incomplete; the
+    harness image is the node-derived Claude Code worker of integration.md §7.7, the api-key-container mode's ONLY image,
+    absent = that mode cannot run). None stays None (no container execution)."""
     if c is None:
         return None
-    _only(c, ("runtime_id", "image", "egress_image", "history_verifier_image"), "container")
+    _only(c, ("runtime_id", "image", "egress_image", "history_verifier_image", "harness_image"), "container")
     if not isinstance(c.get("runtime_id"), str) or not _RUNTIME_ID.match(c["runtime_id"]):
         raise _bad("container.runtime_id must be a runtime id", field="container.runtime_id")
     out = {"runtime_id": c["runtime_id"]}
-    for k in ("image", "egress_image", "history_verifier_image"):
+    for k in ("image", "egress_image", "history_verifier_image", "harness_image"):
         if k not in c:
             continue
         v = c[k]
@@ -272,6 +274,13 @@ def container_config(c):
         raise _bad("the enforcement image is never the worker image", field="container.egress_image")
     if out.get("history_verifier_image", {}).get("image_id") in (out["image"]["image_id"], out.get("egress_image", {}).get("image_id")):
         raise _bad("the history verifier is its own image", field="container.history_verifier_image")
+    if "harness_image" in out:
+        if not isinstance(out["harness_image"].get("definition"), str) or not out["harness_image"]["definition"]:
+            raise _bad("container.harness_image names its definition (worker-image-claude/definition.json)",
+                       field="container.harness_image")
+        if out["harness_image"]["image_id"] in (out["image"]["image_id"], out.get("egress_image", {}).get("image_id"),
+                                                out.get("history_verifier_image", {}).get("image_id")):
+            raise _bad("the harness image is its own, node-derived image", field="container.harness_image")
     return out
 
 

@@ -63,10 +63,11 @@ def _parser():
     s.add_argument("action", choices=("set", "remove", "status"))
     s.add_argument("name")
     s = sub.add_parser("image", add_help=False)
-    s.add_argument("action", choices=("pull",))
-    s.add_argument("--kind", default="worker", choices=("worker", "worker-claude", "enforcement", "history-verifier"))
+    s.add_argument("action", choices=("pull", "derive-harness"))
+    s.add_argument("--kind", choices=("worker", "worker-claude", "enforcement", "history-verifier"))
     s.add_argument("--registry-auth-stdin", action="store_true")   # two lines on stdin: username, token (provisioning only)
-    s.add_argument("ref")
+    s.add_argument("--harness", choices=("claude-code",))          # derive-harness only (WF-008C §7.7, root)
+    s.add_argument("ref", nargs="?")
     # WF-008C I1: the protected controlled-network catalogue (<etc>/egress.json), root writes, the service reads
     s = sub.add_parser("catalogue", add_help=False)
     s.add_argument("action", choices=("set", "show"))
@@ -193,6 +194,12 @@ def _run(args, layout, package_dir):
         out = BU.stage(args.out, platform=plat, arch=arch, repo_root=_repo_root(package_dir), cache_dir=cache)
         _out({"ok": True, "bundle": args.out, "result": out})
         return EXIT_OK
+    if args.cmd == "image":                     # before anything is read: the two actions take disjoint arguments
+        if args.action == "derive-harness" and (args.harness is None or args.ref is not None or args.kind is not None
+                                                or args.registry_auth_stdin):
+            raise _Usage("image derive-harness takes --harness claude-code only (no reference, kind or registry credential)")
+        if args.action == "pull" and (args.ref is None or args.harness is not None):
+            raise _Usage("image pull takes NAME@sha256:<digest> (and no --harness)")
     if args.cmd in AUTONOMOUS_COMMANDS:
         require_autonomous(layout.platform)     # A19: before any bundle, configuration or account is read
     if args.cmd in ("plan", "install"):
@@ -238,8 +245,10 @@ def _run(args, layout, package_dir):
         result = IN.apply(IN.uninstall_plan(layout, cfg, purge_state=args.purge_state), IN.RealExecutor())
         _out({"ok": True, "applied": result})
         return EXIT_OK
+    if args.cmd == "image" and args.action == "derive-harness":
+        return _image_derive(layout, cfg, args.harness)
     if args.cmd == "image":
-        return _image_pull(layout, cfg, args.ref, kind=args.kind,
+        return _image_pull(layout, cfg, args.ref, kind=args.kind or "worker",
                            registry_auth=_registry_auth() if args.registry_auth_stdin else None)
     if args.cmd == "catalogue":
         from . import egress as EG
@@ -312,6 +321,18 @@ def _image_pull(layout, cfg, ref, *, kind="worker", registry_auth=None):
                        published=IM.definition_published(definition), registry_auth=registry_auth)
     registry_auth = None
     _out({"ok": True, "image": ref, "kind": kind, "id": verified.image_id})
+    return EXIT_OK
+
+
+def _image_derive(layout, cfg, harness):
+    """`image derive-harness --harness claude-code` (root): the node-local harness image, derived from the exact published
+    worker (forgenode/harness.py; integration.md §7.7). Prints the derived Id and its provenance, never a credential."""
+    from . import harness as HA
+    res = HA.derive(release_root=os.path.join(layout.release_dir(cfg["release_id"]), "wellforge"), state_dir=layout.state_dir,
+                    service_uid=cfg["service"]["uid"], service_gid=cfg["service"]["gid"],
+                    socket_path=cfg["runtime"]["socket"], builder_node_id="forge-node:%s" % cfg["release_id"],
+                    harness=harness)
+    _out({"ok": True, "kind": HA.HARNESSES[harness], "derived": res})
     return EXIT_OK
 
 

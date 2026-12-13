@@ -234,7 +234,11 @@ domain fronting are not prevented. The node side is integrated:
   their tools to it;
 - a dedicated workflow that publishes the worker (gate runtime, no harness), egress and history-verifier images to
   operator-created private GHCR packages for linux/arm64, after a pre-flight that refuses any anonymously readable
-  package; nodes pull them by platform-manifest digest. The Claude Code binary is never published.
+  package; nodes pull them by platform-manifest digest. The Claude Code binary is never published;
+- the Claude Code worker image is derived on each node (`forge-node image derive-harness`, root): the official release's
+  signed manifest and binary are verified against the pinned key fingerprint and digests outside any container, then
+  installed unmodified, with updates disabled, on top of the exact published worker. The image is never pushed or
+  exported, and the API-key mode runs only that image.
 
 It is not done: the integration CI, the protected Linux guest run and the real-harness run are pending, so the
 limit above still holds.

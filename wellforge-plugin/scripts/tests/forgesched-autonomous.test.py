@@ -183,11 +183,22 @@ try:
     C.check("injected: kept as given (the container config validated and copied)",
             (got.container, got.egress is probe, got.credentials is vault, got.authorizations is reader), (CONT, True, True, True))
     C.check("an injected callable never takes part in Config equality", got == CF.autonomous(st, container=CONT, **base_args), True)
+    HCONT = dict(CONT, harness_image={"image_id": "sha256:" + "d" * 64, "definition": "/r/worker-image-claude/definition.json"})
+    C.check("WF-008C §7.7: a derived harness image with its definition is kept as given",
+            CF.autonomous(st, container=HCONT, **base_args).container, HCONT)
     for desc, kw in (("an unknown container key", {"container": dict(CONT, network="host")}),
                      ("no worker image", {"container": {"runtime_id": "rt-1"}}),
                      ("a worker image by tag", {"container": dict(CONT, image={"image_id": "alpine:latest"})}),
                      ("a bad runtime id", {"container": dict(CONT, runtime_id="")}),
                      ("the worker image as the enforcement image", {"container": dict(CONT, egress_image={"image_id": W_ID})}),
+                     # WF-008C §7.7: the node-derived harness image is its own image and names its definition
+                     ("a harness image without its definition", {"container": dict(CONT, harness_image={"image_id": "sha256:" + "d" * 64})}),
+                     ("the published worker as the harness image",
+                      {"container": dict(CONT, harness_image={"image_id": W_ID, "definition": "/r/worker-image-claude/definition.json"})}),
+                     ("the enforcement image as the harness image",
+                      {"container": dict(CONT, harness_image={"image_id": E_ID, "definition": "/r/worker-image-claude/definition.json"})}),
+                     ("a harness image by tag",
+                      {"container": dict(CONT, harness_image={"image_id": "claude:latest", "definition": "/r/d.json"})}),
                      ("a non-callable egress probe", {"egress": {"available": True}}),
                      ("a non-callable vault", {"credentials": "env"}),
                      ("a non-callable A1 reader", {"authorizations": "/etc/wellforge/attempt-authorizations"})):

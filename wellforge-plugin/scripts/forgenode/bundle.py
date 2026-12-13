@@ -3,7 +3,7 @@
     <out>/python/      the python-build-standalone tree      <out>/lima/   Lima (darwin only)
     <out>/wellforge/   forge-node.py, forge-worker.py, forge-run.py, forge-sched.py, forgenode/, forgeworker/, forgerun/, forgesched/,
                        config/node/, the image definitions (worker-image/, worker-image-gate/, worker-image-claude/,
-                       egress-image/, history-verifier-image/ definition.json)
+                       egress-image/, history-verifier-image/ definition.json), worker-image-claude/Dockerfile
     <out>/release.json <out>/SHA256SUMS ("<hex>  ./<path>", every regular file but itself, sorted bytewise)
 
 The bundle digest is sha256(SHA256SUMS). Nothing hashed carries a time, an owner or a mode, so the same commit, the same
@@ -52,6 +52,8 @@ SOURCES = (
     # WF-008C I4: the definitions `forge-node image pull --kind` verifies against (the history verifier's lands with T9a)
     ("adapters/worker-image-gate/definition.json", "wellforge/worker-image-gate/definition.json", True),   # the published worker (§7.6)
     ("adapters/worker-image-claude/definition.json", "wellforge/worker-image-claude/definition.json", True),
+    # WF-008C §7.7: the pinned Dockerfile `forge-node image derive-harness` builds on the node (never the binary)
+    ("adapters/worker-image-claude/Dockerfile", "wellforge/worker-image-claude/Dockerfile", True),
     ("adapters/egress-image/definition.json", "wellforge/egress-image/definition.json", True),
     ("adapters/history-verifier-image/definition.json", "wellforge/history-verifier-image/definition.json", False),
 )
