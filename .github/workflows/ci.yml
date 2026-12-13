@@ -1642,7 +1642,6 @@ jobs:
       # address table, real `ssl` ClientHellos and a hostile corpus, the relay over socketpairs and as real processes, and targeted
       # mutants that must all be killed. Its real-daemon half is section X of forgeworker-docker.test.py (both jobs below).
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-egress.test.py
-      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-a1.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-i15.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/images-publish.test.py
       # WF-008 T16: the shipped layout. Renders forgeworker + forge-worker.py through the Codex generator and the
@@ -1656,6 +1655,11 @@ jobs:
         run: |
           sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /usr/local/wf-tmp
           ls -ld / /usr /usr/local /usr/local/wf-tmp
+      # WF-008C A1: the attempt-authorization verifier reads the root-owned <etc> and admits no sticky ancestor (no allow_sticky
+      # seam), so its suite needs the same protected temp dir (it refuses to run, as a FAIL, under a world-writable one).
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-a1.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
       # WF-008B: the node-deployment suites (standard library only, staging roots and fake system seams; none of them is real-host
       # evidence: the real Linux install is the forgenode-linux-e2e job, the digests are forgenode-bundle-digest).
       # WF-008B T1: the single source of every path/owner/mode (both platforms, staging prefix), the slot rules, the closed error-code set pinned to plan 8.
@@ -1886,6 +1890,7 @@ jobs:
             echo "verified: $name $ref -> $got"
           done < "$RUNNER_TEMP/wf008c-pins.txt"
       - name: No registry credential is left on the runner (before any test)
+        id: nocred
         if: always()
         run: |
           set -eu
@@ -1904,6 +1909,9 @@ jobs:
           WF_DOCKER_PROFILE: linux-rootful
         run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-nativecontainer-docker.test.py
       - name: forgeworker-docker.test.py X1-X4 (controlled egress, pinned published enforcement image, rootful)
+        # independent of H1/H7: it still runs (and reports) when that step failed, never when the job was cancelled, and
+        # never unless the no-credential check above passed
+        if: (success() || failure()) && steps.nocred.outcome == 'success'
         env:
           WF_REQUIRE_DOCKER: "1"
           WF_DOCKER_SOCKET: /var/run/docker.sock
