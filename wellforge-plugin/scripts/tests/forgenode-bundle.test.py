@@ -352,6 +352,8 @@ write("wellforge-plugin/config/node/artifacts.json", json.dumps(manifest_doc, in
 write("wellforge-plugin/config/node/lima/wellforge-node.yaml",
       open(os.path.join(PLUGIN, "config", "node", "lima", "wellforge-node.yaml"), "rb").read())
 write("adapters/worker-image/definition.json", b'{"image": "synthetic"}\n')
+write("adapters/worker-image-claude/definition.json", b'{"image": "synthetic-claude"}\n')     # WF-008C I4
+write("adapters/egress-image/definition.json", b'{"image": "synthetic-enforcement"}\n')     # WF-008C I4
 git("add", "-A")
 git("commit", "-q", "-m", "fixture")
 HEAD = git("rev-parse", "HEAD")
@@ -388,9 +390,12 @@ C.check("lima's directory symlink became a directory", kinds.get("lima/share/doc
 C.check("no __pycache__, .pyc, .pth or pyvenv.cfg", [k for k in kinds if B.excluded(k)], [])
 C.check("sources staged under wellforge/", sorted(k for k, v in kinds.items() if k.startswith("wellforge/") and v == "file"), [
     "wellforge/config/node/artifacts.json", "wellforge/config/node/lima/wellforge-node.yaml",
-    "wellforge/forge-node.py", "wellforge/forge-run.py", "wellforge/forge-sched.py", "wellforge/forge-worker.py",
+    "wellforge/egress-image/definition.json", "wellforge/forge-node.py", "wellforge/forge-run.py", "wellforge/forge-sched.py", "wellforge/forge-worker.py",
     "wellforge/forgenode/__init__.py", "wellforge/forgerun/__init__.py", "wellforge/forgerun/migrations.py",
-    "wellforge/forgesched/__init__.py", "wellforge/forgeworker/__init__.py", "wellforge/worker-image/definition.json"])
+    "wellforge/forgesched/__init__.py", "wellforge/forgeworker/__init__.py",
+    "wellforge/worker-image-claude/definition.json", "wellforge/worker-image/definition.json"])
+C.check("WF-008C I4: the history verifier's definition is optional until it lands (not staged while absent)",
+        "wellforge/history-verifier-image/definition.json" in kinds, False)
 
 rel = json.load(open(os.path.join(b1, "release.json")))
 C.check("release.json keys (plan §3)", sorted(rel), sorted([

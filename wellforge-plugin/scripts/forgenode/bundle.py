@@ -48,6 +48,10 @@ SOURCES = (
     ("wellforge-plugin/scripts/forgesched", "wellforge/forgesched", True),       # the scheduler target (T12)
     ("wellforge-plugin/config/node", "wellforge/config/node", True),
     ("adapters/worker-image/definition.json", "wellforge/worker-image/definition.json", True),
+    # WF-008C I4: the definitions `forge-node image pull --kind` verifies against (the history verifier's lands with T9a)
+    ("adapters/worker-image-claude/definition.json", "wellforge/worker-image-claude/definition.json", True),
+    ("adapters/egress-image/definition.json", "wellforge/egress-image/definition.json", True),
+    ("adapters/history-verifier-image/definition.json", "wellforge/history-verifier-image/definition.json", False),
 )
 # Invoked by their real names (B1: `python3` is a copy, never the entry point). A missing one refuses the stage.
 EXECUTABLES = {
