@@ -82,7 +82,8 @@ RIGORS = ("mvp", "production")
 RISKS = ("low", "standard", "critical")
 ADAPTERS = ("fake", "claude-code")
 BACKENDS = ("host", "container")
-NETWORK_POLICIES = ("unrestricted", "none", "run-local")
+NETWORK_POLICIES = ("unrestricted", "none", "run-local", "controlled-egress")
+EGRESS_POLICY = "controlled-egress"      # WF-008C: names a protected-catalogue profile (envelope.egress_profile); container only
 EFFECT_SCOPES = ("workspace", "external")
 DEFAULT_TOOLS = ("Read", "Glob", "Grep", "Edit", "Write")
 BUDGET_DEFAULTS = {"run_wall_s": 3600, "attempt_timeout_s": 1200, "max_attempts": 2, "max_remediation": 1,
@@ -111,6 +112,7 @@ _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
 _VERIFY = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}$")
 _FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_EGRESS_PROFILE = re.compile(r"\A[a-z][a-z0-9-]{0,47}\Z")   # the WF-008A catalogue's profile grammar
 _STEP = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -228,12 +230,23 @@ def parse_request(raw):
     out["scope"] = {"paths": _list(s.get("paths", []), "scope.paths", _glob),
                     "resources": _list(s.get("resources", []), "scope.resources",
                                        lambda v, f: _str(v, f, pattern=_NAME, max_len=100))}
-    e = _obj(r["envelope"], "envelope", ("backend", "network_policy", "effect_scope"), ("backend",))
+    e = _obj(r["envelope"], "envelope", ("backend", "network_policy", "effect_scope", "egress_profile"), ("backend",))
     out["envelope"] = {"backend": _str(e["backend"], "envelope.backend", enum=BACKENDS),
                        "network_policy": _str(e.get("network_policy", "none"), "envelope.network_policy",
                                               enum=NETWORK_POLICIES),
                        "effect_scope": _str(e.get("effect_scope", "workspace"), "envelope.effect_scope",
                                             enum=EFFECT_SCOPES)}
+    # WF-008C: controlled-egress names ONE catalogue profile (never a destination list), and only it carries one; the profile is
+    # part of the envelope, so the approval scope digest (scope_digest) covers it. The host backend cannot enforce it.
+    if out["envelope"]["network_policy"] == EGRESS_POLICY:
+        if "egress_profile" not in e:
+            raise _invalid("envelope.egress_profile", "controlled-egress names a catalogue profile")
+        out["envelope"]["egress_profile"] = _str(e["egress_profile"], "envelope.egress_profile", pattern=_EGRESS_PROFILE, max_len=48)
+        if out["envelope"]["backend"] != "container":
+            raise _invalid("envelope.backend", "controlled-egress is enforced only by the container backend",
+                           reason_code="egress_needs_container")
+    elif "egress_profile" in e:
+        raise _invalid("envelope.egress_profile", "only a controlled-egress envelope names an egress profile")
     b = _obj(r.get("budgets", {}), "budgets", tuple(BUDGET_DEFAULTS))
     budgets = dict(BUDGET_DEFAULTS, **b)
     _int(budgets["run_wall_s"], "budgets.run_wall_s", 1, MAX_RUN_WALL_S)
@@ -535,6 +548,45 @@ def check_envelope(node_profile, envelope, kinds):
                          dict(base, reason="envelope_unsupported", refusal_code=code, task_kind=kind, requested=requested))
 
 
+def egress_capability(cfg):
+    """The node's controlled-egress capability `{available, reason, profiles, enforcement_image_id}`, from the probe the node
+    service injects (`Config.egress`; forgenode.egress.check). No probe, a probe that fails or answers anything else: unavailable
+    - never assumed."""
+    probe = getattr(cfg, "egress", None)
+    if probe is None:
+        return {"available": False, "reason": "egress_not_configured", "profiles": [], "enforcement_image_id": None}
+    try:
+        cap = probe()
+    except Exception as e:  # noqa: BLE001 - a probe that cannot answer is an unavailable capability
+        return {"available": False, "reason": "egress_probe_failed:%s" % type(e).__name__, "profiles": [],
+                "enforcement_image_id": None}
+    if not isinstance(cap, dict) or cap.get("available") is not True or not isinstance(cap.get("profiles"), (list, tuple)) \
+            or not isinstance(cap.get("enforcement_image_id"), str):
+        why = cap.get("reason") if isinstance(cap, dict) else None
+        return {"available": False, "reason": why[:200] if isinstance(why, str) and why else "egress_unavailable", "profiles": [],
+                "enforcement_image_id": None}
+    return {"available": True, "reason": None, "profiles": [p for p in cap["profiles"] if isinstance(p, str)],
+            "enforcement_image_id": cap["enforcement_image_id"]}
+
+
+def check_egress_capability(cfg, envelope):
+    """WF-008C (T8/T9): a controlled-egress envelope is accepted only when the node says the capability is available, the profile
+    is in its protected catalogue, and the enforcement image the node verified is the one this scheduler launches. Refused
+    `harness_unavailable` (AC-5.1's code for an envelope this node cannot run), before anything is written."""
+    cap = egress_capability(cfg)
+    base = {"stage": "submit", "network_policy": EGRESS_POLICY, "egress_profile": envelope.get("egress_profile")}
+    if not cap["available"]:
+        raise SchedError(ENVELOPE_REFUSAL, "controlled egress is not available on this node (%s)" % cap["reason"],
+                         dict(base, reason="egress_unavailable", capability_reason=cap["reason"]))
+    if envelope.get("egress_profile") not in cap["profiles"]:
+        raise SchedError(ENVELOPE_REFUSAL, "egress profile %s is not in this node's catalogue" % envelope.get("egress_profile"),
+                         dict(base, reason="egress_profile_unknown", profiles=sorted(cap["profiles"])))
+    eimg = ((getattr(cfg, "container", None) or {}).get("egress_image") or {}).get("image_id")
+    if eimg != cap["enforcement_image_id"]:
+        raise SchedError(ENVELOPE_REFUSAL, "the configured enforcement image is not the one the node verified",
+                         dict(base, reason="egress_image_mismatch"))
+
+
 NATIVE_HISTORY_BACKENDS = ("host",)   # D-NATCONT-1: where a native gate attempt receives the base's whole history
 
 
@@ -624,6 +676,8 @@ def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, 
                          {"backend": req["envelope"]["backend"], "available": list(cfg.backends)})
     check_envelope(node_profile if node_profile is not None else _node_profile(cfg), req["envelope"],
                    [s["kind"] for s in built.specs.values()])
+    if req["envelope"]["network_policy"] == EGRESS_POLICY:
+        check_egress_capability(cfg, req["envelope"])
     try:
         ready = adapter.readiness(None)
     except Exception as e:  # noqa: BLE001
