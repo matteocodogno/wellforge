@@ -55,6 +55,7 @@ import sys
 import threading
 import time
 
+from . import attempt_auth
 from . import cancel as cancel_mod
 from . import cleanup as cleanup_mod
 from . import credentials, dockerapi, fs, handoff, images, node as node_mod, policy, quarantine, runtime as runtime_mod, workspace
@@ -217,7 +218,12 @@ class Env:
     image_verify: object = None           # (client, request) -> images.VerifiedImage
     egress_image_verify: object = None    # (client, request) -> images.VerifiedImage of the enforcement image (WF-008C)
     closure_check: object = None
-    authz_registry: object = None
+    authz_registry: object = None         # tests: an injected registry (no A1 consumption); None: `attempt_auth.production_registry`
+    attempt_auth_dir: object = None       # A1 record directory (None: attempt_auth.DIRECTORY) - test seam
+    attempt_auth_owners: object = None    # its trusted owners (None: root only) - test seam
+    attempt_auth_now: object = None       # () -> aware UTC datetime for record expiry (None: the system clock) - test seam
+    catalogue_dir: object = None          # I1: the egress catalogue's directory (None: egress.CATALOGUE_DIR) - test seam
+    catalogue_owners: object = None       # its trusted owners (None: root only) - test seam
     fence_hooks: object = None
     points: object = None                 # .point(name): crash/pause injection (tests only)
     slice_s: float = 5.0                  # how long one wait on the worker blocks before the loop looks at cancellation again
@@ -381,9 +387,10 @@ def controller_timeouts(req, env):
 
 
 @contextlib.contextmanager
-def open_session(req, env):
+def open_session(req, env, mode="run"):
     """Node binding, store, runtime, fence (the process becomes the attempt's controller), clients, tracker, the inspector's
-    context. Everything is closed on exit; resources are never touched by closing."""
+    context. Everything is closed on exit; resources are never touched by closing. In `run` mode the binding consumes the
+    attempt's A1 authorization record when one is required (`_bind`); `cleanup` never consumes one."""
     if env.harden:
         harden()
     if env.own_group:
@@ -397,6 +404,12 @@ def open_session(req, env):
     c.node = node_mod.load(req.state_dir, **kw)
     c.digest = c.node.check_binding(env.layers)
     c.store = (env.store_open or _open_store)(req.repo)
+    c.mode = mode
+    c.a1_dir = env.attempt_auth_dir or attempt_auth.DIRECTORY
+    c.a1_owners = tuple(env.attempt_auth_owners) if env.attempt_auth_owners is not None else attempt_auth.OWNERS
+    c.registry = env.authz_registry if env.authz_registry is not None else attempt_auth.production_registry(
+        c.node, c.store, directory=c.a1_dir, owners=c.a1_owners, now=env.attempt_auth_now)
+    c.a1_record = None
     stack = contextlib.ExitStack()
     try:
         stack.callback(c.store.close)
@@ -436,12 +449,58 @@ def _open_store(repo):
     return Store.open(repo)
 
 
+def grant_pairs(req):
+    """The request's grants as `(name, slot)`: an `env:` grant's slot is the variable (the vault slot) it is read from; any
+    other source has no slot (None), which no A1 record can name."""
+    out = []
+    for g in req.grants:
+        name, _, src = g.partition("=")
+        kind, _, ref = src.partition(":")
+        out.append((name, ref if kind == "env" else None))
+    return tuple(sorted(out))
+
+
+def a1_required(c):
+    """An A1 registry is active and the attempt is credential-bearing or controlled-egress (integration.md §7.3)."""
+    return getattr(c.registry, "a1", None) is not None and bool(c.req.grants or c.req.network_policy == "controlled-egress")
+
+
+def _a1_record(c):
+    """The attempt's ONE record, found by what the store says the attempt is, pre-checked against the request (profile,
+    grants) so an obviously wrong record is refused before it is consumed."""
+    ident = attempt_auth.store_identity(c.store, c.req.attempt_id)
+    if ident is None or None in ident:
+        raise WorkerError("grant_not_authorized", "the attempt has no recorded request, procedure or sequence to authorize",
+                          {"reason": "authorization_missing"})
+    rec = attempt_auth.find(*ident, directory=c.a1_dir, owners=c.a1_owners)
+    want_profile = c.req.egress_profile if c.req.network_policy == "controlled-egress" else None
+    if rec.egress_profile != want_profile:
+        raise WorkerError("egress_not_authorized", "the attempt authorization record names another egress profile",
+                          {"reason": "authorization_mismatch", "record_id": rec.record_id})
+    if rec.grants != grant_pairs(c.req):
+        raise WorkerError("grant_not_authorized", "the attempt authorization record names other grants or slots",
+                          {"reason": "authorization_mismatch", "record_id": rec.record_id})
+    return rec
+
+
 def _bind(c):
     from forgerun import obligations as OB
     if OB.inspect_attempt(c.store, c.req.run_id, c.req.attempt_id)["binding"] is None:
+        auth = None
+        if getattr(c, "mode", "run") == "run" and a1_required(c):
+            c.a1_record = _a1_record(c)
+            auth = c.a1_record.identity()
         OB.bind_attempt(c.store, attempt_id=c.req.attempt_id, holder=c.req.holder, token=c.req.token, node_id=c.node.uuid,
                         node_binding_digest=c.digest, runtime_id=c.runtime.runtime_id, profile=c.node.profile,
-                        request_id="bind:%s" % c.req.attempt_id)
+                        request_id="bind:%s" % c.req.attempt_id, authorization=auth)
+
+
+def _a1_binding(c, worker_img, egress_img):
+    """The A1 binding the verifiers check (None without an active A1 registry: injected test verifiers see the old call)."""
+    if getattr(c.registry, "a1", None) is None:
+        return None
+    return {"worker_image_id": worker_img.image_id, "enforcement_image_id": egress_img.image_id if egress_img is not None else None,
+            "grants": grant_pairs(c.req)}
 
 
 def _rows(c):
@@ -583,12 +642,15 @@ def _verify_egress_image(c, worker_img):
 
 
 def _egress_resolve(c, req):
-    """The snapshot of the request's profile, read from the PROTECTED node catalogue (never from the request) and bound to this attempt."""
-    return lambda: egress_mod.resolve(req.state_dir, req.egress_profile, run_id=req.run_id, attempt_id=req.attempt_id,
-                                      runtime_id=req.runtime_id, owners=c.env.owners, allow_sticky=c.env.allow_sticky)
+    """The snapshot of the request's profile, read from the ROOT-OWNED node catalogue (I1; never from the request or service state)
+    and bound to this attempt."""
+    return lambda: egress_mod.resolve(c.env.catalogue_dir or egress_mod.CATALOGUE_DIR, req.egress_profile, run_id=req.run_id,
+                                      attempt_id=req.attempt_id, runtime_id=req.runtime_id,
+                                      owners=c.env.catalogue_owners if c.env.catalogue_owners is not None else egress_mod.CATALOGUE_OWNERS,
+                                      allow_sticky=c.env.allow_sticky)
 
 
-def _negotiate(c, backend, req):
+def _negotiate(c, backend, req, binding=None):
     hooks = backend.negotiation_hooks()
     if req.network_policy == "controlled-egress":
         hooks["egress_resolve"] = _egress_resolve(c, req)
@@ -599,8 +661,9 @@ def _negotiate(c, backend, req):
         return policy.negotiate(c.node, policy.Request(backend=req.backend, network_policy=req.network_policy, trusted_host=req.trusted_host,
                                                        authorization=req.authorization, grants=tuple(g.partition("=")[0] for g in req.grants),
                                                        egress_profile=req.egress_profile),
-                                store=conn, registry=c.env.authz_registry, run_id=req.run_id, attempt_id=req.attempt_id, session="controller",
-                                unattended=req.unattended, euid=c.env.euid, accounts=c.env.accounts, console=c.env.console, **hooks)
+                                store=conn, registry=c.registry, run_id=req.run_id, attempt_id=req.attempt_id, session="controller",
+                                unattended=req.unattended, euid=c.env.euid, accounts=c.env.accounts, console=c.env.console, binding=binding,
+                                **hooks)
     finally:
         conn.close()
 
@@ -640,7 +703,7 @@ def controller_main(req, env=None, *, mode="run"):
     before the session exists is `refused` (nothing was touched); a failure after it is `failed` with what still blocks."""
     env = env or Env()
     try:
-        with open_session(req, env) as c:
+        with open_session(req, env, mode=mode) as c:
             c.launched = False
             if mode == "cleanup":
                 return _cleanup_only(c)
@@ -690,7 +753,8 @@ def _drive(c):
         runtime_id=req.runtime_id, track=c.tracker, meta=_meta(c), closure_check=env.closure_check or (lambda: _closure_check(c)),
         continuity_check=lambda: c.runtime.require_continuity(c.read_client), egress_image=egress_img)
     c.backend = backend
-    neg = _negotiate(c, backend, req)
+    binding = _a1_binding(c, img, egress_img)
+    neg = _negotiate(c, backend, req, binding)
     env.point("after_negotiate")
     out = {"negotiated": {"backend": neg.backend, "network_policy": neg.network_policy, "status": neg.status, "checks": list(neg.checks)}}
     if neg.egress is not None:
@@ -711,9 +775,9 @@ def _drive(c):
         prepared = credentials.prepare(list(req.grants), declared=spec.required_credential_names, profile=c.node.profile,
                                        network_policy=req.network_policy, run_id=req.run_id, attempt_id=req.attempt_id,
                                        environ=env.environ if env.environ is not None else os.environ, authorization=req.authorization,
-                                       registry=env.authz_registry, prerequisites_verified=True,
+                                       registry=c.registry, prerequisites_verified=True,
                                        enforcement_verified=neg.status == "enforced", egress=neg.egress,
-                                       egress_verified=policy.egress_verified(neg))
+                                       egress_verified=policy.egress_verified(neg), binding=binding)
         notes = _notes(req)
         c.tracker.on_worker = lambda oid: credentials.record_exposures(
             c.store, prepared, holder=req.holder, token=req.token, attempt_id=req.attempt_id, worker_obligation_id=oid, notes=notes,
@@ -787,7 +851,7 @@ def _negotiate_host(c, req):
     try:
         return policy.negotiate(c.node, policy.Request(backend=req.backend, network_policy=req.network_policy, trusted_host=req.trusted_host,
                                                        authorization=req.authorization, grants=tuple(g.partition("=")[0] for g in req.grants)),
-                                store=conn, registry=c.env.authz_registry, run_id=req.run_id, attempt_id=req.attempt_id, session="controller",
+                                store=conn, registry=c.registry, run_id=req.run_id, attempt_id=req.attempt_id, session="controller",
                                 unattended=req.unattended, euid=c.env.euid, accounts=c.env.accounts, console=c.env.console)
     finally:
         conn.close()
@@ -860,7 +924,7 @@ def _drive_host(c, spec):
         prepared = credentials.prepare(list(req.grants), declared=spec.required_credential_names, profile=c.node.profile,
                                        network_policy=req.network_policy, run_id=req.run_id, attempt_id=req.attempt_id,
                                        environ=env.environ if env.environ is not None else os.environ, authorization=req.authorization,
-                                       registry=env.authz_registry, prerequisites_verified=True, enforcement_verified=False)
+                                       registry=c.registry, prerequisites_verified=True, enforcement_verified=False)
         notes = _notes(req)
         c.tracker.on_worker = lambda oid: credentials.record_exposures(
             c.store, prepared, holder=req.holder, token=req.token, attempt_id=req.attempt_id, worker_obligation_id=oid, notes=notes,
