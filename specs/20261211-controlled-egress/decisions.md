@@ -359,3 +359,13 @@ The maintainer accepted checkpoint 56186ea and WF-009's D-NATCONT-1 fallback.
 - **Fail-closed.** Native-on-container stays refused until H1–H8 and the required integration scenarios pass.
 - **Excluded:** a fourth image, host-path mounts, full-history exposure to the implementation worker, and any security-policy downgrade.
 - **Budget:** within the existing authorization and CI budgets.
+
+## I13-P1 implementation refinements (2026-12-13, completion round)
+
+- **Gate path.** The closure keeps the plugin's layout under `/opt/wellforge/gate`, so the gate is `/opt/wellforge/gate/scripts/native-gate.py`: `native-gate.py` locates its plugin as the parent of its own directory.
+- **Delegated gate exit.** A delegated gate that finds nothing to stop on exits `pending-verifier` (6), not `accepted` (0). The supervisor's current mapping treats 6 as a failure, so an unwired path fails closed; acceptance is only the runner's binding of the trusted verdict (amendment item 7).
+- **Package pins.** The history verifier's packages are resolved by `publish.py` in the pinned base like the other images (the fixed Debian snapshot is dropped: one resolution path per definition).
+- **Scanner configuration.** One copy: the closure's `config/gates/betterleaks.toml`, verified with the closure; the image directory's copy is removed.
+- **Verifier uid 10001**, confirmed by P2's WF-008A attempt model; `publish.py` checks 10001 for the history verifier.
+- **Publication pin.** A gate-runtime image's publication pin carries `gate_runtime_sha256`; `forge-node image pull` refuses an image whose label differs from it, and refuses the field on an image without the gate runtime.
+
