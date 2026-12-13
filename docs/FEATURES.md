@@ -86,7 +86,7 @@ Key properties:
   `profile: full | native` (spec frontmatter > `.forge/manifest.json` > `full`). Native runs
   PREPARE → EXECUTE → VERIFY → DELIVER with the main loop as the only builder and
   `scripts/native-gate.py` as the judge: `prepare` (refuses a critical or unknown footprint,
-  records `base:`, outputs the goal and the effective (policy-derived) risk, readiness of every mandatory check — reported once, never auto-installed),
+  records `base:`, outputs the goal and the effective (policy-derived) risk, readiness of every mandatory check — reported once, never auto-installed; a footprint directory such as `docs/**` is the documentation tree, so a documentation-only feature has no stack check to run, while code that no stack owns still blocks them all),
   `record-review` (one `reviewer` pass in a separate context: AC → proof, blocking findings,
   OWASP coverage for HTTP surfaces) and `verify` (risk from the diff's paths and changed lines,
   scope, authorization, mandatory checks run or reused by revision/environment/policy/toolchain;
@@ -654,7 +654,7 @@ there is no TLS interception or DLP. **Also integrated on the WF-008C branch:**
 - **Credential delivery.** An authorized grant reaches only the granted worker, over the bootstrap's stdin. A fixed probe checks its digest in the worker and prints only `match`, `mismatch` or `absent`.
 - **API-key mode.** Claude Code has a distinct `api-key-container` mode: container backend, controlled egress, the pinned model only, no fallback. It keeps the `--setting-sources user` / strict-MCP / no-hooks boundary.
 - **Trusted history verifier** for isolated native runs. It is a pinned container with network `none` and no grants. It receives a data-only bundle and decides every history-dependent check. A repository's own scanner exclusions are reported as findings, never honoured.
-- **Native gate.** It runs from a pinned runtime inside the worker image, in a fresh gate container. The runtime's digest must match the build provenance and the control plane's own copy.
+- **Native gate.** It runs from a pinned runtime inside the worker image, in a fresh gate container. The runtime's digest must match the build provenance and the control plane's own copy. Its delegated `prepare` treats the history checks (secret scan, linear history, commit lint) as the verifier's: their tools live in the verifier image, not the worker's, so their absence in the worker never makes prepare not-ready. On the host, prepare still requires them.
 - **Images.** Built and published to private GHCR for linux/arm64 by a dedicated workflow, and pulled by platform-manifest digest (`forge-node image pull --kind`).
 - **Node hardening.** The node unit is sandboxed.
 
