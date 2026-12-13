@@ -612,7 +612,10 @@ def _verify_image(c):
     im = c.req.image
     return images.verify(c.fence.client, im["image_id"], definition=images.load_definition(im["definition"]), state_dir=c.req.state_dir,
                          platform=tuple(im["platform"]), repo_digest=im.get("repo_digest"), owners=c.env.owners,
-                         allow_sticky=c.env.allow_sticky)
+                         allow_sticky=c.env.allow_sticky,
+                         # WF-008C I13-P1: a gate-runtime image is admitted only when its protected record and label equal the
+                         # closure digest the CALLER computed from its own plugin (never the image's own claim)
+                         gate_runtime_sha256=im.get("gate_runtime_sha256"))
 
 
 EGRESS_LOST = "egress_enforcement_lost"
