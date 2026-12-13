@@ -235,5 +235,39 @@ check("DS7: history_gap is None outside a work tree (the submit-time spec copy i
       FS.history_gap(tempfile.gettempdir()), None)
 
 
+# WF-008C I13-P1: --delegate-history (set only by the runner, isolated backend, depth-1 checkout). The history half is the
+# trusted verifier's: reported as delegated, never as passed, and never an acceptance on its own (exit pending-verifier).
+d = prepared()
+implement(d)
+review(d)
+c = clone(d, "--depth", "1")
+code, data, err = run("verify", c)
+check("DX1: host mode on a depth-1 clone still stops on truncated history (unchanged)",
+      (code != 0, any("history incomplete" in x for x in data.get("stopped", []))), (True, True))
+code, data, err = run("verify", c, "--delegate-history")
+check("DX1: delegated mode does not stop on the shallow boundary; the history checks are delegated, the rest run",
+      ({k: v["result"] for k, v in data.get("checks", {}).items() if k in FS.HISTORY_CHECKS}, data.get("stopped"),
+       any("history incomplete" in f for f in data.get("failing", []))),
+      ({k: "delegated" for k in FS.HISTORY_CHECKS}, [], False))
+check("DX1: ... and the delegated items are named", data.get("delegated"), ["history-assessment"] + sorted(FS.HISTORY_CHECKS))
+check("DX3: a gap that is not history-dependent still fails in delegated mode (the clone has no review: incomplete, never pending)",
+      (code, data.get("outcome"), any("no independent review" in f for f in data.get("failing", []))),
+      (NG.EXIT["incomplete"], "incomplete", True))
+code, data, err = run("verify", d, "--delegate-history")
+check("DX2: delegated mode never accepts on its own: a clean revision is pending-verifier (exit 6), not accepted",
+      (code, data.get("outcome")), (NG.EXIT["pending-verifier"], "pending-verifier"))
+code, data, err = run("verify", d)
+check("DX2: the same revision in host mode is accepted (host semantics unchanged)", (code, data.get("outcome")), (0, "accepted"))
+cleanup(c, d)
+d = project()
+c = clone(d, "--depth", "1")
+code, data, err = run("prepare", c, "--delegate-history")
+check("DX4: delegated prepare on a depth-1 clone is pending-verifier (the predating check is the verifier's)",
+      (code, data.get("delegated"), "base:" in open(os.path.join(c, SPEC)).read()),
+      (NG.EXIT["pending-verifier"], ["history-assessment"], True))
+code, data, err = run("prepare", clone(d, "--depth", "1"))
+check("DX4: host prepare on the same depth-1 clone still refuses (unchanged)", code, 3)
+cleanup(c, d)
+
 print(f"\nnative-gate-history: {passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

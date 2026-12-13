@@ -1649,24 +1649,28 @@ def check_record_holds(c, feature_rel, root, pol, toolchain=None, at=None):
     return True, ea["reason"]
 
 
-def native_done_gate(tier, assessment, runs, feature_rel, root, pol, obligations=None):
-    """THE native done gate: the GATE_CONDITIONS rows that apply at `native`. Each failing line is
-    classed incomplete (mandatory evidence or authorization missing) or remediation (the work is
-    wrong); the outcome is accepted only with no failing line."""
-    fails = []
+# The mandatory checks that judge history, not the tree: on an isolated backend the trusted history verifier runs
+# them (WF-008C I13, amendment I13-P1), and the gate in the depth-1 checkout reports them as delegated.
+HISTORY_CHECKS = ("secret-scan", "linear-history", "commit-lint")
+
+
+def native_history_rows(assessment):
+    """The native done gate's rows that read history (the base..HEAD risk, scope and diff assessment, the predating
+    work, truncated history and the authorization recorded at prepare): (class, message) pairs. ONE definition, used by
+    `native_done_gate` and by the trusted history verifier (WF-008C I13), so both judge them identically."""
+    lead, rest = _history_rows(assessment)
+    return lead + rest
+
+
+def _history_rows(assessment):
+    """(the risk row, the other history rows): `native_done_gate` keeps its row order (risk before policy and footprint)."""
+    lead, fails = [], []
     allowed = (catalogue_profiles().get(NATIVE) or {}).get("risks", ["low", "standard"])
-    if tier not in (catalogue_profiles().get(NATIVE) or {}).get("tiers", []):
-        fails.append(("incomplete", f"the native profile does not run tier {tier}"))
     if assessment["effective"] not in allowed:
-        fails.append(("incomplete", f"risk is {assessment['effective']} — escalation required: native delivers "
-                      f"only {'/'.join(allowed)}; the work is preserved and needs the operator's authorization "
-                      "and the full profile's obligations (no pre-implementation approval or design review is "
-                      "claimed for it). " + "; ".join(assessment["reasons"][:4])))
-    if assessment["policy"] is None:
-        fails.append(("incomplete", "the risk policy is unreadable: critical impact cannot be ruled out, and a "
-                      "non-low classification alone does not admit the work to the native policy"))
-    if not assessment["footprint"] or not assessment["footprint_assessed"]:
-        fails.append(("incomplete", "footprint not declared or not assessable"))
+        lead.append(("incomplete", f"risk is {assessment['effective']} — escalation required: native delivers "
+                     f"only {'/'.join(allowed)}; the work is preserved and needs the operator's authorization "
+                     "and the full profile's obligations (no pre-implementation approval or design review is "
+                     "claimed for it). " + "; ".join(assessment["reasons"][:4])))
     if assessment["diff"]["outside"]:
         fails.append(("remediation", f"{len(assessment['diff']['outside'])} changed path(s) outside the authorized "
                       f"footprint: {', '.join(assessment['diff']['outside'][:5])}"))
@@ -1678,6 +1682,29 @@ def native_done_gate(tier, assessment, runs, feature_rel, root, pol, obligations
         fails.append(("incomplete", p))
     for ch in assessment["authorization"]["changed"]:
         fails.append(("incomplete", f"authorization changed since prepare: {ch}"))
+    return lead, fails
+
+
+def native_done_gate(tier, assessment, runs, feature_rel, root, pol, obligations=None, delegated=False):
+    """THE native done gate: the GATE_CONDITIONS rows that apply at `native`. Each failing line is
+    classed incomplete (mandatory evidence or authorization missing) or remediation (the work is
+    wrong); the outcome is accepted only with no failing line.
+
+    `delegated` (WF-008C I13, isolated backends only): the history rows (`native_history_rows`) and the
+    HISTORY_CHECKS are not judged here - the depth-1 checkout cannot - and are listed in `delegated`; the
+    runner accepts only with the trusted verifier's bound verdict for each of them. An `accepted` from a
+    delegated gate is therefore never acceptance on its own."""
+    fails = []
+    if tier not in (catalogue_profiles().get(NATIVE) or {}).get("tiers", []):
+        fails.append(("incomplete", f"the native profile does not run tier {tier}"))
+    lead, hist = _history_rows(assessment) if not delegated else ([], [])
+    fails += lead
+    if assessment["policy"] is None:
+        fails.append(("incomplete", "the risk policy is unreadable: critical impact cannot be ruled out, and a "
+                      "non-low classification alone does not admit the work to the native policy"))
+    if not assessment["footprint"] or not assessment["footprint_assessed"]:
+        fails.append(("incomplete", "footprint not declared or not assessable"))
+    fails += hist
     if not assessment["acs"]:
         fails.append(("incomplete", "spec.md lists no acceptance criteria (- AC-n: ...)"))
     at = assessment.get("at")
@@ -1692,6 +1719,8 @@ def native_done_gate(tier, assessment, runs, feature_rel, root, pol, obligations
     if obligations is not None:
         recs = _check_records(runs)
         for cid in obligations["mandatory"]:
+            if delegated and cid in HISTORY_CHECKS:
+                continue
             c = recs.get(cid)
             if not c:
                 fails.append(("incomplete", f"mandatory check {cid}: no gate record (run native-gate.py verify)"))
@@ -1708,9 +1737,13 @@ def native_done_gate(tier, assessment, runs, feature_rel, root, pol, obligations
                 fails.append(("incomplete", f"mandatory check {cid}: result {res!r} is not a pass"))
     kinds = {k for k, _ in fails}
     outcome = "accepted" if not fails else ("incomplete" if "incomplete" in kinds else "remediation-required")
-    return {"profile": NATIVE, "tier": tier, "passes": not fails, "outcome": outcome,
-            "failing": [m for _k, m in fails], "classes": [k for k, _m in fails],
-            "mandatory": (obligations or {}).get("mandatory"), "risk_policy": assessment["policy"]}
+    out = {"profile": NATIVE, "tier": tier, "passes": not fails, "outcome": outcome,
+           "failing": [m for _k, m in fails], "classes": [k for k, _m in fails],
+           "mandatory": (obligations or {}).get("mandatory"), "risk_policy": assessment["policy"]}
+    if delegated:
+        out["delegated"] = ["history-assessment"] + [c for c in (obligations or {}).get("mandatory") or []
+                                                     if c in HISTORY_CHECKS]
+    return out
 
 
 # ── tier + gate ──────────────────────────────────────────────────────────────────

@@ -47,7 +47,10 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
-EXIT = {"accepted": 0, "remediation-required": 1, "incomplete": 2, "refused": 3, "not-ready": 4, "usage": 5}
+EXIT = {"accepted": 0, "remediation-required": 1, "incomplete": 2, "refused": 3, "not-ready": 4, "usage": 5,
+        # WF-008C I13-P1: a delegated (--delegate-history) gate that found nothing to stop on is NOT an acceptance: it
+        # exits here, and only the runner's binding of the trusted history verifier's verdict can turn it into one
+        "pending-verifier": 6}
 CHECK_TIMEOUT = int(os.environ.get("WF_NATIVE_CHECK_TIMEOUT", "1200"))
 DOC_PATH = re.compile(r"(\.md|\.rst|\.adoc)$|^(docs|specs)/|(^|/)(LICENSE|CHANGELOG)[^/]*$", re.I)
 COMMIT_TYPES = ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"]
@@ -385,7 +388,12 @@ def cmd_prepare(args):
         refusals.append("footprint must be repo-relative globs (no absolute paths, no '..')")
     head_now = git(root, "rev-parse", "HEAD")
     head_now = head_now.strip() if head_now else None
-    if a.get("history"):
+    delegated = bool(getattr(args, "delegate_history", False))
+    if delegated:
+        # WF-008C I13 (isolated backend, depth-1 checkout): truncated history and the predating-work check are the
+        # trusted history verifier's; nothing here is judged on the shallow boundary, and nothing is accepted on it
+        pass
+    elif a.get("history"):
         # truncated history: no predating verdict is possible (it would date every file to the shallow boundary)
         refusals.append("history incomplete: " + a["history"])
     else:
@@ -397,6 +405,7 @@ def cmd_prepare(args):
     elif obligations.get("policy_error"):
         refusals.append("project verification policy: " + obligations["policy_error"])
     result = {"feature": slug, "goal": goal, "tier": tier, "profile": profile,
+              **({"delegated": ["history-assessment"]} if delegated else {}),
               "risk": {"effective": risk_now, "declared": a["declared"], "footprint": a["footprint_risk"], "security_surface": a["security_surface"], "policy": a["policy"],
               "reasons": a["reasons"][:6]}, "acs": a["acs"], "footprint": a["footprint"]}
     if refusals:
@@ -435,7 +444,7 @@ def cmd_prepare(args):
               "that cannot be accepted. Report this once; continue only with explicit implementation-only "
               "authorization:\n  " + "\n  ".join(blocked), file=sys.stderr)
         return EXIT["not-ready"]
-    return 0
+    return EXIT["pending-verifier"] if delegated else 0
 
 
 # ── record-review ───────────────────────────────────────────────────────────────────────────────
@@ -519,12 +528,16 @@ def cmd_verify(args):
     dirty = [p for p in (git(root, "status", "--porcelain", "--untracked-files=all") or "").splitlines()
              if p[3:] and not FS._bookkeeping_path(p[3:], rel)]
     checks, stop = {}, []
+    delegated = bool(getattr(args, "delegate_history", False))
     allowed = (FS.catalogue_profiles().get(FS.NATIVE) or {}).get("risks", [])
-    if a["effective"] not in allowed:
-        stop.append(f"risk {a['effective']}: affected work stops here (escalation)")
-    if a.get("history"):
+    # delegated (WF-008C I13): the diff half of the risk, the history and the authorization are the trusted verifier's;
+    # what this checkout CAN judge (the declared and footprint risk) still stops the work here
+    risk_here = max(a["declared"], a["footprint_risk"], key=FS.RISK_RANK.get) if delegated else a["effective"]
+    if risk_here not in allowed:
+        stop.append(f"risk {risk_here}: affected work stops here (escalation)")
+    if a.get("history") and not delegated:
         stop.append("history incomplete: no check runs on truncated history (" + a["history"] + ")")
-    if a["authorization"]["changed"]:
+    if a["authorization"]["changed"] and not delegated:
         stop.append("authorization changed since prepare")
     if dirty:
         stop.append(f"uncommitted changes ({', '.join(p[3:] for p in dirty[:3])}): evidence binds to a commit")
@@ -535,10 +548,16 @@ def cmd_verify(args):
         wanted = list(obligations["mandatory"]) + [c for c in (args.also or []) if c not in obligations["mandatory"]]
         stack_tools = {n: s.get("tools") for n, s in (cmds.get("stacks") or {}).items()}
         done = {}
-        for cid, sdir, stack, cspec, why in plan_checks(wanted, cmds, root, a["diff"]["paths"], obligations["mandatory"]):
+        # delegated: the changed paths are not knowable at depth 1, so every stack the AUTHORIZED footprint touches is
+        # checked (a superset: the trusted verifier refuses a diff outside the footprint)
+        paths = footprint_paths(root, a["footprint"]) if delegated else a["diff"]["paths"]
+        for cid, sdir, stack, cspec, why in plan_checks(wanted, cmds, root, paths, obligations["mandatory"]):
             mandatory = cid in obligations["mandatory"]
             key = cid if sdir is None else f"{cid}@{sdir or '.'}"
-            if cspec is None:
+            if delegated and cid in FS.HISTORY_CHECKS:
+                res = {"result": "delegated", "summary": "judged by the trusted history verifier (WF-008C I13)",
+                       "duration_s": 0}
+            elif cspec is None:
                 res = {"result": "blocked", "summary": why, "duration_s": 0}
             elif cspec.get("not_applicable"):
                 res = {"result": "not-applicable", "summary": why, "duration_s": 0}
@@ -572,7 +591,8 @@ def cmd_verify(args):
             entry["places"][key] = res
         for cid, entry in checks.items():
             results = [p["result"] for p in entry["places"].values()]
-            entry["result"] = ("fail" if "fail" in results else "blocked" if "blocked" in results else
+            entry["result"] = ("delegated" if results and all(r == "delegated" for r in results) else
+                               "fail" if "fail" in results else "blocked" if "blocked" in results else
                                "pass" if "pass" in results else "not-applicable")
             entry["summary"] = "; ".join(f"{k}: {p.get('summary')}" for k, p in entry["places"].items())[:600]
             entry["duration_s"] = round(sum(p.get("duration_s") or 0 for p in entry["places"].values()), 1)
@@ -584,7 +604,12 @@ def cmd_verify(args):
     # The decision: forge-state's native_done_gate over every run, this one included.
     run_id = new_run_id("verify", slug)
     probe = dict(payload, producer="native-gate", run_id=run_id, finished=now(), feature=slug)
-    gate = FS.native_done_gate(tier, a, runs + [probe], rel, root, pol, obligations)
+    gate = FS.native_done_gate(tier, a, runs + [probe], rel, root, pol, obligations,
+                               **({"delegated": True} if delegated else {}))
+    if delegated:
+        payload["native"]["delegated"] = gate.get("delegated")
+        if gate["outcome"] == "accepted":           # never an acceptance on its own (I13-P1 item 7)
+            gate = dict(gate, outcome="pending-verifier")
     payload["native"].update(outcome=gate["outcome"], failing=gate["failing"], classes=gate["classes"],
                              duration_s=round(time.time() - t_all, 1))
     payload["result"] = {"accepted": "completed", "remediation-required": "escalated"}.get(gate["outcome"], "partial")
@@ -593,7 +618,8 @@ def cmd_verify(args):
                       "risk": {"effective": a["effective"], "policy": a["policy"], "reasons": a["reasons"][:6]},
                       "checks": {c: {"result": e["result"], "mandatory": e["mandatory"], "duration_s": e["duration_s"],
                                      "summary": e["summary"][:200]} for c, e in checks.items()},
-                      "stopped": stop, "failing": gate["failing"]}, indent=2))
+                      "stopped": stop, "failing": gate["failing"],
+                      **({"delegated": gate.get("delegated")} if delegated else {})}, indent=2))
     return EXIT[gate["outcome"]]
 
 
@@ -606,6 +632,11 @@ def main(argv=None):
         p.add_argument("--root", default=".")
         if name == "verify":
             p.add_argument("--also", nargs="*", help="discretionary checks to run and record (e.g. mutation)")
+        if name in ("prepare", "verify"):
+            # WF-008C I13: set ONLY by the runner for a gate attempt on an isolated backend (a depth-1 checkout). The
+            # history-dependent assessment and checks are then reported as delegated, never as passed: acceptance needs
+            # the trusted history verifier's bound verdict as well (forgesched/historyverify.py).
+            p.add_argument("--delegate-history", action="store_true", help=argparse.SUPPRESS)
         if name == "record-review":
             p.add_argument("--file", required=True, help="the reviewer's output, ending with its REVIEW: block")
             p.add_argument("--context", required=True, help="the reviewer's separate context id (agent or session id)")
