@@ -122,11 +122,20 @@ _FS = None
 
 
 def forge_state():
+    """forge-state.py next to this package. Missing or unloadable (a broken install): `plan_not_executable`, reason
+    `forge_state_unavailable`, structured and journaled like every refusal, never an unhandled error that drops the
+    operator's connection without a reply (WF-008C track D: found by the installed-bundle acceptance)."""
     global _FS
     if _FS is None:
-        sp = importlib.util.spec_from_file_location("wf_forge_state", os.path.join(_SCRIPTS, "forge-state.py"))
-        mod = importlib.util.module_from_spec(sp)
-        sp.loader.exec_module(mod)
+        path = os.path.join(_SCRIPTS, "forge-state.py")
+        try:
+            sp = importlib.util.spec_from_file_location("wf_forge_state", path)
+            mod = importlib.util.module_from_spec(sp)
+            sp.loader.exec_module(mod)
+        except Exception as e:  # noqa: BLE001 - an install without its workflow state engine admits nothing
+            raise SchedError("plan_not_executable", "the workflow state engine %s cannot be loaded (%s): the installed "
+                             "release is incomplete; run `forge-node verify`, then reinstall the release" % (path, type(e).__name__),
+                             {"reason": "forge_state_unavailable", "path": path}) from None
         _FS = mod
     return _FS
 
