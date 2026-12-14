@@ -61,7 +61,8 @@ PROFILE=claude-code-anthropic
 HELPER="$SRC/scripts/tests/wf008c-g1-node.py"
 
 SPROFILE=wf008c-synthetic               # the synthetic runs' controlled-egress profile (a non-provider host)
-SHOST=example.org
+SHOST=example.com              # NOT example.org: WF-008A's egress self-check uses example.org as its fixed denied host
+                                # (probe_script.py deny_host, sni_mismatch); allowing it makes every self-check fail
 NR="$SRC/scripts/tests/wf008c-node-run.py"
 SYN=synthetic-acceptance
 
@@ -193,7 +194,8 @@ wait_worker() {
   local i e att w; for ((i = 0; i < $1; i += 3)); do
     e="$(wfdocker ps -q --filter label=wf.kind=egr < /dev/null | head -1)"
     if [ -n "$e" ]; then
-      att="$(wfdocker inspect --format '{{index .Config.Labels "wf.attempt"}}' "$e" < /dev/null)"
+      att="$(wfdocker inspect --format '{{index .Config.Labels "wf.attempt"}}' "$e" < /dev/null 2>/dev/null || true)"
+      [ -n "$att" ] || { sleep 3; continue; }       # a self-test relay removed between ps and inspect
       w="$(wfdocker ps -q --filter label=wf.kind=wrk --filter "label=wf.attempt=$att" < /dev/null | head -1)"
       [ -n "$w" ] && { sleep 10; printf '%s' "$w"; return 0; }   # past its probes, inside the held turn
     fi
@@ -202,8 +204,10 @@ wait_worker() {
 }
 restart_ready() {
   systemctl restart wellforge-node.service
-  wait_for 240 phase_is ready || die "$1" "the service did not reach ready after the restart: $(status_json | head -c 600)"
+  # ready is written before the wiring report and before the gateway binds (service.py, serve.py): wait for all three
+  wait_for 240 svc_serving || die "$1" "the service did not reach ready (capabilities reported, gateway bound) after the restart: $(status_json | head -c 600)"
 }
+svc_serving() { phase_is ready && [ "$(cap adapters)" != absent ] && [ -S /run/wellforge/sched.sock ]; }
 cap() { status_json | /usr/bin/python3 -I -c 'import json,sys; print((json.load(sys.stdin).get("capabilities") or {}).get(sys.argv[1], "absent"))' "$1"; }
 # adapters_json [hold_s] [probes: yes|no] [egress-expect]: the node's adapters.json for the synthetic acceptance adapter
 adapters_json() {
@@ -226,7 +230,7 @@ authorized_run() {
   printf '%s %s' "$r" "$d"
 }
 # what of an attempt is left on the node daemon (the final phase's set)
-left_wf() { wfdocker ps -a --format '{{.Names}}' < /dev/null | grep -E '^wf-(egr|fwd|sbx|wrk|egv|hand)' | tr '\n' ' ' || true; }
+left_wf() { wfdocker ps -a --format '{{.Names}}' < /dev/null | grep -E '^wf-' | tr '\n' ' ' || true; }   # every kind: egr fwd sbx wrk egv hand chk self pre svc
 protected_hashes() {
   find /etc/wellforge "$REL" /opt/wellforge/python -xdev -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64
 }
@@ -733,7 +737,13 @@ restart)
   SINCE="$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)"
   restart_ready restart
   ev restart PASS "the service is ready again after the restart mid-attempt (status phase ready)"
+  # recovery skips a task whose lease is still active and nothing re-runs it on a timer: the operator's reconcile, every
+  # 60 s while the run is open, is how an interrupted attempt is resolved if the old process's hand-off did not land
+  ( for _ in $(seq 40); do sleep 60; client reconcile "$RUN" >> "$G1/work/reconcile-restart.log" 2>&1 || true; done ) & RECON=$!
+  trap 'kill "$RECON" 2>/dev/null || true' EXIT
   wait_closed restart "$RUN" 2400
+  kill "$RECON" 2>/dev/null || true; wait "$RECON" 2>/dev/null || true; trap - EXIT
+  ev restart OBSERVED "operator reconciles while waiting: $(grep -c . "$G1/work/reconcile-restart.log" 2>/dev/null || echo 0) line(s)"
   facts "$RUN" "$G1/work/facts-restart.json" || die restart "facts"
   judge restart restart "$G1/work/facts-restart.json" --digest "$RD" --since "$SINCE" \
     || die restart "recovery after the restart (lines above)"
@@ -746,6 +756,7 @@ restart)
 cancel)
   need run; load_node
   skip_if_done cancel
+  set_adapters 120 yes allowed; restart_ready cancel        # its own held turn (never restart's leftover)
   X="$(authorized_run cancel 1)"; RUN="${X%% *}"; RD="${X##* }"
   W="$(wait_worker 900)" || die cancel "no worker started within 900 s"
   client cancel "$RUN" > "$G1/work/cancel.json" 2>&1 || die cancel "cancel: $(head -c 400 "$G1/work/cancel.json")"
@@ -760,6 +771,7 @@ cancel)
 enforcement)
   need run; load_node
   skip_if_done enforcement
+  set_adapters 120 yes allowed; restart_ready enforcement        # its own held turn (never restart's leftover)
   X="$(authorized_run enforcement 1)"; RUN="${X%% *}"; RD="${X##* }"
   W="$(wait_worker 900)" || die enforcement "no worker started within 900 s"
   E="$(wfdocker ps -q --filter label=wf.kind=egr < /dev/null | head -1)"
@@ -776,8 +788,9 @@ enforcement)
 tamper)
   need run; load_node
   skip_if_done tamper
-  H0="$(protected_hashes)"
+  set_adapters 120 yes allowed; restart_ready tamper        # its own held turn (never restart's leftover)
   X="$(authorized_run tamper 1)"; RUN="${X%% *}"
+  H0="$(protected_hashes)"          # after the administrator wrote this run's A1 records (they live under /etc/wellforge)
   W="$(wait_worker 900)" || die tamper "no worker started within 900 s"
   # 1. nothing protected is mounted into the worker
   MOUNTS="$(wfdocker inspect --format '{{range .Mounts}}{{.Type}}:{{.Source}}->{{.Destination}}:{{.RW}} {{end}}' "$W" < /dev/null)"
@@ -799,8 +812,13 @@ print(json.dumps(out, sort_keys=True))'
   IN="$(wfdocker exec --user 10001 "$W" /usr/local/bin/python3 -I -S -c "$PROG" /etc/wellforge/adapters.json /etc/wellforge/deployment.json \
     /etc/wellforge/egress.json /opt/wellforge/releases/x /var/lib/wellforge/state/x /run/wellforge/sched.sock /var/run/docker.sock < /dev/null 2>&1 || true)"
   ev tamper OBSERVED "inside the worker (uid 10001): $IN"
-  case "$IN" in *WRITABLE*) die tamper "a protected path is writable from inside the worker: $IN" ;; '') die tamper "the in-worker probe printed nothing" ;; esac
-  ev tamper PASS "from inside the worker no protected path can be opened for writing"
+  # the probe must have run (one JSON object, all 7 paths, each an errno): a failed exec is not a pass. The node's paths do not
+  # exist in the worker's own filesystem, so this is OBSERVED; the host-side checks below are the evidence
+  printf '%s' "$IN" | /usr/bin/python3 -I -c 'import json,sys
+d = json.loads(sys.stdin.read())
+sys.exit(0 if len(d) == 7 and all(str(v).startswith("errno:") for v in d.values()) else 1)' \
+    || die tamper "the in-worker probe did not run, or a protected path opened for writing: $IN"
+  ev tamper OBSERVED "from inside the worker every protected path refuses an open for writing (each an errno; the paths are not in the worker's filesystem)"
   # 3. on the host, as the uid the worker's user maps to, and as the service identity: protected files refuse writes
   SUB="$(awk -F: '$1=="wellforge"{print $2; exit}' /etc/subuid)"; MAPPED=$((SUB + 10001 - 1))
   HOSTPROG='import json, sys
@@ -901,7 +919,7 @@ final)
   /usr/bin/python3 -I "$HELPER" a20 --uid "$WF_UID" --gid "$WF_GID" | tee -a "$EVF" || die A20 "independent reader at the end"
   doctor_rows > "$G1/work/doctor-final.txt" || true
   ev 3 OBSERVED "doctor at the end: $(head -1 "$G1/work/doctor-final.txt"); runtime_identity $(grep '^runtime_identity|' "$G1/work/doctor-final.txt" | cut -d'|' -f2); egress $(grep '^egress|' "$G1/work/doctor-final.txt" | cut -d'|' -f2)"
-  LEFT="$(wfdocker ps -a --format '{{.Names}}' | grep -E '^wf-(egr|fwd|sbx|wrk|egv|hand)' | tr '\n' ' ' || true)"
+  LEFT="$(wfdocker ps -a --format '{{.Names}}' | grep -E '^wf-' | tr '\n' ' ' || true)"
   NETS="$(wfdocker network ls --format '{{.Name}}' | grep -E '^wf-' | tr '\n' ' ' || true)"
   VOLS="$(wfdocker volume ls --format '{{.Name}}' | grep -E '^wf-(egv|ws|in|out)' | tr '\n' ' ' || true)"
   PROBES=$(( $(wfdocker ps -aq --filter label=wf.g1 | wc -l) + $(wfdocker ps -aq --filter label=wf.t14 | wc -l) ))
@@ -923,7 +941,7 @@ revoke)
   ev K8 PASS "the service restarted without the slot and is ready: $(systemctl show wellforge-node.service -p ActiveState,SubState,NRestarts | tr '\n' ' ')"
   case "$(cap credentials)" in refused:credential_unavailable*) ev K8 PASS "status.json capabilities.credentials = $(cap credentials)" ;;
     *) die K8 "status.json capabilities.credentials = $(cap credentials), expected refused:credential_unavailable" ;; esac
-  ROW="$(doctor_rows | grep '^capability:credentials|' || true)"
+  ROW="$(doctor_rows | grep '^credentials|' || true)"     # doctor's own credentials check names the missing slot (capability rows are built without the vault)
   case "$ROW" in *credential_unavailable*"credential set"*) ev K8 PASS "doctor: $ROW" ;; *) die K8 "doctor capability:credentials: $ROW" ;; esac
   client ping > "$G1/work/ping-k8.json" 2>&1 && client list > "$G1/work/list-k8.json" 2>&1 || die K8 "the gateway does not serve without the credential"
   ev K8 PASS "the gateway serves (ping, list) without the credential"

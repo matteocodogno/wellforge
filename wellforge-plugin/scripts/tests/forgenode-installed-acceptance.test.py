@@ -352,9 +352,9 @@ def request(n):
 ADAPTERS = {"schema": "wellforge-node-adapters/1", "adapters": {SYN: {
     "kind": SYN, "deliverable": {"path": "docs/accept.md", "content": "# Accepted\n"},
     "digest_probe": {"name": SLOT, "expected_sha256": VALUE_SHA},
-    "egress_probe": {"host": "example.org", "port": 443, "via": "proxy", "expect": "allowed"}}}}
+    "egress_probe": {"host": "example.com", "port": 443, "via": "proxy", "expect": "allowed"}}}}
 CATALOGUE = {"schema": "wellforge.egress-catalogue/1", "profiles": {
-    EGRESS_PROFILE: {"destinations": [{"host": "example.org", "class": "project"}]}}}
+    EGRESS_PROFILE: {"destinations": [{"host": "example.com", "class": "project"}]}}}
 
 # ══ 3. the service probe: ONLY the installed release ═══════════════════════════════════════════════════════════════════
 PROBE = r'''
