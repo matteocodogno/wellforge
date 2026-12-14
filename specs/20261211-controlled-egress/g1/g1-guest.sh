@@ -416,6 +416,18 @@ EOF
   SECOPT="$(wfdocker info --format '{{.SecurityOptions}}')"
   case "$SECOPT" in *rootless*) ;; *) die install "the node's daemon is not rootless: $SECOPT" ;; esac
   ev install PASS "node daemon: $(wfdocker version --format 'server {{.Server.Version}}') rootless; $(wfdocker info --format 'driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}}'); socket $(stat -c '%a %u:%g' "$SOCK")"
+  # WF-008C amendment (image store): the EFFECTIVE store from the daemon's own /info: Driver overlay2, no containerd snapshotter
+  STORE="$(wfdocker info --format '{{json .}}' | python3 -I -S -c 'import json, sys
+i = json.load(sys.stdin); d = i.get("Driver"); s = i.get("DriverStatus")
+rows = s if isinstance(s, list) and all(isinstance(r, list) and len(r) == 2 and all(isinstance(x, str) for x in r) for r in s) else None
+snap = [r for r in (rows or []) if r[0].strip().lower() == "driver-type" or "io.containerd.snapshotter" in r[0] + r[1]]
+ok = d == "overlay2" and rows is not None and not snap
+print("%s Driver=%s DriverStatus=%s" % ("CLASSIC" if ok else "NOT-CLASSIC", d, json.dumps(s)))
+sys.exit(0 if ok else 1)')" \
+    || die install "the node's dockerd does not run the classic image store: $STORE"
+  ev install PASS "node daemon image store (effective, /info): $STORE; config $(stat -c '%a %U:%G' /etc/wellforge/docker-daemon.json) sha256 $(sha256sum /etc/wellforge/docker-daemon.json | cut -c1-64)"
+  pgrep -u "$WF_UID" -a -x dockerd | grep -q -- '--config-file=/etc/wellforge/docker-daemon.json' \
+    || die install "the running dockerd does not read the root-owned configuration (--config-file): $(pgrep -u "$WF_UID" -a -x dockerd | head -1)"
   [ "$(jq_py execution_profile < /etc/wellforge/deployment.json)" = "$SYN" ] || die install "deployment.json is not a synthetic acceptance node"
   ev install PASS "deployment.json execution_profile $SYN (install --acceptance-profile synthetic): NOT a production node"
   ev install OBSERVED "wellforge-node.service: $(systemctl is-enabled wellforge-node.service 2>&1 | head -1)/$(systemctl is-active wellforge-node.service 2>&1 | head -1) (not loaded until register-runtime)"

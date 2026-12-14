@@ -251,6 +251,21 @@ wait_for 180 "the node's own daemon answers" wfdocker version || fail "the node'
 sudo stat -c 'socket %n mode=%a owner=%U:%G' "$SOCK" || true
 wfdocker info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}' || fail "node daemon info"
 if wfdocker info --format '{{.SecurityOptions}}' | grep -q rootless; then ev AC-4 "dockerd of the service identity is rootless" "$(wfdocker info --format 'security={{.SecurityOptions}}')"; else fail "dockerd is not rootless"; fi
+# WF-008C amendment (image store): the EFFECTIVE store, from the daemon's own /info (not the file): Driver overlay2 and no
+# containerd snapshotter; the root-owned configuration and the --config-file argument on the running dockerd as evidence
+# store_of: one line `CLASSIC|NOT-CLASSIC Driver=<d> DriverStatus=<json>` from `docker info` JSON on stdin; exit 0 = classic
+store_of() { python3 -I -S -c 'import json, sys
+i = json.load(sys.stdin); d = i.get("Driver"); s = i.get("DriverStatus")
+rows = s if isinstance(s, list) and all(isinstance(r, list) and len(r) == 2 and all(isinstance(x, str) for x in r) for r in s) else None
+snap = [r for r in (rows or []) if r[0].strip().lower() == "driver-type" or "io.containerd.snapshotter" in r[0] + r[1]]
+ok = d == "overlay2" and rows is not None and not snap
+print("%s Driver=%s DriverStatus=%s" % ("CLASSIC" if ok else "NOT-CLASSIC", d, json.dumps(s)))
+sys.exit(0 if ok else 1)'; }
+STORE5="$(wfdocker info --format '{{json .}}' | store_of)"; STORE5RC=$?; say "image store: $STORE5"
+assert "the node's dockerd runs the classic image store (Driver overlay2, no containerd snapshotter): $STORE5" test "$STORE5RC" = 0
+ev AC-4 "node daemon image store (effective, /info)" "$STORE5"
+ev AC-4 "node daemon configuration" "$(sudo stat -c '%n %a %U:%G' /etc/wellforge/docker-daemon.json 2>&1) sha256 $(sudo sha256sum /etc/wellforge/docker-daemon.json 2>&1 | cut -c1-64); dockerd argv: $(pgrep -u "$WF_UID" -a -x dockerd 2>&1 | cut -d' ' -f2- | head -1)"
+assert "the running dockerd reads the root-owned configuration (--config-file)" bash -c "pgrep -u '$WF_UID' -a -x dockerd | grep -q -- '--config-file=/etc/wellforge/docker-daemon.json'"
 SCK5="$(sockcheck 2>&1)"; SCK5RC=$?; say "$SCK5"
 assert "the runtime socket conforms (numeric owner = service uid, 0600 set by the unit's ExecStartPost, no ACL, trusted chain, group = service gid or a mapped subordinate gid)" test "$SCK5RC" = 0
 ev AC-4 "runtime socket after install" "$SCK5"

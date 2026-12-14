@@ -526,6 +526,14 @@ Decision (option A, approved by the operator):
 - **Bounded.** This is a compatibility decision for the current supported runtime generation, not a portability
   assumption. Supporting containerd-aware image identity is a recorded future requirement.
 
+Implementation (2026-12-14, branch wf008c-int-store): `forgenode/imagestore.py` holds the daemon configuration
+(`/etc/wellforge/docker-daemon.json`: `features.containerd-snapshotter` false, `storage-driver` overlay2) and the one
+effective check of `GET /info`. The user unit runs `dockerd-rootless.sh --config-file=/etc/wellforge/docker-daemon.json`.
+The check is enforced by install (`image_store_preflight` before any change, `require_image_store` after the start),
+`verify`, doctor (`runtime_image_store`) and the service (before `ready` and before every dispatch). The new codes are
+`image_store_unsupported` and `image_store_migration_required`, and the WF-008B plan §11b carries the amendment.
+Operations: `docs/NODE-DEPLOYMENT.md` "Image store". Not yet run against a real Docker 29.10.2 daemon.
+
 CI registry token: the integration CI's registry token must not be inherited by unrelated or long-lived processes. It
 enters through the narrowest trusted boundary (the job's step), reaches the product on stdin only, leaves no stored
 authentication state, and is cleaned up deterministically; leak detection stays meaningful (no process exclusion), and

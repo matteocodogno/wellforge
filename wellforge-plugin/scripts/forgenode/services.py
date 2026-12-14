@@ -10,6 +10,9 @@ Exit-code mapping carried by every definition (plan §6): 0 = deliberate stop or
 an undecryptable file in the credentials directory, a missing slot is not loaded instead) are not restarted either. launchd has no per-status list, so `KeepAlive={SuccessfulExit: false}` restarts every non-zero exit;
 the bootstrap and service modes therefore exit 0 for anything deterministic.
 
+WF-008C amendment (2026-12-14, the classic image store): the rootless user unit passes the root-owned
+`<etc>/docker-daemon.json` to dockerd with `--config-file` (forgenode/imagestore.py), so no user daemon.json is read.
+
 What is deliberately absent: environment for the root jobs (the bootstrap and the Lima launcher start from what launchd
 sets), UserName/GroupName/InitGroups (both jobs drop through forgenode.privdrop themselves, A16/A18), sockets, Mach
 services, capabilities, network or egress keys (AC-10). `limactl autostart` is not used: it would point the VM job at an
@@ -25,6 +28,7 @@ import plistlib
 import re
 
 from . import config as CF
+from . import imagestore as IS
 from .errors import NodeError
 from .layout import LIMA_LABEL, RESTART_THROTTLE_S, SERVICE_LABEL, SYSTEMD_CREDENTIAL_PREFIX, Layout
 
@@ -191,7 +195,11 @@ def _linux(prod, cfg, python_version):
                      # dockerd-rootless.sh and dockerd refused or could not read. %t = the manager's runtime dir, %h = the account's home.
                      ("Environment", "HOME=%h"), ("Environment", "XDG_RUNTIME_DIR=%t"),
                      ("Environment", "XDG_CONFIG_HOME=%h/.config"), ("Environment", "XDG_DATA_HOME=%h/.local/share"),
-                     ("ExecStart", _exec_arg(DOCKERD_ROOTLESS, "ExecStart")),
+                     # WF-008C amendment (2026-12-14): dockerd reads ONLY the root-owned classic-image-store configuration
+                     # (forgenode/imagestore.py); dockerd-rootless.sh forwards its arguments to dockerd. The service identity's
+                     # ~/.config/docker/daemon.json is then never read, so it can neither override nor conflict.
+                     ("ExecStart", " ".join(_exec_arg(a, "ExecStart") for a in (
+                         DOCKERD_ROOTLESS, IS.config_arg(prod.docker_daemon_config)))),
                      # dockerd creates its socket 0660 and WF-008A refuses a group-writable runtime socket (fs.check_socket_path):
                      # the unit restricts it to its owner on every start (%t = the user's XDG_RUNTIME_DIR; found by the first real
                      # Linux run, T9, which had to chmod it by hand). Not escaped: `%t` is the specifier.

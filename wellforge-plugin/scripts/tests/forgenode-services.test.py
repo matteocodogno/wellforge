@@ -4,6 +4,7 @@ mapping in every definition: B4, B5), N5 (setgid IPC dir), AC-10 (no network, eg
 production bytes, refusal of values that could inject a directive, `parse` round trips; `plutil -lint` on darwin and
 `systemd-analyze verify` where present (otherwise reported SKIPPED, never a pass)."""
 import hashlib
+import json
 import os
 import plistlib
 import shutil
@@ -137,7 +138,7 @@ Environment=HOME=%h
 Environment=XDG_RUNTIME_DIR=%t
 Environment=XDG_CONFIG_HOME=%h/.config
 Environment=XDG_DATA_HOME=%h/.local/share
-ExecStart=/usr/bin/dockerd-rootless.sh
+ExecStart=/usr/bin/dockerd-rootless.sh --config-file=/etc/wellforge/docker-daemon.json
 ExecStartPost=/usr/bin/chmod 0600 %t/docker.sock
 Restart=on-failure
 RestartSec=30
@@ -150,6 +151,26 @@ U_NODE, U_DOCKER, U_TMP = (lin.service_definitions[k] for k in ("node_unit", "do
 C.check("node unit golden", dl[U_NODE].decode(), NODE_UNIT)
 C.check("docker user unit golden", dl[U_DOCKER].decode(), DOCKER_UNIT)
 C.check("tmpfiles golden (setgid 2750 svc:ops, N5)", dl[U_TMP].decode(), TMPFILES)
+# WF-008C amendment (image store): dockerd reads ONLY the root-owned classic-store configuration. Negative control: at
+# 926cf07 the unit's ExecStart is the bare dockerd-rootless.sh (the service identity's own daemon.json, or none, decides the
+# image store) and these checks fail.
+from forgenode import imagestore as IS  # noqa: E402
+_dx = S.parse(U_DOCKER, dl[U_DOCKER])["Service"]["ExecStart"]
+C.check("image store: the rootless unit passes exactly the root-owned config file to dockerd",
+        _dx, ["/usr/bin/dockerd-rootless.sh --config-file=" + lin.docker_daemon_config])
+C.check("image store: the config file lives in the protected etc directory", lin.docker_daemon_config,
+        "/etc/wellforge/docker-daemon.json")
+C.check("image store: a staging render names the PRODUCTION config path (content is root-independent)",
+        S.parse(U_DOCKER, render("linux", root=ROOT + "/stg-is")[L.Layout("linux", root=ROOT + "/stg-is").service_definitions[
+            "docker_user_unit"]])["Service"]["ExecStart"], _dx)
+C.check("image store: the daemon configuration is the documented key plus an explicit classic driver",
+        json.loads(IS.daemon_config_bytes()), {"features": {"containerd-snapshotter": False}, "storage-driver": "overlay2"})
+C.check("image store: the configuration bytes are canonical (sorted, indented, one trailing newline)",
+        IS.daemon_config_bytes(), b'{\n  "features": {\n    "containerd-snapshotter": false\n  },\n  "storage-driver": "overlay2"\n}\n')
+C.check("image store: macOS has no node dockerd configuration (the Lima guest's daemon is untouched)",
+        L.Layout("darwin").docker_daemon_config, None)
+C.true("image store: no macOS definition names the config file or --config-file",
+       not any(b"docker-daemon.json" in v or b"--config-file" in v for v in render("darwin").values()))
 C.check("unit paths", (U_NODE, U_DOCKER, U_TMP), ("/etc/systemd/system/wellforge-node.service",
                                                  "/etc/systemd/user/wellforge-docker.service", "/etc/tmpfiles.d/wellforge.conf"))
 
@@ -302,7 +323,8 @@ C.check("parse(docker unit)", S.parse(U_DOCKER, dl[U_DOCKER]), {
     "Unit": {"Description": ["WellForge rootless Docker daemon (WF-008B)"], "ConditionUser": ["wellforge"]},
     "Service": {"Type": ["notify"], "NotifyAccess": ["all"], "Delegate": ["yes"], "KillMode": ["mixed"],
                 "Environment": ["PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=%h", "XDG_RUNTIME_DIR=%t", "XDG_CONFIG_HOME=%h/.config",
-                                "XDG_DATA_HOME=%h/.local/share"], "ExecStart": ["/usr/bin/dockerd-rootless.sh"],
+                                "XDG_DATA_HOME=%h/.local/share"],
+                "ExecStart": ["/usr/bin/dockerd-rootless.sh --config-file=/etc/wellforge/docker-daemon.json"],
                 "ExecStartPost": ["/usr/bin/chmod 0600 %t/docker.sock"], "Restart": ["on-failure"], "RestartSec": ["30"]},
     "Install": {"WantedBy": ["default.target"]}})
 C.check("parse(tmpfiles)", S.parse(U_TMP, dl[U_TMP]),
@@ -351,6 +373,10 @@ if sa:
                 [ln for ln in out.splitlines() if any(s in ln for s in SYNTAX)], [])
 else:
     print("  systemd-analyze verify: SKIPPED: not a verification (systemd-analyze not present)")
+
+# WF-008C amendment: forgenode.imagestore (the effective classic-store check, its configuration, the preflight)
+import forgenode_imagestore_cases  # noqa: E402
+forgenode_imagestore_cases.run(C)
 
 T.cleanup(ROOT)
 print("forgenode-services: %d passed, %d failed" % (C.passed, C.failed))

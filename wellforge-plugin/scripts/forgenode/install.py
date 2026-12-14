@@ -18,6 +18,12 @@
 * `uninstall_plan` - unload, remove definitions and trees, remove identities; `<data>/state` and the deployment
   configuration are kept (a reinstall reuses the same ids: N12) unless `purge_state`, which first requires quiescence.
 
+WF-008C amendment (Linux, the classic image store, forgenode/imagestore.py): the plan starts with `image_store_preflight`
+(an existing runtime that may hold resources under another image store is refused `image_store_migration_required`
+before anything changes; only an empty one is stopped and switched), writes the root-owned `docker-daemon.json` with the
+definitions, and checks the EFFECTIVE store through the daemon right after starting it (`require_image_store`); `verify`
+byte-compares the file and checks the unit's `--config-file`.
+
 Root never writes under a service-owned path (B3): `node.json`, the Lima instance and the runtime registration are
 written by children running as the service identity. Service ids come from the deployment configuration and the account
 database, never from the service-owned `node.json`.
@@ -41,6 +47,7 @@ import time
 from . import bundle as BU
 from . import config as CF
 from . import identity as ID
+from . import imagestore as IS
 from . import lifecycle as LC
 from .errors import NodeError
 from .layout import LIMA_INSTANCE, LIMA_LABEL, PLATFORMS, SERVICE_LABEL, SHASUM_BIN, staging_ids
@@ -426,7 +433,14 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
     defs = _definitions(layout, cfg, release, definitions)
     plat, svc, ops = layout.platform, cfg["service"], cfg["ops"]
     who = authorized_by or cfg["authorized_by"]
-    steps = [
+    steps = []
+    if plat == "linux":
+        # WF-008C amendment (image store): first, before anything changes, an EXISTING runtime is judged; one that may hold
+        # resources under another image store is refused `image_store_migration_required` (imagestore.preflight_decision)
+        steps.append(Step("image_store_preflight", data_root=layout.runtime_data_root, home=layout.home_dir,
+                          config_path=layout.docker_daemon_config, socket=cfg["runtime"]["socket"], uid=svc["uid"],
+                          gid=svc["gid"], user=svc["user"]))
+    steps += [
         Step("ensure_group", name=svc["user"], gid=svc["gid"], role="service", platform=plat),
         Step("ensure_user", name=svc["user"], uid=svc["uid"], gid=svc["gid"], home=layout.home_dir, platform=plat),
         Step("ensure_group", name=ops["group"], gid=ops["gid"], role="ops", platform=plat),
@@ -442,6 +456,9 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
     steps.append(Step("write_file", path=layout.node_config, content=CF.dumps(cfg), mode=0o644, **_own(ids, "root", "root")))
     steps.append(Step("write_file", path=layout.operators_config, content=operators_bytes(cfg), mode=0o644,
                       **_own(ids, "root", "root")))
+    if plat == "linux":                          # the classic image store, read by dockerd through --config-file
+        steps.append(Step("write_file", path=layout.docker_daemon_config, content=IS.daemon_config_bytes(), mode=0o644,
+                          **_own(ids, "root", "root")))
     for path in sorted(defs):
         steps.append(Step("write_file", path=path, content=defs[path], mode=0o644, **_own(ids, "root", "root")))
     lima = {}
@@ -466,6 +483,8 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
         steps.append(Step("enable_linger", user=svc["user"]))
         steps.append(Step("load_service", key="docker_user_unit", path=defs_by_key["docker_user_unit"],
                           label=LINUX_UNITS["docker_user_unit"], scope="user", user=svc["user"], platform=plat))
+        # the EFFECTIVE store, through the daemon itself (never the file): anything but classic fails the install here
+        steps.append(Step("require_image_store", socket=cfg["runtime"]["socket"], uid=svc["uid"], gid=svc["gid"]))
     if canary_image is not None:                 # one-shot: the canary Id is already in the runtime (A13)
         steps += activation_steps(layout, cfg, release, ids=ids, canary_image=canary_image, authorized_by=who,
                                   runtime_id=runtime_id)
@@ -873,6 +892,8 @@ class _Executor:
             self._cmd([SYSTEMD_TMPFILES, "--create", path])
         elif scope == "user":
             self._cmd([SYSTEMCTL, "--global", "enable", label])
+            # a reinstall rewrote the unit (WF-008C: --config-file): the user manager must read it before the start
+            self._cmd([SYSTEMCTL, "--user", "--machine=%s@.host" % user, "daemon-reload"])
             self._cmd([SYSTEMCTL, "--user", "--machine=%s@.host" % user, "start", label])
         else:
             self._cmd([SYSTEMCTL, "daemon-reload"])
@@ -891,6 +912,35 @@ class _Executor:
             self._cmd([SYSTEMCTL, "disable", "--now", label], ok=None)
         return "unloaded"
 
+    # the runtime's image store (WF-008C amendment; forgenode/imagestore.py)
+    def _image_store_observe(self, socket, uid, gid, resources, wait_s=0.0):
+        raise NotImplementedError
+
+    def _data_root_state(self, data_root, home, uid, gid):
+        raise NotImplementedError
+
+    def _config_matches(self, config_path):
+        if not os.path.lexists(config_path):
+            return False
+        try:
+            return _read_regular(config_path, len(IS.daemon_config_bytes()) + 1) == IS.daemon_config_bytes()
+        except (NodeError, OSError):
+            return False
+
+    def _do_image_store_preflight(self, data_root, home, config_path, socket, uid, gid, user):
+        state = self._data_root_state(data_root, home, uid, gid)
+        matches = state == "present" and self._config_matches(config_path)
+        obs = (self._image_store_observe(socket, uid, gid, True)
+               if state == "present" and not matches else None)
+        decision = IS.preflight_decision(state, matches, obs)
+        if decision == "switch_empty":            # an EMPTY runtime under another store: stop it, the new unit starts it
+            self._cmd([SYSTEMCTL, "--user", "--machine=%s@.host" % user, "stop", LINUX_UNITS["docker_user_unit"]])
+        return decision
+
+    def _do_require_image_store(self, socket, uid, gid):
+        IS.require(self._image_store_observe(socket, uid, gid, False, IS.READY_WAIT_S))
+        return "classic"
+
     @staticmethod
     def lima_env(lima_bin, lima_home, home):
         """The fixed environment `limactl` gets (N8): never the caller's."""
@@ -904,7 +954,8 @@ class StagingExecutor(_Executor):
     Injected: `accounts` (the account database the identity steps check; default: empty, so they are recorded),
     `layers` (WF-008A identity layers for `provision_node`, run in-process), `dmi_uuid` (what `copy_dmi` writes)."""
 
-    def __init__(self, layout_root, *, accounts=None, layers=None, dmi_uuid="00000000-0000-4000-8000-000000000000"):
+    def __init__(self, layout_root, *, accounts=None, layers=None, dmi_uuid="00000000-0000-4000-8000-000000000000",
+                 runtime=None):
         if not layout_root or not os.path.isabs(layout_root) or layout_root == "/":
             raise ValueError("a staging executor needs an absolute staging root other than /")
         super().__init__(root=layout_root)
@@ -912,6 +963,9 @@ class StagingExecutor(_Executor):
         self.accounts = accounts if accounts is not None else ID.Snapshot()
         self.layers = layers
         self.dmi_uuid = dmi_uuid
+        # `runtime(resources) -> observation` (imagestore.observe's shape) stands for the node's daemon; None: no daemon
+        # in staging, so the effective-store step is recorded as not checked and an existing runtime is not inspectable
+        self.runtime = runtime
         self.commands = []
 
     def _ids(self, a):
@@ -938,6 +992,21 @@ class StagingExecutor(_Executor):
     def _do_copy_dmi(self, source, path, mode, owner, group, uid, gid):
         self._guard(path)
         return self._write_atomic(path, (self.dmi_uuid + "\n").encode(), *self._ids({"owner": owner, "group": group}), mode)
+
+    def _data_root_state(self, data_root, home, uid, gid):
+        self._guard(data_root)
+        return IS.data_root_state(data_root)
+
+    def _image_store_observe(self, socket, uid, gid, resources, wait_s=0.0):
+        if self.runtime is None:
+            return {"reachable": False, "error": "staging_no_daemon"}
+        return self.runtime(resources)
+
+    def _do_require_image_store(self, socket, uid, gid):
+        if self.runtime is None:
+            self.commands.append((["<image-store-check>", socket], uid, None))
+            return "not_checked"
+        return super()._do_require_image_store(socket, uid, gid)
 
     def _do_create_lima_instance(self, instance, template, limactl, lima_bin, lima_home, home, uid, gid):
         self._guard(lima_home)
@@ -1081,6 +1150,14 @@ class RealExecutor(_Executor):
 
     def _do_provision_node(self, **args):
         return provision_in_child(args)
+
+    def _data_root_state(self, data_root, home, uid, gid):
+        if not os.path.lexists(home):
+            return "absent"                            # a fresh node: no service-owned tree to look into yet
+        return LC.call_as_service(uid, gid, lambda: IS.data_root_state(data_root))
+
+    def _image_store_observe(self, socket, uid, gid, resources, wait_s=0.0):
+        return IS.probe(socket, uid, gid, resources=resources, wait_s=wait_s)
 
     def _do_register_runtime(self, python, script, state_dir, runtime_id, socket, canary_image, authorized_by, data_root,
                              uid, gid):
@@ -1237,8 +1314,44 @@ def verify(layout, cfg, *, ids, closure_policy=None, definitions=None, accounts=
                 have = None
             if have != want:
                 out.append(_finding(path, "definition", "missing" if have is None else "mismatch"))
+    if layout.platform == "linux":
+        out.extend(_image_store_findings(layout, rendered_units=definitions is None))
     out.extend(ID.verify(layout, cfg, accounts))
     return out
+
+
+def _image_store_findings(layout, *, rendered_units):
+    """WF-008C amendment (image store): the root-owned daemon configuration is exactly this release's (its digest is
+    reported), and - when the real unit rendering is in use - the installed rootless unit passes it with `--config-file`.
+    Owner, mode and the parent chain are the layout entry's findings. The EFFECTIVE store is doctor's and the service's
+    check (`runtime_image_store`), through the daemon; this one is read-only and file-level."""
+    from . import services as SVC
+    out, path, want = [], layout.docker_daemon_config, IS.daemon_config_bytes()
+    try:
+        have = _read_regular(path, len(want) + 1)
+    except (NodeError, OSError):
+        have = None
+    if have != want:
+        out.append(_finding(path, "image_store", "config_missing" if have is None else "config_mismatch",
+                            want_sha256=IS.daemon_config_sha256(),
+                            sha256=None if have is None else hashlib.sha256(have).hexdigest()))
+    if rendered_units:
+        unit = layout.service_definitions["docker_user_unit"]
+        arg = IS.config_arg(_prod_layout(layout).docker_daemon_config)
+        try:
+            parsed = SVC.parse(unit, _read_regular(unit, SVC.MAX_DEFINITION))
+            exec_start = parsed.get("Service", {}).get("ExecStart", [])
+        except (NodeError, OSError):
+            exec_start = None
+        if exec_start is not None and exec_start != ["%s %s" % (SVC.DOCKERD_ROOTLESS, arg)]:
+            out.append(_finding(unit, "image_store", "config_flag_missing", want=arg))
+    return out
+
+
+def _prod_layout(layout):
+    """The production layout of `layout`'s platform: unit CONTENT names production paths (services.render)."""
+    from .layout import Layout
+    return Layout(layout.platform)
 
 
 def _native(layout, release, policy):

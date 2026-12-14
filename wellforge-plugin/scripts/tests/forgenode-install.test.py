@@ -311,13 +311,13 @@ C.true("steps describe themselves without content bytes", "<" in [s for s in ste
 lin, lbdir, ldigest, lcfg = staged("plan-linux", "linux")
 lsteps = I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin))
 C.check("Linux step order (B8), no canary", compressed(lsteps),
-        ["identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi", "provision_node",
-         "enable_linger", "load_service:docker_user_unit"])
+        ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi",
+         "provision_node", "enable_linger", "load_service:docker_user_unit", "require_image_store"])
 C.check("Linux step order (B8), with a canary",
         compressed(I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin), canary_image="sha256:" + "c" * 64)),
-        ["identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi", "provision_node",
-         "enable_linger", "load_service:docker_user_unit", "register_runtime", "load_service:tmpfiles",
-         "load_service:node_unit"])
+        ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi",
+         "provision_node", "enable_linger", "load_service:docker_user_unit", "require_image_store", "register_runtime",
+         "load_service:tmpfiles", "load_service:node_unit"])
 C.raises("activation without a canary Id is refused", "config_invalid",
          lambda: I.activation_steps(lin, lcfg, {"python_version": "3.13.18+20261208"}, ids=IDS, canary_image="", authorized_by="t"))
 
@@ -870,6 +870,201 @@ C.check("A16 precondition: the installer parent has not loaded ctypes (forgework
 C.check("A16: the complete step-25 child (drop, verification, provision_or_match) succeeds with imports blocked "
         "after the drop", res.get("result"), "provisioned")
 C.true("... and node.json is written", res.get("node_json") is True)
+
+# ── WF-008C amendment: the runtime's image store (Linux; forgenode/imagestore.py) ──────────────────────────────────
+# Negative control: at 926cf07 none of this exists (no daemon configuration in the layout, no --config-file in the unit, no
+# preflight or effective-store step), so every check below fails there.
+from forgenode import imagestore as IS  # noqa: E402
+from forgenode import services as SVC  # noqa: E402
+
+CLASSIC = {"reachable": True, "Driver": "overlay2", "ServerVersion": "29.10.2",
+           "DriverStatus": [["Backing Filesystem", "extfs"], ["Supports d_type", "true"], ["Using metacopy", "false"],
+                            ["Native Overlay Diff", "true"], ["userxattr", "true"]]}
+CONTAINERD = {"reachable": True, "Driver": "overlayfs", "ServerVersion": "29.10.2",
+              "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]]}
+EMPTY = {"images": 0, "containers": 0, "volumes": 0, "networks": []}
+
+
+def daemon(obs, extra=None):
+    calls = []
+
+    def fake(resources):
+        calls.append(resources)
+        return dict(obs, **(dict(EMPTY, **(extra or {})) if resources else {}))
+    fake.calls = calls
+    return fake
+
+
+C.check("image store: the Linux plan writes the root-owned daemon configuration (root 0644) before the definitions",
+        [(s_.args["mode"], s_.args["owner"], s_.args["content"]) for s_ in lsteps
+         if s_.kind == "write_file" and s_.args["path"] == lin.docker_daemon_config], [(0o644, "root", IS.daemon_config_bytes())])
+C.check("image store: the preflight is the very first Linux step (nothing changes before an existing runtime is judged)",
+        (lsteps[0].kind, lsteps[0].args["data_root"], lsteps[0].args["config_path"]),
+        ("image_store_preflight", lin.runtime_data_root, lin.docker_daemon_config))
+C.check("image store: the effective check runs right after the runtime is started",
+        [s_.kind for s_ in lsteps][-2:], ["load_service", "require_image_store"])
+C.true("image store: the macOS plan has no image-store step and writes no daemon configuration",
+       not [s_ for s_ in steps if s_.kind in ("image_store_preflight", "require_image_store")]
+       and not [s_ for s_ in steps if s_.kind == "write_file" and "docker-daemon" in s_.args["path"]])
+
+
+def linux_install(name, runtime=None, prepare=None, canary=None):
+    glay, gbdir, gdigest, gcfg = staged(name, "linux")
+    if prepare:
+        prepare(glay)
+    ex_ = I.StagingExecutor(glay.root, layers=FakeLayers(), runtime=runtime)
+    with T.autonomous_platforms("linux", "darwin"):
+        out_ = I.install(glay, gbdir, gcfg, ex_, operator=OPERATOR, ids=IDS, expect_digest=gdigest, canary_image=canary)
+    return glay, gcfg, ex_, dict(out_)
+
+
+# a fresh node with a classic daemon: installs, the effective store is checked through the daemon
+glay, gcfg, gex, gout = linux_install("is-fresh", runtime=daemon(CLASSIC), canary="sha256:" + "c" * 64)
+C.check("image store: a fresh node is `fresh` at the preflight and `classic` after the start",
+        (gout["image_store_preflight"], gout["require_image_store"]), ("fresh", "classic"))
+C.check("image store: the installed daemon configuration is exactly the release's", open(glay.docker_daemon_config, "rb").read(),
+        IS.daemon_config_bytes())
+C.check("image store: the installed configuration is 0644 (root-owned on a host: the layout entry)",
+        T.mode(glay.docker_daemon_config), 0o644)
+C.true("image store: the user manager re-reads the unit before the start (a reinstall rewrote it)",
+       [c for c, _u, _e in gex.commands if c[-1:] == ["daemon-reload"] and "--user" in c]
+       and [i for i, (c, _u, _e) in enumerate(gex.commands) if c[-1:] == ["daemon-reload"] and "--user" in c][0]
+       < [i for i, (c, _u, _e) in enumerate(gex.commands) if c[-2:] == ["start", "wellforge-docker.service"]][0])
+GACC = accounts_for(glay, gcfg)
+
+
+def gv(**kw):
+    return I.verify(glay, gcfg, ids=IDS, closure_policy=policy(glay), accounts=GACC, **kw)
+
+
+C.check("image store: verify (real unit rendering) is clean on the installed Linux node", gv(), [])
+# negative regressions: the old behaviour (no configuration file, no --config-file) is refused by verify
+unit = glay.service_definitions["docker_user_unit"]
+good_unit = open(unit, "rb").read()
+old_unit = good_unit.replace(b" --config-file=/etc/wellforge/docker-daemon.json", b"")
+C.true("(the old unit text differs only by the argument)", old_unit != good_unit and b"--config-file" not in old_unit)
+for desc, act, undo, want in [
+        ("the pre-amendment unit (no --config-file)", lambda: write(unit, old_unit), lambda: write(unit, good_unit),
+         {("image_store", "config_flag_missing"), ("definition", "mismatch")}),
+        ("no daemon configuration file", lambda: os.rename(glay.docker_daemon_config, ROOT + "/is.bak"),
+         lambda: os.rename(ROOT + "/is.bak", glay.docker_daemon_config),
+         {("image_store", "config_missing"), ("layout", "missing")}),
+        ("a configuration that re-enables the containerd snapshotter",
+         lambda: write(glay.docker_daemon_config, b'{"features": {"containerd-snapshotter": true}}\n'),
+         lambda: write(glay.docker_daemon_config, IS.daemon_config_bytes()), {("image_store", "config_mismatch")}),
+        ("a configuration without the pinned storage driver",
+         lambda: write(glay.docker_daemon_config, b'{\n  "features": {\n    "containerd-snapshotter": false\n  }\n}\n'),
+         lambda: write(glay.docker_daemon_config, IS.daemon_config_bytes()), {("image_store", "config_mismatch")}),
+        ("a group-writable configuration", lambda: os.chmod(glay.docker_daemon_config, 0o664),
+         lambda: os.chmod(glay.docker_daemon_config, 0o644), {("layout", "mode")})]:
+    act()
+    got = {(f["check"], f["reason"]) for f in gv()}
+    C.true("image store: verify refuses %s (want %s, got %s)" % (desc, sorted(want), sorted(got)), want <= got)
+    undo()
+    C.check("image store: verify clean again after undoing %s" % desc, gv(), [])
+write(glay.docker_daemon_config, b"{}\n")
+_f = [f for f in gv() if f["check"] == "image_store"]
+C.check("image store: the mismatch finding names both digests",
+        [(f.get("want_sha256"), f.get("sha256")) for f in _f], [(IS.daemon_config_sha256(), hashlib.sha256(b"{}\n").hexdigest())])
+write(glay.docker_daemon_config, IS.daemon_config_bytes())
+
+# the effective store after the start: anything but classic fails the install (and nothing after it runs)
+for n_, (desc, obs) in enumerate([("the containerd image store (Driver overlayfs, snapshotter driver-type)", CONTAINERD),
+                  ("an unreachable daemon", {"reachable": False, "error": "connect_failed"}),
+                  ("overlay2 whose DriverStatus names the containerd snapshotter",
+                   dict(CLASSIC, DriverStatus=[["driver-type", "io.containerd.snapshotter.v1"]])),
+                  ("a malformed /info (no DriverStatus)", {"reachable": True, "Driver": "overlay2"})]):
+    e = C.raises("image store: install fails on %s after the start" % desc, "image_store_unsupported",
+                 lambda: linux_install("is-bad-%d" % n_, runtime=daemon(obs), canary="sha256:" + "c" * 64))
+    C.true("... with the action (%s)" % desc, bool(e) and "classic image store" in e.action)
+
+# an EXISTING runtime data root (an upgrade or reinstall)
+def populated(glay_):
+    os.makedirs(os.path.join(glay_.runtime_data_root, "containerd"), 0o700)
+
+
+for n_, (desc, obs, extra, reason) in enumerate([
+        ("holds images under the containerd store", CONTAINERD, {"images": 3}, "runtime_not_empty"),
+        ("holds a container", CONTAINERD, {"containers": 1}, "runtime_not_empty"),
+        ("holds a volume", CONTAINERD, {"volumes": 2}, "runtime_not_empty"),
+        ("holds a user network", CONTAINERD, {"networks": ["wf-egress"]}, "runtime_not_empty")]):
+    rt_ = daemon(obs, extra)
+    e = C.raises("image store: an existing runtime that %s is refused" % desc, "image_store_migration_required",
+                 lambda: linux_install("is-pop-%d" % n_, runtime=rt_, prepare=populated))
+    C.check("... reason %s, the procedure attached, the action names it (%s)" % (reason, desc),
+            (e.detail.get("reason"), e.detail.get("procedure") == list(IS.MIGRATION_PROCEDURE),
+             "Migrating an existing node" in e.action) if e else None, (reason, True, True))
+e = C.raises("image store: an existing runtime whose daemon does not answer (resources may be hidden) is refused",
+             "image_store_migration_required", lambda: linux_install("is-pop-down", runtime=None, prepare=populated))
+C.check("... reason runtime_not_inspectable", e and e.detail.get("reason"), "runtime_not_inspectable")
+_box = {}
+
+
+def _keep(glay_):
+    _box["lay"] = glay_
+
+
+try:
+    linux_install("is-pop-nothing-changed", runtime=daemon(CONTAINERD, {"images": 1}), prepare=lambda g: (populated(g), _keep(g)))
+except Exception:  # noqa: BLE001 - the refusal itself is checked above
+    pass
+C.check("image store: a refused preflight changed nothing (no etc, no release, no definition written)",
+        sorted(os.listdir(_box["lay"].root)), ["var"])
+state = {"switched": False}
+
+
+def switching(resources):
+    # the empty containerd-store runtime, until the install stopped it and started the new unit: then the classic store
+    if state["switched"]:
+        return dict(CLASSIC, **(EMPTY if resources else {}))
+    return dict(CONTAINERD, **(EMPTY if resources else {}))
+
+
+class SwitchExecutor(I.StagingExecutor):
+    def _cmd(self, argv, uid=None, env=None, ok=(0,)):
+        if argv[-2:] == ["stop", "wellforge-docker.service"]:
+            state["switched"] = True
+        return super()._cmd(argv, uid=uid, env=env, ok=ok)
+
+
+elay, ebdir, edigest, ecfg = staged("is-pop-empty", "linux")
+populated(elay)
+eex = SwitchExecutor(elay.root, layers=FakeLayers(), runtime=switching)
+with T.autonomous_platforms("linux", "darwin"):
+    eout = dict(I.install(elay, ebdir, ecfg, eex, operator=OPERATOR, ids=IDS, expect_digest=edigest))
+C.check("image store: an EMPTY existing runtime under another store is switched, then verified classic",
+        (eout["image_store_preflight"], eout["require_image_store"]), ("switch_empty", "classic"))
+ecmds = [c for c, _u, _e in eex.commands]
+C.true("... the empty runtime was stopped before the new unit and configuration started it",
+       ecmds.index(["/usr/bin/systemctl", "--user", "--machine=wellforge@.host", "stop", "wellforge-docker.service"])
+       < ecmds.index(["/usr/bin/systemctl", "--user", "--machine=wellforge@.host", "start", "wellforge-docker.service"]))
+C.true("... and nothing was deleted from the runtime data root",
+       os.path.isdir(os.path.join(elay.runtime_data_root, "containerd")))
+# a reinstall of a node already switched: the configuration is the marker, the daemon is not asked at the preflight
+rt2 = daemon(CLASSIC)
+r2 = I.StagingExecutor(elay.root, layers=FakeLayers(), runtime=rt2)
+with T.autonomous_platforms("linux", "darwin"):
+    rout = dict(I.install(elay, ebdir, ecfg, r2, operator=OPERATOR, ids=IDS, expect_digest=edigest))
+C.check("image store: reinstalling a switched node: `classic_configured`, then the effective check",
+        (rout["image_store_preflight"], rout["require_image_store"], rt2.calls), ("classic_configured", "classic", [False]))
+# an existing runtime that already runs the classic store (e.g. an administrator's own daemon.json) is not switched
+cl = daemon(CLASSIC, {"images": 5, "containers": 2})
+clay, cbdir, cdigest, ccfg = staged("is-pop-classic", "linux")
+populated(clay)
+cex = I.StagingExecutor(clay.root, layers=FakeLayers(), runtime=cl)
+with T.autonomous_platforms("linux", "darwin"):
+    cout = dict(I.install(clay, cbdir, ccfg, cex, operator=OPERATOR, ids=IDS, expect_digest=cdigest))
+C.check("image store: an existing runtime already on the classic store keeps its resources (no stop)",
+        (cout["image_store_preflight"], [c for c, _u, _e in cex.commands if c[-2:] == ["stop", "wellforge-docker.service"]]),
+        ("classic_running", []))
+# staging without a daemon: the effective check is recorded, never claimed
+_n = linux_install("is-nodaemon")[3]
+C.check("image store: staging without a daemon records the effective check as not checked (never 'classic')",
+        _n["require_image_store"], "not_checked")
+C.true("image store: uninstall keeps the daemon configuration (like deployment.json), --purge-state removes etc",
+       not [s_ for s_ in I.uninstall_plan(lin, lcfg) if s_.kind == "remove_path" and s_.args["path"] == lin.docker_daemon_config]
+       and [s_ for s_ in I.uninstall_plan(lin, lcfg, purge_state=True)
+            if s_.kind == "remove_path" and s_.args["path"] == lin.etc_dir])
 
 T.cleanup(ROOT)
 C.done()

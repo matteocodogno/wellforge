@@ -168,6 +168,13 @@ class Layout:
         return self.etc_dir + "/attempt-authorizations"
 
     @property
+    def docker_daemon_config(self):
+        """Linux only (WF-008C amendment, 2026-12-14): the root-owned configuration of the node's rootless dockerd (root
+        0644), passed by the user unit with `--config-file`, so dockerd reads only this file: the classic image store
+        (forgenode/imagestore.py). Kept by `uninstall` like deployment.json (removed with `--purge-state`)."""
+        return self.etc_dir + "/docker-daemon.json" if self.platform == "linux" else None
+
+    @property
     def credentials_dir(self):
         """Linux only: systemd encrypted credentials (ciphertext at rest)."""
         return self.etc_dir + "/credentials" if self.platform == "linux" else None
@@ -283,6 +290,7 @@ class Layout:
             e += [
                 Entry("credentials", self.credentials_dir, "dir", "root", "root", 0o700),
                 Entry("product_uuid", self.product_uuid, "file", "root", "root", 0o444),
+                Entry("docker_daemon_config", self.docker_daemon_config, "file", "root", "root", 0o644),
             ]
             # /run/wellforge is created at every boot by systemd-tmpfiles from the tmpfiles entry; verify checks it live.
         for key, path in sorted(self.service_definitions.items()):

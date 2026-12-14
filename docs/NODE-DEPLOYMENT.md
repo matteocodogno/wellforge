@@ -53,7 +53,7 @@ wiring piece removed and restored, and credential revocation with the service up
 | Configuration (root, 0644) | `/Library/WellForge/etc/deployment.json`, `operators.json`, and once set `adapters.json`, `egress.json` | `/etc/wellforge/…` |
 | State (service, 0700) | `/Library/Application Support/WellForge/state` | `/var/lib/wellforge/state` |
 | Gateway IPC (service:ops, 0750) | `/Library/Application Support/WellForge/ipc` | `/run/wellforge` (tmpfiles, setgid 2750) |
-| Container runtime | Lima `vz` VM (4 vCPU, 6 GiB, 20 GiB) with rootless Docker in the guest, run as `_wellforge` | rootless `dockerd` as `wellforge`, a lingering user unit |
+| Container runtime | Lima `vz` VM (4 vCPU, 6 GiB, 20 GiB) with rootless Docker in the guest, run as `_wellforge` | rootless `dockerd` as `wellforge`, a lingering user unit, classic image store from the root-owned `/etc/wellforge/docker-daemon.json` (see "Image store") |
 | Service definitions | LaunchDaemons `dev.wellforge.lima`, `dev.wellforge.node` | `wellforge-node.service` (system), `wellforge-docker.service` (user) |
 | Credentials | System keychain items, service `dev.wellforge.node`, read by a root bootstrap that drops privileges | `systemd-creds` encrypted files in `/etc/wellforge/credentials`, loaded as one directory (`LoadCredentialEncrypted=wellforge:/etc/wellforge/credentials`) |
 
@@ -393,6 +393,83 @@ action (fix the account's groups in the account database, NSS or PAM, then resta
 check is handed to the scheduler so it can be repeated before each dispatch once WF-009 is integrated. The CI Linux job
 proves it with an independent `/proc` reader, real file-access probes (negative controls for a foreign group, root's
 group and `adm`; a positive control) and a fail-closed run with a group added to the account.
+
+## Image store (WF-008C amendment of 2026-12-14)
+
+The node's identity model for images is the **config-digest image Id**: WF-008A anchor 2 (`forgenode/images.py`), every
+publication pin (`published.image_id`), the canary and the A1 `--worker-image` / `--enforcement-image` comparisons. Docker
+29 uses the containerd image store by default on a fresh install, and there `GET /images/<ref>/json` returns the manifest
+digest as `Id`. `image pull` refuses that `image_id_mismatch`, and must (integration.md §7.16). This amendment to the WF-008B
+deployment contract (decisions.md "Docker image-store compatibility") therefore pins the node's dedicated rootless dockerd
+(Linux) to the **classic image store**:
+
+- **Mechanism.** `forge-node install` writes `/etc/wellforge/docker-daemon.json` (root `0644`, a layout entry like
+  `deployment.json`). It holds Docker's documented `"features": {"containerd-snapshotter": false}` and an explicit
+  `"storage-driver": "overlay2"`, so the daemon can never fall back to another driver: if overlay2 cannot be used, dockerd
+  fails to start. The user unit `wellforge-docker.service` runs
+  `ExecStart=/usr/bin/dockerd-rootless.sh --config-file=/etc/wellforge/docker-daemon.json` (the script forwards its
+  arguments to dockerd). With `--config-file`, dockerd reads only that file, so the service identity's own
+  `~/.config/docker/daemon.json` is never read and can neither override nor conflict.
+- **Effective, not declared.** `forgenode/imagestore.py` judges what the daemon itself answers on `GET /info`. Only
+  `Driver` `overlay2`, with a well-formed `DriverStatus` that names no containerd snapshotter (no `driver-type` row, no
+  `io.containerd.snapshotter` in any row), is accepted. Anything else is `image_store_unsupported` with a closed reason:
+  `containerd_snapshotter`, `driver_unsupported`, `driver_missing`, `driver_status_missing`, `driver_status_malformed`,
+  `info_malformed` or `daemon_unreachable`. A missing or malformed answer is never assumed to be classic.
+- **Where it is enforced.**
+  - `install`: right after it starts the runtime (bounded wait). A refusal fails the install before anything is
+    registered or loaded.
+  - `verify` (read-only, file level): the configuration file exists, is root-owned `0644` and byte-equal. A finding names
+    both sha256 digests. The installed unit must carry `--config-file`, else the finding is `config_flag_missing`.
+  - `doctor`: the row `runtime_image_store`, from the live `/info`, asked as the service identity. Run it as root.
+  - The node service: before `ready` and again before every dispatch, next to the A20 check. A mismatch refuses
+    (`phase: refused`, code `image_store_unsupported`, exit 0, not restarted). `status.json` names
+    `capabilities.runtime_image_store` once the check passes. An unreachable daemon gets one re-check after 3 s.
+
+  The action in every case: run `forge-node verify`, restart the runtime
+  (`systemctl --user --machine=wellforge@.host restart wellforge-docker.service`), then re-check with `forge-node doctor`.
+- **Existing nodes are never switched silently.** The first install step judges an existing runtime data root
+  (`/var/lib/wellforge/home/.local/share/docker`) before anything changes.
+  - An absent or empty data root is a fresh node.
+  - A node whose root-owned configuration is already this release's is already switched.
+  - A daemon that already runs the classic store is kept as it is: its resources stay, nothing is stopped.
+  - A daemon that runs another store and holds nothing (no image, container or volume, no network beyond `bridge`, `host`
+    and `none`) is stopped, then started with the new unit and configuration. It is the only node switched automatically.
+  - Every other existing runtime is refused with `image_store_migration_required`: it holds resources under another store,
+    they cannot be counted, or its daemon does not answer, so resources could be hidden. Nothing is changed or deleted.
+- **Scope.** Linux only. Docker Desktop, the Mac host, the Lima guest's Docker, the CI runners' rootful daemons and
+  every other Docker daemon are untouched. No image pin, image definition or identity check changed.
+
+### Migrating an existing node
+
+`image_store_migration_required` carries this procedure in its detail (`forgenode.imagestore.MIGRATION_PROCEDURE`; the
+docs test pins the two together). Nothing in it is automatic:
+
+1. Stop dispatch: stop wellforge-node.service and make sure no attempt or obligation is open (the quiescence `forge-node uninstall --purge-state` would require); reconcile open ones first with the scheduler and the WF-008A runtime tools.
+2. Inventory the runtime as the service identity (docker image ls --all --digests, docker ps --all, docker volume ls, docker network ls) and keep that record with the node's evidence.
+3. Reconcile every container, volume and network against the node's obligations (WF-008A `forge-worker runtime` retire and cleanup for the registered runtime); nothing of an open attempt may be removed.
+4. Remove the remaining resources deliberately (docker rm, docker volume rm, docker network rm, docker image rm), or, as an administrator, retire the runtime and move its data root aside; forge-node never deletes them.
+5. Re-run forge-node install: it writes the classic-store configuration, restarts the now empty runtime and verifies the effective store through the daemon.
+6. Pull the pinned images again into the classic store (forge-node image pull as the service identity), then retire the old runtime registration if it is still active and run forge-node register-runtime with the classic-store canary Id.
+
+### Operational consequences
+
+- Images are pulled **into the classic store**. Pull them after the switch: a containerd-store copy is not visible to
+  the classic store, and it was never accepted anyway.
+- An upgrade or reinstall of a node that predates this amendment either switches its empty runtime or stops with the
+  procedure above. A node that already holds pulled images needs the explicit migration.
+- `uninstall` keeps `/etc/wellforge/docker-daemon.json` like the deployment configuration, and `--purge-state` removes it.
+  A reinstall therefore recognises a node that was already switched.
+- First real run, still to be checked on Docker 29.10.2: that dockerd accepts the configuration, and that rootless
+  overlay2 works on the node's kernel (Ubuntu 24.04, kernel 6.8: supported). If not, the runtime fails to start and
+  `install` stops with `image_store_unsupported` (`daemon_unreachable`). It never falls back.
+
+### Future requirement: containerd-aware image identity
+
+The classic store is a bounded compatibility decision for the current runtime generation, not a portability assumption.
+Docker's direction is the containerd image store. Supporting it means making the image identity store-aware: resolve and
+compare the config digest under the containerd store, or move pins and A1 to a store-independent identity. That touches
+WF-008A anchor 2, the canary and the A1 grant comparison. It is a recorded future requirement (decisions.md), not part of
+this amendment.
 
 ## Boot recovery classes
 

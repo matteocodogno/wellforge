@@ -10,6 +10,8 @@ CODES = frozenset({
     "artifact_unverified", "bundle_unverified", "install_unsafe", "identity_conflict", "identity_unverifiable",
     "not_root", "not_quiescent", "schema_incompatible", "credential_unavailable", "slot_refused", "profile_mismatch",
     "runtime_unavailable", "closure_unverified", "service_definition_mismatch", "unsupported_platform", "config_invalid",
+    # WF-008C amendment (2026-12-14, Docker image-store compatibility): the node runtime must run the classic image store
+    "image_store_unsupported", "image_store_migration_required",
 })
 
 

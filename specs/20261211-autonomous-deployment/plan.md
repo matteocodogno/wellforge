@@ -356,7 +356,7 @@ The service reads the payload from `--credentials-fd` once, at start, into a `Va
   `RestrictSUIDSGID=yes`, `LockPersonality=yes`, `ProtectKernelTunables=yes`, `ProtectControlGroups=yes`;
 - `After` and `Wants` the service user's `user@<uid>.service`.
 
-**Linux `wellforge-docker.service`** (user unit, `ConditionUser=wellforge`): `ExecStart=/usr/bin/dockerd-rootless.sh`, `Environment=` `HOME=%h`, `XDG_RUNTIME_DIR=%t`, `XDG_CONFIG_HOME=%h/.config`, `XDG_DATA_HOME=%h/.local/share`, `ExecStartPost=/usr/bin/chmod 0600 %t/docker.sock` (dockerd creates the socket 0660, which WF-008A refuses),
+**Linux `wellforge-docker.service`** (user unit, `ConditionUser=wellforge`): `ExecStart=/usr/bin/dockerd-rootless.sh --config-file=/etc/wellforge/docker-daemon.json` (WF-008C amendment, below), `Environment=` `HOME=%h`, `XDG_RUNTIME_DIR=%t`, `XDG_CONFIG_HOME=%h/.config`, `XDG_DATA_HOME=%h/.local/share`, `ExecStartPost=/usr/bin/chmod 0600 %t/docker.sock` (dockerd creates the socket 0660, which WF-008A refuses),
 `Restart=on-failure`, `RestartSec=30`.
 
 **Linux tmpfiles:** `d /run/wellforge 2750 wellforge wellforge-ops -` (setgid: new files take the ops group, N5).
@@ -396,7 +396,8 @@ caller's uid cannot read is `unverifiable` (never ok) and names the user who can
 `NodeError` codes (closed set): `artifact_unverified`, `bundle_unverified`, `install_unsafe`, `identity_conflict`,
 `identity_unverifiable`, `not_root`, `not_quiescent`, `schema_incompatible`, `credential_unavailable`, `slot_refused`,
 `profile_mismatch`, `runtime_unavailable`, `closure_unverified`, `service_definition_mismatch`, `unsupported_platform`,
-`config_invalid`. Each carries an operator action string.
+`config_invalid`, `image_store_unsupported`, `image_store_migration_required`. Each carries an operator action string.
+(The last two: WF-008C amendment of 2026-12-14, see "Amendment: the runtime's image store" below.)
 
 ## 9. AC → evidence
 
@@ -484,6 +485,26 @@ scope amendment. The window is closed; outcomes 1, 3, 4 and 6 are not pursued in
   `check_self` before `_release` and `verify` after the runtime wait, before `ready`; `NodeContext.verify_identity` is
   the hook T12 calls before each dispatch. `doctor` reports `runtime_identity`.
 - Real evidence: `scripts/tests/forgenode-linux-e2e.sh` step 9b.
+
+## 11b. Amendment: the runtime's image store (operator, 2026-12-14; WF-008C)
+
+Amends §2 (layout), §4 (install, verify), §7 (the rootless user unit) and §8 (doctor, codes) for Linux; the decision and
+its context are WF-008C's (`specs/20261211-controlled-egress/decisions.md`, "Docker image-store compatibility";
+integration.md §7.16). The node's dockerd runs the classic image store, because every image Id, pin and A1 comparison
+is a config digest:
+- layout: `/etc/wellforge/docker-daemon.json`, root 0644 (`{"features": {"containerd-snapshotter": false},
+  "storage-driver": "overlay2"}`), passed by the user unit with `--config-file` so dockerd reads no other daemon
+  configuration; kept by `uninstall`, removed by `--purge-state`;
+- one check, `forgenode/imagestore.py`, of the daemon's own `/info`: `Driver` `overlay2` and no containerd snapshotter in
+  `DriverStatus`, else `image_store_unsupported` (closed reason, action). `install` runs it after the runtime starts
+  (`require_image_store`), `doctor` reports `runtime_image_store`, the service runs it before `ready` and before every
+  dispatch (with A20, through `verify_identity`); `verify` byte-compares the file and checks the unit's argument;
+- the first install step (`image_store_preflight`) judges an existing runtime data root before anything changes: a node
+  whose daemon runs another store and holds any image, container, volume or non-default network, or cannot be inspected,
+  is refused `image_store_migration_required` with the explicit procedure (`docs/NODE-DEPLOYMENT.md`, "Migrating an
+  existing node"); only an empty runtime is switched.
+Bounded: containerd-aware image identity is a recorded future requirement. macOS (Lima guest), Docker Desktop and other
+daemons are unchanged.
 
 ## 12. Risks
 

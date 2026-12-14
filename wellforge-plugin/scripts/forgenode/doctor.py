@@ -30,6 +30,7 @@ import subprocess
 import time
 
 from . import config as config_mod
+from . import imagestore as IS
 from .errors import CODES, NodeError
 from .layout import CLOUD_CONNECTED, LIMA_LABEL, SERVICE_LABEL, STATUS_SCHEMA
 
@@ -63,6 +64,8 @@ ACTIONS = {
     "identity_conflict": "run as root: forge-node install (identities are never fixed silently)",
     "identity_unverifiable": "run as root: forge-node verify",
     "service_definition_mismatch": "run as root: forge-node install (writes and loads the definitions)",
+    "image_store_unsupported": IS.ACTION_UNSUPPORTED,
+    "image_store_migration_required": IS.ACTION_MIGRATION,
 }
 
 
@@ -527,11 +530,31 @@ def _runtime_identity(runtime, cfg, manager):
                "within the subordinate ranges" % (len(res["processes"]), ", ".join(kinds), svc["uid"], svc["gid"]))
 
 
+def _image_store(layout, cfg, euid, image_store):
+    """WF-008C amendment (Linux): the EFFECTIVE image store of the node's rootless dockerd, from its own /info (never the
+    configuration file, which `install` above byte-compares). Asked as the service identity: root through a dropped
+    child, the service uid directly; anyone else cannot reach the owner-only socket."""
+    name = "runtime_image_store"
+    if cfg is None:
+        return _fail(name, "not checked: the deployment configuration is unusable", "config_invalid")
+    svc = cfg["service"]
+    if image_store is not None:
+        obs = image_store(cfg)
+    elif euid in (0, svc["uid"]):
+        obs = IS.probe(cfg["runtime"]["socket"], svc["uid"], svc["gid"], euid=euid)
+    else:
+        return _unverifiable(name, "the runtime socket is the service identity's own", "root", "run as root: forge-node doctor")
+    try:
+        return _ok(name, IS.require(obs))
+    except NodeError as e:
+        return _fail(name, "%s (reason %s)" % (e.message, e.detail.get("reason")), e.code, e.action)
+
+
 def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, owners=(0,), ids=None, accounts=None,
-        proc=None, runtime=None, egress_pin=None, state_owners=None, wiring_fn=None):
+        proc=None, runtime=None, egress_pin=None, state_owners=None, wiring_fn=None, image_store=None):
     """The readiness report. `owners` (config file owners), `ids` ({owner,group} symbol -> number), `accounts` (pwd/grp),
     `proc` (pid -> kernel credential), `runtime` ((uid, gid, user) -> runtimeid result), `state_owners` (the service
-    state's owners) and `wiring_fn` (forgenode.wiring.build) are test seams of the in-process API only; production passes
+    state's owners), `wiring_fn` (forgenode.wiring.build) and `image_store` (cfg -> imagestore.observe result) are test seams of the in-process API only; production passes
     none of them."""
     q = _Query(runner)
     euid = os.geteuid() if euid is None else euid
@@ -580,6 +603,7 @@ def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, o
         manager = dict(manager, pid=None)
     if layout.platform == "linux":
         checks.append(_guard("runtime_identity", lambda: _runtime_identity(runtime, cfg, manager)))
+        checks.append(_guard("runtime_image_store", lambda: _image_store(layout, cfg, euid, image_store)))
 
     # 4. identities
     if cfg is None:

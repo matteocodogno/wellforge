@@ -209,7 +209,13 @@ administrator-run install (service identity, protected trees, launchd/systemd de
 `verify` and `doctor`, and credential slots stored in the macOS System Keychain or systemd encrypted
 credentials, never in argv or a plaintext file. It is opt-in: nothing existing changes. **Linux is the
 autonomous target**; on Linux the node checks the real kernel credentials of its service and rootless Docker
-processes (not unit settings) and refuses to start on an unexpected group or process. **Native macOS autonomous
+processes (not unit settings) and refuses to start on an unexpected group or process. Its rootless Docker runs the
+**classic image store** (amendment 2026-12-14). The reason: image Ids and pins are config digests, and Docker 29's default
+containerd store reports manifest digests instead. A root-owned daemon configuration, passed with `--config-file`, sets
+the store. Install, `doctor` and the service check the store the daemon actually reports, before every dispatch too. An
+existing node that holds resources under another store is refused with an explicit migration procedure, never switched
+silently. Docker Desktop and every other daemon are untouched. Containerd-aware image identity is a recorded future
+requirement. **Native macOS autonomous
 deployment is deferred** (scope amendment 2026-12-12): on the real Mac the VM's Apple-launched helper kept the
 account's directory groups, so that acceptance failed and is recorded as failed; every autonomous `forge-node`
 entry point refuses on macOS, while trusted development on macOS is unchanged. A Linux node runs the WF-009

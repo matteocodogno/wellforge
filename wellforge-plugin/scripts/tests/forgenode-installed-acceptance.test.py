@@ -305,6 +305,38 @@ def verify_findings():
 
 
 C.check("forge-node verify is clean on the installed node", [(f.get("reason"), f.get("path")) for f in verify_findings()], [])
+# WF-008C amendment (image store): the installed node carries the root-owned classic-store daemon configuration, and the
+# INSTALLED release's own services.py renders the rootless unit that passes it to dockerd. Negative control: at 926cf07
+# there is no such file and the installed release renders `ExecStart=/usr/bin/dockerd-rootless.sh` alone.
+from forgenode import imagestore as NIS  # noqa: E402
+C.check("image store: the installed node has the root-owned daemon configuration, exactly the release's",
+        (open(lay.docker_daemon_config, "rb").read() if os.path.isfile(lay.docker_daemon_config) else None,
+         oct(os.stat(lay.docker_daemon_config).st_mode & 0o777) if os.path.isfile(lay.docker_daemon_config) else None),
+        (NIS.daemon_config_bytes(), "0o644"))
+C.true("image store: the installed configuration disables the containerd snapshotter and pins overlay2",
+       os.path.isfile(lay.docker_daemon_config) and json.load(open(lay.docker_daemon_config)) ==
+       {"features": {"containerd-snapshotter": False}, "storage-driver": "overlay2"})
+_probe = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", (
+    "import json, sys\n"
+    "sys.path[:0] = [sys.argv[1]]\n"
+    "from forgenode import imagestore as IS, layout as L, services as SV\n"
+    "cfg = json.loads(sys.stdin.read())\n"
+    "lay = L.Layout('linux')\n"
+    "u = SV.render(lay, cfg, python_version=sys.argv[2], lima_version=None)[lay.service_definitions['docker_user_unit']]\n"
+    "print(json.dumps({'exec': SV.parse(lay.service_definitions['docker_user_unit'], u)['Service']['ExecStart'],\n"
+    "                  'module': IS.__file__, 'config': IS.daemon_config_bytes().decode()}))\n"), S, RELEASE["python_version"]],
+    input=json.dumps(cfg).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={"PATH": "/usr/bin:/bin"}, cwd="/")
+try:
+    _got = json.loads(_probe.stdout.decode())
+except ValueError:
+    _got = {"stderr": _probe.stderr.decode()[-600:]}
+C.check("image store: the INSTALLED release renders the rootless unit with --config-file=<etc>/docker-daemon.json",
+        _got.get("exec"), ["/usr/bin/dockerd-rootless.sh --config-file=/etc/wellforge/docker-daemon.json"])
+C.true("image store: ... from the installed release's own module", str(_got.get("module", "")).startswith(S + os.sep))
+C.check("image store: the installed release's configuration bytes are the ones installed",
+        (_got.get("config") or "").encode(), NIS.daemon_config_bytes())
+C.check("image store: the staging install recorded the effective-store check as not checked (no daemon here)",
+        [c for c, _u, _e in EX.commands if c[:1] == ["<image-store-check>"]], [["<image-store-check>", cfg["runtime"]["socket"]]])
 WORKER, HVPIN, EPIN = pin_of("worker-image-gate"), pin_of("history-verifier-image"), pin_of("egress-image")
 C.true("the release pins the published worker, history-verifier and enforcement images",
        all(p_.get("image_id") for p_ in (WORKER, HVPIN, EPIN)))

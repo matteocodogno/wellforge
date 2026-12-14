@@ -179,6 +179,7 @@ class Fixture:
         kw.setdefault("euid", 0)                        # the wiring checks are root-only (see the WF-008C cases)
         kw.setdefault("wiring_fn", wiring_ok())
         kw.setdefault("proc", Proc(self.cfg))
+        kw.setdefault("image_store", lambda cfg: dict(CLASSIC_STORE))
         kw.setdefault("runtime", lambda uid, gid, user, require: {"ok": True, "bad": [], "missing": [], "processes": [
             {"pid": 1, "kind": k, "name": n, "clean": True} for k, n in (
                 ("node_service", "python3"), ("user_manager", "systemd"), ("user_runtime", "rootlesskit"),
@@ -436,7 +437,10 @@ for argv in (["/bin/launchctl", "bootstrap", "system", "/x"], ["/bin/launchctl",
 C.check("refused queries never reach the runner", q.argvs, [])
 
 # ── Linux ────────────────────────────────────────────────────────────────────────────────────────────
+CLASSIC_STORE = {"reachable": True, "Driver": "overlay2", "ServerVersion": "29.10.2",
+                 "DriverStatus": [["Backing Filesystem", "extfs"], ["Supports d_type", "true"]]}
 fx = Fixture("linux")
+from forgenode import imagestore as IS  # noqa: E402
 before = fx.snapshot()
 r = fx.run()
 shape("linux green", r)
@@ -445,9 +449,36 @@ C.check("linux green: nothing written", fx.snapshot(), before)
 C.true("linux green: class A", "class A" in check_of(r, "boot_recovery")["detail"])
 C.check("linux green: check names (platform first; runtime_identity after the unit views)", [c["name"] for c in r["checks"]],
         ["platform", "config", "install", "service:wellforge-node.service", "service:user@401.service", "runtime_identity",
-         "identities", "ipc", "status", "credentials", "boot_recovery", "egress"] + WIRING_NAMES)
+         "runtime_image_store", "identities", "ipc", "status", "credentials", "boot_recovery", "egress"] + WIRING_NAMES)
 C.true("linux green: runtime_identity names the judged kinds", "userns_runtime" in check_of(r, "runtime_identity")["detail"])
 r_green = r
+# WF-008C amendment: the EFFECTIVE image store of the node's dockerd, from its own /info. Negative control: at 926cf07 there is
+# no runtime_image_store row, so a containerd-store runtime leaves doctor green there.
+C.true("image store: the green row names the classic store", "overlay2" in check_of(r, "runtime_image_store")["detail"])
+for desc, obs, reason in [
+        ("the containerd image store", {"reachable": True, "Driver": "overlayfs",
+                                        "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]]}, "containerd_snapshotter"),
+        ("an unreachable daemon", {"reachable": False, "error": "connect_failed"}, "daemon_unreachable"),
+        ("a malformed DriverStatus", {"reachable": True, "Driver": "overlay2", "DriverStatus": "x"}, "driver_status_malformed"),
+        ("another classic driver (vfs)", {"reachable": True, "Driver": "vfs", "DriverStatus": []}, "driver_unsupported")]:
+    r = fx.run(image_store=lambda cfg, o=obs: o)
+    c = expect("image store: %s" % desc, r, "runtime_image_store", "fail", "image_store_unsupported")
+    C.true("image store: %s names reason %s and the action" % (desc, reason),
+           bool(c) and reason in c["detail"] and c["action"] == IS.ACTION_UNSUPPORTED)
+    C.check("image store: %s -> doctor not ok" % desc, r["ok"], False)
+r = fx.run(image_store=None, euid=501)
+expect("image store: an operator (neither root nor the service) cannot reach the owner-only socket", r,
+       "runtime_image_store", "unverifiable")
+seen_probe = []
+_probe = IS.probe
+IS.probe = lambda sock, uid, gid, euid=None, **kw: seen_probe.append((sock, uid, gid, euid)) or dict(CLASSIC_STORE)
+try:
+    r = fx.run(image_store=None, euid=0)
+finally:
+    IS.probe = _probe
+C.check("image store: as root doctor asks the configured socket as the service identity",
+        (seen_probe, check_of(r, "runtime_image_store")["outcome"]),
+        ([(fx.cfg["runtime"]["socket"], 401, fx.cfg["service"]["gid"], 0)], "ok"))
 # A20: an unclean, incomplete or unreadable runtime fails doctor with the process and an action; a stopped unit is still judged (without the node process)
 from forgenode import runtimeid as RI  # noqa: E402
 ROW = {"pid": 812, "ppid": 1, "name": "dockerd", "kind": "userns_runtime", "uids": [401] * 4, "gids": [401] * 4,

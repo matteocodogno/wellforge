@@ -29,6 +29,10 @@ CLI's first stage. In order:
    `identity_conflict` `runtime_identity` (`identity_unverifiable` when /proc cannot be read). Both are permanent refusals:
    a membership or a PAM change needs an administrator, not a restart. The target gets the same check as
    `NodeContext.verify_identity` (WF-009 T12: before every dispatch).
+4c. Linux (WF-008C amendment, 2026-12-14): the runtime's EFFECTIVE image store, from its daemon's own `/info`
+   (`forgenode.imagestore.require`): only the classic store (overlay2, no containerd snapshotter), else
+   `image_store_unsupported` with the closed reason (an unreachable daemon gets one re-check). Run after 4b, before
+   `ready`, and again before every dispatch inside `verify_identity`; `capabilities.runtime_image_store` names it.
 5. `phase: ready`, then the configured target (`NodeContext`, the WF-009 hook, §10):
    * `scheduler` (WF-008B T12): WF-009's scheduler in the `scheduler` session (`forgesched.autonomous`): recovery before
      any dispatch, the gateway at `<ipc>/sched.sock` (ops group, 0660) authorizing the kernel peer uid against the
@@ -308,7 +312,8 @@ def _report_wiring(ctx, w):
     for p in w.problems():
         if log is not None:
             log("capability", p["name"], "%s:%s -> %s" % (p["state"], p["reason"], p.get("action") or "see forge-node doctor"))
-    ctx.status.capabilities = w.summary()
+    # merged: the service's own pieces (WF-008C amendment: `runtime_image_store`, checked before `ready`) stay named
+    ctx.status.capabilities = dict(ctx.status.capabilities or {}, **w.summary())
     ctx.status.write("ready")
 
 
@@ -391,6 +396,16 @@ class RealSeams:
         from . import runtimeid as RI
         from .services import NODE_UNIT
         return RI.verify(uid=uid, gid=gid, user=user, node_unit=NODE_UNIT)
+
+    @staticmethod
+    def image_store(runtime):
+        """What the registered runtime's daemon reports on /info (forgenode.imagestore.observe; read-only, no lock)."""
+        from . import imagestore as IS
+        try:
+            client = runtime.client()
+        except Exception as e:  # noqa: BLE001 - the recorded endpoint cannot be used: not verified
+            return {"reachable": False, "error": IS._error_word(e)}
+        return IS.observe(client)
 
     @staticmethod
     def autonomous_refusal(platform):
@@ -580,15 +595,18 @@ def _start(args, run, cfg, stop):
             run.line("transient", "runtime_unavailable", "timeout")
             return EXIT_TRANSIENT
 
-        # 4b. the runtime's kernel credentials (A20)
+        # 4b. the runtime's kernel credentials (A20), then its EFFECTIVE image store (WF-008C amendment): both before
+        # `ready` and both again before every dispatch
         verify_identity = None
         if lay.platform == "linux":
             def verify_identity():
                 _check_runtime(sx, cfg, run, stop)
+                _check_image_store(sx, rt, run, stop)
             try:
                 verify_identity()
             except Refusal as r:
                 return run.refuse(r)
+            run.status.capabilities = dict(run.status.capabilities or {}, runtime_image_store="ok")
 
         # 5./6. ready, then the target
         run.status.failures = 0
@@ -649,6 +667,22 @@ def _check_runtime(sx, cfg, run, stop):
         for name in res["missing"]:
             run.line("refused", "identity_conflict", "runtime_identity missing_%s" % name)
         raise Refusal("identity_conflict", "runtime_identity")
+
+
+def _check_image_store(sx, rt, run, stop):
+    """The runtime must run the classic image store (forgenode.imagestore.require, through /info). An unreachable daemon is
+    re-asked once after DISPATCH_RECHECK_S (a restarting dockerd); any other answer refuses at once: never assumed."""
+    from . import imagestore as IS
+    obs = sx.image_store(rt)
+    if isinstance(obs, dict) and obs.get("reachable") is False:
+        stop.wait(IS.DISPATCH_RECHECK_S)
+        obs = sx.image_store(rt)
+    try:
+        IS.require(obs)
+    except NodeError as e:
+        reason = e.detail.get("reason") or "unexpected"
+        run.line("refused", e.code, "runtime_image_store_%s -> %s" % (reason, "see forge-node doctor (runtime_image_store)"))
+        raise Refusal(e.code, reason) from None
 
 
 def _stopping(run):

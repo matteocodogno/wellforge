@@ -192,11 +192,20 @@ def payload_fd(values):
     return r
 
 
+STORE_CLASSIC = {"reachable": True, "Driver": "overlay2", "DriverStatus": [["Backing Filesystem", "extfs"]],
+                 "ServerVersion": "29.10.2"}
+STORE_CONTAINERD = {"reachable": True, "Driver": "overlayfs", "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]],
+                    "ServerVersion": "29.10.2"}
+STORE_DOWN = {"reachable": False, "error": "connect_failed"}
+
+
 class FakeSeams(SV.RealSeams):
     def __init__(self, world, *, env=None, findings=(), node=None, node_error=None, invocation_error=None,
                  binding_error=None, probes=None, stop_after=1, on_wait=None, closure_error=None, reopen_error=None,
-                 runtime_error=None, self_cred=None, runtime_id=None, target_fn=None):
+                 runtime_error=None, self_cred=None, runtime_id=None, target_fn=None, store=None):
         self.w = world
+        # the runtime's /info as forgenode.imagestore.observe returns it; a list is consumed in order, its last entry kept
+        self.store = store if store is not None else STORE_CLASSIC
         self.target_fn = target_fn
         svc = world.cfg["service"]
         self.self_cred = self_cred if self_cred is not None else {
@@ -240,6 +249,12 @@ class FakeSeams(SV.RealSeams):
         if isinstance(cur, BaseException):
             raise cur
         return cur
+
+    def image_store(self, runtime):
+        self.calls.append(("image_store", runtime is self.runtime))
+        cur = self.store.pop(0) if isinstance(self.store, list) and len(self.store) > 1 else (
+            self.store[0] if isinstance(self.store, list) else self.store)
+        return dict(cur)
 
     def load_config(self, path):
         self.calls.append("load_config")
@@ -483,6 +498,35 @@ code, sx = run(wl, env=LENV, runtime_id=[{"ok": False, "processes": [BADROW], "b
                                          {"ok": False, "processes": [], "bad": [], "missing": ["containerd"]}])
 C.check("A20 runtime: a different finding in the second snapshot still refuses",
         (code, wl.status()["phase"], wl.status()["reason"]), (EXIT_STOPPED, "refused", "runtime_identity"))
+# WF-008C amendment: the runtime's EFFECTIVE image store, after A20 and before ready. Negative control: at 926cf07 the
+# service never asks, so a containerd-store runtime reaches ready there and these refusals do not happen.
+code, sx = run(wl, env=LENV)
+C.check("image store: a classic runtime -> ready, the capability named in the status file",
+        (code, wl.status()["phase"], (wl.status().get("capabilities") or {}).get("runtime_image_store")),
+        (EXIT_STOPPED, "stopping", "ok"))
+C.true("image store: asked of the OPENED registered runtime, after A20 and before ready",
+       ("image_store", True) in sx.calls
+       and max(i for i, c in enumerate(sx.calls) if isinstance(c, tuple) and c[0] == "runtime_identity")
+       < sx.calls.index(("image_store", True)))
+for desc, store, reason in (
+        ("the containerd image store", STORE_CONTAINERD, "containerd_snapshotter"),
+        ("a daemon that stays unreachable (re-asked once)", [STORE_DOWN, STORE_DOWN], "daemon_unreachable"),
+        ("a malformed /info", {"reachable": True, "Driver": "overlay2"}, "driver_status_missing"),
+        ("overlay2 whose DriverStatus names the snapshotter",
+         dict(STORE_CLASSIC, DriverStatus=[["Storage", "io.containerd.snapshotter.v1.overlayfs"]]), "containerd_snapshotter")):
+    code, sx = run(wl, env=LENV, store=list(store) if isinstance(store, list) else store)
+    st = wl.status()
+    C.check("image store: %s -> refused image_store_unsupported %s, exit 0" % (desc, reason),
+            (code, st["phase"], st["code"], st["reason"]), (EXIT_STOPPED, "refused", "image_store_unsupported", reason))
+    C.true("image store: %s -> never ready, the log line names the check" % desc,
+           "ready" not in "".join(sx.lines) and any("runtime_image_store_" + reason in ln for ln in sx.lines))
+    rec, verdict = doctor_view(wl)
+    C.check("image store: %s -> doctor reads the refusal with its code" % desc, (verdict["outcome"], verdict.get("code")),
+            ("fail", "image_store_unsupported"))
+code, sx = run(wl, env=LENV, store=[STORE_DOWN, STORE_CLASSIC])
+C.check("image store: a daemon unreachable once, classic on the re-check -> ready",
+        (code, wl.status()["phase"], sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "image_store")),
+        (EXIT_STOPPED, "stopping", 2))
 w = World()
 fd = payload_fd({SLOT: VAL})
 try:
@@ -494,6 +538,7 @@ finally:
         pass
 C.true("A20: the macOS (deferred) path does not read Linux /proc credentials",
        not called(sx, "self_credential") and not called(sx, "runtime_identity"))
+C.true("image store: the macOS path never asks a node dockerd's image store", not called(sx, "image_store"))
 
 # ── 3. node, identity, binding ───────────────────────────────────────────────────────────────────────
 print("# step 3: node, identity, binding")
@@ -874,6 +919,16 @@ C.check("scheduler target: the autonomous configuration (session scheduler, gate
 C.check("scheduler target: the node handed over is the service's checked node", seen["node"] is sx.node, True)
 C.check("scheduler target: verify_identity is the A20 runtime check (one call at ready, one from the target)",
         sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "runtime_identity"), 2)
+C.check("scheduler target: ... and the image-store check (one at ready, one before the dispatch)",
+        sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "image_store"), 2)
+C.check("scheduler target: the status capabilities keep runtime_image_store beside the wiring pieces",
+        (w.status().get("capabilities") or {}).get("runtime_image_store"), "ok")
+# the store changes after ready (e.g. the runtime restarted with another configuration): the next dispatch is refused
+w = sched_world()
+code, sx = sched_run(w, stop_after=2, target_fn=target_with(fake_serve), store=[STORE_CLASSIC, STORE_CONTAINERD])
+C.check("image store: a store that is no longer classic before a dispatch -> refused image_store_unsupported (nothing "
+        "dispatched), exit 0", (code, w.status()["phase"], w.status()["code"], w.status()["reason"]),
+        (EXIT_STOPPED, "refused", "image_store_unsupported", "containerd_snapshotter"))
 
 for desc, exc, want in (
         ("the identity check refused while serving",
