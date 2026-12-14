@@ -56,6 +56,39 @@ The service identity runs the control plane **and** the container runtime: the r
 the trusted computing base (D1). A VM, hypervisor or rootlesskit escape is therefore a control-plane compromise. Workers
 never get the runtime socket, host mounts, privileged capabilities or the control-plane state.
 
+## Bundle contents (WF-008C G-C)
+
+`forge-node stage` ships everything the installed scheduler, supervisor and verification read at runtime, at the paths
+the code computes on the node. The scripts directory is the release's `wellforge/`, so the plugin directory
+(`dirname` of it) is the **release root**, not `wellforge/`:
+
+| Release path | What reads it |
+|---|---|
+| `wellforge/forge-node.py`, `forge-worker.py`, `forge-run.py`, `forge-sched.py`, `forgenode/`, `forgeworker/`, `forgerun/`, `forgesched/` | the node commands and the control plane |
+| `wellforge/forge-state.py`, `native-gate.py`, `run-report.py`, `security-triggers.py`, `workflow.py`, `schema_subset.py` | loaded by path from the scripts directory: the submit assessment, the runner-side gates and `record-review`, the run-trace importer, the compiled-plan validator |
+| `config/workflows/` (the whole directory: `compiled/**`, `plan-0.1.schema.json`, the catalogue and the native definitions) | the compiled plans a submit dispatches, the store's plan validator, `forge-state.py`'s catalogue and native obligations |
+| `config/gate-runtime.json` and every file it lists, at its plugin-relative path (`.claude-plugin/plugin.json`, `config/…`, `scripts/forge-state.py`, `scripts/native-gate.py`, `scripts/run-report.py`, `scripts/security-triggers.py`) | the supervisor's gate-runtime digest, which must equal the pinned worker image's; `forge-state.py` and `native-gate.py` read the same policy files |
+| `adapters/runtime/wellforge_harness/` (its top-level contract binding and the `claude_code` module directory, both derived from the declaration's `implementation.path`; never `fake/` or `conformance/`), `adapters/contract/` (the two schemas, `versions.json`, `claude-code.execution.json`) | the claude-code execution adapter, imported with `import_dir` = `<release>/adapters/runtime` |
+| `wellforge/config/node/`, the image definitions, `worker-image-claude/Dockerfile` | install, `image pull`, `derive-harness` |
+
+The four gate scripts are shipped twice, as the same bytes: under `wellforge/` (loaded by path) and under `scripts/`
+(digested only). Every file is in the bundle's `SHA256SUMS`, so the provisioning checks, `install` and `verify` hash it like
+any other. On top of that, `stage` refuses, `install` refuses before any step, and `verify` reports (`runtime_incomplete`)
+a release that lacks a named runtime file (`forgenode/bundle.py` `RUNTIME_FILES`), a file of its own gate-runtime
+closure, or the adapter package and module its own `claude-code.execution.json` names. The compiled plans are not named
+one by one in that check: only `forgesched/request.py` may name a compiled plan in the plugin's code (AC-4.1/AC-6.6), so
+the bundle ships the directory and the test below proves each plan loads from the release.
+The inventory, with the file and line of each read, is in `forgenode/bundle.py`. `forgenode-bundle.test.py` stages the
+real tree and runs it in an isolated interpreter with nothing of the repository on its path. Any read that the release
+does not satisfy fails that test.
+
+**Not a repository file, so not shipped: PyYAML.** `forge-state.py` (spec frontmatter, the risk policy),
+`security-triggers.py` and `native-gate.py` import `yaml`. The node runs the pinned python-build-standalone interpreter
+under `-I -S`, which has no PyYAML. So, until a pinned PyYAML ships with the release, an installed node refuses a submit
+as `spec_unreadable` ("pyyaml unavailable"), and the runner-side `native-gate.py record-review` (run with the node's
+interpreter) fails at `import yaml` in `find_feature`. This is an open blocker for dispatch on an installed node
+(integration.md §7.13).
+
 ## Commands
 
 All commands are `python3.13 -I -S -B forge-node.py <command>`, run with the bundled interpreter (`-B`: no bytecode is ever written into the root-owned trees, which `verify` would report as extra files). The first stage refuses

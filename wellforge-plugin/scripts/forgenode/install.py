@@ -38,6 +38,7 @@ import subprocess
 import sys
 import time
 
+from . import bundle as BU
 from . import config as CF
 from . import identity as ID
 from . import lifecycle as LC
@@ -258,6 +259,17 @@ def verify_bundle_dir(path, expect_digest=None):
     return out
 
 
+def _runtime_missing(top, entries):
+    """`bundle.runtime_missing` over a bundle's or a release's SHA256SUMS entries (the release tree's paths: python/ and
+    lima/ are installed elsewhere and hold none of the runtime inventory)."""
+    def pins():
+        return _read_regular(os.path.join(top, BU.GATE_PINS), MAX_RELEASE)
+
+    def declaration():
+        return _read_regular(os.path.join(top, BU.ADAPTER_DECLARATION), MAX_RELEASE)
+    return BU.runtime_missing([rel for _h, rel in entries], pins, declaration)
+
+
 def _trees(layout, release, rid):
     """[(kind, bundle prefix, destination)] - python and Lima live outside the release, keyed by version (B6)."""
     t = [("install_python", "python/", layout.python_home(release["python_version"]))]
@@ -398,6 +410,11 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
     _raw, entries, digest = read_sums(bundle_dir)
     release = read_release(os.path.join(bundle_dir, RELEASE_JSON))
     rid = release_id(release, digest)
+    missing = _runtime_missing(bundle_dir, entries)
+    if missing:
+        # WF-008C G-C: a bundle that lacks what the installed scheduler, supervisor or verification reads never installs
+        raise _unverified("the bundle lacks files the installed node reads at runtime", missing=missing[:50],
+                          count=len(missing))
     if release["platform"] != layout.platform:
         raise _unverified("the bundle is for %s" % release["platform"])
     if rid != cfg["release_id"]:
@@ -1182,6 +1199,9 @@ def verify(layout, cfg, *, ids, closure_policy=None, definitions=None, accounts=
     if release is not None:
         if release_id(release, digest) != rid or release["platform"] != layout.platform:
             out.append(_finding(os.path.join(rel, SUMS), "release", "digest_mismatch", digest=digest))
+        missing = _runtime_missing(rel, entries)
+        if missing:
+            out.append(_finding(rel, "release", "runtime_incomplete", missing=missing[:50], count=len(missing)))
         exe = _executables(release)
         root_ids = (ids["owner"]["root"], ids["group"]["root"])
         for _kind, prefix, dest in _trees(layout, release, rid):
