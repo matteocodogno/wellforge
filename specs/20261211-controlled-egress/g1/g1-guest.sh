@@ -704,7 +704,7 @@ restart)
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 cancel)
-  need restart; load_node
+  need run; load_node
   skip_if_done cancel
   X="$(authorized_run cancel 1)"; RUN="${X%% *}"; RD="${X##* }"
   W="$(wait_worker 900)" || die cancel "no worker started within 900 s"
@@ -718,7 +718,7 @@ cancel)
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 enforcement)
-  need cancel; load_node
+  need run; load_node
   skip_if_done enforcement
   X="$(authorized_run enforcement 1)"; RUN="${X%% *}"; RD="${X##* }"
   W="$(wait_worker 900)" || die enforcement "no worker started within 900 s"
@@ -734,7 +734,7 @@ enforcement)
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 tamper)
-  need enforcement; load_node
+  need run; load_node
   skip_if_done tamper
   H0="$(protected_hashes)"
   X="$(authorized_run tamper 1)"; RUN="${X%% *}"
@@ -792,7 +792,7 @@ print(json.dumps(out, sort_keys=True))'
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 wiring)
-  need tamper; load_node
+  need run; load_node
   skip_if_done wiring
   # each missing or wrong piece: the service still comes up (ready), the piece is refused in status.json and doctor with
   # its action, a submit is refused with its code; then restored and doctor is ok again
@@ -872,7 +872,7 @@ final)
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 revoke)
-  need final k7 a1 wiring; load_node
+  need final k7 run; load_node
   skip_if_done revoke
   # K8: the credential removed. The service STAYS UP (track A: only the attempts that need it are refused), says why in
   # status, doctor and the log, refuses a new authorized attempt credential_unavailable, and still runs a credential-free run

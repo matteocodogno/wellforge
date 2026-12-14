@@ -2340,9 +2340,16 @@ jobs:
         run: |
           set -euo pipefail
           G=specs/20261211-controlled-egress/g1/g1-guest.sh
-          for p in register a1 run restart cancel enforcement tamper wiring k7 final revoke; do
+          # register, a1 and run are prerequisites (abort on failure); the later phases each need only `run`, so one failing
+          # phase does not hide the others: every phase runs, a failed one is reported, and the step fails at the end
+          for p in register a1 run; do
             sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash "$G" "$p"
           done
+          rc=0
+          for p in restart cancel enforcement tamper wiring k7 final revoke; do
+            sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash "$G" "$p" || { echo "::error::phase $p failed"; rc=1; }
+          done
+          exit "$rc"
       - name: Evidence (fails on any FAIL line)
         if: always()
         run: |
