@@ -73,13 +73,23 @@ EXEC_DEFAULT = ({"do": "init"}, {"do": "final", "text": "done"}, {"do": "result"
 
 
 class World:
-    def __init__(self, root=None, *, files=None, clock="2026-12-11T10:00:00.000000Z", concurrency=4):
+    def __init__(self, root=None, *, files=None, baseline=None, clock="2026-12-11T10:00:00.000000Z", concurrency=4):
+        """`baseline`: files committed FIRST, on their own, before the spec's commit (the plugin's documented order: work
+        before the spec's commit is the baseline; a real gate's predating check refuses work committed with the spec)."""
         self.root = os.path.realpath(root or tempfile.mkdtemp(prefix="fsup"))
         self.src = os.path.join(self.root, "src-repo")
         os.makedirs(os.path.join(self.src, "specs", "0001-demo"))
         git(self.src, "init", "-q", "-b", "main")
         git(self.src, "config", "user.email", "t@t")
         git(self.src, "config", "user.name", "T")
+        if baseline:
+            for rel, text in baseline.items():
+                p = os.path.join(self.src, rel)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w") as f:
+                    f.write(text)
+            git(self.src, "add", "-A")
+            git(self.src, "commit", "-q", "-m", "chore: baseline")
         with open(os.path.join(self.src, "specs", "0001-demo", "spec.md"), "w") as f:
             f.write(SPEC)
         for rel, text in (files or {}).items():
