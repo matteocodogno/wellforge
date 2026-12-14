@@ -140,7 +140,7 @@ Mac Studio:
 - **No host credentials.** No host environment, keychain, `~/.ssh`, `~/.docker`, `~/.claude`, git credential helper or Tailscale identity enters the guest.
 - **The guest's SSH session is the administrator's console**, never the service's. The service account has no SSH key.
 - **No host changes.** Nothing on the host's networking, firewall, DNS, Tailscale, Docker Desktop or default `~/.lima`, and nothing on the paused macOS WellForge installation (`/Library/WellForge…`, its LaunchDaemons and its Lima home are never read, started or stopped).
-- **No reuse of another session's VM.** Use a unique instance `wf008c-g-<8 hex>` under `LIMA_HOME=$HOME/wellforge-development/wf008c.lnx7lJ/guest/lima`. Nothing else is listed, started, stopped or deleted. Other `LIMA_HOME`s are never set.
+- **No reuse of another session's VM.** Use a unique instance `wfg1-<8 hex>` under `LIMA_HOME=$HOME/wellforge-development/wf008c.lnx7lJ/guest/lima`. Nothing else is listed, started, stopped or deleted. Other `LIMA_HOME`s are never set.
 - **A20 runs unrelaxed:**
   - the subordinate-id range comes from install (65536 ids);
   - `Delegate=` is set via the WF-008B drop-in;

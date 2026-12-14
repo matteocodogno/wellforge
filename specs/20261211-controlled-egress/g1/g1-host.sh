@@ -10,7 +10,7 @@
 # Usage: G1_SHA=<full sha> [G1_AUTHORIZED_BY='...'] specs/20261211-controlled-egress/g1/g1-host.sh <command>
 #   preflight   tool versions, template sha256 + validate, host resources, host-invariant snapshot "before"
 #   stage       the source archive of G1_SHA (the bundle itself is staged in the guest: a macOS host refuses the Linux one)
-#   create      a fresh instance wf008c-g-<8 hex> from the template; starts the window clock (3 h bound)
+#   create      a fresh instance wfg1-<8 hex> from the template; starts the window clock (3 h bound)
 #   push        the guest marker, the source archive, the sha and the authorization text (the guest stages the bundle)
 #   guest PHASE one g1-guest.sh phase as guest root (see that file); refused once the window clock leaves no reserve
 #   pre         create, push and every phase BEFORE the operator step (unattended)
@@ -91,7 +91,10 @@ create)
   [ ! -s "$STATE/instance" ] || die "a guest is already recorded ($(cat "$STATE/instance"))"
   [ "$(sha "$TEMPLATE")" = "$TEMPLATE_SHA256" ] || die "template sha256 changed"
   [ -s "$STATE/sha" ] && [ -s "$STATE/src.tar" ] || die "run stage first"
-  NAME="wf008c-g-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  # short: Lima's ssh socket is $LIMA_HOME/<name>/ssh.sock.<16 digits>, bounded by UNIX_PATH_MAX (104); `wf008c-g-<8 hex>`
+  # made it exactly 104 under the dedicated LIMA_HOME and limactl refused it (pre-G1 rehearsal, 2026-12-14)
+  NAME="wfg1-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  [ $(( ${#LIMA_HOME} + 1 + ${#NAME} + 26 )) -lt 104 ] || die "LIMA_HOME is too long for Lima's socket path"
   mkdir -p "$LIMA_HOME"; chmod 0700 "$LIMA_HOME"
   printf '%s\n' "$NAME" > "$STATE/instance"; date +%s > "$STATE/window.start"
   say "creating $NAME under the dedicated LIMA_HOME (window clock started)"
@@ -150,7 +153,7 @@ collect)
   ;;
 destroy)
   N="$(inst)"
-  [[ "$N" =~ ^wf008c-g-[0-9a-f]{8}$ ]] || die "unexpected instance name $N"
+  [[ "$N" =~ ^wfg1-[0-9a-f]{8}$ ]] || die "unexpected instance name $N"
   limactl stop "$N" || limactl stop --force "$N" || true
   limactl delete --force "$N"
   case "$LIMA_HOME" in "$HOME/wellforge-development/wf008c.lnx7lJ/guest/lima") rm -rf "$LIMA_HOME" ;; *) die "LIMA_HOME is not the dedicated one" ;; esac
