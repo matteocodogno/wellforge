@@ -506,6 +506,10 @@ A missing, unbound or mismatched trusted verdict is `incomplete`, never `pass`.
   - On isolated backends, the gate reports every history-dependent check as *delegated*: risk, scope, authorization, the specification checks, predating work, secret scan, linear history and commit lint.
   - The trusted history verifier computes them.
   - The worker repository stays at depth 1. No full history reaches any worker or gate container.
+  - Exception, the `verify` gate container only (remediation round 2, §7.11): its input is the runner's evidence overlay,
+    a commit whose parent is the head the review named. It is provisioned with that parent too (WF-008A depth 2,
+    `supervisor.VERIFY_GATE_DEPTH`), so the recorded review resolves. The workspace is still grafted at the input
+    (`rev-list --all` counts 1), and the extra commit's tree is the revision the gate already judges.
 - **Binding.** Each verifier verdict is bound to:
   - the exact plan;
   - the base commit and the delivered revision (the runner's record);
@@ -631,7 +635,7 @@ A missing, unbound or mismatched trusted verdict is `incomplete`, never `pass`.
   - **The gate.** A fresh WF-008A container of the pinned worker image runs `<pinned interpreter> -I /opt/wellforge/gate/scripts/native-gate.py <procedure> --feature <slug> --root . --delegate-history`, network `none`, no grants, no credential, no mount.
   - **The verifier.** On the gate's `pending-verifier` exit, the runner bundles `base..revision` (prepare: the head; verify: the base of the run's trusted prepare verdict, and the head the gate judged), writes the plan, imports the one parentless data commit (`history.bundle`, `plan.json`) into `repo.git` as an ephemeral ref, and runs the verifier as a fenced WF-008A attempt of its own task `<gate ref>#hv<seq>` (started only by its gate attempt; dispatched alone it is never run): the configured verifier image, which must be the library pin's Id and pass the same three-way check against the pin's `gate_runtime_sha256`; network `none`, no grants.
   - **The decision.** Its stdout goes through `parse_output`; `verdict_record` and the decision (`delegated`, `delegated_why`) are stored in the gate step's completion. `delegated_outcome` binds plan, base, revision, run, gate attempt, image and the control plane's risk-policy version; only `accepted` delivers. A delegated gate's own exit 0 is incomplete; exit 6 on a host gate is an unknown exit.
-  - **Tests.** `scripts/tests/forgesched-nativecontainer.test.py` (real supervisor, store, verifier; a container double): H1 (deterministic half), H2, H5, H6, H8 host parity, the three-way refusals, the unpublished pin.
+  - **Tests.** `scripts/tests/forgesched-nativecontainer.test.py` (real supervisor, store, verifier; a container double): H1 (deterministic half), H2, H5, H6, H8 host parity, the three-way refusals, the unpublished pin. Its section RG replays the real-daemon H1/H7 run without a daemon (§7.11).
 - **Real-daemon H1/H7 (written, runs once published).**
   - `scripts/tests/forgesched-nativecontainer-docker.test.py`: one native run on the container backend through the real supervisor, scheduler and store, with WF-008A controller processes on a real dockerd (the node identity layers, the data-root evidence and the closure walk are fixtures, as in `forgeworker-docker.test.py`). The gates run the shipped `native-gate.py --delegate-history` from the published worker image; the verifier runs `verify.py` and the pinned scanner from the published verifier image. H1: every task succeeds and the done gate accepts only the bound verdicts; the daemon's own inspection of each gate and verifier container shows the pinned Id, uid 10001, network `none` and no bind mount. H7: a probe committed in the target repository reports, from inside the execute worker's container, `.git/shallow` = its input, one commit in the object database (the base absent), every ref on the input, nothing unreachable, no alternates or promisor.
   - Its images are the committed pins only (definition.json `published`, `HISTORY_VERIFIER_IMAGE`, which must agree, and the gate runtime must be the checkout's). They are adopted into the suite's node with `forgenode.images.adopt`: `forge-node image pull`'s own checks minus the pull itself, for an image the daemon already holds.
@@ -1112,21 +1116,40 @@ are superseded; they stay recorded as evidence.
 
 The pins live in the same places as in §7.8.
 
-### 7.11 Remediation round 2 (CI 49183563608)
+### 7.11 Remediation round 2 (CI 49183563608) and the Docker-free H1/H7 replay
 
-1. **H1/H7: the trusted verifier refused prepare as `predating`.** Round 1's fixes held: the shipped gate exited 6
-   (pending-verifier) with every stack check not applicable and the history checks delegated. The verifier attempt
-   `prepare#hv1` ran in the published verifier image and returned `history: pass`, `predating: fail` ("work predates the
-   prepared base: docs/.keep"). The verdict is correct. The H1 fixture (`World(files=...)`) committed the baseline
-   (`docs/.keep`, the fake worker, the H7 probe) in the same commit as `spec.md`, against the plugin's documented order:
-   commit the spec on its own; work before it is the baseline. The host gate's `_predating_work` refuses the same
-   one-commit fixture (reproduced: `['work predates the prepared base: docs/.keep, worker.py — …']`), and returns
-   nothing for baseline-then-spec. This is a fixture defect, not a product one. `World(baseline=...)` now commits the
-   baseline first, and the H1 suite uses it. No closure or image change, so no republish.
-2. **plugin hooks: `images-publish` without pyyaml.** The textual fallback checked `"pull_request" not in TEXT`, and the
-   workflow's comment that documents the absence of a `pull_request` trigger tripped it. The fallback now judges the
+1. **CI run 5: the trusted verifier refused `predating`.** Prepare exited 6 and the verifier ran, as intended. It refused
+   because the H1 fixture committed `docs/.keep`, the worker and the probe in the same commit as `spec.md`. That is the
+   documented order's violation, and the host gate refuses the same fixture. Fixed in the fixture (f9d672c,
+   `World(baseline=...)`); no product change.
+2. **A local replay of the whole H1/H7 path.** CI runs 3 and 5 each failed on something no Docker-free test exercised. So
+   `forgesched-nativecontainer.test.py` section RG now drives the real supervisor through the docker suite's own H1
+   scenario. Both suites share one definition of the repository, the fake worker, the probe, the review and the checks
+   (`scripts/tests/forgesched_h1.py`). `run_attempt` is `ContainerReplay` (`forgesched_testlaunch.py`), which runs WF-008A's
+   own code wherever no daemon is needed:
+   - `workspace.acquire_source` (the depth-N bundle) and the provisioning helper `helpers/provision.py`;
+   - the attempt's argv in that workspace, with the worker profile's environment (HOME absent, `LANG=C.UTF-8`, `TZ=UTC`) and
+     a PATH holding git only;
+   - the gates from the staged gate-runtime closure, read-only, with `python -I`;
+   - the verifier from `verify.py` with the staged closure as `--plugin`, real git and a stub scanner;
+   - the handoff helper, `handoff._finish` (manifest and ledger) and `quarantine.admit`.
+
+   Only the daemon shows the rest: the container profile and the daemon's own view of it, image verification, the fence
+   and lease, the tar policy, the image's interpreter (3.12) and git (2.47), and the real `betterleaks`.
+3. **Product defect found by the replay: the container `verify` gate could never accept.** The runner records the review
+   on a scratch checkout of the head, then gives the gate the evidence overlay, a child commit of that head. At depth 1
+   the head is absent from the gate's repository. So forge-state's `evidence_applies` reports "review no longer applies:
+   revision … does not resolve", and verify exits 2 (incomplete). CI would have failed there next. Fix in the supervisor
+   (not in the closure): the verify gate attempt on the container backend requests WF-008A depth 2 (above, §4.1).
+   Regression: the RG replay fails at depth 1 with exactly that message and passes at depth 2, and the deterministic H1
+   asserts the depth of every container attempt.
+4. **Test defect in the docker suite: H1 required the text `"pending-verifier"` in prepare's output.** A delegated prepare
+   prints `"outcome": "ready"` and signals pending-verifier by its exit code 6 only, so that check could never pass. The
+   shared check now requires exit 6 for both gates, prepare's `ready` and verify's `pending-verifier`.
+5. **No change to the gate-runtime closure or to any image context.** The digest stays
+   `b2db6a89eb5e4856a5d5e4545f47dcb38a53cd1d4e4f6d255c8e47346e6f95f2`, and publication 4 (§7.10) stays valid: no republish.
+6. **plugin hooks (CI run 5): `images-publish` without pyyaml.** The textual fallback checked `"pull_request" not in TEXT`,
+   and the workflow's comment documenting the absence of a `pull_request` trigger tripped it. The fallback now judges the
    workflow's code with comments stripped, with negative cases (real `pull_request`, `pull_request_target`,
-   `workflow_dispatch` and `schedule` triggers, and a trigger with a trailing comment, are all refused). Every other suite
-   in that job was re-run locally with pyyaml blocked, and all pass.
-3. **Before the next CI run:** a Docker-free replay of the full H1 path, with the real staged gate and the real `verify.py`,
-   is being added so that the next failure, if any, shows locally first.
+   `workflow_dispatch` and `schedule` triggers, and a trigger with a trailing comment, are all refused). Every other
+   suite in that job was re-run locally with pyyaml blocked, and all pass.
