@@ -841,12 +841,13 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 | 3 | ci 49172013494 (workflow_dispatch) | the single integration CI on the candidate: every ci.yml job, including wf008c-arm64-integration (pull by pinned digests, H1/H7, X sections on the published enforcement image) | fb40007 | **failed**: H1/H7 (arm64), forgeworker real Docker (rootful, rootless), plugin hooks (forgeworker-a1); root causes and fixes in §7.9 |
 | 4 | images-publish 49177442391 | republish after remediation round 1 changed the gate-runtime closure (`1b673459…` → `b2db6a89…`); same pre-flight | b1900bb | **success**: pre-flight passed, three images pushed and verified, post-push anonymous refusal; independent anonymous check at 23:16:11Z: token 401, package page 404 for all three; pins committed (§7.10) |
 | 5 | ci 49183563608 (workflow_dispatch) | integration CI on the re-pinned candidate with the G2 harness derivation | 2d449db | **failed** (61 success, 2 failure, 3 skipped): H1/H7 (arm64) - the delegated prepare reached the trusted verifier, which correctly refused the H1 fixture as predating work; plugin hooks - images-publish's pyyaml-free fallback misread a comment as a trigger. Real Docker (rootful, rootless) and forgeworker-a1 now pass. Root causes and fixes in §7.11 |
+| 6 | ci 49196886448 (workflow_dispatch) | integration CI after remediation round 2 (fixture order, verify-gate depth 2, Docker-free replay) | 0cc5582 | **failed** (61 success, 2 failure, 3 skipped): **H1/H7 ran end to end on the real daemon with the published images**: the run closed accepted, prepare and verify delegated and accepted ("every delegated history check passed"), both verifier tasks succeeded, H7 held (`.git/shallow` = input, one commit, one ref, nothing unreachable, no alternates or promisor), teardown left nothing. One check failed on its own expectation (the daemon reported `NetworkMode none` with no network attached, where it wanted the `none` endpoint listed). plugin hooks: `forgenode-images` ran under the runner's sticky `/tmp`. §7.12 |
 
 Budget: originally at most **5** explicitly started CI or image-publication workflow runs. The operator's
 "Autonomous WF-008C completion" authorization (2026-12-13, after run 4) extends this to **8** in total, including the
 runs above, with at least one kept for the final protected-PR verification, and to **3** focused remediation rounds
 in total. Automatic post-merge CI on `main` does not count. One disposable `linux/arm64` guest for G1. Rounds:
-implementation 1/1 done, remediation 2/3 (§7.9, §7.11).
+implementation 1/1 done, remediation 3/3 (§7.9, §7.11, §7.12).
 
 ### 7.3 A1 contract (fixed before implementation)
 
@@ -1153,3 +1154,24 @@ The pins live in the same places as in §7.8.
    workflow's code with comments stripped, with negative cases (real `pull_request`, `pull_request_target`,
    `workflow_dispatch` and `schedule` triggers, and a trigger with a trailing comment, are all refused). Every other
    suite in that job was re-run locally with pyyaml blocked, and all pass.
+
+### 7.12 Remediation round 3 (CI 49196886448), the last authorized round
+
+1. **H1/H7 passed on the real daemon.** Every H1 and H7 product assertion held against the published images. One check
+   compared the daemon's attached networks with `["none"]`. Docker 28, inspected at create, reports `NetworkMode: none`
+   with `Networks: {}`: no network attached at all, which is the same isolation. The check now accepts `[]` or
+   `["none"]` and, as a separate check, refuses any other attached network. The `NetworkMode none`, user, image Id
+   and bind checks are unchanged.
+2. **plugin hooks: `forgenode-images`, and `forgenode-harness` after it, under the runner's sticky `/tmp`.** Both write a
+   protected node state that the product refuses in a 1777 parent, by design. They now run with the protected `TMPDIR`
+   their sibling suites already use. Before this run, every suite of that job was replayed locally with the job's own
+   pyyaml and TMPDIR settings. Only macOS-specific results differed: `forgesched-supervisor`'s macOS host-termination
+   sections, and a gid that BSD inherits from `/tmp`. Both suites are green on `main`'s Linux CI under the same settings.
+3. **The D-NATCONT-1 widening lands** (prepared in 1d2d105; lands now that H1/H7 ran on a real daemon). Native on
+   container is accepted only where the node runs the trusted verifier, meaning the published library pin is named in
+   `container.history_verifier_image`. Everywhere else the refusal stands and names why. The tests now use an
+   explicitly cleared pin for the unpublished case. The H1 suites give the node its container config instead of
+   widening in process. README, INSTALLATION, FEATURES and the site describe the accepted path.
+4. **Budget after run 7:** 7 of 8 explicitly started runs, with the last kept for the final protected PR. No remediation
+   round is left. A failure of run 7 that needs a code change is a stop condition: budget exhausted, report and wait
+   for the operator.
