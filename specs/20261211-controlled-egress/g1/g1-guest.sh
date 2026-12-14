@@ -123,14 +123,15 @@ client() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$CL"
 mkrepo() {
   local d="$G1/req/repo-$1"
   rm -rf "$d"; install -d -m 0755 "$G1/req"; install -d -m 0755 -o wellforge -g wellforge "$d"
-  wgit() { (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 git -C "$d" \
-    -c user.name=wf-g1 -c user.email=wf-g1@example.invalid -c commit.gpgsign=false "$@"); }
+  # umask 022 in every process that writes the repository (sudo imposes none on the CI runner, CI run 49272372774)
+  wgit() { (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 /bin/sh -c 'umask 022 && exec "$@"' \
+    wgit git -C "$d" -c user.name=wf-g1 -c user.email=wf-g1@example.invalid -c commit.gpgsign=false "$@"); }
   wgit init -q -b main
   sudo -u wellforge install -d -m 0755 "$d/docs" "$d/specs/0001-accept"
-  sudo -u wellforge sh -c ': > "$1/docs/.keep"' sh "$d"
+  sudo -u wellforge sh -c 'umask 022; : > "$1/docs/.keep"' sh "$d"
   wgit add -A; wgit commit -q -m "chore: baseline"
   printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - docs/**\n---\n\n# Accept\n\n## Goal\n\nDocument the installed node.\n\n- AC-1: docs/accept.md exists\n' \
-    | sudo -u wellforge tee "$d/specs/0001-accept/spec.md" > /dev/null
+    | sudo -u wellforge sh -c 'umask 022; cat > "$1"' sh "$d/specs/0001-accept/spec.md"
   wgit add -A; wgit commit -q -m "docs: spec 0001-accept"
   wgit rev-parse HEAD
 }
@@ -243,7 +244,9 @@ ci-stage)
   # and /opt, CI run 48879059086/48868852232). /usr/lib is the chain the arm64 integration job already proved (/, /usr, /usr/lib).
   install -d -m 0755 -o root -g root /usr/lib/wf-stage
   T="$(mktemp -d /usr/lib/wf-stage/g1.XXXXXX)"; chown "$OP" "$T"; chmod 0755 "$T"
-  asop() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin HOME="$T" "$@"); }
+  # umask 022 inside the operator's process: sudo does not impose one on this runner, and the clone it made in CI run
+  # 49272372774 was group/other-writable, which the first stage refuses (as it must)
+  asop() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin HOME="$T" /bin/sh -c 'umask 022 && exec "$@"' asop "$@"); }
   SHA="$(asop git -C "$WS" rev-parse HEAD)"
   asop git clone --quiet --no-checkout "$WS" "$T/src"
   asop git -C "$T/src" -c advice.detachedHead=false checkout --quiet --detach "$SHA"
