@@ -231,7 +231,7 @@ domain fronting are not prevented. The node side is integrated:
 - delivery of an authorized credential into the isolated worker, with an in-worker digest check;
 - a distinct container API-key mode for Claude Code under the same configuration boundary;
 - a trusted history verifier, so isolated native runs keep depth-1 workers; the in-worker gate leaves the history checks and
-  their tools to it;
+  their tools to it (the verify gate's container also holds the reviewed head under its evidence commit, grafted, no ancestry);
 - a dedicated workflow that publishes the worker (gate runtime, no harness), egress and history-verifier images to
   operator-created private GHCR packages for linux/arm64, after a pre-flight that refuses any anonymously readable
   package; nodes pull them by platform-manifest digest. The Claude Code binary is never published;
