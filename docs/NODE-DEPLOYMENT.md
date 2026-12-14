@@ -415,10 +415,18 @@ group and `adm`; a positive control) and a fail-closed run with a group added to
   forwarded, `_wellforge` as the guest user, the provision script, and `vz` start from the root launcher's verified drop
   without a GUI session.
 - **Dispatch on a real node is not yet evidenced:** the production wiring and the synthetic acceptance adapter are tested
-  in-process on an installed-like layout without Docker; a run on an installed node is the installed-artifact CI job's and
-  the G1 window's. A SIGKILL in the middle of an attempt was exercised only on the shared serving core (WF-009 scenario
+  in-process on an installed-like layout without Docker, and `forgenode-installed-acceptance.test.py` (check-all and CI)
+  stages the real bundle with `forge-node stage`, installs it into a staging root and runs the **installed** release's
+  own service: its wiring, gateway and scheduler admit a native controlled-egress submit from the installed
+  `forge-sched` client naming `synthetic-acceptance`, the administrator's A1 record is found by the wired reader, and
+  each missing piece (no `adapters.json`, a production deployment, the test double named, no history-verifier record, no
+  credential, a release without `forge-state.py`, the native plan, the adapter module or the gate closure) is refused
+  with its diagnostic. It stops at the first dispatch, before any container: a run on an installed node is the
+  installed-artifact CI job's and the G1 window's. A SIGKILL in the middle of an attempt was exercised only on the shared serving core (WF-009 scenario
   s04, host and container backends in CI), not on a real node.
-- **Refusal wording:** a submit naming a node-refused adapter carries its action; a container piece that is not ready
+- **Refusal wording:** a submit on a release without its workflow state engine (`forge-state.py`) is refused
+  `plan_not_executable`, reason `forge_state_unavailable`, with the action (`forge-node verify`, then reinstall); before
+  WF-008C track D it dropped the connection without a reply. A submit naming a node-refused adapter carries its action; a container piece that is not ready
   (worker, history verifier, harness image) is refused with WF-009's own code and reason, and its fix is in doctor, the
   status file and the service log, not in the refusal text. On the real node the e2e kills the service and shows it
   restarts, takes the lock over and serves again.

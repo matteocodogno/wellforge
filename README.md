@@ -246,6 +246,9 @@ domain fronting are not prevented. The node side is integrated:
   acceptance adapter (no model, no provider) is offered only on a node installed with `--acceptance-profile synthetic`,
   and a removed credential no longer stops the node: only the attempts that need it are refused. A run request names
   the adapter by its kind (`claude-code` or `synthetic-acceptance`), so an `adapters.json` entry's name must be its kind.
+- installed-artifact coverage: a check-all suite stages the real bundle with `forge-node stage`, installs it into a
+  staging root and runs the installed release's own service, which admits a synthetic submit from the installed client
+  and refuses each missing piece with its diagnostic; it stops before any container, so it is not a run on a node.
 
 It is not done: the integration CI, the protected Linux guest run and the real-harness run are pending, so the
 limit above still holds.

@@ -1676,6 +1676,13 @@ jobs:
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgenode-bundle.test.py
         env:
           TMPDIR: /usr/local/wf-tmp
+      # WF-008C track D: the REAL bundle (`forge-node stage` of this tree, offline from a pre-seeded cache) installed into a
+      # staging root, then the INSTALLED release's own service (target_scheduler -> wiring -> autonomous.serve -> gateway)
+      # admits a native controlled-egress submit from the installed forge-sched client naming the synthetic acceptance
+      # adapter, and fails closed with its diagnostic when each piece is removed. Stops at the first dispatch (no Docker).
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgenode-installed-acceptance.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
       # WF-008B T3: identity command plans (dscl/dseditgroup, useradd/groupadd/usermod), first free id pair, reuse only with the configured ids, conflict refusals.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-identity.test.py
         env:
