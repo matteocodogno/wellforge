@@ -202,8 +202,9 @@ unavailable until WF-008C, and the real-Docker suite passed 193/0 in both mandat
 
 **Node deployment (WF-008B).** `wellforge-plugin/scripts/forge-node.py` builds the node WF-008
 checks for: a deterministic release bundle verified against the CI digest for its commit, carrying every
-repository file the installed control plane reads at runtime (install and `verify` refuse a release that lacks one;
-PyYAML is not shipped yet, so an installed node cannot assess a submit: see `docs/NODE-DEPLOYMENT.md`), an
+repository file the installed control plane reads at runtime, plus the pure-Python PyYAML of the pinned gate-runtime
+wheel (install and `verify` refuse a release that lacks one, or that carries a harness test double: see
+`docs/NODE-DEPLOYMENT.md`), an
 administrator-run install (service identity, protected trees, launchd/systemd definitions), read-only
 `verify` and `doctor`, and credential slots stored in the macOS System Keychain or systemd encrypted
 credentials, never in argv or a plaintext file. It is opt-in: nothing existing changes. **Linux is the

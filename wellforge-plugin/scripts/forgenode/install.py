@@ -415,6 +415,9 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
         # WF-008C G-C: a bundle that lacks what the installed scheduler, supervisor or verification reads never installs
         raise _unverified("the bundle lacks files the installed node reads at runtime", missing=missing[:50],
                           count=len(missing))
+    forbidden = BU.runtime_forbidden([rel for _h, rel in entries])
+    if forbidden:
+        raise _unverified("the bundle carries the harness's test doubles", forbidden=forbidden[:50], count=len(forbidden))
     if release["platform"] != layout.platform:
         raise _unverified("the bundle is for %s" % release["platform"])
     if rid != cfg["release_id"]:
@@ -1202,6 +1205,9 @@ def verify(layout, cfg, *, ids, closure_policy=None, definitions=None, accounts=
         missing = _runtime_missing(rel, entries)
         if missing:
             out.append(_finding(rel, "release", "runtime_incomplete", missing=missing[:50], count=len(missing)))
+        forbidden = BU.runtime_forbidden([r for _h, r in entries])
+        if forbidden:
+            out.append(_finding(rel, "release", "test_double_shipped", forbidden=forbidden[:50], count=len(forbidden)))
         exe = _executables(release)
         root_ids = (ids["owner"]["root"], ids["group"]["root"])
         for _kind, prefix, dest in _trees(layout, release, rid):

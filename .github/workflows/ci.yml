@@ -1671,7 +1671,9 @@ jobs:
         env:
           TMPDIR: /usr/local/wf-tmp
       # WF-008B T2: the pinned manifest, safe extraction refusals, the deterministic bundle (no symlink, canonical modes, SHA256SUMS, digest), the dirty-source refusal.
-      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-bundle.test.py
+      # WF-008C G-C: pyyaml only to build the stand-in wheel the real-tree probe stages; the probe itself runs -I -S and
+      # imports PyYAML from the staged release alone.
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgenode-bundle.test.py
         env:
           TMPDIR: /usr/local/wf-tmp
       # WF-008B T3: identity command plans (dscl/dseditgroup, useradd/groupadd/usermod), first free id pair, reuse only with the configured ids, conflict refusals.

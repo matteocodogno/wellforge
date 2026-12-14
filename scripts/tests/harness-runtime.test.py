@@ -1370,16 +1370,41 @@ def fake_is_never_offered_to_users():
 
 
 # WF-008C (installed-node integration closure, G-A): the node's production wiring selects the Claude Code adapter for an
-# autonomous node by module name, so exactly one shipped file may name exactly the production adapter module and its
-# contract module, and nothing else of the harness runtime (never the test double). Exact whole tokens, never a pattern.
+# autonomous node by module name, so wiring.py may name exactly the production adapter module and its contract
+# module, and nothing else of the harness runtime (never the test double). Exact whole tokens, never a pattern.
+# WF-008C G-C: the node bundle stager names the package once (HARNESS_PACKAGE), only to ship the real claude-code
+# execution adapter into an installed node's release. It derives the module from the claude-code execution declaration,
+# refuses a declaration that is a test double or points into fake/ or conformance/, and never stages, installs or verifies
+# clean a release carrying either (`runtime_forbidden`; forgenode-bundle/-install tests).
 _HARNESS_ADMITTED = {"wellforge-plugin/scripts/forgenode/wiring.py": {"wellforge_harness.claude_code.adapter",
-                                                                       "wellforge_harness.execution"}}
+                                                                       "wellforge_harness.execution"},
+                     "wellforge-plugin/scripts/forgenode/bundle.py": {"wellforge_harness"}}
 
 
 def _harness_refs_refused(rel, text):
     """The `wellforge_harness` references in a shipped file that its explicit admission does not cover."""
     allowed = _HARNESS_ADMITTED.get(rel, set())
     return [m for m in re.findall(r"wellforge_harness[\w./-]*", text) if m not in allowed]
+
+
+@case
+def the_guard_admits_only_the_bundle_stager_token():
+    stager = "wellforge-plugin/scripts/forgenode/bundle.py"
+    assert not _harness_refs_refused(stager, 'HARNESS_PACKAGE = "wellforge_harness"\n')
+    # the stager naming anything more than the bare package still fails: never the fake or the conformance suites
+    for bad in ("from wellforge_harness.fake import adapter\n", "import wellforge_harness.conformance.runtime_suite\n",
+                'MOD = "wellforge_harness/fake/exec_adapter.py"\n', 'M = "wellforge_harness.claude_code.adapter"\n',
+                'P = "wellforge_harnessx"\n'):
+        assert _harness_refs_refused(stager, bad), bad
+    # any other shipped file naming the package fails, wherever it is and whatever it is
+    for rel in ("wellforge-plugin/scripts/forgenode/service.py", "wellforge-plugin/scripts/forgesched/config.py",
+                "wellforge-plugin/scripts/forgenode/bundle_helpers.py", "wellforge-plugin/scripts/tests/x.test.py",
+                "wellforge-plugin/skills/x/SKILL.md", "wellforge-codex-plugin/scripts/forgenode/bundle.py",
+                "wellforge-plugin/config/node/x.json"):
+        assert _harness_refs_refused(rel, 'HARNESS_PACKAGE = "wellforge_harness"\n'), rel
+    # and the real stager names exactly that one token
+    found = re.findall(r"wellforge_harness[\w./-]*", (ROOT / stager).read_text(encoding="utf-8"))
+    assert found == ["wellforge_harness"], found
 
 
 if __name__ == "__main__":

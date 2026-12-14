@@ -65,6 +65,7 @@ the code computes on the node. The scripts directory is the release's `wellforge
 | Release path | What reads it |
 |---|---|
 | `wellforge/forge-node.py`, `forge-worker.py`, `forge-run.py`, `forge-sched.py`, `forgenode/`, `forgeworker/`, `forgerun/`, `forgesched/` | the node commands and the control plane |
+| `wellforge/yaml/` (PyYAML, pure Python) | everything that parses YAML: see below |
 | `wellforge/forge-state.py`, `native-gate.py`, `run-report.py`, `security-triggers.py`, `workflow.py`, `schema_subset.py` | loaded by path from the scripts directory: the submit assessment, the runner-side gates and `record-review`, the run-trace importer, the compiled-plan validator |
 | `config/workflows/` (the whole directory: `compiled/**`, `plan-0.1.schema.json`, the catalogue and the native definitions) | the compiled plans a submit dispatches, the store's plan validator, `forge-state.py`'s catalogue and native obligations |
 | `config/gate-runtime.json` and every file it lists, at its plugin-relative path (`.claude-plugin/plugin.json`, `config/…`, `scripts/forge-state.py`, `scripts/native-gate.py`, `scripts/run-report.py`, `scripts/security-triggers.py`) | the supervisor's gate-runtime digest, which must equal the pinned worker image's; `forge-state.py` and `native-gate.py` read the same policy files |
@@ -82,12 +83,24 @@ The inventory, with the file and line of each read, is in `forgenode/bundle.py`.
 real tree and runs it in an isolated interpreter with nothing of the repository on its path. Any read that the release
 does not satisfy fails that test.
 
-**Not a repository file, so not shipped: PyYAML.** `forge-state.py` (spec frontmatter, the risk policy),
-`security-triggers.py` and `native-gate.py` import `yaml`. The node runs the pinned python-build-standalone interpreter
-under `-I -S`, which has no PyYAML. So, until a pinned PyYAML ships with the release, an installed node refuses a submit
-as `spec_unreadable` ("pyyaml unavailable"), and the runner-side `native-gate.py record-review` (run with the node's
-interpreter) fails at `import yaml` in `find_feature`. This is an open blocker for dispatch on an installed node
-(integration.md §7.13).
+**PyYAML.** `forge-state.py` (spec frontmatter, the risk policy), `security-triggers.py` and `native-gate.py` import
+`yaml`. The node runs the pinned python-build-standalone interpreter under `-I -S`, which reads no site-packages, so the
+release carries PyYAML itself, at `wellforge/yaml/`:
+- `stage` fetches the wheel `config/gate-runtime.json` pins (`pyyaml_wheel`: its URL and sha256 are read from there,
+  never restated; the same wheel the gate-runtime image installs) from `files.pythonhosted.org` only, with the download
+  bound, deadline and refusals of the other pinned artifacts. It verifies the sha256 and takes only the pure-Python
+  `yaml/*.py`: no C extension, no `_yaml` shim, no data file or dist-info. `release.json` records the wheel.
+- The scripts directory is on `sys.path` in the service process. The runner-side `native-gate.py record-review`, run in
+  its own `-I` interpreter, gets it from `forgesched/supervisor.py` `gate_script_argv`, which puts the scripts directory
+  first (never the worker-authored checkout it runs in).
+- Like the rest of the inventory, the modules are digested in `SHA256SUMS`, and a release that lacks one is refused by
+  `install` and reported by `verify`.
+
+**Never shipped: the harness's test doubles.** Only the `claude_code` module directory and the package's contract binding
+are staged. `fake/` and `conformance/` never are: a declaration pointing into them refuses the stage, and a bundle or
+release carrying them is refused by `install` and reported by `verify` (`test_double_shipped`). `forgenode/bundle.py` is
+the one shipped file that the `harness-runtime.test.py` guard lets name the harness package, and it does so only to ship
+this adapter.
 
 ## Commands
 
