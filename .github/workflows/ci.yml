@@ -2348,13 +2348,20 @@ jobs:
           done
       - name: Pull the pinned images (job token on stdin only)
         env:
-          # step-scoped: sudo passes only the variables it is told to, so the driver sees the token on stdin alone
+          # The credential-ingress boundary: Actions can hand a secret to a step only through the step's environment. CI run
+          # 49280151093 found it, raw, in two live processes during the leak search: this step's shell and the `sudo` of a
+          # `printf | sudo` pipeline (sudo keeps the environment it was started with, whatever it passes on). Now the shell
+          # `exec`s `env -u` (the token and actor removed) into sudo, so no process that lives while the product pulls has
+          # it in its environment or argv; the token reaches the driver on stdin through a process substitution whose
+          # printf exits once its ~100 bytes are in the pipe. The only exposure left is transient and before any product
+          # process: this shell, `env` and that printf, for milliseconds (documented in g1/RUNBOOK.md, apart from the
+          # product's credential-delivery guarantees). The driver's leak search still covers every live process.
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
-          printf '%s\n%s\n' "$ACTOR" "$TOKEN" \
-            | sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash specs/20261211-controlled-egress/g1/g1-guest.sh images
+          exec env -u TOKEN -u ACTOR sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID \
+            bash specs/20261211-controlled-egress/g1/g1-guest.sh images < <(printf '%s\n%s\n' "$ACTOR" "$TOKEN")
       - name: Register, then the installed-node runs (run, restart, cancel, enforcement, tamper, wiring, K7, final, revoke)
         run: |
           set -euo pipefail

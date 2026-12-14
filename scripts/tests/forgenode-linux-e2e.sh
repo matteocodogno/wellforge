@@ -320,16 +320,22 @@ say "--- doctor --json (root), summary"; fn doctor --json | python3 -c 'import j
 # ok, and every capability row is ok or a FAIL that names its closed reason word (the detail's first word; a reason outside
 # doctor's code registry is not repeated as `code`, CI run 49272372774) and an action. A capability that is wired and ok, and the
 # whole doctor ok, are asserted by the forgenode-installed-acceptance job (linux/arm64, images pulled, adapters set).
-DOCROWS="$(fn doctor --json | python3 -c 'import json,sys
-d = json.load(sys.stdin)
+# Two independent checks (CI run 49280151093: under pipefail a doctor | judge pipeline took doctor's own exit, which is
+# rightly non-zero here). (1) doctor's exit status is exactly its contract for these findings: 1 (not ok), never 0 and
+# never a crash (2+), and its JSON says ok=false. (2) the structured findings, judged from the saved JSON.
+fn doctor --json > "$WORK/doctor.json"; DJX=$?
+DOCROWS="$(python3 -c 'import json,sys
+d = json.load(open(sys.argv[1]))
 bad = [c["name"] for c in d["checks"] if not c["name"].startswith("capability:") and c["outcome"] != "ok"]
 cap = [c for c in d["checks"] if c["name"].startswith("capability:")]
 badcap = [c["name"] for c in cap if c["outcome"] != "ok" and not (c["outcome"] == "fail" and c.get("action") and c.get("detail", "").split(" ")[0].replace("_", "").isalpha())]
-print("non-capability-not-ok=%s capability-without-action=%s capabilities=%s" % (bad, badcap, [(c["name"], c["outcome"], c.get("code")) for c in cap]))
-sys.exit(0 if cap and not bad and not badcap else 1)')"; DRC=$?
-say "doctor rows: $DOCROWS"
-assert "doctor (root): every non-capability row ok, every capability row ok or a FAIL with its reason and action" test "$DRC" = 0
-ev AC-1 "doctor as root, by row (no WF-008C execution pieces on this node)" "$DOCROWS"
+failing = [c["name"] for c in cap if c["outcome"] != "ok"]
+print("ok=%s non-capability-not-ok=%s capability-without-action=%s capabilities=%s" % (d.get("ok"), bad, badcap, [(c["name"], c["outcome"], c.get("code")) for c in cap]))
+sys.exit(0 if cap and failing and d.get("ok") is False and not bad and not badcap else 1)' "$WORK/doctor.json")"; DRC=$?
+say "doctor exit $DJX; rows: $DOCROWS"
+assert "doctor (root) exits 1 (not ok: the WF-008C capability rows fail on this node), never 0 and never a crash" test "$DJX" = 1
+assert "doctor (root): ok=false, every non-capability row ok, every capability row ok or a FAIL with its reason and action" test "$DRC" = 0
+ev AC-1 "doctor as root, by row (no WF-008C execution pieces on this node)" "exit $DJX; $DOCROWS"
 say "--- doctor as the operator (not root): unreadable items must be 'unverifiable', never ok"
 cleanenv "$PY" -I -S -B "$FNS" doctor | head -30 || true
 say "--- verify (root)"; fn verify > "$WORK/verify.out"; VR=$?; head -c 3000 "$WORK/verify.out"

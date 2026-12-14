@@ -135,6 +135,20 @@ drops the token.
 the revocation time in the window notes. A re-run of `operator` after a successful pull asks for nothing: the images
 are already provisioned.
 
+### 3.1 The registry token in the integration CI job (separate from the product's guarantees)
+
+The CI job `forgenode-installed-acceptance` pulls with the job's own `GITHUB_TOKEN` (packages:read). That is not the
+operator procedure above, and it is not a product credential path. What the product guarantees is unchanged: the token
+reaches `forge-node image pull` only on stdin, no registry configuration is stored, and the driver's leak search over
+files, journald and every live process's argv and environment must find nothing.
+
+GitHub Actions can hand a secret to a step only through that step's environment. CI run 49280151093 found the token raw
+in two live processes during the search: the step's shell and the `sudo` of a `printf | sudo` pipeline (sudo keeps the
+environment it started with). The step now `exec`s `env -u TOKEN -u ACTOR` into sudo, with the token on stdin through a
+process substitution. The remaining CI-only exposure is transient and precedes every product process: the step's shell,
+`env`, and that `printf`, for milliseconds. Actions masks the value in logs. The leak search is unchanged and still
+covers every live process.
+
 ## 4. Procedure
 
 All host commands run from the worktree root with `G1_SHA` set.
