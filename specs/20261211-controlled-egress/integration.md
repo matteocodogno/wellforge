@@ -836,12 +836,13 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 | 2 | images-publish 49168847610 | pre-flight (private bootstrap packages, authenticated read, anonymous refusal), then publish worker (harness-free), egress and history-verifier | 34c1e18 | **success**: pre-flight passed (job-token read ok, anonymous refused), three images pushed, pulled back and verified, post-push anonymous refusal; pins committed (§7.8) |
 | 3 | ci 49172013494 (workflow_dispatch) | the single integration CI on the candidate: every ci.yml job, including wf008c-arm64-integration (pull by pinned digests, H1/H7, X sections on the published enforcement image) | fb40007 | **failed**: H1/H7 (arm64), forgeworker real Docker (rootful, rootless), plugin hooks (forgeworker-a1); root causes and fixes in §7.9 |
 | 4 | images-publish 49177442391 | republish after remediation round 1 changed the gate-runtime closure (`1b673459…` → `b2db6a89…`); same pre-flight | b1900bb | **success**: pre-flight passed, three images pushed and verified, post-push anonymous refusal; independent anonymous check at 23:16:11Z: token 401, package page 404 for all three; pins committed (§7.10) |
+| 5 | ci 49183563608 (workflow_dispatch) | integration CI on the re-pinned candidate with the G2 harness derivation | 2d449db | **failed** (61 success, 2 failure, 3 skipped): H1/H7 (arm64) - the delegated prepare reached the trusted verifier, which correctly refused the H1 fixture as predating work; plugin hooks - images-publish's pyyaml-free fallback misread a comment as a trigger. Real Docker (rootful, rootless) and forgeworker-a1 now pass. Root causes and fixes in §7.11 |
 
 Budget: originally at most **5** explicitly started CI or image-publication workflow runs. The operator's
 "Autonomous WF-008C completion" authorization (2026-12-13, after run 4) extends this to **8** in total, including the
 runs above, with at least one kept for the final protected-PR verification, and to **3** focused remediation rounds
 in total. Automatic post-merge CI on `main` does not count. One disposable `linux/arm64` guest for G1. Rounds:
-implementation 1/1 done, remediation 1/3 (§7.9).
+implementation 1/1 done, remediation 2/3 (§7.9, §7.11).
 
 ### 7.3 A1 contract (fixed before implementation)
 
@@ -1110,3 +1111,22 @@ are superseded; they stay recorded as evidence.
 - users: egress `10002`, worker and verifier `10001`.
 
 The pins live in the same places as in §7.8.
+
+### 7.11 Remediation round 2 (CI 49183563608)
+
+1. **H1/H7: the trusted verifier refused prepare as `predating`.** Round 1's fixes held: the shipped gate exited 6
+   (pending-verifier) with every stack check not applicable and the history checks delegated. The verifier attempt
+   `prepare#hv1` ran in the published verifier image and returned `history: pass`, `predating: fail` ("work predates the
+   prepared base: docs/.keep"). The verdict is correct. The H1 fixture (`World(files=...)`) committed the baseline
+   (`docs/.keep`, the fake worker, the H7 probe) in the same commit as `spec.md`, against the plugin's documented order:
+   commit the spec on its own; work before it is the baseline. The host gate's `_predating_work` refuses the same
+   one-commit fixture (reproduced: `['work predates the prepared base: docs/.keep, worker.py — …']`), and returns
+   nothing for baseline-then-spec. This is a fixture defect, not a product one. `World(baseline=...)` now commits the
+   baseline first, and the H1 suite uses it. No closure or image change, so no republish.
+2. **plugin hooks: `images-publish` without pyyaml.** The textual fallback checked `"pull_request" not in TEXT`, and the
+   workflow's comment that documents the absence of a `pull_request` trigger tripped it. The fallback now judges the
+   workflow's code with comments stripped, with negative cases (real `pull_request`, `pull_request_target`,
+   `workflow_dispatch` and `schedule` triggers, and a trigger with a trailing comment, are all refused). Every other suite
+   in that job was re-run locally with pyyaml blocked, and all pass.
+3. **Before the next CI run:** a Docker-free replay of the full H1 path, with the real staged gate and the real `verify.py`,
+   is being added so that the next failure, if any, shows locally first.
