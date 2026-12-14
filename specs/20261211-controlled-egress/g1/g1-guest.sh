@@ -32,6 +32,8 @@
 #   B predoctor   verify and doctor before the images (expected not ready), 5.1 the network driver
 #   O images      THE OPERATOR STEP: a read:packages token (guest: no-echo prompt; CI: stdin), three `image pull`s
 #   A register    register-runtime with the worker Id; the service ready; doctor (A20, egress, every capability), verify
+#   A harness     derive-harness --harness claude-code (official pinned binary, signature + digests, local build, WF-008A
+#                 verify); inspect Id = build Id (classic store), no repo digest or tag; verify clean
 #   G loopback    5.2/5.3 node half: 10.0.2.2 -> the guest's loopback listeners from a container of the node's daemon
 #   G suites      the real-daemon suites on the INSTALLED node's rootless dockerd, as the service identity (X, G, H1/H7)
 #   G supplementary   the Docker-free suites with the guest kernel and the node's interpreter (labelled supplementary)
@@ -568,6 +570,33 @@ register)
   ev 3 PASS "verify after provisioning: clean"
   /usr/bin/python3 -I "$HELPER" a20 --uid "$WF_UID" --gid "$WF_GID" | tee -a "$EVF" || die A20 "independent reader"
   mark register
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+harness)
+  need register; load_node
+  skip_if_done harness
+  # the node-local Claude Code harness image (integration.md §7.7): the official pinned binary downloaded and checked (OpenPGP
+  # signature, manifest and binary digests) by root outside any container, built on the exact published worker by the service
+  # identity on the node daemon, then WF-008A-verified. Local only: never pushed, tagged for a registry or exported.
+  fn image derive-harness --harness claude-code > "$G1/work/harness.json" 2> "$G1/work/harness.err" \
+    || die harness "derive-harness: $(head -c 800 "$G1/work/harness.json") $(tail -5 "$G1/work/harness.err" | tr '\n' ' ')"
+  HAR="$(/usr/bin/python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]))["derived"]; print(d["image_id"], d["base"]["image_id"], d["harness_version"], d["binary_sha256"], d["signing_fingerprint"])' "$G1/work/harness.json")" \
+    || die harness "derive-harness printed no derived record"
+  read -r DID DBASE DVER DBIN DFPR <<< "$HAR"
+  [ "$DBASE" = "$WID" ] || die harness "the harness base is not the pinned worker config Id ($DBASE != $WID)"
+  ev harness PASS "derived harness $DID from worker $DBASE (Claude Code $DVER, binary sha256 $DBIN, signer $DFPR); signature, manifest and digests verified before the build"
+  # image identity under the classic store: the inspect Id is the config digest (the sha256 of the image config itself)
+  ICFG="$(wfdocker image inspect --format '{{.Id}}' "$DID")" || die harness "the derived image is not on the node daemon"
+  [ "$ICFG" = "$DID" ] || die harness "inspect Id $ICFG is not the derived Id $DID"
+  ev harness PASS "the derived image's inspect Id equals its build Id (config-digest identity on the classic store)"
+  # nothing leaves the node: no repo digest, no registry tag on the derived image
+  RD="$(wfdocker image inspect --format '{{len .RepoDigests}} {{len .RepoTags}}' "$DID")"
+  case "$RD" in "0 0") ev harness PASS "the derived image has no repository digest and no tag (never pushed or tagged for a registry)" ;;
+    *) die harness "the derived image carries repository references: $RD" ;; esac
+  fn verify > "$G1/work/verify-harness.json" || die harness "verify after derivation: $(head -c 600 "$G1/work/verify-harness.json")"
+  ev harness PASS "verify after derivation: clean"
+  printf 'DID=%s\n' "$DID" >> "$G1/state/node.env"
+  mark harness
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 loopback)
