@@ -849,6 +849,7 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 | 7 | ci 49204713229 (workflow_dispatch) | integration CI after remediation round 3, with the D-NATCONT-1 widening | 77397d4 | **success** (63 success, 3 skipped: Homebrew advisory, prompt evals optional, release guard tag-only). wf008c-arm64-integration on the published images: `forgesched-nativecontainer-docker` 23/0 (H1 run closed accepted, H7 held, teardown left nothing) and `forgeworker-docker` X sections 31/0 (nothing left, worker image removed) |
 | 8 | ci 49266652989 (workflow_dispatch) | integration CI after the installed-node closure round (tracks A–D), rebased on main 93e4945 | b826051 | **failure**. `forgeworker-docker` X9 (I12b) failed 2 checks on all three real-daemon jobs (x86 rootful 302/2, x86 rootless 302/2, arm64 106/2): the suite's `RAW.exists("containers", id)` queried `/containers/{id}`, which is no Docker route, so it was False for every id (the reconcile itself reported `ownership_mismatch` and blocked, as required). The same helper had made the AC-10.7 "worker container is gone" check at line 1276 vacuous since T14. `forgenode-installed-acceptance` stopped at its first phase: the first stage refused `/usr/bin/python3` or the staged script under `/usr/local/wf-stage` on the arm runner image (the refusal was sent to /dev/null; first node install ever attempted on that image). `plugin hooks`: the new `forgenode-wiring` suite ran under the runner's sticky /tmp and the wired scheduler answered `install_unsafe (state_unsafe)`, as a node must. `forgenode-linux-e2e` (WF-008B, x86): one check, "doctor (root) is ok": since G-A a node with no WF-008C pieces reports its capability rows FAIL with their actions, by design. Every other job green. Remediation round 4, §7.14 |
 | 9 | ci 49272372774 (workflow_dispatch) | remediation round 4 | c59882d | **failure** (62 success, 3 skipped, 2 failure). Fixed in round 4 and green: the three real-daemon `forgeworker-docker` jobs (X9 with the corrected `RAW.exists`), the arm64 integration job, the wiring suites in the protected temp dir. `forgenode-installed-acceptance`: the arm-runner ACL audit passed; `stage` was refused `group_other_writable` on the clean clone (sudo imposes no umask on the runner). `forgenode-linux-e2e`: the by-row doctor check required a `code` that capability rows do not carry (their reason word is the detail). Remediation round 5, §7.15 |
+| 10 | ci 49280151093 (workflow_dispatch) | remediation round 5 | 9431bff | **failure** (62 success, 3 skipped, 2 failure). `forgenode-installed-acceptance` passed `stage` (bundle staged on the arm runner), `prereq`, `install` (synthetic acceptance profile), `k1`, `catalogue`, `predoctor`, then stopped in `images`: all three pulls refused `image_id_mismatch` (the node's rootless Docker 29.10.2 uses the containerd image store, driver `overlayfs`, whose inspect Id is not the config-digest Id the pins hold), and K7 found 2 raw hits of the job token in live processes (the CI step's own environment). `forgenode-linux-e2e`: every doctor row satisfied the by-row check, but under `pipefail` the pipeline status was doctor's own expected non-zero exit. Stop, §7.16 |
 
 Budget: originally at most **5** explicitly started CI or image-publication workflow runs. The operator's
 "Autonomous WF-008C completion" authorization (2026-12-13, after run 4) extends this to **8** in total, including the
@@ -1311,3 +1312,41 @@ should be refused at `catalogue set` with an action.
 
 Budget after this round: 9 of 11 runs used; run 10 is the last integration run before the reserved final-PR run 11;
 remediation 5 of 5. A failure of run 10 that needs a code change is a stop condition.
+
+
+### 7.16 Stop: the installed node's runtime uses a different image identity (2026-12-14)
+
+Run 10, the last integration run before the reserved final-PR run, failed with two defects that need code changes; the
+remediation budget (5 of 5) is spent, so this is a stop condition. Nothing was weakened, published or provisioned.
+
+1. **Image identity on the node's own runtime (material, not a test defect).** The node's rootless dockerd is the pinned
+   Docker 29.10.2. Its storage driver reports `overlayfs`: Docker's containerd image store, the default for a fresh
+   install of that version. Under that store `GET /images/<ref>/json` returns the pulled manifest digest as `Id`, not the
+   image config digest. Every WF-008C pin (`adapters/*/definition.json` `published.image_id`) and WF-008A's image identity
+   (anchor 2 in `forgenode/images.py`, the canary, A1 `--worker-image` / `--enforcement-image`) is a config-digest Id,
+   recorded on the runner's preinstalled rootful Docker, which uses the classic `overlay2` store; that is why the arm64
+   integration job passed with the same images. `forge-node image pull` therefore refuses all three images
+   (`image_id_mismatch`, fail-closed, as it must). The pre-G1 rehearsal guest reports the same `overlayfs` driver, so G1
+   would stop at the same step. Options, each a change to the protected node runtime or to the image-identity model:
+   - (a) pin the node's rootless dockerd to the classic store (`--feature containerd-snapshotter=false` or the service
+     identity's `daemon.json`, written by `forge-node install`, checked by `verify`/doctor), keeping every Id and pin;
+   - (b) make image identity store-aware (resolve the config digest under the containerd store and compare that),
+     touching WF-008A anchor 2, the canary and the A1 grant comparison.
+   Recommendation: (a), the smaller change that keeps one identity model; it needs a WF-008B amendment and a new
+   regression (a doctor/verify row naming the store) and a real-daemon check on Docker 29.
+2. **The job token in the CI step's environment.** K7's live-process search found 2 raw occurrences. The `images` step
+   receives `GITHUB_TOKEN` as a step environment variable, which `/proc/<pid>/environ` of the step's shell (and its forked
+   subshell) keeps for the step's lifetime; the driver's own processes and the product hold it only on stdin. Fix: hand
+   the token to the step through a file descriptor that no environment carries, or exclude only the phase's own ancestor
+   chain from the live search and record it. A CI-harness defect; the guest flow types the token at a prompt.
+3. **WF-008B e2e by-row doctor check (test defect).** The rows all satisfied the check; `pipefail` made the pipeline
+   status doctor's expected non-zero exit. Fix: capture `doctor --json` first, then judge it.
+
+What run 10 proved on the real arm runner for the first time: the bundle staged on Linux at the integration head, the B1
+checks, the install with the synthetic acceptance profile (not a production node), the K1 credential round trip and
+ciphertext leak search, the catalogue with the synthetic profile, `adapters set` and its refusal of the test double,
+`verify` before activation, the rootless network driver with host loopback disabled, and a clean registry-token search
+of files and journald. The run phases (G-A end to end) did not execute.
+
+Budget: 10 of 11 runs used, run 11 reserved for the final protected PR; remediation 5 of 5. G1 and G2/D7 not started; no
+credential was requested or provisioned; no paid call was made.
