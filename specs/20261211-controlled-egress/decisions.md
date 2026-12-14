@@ -461,3 +461,47 @@ install source.
 - the real build on a Linux node's rootless daemon (classic builder availability, real gpg);
 - the derived-image Id recorded in G2;
 - G2/D7 itself, real credentials and paid calls.
+
+## Installed-node integration closure (operator, 2026-12-14)
+
+The operator accepted the green integration CI (run 7) and the G-A/G-C findings (integration.md §7.13). The operator
+authorized one focused implementation round and raised the budgets to 11 workflow runs and 5 remediation rounds in
+total, with one run kept for the final PR. Binding requirements:
+
+- **G-A (one production wiring).** The node service (`forgenode/service.py` `target_scheduler`) passes the real
+  `container`, `egress`, `credentials` and `authorizations` capabilities and the node's execution adapters to
+  `forgesched.autonomous.configure`. Each is built from root-owned deployment state only:
+  - `node.json`, the release's definitions and the protected image records, for the container config;
+  - the catalogue, for egress;
+  - the vault, for credentials;
+  - `<etc>/attempt-authorizations`, for authorizations.
+
+  Missing or invalid wiring fails closed with an actionable diagnostic, in doctor and in the refusal. There is no
+  second orchestration framework and no G1-only path. G1 and G2 differ only in the adapter the node config selects.
+- **G-C (complete bundle).** The protected deployment bundle ships everything the installed scheduler, supervisor and
+  verification read at runtime:
+  - `forge-state.py`;
+  - the compiled workflow plans;
+  - the full gate-runtime closure (`config/gate-runtime.json` files);
+  - the execution-adapter modules and their contracts.
+
+  The bundle's own manifest digests all of it, and install and verify check it.
+- **Synthetic acceptance adapter (G1).** The model interaction alone is replaced, by a deterministic adapter shipped in
+  the release. It is distinct from the in-process test double, which every autonomous node keeps refusing.
+  - It is selectable only when the root-owned node configuration declares the synthetic acceptance profile, set
+    explicitly by root (install or a root-only command). Doctor reports that state prominently, and a production
+    profile refuses it.
+  - It runs through the same submit, A1 authorization, credential grant, container backend, controlled egress, native
+    gates, trusted verifier and durable state as the real harness. It can neither skip authorization nor reach a
+    provider.
+  - G2/D7 uses the same wiring with the real pinned Claude Code harness (api-key-container, the node-derived harness
+    image).
+- **Credential removal.** A missing or removed credential makes the attempts that need it refuse
+  `credential_unavailable`. The service stays up, and every other capability keeps working.
+- **Coverage.**
+  - Real-daemon sections for I11a and I12a–c.
+  - An installed-artifact acceptance job: stage and install the real bundle on a Linux arm64 runner with systemd
+    and rootless dockerd, pull the published images, then submit through the real gateway with the `forge-sched`
+    client, under the synthetic profile. It checks delivery and revocation, restart, enforcement loss, cancel and
+    recovery, and that a worker cannot reach protected config. Its negative controls fail against the incomplete
+    implementation at 3534161.
