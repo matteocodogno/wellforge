@@ -644,7 +644,7 @@ A missing, unbound or mismatched trusted verdict is `incomplete`, never `pass`.
   - `scripts/tests/forgesched-nativecontainer-docker.test.py`: one native run on the container backend through the real supervisor, scheduler and store, with WF-008A controller processes on a real dockerd (the node identity layers, the data-root evidence and the closure walk are fixtures, as in `forgeworker-docker.test.py`). The gates run the shipped `native-gate.py --delegate-history` from the published worker image; the verifier runs `verify.py` and the pinned scanner from the published verifier image. H1: every task succeeds and the done gate accepts only the bound verdicts; the daemon's own inspection of each gate and verifier container shows the pinned Id, uid 10001, network `none` and no bind mount. H7: a probe committed in the target repository reports, from inside the execute worker's container, `.git/shallow` = its input, one commit in the object database (the base absent), every ref on the input, nothing unreachable, no alternates or promisor.
   - Its images are the committed pins only (definition.json `published`, `HISTORY_VERIFIER_IMAGE`, which must agree, and the gate runtime must be the checkout's). They are adopted into the suite's node with `forgenode.images.adopt`: `forge-node image pull`'s own checks minus the pull itself, for an image the daemon already holds.
   - Under `WF_REQUIRE_DOCKER`, no daemon, an unpublished or disagreeing pin, a missing image or another gate runtime is a failure, never a skip.
-- **The integration CI job `wf008c-arm64-integration`** (`ubuntu-24.04-arm`, rootful dockerd, `contents: read`, `packages: read`): lists the pins (`scripts/tests/wf008c-pinned-images.py`, failing while any is unpublished), logs in to `ghcr.io` with the job token on stdin, pulls each image by `repository@manifest_digest` and compares its Id with the pin, logs out and removes `~/.docker/config.json` (on every exit path) and checks that no credential is left, all before any test step. It then runs the H1/H7 suite and `forgeworker-docker.test.py`'s controlled-egress sections X1–X4 with the pinned enforcement image (`WF_DOCKER_EGRESS_IMAGE=published`: never built; its record is written from the image's labels after the pinned Id, RepoDigests and platform checks, because a WF-008A suite never imports forgenode, AC-9, and WF-008A's image verification then checks it). `release-guard` requires the job, so it is red until the pins are committed.
+- **The integration CI job `wf008c-arm64-integration`** (`ubuntu-24.04-arm`, rootful dockerd, `contents: read`, `packages: read`): lists the pins (`scripts/tests/wf008c-pinned-images.py`, failing while any is unpublished), logs in to `ghcr.io` with the job token on stdin, pulls each image by `repository@manifest_digest` and compares its Id with the pin, logs out and removes `~/.docker/config.json` (on every exit path) and checks that no credential is left, all before any test step. It then runs the H1/H7 suite and `forgeworker-docker.test.py`'s controlled-egress sections X1–X9 (X5–X9: the real-daemon I11, I11a, I12a, I12b and I12c sections, §7.13 G-B) with the pinned enforcement image (`WF_DOCKER_EGRESS_IMAGE=published`: never built; its record is written from the image's labels after the pinned Id, RepoDigests and platform checks, because a WF-008A suite never imports forgenode, AC-9, and WF-008A's image verification then checks it). `release-guard` requires the job, so it is red until the pins are committed.
 - **The widening (landed in remediation round 3, after CI 49196886448 ran H1/H7 on the real daemon with the published images).** `NATIVE_HISTORY_BACKENDS = ("host", "container")`, but submit accepts native on container only where the trusted verifier is usable (`request.native_history_verifier`: the library pin published and `container.history_verifier_image` naming that Id); otherwise the D-NATCONT-1 refusal stands and names why (`verifier`). s16 keeps asserting the refusal on a rig without the verifier.
 
 **Prerequisites found at implementation (P1 resolved by amendment I13-P1 above; D-NATCONT-1 stays and `NATIVE_HISTORY_BACKENDS` stays `("host",)`):**
@@ -733,7 +733,7 @@ WF-008C rebases onto `main` only after both merges (T12 is inside WF-008B's). No
 The integration CI runs once, on the integrated candidate, after all of I1–I10, A1, I11a, I12a/b, I13 and the §3.1 mode are wired, the local deterministic suites are green, and the authorized images are pushed (§5.3).
 
 It must include:
-- **The real-daemon section X** on rootful and rootless dockerd: X1–X4 enforcement, the run suite's X4–X6 (the I11 outcome, I12 recovery, the pin binding), never run in CI so far, the per-container nonces, and the enforcement pin.
+- **The real-daemon section X** on rootful and rootless dockerd: X1–X4 enforcement, X5–X9 (I11, I11a, I12a, I12b, I12c on the real daemon, §7.13 G-B), the run suite's X4–X6 (the I11 outcome, I12 recovery, the pin binding), never run in CI so far, the per-container nonces, and the enforcement pin.
 - **The new runs:**
   - real-daemon I12c crash recovery for controlled-egress and for `run-local` (I12a);
   - the I12b legacy-nonce mismatch;
@@ -1216,6 +1216,32 @@ found two integration defects. Both are confirmed by reading the code at 646fe0c
 - **Also recorded:**
   - **G-B:** I11a, I12a, I12b and I12c have real-daemon coverage only through the fake-daemon sections of
     `forgeworker-run`. A real-daemon section is proposed.
+    - **Written (2026-12-14, not yet run on any daemon):** `forgeworker-docker.test.py` X5–X9, real controller
+      processes against the real dockerd, mirroring `forgeworker-run` X4, X5, X5b and `forgeworker-quiesce` A15c. Each
+      check states what it observed (daemon inspection and listings, obligation rows, the durable cancel ledger, the
+      ops journal, the store's attempts):
+      - X5 (I11, mid-run): the relay, then separately the forwarder, is SIGKILLed while the worker uses it. Health
+        names each; `cancelled`, never ok, `egress_enforcement_lost` by `egress-health`, the ledger's first request
+        names the loss, one controller registration, one worker create, one attempt, nothing left.
+      - X6 (I11, exit slice): the relay is killed while the controller is inside its one wait on the worker (the wait
+        request is seen by a proxy); the worker exits 0 in that slice. The exit is recorded, still `cancelled`,
+        never ok, `egress_enforcement_lost`, and exactly one wait was sent.
+      - X7 (I11a race): the operator's request is first; the controller is held after its wait loop, the relay is
+        killed while the worker still runs, then released. The ledger keeps the operator's request, its progress
+        records the loss, the result is never ok and names the first request.
+      - X8 (I12c, I12a): the controller is SIGKILLed after launch, for controlled-egress and for `run-local`. Every
+        container keeps running, one nonce each, every obligation `held`, a second claim is refused; for egress the
+        catalogue grows, a new resolution sees it, the running relay's `Config.Cmd` still names only the bound host,
+        and a probe executed in the orphaned worker gets 200 for it and 403 for the added host. Reconcile completes,
+        journals no create, adds no object, and no `wf-egr`/`wf-fwd`/`wf-sbx`/`wf-wrk` container, `wf-net` bridge
+        or `wf-egv` volume of the run remains on the daemon.
+      - X9 (I12b): a worker create whose answer a proxy swallowed (the daemon made it), the controller SIGKILLed,
+        and a second container seeded on that nonce. Two reconciles report `ownership_mismatch`, block, adopt and
+        remove nothing; with the seeded twin removed, the same verifier converges.
+    - They run in `forgeworker-docker-rootful` and `forgeworker-docker-rootless` (the image the suite builds; rootless
+      is the autonomous reference) and in `wf008c-arm64-integration` (`WF_ONLY=X`, the published enforcement image,
+      the only place it exists). No CI run has executed them yet. Recovery-before-dispatch through the installed
+      service (5.7) still needs G-A; these sections cover the library and reconcile half.
   - **K8 wording:** after `credential remove` and a restart, the unit exits 243 and doctor reports
     `credential_unavailable`. The service does not stay up to refuse a new attempt.
 
