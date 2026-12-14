@@ -505,3 +505,37 @@ total, with one run kept for the final PR. Binding requirements:
     client, under the synthetic profile. It checks delivery and revocation, restart, enforcement loss, cancel and
     recovery, and that a worker cannot reach protected config. Its negative controls fail against the incomplete
     implementation at 3534161.
+
+## Docker image-store compatibility (operator, 2026-12-14; amends WF-008B's deployment contract)
+
+Context: CI run 10 (49280151093, integration.md §7.16). The node's rootless Docker 29.10.2 used the containerd image
+store (`Driver: overlayfs`), whose image Ids are manifest digests; every pin and WF-008A's image identity are
+config-digest Ids, so `forge-node image pull` refused all three images (`image_id_mismatch`, fail-closed).
+
+Decision (option A, approved by the operator):
+- **Classic image store, explicitly.** The node's dedicated rootless dockerd runs with the containerd snapshotter
+  disabled, through the supported mechanism of the pinned Docker version, from a root-owned daemon configuration that
+  the service identity cannot change and that no user configuration can override. The config-digest image identity
+  model, provenance, pinning and A1 image comparisons are unchanged.
+- **Effective, not declared.** The image-store backend is verified through the actual daemon (`/info`), not the
+  configuration file. Install, verify, doctor and service readiness enforce it; an unsupported or unexpected backend is
+  refused before any dispatch, with an actionable diagnostic. No silent fallback, no conflicting configuration.
+- **Existing nodes.** A node whose runtime already holds resources under another image store is never switched
+  automatically: install refuses with an explicit migration and reconciliation procedure.
+- **Scope.** Docker Desktop, the Mac host and every other Docker daemon are untouched.
+- **Bounded.** This is a compatibility decision for the current supported runtime generation, not a portability
+  assumption. Supporting containerd-aware image identity is a recorded future requirement.
+
+CI registry token: the integration CI's registry token must not be inherited by unrelated or long-lived processes. It
+enters through the narrowest trusted boundary (the job's step), reaches the product on stdin only, leaves no stored
+authentication state, and is cleaned up deterministically; leak detection stays meaningful (no process exclusion), and
+the run-10 failure stays on record. Any unavoidable transient CI exposure is documented apart from the product's
+credential-delivery guarantees.
+
+Doctor regression: the WF-008B e2e verifies doctor's expected exit status and its structured findings independently.
+
+Order: a pre-CI rehearsal on the disposable guest reproduces the installed runtime contract (effective classic store,
+image identity, pull and inspect of the three pinned images with the operator's read-only token through the secure
+prompt, container creation and post-create identity, A1 comparisons, native verification and the history verifier,
+local harness derivation) before any further CI run. Budget: 14 workflow executions (10 used, one reserved for the final
+PR candidate), 7 remediation rounds (5 used); provider spend unchanged (D7 at most USD 10).
