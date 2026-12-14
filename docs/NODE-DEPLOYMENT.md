@@ -34,6 +34,9 @@ rest, so an existing paused install can be inspected or removed. Trusted develop
 Recorded follow-ups, not implemented: a QEMU/HVF feasibility experiment that first establishes the host process identity
 boundary, and a separately provisioned Linux guest on a Mac operated as an externally managed node (its own trust
 boundary and evidence; it is not native macOS autonomous deployment).
+The WF-008C acceptance window G1 installs a node this way, in a disposable Linux guest on the Mac. Its procedure is
+`specs/20261211-controlled-egress/g1/RUNBOOK.md`. It uses only the commands documented here; the one manual step is
+the operator's short-lived `read:packages` token for `image pull --registry-auth-stdin`.
 
 ## What gets installed
 

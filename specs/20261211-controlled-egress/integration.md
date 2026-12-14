@@ -168,6 +168,10 @@ Mac Studio:
 
 Wall time: at most 3 hours.
 
+**Runbook (prepared 2026-12-14, not run):** `g1/RUNBOOK.md` holds the exact ordered commands, the single operator step
+(the `read:packages` token), the evidence lines and destruction, and drives them with `g1/g1-host.sh` and
+`g1/g1-guest.sh`. Its §0 records what cannot be driven against the installed node at the prepared sha, and why.
+
 **Downloads, each pinned:**
 - the Ubuntu 24.04 LTS cloud image, by sha256;
 - the Docker apt packages `docker-ce 5:29.10.2` and `containerd.io 2.4.3`, with `docker-ce-rootless-extras`, `uidmap`, `slirp4netns` and `dbus-user-session`, from the Docker repository with key fingerprint `9DC858229FC7DD38854AE2D88D81803C0EBFCD88`. These are exactly WF-008B CI's "forge-node real Linux install" prerequisites;
