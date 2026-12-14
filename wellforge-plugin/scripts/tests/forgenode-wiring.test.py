@@ -264,7 +264,7 @@ def caps(n):
 # ══ 1. a production node, every piece provisioned ═══════════════════════════════════════════════════════════════════
 print("# 1. production node: the real target_scheduler wires every capability")
 with T.autonomous_platforms("linux", "darwin"):
-    n = Installed(adapters={"claude": CLAUDE, "synthetic": SYNTH})
+    n = Installed(adapters={"claude-code": CLAUDE, "synthetic-acceptance": SYNTH})
     code, box = n.drive()
 sup = box.get("sup")
 C.check("the service ends stopped (exit 0), the scheduler served", (code, sup is not None), (SV.EXIT_STOPPED, True))
@@ -297,13 +297,13 @@ if sup is not None:
     C.check("NEG egress: the node's probe reaches the scheduler and answers unavailable, with the fix",
             (eg["available"], eg["reason"].startswith("not_configured"), "catalogue set" in eg["reason"]), (False, True, True))
     ads = sup.adapters
-    C.check("NEG adapters: the declared names are offered", sorted(ads), ["claude", "synthetic"])
+    C.check("NEG adapters: the declared names are offered", sorted(ads), ["claude-code", "synthetic-acceptance"])
     C.check("NEG adapters: claude is the WF-009 Claude Code adapter in its api-key-container mode",
-            (type(ads.get("claude")).__name__, getattr(ads.get("claude"), "credential_mode", None)),
+            (type(ads.get("claude-code")).__name__, getattr(ads.get("claude-code"), "credential_mode", None)),
             ("ClaudeCodeExecutionAdapter", "api-key-container"))
-    C.check("adapters: its contract module is the shipped one", getattr(sup.contracts.get("claude"), "__name__", None),
+    C.check("adapters: its contract module is the shipped one", getattr(sup.contracts.get("claude-code"), "__name__", None),
             WR.CLAUDE_CONTRACT)
-    syn = ads.get("synthetic")
+    syn = ads.get("synthetic-acceptance")
     C.check("production node: the synthetic acceptance adapter is offered as a refusal, never built",
             type(syn).__name__, "RefusedAdapter")
     r = syn.readiness() if syn is not None else None
@@ -326,10 +326,10 @@ C.check("the configuration is still the autonomous one (session scheduler, conta
 # ══ 2. the synthetic acceptance profile ═════════════════════════════════════════════════════════════════════════════
 print("# 2. synthetic acceptance profile")
 with T.autonomous_platforms("linux", "darwin"):
-    n = Installed(profile=CF.SYNTHETIC_PROFILE, adapters={"synthetic": SYNTH})
+    n = Installed(profile=CF.SYNTHETIC_PROFILE, adapters={"synthetic-acceptance": SYNTH})
     code, box = n.drive()
 sup = box.get("sup")
-syn = sup.adapters.get("synthetic") if sup else None
+syn = sup.adapters.get("synthetic-acceptance") if sup else None
 C.check("NEG synthetic node: the synthetic acceptance adapter is built (not a refusal, not the test double)",
         (type(syn).__name__, getattr(syn, "test_double", None)), ("SyntheticAcceptanceAdapter", False))
 C.check("synthetic node: readiness ok while the deployment declares the profile", syn.readiness().ready if syn else None, True)
@@ -358,9 +358,9 @@ if syn is not None:
 
 # the profile is root's: a production deployment never builds the adapter, whatever the adapters file says
 lay_cfg = T.sample_config("linux")
-decls, refused = WR.declarations(Layout("linux", root="/nonexistent"), lay_cfg, {"synthetic": dict(SYNTH)})
+decls, refused = WR.declarations(Layout("linux", root="/nonexistent"), lay_cfg, {"synthetic-acceptance": dict(SYNTH)})
 C.check("production deployment: no declaration for a synthetic entry, a refusal instead", (decls, sorted(refused)),
-        ({}, ["synthetic"]))
+        ({}, ["synthetic-acceptance"]))
 try:
     AC.SyntheticAcceptanceAdapter(profile="production")
     C.check("the adapter's constructor refuses a production profile", "built", "ValueError")
@@ -383,11 +383,28 @@ C.check("  reason", e and e.detail.get("reason"), "test_double")
 C.raises("adapters set: the kind fake is refused", "config_invalid",
          lambda: WR.parse_adapters(json.dumps({"schema": WR.SCHEMA, "adapters": {"x": {"kind": "fake"}}}).encode(), n.cfg))
 C.raises("adapters set: a module path cannot be declared (the release fixes where code is)", "config_invalid",
-         lambda: WR.parse_adapters(json.dumps({"schema": WR.SCHEMA, "adapters": {"x": dict(CLAUDE, module="evil")}}).encode(),
-                                   n.cfg))
-C.raises("adapters set: a credential slot that is not declared is refused", "config_invalid",
-         lambda: WR.parse_adapters(json.dumps({"schema": WR.SCHEMA, "adapters": {"x": dict(
-             CLAUDE, credential_slot="OTHER_API_KEY")}}).encode(), n.cfg))
+         lambda: WR.parse_adapters(json.dumps({"schema": WR.SCHEMA, "adapters": {"claude-code": dict(
+             CLAUDE, module="evil")}}).encode(), n.cfg))
+e = C.raises("adapters set: a credential slot that is not declared is refused", "config_invalid",
+             lambda: WR.parse_adapters(json.dumps({"schema": WR.SCHEMA, "adapters": {"claude-code": dict(
+                 CLAUDE, credential_slot="OTHER_API_KEY")}}).encode(), n.cfg))
+C.check("  reason", e and e.detail.get("reason"), "slot_undeclared")
+# WF-008C track D: a request names its adapter from a closed list (forgesched.request.ADAPTERS), so the name IS the kind
+for nm, entry in (("claude", CLAUDE), ("synthetic", SYNTH), ("claude-code", SYNTH), ("synthetic-acceptance", CLAUDE)):
+    e = C.raises("adapters set: the name %s for kind %s is refused (a request could never select it as declared)"
+                 % (nm, entry["kind"]), "config_invalid",
+                 lambda nm=nm, entry=entry: WR.parse_adapters(json.dumps({"schema": WR.SCHEMA, "adapters": {
+                     nm: entry}}).encode(), n.cfg))
+    C.check("  reason name_not_kind, with the action", (e and e.detail.get("reason"), e and "adapters set" in e.action),
+            ("name_not_kind", True))
+C.check("every kind is a name a run request can carry (forgesched.request.ADAPTERS)",
+        sorted(set(WR.KINDS) - set(RQ.ADAPTERS)), [])
+C.check("hold_s: a synthetic hold is accepted and reaches the adapter's settings",
+        WR.parse_adapters(json.dumps({"schema": WR.SCHEMA, "adapters": {"synthetic-acceptance": dict(
+            SYNTH, hold_s=90)}}).encode(), n.cfg)["synthetic-acceptance"]["hold_s"], 90)
+C.raises("hold_s: over an hour is refused", "config_invalid",
+         lambda: WR.parse_adapters(json.dumps({"schema": WR.SCHEMA, "adapters": {"synthetic-acceptance": dict(
+             SYNTH, hold_s=3601)}}).encode(), n.cfg))
 C.raises("adapters set: only root writes the file", "not_root",
          lambda: WR.install_adapters(n.lay, n.cfg, b"{}", euid=ME if ME else 1))
 # a test-double declaration that reaches forgesched anyway is refused there and offered as a refusal
@@ -425,7 +442,7 @@ C.check("nothing provisioned: credentials and A1 are still wired (they refuse pe
         (callable(sup.credentials), callable(sup.authorizations)) if sup else None, (True, True))
 
 with T.autonomous_platforms("linux", "darwin"):
-    n = Installed(adapters={"claude": CLAUDE}, images=("worker", "history-verifier"))
+    n = Installed(adapters={"claude-code": CLAUDE}, images=("worker", "history-verifier"))
     code, box = n.drive()
 sup = box.get("sup")
 cont = sup.cfg.container or {}
@@ -442,7 +459,7 @@ except Exception as e:  # noqa: BLE001
             "harness_unavailable")
 
 with T.autonomous_platforms("linux", "darwin"):
-    n = Installed(adapters={"claude": CLAUDE}, images=("worker", "harness"))
+    n = Installed(adapters={"claude-code": CLAUDE}, images=("worker", "harness"))
     code, box = n.drive()
 cont = box["sup"].cfg.container or {}
 C.check("no history verifier record: the container lacks it, the rest stays", ("history_verifier_image" in cont,
@@ -450,28 +467,28 @@ C.check("no history verifier record: the container lacks it, the rest stays", ("
 C.check("no history verifier record: refused image_missing", caps(n).get("history-verifier"), "refused:image_missing")
 
 with T.autonomous_platforms("linux", "darwin"):
-    n = Installed(adapters={"claude": CLAUDE}, images=("history-verifier", "harness"))
+    n = Installed(adapters={"claude-code": CLAUDE}, images=("history-verifier", "harness"))
     n.record("worker", **{WI.GATE_FIELD: "f" * 64})
     code, box = n.drive()
 C.check("a worker record whose gate runtime differs from the pin: refused, no container at all",
         (caps(n).get("worker"), box["sup"].cfg.container), ("refused:record_differs_from_pin", None))
 
 with T.autonomous_platforms("linux", "darwin"):
-    n = Installed(adapters={"claude": CLAUDE})
+    n = Installed(adapters={"claude-code": CLAUDE})
     n.record("harness", harness_version="9.9.9")
     code, box = n.drive()
 C.check("a harness record that is not the definition's pin: never admitted", caps(n).get("harness_image"),
         "refused:not_derived")
 
 with T.autonomous_platforms("linux", "darwin"):
-    n = Installed(adapters={"claude": CLAUDE})
+    n = Installed(adapters={"claude-code": CLAUDE})
     os.unlink(os.path.join(n.rr, WR.HISTORY_DEF))
     code, box = n.drive()
 C.check("a release without the history verifier definition: refused definition_missing",
         caps(n).get("history-verifier"), "refused:definition_missing")
 
 with T.autonomous_platforms("linux", "darwin"):
-    n = Installed(adapters={"claude": CLAUDE})
+    n = Installed(adapters={"claude-code": CLAUDE})
     shutil.rmtree(os.path.join(n.rr, WR.HARNESS_RUNTIME, HARNESS_PKG))
     for m in [m for m in sys.modules if m == HARNESS_PKG or m.startswith(HARNESS_PKG + ".")]:
         del sys.modules[m]
@@ -479,11 +496,11 @@ with T.autonomous_platforms("linux", "darwin"):
     code, box = n.drive()
 ads = box["sup"].adapters
 C.check("a release without the shipped Claude Code adapter: offered as a refusal (never a fallback)",
-        type(ads.get("claude")).__name__, "RefusedAdapter")
-C.true("... whose readiness names the import failure", "import" in ads["claude"].readiness().action)
+        type(ads.get("claude-code")).__name__, "RefusedAdapter")
+C.true("... whose readiness names the import failure", "import" in ads["claude-code"].readiness().action)
 
 with T.autonomous_platforms("linux", "darwin"):
-    n = Installed(adapters={"claude": CLAUDE})
+    n = Installed(adapters={"claude-code": CLAUDE})
 with open(n.lay.adapters_config, "w") as f:
     f.write("{not json")
 code, box = n.drive()
@@ -498,12 +515,12 @@ C.true("a group/other-writable adapters file is never read", caps(n).get("adapte
 # ══ 5. a removed credential: credential_unavailable for the attempts that need it, the rest works ═══════════════════
 print("# 5. credential removal")
 with T.autonomous_platforms("linux", "darwin"):
-    n = Installed(adapters={"claude": CLAUDE})
+    n = Installed(adapters={"claude-code": CLAUDE})
     v = S.Vault.from_credentials_directory(None, names=[SLOT], missing_ok=True)
     code, box = n.drive(vault=v)
 sup = box.get("sup")
 C.check("removed credential: the service serves (exit 0) with the container and the adapter wired",
-        (code, sup.cfg.container is not None, type(sup.adapters.get("claude")).__name__),
+        (code, sup.cfg.container is not None, type(sup.adapters.get("claude-code")).__name__),
         (SV.EXIT_STOPPED, True, "ClaudeCodeExecutionAdapter"))
 C.check("removed credential: the status names it credential_unavailable", caps(n).get("credentials"),
         "refused:credential_unavailable")

@@ -333,12 +333,17 @@ a name selects and its few settings; where the code is, and which image and CLI 
 
 ```json
 {"schema": "wellforge-node-adapters/1",
- "adapters": {"claude": {"kind": "claude-code", "model": "claude-haiku-5-5", "credential_slot": "ANTHROPIC_API_KEY"},
-              "synthetic": {"kind": "synthetic-acceptance",
-                            "deliverable": {"path": "hello.txt", "content": "hello\n"},
-                            "digest_probe": {"name": "ANTHROPIC_API_KEY", "expected_sha256": "<sha256 of the stored value>"},
-                            "egress_probe": {"host": "example.org", "port": 443, "via": "proxy", "expect": "allowed"}}}}
+ "adapters": {"claude-code": {"kind": "claude-code", "model": "claude-haiku-5-5", "credential_slot": "ANTHROPIC_API_KEY"},
+              "synthetic-acceptance": {"kind": "synthetic-acceptance",
+                                       "deliverable": {"path": "hello.txt", "content": "hello\n"},
+                                       "digest_probe": {"name": "ANTHROPIC_API_KEY", "expected_sha256": "<sha256 of the stored value>"},
+                                       "egress_probe": {"host": "example.org", "port": 443, "via": "proxy", "expect": "allowed"}}}}
 ```
+
+- **The name is the kind.** A run request names its adapter (`harness.adapter`) from a closed list: `claude-code` or
+  `synthetic-acceptance` (`fake` exists only for in-process tests and every node refuses it). So each entry's name must be
+  its `kind`; anything else could never be selected and is refused by `adapters set` (`config_invalid`, reason
+  `name_not_kind`), and by the service if the file is written by hand.
 
 - **`claude-code`** (production): WF-009's Claude Code adapter in its `api-key-container` mode only, from the release
   (`<release>/wellforge/adapters/runtime`), run in the node-derived harness image under controlled egress. The key is the
@@ -347,7 +352,9 @@ a name selects and its few settings; where the code is, and which image and CLI 
 - **`synthetic-acceptance`**: a deterministic adapter shipped in the release for installed-node acceptance and the
   installed-artifact CI job. It replaces only the model: it writes the configured deliverable, answers the review, runs the
   in-worker credential digest probe (`forgeworker/digest_probe.py`: match, mismatch or absent, never a value) and
-  optionally one egress probe (a `CONNECT` through the attempt's proxy). Submit, A1, grants, container, egress, gates,
+  optionally one egress probe (a `CONNECT` through the attempt's proxy). `hold_s` (0 to 3600, shorter than `timeout_s`)
+  makes the turn last that long after the probes, as a long model turn would, so the installed-node acceptance can
+  restart the service, kill the relay or cancel while an attempt runs. Submit, A1, grants, container, egress, gates,
   history verifier and state are the production ones. It never reaches a provider (provider API hosts are refused) and
   cannot skip authorization: naming `digest_probe` makes the probed slot a required credential, so the attempt needs its
   A1 record. It is offered **only on a synthetic acceptance node** (`install --acceptance-profile synthetic`); doctor

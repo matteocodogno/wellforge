@@ -114,7 +114,11 @@ for desc, kw in (("an absolute deliverable path", {"deliverable": {"path": "/etc
                  ("an address literal", {"egress_probe": {"host": "10.0.0.1", "port": 443, "via": "direct"}}),
                  ("an unknown via", {"egress_probe": {"host": "example.org", "port": 443, "via": "tunnel"}}),
                  ("a relative interpreter", {"python": "python3"}),
-                 ("a zero timeout", {"timeout_s": 0})):
+                 ("a zero timeout", {"timeout_s": 0}),
+                 ("a negative hold", {"hold_s": -1}),
+                 ("a hold over an hour", {"hold_s": 3601, "timeout_s": 7200}),
+                 ("a hold not shorter than the timeout", {"hold_s": 60, "timeout_s": 60}),
+                 ("a boolean hold", {"hold_s": True})):
     refused("settings: %s is refused" % desc, lambda kw=kw: adapter(**kw))
 
 # ── native-execute: the deliverable, the digest probe ────────────────────────────────────────────────────────────────────
@@ -151,6 +155,33 @@ C.check("egress: no proxy in the attempt -> denied no_proxy, expected allowed ->
 e = adapter(egress_probe={"host": "example.org", "port": 443, "via": "proxy", "expect": "denied"})
 r, _ = run(e.launch(ctx()), env={})
 C.check("egress: denied when denial is expected -> success", e.decode([r.stdout], complete=True).outcome, "success")
+
+# ── the hold (WF-008C track D): the turn lasts hold_s after the probes, so a fault can be injected while it runs ─────────────
+import time  # noqa: E402
+h = adapter(deliverable={"path": "held.txt", "content": "x"}, hold_s=1, timeout_s=30)
+t0 = time.monotonic()
+r, cwd = run(h.launch(ctx()), env={})
+C.check("hold: the worker still succeeds, after holding at least hold_s",
+        (h.decode([r.stdout], complete=True).outcome, time.monotonic() - t0 >= 1.0), ("success", True))
+C.check("hold: the deliverable is written before the hold", os.path.isfile(os.path.join(cwd, "held.txt")), True)
+C.true("hold: no hold is planned by default", '"hold_s"' not in adapter().launch(ctx()).argv[-1])
+
+# ── a run request can name it (forgesched.request.ADAPTERS), and only by its kind ────────────────────────────────────────
+from forgesched import request as RQ  # noqa: E402
+from forgesched import SchedError  # noqa: E402
+REQ = {"schema": RQ.SCHEMA, "request_id": "acc-1", "repo": "/srv/repo", "base": "a" * 40, "feature": "specs/0001-demo",
+       "objective": "o", "rigor": "production", "declared_risk": "low", "profile": "native",
+       "harness": {"adapter": AC.NAME}, "scope": {"paths": ["docs/**"]},
+       "envelope": {"backend": "container", "network_policy": "controlled-egress", "egress_profile": "wf008c-synthetic"}}
+C.check("request: a native submit naming the synthetic acceptance adapter parses (NEG: refused request_invalid at "
+        "b4e6496, where the request's adapter list had no synthetic acceptance name)",
+        RQ.parse_request(REQ)["harness"]["adapter"], AC.NAME)
+for bad in ("synthetic", "SyntheticAcceptanceAdapter", "fake-acceptance"):
+    try:
+        RQ.parse_request(dict(REQ, harness={"adapter": bad}))
+        C.check("request: the adapter name %s is refused" % bad, "parsed", "request_invalid")
+    except SchedError as e:
+        C.check("request: the adapter name %s is refused" % bad, e.code, "request_invalid")
 
 # ── native-review: the native gate's own parser accepts the answer ────────────────────────────────────────────────────────
 spec = importlib.util.spec_from_file_location("native_gate_for_acceptance", os.path.join(SCRIPTS, "native-gate.py"))

@@ -244,7 +244,8 @@ domain fronting are not prevented. The node side is integrated:
   vault, authorization reader and execution adapters (`forge-node adapters set`) from root-owned state; a missing piece
   refuses only its own capability, with its fix in the log, the status file and `forge-node doctor`. A synthetic
   acceptance adapter (no model, no provider) is offered only on a node installed with `--acceptance-profile synthetic`,
-  and a removed credential no longer stops the node: only the attempts that need it are refused.
+  and a removed credential no longer stops the node: only the attempts that need it are refused. A run request names
+  the adapter by its kind (`claude-code` or `synthetic-acceptance`), so an `adapters.json` entry's name must be its kind.
 
 It is not done: the integration CI, the protected Linux guest run and the real-harness run are pending, so the
 limit above still holds.

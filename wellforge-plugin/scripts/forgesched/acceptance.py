@@ -25,6 +25,9 @@ interpreter; no file in the image changes):
   adapter declares the probed name in `required_credential_names` (the supervisor then requires exactly one A1 record and the
   controller consumes it); the probe prints only match / mismatch / absent and the expected digest's prefix; anything but
   `match` ends the attempt in `error` (K4: a wrong expected digest never counts as passed);
+* optionally a hold (`hold_s`, at most MAX_HOLD_S): the turn then lasts that long after the probes, as a long model turn
+  does, so the installed-node acceptance can restart the service, kill the relay or cancel WHILE an attempt runs (the
+  worker sleeps; it starts nothing and reaches nothing more);
 * optionally one egress probe for the enforcement scenarios: a `CONNECT host:port` through the attempt's proxy
   (`HTTPS_PROXY`, set by the WF-008A bootstrap only under controlled egress) or a direct TCP connect, recording the status
   line or the error; no TLS handshake, no request, no credential ever goes out. Provider API hosts are refused at
@@ -52,6 +55,7 @@ WORKER_PYTHON = "/usr/local/bin/python3"   # the worker image's interpreter (for
 MAX_DELIVERABLE = 64 * 1024
 MAX_OUTPUT_LINES = 64
 DEFAULT_TIMEOUT_S = 600
+MAX_HOLD_S = 3600
 SESSION_NAMESPACE = uuid.UUID("0b8d8f6e-9c1e-4c55-8f0f-73796e746865")
 # Provider API hosts (and their subdomains): an egress probe may never name one. The probe proves enforcement, not access.
 REFUSED_PROBE_DOMAINS = ("anthropic.com", "claude.ai", "claude.com", "openai.com", "googleapis.com", "azure.com",
@@ -64,7 +68,7 @@ _REVISION = re.compile(r"Review revision ([0-9a-f]{40,64})\b")
 _AC_ID = re.compile(r"^\**(AC-[A-Za-z0-9.\-]+)\**\s*:\s*(.+)$", re.S)
 
 # The worker program. One JSON argument; prints JSON lines only; never prints an environment value.
-WORKER = r'''import json, os, socket, subprocess, sys
+WORKER = r'''import json, os, socket, subprocess, sys, time
 a = json.loads(sys.argv[1])
 def emit(o):
     sys.stdout.write(json.dumps(o, sort_keys=True) + "\n")
@@ -125,6 +129,9 @@ if ep:
     emit(out)
     if ep.get("expect") and out["result"] != ep["expect"]:
         ok, text = False, "egress probe: %s, expected %s" % (out["result"], ep["expect"])
+if a.get("hold_s"):
+    emit({"type": "log", "text": "holding %d s (a long model turn)" % a["hold_s"]})
+    time.sleep(a["hold_s"])
 emit({"type": "usage", "session_id": a["session_id"], "model": a["model"]})
 emit({"type": "message", "text": text, "final": True})
 emit({"type": "result", "status": "success" if ok else "error"})
@@ -292,7 +299,7 @@ class SyntheticAcceptanceAdapter:
     test_double = False                         # a shipped acceptance adapter, never the in-process test double
 
     def __init__(self, *, profile, profile_check=None, deliverable=None, digest_probe=None, egress_probe=None,
-                 timeout_s=DEFAULT_TIMEOUT_S, python=WORKER_PYTHON):
+                 timeout_s=DEFAULT_TIMEOUT_S, hold_s=0, python=WORKER_PYTHON):
         if profile != PROFILE:
             _refuse("selectable only on a node whose deployment declares the synthetic acceptance profile "
                     "(forge-node install --acceptance-profile synthetic); this node's profile is %r" % (profile,))
@@ -302,11 +309,14 @@ class SyntheticAcceptanceAdapter:
             _refuse("timeout_s is 1..14400")
         if not isinstance(python, str) or not os.path.isabs(python):
             _refuse("python is an absolute path inside the worker image")
+        if isinstance(hold_s, bool) or not isinstance(hold_s, int) or not 0 <= hold_s <= MAX_HOLD_S or (
+                hold_s and hold_s >= timeout_s):
+            _refuse("hold_s is 0..%d and shorter than timeout_s" % MAX_HOLD_S)
         self.profile, self.profile_check = profile, profile_check
         self.deliverable = _deliverable(deliverable)
         self.digest_probe = _digest_probe(digest_probe)
         self.egress_probe = _egress_probe(egress_probe)
-        self.timeout_s, self.python = timeout_s, python
+        self.timeout_s, self.python, self.hold_s = timeout_s, python, hold_s
 
     def declaration(self):
         return {"name": NAME, "test_double": False, "profile": PROFILE, "procedures": list(PROCEDURES)}
@@ -358,6 +368,8 @@ class SyntheticAcceptanceAdapter:
             names = (self.digest_probe["name"],)
         if self.egress_probe:
             arg["egress_probe"] = dict(self.egress_probe)
+        if self.hold_s:
+            arg["hold_s"] = self.hold_s
         argv = (self.python, "-I", "-S", "-c", WORKER, json.dumps(arg, sort_keys=True, separators=(",", ":")))
         return LaunchPlan(argv=argv, timeout_s=float(self.timeout_s), required_credential_names=names,
                           harness_config_dir=None, session_id=session)
