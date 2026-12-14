@@ -194,10 +194,10 @@ k1)
   [ "$ST" = present ] || die K1 "credential status: $ST"
   CF="/etc/wellforge/credentials/$SLOT.cred"
   ev K1 PASS "set from stdin; status reports '$ST' only; $(stat -c '%n %a %U:%G' /etc/wellforge/credentials "$CF" | tr '\n' ' ')"
-  RT="$(systemd-creds decrypt --name="$SLOT" "$CF" - 2>/dev/null | sha256sum | cut -c1-64)"
+  RT="$(systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | sha256sum | cut -c1-64)"
   [ "$RT" = "$EXP" ] || die K1 "systemd-creds round trip digest differs"
   ev K1 PASS "systemd-creds round trip: decrypt(encrypt(value)) has the expected digest (prefix ${EXP:0:12})"
-  systemd-creds decrypt --name="$SLOT" "$CF" - 2>/dev/null | /usr/bin/python3 -I "$HELPER" leaks --label k1-ciphertext "$CF" \
+  systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | /usr/bin/python3 -I "$HELPER" leaks --label k1-ciphertext "$CF" \
     | tee -a "$EVF" || die K1 "the .cred file holds the value or an aligned encoding of it"
   mark k1
   ;;
@@ -455,8 +455,8 @@ k7)
   need register; load_node
   skip_if_done k7
   CF="/etc/wellforge/credentials/$SLOT.cred"
-  [ "$(systemd-creds decrypt --name="$SLOT" "$CF" - 2>/dev/null | sha256sum | cut -c1-64)" = "$(cat "$G1/evidence/k-expected.sha256")" ] || die K7 "the stored value is not the expected one"
-  systemd-creds decrypt --name="$SLOT" "$CF" - 2>/dev/null | /usr/bin/python3 -I "$HELPER" leaks --label synthetic --journal --proc \
+  [ "$(systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | sha256sum | cut -c1-64)" = "$(cat "$G1/evidence/k-expected.sha256")" ] || die K7 "the stored value is not the expected one"
+  systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | /usr/bin/python3 -I "$HELPER" leaks --label synthetic --journal --proc \
     /var/lib/wellforge /etc/wellforge /run/wellforge "/run/user/$WF_UID" /var/log /tmp /var/tmp /root /home /opt/wellforge "$G1" /opt/wf-g1 \
     | tee -a "$EVF" || die K7 "the synthetic value (or an aligned encoding) was found"
   ev K7 INFO "the node's daemon data root (image layers) is under /var/lib/wellforge; no attempt ran (gap G-A), so there is no worker workspace, egress.log or result to search"

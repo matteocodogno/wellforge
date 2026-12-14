@@ -285,10 +285,13 @@ def _select(entries, prefix, platform, sums_hex):
 
 
 # ── provisioning commands (plan §4 steps 2-4) ───────────────────────────────────────────────────────
-def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", authorized_by="<authorized-by>"):
+def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", authorized_by="<authorized-by>",
+                          acceptance_profile=None):
     """The exact shell lines of plan §4 steps 2-4 for this platform. System binaries by absolute path; the inventory is
     compared against `SHA256SUMS` with `! -path ./SHA256SUMS` (stricter than `-name`: a planted `SHA256SUMS` deeper in
-    the tree is still an extra file)."""
+    the tree is still an extra file). `acceptance_profile` ("synthetic", WF-008C) is carried into the install line."""
+    if acceptance_profile not in (None, "synthetic"):
+        raise ValueError("acceptance_profile is None or 'synthetic'")
     if not isinstance(digest, str) or not _HEX64.match(digest):
         raise ValueError("digest must be 64 lowercase hex characters")
     q = shlex.quote
@@ -325,8 +328,9 @@ def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", 
         sh("%s -c %s" % (shasum, SUMS)),
         sh('test "$(%s %s | /usr/bin/cut -c 1-64)" = %s' % (shasum, SUMS, digest)),
         sudo + "%s/python/bin/python3.13 -I -S -B %s/wellforge/forge-node.py install --bundle %s --expect-digest %s "
-               "--operator %s --authorized-by %s"
-               % (q(dst), q(dst), q(dst), digest, q(operator), q(authorized_by)),
+               "--operator %s --authorized-by %s%s"
+               % (q(dst), q(dst), q(dst), digest, q(operator), q(authorized_by),
+                  " --acceptance-profile synthetic" if acceptance_profile else ""),
     ]
     return lines
 

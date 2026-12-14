@@ -11,7 +11,10 @@ CLI's first stage. In order:
    paths (the release's pinned interpreter, the layout's git, the release, state, IPC and, on macOS, Lima).
 2. The `Vault` (§5.4): the bootstrap's pipe on macOS (`--credentials-fd`), systemd's `$CREDENTIALS_DIRECTORY` on Linux.
    `CREDENTIALS_DIRECTORY` is the ONLY environment variable read (the closure check scans the environment for forbidden
-   loader variables, WF-008A, and reads no value).
+   loader variables, WF-008A, and reads no value). On Linux a declared slot that is not stored (never set, or removed with
+   `credential remove`) is NOT a refusal (WF-008C, installed-node integration closure): the service starts with the slots
+   that are loaded, the status file names the missing ones (`credentials_missing`), and only an attempt that needs a
+   missing slot is refused `credential_unavailable`. A value that is present but unusable still refuses the service.
 3. WF-008A `node.load`; the profile must be `autonomous_isolated` (`profile_mismatch`); `check_invocation(session=
    "scheduler", unattended=True)`; `node.json` must name the configured identities and interpreter; the binding check.
 4. The bounded runtime wait: the runtime recorded in `node.json` for the configured socket, opened through the WF-008A ledger
@@ -30,7 +33,11 @@ CLI's first stage. In order:
    * `scheduler` (WF-008B T12): WF-009's scheduler in the `scheduler` session (`forgesched.autonomous`): recovery before
      any dispatch, the gateway at `<ipc>/sched.sock` (ops group, 0660) authorizing the kernel peer uid against the
      root-owned `operators.json`, and `verify_identity` before EVERY dispatch. Its refusals are permanent (`phase:
-     refused`); a held `sched.lock` (an administrator's upgrade child) is transient (`scheduler_unavailable`, exit 75);
+     refused`); a held `sched.lock` (an administrator's upgrade child) is transient (`scheduler_unavailable`, exit 75).
+     WF-008C (G-A): the scheduler gets the node's production wiring (`forgenode.wiring.build`): the container execution
+     config, the controlled-egress probe, the vault reader, the A1 record reader and the execution adapters, each from
+     root-owned deployment state; a missing or invalid piece refuses that capability only, is logged with its fix and
+     named in the status file (`capabilities`), and `doctor` prints the action;
    * `none`: an idle node (no dispatch, no recovery, no scheduling) until SIGTERM.
    Either way SIGTERM ends it: `stopping`, exit 0. The dispatch path is imported only inside the `scheduler` target.
 
@@ -143,6 +150,8 @@ class StatusWriter:
         self.owners, self.allow_sticky = owners, allow_sticky
         self.release_id = None
         self.credentials = ()
+        self.credentials_missing = ()          # declared slots the service manager did not load (WF-008C: not a refusal)
+        self.capabilities = None               # the scheduler's wiring summary {capability: "ok" | "<state>:<reason>"}
         self.proof_sha256 = None
         self.failures = self._previous_failures()
         self.last = None
@@ -182,6 +191,10 @@ class StatusWriter:
                "cloud_connected": CLOUD_CONNECTED, "failures": self.failures}
         if self.proof_sha256 is not None:
             rec["proof"] = {"sha256": self.proof_sha256}
+        if self.credentials_missing:
+            rec["credentials_missing"] = sorted(self.credentials_missing)
+        if self.capabilities is not None:
+            rec["capabilities"] = dict(sorted(self.capabilities.items()))
         return rec
 
     def write(self, phase, code=None, reason=None):
@@ -217,6 +230,7 @@ class NodeContext:
     config: dict = field(repr=False)
     stop: object = field(repr=False)
     verify_identity: object = field(default=None, repr=False)   # Linux: () -> None or raises Refusal (A20; T12 calls it)
+    log: object = field(default=None, repr=False)               # (outcome, code, reason) -> one service log line
 
 
 def target_none(ctx):
@@ -243,20 +257,38 @@ class Transient(Exception):
         self.reason = reason
 
 
-def target_scheduler(ctx, *, read_protected=None, serve=None):
+def runtime_id_of(ctx):
+    """The registered runtime the service opened (its WF-008A ledger id), else the one `node.json` records for the socket."""
+    rid = getattr(ctx.runtime, "runtime_id", None)
+    if isinstance(rid, str) and rid:
+        return rid
+    from .wiring import registered_runtime
+    return registered_runtime(getattr(ctx.node, "record", None), ctx.config)
+
+
+def target_scheduler(ctx, *, read_protected=None, serve=None, owners=(0,), state_owners=None, allow_sticky=False,
+                     wiring=None):
     """WF-009's scheduler in the `scheduler` session (WF-008B T12, plan §10, AC-8, AC-11): `forgesched.autonomous`, with the
     gateway at `<ipc>/sched.sock` (ops group, 0660), the root-owned `operators.json`, recovery before any dispatch and the
     A20 identity check (`ctx.verify_identity`) before every dispatch. Imported here, lazily: the service reaches the
-    dispatch path only through this target. Refusals map to the node's closed codes (`Refusal`)."""
+    dispatch path only through this target. Refusals map to the node's closed codes (`Refusal`).
+    WF-008C (G-A): the node's production wiring (`forgenode.wiring.build`) is injected into the configuration and the
+    adapters it refused are offered as refusals. `owners`/`state_owners`/`allow_sticky`/`wiring` are test seams (a
+    staging root's owners); production passes none of them."""
     from forgesched import SchedError
     from forgesched import autonomous as AU
     from forgesched import serve as SV
     from . import config as CF
+    from . import wiring as WR
     lay = ctx.layout
     try:
+        w = (wiring or WR.build)(lay, ctx.config, runtime_id=runtime_id_of(ctx), vault=ctx.vault, owners=owners,
+                                 state_owners=state_owners, allow_sticky=allow_sticky)
+        _report_wiring(ctx, w)
         cfg = AU.configure(state_dir=lay.state_dir, ipc_dir=lay.ipc_dir, ops_gid=ctx.config["ops"]["gid"],
-                           service_uid=ctx.config["service"]["uid"], operators_file=lay.operators_config, read_protected=read_protected or CF.read_protected)
-        (serve or AU.serve)(ctx.node, cfg, ctx.stop, verify_identity=ctx.verify_identity)
+                           service_uid=ctx.config["service"]["uid"], operators_file=lay.operators_config,
+                           read_protected=read_protected or CF.read_protected, **w.configure_kwargs())
+        (serve or AU.serve)(ctx.node, cfg, ctx.stop, verify_identity=ctx.verify_identity, refused=dict(w.refused))
     except SV.DispatchRefused as e:
         cause = e.cause
         if isinstance(cause, Refusal):
@@ -267,6 +299,17 @@ def target_scheduler(ctx, *, read_protected=None, serve=None):
             raise Transient(e.code) from None
         raise Refusal(_SCHED_TO_NODE.get(e.code, "config_invalid"), e.code) from None
     return EXIT_STOPPED
+
+
+def _report_wiring(ctx, w):
+    """Each capability that is not ready: one log line with its fix (closed words and the fixed action text, never a value),
+    and the closed summary in the status file (`capabilities`), rewritten while `ready`."""
+    log = getattr(ctx, "log", None)
+    for p in w.problems():
+        if log is not None:
+            log("capability", p["name"], "%s:%s -> %s" % (p["state"], p["reason"], p.get("action") or "see forge-node doctor"))
+    ctx.status.capabilities = w.summary()
+    ctx.status.write("ready")
 
 
 TARGETS = {"none": target_none, "scheduler": target_scheduler}
@@ -332,7 +375,7 @@ class RealSeams:
     @staticmethod
     def vault_from_directory(path, names):
         from .secrets import Vault
-        return Vault.from_credentials_directory(path, names=names)
+        return Vault.from_credentials_directory(path, names=names, missing_ok=True)
 
     @staticmethod
     def self_credential():
@@ -510,7 +553,10 @@ def _start(args, run, cfg, stop):
                 raise Refusal("closure_unverified", "findings")
             vault = _vault(sx, lay, cfg, args["fd"])
             run.status.credentials = vault.names()
-            if PROOF_SLOT in CF.slot_names(cfg):
+            run.status.credentials_missing = tuple(n for n in CF.slot_names(cfg) if n not in vault)
+            for name in run.status.credentials_missing:
+                run.line("credential", "credential_unavailable", "slot_%s_not_loaded" % name)
+            if PROOF_SLOT in vault:
                 run.status.proof_sha256 = hashlib.sha256(
                     vault.environ([PROOF_SLOT]).get(PROOF_SLOT).encode("utf-8")).hexdigest()
             node = _node(sx, lay, cfg, release)
@@ -549,7 +595,7 @@ def _start(args, run, cfg, stop):
         run.status.write("ready")
         run.line("ready", "ok", "target_%s" % cfg["target"])
         ctx = NodeContext(node=node, vault=vault, ipc_dir=lay.ipc_dir, status=run.status, runtime=rt, layout=lay,
-                          config=cfg, stop=stop, verify_identity=verify_identity)
+                          config=cfg, stop=stop, verify_identity=verify_identity, log=run.line)
         try:
             sx.target(cfg["target"])(ctx)
         except Refusal as r:
@@ -654,7 +700,8 @@ def _vault(sx, lay, cfg, fd):
             from .secrets import Vault
             return Vault.empty()
         return sx.vault_from_fd(fd, names)
-    # The only environment read: systemd sets it when the unit loads credentials (LoadCredentialEncrypted=).
+    # The only environment read: systemd sets it when the unit loads credentials (LoadCredentialEncrypted=). A declared slot
+    # that is not stored is simply not loaded (WF-008C): only the attempts that need it are refused.
     return sx.vault_from_directory(sx.environ.get(CREDENTIALS_ENV), names)
 
 

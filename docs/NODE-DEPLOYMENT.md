@@ -45,12 +45,12 @@ the operator's short-lived `read:packages` token for `image pull --registry-auth
 | Service identity | `_wellforge` (hidden system user, no shell, not admin) | `wellforge` (system user, `nologin`, subordinate ids for rootless Docker) |
 | Operator group | `_wellforge_ops` | `wellforge-ops` |
 | Code | `/Library/WellForge/releases/<release-id>/`, a pinned CPython under `python/<version>/`, Lima under `lima/<version>/` | `/opt/wellforge/…` |
-| Configuration (root, 0644) | `/Library/WellForge/etc/deployment.json`, `operators.json` | `/etc/wellforge/…` |
+| Configuration (root, 0644) | `/Library/WellForge/etc/deployment.json`, `operators.json`, and once set `adapters.json`, `egress.json` | `/etc/wellforge/…` |
 | State (service, 0700) | `/Library/Application Support/WellForge/state` | `/var/lib/wellforge/state` |
 | Gateway IPC (service:ops, 0750) | `/Library/Application Support/WellForge/ipc` | `/run/wellforge` (tmpfiles, setgid 2750) |
 | Container runtime | Lima `vz` VM (4 vCPU, 6 GiB, 20 GiB) with rootless Docker in the guest, run as `_wellforge` | rootless `dockerd` as `wellforge`, a lingering user unit |
 | Service definitions | LaunchDaemons `dev.wellforge.lima`, `dev.wellforge.node` | `wellforge-node.service` (system), `wellforge-docker.service` (user) |
-| Credentials | System keychain items, service `dev.wellforge.node`, read by a root bootstrap that drops privileges | `systemd-creds` encrypted files in `/etc/wellforge/credentials`, `LoadCredentialEncrypted=` |
+| Credentials | System keychain items, service `dev.wellforge.node`, read by a root bootstrap that drops privileges | `systemd-creds` encrypted files in `/etc/wellforge/credentials`, loaded as one directory (`LoadCredentialEncrypted=wellforge:/etc/wellforge/credentials`) |
 
 The service identity runs the control plane **and** the container runtime: the runtime is the same identity, part of
 the trusted computing base (D1). A VM, hypervisor or rootlesskit escape is therefore a control-plane compromise. Workers
@@ -67,10 +67,11 @@ caller-owned and not group/other-writable.
 | `check` | anyone | the first stage only |
 | `stage --out DIR` | operator, in a clone | builds the deterministic bundle (pinned, verified upstream artifacts; no image or toolchain build) |
 | `plan --bundle B --digest D --operator U --authorized-by T` | anyone | prints the exact privileged shell lines and install steps; performs nothing |
-| `install --bundle B --expect-digest D --operator U --authorized-by T [--canary-image ID]` | root, from `incoming/<digest>` only | identities, directories, release, configuration, definitions, node record, the runtime started; with `--canary-image` also the two activation steps below |
+| `install --bundle B --expect-digest D --operator U --authorized-by T [--canary-image ID] [--acceptance-profile synthetic]` | root, from `incoming/<digest>` only | identities, directories, release, configuration, definitions, node record, the runtime started; with `--canary-image` also the two activation steps below. `--acceptance-profile synthetic` makes a **synthetic acceptance node** (`deployment.json` `"execution_profile": "synthetic-acceptance"`, see "Execution adapters"); without it the node is a production node, also when it was a synthetic one before |
 | `image pull [--kind K] [--registry-auth-stdin] NAME@sha256:HEX` | the service identity | pulls an authorized image into the node's daemon, records and verifies its provenance (WF-008A). `K` is `worker` (default: the published worker), `enforcement` or `history-verifier`; `worker-claude` is always refused (`not_published`); see "Images, publication pins and registry access" |
 | `image derive-harness --harness claude-code` | root | derives the node-local Claude Code worker image from the exact published worker: downloads, as root and outside any container, the official release's signed manifest and binary, verifies them against the pinned key fingerprint and digests (gpg required), builds the image through the node's daemon as the service identity and writes its protected provenance record; never pushes, saves, exports or tags it; see "The harness image (derive-harness)" |
 | `catalogue set\|show` | `set`: root; `show`: anyone | `set` installs the controlled-egress catalogue from stdin (validated first, atomic, root 0644); `show` prints each profile's hosts and policy digest |
+| `adapters set\|show` | `set`: root; `show`: anyone who can read `/etc/wellforge` | `set` installs the node's execution adapters from stdin (`adapters.json`, validated against the deployment first, atomic, root 0644; read when the service starts); `show` prints each name, its kind and whether this node offers it |
 | `authorize-attempt --request-digest D --procedure P --attempt-seq N --profile X --worker-image ID --enforcement-image ID --grant NAME=SLOT … [--ttl-s S] [--policy-digest D]` | root | writes one one-shot attempt authorization (WF-008C A1, below); prints the record and its digest, never a credential |
 | `register-runtime --canary-image sha256:ID` | root | WF-008A runtime registration (as the service identity, canary = the pulled image Id), then loads the control-plane service |
 | `proof keychain --operator U` | root, macOS, proof slot declared | the D2 Keychain proof (plan §5.3), only in the authorized window |
@@ -91,6 +92,16 @@ gets a fresh copy (an environment mapping or a fresh pipe), so a second run does
 Rotation is `credential set` and then a restart of the service once it is quiescent; revocation at the provider is the
 administrator's job.
 
+**Removing a credential does not stop the node (WF-008C).** On Linux the unit loads the whole credentials directory with
+one `LoadCredentialEncrypted=wellforge:/etc/wellforge/credentials` line (each file is the credential
+`wellforge_<NAME>.cred`, the name `credential set` encrypts it under), so a slot that is not stored is simply not loaded.
+After `credential remove NAME` and a restart, the service reaches `ready`; the status file names the slot in
+`credentials_missing`, the service log says it once, `doctor`'s `credentials` check fails `credential_unavailable` with the
+`credential set` action, and only the attempts that need the slot are refused `credential_unavailable` (by WF-008A, before
+anything starts). Everything else (recovery, status, cancel, runs that need no credential) keeps working. A file that is
+present but cannot be decrypted still fails the unit before our code runs (exit 243, not restarted; doctor maps it to
+`credential_unavailable`). The vault is read once at start: a change takes effect at the next restart.
+
 AC-7 is split: WF-008B covers protected provisioning, storage, access and integrity of a slot (7.1 and the retained part
 of 7.2: the value stays in the vault for later attempts and is never exposed) and local harness readiness (7.3,
 `not_exercised` while the verified image has no harness). Delivery of the value into a granted worker and its
@@ -103,7 +114,8 @@ in-worker digest check are WF-008C (its AC-6.2, transferred on 2026-12-13), as i
   remote resources or external effects are reconciled.
 - **No restart storm.** A deterministic refusal (configuration, missing prerequisite, first stage, identity) writes
   `phase: refused` and exits **exit 0**, which neither launchd (`KeepAlive.SuccessfulExit=false`) nor systemd
-  (`Restart=on-failure`, `RestartPreventExitStatus=3 243`) restarts. A transient failure exits **75** and is retried every
+  (`Restart=on-failure`, `RestartPreventExitStatus=3 243`; 243 is now only an undecryptable credential file, never a
+  missing one) restarts. A transient failure exits **75** and is retried every
   30 s (`ThrottleInterval` / `RestartSec`). An internal error exits 70.
 - **Capability gate.** Only `none` and `run-local` are granted; `unrestricted` is never written or accepted by
   `forge-node`. Controlled egress (WF-008C) is available only when its catalogue is installed and valid and the pinned
@@ -246,10 +258,57 @@ session** (unattended, as the service identity; the WF-009 `runner` session stay
 - **Client.** Operators use the release's client with `--socket`:
   `python3.13 -I -S -B /opt/wellforge/releases/<id>/wellforge/forge-sched.py ping --socket /run/wellforge/sched.sock`
   (also `list`, `status`, `cancel`, `reconcile`, `approve`, `reject`, `submit`).
-- **What runs today: nothing that calls a model.** The node has no execution adapter. A credential reaches a harness only
-  from the node's vault, and authenticated model execution is WF-008C's (AC-7.4). So a submit is refused before
-  anything is created. Recovery, status, cancel and reconcile work.
+- **What runs** is what the node's production wiring offers (next section): a submit naming an adapter the node does not
+  offer, or one whose capability is not ready, is refused before anything is created, with the action that fixes it.
+  Recovery, status, cancel and reconcile always work.
 - A held `sched.lock` (an administrator's upgrade child) is transient: `phase: scheduler_unavailable`, exit 75, retried.
+
+## Execution adapters and the production wiring (WF-008C, G-A)
+
+When the scheduler starts, the service builds its **production wiring** (`forgenode/wiring.py`) from root-owned deployment
+state and the service's own protected records, and injects it into WF-009's scheduler (forgesched never imports forgenode).
+Nothing has a default: each piece that is missing or invalid refuses only its own capability, is logged once with its fix
+(`capability <name> refused:<reason> -> <action>`), is summarised in the status file (`capabilities`), and is a
+`capability:<name>` check of `sudo forge-node doctor` with the same action.
+
+| Capability | Source of truth | Missing or invalid |
+|---|---|---|
+| container runtime | the runtime `node.json` registers for the configured socket (`register-runtime`) | no container execution |
+| worker image | the release's `worker-image-gate/definition.json` publication pin, and the protected record `image pull --kind worker` wrote (its gate-runtime digest must equal the pin's) | no container execution; doctor names the exact `image pull` command |
+| history verifier | `history-verifier-image/definition.json`'s pin and its record (`image pull --kind history-verifier`) | native gates on this backend refused `verification_unavailable` |
+| Claude Code harness image | the newest protected record whose harness fields equal `worker-image-claude/definition.json`'s pin and whose base is the published worker (`image derive-harness --harness claude-code`) | the Claude Code adapter refused `harness_unavailable` |
+| controlled egress | `/etc/wellforge/egress.json` and the enforcement image, re-read at every submit and dispatch (see "Controlled egress on the node") | controlled-egress runs refused, with the reason |
+| credentials | the service's vault (above) | the attempts that need a missing slot refused `credential_unavailable` |
+| attempt authorizations | `/etc/wellforge/attempt-authorizations/`, read at every dispatch | the attempt refused `authorization_refused` |
+| adapters | `/etc/wellforge/adapters.json` (`adapters set`) and `deployment.json`'s execution profile | no adapter offered; a refused one is offered as a refusal that carries its action |
+
+**`adapters.json`** (`sudo forge-node adapters set < adapters.json`, then restart the service). Root chooses which adapter
+a name selects and its few settings; where the code is, and which image and CLI it uses, are fixed by the release:
+
+```json
+{"schema": "wellforge-node-adapters/1",
+ "adapters": {"claude": {"kind": "claude-code", "model": "claude-haiku-5-5", "credential_slot": "ANTHROPIC_API_KEY"},
+              "synthetic": {"kind": "synthetic-acceptance",
+                            "deliverable": {"path": "hello.txt", "content": "hello\n"},
+                            "digest_probe": {"name": "ANTHROPIC_API_KEY", "expected_sha256": "<sha256 of the stored value>"},
+                            "egress_probe": {"host": "example.org", "port": 443, "via": "proxy", "expect": "allowed"}}}}
+```
+
+- **`claude-code`** (production): WF-009's Claude Code adapter in its `api-key-container` mode only, from the release
+  (`<release>/wellforge/adapters/runtime`), run in the node-derived harness image under controlled egress. The key is the
+  declared slot (`credential_slot`, default `ANTHROPIC_API_KEY`), granted per attempt only through an A1 record. Optional:
+  `bare`, `timeout_s`.
+- **`synthetic-acceptance`**: a deterministic adapter shipped in the release for installed-node acceptance and the
+  installed-artifact CI job. It replaces only the model: it writes the configured deliverable, answers the review, runs the
+  in-worker credential digest probe (`forgeworker/digest_probe.py`: match, mismatch or absent, never a value) and
+  optionally one egress probe (a `CONNECT` through the attempt's proxy). Submit, A1, grants, container, egress, gates,
+  history verifier and state are the production ones. It never reaches a provider (provider API hosts are refused) and
+  cannot skip authorization: naming `digest_probe` makes the probed slot a required credential, so the attempt needs its
+  A1 record. It is offered **only on a synthetic acceptance node** (`install --acceptance-profile synthetic`); doctor
+  then reports the profile first, as a banner. On a production node the entry is refused when the service starts and a
+  submit naming it is refused `harness_unavailable` with the action; it also re-reads `deployment.json` at every submit.
+- The in-process test double (`fake`) is never offered: the name and the kind are refused by `adapters set`, and the
+  scheduler refuses a test double again when it loads adapters.
 
 ## Runtime identity on Linux (decision A20)
 
@@ -302,9 +361,13 @@ group and `adm`; a positive control) and a fail-closed run with a group added to
 - **Lima items UNVERIFIED** on a running VM: ssh over vsock, that no guest port other than the Docker socket is
   forwarded, `_wellforge` as the guest user, the provision script, and `vz` start from the root launcher's verified drop
   without a GUI session.
-- **No dispatch until WF-008C:** the scheduler runs, but with no execution adapter nothing is dispatched (see above).
-  A SIGKILL in the middle of an attempt was therefore exercised only on the shared serving core (WF-009 scenario s04,
-  host and container backends in CI), not on a real node. On the real node the e2e kills the service and shows it
+- **Dispatch on a real node is not yet evidenced:** the production wiring and the synthetic acceptance adapter are tested
+  in-process on an installed-like layout without Docker; a run on an installed node is the installed-artifact CI job's and
+  the G1 window's. A SIGKILL in the middle of an attempt was exercised only on the shared serving core (WF-009 scenario
+  s04, host and container backends in CI), not on a real node.
+- **Refusal wording:** a submit naming a node-refused adapter carries its action; a container piece that is not ready
+  (worker, history verifier, harness image) is refused with WF-009's own code and reason, and its fix is in doctor, the
+  status file and the service log, not in the refusal text. On the real node the e2e kills the service and shows it
   restarts, takes the lock over and serves again.
 - **Draining** for upgrade and `restart --when-idle` stay manual (A11): the upgrade refuses a non-quiescent store and
   never uses SIGTERM to make a node quiescent.

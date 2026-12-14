@@ -10,7 +10,11 @@ is ok. The release hashes, the layout chain, the native closure, the inventory, 
 Lima config are T3's `install.verify` (plan §4), injected as `verify_fn`: doctor does not restate them.
 
 Checks: `config`, `install`, the service manager's view of each definition, on macOS `lima_identity` (the running Lima
-job's kernel credential, A18), `identities`, `ipc`, `status`, `credentials`, `boot_recovery`, `egress` (WF-008C I3). Always reported: `cloud_connected: unavailable (WF-008C)` (AC-10) and the same-uid
+job's kernel credential, A18), `identities`, `ipc`, `status`, `credentials`, `boot_recovery`, `egress` (WF-008C I3),
+`execution_profile` and one `capability:<name>` per piece of the scheduler's production wiring (WF-008C G-A,
+forgenode.wiring: adapters, worker and history-verifier images, runtime, controlled network, harness image, container,
+credentials, authorizations; root only, else unverifiable). The execution profile is also a top-level field, and a
+synthetic acceptance node is announced first in the rendered report. Always reported: `cloud_connected: unavailable (WF-008C)` (AC-10) and the same-uid
 runtime residual (D1). Credential VALUES are never read here; names from the status file are echoed only when they are
 well-formed names, so a value written there by mistake is never repeated.
 """
@@ -382,7 +386,8 @@ def _credentials(rec, err, layout, cfg):
     if rec.get("phase") in _LIVE and rec.get("phase") != "ready" and not loaded:
         return _fail(name, "declared %s; none loaded yet (phase %s)" % (declared, rec.get("phase")))
     if missing:
-        return _fail(name, "declared %s; not loaded: %s" % (declared, missing), "credential_unavailable",
+        return _fail(name, "declared %s; not loaded: %s (the service stays up; an attempt that needs it is refused "
+                     "credential_unavailable)" % (declared, missing), "credential_unavailable",
                      "run as root: forge-node credential set %s, then forge-node restart" % missing[0])
     if extra:
         return _fail(name, "loaded names that are not declared: %s" % extra, "config_invalid")
@@ -523,10 +528,11 @@ def _runtime_identity(runtime, cfg, manager):
 
 
 def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, owners=(0,), ids=None, accounts=None,
-        proc=None, runtime=None, egress_pin=None):
+        proc=None, runtime=None, egress_pin=None, state_owners=None, wiring_fn=None):
     """The readiness report. `owners` (config file owners), `ids` ({owner,group} symbol -> number), `accounts` (pwd/grp),
-    `proc` (pid -> kernel credential) and `runtime` ((uid, gid, user) -> runtimeid result) are test seams of the in-process
-    API only; production passes none of them."""
+    `proc` (pid -> kernel credential), `runtime` ((uid, gid, user) -> runtimeid result), `state_owners` (the service
+    state's owners) and `wiring_fn` (forgenode.wiring.build) are test seams of the in-process API only; production passes
+    none of them."""
     q = _Query(runner)
     euid = os.geteuid() if euid is None else euid
     now = time.time() if now is None else now
@@ -614,11 +620,69 @@ def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, o
     # 8. WF-008C I3: the controlled-egress catalogue and enforcement image (readiness only; never a cloud claim)
     checks.append(_guard("egress", lambda: _egress_check(layout, owners, egress_pin)))
 
+    # 9. WF-008C G-A: the execution profile and the scheduler's production wiring, piece by piece (the service's own view)
+    profile = None
+    if cfg is None:
+        checks.append(_fail("execution_profile", "not checked: the deployment configuration is unusable", "config_invalid"))
+    else:
+        profile = config_mod.execution_profile(cfg)
+        checks.append(_ok("execution_profile", _profile_detail(profile)))
+        if profile == config_mod.SYNTHETIC_PROFILE:
+            notes.insert(0, PROFILE_BANNER)
+        try:
+            checks.extend(_wiring_checks(layout, cfg, euid, owners, state_owners, egress_pin, wiring_fn))
+        except Forbidden:
+            raise
+        except Exception as e:  # noqa: BLE001 - doctor never raises
+            checks.append(_fail("capability:wiring", "%s: %s" % (type(e).__name__, e)))
+
     notes.append("cloud_connected: %s" % CLOUD_CONNECTED)
     notes.append("same-uid runtime (D1): the %s runs as the service identity, so a VM, hypervisor or rootlesskit escape is "
                  "a control-plane compromise" % ("Lima VM" if layout.platform == "darwin" else "rootless dockerd"))
     return {"ok": all(c["outcome"] == "ok" for c in checks), "checks": checks, "notes": notes,
-            "cloud_connected": CLOUD_CONNECTED, "commands": q.argvs}
+            "cloud_connected": CLOUD_CONNECTED, "execution_profile": profile, "commands": q.argvs}
+
+
+PROFILE_BANNER = ("SYNTHETIC ACCEPTANCE PROFILE: this node offers the synthetic acceptance adapter and is NOT a production "
+                  "node (reinstall without --acceptance-profile to make it one)")
+
+
+def _profile_detail(profile):
+    if profile == config_mod.SYNTHETIC_PROFILE:
+        return "%s: the synthetic acceptance adapter may be offered; NOT a production node" % profile
+    return "%s: the synthetic acceptance adapter is refused" % profile
+
+
+def _wiring_checks(layout, cfg, euid, owners, state_owners, egress_pin, wiring_fn):
+    """One check per piece of `forgenode.wiring.build`, run exactly as the service runs it (the vault aside: the loaded
+    credential names are the `credentials` check's). Root only: the service's state is owner-only."""
+    from . import wiring as WR
+    if euid != 0:
+        return [_unverifiable("capability:wiring", "the service's image records and node.json are owner-only", "root",
+                              "run as root: forge-node doctor")]
+    from forgeworker import node as N
+    so = tuple(state_owners) if state_owners is not None else (0, cfg["service"]["uid"])
+    try:
+        rid = WR.registered_runtime(N.load(layout.state_dir, owners=so).record, cfg)
+    except Exception:  # noqa: BLE001 - node.json absent or unusable: the runtime piece says so
+        rid = None
+    try:
+        w = (wiring_fn or WR.build)(layout, cfg, runtime_id=rid, vault=None, owners=owners, state_owners=so,
+                                    enforcement_pin=egress_pin)
+    except PermissionError as e:
+        return [_unverifiable("capability:wiring", "permission denied: %s" % (e.filename or e), "root")]
+    out = []
+    for p in w.report:
+        if p["name"] == "execution_profile":        # its own check, above
+            continue
+        name = "capability:%s" % p["name"]
+        detail = "%s%s" % (p["reason"], " (%s)" % p["detail"] if p.get("detail") else "")
+        if p["state"] == "ok":
+            out.append(_ok(name, detail))
+        else:
+            code = p["reason"] if p["reason"] in CODES else None
+            out.append(_fail(name, detail, code, p.get("action")))
+    return out
 
 
 def _egress_check(layout, owners, pin):
@@ -648,6 +712,8 @@ def _verify(verify_fn, layout, cfg, ids, euid):
 def render(result):
     tag = {"ok": "ok", "fail": "FAIL", "unverifiable": "UNVERIFIABLE"}
     lines = []
+    if result.get("execution_profile") == config_mod.SYNTHETIC_PROFILE:
+        lines.extend(["*** %s ***" % PROFILE_BANNER, ""])
     for c in result["checks"]:
         s = "[%s] %s: %s" % (tag[c["outcome"]], c["name"], c["detail"])
         if c.get("code"):

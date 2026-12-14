@@ -187,11 +187,16 @@ threading.Thread(target=flood, daemon=True).start()
 e = C.raises("from_fd: more than MAX_FRAME bytes is refused", "credential_unavailable", lambda: S.Vault.from_fd(r, names=[SLOT]))
 C.check("  reason", e and e.detail["reason"], "too_large")
 
-# ── from_credentials_directory (Linux systemd LoadCredentialEncrypted=) ─────────────────────────────────
+# ── from_credentials_directory (Linux systemd LoadCredentialEncrypted=wellforge:<credentials dir>) ──────────────
+# WF-008C: systemd loads the whole directory and names each credential `wellforge_<file name>` (layout.systemd_credential_id)
+from forgenode.layout import systemd_credential_id as CID  # noqa: E402
+C.check("the systemd credential id of a slot", CID("ANTHROPIC_API_KEY"), "wellforge_ANTHROPIC_API_KEY.cred")
 cd = os.path.join(ROOT, "creds")
 os.mkdir(cd, 0o700)
-with open(os.path.join(cd, SLOT), "w") as f:
+with open(os.path.join(cd, CID(SLOT)), "w") as f:
     f.write(VAL)
+with open(os.path.join(cd, SLOT), "w") as f:     # the bare slot name is not what systemd loads: never read
+    f.write("wf-synthetic-bare-name")
 with open(os.path.join(cd, "UNDECLARED_KEY"), "w") as f:
     f.write("wf-synthetic-other")
 v2 = S.Vault.from_credentials_directory(cd, names=[SLOT])
@@ -203,23 +208,38 @@ C.check("  names it", e and e.detail["slots"], [SLOT2])
 C.raises("credentials dir: unset ($CREDENTIALS_DIRECTORY absent)", "credential_unavailable",
          lambda: S.Vault.from_credentials_directory(None, names=[SLOT]))
 C.check("credentials dir: unset with no slots is empty", S.Vault.from_credentials_directory(None, names=()).names(), ())
-os.symlink(os.path.join(cd, SLOT), os.path.join(cd, SLOT2))
+os.symlink(os.path.join(cd, CID(SLOT)), os.path.join(cd, CID(SLOT2)))
 e = C.raises("credentials dir: a symlink slot is refused", "credential_unavailable",
              lambda: S.Vault.from_credentials_directory(cd, names=[SLOT2]))
 C.check("  reason", e and e.detail["reason"], "symlink")
-os.unlink(os.path.join(cd, SLOT2))
-with open(os.path.join(cd, SLOT2), "w") as f:
+os.unlink(os.path.join(cd, CID(SLOT2)))
+with open(os.path.join(cd, CID(SLOT2)), "w") as f:
     f.write("z" * 16385)
 C.raises("credentials dir: an oversized slot is refused", "credential_unavailable",
          lambda: S.Vault.from_credentials_directory(cd, names=[SLOT2]))
-with open(os.path.join(cd, SLOT2), "w") as f:
+with open(os.path.join(cd, CID(SLOT2)), "w") as f:
     f.write("")
 C.raises("credentials dir: an empty slot is refused", "credential_unavailable",
          lambda: S.Vault.from_credentials_directory(cd, names=[SLOT2]))
-os.unlink(os.path.join(cd, SLOT2))
-os.mkdir(os.path.join(cd, SLOT2))
+os.unlink(os.path.join(cd, CID(SLOT2)))
+os.mkdir(os.path.join(cd, CID(SLOT2)))
 C.raises("credentials dir: a directory slot is refused", "credential_unavailable",
          lambda: S.Vault.from_credentials_directory(cd, names=[SLOT2]))
+
+# WF-008C: the node service reads with missing_ok: a slot systemd did not load (never set, or removed) leaves the service up
+# and is named by missing(); every other refusal stays. Negative control: at dda62c7 `missing_ok` does not exist (TypeError)
+# and the service's vault_from_directory refused every slot, so the node service exited.
+v3 = S.Vault.from_credentials_directory(cd, names=[SLOT, "OPENAI_API_KEY"], missing_ok=True)
+C.check("missing_ok: the loaded slot is kept", v3.names(), (SLOT,))
+C.check("missing_ok: the unloaded slot is named, never a value", v3.missing(), ("OPENAI_API_KEY",))
+C.true("missing_ok: the unloaded slot is not in the vault", "OPENAI_API_KEY" not in v3)
+C.check("missing_ok: no credentials directory at all (nothing stored) -> every slot missing",
+        S.Vault.from_credentials_directory(None, names=[SLOT], missing_ok=True).missing(), (SLOT,))
+C.raises("missing_ok: a present but unusable slot is still refused", "credential_unavailable",
+         lambda: S.Vault.from_credentials_directory(cd, names=[SLOT2], missing_ok=True))
+C.raises("missing_ok: a relative directory is still refused", "credential_unavailable",
+         lambda: S.Vault.from_credentials_directory("creds", names=[SLOT], missing_ok=True))
+C.check("a vault built without missing_ok names nothing missing", v2.missing(), ())
 
 # ── the bounded runner (real harmless system binaries) ──────────────────────────────────────────────────
 res = S.run_bounded(["/usr/bin/env"])
@@ -300,7 +320,7 @@ os.makedirs(os.path.dirname(lin.credential_file(SLOT)), 0o700)
 fr = FakeRunner(creates=lin.credential_file(SLOT))
 C.check("Linux set: present", S.credential_set(lin, cfg_lin, SLOT, runner=fr, read_value=lambda n: VAL)["state"], "present")
 C.check("Linux set: systemd-creds encrypt reads stdin", fr.calls[0]["argv"],
-        ["/usr/bin/systemd-creds", "encrypt", "--name=" + SLOT, "-", lin.credential_file(SLOT)])
+        ["/usr/bin/systemd-creds", "encrypt", "--name=wellforge_%s.cred" % SLOT, "-", lin.credential_file(SLOT)])
 C.check("Linux set: the value on stdin only", fr.calls[0]["input"], VAL.encode())
 os.unlink(lin.credential_file(SLOT))
 C.raises("Linux set: systemd-creds exiting 0 without a file fails", "credential_unavailable",

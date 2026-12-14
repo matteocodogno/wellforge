@@ -285,7 +285,7 @@ fn credential status "$SLOT_PROOF" || true
 sudo ls -l /etc/wellforge/credentials/
 sudo stat -c '%a %U:%G %n' /etc/wellforge/credentials /etc/wellforge/credentials/*.cred
 # decrypt and compare by hash only: the value never reaches output
-RT_SHA="$(sudo systemd-creds decrypt --name="$SLOT_PROOF" "/etc/wellforge/credentials/$SLOT_PROOF.cred" - 2>/dev/null | sha256sum | cut -c1-64)"
+RT_SHA="$(sudo systemd-creds decrypt --name="wellforge_$SLOT_PROOF.cred" "/etc/wellforge/credentials/$SLOT_PROOF.cred" - 2>/dev/null | sha256sum | cut -c1-64)"
 assert "systemd-creds round trip: decrypt(encrypt(value)) has the value's sha256" test "$RT_SHA" = "$PROOF_SHA"
 CIPHER_HITS="$(printf '%s\n%s\n' "$PROOF_VALUE" "$(printf '%s' "$PROOF_VALUE" | base64 -w0)" | sudo grep -a -c -F -f - "/etc/wellforge/credentials/$SLOT_PROOF.cred" || true)"
 assert "the .cred file holds neither the value nor its base64" test "${CIPHER_HITS:-0}" = 0
@@ -656,19 +656,35 @@ printf '%s' "$B2" | grep -q 'NRestarts=0 ' || fail "a refusal was restarted"
 ev AC-4 "refusal exits 0 and is not restarted" "$B1 -> 40 s later: $B2"
 sudo systemctl stop wellforge-node.service; restore_cfg
 
-say "--- (c) systemd cannot load a credential: exit 243, NOT restarted (B5), doctor maps it to credential_unavailable"
+say "--- (c1) a removed credential (WF-008C): the service stays up, phase ready, the slot is named missing; doctor reports credential_unavailable"
 sudo mv "/etc/wellforge/credentials/$SLOT_API.cred" "$WORK/api.cred.away"
+sudo systemctl reset-failed wellforge-node.service 2>/dev/null; sudo systemctl restart wellforge-node.service 2>&1 | tail -3
+wait_for 120 "status phase ready without the credential" phase_is ready || { show; fail "a removed credential stopped the service"; }
+sleep 40; C1="$(show)"; say "after 40 s:       $C1"
+printf '%s' "$C1" | grep -q 'ActiveState=active ' || fail "a removed credential terminated the unit ($C1)"
+MISSING="$(status_json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("credentials_missing"))')"
+printf '%s' "$MISSING" | grep -q "$SLOT_API" || fail "status does not name the missing slot ($MISSING)"
+DOCMISS="$(fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print([(c["name"], c["outcome"], c.get("code")) for c in d["checks"] if c["name"] == "credentials"])')"
+say "doctor: $DOCMISS"
+printf '%s' "$DOCMISS" | grep -q credential_unavailable || fail "doctor did not report the missing slot as credential_unavailable"
+ev AC-4 "a removed credential leaves the service running (phase ready), attempts needing it are refused credential_unavailable" "$C1; credentials_missing: $MISSING; doctor: $DOCMISS"
+sudo mv "$WORK/api.cred.away" "/etc/wellforge/credentials/$SLOT_API.cred"
+
+say "--- (c2) systemd cannot decrypt a credential: exit 243, NOT restarted (B5), doctor maps it to credential_unavailable"
+sudo systemctl stop wellforge-node.service
+sudo cp -p "/etc/wellforge/credentials/$SLOT_API.cred" "$WORK/api.cred.keep"
+printf 'not-a-credential' | sudo tee "/etc/wellforge/credentials/$SLOT_API.cred" >/dev/null
 sudo systemctl reset-failed wellforge-node.service 2>/dev/null; sudo systemctl start wellforge-node.service 2>&1 | tail -3
 sleep 3; C1="$(show)"; say "after start:      $C1"
 sleep 40; C2="$(show)"; say "after 40 s:       $C2"
-printf '%s' "$C2" | grep -q 'ExecMainStatus=243 ' || fail "missing credential did not end in exit status 243 ($C2)"
+printf '%s' "$C2" | grep -q 'ExecMainStatus=243 ' || fail "an undecryptable credential did not end in exit status 243 ($C2)"
 printf '%s' "$C2" | grep -q 'NRestarts=0 ' || fail "exit 243 was restarted"
-ev AC-4 "exit status 243 (credential not loadable) is not restarted" "$C1 -> 40 s later: $C2"
+ev AC-4 "exit status 243 (credential not decryptable) is not restarted" "$C1 -> 40 s later: $C2"
 DOC243="$(fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print([ (c["name"], c["outcome"], c.get("code")) for c in d["checks"] if c["name"].startswith("service:wellforge-node")])')"
 say "doctor: $DOC243"
 printf '%s' "$DOC243" | grep -q credential_unavailable || fail "doctor did not map unit exit 243 to credential_unavailable"
 ev AC-6 "doctor maps unit exit 243 to credential_unavailable" "$DOC243"
-sudo mv "$WORK/api.cred.away" "/etc/wellforge/credentials/$SLOT_API.cred"
+sudo cp -p "$WORK/api.cred.keep" "/etc/wellforge/credentials/$SLOT_API.cred"
 sudo systemctl reset-failed wellforge-node.service; sudo systemctl start wellforge-node.service
 wait_for 120 "status phase ready again" phase_is ready || { show; fail "service did not come back to ready"; }
 ev AC-4 "service back to ready after the restores" "$(show)"

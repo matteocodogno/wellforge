@@ -1465,6 +1465,10 @@ jobs:
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-scheduler.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-ownership.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-autonomous.test.py
+      # WF-008C G-A: the node's production wiring through the REAL target_scheduler, autonomous.serve and Supervisor on an
+      # installed-like layout (no Docker); the synthetic acceptance adapter's worker program run locally (no network).
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgenode-wiring.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-acceptance.test.py
       # WF-009 T8: the retry policy truth table and the approval-binding / role / glob guards (forgesched-mutants.py
       # re-runs this suite per mutant, by hand), then the attempt supervisor on a real store, real git and the fake
       # adapter: bind ordering, deadlines, the WF-008A result-mapping table (run_attempt is a mapping double there),

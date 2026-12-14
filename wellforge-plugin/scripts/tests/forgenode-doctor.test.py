@@ -117,6 +117,29 @@ class Proc:
                 "groups": [g] if self.groups is None else self.groups}
 
 
+CAPS = ("adapters", "worker", "history-verifier", "runtime", "controlled_network", "container", "credentials",
+        "authorizations")
+
+
+def wiring_ok(states=None, calls=None):
+    """A `forgenode.wiring.build` stand-in: every piece ok, unless `states` {name: (state, reason, action)} says otherwise."""
+    from forgenode import wiring as WR
+
+    def build(layout, cfg, **kw):
+        if calls is not None:
+            calls.append(kw)
+        w = WR.Wiring()
+        w.report = [WR._piece("execution_profile", "ok", "production")]
+        for n in CAPS:
+            st = (states or {}).get(n, ("ok", "ready", None))
+            w.report.append(WR._piece(n, *st))
+        return w
+    return build
+
+
+WIRING_NAMES = ["execution_profile"] + ["capability:%s" % n for n in CAPS]
+
+
 class Fixture:
     """A staging deployment: config (0644), IPC dir (svc:ops 0750 / 2750), status file (0640)."""
 
@@ -153,6 +176,8 @@ class Fixture:
         plat = self.lay.platform
         self.runner = Runner(table if table is not None else (mac_table() if plat == "darwin" else linux_table()))
         kw.setdefault("now", NOW)
+        kw.setdefault("euid", 0)                        # the wiring checks are root-only (see the WF-008C cases)
+        kw.setdefault("wiring_fn", wiring_ok())
         kw.setdefault("proc", Proc(self.cfg))
         kw.setdefault("runtime", lambda uid, gid, user, require: {"ok": True, "bad": [], "missing": [], "processes": [
             {"pid": 1, "kind": k, "name": n, "clean": True} for k, n in (
@@ -213,7 +238,7 @@ shape("mac green", r)
 C.check("mac green: ok", r["ok"], True)
 C.check("mac green: check names", [c["name"] for c in r["checks"]],
         ["platform", "config", "install", "service:dev.wellforge.node", "service:dev.wellforge.lima", "lima_identity", "identities",
-         "ipc", "status", "credentials", "boot_recovery", "egress"])
+         "ipc", "status", "credentials", "boot_recovery", "egress"] + WIRING_NAMES)
 C.check("mac green: nothing written", fx.snapshot(), before)
 C.true("mac green: render says ok", D.render(r).rstrip().endswith("doctor: ok"))
 C.true("mac green: class A reported", "class A" in check_of(r, "boot_recovery")["detail"])
@@ -420,7 +445,7 @@ C.check("linux green: nothing written", fx.snapshot(), before)
 C.true("linux green: class A", "class A" in check_of(r, "boot_recovery")["detail"])
 C.check("linux green: check names (platform first; runtime_identity after the unit views)", [c["name"] for c in r["checks"]],
         ["platform", "config", "install", "service:wellforge-node.service", "service:user@401.service", "runtime_identity",
-         "identities", "ipc", "status", "credentials", "boot_recovery", "egress"])
+         "identities", "ipc", "status", "credentials", "boot_recovery", "egress"] + WIRING_NAMES)
 C.true("linux green: runtime_identity names the judged kinds", "userns_runtime" in check_of(r, "runtime_identity")["detail"])
 r_green = r
 # A20: an unclean, incomplete or unreadable runtime fails doctor with the process and an action; a stopped unit is still judged (without the node process)
@@ -461,7 +486,7 @@ with T.autonomous_platforms("linux"):
     c = expect("A19 macOS", r, "platform", "fail", "unsupported_platform")
     C.true("A19 macOS: the detail names the deferral and the VM service", "deferred" in c["detail"] and "Virtualization" in c["detail"])
     C.true("A19 macOS: the action points to Linux and keeps trusted development", "Linux" in c["action"] and "trusted development" in c["action"])
-    C.check("A19 macOS: doctor not ok, the other checks still run", (r["ok"], len(r["checks"])), (False, 12))
+    C.check("A19 macOS: doctor not ok, the other checks still run", (r["ok"], len(r["checks"])), (False, 12 + len(WIRING_NAMES)))
     C.check("A19 macOS: platform is the first check", r["checks"][0]["name"], "platform")
     mfx.close()
     expect("A19 Linux", fx.run(), "platform", "ok")
@@ -495,6 +520,65 @@ C.true("class C note names the remote-unlock caveat UNVERIFIED", any("UNVERIFIED
 with open(fx.lay.p("/etc/crypttab"), "w") as f:
     f.write("cryptroot UUID=abc none luks,tpm2-device=auto\ncryptdata UUID=def /etc/keys/data.key luks\n")
 C.true("TPM2/key-file unlock: class A", "class A" in check_of(fx.run(), "boot_recovery")["detail"])
+fx.close()
+
+# ── WF-008C G-A: the execution profile and the scheduler's production wiring, piece by piece ─────────────────────────────
+# Negative controls: at dda62c7 doctor has no `execution_profile` field or check and no `capability:*` check, and `run`
+# takes no `wiring_fn`/`state_owners` (TypeError): every case below fails there.
+fx = Fixture("linux")
+r = fx.run()
+C.check("G-A: the execution profile is a top-level field (production by default)", r["execution_profile"], "production")
+C.true("G-A: production says the synthetic adapter is refused", "refused" in check_of(r, "execution_profile")["detail"])
+C.true("G-A: no synthetic banner on a production node", "SYNTHETIC" not in D.render(r))
+syn = dict(fx.cfg, execution_profile="synthetic-acceptance")
+r = fx.run(cfg=syn)
+C.check("G-A synthetic: the field", r["execution_profile"], "synthetic-acceptance")
+C.true("G-A synthetic: the check says NOT a production node", "NOT a production node" in check_of(r, "execution_profile")["detail"])
+C.true("G-A synthetic: the rendered report opens with the banner",
+       D.render(r).startswith("*** SYNTHETIC ACCEPTANCE PROFILE"))
+C.true("G-A synthetic: the banner is the first note too", r["notes"][0].startswith("SYNTHETIC ACCEPTANCE PROFILE"))
+shape("G-A synthetic", r)
+
+calls = []
+r = fx.run(euid=EUID if EUID != 0 else 501, wiring_fn=wiring_ok(calls=calls))
+c = expect("G-A not root", r, "capability:wiring", "unverifiable")
+C.check("G-A not root: run as root", c.get("run_as"), "root")
+C.check("G-A not root: the wiring is not even built", calls, [])
+C.check("G-A not root: doctor not ok", r["ok"], False)
+
+r = fx.run(wiring_fn=wiring_ok({"worker": ("refused", "image_missing", "as the service identity: forge-node image pull ..."),
+                                "credentials": ("refused", "credential_unavailable", "run as root: forge-node credential set X")}))
+c = expect("G-A a refused piece", r, "capability:worker", "fail")
+C.check("G-A a refused piece: its action is the fix", c.get("action"), "as the service identity: forge-node image pull ...")
+expect("G-A a refused credential", r, "capability:credentials", "fail", "credential_unavailable")
+C.check("G-A a refused piece: doctor not ok", r["ok"], False)
+shape("G-A refused", r)
+
+calls = []
+fx.run(wiring_fn=wiring_ok(calls=calls))
+C.check("G-A: doctor builds the wiring without the vault (values are never read here)", calls[0]["vault"], None)
+C.check("G-A: the service state's owners are root and the service uid", calls[0]["state_owners"], (0, 401))
+
+# the real build on this staging deployment (no release, no image record, no adapters file, no node.json): every missing
+# piece is a failed check with its fix, never ok and never a traceback
+r = fx.run(wiring_fn=None, state_owners=(0, EUID))
+for name, reason in (("capability:adapters", "not_configured"), ("capability:worker", "definition_missing"),
+                     ("capability:history-verifier", "definition_missing"), ("capability:runtime", "not_registered"),
+                     ("capability:container", "worker_image_missing")):
+    c = expect("G-A real build", r, name, "fail")
+    C.true("G-A real build: %s says %s" % (name, reason), c["detail"].startswith(reason))
+    C.true("G-A real build: %s has an action" % name, bool(c.get("action")))
+expect("G-A real build", r, "capability:authorizations", "ok")
+shape("G-A real build", r)
+
+# a removed credential: the service stays ready; doctor still reports the slot credential_unavailable
+fx.write_status(status_rec(credentials=[], credentials_missing=["ANTHROPIC_API_KEY"]))
+fx.write_status(status_rec(credentials=[], credentials_missing=["ANTHROPIC_API_KEY"],
+                           capabilities={"credentials": "refused:credential_unavailable", "worker": "ok"}))
+r = fx.run()
+expect("removed credential: the service is still ready", r, "status", "ok")
+c = expect("removed credential", r, "credentials", "fail", "credential_unavailable")
+C.true("removed credential: the detail says the service stays up", "the service stays up" in c["detail"])
 fx.close()
 
 C.done()

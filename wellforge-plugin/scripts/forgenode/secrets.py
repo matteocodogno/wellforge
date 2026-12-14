@@ -31,7 +31,7 @@ from collections import namedtuple
 
 from . import config as CF
 from .errors import NodeError
-from .layout import KEYCHAIN_SERVICE, SECURITY_BIN, SYSTEM_KEYCHAIN, SYSTEMD_CREDS_BIN
+from .layout import KEYCHAIN_SERVICE, SECURITY_BIN, SYSTEM_KEYCHAIN, SYSTEMD_CREDS_BIN, systemd_credential_id
 
 FRAMING = b"wellforge-node-credentials/1"
 MAX_VALUE = 16 * 1024                     # per value, UTF-8 bytes (WF-008A MAX_VALUE)
@@ -257,10 +257,11 @@ class VaultEnviron:
 
 
 class Vault:
-    """Slot values in process memory, read once at service start and never consumed (N attempts each get the value)."""
-    __slots__ = ("_values",)             # no __dict__: vars(vault) cannot list the values
+    """Slot values in process memory, read once at service start and never consumed (N attempts each get the value).
+    `missing()` names declared slots that were not loaded (Linux, `missing_ok`): never a value, never a refusal by itself."""
+    __slots__ = ("_values", "_missing")  # no __dict__: vars(vault) cannot list the values
 
-    def __init__(self, values):
+    def __init__(self, values, missing=()):
         if not isinstance(values, dict):
             raise TypeError("a Vault is built from a dict; use a Vault.from_* constructor")
         names = _names(tuple(values))
@@ -269,6 +270,10 @@ class Vault:
             if why:
                 raise _unavailable("the value of slot %s is refused (%s)" % (n, why), slots=[n], reason=why)
         self._values = {n: values[n] for n in sorted(names)}
+        self._missing = tuple(sorted(set(missing) - set(names)))
+
+    def missing(self):
+        return self._missing
 
     @classmethod
     def empty(cls):
@@ -297,13 +302,18 @@ class Vault:
         return cls(decode_payload(data, names=names))
 
     @classmethod
-    def from_credentials_directory(cls, path, *, names):
-        """Linux: systemd's `$CREDENTIALS_DIRECTORY/<NAME>` (LoadCredentialEncrypted=). Only the declared names are read;
-        each must be a regular file (no symlink), bounded; the content is the value exactly as `credential set` encrypted
-        it."""
+    def from_credentials_directory(cls, path, *, names, missing_ok=False):
+        """Linux: systemd's `$CREDENTIALS_DIRECTORY/wellforge_<NAME>.cred` (`LoadCredentialEncrypted=wellforge:<dir>`, the
+        whole credentials directory; `layout.systemd_credential_id`). Only the declared names are read; each must be a
+        regular file (no symlink), bounded; the content is the value exactly as `credential set` encrypted it.
+        `missing_ok` (the node service, WF-008C): a declared slot that systemd did not load (not stored, or removed) is
+        left out and named by `missing()`, instead of refusing every slot; a file that is present but unusable still
+        refuses."""
         names = _names(names)
         if not names:
             return cls.empty()
+        if missing_ok and path is None:
+            return cls({}, missing=names)          # systemd loaded nothing at all (an empty credentials directory)
         if not isinstance(path, str) or not os.path.isabs(path):
             raise _unavailable("no credentials directory was provided by the service manager", slots=names,
                                reason="no_credentials_directory")
@@ -315,7 +325,8 @@ class Vault:
         try:
             for name in names:
                 try:
-                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
+                    fd = os.open(systemd_credential_id(name), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                                 dir_fd=dfd)
                 except OSError as e:
                     if e.errno == errno.ENOENT:
                         missing.append(name)
@@ -334,12 +345,12 @@ class Vault:
                 values[name] = decode_value(raw, name)
         finally:
             os.close(dfd)
-        if missing:
+        if missing and not missing_ok:
             raise _unavailable("slot(s) %s were not loaded by the service manager" % ", ".join(missing), slots=missing,
                                reason="missing")
         if sum(len(v.encode("utf-8")) for v in values.values()) > MAX_TOTAL:
             raise _unavailable("the slot values exceed %d bytes together" % MAX_TOTAL, slots=names, reason="too_large")
-        return cls(values)
+        return cls(values, missing=missing)
 
     def names(self):
         return tuple(self._values)
@@ -575,7 +586,7 @@ def credential_set(layout, cfg, name, *, runner=None, read_value=None):
             raise _unavailable("slot %s is not in %s after storing it (the item went to another keychain)"
                                % (name, SYSTEM_KEYCHAIN), slots=[name], reason="not_in_system_keychain")
     else:
-        r = run([SYSTEMD_CREDS_BIN, "encrypt", "--name=" + name, "-", layout.credential_file(name)],
+        r = run([SYSTEMD_CREDS_BIN, "encrypt", "--name=" + systemd_credential_id(name), "-", layout.credential_file(name)],
                 input=value.encode("utf-8"), timeout=CLI_TIMEOUT, new_session=True)
         if r.returncode != 0 or not _file_present(layout, name):
             raise _fail(name, "encrypting the value", r)

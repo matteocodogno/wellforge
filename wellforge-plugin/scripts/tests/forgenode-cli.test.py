@@ -164,6 +164,7 @@ AUTONOMOUS = {
     "authorize-attempt": ["authorize-attempt", "--request-digest", DIG, "--procedure", "native-execute",   # WF-008C A1
                           "--attempt-seq", "1", "--profile", "p", "--worker-image", "sha256:" + "a" * 64,
                           "--enforcement-image", "sha256:" + "b" * 64, "--grant", "A_KEY=A_KEY"],
+    "adapters": ["adapters", "show"],                                                    # WF-008C G-A
 }
 C.check("A19: the gated command set is exactly the autonomous one", sorted(cli.AUTONOMOUS_COMMANDS), sorted(AUTONOMOUS))
 for env in ({}, {"WELLFORGE_AUTONOMOUS_MACOS": "1", "WELLFORGE_PLATFORM": "linux"}):

@@ -6,8 +6,8 @@ byte-compare, keyed by `layout.service_definitions`. The CONTENT always names pr
 a root-less `Layout`): a staging render is byte-identical to the production one, only the keys move under the prefix.
 
 Exit-code mapping carried by every definition (plan §6): 0 = deliberate stop or permanent refusal (B4) -> no restart;
-75/70 -> restart after `RESTART_THROTTLE_S`; on Linux 3 and 243 (systemd could not load a credential, B5) are not
-restarted either. launchd has no per-status list, so `KeepAlive={SuccessfulExit: false}` restarts every non-zero exit;
+75/70 -> restart after `RESTART_THROTTLE_S`; on Linux 3 and 243 (systemd could not load a credential, B5: since WF-008C only
+an undecryptable file in the credentials directory, a missing slot is not loaded instead) are not restarted either. launchd has no per-status list, so `KeepAlive={SuccessfulExit: false}` restarts every non-zero exit;
 the bootstrap and service modes therefore exit 0 for anything deterministic.
 
 What is deliberately absent: environment for the root jobs (the bootstrap and the Lima launcher start from what launchd
@@ -26,7 +26,7 @@ import re
 
 from . import config as CF
 from .errors import NodeError
-from .layout import LIMA_LABEL, RESTART_THROTTLE_S, SERVICE_LABEL, Layout
+from .layout import LIMA_LABEL, RESTART_THROTTLE_S, SERVICE_LABEL, SYSTEMD_CREDENTIAL_PREFIX, Layout
 
 UMASK = 0o077                              # 63: nothing the jobs create is group/other accessible by default
 NODE_UNIT = "wellforge-node.service"
@@ -160,9 +160,13 @@ def _linux(prod, cfg, python_version):
     exec_start = " ".join(_exec_arg(a, "ExecStart") for a in (
         prod.python(python_version), "-I", "-S", "-B", prod.entry_script(cfg["release_id"]), "service",
         "--config", prod.node_config))
-    creds = [("LoadCredentialEncrypted", "%s:%s" % (_spec(n, "credential slot"),
-                                                    _spec(prod.credential_file(n), "credential file")))
-             for n in CF.slot_names(cfg)]
+    # WF-008C: one directory line, never one line per slot: a slot that is not stored (never set, or removed) is not loaded
+    # instead of failing the unit with 243 before our code runs; the service then refuses only the attempts that need it.
+    # An undecryptable file still fails the unit (243, doctor's credential_unavailable).
+    for n in CF.slot_names(cfg):
+        _spec(n, "credential slot")
+    creds = [("LoadCredentialEncrypted", "%s:%s" % (SYSTEMD_CREDENTIAL_PREFIX, _spec(prod.credentials_dir, "credentials dir")))
+             ] if CF.slot_names(cfg) else []
     node = _unit([
         ("Unit", [("Description", "WellForge node service (WF-008B)"),
                   ("Wants", user_manager), ("After", user_manager)]),

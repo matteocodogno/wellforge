@@ -23,6 +23,17 @@ SYSTEM_KEYCHAIN = "/Library/Keychains/System.keychain"
 SECURITY_BIN = "/usr/bin/security"
 SHASUM_BIN = {"darwin": "/usr/bin/shasum", "linux": "/usr/bin/sha256sum"}
 SYSTEMD_CREDS_BIN = "/usr/bin/systemd-creds"
+# Linux (WF-008C, installed-node integration closure): the unit loads the WHOLE credentials directory with one
+# `LoadCredentialEncrypted=wellforge:<credentials dir>` line, so a slot that is not stored is simply not loaded (the unit no
+# longer fails with 243 and the service stays up). systemd names each file's credential `wellforge_<file name>`, the name
+# `credential set` encrypts it under and the Vault reads from $CREDENTIALS_DIRECTORY.
+SYSTEMD_CREDENTIAL_PREFIX = "wellforge"
+
+
+def systemd_credential_id(name):
+    """The systemd credential id of slot `name`: `wellforge_<NAME>.cred` (prefix + "_" + the file name in the directory)."""
+    return "%s_%s.cred" % (SYSTEMD_CREDENTIAL_PREFIX, name)
+
 
 # Exit codes of the bootstrap and the service (plan §6). 0 stops the service manager from restarting a refusal.
 EXIT_STOPPED = 0
@@ -145,6 +156,12 @@ class Layout:
         return self.etc_dir + "/egress.json"
 
     @property
+    def adapters_config(self):
+        """WF-008C: the node's execution adapters (`forge-node adapters set`, root 0644; the service reads, never writes).
+        Optional: a node without it offers no adapter, so every submit is refused `harness_unavailable`."""
+        return self.etc_dir + "/adapters.json"
+
+    @property
     def authorizations_dir(self):
         """WF-008C A1: the one-shot attempt authorizations, one root-owned file per credential-bearing attempt
         (`<record_id>.json`, root 0644), written by `forge-node authorize-attempt`; the service reads, never writes."""
@@ -248,6 +265,7 @@ class Layout:
             Entry("node_config", self.node_config, "file", "root", "root", 0o644),
             Entry("operators_config", self.operators_config, "file", "root", "root", 0o644),
             Entry("egress_catalogue", self.egress_catalogue, "file", "root", "root", 0o644, optional=True),
+            Entry("adapters_config", self.adapters_config, "file", "root", "root", 0o644, optional=True),
             Entry("authorizations", self.authorizations_dir, "dir", "root", "root", 0o755),
             Entry("data_root", self.data_root, "dir", "root", "root", 0o755),
             Entry("state", self.state_dir, "dir", "service", "service", 0o700),

@@ -1354,7 +1354,32 @@ def fake_is_never_offered_to_users():
     for shipped in ("wellforge-plugin", "wellforge-codex-plugin"):
         for f in (ROOT / shipped).rglob("*"):
             if f.is_file() and f.suffix in (".md", ".json", ".py", ".toml", ".sh"):
-                assert "wellforge_harness" not in f.read_text(encoding="utf-8", errors="replace"), f
+                rel = f.relative_to(ROOT).as_posix()
+                assert not _harness_refs_refused(rel, f.read_text(encoding="utf-8", errors="replace")), f
+    # the amended boundary admits exactly what it names (negative regressions)
+    for rel, text in (("wellforge-plugin/scripts/forgenode/wiring.py", 'M = "wellforge_harness.fake"'),
+                      ("wellforge-plugin/scripts/forgenode/wiring.py", 'M = "wellforge_harness.fake.adapter"'),
+                      ("wellforge-plugin/scripts/forgenode/wiring.py", "import wellforge_harness"),
+                      ("wellforge-plugin/scripts/forgenode/wiring.py", 'P = "adapters/runtime/wellforge_harness"'),
+                      ("wellforge-plugin/scripts/forgenode/wiring.py", 'M = "wellforge_harness.claude_code.adapterx"'),
+                      ("wellforge-plugin/scripts/forgenode/service.py", 'M = "wellforge_harness.claude_code.adapter"'),
+                      ("wellforge-codex-plugin/x.py", 'M = "wellforge_harness.execution"')):
+        assert _harness_refs_refused(rel, text), (rel, text)
+    assert not _harness_refs_refused("wellforge-plugin/scripts/forgenode/wiring.py",
+                                     'A = ("wellforge_harness.claude_code.adapter", "wellforge_harness.execution")')
+
+
+# WF-008C (installed-node integration closure, G-A): the node's production wiring selects the Claude Code adapter for an
+# autonomous node by module name, so exactly one shipped file may name exactly the production adapter module and its
+# contract module, and nothing else of the harness runtime (never the test double). Exact whole tokens, never a pattern.
+_HARNESS_ADMITTED = {"wellforge-plugin/scripts/forgenode/wiring.py": {"wellforge_harness.claude_code.adapter",
+                                                                       "wellforge_harness.execution"}}
+
+
+def _harness_refs_refused(rel, text):
+    """The `wellforge_harness` references in a shipped file that its explicit admission does not cover."""
+    allowed = _HARNESS_ADMITTED.get(rel, set())
+    return [m for m in re.findall(r"wellforge_harness[\w./-]*", text) if m not in allowed]
 
 
 if __name__ == "__main__":
