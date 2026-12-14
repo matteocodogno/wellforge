@@ -292,12 +292,16 @@ try:
                              verifier_image=HVPUB["image_id"], verifier_argv=HV.verifier_argv())
     seen = watch.by_attempt
     wanted = {q.attempt_id: q for q in gates + hvs}
-    C.check("H1 the DAEMON's view of every gate and verifier container: the pinned image Id, user 10001, network none, no bind "
-            "mount (the runner's request is not taken for it)",
+    # Attached networks: the daemon lists the `none` endpoint once the container is started, and nothing before (Docker 28
+    # inspected at create: NetworkMode none, Networks {}; CI 49196886448). Both mean no network; any OTHER name is a failure.
+    C.check("H1 the DAEMON's view of every gate and verifier container: the pinned image Id, user 10001, network none (no "
+            "network attached but `none`), no bind mount (the runner's request is not taken for it)",
             sorted((seen.get(a, {}).get("image"), str(seen.get(a, {}).get("user")).split(":")[0], seen.get(a, {}).get("network_mode"),
-                    seen.get(a, {}).get("networks"), seen.get(a, {}).get("binds")) for a in wanted),
-            sorted([(WPIN["image_id"], "10001", "none", ["none"], [])] * 2 +
-                   [(HVPUB["image_id"], "10001", "none", ["none"], [])] * 2))
+                    seen.get(a, {}).get("networks") in ([], ["none"]), seen.get(a, {}).get("binds")) for a in wanted),
+            sorted([(WPIN["image_id"], "10001", "none", True, [])] * 2 +
+                   [(HVPUB["image_id"], "10001", "none", True, [])] * 2))
+    C.check("H1 ... and every gate and verifier container the daemon showed has no network but `none`",
+            sorted({n for a in wanted for n in (seen.get(a, {}).get("networks") or [])} - {"none"}), [])
     C.check("the watcher saw every attempt it needed without errors that hid one", [a for a in wanted if a not in seen], [])
 except SystemExit:
     pass

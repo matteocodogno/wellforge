@@ -1704,9 +1704,13 @@ jobs:
           TMPDIR: /usr/local/wf-tmp
       # WF-008B T6: pull by authorized digest and the WF-008A provenance record, against the fake Engine API.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-images.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
       # WF-008C §7.7: derive-harness (official signed release, node-local derived image, never published), against the fake
       # Engine API; on this runner gpg/gpgv are installed, so the real-gpg round trip runs too.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-harness.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-egress.test.py
         env:
           TMPDIR: /usr/local/wf-tmp
