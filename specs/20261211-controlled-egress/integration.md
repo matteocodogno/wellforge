@@ -847,6 +847,7 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 | 5 | ci 49183563608 (workflow_dispatch) | integration CI on the re-pinned candidate with the G2 harness derivation | 2d449db | **failed** (61 success, 2 failure, 3 skipped): H1/H7 (arm64) - the delegated prepare reached the trusted verifier, which correctly refused the H1 fixture as predating work; plugin hooks - images-publish's pyyaml-free fallback misread a comment as a trigger. Real Docker (rootful, rootless) and forgeworker-a1 now pass. Root causes and fixes in §7.11 |
 | 6 | ci 49196886448 (workflow_dispatch) | integration CI after remediation round 2 (fixture order, verify-gate depth 2, Docker-free replay) | 0cc5582 | **failed** (61 success, 2 failure, 3 skipped): **H1/H7 ran end to end on the real daemon with the published images**: the run closed accepted, prepare and verify delegated and accepted ("every delegated history check passed"), both verifier tasks succeeded, H7 held (`.git/shallow` = input, one commit, one ref, nothing unreachable, no alternates or promisor), teardown left nothing. One check failed on its own expectation (the daemon reported `NetworkMode none` with no network attached, where it wanted the `none` endpoint listed). plugin hooks: `forgenode-images` ran under the runner's sticky `/tmp`. §7.12 |
 | 7 | ci 49204713229 (workflow_dispatch) | integration CI after remediation round 3, with the D-NATCONT-1 widening | 77397d4 | **success** (63 success, 3 skipped: Homebrew advisory, prompt evals optional, release guard tag-only). wf008c-arm64-integration on the published images: `forgesched-nativecontainer-docker` 23/0 (H1 run closed accepted, H7 held, teardown left nothing) and `forgeworker-docker` X sections 31/0 (nothing left, worker image removed) |
+| 8 | ci 49266652989 (workflow_dispatch) | integration CI after the installed-node closure round (tracks A–D), rebased on main 93e4945 | b826051 | **failure**. `forgeworker-docker` X9 (I12b) failed 2 checks on all three real-daemon jobs (x86 rootful 302/2, x86 rootless 302/2, arm64 106/2): the suite's `RAW.exists("containers", id)` queried `/containers/{id}`, which is no Docker route, so it was False for every id (the reconcile itself reported `ownership_mismatch` and blocked, as required). The same helper had made the AC-10.7 "worker container is gone" check at line 1276 vacuous since T14. `forgenode-installed-acceptance` stopped at its first phase: the first stage refused `/usr/bin/python3` or the staged script under `/usr/local/wf-stage` on the arm runner image (the refusal was sent to /dev/null; first node install ever attempted on that image). `plugin hooks`: the new `forgenode-wiring` suite ran under the runner's sticky /tmp and the wired scheduler answered `install_unsafe (state_unsafe)`, as a node must. `forgenode-linux-e2e` (WF-008B, x86): one check, "doctor (root) is ok": since G-A a node with no WF-008C pieces reports its capability rows FAIL with their actions, by design. Every other job green. Remediation round 4, §7.14 |
 
 Budget: originally at most **5** explicitly started CI or image-publication workflow runs. The operator's
 "Autonomous WF-008C completion" authorization (2026-12-13, after run 4) extends this to **8** in total, including the
@@ -1245,3 +1246,28 @@ found two integration defects. Both are confirmed by reading the code at 646fe0c
   - **K8 wording:** after `credential remove` and a restart, the unit exits 243 and doctor reports
     `credential_unavailable`. The service does not stay up to refuse a new attempt.
 
+
+
+### 7.14 Remediation round 4 (CI 49266652989)
+
+The installed-node closure round (tracks A–D: node wiring, complete bundle, real-daemon I11a/I12a–c coverage, installed-
+artifact acceptance) was integrated, rebased on main 93e4945 and run as integration CI run 8. Two defects, both in tests or
+CI provisioning, none in the product:
+
+1. **Suite helper, real-daemon jobs.** `RAW.exists` now inspects a container at `/containers/{id}/json`. This turns the X9
+   "neither container was adopted or removed" check into what it says, and makes the existing AC-10.7 check (line 1276,
+   "the worker container is gone") non-vacuous for the first time; it is recorded as a pre-existing test defect.
+2. **Installed-node acceptance, arm runner.** `ci-stage` stages under `/usr/lib/wf-stage` (the chain the arm64 integration
+   job already proved), and a refusal now prints the first stage's JSON and `namei -m` / `getfacl` of the refused path. The
+   job's administrator prerequisites audit every ancestor of the node's protected paths and the staging copy, print what
+   the image carried and normalise it (root-owned, no ACL, not group/other-writable) on the ephemeral runner only. No
+   product check changed.
+3. **Suite placement.** `forgenode-wiring` and `forgesched-acceptance` moved from the hooks job to the forgenode job's
+   protected temp dir (`/usr/local/wf-tmp`), like `forgeworker-a1`: the wired scheduler admits no sticky ancestor, and the
+   suites do not get a seam for it.
+4. **WF-008B e2e doctor assertion.** The x86 install sets no WF-008C execution pieces (the private images are linux/arm64),
+   so its doctor exit is non-zero by design since G-A. The check is now by row: every non-capability row ok, every
+   capability row ok or a FAIL carrying its code and action (a capability FAIL without them still fails the job). The
+   whole doctor ok, with every capability wired, is asserted by `forgenode-installed-acceptance`.
+
+Budget after this round: 8 of 11 runs used (run 11 reserved for the final protected PR), remediation 4 of 5.
