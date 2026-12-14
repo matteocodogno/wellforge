@@ -467,8 +467,17 @@ catalogue)
 predoctor)
   need install k1 catalogue; load_node
   skip_if_done predoctor
-  fn verify > "$G1/work/verify-pre.json" || die 3 "verify before the images: $(head -c 600 "$G1/work/verify-pre.json")"
-  ev 3 PASS "verify before the images: clean"
+  # before register-runtime the IPC directory does not exist yet (install.py: tmpfiles --create runs at activation, with the
+  # node unit), and verify names it: exactly that one finding is expected here, anything else fails (pre-G1 rehearsal)
+  if fn verify > "$G1/work/verify-pre.json"; then
+    ev 3 PASS "verify before the images: clean"
+  else
+    /usr/bin/python3 -I -c 'import json,sys
+d = json.load(open(sys.argv[1])); f = d.get("findings", [])
+sys.exit(0 if [(x.get("check"), x.get("path"), x.get("reason")) for x in f] == [("layout", "/run/wellforge", "missing")] else 1)' \
+      "$G1/work/verify-pre.json" || die 3 "verify before the images: $(head -c 600 "$G1/work/verify-pre.json")"
+    ev 3 PASS "verify before the images: only /run/wellforge missing (created at register-runtime)"
+  fi
   doctor_rows > "$G1/work/doctor-pre.txt" || true
   while IFS='|' read -r n o c d; do ev 3 OBSERVED "doctor (before images) $n $o $c ${d:-}"; done < <(grep '|' "$G1/work/doctor-pre.txt")
   /usr/bin/python3 -I "$HELPER" netdriver --uid "$WF_UID" | tee -a "$EVF" || die 5.1 "network driver"
