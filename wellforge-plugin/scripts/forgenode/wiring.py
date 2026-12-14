@@ -13,6 +13,9 @@ file an operator or a worker could write:
 | `authorizations` | `<etc>/attempt-authorizations/` (root 0755, records root 0644: forgenode.authorizations), read at every dispatch | no record: the attempt is refused `authorization_refused` |
 | adapters | `<etc>/adapters.json` (root 0644, `forge-node adapters set`), plus the deployment's `execution_profile` | no file: no adapter; a refused entry is offered as a refusal with its action (forgesched.config.RefusedAdapter) |
 
+The adapter's NAME is its kind: a run request names its adapter from a closed list (`forgesched.request.ADAPTERS`), so any
+other name could never be selected, and a run recorded under one kind could not have run another (`name_not_kind`).
+
 Every piece is reported (`Wiring.report`): the service logs each one that is not ready and writes the closed summary into its
 status file, and `doctor` runs the same `build` (as root) to print the fix. Nothing falls back to a default.
 
@@ -20,13 +23,14 @@ status file, and `doctor` runs the same `build` (as root) to print the fix. Noth
 few settings; WHERE its code is is fixed by the release (never a path from the file):
 
     {"schema": "wellforge-node-adapters/1",
-     "adapters": {"claude": {"kind": "claude-code", "model": "claude-haiku-5-5", "bare": false,
-                             "credential_slot": "ANTHROPIC_API_KEY", "timeout_s": 3600},
-                  "synthetic": {"kind": "synthetic-acceptance",
-                                "deliverable": {"path": "hello.txt", "content": "hi\\n"},
-                                "digest_probe": {"name": "WF008C_SYNTHETIC", "expected_sha256": "<64 hex>"},
-                                "egress_probe": {"host": "example.org", "port": 443, "via": "proxy", "expect": "allowed"},
-                                "timeout_s": 600}}}
+     "adapters": {"claude-code": {"kind": "claude-code", "model": "claude-haiku-5-5", "bare": false,
+                                  "credential_slot": "ANTHROPIC_API_KEY", "timeout_s": 3600},
+                  "synthetic-acceptance": {"kind": "synthetic-acceptance",
+                                           "deliverable": {"path": "hello.txt", "content": "hi\\n"},
+                                           "digest_probe": {"name": "WF008C_SYNTHETIC", "expected_sha256": "<64 hex>"},
+                                           "egress_probe": {"host": "example.org", "port": 443, "via": "proxy",
+                                                            "expect": "allowed"},
+                                           "timeout_s": 600, "hold_s": 0}}}
 
 * `claude-code`: the WF-009 Claude Code adapter in its `api-key-container` mode only (integration.md §3.1), imported from
   `<rel>/wellforge/adapters/runtime` (the harness runtime package, shipped by the bundle with `adapters/contract`); the CLI and the
@@ -95,13 +99,15 @@ def validate_entry(name, e, cfg):
     if kind == KIND_CLAUDE:
         allowed, required = {"kind", "model", "bare", "credential_slot", "timeout_s"}, {"kind", "model"}
     else:
-        allowed, required = {"kind", "deliverable", "digest_probe", "egress_probe", "timeout_s"}, {"kind"}
+        allowed, required = {"kind", "deliverable", "digest_probe", "egress_probe", "timeout_s", "hold_s"}, {"kind"}
     extra, missing = sorted(set(e) - allowed), sorted(required - set(e))
     if extra or missing:
         raise _bad("%s has unknown or missing keys" % where, adapter=name, unknown=extra, missing=missing)
     out = dict(e)
     if "timeout_s" in e and not _ints(e["timeout_s"], 1, 14400):
         raise _bad("%s.timeout_s is an integer in 1..14400" % where, adapter=name)
+    if "hold_s" in e and not _ints(e["hold_s"], 0, 3600):
+        raise _bad("%s.hold_s is an integer in 0..3600" % where, adapter=name)
     if kind == KIND_CLAUDE:
         if not isinstance(e["model"], str) or not _MODEL.match(e["model"]):
             raise _bad("%s.model is the pinned model name" % where, adapter=name)
@@ -133,6 +139,11 @@ def parse_adapters(data, cfg):
         if name in TEST_DOUBLE_NAMES:
             raise _bad("the name %s is the in-process test double's: test doubles are never offered to users" % name,
                        adapter=name, reason="test_double")
+        if name not in KINDS or not isinstance(e, dict) or e.get("kind") != name:
+            # a run request names its adapter from a closed list (forgesched.request.ADAPTERS): a name that is not the
+            # entry's kind could never be selected (and a run recorded under one kind would have run another)
+            raise _bad("adapter name %r must be its kind (one of %s): a run request names the adapter by its kind"
+                       % (name, ", ".join(KINDS)), adapter=name, reason="name_not_kind")
         out[name] = validate_entry(name, e, cfg)
     return out
 
@@ -216,7 +227,7 @@ def declarations(layout, cfg, specs, *, profile_check=None):
         elif profile != CF.SYNTHETIC_PROFILE:
             refused[name] = _synthetic_refusal()
         else:
-            settings = {k: s[k] for k in ("deliverable", "digest_probe", "egress_probe", "timeout_s") if k in s}
+            settings = {k: s[k] for k in ("deliverable", "digest_probe", "egress_probe", "timeout_s", "hold_s") if k in s}
             settings.update(profile=profile, profile_check=profile_check)
             decls[name] = {"import_dir": rr, "module": SYNTHETIC_MODULE, "class": SYNTHETIC_CLASS, "contract_module": None,
                            "settings": settings, "grants": [], "test_double": False}
