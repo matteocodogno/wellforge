@@ -227,6 +227,13 @@ C.check("H1 gate attempts: the closure's pinned interpreter, isolated, the read-
 C.check("H1 gate attempts: a container attempt of the pinned worker image, network none, no grants, no credential",
         [(c.backend, c.network_policy, list(c.grants), list(c.spec["required_credential_names"]), c.image["image_id"])
          for c in gates], [("container", "none", [], [], WID)] * 2)
+C.check("H1 WF-008A workspace depth: 1 for every container attempt but the verify gate, which gets its evidence overlay AND the "
+        "reviewed head (2) so the recorded review resolves there (the RG replay failed with 'revision ... does not resolve' at 1)",
+        sorted((c.spec["argv"][c.spec["argv"].index(GATE) + 1] if GATE in c.spec["argv"] else
+                "verifier" if "/opt/wellforge/verify.py" in c.spec["argv"] else "harness", c.depth) for c in h.calls),
+        sorted([("prepare", 1), ("verify", SV.VERIFY_GATE_DEPTH), ("harness", 1), ("harness", 1), ("verifier", 1),
+                ("verifier", 1)]))
+C.check("... and that depth is 2", SV.VERIFY_GATE_DEPTH, 2)
 C.check("H1 every container attempt carries the CONTROL PLANE's gate runtime digest for WF-008A's image verification",
         sorted({(c.image["image_id"], c.image.get("gate_runtime_sha256")) for c in h.calls}),
         sorted({(WID, DIGEST), (HVID, DIGEST)}))
@@ -390,6 +397,56 @@ d = detail_of(w, by["prepare"]["attempts"][-1]["attempt_id"])
 C.check("H8 a host gate is never delegated: no --delegate-history, no verifier task, exit 6 is an unknown exit (not accepted)",
         (any("--delegate-history" in c.spec["argv"] for c in h.calls), "prepare#hv1" in by, d["gate_verdict"], d.get("delegated"),
          d["class"]), (False, False, None, None, "worker_failed_verified"))
+
+# ═══ RG: the real-daemon H1/H7 run, replayed without a daemon ═════════════════════════════════════════════════════════
+# forgesched-nativecontainer-docker.test.py's H1 scenario (forgesched_h1: the same repository, baseline/spec commit order, fake
+# worker, probe, review and checks) through the real supervisor, with `ContainerReplay` as `run_attempt`: WF-008A's own
+# workspace provisioning (depth-1 bundle, the provisioning helper), handoff helper, handoff ledger and quarantine; the gates run
+# the STAGED gate-runtime closure (the bytes the image carries, read-only) with `python -I`, a HOME that does not exist and a PATH
+# holding git only; the verifier runs the staged verify.py with the closure as its --plugin, real git and a stub scanner. What
+# only the daemon shows (the container profile, image verification, the fence, the image's own interpreter and git) stays the
+# docker suite's. CI runs 3 and 5 each failed there on something this replay exercises.
+print("# RG the H1/H7 real-daemon scenario, replayed without a daemon (staged closure, WF-008A workspace and handoff code)")
+import forgesched_h1 as H  # noqa: E402
+
+RG_STAGE = os.path.join(TMP, "rg-stage")
+os.makedirs(RG_STAGE)
+C.check("RG setup: the staged closure is this checkout's gate runtime", GR.stage(PLUGIN, RG_STAGE), DIGEST)
+shutil.copyfile(VERIFY, os.path.join(RG_STAGE, "verify.py"))
+RG_BIN = os.path.join(TMP, "rg-bin")
+os.makedirs(RG_BIN)
+os.symlink(shutil.which("git"), os.path.join(RG_BIN, "git"))
+for _root, _dirs, _files in os.walk(RG_STAGE):           # root-owned and read-only in the image
+    for _n in _files:
+        os.chmod(os.path.join(_root, _n), 0o444)
+for _root, _dirs, _files in os.walk(RG_STAGE, topdown=False):
+    os.chmod(_root, 0o555)
+_PIN_PY = GR.load_pins(PLUGIN)["interpreter"]["path"]
+_IMG = {"/opt/wellforge/gate": os.path.join(RG_STAGE, "gate"), GATE: os.path.join(RG_STAGE, "gate", "scripts", "native-gate.py"),
+        _PIN_PY: sys.executable, H.IMAGE_PYTHON: sys.executable}
+RG_PATHS = {WID: dict(_IMG), HVID: dict(_IMG, **{HV.HISTORY_VERIFIER_IMAGE["verifier_path"]: os.path.join(RG_STAGE, "verify.py"),
+                                                 HV.HISTORY_VERIFIER_IMAGE["interpreter"]: sys.executable})}
+w = H.world(os.path.join(TMP, "rg-world"), clock=None)
+WORLDS.append(w)
+H.runner_config(w, CF)
+w.node = os.path.join(w.root, "node")
+os.makedirs(w.node, 0o700, exist_ok=True)
+record(w.node, WID, WDEF)
+record(w.node, HVID, HVDEF)
+ad, ct = H.adapters()
+rep = H.submit(w, ad)
+rg = L.ContainerReplay(w, paths=RG_PATHS, bin_dir=RG_BIN, extra={HVID: ["--betterleaks", STUB]})
+sup = w.supervisor(ad, ct, run_attempt=rg, node_state=w.node, container=CONTAINER, history_pin=pin())
+sch = S.Scheduler(w.store, w.cfg, sup.dispatch, w.clock, before_tick=sup.maintain, **sup.scheduler_kwargs())
+import time  # noqa: E402
+_end = time.monotonic() + 600
+while time.monotonic() < _end and w.store.run_view(rep["run_id"])["state"] == "open":
+    sch.tick()
+    time.sleep(0.05)
+H.summary(w, rep, rg.results)
+H.check_run(C, w, rep, sup, rg.requests, rg.results, worker_image=WID, verifier_image=HVID, verifier_argv=HV.verifier_argv(pin()), label="RG H1")
+for _root, _dirs, _files in os.walk(RG_STAGE):
+    os.chmod(_root, 0o755)
 
 # ═══ H1/H7 against a real daemon ════════════════════════════════════════════════════════════════════════════════════
 # They need the PUBLISHED worker and verifier images on linux/arm64: forgesched-nativecontainer-docker.test.py, run by the
