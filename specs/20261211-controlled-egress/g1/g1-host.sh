@@ -4,14 +4,14 @@
 # It drives ONE disposable guest under the dedicated LIMA_HOME and touches nothing else on the host: no default ~/.lima, no
 # Docker context, no network/firewall/DNS setting, nothing of the paused macOS WellForge installation (only directory
 # metadata is listed, for the before/after evidence). The repository enters the guest as a `git archive` of the pinned sha,
-# the node bundle as a tar of `forge-node stage`'s output, both over Lima's SSH channel (stdin), each checked by sha256 in
+# over Lima's SSH channel (stdin), checked by sha256 in
 # the guest. No mount, no port forward, no agent forwarding (lima-g1.yaml, pinned by sha256 below).
 #
 # Usage: G1_SHA=<full sha> [G1_AUTHORIZED_BY='...'] specs/20261211-controlled-egress/g1/g1-host.sh <command>
 #   preflight   tool versions, template sha256 + validate, host resources, host-invariant snapshot "before"
-#   stage       forge-node stage --platform linux --arch arm64 from a clean clone at G1_SHA (temp dir), src + bundle tars
+#   stage       the source archive of G1_SHA (the bundle itself is staged in the guest: a macOS host refuses the Linux one)
 #   create      a fresh instance wf008c-g-<8 hex> from the template; starts the window clock (3 h bound)
-#   push        the guest marker, the source archive, the bundle, its digest and the authorization text
+#   push        the guest marker, the source archive, the sha and the authorization text (the guest stages the bundle)
 #   guest PHASE one g1-guest.sh phase as guest root (see that file); refused once the window clock leaves no reserve
 #   pre         create, push and every phase BEFORE the operator step (unattended)
 #   operator    THE OPERATOR STEP: an interactive terminal into phase `images` (token typed in the guest, no echo)
@@ -33,7 +33,7 @@ GUEST_DRIVER=/opt/wf-g1/src/specs/20261211-controlled-egress/g1/g1-guest.sh
 WALL_S=10800                 # integration.md §2.3: at most 3 hours, from `create` to `destroy`
 RESERVE_S=1200               # kept for collect + destroy: no new phase starts inside it
 OPERATOR_LATEST_S=4200       # the operator step must start within 70 min of create, or the post phases cannot fit
-PRE_PHASES=(prereq install k1 catalogue predoctor)
+PRE_PHASES=(stage prereq install k1 catalogue predoctor)
 POST_PHASES=(register loopback suites supplementary a1 run restart cancel enforcement tamper wiring k7 final revoke summary)
 
 say() { printf 'g1-host: %s\n' "$*"; }
@@ -78,24 +78,19 @@ preflight)
   snapshot before
   ;;
 stage)
+  # only the source archive: the node bundle is staged INSIDE the guest (phase `stage`), because this macOS host refuses the
+  # Linux interpreter archive (case_collision: names that differ only in case, manifest.py _check_fold; "stage Linux
+  # bundles on Linux, as CI does"). Found by the pre-G1 rehearsal, 2026-12-14.
   need_sha
-  T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-  git clone --quiet --no-checkout "$REPO" "$T/src"
-  git -C "$T/src" -c advice.detachedHead=false checkout --quiet --detach "$G1_SHA"
-  PYS="${G1_STAGE_PYTHON:-/usr/bin/python3}"
-  env -i PATH=/usr/bin:/bin HOME="$T" "$PYS" -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" check >/dev/null || die "the first stage refuses $PYS"
-  env -i PATH=/usr/bin:/bin HOME="$T" "$PYS" -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" stage --out "$T/bundle" \
-    --platform linux --arch arm64 --cache "$T/cache" > "$T/stage.json" || { head -c 1500 "$T/stage.json"; die "forge-node stage"; }
-  DIGEST="$(sha "$T/bundle/SHA256SUMS")"
-  ( cd "$T" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-acls --uid 0 --gid 0 -cf "$STATE/bundle.tar" bundle )
   git -C "$REPO" -c tar.umask=0022 archive --format=tar "$G1_SHA" > "$STATE/src.tar"
-  printf '%s\n' "$DIGEST" > "$STATE/bundle.digest"; printf '%s\n' "$G1_SHA" > "$STATE/sha"
-  say "bundle digest $DIGEST (linux/arm64, staged at $G1_SHA with $("$PYS" --version 2>&1)); src.tar $(sha "$STATE/src.tar"); bundle.tar $(sha "$STATE/bundle.tar")"
+  printf '%s\n' "$G1_SHA" > "$STATE/sha"
+  say "src.tar of $G1_SHA, sha256 $(sha "$STATE/src.tar") (the bundle is staged in the guest)"
   ;;
+
 create)
   [ ! -s "$STATE/instance" ] || die "a guest is already recorded ($(cat "$STATE/instance"))"
   [ "$(sha "$TEMPLATE")" = "$TEMPLATE_SHA256" ] || die "template sha256 changed"
-  [ -s "$STATE/bundle.digest" ] && [ -s "$STATE/src.tar" ] || die "run stage first"
+  [ -s "$STATE/sha" ] && [ -s "$STATE/src.tar" ] || die "run stage first"
   NAME="wf008c-g-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   mkdir -p "$LIMA_HOME"; chmod 0700 "$LIMA_HOME"
   printf '%s\n' "$NAME" > "$STATE/instance"; date +%s > "$STATE/window.start"
@@ -111,21 +106,18 @@ push)
   lsh sudo /usr/bin/install -d -m 0755 /var/lib/wf-g1 /var/lib/wf-g1/state /opt/wf-g1
   printf 'wf008c-g1 protected guest\n' | lsh sudo /usr/bin/dd of=/etc/wf-g1-guest status=none
   lsh sudo /usr/bin/chmod 0644 /etc/wf-g1-guest
-  for f in src bundle; do
-    lsh sudo /usr/bin/dd of="/var/lib/wf-g1-in/$f.tar" bs=1M status=none < "$STATE/$f.tar"
-    got="$(lsh sudo /usr/bin/sha256sum "/var/lib/wf-g1-in/$f.tar" | cut -c1-64)"
-    [ "$got" = "$(sha "$STATE/$f.tar")" ] || die "$f.tar arrived as $got"
-    say "$f.tar in the guest, sha256 $got"
-  done
-  lsh sudo /usr/bin/rm -rf /opt/wf-g1/src /var/lib/wf-g1/bundle
+  lsh sudo /usr/bin/dd of=/var/lib/wf-g1-in/src.tar bs=1M status=none < "$STATE/src.tar"
+  got="$(lsh sudo /usr/bin/sha256sum /var/lib/wf-g1-in/src.tar | cut -c1-64)"
+  [ "$got" = "$(sha "$STATE/src.tar")" ] || die "src.tar arrived as $got"
+  say "src.tar in the guest, sha256 $got"
+  lsh sudo /usr/bin/rm -rf /opt/wf-g1/src
   lsh sudo /usr/bin/install -d -m 0755 /opt/wf-g1/src
   lsh sudo /usr/bin/tar -C /opt/wf-g1/src --no-same-owner -xf /var/lib/wf-g1-in/src.tar
-  lsh sudo /usr/bin/tar -C /var/lib/wf-g1 --no-same-owner -xf /var/lib/wf-g1-in/bundle.tar
-  lsh sudo /usr/bin/chmod -R go-w /opt/wf-g1/src /var/lib/wf-g1/bundle
-  tr -d '\n' < "$STATE/bundle.digest" | lsh sudo /usr/bin/dd of=/var/lib/wf-g1/state/bundle.digest status=none
+  lsh sudo /usr/bin/chmod -R go-w /opt/wf-g1/src
+  tr -d '\n' < "$STATE/sha" | lsh sudo /usr/bin/dd of=/var/lib/wf-g1/state/sha status=none
   printf '%s' "$G1_AUTHORIZED_BY" | lsh sudo /usr/bin/dd of=/var/lib/wf-g1/state/authorized-by status=none
-  lsh sudo /usr/bin/chmod 0644 /var/lib/wf-g1/state/bundle.digest /var/lib/wf-g1/state/authorized-by
-  say "pushed sha $(cat "$STATE/sha"), bundle digest $(cat "$STATE/bundle.digest")"
+  lsh sudo /usr/bin/chmod 0644 /var/lib/wf-g1/state/sha /var/lib/wf-g1/state/authorized-by
+  say "pushed sha $(cat "$STATE/sha") (source archive); the guest stages the bundle"
   ;;
 guest)
   P="${1:-}"; [ -n "$P" ] || die "guest PHASE"
@@ -153,7 +145,7 @@ collect)
   N="$(inst)"
   lsh sudo /usr/bin/cat /var/lib/wf-g1/evidence/evidence.txt > "$STATE/evidence-$N.txt"
   { lsh uname -a; lsh cat /etc/os-release; } > "$STATE/guest-$N.txt" 2>&1 || true
-  { printf 'instance %s\ntemplate sha256 %s\nsha %s\nbundle digest %s\n' "$N" "$TEMPLATE_SHA256" "$(cat "$STATE/sha")" "$(cat "$STATE/bundle.digest")"; } >> "$STATE/guest-$N.txt"
+  { printf 'instance %s\ntemplate sha256 %s\nsha %s\nbundle digest %s\n' "$N" "$TEMPLATE_SHA256" "$(cat "$STATE/sha")" "$(lsh sudo /usr/bin/cat /var/lib/wf-g1/state/bundle.digest 2>/dev/null || echo none)"; } >> "$STATE/guest-$N.txt"
   say "evidence: $(grep -c '^G1-EVIDENCE' "$STATE/evidence-$N.txt") line(s) in $STATE/evidence-$N.txt"
   ;;
 destroy)
