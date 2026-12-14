@@ -1846,9 +1846,11 @@ jobs:
   #   forge-node's own provisioning code in the H1/H7 suite (forgenode.images.adopt: every pull check except the pull), and in
   #   forgeworker-docker (a WF-008A suite, which never imports forgenode: AC-9) from the image's labels after the pinned Id,
   #   RepoDigests and platform checks, then WF-008A's own image verification.
-  # - Then H1/H7 (forgesched-nativecontainer-docker.test.py) and forgeworker-docker's controlled-egress sections X1-X4 with the
+  # - Then H1/H7 (forgesched-nativecontainer-docker.test.py) and forgeworker-docker's controlled-egress sections X1-X9 with the
   #   pinned enforcement image (WF_DOCKER_EGRESS_IMAGE=published: never built), rootful, WF_REQUIRE_DOCKER=1: nothing here can
-  #   be skipped. No secret, no model, no paid step. The `none` network gates and verifier never reach the network.
+  #   be skipped. X5-X9 are the real-daemon I11/I11a/I12a/I12b/I12c sections (integration.md 7.13 G-B): this job is the only
+  #   place they run against the PUBLISHED enforcement image (the rootful and rootless jobs run them against the image they build).
+  #   No secret, no model, no paid step. The `none` network gates and verifier never reach the network.
   wf008c-arm64-integration:
     name: WF-008C integration (linux/arm64, rootful dockerd, published images)
     # Package isolation in depth (integration.md §7.6): the private images are never pulled for a pull request from a fork,
@@ -1919,7 +1921,7 @@ jobs:
           WF_DOCKER_SOCKET: /var/run/docker.sock
           WF_DOCKER_PROFILE: linux-rootful
         run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-nativecontainer-docker.test.py
-      - name: forgeworker-docker.test.py X1-X4 (controlled egress, pinned published enforcement image, rootful)
+      - name: forgeworker-docker.test.py X1-X9 (controlled egress, I11/I11a/I12a-c, pinned published enforcement image, rootful)
         # independent of H1/H7: it still runs (and reports) when that step failed, never when the job was cancelled, and
         # never unless the no-credential check above passed
         if: (success() || failure()) && steps.nocred.outcome == 'success'
