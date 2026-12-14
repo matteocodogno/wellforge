@@ -249,6 +249,9 @@ domain fronting are not prevented. The node side is integrated:
 - installed-artifact coverage: a check-all suite stages the real bundle with `forge-node stage`, installs it into a
   staging root and runs the installed release's own service, which admits a synthetic submit from the installed client
   and refuses each missing piece with its diagnostic; it stops before any container, so it is not a run on a node.
+  The CI job `forgenode-installed-acceptance` (added, not yet run) installs that bundle on an arm64 runner and runs
+  synthetic runs through the installed service: acceptance, restart, cancel, relay loss, a worker tamper probe,
+  wiring faults and credential revocation.
 
 It is not done: the integration CI, the protected Linux guest run and the real-harness run are pending, so the
 limit above still holds.

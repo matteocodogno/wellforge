@@ -36,7 +36,12 @@ boundary, and a separately provisioned Linux guest on a Mac operated as an exter
 boundary and evidence; it is not native macOS autonomous deployment).
 The WF-008C acceptance window G1 installs a node this way, in a disposable Linux guest on the Mac. Its procedure is
 `specs/20261211-controlled-egress/g1/RUNBOOK.md`. It uses only the commands documented here; the one manual step is
-the operator's short-lived `read:packages` token for `image pull --registry-auth-stdin`.
+the operator's short-lived `read:packages` token for `image pull --registry-auth-stdin`. The CI job
+`forgenode-installed-acceptance` runs the same node-side driver on a disposable GitHub-hosted arm64 runner, with the
+job's own token (`packages: read`) piped to `image pull` on stdin. It installs the bundle with `--acceptance-profile
+synthetic` and submits synthetic native runs through the installed gateway as the operator, with the administrator's A1
+records. The runs check acceptance, a service restart, an operator cancel, a relay kill, a worker tamper probe, each
+wiring piece removed and restored, and credential revocation with the service up. Only the model is replaced.
 
 ## What gets installed
 
@@ -421,8 +426,8 @@ group and `adm`; a positive control) and a fail-closed run with a group added to
   `forge-sched` client naming `synthetic-acceptance`, the administrator's A1 record is found by the wired reader, and
   each missing piece (no `adapters.json`, a production deployment, the test double named, no history-verifier record, no
   credential, a release without `forge-state.py`, the native plan, the adapter module or the gate closure) is refused
-  with its diagnostic. It stops at the first dispatch, before any container: a run on an installed node is the
-  installed-artifact CI job's and the G1 window's. A SIGKILL in the middle of an attempt was exercised only on the shared serving core (WF-009 scenario
+  with its diagnostic. It stops at the first dispatch, before any container. A run on an installed node is the job of the
+  installed-artifact CI job (`forgenode-installed-acceptance`, added and not yet run) and of the G1 window. A SIGKILL in the middle of an attempt was exercised only on the shared serving core (WF-009 scenario
   s04, host and container backends in CI), not on a real node.
 - **Refusal wording:** a submit on a release without its workflow state engine (`forge-state.py`) is refused
   `plan_not_executable`, reason `forge_state_unavailable`, with the action (`forge-node verify`, then reinstall); before
