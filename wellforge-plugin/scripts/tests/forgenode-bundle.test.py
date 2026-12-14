@@ -22,7 +22,8 @@ sys.path.insert(0, HERE)
 import forgenode_testlib as T  # noqa: E402
 
 from forgenode import bundle as B  # noqa: E402
-HP = "adapters/runtime/%s/" % B.HARNESS_PACKAGE   # the harness package's directory
+HP = "adapters/runtime/%s/" % B.HARNESS_PACKAGE   # the harness package's directory (repository layout)
+HPB = B.ADAPTERS_AT + HP                          # ... and in a bundle or release
 from forgenode import manifest as M  # noqa: E402
 from forgenode.layout import RELEASE_SCHEMA  # noqa: E402
 from forgeworker import closure as CL  # noqa: E402
@@ -453,13 +454,14 @@ b1 = r1["out"]
 
 kinds = walk_kinds(b1)
 C.check("B1: the bundle holds only regular files and directories", sorted(set(kinds.values())), ["dir", "file"])
-C.check("layout: top level (G-C: the plugin-root files and the adapter sit beside wellforge/)", sorted(os.listdir(b1)),
-        [".claude-plugin", "SHA256SUMS", "adapters", "config", "lima", "python", "release.json", "scripts", "wellforge"])
+C.check("layout: top level (G-C: the plugin-root files sit beside wellforge/, the adapter inside it)", sorted(os.listdir(b1)),
+        [".claude-plugin", "SHA256SUMS", "config", "lima", "python", "release.json", "scripts", "wellforge"])
 C.check("python3 symlink became a copy of python3.13", open(os.path.join(b1, "python/bin/python3"), "rb").read(),
         b"\x7fELF fake interpreter")
 C.check("lima's directory symlink became a directory", kinds.get("lima/share/doc/lima/templates/default.yaml"), "file")
 C.check("no __pycache__, .pyc, .pth or pyvenv.cfg", [k for k in kinds if B.excluded(k)], [])
-C.check("sources staged under wellforge/", sorted(k for k, v in kinds.items() if k.startswith("wellforge/") and v == "file"), sorted([
+C.check("sources staged under wellforge/ (the adapter trees: below)", sorted(k for k, v in kinds.items() if k.startswith("wellforge/")
+        and not k.startswith(B.ADAPTERS_AT + "adapters/") and v == "file"), sorted([
     "wellforge/config/node/artifacts.json", "wellforge/config/node/lima/wellforge-node.yaml",
     "wellforge/egress-image/definition.json", "wellforge/forge-node.py", "wellforge/forge-run.py", "wellforge/forge-sched.py",
     "wellforge/forge-state.py", "wellforge/forge-worker.py",
@@ -476,9 +478,12 @@ C.check("G-C: the gate-runtime closure at its plugin-relative paths, selected by
         [".claude-plugin/plugin.json", "config/gate-runtime.json", "config/risk-policy.yml", "config/workflows/catalogue.json",
          "scripts/forge-state.py"])
 C.check("G-C: the adapter package's binding and the declared module's directory, never a sibling test double",
-        sorted(k for k, v in kinds.items() if v == "file" and k.startswith("adapters/runtime/")),
-        sorted([HP + f for f in B.ADAPTER_PACKAGE_FILES]
-               + [HP + "exec_mod/__init__.py", HP + "exec_mod/adapter.py"]))
+        sorted(k for k, v in kinds.items() if v == "file" and "adapters/runtime/" in k),
+        sorted([HPB + f for f in B.ADAPTER_PACKAGE_FILES]
+               + [HPB + "exec_mod/__init__.py", HPB + "exec_mod/adapter.py"]))
+C.check("G-C: the adapter's contract ships beside it, under the scripts dir (contract.py's ROOT is wellforge/)",
+        sorted(k for k, v in kinds.items() if v == "file" and "adapters/contract/" in k),
+        sorted(B.ADAPTERS_AT + s for s, _d, _r in B.SOURCES if s.startswith("adapters/contract/")))
 for desc, decl in [("a test double", {"kind": "execution", "test_double": True, "implementation": {"kind": "module", "path": (HP + "m/a.py")}}),
                    ("a module outside adapters/runtime", {"kind": "execution", "test_double": False, "implementation": {"kind": "module", "path": "wellforge-plugin/x/m/a.py"}}),
                    ("a module not in a package subdirectory", {"kind": "execution", "test_double": False, "implementation": {"kind": "module", "path": (HP + "a.py")}}),
@@ -495,9 +500,9 @@ C.check("G-C: release.json records the wheel, as config/gate-runtime.json pins i
         json.load(open(os.path.join(b1, "release.json")))["pyyaml_wheel"], dict(WHL_PIN, extracted_to=B.YAML_DIR))
 C.check("G-C: the harness's fake/ beside the declared module is never staged", [k for k in kinds if "/fake/" in k], [])
 C.check("G-C: runtime_forbidden flags the test doubles and conformance suites, nothing else",
-        B.runtime_forbidden([HP + "fake/adapter.py", HP + "conformance/report.py", HP + "claude_code/adapter.py",
-                             HP + "contract.py", "wellforge/forgesched/fake.py"]),
-        [HP + "conformance/report.py", HP + "fake/adapter.py"])
+        B.runtime_forbidden([HPB + "fake/adapter.py", HPB + "conformance/report.py", HPB + "claude_code/adapter.py",
+                             HPB + "contract.py", "wellforge/forgesched/fake.py", HP + "fake/x.py", HPB + "fake.py"]),
+        [HP + "fake/x.py", HPB + "conformance/report.py", HPB + "fake/adapter.py"])
 C.check("G-C: the closure copy and the scripts-dir copy of a script are the same bytes",
         open(os.path.join(b1, "scripts/forge-state.py"), "rb").read(), open(os.path.join(b1, "wellforge/forge-state.py"), "rb").read())
 C.check("G-C: nothing of the runtime inventory is missing", B.runtime_missing(
@@ -539,7 +544,7 @@ C.true("release.json is covered by SHA256SUMS", "release.json" in paths)
 lin = stage("linux", platform="linux", arch="x86_64")
 lrel = json.load(open(os.path.join(lin["out"], "release.json")))
 C.check("linux: no lima tree", sorted(os.listdir(lin["out"])),
-        [".claude-plugin", "SHA256SUMS", "adapters", "config", "python", "release.json", "scripts", "wellforge"])
+        [".claude-plugin", "SHA256SUMS", "config", "python", "release.json", "scripts", "wellforge"])
 C.check("linux: lima_version null and no limactl executable", (lrel["lima_version"], "lima/bin/limactl" in lrel["executables"]), (None, False))
 C.true("linux digest differs from darwin", lin["digest"] != r1["digest"])
 C.raises("unsupported platform", "unsupported_platform", lambda: stage("bsd", platform="freebsd"))
@@ -758,9 +763,14 @@ C.check("G-C: release.json records the wheel it extracted, from the gate-runtime
         json.load(open(os.path.join(real, "release.json")))["pyyaml_wheel"],
         {"name": RPIN["name"], "url": RPIN["url"], "sha256": sha(WHEEL), "extracted_to": B.YAML_DIR})
 real_sums = [ln.split("  ./", 1)[1] for ln in open(os.path.join(real, "SHA256SUMS")).read().splitlines()]
+C.check("G-C: no __pycache__ or bytecode in the real bundle, the adapter trees included",
+        [r for r in real_sums if B.excluded(r) or "__pycache__" in r.split("/") or r.endswith(".pyc")], [])
+C.true("G-C: the image definitions forgenode/wiring.py reads sit under wellforge/", {
+    "wellforge/%s/definition.json" % d for d in ("worker-image-gate", "history-verifier-image", "worker-image-claude",
+                                                 "egress-image")} <= set(real_sums))
 C.check("G-C: the real bundle carries the whole runtime inventory", B.runtime_missing(
     real_sums, lambda: open(os.path.join(real, B.GATE_PINS), "rb").read(),
-    lambda: open(os.path.join(real, B.ADAPTER_DECLARATION), "rb").read()), [])
+    lambda: open(os.path.join(real, B.ADAPTER_DECLARATION_AT), "rb").read()), [])
 sys.path.insert(0, os.path.join(RX, "wellforge-plugin", "scripts"))
 from forgesched import gateruntime as GR  # noqa: E402
 C.check("G-C: the release root's gate-runtime digest is the plugin's (what the pinned image carries)",
@@ -829,21 +839,25 @@ def native_gate():
 step("native-gate.py", native_gate)
 def adapter():
     # everything named from the shipped declaration: the plugin never names the harness package itself
-    decl = json.load(open(os.path.join(R, "adapters", "contract", "declarations", "claude-code.execution.json")))
+    # at the layout forgenode/wiring.py (WF-008C G-A) loads it from: import_dir = <release root S>/adapters/runtime
+    decl = json.load(open(os.path.join(S, "adapters", "contract", "declarations", "claude-code.execution.json")))
     path = decl["implementation"]["path"]
     top = path.split("/")[2]
     mod = ".".join(path[len("adapters/runtime/"):-3].split("/"))
-    sys.path.insert(0, os.path.join(R, "adapters", "runtime"))
+    sys.path.insert(0, os.path.join(S, "adapters", "runtime"))
     m = importlib.import_module(mod)
     cls = [c for c in vars(m).values() if isinstance(c, type) and c.__module__ == mod and callable(getattr(c, "declaration", None))]
     ad, contract = SC.load_adapter("claude-code", {
-        "import_dir": os.path.join(R, "adapters", "runtime"), "module": mod, "class": cls[0].__name__,
+        "import_dir": os.path.join(S, "adapters", "runtime"), "module": mod, "class": cls[0].__name__,
         "contract_module": top + ".execution",
         "settings": {"claude": "/usr/local/bin/claude", "plugin_dir": "/opt/wellforge/plugin",
                      "credential_mode": "api-key-container", "model": "probe-model"}}, allow_sticky=True)
     d = ad.declaration()
-    importlib.import_module(top + ".contract").runtime_schema()
-    return d.harness == "claude-code" and sys.modules[top].__file__.startswith(R + os.sep)
+    ct = importlib.import_module(top + ".contract")
+    ct.runtime_schema()
+    # the contract binding resolves its ROOT to the scripts dir, so its schemas and declarations are the shipped ones
+    return (d.harness == "claude-code" and sys.modules[top].__file__.startswith(S + os.sep) and ct.ROOT == S
+            and ct.CONTRACT_DIR == os.path.join(S, "adapters", "contract")) or "!" + ct.ROOT
 step("claude-code execution adapter", adapter)
 def yaml_from_release():
     import yaml
@@ -911,7 +925,7 @@ C.check("G-C: every release file the probe opened is digested in SHA256SUMS", [p
         if p.startswith(rels + os.sep) and not B.excluded(os.path.relpath(p, rels)) and os.path.relpath(p, rels) not in in_sums], [])
 C.true("G-C: the probe really read the release (compiled plans, gate pin, declaration, forge-state, yaml, policies)", all(
     os.path.join(rels, x) in node["opened"] for x in ("config/workflows/compiled/native/production.plan.json", B.GATE_PINS,
-                                                      "adapters/contract/declarations/claude-code.execution.json",
+                                                      "wellforge/adapters/contract/declarations/claude-code.execution.json",
                                                       "wellforge/forge-state.py", "scripts/native-gate.py",
                                                       "wellforge/yaml/__init__.py", "config/risk-policy.yml",
                                                       "config/security-triggers.yml", "config/verification-commands.yml")))
@@ -944,7 +958,7 @@ for want in ("compiled plan native/production", "forge-state", "gate-runtime dig
     C.true("G-C negative control names: " + want, any(e.startswith(want) for e in neg["errors"]))
 old_missing = B.runtime_missing([r for r in real_sums if r.startswith(OLD_DSTS)], lambda: b"", lambda: b"")
 C.true("G-C negative control: runtime_missing names the omissions too (%d)" % len(old_missing),
-       {"wellforge/forge-state.py", B.GATE_PINS, B.ADAPTER_DECLARATION, "config/workflows/plan-0.1.schema.json"} <= set(old_missing))
+       {"wellforge/forge-state.py", B.GATE_PINS, B.ADAPTER_DECLARATION_AT, "config/workflows/plan-0.1.schema.json"} <= set(old_missing))
 
 T.cleanup(ROOT)
 C.done()

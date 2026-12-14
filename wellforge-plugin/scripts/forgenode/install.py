@@ -266,7 +266,7 @@ def _runtime_missing(top, entries):
         return _read_regular(os.path.join(top, BU.GATE_PINS), MAX_RELEASE)
 
     def declaration():
-        return _read_regular(os.path.join(top, BU.ADAPTER_DECLARATION), MAX_RELEASE)
+        return _read_regular(os.path.join(top, BU.ADAPTER_DECLARATION_AT), MAX_RELEASE)
     return BU.runtime_missing([rel for _h, rel in entries], pins, declaration)
 
 
