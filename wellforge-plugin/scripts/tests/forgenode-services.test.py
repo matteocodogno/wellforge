@@ -92,7 +92,7 @@ Group=wellforge
 SupplementaryGroups=
 UMask=0077
 ExecStart=/opt/wellforge/python/%s/bin/python3.13 -I -S -B /opt/wellforge/releases/%s/wellforge/forge-node.py service --config /etc/wellforge/deployment.json
-LoadCredentialEncrypted=ANTHROPIC_API_KEY:/etc/wellforge/credentials/ANTHROPIC_API_KEY.cred
+LoadCredentialEncrypted=wellforge:/etc/wellforge/credentials
 Restart=on-failure
 RestartSec=30
 RestartPreventExitStatus=3 243
@@ -153,12 +153,17 @@ C.check("tmpfiles golden (setgid 2750 svc:ops, N5)", dl[U_TMP].decode(), TMPFILE
 C.check("unit paths", (U_NODE, U_DOCKER, U_TMP), ("/etc/systemd/system/wellforge-node.service",
                                                  "/etc/systemd/user/wellforge-docker.service", "/etc/tmpfiles.d/wellforge.conf"))
 
-# Linux: no bootstrap and no --credentials-fd; one LoadCredentialEncrypted per declared slot, in declaration order.
+# Linux: no bootstrap and no --credentials-fd. WF-008C: ONE LoadCredentialEncrypted for the whole credentials directory,
+# whatever the number of slots, never one per slot: a per-slot line makes systemd fail the unit (exit 243) as soon as one
+# slot is not stored, so `credential remove` + restart took the whole node down (negative control: at dda62c7 this renders
+# one `NAME:<dir>/NAME.cred` line per slot and both checks below fail).
 two = T.sample_config("linux", credentials=[{"name": "ANTHROPIC_API_KEY", "purpose": "harness:claude-code"},
                                             {"name": "OPENAI_API_KEY", "purpose": "harness:codex"}])
 u2 = S.parse(U_NODE, render("linux", cfg=two)[U_NODE])
-C.check("one LoadCredentialEncrypted per slot", u2["Service"]["LoadCredentialEncrypted"],
-        ["ANTHROPIC_API_KEY:" + lin.credential_file("ANTHROPIC_API_KEY"), "OPENAI_API_KEY:" + lin.credential_file("OPENAI_API_KEY")])
+C.check("one directory LoadCredentialEncrypted for every slot", u2["Service"]["LoadCredentialEncrypted"],
+        ["wellforge:" + lin.credentials_dir])
+C.true("no per-slot credential file is named in the unit (a missing slot never fails the unit)",
+       not any(lin.credential_file(n).encode() in render("linux", cfg=two)[U_NODE] for n in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")))
 u0 = S.parse(U_NODE, render("linux", cfg=T.sample_config("linux", credentials=[]))[U_NODE])
 C.true("no slot, no LoadCredentialEncrypted", "LoadCredentialEncrypted" not in u0["Service"])
 C.true("linux ExecStart is service mode, never bootstrap/--credentials-fd",

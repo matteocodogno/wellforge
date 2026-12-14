@@ -166,3 +166,32 @@ def check(layout, *, owners=(0,), allow_sticky=False, read_protected=None, pin=N
                       "install_unsafe", profiles=profiles, image_id=image_id)
     return result("ok", "catalogue valid (%s); enforcement image %s provisioned (pinned publication; the relay "
                   "self-test runs per attempt)" % (names, image_id), "ready", profiles=profiles, image_id=image_id)
+
+
+# ── the scheduler's capability (WF-008C installed-node integration closure, G-A) ─────────────────────────────────────────
+def capability_probe(layout, *, owners=(0,), allow_sticky=False, read_protected=None, pin=None, lstat=os.lstat):
+    """The callable the node service injects as the scheduler's controlled-egress probe: every call re-reads the root-owned
+    catalogue and the enforcement image's provisioning (`check`), so a catalogue change takes effect at the next submit or
+    dispatch. -> {available, reason, profiles: [names], enforcement_image_id}; anything but `ready` is unavailable, with
+    `check`'s reason and, where one applies, the action that fixes it."""
+    def probe():
+        c, cap = check(layout, owners=owners, allow_sticky=allow_sticky, read_protected=read_protected, pin=pin, lstat=lstat)
+        reason = cap["reason"] if cap["available"] else (
+            "%s: %s" % (cap["reason"], c["action"]) if c.get("action") else
+            "not_configured: run as root: forge-node catalogue set < egress.json" if cap["reason"] == "not_configured"
+            else cap["reason"])
+        return {"available": cap["available"], "reason": reason, "profiles": sorted(cap["profiles"]),
+                "enforcement_image_id": cap["enforcement_image_id"]}
+    return probe
+
+
+def container_image(release_root, cap, *, pin=None):
+    """The scheduler's container fragment for the enforcement image, `{"egress_image": {...}}`, from the WF-008A library pin
+    and the release's definition, only when the capability is ready; else ({}, why)."""
+    pin = published_pin() if pin is None else pin
+    if not cap.get("available") or not isinstance(pin, dict) or cap.get("enforcement_image_id") != pin.get("image_id"):
+        return {}, cap.get("reason") or "enforcement_unavailable"
+    plat = str(pin.get("platform", "")).split("/")
+    return {"egress_image": {"image_id": pin["image_id"], "definition": os.path.join(release_root, "egress-image",
+                                                                                     "definition.json"),
+                             "platform": plat, "repo_digest": pin.get("manifest_digest")}}, None

@@ -42,6 +42,7 @@ from forgenode import proof as P  # noqa: E402
 from forgenode import secrets as S  # noqa: E402
 from forgenode import service as SV  # noqa: E402
 from forgenode.layout import EXIT_INTERNAL, EXIT_STOPPED, EXIT_TRANSIENT, Layout, staging_ids  # noqa: E402
+from forgenode.layout import systemd_credential_id as CID  # noqa: E402
 from forgeworker.errors import WorkerError  # noqa: E402
 from forgeworker.runtime import Continuity  # noqa: E402
 
@@ -265,7 +266,7 @@ class FakeSeams(SV.RealSeams):
 
     def vault_from_directory(self, path, names):
         self.calls.append("vault_dir")
-        return S.Vault.from_credentials_directory(path, names=names)
+        return SV.RealSeams.vault_from_directory(path, names)      # the real seam (WF-008C: missing_ok)
 
     def load_node(self, state_dir):
         self.calls.append("load_node")
@@ -385,21 +386,37 @@ C.check("macOS: a hand-off without the declared slot refuses credential_unavaila
         (EXIT_STOPPED, "credential_unavailable"))
 
 wl = World("linux")
+# WF-008C: a slot systemd did not load (never stored, or removed with `credential remove`) no longer stops the node: the
+# service reaches ready, names the slot in `credentials_missing`, logs it, and only the attempts that need it are refused
+# credential_unavailable (forgenode.wiring.vault_reader). Negative control: at dda62c7 both runs below end in phase
+# refused (credential_unavailable no_credentials_directory / missing), so the node exited and nothing else worked.
 code, sx = run(wl)
-C.check("Linux: no $CREDENTIALS_DIRECTORY with declared slots refuses credential_unavailable",
-        (code, wl.status()["code"], wl.status()["reason"]), (EXIT_STOPPED, "credential_unavailable", "no_credentials_directory"))
+C.check("Linux: no $CREDENTIALS_DIRECTORY (nothing stored): the service stays up, ready then stopping",
+        (code, wl.status()["phase"], wl.status()["code"]), (EXIT_STOPPED, "stopping", None))
+C.check("Linux: ... and names every declared slot missing, none loaded",
+        (wl.status()["credentials"], wl.status().get("credentials_missing")), ([], [SLOT]))
+C.true("Linux: ... and the log names the missing slot (never a value)",
+       any("credential" in ln and SLOT in ln for ln in sx.lines))
 C.check("Linux: CREDENTIALS_DIRECTORY is the only variable looked up", set(sx.environ.seen), {"CREDENTIALS_DIRECTORY"})
 creds = os.path.join(wl.root, "creds")
 os.makedirs(creds, mode=0o700)
 code, sx = run(wl, env={"CREDENTIALS_DIRECTORY": creds})
-C.check("Linux: a declared slot the service manager did not load refuses credential_unavailable",
-        (code, wl.status()["code"], wl.status()["reason"]), (EXIT_STOPPED, "credential_unavailable", "missing"))
-with open(os.path.join(creds, SLOT), "w") as f:
+C.check("Linux: a declared slot the service manager did not load (credential removed): ready, then stopping",
+        (code, wl.status()["phase"], wl.status().get("credentials_missing")), (EXIT_STOPPED, "stopping", [SLOT]))
+with open(os.path.join(creds, CID(SLOT)), "w") as f:
+    f.write("")
+os.chmod(os.path.join(creds, CID(SLOT)), 0o400)
+code, sx = run(wl, env={"CREDENTIALS_DIRECTORY": creds})
+C.check("Linux: a loaded but unusable slot (empty) still refuses credential_unavailable",
+        (code, wl.status()["phase"], wl.status()["code"]), (EXIT_STOPPED, "refused", "credential_unavailable"))
+os.chmod(os.path.join(creds, CID(SLOT)), 0o600)
+with open(os.path.join(creds, CID(SLOT)), "w") as f:
     f.write(VAL)
-os.chmod(os.path.join(creds, SLOT), 0o400)
+os.chmod(os.path.join(creds, CID(SLOT)), 0o400)
 code, sx = run(wl, env={"CREDENTIALS_DIRECTORY": creds, "HOME": "/elsewhere", "PATH": "/bin"})
 C.check("Linux: credentials loaded from the directory, ready, then stopping", (code, wl.status()["phase"]), (EXIT_STOPPED, "stopping"))
 C.check("Linux: the status lists the loaded names only", wl.status()["credentials"], [SLOT])
+C.check("Linux: nothing missing once the slot is stored (the key is absent)", "credentials_missing" in wl.status(), False)
 C.check("Linux: still only CREDENTIALS_DIRECTORY was looked up", set(sx.environ.seen), {"CREDENTIALS_DIRECTORY"})
 C.check("Linux: no service log reopen (journald)", called(sx, "reopen_logs"), False)
 
@@ -816,9 +833,9 @@ def sched_world(platform="linux"):
     os.chmod(w.lay.operators_config, 0o644)
     creds = os.path.join(w.root, "creds")
     os.makedirs(creds, mode=0o700)
-    with open(os.path.join(creds, SLOT), "w") as f:
+    with open(os.path.join(creds, CID(SLOT)), "w") as f:
         f.write(VAL)
-    os.chmod(os.path.join(creds, SLOT), 0o400)
+    os.chmod(os.path.join(creds, CID(SLOT)), 0o400)
     w.creds = creds
     return w
 
@@ -836,8 +853,8 @@ def target_with(serve_fn):
 seen = {}
 
 
-def fake_serve(node, cfg, stop, *, verify_identity):
-    seen.update(node=node, cfg=cfg, verify=verify_identity, phase=None)
+def fake_serve(node, cfg, stop, *, verify_identity, **kw):
+    seen.update(node=node, cfg=cfg, verify=verify_identity, phase=None, kw=kw)
     verify_identity()                      # the node's A20 check, as forgesched.serve calls it before a dispatch
     while not stop.wait(1.0):
         pass
@@ -871,7 +888,7 @@ for desc, exc, want in (
         ("an invalid operators file", SchedError("config_invalid", "x", {}), ("config_invalid", "config_invalid")),
         ("an unusable store", SchedError("store_unavailable", "x", {}), ("install_unsafe", "store_unavailable")),
         ("an unknown scheduler code", SchedError("internal_error", "x", {}), ("config_invalid", "internal_error"))):
-    def boom(node, cfg, stop, *, verify_identity, _e=exc):
+    def boom(node, cfg, stop, *, verify_identity, _e=exc, **_kw):
         raise _e
     w = sched_world()
     code, sx = sched_run(w, stop_after=None, target_fn=target_with(boom))
@@ -881,7 +898,7 @@ for desc, exc, want in (
 w = sched_world()
 
 
-def held(node, cfg, stop, *, verify_identity):
+def held(node, cfg, stop, *, verify_identity, **_kw):
     raise SchedError("scheduler_active", "another scheduler owns this state dir", {})
 
 

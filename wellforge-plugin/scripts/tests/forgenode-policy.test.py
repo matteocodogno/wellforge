@@ -102,6 +102,10 @@ ADMITTED = {
     "forgenode/doctor.py": {"egress", "_egress_check", "egress_pin"},
     "forgenode/bundle.py": {"adapters/egress-image/definition.json", "wellforge/egress-image/definition.json"},
     "forgenode/images.py": {"egress", "egress-image/definition.json"},
+    # WF-008C G-A: the production wiring hands the egress module's capability probe to the scheduler under WF-009's own
+    # keyword (`configure(egress=...)`) and names the synthetic acceptance adapter's `egress_probe` setting; it never
+    # sets a policy or a mode (forgesched decides the network per attempt, WF-008A enforces it)
+    "forgenode/wiring.py": {"egress", "egress_mod", "egress_probe"},
 }
 
 
@@ -262,6 +266,12 @@ STILL_REFUSED = {
     ("forgenode/images.py", "another egress image path"): 'p = "egress-image/Dockerfile"\n',
     ("forgenode/bundle.py", "an egress source outside the pair"): 'S = ("adapters/egress-image/Dockerfile", "x", True)\n',
     ("forgenode/authorizations.py", "an egress switch"): 'rec["egress_enabled"] = True\n',
+    ("forgenode/wiring.py", "an egress switch"): 'egress_enabled = True\n',
+    ("forgenode/wiring.py", "a policy in the container config"): 'c["network_policy"] = "unrestricted"\n',
+    ("forgenode/wiring.py", "a network mode in the container config"): 'c["network_mode"] = "bridge"\n',
+    ("forgenode/wiring.py", "an allowlist value"): 'c["egress"] = "allowlist"\n',
+    ("forgenode/wiring.py", "another egress name"): 'egress_profile = "default"\n',
+    ("forgenode/wiring.py", "an egress alias other than the admitted one"): 'from . import egress as egress_policy\n',
     # files outside the boundary admit nothing
     ("forgenode/service.py", "importing the node egress module"): 'from . import egress as EG\n',
     ("forgenode/service.py", "importing the WF-008A egress module"): 'from forgeworker import egress\n',
@@ -278,6 +288,8 @@ STILL_ADMITTED = {
     ("forgenode/egress.py", "its own names"): 'def check(layout):\n    return layout.egress_catalogue, "controlled-egress"\n',
     ("forgenode/layout.py", "the catalogue property"): 'def egress_catalogue(self):\n    return self.etc_dir + "/egress.json"\n',
     ("forgenode/doctor.py", "the check"): 'from . import egress as EG\nchecks.append(_guard("egress", lambda: _egress_check(1)))\n',
+    ("forgenode/wiring.py", "the probe handed to the scheduler"):
+        'from . import egress as egress_mod\nkw = {"egress": egress_mod.capability_probe(1)}\nk = "egress_probe"\n',
     ("forgenode/bundle.py", "the definition pair"): 'S = ("adapters/egress-image/definition.json", "wellforge/egress-image/definition.json", True)\n',
 }
 for (label, desc), src in STILL_ADMITTED.items():

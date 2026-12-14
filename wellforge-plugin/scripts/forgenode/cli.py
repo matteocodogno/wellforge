@@ -20,7 +20,7 @@ EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 # (decision A19: native macOS is deferred). `check`, `stage`, `verify`, `doctor` and `uninstall` stay available everywhere:
 # they build, inspect or remove, and an existing macOS install must remain diagnosable and removable.
 AUTONOMOUS_COMMANDS = ("plan", "install", "register-runtime", "image", "credential", "proof", "catalogue",
-                       "authorize-attempt")
+                       "authorize-attempt", "adapters")
 
 
 class _Usage(Exception):
@@ -53,6 +53,9 @@ def _parser():
         s.add_argument("--authorized-by", required=True)
         s.add_argument("--canary-image")         # absent: install stops once the runtime is up (A13)
         s.add_argument("--slot", action="append", default=[])
+        # WF-008C: a synthetic acceptance node (forgesched.acceptance offered; never a production node). Root-owned in
+        # deployment.json; reinstalling without the flag makes the node a production node again.
+        s.add_argument("--acceptance-profile", choices=("synthetic",))
     s = sub.add_parser("register-runtime", add_help=False)
     s.add_argument("--canary-image", required=True)
     s.add_argument("--authorized-by")
@@ -70,6 +73,9 @@ def _parser():
     s.add_argument("ref", nargs="?")
     # WF-008C I1: the protected controlled-network catalogue (<etc>/egress.json), root writes, the service reads
     s = sub.add_parser("catalogue", add_help=False)
+    s.add_argument("action", choices=("set", "show"))
+    # WF-008C G-A: the node's execution adapters (<etc>/adapters.json), root writes, the service reads at start
+    s = sub.add_parser("adapters", add_help=False)
     s.add_argument("action", choices=("set", "show"))
     # WF-008C A1: one root-owned, one-shot authorization per credential-bearing attempt
     s = sub.add_parser("authorize-attempt", add_help=False)
@@ -161,8 +167,9 @@ def _config_for_bundle(layout, args):
         raise NodeError("bundle_unverified", "cannot read the bundle at %s: %s" % (args.bundle, e.strerror or e),
                         "pass the directory produced by `forge-node stage` (it holds SHA256SUMS and release.json)")
     ids = ID.resolve_ids(layout, ID.SystemAccounts(), operator=args.operator, existing=_existing_config(layout))
+    profile = CF.SYNTHETIC_PROFILE if args.acceptance_profile == "synthetic" else CF.PRODUCTION_PROFILE
     return CF.build(layout, ids, release_id=IN.release_id(release, digest), authorized_by=args.authorized_by,
-                    slots=slots)
+                    slots=slots, execution_profile=profile)
 
 
 def require_autonomous(platform):
@@ -210,7 +217,7 @@ def _run(args, layout, package_dir):
             steps = IN.plan(layout, args.bundle, cfg, operator=args.operator, ids=ids, **kw)
             _out({"ok": True, "commands": IN.provisioning_commands(layout, digest=args.digest, bundle_src=args.bundle,
                                                                    operator=args.operator, authorized_by=args.authorized_by,
-                                                                   ),
+                                                                   acceptance_profile=args.acceptance_profile),
                   "steps": [s.describe() for s in steps], "configuration": cfg})
             return EXIT_OK
         result = IN.install(layout, args.bundle, cfg, IN.RealExecutor(), operator=args.operator, ids=ids,
@@ -262,6 +269,18 @@ def _run(args, layout, package_dir):
         return EXIT_OK
     if args.cmd == "authorize-attempt":
         return _authorize_attempt(layout, cfg, args)
+    if args.cmd == "adapters":
+        from . import config as CF
+        from . import wiring as WR
+        if args.action == "set":
+            _out({"ok": True, "adapters_file": layout.adapters_config, "execution_profile": CF.execution_profile(cfg),
+                  "adapters": WR.install_adapters(layout, cfg, _read_stdin(WR.MAX_ADAPTERS_FILE)),
+                  "note": "takes effect when the node service restarts (systemctl restart wellforge-node)"})
+            return EXIT_OK
+        specs = WR.read_adapters(layout, cfg)
+        _out({"ok": True, "adapters_file": layout.adapters_config, "execution_profile": CF.execution_profile(cfg),
+              "adapters": None if specs is None else WR.summary(specs, cfg)})
+        return EXIT_OK
     if args.cmd == "credential":
         from . import secrets as SE
         fn = {"set": SE.credential_set, "remove": SE.credential_remove, "status": SE.credential_status}[args.action]

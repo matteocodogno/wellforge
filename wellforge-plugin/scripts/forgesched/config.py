@@ -272,7 +272,8 @@ def container_config(c):
         raise _bad("container.image is required", field="container.image")
     if out.get("egress_image", {}).get("image_id") == out["image"]["image_id"]:
         raise _bad("the enforcement image is never the worker image", field="container.egress_image")
-    if out.get("history_verifier_image", {}).get("image_id") in (out["image"]["image_id"], out.get("egress_image", {}).get("image_id")):
+    if "history_verifier_image" in out and out["history_verifier_image"]["image_id"] in (
+            out["image"]["image_id"], out.get("egress_image", {}).get("image_id")):
         raise _bad("the history verifier is its own image", field="container.history_verifier_image")
     if "harness_image" in out:
         if not isinstance(out["harness_image"].get("definition"), str) or not out["harness_image"]["definition"]:
@@ -291,15 +292,17 @@ def _callable(name, f):
 
 
 def autonomous(state_dir, *, ipc_dir, ops_gid, operators_raw, operators_file, node_state, service_uid, container=None,
-               egress=None, credentials=None, authorizations=None):
+               egress=None, credentials=None, authorizations=None, adapters=None):
     """The scheduler's configuration on an autonomous node (WF-008B T12, plan §10), from the root-owned deployment, never
     from a file the service identity could write:
     * `operators_raw`: the bytes of the root-owned `operators.json` (root 0644, read by the caller through
       `forgenode.config.read_protected`), validated here like a runner's; authorization stays the kernel peer uid;
     * the gateway in `ipc_dir` (service-owned, group `ops_gid`), socket 0660: the ops group is transport only;
-    * the container backend only, and NO execution adapter: an autonomous node runs no harness until a credential reaches
-      one from the node's vault (authenticated model execution is WF-008C, spec AC-7.4), so a submit naming an adapter is
-      refused `harness_unavailable` and nothing dispatches; recovery, status, cancel and reconcile work;
+    * the container backend only; the execution adapters are exactly the declarations the node service built from its
+      root-owned adapter configuration (WF-008C, `adapters`: {name: declaration}, validated like `runner.json`'s and loaded
+      by `autonomous.serve` through `load_adapters`, so a test double is refused here exactly as on a runner); none
+      declared = no adapter: a submit naming one is refused `harness_unavailable` and nothing dispatches; recovery,
+      status, cancel and reconcile work;
     * `service_uid` (the node's service identity) is never an operator: a process that runs as the service identity, such
       as a rootless container's root, would otherwise pass the gateway's peer-uid check (security review S-1).
     * WF-008C (all injected by the node service, each optional, each absent = that capability refused): `container` the
@@ -322,7 +325,10 @@ def autonomous(state_dir, *, ipc_dir, ops_gid, operators_raw, operators_file, no
     if service_uid in operators:
         raise _bad("uid %d is the node's service identity and can never be an operator" % service_uid,
                    field="operators", reason="service_uid_is_operator")
-    return Config(state_dir=state_dir, adapters={}, backends=AUTONOMOUS_BACKENDS, operators=operators,
+    if adapters is not None and not isinstance(adapters, dict):
+        raise _bad("the node's adapter declarations must be an object", field="adapters")
+    decls = {n: _adapter_settings(n, d) for n, d in sorted((adapters or {}).items())}
+    return Config(state_dir=state_dir, adapters=decls, backends=AUTONOMOUS_BACKENDS, operators=operators,
                   operators_file=operators_file, node_state=node_state, session="scheduler", ipc_dir=ipc_dir,
                   socket_gid=ops_gid, container=container_config(container), egress=_callable("egress", egress),
                   credentials=_callable("credentials", credentials), authorizations=_callable("authorizations", authorizations))
@@ -408,6 +414,33 @@ def load_adapters(cfg):
         except _Refused as e:
             problems[name] = {"code": e.code, "action": e.action}
     return adapters, contracts, problems
+
+
+class RefusedAdapter:
+    """What an autonomous node offers under the name of an adapter it refused (a test double, a declaration that does not
+    load, the synthetic acceptance adapter on a production node): nothing runs, and a submit naming it is refused
+    `harness_unavailable` by its readiness, with the action that fixes it, before anything is written. Never a fallback:
+    `launch` and `decode` refuse too."""
+    refused = True
+    test_double = False
+
+    def __init__(self, name, code, action):
+        self.name, self.code, self.action = name, code if code in ("harness_unavailable", "credential_unavailable") \
+            else "harness_unavailable", str(action)[:500] or "see forge-node doctor"
+
+    def capabilities(self):
+        # the native procedures, so a native request reaches readiness and its actionable refusal (instead of plan_not_executable)
+        return {"procedures": {"native-execute": "emulated", "native-review": "emulated"}, "cap_kind": "soft"}
+
+    def readiness(self, ctx=None):
+        from types import SimpleNamespace
+        return SimpleNamespace(ready=False, code=self.code, action=self.action)
+
+    def launch(self, ctx):
+        raise RuntimeError("adapter %s is refused on this node: %s" % (self.name, self.action))
+
+    def decode(self, chunks, *, complete, resume_session=None):
+        raise RuntimeError("adapter %s is refused on this node" % self.name)
 
 
 def adapter_wiring_problems(cfg):

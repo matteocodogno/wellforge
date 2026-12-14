@@ -8,6 +8,11 @@ service-owned state directory and is the identity record); this is the deploymen
 Unknown keys are refused, so a configuration cannot carry a network policy, an egress switch, a target the code does not
 know or any other capability (AC-10): the only targets are `scheduler` (WF-009's scheduler in the `scheduler` session, T12)
 and `none` (an idle node).
+
+`execution_profile` (optional; WF-008C installed-node integration closure) is `production` (the default, and what an absent
+key means) or `synthetic-acceptance`, set only by root at install (`forge-node install --acceptance-profile synthetic`). Only
+a node with the synthetic profile may offer the shipped synthetic acceptance adapter (forgenode.wiring); a production node
+refuses it at configuration load and at submit. It selects an adapter, never a network or a credential.
 """
 from __future__ import annotations
 
@@ -29,6 +34,10 @@ _RELEASE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}-[0-9a-f]{12}$")
 _PURPOSE = re.compile(r"^[a-z][a-z0-9:_-]{0,63}$")
 _KEYS = {"schema", "platform", "service", "ops", "operator", "release_id", "credentials", "runtime", "target",
          "authorized_by"}
+_OPTIONAL_KEYS = {"execution_profile"}
+PRODUCTION_PROFILE = "production"
+SYNTHETIC_PROFILE = "synthetic-acceptance"          # forgesched.acceptance.PROFILE (the adapter checks it again)
+EXECUTION_PROFILES = (PRODUCTION_PROFILE, SYNTHETIC_PROFILE)
 
 
 def _bad(message, **detail):
@@ -59,7 +68,7 @@ def validate(rec):
     """Return `rec` if it is a valid configuration, else raise `config_invalid` / `slot_refused`."""
     if not isinstance(rec, dict):
         raise _bad("the configuration is not an object")
-    extra, missing = set(rec) - _KEYS, _KEYS - set(rec)
+    extra, missing = set(rec) - _KEYS - _OPTIONAL_KEYS, _KEYS - set(rec)
     if extra or missing:
         raise _bad("unknown or missing keys", unknown=sorted(extra), missing=sorted(missing))
     if rec["schema"] != CONFIG_SCHEMA:
@@ -108,7 +117,15 @@ def validate(rec):
         raise _bad("target must be one of %s" % (TARGETS,), target=rec["target"])
     if not (isinstance(rec["authorized_by"], str) and 0 < len(rec["authorized_by"]) <= 200):
         raise _bad("authorized_by must be a non-empty string (at most 200 characters)")
+    if "execution_profile" in rec and rec["execution_profile"] != SYNTHETIC_PROFILE:
+        # absent means production; written only when root chose the synthetic profile, so a production file stays as before
+        raise _bad("execution_profile is absent (production) or %r" % SYNTHETIC_PROFILE, key="execution_profile")
     return rec
+
+
+def execution_profile(rec):
+    """`production` or `synthetic-acceptance` (validated configurations only)."""
+    return rec.get("execution_profile", PRODUCTION_PROFILE)
 
 
 def slot_names(rec):
@@ -181,9 +198,13 @@ DEFAULT_SLOTS = (("ANTHROPIC_API_KEY", "harness:claude-code"),)
 DEFAULT_RUNTIME_WAIT_S = 300
 
 
-def build(layout, ids, *, release_id, authorized_by, slots=DEFAULT_SLOTS, wait_s=DEFAULT_RUNTIME_WAIT_S, target="scheduler"):
+def build(layout, ids, *, release_id, authorized_by, slots=DEFAULT_SLOTS, wait_s=DEFAULT_RUNTIME_WAIT_S, target="scheduler",
+          execution_profile=PRODUCTION_PROFILE):
     """The deployment configuration from resolved identities (`identity.resolve_ids`) and the bundle's release id.
-    Validated before it is returned: the installer never writes an unvalidated configuration."""
+    Validated before it is returned: the installer never writes an unvalidated configuration. `execution_profile` is
+    root's explicit install choice (`--acceptance-profile synthetic`); production writes no key."""
+    if execution_profile not in EXECUTION_PROFILES:
+        raise _bad("execution_profile must be one of %s" % (EXECUTION_PROFILES,), key="execution_profile")
     rec = {
         "schema": CONFIG_SCHEMA,
         "platform": layout.platform,
@@ -196,4 +217,6 @@ def build(layout, ids, *, release_id, authorized_by, slots=DEFAULT_SLOTS, wait_s
         "target": target,
         "authorized_by": authorized_by,
     }
+    if execution_profile != PRODUCTION_PROFILE:
+        rec["execution_profile"] = execution_profile
     return validate(rec)

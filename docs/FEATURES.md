@@ -629,10 +629,8 @@ and any dispatch). The A20 kernel-credential check runs again before every dispa
 more and ends in `phase: refused`. The gateway is `/run/wellforge/sched.sock` (service-owned, group
 `wellforge-ops`, 0660, owner/group/mode/inode checked at bind and before every connection); the ops group grants the
 connection only, and the kernel peer uid must be listed in the root-owned `/etc/wellforge/operators.json` (`uid` +
-`roles`). Operators use `forge-sched.py ... --socket`. No execution adapter runs on a node yet (credentials reach a
-harness only from the vault; delivering a value into a granted worker and checking it there, and model execution, are
-WF-008C), so a node dispatches nothing; restart-when-idle and upgrade
-draining stay manual. There is no
+`roles`). Operators use `forge-sched.py ... --socket`. What a node can dispatch is its production wiring (WF-008C,
+below); restart-when-idle and upgrade draining stay manual. There is no
 published worker image to pull by digest yet. The runtime shares the service identity (D1): a VM or
 rootlesskit escape is a control-plane compromise, a residual stated in the ADR and by `doctor`. FileVault
 is never changed. **Nothing existing changes:** it is opt-in and run by an administrator. Decision:
@@ -660,6 +658,21 @@ there is no TLS interception or DLP. **Also integrated on the WF-008C branch:**
 - **Images.** Built and published to private GHCR for linux/arm64 by a dedicated workflow, and pulled by platform-manifest digest (`forge-node image pull --kind`).
 - **Harness image, derived on the node.** No image carrying Claude Code is ever published. `forge-node image derive-harness --harness claude-code` (root) downloads the official release's `manifest.json`, its signature and the linux-arm64 binary outside any container, verifies the signing key's fingerprint, the signature (gpg), the manifest and the binary against a pinned lock, then builds the image as the service identity `FROM` the exact published worker: the binary unmodified at `/usr/local/bin/claude`, `DISABLE_AUTOUPDATER` and `DISABLE_UPDATES` set, and a protected provenance record with the harness version and digests. It never pushes, saves, exports or tags the image, and the `api-key-container` mode runs only this image.
 - **Node hardening.** The node unit is sandboxed.
+- **Production wiring of the node's scheduler.** The node service builds every capability the scheduler needs from
+  root-owned deployment state and its own protected records, and injects it: the registered runtime, the release's
+  published worker and history-verifier images (checked against their protected records), the derived harness image,
+  the controlled-egress probe, the credential vault, the attempt-authorization reader and the execution adapters
+  (`/etc/wellforge/adapters.json`, `forge-node adapters set`). A missing or invalid piece refuses only its own
+  capability, never falls back, and is reported with its fix in the service log, the status file and `forge-node doctor`
+  (`capability:<name>` checks). Production adapter: Claude Code in its `api-key-container` mode on the derived image.
+- **Synthetic acceptance adapter.** Shipped in the release, offered only on a node installed with
+  `--acceptance-profile synthetic` (doctor then reports the profile first). It replaces only the model: it writes a
+  configured deliverable, answers the review, runs the in-worker credential digest probe and optionally an egress probe;
+  submit, A1 authorization, grants, container, egress, gates and state are the production ones, and it never reaches a
+  provider. A production node refuses it at start and at every submit; the in-process test double stays refused.
+- **Credential removal keeps the node up.** On Linux the unit loads the credentials directory as a whole, so
+  `credential remove` and a restart leave the service `ready`: the slot is named missing (status, log, doctor) and only
+  the attempts that need it are refused `credential_unavailable`.
 
 **Pending:**
 - the integration CI;

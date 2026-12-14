@@ -213,10 +213,8 @@ entry point refuses on macOS, while trusted development on macOS is unchanged. A
 scheduler as its service (recovery before any dispatch, the kernel-credential check again before every dispatch),
 behind a gateway socket that only the ops group can connect to and that authorizes only the uids listed in a
 root-owned operators file (never the service identity; a change takes effect on restart); the scheduler,
-its state and its store belong to the service identity. Honest limits: no
-execution adapter runs on a node yet, so it dispatches nothing until WF-008C; a stored credential is protected and kept
-in the node's vault, but delivering it into a worker is WF-008C's; no cloud-connected execution before WF-008C; no
-published worker image yet; the runtime shares the service identity (a VM escape is a control-plane
+its state and its store belong to the service identity. Honest limits: what a node dispatches is its WF-008C
+production wiring (below), not yet evidenced on an installed node; no cloud-connected execution before WF-008C is done; the runtime shares the service identity (a VM escape is a control-plane
 compromise). Decision: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`.
 
 **Controlled egress (WF-008C, in progress).** A `controlled-egress` network policy: the worker keeps a
@@ -238,7 +236,12 @@ domain fronting are not prevented. The node side is integrated:
 - the Claude Code worker image is derived on each node (`forge-node image derive-harness`, root): the official release's
   signed manifest and binary are verified against the pinned key fingerprint and digests outside any container, then
   installed unmodified, with updates disabled, on top of the exact published worker. The image is never pushed or
-  exported, and the API-key mode runs only that image.
+  exported, and the API-key mode runs only that image;
+- the node's production wiring: the service builds the scheduler's runtime, images, controlled-egress probe, credential
+  vault, authorization reader and execution adapters (`forge-node adapters set`) from root-owned state; a missing piece
+  refuses only its own capability, with its fix in the log, the status file and `forge-node doctor`. A synthetic
+  acceptance adapter (no model, no provider) is offered only on a node installed with `--acceptance-profile synthetic`,
+  and a removed credential no longer stops the node: only the attempts that need it are refused.
 
 It is not done: the integration CI, the protected Linux guest run and the real-harness run are pending, so the
 limit above still holds.
