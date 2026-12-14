@@ -32,6 +32,14 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 PLUGIN = os.path.join(REPO, "wellforge-plugin")
 
 
+def _refuses(fn):
+    try:
+        fn()
+    except ValueError:
+        return True
+    return False
+
+
 def reason(err):
     return err.detail.get("reason") if err is not None else None
 
@@ -356,6 +364,22 @@ write("adapters/worker-image-claude/definition.json", b'{"image": "synthetic-cla
 write("adapters/worker-image-claude/Dockerfile", b"FROM synthetic\n")     # WF-008C §7.7: derive-harness builds it on the node
 write("adapters/worker-image-gate/definition.json", b'{"image": "synthetic-gate"}\n')     # WF-008C §7.6: the published worker
 write("adapters/egress-image/definition.json", b'{"image": "synthetic-enforcement"}\n')     # WF-008C I4
+# WF-008C G-C: stand-ins for every runtime source (the real tree is staged by forgenode-bundle-runtime.test.py)
+for _src, _dst, _req in B.SOURCES:
+    if _req and not os.path.exists(os.path.join(FX, _src)):
+        write(_src + ("/__init__.py" if "." not in os.path.basename(_src) else ""), b"# runtime stand-in\n")
+for _rel in ("scripts/forgesched/request.py", "scripts/forgesched/supervisor.py", "scripts/forgesched/wsinit.py",
+             "config/risk-policy.yml", "config/workflows/catalogue.json", "config/workflows/plan-0.1.schema.json",
+             "config/workflows/compiled/mvp.plan.json", "config/workflows/compiled/production.plan.json",
+             "config/workflows/compiled/native/mvp.plan.json", "config/workflows/compiled/native/production.plan.json"):
+    write("wellforge-plugin/" + _rel, b"# runtime stand-in\n")
+write(B.ADAPTER_DECLARATION, json.dumps({"kind": "execution", "test_double": False, "implementation": {
+    "kind": "module", "path": "adapters/runtime/harness_pkg/exec_mod/adapter.py"}}).encode())
+for _f in B.ADAPTER_PACKAGE_FILES + ("exec_mod/__init__.py", "exec_mod/adapter.py", "fake/double.py"):
+    write("adapters/runtime/harness_pkg/" + _f, b"# adapter stand-in\n")
+write("wellforge-plugin/config/gate-runtime.json",
+      json.dumps({"schema": 1, "files": [".claude-plugin/plugin.json", "config/gate-runtime.json", "config/risk-policy.yml",
+                                         "config/workflows/catalogue.json", "scripts/forge-state.py"]}).encode())
 git("add", "-A")
 git("commit", "-q", "-m", "fixture")
 HEAD = git("rev-parse", "HEAD")
@@ -385,18 +409,41 @@ b1 = r1["out"]
 
 kinds = walk_kinds(b1)
 C.check("B1: the bundle holds only regular files and directories", sorted(set(kinds.values())), ["dir", "file"])
-C.check("layout: top level", sorted(os.listdir(b1)), ["SHA256SUMS", "lima", "python", "release.json", "wellforge"])
+C.check("layout: top level (G-C: the plugin-root files and the adapter sit beside wellforge/)", sorted(os.listdir(b1)),
+        [".claude-plugin", "SHA256SUMS", "adapters", "config", "lima", "python", "release.json", "scripts", "wellforge"])
 C.check("python3 symlink became a copy of python3.13", open(os.path.join(b1, "python/bin/python3"), "rb").read(),
         b"\x7fELF fake interpreter")
 C.check("lima's directory symlink became a directory", kinds.get("lima/share/doc/lima/templates/default.yaml"), "file")
 C.check("no __pycache__, .pyc, .pth or pyvenv.cfg", [k for k in kinds if B.excluded(k)], [])
 C.check("sources staged under wellforge/", sorted(k for k, v in kinds.items() if k.startswith("wellforge/") and v == "file"), [
     "wellforge/config/node/artifacts.json", "wellforge/config/node/lima/wellforge-node.yaml",
-    "wellforge/egress-image/definition.json", "wellforge/forge-node.py", "wellforge/forge-run.py", "wellforge/forge-sched.py", "wellforge/forge-worker.py",
+    "wellforge/egress-image/definition.json", "wellforge/forge-node.py", "wellforge/forge-run.py", "wellforge/forge-sched.py",
+    "wellforge/forge-state.py", "wellforge/forge-worker.py",
     "wellforge/forgenode/__init__.py", "wellforge/forgerun/__init__.py", "wellforge/forgerun/migrations.py",
-    "wellforge/forgesched/__init__.py", "wellforge/forgeworker/__init__.py",
+    "wellforge/forgesched/__init__.py", "wellforge/forgesched/request.py", "wellforge/forgesched/supervisor.py",
+    "wellforge/forgesched/wsinit.py", "wellforge/forgeworker/__init__.py", "wellforge/native-gate.py",
+    "wellforge/run-report.py", "wellforge/schema_subset.py", "wellforge/security-triggers.py",
     "wellforge/worker-image-claude/Dockerfile", "wellforge/worker-image-claude/definition.json", "wellforge/worker-image-gate/definition.json",
-    "wellforge/worker-image/definition.json"])
+    "wellforge/worker-image/definition.json", "wellforge/workflow.py"])
+C.check("G-C: the gate-runtime closure at its plugin-relative paths, selected by the pin's own patterns",
+        sorted(k for k, v in kinds.items() if v == "file" and k.startswith((".claude-plugin/", "scripts/", "config/"))
+               and not (k.startswith("config/workflows/") and k != "config/workflows/catalogue.json")),
+        [".claude-plugin/plugin.json", "config/gate-runtime.json", "config/risk-policy.yml", "config/workflows/catalogue.json",
+         "scripts/forge-state.py"])
+C.check("G-C: the adapter package's binding and the declared module's directory, never a sibling test double",
+        sorted(k for k, v in kinds.items() if v == "file" and k.startswith("adapters/runtime/")),
+        sorted(["adapters/runtime/harness_pkg/" + f for f in B.ADAPTER_PACKAGE_FILES]
+               + ["adapters/runtime/harness_pkg/exec_mod/__init__.py", "adapters/runtime/harness_pkg/exec_mod/adapter.py"]))
+for desc, decl in [("a test double", {"kind": "execution", "test_double": True, "implementation": {"kind": "module", "path": "adapters/runtime/p/m/a.py"}}),
+                   ("a module outside adapters/runtime", {"kind": "execution", "test_double": False, "implementation": {"kind": "module", "path": "wellforge-plugin/x/m/a.py"}}),
+                   ("a module not in a package subdirectory", {"kind": "execution", "test_double": False, "implementation": {"kind": "module", "path": "adapters/runtime/p/a.py"}}),
+                   ("a traversal", {"kind": "execution", "test_double": False, "implementation": {"kind": "module", "path": "adapters/runtime/../m/x/a.py"}}),
+                   ("a prompt declaration", {"kind": "prompt", "test_double": False, "implementation": {"kind": "module", "path": "adapters/runtime/p/m/a.py"}})]:
+    C.true("G-C: adapter_layout refuses " + desc, _refuses(lambda d=decl: B.adapter_layout(json.dumps(d).encode())))
+C.check("G-C: the closure copy and the scripts-dir copy of a script are the same bytes",
+        open(os.path.join(b1, "scripts/forge-state.py"), "rb").read(), open(os.path.join(b1, "wellforge/forge-state.py"), "rb").read())
+C.check("G-C: nothing of the runtime inventory is missing", B.runtime_missing(
+    [k for k, v in kinds.items() if v == "file"], lambda: open(os.path.join(b1, B.GATE_PINS), "rb").read()), [])
 C.check("WF-008C I4: the history verifier's definition is optional until it lands (not staged while absent)",
         "wellforge/history-verifier-image/definition.json" in kinds, False)
 
@@ -433,7 +480,8 @@ C.true("release.json is covered by SHA256SUMS", "release.json" in paths)
 
 lin = stage("linux", platform="linux", arch="x86_64")
 lrel = json.load(open(os.path.join(lin["out"], "release.json")))
-C.check("linux: no lima tree", sorted(os.listdir(lin["out"])), ["SHA256SUMS", "python", "release.json", "wellforge"])
+C.check("linux: no lima tree", sorted(os.listdir(lin["out"])),
+        [".claude-plugin", "SHA256SUMS", "adapters", "config", "python", "release.json", "scripts", "wellforge"])
 C.check("linux: lima_version null and no limactl executable", (lrel["lima_version"], "lima/bin/limactl" in lrel["executables"]), (None, False))
 C.true("linux digest differs from darwin", lin["digest"] != r1["digest"])
 C.raises("unsupported platform", "unsupported_platform", lambda: stage("bsd", platform="freebsd"))
@@ -482,6 +530,29 @@ git("commit", "-q", "-am", "no forge-node yet")
 nofn = json.load(open(os.path.join(stage("no-forge-node")["out"], "release.json")))
 C.check("forge-node.py is optional until it exists", ("wellforge/forge-node.py" in nofn["executables"],
         "wellforge-plugin/scripts/forge-node.py" in nofn["sources"]), (False, False))
+# WF-008C G-C: a missing runtime source, or a closure pattern that selects nothing, refuses the stage
+git("rm", "-q", "wellforge-plugin/config/workflows/plan-0.1.schema.json")
+git("commit", "-q", "-m", "no plan schema")
+e = C.raises("G-C: a missing plan schema refuses the stage", "bundle_unverified", lambda: stage("no-plan"))
+C.check("G-C: the refusal names it", (e.detail.get("missing") if e else None), ["config/workflows/plan-0.1.schema.json"])
+git("revert", "--no-edit", "HEAD")
+git("rm", "-q", "wellforge-plugin/scripts/schema_subset.py")
+git("commit", "-q", "-m", "no schema_subset")
+e = C.raises("G-C: a missing required script refuses the stage", "bundle_unverified", lambda: stage("no-subset"))
+C.true("G-C: the refusal names the source", e is not None and "schema_subset.py" in e.message)
+git("revert", "--no-edit", "HEAD")
+write("wellforge-plugin/config/gate-runtime.json", json.dumps({"schema": 1, "files": ["config/nothing/*.yml"]}).encode())
+git("commit", "-q", "-am", "a pattern that selects nothing")
+e = C.raises("G-C: a gate-runtime pattern selecting no tracked file refuses the stage", "bundle_unverified", lambda: stage("no-closure"))
+C.true("G-C: the refusal names the pattern", e is not None and "config/nothing/*.yml" in e.message)
+git("revert", "--no-edit", "HEAD")
+C.check("G-C: refusals leave no partial stage", [n for n in os.listdir(OUT) if n.startswith(".stage-") or n in ("no-plan", "no-subset", "no-closure")], [])
+for pat, path, want in [("config/gates/**", "config/gates/a/b.yml", True), ("config/gates/**", "config/gates/x", True),
+                        ("config/gates/**", "config/gates/.hidden", False), ("config/workflows/native/*.json",
+                        "config/workflows/native/mvp.json", True), ("config/workflows/native/*.json",
+                        "config/workflows/native/x/mvp.json", False), (".claude-plugin/plugin.json", ".claude-plugin/plugin.json", True),
+                        ("scripts/*.py", "scripts/.x.py", False), ("config/*.yml", "config/a.yaml", False)]:
+    C.check("glob_match(%r, %r) as glob.glob" % (pat, path), B.glob_match(pat, path), want)
 write("wellforge-plugin/scripts/forgerun/migrations.py", b"SCHEMA_VERSION = 2\nSCHEMA_VERSION = 3\n")
 git("commit", "-q", "-am", "ambiguous schema")
 C.raises("an ambiguous store schema version is refused", "bundle_unverified", lambda: stage("schema"))
@@ -510,6 +581,212 @@ C.check("the socket is the only forward; the rest are ignore rules",
         (text.count("guestSocket:"), text.count("ignore: true"), text.count("guestIP:")), (1, 4, 4))
 for bad in ("hostPort:", "guestPort:", "guestPortRange:", "hostPortRange:"):
     C.true("template has no %s key" % bad, bad not in text)
+
+# ── 6. WF-008C G-C: the REAL tree, staged, runs from the bundle alone ──────────────────────────────
+# The expectation is derived from the code, not from a list: the staged release is exercised the way the installed node
+# runs it (an isolated interpreter, -I -S -B like the service, nothing of the repository on sys.path, cwd elsewhere): every
+# control-plane module imported, submit's assessment inputs, every compiled plan through the store's validator, the
+# supervisor's gate-runtime digest and policy version, the scripts it runs by path, and the claude-code execution adapter
+# with its declaration. An audit hook records every file opened; any that is outside the release fails, and so does any
+# read that fails. The negative control runs the same probe against the release the dda62c7 SOURCES produced.
+print("# runtime completeness (G-C)")
+RX = os.path.join(ROOT, "real-repo")
+os.makedirs(RX)
+listed = subprocess.run(["git", "-C", REPO, "ls-files", "-z", "--", "wellforge-plugin", "adapters"], check=True,
+                        stdout=subprocess.PIPE).stdout.split(b"\0")
+for relb in listed:
+    rel_ = relb.decode()
+    srcp = os.path.join(REPO, rel_)
+    if not rel_ or not os.path.isfile(srcp) or os.path.islink(srcp) or B.excluded(rel_):
+        continue
+    dstp = os.path.join(RX, rel_)
+    os.makedirs(os.path.dirname(dstp), exist_ok=True)
+    shutil.copyfile(srcp, dstp)
+    os.chmod(dstp, 0o755 if os.stat(srcp).st_mode & 0o111 else 0o644)
+with open(os.path.join(RX, B.MANIFEST), "w") as fh:          # the synthetic interpreter pins: nothing is downloaded
+    json.dump(manifest_doc, fh)
+
+
+def rgit(*args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "-C", RX, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                    "-c", "core.hooksPath=/dev/null"] + list(args), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+
+
+rgit("init", "-q")
+rgit("add", "-A")
+rgit("commit", "-q", "-m", "the working tree")
+real = B.stage(os.path.join(OUT, "real"), platform="linux", arch="x86_64", repo_root=RX,
+               cache_dir=os.path.join(ROOT, "stage-cache"), fetch=fake_fetch)["out"]
+real_sums = [ln.split("  ./", 1)[1] for ln in open(os.path.join(real, "SHA256SUMS")).read().splitlines()]
+C.check("G-C: the real bundle carries the whole runtime inventory", B.runtime_missing(
+    real_sums, lambda: open(os.path.join(real, B.GATE_PINS), "rb").read()), [])
+sys.path.insert(0, os.path.join(RX, "wellforge-plugin", "scripts"))
+from forgesched import gateruntime as GR  # noqa: E402
+C.check("G-C: the release root's gate-runtime digest is the plugin's (what the pinned image carries)",
+        GR.digest(real), GR.digest(os.path.join(RX, "wellforge-plugin")))
+sys.path.pop(0)
+
+PROBE = r"""
+import importlib, importlib.util, json, os, sys, types
+R = sys.argv[1]
+WITH_YAML = sys.argv[2] == "yaml"
+opened, errors, notes = set(), [], []
+def hook(event, args):
+    if event == "open" and isinstance(args[0], (str, bytes)):
+        p = os.fsdecode(args[0])
+        opened.add(os.path.normpath(p if os.path.isabs(p) else os.path.join(os.getcwd(), p)))
+sys.addaudithook(hook)
+def step(name, fn):
+    try:
+        out = fn()
+        if out is False or (isinstance(out, str) and out.startswith("!")):
+            errors.append("%s: %s" % (name, out))
+    except BaseException as e:
+        errors.append("%s: %s: %s" % (name, type(e).__name__, str(e)[:300]))
+S = os.path.join(R, "wellforge")
+sys.path.insert(0, S)
+def imports():
+    bad = []
+    for pkg in ("forgerun", "forgeworker", "forgesched", "forgenode"):
+        for dp, dns, fns in os.walk(os.path.join(S, pkg)):
+            dns[:] = sorted(d for d in dns if d not in ("__pycache__", "helpers"))   # helpers/ are scripts run by path
+            for fn in sorted(fns):
+                if fn.endswith(".py"):
+                    mod = os.path.relpath(os.path.join(dp, fn), S)[:-3].replace(os.sep, ".")
+                    mod = mod[:-9] if mod.endswith(".__init__") else mod
+                    try:
+                        importlib.import_module(mod)
+                    except BaseException as e:
+                        bad.append("%s (%s: %s)" % (mod, type(e).__name__, str(e)[:120]))
+    return "!" + "; ".join(bad) if bad else True
+step("import every control-plane module", imports)
+from forgesched import request as RQ, supervisor as SV, recovery as RC, gateruntime as GR, config as SC
+from forgerun import store as ST, importer as IM
+from forgeworker import run as WR, workspace as WS
+from forgeworker.backends import container as CT
+step("PLUGIN_DIR is the release root", lambda: RQ.PLUGIN_DIR == R == SV.PLUGIN_DIR or "!%s" % RQ.PLUGIN_DIR)
+for pr in RQ.PROFILES:
+    for rg in RQ.RIGORS:
+        step("compiled plan %s/%s" % (pr, rg), lambda pr=pr, rg=rg: bool(ST.read_plan_snapshot(RQ._plan_path({"profile": pr, "rigor": rg}))[1]))
+step("plugin version", lambda: ST.plugin_version() != "unknown")
+step("gate-runtime digest", lambda: len(GR.digest(SV.PLUGIN_DIR)) == 64)
+step("risk-policy version", lambda: SV.Supervisor._policy_version(types.SimpleNamespace(plugin_dir=SV.PLUGIN_DIR)) is not None)
+step("scripts run by path", lambda: all(os.path.isfile(p) for p in (SV.NATIVE_GATE, SV.WSINIT, RC.FORGE_WORKER, WR.SCRIPT,
+                                                                   WS.HELPER_PATH, CT.PROBE_PATH, CT.RELAY_PATH)))
+step("run-report via the importer", lambda: bool(IM._run_report().ACCEPTED_SCHEMAS))
+FS = []
+step("forge-state", lambda: FS.append(RQ.forge_state()) or True)
+step("the native profile in the catalogue", lambda: bool(FS[0].catalogue_profiles().get(FS[0].NATIVE)))
+step("native obligations", lambda: all(FS[0].native_obligations(t, R) is not None for t in RQ.RIGORS))
+if WITH_YAML:
+    step("security triggers", lambda: FS[0]._security_triggers() is not None)
+elif FS and FS[0]._security_triggers() is None:
+    notes.append("security-triggers.py imports pyyaml at load: native_assessment runs without its triggers")
+def native_gate():
+    sp = importlib.util.spec_from_file_location("probe_native_gate", SV.NATIVE_GATE)
+    m = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(m)
+    m._load_fs()
+    if WITH_YAML:
+        assert m.load_commands()
+    return True
+step("native-gate.py", native_gate)
+def adapter():
+    # everything named from the shipped declaration: the plugin never names the harness package itself
+    decl = json.load(open(os.path.join(R, "adapters", "contract", "declarations", "claude-code.execution.json")))
+    path = decl["implementation"]["path"]
+    top = path.split("/")[2]
+    mod = ".".join(path[len("adapters/runtime/"):-3].split("/"))
+    sys.path.insert(0, os.path.join(R, "adapters", "runtime"))
+    m = importlib.import_module(mod)
+    cls = [c for c in vars(m).values() if isinstance(c, type) and c.__module__ == mod and callable(getattr(c, "declaration", None))]
+    ad, contract = SC.load_adapter("claude-code", {
+        "import_dir": os.path.join(R, "adapters", "runtime"), "module": mod, "class": cls[0].__name__,
+        "contract_module": top + ".execution",
+        "settings": {"claude": "/usr/local/bin/claude", "plugin_dir": "/opt/wellforge/plugin",
+                     "credential_mode": "api-key-container", "model": "probe-model"}}, allow_sticky=True)
+    d = ad.declaration()
+    importlib.import_module(top + ".contract").runtime_schema()
+    return d.harness == "claude-code" and sys.modules[top].__file__.startswith(R + os.sep)
+step("claude-code execution adapter", adapter)
+if WITH_YAML:
+    def assessment():
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        os.makedirs(os.path.join(tmp, "specs", "x"))
+        spec = os.path.join(tmp, "specs", "x", "spec.md")
+        with open(spec, "w") as f:
+            f.write("---\nstatus: approved\nrigor: mvp\nrisk: low\nprofile: native\nfootprint:\n  - docs/notes.md\n---\n"
+                    "# x\n\n## Acceptance criteria\n\n- AC-1: a note exists.\n")
+        fm, err = FS[0].read_frontmatter(spec)
+        if err:
+            return "!" + err
+        a = FS[0].native_assessment(spec, fm, tmp, "specs/x")
+        ok, why = RQ.native_verdict({"rigor": "mvp"}, "low", fm, a)
+        return (a["policy"] is not None and ok) or "!%s %s" % (a, why)
+    step("submit assessment (frontmatter, risk policy, native verdict)", assessment)
+else:
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        notes.append("pyyaml is not importable: read_frontmatter refuses (forge-state.py:66-69)")
+print(json.dumps({"opened": sorted(opened), "errors": errors, "notes": notes, "path": sys.path}))
+"""
+
+
+def probe(release, flags, mode):
+    p = subprocess.run([sys.executable] + flags + ["-c", PROBE, release, mode], cwd=ROOT, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, env={"PATH": "/usr/bin:/bin", "HOME": ROOT, "TMPDIR": ROOT})
+    try:
+        return json.loads(p.stdout.decode().strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"errors": ["probe crashed: %s" % p.stderr.decode()[-800:]], "opened": [], "notes": [], "path": []}
+
+
+rels = os.path.realpath(real)
+node = probe(rels, ["-I", "-S", "-B"], "node")
+C.check("G-C: under the node's flags (-I -S -B) every runtime read is satisfied by the release alone", node["errors"], [])
+C.check("G-C: nothing of the repository is on the probe's sys.path", [x for x in node["path"] if x.startswith((REPO, RX))], [])
+C.check("G-C: no file outside the release is read (under -I -S -B)", [p for p in node["opened"]
+        if p.startswith((os.path.realpath(REPO) + os.sep, os.path.realpath(RX) + os.sep))], [])
+in_sums = set(real_sums)
+C.check("G-C: every release file the probe opened is digested in SHA256SUMS", [p for p in node["opened"]
+        if p.startswith(rels + os.sep) and not B.excluded(os.path.relpath(p, rels)) and os.path.relpath(p, rels) not in in_sums], [])
+C.true("G-C: the probe really read the release (compiled plans, gate pin, declaration, forge-state)", all(
+    os.path.join(rels, x) in node["opened"] for x in ("config/workflows/compiled/native/production.plan.json", B.GATE_PINS,
+                                                      "adapters/contract/declarations/claude-code.execution.json",
+                                                      "wellforge/forge-state.py", "scripts/native-gate.py")))
+for n_ in node["notes"]:
+    print("  KNOWN GAP (not a repository file; see docs/NODE-DEPLOYMENT.md): " + n_)
+has_yaml = subprocess.run([sys.executable, "-I", "-c", "import yaml"], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
+if has_yaml:
+    full = probe(rels, ["-I", "-B"], "yaml")
+    C.check("G-C: with pyyaml, submit's assessment and native-gate's commands read only the release", full["errors"], [])
+    C.check("G-C: no file outside the release is read (with pyyaml)", [p for p in full["opened"]
+            if p.startswith((os.path.realpath(REPO) + os.sep, os.path.realpath(RX) + os.sep))], [])
+else:
+    print("  SKIPPED: the pyyaml half of the probe (no pyyaml for this interpreter): frontmatter, risk-policy and "
+          "verification-commands reads are not exercised here - not a verification")
+
+# negative control: the release the dda62c7 SOURCES staged (the same files, minus everything they did not name)
+OLD_DSTS = ("wellforge/forge-node.py", "wellforge/forge-worker.py", "wellforge/forge-run.py", "wellforge/forge-sched.py",
+            "wellforge/forgenode/", "wellforge/forgeworker/", "wellforge/forgerun/", "wellforge/forgesched/",
+            "wellforge/config/node/", "wellforge/worker-image/", "wellforge/worker-image-gate/",
+            "wellforge/worker-image-claude/", "wellforge/egress-image/", "wellforge/history-verifier-image/")
+old = os.path.join(ROOT, "old-release")
+for rel_ in real_sums:
+    if rel_.startswith(OLD_DSTS):
+        os.makedirs(os.path.dirname(os.path.join(old, rel_)), exist_ok=True)
+        shutil.copyfile(os.path.join(real, rel_), os.path.join(old, rel_))
+neg = probe(os.path.realpath(old), ["-I", "-S", "-B"], "node")
+C.true("G-C negative control: the dda62c7 release fails the probe (%d failed reads)" % len(neg["errors"]), len(neg["errors"]) >= 5)
+for want in ("compiled plan native/production", "forge-state", "gate-runtime digest", "claude-code execution adapter"):
+    C.true("G-C negative control names: " + want, any(e.startswith(want) for e in neg["errors"]))
+old_missing = B.runtime_missing([r for r in real_sums if r.startswith(OLD_DSTS)], lambda: b"", lambda: b"")
+C.true("G-C negative control: runtime_missing names the omissions too (%d)" % len(old_missing),
+       {"wellforge/forge-state.py", B.GATE_PINS, B.ADAPTER_DECLARATION, "config/workflows/plan-0.1.schema.json"} <= set(old_missing))
 
 T.cleanup(ROOT)
 C.done()
