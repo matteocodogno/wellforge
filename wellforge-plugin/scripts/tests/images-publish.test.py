@@ -21,6 +21,14 @@ WF = os.path.join(REPO, ".github", "workflows", "images-publish.yml")
 with open(WF, encoding="utf-8") as f:
     TEXT = f.read()
 
+def textual_trust(text):
+    """The pyyaml-free checks, on the workflow's CODE only: every `#` comment (full-line or trailing) is removed first, so prose
+    that names a forbidden trigger cannot fail the check and a real trigger cannot hide behind one."""
+    code = "\n".join(ln.split(" #", 1)[0] for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    return ("pull_request" not in code, "workflow_dispatch" not in code, "schedule:" not in code,
+            "permissions: {}" in code, "packages: write" in code)
+
+
 print("# the workflow's trust boundary")
 try:
     import yaml
@@ -59,8 +67,17 @@ try:
             [r for r in runs if "org.opencontainers.image.source" in r or "image.source" in r], [])
     C.check("no harness image is named by the workflow", ("worker-claude" in TEXT, "worker-image-claude" in TEXT), (False, False))
 except ImportError:
-    C.check("pyyaml unavailable: textual trust checks", ("pull_request" not in TEXT, "workflow_dispatch" not in TEXT,
-            "permissions: {}" in TEXT, "packages: write" in TEXT), (True, True, True, True))
+    C.check("pyyaml unavailable: textual trust checks (on the workflow's code, comments stripped)",
+            textual_trust(TEXT), (True, True, True, True, True))
+
+# The textual fallback judges code, never prose: a comment that NAMES a forbidden trigger is not one, and a real trigger
+# line still fails it (negative regression for the comment-blind fallback that misread the trigger note, CI 49183563608).
+C.check("textual fallback: a comment naming pull_request is not a trigger",
+        textual_trust("# no pull_request trigger here\non:\n  push:\n    branches: [publish/images-*]\npermissions: {}\n"
+                      "jobs:\n  publish:\n    permissions:\n      packages: write\n")[0], True)
+for bad in ("on:\n  pull_request:\n", "on: [push, pull_request_target]\n", "on:\n  workflow_dispatch:\n",
+            "on:\n  schedule:\n    - cron: '0 0 * * *'\n", "on: pull_request # a note\n"):
+    C.check("textual fallback: a real trigger is refused: %r" % bad, all(textual_trust(bad)), False)
 
 print("# the publish script")
 spec = importlib.util.spec_from_file_location("publish", os.path.join(REPO, "adapters", "images", "publish.py"))

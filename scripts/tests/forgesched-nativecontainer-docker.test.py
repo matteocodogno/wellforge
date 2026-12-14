@@ -352,7 +352,11 @@ R.NATIVE_HISTORY_BACKENDS = ("host", "container")      # in process only (module
 with open(EXEC_WORKER) as f:
     _worker_src = f.read()
 w = L.World(root=os.path.join(TMP, "world"), clock=None,
-            files={"specs/0001-demo/spec.md": SPEC, WORKER_REL: _worker_src, PROBE_REL: PROBE, "docs/.keep": ""})
+            # the baseline (worker, probe, docs/) is committed before the spec, which is committed on its own: the order the
+            # plugin's predating check requires on the host and in the trusted verifier alike (CI 49183563608 ran a fixture
+            # with everything in one commit, and the verifier correctly refused it as predating work)
+            baseline={WORKER_REL: _worker_src, PROBE_REL: PROBE, "docs/.keep": ""},
+            files={"specs/0001-demo/spec.md": SPEC})
 watch = None
 try:
     L.write_private(os.path.join(w.state, "runner.json"),
