@@ -239,14 +239,23 @@ ci-stage)
   OP="${SUDO_USER:-}"; [ -n "$OP" ] && [ "$OP" != root ] || die ci-stage "run through sudo from the runner user (SUDO_USER)"
   WS="${GITHUB_WORKSPACE:-}"; [ -d "$WS/.git" ] || die ci-stage "GITHUB_WORKSPACE is not the checkout (preserve it through sudo)"
   # as the g1-host.sh stage: a clean clone of the checked-out commit, staged by the unprivileged user with /usr/bin/python3
-  # under a root-owned parent (the first stage refuses an ACL or a writable parent; the runner's /home carries an ACL)
-  install -d -m 0755 -o root -g root /usr/local/wf-stage
-  T="$(mktemp -d /usr/local/wf-stage/g1.XXXXXX)"; chown "$OP" "$T"; chmod 0755 "$T"
+  # under a root-owned parent (the first stage refuses an ACL or a writable parent; the arm runner image carries ACLs on /home
+  # and /opt, CI run 48879059086/48868852232). /usr/lib is the chain the arm64 integration job already proved (/, /usr, /usr/lib).
+  install -d -m 0755 -o root -g root /usr/lib/wf-stage
+  T="$(mktemp -d /usr/lib/wf-stage/g1.XXXXXX)"; chown "$OP" "$T"; chmod 0755 "$T"
   asop() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin HOME="$T" "$@"); }
   SHA="$(asop git -C "$WS" rev-parse HEAD)"
   asop git clone --quiet --no-checkout "$WS" "$T/src"
   asop git -C "$T/src" -c advice.detachedHead=false checkout --quiet --detach "$SHA"
-  asop /usr/bin/python3 -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" check > /dev/null || die ci-stage "the first stage refuses /usr/bin/python3"
+  if ! asop /usr/bin/python3 -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" check > "$G1/work/check.json"; then
+    # name the refused path, and show the mode and ACL of every ancestor of it (a refusal must be diagnosable from one run)
+    cat "$G1/work/check.json" >&2
+    RP="$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["error"]["detail"]["path"])' "$G1/work/check.json" 2>/dev/null || true)"
+    for p in ${RP:+"$RP"} "$T/src/wellforge-plugin/scripts/forge-node.py" "$(readlink -f /usr/bin/python3)"; do
+      namei -m "$p" >&2 || true; getfacl -p "$(dirname "$p")" >&2 2>/dev/null || true
+    done
+    die ci-stage "the first stage refuses /usr/bin/python3 or the staged script: $(head -c 400 "$G1/work/check.json" | tr '\n' ' ')"
+  fi
   asop /usr/bin/python3 -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" stage --out "$T/bundle" --platform linux --arch arm64 \
     --cache "$T/cache" > "$G1/work/stage.json" || { head -c 1500 "$G1/work/stage.json" >&2; die ci-stage "forge-node stage"; }
   rm -rf "$SRC" "$G1/bundle"; install -d -m 0755 -o root -g root /opt/wf-g1 "$SRC"

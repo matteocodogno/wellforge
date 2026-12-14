@@ -1465,10 +1465,6 @@ jobs:
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-scheduler.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-ownership.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-autonomous.test.py
-      # WF-008C G-A: the node's production wiring through the REAL target_scheduler, autonomous.serve and Supervisor on an
-      # installed-like layout (no Docker); the synthetic acceptance adapter's worker program run locally (no network).
-      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgenode-wiring.test.py
-      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-acceptance.test.py
       # WF-009 T8: the retry policy truth table and the approval-binding / role / glob guards (forgesched-mutants.py
       # re-runs this suite per mutant, by hand), then the attempt supervisor on a real store, real git and the fake
       # adapter: bind ordering, deadlines, the WF-008A result-mapping table (run_attempt is a mapping double there),
@@ -1662,6 +1658,16 @@ jobs:
       # WF-008C A1: the attempt-authorization verifier reads the root-owned <etc> and admits no sticky ancestor (no allow_sticky
       # seam), so its suite needs the same protected temp dir (it refuses to run, as a FAIL, under a world-writable one).
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-a1.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
+      # WF-008C G-A: the node's production wiring through the REAL target_scheduler, autonomous.serve and Supervisor on an
+      # installed-like layout (no Docker); the synthetic acceptance adapter's worker program run locally (no network). The
+      # wired scheduler judges its state chain as a node does (no sticky ancestor): the same protected temp dir (CI run
+      # 49266652989 ran it under /tmp in the hooks job: install_unsafe (state_unsafe), as the product must answer).
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgenode-wiring.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-acceptance.test.py
         env:
           TMPDIR: /usr/local/wf-tmp
       # WF-008B: the node-deployment suites (standard library only, staging roots and fake system seams; none of them is real-host
@@ -2319,6 +2325,19 @@ jobs:
           sudo chmod 0755 /opt
           sudo setfacl -b -k /opt
           ls -ld /opt; getfacl -p /opt || true; ls -ld /etc/systemd/user /etc/tmpfiles.d || true
+          # The arm runner image (never used for a node install before) carries ACLs where the x86 one has none (/opt above,
+          # /home). Every ancestor the installed node's protected paths and the staging copy hang from is audited, printed, and
+          # made what an administrator's base system is (root-owned, no ACL, not group/other-writable): ephemeral runner only;
+          # no product check changes. The printed lines are the evidence of what the image carried.
+          for d in / /usr /usr/lib /usr/local /usr/bin /etc /etc/systemd /etc/systemd/system /var /var/lib /run /opt; do
+            [ -d "$d" ] || continue
+            if [ -n "$(getfacl -s -p "$d" 2>/dev/null)" ] || [ -n "$(find "$d" -maxdepth 0 \( -perm -g=w -o -perm -o=w \) ! -perm -1000 2>/dev/null)" ] \
+               || [ "$(stat -c %u "$d")" != 0 ]; then
+              echo "::warning::runner image: $d is $(stat -c '%A %U:%G' "$d")$(getfacl -s -p "$d" >/dev/null 2>&1 && [ -n "$(getfacl -s -p "$d")" ] && echo ' with an ACL'); normalising"
+              sudo setfacl -b -k "$d"; sudo chmod go-w "$d"; sudo chown root:root "$d"
+            fi
+            echo "ok: $(stat -c '%A %U:%G %n' "$d")"
+          done
           systemctl is-active docker || true
       - name: Stage, install, credential, catalogue and adapters
         run: |

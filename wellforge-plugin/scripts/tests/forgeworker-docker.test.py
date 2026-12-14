@@ -228,7 +228,10 @@ class Raw:
         return self.json("GET", "/version")
 
     def exists(self, kind, ident):
-        return self.call("GET", "/%s/%s" % (kind, ident))[0] == 200
+        # a container is inspected at /containers/{id}/json: /containers/{id} is no route at all (404 for every id, which
+        # made every `exists("containers", ...)` False whatever the daemon held; found by X9 in CI run 49266652989)
+        path = "/containers/%s/json" % ident if kind == "containers" else "/%s/%s" % (kind, ident)
+        return self.call("GET", path)[0] == 200
 
     def list(self, kind, filters=None, all_=True):
         q = "?all=1" if kind == "containers" and all_ else "?"
