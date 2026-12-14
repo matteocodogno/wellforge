@@ -42,6 +42,8 @@ CI quality gates (`.github/workflows/` + `gates/`). What it does and why:
   (regenerates `schema_subset.py`, the compiled plans, goldens and prose blocks); `check` is the CI form.
 - **Release:** `mise run release:<plugin|template|cli> -- <patch|minor|major>` or
   `mise run release:gates` (the next N) — plan; add `--execute`, then `--push`. Never by hand.
+  `main` is protected (PR only): `--prepare` on `release/<tag>` → PR → `--publish --sha <merged>`
+  (tag only) — `docs/RELEASING.md`, "Protected main".
 - **Once per clone:** `mise trust && mise install && mise run setup` (pinned Python + pyyaml in
   `.venv`), then `./scripts/setup-git-policy.sh`.
 

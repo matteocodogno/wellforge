@@ -28,6 +28,33 @@ page against the repository: a command or script named here that does not exist 
 Each series section below repeats the same three labelled items (Tree, CI, Pilot CI), so that
 none is skipped by reading only one section.
 
+## Protected main: prepare, pull request, publish
+
+`main` takes changes only through a pull request with its required checks green, and GitHub's
+rebase merge writes new commits, so a tag cut before the merge names a commit `main` never
+contains. On a protected `main` the release is two operations of the same script with the PR
+between them. Nothing pushes `main` and nothing is tagged by hand.
+
+1. **Prepare** on a branch named exactly `release/<tag>` that contains `origin/main`:
+   `scripts/release.sh plugin X.Y.Z --prepare --execute --push`. It runs the same checks (CI
+   green on `origin/main`, tag free, migration entry, bump, `check-all.sh --quick`), makes the
+   release commit, creates no tag and pushes only `release/<tag>`. Open the PR from it:
+   `gh pr create --base main --head release/<tag>`.
+2. **Promote** the PR with a rebase merge once every required check is green on the PR head.
+   No admin merge, no direct push.
+3. **Publish** from a checkout of the merged commit, after `main`'s own CI run on it is green:
+   `scripts/release.sh plugin X.Y.Z --publish --sha <merged sha> --execute --push`. It refuses a
+   commit that is not on `origin/main`, is not the `chore(<series>): release …` commit moving
+   the version to exactly X.Y.Z, touches more than the version files, or has been superseded
+   (`main` records another version). It also refuses one whose `ci` run or any required status
+   check of `main` is not green on that commit (unreadable counts as not green) and a tag that
+   exists elsewhere. Then it runs `check-all.sh --quick`, creates the annotated tag with the same
+   message (evals status included) and pushes **the tag only**. A tag already on that commit is
+   reported as published. Then item 3 of "Every series" applies.
+
+The same two operations serve the template (`release/vX.Y.Z`) and gates (`release/gates-vN`,
+publish with the exact `N`) series. The CLI keeps its own procedure.
+
 ## template (`vX.Y.Z`)
 
 Rule: [the series](VERSIONING.md#before-any-tag-scriptscheck-allsh).
@@ -62,7 +89,11 @@ Rule: [the plugin series](VERSIONING.md#a-plugin-v-tag-reports-whether-the-promp
 - Tree: `mise run check:full`.
 - CI: green on HEAD at job level, with `scripts/pilot-evidence.py runs` as in "Every series" item 2.
 - Evals: `scripts/check-evals-fresh.sh` reports fresh. Cut with
-  `mise run release:plugin -- <bump> --execute --push`.
+  `mise run release:plugin -- <bump> --execute --push`, or on a protected `main` with
+  `mise run release:plugin -- X.Y.Z --prepare --execute --push` and, after the merge,
+  `mise run release:plugin -- X.Y.Z --publish --sha <merged sha> --execute --push`
+  ([Protected main](#protected-main-prepare-pull-request-publish)). A stale report does not
+  refuse the release; the tag message records it as STALE.
 - Pilot CI: not applicable. The pilots install the plugin from the marketplace and none of
   their workflows runs it (WF-003 plan, I-2).
 - Listing metadata: `displayName`, `homepage`, `repository`, `icon` (`./assets/icon.png`),

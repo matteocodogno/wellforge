@@ -437,7 +437,11 @@ Plugin, template and gates releases are cut by `scripts/release.sh`, the CLI by
 the AGENTS.md versions line (the `gates_ref` default in `copier.yml` is a template file and
 moves with a template release). `release.sh` plans by default; `--execute` bumps every place the version lives, refuses a
 release with no migration entry or on a commit whose CI is not green on GitHub, runs `check-all.sh` on the bumped tree, commits, tags and
-asserts the commit carries one tag; `--push` publishes. Its matrix
+asserts the commit carries one tag; `--push` publishes. On a protected `main` (no direct push,
+and a rebase merge that rewrites commits) the same steps are split around a pull request:
+`--prepare` makes the release commit on `release/<tag>` without a tag and pushes only that
+branch; `--publish`, on the merged commit, re-verifies the version files, the required checks
+and the tag, then tags it and pushes the tag only (docs/RELEASING.md, "Protected main"). Its matrix
 (`scripts/tests/release.test.sh`) runs in a throwaway clone against a local bare origin.
 
 **Never tag two series on the same commit.** Copier ignores `gates-v*` and `plugin-v*` when
