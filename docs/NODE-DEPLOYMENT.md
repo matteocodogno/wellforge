@@ -342,9 +342,12 @@ a name selects and its few settings; where the code is, and which image and CLI 
               "synthetic-acceptance": {"kind": "synthetic-acceptance",
                                        "deliverable": {"path": "hello.txt", "content": "hello\n"},
                                        "digest_probe": {"name": "ANTHROPIC_API_KEY", "expected_sha256": "<sha256 of the stored value>"},
-                                       "egress_probe": {"host": "example.org", "port": 443, "via": "proxy", "expect": "allowed"}}}}
+                                       "egress_probe": {"host": "example.com", "port": 443, "via": "proxy", "expect": "allowed"}}}}
 ```
 
+- **The egress probe's host must not be `example.org`.** WF-008A's egress self-check, run through each attempt's relay before
+  the worker starts, uses `example.org` as its fixed denied host; a profile that allows it fails that check on every attempt
+  (`egress_unverified`). The acceptance window uses `example.com`.
 - **The name is the kind.** A run request names its adapter (`harness.adapter`) from a closed list: `claude-code` or
   `synthetic-acceptance` (`fake` exists only for in-process tests and every node refuses it). So each entry's name must be
   its `kind`; anything else could never be selected and is refused by `adapters set` (`config_invalid`, reason

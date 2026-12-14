@@ -225,8 +225,12 @@ def judge(mode, f, a):
                   and e.get("status") == "200" for e in eg),
               "the egress probe through the attempt's proxy: CONNECT %s:443 answered 200 (%s)" % (a.host, eg[-1:] or "none"))
         relay = [d for at in ex for d in at.get("relay") or []]
-        check(any(d.get("host") == a.host for d in relay) and all(d.get("host") == a.host for d in relay),
-              "the per-run relay logged the CONNECT to %s and nothing else (%s)" % (a.host, relay[:3]))
+        # the relay also logs WF-008A's egress self-check through it (denied hosts, the SNI mismatch, the positive control),
+        # so: the probe's host was allowed, and every ALLOWED entry names that host on 443 (denials of others are expected)
+        allowed = [d for d in relay if d.get("decision") == "allowed"]
+        check(any(d.get("host") == a.host for d in allowed)
+              and all(d.get("host") == a.host and str(d.get("port", 443)) == "443" for d in allowed),
+              "the per-run relay allowed %s:443 and nothing else (%d allowed of %d logged: %s)" % (a.host, len(allowed), len(relay), allowed[:3]))
         procs = sorted({r.get("procedure") for r in a1})
         check({"native-execute", "native-review"} <= set(procs) and all(r.get("consumed_at") for r in a1),
               "the A1 records were consumed, one per attempt (%s)" % procs)
@@ -258,7 +262,8 @@ def judge(mode, f, a):
         atts = _atts(f)
         check(all(at.get("state") not in ("running", "pending", "launching") for at in atts),
               "every attempt reached a terminal state after the restart (%s)" % sorted({at.get("state") for at in atts}))
-        rec = sorted(j.get("at") for j in f.get("node_journal") or [] if str(j.get("at")) >= (a.since or ""))
+        rec = sorted(j.get("at") for j in f.get("node_journal") or []
+                     if str(j.get("at")) >= (a.since or "") and j.get("event") == "acquired")   # not the old process's release
         check(bool(rec), "the restarted service journaled its ownership/recovery after %s" % a.since)
         late = [at for at in atts if str(at.get("created_at")) >= (a.since or "")]
         check(all(rec and str(at.get("created_at")) >= rec[0] for at in late),
@@ -305,7 +310,7 @@ def main(argv):
     s.add_argument("--digest")
     s.add_argument("--hv-image", dest="hv_image")
     s.add_argument("--slot")
-    s.add_argument("--host", default="example.org")
+    s.add_argument("--host", default="example.com")
     s.add_argument("--since")
     a = ap.parse_args(argv)
     if a.cmd == "judge":

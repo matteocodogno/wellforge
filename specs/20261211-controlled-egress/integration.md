@@ -848,6 +848,7 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 | 6 | ci 49196886448 (workflow_dispatch) | integration CI after remediation round 2 (fixture order, verify-gate depth 2, Docker-free replay) | 0cc5582 | **failed** (61 success, 2 failure, 3 skipped): **H1/H7 ran end to end on the real daemon with the published images**: the run closed accepted, prepare and verify delegated and accepted ("every delegated history check passed"), both verifier tasks succeeded, H7 held (`.git/shallow` = input, one commit, one ref, nothing unreachable, no alternates or promisor), teardown left nothing. One check failed on its own expectation (the daemon reported `NetworkMode none` with no network attached, where it wanted the `none` endpoint listed). plugin hooks: `forgenode-images` ran under the runner's sticky `/tmp`. §7.12 |
 | 7 | ci 49204713229 (workflow_dispatch) | integration CI after remediation round 3, with the D-NATCONT-1 widening | 77397d4 | **success** (63 success, 3 skipped: Homebrew advisory, prompt evals optional, release guard tag-only). wf008c-arm64-integration on the published images: `forgesched-nativecontainer-docker` 23/0 (H1 run closed accepted, H7 held, teardown left nothing) and `forgeworker-docker` X sections 31/0 (nothing left, worker image removed) |
 | 8 | ci 49266652989 (workflow_dispatch) | integration CI after the installed-node closure round (tracks A–D), rebased on main 93e4945 | b826051 | **failure**. `forgeworker-docker` X9 (I12b) failed 2 checks on all three real-daemon jobs (x86 rootful 302/2, x86 rootless 302/2, arm64 106/2): the suite's `RAW.exists("containers", id)` queried `/containers/{id}`, which is no Docker route, so it was False for every id (the reconcile itself reported `ownership_mismatch` and blocked, as required). The same helper had made the AC-10.7 "worker container is gone" check at line 1276 vacuous since T14. `forgenode-installed-acceptance` stopped at its first phase: the first stage refused `/usr/bin/python3` or the staged script under `/usr/local/wf-stage` on the arm runner image (the refusal was sent to /dev/null; first node install ever attempted on that image). `plugin hooks`: the new `forgenode-wiring` suite ran under the runner's sticky /tmp and the wired scheduler answered `install_unsafe (state_unsafe)`, as a node must. `forgenode-linux-e2e` (WF-008B, x86): one check, "doctor (root) is ok": since G-A a node with no WF-008C pieces reports its capability rows FAIL with their actions, by design. Every other job green. Remediation round 4, §7.14 |
+| 9 | ci 49272372774 (workflow_dispatch) | remediation round 4 | c59882d | **failure** (62 success, 3 skipped, 2 failure). Fixed in round 4 and green: the three real-daemon `forgeworker-docker` jobs (X9 with the corrected `RAW.exists`), the arm64 integration job, the wiring suites in the protected temp dir. `forgenode-installed-acceptance`: the arm-runner ACL audit passed; `stage` was refused `group_other_writable` on the clean clone (sudo imposes no umask on the runner). `forgenode-linux-e2e`: the by-row doctor check required a `code` that capability rows do not carry (their reason word is the detail). Remediation round 5, §7.15 |
 
 Budget: originally at most **5** explicitly started CI or image-publication workflow runs. The operator's
 "Autonomous WF-008C completion" authorization (2026-12-13, after run 4) extends this to **8** in total, including the
@@ -1271,3 +1272,42 @@ CI provisioning, none in the product:
    whole doctor ok, with every capability wired, is asserted by `forgenode-installed-acceptance`.
 
 Budget after this round: 8 of 11 runs used (run 11 reserved for the final protected PR), remediation 4 of 5.
+
+
+### 7.15 Remediation round 5 (CI 49272372774) and the pre-G1 rehearsal
+
+The last authorized remediation round. Besides the two run-9 defects (umask 022 inside every staged or service-identity
+write of the driver; the e2e capability rows asserted by reason word and action, the missing doctor `code` recorded as
+minor debt), a **pre-G1 rehearsal** ran the G1 host driver and the guest's pre-image phases on a disposable guest under
+the dedicated `LIMA_HOME` (no image, no credential, no operator step; not G1 evidence; each guest destroyed, host
+invariants unchanged). It found four G1 blockers that no CI job exercises, all in the G1 drivers:
+
+1. `forge-node stage` on the macOS host refuses the Linux interpreter archive (`case_collision`): the bundle is now staged
+   in the guest by the same `stage` phase CI uses, from a git bundle of exactly G1_SHA (stage ships tracked files only).
+2. The instance name `wf008c-g-<8 hex>` made Lima's ssh socket path exactly 104 characters: it is `wfg1-<8 hex>`, and
+   `create` checks the bound.
+3. The Docker packages socket-activate `docker.socket`; prereq stops, disables and masks the rootful units before its
+   unchanged "no rootful daemon" check.
+4. Before `register-runtime`, `verify` names `/run/wellforge` missing (created by tmpfiles at activation): predoctor
+   accepts exactly that one finding.
+
+A false "host invariants differ" (the `~/.lima` listing included `..`, the home directory) was corrected to `ls -lA`.
+With these, the rehearsal passed `stage`, `prereq`, `install`, `k1`, `catalogue` and `predoctor` on Ubuntu 24.04 arm64
+(bundle staged in the guest, B1 checks, install with the synthetic acceptance profile, K1 round trip, catalogue and
+adapters, `adapters set fake` refused, the rootless network driver with host loopback disabled).
+
+An independent read-only review of the post-image phases (never executed before run 10) found, and this round fixes:
+the synthetic profile allowed `example.org`, the fixed denied host of WF-008A's egress self-check, so every attempt would
+have ended `egress_unverified` (now `example.com`; documented in NODE-DEPLOYMENT.md); the relay judge required "nothing
+but the probe's host" although the self-check's own entries share the log (now: every *allowed* entry is that host on
+443); `tamper` hashed `/etc/wellforge` before its own A1 records were written; K8 read the capability row instead of
+doctor's `credentials` check; `restart_ready` returned before the wiring report and the gateway socket; the restart
+scenario now reconciles every 60 s while waiting (recovery skips a live lease, and nothing re-runs it on a timer); the
+recovery judge reads only `acquired` ownership entries; cancel, enforcement and tamper set their own held turn; the
+in-worker write probe must have run (it was vacuous on a failed exec, and is now OBSERVED, the host checks being the
+evidence); the leftover check covers every `wf-` kind; a relay removed between `ps` and `inspect` no longer aborts.
+Recorded as debt: the catalogue accepts a profile allowing `example.org`, which can never pass the self-check; it
+should be refused at `catalogue set` with an action.
+
+Budget after this round: 9 of 11 runs used; run 10 is the last integration run before the reserved final-PR run 11;
+remediation 5 of 5. A failure of run 10 that needs a code change is a stop condition.

@@ -28,7 +28,7 @@ few settings; WHERE its code is is fixed by the release (never a path from the f
                   "synthetic-acceptance": {"kind": "synthetic-acceptance",
                                            "deliverable": {"path": "hello.txt", "content": "hi\\n"},
                                            "digest_probe": {"name": "WF008C_SYNTHETIC", "expected_sha256": "<64 hex>"},
-                                           "egress_probe": {"host": "example.org", "port": 443, "via": "proxy",
+                                           "egress_probe": {"host": "example.com", "port": 443, "via": "proxy",
                                                             "expect": "allowed"},
                                            "timeout_s": 600, "hold_s": 0}}}
 
