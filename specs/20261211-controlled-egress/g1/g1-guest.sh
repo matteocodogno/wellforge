@@ -256,7 +256,12 @@ stage)
   else
     [ -s "$G1/state/sha" ] || die stage "no pushed sha (g1-host.sh push)"
     SHA="$(cat "$G1/state/sha")"
-    asop cp -R "$SRC" "$T/src"
+    command -v git >/dev/null || die stage "git is not installed in the guest"
+    # stage ships tracked files only: clone the pushed git bundle (sha256-checked by the host push) and check out the sha
+    install -m 0644 -o "$OP" /var/lib/wf-g1-in/src.gitbundle "$T/src.gitbundle"
+    asop git clone --quiet --no-checkout "$T/src.gitbundle" "$T/src"
+    asop git -C "$T/src" -c advice.detachedHead=false checkout --quiet --detach "$SHA"
+    [ "$(asop git -C "$T/src" rev-parse HEAD)" = "$SHA" ] || die stage "the pushed git bundle does not check out $SHA"
   fi
   if ! asop /usr/bin/python3 -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" check > "$G1/work/check.json"; then
     # name the refused path, and show the mode and ACL of every ancestor of it (a refusal must be diagnosable from one run)

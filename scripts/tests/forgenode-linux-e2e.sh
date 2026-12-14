@@ -317,17 +317,18 @@ say "--- doctor --json (root), summary"; fn doctor --json | python3 -c 'import j
 # This job installs a node with no WF-008C execution pieces (the private linux/arm64 images cannot run on this x86 runner, and
 # it sets no adapters): since the installed-node wiring (WF-008C G-A) doctor rightly reports those capability rows as FAIL,
 # each with its fix, so the overall exit is non-zero BY DESIGN here. Asserted exactly: every row that is not a capability is
-# ok, and every capability row is ok or a FAIL that names its code and an action. A capability that is wired and ok, and the
+# ok, and every capability row is ok or a FAIL that names its closed reason word (the detail's first word; a reason outside
+# doctor's code registry is not repeated as `code`, CI run 49272372774) and an action. A capability that is wired and ok, and the
 # whole doctor ok, are asserted by the forgenode-installed-acceptance job (linux/arm64, images pulled, adapters set).
 DOCROWS="$(fn doctor --json | python3 -c 'import json,sys
 d = json.load(sys.stdin)
 bad = [c["name"] for c in d["checks"] if not c["name"].startswith("capability:") and c["outcome"] != "ok"]
 cap = [c for c in d["checks"] if c["name"].startswith("capability:")]
-badcap = [c["name"] for c in cap if c["outcome"] != "ok" and not (c["outcome"] == "fail" and c.get("code") and c.get("action"))]
+badcap = [c["name"] for c in cap if c["outcome"] != "ok" and not (c["outcome"] == "fail" and c.get("action") and c.get("detail", "").split(" ")[0].replace("_", "").isalpha())]
 print("non-capability-not-ok=%s capability-without-action=%s capabilities=%s" % (bad, badcap, [(c["name"], c["outcome"], c.get("code")) for c in cap]))
 sys.exit(0 if cap and not bad and not badcap else 1)')"; DRC=$?
 say "doctor rows: $DOCROWS"
-assert "doctor (root): every non-capability row ok, every capability row ok or a FAIL with its code and action" test "$DRC" = 0
+assert "doctor (root): every non-capability row ok, every capability row ok or a FAIL with its reason and action" test "$DRC" = 0
 ev AC-1 "doctor as root, by row (no WF-008C execution pieces on this node)" "$DOCROWS"
 say "--- doctor as the operator (not root): unreadable items must be 'unverifiable', never ok"
 cleanenv "$PY" -I -S -B "$FNS" doctor | head -30 || true
