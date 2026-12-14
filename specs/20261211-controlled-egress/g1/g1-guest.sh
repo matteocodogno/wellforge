@@ -349,7 +349,10 @@ prereq)
     uidmap slirp4netns dbus-user-session git > "$G1/work/apt.log" 2>&1 || { rm -f /usr/sbin/policy-rc.d; tail -20 "$G1/work/apt.log"; die prereq "apt-get install"; }
   rm -f /usr/sbin/policy-rc.d
   apt-mark hold docker-ce docker-ce-cli docker-ce-rootless-extras containerd.io >/dev/null
-  systemctl disable docker.service docker.socket containerd.service >/dev/null 2>&1 || true
+  # the packages enable docker.socket and systemd activates it at once (policy-rc.d holds back the services, not the socket
+  # unit: pre-G1 rehearsal, 2026-12-14): stopped, disabled and masked, so nothing can socket-activate a rootful daemon
+  systemctl disable --now docker.socket docker.service containerd.service >/dev/null 2>&1 || true
+  systemctl mask docker.socket docker.service containerd.service >/dev/null 2>&1 || true
   for u in docker.service docker.socket containerd.service; do
     [ "$(systemctl is-active "$u" 2>/dev/null || true)" != active ] || die prereq "$u is active (the guest must not run a rootful daemon)"
   done
