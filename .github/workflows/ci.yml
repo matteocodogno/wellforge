@@ -2343,7 +2343,7 @@ jobs:
         run: |
           set -euo pipefail
           G=specs/20261211-controlled-egress/g1/g1-guest.sh
-          for p in ci-stage prereq install k1 catalogue predoctor; do
+          for p in stage prereq install k1 catalogue predoctor; do
             sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID,GITHUB_WORKSPACE bash "$G" "$p"
           done
       - name: Pull the pinned images (job token on stdin only)

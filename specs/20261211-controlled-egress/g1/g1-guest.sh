@@ -4,7 +4,7 @@
 #
 # Runs as root (`sudo`), either INSIDE the disposable protected Linux guest from the pinned sha's `git archive` copy at
 # /opt/wf-g1/src, or on a GitHub-hosted runner (GITHUB_ACTIONS=true and RUNNER_ENVIRONMENT=github-hosted, preserved through
-# sudo), where phase `ci-stage` stages the bundle and the source copy first. It refuses anywhere else. One subcommand per
+# sudo), where phase `stage` stages the bundle and the source copy first. It refuses anywhere else. One subcommand per
 # phase; each phase needs the phases before it (markers in /var/lib/wf-g1/state), is idempotent (a completed phase is
 # reported and skipped; a phase interrupted half-way refuses where re-running would be unsafe) and fails closed: the first
 # failed check ends the phase with a non-zero status.
@@ -22,7 +22,8 @@
 #
 # Phases, in order (B = before the operator step, safe to run unattended; O = the operator step; A = after it; G = guest
 # only; C = CI only):
-#   C ci-stage    forge-node stage (linux/arm64) from a clean clone of the checkout, the source copy, the digest
+#   B stage       forge-node stage (linux/arm64) on Linux (CI: from a clean clone of the checkout, then the source copy;
+#                 guest: from the pushed source archive), the digest
 #   B prereq      administrator prerequisites (guest: Docker apt key, pinned packages, no rootful daemon; CI: the
 #                 forgenode-linux-e2e job's prerequisites, the runner's rootful dockerd left alone), delegate.conf, sysctl
 #   B install     forge-node check/plan, the printed provisioning lines, install --acceptance-profile synthetic
@@ -72,7 +73,7 @@ if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-host
 elif ! grep -qsx 'wf008c-g1 protected guest' /etc/wf-g1-guest; then
   echo "refusing: this host is neither a WF-008C G1 guest (/etc/wf-g1-guest is written by g1-host.sh push) nor a GitHub-hosted runner" >&2; exit 2
 fi
-if [ "${1:-}" != ci-stage ]; then
+if [ "${1:-}" != stage ] || [ "$CI_MODE" = 0 ]; then
   [ -d "$SRC/specs/20261211-controlled-egress/g1" ] || { echo "refusing: $SRC is not the pushed or staged source" >&2; exit 2; }
 fi
 install -d -m 0755 -o root -g root "$G1" "$G1/state" "$G1/run"
@@ -113,7 +114,6 @@ phase_is() { [ "$(status_phase)" = "$1" ]; }
 doctor_rows() { fn doctor --json | /usr/bin/python3 -I -c 'import json,sys
 d=json.load(sys.stdin); print("ok=%s" % d["ok"])
 for c in d["checks"]: print("%s|%s|%s|%s|%s" % (c["name"], c["outcome"], c.get("code") or "-", " ".join(str(c.get("detail","")).split())[:200], " ".join(str(c.get("action") or "").split())[:200]))'; }
-ci_only() { [ "$CI_MODE" = 1 ] || { ev "$1" NOT-RUN "CI only"; exit 0; }; }
 guest_only() { [ "$CI_MODE" = 0 ] || { ev "$1" NOT-RUN "G1 guest only (CI runs the installed-node phases, not the suites)"; mark "$1"; exit 0; }; }
 
 # ── the run phases' tools ───────────────────────────────────────────────────────────────────────────
@@ -234,22 +234,30 @@ protected_hashes() {
 PHASE="${1:-}"
 case "$PHASE" in
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
-ci-stage)
-  ci_only ci-stage
-  skip_if_done ci-stage
-  OP="${SUDO_USER:-}"; [ -n "$OP" ] && [ "$OP" != root ] || die ci-stage "run through sudo from the runner user (SUDO_USER)"
-  WS="${GITHUB_WORKSPACE:-}"; [ -d "$WS/.git" ] || die ci-stage "GITHUB_WORKSPACE is not the checkout (preserve it through sudo)"
-  # as the g1-host.sh stage: a clean clone of the checked-out commit, staged by the unprivileged user with /usr/bin/python3
-  # under a root-owned parent (the first stage refuses an ACL or a writable parent; the arm runner image carries ACLs on /home
-  # and /opt, CI run 48879059086/48868852232). /usr/lib is the chain the arm64 integration job already proved (/, /usr, /usr/lib).
+stage)
+  # the node bundle is staged ON LINUX (a macOS host refuses the Linux interpreter archive: its terminfo tree holds names
+  # that differ only in case, `case_collision`, manifest.py _check_fold), by the unprivileged user with /usr/bin/python3,
+  # under a root-owned parent (the first stage refuses an ACL or a writable parent; the arm runner image carries ACLs on
+  # /home and /opt, CI run 48879059086/48868852232). /usr/lib is the chain the arm64 integration job already proved.
+  # CI: from a clean clone of the checkout, then the source copy at $SRC. Guest: from the source archive g1-host.sh pushed
+  # to $SRC (sha256-checked there), with the guest's own network for the pinned artifacts.
+  skip_if_done stage
+  OP="${SUDO_USER:-}"; [ -n "$OP" ] && [ "$OP" != root ] || die stage "run through sudo from an unprivileged user (SUDO_USER)"
   install -d -m 0755 -o root -g root /usr/lib/wf-stage
   T="$(mktemp -d /usr/lib/wf-stage/g1.XXXXXX)"; chown "$OP" "$T"; chmod 0755 "$T"
-  # umask 022 inside the operator's process: sudo does not impose one on this runner, and the clone it made in CI run
+  # umask 022 inside the operator's process: sudo does not impose one on the CI runner, and the clone it made in CI run
   # 49272372774 was group/other-writable, which the first stage refuses (as it must)
   asop() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin HOME="$T" /bin/sh -c 'umask 022 && exec "$@"' asop "$@"); }
-  SHA="$(asop git -C "$WS" rev-parse HEAD)"
-  asop git clone --quiet --no-checkout "$WS" "$T/src"
-  asop git -C "$T/src" -c advice.detachedHead=false checkout --quiet --detach "$SHA"
+  if [ "$CI_MODE" = 1 ]; then
+    WS="${GITHUB_WORKSPACE:-}"; [ -d "$WS/.git" ] || die stage "GITHUB_WORKSPACE is not the checkout (preserve it through sudo)"
+    SHA="$(asop git -C "$WS" rev-parse HEAD)"
+    asop git clone --quiet --no-checkout "$WS" "$T/src"
+    asop git -C "$T/src" -c advice.detachedHead=false checkout --quiet --detach "$SHA"
+  else
+    [ -s "$G1/state/sha" ] || die stage "no pushed sha (g1-host.sh push)"
+    SHA="$(cat "$G1/state/sha")"
+    asop cp -R "$SRC" "$T/src"
+  fi
   if ! asop /usr/bin/python3 -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" check > "$G1/work/check.json"; then
     # name the refused path, and show the mode and ACL of every ancestor of it (a refusal must be diagnosable from one run)
     cat "$G1/work/check.json" >&2
@@ -257,24 +265,27 @@ ci-stage)
     for p in ${RP:+"$RP"} "$T/src/wellforge-plugin/scripts/forge-node.py" "$(readlink -f /usr/bin/python3)"; do
       namei -m "$p" >&2 || true; getfacl -p "$(dirname "$p")" >&2 2>/dev/null || true
     done
-    die ci-stage "the first stage refuses /usr/bin/python3 or the staged script: $(head -c 400 "$G1/work/check.json" | tr '\n' ' ')"
+    die stage "the first stage refuses /usr/bin/python3 or the staged script: $(head -c 400 "$G1/work/check.json" | tr '\n' ' ')"
   fi
   asop /usr/bin/python3 -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" stage --out "$T/bundle" --platform linux --arch arm64 \
-    --cache "$T/cache" > "$G1/work/stage.json" || { head -c 1500 "$G1/work/stage.json" >&2; die ci-stage "forge-node stage"; }
-  rm -rf "$SRC" "$G1/bundle"; install -d -m 0755 -o root -g root /opt/wf-g1 "$SRC"
-  asop git -C "$T/src" -c tar.umask=0022 archive --format=tar HEAD | tar -C "$SRC" --no-same-owner -xf -
-  cp -R "$T/bundle" "$G1/bundle"; chown -R root:root "$SRC" "$G1/bundle"; chmod -R go-w "$SRC" "$G1/bundle"
+    --cache "$T/cache" > "$G1/work/stage.json" || { head -c 1500 "$G1/work/stage.json" >&2; die stage "forge-node stage"; }
+  if [ "$CI_MODE" = 1 ]; then
+    rm -rf "$SRC"; install -d -m 0755 -o root -g root /opt/wf-g1 "$SRC"
+    asop git -C "$T/src" -c tar.umask=0022 archive --format=tar HEAD | tar -C "$SRC" --no-same-owner -xf -
+    chown -R root:root "$SRC"; chmod -R go-w "$SRC"
+    printf 'forgenode-installed-acceptance CI run %s' "${GITHUB_RUN_ID:-local}" > "$G1/state/authorized-by"
+  fi
+  rm -rf "$G1/bundle"; cp -R "$T/bundle" "$G1/bundle"; chown -R root:root "$G1/bundle"; chmod -R go-w "$G1/bundle"
   sha256sum "$G1/bundle/SHA256SUMS" | cut -c1-64 | tr -d '\n' > "$G1/state/bundle.digest"
-  printf 'forgenode-installed-acceptance CI run %s' "${GITHUB_RUN_ID:-local}" > "$G1/state/authorized-by"
   chmod 0644 "$G1/state/bundle.digest" "$G1/state/authorized-by"
   rm -rf "$T"
-  ev ci-stage PASS "bundle digest $(cat "$G1/state/bundle.digest") (linux/arm64, staged at $SHA with $(/usr/bin/python3 --version 2>&1)); source copy at $SRC"
-  mark ci-stage
+  ev stage PASS "bundle digest $(cat "$G1/state/bundle.digest") (linux/arm64, staged on $([ "$CI_MODE" = 1 ] && echo the CI runner || echo the guest) at $SHA with $(/usr/bin/python3 --version 2>&1)); source copy at $SRC"
+  mark stage
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 prereq)
   skip_if_done prereq
-  [ "$CI_MODE" = 0 ] || need ci-stage
+  need stage
   [ "$(uname -m)" = aarch64 ] || die prereq "not aarch64: $(uname -m)"
   # shellcheck disable=SC1091
   . /etc/os-release
@@ -358,8 +369,8 @@ install)
   [ ! -e /etc/wellforge/deployment.json ] || die install "a deployment exists without a completed install phase (an interrupted install is not resumable: destroy the guest)"
   OP="${SUDO_USER:-}"; [ -n "$OP" ] && [ "$OP" != root ] || die install "run through sudo from the guest's administrator login (SUDO_USER names the operator)"
   B="$G1/bundle"; D="$(cat "$G1/state/bundle.digest")"; AUTH="$(cat "$G1/state/authorized-by")"
-  [[ "$D" =~ ^[0-9a-f]{64}$ ]] || die install "no bundle digest recorded by the host push"
-  [ "$(sha256sum "$B/SHA256SUMS" | cut -c1-64)" = "$D" ] || die install "bundle digest is not the host's"
+  [[ "$D" =~ ^[0-9a-f]{64}$ ]] || die install "no bundle digest recorded by the stage phase"
+  [ "$(sha256sum "$B/SHA256SUMS" | cut -c1-64)" = "$D" ] || die install "bundle digest is not the one the stage phase recorded"
   FNSRC="$SRC/wellforge-plugin/scripts/forge-node.py"
   OPHOME="$G1/ophome"; install -d -m 0700 -o "$OP" "$OPHOME"
   cleanop() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$OPHOME" "$@"); }
