@@ -179,6 +179,18 @@ mise run release:template -- minor --execute --push  # template series (vX.Y.Z)
 mise run release:gates    -- --execute --push        # gates: always the next N, no increment
 ```
 
+When `main` is protected (changes only through a pull request), never push it: split the
+release around the PR. `--prepare` runs on a branch named `release/<tag>`, makes the release
+commit without a tag and pushes only that branch; after the PR's rebase merge, `--publish`
+runs on the merged commit, refuses anything but that exact release (not on `origin/main`,
+wrong version, extra files, superseded, a required check not green, the tag elsewhere) and
+pushes the tag only:
+
+```bash
+mise run release:plugin -- 2.83.0 --prepare --execute --push               # on release/plugin-v2.83.0
+mise run release:plugin -- 2.83.0 --publish --sha <merged> --execute --push # after the merge
+```
+
 A gates release refuses when nothing under `gates/` or in a reusable workflow changed since
 the last `gates-vN`, and its commit touches only the AGENTS.md versions line: the
 `gates_ref` default in `copier.yml` is a template file, so new scaffolds move to the new

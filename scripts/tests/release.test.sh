@@ -155,6 +155,121 @@ out="$(runci --execute)"; rc=$?
 expect "$rc" 1 "--execute on a commit not yet on origin is refused (CI never saw it)" "$out"
 git reset -q --hard origin/main
 
+# 9. --prepare: the release commit on release/<tag>, no tag, main untouched (protected main)
+# Moves origin main to any commit, even backwards: the throwaway origin stands in for a
+# history GitHub would have, without a forced push from the working clone.
+setmain() { git push -q origin "$1:refs/heads/scratch-$1"; git -C "$T/origin.git" update-ref refs/heads/main "$1"; git fetch -q origin; }
+NP3="$(nextpatch "$NP2")"; note wellforge-plugin/PLUGIN-MIGRATIONS.md "$NP3"
+P3="$(pv)"; MAIN0="$(git rev-parse origin/main)"
+out="$(scripts/release.sh plugin "$NP3" --prepare --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 1 "--prepare on main is refused" "$out"
+printf '%s' "$out" | grep -q "release/plugin-v$NP3" && ok || bad "...naming the branch it needs" "$out"
+git switch -q -c "release/plugin-v$NP3"
+out="$(scripts/release.sh plugin "$NP3" --prepare --publish 2>&1)"; rc=$?
+expect "$rc" 1 "--prepare and --publish together are refused" "$out"
+out="$(scripts/release.sh plugin "$NP3" --prepare 2>&1)"; rc=$?
+expect "$rc" 0 "--prepare plan" "$out"
+expect "$(pv)" "$P3" "...changes nothing"
+out="$(scripts/release.sh plugin "$NP3" --prepare --execute --skip-checks --push 2>&1)"; rc=$?
+expect "$rc" 0 "--prepare --execute --push" "$out"
+expect "$(pv)" "$NP3" "prepared commit bumps plugin.json"
+expect "$(git log -1 --format=%s)" "chore(plugin): release $NP3" "prepared commit message"
+expect "$(git tag --points-at HEAD)" "" "--prepare creates no tag"
+expect "$(git -C "$T/origin.git" rev-parse "refs/heads/release/plugin-v$NP3")" "$(git rev-parse HEAD)" "--push pushes the release branch"
+expect "$(git -C "$T/origin.git" rev-parse refs/heads/main)" "$MAIN0" "--prepare never moves origin main"
+expect "$(git ls-remote --tags origin "refs/tags/plugin-v$NP3")" "" "...nor pushes a tag"
+PREP="$(git rev-parse HEAD)"
+out="$(scripts/release.sh plugin "$NP3" --prepare --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 0 "--prepare again on the prepared commit is a no-op" "$out"
+printf '%s' "$out" | grep -q "already prepared" && ok || bad "...and says so" "$out"
+expect "$(git rev-parse HEAD)" "$PREP" "...with no new commit"
+git switch -q -c "release/plugin-v9.9.9" "$MAIN0~1"
+out="$(scripts/release.sh plugin 9.9.9 --prepare --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 1 "--prepare on a branch that does not contain origin/main is refused" "$out"
+git switch -q main; git branch -q -D "release/plugin-v9.9.9"
+
+# 10. --publish: only the merged release commit, only the tag
+git switch -q --detach "$PREP"
+out="$(scripts/release.sh plugin "$NP3" --publish --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 1 "--publish before the merge is refused (not on origin/main)" "$out"
+# The protected merge: GitHub's rebase merge writes a NEW commit with the same change.
+git switch -q main; git -c user.name=GH -c user.email=gh@x cherry-pick "$PREP" >/dev/null; git push -q origin main
+MERGED="$(git rev-parse HEAD)"
+[ "$MERGED" != "$PREP" ] && ok || bad "the simulated merge rewrites the commit"
+out="$(scripts/release.sh plugin patch --publish --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 1 "--publish with an increment instead of the exact version is refused" "$out"
+out="$(scripts/release.sh plugin "$NP3" --publish --sha "$PREP" --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 1 "--publish with --sha other than HEAD is refused" "$out"
+out="$(scripts/release.sh plugin "$NP2" --publish --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 1 "--publish of a version the commit does not release is refused" "$out"
+# superseded: main moved on to another version after the release commit
+python3 - <<'PY'
+import json
+p = "wellforge-plugin/.claude-plugin/plugin.json"; d = json.load(open(p)); d["version"] = "9.9.9"
+open(p, "w").write(json.dumps(d, indent=2) + "\n")
+PY
+git commit -qam "chore: newer version"; git push -q origin main
+git switch -q --detach "$MERGED"
+out="$(scripts/release.sh plugin "$NP3" --publish --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 1 "--publish of a superseded release commit is refused" "$out"
+printf '%s' "$out" | grep -q "superseded" && ok || bad "...and says superseded" "$out"
+setmain "$MERGED"; git switch -q main; git reset -q --hard "$MERGED"
+# a "release" commit that carries more than the version files
+git switch -q --detach "$MERGED~1"; git -c user.name=GH -c user.email=gh@x cherry-pick --no-commit "$PREP" >/dev/null
+echo "# stray" >> README.md; git commit -q -am "chore(plugin): release $NP3"
+setmain "$(git rev-parse HEAD)"
+out="$(scripts/release.sh plugin "$NP3" --publish --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 1 "--publish of a release commit touching other files is refused" "$out"
+printf '%s' "$out" | grep -q "README.md" && ok || bad "...naming the stray file" "$out"
+setmain "$MERGED"; git switch -q main; git reset -q --hard "$MERGED"
+# required checks, read from a fake gh
+cat > "$T/bin/gh" <<'GH'
+#!/bin/sh
+case "$*" in
+  *"run list"*) echo "completed|success|5" ;;
+  *required_status_checks*) [ -z "${FAKE_NOPROT:-}" ] || exit 1; printf 'lint\ntests\n' ;;
+  *check-runs*) printf 'lint\tcompleted\tsuccess\ntests\tcompleted\t%s\n' "${FAKE_TESTS:-success}" ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$T/bin/gh"
+out="$(FAKE_TESTS=failure PATH="$T/bin:$PATH" scripts/release.sh plugin "$NP3" --publish 2>&1)"
+printf '%s' "$out" | grep -q "required checks not green.*tests" && ok || bad "--publish names a red required check" "$out"
+out="$(FAKE_TESTS=failure PATH="$T/bin:$PATH" scripts/release.sh plugin "$NP3" --publish --execute 2>&1)"; rc=$?
+expect "$rc" 1 "--publish --execute with a red required check is refused" "$out"
+expect "$(git tag --points-at HEAD)" "" "...and tags nothing"
+out="$(FAKE_NOPROT=1 PATH="$T/bin:$PATH" scripts/release.sh plugin "$NP3" --publish --execute 2>&1)"; rc=$?
+expect "$rc" 1 "--publish refuses when the required checks cannot be read (unverified, not green)" "$out"
+out="$(PATH="$T/bin:$PATH" scripts/release.sh plugin "$NP3" --publish 2>&1)"
+printf '%s' "$out" | grep -q "all 2 required checks green" && ok || bad "--publish reports every required check green" "$out"
+# the publish itself
+out="$(scripts/release.sh plugin "$NP3" --publish --sha "$MERGED" --execute --skip-checks --push 2>&1)"; rc=$?
+expect "$rc" 0 "--publish --execute --push on the merged commit" "$out"
+expect "$(git tag --points-at "$MERGED")" "plugin-v$NP3" "the tag is on the merged commit"
+expect "$(git -C "$T/origin.git" rev-parse "refs/tags/plugin-v$NP3^{commit}")" "$MERGED" "...and on origin"
+expect "$(git -C "$T/origin.git" rev-parse refs/heads/main)" "$MERGED" "--publish never moves origin main"
+expect "$(git cat-file -t "plugin-v$NP3")" "tag" "the tag is annotated"
+git tag -n1 "plugin-v$NP3" | grep -q "evals:" && ok || bad "the published tag carries the evals status" "$(git tag -n1 "plugin-v$NP3")"
+out="$(scripts/release.sh plugin "$NP3" --publish --execute --skip-checks --push 2>&1)"; rc=$?
+expect "$rc" 0 "--publish again is a no-op" "$out"
+printf '%s' "$out" | grep -q "already published" && ok || bad "...and says already published" "$out"
+git switch -q --detach "$PREP"
+out="$(scripts/release.sh plugin "$NP3" --publish --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 1 "the pre-merge commit can never be published" "$out"
+git switch -q main
+
+# 11. the other series: template (prepare + publish), gates (--publish needs N)
+T1="$(tv)"; NT2="$(nextpatch "$T1")"; note docs/TEMPLATE-MIGRATIONS.md "v$NT2"
+git switch -q -c "release/v$NT2"
+out="$(scripts/release.sh template "$NT2" --prepare --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 0 "template --prepare" "$out"
+git switch -q main; git merge -q --ff-only "release/v$NT2"; git push -q origin main
+out="$(scripts/release.sh template "$NT2" --publish --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 0 "template --publish" "$out"
+expect "$(git tag --points-at HEAD)" "v$NT2" "template tag on the merged commit"
+out="$(scripts/release.sh gates --publish --execute --skip-checks 2>&1)"; rc=$?
+expect "$rc" 1 "gates --publish without N is refused" "$out"
+
 echo
 echo "release.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
