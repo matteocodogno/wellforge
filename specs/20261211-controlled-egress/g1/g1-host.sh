@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# WF-008C window G1, the macOS host side (integration.md §2.1, §2.3; the ordered procedure is RUNBOOK.md next to this file).
+#
+# It drives ONE disposable guest under the dedicated LIMA_HOME and touches nothing else on the host: no default ~/.lima, no
+# Docker context, no network/firewall/DNS setting, nothing of the paused macOS WellForge installation (only directory
+# metadata is listed, for the before/after evidence). The repository enters the guest as a `git archive` of the pinned sha,
+# the node bundle as a tar of `forge-node stage`'s output, both over Lima's SSH channel (stdin), each checked by sha256 in
+# the guest. No mount, no port forward, no agent forwarding (lima-g1.yaml, pinned by sha256 below).
+#
+# Usage: G1_SHA=<full sha> [G1_AUTHORIZED_BY='...'] specs/20261211-controlled-egress/g1/g1-host.sh <command>
+#   preflight   tool versions, template sha256 + validate, host resources, host-invariant snapshot "before"
+#   stage       forge-node stage --platform linux --arch arm64 from a clean clone at G1_SHA (temp dir), src + bundle tars
+#   create      a fresh instance wf008c-g-<8 hex> from the template; starts the window clock (3 h bound)
+#   push        the guest marker, the source archive, the bundle, its digest and the authorization text
+#   guest PHASE one g1-guest.sh phase as guest root (see that file); refused once the window clock leaves no reserve
+#   pre         create, push and every phase BEFORE the operator step (unattended)
+#   operator    THE OPERATOR STEP: an interactive terminal into phase `images` (token typed in the guest, no echo)
+#   post        every phase after the operator step, then summary
+#   collect     the evidence file and logs into the host state dir (secret-safe by construction)
+#   destroy     limactl stop, delete --force, remove the dedicated LIMA_HOME only; snapshot "after" and compare
+# State (instance name, window clock, tars, logs, evidence): $HOME/wellforge-development/wf008c.lnx7lJ/guest/g1-state.
+set -euo pipefail
+umask 022
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../../.." && pwd)"
+TEMPLATE="$HERE/lima-g1.yaml"
+TEMPLATE_SHA256=ce72c2f71320a5e66353b9947716e2c1c363ce0adcdef579ef1cd40018ede7fb
+BASE="$HOME/wellforge-development/wf008c.lnx7lJ/guest"
+export LIMA_HOME="$BASE/lima"
+STATE="$BASE/g1-state"
+GUEST_DRIVER=/opt/wf-g1/src/specs/20261211-controlled-egress/g1/g1-guest.sh
+WALL_S=10800                 # integration.md §2.3: at most 3 hours, from `create` to `destroy`
+RESERVE_S=1200               # kept for collect + destroy: no new phase starts inside it
+OPERATOR_LATEST_S=4200       # the operator step must start within 70 min of create, or the post phases cannot fit
+PRE_PHASES=(prereq install k1 catalogue predoctor)
+POST_PHASES=(register loopback suites supplementary a1 gapprobe k7 final k8 summary)
+
+say() { printf 'g1-host: %s\n' "$*"; }
+die() { printf 'g1-host: REFUSED: %s\n' "$*" >&2; exit 1; }
+sha() { shasum -a 256 "$1" | cut -c1-64; }
+inst() { [ -s "$STATE/instance" ] || die "no guest created (g1-host.sh create)"; cat "$STATE/instance"; }
+lsh() { limactl shell --workdir / "$(inst)" "$@"; }
+elapsed() { [ -s "$STATE/window.start" ] || { echo 0; return; }; echo $(( $(date +%s) - $(cat "$STATE/window.start") )); }
+clock() { local e; e="$(elapsed)"; say "window clock: $((e / 60)) min elapsed of $((WALL_S / 60))"; [ "$e" -lt $((WALL_S - RESERVE_S)) ] \
+  || die "the 3-hour bound leaves no time for another phase: run collect, then destroy"; }
+
+need_sha() {
+  [[ "${G1_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || die "G1_SHA must be the full 40-hex sha of the integrated candidate"
+  git -C "$REPO" rev-parse --verify --quiet "$G1_SHA^{commit}" >/dev/null || die "G1_SHA $G1_SHA is not a commit of this repository"
+}
+
+# host invariants: listings and digests only, never a file's content (integration.md §2.3 evidence)
+snapshot() {
+  local out="$STATE/host-$1.txt"
+  {
+    printf 'default ~/.lima listing: %s\n' "$( (ls -la "$HOME/.lima" 2>&1 || true) | shasum -a 256 | cut -c1-16)"
+    printf 'docker client config: %s\n' "$( [ -f "$HOME/.docker/config.json" ] && shasum -a 256 < "$HOME/.docker/config.json" | cut -c1-16 || echo absent)"
+    printf 'docker contexts: %s\n' "$( (ls -laR "$HOME/.docker/contexts" 2>/dev/null || echo none) | shasum -a 256 | cut -c1-16)"
+    printf 'paused install root (metadata): %s\n' "$( (ls -lde /Library/WellForge 2>&1 || true) | shasum -a 256 | cut -c1-16)"
+    printf 'paused install LaunchDaemons (metadata): %s\n' "$( (for f in /Library/LaunchDaemons/dev.wellforge.*; do [ -e "$f" ] && ls -le "$f"; done; echo end) | shasum -a 256 | cut -c1-16)"
+    printf 'other LIMA_HOMEs: not read\n'
+  } > "$out"
+  say "host snapshot $1:"; sed 's/^/  /' "$out"
+}
+
+mkdir -p "$STATE"; chmod 0700 "$STATE"
+CMD="${1:-}"; shift || true
+case "$CMD" in
+preflight)
+  need_sha
+  say "limactl $(limactl --version | awk '{print $3}'); host $(sw_vers -productVersion) $(uname -m); cpus $(sysctl -n hw.ncpu); mem $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB; free $(df -h "$HOME" | awk 'NR==2{print $4}')"
+  [ "$(sha "$TEMPLATE")" = "$TEMPLATE_SHA256" ] || die "lima-g1.yaml sha256 $(sha "$TEMPLATE") is not the recorded $TEMPLATE_SHA256"
+  limactl template validate "$TEMPLATE"
+  say "template sha256 $TEMPLATE_SHA256 (validated)"
+  if [ -d "$LIMA_HOME" ] && [ -n "$(limactl list --quiet 2>/dev/null)" ]; then die "the dedicated LIMA_HOME already holds an instance: $(limactl list --quiet | tr '\n' ' ')"; fi
+  [ ! -s "$STATE/instance" ] || die "a guest is already recorded ($(cat "$STATE/instance")): destroy it first"
+  snapshot before
+  ;;
+stage)
+  need_sha
+  T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+  git clone --quiet --no-checkout "$REPO" "$T/src"
+  git -C "$T/src" -c advice.detachedHead=false checkout --quiet --detach "$G1_SHA"
+  PYS="${G1_STAGE_PYTHON:-/usr/bin/python3}"
+  env -i PATH=/usr/bin:/bin HOME="$T" "$PYS" -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" check >/dev/null || die "the first stage refuses $PYS"
+  env -i PATH=/usr/bin:/bin HOME="$T" "$PYS" -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" stage --out "$T/bundle" \
+    --platform linux --arch arm64 --cache "$T/cache" > "$T/stage.json" || { head -c 1500 "$T/stage.json"; die "forge-node stage"; }
+  DIGEST="$(sha "$T/bundle/SHA256SUMS")"
+  ( cd "$T" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-acls --uid 0 --gid 0 -cf "$STATE/bundle.tar" bundle )
+  git -C "$REPO" -c tar.umask=0022 archive --format=tar "$G1_SHA" > "$STATE/src.tar"
+  printf '%s\n' "$DIGEST" > "$STATE/bundle.digest"; printf '%s\n' "$G1_SHA" > "$STATE/sha"
+  say "bundle digest $DIGEST (linux/arm64, staged at $G1_SHA with $("$PYS" --version 2>&1)); src.tar $(sha "$STATE/src.tar"); bundle.tar $(sha "$STATE/bundle.tar")"
+  ;;
+create)
+  [ ! -s "$STATE/instance" ] || die "a guest is already recorded ($(cat "$STATE/instance"))"
+  [ "$(sha "$TEMPLATE")" = "$TEMPLATE_SHA256" ] || die "template sha256 changed"
+  [ -s "$STATE/bundle.digest" ] && [ -s "$STATE/src.tar" ] || die "run stage first"
+  NAME="wf008c-g-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  mkdir -p "$LIMA_HOME"; chmod 0700 "$LIMA_HOME"
+  printf '%s\n' "$NAME" > "$STATE/instance"; date +%s > "$STATE/window.start"
+  say "creating $NAME under the dedicated LIMA_HOME (window clock started)"
+  limactl create --tty=false --name="$NAME" "$TEMPLATE"
+  limactl start --tty=false "$NAME"
+  lsh uname -a
+  ;;
+push)
+  [ -s "$STATE/sha" ] || die "run stage first"
+  [ -n "${G1_AUTHORIZED_BY:-}" ] || die "G1_AUTHORIZED_BY must name the operator's G1 authorization (it is recorded in deployment.json)"
+  lsh sudo /usr/bin/install -d -m 0700 /var/lib/wf-g1-in
+  lsh sudo /usr/bin/install -d -m 0755 /var/lib/wf-g1 /var/lib/wf-g1/state /opt/wf-g1
+  printf 'wf008c-g1 protected guest\n' | lsh sudo /usr/bin/dd of=/etc/wf-g1-guest status=none
+  lsh sudo /usr/bin/chmod 0644 /etc/wf-g1-guest
+  for f in src bundle; do
+    lsh sudo /usr/bin/dd of="/var/lib/wf-g1-in/$f.tar" bs=1M status=none < "$STATE/$f.tar"
+    got="$(lsh sudo /usr/bin/sha256sum "/var/lib/wf-g1-in/$f.tar" | cut -c1-64)"
+    [ "$got" = "$(sha "$STATE/$f.tar")" ] || die "$f.tar arrived as $got"
+    say "$f.tar in the guest, sha256 $got"
+  done
+  lsh sudo /usr/bin/rm -rf /opt/wf-g1/src /var/lib/wf-g1/bundle
+  lsh sudo /usr/bin/install -d -m 0755 /opt/wf-g1/src
+  lsh sudo /usr/bin/tar -C /opt/wf-g1/src --no-same-owner -xf /var/lib/wf-g1-in/src.tar
+  lsh sudo /usr/bin/tar -C /var/lib/wf-g1 --no-same-owner -xf /var/lib/wf-g1-in/bundle.tar
+  lsh sudo /usr/bin/chmod -R go-w /opt/wf-g1/src /var/lib/wf-g1/bundle
+  tr -d '\n' < "$STATE/bundle.digest" | lsh sudo /usr/bin/dd of=/var/lib/wf-g1/state/bundle.digest status=none
+  printf '%s' "$G1_AUTHORIZED_BY" | lsh sudo /usr/bin/dd of=/var/lib/wf-g1/state/authorized-by status=none
+  lsh sudo /usr/bin/chmod 0644 /var/lib/wf-g1/state/bundle.digest /var/lib/wf-g1/state/authorized-by
+  say "pushed sha $(cat "$STATE/sha"), bundle digest $(cat "$STATE/bundle.digest")"
+  ;;
+guest)
+  P="${1:-}"; [ -n "$P" ] || die "guest PHASE"
+  [ "$P" = summary ] || clock
+  lsh sudo /bin/bash "$GUEST_DRIVER" "$P" 2>&1 | tee -a "$STATE/log-$P.txt"
+  exit "${PIPESTATUS[0]}"
+  ;;
+pre)
+  need_sha
+  "$0" create
+  "$0" push
+  for p in "${PRE_PHASES[@]}"; do "$0" guest "$p" || die "phase $p failed: stop here (collect, then destroy)"; done
+  say "every phase before the operator step is done. PAUSED: the operator runs '$0 operator' within $((OPERATOR_LATEST_S / 60)) min of create, or destroys the guest"
+  ;;
+operator)
+  [ -t 0 ] && [ -t 1 ] || die "the operator step needs an interactive terminal"
+  e="$(elapsed)"; [ "$e" -lt "$OPERATOR_LATEST_S" ] || die "the operator step starts $((e / 60)) min after create: the post phases no longer fit the 3-hour bound; destroy and run pre again when the operator is ready"
+  clock
+  limactl shell --workdir / "$(inst)" sudo /bin/bash "$GUEST_DRIVER" images
+  ;;
+post)
+  for p in "${POST_PHASES[@]}"; do "$0" guest "$p" || die "phase $p failed: stop here (collect, then destroy)"; done
+  ;;
+collect)
+  N="$(inst)"
+  lsh sudo /usr/bin/cat /var/lib/wf-g1/evidence/evidence.txt > "$STATE/evidence-$N.txt"
+  { lsh uname -a; lsh cat /etc/os-release; } > "$STATE/guest-$N.txt" 2>&1 || true
+  { printf 'instance %s\ntemplate sha256 %s\nsha %s\nbundle digest %s\n' "$N" "$TEMPLATE_SHA256" "$(cat "$STATE/sha")" "$(cat "$STATE/bundle.digest")"; } >> "$STATE/guest-$N.txt"
+  say "evidence: $(grep -c '^G1-EVIDENCE' "$STATE/evidence-$N.txt") line(s) in $STATE/evidence-$N.txt"
+  ;;
+destroy)
+  N="$(inst)"
+  [[ "$N" =~ ^wf008c-g-[0-9a-f]{8}$ ]] || die "unexpected instance name $N"
+  limactl stop "$N" || limactl stop --force "$N" || true
+  limactl delete --force "$N"
+  case "$LIMA_HOME" in "$HOME/wellforge-development/wf008c.lnx7lJ/guest/lima") rm -rf "$LIMA_HOME" ;; *) die "LIMA_HOME is not the dedicated one" ;; esac
+  mv "$STATE/instance" "$STATE/instance.destroyed-$N"
+  say "destroyed $N after $(( $(elapsed) / 60 )) min; dedicated LIMA_HOME removed"
+  snapshot after
+  if diff -u "$STATE/host-before.txt" "$STATE/host-after.txt"; then say "host invariants unchanged"; else say "HOST INVARIANTS DIFFER: investigate before anything else"; exit 1; fi
+  ;;
+*)
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+  exit 2
+  ;;
+esac
