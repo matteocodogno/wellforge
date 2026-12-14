@@ -18,6 +18,7 @@ sys.path.insert(0, HERE)
 import forgenode_testlib as T  # noqa: E402
 
 from forgenode import bundle as BU  # noqa: E402
+HP = "adapters/runtime/%s/" % BU.HARNESS_PACKAGE   # the harness package's directory
 from forgenode import identity as ID  # noqa: E402
 from forgenode import install as I  # noqa: E402
 from forgenode import layout as L  # noqa: E402
@@ -59,15 +60,19 @@ def runtime_stand_ins(omit=()):
     files = {p: b"# runtime stand-in\n" for p in BU.RUNTIME_FILES}
     files[BU.GATE_PINS] = json.dumps({"schema": 1, "files": ["config/gate-runtime.json", "scripts/*.py"]}).encode()
     files[BU.ADAPTER_DECLARATION] = json.dumps({"kind": "execution", "test_double": False, "implementation": {
-        "kind": "module", "path": "adapters/runtime/harness_pkg/exec_mod/adapter.py"}}).encode()
+        "kind": "module", "path": HP + "exec_mod/adapter.py"}}).encode()
     for f in BU.ADAPTER_PACKAGE_FILES + ("exec_mod/__init__.py", "exec_mod/adapter.py"):
-        files["adapters/runtime/harness_pkg/" + f] = b"# adapter stand-in\n"
+        files[HP + f] = b"# adapter stand-in\n"
+    for m in BU.YAML_MODULES:
+        files["%s/%s.py" % (BU.YAML_DIR, m)] = b"# yaml stand-in\n"
     files["scripts/native-gate.py"] = b"# gate closure stand-in\n"
     return {k: v for k, v in files.items() if k not in omit}
 
 
-def make_bundle(d, platform="darwin", version="2.80.0", python_version="3.13.18+20261208", store_schema=2, omit=()):
-    files = {
+def make_bundle(d, platform="darwin", version="2.80.0", python_version="3.13.18+20261208", store_schema=2, omit=(),
+                extra=None):
+    files = dict(extra or {})
+    files.update({
         "python/bin/python3.13": b"#!fake interpreter\n",
         "python/lib/python3.13/os.py": b"# os\n",
         "python/lib/python3.13/site-packages/README.txt": b"site\n",
@@ -76,7 +81,7 @@ def make_bundle(d, platform="darwin", version="2.80.0", python_version="3.13.18+
         "wellforge/forge-worker.py": b"# forge-worker\n",
         "wellforge/forgenode/__init__.py": b"",
         "wellforge/config/node/lima/wellforge-node.yaml": b"vmType: vz\nmounts: []\n",
-    }
+    })
     for k, data in runtime_stand_ins(omit).items():
         files.setdefault(k, data)
     if platform == "darwin":
@@ -283,10 +288,11 @@ for n, (desc, omit, named) in enumerate([
         ("a gate-runtime closure file (its pattern selects nothing)", "scripts/native-gate.py",
          "scripts/*.py (gate-runtime closure)"),
         ("the gate-runtime pin", BU.GATE_PINS, BU.GATE_PINS),
-        ("the declared adapter module", "adapters/runtime/harness_pkg/exec_mod/adapter.py",
-         "adapters/runtime/harness_pkg/exec_mod/adapter.py"),
-        ("the adapter's contract binding", "adapters/runtime/harness_pkg/execution.py",
-         "adapters/runtime/harness_pkg/execution.py")]):
+        ("the declared adapter module", HP + "exec_mod/adapter.py",
+         HP + "exec_mod/adapter.py"),
+        ("the adapter's contract binding", HP + "execution.py",
+         HP + "execution.py"),
+        ("the bundled PyYAML", BU.YAML_DIR + "/scanner.py", BU.YAML_DIR + "/scanner.py")]):
     glay, gbdir, gdigest, gcfg = staged("incomplete-%d" % n, omit=(omit,))
     C.check("G-C: the bundle lacking %s is still self-consistent (SHA256SUMS)" % desc, I.verify_bundle_dir(gbdir, gdigest), [])
     e = C.raises("G-C: install refuses a bundle lacking %s" % desc, "bundle_unverified",
@@ -404,6 +410,15 @@ for desc, act, undo, want in TAMPER:
     undo()
     C.check("verify clean again after undoing %s" % desc, v(), [])
 
+# WF-008C G-C: a bundle that carries the harness's test doubles or conformance suites never installs
+for n, rel_ in enumerate((HP + "fake/exec_adapter.py", HP + "conformance/runtime_suite.py")):
+    flay, fbdir, fdigest, fcfg = staged("double-%d" % n, extra={rel_: b"# a test double\n"})
+    e = C.raises("G-C: install refuses a bundle carrying %s" % rel_, "bundle_unverified",
+                 lambda: I.install(flay, fbdir, fcfg, I.StagingExecutor(flay.root), operator=OPERATOR, ids=IDS,
+                                   expect_digest=fdigest, definitions=defs_for(flay)))
+    C.check("G-C: the refusal names it (%s)" % rel_, (e.detail.get("forbidden") if e else None), [rel_])
+    C.check("G-C: nothing was installed (%s)" % rel_, os.listdir(flay.root), [])
+
 # WF-008C G-C: verify re-checks the installed release's inventory against the runtime requirement (a release staged by a
 # bundle.py that shipped less is reported, not only a tampered one)
 _saved = BU.RUNTIME_FILES
@@ -413,6 +428,12 @@ C.check("verify: a release lacking a runtime file is runtime_incomplete",
         [(f["reason"], f.get("missing")) for f in got], [("runtime_incomplete", ["config/workflows/compiled/native/spike.plan.json"])])
 BU.RUNTIME_FILES = _saved
 C.check("verify clean again with the real requirement", v(), [])
+# ... and reports a test double found in an installed release's inventory
+_orig_forbidden = BU.runtime_forbidden
+BU.runtime_forbidden = lambda paths: ["%sfake/adapter.py" % HP] if "wellforge/forge-worker.py" in paths else []
+C.check("verify: a release carrying a test double is test_double_shipped", [f["reason"] for f in v()], ["test_double_shipped"])
+BU.runtime_forbidden = _orig_forbidden
+C.check("verify clean again", v(), [])
 # ── WF-008C I1 / A1: the optional catalogue and the attempt-authorization records ───────────────────────
 from forgenode import authorizations as AZ  # noqa: E402
 C.check("A1: the authorizations directory is installed root 0755", (os.path.isdir(lay.authorizations_dir),

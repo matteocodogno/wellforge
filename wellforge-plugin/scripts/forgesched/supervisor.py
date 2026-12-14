@@ -88,6 +88,16 @@ from .recovery import Recovery, cli_verifier  # noqa: E402
 PLUGIN_DIR = os.path.dirname(_SCRIPTS)
 WSINIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wsinit.py")
 NATIVE_GATE = os.path.join(_SCRIPTS, "native-gate.py")
+# `-I` keeps the scripts dir off sys.path (safe path), so a plugin script run in its own interpreter would not see the
+# modules shipped beside it (an installed node's bundled PyYAML, `wellforge/yaml/`). The boot puts the scripts dir - and
+# only it: never the cwd, a worker-authored checkout - first, then runs the script as __main__.
+_GATE_BOOT = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); del sys.argv[:2]; "
+              "runpy.run_path(sys.argv[0], run_name='__main__')")
+
+
+def gate_script_argv(python, script, *args):
+    """argv running plugin `script` under `python -I` with the scripts dir first on sys.path."""
+    return [python, "-I", "-c", _GATE_BOOT, _SCRIPTS, script] + list(args)
 CLAIM_S = 900
 RENEW_S = 300
 LEASE_MARGIN_S = 120
@@ -1420,8 +1430,8 @@ class Supervisor:
             raise _GateIncomplete("no_review_text")
         checkout = self.repo.scratch_checkout(head)
         try:
-            argv = [self.gate_python, "-I", NATIVE_GATE, "record-review", "--feature", self.feature_slug(a.view),
-                    "--file", review, "--context", session, "--root", "."]
+            argv = gate_script_argv(self.gate_python, NATIVE_GATE, "record-review", "--feature", self.feature_slug(a.view),
+                                    "--file", review, "--context", session, "--root", ".")
             rc, out = self.gate_runner(argv, checkout)
             self.events.append(("record_review", a.task_id, rc))
             if rc != 0:
