@@ -18,7 +18,8 @@ sys.path.insert(0, HERE)
 import forgenode_testlib as T  # noqa: E402
 
 from forgenode import bundle as BU  # noqa: E402
-HP = "adapters/runtime/%s/" % BU.HARNESS_PACKAGE   # the harness package's directory
+HP = "adapters/runtime/%s/" % BU.HARNESS_PACKAGE   # the harness package's directory (repository layout)
+HPB = BU.ADAPTERS_AT + HP                          # ... and in a bundle or release
 from forgenode import identity as ID  # noqa: E402
 from forgenode import install as I  # noqa: E402
 from forgenode import layout as L  # noqa: E402
@@ -59,10 +60,10 @@ def runtime_stand_ins(omit=()):
     its own config/gate-runtime.json), so install and verify accept it; `omit` drops named paths."""
     files = {p: b"# runtime stand-in\n" for p in BU.RUNTIME_FILES}
     files[BU.GATE_PINS] = json.dumps({"schema": 1, "files": ["config/gate-runtime.json", "scripts/*.py"]}).encode()
-    files[BU.ADAPTER_DECLARATION] = json.dumps({"kind": "execution", "test_double": False, "implementation": {
+    files[BU.ADAPTER_DECLARATION_AT] = json.dumps({"kind": "execution", "test_double": False, "implementation": {
         "kind": "module", "path": HP + "exec_mod/adapter.py"}}).encode()
     for f in BU.ADAPTER_PACKAGE_FILES + ("exec_mod/__init__.py", "exec_mod/adapter.py"):
-        files[HP + f] = b"# adapter stand-in\n"
+        files[HPB + f] = b"# adapter stand-in\n"
     for m in BU.YAML_MODULES:
         files["%s/%s.py" % (BU.YAML_DIR, m)] = b"# yaml stand-in\n"
     files["scripts/native-gate.py"] = b"# gate closure stand-in\n"
@@ -283,15 +284,15 @@ C.raises("the plan refuses definitions that do not cover the layout", "service_d
 for n, (desc, omit, named) in enumerate([
         ("forge-state.py", "wellforge/forge-state.py", "wellforge/forge-state.py"),
         ("the plan schema", "config/workflows/plan-0.1.schema.json", "config/workflows/plan-0.1.schema.json"),
-        ("the claude-code declaration", "adapters/contract/declarations/claude-code.execution.json",
-         "adapters/contract/declarations/claude-code.execution.json"),
+        ("the claude-code declaration", "wellforge/adapters/contract/declarations/claude-code.execution.json",
+         "wellforge/adapters/contract/declarations/claude-code.execution.json"),
         ("a gate-runtime closure file (its pattern selects nothing)", "scripts/native-gate.py",
          "scripts/*.py (gate-runtime closure)"),
         ("the gate-runtime pin", BU.GATE_PINS, BU.GATE_PINS),
-        ("the declared adapter module", HP + "exec_mod/adapter.py",
-         HP + "exec_mod/adapter.py"),
-        ("the adapter's contract binding", HP + "execution.py",
-         HP + "execution.py"),
+        ("the declared adapter module", HPB + "exec_mod/adapter.py",
+         HPB + "exec_mod/adapter.py"),
+        ("the adapter's contract binding", HPB + "execution.py",
+         HPB + "execution.py"),
         ("the bundled PyYAML", BU.YAML_DIR + "/scanner.py", BU.YAML_DIR + "/scanner.py")]):
     glay, gbdir, gdigest, gcfg = staged("incomplete-%d" % n, omit=(omit,))
     C.check("G-C: the bundle lacking %s is still self-consistent (SHA256SUMS)" % desc, I.verify_bundle_dir(gbdir, gdigest), [])
@@ -411,7 +412,7 @@ for desc, act, undo, want in TAMPER:
     C.check("verify clean again after undoing %s" % desc, v(), [])
 
 # WF-008C G-C: a bundle that carries the harness's test doubles or conformance suites never installs
-for n, rel_ in enumerate((HP + "fake/exec_adapter.py", HP + "conformance/runtime_suite.py")):
+for n, rel_ in enumerate((HPB + "fake/exec_adapter.py", HPB + "conformance/runtime_suite.py")):
     flay, fbdir, fdigest, fcfg = staged("double-%d" % n, extra={rel_: b"# a test double\n"})
     e = C.raises("G-C: install refuses a bundle carrying %s" % rel_, "bundle_unverified",
                  lambda: I.install(flay, fbdir, fcfg, I.StagingExecutor(flay.root), operator=OPERATOR, ids=IDS,
@@ -430,7 +431,7 @@ BU.RUNTIME_FILES = _saved
 C.check("verify clean again with the real requirement", v(), [])
 # ... and reports a test double found in an installed release's inventory
 _orig_forbidden = BU.runtime_forbidden
-BU.runtime_forbidden = lambda paths: ["%sfake/adapter.py" % HP] if "wellforge/forge-worker.py" in paths else []
+BU.runtime_forbidden = lambda paths: ["%sfake/adapter.py" % HPB] if "wellforge/forge-worker.py" in paths else []
 C.check("verify: a release carrying a test double is test_double_shipped", [f["reason"] for f in v()], ["test_double_shipped"])
 BU.runtime_forbidden = _orig_forbidden
 C.check("verify clean again", v(), [])

@@ -9,9 +9,9 @@
                        the plugin-root files the control plane reads (PLUGIN_DIR is the release root): the gate-runtime
                        closure of config/gate-runtime.json at its plugin-relative paths and config/workflows/ (the
                        compiled workflow plans and the plan schema) (WF-008C G-C)
-    <out>/adapters/    runtime/wellforge_harness/ (the WF-009 claude-code execution adapter: the package's binding and the
-                       module directory its declaration names, never fake/ or conformance/) and contract/ (its schemas
-                       and declaration), at the repository layout its contract binding resolves
+    <out>/wellforge/adapters/  runtime/<HARNESS_PACKAGE>/ (the WF-009 claude-code execution adapter: the package's binding
+                       and the module directory its declaration names, never fake/ or conformance/) and contract/ (its
+                       schemas and declaration), at the repository layout its contract binding resolves, rooted at wellforge/
     <out>/wellforge/yaml/  the pure-Python PyYAML package, from the wheel config/gate-runtime.json pins
     <out>/release.json <out>/SHA256SUMS ("<hex>  ./<path>", every regular file but itself, sorted bytewise)
 
@@ -84,17 +84,19 @@ PLUGIN = "wellforge-plugin"
 #                              control plane's gate-runtime digest must equal the pinned image's, so the closure must be
 #                              byte-identical at the SAME plugin-relative paths. The four scripts are therefore shipped
 #                              twice: S/<name> (loaded by path from _SCRIPTS) and R/scripts/<name> (digested only).
-#   R/adapters/runtime/wellforge_harness/*.py (top level) and the directory of the declaration's implementation.path
-#   (claude_code/)             forgesched/config.py:362-372,381,395 (import_dir R/adapters/runtime; module
-#                              wellforge_harness.claude_code; contract_module wellforge_harness.execution). Derived from
+#   S/adapters/runtime/<HARNESS_PACKAGE>/*.py (top level) and the directory of the declaration's implementation.path
+#   (claude_code/)             forgesched/config.py:362-372,381,395 and forgenode/wiring.py (import_dir
+#                              <release_root>/adapters/runtime, release_root = S; module <pkg>.claude_code.adapter;
+#                              contract_module <pkg>.execution). Derived from
 #                              ADAPTER_DECLARATION (`adapter_sources`), which must be a real execution module of
 #                              HARNESS_PACKAGE outside its test-double directories. This module is the ONE plugin file the
-#                              harness-runtime.test.py guard (`fake_is_never_offered_to_users`) lets name the package, and
-#                              only to ship the claude-code adapter; fake/ and conformance/ are never staged, installed or
+#                              harness-runtime.test.py guard (`fake_is_never_offered_to_users`) lets name the package,
+#                              by the one exact token in HARNESS_PACKAGE (`_HARNESS_ADMITTED`), and only to ship the claude-code adapter; fake/ and conformance/ are never staged, installed or
 #                              verified clean (`runtime_forbidden`).
-#   R/adapters/contract/{harness-declaration.schema.json,runtime.schema.json,versions.json}
-#   R/adapters/contract/declarations/claude-code.execution.json
-#                              wellforge_harness/contract.py:22-24,47,51,55 (ROOT = contract.py/../../..),
+#   S/adapters/contract/{harness-declaration.schema.json,runtime.schema.json,versions.json}
+#   S/adapters/contract/declarations/claude-code.execution.json
+#                              <HARNESS_PACKAGE>/contract.py:21-23,47,51,55 (ROOT = contract.py/../../.., which is S
+#                              when the package sits at S/adapters/runtime/: the same root wiring.py imports from),
 #                              claude_code/adapter.py:67,190 (DECLARATION_PATH), execution.py:370 (validate_wire)
 #   S/yaml/*.py (PyYAML, pure Python, no C extension)
 #                              forge-state.py:66-69 (read_frontmatter: without it submit refuses spec_unreadable), :1185
@@ -142,24 +144,24 @@ SOURCES = (
     # WF-008C G-C: read from the plugin dir, which on a node is the release root
     ("wellforge-plugin/config/workflows", "config/workflows", True),
     # WF-008C G-C: the claude-code execution adapter's contract (its code: `adapter_sources`, from the declaration)
-    ("adapters/contract/harness-declaration.schema.json", "adapters/contract/harness-declaration.schema.json", True),
-    ("adapters/contract/runtime.schema.json", "adapters/contract/runtime.schema.json", True),
-    ("adapters/contract/versions.json", "adapters/contract/versions.json", True),
+    ("adapters/contract/harness-declaration.schema.json", "wellforge/adapters/contract/harness-declaration.schema.json", True),
+    ("adapters/contract/runtime.schema.json", "wellforge/adapters/contract/runtime.schema.json", True),
+    ("adapters/contract/versions.json", "wellforge/adapters/contract/versions.json", True),
     ("adapters/contract/declarations/claude-code.execution.json",
-     "adapters/contract/declarations/claude-code.execution.json", True),
+     "wellforge/adapters/contract/declarations/claude-code.execution.json", True),
 )
 # WF-008C G-C: the files the installed control plane cannot run without, named exactly (bundle paths). `stage` refuses
 # a bundle that lacks one, `install` refuses it before any step and `verify` reports it (`runtime_missing`). With the
 # gate-runtime closure (checked against the bundle's own config/gate-runtime.json) this is the runtime inventory above.
 RUNTIME_FILES = (
     ".claude-plugin/plugin.json",
-    "adapters/contract/declarations/claude-code.execution.json",
-    "adapters/contract/harness-declaration.schema.json",
-    "adapters/contract/runtime.schema.json",
     "config/gate-runtime.json",
     "config/risk-policy.yml",
     "config/workflows/catalogue.json",
     "config/workflows/plan-0.1.schema.json",
+    "wellforge/adapters/contract/declarations/claude-code.execution.json",
+    "wellforge/adapters/contract/harness-declaration.schema.json",
+    "wellforge/adapters/contract/runtime.schema.json",
     "wellforge/forge-sched.py",
     "wellforge/forge-state.py",
     "wellforge/forge-worker.py",
@@ -173,9 +175,15 @@ RUNTIME_FILES = (
     "wellforge/workflow.py",
 )
 GATE_PINS = "config/gate-runtime.json"          # the bundle path of the gate-runtime pin
-ADAPTER_DECLARATION = "adapters/contract/declarations/claude-code.execution.json"   # repo path = bundle path
+ADAPTER_DECLARATION = "adapters/contract/declarations/claude-code.execution.json"   # repo path
+# The adapter trees ship under the scripts dir at their repository layout: contract.py's ROOT (three levels above the
+# package) is then S, the release root forgenode/wiring.py builds import_dir (S/adapters/runtime) from.
+ADAPTERS_AT = "wellforge/"
+ADAPTER_DECLARATION_AT = ADAPTERS_AT + ADAPTER_DECLARATION                       # bundle (and release) path
 ADAPTER_ROOT = "adapters/runtime/"
-HARNESS_PACKAGE = "wellforge_harness"               # the one package this module may name (harness-runtime.test.py guard)
+# The ONE harness token this module may contain, exactly once (harness-runtime.test.py `_HARNESS_ADMITTED`): every other
+# reference to the package below is derived from it, so no comment or string here names a harness module or test double.
+HARNESS_PACKAGE = "wellforge_harness"
 HARNESS_TEST_DOUBLE_DIRS = ("fake", "conformance")  # never staged, never installed: `runtime_forbidden`
 YAML_DIR = "wellforge/yaml"                          # on sys.path wherever the scripts dir is (see the inventory above)
 # PyYAML's modules: yaml/__init__.py imports every one of them (cyaml.py is shipped too and fails over to pure Python)
@@ -365,17 +373,22 @@ def adapter_sources(repo_root):
         pkg, mod, _path = adapter_layout(_read_regular(os.path.join(repo_root, ADAPTER_DECLARATION), MAX_SOURCE))
     except ValueError as e:
         raise _bundle_error(str(e), path=ADAPTER_DECLARATION)
-    return tuple((pkg + "/" + f, pkg + "/" + f, True) for f in ADAPTER_PACKAGE_FILES) + ((mod, mod, True),)
+    return (tuple((pkg + "/" + f, ADAPTERS_AT + pkg + "/" + f, True) for f in ADAPTER_PACKAGE_FILES)
+            + ((mod, ADAPTERS_AT + mod, True),))
 
 
 def runtime_forbidden(paths):
     """The paths a bundle or release must never carry: the harness's test doubles and conformance suites (an autonomous
     node refuses a test double by name; it is not even shipped). `[]` is clean."""
+    root = ADAPTER_ROOT.strip("/").split("/") + [HARNESS_PACKAGE]
     out = []
     for p in sorted(paths):
         parts = p.split("/")
-        if p.startswith(ADAPTER_ROOT) and any(x in HARNESS_TEST_DOUBLE_DIRS for x in parts[3:-1]):
-            out.append(p)
+        # wherever the harness package sits (wellforge/adapters/runtime/ in a bundle, or any other prefix)
+        for i in range(len(parts) - len(root)):
+            if parts[i:i + len(root)] == root and any(x in HARNESS_TEST_DOUBLE_DIRS for x in parts[i + len(root):-1]):
+                out.append(p)
+                break
     return out
 
 
@@ -395,18 +408,19 @@ def wheel_pin(repo_root):
 def runtime_missing(paths, read_pins, read_declaration=None):
     """What a bundle (or an installed release) lacks of the runtime inventory: the `RUNTIME_FILES` not in `paths` (its
     SHA256SUMS path column), every pattern of its own config/gate-runtime.json (`read_pins()` -> bytes) that selects
-    none of `paths`, and the adapter package and module its own ADAPTER_DECLARATION (`read_declaration()`) names.
+    none of `paths`, and the adapter package and module its own ADAPTER_DECLARATION_AT (`read_declaration()`) names.
     `[]` is complete."""
     paths = set(paths)
     missing = [f for f in RUNTIME_FILES if f not in paths]
     missing.extend(f for f in ("%s/%s.py" % (YAML_DIR, m) for m in YAML_MODULES) if f not in paths)
-    if ADAPTER_DECLARATION in paths and read_declaration is not None:
+    if ADAPTER_DECLARATION_AT in paths and read_declaration is not None:
         try:
             pkg, mod, path = adapter_layout(read_declaration())
         except (OSError, NodeError, ValueError) as e:
-            missing.append("%s (%s)" % (ADAPTER_DECLARATION, getattr(e, "message", None) or e))
+            missing.append("%s (%s)" % (ADAPTER_DECLARATION_AT, getattr(e, "message", None) or e))
         else:
-            want = ["%s/%s" % (pkg, f) for f in ADAPTER_PACKAGE_FILES] + [mod + "/__init__.py", path]
+            want = [ADAPTERS_AT + x for x in ["%s/%s" % (pkg, f) for f in ADAPTER_PACKAGE_FILES]
+                    + [mod + "/__init__.py", path]]
             missing.extend(f for f in want if f not in paths)
     if GATE_PINS in paths:
         try:
@@ -546,7 +560,7 @@ def stage(out_dir, *, platform, arch, repo_root, cache_dir, fetch=M.fetch, fetch
         if forbidden:
             raise _bundle_error("the bundle would ship the harness's test doubles", forbidden=forbidden[:50])
         missing = runtime_missing(_inventory(tree), lambda: _read_regular(os.path.join(tree, GATE_PINS), MAX_SOURCE),
-                                  lambda: _read_regular(os.path.join(tree, ADAPTER_DECLARATION), MAX_SOURCE))
+                                  lambda: _read_regular(os.path.join(tree, ADAPTER_DECLARATION_AT), MAX_SOURCE))
         if missing:
             raise _bundle_error("the bundle lacks files the installed node reads at runtime", missing=missing)
         executables = []
