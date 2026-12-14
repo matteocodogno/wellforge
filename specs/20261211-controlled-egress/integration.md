@@ -1180,3 +1180,42 @@ The pins live in the same places as in §7.8.
 4. **Budget after run 7:** 7 of 8 explicitly started runs, with the last kept for the final protected PR. No remediation
    round is left. A failure of run 7 that needs a code change is a stop condition: budget exhausted, report and wait
    for the operator.
+
+### 7.13 Stop: the installed node cannot dispatch a run (2026-12-14)
+
+Preparing G1 (runbook `g1/RUNBOOK.md`, drivers `g1/g1-host.sh`, `g1/g1-guest.sh`, `scripts/tests/wf008c-g1-node.py`)
+found two integration defects. Both are confirmed by reading the code at 646fe0c; neither has been run on a guest.
+
+- **G-A (blocking): the node service never wires WF-008C into its scheduler.**
+  - `forgenode/service.py` `target_scheduler` calls `forgesched.autonomous.configure(...)` without `container`, `egress`,
+    `credentials` or `authorizations`. Each absent capability stays refused, by design of `configure`.
+  - The autonomous configuration also carries no execution adapters (`adapters={}`). The fake harness is a test double
+    that an autonomous node refuses.
+  - So the installed scheduler refuses every submit before anything is created. Native on container hits D-NATCONT-1
+    with `history_verifier_not_configured`, and controlled egress and credential delivery are unreachable.
+  - This blocks §2.3 5.6–5.8 through the service, step 6 (H1–H7 on the installed node), 6a K2–K6 and the run halves of
+    K7/K8, step 7 (N3, N6), and all of D7 (§3).
+- **G-C (confirmed by reading): the node bundle omits what the scheduler reads.**
+  - `forgenode/bundle.py` `SOURCES` ships `forgesched/` but not `forge-state.py`, `config/workflows/compiled/` or the
+    gate-runtime closure.
+  - `forgesched.request` reads `forge-state.py` and the compiled plans from the plugin directory, which on a node is
+    the bundle's `wellforge/`. So even with G-A wired, a submit on an installed node cannot be assessed.
+- **Why this is a stop.** Closing G-A and G-C is new implementation: node-service wiring of the four capabilities and of
+  a real execution adapter, bundle contents, tests, and a decision on which adapter G1 uses without a paid call. All
+  three remediation rounds are used, and 7 of 8 workflow runs, the last of which is kept for the final protected PR.
+  That matches the operator's stop conditions "the CI or remediation budget is exhausted" and "a mandatory acceptance
+  requirement cannot be satisfied". G1 was not started and no guest exists. No credential was requested or used.
+- **What G1 can still produce at this sha**, if the operator prefers a reduced infrastructure window first:
+  - the real install with pinned Docker packages, doctor (A20, `egress`) and verify;
+  - the three images pulled by digest;
+  - the network-driver and loopback/IPv4/IPv6 checks (5.1–5.5);
+  - H1/H7 on the node's own rootless daemon through the suites;
+  - K1 and the node halves of K2, K5, K7 and K8.
+
+  See RUNBOOK §0.
+- **Also recorded:**
+  - **G-B:** I11a, I12a, I12b and I12c have real-daemon coverage only through the fake-daemon sections of
+    `forgeworker-run`. A real-daemon section is proposed.
+  - **K8 wording:** after `credential remove` and a restart, the unit exits 243 and doctor reports
+    `credential_unavailable`. The service does not stay up to refuse a new attempt.
+
