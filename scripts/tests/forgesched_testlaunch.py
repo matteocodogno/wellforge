@@ -12,6 +12,9 @@ the fake adapter in-process through `World.supervisor(...)` instead.
   and returns a WF-008A result dict (`status`, `exit`, `workspace`, `blocking`). It is NOT a controller: no lease,
   no fence, no process-group verification. `script(req) -> dict | None` overrides the result per attempt (a refusal,
   a timeout, `termination_unverified`, ...) so every status of the mapping table can be produced.
+* `ContainerReplay`: a Docker-free `run_attempt` double that REPLAYS what WF-008A's container backend does with an attempt
+  (`forgeworker/run.py` `_run_container`), with WF-008A's own code wherever it does not need a daemon (module docstring of
+  the class). Used by forgesched-nativecontainer.test.py's RG section to replay the real-daemon H1/H7 path locally.
 """
 import json
 import os
@@ -222,4 +225,137 @@ class HostDouble:
                 "run_id": req.run_id, "attempt_id": req.attempt_id}
 
 
-__all__ = ["World", "HostDouble", "fake_adapters", "git", "SV", "R", "CF", "DL", "EXEC", "FakeExecutionAdapter"]
+class ContainerReplay:
+    """A `run_attempt` double that replays WF-008A's container backend WITHOUT a daemon (forgeworker/run.py `_run_container`).
+
+    Each step is the shipped code where it needs no daemon, run on the host instead of in a container:
+      1. `workspace.acquire_source(req.repo, req.sha, depth=req.depth)`: the depth-1 fetch from the run repository, the tree scan
+         and `base.bundle` (the real function);
+      2. the provisioning helper (`forgeworker/helpers/provision.py`, `python3 -I -S -c <source> /in /ws`) builds the workspace
+         repository from `base.bundle` / `base.sha` / `declared.txt`, exactly the files `workspace._attempt` uploads (the real
+         helper, its `.git/shallow`, its `refs/heads/wf/run`);
+      3. the attempt's argv runs in the workspace (cwd `/ws` = the workspace, or its `workdir`), stdout+stderr combined into
+         `<runs_root>/<run>/<attempt>/output.log`, with the worker profile's environment (`container.WORKER_ENV`: `HOME` a
+         directory that does not exist, `LANG=C.UTF-8`, `TZ=UTC`) and a PATH that holds only what the image's PATH would offer
+         the run (git, the image interpreter); the in-image paths of the argv are mapped onto the host by `paths` - per image
+         Id, so an argv that names a file the image does not carry is NOT mapped and fails, as it would in the container;
+      4. the handoff helper (`handoff.HELPER_SOURCE`, `python3 -I -S -c <source> /ws /in /out /tmp "" <reports>`) builds
+         `commits.bundle`, `uncommitted.patch` and `MANIFEST.sha256` (the real helper), and `handoff._finish` checks and records
+         them in the attempt's handoff ledger (the real host half, minus the tar download);
+      5. `quarantine.Quarantine.admit` imports the commits (the real quarantine);
+    and the result has the shape of `run.py`'s (`status`, `exit`, `accepted`, `collected`, `blocking`).
+    NOT replayed (only a real daemon shows them): the fence, the lease, image verification, the container profile itself
+    (uid 10001, read-only root, no network, the daemon's own view), the tar policy of the uploads and downloads, the image's
+    own interpreter and git versions. `paths`: {image_id: {in-image path: host path}}; `extra`: {image_id: [argv suffix]}
+    (the verifier's stub scanner)."""
+
+    def __init__(self, world, *, paths, bin_dir, extra=None):
+        self.w = world
+        self.paths = paths
+        self.extra = extra or {}
+        self.bin_dir = bin_dir
+        self.requests = []
+        self.results = {}
+
+    def __call__(self, req, *, timeout=None, popen=None):
+        self.requests.append(req)
+        out = self._attempt(req)
+        self.results[req.attempt_id] = out
+        return out
+
+    def _attempt(self, req):
+        from forgeworker import fs as FS
+        from forgeworker import handoff as HO
+        from forgeworker import quarantine as Q
+        from forgeworker import workspace as WS
+        from forgeworker.errors import WorkerError
+        import dataclasses
+        import hashlib
+        kw = {"allow_sticky": self.w.allow_sticky}
+        base = {"run_id": req.run_id, "attempt_id": req.attempt_id, "blocking": []}
+        if req.backend != "container":
+            return dict(base, ok=False, status="refused", error={"code": "capability_unavailable",
+                                                                  "message": "ContainerReplay replays the container backend only"})
+        adir = os.path.join(req.runs(), req.run_id, req.attempt_id)
+        os.close(FS.open_dir_chain(adir, create_missing=True, private_leaf=True, **kw))
+        os.close(FS.open_dir_chain(req.scratch(), create_missing=True, private_leaf=True, **kw))
+        git = shutil.which("git")
+        source = WS.acquire_source(req.repo, req.sha, req.scratch(), depth=req.depth, **kw)
+        vol = tempfile.mkdtemp(prefix="vol-", dir=req.scratch())
+        try:
+            inp, ws, outd, tmp = (os.path.join(vol, n) for n in ("in", "ws", "out", "tmp"))
+            for d in (inp, ws, outd, tmp):
+                os.mkdir(d, 0o700)
+            shutil.copyfile(source.bundle, os.path.join(inp, "base.bundle"))
+            with open(os.path.join(inp, "base.sha"), "w") as f:
+                f.write(source.sha + "\n")
+            with open(os.path.join(inp, "declared.txt"), "w") as f:
+                f.write("object_format=%s\ndepth=%s\n" % (source.object_format, "full" if source.depth is None else source.depth))
+        finally:
+            source.close()
+        try:
+            p = subprocess.run([sys.executable, "-I", "-S", "-c", WS.helper_source(), inp, ws, git], capture_output=True)
+            if p.returncode != 0:
+                raise AssertionError("the provisioning helper exited %d: %s" % (p.returncode, p.stderr.decode()[-400:]))
+            spec = req.launch_spec()
+            mapping = self.paths.get((req.image or {}).get("image_id"), {})
+            argv = [mapping.get(a, a) for a in spec.argv] + list(self.extra.get((req.image or {}).get("image_id"), ()))
+            cwd = ws if spec.workdir == "." else os.path.join(ws, spec.workdir)
+            env = {"PATH": self.bin_dir, "LANG": "C.UTF-8", "TZ": "UTC", "HOME": os.path.join(tmp, "wf-home"), "TMPDIR": tmp}
+            with open(os.path.join(adir, "output.log"), "ab") as out:
+                try:
+                    proc = subprocess.Popen(argv, cwd=cwd, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
+                                            start_new_session=True)
+                    rc = proc.wait(spec.timeout_s + 30)
+                except OSError as e:          # the image has no such executable: the container's exec fails (127)
+                    out.write(("exec failed: %s\n" % e).encode())
+                    rc = 127
+            res = dict(base, ok=True, status="completed", exit={"exit_code": rc}, accepted=None, collected=[])
+            reports = list(spec.expected_artifacts)
+            h = subprocess.run([sys.executable, "-I", "-S", "-c", HO.HELPER_SOURCE, ws, inp, outd, tmp, git] + reports,
+                               capture_output=True)
+            ledger = HO.Ledger(adir, **kw)
+            ledger.declare_required(list(req.required))
+            dfd = ledger._dir()
+            try:
+                os.mkdir("files", 0o700, dir_fd=dfd)
+                ffd = os.open("files", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+            finally:
+                os.close(dfd)
+            try:
+                if h.returncode == HO.REFUSED_CODE:
+                    raise WorkerError("handoff_rejected", "the handoff helper refused: %s" % h.stderr.decode()[-300:],
+                                      {"reason": "helper_refused"})
+                if h.returncode != 0:
+                    raise AssertionError("the handoff helper exited %d: %s" % (h.returncode, h.stderr.decode()[-400:]))
+                extracted, files_dir = {}, os.path.join(ledger.path, "files")
+                for root, _dirs, names in os.walk(outd):
+                    for n in names:
+                        rel = os.path.relpath(os.path.join(root, n), outd)
+                        with open(os.path.join(root, n), "rb") as f:
+                            data = f.read()
+                        dst = os.path.join(files_dir, rel)
+                        os.makedirs(os.path.dirname(dst), 0o700, exist_ok=True)
+                        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                        os.write(fd, data)
+                        os.close(fd)
+                        extracted[rel] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+                collected = HO._finish(ledger, ffd, extracted, types_ns(sha=req.sha), reports, list(req.required), None)
+                q = Q.Quarantine.open(req.runs(), req.repo, service_uid=os.geteuid(), **kw)
+                acc = q.admit(collected, run_id=req.run_id, attempt_id=req.attempt_id, base_sha=req.sha, depth=req.depth or 1)
+                res.update(accepted=None if acc is None else dataclasses.asdict(acc), collected=sorted(collected.files))
+            except WorkerError as e:
+                res.update(ok=False, status="failed", error={"code": e.code, "message": str(e.message)[:300], "detail": e.detail})
+            finally:
+                os.close(ffd)
+            return res
+        finally:
+            shutil.rmtree(vol, ignore_errors=True)
+
+
+def types_ns(**kw):
+    import types
+    return types.SimpleNamespace(**kw)
+
+
+__all__ = ["World", "HostDouble", "ContainerReplay", "fake_adapters", "git", "SV", "R", "CF", "DL", "EXEC", "FakeExecutionAdapter"]

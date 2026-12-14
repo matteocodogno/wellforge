@@ -98,6 +98,7 @@ OUTPUT_READ_MAX = 9 * 1024 * 1024
 MIN_ATTEMPT = {"cost_usd": 0.01, "tokens": 1, "seconds": 10}
 HANDOFF_STATUSES = ("termination_unverified", "controller_died", "controller_timeout", "cleanup_incomplete")
 HEAD_PROCEDURES_GATE = ("prepare",)
+VERIFY_GATE_DEPTH = 2        # a container verify gate: the evidence overlay and the reviewed head (`_request`)
 NO_HEAD_PROCEDURES = ("native-review",)
 
 
@@ -665,6 +666,13 @@ class Supervisor:
                                   "scope": "run %s request %s" % (a.run_id, rq.get("request_sha256"))},
                 "authorized_by": who, "grants": list(info.get("grants") or []), "lease_s": lease_s,
                 "harness_config_root": self.harness_root, "unattended": False}
+        if backend == "container" and self.native_gate(a) and a.spec.get("procedure") == "verify":
+            # The verify input is `RunRepo.overlay_input`'s evidence commit; its parent is the head the review named. The
+            # gate's review evidence must resolve that revision and diff it against the input (forge-state
+            # `evidence_applies`), which a depth-1 workspace cannot: there the review never applies ("revision ... does not
+            # resolve", exit 2). So this gate container gets the overlay and its parent: two commit objects, no ancestry
+            # (WF-008A's provisioning grafts the workspace at the input; history stays the trusted verifier's).
+            data["depth"] = VERIFY_GATE_DEPTH
         if backend == "container":
             c = self.container or {}
             if not c.get("runtime_id") or not c.get("image"):
