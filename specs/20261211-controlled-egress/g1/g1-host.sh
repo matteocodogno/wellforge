@@ -54,7 +54,9 @@ need_sha() {
 snapshot() {
   local out="$STATE/host-$1.txt"
   {
-    printf 'default ~/.lima listing: %s\n' "$( (ls -la "$HOME/.lima" 2>&1 || true) | shasum -a 256 | cut -c1-16)"
+    # -lA, not -la: `..` is the home directory, whose metadata changes whenever anything is created in ~ (a false "differ"
+    # in the pre-G1 rehearsal, with nothing under ~/.lima newer than the snapshot)
+    printf 'default ~/.lima listing: %s\n' "$( (ls -lA "$HOME/.lima" 2>&1 || true) | shasum -a 256 | cut -c1-16)"
     printf 'docker client config: %s\n' "$( [ -f "$HOME/.docker/config.json" ] && shasum -a 256 < "$HOME/.docker/config.json" | cut -c1-16 || echo absent)"
     printf 'docker contexts: %s\n' "$( (ls -laR "$HOME/.docker/contexts" 2>/dev/null || echo none) | shasum -a 256 | cut -c1-16)"
     printf 'paused install root (metadata): %s\n' "$( (ls -lde /Library/WellForge 2>&1 || true) | shasum -a 256 | cut -c1-16)"
@@ -81,16 +83,22 @@ stage)
   # only the source archive: the node bundle is staged INSIDE the guest (phase `stage`), because this macOS host refuses the
   # Linux interpreter archive (case_collision: names that differ only in case, manifest.py _check_fold; "stage Linux
   # bundles on Linux, as CI does"). Found by the pre-G1 rehearsal, 2026-12-14.
+  # `forge-node stage` ships tracked files only, so the guest needs the commit itself: a git bundle of exactly G1_SHA (one
+  # branch in a throwaway clone), cloned in the guest and checked against the sha; the archive is the driver's source copy
   need_sha
+  T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+  git clone --quiet --no-checkout "$REPO" "$T/c"
+  git -C "$T/c" branch g1 "$G1_SHA"
+  git -C "$T/c" bundle create "$STATE/src.gitbundle" g1 2>/dev/null
   git -C "$REPO" -c tar.umask=0022 archive --format=tar "$G1_SHA" > "$STATE/src.tar"
   printf '%s\n' "$G1_SHA" > "$STATE/sha"
-  say "src.tar of $G1_SHA, sha256 $(sha "$STATE/src.tar") (the bundle is staged in the guest)"
+  say "src.tar and src.gitbundle of $G1_SHA, sha256 $(sha "$STATE/src.tar") / $(sha "$STATE/src.gitbundle") (the bundle is staged in the guest)"
   ;;
 
 create)
   [ ! -s "$STATE/instance" ] || die "a guest is already recorded ($(cat "$STATE/instance"))"
   [ "$(sha "$TEMPLATE")" = "$TEMPLATE_SHA256" ] || die "template sha256 changed"
-  [ -s "$STATE/sha" ] && [ -s "$STATE/src.tar" ] || die "run stage first"
+  [ -s "$STATE/sha" ] && [ -s "$STATE/src.tar" ] && [ -s "$STATE/src.gitbundle" ] || die "run stage first"
   # short: Lima's ssh socket is $LIMA_HOME/<name>/ssh.sock.<16 digits>, bounded by UNIX_PATH_MAX (104); `wf008c-g-<8 hex>`
   # made it exactly 104 under the dedicated LIMA_HOME and limactl refused it (pre-G1 rehearsal, 2026-12-14)
   NAME="wfg1-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
@@ -109,10 +117,12 @@ push)
   lsh sudo /usr/bin/install -d -m 0755 /var/lib/wf-g1 /var/lib/wf-g1/state /opt/wf-g1
   printf 'wf008c-g1 protected guest\n' | lsh sudo /usr/bin/dd of=/etc/wf-g1-guest status=none
   lsh sudo /usr/bin/chmod 0644 /etc/wf-g1-guest
-  lsh sudo /usr/bin/dd of=/var/lib/wf-g1-in/src.tar bs=1M status=none < "$STATE/src.tar"
-  got="$(lsh sudo /usr/bin/sha256sum /var/lib/wf-g1-in/src.tar | cut -c1-64)"
-  [ "$got" = "$(sha "$STATE/src.tar")" ] || die "src.tar arrived as $got"
-  say "src.tar in the guest, sha256 $got"
+  for f in src.tar src.gitbundle; do
+    lsh sudo /usr/bin/dd of="/var/lib/wf-g1-in/$f" bs=1M status=none < "$STATE/$f"
+    got="$(lsh sudo /usr/bin/sha256sum "/var/lib/wf-g1-in/$f" | cut -c1-64)"
+    [ "$got" = "$(sha "$STATE/$f")" ] || die "$f arrived as $got"
+    say "$f in the guest, sha256 $got"
+  done
   lsh sudo /usr/bin/rm -rf /opt/wf-g1/src
   lsh sudo /usr/bin/install -d -m 0755 /opt/wf-g1/src
   lsh sudo /usr/bin/tar -C /opt/wf-g1/src --no-same-owner -xf /var/lib/wf-g1-in/src.tar
