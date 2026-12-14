@@ -32,10 +32,31 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
-## 2.83.0 — node deployment (WF-008B)
+## 2.83.0 — headless runner (WF-009) and node deployment (WF-008B)
 
-**Additive, opt-in, administrator-run; nothing to migrate.** (specs/20261211-autonomous-deployment; the minor is
-provisional and moves to the release this lands in.) The plugin gains `scripts/forgenode/` (a standard-library
+**One cumulative release.** `plugin-v2.83.0` is the first tag after `plugin-v2.80.0`: the 2.81.0 and 2.82.0
+entries below were never published on their own and ship in this release. `/wellforge:upgrade` from 2.80.0
+takes 2.81.0, 2.82.0 and 2.83.0 in order. The listing icon and metadata added to `plugin.json` (displayName,
+icon, homepage, documentation and support URLs) are plugin-only: no project-side action.
+
+### Headless runner (WF-009)
+
+**Additive, operator-started; one automatic store migration.** (specs/20261211-headless-runner) The plugin gains
+`scripts/forgesched/` and `scripts/forge-sched.py` (`serve`, `submit`, `status`, `list`, `cancel`,
+`approve`/`reject`, `reconcile`, `doctor`): a runner you start yourself on a `trusted_development` node. Nothing in
+`implement`, `orchestrate`, `eval` or `spike` calls it.
+- **WF-007 store v3 (automatic, forward-only).** The first command that opens an existing v1 or v2 store
+  (`forge-run.py`, `forge-worker.py`, `forge-sched.py`) migrates it to v3 in one transaction (the runner's tables;
+  additive, every existing row kept). A v2 client — plugin 2.81.0/2.82.0 development builds, or a stale project-local
+  copy — that opens a v3 store is refused with `schema_unsupported` and writes nothing; nothing is downgraded.
+  Back the store up first if it matters (`sqlite3 .backup`).
+- **Codex projects:** re-run `$wf-setup` after the update (as after every plugin update), so the project-local
+  `.codex/wellforge/scripts/forge-run.py` is a v3 client.
+- **Project-side action:** none beyond the Codex refresh above.
+
+### Node deployment (WF-008B)
+
+**Additive, opt-in, administrator-run; nothing to migrate.** (specs/20261211-autonomous-deployment.) The plugin gains `scripts/forgenode/` (a standard-library
 Python package) and `scripts/forge-node.py` (its command line: `stage`, `plan`, `install`, `verify`, `uninstall`,
 `credential set|remove|status`, `doctor`, and the service-manager modes `bootstrap` and `service`).
 - **No existing behaviour changes.** No command, hook, guard, skill flow, `.forge/` file or run-state store is
