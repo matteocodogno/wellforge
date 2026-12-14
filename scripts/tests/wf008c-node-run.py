@@ -19,7 +19,17 @@ computes is what the installed service computes; it changes nothing.
       its `output.log` (digest-probe verdicts, egress-probe records: closed words only) and the relay's `egress.log`
       decisions; the node journal's ownership and reconcile entries (recovery ordering). No credential value can be in any
       of it: the probes print verdicts only and the logs are WF-008A's redacted copies.
-Exit status: 0, 1 when the run or the store cannot be read, 2 usage.
+  judge MODE FACTS.json [--digest D] [--hv-image ID] [--slot NAME] [--host H] [--since T]
+      Needs no release (any python3 >= 3.9). The verdict lines of one scenario from a `facts` document, one per check,
+      `PASS|text`, `FAIL|text` or `OBSERVED|text`; exit 1 when any check failed. Modes: `accepted` (closed accepted, the
+      native plan and its verifier tasks succeeded, the gates' trusted verdicts, the in-worker digest probe `match`, the
+      egress probe allowed through the per-run relay, the A1 records consumed, the request digest), `enforcement` (an
+      attempt failed `egress_enforcement_lost`, never accepted), `cancel` (the operator's cancel ended the run, never
+      accepted; `egress_enforcement_lost` instead of `cancelled` is reported as the known finding), `restart` (every
+      attempt terminal, nothing dispatched before the recovery after `--since`, no credential-bearing success without its
+      consumed A1 record), `credential-refused` (an attempt refused `credential_unavailable`, nothing exposed, never
+      accepted), `credential-free` (closed accepted with no A1 record and no exposure).
+Exit status: 0, 1 when the run or the store cannot be read (judge: a check failed), 2 usage.
 """
 import argparse
 import json
@@ -163,6 +173,122 @@ def cmd_facts(a):
         c.close()
 
 
+GATE_TASKS = ("prepare", "verify")
+NATIVE_TASKS = ("close", "execute", "prepare", "prepare#hv1", "review", "spec-approval", "verify", "verify#hv1")
+
+
+def _atts(f, ref=None):
+    return [a for t in f.get("tasks") or [] if ref is None or t.get("ref") == ref for a in t.get("attempts") or []]
+
+
+def _accepted(f):
+    return (f.get("run") or {}).get("state") == "closed" and f.get("lifecycle_reason") == "accepted"
+
+
+def judge(mode, f, a):
+    """[(result, text)] for one scenario. Pure: a facts document in, verdicts out."""
+    out = []
+
+    def check(ok, text, observed=False):
+        out.append(("PASS" if ok else ("OBSERVED" if observed else "FAIL"), text))
+    run = f.get("run") or {}
+    tasks = {t.get("ref"): t for t in f.get("tasks") or []}
+    states = sorted((r, t.get("state")) for r, t in tasks.items())
+    out.append(("OBSERVED", "run %s: %s %s (result %s); tasks %s" % (str(run.get("run_id"))[:16], run.get("state"),
+                                                                   f.get("lifecycle_reason"), run.get("result"), states)))
+    if not f.get("ok"):
+        check(False, "the run's durable state is readable: %s" % (f.get("error") or f.get("message")))
+        return out
+    a1 = f.get("a1") or []
+    exposures = f.get("exposures") or []
+    if a.digest:
+        check(((f.get("request") or {}).get("request_sha256")) == a.digest,
+              "the stored request digest is the one the administrator's A1 records were written for")
+    if mode in ("accepted", "credential-free"):
+        check(_accepted(f), "the run closed accepted")
+        check(states == sorted((r, "succeeded") for r in NATIVE_TASKS),
+              "every task of the native plan succeeded, the verifier tasks prepare#hv1 and verify#hv1 included")
+        for ref in GATE_TASKS:
+            last = (_atts(f, ref) or [{}])[-1]
+            check((last.get("delegated"), last.get("gate_verdict")) == ("accepted", "accepted"),
+                  "%s: the shipped gate delegated history and the trusted verdict accepted it (%s/%s)"
+                  % (ref, last.get("delegated"), last.get("gate_verdict")))
+            check(bool(last.get("history_checks")) and (not a.hv_image or last.get("history_image") == a.hv_image),
+                  "%s: the history verifier's checks are recorded, run by the pinned verifier image" % ref)
+    if mode == "accepted":
+        ex = _atts(f, "execute")
+        evs = [e for at in ex for e in at.get("events") or []]
+        probes = [e.get("result") for e in evs if e.get("type") == "probe"]
+        check(probes[-1:] == ["match"], "the in-worker digest probe of the granted slot reports match (verdicts %s)" % probes)
+        eg = [e for e in evs if e.get("type") == "egress"]
+        check(any(e.get("host") == a.host and e.get("via") == "proxy" and e.get("result") == "allowed"
+                  and e.get("status") == "200" for e in eg),
+              "the egress probe through the attempt's proxy: CONNECT %s:443 answered 200 (%s)" % (a.host, eg[-1:] or "none"))
+        relay = [d for at in ex for d in at.get("relay") or []]
+        check(any(d.get("host") == a.host for d in relay) and all(d.get("host") == a.host for d in relay),
+              "the per-run relay logged the CONNECT to %s and nothing else (%s)" % (a.host, relay[:3]))
+        procs = sorted({r.get("procedure") for r in a1})
+        check({"native-execute", "native-review"} <= set(procs) and all(r.get("consumed_at") for r in a1),
+              "the A1 records were consumed, one per attempt (%s)" % procs)
+        check(any(e.get("grant_name") == a.slot for e in exposures),
+              "the credential exposure of %s is recorded (name only)" % a.slot)
+    elif mode == "credential-free":
+        check(not a1 and not exposures, "no A1 record was needed or consumed and no credential was exposed")
+    elif mode == "enforcement":
+        lost = [at for at in _atts(f) if at.get("state_reason") == "egress_enforcement_lost"
+                or at.get("class") == "egress_enforcement_lost"]
+        check(bool(lost), "an attempt ended egress_enforcement_lost (%d)" % len(lost))
+        check(not _accepted(f) and (tasks.get("close") or {}).get("state") != "succeeded",
+              "the run never reached success after the enforcement loss")
+        check(all(at.get("state") != "running" for at in _atts(f)), "no attempt is left running")
+    elif mode == "cancel":
+        atts = _atts(f)
+        check(not _accepted(f), "the cancelled run is not accepted")
+        cancelled = [at for at in atts if at.get("state") == "cancelled"]
+        lost = [at for at in atts if at.get("state_reason") == "egress_enforcement_lost"]
+        if cancelled:
+            check(True, "the attempt in flight ended cancelled (%d)" % len(cancelled))
+        elif lost:
+            check(False, "KNOWN FINDING: the operator cancel also stopped the relay and the attempt ended "
+                  "egress_enforcement_lost, not cancelled (fail-closed, but ambiguous)", observed=True)
+        else:
+            check(False, "the attempt in flight ended cancelled or (known finding) egress_enforcement_lost")
+        check(all(at.get("state") != "running" for at in atts), "no attempt is left running")
+    elif mode == "restart":
+        atts = _atts(f)
+        check(all(at.get("state") not in ("running", "pending", "launching") for at in atts),
+              "every attempt reached a terminal state after the restart (%s)" % sorted({at.get("state") for at in atts}))
+        rec = sorted(j.get("at") for j in f.get("node_journal") or [] if str(j.get("at")) >= (a.since or ""))
+        check(bool(rec), "the restarted service journaled its ownership/recovery after %s" % a.since)
+        late = [at for at in atts if str(at.get("created_at")) >= (a.since or "")]
+        check(all(rec and str(at.get("created_at")) >= rec[0] for at in late),
+              "no attempt was dispatched after the restart before the recovery entry (%d later attempts)" % len(late))
+        consumed = {r.get("attempt_id") for r in a1}
+        bad = [at.get("attempt_id") for t in ("execute", "review") for at in _atts(f, t)
+               if at.get("state") == "succeeded" and at.get("attempt_id") not in consumed]
+        check(not bad, "no credential-bearing attempt succeeded without its consumed A1 record")
+        out.append(("OBSERVED", "after the restart the run is %s %s" % (run.get("state"), f.get("lifecycle_reason"))))
+    elif mode == "credential-refused":
+        atts = _atts(f)
+        why = [at for at in atts if "credential_unavailable" in json.dumps(
+            [at.get("state_reason"), at.get("class"), at.get("why")])]
+        check(bool(why), "an attempt was refused credential_unavailable (%d)" % len(why))
+        check(not exposures, "no credential was exposed")
+        check(not _accepted(f), "the run is not accepted")
+    else:
+        raise SystemExit("unknown judge mode %r" % mode)
+    return out
+
+
+def cmd_judge(a):
+    with open(a.facts, encoding="utf-8") as fh:
+        f = json.load(fh)
+    rows = judge(a.mode, f, a)
+    for res, text in rows:
+        print("%s|%s" % (res, " ".join(str(text).split())[:600]))
+    return 1 if any(r == "FAIL" for r, _t in rows) else 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="wf008c-node-run.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -173,7 +299,17 @@ def main(argv):
     s.add_argument("--release", required=True)
     s.add_argument("--state", required=True)
     s.add_argument("run")
+    s = sub.add_parser("judge")
+    s.add_argument("mode", choices=("accepted", "enforcement", "cancel", "restart", "credential-refused", "credential-free"))
+    s.add_argument("facts")
+    s.add_argument("--digest")
+    s.add_argument("--hv-image", dest="hv_image")
+    s.add_argument("--slot")
+    s.add_argument("--host", default="example.org")
+    s.add_argument("--since")
     a = ap.parse_args(argv)
+    if a.cmd == "judge":
+        return cmd_judge(a)
     try:
         return cmd_digest(a) if a.cmd == "digest" else cmd_facts(a)
     except Exception as e:  # noqa: BLE001 - an unreadable request or store: reported, never a traceback with data in it

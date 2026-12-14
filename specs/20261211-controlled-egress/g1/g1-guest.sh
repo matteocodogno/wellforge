@@ -1,35 +1,54 @@
 #!/usr/bin/env bash
-# WF-008C window G1, the guest side (integration.md §2.3; the ordered procedure is RUNBOOK.md next to this file).
+# WF-008C installed-node acceptance, the node side: window G1's guest (integration.md §2.3; the ordered procedure is
+# RUNBOOK.md next to this file) AND the CI job `forgenode-installed-acceptance` (a GitHub-hosted ubuntu-24.04-arm runner).
 #
-# Runs INSIDE the disposable protected Linux guest only, as guest root (`sudo`), from the pinned sha's `git archive` copy at
-# /opt/wf-g1/src. It refuses anywhere else. One subcommand per phase; each phase needs the phases before it (markers in
-# /var/lib/wf-g1/state), is idempotent (a completed phase is reported and skipped; a phase interrupted half-way refuses
-# where re-running would be unsafe) and fails closed: the first failed check ends the phase with a non-zero status.
+# Runs as root (`sudo`), either INSIDE the disposable protected Linux guest from the pinned sha's `git archive` copy at
+# /opt/wf-g1/src, or on a GitHub-hosted runner (GITHUB_ACTIONS=true and RUNNER_ENVIRONMENT=github-hosted, preserved through
+# sudo), where phase `ci-stage` stages the bundle and the source copy first. It refuses anywhere else. One subcommand per
+# phase; each phase needs the phases before it (markers in /var/lib/wf-g1/state), is idempotent (a completed phase is
+# reported and skipped; a phase interrupted half-way refuses where re-running would be unsafe) and fails closed: the first
+# failed check ends the phase with a non-zero status.
+#
+# The run phases install the REAL bundle (`install --acceptance-profile synthetic`) and submit through the installed
+# `forge-sched` client to the installed service's gateway, as the operator; the administrator writes the A1 records with
+# `forge-node authorize-attempt`. Only the model interaction is replaced (the shipped synthetic acceptance adapter); the
+# scheduler, supervisor, controller, container backend, relay, gates, history verifier and store are the installed ones.
 #
 # Output: `G1-EVIDENCE <scenario> <result> <detail>` lines (result: PASS FAIL BLOCKED OBSERVED NOT-RUN INFO), also appended
 # to /var/lib/wf-g1/evidence/evidence.txt (root 0600). Secrets: the synthetic credential is generated here from the kernel
 # CSPRNG, goes to the product on stdin only and is never printed (only its sha256 is kept, root 0600); the registry token is
-# typed by the operator at a no-echo prompt (phase `images`), piped to the product and dropped. Neither is ever exported,
-# placed in argv or written to a file by this script.
+# typed by the operator at a no-echo prompt in the guest, or (CI) read from this phase's stdin, piped to the product and
+# dropped. Neither is ever exported, placed in argv or written to a file by this script.
 #
-# Phases, in order (B = before the operator step, safe to run unattended; O = the operator step; A = after it):
-#   B prereq      administrator prerequisites (Docker apt key fingerprint, pinned packages, delegate.conf, userns sysctl)
-#   B install     forge-node check/plan, the printed provisioning lines, install (runtime up; control plane not loaded)
+# Phases, in order (B = before the operator step, safe to run unattended; O = the operator step; A = after it; G = guest
+# only; C = CI only):
+#   C ci-stage    forge-node stage (linux/arm64) from a clean clone of the checkout, the source copy, the digest
+#   B prereq      administrator prerequisites (guest: Docker apt key, pinned packages, no rootful daemon; CI: the
+#                 forgenode-linux-e2e job's prerequisites, the runner's rootful dockerd left alone), delegate.conf, sysctl
+#   B install     forge-node check/plan, the printed provisioning lines, install --acceptance-profile synthetic
 #   B k1          K1: the synthetic credential, generated and set on stdin; status, encryption at rest, round trip
-#   B catalogue   I1: the controlled-egress catalogue (root 0644) and its policy digest
+#   B catalogue   I1: the controlled-egress catalogue (root 0644) and its policy digests; the node's adapters.json
 #   B predoctor   verify and doctor before the images (expected not ready), 5.1 the network driver
-#   O images      THE OPERATOR STEP: a read:packages token at a no-echo prompt, three `image pull --registry-auth-stdin`
-#   A register    register-runtime with the worker Id; the service ready; doctor (A20, egress ready), verify, K1 vault load
-#   A loopback    5.2/5.3 node half: 10.0.2.2 -> the guest's loopback listeners from a container of the node's daemon
-#   A suites      the real-daemon suites on the INSTALLED node's rootless dockerd, as the service identity (X, G, H1/H7)
-#   A supplementary   the Docker-free suites with the guest kernel and the node's interpreter (labelled supplementary)
+#   O images      THE OPERATOR STEP: a read:packages token (guest: no-echo prompt; CI: stdin), three `image pull`s
+#   A register    register-runtime with the worker Id; the service ready; doctor (A20, egress, every capability), verify
+#   G loopback    5.2/5.3 node half: 10.0.2.2 -> the guest's loopback listeners from a container of the node's daemon
+#   G suites      the real-daemon suites on the INSTALLED node's rootless dockerd, as the service identity (X, G, H1/H7)
+#   G supplementary   the Docker-free suites with the guest kernel and the node's interpreter (labelled supplementary)
 #   A a1          K2/K5 node half: one-shot records written and refused by `authorize-attempt`
-#   A gapprobe    what the INSTALLED scheduler does with a controlled-egress / native submit (records the refusal)
+#   A run         an authorized synthetic native run through the gateway: closed accepted, gates and history verifier,
+#                 the in-worker digest probe `match`, the egress probe through the per-run relay, A1 consumed
+#   A restart     the service restarted while an attempt runs: recovery before dispatch, every obligation resolved
+#   A cancel      the operator cancels a running attempt: never accepted (the cancel/relay finding is reported)
+#   A enforcement the per-run relay killed while an attempt runs: egress_enforcement_lost, never a success
+#   A tamper      a running worker cannot reach or modify protected configuration or verification authority
+#   A wiring      each missing or wrong piece of wiring refused fail-closed, in doctor and at submit, then restored
 #   A k7          K7: leak search for the synthetic value (counts only)
 #   A final       A20 reader, doctor, nothing of WellForge or of a suite left on the node's daemon
-#   A k8          K8 node half: credential remove, restart, the service refuses to start without the slot
+#   A revoke      K8: credential remove; the service stays up, new attempts are refused credential_unavailable, a
+#                 credential-free run is still accepted; the credential restored
 #   - summary     the evidence file, and the per-result counts
 set -euo pipefail
+shopt -s inherit_errexit   # a failed check inside a helper called through \$(...) ends the phase too
 umask 022     # as the CI e2e (apt and the installer set their own modes); private files live in 0700 directories
 
 G1=/var/lib/wf-g1
@@ -40,17 +59,28 @@ SLOT_ARG="$SLOT:test:wf008c-g1"
 PROFILE=claude-code-anthropic
 HELPER="$SRC/scripts/tests/wf008c-g1-node.py"
 
+SPROFILE=wf008c-synthetic               # the synthetic runs' controlled-egress profile (a non-provider host)
+SHOST=example.org
+NR="$SRC/scripts/tests/wf008c-node-run.py"
+SYN=synthetic-acceptance
+
 # ── guards ──────────────────────────────────────────────────────────────────────────────────────────
-[ "$(id -u)" = 0 ] || { echo "refusing: run as guest root (sudo)" >&2; exit 2; }
-if ! grep -qsx 'wf008c-g1 protected guest' /etc/wf-g1-guest; then
-  echo "refusing: this host is not a WF-008C G1 guest (/etc/wf-g1-guest is written by g1-host.sh push)" >&2; exit 2
+[ "$(id -u)" = 0 ] || { echo "refusing: run as root (sudo)" >&2; exit 2; }
+CI_MODE=0
+if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+  CI_MODE=1          # a GitHub-hosted runner: disposable, provisioned by this job only
+elif ! grep -qsx 'wf008c-g1 protected guest' /etc/wf-g1-guest; then
+  echo "refusing: this host is neither a WF-008C G1 guest (/etc/wf-g1-guest is written by g1-host.sh push) nor a GitHub-hosted runner" >&2; exit 2
 fi
-[ -d "$SRC/specs/20261211-controlled-egress/g1" ] || { echo "refusing: $SRC is not the pushed source" >&2; exit 2; }
+if [ "${1:-}" != ci-stage ]; then
+  [ -d "$SRC/specs/20261211-controlled-egress/g1" ] || { echo "refusing: $SRC is not the pushed or staged source" >&2; exit 2; }
+fi
 install -d -m 0755 -o root -g root "$G1" "$G1/state" "$G1/run"
 install -d -m 0700 -o root -g root "$G1/evidence" "$G1/work"
 touch "$EVF"; chmod 0600 "$EVF"
 
-ev() { local line; line="G1-EVIDENCE $1 $2 $(printf '%s' "${*:3}" | tr '\n' ' ')"; printf '%s\n' "$line"; printf '%s\n' "$line" >> "$EVF"; }
+# evidence goes to stderr (and the file): phase helpers return values on stdout through command substitution
+ev() { local line; line="G1-EVIDENCE $1 $2 $(printf '%s' "${*:3}" | tr '\n' ' ')"; printf '%s\n' "$line" >&2; printf '%s\n' "$line" >> "$EVF"; }
 die() { ev "$1" FAIL "${*:2}"; echo "G1 PHASE ${PHASE:-?}: FAILED at $1" >&2; exit 1; }
 done_p() { [ -e "$G1/state/$1.done" ]; }
 mark() { date -u +%Y-%m-%dT%H:%M:%SZ > "$G1/state/$1.done"; ev "$1" INFO "phase complete"; }
@@ -70,6 +100,8 @@ load_node() {
   PY="/opt/wellforge/python/$PYVER/bin/python3.13"
   FNS="/opt/wellforge/releases/$RID/wellforge/forge-node.py"
   SOCK="/run/user/$WF_UID/docker.sock"
+  REL="/opt/wellforge/releases/$RID"
+  CL="$REL/wellforge/forge-sched.py"
 }
 fn() { "$PY" -I -S -B "$FNS" "$@"; }
 fnsvc() { (cd / && sudo -u wellforge "$PY" -I -S -B "$FNS" "$@"); }
@@ -80,17 +112,188 @@ status_phase() { status_json | jq_py phase 2>/dev/null; }
 phase_is() { [ "$(status_phase)" = "$1" ]; }
 doctor_rows() { fn doctor --json | /usr/bin/python3 -I -c 'import json,sys
 d=json.load(sys.stdin); print("ok=%s" % d["ok"])
-for c in d["checks"]: print("%s|%s|%s|%s" % (c["name"], c["outcome"], c.get("code") or "-", " ".join(str(c.get("detail","")).split())[:200]))'; }
+for c in d["checks"]: print("%s|%s|%s|%s|%s" % (c["name"], c["outcome"], c.get("code") or "-", " ".join(str(c.get("detail","")).split())[:200], " ".join(str(c.get("action") or "").split())[:200]))'; }
+ci_only() { [ "$CI_MODE" = 1 ] || { ev "$1" NOT-RUN "CI only"; exit 0; }; }
+guest_only() { [ "$CI_MODE" = 0 ] || { ev "$1" NOT-RUN "G1 guest only (CI runs the installed-node phases, not the suites)"; mark "$1"; exit 0; }; }
+
+# ── the run phases' tools ───────────────────────────────────────────────────────────────────────────
+# the operator's client, the installed one, over the gateway socket
+client() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$CL" "$@" --socket /run/wellforge/sched.sock); }
+# a target repository owned by the service identity (the gateway reads it as that identity): a docs-only native feature
+mkrepo() {
+  local d="$G1/req/repo-$1"
+  rm -rf "$d"; install -d -m 0755 "$G1/req"; install -d -m 0755 -o wellforge -g wellforge "$d"
+  wgit() { (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 git -C "$d" \
+    -c user.name=wf-g1 -c user.email=wf-g1@example.invalid -c commit.gpgsign=false "$@"); }
+  wgit init -q -b main
+  sudo -u wellforge install -d -m 0755 "$d/docs" "$d/specs/0001-accept"
+  sudo -u wellforge sh -c ': > "$1/docs/.keep"' sh "$d"
+  wgit add -A; wgit commit -q -m "chore: baseline"
+  printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - docs/**\n---\n\n# Accept\n\n## Goal\n\nDocument the installed node.\n\n- AC-1: docs/accept.md exists\n' \
+    | sudo -u wellforge tee "$d/specs/0001-accept/spec.md" > /dev/null
+  wgit add -A; wgit commit -q -m "docs: spec 0001-accept"
+  wgit rev-parse HEAD
+}
+# mkreq NAME REPO BASE ENVELOPE-JSON: the run request (0644, read by the operator's client)
+mkreq() {
+  printf '{"schema":"wellforge-run-request/1","request_id":"g1-%s-%s","repo":"%s","base":"%s","feature":"specs/0001-accept","objective":"Write docs/accept.md.","acceptance":["AC-1"],"profile":"native","rigor":"production","declared_risk":"low","harness":{"adapter":"%s"},"scope":{"paths":["docs/**"]},"envelope":%s,"preauthorized":["spec-approval"]}\n' \
+    "$1" "$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$2" "$3" "$SYN" "$4" > "$G1/req/$1.json"
+  chmod 0644 "$G1/req/$1.json"; printf '%s' "$G1/req/$1.json"
+}
+EGRESS_ENV="{\"backend\":\"container\",\"network_policy\":\"controlled-egress\",\"egress_profile\":\"$SPROFILE\"}"
+NONE_ENV='{"backend":"container","network_policy":"none"}'
+# the request digest the installed gateway stores (wf008c-node-run.py, importing only the installed release)
+rdigest() { "$PY" -I -S -B "$NR" digest --release "$REL" "$1"; }
+# authorize SCEN DIGEST PROCEDURE SEQ: the administrator's one-shot A1 record for one attempt
+authorize() {
+  fn authorize-attempt --request-digest "$2" --procedure "$3" --attempt-seq "$4" --profile "$SPROFILE" --worker-image "$WID" \
+    --enforcement-image "$EID" --grant "$SLOT=$SLOT" --ttl-s 7200 > "$G1/work/a1-$1-$3-$4.json" \
+    || die "$1" "authorize-attempt $3 #$4: $(head -c 400 "$G1/work/a1-$1-$3-$4.json")"
+}
+# submit SCEN FILE: the run id of an accepted submit, else the phase fails with the reply
+submit() {
+  client submit "$2" > "$G1/work/submit-$1.json" 2>&1 || true
+  local rid; rid="$(jq_py run_id < "$G1/work/submit-$1.json" 2>/dev/null || true)"
+  [ -n "$rid" ] || die "$1" "submit refused: $(head -c 600 "$G1/work/submit-$1.json" | tr '\n' ' ')"
+  ev "$1" PASS "submit through the installed gateway as the operator: run $rid accepted (request_sha256 $(jq_py request_sha256 < "$G1/work/submit-$1.json" 2>/dev/null | cut -c1-12))"
+  printf '%s' "$rid"
+}
+# submit_refused SCEN FILE CODE: the submit is refused with CODE (the reply shown)
+submit_refused() {
+  client submit "$2" > "$G1/work/submit-$1.json" 2>&1 || true
+  local code; code="$(/usr/bin/python3 -I -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1])); e=d.get("error")
+    print("accepted" if d.get("ok") else (e.get("code") if isinstance(e, dict) else e) or "-")
+except Exception: print("unreadable")' "$G1/work/submit-$1.json")"
+  local detail; detail="$(head -c 500 "$G1/work/submit-$1.json" | tr '\n' ' ')"
+  if [ -n "$3" ] && [ "$code" = "$3" ]; then ev "$1" PASS "submit refused $code: $detail"
+  elif [ -z "$3" ] && [ "$code" != accepted ] && [ "$code" != unreadable ]; then ev "$1" PASS "submit refused $code: $detail"
+  else die "$1" "submit expected to be refused ${3:-(any code)}, got $code: $detail"; fi
+}
+facts() { (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$NR" facts --release "$REL" --state /var/lib/wellforge/state "$1") > "$2"; }
+run_state() { facts "$1" "$G1/work/facts-poll.json" 2>/dev/null && jq_py run.state < "$G1/work/facts-poll.json" 2>/dev/null; }
+# wait_closed SCEN RUN SECONDS
+wait_closed() {
+  local i; for ((i = 0; i < $3; i += 5)); do [ "$(run_state "$2" || true)" = closed ] && return 0; sleep 5; done
+  client status "$2" > "$G1/work/status-$1.json" 2>&1 || true
+  die "$1" "run $2 not closed after $3 s: $(head -c 800 "$G1/work/status-$1.json" | tr '\n' ' ')"
+}
+# judge SCEN MODE FACTS ARGS...: wf008c-node-run.py judge, each verdict an evidence line; non-zero on a FAIL
+judge() {
+  local scen="$1" out; shift
+  out="$(/usr/bin/python3 -I "$NR" judge "$@" 2>&1 || true)"
+  while IFS='|' read -r res text; do [ -n "$res" ] && ev "$scen" "$res" "$text"; done <<< "$out"
+  ! printf '%s\n' "$out" | grep -qv -E '^(PASS|OBSERVED)\|'
+}
+# the running worker of a controlled-egress attempt (an execute or review turn, not a gate or verifier attempt, which run
+# with network none): a per-run relay (wf.kind=egr) and the worker (wf.kind=wrk) of the same attempt (wf.attempt), waited for
+wait_worker() {
+  local i e att w; for ((i = 0; i < $1; i += 3)); do
+    e="$(wfdocker ps -q --filter label=wf.kind=egr < /dev/null | head -1)"
+    if [ -n "$e" ]; then
+      att="$(wfdocker inspect --format '{{index .Config.Labels "wf.attempt"}}' "$e" < /dev/null)"
+      w="$(wfdocker ps -q --filter label=wf.kind=wrk --filter "label=wf.attempt=$att" < /dev/null | head -1)"
+      [ -n "$w" ] && { sleep 10; printf '%s' "$w"; return 0; }   # past its probes, inside the held turn
+    fi
+    sleep 3; done
+  return 1
+}
+restart_ready() {
+  systemctl restart wellforge-node.service
+  wait_for 240 phase_is ready || die "$1" "the service did not reach ready after the restart: $(status_json | head -c 600)"
+}
+cap() { status_json | /usr/bin/python3 -I -c 'import json,sys; print((json.load(sys.stdin).get("capabilities") or {}).get(sys.argv[1], "absent"))' "$1"; }
+# adapters_json [hold_s] [probes: yes|no] [egress-expect]: the node's adapters.json for the synthetic acceptance adapter
+adapters_json() {
+  local hold="${1:-0}" probes="${2:-yes}" expect="${3:-allowed}" exp; exp="$(cat "$G1/evidence/k-expected.sha256")"
+  if [ "$probes" = yes ]; then
+    printf '{"schema":"wellforge-node-adapters/1","adapters":{"%s":{"kind":"%s","deliverable":{"path":"docs/accept.md","content":"# Accepted\\n"},"digest_probe":{"name":"%s","expected_sha256":"%s"},"egress_probe":{"host":"%s","port":443,"via":"proxy","expect":"%s"},"timeout_s":900,"hold_s":%s}}}\n' \
+      "$SYN" "$SYN" "$SLOT" "$exp" "$SHOST" "$expect" "$hold"
+  else
+    printf '{"schema":"wellforge-node-adapters/1","adapters":{"%s":{"kind":"%s","deliverable":{"path":"docs/accept.md","content":"# Accepted\\n"},"timeout_s":900,"hold_s":%s}}}\n' "$SYN" "$SYN" "$hold"
+  fi
+}
+set_adapters() { adapters_json "$@" | fn adapters set > "$G1/work/adapters-set.json" || die adapters "adapters set: $(head -c 400 "$G1/work/adapters-set.json")"; }
+# a fresh synthetic run, authorized for execute and review attempts 1..N: prints "RUN DIGEST"
+authorized_run() {
+  local scen="$1" n="${2:-1}" base f d s r
+  base="$(mkrepo "$scen")"; f="$(mkreq "$scen" "$G1/req/repo-$scen" "$base" "$EGRESS_ENV")"; d="$(rdigest "$f")"
+  [[ "$d" =~ ^[0-9a-f]{64}$ ]] || die "$scen" "request digest: $d"
+  for ((s = 1; s <= n; s++)); do authorize "$scen" "$d" native-execute "$s"; authorize "$scen" "$d" native-review "$s"; done
+  r="$(submit "$scen" "$f")"
+  printf '%s %s' "$r" "$d"
+}
+# what of an attempt is left on the node daemon (the final phase's set)
+left_wf() { wfdocker ps -a --format '{{.Names}}' < /dev/null | grep -E '^wf-(egr|fwd|sbx|wrk|egv|hand)' | tr '\n' ' ' || true; }
+protected_hashes() {
+  find /etc/wellforge "$REL" /opt/wellforge/python -xdev -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64
+}
 
 PHASE="${1:-}"
 case "$PHASE" in
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
+ci-stage)
+  ci_only ci-stage
+  skip_if_done ci-stage
+  OP="${SUDO_USER:-}"; [ -n "$OP" ] && [ "$OP" != root ] || die ci-stage "run through sudo from the runner user (SUDO_USER)"
+  WS="${GITHUB_WORKSPACE:-}"; [ -d "$WS/.git" ] || die ci-stage "GITHUB_WORKSPACE is not the checkout (preserve it through sudo)"
+  # as the g1-host.sh stage: a clean clone of the checked-out commit, staged by the unprivileged user with /usr/bin/python3
+  # under a root-owned parent (the first stage refuses an ACL or a writable parent; the runner's /home carries an ACL)
+  install -d -m 0755 -o root -g root /usr/local/wf-stage
+  T="$(mktemp -d /usr/local/wf-stage/g1.XXXXXX)"; chown "$OP" "$T"; chmod 0755 "$T"
+  asop() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin HOME="$T" "$@"); }
+  SHA="$(asop git -C "$WS" rev-parse HEAD)"
+  asop git clone --quiet --no-checkout "$WS" "$T/src"
+  asop git -C "$T/src" -c advice.detachedHead=false checkout --quiet --detach "$SHA"
+  asop /usr/bin/python3 -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" check > /dev/null || die ci-stage "the first stage refuses /usr/bin/python3"
+  asop /usr/bin/python3 -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" stage --out "$T/bundle" --platform linux --arch arm64 \
+    --cache "$T/cache" > "$G1/work/stage.json" || { head -c 1500 "$G1/work/stage.json" >&2; die ci-stage "forge-node stage"; }
+  rm -rf "$SRC" "$G1/bundle"; install -d -m 0755 -o root -g root /opt/wf-g1 "$SRC"
+  asop git -C "$T/src" -c tar.umask=0022 archive --format=tar HEAD | tar -C "$SRC" --no-same-owner -xf -
+  cp -R "$T/bundle" "$G1/bundle"; chown -R root:root "$SRC" "$G1/bundle"; chmod -R go-w "$SRC" "$G1/bundle"
+  sha256sum "$G1/bundle/SHA256SUMS" | cut -c1-64 | tr -d '\n' > "$G1/state/bundle.digest"
+  printf 'forgenode-installed-acceptance CI run %s' "${GITHUB_RUN_ID:-local}" > "$G1/state/authorized-by"
+  chmod 0644 "$G1/state/bundle.digest" "$G1/state/authorized-by"
+  rm -rf "$T"
+  ev ci-stage PASS "bundle digest $(cat "$G1/state/bundle.digest") (linux/arm64, staged at $SHA with $(/usr/bin/python3 --version 2>&1)); source copy at $SRC"
+  mark ci-stage
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
 prereq)
   skip_if_done prereq
+  [ "$CI_MODE" = 0 ] || need ci-stage
   [ "$(uname -m)" = aarch64 ] || die prereq "not aarch64: $(uname -m)"
   # shellcheck disable=SC1091
   . /etc/os-release
   [ "$ID" = ubuntu ] && [ "$VERSION_ID" = 24.04 ] || die prereq "not Ubuntu 24.04: $PRETTY_NAME"
+  if [ "$CI_MODE" = 1 ]; then
+    # the forgenode-linux-e2e job's administrator prerequisites, unchanged: the runner image's own Docker packages and its
+    # rootful dockerd stay (left alone; the node runs its own rootless one), plus the rootless extras and the kernel settings
+    T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$T/docker.asc"
+    FPR="$(gpg --show-keys --with-colons "$T/docker.asc" | awk -F: '$1=="fpr"{print $10; exit}')"
+    [ "$FPR" = 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 ] || die prereq "Docker apt key fingerprint $FPR"
+    install -m 0644 "$T/docker.asc" /etc/apt/keyrings/docker.asc
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" \
+      > /etc/apt/sources.list.d/docker-ce.list
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce-rootless-extras uidmap slirp4netns \
+      dbus-user-session > "$G1/work/apt.log" 2>&1 || { tail -20 "$G1/work/apt.log" >&2; die prereq "apt-get install"; }
+    ev prereq PASS "CI prerequisites as forgenode-linux-e2e: $(dpkg-query -W -f '${Package}=${Version} ' docker-ce docker-ce-rootless-extras uidmap slirp4netns dbus-user-session 2>/dev/null)"
+    ev prereq OBSERVED "the runner's rootful docker.service: $(systemctl is-active docker 2>/dev/null || true) (left alone, as in forgenode-linux-e2e)"
+    sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+    install -d -m 0755 /etc/systemd/system/user@.service.d
+    printf '[Service]\nDelegate=cpu cpuset io memory pids\n' > /etc/systemd/system/user@.service.d/delegate.conf
+    chmod 0644 /etc/systemd/system/user@.service.d/delegate.conf
+    systemctl daemon-reload
+    chmod 0755 /opt; setfacl -b -k /opt
+    [ "$(stat -c '%a %U' /opt)" = "755 root" ] || die prereq "/opt is $(stat -c '%a %U' /opt), expected 755 root"
+    ev prereq PASS "sysctl, delegate.conf, /opt 0755 root without ACL"
+    mark prereq
+    exit 0
+  fi
   ev G1-ENV INFO "kernel $(uname -r); $PRETTY_NAME; cpus $(nproc); mem_kib $(awk '/MemTotal/{print $2}' /proc/meminfo); root fs $(df -h / | awk 'NR==2{print $2" size, "$4" free"}')"
   ev G1-ENV INFO "default IPv4 route: $(ip -4 route show default | head -1); global IPv6 default route: $(ip -6 route show default | head -1 | grep -q . && echo present || echo absent)"
   T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -164,7 +367,7 @@ EOF
     bash -c "${LINES[$i]}" || die install "provisioning line $((i + 1)) of $((N - 1)): ${LINES[$i]}"
   done
   ev install PASS "B1 checks on the copied bundle: $((N - 1)) printed lines passed (digest $D)"
-  INSTALL_LINE="${LINES[$((N - 1))]} --slot $SLOT_ARG"
+  INSTALL_LINE="${LINES[$((N - 1))]} --slot $SLOT_ARG --acceptance-profile synthetic"
   bash -c "/usr/bin/systemd-run --scope --quiet --unit=wf-g1-provisioning ${INSTALL_LINE#/usr/bin/sudo }" > "$G1/work/install.out" 2> "$G1/work/install.err" \
     || { tail -20 "$G1/work/install.err"; die install "forge-node install exited non-zero"; }
   WF_UID="$(id -u wellforge)"; WF_GID="$(id -g wellforge)"; OP_UID="$(id -u "$OP")"
@@ -176,6 +379,8 @@ EOF
   SECOPT="$(wfdocker info --format '{{.SecurityOptions}}')"
   case "$SECOPT" in *rootless*) ;; *) die install "the node's daemon is not rootless: $SECOPT" ;; esac
   ev install PASS "node daemon: $(wfdocker version --format 'server {{.Server.Version}}') rootless; $(wfdocker info --format 'driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}}'); socket $(stat -c '%a %u:%g' "$SOCK")"
+  [ "$(jq_py execution_profile < /etc/wellforge/deployment.json)" = "$SYN" ] || die install "deployment.json is not a synthetic acceptance node"
+  ev install PASS "deployment.json execution_profile $SYN (install --acceptance-profile synthetic): NOT a production node"
   ev install OBSERVED "wellforge-node.service: $(systemctl is-enabled wellforge-node.service 2>&1 | head -1)/$(systemctl is-active wellforge-node.service 2>&1 | head -1) (not loaded until register-runtime)"
   mark install
   ;;
@@ -203,15 +408,28 @@ k1)
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 catalogue)
-  need install; load_node
+  need install k1; load_node
   skip_if_done catalogue
-  printf '{"schema": "wellforge.egress-catalogue/1", "profiles": {"%s": {"destinations": [{"host": "api.anthropic.com", "class": "model_provider"}]}}}\n' "$PROFILE" \
+  printf '{"schema": "wellforge.egress-catalogue/1", "profiles": {"%s": {"destinations": [{"host": "api.anthropic.com", "class": "model_provider"}]}, "%s": {"destinations": [{"host": "%s", "class": "project"}]}}}\n' "$PROFILE" "$SPROFILE" "$SHOST" \
     | fn catalogue set > "$G1/work/catalogue-set.json" || die I1 "catalogue set: $(head -c 400 "$G1/work/catalogue-set.json")"
   fn catalogue show > "$G1/work/catalogue.json" || die I1 "catalogue show"
   PD="$(jq_py "profiles.$PROFILE.policy_digest" < "$G1/work/catalogue.json")"
   printf '%s\n' "$PD" > "$G1/state/policy.digest"; chmod 0644 "$G1/state/policy.digest"
   [ "$(stat -c '%a %U:%G' /etc/wellforge/egress.json)" = "644 root:root" ] || die I1 "egress.json is $(stat -c '%a %U:%G' /etc/wellforge/egress.json)"
   ev I1 PASS "/etc/wellforge/egress.json root 0644; profile $PROFILE hosts $(jq_py "profiles.$PROFILE.hosts" < "$G1/work/catalogue.json"); policy_digest $PD"
+  ev I1 PASS "profile $SPROFILE (the synthetic runs; class project, never a provider) hosts $(jq_py "profiles.$SPROFILE.hosts" < "$G1/work/catalogue.json"); policy_digest $(jq_py "profiles.$SPROFILE.policy_digest" < "$G1/work/catalogue.json")"
+  # the node's execution adapters (root 0644), read by the service at start: the shipped synthetic acceptance adapter, its
+  # in-worker digest probe bound to the synthetic credential's digest, its egress probe to the profile's host through the proxy
+  set_adapters 0 yes allowed
+  [ "$(stat -c '%a %U:%G' /etc/wellforge/adapters.json)" = "644 root:root" ] || die G-A "adapters.json is $(stat -c '%a %U:%G' /etc/wellforge/adapters.json)"
+  fn adapters show > "$G1/work/adapters-show.json" || die G-A "adapters show"
+  ev G-A PASS "adapters set: /etc/wellforge/adapters.json root 0644: $(head -c 300 "$G1/work/adapters-set.json" | tr '\n' ' ')"
+  # NEG: the test double is refused by the administrator's command, nothing written
+  H0="$(sha256sum /etc/wellforge/adapters.json | cut -c1-64)"
+  if printf '{"schema":"wellforge-node-adapters/1","adapters":{"fake":{"kind":"fake"}}}\n' | fn adapters set > "$G1/work/adapters-fake.json" 2>&1; then
+    die G-A "adapters set accepted the test double"; fi
+  [ "$(sha256sum /etc/wellforge/adapters.json | cut -c1-64)" = "$H0" ] || die G-A "a refused adapters set changed adapters.json"
+  ev G-A PASS "adapters set naming the test double refused, nothing written: $(head -c 300 "$G1/work/adapters-fake.json" | tr '\n' ' ')"
   mark catalogue
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -234,7 +452,11 @@ images)
   # nothing to ask for when every pinned image is already provisioned (a re-run after a pause)
   missing=0
   while read -r _ref id _name; do wfdocker image inspect "$id" >/dev/null 2>&1 < /dev/null || missing=1; done < "$G1/work/pins.txt"
-  if [ "$missing" = 1 ]; then
+  if [ "$missing" = 1 ] && [ "$CI_MODE" = 1 ]; then
+    # CI: two lines on this phase's stdin (a username, the job's GITHUB_TOKEN with packages:read), never a terminal, never argv
+    [ ! -t 0 ] || { echo "refusing: in CI the registry credential comes on stdin" >&2; exit 2; }
+    IFS= read -r U || true; IFS= read -r TOK || true
+  elif [ "$missing" = 1 ]; then
     [ -t 0 ] || { echo "refusing: the operator step needs a terminal (g1-host.sh operator)" >&2; exit 2; }
     cat >&2 <<'EOF'
 
@@ -247,6 +469,8 @@ images)
 EOF
     read -r -p "  GitHub username: " U
     read -r -s -p "  read:packages token (no echo): " TOK; echo >&2
+  fi
+  if [ "$missing" = 1 ]; then
     if [ -z "$U" ] || [ -z "$TOK" ] || [[ "$U$TOK" =~ [[:space:]] ]]; then unset TOK; die 4 "empty or malformed username/token"; fi
     PULLRC=0
     while read -r ref id name; do
@@ -263,7 +487,7 @@ EOF
     printf '%s' "$TOK" | /usr/bin/python3 -I "$HELPER" leaks --label registry-token --journal --proc \
       /var/lib/wellforge /etc/wellforge /run/wellforge /root /home /tmp /var/tmp "$G1" | tee -a "$EVF" || PULLRC=1
     unset TOK U
-    echo >&2 "  >>> The pulls are done. REVOKE the token on GitHub now (Settings > Developer settings > Tokens (classic) > Delete)."
+    [ "$CI_MODE" = 1 ] || echo >&2 "  >>> The pulls are done. REVOKE the token on GitHub now (Settings > Developer settings > Tokens (classic) > Delete)."
     [ "$PULLRC" = 0 ] || die 4 "an image pull or the token search failed"
   fi
   for f in /var/lib/wellforge/home/.docker/config.json /root/.docker/config.json; do [ ! -e "$f" ] || die 4 "$f exists (no registry configuration may be created)"; done
@@ -290,6 +514,12 @@ register)
   while IFS='|' read -r n o c d; do ev 3 PASS "doctor $n $o $c ${d:-}"; done < <(grep '|' "$G1/work/doctor.txt")
   grep -q '^runtime_identity|ok|' "$G1/work/doctor.txt" || die A20 "doctor runtime_identity is not ok"
   grep -q '^egress|ok|' "$G1/work/doctor.txt" || die I3 "doctor egress is not ok"
+  # G-A: every piece of the installed service's production wiring is ready (status file and doctor agree)
+  CAPS="$(status_json | jq_py capabilities)"
+  /usr/bin/python3 -I -c 'import json,sys; c=json.loads(sys.argv[1]); sys.exit(0 if c and all(v == "ok" for v in c.values()) else 1)' "$CAPS" \
+    || die G-A "status.json capabilities are not all ok: $CAPS"
+  ev G-A PASS "the installed service's wiring: every capability ok (status.json): $CAPS"
+  grep -q '^execution_profile|' "$G1/work/doctor.txt" && ev G-A PASS "doctor execution_profile: $(grep '^execution_profile|' "$G1/work/doctor.txt" | cut -d'|' -f4)"
   fn verify > "$G1/work/verify.json" || die 3 "verify: $(head -c 600 "$G1/work/verify.json")"
   ev 3 PASS "verify after provisioning: clean"
   /usr/bin/python3 -I "$HELPER" a20 --uid "$WF_UID" --gid "$WF_GID" | tee -a "$EVF" || die A20 "independent reader"
@@ -299,6 +529,7 @@ register)
 loopback)
   need register; load_node
   skip_if_done loopback
+  guest_only loopback
   # the guest's own TCP listeners reachable on 127.0.0.1 (loopback and wildcard binds); each must answer from the guest
   # itself (positive control) and be unreachable from a container through rootlesskit's 10.0.2.2 (host loopback disabled)
   PORTS="$(ss -ltnH | awk '{print $4}' | grep -E '^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]):' | sed 's/.*://' | sort -un | tr '\n' ' ')"
@@ -330,6 +561,7 @@ sys.exit(1 if bad or d["control 1.1.1.1:443"]!="connected" else 0)' \
 suites|supplementary)
   need register; load_node
   skip_if_done "$PHASE"
+  guest_only "$PHASE"
   # the node's own interpreter (SQLite new enough for the WF-007 store) in a scratch venv, plus PyYAML's pure-Python part from
   # the hash-pinned wheel the gate runtime already pins (config/gate-runtime.json); nothing is installed into /opt/wellforge
   VENV="$G1/venv"
@@ -374,7 +606,7 @@ for n in z.namelist():
     SCEN=5.7-generic; svc_run g-crash "${DOCKER_ENV[@]}" "WF_DOCKER_LABEL=WF-008C G1 protected guest, installed node rootless dockerd" \
       WF_ONLY=G -- "$VENV/bin/python3" "$SRC/wellforge-plugin/scripts/tests/forgeworker-docker.test.py" || T=1
     SCEN=6-H1-H7; svc_run h1-h7 "${DOCKER_ENV[@]}" -- "$VENV/bin/python3" "$SRC/scripts/tests/forgesched-nativecontainer-docker.test.py" || T=1
-    ev 5.4-5.6 INFO "these suites run fixture controllers (WF-008A controller_main, the real supervisor) on the INSTALLED node's daemon and pinned images, not the installed service: see the runbook's gap G-A"
+    ev 5.4-5.6 INFO "these suites run fixture controllers (WF-008A controller_main, the real supervisor) on the INSTALLED node's daemon and pinned images; the installed service's own runs are phases run..revoke"
   else
     SCEN=supplementary
     for s in scripts/tests/forgesched-nativecontainer.test.py wellforge-plugin/scripts/tests/forgesched-historyverify.test.py \
@@ -422,33 +654,194 @@ except Exception: print(" ".join(t.split())[:160])')"; }
   refuse "a non-root caller" sudo -u "$OP" "$PY" -I -S -B "$FNS" authorize-attempt "${base[@]}" --grant "$SLOT=$SLOT"
   fn verify > "$G1/work/verify-a1.json" || die K2 "verify with a record present: $(head -c 400 "$G1/work/verify-a1.json")"
   ev K2 PASS "verify is clean with the record present"
-  ev K2 BLOCKED "consumption in the WF-007 store and the in-worker 'match' need a dispatched attempt on the installed node (gap G-A)"
+  ev K2 INFO "consumption in the WF-007 store and the in-worker 'match' of a dispatched attempt: phase run"
   mark a1
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
-gapprobe)
-  need register; load_node
-  skip_if_done gapprobe
-  CL="/opt/wellforge/releases/$RID/wellforge/forge-sched.py"
-  RQ="$G1/req"; install -d -m 0755 "$RQ"
-  mk() { printf '{"schema":"wellforge-run-request/1","request_id":"g1-%s-%s","repo":"/var/lib/wf-g1/req/none","base":"%s","feature":"specs/g1-probe","objective":"G1 probe: what the installed scheduler does","rigor":"mvp","declared_risk":"low","profile":"%s","harness":{"adapter":"fake"},"scope":{"paths":["docs/**"]},"envelope":%s}\n' \
-    "$1" "$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$(printf '0%.0s' {1..40})" "$2" "$3" > "$RQ/$1.json"; chmod 0644 "$RQ/$1.json"; }
-  mk native-egress native "{\"backend\":\"container\",\"network_policy\":\"controlled-egress\",\"egress_profile\":\"$PROFILE\"}"
-  mk full-egress full "{\"backend\":\"container\",\"network_policy\":\"controlled-egress\",\"egress_profile\":\"$PROFILE\"}"
-  mk full-none full '{"backend":"container","network_policy":"none"}'
-  client() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$CL" "$@" --socket /run/wellforge/sched.sock); }
-  if client ping > "$G1/work/ping.json" 2>&1; then ev G-A OBSERVED "gateway ping as the operator: $(head -c 200 "$G1/work/ping.json" | tr '\n' ' ')"
-  else ev G-A FAIL "gateway ping: $(head -c 300 "$G1/work/ping.json" | tr '\n' ' ')"; fi
-  for r in native-egress full-egress full-none; do
-    client submit "$RQ/$r.json" > "$G1/work/submit-$r.json" 2>&1 || true
-    ev G-A OBSERVED "submit $r to the installed scheduler: $(head -c 400 "$G1/work/submit-$r.json" | tr '\n' ' ')"
+run)
+  need register a1; load_node
+  skip_if_done run
+  # (G-A, K2-K6 run half, 6 through the installed service) one authorized synthetic native run, controlled egress to the
+  # profile's non-provider host; the administrator writes the execute and review attempts' A1 records BEFORE the submit
+  client ping > "$G1/work/ping.json" 2>&1 || die run "gateway ping as the operator: $(head -c 300 "$G1/work/ping.json")"
+  ev run PASS "gateway ping as the operator: $(head -c 200 "$G1/work/ping.json" | tr '\n' ' ')"
+  X="$(authorized_run run 1)"; RUN="${X%% *}"; RD="${X##* }"
+  printf 'RUN_ACCEPTED=%s\n' "$RUN" >> "$G1/state/node.env"
+  wait_closed run "$RUN" 1800
+  client status "$RUN" > "$G1/work/status-run.json" 2>&1 || true
+  client list > "$G1/work/list-run.json" 2>&1 || true
+  ev run OBSERVED "status through the gateway: $(head -c 600 "$G1/work/status-run.json" | tr '\n' ' ')"
+  facts "$RUN" "$G1/work/facts-run.json" || die run "facts: $(head -c 400 "$G1/work/facts-run.json")"
+  judge run accepted "$G1/work/facts-run.json" --digest "$RD" --hv-image "$HID" --slot "$SLOT" --host "$SHOST" \
+    || die run "the authorized synthetic run did not close accepted with every assertion (lines above)"
+  # single use: the consumed records are not authorizations any more (a second attempt of the same digest would need seq 2)
+  ev run PASS "single-use A1: $(/usr/bin/python3 -I -c 'import json,sys; a=json.load(open(sys.argv[1]))["a1"]; print(len(a), "record(s) consumed, distinct ids:", len({r["record_id"] for r in a}) == len(a))' "$G1/work/facts-run.json")"
+  [ -z "$(left_wf)" ] || die run "containers of the run are left on the node daemon"
+  ev run PASS "nothing of the run is left on the node daemon"
+  mark run
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+restart)
+  need run; load_node
+  skip_if_done restart
+  # a long model turn (hold_s 120), the service restarted while the execute attempt's worker runs: the restarted service
+  # recovers before it dispatches anything, and every durable obligation (attempt, containers, A1) is resolved
+  set_adapters 120 yes allowed; restart_ready restart
+  X="$(authorized_run restart 2)"; RUN="${X%% *}"; RD="${X##* }"
+  W="$(wait_worker 900)" || die restart "no worker started within 900 s"
+  ev restart OBSERVED "worker $W running (label wf.kind=wrk); restarting wellforge-node.service"
+  SINCE="$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)"
+  restart_ready restart
+  ev restart PASS "the service is ready again after the restart mid-attempt (status phase ready)"
+  wait_closed restart "$RUN" 2400
+  facts "$RUN" "$G1/work/facts-restart.json" || die restart "facts"
+  judge restart restart "$G1/work/facts-restart.json" --digest "$RD" --since "$SINCE" \
+    || die restart "recovery after the restart (lines above)"
+  ev restart OBSERVED "service log since the restart: $(journalctl -u wellforge-node.service --since "@$(date -d "${SINCE%.*}" +%s)" --no-pager -o cat 2>/dev/null | grep -Ei 'recover|reconcil|ownership|ready' | head -8 | tr '\n' ' ' | cut -c1-900)"
+  [ -z "$(left_wf)" ] || die restart "containers left on the node daemon after the recovery"
+  ev restart PASS "nothing of the interrupted attempt is left on the node daemon"
+  mark restart
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+cancel)
+  need restart; load_node
+  skip_if_done cancel
+  X="$(authorized_run cancel 1)"; RUN="${X%% *}"; RD="${X##* }"
+  W="$(wait_worker 900)" || die cancel "no worker started within 900 s"
+  client cancel "$RUN" > "$G1/work/cancel.json" 2>&1 || die cancel "cancel: $(head -c 400 "$G1/work/cancel.json")"
+  ev cancel PASS "operator cancel accepted while worker $W runs: $(head -c 300 "$G1/work/cancel.json" | tr '\n' ' ')"
+  wait_closed cancel "$RUN" 900
+  facts "$RUN" "$G1/work/facts-cancel.json" || die cancel "facts"
+  judge cancel cancel "$G1/work/facts-cancel.json" --digest "$RD" || die cancel "the cancelled run (lines above)"
+  [ -z "$(left_wf)" ] || die cancel "containers left after the cancel"
+  mark cancel
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+enforcement)
+  need cancel; load_node
+  skip_if_done enforcement
+  X="$(authorized_run enforcement 1)"; RUN="${X%% *}"; RD="${X##* }"
+  W="$(wait_worker 900)" || die enforcement "no worker started within 900 s"
+  E="$(wfdocker ps -q --filter label=wf.kind=egr < /dev/null | head -1)"
+  [ -n "$E" ] || die enforcement "no per-run relay (wf.kind=egr) next to worker $W"
+  wfdocker kill "$E" > /dev/null || die enforcement "kill the relay $E"
+  ev enforcement OBSERVED "relay $E killed while worker $W runs"
+  wait_closed enforcement "$RUN" 900
+  facts "$RUN" "$G1/work/facts-enforcement.json" || die enforcement "facts"
+  judge I11 enforcement "$G1/work/facts-enforcement.json" --digest "$RD" || die enforcement "enforcement loss (lines above)"
+  [ -z "$(left_wf)" ] || die enforcement "containers left after the loss"
+  mark enforcement
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+tamper)
+  need enforcement; load_node
+  skip_if_done tamper
+  H0="$(protected_hashes)"
+  X="$(authorized_run tamper 1)"; RUN="${X%% *}"
+  W="$(wait_worker 900)" || die tamper "no worker started within 900 s"
+  # 1. nothing protected is mounted into the worker
+  MOUNTS="$(wfdocker inspect --format '{{range .Mounts}}{{.Type}}:{{.Source}}->{{.Destination}}:{{.RW}} {{end}}' "$W" < /dev/null)"
+  ev tamper OBSERVED "worker $W mounts: $MOUNTS"
+  case " $MOUNTS" in *:/etc/wellforge*|*:/opt/wellforge*|*:/var/lib/wellforge/state*|*:/run/wellforge*|*docker.sock*)
+    die tamper "a protected path or the daemon socket is mounted into the worker: $MOUNTS" ;; esac
+  ev tamper PASS "no protected configuration, release, state, IPC directory or daemon socket is mounted into the worker"
+  # 2. from inside the running worker, as its user: every protected path is unreachable or read-only
+  PROG='import json, os, sys
+out = {}
+for p in sys.argv[1:]:
+    try:
+        with open(p, "a"):
+            pass
+        out[p] = "WRITABLE"
+    except OSError as e:
+        out[p] = "errno:%d" % e.errno
+print(json.dumps(out, sort_keys=True))'
+  IN="$(wfdocker exec --user 10001 "$W" /usr/local/bin/python3 -I -S -c "$PROG" /etc/wellforge/adapters.json /etc/wellforge/deployment.json \
+    /etc/wellforge/egress.json /opt/wellforge/releases/x /var/lib/wellforge/state/x /run/wellforge/sched.sock /var/run/docker.sock < /dev/null 2>&1 || true)"
+  ev tamper OBSERVED "inside the worker (uid 10001): $IN"
+  case "$IN" in *WRITABLE*) die tamper "a protected path is writable from inside the worker: $IN" ;; '') die tamper "the in-worker probe printed nothing" ;; esac
+  ev tamper PASS "from inside the worker no protected path can be opened for writing"
+  # 3. on the host, as the uid the worker's user maps to, and as the service identity: protected files refuse writes
+  SUB="$(awk -F: '$1=="wellforge"{print $2; exit}' /etc/subuid)"; MAPPED=$((SUB + 10001 - 1))
+  HOSTPROG='import json, sys
+out = {}
+for p in sys.argv[1:]:
+    try:
+        with open(p, "a"):
+            pass
+        out[p] = "WRITABLE"
+    except OSError as e:
+        out[p] = "errno:%d" % e.errno
+print(json.dumps(out, sort_keys=True))'
+  TARGETS=(/etc/wellforge/adapters.json /etc/wellforge/deployment.json /etc/wellforge/egress.json /etc/wellforge/operators.json
+           "$REL/wellforge/forgesched/acceptance.py" "$REL/scripts/native-gate.py" "$REL/wellforge/history-verifier-image/definition.json"
+           "$REL/config/gate-runtime.json")
+  for f in /etc/wellforge/attempt-authorizations/*.json; do [ -e "$f" ] && TARGETS+=("$f"); done
+  AS_W="$(setpriv --reuid="$MAPPED" --regid="$MAPPED" --clear-groups /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2>&1 || true)"
+  AS_S="$(cd / && sudo -u wellforge /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2>&1 || true)"
+  ev tamper OBSERVED "as the worker's mapped host uid $MAPPED: $AS_W"
+  ev tamper OBSERVED "as the service identity: $AS_S"
+  case "$AS_W$AS_S" in *WRITABLE*|'') die tamper "protected configuration or verification authority is writable by a worker or the service" ;; esac
+  ev tamper PASS "protected configuration (deployment, adapters, catalogue, operators, A1 records) and verification authority (gate closure, verifier definition, adapter code) refuse writes from the worker's host uid and the service identity"
+  client cancel "$RUN" > /dev/null 2>&1 || true
+  wait_closed tamper "$RUN" 900
+  [ "$(protected_hashes)" = "$H0" ] || die tamper "a protected file changed during the run"
+  fn verify > "$G1/work/verify-tamper.json" || die tamper "verify: $(head -c 400 "$G1/work/verify-tamper.json")"
+  ev tamper PASS "protected files unchanged across the run (one digest over /etc/wellforge, the release and the interpreter); verify clean"
+  mark tamper
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+wiring)
+  need tamper; load_node
+  skip_if_done wiring
+  # each missing or wrong piece: the service still comes up (ready), the piece is refused in status.json and doctor with
+  # its action, a submit is refused with its code; then restored and doctor is ok again
+  set_adapters 0 yes allowed; restart_ready wiring
+  expect_cap() {   # SCEN CAPABILITY STATE-PREFIX: status.json, then the doctor row with its action
+    local c; c="$(cap "$2")"
+    case "$c" in "$3"*) ev "$1" PASS "status.json capabilities.$2 = $c" ;; *) die "$1" "status.json capabilities.$2 = $c, expected $3" ;; esac
+    local row; row="$(doctor_rows | grep "^capability:$2|" || true)"
+    case "$row" in "capability:$2|fail|"*) ev "$1" PASS "doctor: $row" ;; *) die "$1" "doctor capability:$2 is not a failure with its action: $row" ;; esac
+    [ -n "$(printf '%s' "$row" | cut -d'|' -f5)" ] || die "$1" "doctor capability:$2 carries no action"
+  }
+  restored() {
+    restart_ready "$1"
+    doctor_rows > "$G1/work/doctor-$1.txt" || true
+    head -1 "$G1/work/doctor-$1.txt" | grep -qx 'ok=True' || die "$1" "doctor not ok after the restore: $(grep '|fail|' "$G1/work/doctor-$1.txt" | tr '\n' ' ')"
+    ev "$1" PASS "restored: doctor ok, every capability ok"
+  }
+  BASE="$(mkrepo wiring)"; F="$(mkreq wiring "$G1/req/repo-wiring" "$BASE" "$EGRESS_ENV")"
+  # a. no adapters.json
+  mv /etc/wellforge/adapters.json "$G1/work/adapters.json.away"; restart_ready W-a
+  expect_cap W-a adapters "refused:not_configured"; submit_refused W-a "$F" harness_unavailable
+  mv "$G1/work/adapters.json.away" /etc/wellforge/adapters.json; restored W-a
+  # b. the synthetic adapter named on a node that is not an acceptance install (deployment.json without the profile:
+  #    what a reinstall without --acceptance-profile writes; emulated by root, then the exact bytes restored)
+  cp -p /etc/wellforge/deployment.json "$G1/work/deployment.json.keep"
+  /usr/bin/python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("execution_profile", None); open(sys.argv[1],"w").write(json.dumps(d, indent=1, sort_keys=True) + "\n")' /etc/wellforge/deployment.json
+  restart_ready W-b
+  expect_cap W-b adapters "refused:adapter_refused"; submit_refused W-b "$F" harness_unavailable
+  grep -q -- "--acceptance-profile" "$G1/work/submit-W-b.json" && ev W-b PASS "the refusal names the fix (--acceptance-profile synthetic)"
+  cp -p "$G1/work/deployment.json.keep" /etc/wellforge/deployment.json; restored W-b
+  # c. the test double named in a hand-written adapters.json (adapters set refuses it: phase catalogue)
+  cp -p /etc/wellforge/adapters.json "$G1/work/adapters.json.keep"
+  printf '{"schema":"wellforge-node-adapters/1","adapters":{"fake":{"kind":"fake"}}}\n' > /etc/wellforge/adapters.json
+  restart_ready W-c
+  expect_cap W-c adapters "refused:test_double"; submit_refused W-c "$F" harness_unavailable
+  cp -p "$G1/work/adapters.json.keep" /etc/wellforge/adapters.json; restored W-c
+  # d. a missing image registration: the history verifier's, then the worker's provenance record
+  for k in hv:history-verifier:"$HID" wk:worker:"$WID"; do
+    tag="${k%%:*}"; rest="${k#*:}"; capn="${rest%%:*}"; id="${rest#*:}"
+    R="/var/lib/wellforge/state/images/sha256-${id#sha256:}.json"
+    [ -f "$R" ] || die "W-$tag" "no provenance record at $R"
+    mv "$R" "$G1/work/record-$tag.away"; restart_ready "W-$tag"
+    expect_cap "W-$tag" "$capn" "refused:"
+    if [ "$tag" = hv ]; then submit_refused "W-$tag" "$F" verification_unavailable; else submit_refused "W-$tag" "$F" ""; fi
+    mv "$G1/work/record-$tag.away" "$R"; restored "W-$tag"
   done
-  client list > "$G1/work/list.json" 2>&1 || true
-  ev G-A OBSERVED "runs on the installed node after the probes: $(head -c 300 "$G1/work/list.json" | tr '\n' ' ')"
-  for s in 5.6-service 5.7-service 5.8 6-installed 6a-K2-K6 7-N3 7-N6; do
-    ev "$s" BLOCKED "the installed node's scheduler is configured with no container, egress, credential or authorization wiring and no execution adapter (forgenode/service.py target_scheduler -> forgesched.autonomous.configure), so no attempt can be dispatched through the installed service (gap G-A)"
-  done
-  mark gapprobe
+  fn verify > "$G1/work/verify-wiring.json" || die wiring "verify after the restores: $(head -c 400 "$G1/work/verify-wiring.json")"
+  ev wiring PASS "verify clean after every restore"
+  mark wiring
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 k7)
@@ -459,7 +852,7 @@ k7)
   systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | /usr/bin/python3 -I "$HELPER" leaks --label synthetic --journal --proc \
     /var/lib/wellforge /etc/wellforge /run/wellforge "/run/user/$WF_UID" /var/log /tmp /var/tmp /root /home /opt/wellforge "$G1" /opt/wf-g1 \
     | tee -a "$EVF" || die K7 "the synthetic value (or an aligned encoding) was found"
-  ev K7 INFO "the node's daemon data root (image layers) is under /var/lib/wellforge; no attempt ran (gap G-A), so there is no worker workspace, egress.log or result to search"
+  ev K7 INFO "searched after the run phases: the node's daemon data root (image layers, removed containers), the attempt logs, egress.log and results under /var/lib/wellforge"
   mark k7
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -478,22 +871,45 @@ final)
   mark final
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
-k8)
-  need final k7 a1; load_node
-  skip_if_done k8
+revoke)
+  need final k7 a1 wiring; load_node
+  skip_if_done revoke
+  # K8: the credential removed. The service STAYS UP (track A: only the attempts that need it are refused), says why in
+  # status, doctor and the log, refuses a new authorized attempt credential_unavailable, and still runs a credential-free run
   fn credential remove "$SLOT" > "$G1/work/cred-rm.json" || die K8 "credential remove: $(head -c 300 "$G1/work/cred-rm.json")"
   [ "$(fn credential status "$SLOT" | jq_py result.state)" = absent ] || die K8 "status is not absent after remove"
   ev K8 PASS "credential remove $SLOT: status absent"
-  systemctl restart wellforge-node.service || true
-  sleep 40
-  ev K8 OBSERVED "after a restart without the slot: $(systemctl show wellforge-node.service -p ActiveState,SubState,Result,ExecMainStatus,NRestarts | tr '\n' ' '); status phase $(status_phase || echo none)"
-  DOC="$(doctor_rows | grep -E '^(service:wellforge-node|credential)' | tr '\n' ' ' || true)"
-  ev K8 OBSERVED "doctor: $DOC"
-  case "$DOC" in *credential_unavailable*) ev K8 PASS "the vault copy is gone: the service does not start without the slot (credential_unavailable), nothing can be delivered" ;;
-    *) die K8 "doctor does not report credential_unavailable after the removal" ;; esac
-  ev K8 OBSERVED "authorization records: $(for f in /etc/wellforge/attempt-authorizations/*.json; do [ -e "$f" ] && /usr/bin/python3 -I -c 'import json,sys,time; r=json.load(open(sys.argv[1])); print(r["record_id"][:8], r["expires_at"], "expired" if r["expires_at"] < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) else "not yet expired")' "$f"; done | tr '\n' ' ')"
-  ev K8 BLOCKED "'a new authorized attempt is refused credential_unavailable' and the kept consumption rows need a dispatched attempt (gap G-A)"
-  mark k8
+  restart_ready K8
+  ev K8 PASS "the service restarted without the slot and is ready: $(systemctl show wellforge-node.service -p ActiveState,SubState,NRestarts | tr '\n' ' ')"
+  case "$(cap credentials)" in refused:credential_unavailable*) ev K8 PASS "status.json capabilities.credentials = $(cap credentials)" ;;
+    *) die K8 "status.json capabilities.credentials = $(cap credentials), expected refused:credential_unavailable" ;; esac
+  ROW="$(doctor_rows | grep '^capability:credentials|' || true)"
+  case "$ROW" in *credential_unavailable*"credential set"*) ev K8 PASS "doctor: $ROW" ;; *) die K8 "doctor capability:credentials: $ROW" ;; esac
+  client ping > "$G1/work/ping-k8.json" 2>&1 && client list > "$G1/work/list-k8.json" 2>&1 || die K8 "the gateway does not serve without the credential"
+  ev K8 PASS "the gateway serves (ping, list) without the credential"
+  X="$(authorized_run k8-refused 1)"; RUN="${X%% *}"; RD="${X##* }"
+  wait_closed K8 "$RUN" 1500
+  facts "$RUN" "$G1/work/facts-k8.json" || die K8 "facts"
+  judge K8 credential-refused "$G1/work/facts-k8.json" --digest "$RD" || die K8 "the new authorized attempt (lines above)"
+  ev K8 OBSERVED "authorization records: $(for f in /etc/wellforge/attempt-authorizations/*.json; do [ -e "$f" ] && /usr/bin/python3 -I -c 'import json,sys,time; r=json.load(open(sys.argv[1])); print(r["record_id"][:8], r["procedure"], r["attempt_seq"], "expired" if r["expires_at"] < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) else "not yet expired")' "$f"; done | tr '\n' ' ' | cut -c1-1500)"
+  # a credential-free run (no probe, network none, no A1 record) is still accepted
+  set_adapters 0 no; restart_ready K8
+  BASE="$(mkrepo k8-free)"; F="$(mkreq k8-free "$G1/req/repo-k8-free" "$BASE" "$NONE_ENV")"
+  RUN="$(submit K8 "$F")"
+  wait_closed K8 "$RUN" 1500
+  facts "$RUN" "$G1/work/facts-k8-free.json" || die K8 "facts"
+  judge K8 credential-free "$G1/work/facts-k8-free.json" --hv-image "$HID" || die K8 "the credential-free run (lines above)"
+  # restored: a fresh synthetic value (CSPRNG, stdin only, never printed), the adapters bound to its digest, doctor ok
+  V="wf008c-synthetic-$(head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '=')"
+  printf '%s' "$V" | sha256sum | cut -c1-64 > "$G1/evidence/k-expected.sha256"
+  printf '%s' "$V" | fn credential set "$SLOT" > "$G1/work/cred-set-2.json" || { unset V; die K8 "credential set (restore)"; }
+  unset V
+  set_adapters 0 yes allowed; restart_ready K8
+  doctor_rows > "$G1/work/doctor-k8.txt" || true
+  head -1 "$G1/work/doctor-k8.txt" | grep -qx 'ok=True' || die K8 "doctor not ok after the restore: $(grep '|fail|' "$G1/work/doctor-k8.txt" | tr '\n' ' ')"
+  ev K8 PASS "restored: a new synthetic value set on stdin, doctor ok, every capability ok"
+  [ -z "$(left_wf)" ] || die K8 "containers left on the node daemon"
+  mark revoke
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 summary)

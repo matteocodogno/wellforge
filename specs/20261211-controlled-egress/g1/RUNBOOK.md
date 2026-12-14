@@ -4,7 +4,7 @@ The ordered procedure for window G1 of `integration.md` §2.3: the installed pro
 I13 and the synthetic credential (AC-6.2). It is prepared, not authorized. G1 needs the operator's explicit go-ahead,
 and every precondition of §2.2 confirmed immediately before. G2 (D7, §2.4) is a separate window and is not covered here.
 
-Files next to this runbook:
+Files next to this runbook (and the CI job `forgenode-installed-acceptance`, which runs the same guest driver):
 
 | File | Runs on | What it does |
 |---|---|---|
@@ -12,6 +12,7 @@ Files next to this runbook:
 | `g1-host.sh` | macOS host | preflight, stage, create, push, one guest phase, the operator step, collect, destroy; enforces the 3-hour clock |
 | `g1-guest.sh` | guest, as root | one subcommand per phase; prints `G1-EVIDENCE <scenario> <result> <detail>` |
 | `../../../scripts/tests/wf008c-g1-node.py` | guest, as root | read-only observations: network driver (5.1), an independent A20 `/proc` reader, the leak search (K7, counts only) |
+| `../../../scripts/tests/wf008c-node-run.py` | guest | from the installed release only: the request digest the gateway stores (`digest`), the run's durable state read-only as the service identity (`facts`), and the scenario verdicts (`judge`) |
 
 Results are `PASS`, `FAIL`, `BLOCKED` (cannot be driven at this sha; the gap is named), `OBSERVED` (recorded, judged by
 the reviewer), `NOT-RUN` and `INFO`. Every phase fails closed: its first failed check ends it with a non-zero status, and
@@ -20,50 +21,45 @@ would be unsafe (for example `install`: destroy the guest instead).
 
 ## 0. Readiness at this sha: read before asking for the window
 
-G1, as §2.3 specifies it, cannot complete at this sha. Three gaps are found by reading the code. They are reported, not
-fixed. Fixing them is product work outside this preparation.
+The three gaps found when this runbook was first prepared, and where they stand:
 
-- **G-A (product, blocking): the installed node dispatches nothing.** `forgenode/service.py` `target_scheduler` calls
-  `forgesched.autonomous.configure` without `container`, `egress`, `credentials` or `authorizations`. `config.autonomous`
-  also sets `adapters={}`. So the installed scheduler has no container execution configuration, no controlled-egress
-  capability, no vault reader, no A1 record reader and no execution adapter. Every run submitted to the installed node
-  is refused before anything is created: native on container by D-NATCONT-1 (no `container.history_verifier_image`),
-  the rest at the envelope or adapter check. The fake harness that §2.3 step 6 names is a test double
-  (`forgesched.config.TEST_DOUBLE_NAMES`) and is not available on an autonomous node either. These are therefore
-  `BLOCKED` on the installed service:
-  - 5.6–5.8 through the service;
-  - 6 (H1–H7 through the installed scheduler);
-  - 6a K2–K6 and the run halves of K7/K8;
-  - 7 (N3, N6).
+- **G-A (product): resolved by WF-008C track A.** The installed service wires the scheduler from root-owned state
+  (`forgenode/wiring.py`): container, images, controlled egress, the credential vault, the A1 record reader and the
+  node's execution adapters (`forge-node adapters set`). Each missing piece refuses only its own capability, with its
+  fix in the status file, the service log and doctor. The synthetic acceptance adapter (no model, no provider) is
+  offered only on a node installed with `--acceptance-profile synthetic`, which phase `install` now passes.
+- **G-B (test coverage): unchanged.** The controlled-egress crash and loss cases beyond X1–X4 are fake-daemon suites,
+  run in phase `supplementary` and labelled as not installed-node evidence. Phases `restart` and `enforcement` now
+  drive a service restart and a relay kill on the installed node itself.
+- **G-C (product): resolved by WF-008C track C.** The bundle ships `forge-state.py`, the compiled plans, the gate-runtime
+  closure and PyYAML's pure-Python part.
 
-  Phase `gapprobe` records what the installed scheduler answers.
-- **G-B (test coverage): no real-daemon suite drives the controlled-egress crash and loss cases.** The real-daemon
-  suites cover X1–X4: the self-test, launch, a relay kill, and the controller with a test verifier. The forwarder
-  kill, the loss in the exit slice, the operator-cancel-then-loss race (I11a), the controlled-egress and `run-local`
-  controller SIGKILL with reconcile (I12c, I12a) and the seeded shared nonce (I12b) exist only against the fake daemon
-  (`forgeworker-run.test.py` X5, X5b and the I12b case). G1 runs those in phase `supplementary`, labelled as not
-  installed-node evidence. The generic real-daemon controller crashes (`forgeworker-docker` G1/G2, network `none`) run
-  on the node's daemon in phase `suites`. A real-daemon controlled-egress crash section would be new test code. It is
-  proposed, not written blind.
-- **G-C (suspected, product): the release bundle carries no submit-time plugin data.** `forgenode/bundle.py` `SOURCES`
-  ships no `forge-state.py`, no `config/workflows/compiled/` plans and no gate-runtime closure. `forgesched.request` and
-  the supervisor read all three from beside the installed `forgesched`. So even with G-A wired, an installed node could
-  not assess a native request or admit a native gate. Confirm this when G-A is designed.
+The run phases (track D) replace `gapprobe`: an authorized synthetic run through the installed gateway, then a restart,
+an operator cancel, a relay kill, a worker tamper probe, each wiring piece removed and restored, and the credential
+revoked with the service up. Before any window or CI run they are guarded by `forgenode-installed-acceptance.test.py`
+(check-all): it stages and installs the real bundle and drives the installed service up to its first dispatch, without
+Docker. The same driver runs, without the window clock, in the CI job `forgenode-installed-acceptance` on a
+GitHub-hosted arm64 runner (phase `ci-stage` stages the bundle there; `loopback`, `suites` and `supplementary` are
+guest-only).
 
 Also recorded:
-- **The K8 wording differs from the product.** After `credential remove` and a restart, the unit cannot load a
-  declared slot. It exits 243, is not restarted, and doctor reports `credential_unavailable`. The service does not stay
-  up to refuse a new attempt with `credential_unavailable`. Phase `k8` records the product's behaviour.
+- **K8 now matches the product.** Since track A, a removed credential no longer stops the node: after `credential
+  remove` and a restart the service is ready, `capability:credentials` is refused `credential_unavailable` with its
+  action, a new authorized attempt is refused `credential_unavailable`, and a credential-free run is still accepted.
+  Phase `revoke` asserts exactly that, then restores a fresh synthetic value.
+- **Known finding, recorded not fixed: an operator cancel also stops the relay.** A worker that ignores TERM can then
+  end a plain cancel as `egress_enforcement_lost`. That is fail-closed but ambiguous. Phase `cancel` passes on
+  `cancelled`, reports `egress_enforcement_lost` as `OBSERVED` with this finding, and fails on anything that succeeds.
+- **The window clock no longer fits every phase.** The run phases add about 90 minutes. With `suites` and
+  `supplementary` the post phases take about 3 h 05 min, over the 3 h bound, and the host driver's 70-minute limit
+  for the operator step was computed for the old 95 minutes. The clock is a guard and is not changed here. Before the
+  window the operator chooses one of two options. The first is to skip `suites` and `supplementary`, which run in CI
+  (`forgeworker-docker-rootless`, `forgesched-scenarios`), and run `g1-host.sh guest <phase>` for the rest. The second
+  is to authorize a longer bound in writing.
 - **Staging deviation risk.** §2.3 stages the bundle on the host. `g1-host.sh stage` does that with
   `--platform linux --arch arm64`, from a clean clone at the pinned sha, with the host's `/usr/bin/python3`, which
-  passes the first stage. A Linux bundle has been staged only on Linux so far (NODE-DEPLOYMENT). The guest's B1 checks
-  (inventory equal to `SHA256SUMS`, `sha256sum -c`, digest) catch any difference, and the install refuses it. The
-  fallback, staging in the guest from a pushed `git bundle`, needs the operator's approval.
-
-**Recommendation.** Either resolve G-A (and G-C) under their own authorization before G1, or authorize a reduced G1 that
-retires the infrastructure risk. A reduced G1 covers install, A20, images by digest with the operator token, the
-catalogue, doctor and verify, 5.1–5.5, X1–X4, H1/H7 on the installed node's daemon, K1, the node halves of K2, K5, K7
-and K8, and the recorded G-A probe. A second, short G1 would then follow on a fresh guest for the run-level scenarios.
+  passes the first stage. The guest's B1 checks (inventory equal to `SHA256SUMS`, `sha256sum -c`, digest) catch any
+  difference, and the install refuses it.
 
 ## 1. Preconditions (confirm immediately before; §2.2)
 
@@ -101,11 +97,14 @@ and K8, and the recorded G-A probe. A second, short G1 would then follow on a fr
 | `loopback` | autonomous | 2 min |
 | `suites` (X1–X4, G1–G3, H1/H7 on the node's daemon) | autonomous | 40 min |
 | `supplementary` (Docker-free suites) | autonomous | 15 min |
-| `a1`, `gapprobe` | autonomous | 3 min |
+| `a1` | autonomous | 2 min |
+| `run` (one authorized synthetic native run) | autonomous | 15 min |
+| `restart`, `cancel`, `enforcement`, `tamper` (held turns of 120 s) | autonomous | 40 min |
+| `wiring` (five pieces, two restarts each) | autonomous | 15 min |
 | `k7` (leak search over state, image layers, journald, /proc) | autonomous | 10 min |
-| `final`, `k8`, `summary` | autonomous | 4 min |
+| `final`, `revoke`, `summary` | autonomous | 20 min |
 | `collect`, `destroy` | autonomous | 5 min |
-| **Total on the clock** | | **about 1 h 50 min** (bound 3 h) |
+| **Total on the clock** | | **about 3 h 15 min** with `suites` and `supplementary` (bound 3 h: see §0); about 2 h 20 min without them |
 
 ## 3. The single operator step: a read-only registry token
 
@@ -167,15 +166,20 @@ The guest now waits at a safe point (§2).
 |---|---|---|---|---|
 | 4 | `register` | `register-runtime --canary-image <worker Id>`; `status.json` phase `ready`; `credentials` names `WF008C_SYNTHETIC` (K1: loaded at start, no prompt); doctor `ok`, with `runtime_identity` ok (A20) and `egress` ok (I3); `verify` clean; the independent `/proc` reader passes | `4 PASS`, `K1 PASS`, `3 PASS doctor …`, `A20 PASS` | installed node |
 | 5.2, 5.3 | `loopback` | every guest TCP listener reachable on 127.0.0.1 answers from the guest (control) and is **unreachable** from a container of the node's daemon through `10.0.2.2`; the outbound control connects; bridge IPv6 and the guest's global IPv6 default route recorded | `5.2 PASS`, `5.3 OBSERVED` | installed node's daemon |
-| 5.2–5.6 | `suites`: `forgeworker-docker` `WF_ONLY=X`, `WF_DOCKER_EGRESS_IMAGE=published` | X1 self-test: positive TLS to `api.anthropic.com` (unauthenticated), host/IP/port/method refused, SNI mismatch refused, only `lo` in the pod, no UDP route. X2: direct IPv4/IPv6/DNS/metadata/`10.0.2.2`/`192.168.5.2`/`172.17.0.1` all fail, the relay log has closed keys only. X3: relay killed, `health` names `relay`, no later success. X4: no verifier → `egress_not_authorized`; with the test verifier, end to end | `5.4-5.6 PASS x-egress: exit 0; N passed, 0 failed` | node's daemon and pinned enforcement image, fixture controllers (G-A) |
+| 5.2–5.6 | `suites`: `forgeworker-docker` `WF_ONLY=X`, `WF_DOCKER_EGRESS_IMAGE=published` | X1 self-test: positive TLS to `api.anthropic.com` (unauthenticated), host/IP/port/method refused, SNI mismatch refused, only `lo` in the pod, no UDP route. X2: direct IPv4/IPv6/DNS/metadata/`10.0.2.2`/`192.168.5.2`/`172.17.0.1` all fail, the relay log has closed keys only. X3: relay killed, `health` names `relay`, no later success. X4: no verifier → `egress_not_authorized`; with the test verifier, end to end | `5.4-5.6 PASS x-egress: exit 0; N passed, 0 failed` | node's daemon and pinned enforcement image, fixture controllers (not the installed service) |
 | 5.7 (generic) | `suites`: `forgeworker-docker` `WF_ONLY=G` | G1 lost kill keeps the worker held; G2 controller death at named points (SIGKILL after launch), reconcile converges, foreign look-alikes untouched; G3 disk monitor | `5.7-generic PASS g-crash …` | same |
 | 6 (H1, H7) | `suites`: `forgesched-nativecontainer-docker` | H1: the shipped delegated gates in the pinned worker image (network `none`, uid 10001, no bind), the verifier in the pinned verifier image, bound verdicts, done gate accepts. H7: `.git/shallow` is the input, `rev-list --all` = 1, no other ref, nothing unreachable | `6-H1-H7 PASS h1-h7 …` | same (the real supervisor and scheduler, not the installed service) |
 | supp. | `supplementary` | Docker-free suites on the guest kernel with the node's interpreter: `forgesched-nativecontainer` (H2, H5, H6, H8, RG), `forgesched-historyverify` (H2–H6; the betterleaks halves skip without the scanner), `forgeworker-i15`, `forgerun-a1`, `forgeworker-a1`, `forgeworker-run` (X5, X5b, I12b on the fake daemon), `forgenode-egress` | `supplementary PASS <suite> …` | not installed-node evidence |
-| 6a K2, K5 | `a1` | `authorize-attempt` writes one record: root 0644, `sha256(file)` = record digest, the installed profile's policy digest, both image Ids, grant `WF008C_SYNTHETIC=WF008C_SYNTHETIC`, 15 min expiry. Refused with nothing written: an undeclared slot, a foreign policy digest, a lifetime over 24 h, an unknown procedure, a non-root caller. `verify` stays clean | `K2 PASS` ×2, `K5 PASS` ×5, `K2 BLOCKED` (consumption, in-worker `match`: G-A) | installed node |
-| G-A | `gapprobe` | as the operator, through `/run/wellforge/sched.sock`: `ping`; then `submit` of native + controlled-egress, full + controlled-egress, and full + `none` requests; `list` | `G-A OBSERVED` with each refusal code; `BLOCKED` for 5.6-service, 5.7-service, 5.8, 6-installed, 6a K2–K6, 7 N3, 7 N6 | installed node |
+| 6a K2, K5 | `a1` | `authorize-attempt` writes one record: root 0644, `sha256(file)` = record digest, the installed profile's policy digest, both image Ids, grant `WF008C_SYNTHETIC=WF008C_SYNTHETIC`, 15 min expiry. Refused with nothing written: an undeclared slot, a foreign policy digest, a lifetime over 24 h, an unknown procedure, a non-root caller. `verify` stays clean | `K2 PASS` ×2, `K5 PASS` ×5 | installed node |
+| G-A, 6, 6a K2–K6 | `run` | a target repository owned by the service identity; the request's digest computed from the installed release (`wf008c-node-run.py digest`); the administrator's A1 records for the execute and review attempts; `submit` through `/run/wellforge/sched.sock` as the operator with the installed client, naming `synthetic-acceptance`, native, container, controlled egress to profile `wf008c-synthetic` (`example.org`, class project). From the run's durable state (`wf008c-node-run.py facts`, then `judge accepted`): closed accepted; every task of the native plan succeeded, `prepare#hv1` and `verify#hv1` included; both gates delegated and the trusted verdict accepted, the verifier's checks recorded with the pinned verifier image; the in-worker digest probe `match`; the egress probe's CONNECT answered 200 through the attempt's proxy and the relay logged that host only; the A1 records consumed once each; the credential exposure recorded by name; nothing left on the daemon | `run PASS` lines | installed service |
+| 5.7-service, 7 N3 | `restart` | `adapters.json` with `hold_s` 120; a run authorized for two attempts of each turn; `wellforge-node.service` restarted while the execute worker holds; ready again; the run reaches a terminal state; the restarted service journaled its ownership and no attempt was created before it; no credential-bearing success without its consumed A1 record | `restart PASS`, the outcome `OBSERVED` | installed service |
+| 7 N6 | `cancel` | the operator cancels while the worker holds: the run is not accepted, the attempt ends `cancelled` (or `egress_enforcement_lost`, reported as the known finding in §0), nothing left | `cancel PASS` / `OBSERVED` | installed service |
+| 5.6-service, I11 | `enforcement` | the attempt's relay (`wf.kind=egr`) killed while the worker holds: an attempt ends `egress_enforcement_lost`, the run never succeeds, nothing left | `I11 PASS` | installed service |
+| I13, I15 | `tamper` | while a worker holds: no protected path or daemon socket mounted into it; from inside it (uid 10001) no protected path opens for writing; on the host, as the uid the worker maps to and as the service identity, `deployment.json`, `adapters.json`, `egress.json`, `operators.json`, the A1 records, the gate closure, the verifier definition and the adapter code refuse writes; one digest over `/etc/wellforge`, the release and the interpreter is unchanged; `verify` clean | `tamper PASS` | installed node |
+| G-A wiring | `wiring` | one at a time, then restored: no `adapters.json` (`refused:not_configured`, submit `harness_unavailable`); a deployment without the acceptance profile (emulating a production reinstall: `refused:adapter_refused`, the refusal names `--acceptance-profile synthetic`); a hand-written `adapters.json` naming the test double (`refused:test_double`); no history-verifier record (`refused:image_missing`, submit `verification_unavailable`); no worker record (refused, submit refused). Each time the service is ready, `status.json` and the doctor row (with its action) agree, and after the restore doctor is `ok` | `W-* PASS` | installed service |
 | 6a K7 | `k7` | the value, decrypted from the store into a pipe, is searched (raw, base64, base64url, hex) across `/var/lib/wellforge` (state and the daemon's image layers), `/etc/wellforge`, `/run/wellforge`, the runtime dir, `/var/log`, `/tmp`, `/var/tmp`, `/root`, `/home`, `/opt/wellforge`, the G1 evidence and source, journald, and every live process's argv and environment: 0 hits | `K7 PASS` per location, counts only | installed node |
 | 5.7 (end) | `final` | the A20 reader again; doctor; no `wf-egr`/`wf-fwd`/`wf-sbx`/`wf-wrk`/`wf-egv`/`wf-hand` container, `wf-*` network or volume, and no suite or probe container left on the node's daemon | `A20 PASS`, `5.7 PASS nothing … is left` | installed node |
-| 6a K8 | `k8` | `credential remove WF008C_SYNTHETIC` → `absent`; restart → the unit does not start (exit 243, not restarted), doctor `credential_unavailable`; the records' expiry recorded | `K8 PASS` ×2, `K8 OBSERVED`, `K8 BLOCKED` (refusal of a new attempt, kept consumption rows: G-A) | installed node |
+| 6a K8 | `revoke` | `credential remove WF008C_SYNTHETIC` → `absent`; restart → the service is ready; `capability:credentials` refused `credential_unavailable` with the action `credential set`; ping and list served; a new authorized run's attempt is refused `credential_unavailable` with nothing exposed; a credential-free run (no probe, network `none`, no A1 record) closes accepted; a fresh synthetic value set on stdin and doctor `ok` again | `K8 PASS` | installed service |
 | — | `summary` | the evidence file and the per-result counts | `G1 SUMMARY PASS=… FAIL=… BLOCKED=…` | — |
 
 ### 4.4 Evidence and destruction (§2.3 step 8)

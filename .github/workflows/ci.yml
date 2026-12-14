@@ -2280,6 +2280,87 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # WF-008C track D: the installed-artifact acceptance. The REAL bundle (forge-node stage, linux/arm64, from this commit) is
+  # installed on this disposable runner (`install --acceptance-profile synthetic`), the published images pulled by digest with
+  # the job token, and the installed service's gateway takes synthetic native runs from the installed client as the operator:
+  # an authorized run closes accepted (gates, history verifier, in-worker digest probe `match`, egress probe through the
+  # per-run relay, A1 consumed), then restart, cancel, relay loss, a worker tamper probe, each wiring piece removed and
+  # restored, and credential revocation with the service up. Only the model is replaced (the shipped synthetic adapter); no
+  # provider is reached. The node-side driver is the G1 guest driver (specs/20261211-controlled-egress/g1/g1-guest.sh).
+  forgenode-installed-acceptance:
+    name: forge-node installed-artifact acceptance (linux/arm64, installed service, synthetic adapter)
+    # the private images are never pulled for a pull request from a fork (as wf008c-arm64-integration)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Administrator prerequisites (as forgenode-linux-e2e; the driver's prereq phase repeats and records them)
+        run: |
+          set -eux
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker-apt-key.asc
+          test "$(gpg --show-keys --with-colons /tmp/docker-apt-key.asc | awk -F: '$1=="fpr"{print $10; exit}')" = 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+          sudo install -m 0644 /tmp/docker-apt-key.asc /etc/apt/keyrings/docker.asc
+          rm -f /tmp/docker-apt-key.asc
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker-ce.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends docker-ce-rootless-extras uidmap slirp4netns dbus-user-session
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo mkdir -p /etc/systemd/system/user@.service.d
+          printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/delegate.conf
+          sudo systemctl daemon-reload
+          ls -ld /opt; getfacl -p /opt || true
+          sudo chmod 0755 /opt
+          sudo setfacl -b -k /opt
+          ls -ld /opt; getfacl -p /opt || true; ls -ld /etc/systemd/user /etc/tmpfiles.d || true
+          systemctl is-active docker || true
+      - name: Stage, install, credential, catalogue and adapters
+        run: |
+          set -euo pipefail
+          G=specs/20261211-controlled-egress/g1/g1-guest.sh
+          for p in ci-stage prereq install k1 catalogue predoctor; do
+            sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID,GITHUB_WORKSPACE bash "$G" "$p"
+          done
+      - name: Pull the pinned images (job token on stdin only)
+        env:
+          # step-scoped: sudo passes only the variables it is told to, so the driver sees the token on stdin alone
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s\n%s\n' "$ACTOR" "$TOKEN" \
+            | sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash specs/20261211-controlled-egress/g1/g1-guest.sh images
+      - name: Register, then the installed-node runs (run, restart, cancel, enforcement, tamper, wiring, K7, final, revoke)
+        run: |
+          set -euo pipefail
+          G=specs/20261211-controlled-egress/g1/g1-guest.sh
+          for p in register a1 run restart cancel enforcement tamper wiring k7 final revoke; do
+            sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash "$G" "$p"
+          done
+      - name: Evidence (fails on any FAIL line)
+        if: always()
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash specs/20261211-controlled-egress/g1/g1-guest.sh summary \
+            > "$RUNNER_TEMP/installed-acceptance-evidence.txt" 2>&1 || true
+          { echo '### forge-node installed-artifact acceptance'; echo; echo '```'; cat "$RUNNER_TEMP/installed-acceptance-evidence.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          n="$(grep -c '^G1-EVIDENCE [^ ]* FAIL ' "$RUNNER_TEMP/installed-acceptance-evidence.txt" || true)"
+          grep -q '^G1-EVIDENCE [^ ]* PASS ' "$RUNNER_TEMP/installed-acceptance-evidence.txt" || { echo "::error::no evidence recorded"; exit 1; }
+          [ "$n" = 0 ] || { echo "::error::$n FAIL line(s) in the installed-node evidence"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: forgenode-installed-acceptance-evidence
+          path: ${{ runner.temp }}/installed-acceptance-evidence.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
   # Adapter outputs. Both generators print a healthy summary whether or not what they wrote
   # is usable — they count files, and every failure in this class is invisible in a count:
   # 44 zero-byte skill files reported as "44 skill files", two links that resolved in the
@@ -2691,6 +2772,7 @@ jobs:
       - forgesched-scenarios
       - forgenode-bundle-digest
       - forgenode-linux-e2e
+      - forgenode-installed-acceptance
       - wf008c-arm64-integration
       - subdir-release
       - subdir-isolation

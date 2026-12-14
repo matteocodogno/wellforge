@@ -34,7 +34,7 @@ WALL_S=10800                 # integration.md §2.3: at most 3 hours, from `crea
 RESERVE_S=1200               # kept for collect + destroy: no new phase starts inside it
 OPERATOR_LATEST_S=4200       # the operator step must start within 70 min of create, or the post phases cannot fit
 PRE_PHASES=(prereq install k1 catalogue predoctor)
-POST_PHASES=(register loopback suites supplementary a1 gapprobe k7 final k8 summary)
+POST_PHASES=(register loopback suites supplementary a1 run restart cancel enforcement tamper wiring k7 final revoke summary)
 
 say() { printf 'g1-host: %s\n' "$*"; }
 die() { printf 'g1-host: REFUSED: %s\n' "$*" >&2; exit 1; }
