@@ -851,6 +851,7 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 | 9 | ci 49272372774 (workflow_dispatch) | remediation round 4 | c59882d | **failure** (62 success, 3 skipped, 2 failure). Fixed in round 4 and green: the three real-daemon `forgeworker-docker` jobs (X9 with the corrected `RAW.exists`), the arm64 integration job, the wiring suites in the protected temp dir. `forgenode-installed-acceptance`: the arm-runner ACL audit passed; `stage` was refused `group_other_writable` on the clean clone (sudo imposes no umask on the runner). `forgenode-linux-e2e`: the by-row doctor check required a `code` that capability rows do not carry (their reason word is the detail). Remediation round 5, §7.15 |
 | 10 | ci 49280151093 (workflow_dispatch) | remediation round 5 | 9431bff | **failure** (62 success, 3 skipped, 2 failure). `forgenode-installed-acceptance` passed `stage` (bundle staged on the arm runner), `prereq`, `install` (synthetic acceptance profile), `k1`, `catalogue`, `predoctor`, then stopped in `images`: all three pulls refused `image_id_mismatch` (the node's rootless Docker 29.10.2 uses the containerd image store, driver `overlayfs`, whose inspect Id is not the config-digest Id the pins hold), and K7 found 2 raw hits of the job token in live processes (the CI step's own environment). `forgenode-linux-e2e`: every doctor row satisfied the by-row check, but under `pipefail` the pipeline status was doctor's own expected non-zero exit. Stop, §7.16 |
 | 11 | ci 49767044270 (workflow_dispatch) | remediation round 6, rebased on main 93e4945 (release 2.83.0) | 6b21d00 | **failure** (61 success, 3 skipped, 2 failure, 1 cancelled: the macOS bundle-digest job, after the failures). Both failures are the pin check, before any test: the published worker and history-verifier images carry gate runtime `b2db6a89…`, this checkout's is `6333a51b…`. The gate-runtime closure (`config/gate-runtime.json`) includes `.claude-plugin/plugin.json`, whose version main's 2.83.0 release changed; the rebase alone moved the digest (de25571 `b2db6a89…`, its rebased twin 2e3f3bf `6333a51b…`). `wf008c-arm64-integration` and `forgenode-installed-acceptance` (`images`) refused the pulls, fail-closed. Every other job passed, including the WF-008B e2e with the separated doctor checks. §7.18 |
+| 12 | images-publish 49778743855 (push of 4ccc752 to `publish/images-wf008c-4`) | publication 5: re-pin after the 2.83.0 release moved the gate-runtime closure (`b2db6a89…` → `6333a51b…`), closure unchanged (operator, 2026-12-16) | 4ccc752 | **success**: pre-flight passed, three images pushed and verified, post-push anonymous refusal; independent anonymous check: token 401, package page 404 for all three. Worker and history verifier re-pinned; the egress build (inputs byte-identical to publication 4, Dockerfile `999edb5d…`) is NOT adopted, its publication-4 pin stays (§7.19) |
 
 Budget: originally at most **5** explicitly started CI or image-publication workflow runs. The operator's
 "Autonomous WF-008C completion" authorization (2026-12-13, after run 4) extends this to **8** in total, including the
@@ -1412,3 +1413,38 @@ run 13 is a stop.
 What stays applicable is independent of the images: the classic image store effective on Docker 29.10.2 and its
 configuration, `verify`/doctor on that store, the loopback isolation probe, the token search, and the three driver/product
 defects found and fixed. Run 13 and full G1 re-establish everything image-dependent on the new identities.
+
+### 7.19 Publication 5 (run 49778743855, revision 4ccc752, linux/arm64, private)
+
+Republished because main's 2.83.0 release changed `.claude-plugin/plugin.json`, which is part of the gate-runtime closure
+(§7.18). The closure is unchanged. The candidate's digest was recomputed from a clean archive of 4ccc752 before the
+push: 17 files, `6333a51b…`.
+
+| Image | Platform manifest digest | Image Id | Gate runtime |
+|---|---|---|---|
+| worker (harness-free, gate runtime) | `sha256:2b67cd10e9f25e7e37748119189094a39b6f23252413aebd2589a70a9a51164b` | `sha256:4ace8acf672d896368c6f9678e7af4e945d27206b144c9dc5687f9e152f28bb5` | `6333a51b496e0ac5cea0ef093857708277445e4c8ea01378209488be6dcf888a` |
+| history verifier | `sha256:7f35cb4addf777c41dab04529a8feaa4fe2668d123bf64e17cfdb34bbc6dd9da` | `sha256:15ba49f3c62cf816aa7f28af4a166649f50304fc56c1c1a4d5c4d510de68162e` | `6333a51b496e0ac5cea0ef093857708277445e4c8ea01378209488be6dcf888a` |
+| egress enforcement (kept: publication 4) | `sha256:0f09f96b15ea55e1680bee30f4462a08034e1e15b6413c26f1623cde43c35a1d` | `sha256:d94095e2cea298fde10c5ee46ade469ec2d73af9a156ff43c9b5d5b7de6bb2a5` | — |
+
+**The egress build is not adopted.** The workflow builds every image. The egress image's inputs (Dockerfile `999edb5d…`,
+`publish.py`) are byte-identical to publication 4, so its new artifact (`sha256:4d678917065d50d079e5cf61d707156bad43f65e5e3166b8bbcd065757999a25`, differing only in build
+labels) is not pinned. Publication 4's egress pin stays, so an unchanged image is not republished into the pins.
+
+**Agreement checked before integration CI:**
+- the candidate runtime digest = both images' provenance `gate_runtime_sha256` = both pins;
+- each pin = the publication record's `pin`;
+- `HISTORY_VERIFIER_IMAGE` = the verifier pin;
+- the harness definition's `base_image_digest` = the worker's manifest digest;
+- every image's revision = 4ccc752.
+
+**Provenance:**
+- builder `gha-49778743855`;
+- base `python:3.12-slim@sha256:5b5fe805…`;
+- packages `ca-certificates=20250419+deb13u1`, plus `git=1:2.47.3-0+deb13u1` for the worker and the verifier;
+- users: worker and verifier `10001`.
+
+**Index digests:**
+- worker `sha256:b91629efc304…`;
+- verifier `sha256:328f7d04d961…`.
+
+Publication 4's worker and verifier digests are superseded and stay recorded as evidence.

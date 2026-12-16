@@ -9,9 +9,9 @@
     "git"
   ],
   "published": {
-    "gate_runtime_sha256": "b2db6a89eb5e4856a5d5e4545f47dcb38a53cd1d4e4f6d255c8e47346e6f95f2",
-    "image_id": "sha256:a9fa2686212943b7a961140127b7492d557cf878df5be2f27404116730ce8594",
-    "manifest_digest": "sha256:b2a985548cdc5a8a3f1f2b1976a4a8f2789149f1384a6f73b8b24eaa070644bc",
+    "gate_runtime_sha256": "6333a51b496e0ac5cea0ef093857708277445e4c8ea01378209488be6dcf888a",
+    "image_id": "sha256:4ace8acf672d896368c6f9678e7af4e945d27206b144c9dc5687f9e152f28bb5",
+    "manifest_digest": "sha256:2b67cd10e9f25e7e37748119189094a39b6f23252413aebd2589a70a9a51164b",
     "platform": "linux/arm64",
     "repository": "ghcr.io/matteocodogno/wellforge-wf008c-worker"
   },
