@@ -32,6 +32,21 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.84.0 — controlled egress (WF-008C)
+
+**Nothing to run in a project; one node-level change an administrator must absorb.** (specs/20261211-controlled-egress)
+- **Project-side action:** none. No command, hook, guard, `.forge/` file or run-state store changes for a project;
+  the controlled-egress relay, the synthetic acceptance profile and the Claude Code harness image are node features,
+  used only on a node an administrator installed with `forge-node.py`.
+- **Node: the classic Docker image store (WF-008B amendment).** The node's dedicated rootless dockerd now reads a
+  root-owned `/etc/wellforge/docker-daemon.json` (`containerd-snapshotter` off, `overlay2`) through `--config-file`;
+  `install`, `verify`, `doctor` and the service refuse any other effective store (`image_store_unsupported`). A fresh
+  or empty node switches on reinstall. A node whose runtime already holds images, containers, volumes or networks
+  under another store is refused `image_store_migration_required` and changes nothing: follow the migration procedure
+  in docs/NODE-DEPLOYMENT.md ("Image store"), then reinstall, pull the pinned images again and re-register the runtime.
+- **Node: harness images stay local.** `forge-node image derive-harness --harness claude-code` builds the Claude Code
+  harness image on the node from the official pinned binary; it is never published, pushed or exported.
+
 ## 2.83.0 — headless runner (WF-009) and node deployment (WF-008B)
 
 **One cumulative release.** `plugin-v2.83.0` is the first tag after `plugin-v2.80.0`: the 2.81.0 and 2.82.0
