@@ -547,3 +547,26 @@ image identity, pull and inspect of the three pinned images with the operator's 
 prompt, container creation and post-create identity, A1 comparisons, native verification and the history verifier,
 local harness derivation) before any further CI run. Budget: 14 workflow executions (10 used, one reserved for the final
 PR candidate), 7 remediation rounds (5 used); provider spend unchanged (D7 at most USD 10).
+
+## Gate-runtime pins after the 2.83.0 release: republish as-is (operator, 2026-12-16)
+
+CI run 11 (49767044270) refused the published worker and history-verifier images before any test: they carry gate
+runtime `b2db6a89…`, the candidate rebased onto main `93e4945` computes `6333a51b…`. The closure (`config/gate-runtime.json`)
+includes `.claude-plugin/plugin.json`, and main's 2.83.0 release changed its version; native-gate stamps that version as
+`plugin_version` and forge-state derives the evidence-environment id from it.
+
+Decision: republish the three images from the exact rebased candidate, closure unchanged.
+- Preserved: the gate-runtime closure, the evidence-environment identity and the evidence-reuse semantics. `plugin.json`
+  is not removed from the closure and evidence reuse is not disabled.
+- Before publication: the complete runtime digest is recomputed at the exact candidate revision, and every affected
+  provenance record is checked against it. The private-GHCR pre-flight and the anonymous-access negative checks stay.
+- Before integration CI: the published provenance, the protected node configuration (pins, `HISTORY_VERIFIER_IMAGE`) and
+  the candidate's runtime digest must agree.
+- Earlier rehearsal evidence is reassessed against the new image identities; evidence whose inputs changed is not reused.
+- Budgets unchanged: this publication is workflow run 12 of 14 and part of remediation round 7 of 7.
+
+**Technical debt (WF-016 / WF-017): plugin-version coupling.** Every plugin version bump changes the gate-runtime digest,
+so the published worker and history-verifier images become stale on each release. Main's integration job then refuses
+them until they are republished and re-pinned. A release that includes WF-008C (2.84.0 or later) must republish the
+images before its pull request's integration job can pass. To be resolved in WF-016/WF-017 without weakening the pinned
+closure: for example a version-neutral closure input, or a release step that republishes and re-pins in the same PR.

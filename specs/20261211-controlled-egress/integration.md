@@ -850,6 +850,7 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 | 8 | ci 49266652989 (workflow_dispatch) | integration CI after the installed-node closure round (tracks A–D), rebased on main 93e4945 | b826051 | **failure**. `forgeworker-docker` X9 (I12b) failed 2 checks on all three real-daemon jobs (x86 rootful 302/2, x86 rootless 302/2, arm64 106/2): the suite's `RAW.exists("containers", id)` queried `/containers/{id}`, which is no Docker route, so it was False for every id (the reconcile itself reported `ownership_mismatch` and blocked, as required). The same helper had made the AC-10.7 "worker container is gone" check at line 1276 vacuous since T14. `forgenode-installed-acceptance` stopped at its first phase: the first stage refused `/usr/bin/python3` or the staged script under `/usr/local/wf-stage` on the arm runner image (the refusal was sent to /dev/null; first node install ever attempted on that image). `plugin hooks`: the new `forgenode-wiring` suite ran under the runner's sticky /tmp and the wired scheduler answered `install_unsafe (state_unsafe)`, as a node must. `forgenode-linux-e2e` (WF-008B, x86): one check, "doctor (root) is ok": since G-A a node with no WF-008C pieces reports its capability rows FAIL with their actions, by design. Every other job green. Remediation round 4, §7.14 |
 | 9 | ci 49272372774 (workflow_dispatch) | remediation round 4 | c59882d | **failure** (62 success, 3 skipped, 2 failure). Fixed in round 4 and green: the three real-daemon `forgeworker-docker` jobs (X9 with the corrected `RAW.exists`), the arm64 integration job, the wiring suites in the protected temp dir. `forgenode-installed-acceptance`: the arm-runner ACL audit passed; `stage` was refused `group_other_writable` on the clean clone (sudo imposes no umask on the runner). `forgenode-linux-e2e`: the by-row doctor check required a `code` that capability rows do not carry (their reason word is the detail). Remediation round 5, §7.15 |
 | 10 | ci 49280151093 (workflow_dispatch) | remediation round 5 | 9431bff | **failure** (62 success, 3 skipped, 2 failure). `forgenode-installed-acceptance` passed `stage` (bundle staged on the arm runner), `prereq`, `install` (synthetic acceptance profile), `k1`, `catalogue`, `predoctor`, then stopped in `images`: all three pulls refused `image_id_mismatch` (the node's rootless Docker 29.10.2 uses the containerd image store, driver `overlayfs`, whose inspect Id is not the config-digest Id the pins hold), and K7 found 2 raw hits of the job token in live processes (the CI step's own environment). `forgenode-linux-e2e`: every doctor row satisfied the by-row check, but under `pipefail` the pipeline status was doctor's own expected non-zero exit. Stop, §7.16 |
+| 11 | ci 49767044270 (workflow_dispatch) | remediation round 6, rebased on main 93e4945 (release 2.83.0) | 6b21d00 | **failure** (61 success, 3 skipped, 2 failure, 1 cancelled: the macOS bundle-digest job, after the failures). Both failures are the pin check, before any test: the published worker and history-verifier images carry gate runtime `b2db6a89…`, this checkout's is `6333a51b…`. The gate-runtime closure (`config/gate-runtime.json`) includes `.claude-plugin/plugin.json`, whose version main's 2.83.0 release changed; the rebase alone moved the digest (de25571 `b2db6a89…`, its rebased twin 2e3f3bf `6333a51b…`). `wf008c-arm64-integration` and `forgenode-installed-acceptance` (`images`) refused the pulls, fail-closed. Every other job passed, including the WF-008B e2e with the separated doctor checks. §7.18 |
 
 Budget: originally at most **5** explicitly started CI or image-publication workflow runs. The operator's
 "Autonomous WF-008C completion" authorization (2026-12-13, after run 4) extends this to **8** in total, including the
@@ -1392,3 +1393,22 @@ loopback isolation probe; the real-daemon suites on the installed node's rootles
 The rehearsal stopped at `run` on defect 3 (the installed release is fixed, and the driver refuses an in-place reinstall),
 so the run phases are first exercised by integration run 11. The rehearsal driver was replaced on the guest twice (sha256
 recorded in its evidence) and the guest was destroyed after collection.
+
+### 7.18 Remediation round 7: gate-runtime re-pin after the 2.83.0 release (CI 49767044270)
+
+Run 11 failed on the pin check only (ledger row 11): main's 2.83.0 release changed `.claude-plugin/plugin.json`, which is in
+the gate-runtime closure. Operator decision (decisions.md, 2026-12-16): republish as-is, closure and evidence semantics
+unchanged; the plugin-version coupling is recorded as WF-016/WF-017 debt. Plan within the unchanged budget: publication 5
+(run 12), then integration CI (run 13), then the final protected PR candidate (run 14). There is no slack: a failure of
+run 13 is a stop.
+
+**Rehearsal evidence reassessed against the new image identities.** The pre-CI rehearsal (§7.17) ran publication 4
+(`b2db6a89…`). Its image-dependent results are NOT carried over to the new images:
+- the pulls and their Ids;
+- `register-runtime` with the old worker Id;
+- the harness derivation (base = the old worker);
+- the real-daemon suites that ran the old images;
+- `a1` (records bound to the old Ids).
+What stays applicable is independent of the images: the classic image store effective on Docker 29.10.2 and its
+configuration, `verify`/doctor on that store, the loopback isolation probe, the token search, and the three driver/product
+defects found and fixed. Run 13 and full G1 re-establish everything image-dependent on the new identities.
