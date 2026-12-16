@@ -1655,3 +1655,16 @@ Neither is a product or test failure. Both jobs run again in the final protected
 - the GHCR token had been revoked by the operator.
 
 The window's evidence is diagnostic. It does not replace G1.
+
+**Operator decision (2026-12-16, after run 14):**
+- The diagnostic-window results and the round-10 accounting are accepted.
+- The credential-revocation fix (`28147b6`) is recorded as part of round 10, the same diagnostic remediation round.
+- The ambiguity stays on record. That fix was found after round 10's first fix, during the same local acceptance pass and
+  before any further CI run; under a stricter count it would have been an eleventh round.
+- No further remediation round is authorized.
+
+Run 14's overall result stays **non-green** (1 failure, 1 cancellation). Its WF-008C jobs all succeeded, but the Maven
+Central 429 and the unacquired macOS runner remain part of the historical evidence and are not re-labelled as passes.
+
+The official G1 runs on candidate `733a556` (a fresh guest; the operator's GHCR step completed with exit 0, and the token
+was revoked).
