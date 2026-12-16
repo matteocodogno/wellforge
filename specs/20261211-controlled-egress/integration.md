@@ -1668,3 +1668,31 @@ Central 429 and the unacquired macOS runner remain part of the historical eviden
 
 The official G1 runs on candidate `733a556` (a fresh guest; the operator's GHCR step completed with exit 0, and the token
 was revoked).
+
+### 7.25 Official G1: PASS (2026-12-16)
+
+Run on candidate `733a556` (CI-tested `28147b6` plus records only), on fresh guest `wfg1-197e4ecb`, with the G1 window
+authorized by the operator. The GHCR step exited 0, and the token was revoked.
+
+**Result:** every phase from `stage` to `revoke` completed. `G1 SUMMARY PASS=190 FAIL=0 BLOCKED=0 OBSERVED=61 NOT-RUN=0`.
+- The real-Docker suites passed: x-egress 108/0, g-crash 23/0, H1–H7 23/0.
+- The supplementary suites passed.
+- The authorized synthetic native run closed `accepted`.
+- The restart, cancel, enforcement, tamper, wiring, K7, final and K8 revocation scenarios passed. Their failed attempts are
+  the expected negative outcomes; all are reconciled.
+- Evidence (289 lines) and 7 runs' diagnostics were collected. The guest was destroyed, host invariants were unchanged,
+  and the watchdog was stopped.
+
+**G2/D7 blocker, found before any credential was requested:** the pre-G2 preconditions are not met.
+- §3.1 is still "design, not implemented". On the pinned CLI in `api-key-container` mode, nothing measures:
+  - the request count per `--max-turns`;
+  - whether `CLAUDE_CODE_MAX_OUTPUT_TOKENS` becomes the per-request `max_tokens` (no code references it);
+  - the deadline kill;
+  - key-only-in-`x-api-key` (`claude-code-adapter.test.py` checks it with a stand-in CLI only).
+- The driver has no G2/D7 phase: no `credential set ANTHROPIC_API_KEY`, no P1/P2 fixture, no N3/N5 with the slot present,
+  no usage check, no revocation sequence.
+- §3.2's decision gate depends on the §3.1 figures, and its controls are not recorded as verified (spend limit at or below
+  the remaining envelope, low rate limits, the price recheck).
+- T9b and the G2 half of T10 remain open.
+
+No Anthropic credential was requested, and nothing was spent ($0). G2 waits for an operator decision.
