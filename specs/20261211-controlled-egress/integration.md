@@ -1764,3 +1764,31 @@ runs the test on the lock's binary, and the release guard requires it.
    - a workspace spend limit at or below the remaining envelope (suggested $5);
    - low rate limits;
    - the price recheck.
+
+**Price recheck (2026-12-16, the provider's pricing page; it carries no date).** Claude Haiku 5.5, per MTok:
+
+| Prompt length | Input | 5-min cache write | 1-hour cache write | Cache hit | Output |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| up to 100K tokens | $0.10 | $0.125 | $0.20 | $0.01 | $0.50 |
+| over 100K tokens | $0.50 | $0.625 | $1 | $0.05 | $2.50 |
+
+A 1.1× multiplier applies only to US data residency (`inference_geo: "us"`); the default global routing is standard.
+§3.2's prices hold. Its in-flight worst case ($0.51 a request) did not count cache writes:
+- **Corrected worst case:** a 1M-token prompt written to the 1-hour cache, plus 2048 output tokens, is about $1.005 a
+  request. Over the measured 6 Messages requests that is **about $6.03 a run**. That is inside the USD 10 envelope, but
+  above the $5 total stop, which stays.
+- **The judge's per-run stop figure stays $3.06.** It is stricter than that worst case. A run that exceeds it fails D7's
+  stop condition and is never retried.
+- **Realistic estimate** for the fixture: 6 requests at well under 100K tokens each is a few cents, inside §3.2's $0.31.
+- **The workspace must keep global routing,** not US data residency.
+
+**Integration CI run 15 of 17** (`ec49143`, workflow_dispatch on `wf008c-integration-r15`): **green**, 65 jobs
+succeeded and 3 were skipped (the advisory Homebrew formula, the optional prompt evals and the tag-only release guard).
+- The new `claude-code-apikey-limits` job reproduced the local figures exactly on the lock's binary:
+  - execute 4/4 and review 2/2 Messages requests;
+  - the cap was 2048 and 1024 as configured, and 128000 without the env;
+  - after the deadline kill, 0 requests and 0 connects;
+  - in the hostile repository, only execute's own Bash ran.
+- The installed-node acceptance job and the arm64 integration job passed on the new bundle. That is the re-test of G1's
+  installed path after the adapter and wiring change.
+- The G2 candidate is `ec49143` plus this record.
