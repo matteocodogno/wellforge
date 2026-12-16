@@ -228,3 +228,43 @@ Stop at any of these, then `collect` and `destroy`:
 
 Never retry an image pull with a new token in the same window without the operator. Never relax a check to get past
 one. A `FAIL` in a suite is reported with its log tail. Fixing it is new authorized work, not part of the window.
+
+## 6. Diagnostic window (round 8, operator authorization 2026-12-16)
+
+CI run 13 failed the installed node's `execute` attempt and kept no reason: the run phase cut the gateway status at 600
+bytes and collected nothing else. The operator then changed strategy: diagnose on ONE disposable guest, never with
+integration CI. This window is **diagnostic**. Its evidence never substitutes for G1 acceptance evidence, and a passing
+reproduction is not G1.
+
+- **Window.** `G1_WINDOW=diagnostic` at `create` fixes an 8-hour window (`window.mode`); every later command reads it.
+  The operator step must start within 4 hours of `create`. Start `g1-host.sh watchdog` in the background right after
+  `create`. At the window's end, less 10 minutes, it runs the guest's `wrapup`, then `collect` and `destroy`, so no guest
+  outlives its window unattended.
+- **Diagnostics on every run, success or failure.** Each accepted submit is listed per phase. `mark` (success), `die`
+  (a failed check or a timeout), the EXIT trap and the INT/TERM trap collect `evidence/diag/<phase>-<run>/` before
+  anything is torn down:
+  - `status.json`: the gateway's whole reply;
+  - `diag.json` (`wf008c-node-run.py diag`): the run, every task and attempt with its delivery `detail`, completion,
+    binding, seal, deadline, effects and usage, the journal (execution events reduced to their keys), A1 consumption,
+    exposures by name, obligations, and per attempt the result, the handoff ledger, the ops journal tail, the
+    adapter's closed-word events, output.log's error lines and the relay's decisions. `summary.failures` keeps each
+    reason whole, up to 16000 characters;
+  - `node-service.log` and `node-dockerd.log`: journals since the run was created;
+  - `containers.txt`: daemon events with exit codes, and the State and labels of what is left, never Env;
+  - `provenance.txt`: sha, bundle digest, release, image Ids, gate runtime, redeploys, status capabilities, doctor.
+
+  The synthetic value, in every aligned encoding, and token shapes are searched for in each collection. A hit empties
+  the file and is a `FAIL`.
+- **Reproductions.** `g1-host.sh guest repro` is re-runnable. Each run gets a new repository, request, digest and A1
+  records. A consumed record is never reused.
+- **A new candidate.** `G1_SHA=<new> g1-host.sh redeploy` stages and pushes the sha, then runs the guest's `redeploy`:
+  1. It refuses a store with an open run or containers left.
+  2. It runs the product's own `plan` and `install` with the printed provisioning lines.
+  3. It runs `register-runtime` with the same worker Id, restarts the service, and checks that doctor is ok, verify is
+     clean and A20 passes, with nothing left on the daemon.
+  4. It records the old and new release and digest.
+
+  Protected files are never edited in place.
+- **Teardown.** Run `g1-host.sh guest wrapup` (it cancels open runs, waits for them and reports each run's
+  reconciliation), then `collect` (which also copies `diag-<instance>/`), then `destroy`. CI runs `wrapup` and uploads
+  the diagnostics with the evidence, under `if: always()`.

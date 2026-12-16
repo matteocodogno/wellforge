@@ -1689,6 +1689,9 @@ jobs:
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgenode-installed-acceptance.test.py
         env:
           TMPDIR: /usr/local/wf-tmp
+      # WF-008C round 8: a failed execute attempt yields actionable, bounded, secret-safe diagnostics (wf008c-node-run.py diag
+      # on the real run-state schema); negative control: `facts` loses the reason.
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-node-diag.test.py
       # WF-008B T3: identity command plans (dscl/dseditgroup, useradd/groupadd/usermod), first free id pair, reuse only with the configured ids, conflict refusals.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-identity.test.py
         env:
@@ -2380,6 +2383,14 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          # round 8: before anything is torn down, open runs are cancelled and every run's reconciliation reported (wrapup);
+          # each run's diagnostics (evidence/diag/<phase>-<run>: whole status, diag.json, service and daemon logs, container
+          # lifecycle, provenance; bounded, searched for secrets in the job) are uploaded with the evidence
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash specs/20261211-controlled-egress/g1/g1-guest.sh wrapup || true
+          mkdir -p "$RUNNER_TEMP/installed-acceptance-diag"
+          if sudo test -d /var/lib/wf-g1/evidence/diag; then
+            sudo tar -C /var/lib/wf-g1/evidence -cf - diag | tar -C "$RUNNER_TEMP/installed-acceptance-diag" -xf -
+          fi
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash specs/20261211-controlled-egress/g1/g1-guest.sh summary \
             > "$RUNNER_TEMP/installed-acceptance-evidence.txt" 2>&1 || true
           { echo '### forge-node installed-artifact acceptance'; echo; echo '```'; cat "$RUNNER_TEMP/installed-acceptance-evidence.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -2390,7 +2401,9 @@ jobs:
         if: always()
         with:
           name: forgenode-installed-acceptance-evidence
-          path: ${{ runner.temp }}/installed-acceptance-evidence.txt
+          path: |
+            ${{ runner.temp }}/installed-acceptance-evidence.txt
+            ${{ runner.temp }}/installed-acceptance-diag
           if-no-files-found: ignore
           retention-days: 30
 

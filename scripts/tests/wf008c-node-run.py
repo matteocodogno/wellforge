@@ -19,6 +19,17 @@ computes is what the installed service computes; it changes nothing.
       its `output.log` (digest-probe verdicts, egress-probe records: closed words only) and the relay's `egress.log`
       decisions; the node journal's ownership and reconcile entries (recovery ordering). No credential value can be in any
       of it: the probes print verdicts only and the logs are WF-008A's redacted copies.
+  diag --release R --state S RUN_ID
+      Run as the service identity, read-only like facts, on success AND failure (the driver's collect_diag, before any
+      teardown). One JSON object `wf008c-node-diag/1`: the run, its request digest and budget; the run's whole journal
+      (execution events reduced to their keys); every task with its spec and every attempt with its delivery (the full
+      `detail`), execution, completion, binding, seal, deadline, effects and usage, and its attempt directory (file list,
+      result.json, the handoff ledger, the ops.journal tail, the adapter's closed-word events, output.log's error lines,
+      the relay's decisions); the A1 consumption rows; the credential exposures (names only); the resource obligations;
+      the node journal since the run was created; and `summary`: state, result, reason, every failed attempt's reasons
+      (untruncated up to 16000 characters), A1 consumed, obligations by state, the unreconciled ones. Bounded (strings,
+      lists, journal length) and secret-safe (token-shaped values and secret-named keys redacted; no environment, no model
+      output).
   judge MODE FACTS.json [--digest D] [--hv-image ID] [--slot NAME] [--host H] [--since T]
       Needs no release (any python3 >= 3.9). The verdict lines of one scenario from a `facts` document, one per check,
       `PASS|text`, `FAIL|text` or `OBSERVED|text`; exit 1 when any check failed. Modes: `accepted` (closed accepted, the
@@ -34,6 +45,7 @@ Exit status: 0, 1 when the run or the store cannot be read (judge: a check faile
 import argparse
 import json
 import os
+import re
 import sqlite3
 import sys
 
@@ -173,6 +185,231 @@ def cmd_facts(a):
         c.close()
 
 
+# ── diag: the bounded, secret-safe diagnostic record of one run (round 8, operator 2026-12-16) ───────────────────────
+# Collected on success AND failure by the driver (g1-guest.sh collect_diag), before any teardown. Read-only, like facts.
+# Secret safety: credential values never reach the store (the vault hands them to the worker's environment only) and the
+# attempt logs are WF-008A's redacted copies; on top of that every string is passed through `_safe` (token-shaped values
+# and secret-named keys redacted), model output is never collected (execution events and the request's prompt are reduced
+# to their keys; output.log contributes the adapter's closed-word events and error lines only) and no environment is read.
+# Bounds: a string keeps DIAG_STR characters (head and tail, the elision marked), a list DIAG_LIST items; the failure
+# reasons in `summary.failures` keep DIAG_REASON characters, so the only available reason is never cut at a log width.
+
+DIAG_STR, DIAG_REASON, DIAG_LIST, DIAG_JOURNAL, DIAG_LINES = 4000, 16000, 300, 800, 80
+SECRET_KEY = re.compile(r"(secret|token|passw|api_?key|authorization|cookie|environ|^env$|private_?key|credential_value)",
+                        re.I)
+SECRET_VALUE = re.compile(r"(gh[opusr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-ant-[A-Za-z0-9_-]{8,}|"
+                          r"wf008c-synthetic-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,}|"
+                          r"-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+ERROR_LINE = re.compile(r"(Traceback|Error|error|Exception|refus|denied|fail|FAIL|fatal|panic|exit(ed)? (code|status))")
+SECRET_KEY_OK = frozenset(("token_ceiling", "lease_token", "fence_token", "grant_name", "tokens"))
+
+
+def _clip(text, limit):
+    text = SECRET_VALUE.sub("[redacted]", text)
+    if len(text) <= limit:
+        return text
+    head = limit * 3 // 4
+    return "%s…[%d chars elided]…%s" % (text[:head], len(text) - limit, text[-(limit - head):])
+
+
+def _safe(v, limit=DIAG_STR, depth=0):
+    if depth > 14:
+        return "[depth elided]"
+    if isinstance(v, str):
+        return _clip(v, limit)
+    if isinstance(v, dict):
+        return {str(k): ("[redacted]" if SECRET_KEY.search(str(k)) and str(k) not in SECRET_KEY_OK and v[k] not in (None, "")
+                         else _safe(v[k], limit, depth + 1)) for k in v}
+    if isinstance(v, (list, tuple)):
+        out = [_safe(x, limit, depth + 1) for x in list(v)[:DIAG_LIST]]
+        if len(v) > DIAG_LIST:
+            out.append("[%d more items elided]" % (len(v) - DIAG_LIST))
+        return out
+    return v
+
+
+def _table(c, name):
+    return bool(c.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone())
+
+
+def _rows_if(c, table, sql, args=()):
+    return _rows(c, sql, args) if _table(c, table) else []
+
+
+def _jdata(row):
+    d = _json(row.get("data"))
+    if row.get("type") == "execution.event" and isinstance(d, dict):
+        # model / harness output: never collected, its shape only
+        return {"keys": sorted(d), "type": d.get("type"), "kind": d.get("kind"), "seq": d.get("seq"),
+                "note": "execution event payload not collected (model output)"}
+    return d if d is not None else row.get("data")
+
+
+def _lines(path, n, match=None):
+    text = _read_log(path)
+    if text is None:
+        return None
+    ls = [ln for ln in text.splitlines() if ln.strip() and (match is None or match.search(ln))]
+    return [_clip(ln, 600) for ln in ls[-n:]]
+
+
+def _attempt_files(adir):
+    if not os.path.isdir(adir):
+        return None
+    out = []
+    for dp, dns, fns in os.walk(adir):
+        if dp[len(adir):].count(os.sep) >= 3:
+            dns[:] = []
+        for fn in sorted(fns):
+            p = os.path.join(dp, fn)
+            try:
+                st = os.lstat(p)
+                out.append({"path": os.path.relpath(p, adir), "size": st.st_size, "mode": "%o" % (st.st_mode & 0o7777)})
+            except OSError:
+                out.append({"path": os.path.relpath(p, adir), "error": "unreadable"})
+    return out[:DIAG_LIST]
+
+
+def _json_file(path, keys_only=False):
+    raw = _read_log(path)
+    if raw is None:
+        return None
+    d = _json(raw)
+    if d is None:
+        return {"unparsed": _clip(raw, 2000)}
+    if keys_only and isinstance(d, dict):
+        return {"keys": sorted(d)}
+    return _safe(d)
+
+
+def _attempt_dir(state, run, attempt):
+    adir = os.path.join(state, "attempts", run, attempt)
+    out = {"files": _attempt_files(adir)}
+    if out["files"] is None:
+        return out
+    out["result"] = _json_file(os.path.join(adir, "result.json"))
+    out["request_keys"] = _json_file(os.path.join(adir, "request.json"), keys_only=True)
+    out["handoff_ledger"] = _json_file(os.path.join(adir, "handoff", "ledger.json"))
+    out["ops_journal_tail"] = [_safe(_json(ln) or ln, 1200) for ln in (_lines(os.path.join(adir, "ops.journal"), 60) or [])]
+    olog = _read_log(os.path.join(adir, "output.log"))
+    out["adapter_events"] = _adapter_events(olog)[-DIAG_LIST:]
+    out["output_error_lines"] = _lines(os.path.join(adir, "output.log"), DIAG_LINES, ERROR_LINE)
+    out["egress_decisions"] = _relay_decisions(_read_log(os.path.join(adir, "egress.log")))[-DIAG_LIST:]
+    out["egress_error_lines"] = _lines(os.path.join(adir, "egress.log"), 40, ERROR_LINE)
+    return out
+
+
+def _reason(detail):
+    """The completion's own words, untruncated up to DIAG_REASON: class, refusal code, message and every *why*/*error* key."""
+    if not isinstance(detail, dict):
+        return detail if detail is None else _clip(str(detail), DIAG_REASON)
+    keep = {}
+    for k, v in detail.items():
+        if k in ("class", "refusal_code", "message", "code", "reason", "state_reason", "delegated", "gate_verdict") or \
+                any(w in k for w in ("why", "error", "refus", "reason", "fail", "diagnos")):
+            keep[k] = _safe(v, DIAG_REASON)
+    return keep
+
+
+def collect_diag(c, state, run_id):
+    run = _rows(c, "SELECT * FROM runs WHERE run_id = ?", (run_id,))
+    if not run:
+        return {"ok": False, "error": "run_not_found", "run_id": run_id}
+    out = {"ok": True, "schema": "wf008c-node-diag/1", "run": _safe(run[0])}
+    out["request"] = _safe((_rows_if(c, "run_requests", "SELECT request_sha256, profile, base_sha, effective_risk, caller_uid, "
+                                     "created_at FROM run_requests WHERE run_id = ?", (run_id,)) or [None])[0])
+    out["budget"] = (_rows_if(c, "budgets", "SELECT * FROM budgets WHERE run_id = ?", (run_id,)) or [None])[0]
+    journal = _rows(c, "SELECT id, at, type, task_id, attempt_id, data FROM journal WHERE run_id = ? ORDER BY id", (run_id,))
+    jl = [{"id": r["id"], "at": r["at"], "type": r["type"], "task_id": r["task_id"], "attempt_id": r["attempt_id"],
+           "data": _safe(_jdata(r))} for r in journal]
+    if len(jl) > DIAG_JOURNAL:
+        jl = jl[:100] + [{"elided": len(jl) - DIAG_JOURNAL}] + jl[-(DIAG_JOURNAL - 100):]
+    out["journal"] = jl
+    completed = {r["attempt_id"]: (_json(r["data"]) or {}).get("detail") or {} for r in journal if r["type"] == "task.completed"}
+    tasks, failures = [], []
+    for t in _rows(c, "SELECT task_id, ref, ref_kind, state, state_reason, fence_counter, lease_holder, lease_expires_at "
+                      "FROM tasks WHERE run_id = ? ORDER BY ref", (run_id,)):
+        spec = (_rows_if(c, "task_specs", "SELECT kind, procedure, max_attempts, remediation_of FROM task_specs "
+                                          "WHERE task_id = ?", (t["task_id"],)) or [None])[0]
+        atts = []
+        for at in _rows(c, "SELECT * FROM attempts WHERE task_id = ? ORDER BY seq", (t["task_id"],)):
+            aid = at["attempt_id"]
+            dl = (_rows_if(c, "deliveries", "SELECT delivery_outcome, harness_outcome, input_sha, output_sha, detail, "
+                                            "recorded_at, settled_at FROM deliveries WHERE attempt_id = ?", (aid,)) or [None])[0]
+            if dl:
+                dl["detail"] = _json(dl["detail"]) if dl.get("detail") else None
+            ex = (_rows_if(c, "executions", "SELECT execution_id, session_id, harness_state, last_seq, bound_at FROM executions "
+                                            "WHERE attempt_id = ?", (aid,)) or [None])[0]
+            done = completed.get(aid)
+            rec = {"attempt": _safe(at), "delivery": _safe(dl), "execution": _safe(ex), "completion": _safe(done),
+                   "binding": _safe((_rows_if(c, "attempt_bindings", "SELECT * FROM attempt_bindings WHERE attempt_id = ?",
+                                              (aid,)) or [None])[0]),
+                   "seal": _safe((_rows_if(c, "attempt_seals", "SELECT * FROM attempt_seals WHERE attempt_id = ?",
+                                           (aid,)) or [None])[0]),
+                   "deadline": (_rows_if(c, "attempt_deadlines", "SELECT deadline_utc FROM attempt_deadlines WHERE "
+                                                                 "attempt_id = ?", (aid,)) or [None])[0],
+                   "effects": _safe(_rows_if(c, "effects", "SELECT kind, state, verification, evidence, intended_at, "
+                                                           "resolved_at FROM effects WHERE attempt_id = ?", (aid,))),
+                   "usage": _safe(_rows_if(c, "usage_snapshots", "SELECT model, scope, input, output, cost_usd, cost_kind, "
+                                                                 "missing_reason FROM usage_snapshots WHERE attempt_id = ?",
+                                           (aid,))),
+                   "dir": _attempt_dir(state, run_id, aid)}
+            atts.append(rec)
+            bad = at.get("state") not in ("succeeded", "running", "queued", "claimed") or \
+                (dl or {}).get("delivery_outcome") not in (None, "accepted", "pending")
+            if bad:
+                failures.append({
+                    "task": t["ref"], "procedure": (spec or {}).get("procedure"), "attempt_id": aid, "seq": at.get("seq"),
+                    "attempt_state": at.get("state"), "attempt_reason": _safe(at.get("state_reason"), DIAG_REASON),
+                    "delivery_outcome": (dl or {}).get("delivery_outcome"), "harness_outcome": (dl or {}).get("harness_outcome"),
+                    "delivery_reason": _reason((dl or {}).get("detail")), "completion_reason": _reason(done),
+                    "result": (rec["dir"].get("result") if isinstance(rec["dir"], dict) else None),
+                    "error_lines": ((rec["dir"].get("output_error_lines") or [])[-12:] if isinstance(rec["dir"], dict) else None)})
+        tasks.append({"task": _safe(t), "spec": _safe(spec), "attempts": atts})
+    out["tasks"] = tasks
+    out["a1"] = _rows_if(c, "attempt_authorizations", "SELECT attempt_id, record_id, procedure, attempt_seq, request_sha256, "
+                                                      "consumed_at, expires_at FROM attempt_authorizations WHERE run_id = ? "
+                                                      "ORDER BY consumed_at", (run_id,))
+    out["exposures"] = _rows_if(c, "credential_exposures",
+                                "SELECT e.attempt_id, e.grant_name, e.source_kind, e.declared_lifetime, e.profile, e.recorded_at "
+                                "FROM credential_exposures e JOIN attempts x ON x.attempt_id = e.attempt_id JOIN tasks t ON "
+                                "t.task_id = x.task_id WHERE t.run_id = ?", (run_id,))
+    obs = _rows_if(c, "resource_obligations", "SELECT attempt_id, kind, role, name, state, ever_held, object_id, revision, "
+                                              "evidence, opened_at, updated_at FROM resource_obligations WHERE run_id = ? "
+                                              "ORDER BY opened_at", (run_id,))
+    out["obligations"] = _safe(obs)
+    since = run[0].get("created_at") or ""
+    out["node_journal"] = [{"at": r["at"], "kind": r["kind"], "data": _safe(_json(r["data"]) or r["data"], 1500)}
+                           for r in _rows_if(c, "node_journal", "SELECT at, kind, data FROM node_journal WHERE at >= ? "
+                                                                "ORDER BY at", (since,))][-200:]
+    counts = {}
+    for o in obs:
+        counts[o["state"]] = counts.get(o["state"], 0) + 1
+    out["summary"] = {
+        "run_id": run_id, "state": run[0].get("state"), "result": run[0].get("result"),
+        "state_reason": _safe(run[0].get("state_reason"), DIAG_REASON),
+        "failures": failures,
+        "a1_consumed": len(out["a1"]),
+        "obligations": counts,
+        "unreconciled": [{"kind": o["kind"], "role": o["role"], "name": o["name"], "state": o["state"]} for o in obs
+                         if o["state"] in ("open", "held", "unknown") and o["kind"] != "tombstone"],
+    }
+    return out
+
+
+def cmd_diag(a):
+    _release(a.release)
+    state = os.path.realpath(a.state)
+    c = sqlite3.connect("file:%s?mode=ro" % _db_path(state), uri=True, timeout=30)
+    try:
+        c.execute("PRAGMA busy_timeout = 30000")
+        d = collect_diag(c, state, a.run)
+        print(json.dumps(d, sort_keys=True, default=str))
+        return 0 if d.get("ok") else 1
+    finally:
+        c.close()
+
+
 GATE_TASKS = ("prepare", "verify")
 NATIVE_TASKS = ("close", "execute", "prepare", "prepare#hv1", "review", "spec-approval", "verify", "verify#hv1")
 
@@ -304,6 +541,10 @@ def main(argv):
     s.add_argument("--release", required=True)
     s.add_argument("--state", required=True)
     s.add_argument("run")
+    s = sub.add_parser("diag")
+    s.add_argument("--release", required=True)
+    s.add_argument("--state", required=True)
+    s.add_argument("run")
     s = sub.add_parser("judge")
     s.add_argument("mode", choices=("accepted", "enforcement", "cancel", "restart", "credential-refused", "credential-free"))
     s.add_argument("facts")
@@ -316,7 +557,7 @@ def main(argv):
     if a.cmd == "judge":
         return cmd_judge(a)
     try:
-        return cmd_digest(a) if a.cmd == "digest" else cmd_facts(a)
+        return {"digest": cmd_digest, "facts": cmd_facts, "diag": cmd_diag}[a.cmd](a)
     except Exception as e:  # noqa: BLE001 - an unreadable request or store: reported, never a traceback with data in it
         print(json.dumps({"ok": False, "error": getattr(e, "code", None) or type(e).__name__,
                           "message": str(getattr(e, "message", None) or e)[:300]}))

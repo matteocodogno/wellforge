@@ -570,3 +570,45 @@ so the published worker and history-verifier images become stale on each release
 them until they are republished and re-pinned. A release that includes WF-008C (2.84.0 or later) must republish the
 images before its pull request's integration job can pass. To be resolved in WF-016/WF-017 without weakening the pinned
 closure: for example a version-neutral closure input, or a release step that republishes and re-pins in the same PR.
+
+## Installed-node diagnostic closure (operator, 2026-12-16)
+
+After CI run 13 stopped at the installed node's `execute` attempt with no recorded reason (integration.md §7.20), the
+operator approved a diagnostic run, a remediation round and a verifying CI run, and changed the strategy: integration CI
+is no longer the debugging environment.
+
+- **Diagnostics first (one remediation round).** On success and failure: complete run and attempt status, task-level
+  failure reasons, the journal and run facts, the scheduler and node service logs, container lifecycle and exit status,
+  A1 consumption and reconciliation, gate and verifier results, egress decisions and enforcement status, runtime and
+  image provenance.
+  - Collected before teardown, including on timeout or cancellation.
+  - Bounded, structured and secret-safe: no credentials, no process environments, no sensitive worker output.
+  - The only available failure reason is never truncated.
+  - A regression test proves that a failed execute attempt yields actionable evidence.
+- **One disposable diagnostic guest, at most 8 hours.** Same host isolation, protected deployment, credential and network
+  restrictions as G1.
+  - Not recreated between routine iterations.
+  - Every reproduction gets fresh runs, attempts, A1 records and execution resources. A consumed A1 record is never
+    reused.
+  - A new candidate is installed by a controlled, verified redeployment with reconciliation and exact revision
+    provenance. Protected runtime files are never edited in place.
+- **Diagnose before fixing.** Reproduce through the actual installed node and authenticated gateway, and identify the
+  root cause from the collected evidence. Never speculate, weaken an authorization check or bypass the failing
+  component.
+- **Local acceptance before CI.** One complete synthetic execution through the installed node: submit, prepare, execute,
+  verify, review, close, durable terminal state and resource reconciliation, with the real protected runtime, published
+  images, scheduler, A1, controlled egress, history verifier and gates. Only the model interaction is synthetic. The
+  remaining negative scenarios are exercised locally where feasible. This is not G1 acceptance, and diagnostic evidence
+  never substitutes for acceptance evidence.
+- **Budgets.**
+  - Workflow runs: 17 cumulative, 13 used, at least one reserved for the final protected PR.
+  - Remediation rounds: 10 cumulative, 7 used.
+  - No republication unless the images' verified input footprint changes.
+  - No integration CI before the local installed-node execution succeeds.
+  - Provider spend unchanged: USD 10 for D7, no new spending.
+- **Then:** integration CI, full G1 on the final runtime and candidate, G2/D7 under its existing conditional
+  authorization, the independent QE, security, eval and done gates, a normal protected PR and main CI. No release,
+  installed-plugin update or unrelated host change.
+- **Mandatory cleanup** at the window's end or on a stop: secret-safe evidence preserved, run and attempt obligations
+  reconciled, temporary resources and the guest destroyed, host invariants and credential cleanup verified, blockers
+  reported. No expired guest is left running unattended.

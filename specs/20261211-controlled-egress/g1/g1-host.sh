@@ -16,7 +16,14 @@
 #   pre         create, push and every phase BEFORE the operator step (unattended)
 #   operator    THE OPERATOR STEP: an interactive terminal into phase `images` (token typed in the guest, no echo)
 #   post        every phase after the operator step, then summary
-#   collect     the evidence file and logs into the host state dir (secret-safe by construction)
+#   collect     the evidence file, logs and the per-run diagnostics (evidence/diag) into the host state dir (secret-safe:
+#               the guest searched each for the synthetic value and token shapes)
+#   redeploy    DIAGNOSTIC WINDOW: stage + push a NEW G1_SHA, then the guest's controlled `redeploy` phase (never an
+#               in-place edit of the installed release)
+#   watchdog    run in the background after create: at the window's end (less the reserve) it runs the guest's `wrapup`
+#               (open runs cancelled, reconciliation reported), collect, then destroy - no guest outlives its window
+# G1_WINDOW=diagnostic at `create` (operator authorization 2026-12-16, installed-node diagnostic closure): an 8-hour window
+# for diagnosis and local synthetic acceptance on ONE guest; diagnostic evidence never substitutes for G1 acceptance evidence.
 #   destroy     limactl stop, delete --force, remove the dedicated LIMA_HOME only; snapshot "after" and compare
 # State (instance name, window clock, tars, logs, evidence): $HOME/wellforge-development/wf008c.lnx7lJ/guest/g1-state.
 set -euo pipefail
@@ -33,6 +40,13 @@ GUEST_DRIVER=/opt/wf-g1/src/specs/20261211-controlled-egress/g1/g1-guest.sh
 WALL_S=10800                 # integration.md §2.3: at most 3 hours, from `create` to `destroy`
 RESERVE_S=1200               # kept for collect + destroy: no new phase starts inside it
 OPERATOR_LATEST_S=4200       # the operator step must start within 70 min of create, or the post phases cannot fit
+# the window kind is fixed at create (window.mode); diagnostic: at most 8 hours (operator authorization 2026-12-16)
+WINDOW="$(cat "$STATE/window.mode" 2>/dev/null || printf '%s' "${G1_WINDOW:-acceptance}")"
+case "$WINDOW" in
+  acceptance) ;;
+  diagnostic) WALL_S=28800; OPERATOR_LATEST_S=14400 ;;
+  *) printf 'g1-host: REFUSED: G1_WINDOW must be acceptance or diagnostic\n' >&2; exit 1 ;;
+esac
 PRE_PHASES=(stage prereq install k1 catalogue predoctor)
 POST_PHASES=(register harness loopback suites supplementary a1 run restart cancel enforcement tamper wiring k7 final revoke summary)
 
@@ -42,8 +56,8 @@ sha() { shasum -a 256 "$1" | cut -c1-64; }
 inst() { [ -s "$STATE/instance" ] || die "no guest created (g1-host.sh create)"; cat "$STATE/instance"; }
 lsh() { limactl shell --workdir / "$(inst)" "$@"; }
 elapsed() { [ -s "$STATE/window.start" ] || { echo 0; return; }; echo $(( $(date +%s) - $(cat "$STATE/window.start") )); }
-clock() { local e; e="$(elapsed)"; say "window clock: $((e / 60)) min elapsed of $((WALL_S / 60))"; [ "$e" -lt $((WALL_S - RESERVE_S)) ] \
-  || die "the 3-hour bound leaves no time for another phase: run collect, then destroy"; }
+clock() { local e; e="$(elapsed)"; say "$WINDOW window clock: $((e / 60)) min elapsed of $((WALL_S / 60))"; [ "$e" -lt $((WALL_S - RESERVE_S)) ] \
+  || die "the $((WALL_S / 3600))-hour bound leaves no time for another phase: run wrapup (guest), collect, then destroy"; }
 
 need_sha() {
   [[ "${G1_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || die "G1_SHA must be the full 40-hex sha of the integrated candidate"
@@ -104,8 +118,8 @@ create)
   NAME="wfg1-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   [ $(( ${#LIMA_HOME} + 1 + ${#NAME} + 26 )) -lt 104 ] || die "LIMA_HOME is too long for Lima's socket path"
   mkdir -p "$LIMA_HOME"; chmod 0700 "$LIMA_HOME"
-  printf '%s\n' "$NAME" > "$STATE/instance"; date +%s > "$STATE/window.start"
-  say "creating $NAME under the dedicated LIMA_HOME (window clock started)"
+  printf '%s\n' "$NAME" > "$STATE/instance"; date +%s > "$STATE/window.start"; printf '%s\n' "$WINDOW" > "$STATE/window.mode"
+  say "creating $NAME under the dedicated LIMA_HOME ($WINDOW window, $((WALL_S / 3600)) h; clock started)"
   limactl create --tty=false --name="$NAME" "$TEMPLATE"
   limactl start --tty=false "$NAME"
   lsh uname -a
@@ -134,20 +148,24 @@ push)
   ;;
 guest)
   P="${1:-}"; [ -n "$P" ] || die "guest PHASE"
-  [ "$P" = summary ] || clock
+  case "$P" in summary|wrapup) ;; *) clock ;; esac
   lsh sudo /bin/bash "$GUEST_DRIVER" "$P" 2>&1 | tee -a "$STATE/log-$P.txt"
   exit "${PIPESTATUS[0]}"
   ;;
 pre)
   need_sha
   "$0" create
+  if [ "$WINDOW" = diagnostic ]; then     # no guest outlives its window, even if this terminal closes
+    nohup "$0" watchdog >> "$STATE/watchdog.log" 2>&1 < /dev/null &
+    printf '%s\n' "$!" > "$STATE/watchdog.pid"; say "watchdog started (pid $!): wrapup, collect, destroy at the window's end"
+  fi
   "$0" push
   for p in "${PRE_PHASES[@]}"; do "$0" guest "$p" || die "phase $p failed: stop here (collect, then destroy)"; done
   say "every phase before the operator step is done. PAUSED: the operator runs '$0 operator' within $((OPERATOR_LATEST_S / 60)) min of create, or destroys the guest"
   ;;
 operator)
   [ -t 0 ] && [ -t 1 ] || die "the operator step needs an interactive terminal"
-  e="$(elapsed)"; [ "$e" -lt "$OPERATOR_LATEST_S" ] || die "the operator step starts $((e / 60)) min after create: the post phases no longer fit the 3-hour bound; destroy and run pre again when the operator is ready"
+  e="$(elapsed)"; [ "$e" -lt "$OPERATOR_LATEST_S" ] || die "the operator step starts $((e / 60)) min after create: the post phases no longer fit the $((WALL_S / 3600))-hour bound; destroy and run pre again when the operator is ready"
   clock
   limactl shell --workdir / "$(inst)" sudo /bin/bash "$GUEST_DRIVER" images
   ;;
@@ -159,7 +177,31 @@ collect)
   lsh sudo /usr/bin/cat /var/lib/wf-g1/evidence/evidence.txt > "$STATE/evidence-$N.txt"
   { lsh uname -a; lsh cat /etc/os-release; } > "$STATE/guest-$N.txt" 2>&1 || true
   { printf 'instance %s\ntemplate sha256 %s\nsha %s\nbundle digest %s\n' "$N" "$TEMPLATE_SHA256" "$(cat "$STATE/sha")" "$(lsh sudo /usr/bin/cat /var/lib/wf-g1/state/bundle.digest 2>/dev/null || echo none)"; } >> "$STATE/guest-$N.txt"
-  say "evidence: $(grep -c '^G1-EVIDENCE' "$STATE/evidence-$N.txt") line(s) in $STATE/evidence-$N.txt"
+  mkdir -p "$STATE/diag-$N"; chmod 0700 "$STATE/diag-$N"
+  if lsh sudo /usr/bin/test -d /var/lib/wf-g1/evidence/diag; then
+    lsh sudo /usr/bin/tar -C /var/lib/wf-g1/evidence -cf - diag | tar -C "$STATE/diag-$N" -xf -
+  fi
+  say "evidence: $(grep -c '^G1-EVIDENCE' "$STATE/evidence-$N.txt") line(s) in $STATE/evidence-$N.txt; diagnostics: $(find "$STATE/diag-$N" -mindepth 2 -maxdepth 2 -type d | wc -l | tr -d ' ') run(s) in $STATE/diag-$N"
+  ;;
+redeploy)
+  [ "$WINDOW" = diagnostic ] || die "redeploy is a diagnostic-window command"
+  need_sha
+  inst > /dev/null; clock
+  "$0" stage
+  "$0" push
+  "$0" guest redeploy
+  ;;
+watchdog)
+  N="$(inst)"
+  while :; do
+    [ "$(cat "$STATE/instance" 2>/dev/null)" = "$N" ] || { say "watchdog: $N is gone, nothing to do"; exit 0; }
+    [ "$(elapsed)" -lt $((WALL_S - RESERVE_S / 2)) ] || break
+    sleep 60
+  done
+  say "watchdog: the $WINDOW window of $N ends: wrapup, collect, destroy"
+  "$0" guest wrapup || true
+  "$0" collect || true
+  "$0" destroy
   ;;
 destroy)
   N="$(inst)"
@@ -168,6 +210,7 @@ destroy)
   limactl delete --force "$N"
   case "$LIMA_HOME" in "$HOME/wellforge-development/wf008c.lnx7lJ/guest/lima") rm -rf "$LIMA_HOME" ;; *) die "LIMA_HOME is not the dedicated one" ;; esac
   mv "$STATE/instance" "$STATE/instance.destroyed-$N"
+  [ ! -e "$STATE/window.mode" ] || mv "$STATE/window.mode" "$STATE/window.mode.destroyed-$N"
   say "destroyed $N after $(( $(elapsed) / 60 )) min; dedicated LIMA_HOME removed"
   snapshot after
   if diff -u "$STATE/host-before.txt" "$STATE/host-after.txt"; then say "host invariants unchanged"; else say "HOST INVARIANTS DIFFER: investigate before anything else"; exit 1; fi

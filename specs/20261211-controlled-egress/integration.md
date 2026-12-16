@@ -1483,3 +1483,36 @@ This is an evidence gap of the driver, recorded as such.
 2. A remediation round to fix whatever the diagnosis shows.
 3. Integration CI on the fix. The only remaining run is reserved for the final PR, so this needs a budget extension, or an
    explicit decision that the final-PR run doubles as the integration run.
+
+### 7.21 Round 8 of 10: installed-node diagnostics (2026-12-16)
+
+Operator decision "Installed-node diagnostic closure" (`decisions.md`). Workflow runs: 13 of 17 used, at least one
+reserved for the final PR. Remediation: round 8 of 10. No workflow run in this round.
+
+- **`wf008c-node-run.py diag`.** A read-only, bounded and redacted record of one run: the run, the request digest and
+  budget, the whole journal (execution events reduced to their keys), every task and attempt with its delivery `detail`,
+  completion, binding, seal, deadline, effects and usage, and each attempt directory:
+  - the result and the handoff ledger;
+  - the ops journal tail;
+  - the adapter's closed-word events and output.log's error lines;
+  - the relay's decisions.
+
+  It also carries A1 consumption, exposures by name, obligations, the node journal since the run was created, and a
+  `summary`: every failed attempt with its reasons whole up to 16000 characters, and the unreconciled obligations.
+- **`g1-guest.sh` collects it on success and failure.** `evidence/diag/<phase>-<run>/` holds the whole gateway status,
+  `diag.json`, the node service and rootless-dockerd journals, the container lifecycle (daemon events with exit codes;
+  State and labels, never Env) and the provenance. It is collected from `mark`, `die`, the EXIT trap and the INT/TERM
+  trap, so timeouts and cancellations are covered, and each collection is searched for the synthetic value and token
+  shapes. The run phase no longer cuts the status at 600 bytes.
+- **New diagnostic phases:**
+  - `repro`: a fresh run with fresh A1 records, re-runnable;
+  - `redeploy`: a controlled reinstall of a new sha with provenance;
+  - `wrapup`: cancels open runs and reports reconciliation before teardown.
+- **`g1-host.sh`:** `G1_WINDOW=diagnostic` (8 h), `redeploy`, a `watchdog` that runs wrapup, collect and destroy at the
+  window's end, and `collect` copying the diagnostics.
+- **CI:** the installed-acceptance job runs `wrapup` and uploads the diagnostics with the evidence, under `if: always()`.
+- **Regression:** `scripts/tests/wf008c-node-diag.test.py` uses the real schema and a failed execute attempt, as in run 13.
+  - `diag` names the attempt, keeps the 5900-character reason whole, carries the traceback, the result, A1 and the
+    journal.
+  - No token, synthetic value or model output reaches the record.
+  - Negative control: `facts`, which is what run 13 had, loses the root-cause marker.

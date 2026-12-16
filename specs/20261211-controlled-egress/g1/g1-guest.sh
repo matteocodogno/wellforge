@@ -50,6 +50,13 @@
 #   A revoke      K8: credential remove; the service stays up, new attempts are refused credential_unavailable, a
 #                 credential-free run is still accepted; the credential restored
 #   - summary     the evidence file, and the per-result counts
+# Diagnostic phases (D; round 8, operator 2026-12-16 - diagnostic evidence, never a substitute for the acceptance phases):
+#   D repro       one fresh authorized synthetic run (new repository, request, digest and A1 records), re-runnable
+#   D redeploy    a controlled reinstall of a newly pushed sha over this node (quiescent store, product install, register,
+#                 restart, doctor, verify, A20), recorded with the old and new release and digest
+#   D wrapup      before teardown: open runs cancelled and waited for, every run's reconciliation reported
+# Every run a phase submits leaves evidence/diag/<phase>-<run>/ (status, diag.json, service and daemon logs, container
+# lifecycle, provenance), collected on success, failure, timeout and interruption, searched for secrets (collect_diag).
 set -euo pipefail
 shopt -s inherit_errexit   # a failed check inside a helper called through \$(...) ends the phase too
 umask 022     # as the CI e2e (apt and the installer set their own modes); private files live in 0700 directories
@@ -85,9 +92,9 @@ touch "$EVF"; chmod 0600 "$EVF"
 
 # evidence goes to stderr (and the file): phase helpers return values on stdout through command substitution
 ev() { local line; line="G1-EVIDENCE $1 $2 $(printf '%s' "${*:3}" | tr '\n' ' ')"; printf '%s\n' "$line" >&2; printf '%s\n' "$line" >> "$EVF"; }
-die() { ev "$1" FAIL "${*:2}"; echo "G1 PHASE ${PHASE:-?}: FAILED at $1" >&2; exit 1; }
+die() { ev "$1" FAIL "${*:2}"; diag_phase || true; echo "G1 PHASE ${PHASE:-?}: FAILED at $1" >&2; exit 1; }
 done_p() { [ -e "$G1/state/$1.done" ]; }
-mark() { date -u +%Y-%m-%dT%H:%M:%SZ > "$G1/state/$1.done"; ev "$1" INFO "phase complete"; }
+mark() { diag_phase || true; date -u +%Y-%m-%dT%H:%M:%SZ > "$G1/state/$1.done"; ev "$1" INFO "phase complete"; }
 need() { local p; for p in "$@"; do done_p "$p" || { echo "refusing: phase $p has not completed" >&2; exit 2; }; done; }
 skip_if_done() { if done_p "$1"; then ev "$1" INFO "already complete at $(cat "$G1/state/$1.done"), skipped"; exit 0; fi; }
 jq_py() { /usr/bin/python3 -I -c 'import json,sys
@@ -159,6 +166,7 @@ submit() {
   client submit "$2" > "$G1/work/submit-$1.json" 2>&1 || true
   local rid; rid="$(jq_py run_id < "$G1/work/submit-$1.json" 2>/dev/null || true)"
   [ -n "$rid" ] || die "$1" "submit refused: $(head -c 600 "$G1/work/submit-$1.json" | tr '\n' ' ')"
+  record_run "$rid"
   ev "$1" PASS "submit through the installed gateway as the operator: run $rid accepted (request_sha256 $(jq_py request_sha256 < "$G1/work/submit-$1.json" 2>/dev/null | cut -c1-12))"
   printf '%s' "$rid"
 }
@@ -238,16 +246,8 @@ protected_hashes() {
 }
 
 PHASE="${1:-}"
-case "$PHASE" in
-# ════════════════════════════════════════════════════════════════════════════════════════════════════
-stage)
-  # the node bundle is staged ON LINUX (a macOS host refuses the Linux interpreter archive: its terminfo tree holds names
-  # that differ only in case, `case_collision`, manifest.py _check_fold), by the unprivileged user with /usr/bin/python3,
-  # under a root-owned parent (the first stage refuses an ACL or a writable parent; the arm runner image carries ACLs on
-  # /home and /opt, CI run 48879059086/48868852232). /usr/lib is the chain the arm64 integration job already proved.
-  # CI: from a clean clone of the checkout, then the source copy at $SRC. Guest: from the source archive g1-host.sh pushed
-  # to $SRC (sha256-checked there), with the guest's own network for the pinned artifacts.
-  skip_if_done stage
+
+do_stage() {   # the stage phase's body; the redeploy phase stages the newly pushed sha the same way
   OP="${SUDO_USER:-}"; [ -n "$OP" ] && [ "$OP" != root ] || die stage "run through sudo from an unprivileged user (SUDO_USER)"
   install -d -m 0755 -o root -g root /usr/lib/wf-stage
   T="$(mktemp -d /usr/lib/wf-stage/g1.XXXXXX)"; chown "$OP" "$T"; chmod 0755 "$T"
@@ -291,6 +291,161 @@ stage)
   chmod 0644 "$G1/state/bundle.digest" "$G1/state/authorized-by"
   rm -rf "$T"
   ev stage PASS "bundle digest $(cat "$G1/state/bundle.digest") (linux/arm64, staged on $([ "$CI_MODE" = 1 ] && echo the CI runner || echo the guest) at $SHA with $(/usr/bin/python3 --version 2>&1)); source copy at $SRC"
+}
+do_install() {   # MODE: install (a fresh node) | redeploy (the product's reinstall of a new bundle over this node)
+  OP="${SUDO_USER:-}"; [ -n "$OP" ] && [ "$OP" != root ] || die "$1" "run through sudo from the guest's administrator login (SUDO_USER names the operator)"
+  B="$G1/bundle"; D="$(cat "$G1/state/bundle.digest")"; AUTH="$(cat "$G1/state/authorized-by")"
+  [[ "$D" =~ ^[0-9a-f]{64}$ ]] || die "$1" "no bundle digest recorded by the stage phase"
+  [ "$(sha256sum "$B/SHA256SUMS" | cut -c1-64)" = "$D" ] || die "$1" "bundle digest is not the one the stage phase recorded"
+  FNSRC="$SRC/wellforge-plugin/scripts/forge-node.py"
+  OPHOME="$G1/ophome"; install -d -m 0700 -o "$OP" "$OPHOME"
+  cleanop() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$OPHOME" "$@"); }
+  cleanop /usr/bin/python3 -I -S -B "$FNSRC" check > "$G1/work/check.json" || die "$1" "first stage: $(head -c 400 "$G1/work/check.json")"
+  cleanop /usr/bin/python3 -I -S -B "$FNSRC" plan --bundle "$B" --digest "$D" --operator "$OP" --authorized-by "$AUTH" --slot "$SLOT_ARG" \
+    > "$G1/work/plan.json" || die "$1" "plan: $(head -c 600 "$G1/work/plan.json")"
+  /usr/bin/python3 -I - "$G1/work/plan.json" "$G1/work/commands.txt" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+open(sys.argv[2], "w").write("".join(c + "\n" for c in d["commands"]))
+EOF
+  RID="$(jq_py configuration.release_id < "$G1/work/plan.json")"
+  PYVER="$(jq_py python_version < "$B/release.json")"
+  mapfile -t LINES < "$G1/work/commands.txt"
+  N=${#LINES[@]}
+  for ((i = 0; i < N - 1; i++)); do
+    bash -c "${LINES[$i]}" || die "$1" "provisioning line $((i + 1)) of $((N - 1)): ${LINES[$i]}"
+  done
+  ev "$1" PASS "B1 checks on the copied bundle: $((N - 1)) printed lines passed (digest $D)"
+  INSTALL_LINE="${LINES[$((N - 1))]} --slot $SLOT_ARG --acceptance-profile synthetic"
+  bash -c "/usr/bin/systemd-run --scope --quiet --unit=wf-g1-provisioning-$1-$(date +%s) ${INSTALL_LINE#/usr/bin/sudo }" > "$G1/work/install.out" 2> "$G1/work/install.err" \
+    || { tail -20 "$G1/work/install.err"; die "$1" "forge-node install exited non-zero"; }
+  WF_UID="$(id -u wellforge)"; WF_GID="$(id -g wellforge)"; OP_UID="$(id -u "$OP")"
+  if [ "$1" = install ]; then
+    printf 'RID=%s\nPYVER=%s\nWF_UID=%s\nWF_GID=%s\nOP=%s\nOP_UID=%s\nDIGEST=%s\n' "$RID" "$PYVER" "$WF_UID" "$WF_GID" "$OP" "$OP_UID" "$D" > "$G1/state/node.env"
+  else    # redeploy: the release, interpreter and digest move; everything else (ids, images, runs) stays
+    sed -i -e "s/^RID=.*/RID=$RID/" -e "s/^PYVER=.*/PYVER=$PYVER/" -e "s/^DIGEST=.*/DIGEST=$D/" "$G1/state/node.env"
+  fi
+  chmod 0644 "$G1/state/node.env"
+  load_node
+  ev "$1" PASS "forge-node install exit 0; release $RID; service uid $WF_UID gid $WF_GID; subuid $(grep '^wellforge:' /etc/subuid | cut -d: -f2-); operator uid $OP_UID"
+  wait_for 180 wfdocker version || die "$1" "the node's rootless daemon did not answer in 180 s"
+  SECOPT="$(wfdocker info --format '{{.SecurityOptions}}')"
+  case "$SECOPT" in *rootless*) ;; *) die "$1" "the node's daemon is not rootless: $SECOPT" ;; esac
+  ev "$1" PASS "node daemon: $(wfdocker version --format 'server {{.Server.Version}}') rootless; $(wfdocker info --format 'driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}}'); socket $(stat -c '%a %u:%g' "$SOCK")"
+  # WF-008C amendment (image store): the EFFECTIVE store from the daemon's own /info: Driver overlay2, no containerd snapshotter
+  STORE="$(wfdocker info --format '{{json .}}' | python3 -I -S -c 'import json, sys
+i = json.load(sys.stdin); d = i.get("Driver"); s = i.get("DriverStatus")
+rows = s if isinstance(s, list) and all(isinstance(r, list) and len(r) == 2 and all(isinstance(x, str) for x in r) for r in s) else None
+snap = [r for r in (rows or []) if r[0].strip().lower() == "driver-type" or "io.containerd.snapshotter" in r[0] + r[1]]
+ok = d == "overlay2" and rows is not None and not snap
+print("%s Driver=%s DriverStatus=%s" % ("CLASSIC" if ok else "NOT-CLASSIC", d, json.dumps(s)))
+sys.exit(0 if ok else 1)')" \
+    || die "$1" "the node's dockerd does not run the classic image store: $STORE"
+  ev "$1" PASS "node daemon image store (effective, /info): $STORE; config $(stat -c '%a %U:%G' /etc/wellforge/docker-daemon.json) sha256 $(sha256sum /etc/wellforge/docker-daemon.json | cut -c1-64)"
+  pgrep -u "$WF_UID" -a -x dockerd | grep -q -- '--config-file=/etc/wellforge/docker-daemon.json' \
+    || die "$1" "the running dockerd does not read the root-owned configuration (--config-file): $(pgrep -u "$WF_UID" -a -x dockerd | head -1)"
+  [ "$(jq_py execution_profile < /etc/wellforge/deployment.json)" = "$SYN" ] || die "$1" "deployment.json is not a synthetic acceptance node"
+  ev "$1" PASS "deployment.json execution_profile $SYN (install --acceptance-profile synthetic): NOT a production node"
+  ev "$1" OBSERVED "wellforge-node.service: $(systemctl is-enabled wellforge-node.service 2>&1 | head -1)/$(systemctl is-active wellforge-node.service 2>&1 | head -1) (not loaded until register-runtime)"
+}
+
+# ── diagnostics (round 8, operator 2026-12-16): every run a phase submits, on success AND failure ───────────────────────
+# Each accepted submit is listed in state/runs-<phase>.list. diag_phase runs from `mark` (success), `die` (a failed check,
+# a timeout), the EXIT trap (any other non-zero exit) and the INT/TERM trap (cancellation), before anything is torn down,
+# and writes evidence/diag/<phase>-<run>/ (root 0700): status.json (the gateway's whole reply, never cut), diag.json
+# (wf008c-node-run.py diag: run, tasks, attempts, deliveries, journal, A1, exposures by name, obligations, attempt
+# directories; bounded and redacted), the node service's and the rootless dockerd's journal since the run was created,
+# the container lifecycle (daemon events: create/start/die with exit codes; State and labels of what is left, never Env),
+# provenance (sha, bundle digest, release, image Ids, gate runtime, redeploys, status capabilities, doctor). The synthetic
+# value (aligned encodings) and token shapes are searched in it; a hit empties the file and is a FAIL.
+record_run() { printf '%s\n' "$1" >> "$G1/state/runs-${PHASE:-none}.list"; }
+DIAG_BUSY=0
+collect_diag() {
+  local run="$1" d e now out lrc=0 hits
+  [[ "$run" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || return 0
+  d="$G1/evidence/diag/${PHASE:-none}-$run"
+  install -d -m 0700 -o root -g root "$G1/evidence/diag" "$d"
+  client status "$run" > "$d/status.json" 2>&1 || true
+  (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$NR" diag --release "$REL" --state /var/lib/wellforge/state \
+    "$run") > "$d/diag.json" 2> "$d/diag.err" || true
+  e="$(date -d "$(jq_py run.created_at < "$d/diag.json" 2>/dev/null || echo '2 hours ago')" +%s 2>/dev/null || date -d '2 hours ago' +%s)"
+  e=$((e - 60)); now="$(date +%s)"
+  journalctl -u wellforge-node.service --since "@$e" --no-pager -o short-iso-precise 2>&1 | tail -n 3000 | cut -c1-2000 > "$d/node-service.log" || true
+  journalctl "_SYSTEMD_USER_UNIT=wellforge-docker.service" --since "@$e" --no-pager -o short-iso-precise 2>&1 | tail -n 2000 | cut -c1-2000 \
+    > "$d/node-dockerd.log" || true
+  { echo "# daemon events since the run was created (container lifecycle, exit codes)"
+    wfdocker events --since "$e" --until "$now" --filter type=container --format \
+      '{{.TimeNano}} {{.Action}} name={{.Actor.Attributes.name}} kind={{index .Actor.Attributes "wf.kind"}} run={{index .Actor.Attributes "wf.run"}} attempt={{index .Actor.Attributes "wf.attempt"}} image={{.Actor.Attributes.image}} exit={{index .Actor.Attributes "exitCode"}}' \
+      < /dev/null 2>&1 | tail -n 3000
+    echo "# containers of the run still on the daemon (State and labels only)"
+    for c in $(wfdocker ps -aq --filter "label=wf.run=$run" < /dev/null 2>/dev/null); do
+      wfdocker inspect --format '{{.Name}} image={{.Image}} state={{json .State}} labels={{json .Config.Labels}}' "$c" < /dev/null 2>&1
+    done
+    echo "# every wf-* container on the daemon"; wfdocker ps -a --format '{{.Names}} {{.Status}}' < /dev/null 2>&1 | grep -E '^wf-' || true
+  } > "$d/containers.txt" 2>&1 || true
+  { printf 'sha %s\nbundle_digest %s\nrelease %s\nworker %s\nenforcement %s\nhistory_verifier %s\nexecution_profile %s\n' \
+      "$(cat "$G1/state/sha" 2>/dev/null || echo ci)" "$(cat "$G1/state/bundle.digest" 2>/dev/null)" "${RID:-}" "${WID:-}" "${EID:-}" \
+      "${HID:-}" "$(jq_py execution_profile < /etc/wellforge/deployment.json 2>/dev/null)"
+    printf 'gate_runtime %s\n' "$("$PY" -I -S -B -c 'import sys; sys.path.insert(0, sys.argv[1] + "/wellforge")
+from forgesched import gateruntime; print(gateruntime.digest(sys.argv[1]))' "$REL" 2>&1 | tail -1)"
+    printf 'redeploys:\n'; cat "$G1/state/redeploys" 2>/dev/null || echo none
+    printf 'status.json:\n'; status_json | /usr/bin/python3 -I -c 'import json,sys; d=json.load(sys.stdin)
+print(json.dumps({k: d.get(k) for k in ("phase", "reason", "capabilities", "credentials")}, sort_keys=True))' 2>&1
+    printf 'doctor:\n'; doctor_rows 2>&1
+    printf 'node daemon images:\n'; wfdocker image ls --digests --format '{{.ID}} {{.Repository}} {{.Digest}}' < /dev/null 2>&1
+  } > "$d/provenance.txt" 2>&1 || true
+  chmod -R go-rwx "$d"
+  # secret safety: the synthetic value (every aligned encoding) and token shapes; a hit empties the file
+  out="$(systemd-creds decrypt --name="wellforge_$SLOT.cred" "/etc/wellforge/credentials/$SLOT.cred" - 2>/dev/null \
+    | /usr/bin/python3 -I "$HELPER" leaks --label diag "$d" 2>&1)" || lrc=$?
+  hits="$(grep -rlE 'gh[opusr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-ant-[A-Za-z0-9_-]{8,}' "$d" 2>/dev/null || true)"
+  if [ "$lrc" = 1 ] || [ -n "$hits" ]; then
+    for f in $hits $(printf '%s\n' "$out" | grep -oE "$d/[^ :]+" || true); do [ -f "$f" ] && : > "$f"; done
+    ev diag FAIL "run $run: a secret shape or the synthetic value was found in the diagnostics; the files were emptied: ${hits:-synthetic value}"
+  elif [ "$lrc" = 2 ]; then ev diag OBSERVED "run $run: synthetic-value search not possible (no credential set); token shapes: none"
+  else ev diag PASS "run $run: diagnostics hold no synthetic value (aligned encodings) and no token shape"; fi
+  /usr/bin/python3 -I - "$d/diag.json" <<'EOF' | while IFS= read -r line; do ev diag OBSERVED "$line"; done
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception as e:  # noqa: BLE001
+    print("diag.json unreadable: %s" % e); sys.exit(0)
+s = d.get("summary")
+if not s:
+    print("diag: %s" % json.dumps(d)[:2000]); sys.exit(0)
+print("run %s: state=%s result=%s reason=%s a1_consumed=%s obligations=%s unreconciled=%d failures=%d" % (
+    s["run_id"], s["state"], s["result"], s["state_reason"], s["a1_consumed"], json.dumps(s["obligations"], sort_keys=True),
+    len(s["unreconciled"]), len(s["failures"])))
+for f in s["failures"]:
+    print("FAILED ATTEMPT %s" % json.dumps(f, sort_keys=True))
+for u in s["unreconciled"]:
+    print("UNRECONCILED %s" % json.dumps(u, sort_keys=True))
+EOF
+  ev diag INFO "run $run: diagnostics in $d ($(du -sk "$d" | cut -f1) KiB)"
+}
+diag_phase() {
+  [ "$DIAG_BUSY" = 0 ] || return 0
+  DIAG_BUSY=1
+  local f="$G1/state/runs-${PHASE:-none}.list" r
+  [ -s "$f" ] || return 0
+  if [ -z "${REL:-}" ]; then [ -s "$G1/state/node.env" ] || return 0; load_node; fi
+  for r in $(sort -u "$f"); do collect_diag "$r" || ev diag OBSERVED "run $r: collection incomplete"; done
+}
+on_exit() { [ "${1:-0}" = 0 ] || diag_phase || true; }
+trap 'on_exit $?' EXIT
+trap 'ev "${PHASE:-?}" FAIL "interrupted by a signal"; diag_phase || true; exit 130' INT TERM
+
+case "$PHASE" in
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+stage)
+  # the node bundle is staged ON LINUX (a macOS host refuses the Linux interpreter archive: its terminfo tree holds names
+  # that differ only in case, `case_collision`, manifest.py _check_fold), by the unprivileged user with /usr/bin/python3,
+  # under a root-owned parent (the first stage refuses an ACL or a writable parent; the arm runner image carries ACLs on
+  # /home and /opt, CI run 48879059086/48868852232). /usr/lib is the chain the arm64 integration job already proved.
+  # CI: from a clean clone of the checkout, then the source copy at $SRC. Guest: from the source archive g1-host.sh pushed
+  # to $SRC (sha256-checked there), with the guest's own network for the pinned artifacts.
+  skip_if_done stage
+  do_stage
   mark stage
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -381,56 +536,7 @@ install)
   need prereq
   skip_if_done install
   [ ! -e /etc/wellforge/deployment.json ] || die install "a deployment exists without a completed install phase (an interrupted install is not resumable: destroy the guest)"
-  OP="${SUDO_USER:-}"; [ -n "$OP" ] && [ "$OP" != root ] || die install "run through sudo from the guest's administrator login (SUDO_USER names the operator)"
-  B="$G1/bundle"; D="$(cat "$G1/state/bundle.digest")"; AUTH="$(cat "$G1/state/authorized-by")"
-  [[ "$D" =~ ^[0-9a-f]{64}$ ]] || die install "no bundle digest recorded by the stage phase"
-  [ "$(sha256sum "$B/SHA256SUMS" | cut -c1-64)" = "$D" ] || die install "bundle digest is not the one the stage phase recorded"
-  FNSRC="$SRC/wellforge-plugin/scripts/forge-node.py"
-  OPHOME="$G1/ophome"; install -d -m 0700 -o "$OP" "$OPHOME"
-  cleanop() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$OPHOME" "$@"); }
-  cleanop /usr/bin/python3 -I -S -B "$FNSRC" check > "$G1/work/check.json" || die install "first stage: $(head -c 400 "$G1/work/check.json")"
-  cleanop /usr/bin/python3 -I -S -B "$FNSRC" plan --bundle "$B" --digest "$D" --operator "$OP" --authorized-by "$AUTH" --slot "$SLOT_ARG" \
-    > "$G1/work/plan.json" || die install "plan: $(head -c 600 "$G1/work/plan.json")"
-  /usr/bin/python3 -I - "$G1/work/plan.json" "$G1/work/commands.txt" <<'EOF'
-import json, sys
-d = json.load(open(sys.argv[1]))
-open(sys.argv[2], "w").write("".join(c + "\n" for c in d["commands"]))
-EOF
-  RID="$(jq_py configuration.release_id < "$G1/work/plan.json")"
-  PYVER="$(jq_py python_version < "$B/release.json")"
-  mapfile -t LINES < "$G1/work/commands.txt"
-  N=${#LINES[@]}
-  for ((i = 0; i < N - 1; i++)); do
-    bash -c "${LINES[$i]}" || die install "provisioning line $((i + 1)) of $((N - 1)): ${LINES[$i]}"
-  done
-  ev install PASS "B1 checks on the copied bundle: $((N - 1)) printed lines passed (digest $D)"
-  INSTALL_LINE="${LINES[$((N - 1))]} --slot $SLOT_ARG --acceptance-profile synthetic"
-  bash -c "/usr/bin/systemd-run --scope --quiet --unit=wf-g1-provisioning ${INSTALL_LINE#/usr/bin/sudo }" > "$G1/work/install.out" 2> "$G1/work/install.err" \
-    || { tail -20 "$G1/work/install.err"; die install "forge-node install exited non-zero"; }
-  WF_UID="$(id -u wellforge)"; WF_GID="$(id -g wellforge)"; OP_UID="$(id -u "$OP")"
-  printf 'RID=%s\nPYVER=%s\nWF_UID=%s\nWF_GID=%s\nOP=%s\nOP_UID=%s\nDIGEST=%s\n' "$RID" "$PYVER" "$WF_UID" "$WF_GID" "$OP" "$OP_UID" "$D" > "$G1/state/node.env"
-  chmod 0644 "$G1/state/node.env"
-  load_node
-  ev install PASS "forge-node install exit 0; release $RID; service uid $WF_UID gid $WF_GID; subuid $(grep '^wellforge:' /etc/subuid | cut -d: -f2-); operator uid $OP_UID"
-  wait_for 180 wfdocker version || die install "the node's rootless daemon did not answer in 180 s"
-  SECOPT="$(wfdocker info --format '{{.SecurityOptions}}')"
-  case "$SECOPT" in *rootless*) ;; *) die install "the node's daemon is not rootless: $SECOPT" ;; esac
-  ev install PASS "node daemon: $(wfdocker version --format 'server {{.Server.Version}}') rootless; $(wfdocker info --format 'driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}}'); socket $(stat -c '%a %u:%g' "$SOCK")"
-  # WF-008C amendment (image store): the EFFECTIVE store from the daemon's own /info: Driver overlay2, no containerd snapshotter
-  STORE="$(wfdocker info --format '{{json .}}' | python3 -I -S -c 'import json, sys
-i = json.load(sys.stdin); d = i.get("Driver"); s = i.get("DriverStatus")
-rows = s if isinstance(s, list) and all(isinstance(r, list) and len(r) == 2 and all(isinstance(x, str) for x in r) for r in s) else None
-snap = [r for r in (rows or []) if r[0].strip().lower() == "driver-type" or "io.containerd.snapshotter" in r[0] + r[1]]
-ok = d == "overlay2" and rows is not None and not snap
-print("%s Driver=%s DriverStatus=%s" % ("CLASSIC" if ok else "NOT-CLASSIC", d, json.dumps(s)))
-sys.exit(0 if ok else 1)')" \
-    || die install "the node's dockerd does not run the classic image store: $STORE"
-  ev install PASS "node daemon image store (effective, /info): $STORE; config $(stat -c '%a %U:%G' /etc/wellforge/docker-daemon.json) sha256 $(sha256sum /etc/wellforge/docker-daemon.json | cut -c1-64)"
-  pgrep -u "$WF_UID" -a -x dockerd | grep -q -- '--config-file=/etc/wellforge/docker-daemon.json' \
-    || die install "the running dockerd does not read the root-owned configuration (--config-file): $(pgrep -u "$WF_UID" -a -x dockerd | head -1)"
-  [ "$(jq_py execution_profile < /etc/wellforge/deployment.json)" = "$SYN" ] || die install "deployment.json is not a synthetic acceptance node"
-  ev install PASS "deployment.json execution_profile $SYN (install --acceptance-profile synthetic): NOT a production node"
-  ev install OBSERVED "wellforge-node.service: $(systemctl is-enabled wellforge-node.service 2>&1 | head -1)/$(systemctl is-active wellforge-node.service 2>&1 | head -1) (not loaded until register-runtime)"
+  do_install install
   mark install
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -771,7 +877,7 @@ run)
   wait_closed run "$RUN" 1800
   client status "$RUN" > "$G1/work/status-run.json" 2>&1 || true
   client list > "$G1/work/list-run.json" 2>&1 || true
-  ev run OBSERVED "status through the gateway: $(head -c 600 "$G1/work/status-run.json" | tr '\n' ' ')"
+  ev run OBSERVED "status through the gateway: $(wc -c < "$G1/work/status-run.json") bytes (the whole reply: evidence/diag/run-$RUN/status.json)"
   facts "$RUN" "$G1/work/facts-run.json" || die run "facts: $(head -c 400 "$G1/work/facts-run.json")"
   judge run accepted "$G1/work/facts-run.json" --digest "$RD" --hv-image "$HID" --slot "$SLOT" --host "$SHOST" \
     || die run "the authorized synthetic run did not close accepted with every assertion (lines above)"
@@ -797,9 +903,9 @@ restart)
   # recovery skips a task whose lease is still active and nothing re-runs it on a timer: the operator's reconcile, every
   # 60 s while the run is open, is how an interrupted attempt is resolved if the old process's hand-off did not land
   ( for _ in $(seq 40); do sleep 60; client reconcile "$RUN" >> "$G1/work/reconcile-restart.log" 2>&1 || true; done ) & RECON=$!
-  trap 'kill "$RECON" 2>/dev/null || true' EXIT
+  trap 'rc=$?; kill "$RECON" 2>/dev/null || true; on_exit "$rc"' EXIT
   wait_closed restart "$RUN" 2400
-  kill "$RECON" 2>/dev/null || true; wait "$RECON" 2>/dev/null || true; trap - EXIT
+  kill "$RECON" 2>/dev/null || true; wait "$RECON" 2>/dev/null || true; trap 'on_exit $?' EXIT
   ev restart OBSERVED "operator reconciles while waiting: $(grep -c . "$G1/work/reconcile-restart.log" 2>/dev/null || echo 0) line(s)"
   facts "$RUN" "$G1/work/facts-restart.json" || die restart "facts"
   judge restart restart "$G1/work/facts-restart.json" --digest "$RD" --since "$SINCE" \
@@ -1025,6 +1131,107 @@ revoke)
   ev K8 PASS "restored: a new synthetic value set on stdin, doctor ok, every capability ok"
   [ -z "$(left_wf)" ] || die K8 "containers left on the node daemon"
   mark revoke
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+repro)
+  # DIAGNOSTIC (round 8; not acceptance evidence): one fresh authorized synthetic native run through the installed gateway,
+  # re-runnable on the same guest. Each invocation builds a new target repository and request (a new request id, so a new
+  # digest) and writes NEW A1 records for it: a consumed record is never reused. The adapters are reset to an immediate
+  # turn first. Judged as phase run; its diagnostics (evidence/diag/repro<N>-<run>) are collected whatever the outcome.
+  need register a1; load_node
+  N=$(( $(cat "$G1/state/repro.count" 2>/dev/null || echo 0) + 1 )); printf '%s\n' "$N" > "$G1/state/repro.count"
+  PHASE="repro$N"
+  set_adapters 0 yes allowed; restart_ready "$PHASE"
+  client ping > "$G1/work/ping-$PHASE.json" 2>&1 || die "$PHASE" "gateway ping as the operator: $(head -c 300 "$G1/work/ping-$PHASE.json")"
+  X="$(authorized_run "$PHASE" 1)"; RUN="${X%% *}"; RD="${X##* }"
+  ev "$PHASE" INFO "reproduction $N: run $RUN, request digest ${RD:0:12}, fresh A1 records (native-execute #1, native-review #1), release $RID, sha $(cat "$G1/state/sha" 2>/dev/null || echo ci)"
+  wait_closed "$PHASE" "$RUN" 1800
+  facts "$RUN" "$G1/work/facts-$PHASE.json" || die "$PHASE" "facts: $(head -c 400 "$G1/work/facts-$PHASE.json")"
+  judge "$PHASE" accepted "$G1/work/facts-$PHASE.json" --digest "$RD" --hv-image "$HID" --slot "$SLOT" --host "$SHOST" \
+    || die "$PHASE" "reproduction $N did not close accepted with every assertion (lines above; evidence/diag/$PHASE-$RUN)"
+  [ -z "$(left_wf)" ] || die "$PHASE" "containers of the run are left on the node daemon"
+  ev "$PHASE" PASS "reproduction $N closed accepted (submit, prepare, execute, verify, review, close); nothing left on the node daemon"
+  diag_phase
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+redeploy)
+  # DIAGNOSTIC (round 8): a controlled, verified redeployment of a NEW candidate over this node, never an in-place edit of
+  # a protected file. `g1-host.sh redeploy` stages and pushes the new sha first (sha256-checked). The store must be
+  # quiescent (no open run). The bundle is staged from the pushed sha and installed by the product's own plan + install
+  # (its reinstall path, the same printed provisioning lines), the runtime registered with the same pinned worker Id, the
+  # service restarted and ready, doctor ok, verify clean, the A20 reader, nothing left on the daemon; the old and new
+  # release, bundle digest and sha are recorded in state/redeploys and in every later diagnostic's provenance.
+  need register; load_node
+  OLDREL="$RID"; OLDD="$DIGEST"; NEWSHA="$(cat "$G1/state/sha")"
+  client list > "$G1/work/list-redeploy.json" 2>&1 || die redeploy "list: $(head -c 300 "$G1/work/list-redeploy.json")"
+  OPEN="$(/usr/bin/python3 -I - "$G1/work/list-redeploy.json" <<'EOF'
+import json, sys
+def walk(o):
+    if isinstance(o, dict):
+        if "run_id" in o and o.get("state") not in (None, "closed"):
+            yield "%s:%s" % (o["run_id"], o.get("state"))
+        for v in o.values():
+            yield from walk(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from walk(v)
+print(" ".join(sorted(set(walk(json.load(open(sys.argv[1])))))))
+EOF
+)"
+  [ -z "$OPEN" ] || die redeploy "the store is not quiescent, open runs: $OPEN (cancel or reconcile them first)"
+  [ -z "$(left_wf)" ] || die redeploy "containers are left on the node daemon: $(left_wf)"
+  ev redeploy INFO "redeploying sha $NEWSHA over release $OLDREL (bundle $OLDD); store quiescent"
+  do_stage
+  do_install redeploy
+  load_node
+  AUTH="$(cat "$G1/state/authorized-by")"
+  /usr/bin/systemd-run --scope --quiet --unit="wf-g1-redeploy-register-$(date +%s)" "$PY" -I -S -B "$FNS" register-runtime --canary-image "$WID" \
+    --authorized-by "$AUTH" > "$G1/work/register-redeploy.out" 2> "$G1/work/register-redeploy.err" \
+    || { tail -20 "$G1/work/register-redeploy.err"; die redeploy "register-runtime after the redeploy"; }
+  restart_ready redeploy
+  doctor_rows > "$G1/work/doctor-redeploy.txt" || true
+  head -1 "$G1/work/doctor-redeploy.txt" | grep -qx 'ok=True' || die redeploy "doctor is not ok after the redeploy: $(grep -v '|ok|' "$G1/work/doctor-redeploy.txt" | tr '\n' ' ' | head -c 1500)"
+  fn verify > "$G1/work/verify-redeploy.json" || die redeploy "verify: $(head -c 600 "$G1/work/verify-redeploy.json")"
+  /usr/bin/python3 -I "$HELPER" a20 --uid "$WF_UID" --gid "$WF_GID" | tee -a "$EVF" || die redeploy "independent reader (A20)"
+  [ -z "$(left_wf)" ] || die redeploy "containers are left on the node daemon after the redeploy"
+  printf '%s sha %s release %s -> %s bundle %s -> %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$NEWSHA" "$OLDREL" "$RID" "$OLDD" "$DIGEST" >> "$G1/state/redeploys"
+  ev redeploy PASS "redeployed: sha $NEWSHA, release $OLDREL -> $RID, bundle ${OLDD:0:12} -> ${DIGEST:0:12}; register-runtime (worker Id $WID), service ready, doctor ok, verify clean, A20, nothing left"
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+wrapup)
+  # DIAGNOSTIC teardown (round 8 cleanup): every open run is cancelled by the operator through the gateway and waited
+  # for; then every run any phase submitted is read back (diag) and its unreconciled obligations reported. Runs before
+  # collect + destroy, whatever state the guest is in; it never fails the teardown.
+  [ -s "$G1/state/node.env" ] || { ev wrapup INFO "no node installed: nothing to reconcile"; exit 0; }
+  load_node
+  if client list > "$G1/work/list-wrapup.json" 2>&1; then
+    for r in $(/usr/bin/python3 -I -c 'import json,sys
+def walk(o):
+    if isinstance(o, dict):
+        if "run_id" in o and o.get("state") not in (None, "closed"): yield o["run_id"]
+        for v in o.values(): yield from walk(v)
+    elif isinstance(o, list):
+        for v in o: yield from walk(v)
+print(" ".join(sorted(set(walk(json.load(open(sys.argv[1])))))))' "$G1/work/list-wrapup.json"); do
+      record_run "$r"
+      client cancel "$r" > "$G1/work/cancel-wrapup-$r.json" 2>&1 || true
+      ev wrapup OBSERVED "open run $r cancelled by the operator: $(head -c 300 "$G1/work/cancel-wrapup-$r.json" | tr '\n' ' ')"
+      for ((i = 0; i < 600; i += 10)); do [ "$(run_state "$r" || true)" = closed ] && break; client reconcile "$r" > /dev/null 2>&1 || true; sleep 10; done
+      ev wrapup OBSERVED "run $r: state $(run_state "$r" || echo unreadable)"
+    done
+  else ev wrapup OBSERVED "the gateway does not answer: $(head -c 300 "$G1/work/list-wrapup.json" | tr '\n' ' ')"; fi
+  diag_phase || true
+  for f in "$G1"/state/runs-*.list; do
+    [ -e "$f" ] || continue
+    for r in $(sort -u "$f"); do
+      (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$NR" diag --release "$REL" --state /var/lib/wellforge/state "$r") 2>/dev/null \
+        | /usr/bin/python3 -I -c 'import json,sys
+d=json.load(sys.stdin); s=d.get("summary") or {}
+print("%s state=%s result=%s a1_consumed=%s obligations=%s unreconciled=%s" % (s.get("run_id"), s.get("state"), s.get("result"), s.get("a1_consumed"), json.dumps(s.get("obligations"), sort_keys=True), json.dumps(s.get("unreconciled"))))' 2>&1 \
+        | while IFS= read -r line; do ev wrapup OBSERVED "reconciliation $(basename "$f" .list): $line"; done
+    done
+  done
+  ev wrapup INFO "left on the node daemon: [$(left_wf)]"
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 summary)
