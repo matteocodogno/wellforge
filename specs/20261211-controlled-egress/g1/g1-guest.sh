@@ -793,6 +793,9 @@ for n in z.namelist():
     rm -rf "$W"; chmod -R go-w "$VENV"
     "$VENV/bin/python3" -B -c 'import sqlite3, yaml; print("venv ok: sqlite", sqlite3.sqlite_version, "yaml", yaml.__version__)' | tee -a "$G1/work/venv.txt"
   fi
+  # svc_run NAME ENV=V... -- ARGV: bytecode writing stays ON here (the real-Docker suite requires it, AC-10.13; 6ab97d3 turned it
+  # off and the suites refused to run): the service identity cannot write into the root-owned /opt/wellforge/python, and the
+  # suites/supplementary phases re-run verify afterwards. Root's own calls of the protected interpreter keep -I -B.
   # svc_run NAME ENV=V... -- ARGV: as the service identity, INSIDE its user manager (A20 admits it as user_runtime), with a
   # private protected work dir and an explicit UMask 0022 (Ubuntu's user manager runs with the usergroups umask 0002, which
   # made the suite's own directories group-writable and fs_unsafe_path refused them: pre-CI rehearsal 2026-12-16); its output stays in that dir and only the summary reaches the evidence
@@ -802,7 +805,7 @@ for n in z.namelist():
     rm -rf "$dir"; install -d -m 0700 -o wellforge -g wellforge "$dir" "$dir/tmp"
     # shellcheck disable=SC2016 # the inner sh expands "$@" and "$0", not this shell
     env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS systemd-run --user --machine=wellforge@.host --wait --quiet --collect \
-      -p RuntimeMaxSec=3600 -p UMask=0022 -p WorkingDirectory="$dir" -E PYTHONDONTWRITEBYTECODE=1 -E HOME="$dir" -E TMPDIR="$dir/tmp" -E PATH=/usr/bin:/bin "${props[@]}" \
+      -p RuntimeMaxSec=3600 -p UMask=0022 -p WorkingDirectory="$dir" -E HOME="$dir" -E TMPDIR="$dir/tmp" -E PATH=/usr/bin:/bin "${props[@]}" \
       /bin/sh -c '"$@" > "$0/out.log" 2>&1; echo $? > "$0/rc"' "$dir" "$@" || true
     local rc; rc="$(cat "$dir/rc" 2>/dev/null || echo none)"
     local sumline; sumline="$(grep -E '^[A-Za-z0-9_.-]+: [0-9]+ passed, [0-9]+ failed' "$dir/out.log" | tail -1 || true)"
@@ -837,6 +840,8 @@ for n in z.namelist():
   LEFT="$(wfdocker ps -aq --filter label=wf.t14 | wc -l)"
   [ "$LEFT" = 0 ] || { ev "$PHASE" FAIL "$LEFT suite container(s) left on the node daemon"; T=1; }
   [ "$T" = 0 ] || die "$PHASE" "at least one suite failed (see the lines above)"
+  fn verify > "$G1/work/verify-$PHASE-after.json" || die "$PHASE" "the suites changed the protected install: $(head -c 600 "$G1/work/verify-$PHASE-after.json")"
+  ev "$PHASE" PASS "verify after the suites (bytecode writing on, as the service identity): clean"
   mark "$PHASE"
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════

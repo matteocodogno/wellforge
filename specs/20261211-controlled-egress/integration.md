@@ -1596,3 +1596,9 @@ review and close all succeeded through the installed node and the authenticated 
 - the relay allowed `example.com:443` and nothing else.
 
 This is diagnostic evidence, not G1 evidence.
+
+**Driver fix (inside round 10):** the `suites` phase failed both `forgeworker-docker` sections on their own setup check:
+AC-10.13 requires bytecode writing on, and `6ab97d3` (round 7) had set `PYTHONDONTWRITEBYTECODE=1` in `svc_run`. The suites
+had not run again after that fix. `svc_run` runs as the service identity, which cannot write into the root-owned
+`/opt/wellforge/python`, so the variable is removed there; root's own calls of the protected interpreter keep `-I -B`.
+`verify` now also runs after the suites, so a write into the protected install fails the phase.
