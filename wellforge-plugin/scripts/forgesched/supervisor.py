@@ -109,6 +109,20 @@ MIN_ATTEMPT = {"cost_usd": 0.01, "tokens": 1, "seconds": 10}
 HANDOFF_STATUSES = ("termination_unverified", "controller_died", "controller_timeout", "cleanup_incomplete")
 
 
+def a1_exposure_notes(rec, pairs):
+    """WF-008C (round 10, integration.md §7.23): the exposure declaration of each A1 grant, `{name: note}`, recorded by
+    WF-008A before delivery (`credentials.record_exposures`). On an autonomous node the declaring caller is the node
+    administrator, through the node's vault slot and the A1 record; a vault slot carries no expiry the node could vouch
+    for, so its lifetime class is `static`, and only the administrator can revoke it at its provider (`manual:<slot>`).
+    The scope names the slot, the procedure and the record (names only, never a value). Nothing here relaxes the
+    note's validation: a slot or reference the screen refuses still refuses the attempt."""
+    rid = str(rec.get("record_id") or "")[:12]
+    return {n: {"declared_lifetime": "static", "declared_revocation": "manual:%s" % s,
+                "scope_note": ("node vault slot %s, delivered as %s for %s attempt %s under A1 record %s"
+                               % (s, n, rec.get("procedure"), rec.get("attempt_seq"), rid))[:256]}
+            for n, s in pairs}
+
+
 def result_error(res):
     """What the controller said when an attempt did not complete, bounded and value-free, for the attempt summary: its error
     code and message, the detail's closed words (reason, op, check names) and what still blocked (obligation role, kind,
@@ -131,8 +145,9 @@ def result_error(res):
         if isinstance(probs, list):
             out["problems"] = [str(p.get("check") if isinstance(p, dict) else p)[:80] for p in probs[:20]]
     if isinstance(blocking, list):
-        out["blocking"] = [{k: str(b.get(k))[:60] for k in ("role", "kind", "state") if isinstance(b, dict) and b.get(k) is not None}
-                           for b in blocking[:20]]
+        # an entry is an obligation record (its role, kind, state) or, as the controller reports it, an obligation id
+        out["blocking"] = [{k: str(b.get(k))[:60] for k in ("role", "kind", "state", "obligation_id") if b.get(k) is not None}
+                           if isinstance(b, dict) else str(b)[:60] for b in blocking[:20]]
     return out
 HEAD_PROCEDURES_GATE = ("prepare",)
 VERIFY_GATE_DEPTH = 2        # a container verify gate: the evidence overlay and the reviewed head (`_request`)
@@ -737,7 +752,7 @@ class Supervisor:
             if net["requested"] == "controlled-egress":
                 data.update(self._egress_fields(env, c))
         if self.cfg.session == "scheduler" and (data["spec"]["required_credential_names"] or net["requested"] == "controlled-egress"):
-            data["grants"] = self._a1_grants(store, a, data)
+            data["grants"], data["grant_notes"] = self._a1_grants(store, a, data)
         a.timeout_s, a.lease_s = timeout_s, lease_s
         return data
 
@@ -796,7 +811,7 @@ class Supervisor:
                             ("enforcement_image_id", (data.get("egress_image") or {}).get("image_id"))):
             if rec.get(field) != want:
                 raise refuse("authorization_mismatch", field=field)
-        return ["%s=env:%s" % (n, s) for n, s in pairs]
+        return ["%s=env:%s" % (n, s) for n, s in pairs], a1_exposure_notes(rec, pairs)
 
     def _attempt(self, store, a):
         if a.spec.get("procedure") == HISTORY_VERIFY:

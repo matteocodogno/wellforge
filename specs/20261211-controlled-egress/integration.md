@@ -1548,3 +1548,35 @@ both mismatches.
   `check_launch` admits without grants.
 
 The gate runtime is unchanged (`6333a51b…`), so the images are not republished.
+
+### 7.23 Round 10 of 10: the second execute defect (2026-12-16)
+
+**Driver fix (inside round 9, `9d5caac`):** the redeploy pre-check counted the registered runtime's permanent daemon-epoch
+canary container as a leftover, so the first redeploy was refused and `repro2` ran the old release. The canary
+(`wf-canary-*`, label `wf.role=canary`) is now excluded from the leftover count, and the final phase checks it separately:
+exactly one, running. A `discarded` delivery is no longer reported as a failure on its own.
+
+**Instrumentation (`6ab4a02`):** `repro3`, on the fixed release, showed `execute` #1 `lost` (`session_not_found`) after its
+controller returned `failed` with blocking obligations, but the hand-off summary kept only `handoff: failed`. The attempt
+summary now keeps the controller's error (`supervisor.result_error`: code, bounded message, closed detail words, what
+blocked). Blocking entries reported as obligation ids are kept as bounded ids.
+
+**Reproduced** (`repro4`): `controller_error` `ValueError: grant WF008C_SYNTHETIC has no exposure note`.
+
+**Root cause:** WF-008A records one `credential_exposures` row per grant before delivery (`credentials.record_exposures`),
+from the request's `grant_notes`, and refuses a grant without a valid note. No production code supplied `grant_notes`: the
+supervisor turned the A1 record into `NAME=env:SLOT` grants only. The worker tests built their requests with notes
+directly, and the supervisor tests stopped at the request.
+
+**Fix:** the supervisor attaches one declaration per A1 grant (`supervisor.a1_exposure_notes`). On an autonomous node the
+declaring caller is the administrator, through the vault slot and the A1 record:
+- lifetime `static`: a vault slot carries no expiry the node could vouch for;
+- revocation `manual:<slot>`: only the administrator can revoke the credential at its provider;
+- scope note: slot, delivered name, procedure, attempt sequence and the record id prefix (names only, never a value).
+
+`credentials._prevalidate` and the store's validation are unchanged: a slot name the secret-shape screen refuses still
+refuses the attempt.
+
+**Regression (`forgesched-supervisor`):** the A1-matched request carries notes accepted by the worker's own parser
+(`run._notes`) and pre-validation (`credentials._prevalidate`). The negative control, the same request without notes, is
+refused `has no exposure note`, and the test fails without the fix.

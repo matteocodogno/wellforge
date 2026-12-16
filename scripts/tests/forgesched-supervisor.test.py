@@ -324,6 +324,9 @@ C.check("round 10: the hand-off summary keeps the controller's error (code, mess
         [{"code": "unverifiable", "message": ERR["message"], "reason": "no_continuity_hook", "op": "containers.create",
           "blocking": [{"role": "worker", "kind": "container", "state": "open"}]}])
 C.check("... a completed attempt's summary carries no error", SV.result_error({"ok": True, "status": "completed"}), None)
+C.check("... a blocking entry reported as an obligation id is kept as that id (bounded), not dropped to an empty object",
+        SV.result_error({"status": "failed", "blocking": ["ob-" + "a" * 80, {"role": "worker", "obligation_id": "ob-1"}]})["blocking"],
+        ["ob-" + "a" * 57, {"role": "worker", "obligation_id": "ob-1"}])
 # the verifier proves the end: lost, a reconcile record, and the retry policy decides
 w, rep, sup, t = one(scripted("controller_died", blocking=None), verifier=lambda r, a: dict(GONE))
 w.clock.advance(5)
@@ -1175,6 +1178,33 @@ C.check("round 9: a credential-bearing attempt's spec is a bootstrap launch, and
         (seen[0].spec.get("stdin_protocol"), _launch_check(seen[0].spec, ["ANTHROPIC_API_KEY"]),
          _launch_check(dict(seen[0].spec, stdin_protocol="none"), ["ANTHROPIC_API_KEY"]).startswith("LaunchSpecInvalid")),
         ("bootstrap", "ok", True))
+# WF-008C round 10: every A1 grant carries the exposure declaration WF-008A records before delivery. Before the fix the
+# installed node's execute controller failed "grant WF008C_SYNTHETIC has no exposure note" at worker creation (no supervisor
+# request carried grant_notes). Checked through the worker's own parser (run._notes) and pre-validation
+# (credentials._prevalidate); negative control: the request without the notes is refused there.
+from forgeworker import credentials as _WCR  # noqa: E402
+from forgeworker import run as _WRUN  # noqa: E402
+from forgerun import obligations as _OB  # noqa: E402
+
+
+def _exposure_check(req):
+    try:
+        notes = _WRUN._notes(req)
+        for g in req.grants:
+            _WCR._prevalidate(_OB, g.split("=", 1)[0], notes.get(g.split("=", 1)[0]))
+        return "ok"
+    except ValueError as e:
+        return "ValueError:%s" % str(e)[:60]
+
+
+C.check("round 10: each A1 grant carries a valid exposure declaration (static, manual:<slot>, a names-only scope), accepted by "
+        "the worker's own parser and pre-validation (negative control: without the notes, 'has no exposure note')",
+        (sorted(seen[0].grant_notes), seen[0].grant_notes["ANTHROPIC_API_KEY"]["declared_lifetime"],
+         seen[0].grant_notes["ANTHROPIC_API_KEY"]["declared_revocation"],
+         "WF_ANTHROPIC_KEY" in seen[0].grant_notes["ANTHROPIC_API_KEY"]["scope_note"],
+         _exposure_check(seen[0]), _exposure_check(_dc.replace(seen[0], grant_notes={}))),
+        (["ANTHROPIC_API_KEY"], "static", "manual:WF_ANTHROPIC_KEY", True, "ok",
+         "ValueError:grant ANTHROPIC_API_KEY has no exposure note"))
 w = egress_world(session="runner", authorizations=lambda **kw: calls.append(kw) or ([], []))
 calls = []
 rep = w.submit(key_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
