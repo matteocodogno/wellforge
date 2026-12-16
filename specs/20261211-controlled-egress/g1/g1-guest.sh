@@ -240,7 +240,14 @@ authorized_run() {
   printf '%s %s' "$r" "$d"
 }
 # what of an attempt is left on the node daemon (the final phase's set)
-left_wf() { wfdocker ps -a --format '{{.Names}}' < /dev/null | grep -E '^wf-' | tr '\n' ' ' || true; }   # every kind: egr fwd sbx wrk egv hand chk self pre svc
+# what of an attempt or a suite is left: every wf-* container but the registered runtime's own daemon-epoch canary
+# (forgeworker.runtime: `wf-canary-<runtime>-<seq>`, label wf.role=canary, created by register-runtime and running for the
+# runtime's lifetime by design; checked on its own by canary_ok). Found by the diagnostic window: no earlier window reached
+# a left-over check after register-runtime.
+left_wf() { wfdocker ps -a --format '{{.Names}} {{index .Labels "wf.role"}}' < /dev/null | awk '$1 ~ /^wf-/ && !($1 ~ /^wf-canary-/ && $2 == "canary") {print $1}' | tr '\n' ' ' || true; }   # every kind: egr fwd sbx wrk egv hand chk self pre svc
+# the runtime's canary: exactly one, running, carrying the canary role
+canary_ok() { [ "$(wfdocker ps --filter label=wf.role=canary --format '{{.Names}}' < /dev/null | grep -c '^wf-canary-')" = 1 ] \
+  && [ "$(wfdocker ps -a --filter label=wf.role=canary -q < /dev/null | wc -l)" = 1 ]; }
 protected_hashes() {
   find /etc/wellforge "$REL" /opt/wellforge/python -xdev -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64
 }
@@ -1082,7 +1089,9 @@ final)
   /usr/bin/python3 -I "$HELPER" a20 --uid "$WF_UID" --gid "$WF_GID" | tee -a "$EVF" || die A20 "independent reader at the end"
   doctor_rows > "$G1/work/doctor-final.txt" || true
   ev 3 OBSERVED "doctor at the end: $(head -1 "$G1/work/doctor-final.txt"); runtime_identity $(grep '^runtime_identity|' "$G1/work/doctor-final.txt" | cut -d'|' -f2); egress $(grep '^egress|' "$G1/work/doctor-final.txt" | cut -d'|' -f2)"
-  LEFT="$(wfdocker ps -a --format '{{.Names}}' | grep -E '^wf-' | tr '\n' ' ' || true)"
+  LEFT="$(left_wf)"
+  canary_ok || die 5.7 "the registered runtime's canary is not exactly one running container: $(wfdocker ps -a --filter label=wf.role=canary --format '{{.Names}} {{.Status}}' < /dev/null | tr '\n' ' ')"
+  ev 5.7 PASS "the registered runtime's daemon-epoch canary: one, running (not an attempt's resource)"
   NETS="$(wfdocker network ls --format '{{.Name}}' | grep -E '^wf-' | tr '\n' ' ' || true)"
   VOLS="$(wfdocker volume ls --format '{{.Name}}' | grep -E '^wf-(egv|ws|in|out)' | tr '\n' ' ' || true)"
   PROBES=$(( $(wfdocker ps -aq --filter label=wf.g1 | wc -l) + $(wfdocker ps -aq --filter label=wf.t14 | wc -l) ))

@@ -79,6 +79,9 @@ try:
     detail = {"class": "failed", "refusal_code": "worker_exit", "message": REASON, "api_key": "not-a-real-key-but-named-so"}
     c.execute("INSERT INTO deliveries (delivery_id, task_id, attempt_id, input_sha, harness_outcome, delivery_outcome, detail, "
               "recorded_at) VALUES ('d-exec', 't-exec', 'a-exec', 'in', 'error', 'rejected', ?, ?)", (json.dumps(detail), T0))
+    # a succeeded verifier-style attempt delivers nothing (`discarded`): never reported as a failure
+    c.execute("INSERT INTO deliveries (delivery_id, task_id, attempt_id, input_sha, harness_outcome, delivery_outcome, detail, "
+              "recorded_at) VALUES ('d-prep', 't-prep', 'a-prep', 'in', 'verifier:0', 'discarded', NULL, ?)", (T0,))
     j = "INSERT INTO journal (at, type, run_id, task_id, attempt_id, data) VALUES (?, ?, ?, ?, ?, ?)"
     c.execute(j, (T0, "task.completed", R, "t-exec", "a-exec", json.dumps({"detail": {"class": "failed", "why": REASON}})))
     c.execute(j, (T0, "execution.event", R, "t-exec", "a-exec", json.dumps({"type": "assistant",

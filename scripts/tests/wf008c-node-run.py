@@ -355,8 +355,10 @@ def collect_diag(c, state, run_id):
                                            (aid,))),
                    "dir": _attempt_dir(state, run_id, aid)}
             atts.append(rec)
+            # a failed attempt, or a delivery the gate refused; `discarded` alone is a verifier's or a refused attempt's
+            # normal outcome (a succeeded history-verify attempt delivers nothing)
             bad = at.get("state") not in ("succeeded", "running", "queued", "claimed") or \
-                (dl or {}).get("delivery_outcome") not in (None, "accepted", "pending")
+                (dl or {}).get("delivery_outcome") in ("rejected", "incomplete")
             if bad:
                 failures.append({
                     "task": t["ref"], "procedure": (spec or {}).get("procedure"), "attempt_id": aid, "seq": at.get("seq"),
