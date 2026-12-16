@@ -662,19 +662,21 @@ suites|supplementary)
   # the hash-pinned wheel the gate runtime already pins (config/gate-runtime.json); nothing is installed into /opt/wellforge
   VENV="$G1/venv"
   if [ ! -x "$VENV/bin/python3" ]; then
-    (umask 022; "$PY" -m venv --without-pip "$VENV")
+    # -B everywhere root runs the protected interpreter: without it this venv creation wrote 51 root-owned .pyc files into
+    # /opt/wellforge/python, and `verify` (phase a1) rightly refused the install (pre-CI rehearsal 2026-12-16)
+    (umask 022; PYTHONDONTWRITEBYTECODE=1 "$PY" -I -B -m venv --without-pip "$VENV")
     W="$(mktemp -d)"
     read -r WURL WSHA < <(/usr/bin/python3 -I -c 'import json,sys; w=json.load(open(sys.argv[1]))["pyyaml_wheel"]; print(w["url"], w["sha256"])' "$SRC/wellforge-plugin/config/gate-runtime.json")
     curl -fsSL "$WURL" -o "$W/pyyaml.whl"
     [ "$(sha256sum "$W/pyyaml.whl" | cut -c1-64)" = "$WSHA" ] || { rm -rf "$W"; die "$PHASE" "PyYAML wheel sha256 differs from the gate runtime's pin"; }
-    SP="$("$VENV/bin/python3" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+    SP="$("$VENV/bin/python3" -I -B -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
     (umask 022; /usr/bin/python3 -I -c 'import sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 for n in z.namelist():
     if n.startswith("yaml/") and n.endswith(".py"):
         z.extract(n, sys.argv[2])' "$W/pyyaml.whl" "$SP")
     rm -rf "$W"; chmod -R go-w "$VENV"
-    "$VENV/bin/python3" -c 'import sqlite3, yaml; print("venv ok: sqlite", sqlite3.sqlite_version, "yaml", yaml.__version__)' | tee -a "$G1/work/venv.txt"
+    "$VENV/bin/python3" -B -c 'import sqlite3, yaml; print("venv ok: sqlite", sqlite3.sqlite_version, "yaml", yaml.__version__)' | tee -a "$G1/work/venv.txt"
   fi
   # svc_run NAME ENV=V... -- ARGV: as the service identity, INSIDE its user manager (A20 admits it as user_runtime), with a
   # private protected work dir and an explicit UMask 0022 (Ubuntu's user manager runs with the usergroups umask 0002, which
@@ -685,7 +687,7 @@ for n in z.namelist():
     rm -rf "$dir"; install -d -m 0700 -o wellforge -g wellforge "$dir" "$dir/tmp"
     # shellcheck disable=SC2016 # the inner sh expands "$@" and "$0", not this shell
     env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS systemd-run --user --machine=wellforge@.host --wait --quiet --collect \
-      -p RuntimeMaxSec=3600 -p UMask=0022 -p WorkingDirectory="$dir" -E HOME="$dir" -E TMPDIR="$dir/tmp" -E PATH=/usr/bin:/bin "${props[@]}" \
+      -p RuntimeMaxSec=3600 -p UMask=0022 -p WorkingDirectory="$dir" -E PYTHONDONTWRITEBYTECODE=1 -E HOME="$dir" -E TMPDIR="$dir/tmp" -E PATH=/usr/bin:/bin "${props[@]}" \
       /bin/sh -c '"$@" > "$0/out.log" 2>&1; echo $? > "$0/rc"' "$dir" "$@" || true
     local rc; rc="$(cat "$dir/rc" 2>/dev/null || echo none)"
     local sumline; sumline="$(grep -E '^[A-Za-z0-9_.-]+: [0-9]+ passed, [0-9]+ failed' "$dir/out.log" | tail -1 || true)"
@@ -695,6 +697,8 @@ for n in z.namelist():
     ev "$SCEN" "$RES" "$name: exit $rc; ${sumline:-no summary line}; FAIL lines $nf${nr:+; not run: $nr} (log $dir/out.log)"
     [ "$RES" = PASS ]
   }
+  fn verify > "$G1/work/verify-$PHASE.json" || die "$PHASE" "the driver's own preparation changed the protected install: $(head -c 600 "$G1/work/verify-$PHASE.json")"
+  ev "$PHASE" PASS "verify after the driver's preparation (venv, test tools): clean"
   DOCKER_ENV=(WF_REQUIRE_DOCKER=1 "WF_DOCKER_SOCKET=$SOCK" WF_DOCKER_PROFILE=linux-rootless)
   T=0
   if [ "$PHASE" = suites ]; then
