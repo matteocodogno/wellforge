@@ -107,6 +107,33 @@ POLL_S = 0.2
 OUTPUT_READ_MAX = 9 * 1024 * 1024
 MIN_ATTEMPT = {"cost_usd": 0.01, "tokens": 1, "seconds": 10}
 HANDOFF_STATUSES = ("termination_unverified", "controller_died", "controller_timeout", "cleanup_incomplete")
+
+
+def result_error(res):
+    """What the controller said when an attempt did not complete, bounded and value-free, for the attempt summary: its error
+    code and message, the detail's closed words (reason, op, check names) and what still blocked (obligation role, kind,
+    state). A hand-off used to keep only its status, so the reason of a controller that failed with something blocking was
+    nowhere in the store (WF-008C diagnostic window: the installed node's execute attempt). None when there is no error."""
+    if not isinstance(res, dict):
+        return None
+    err, blocking = res.get("error"), res.get("blocking")
+    if not isinstance(err, dict) and not blocking:
+        return None
+    out = {}
+    if isinstance(err, dict):
+        out["code"] = str(err.get("code"))[:80] if err.get("code") is not None else None
+        out["message"] = str(err.get("message") or "")[:500] or None
+        det = err.get("detail") if isinstance(err.get("detail"), dict) else {}
+        for k in ("reason", "op", "field", "check"):
+            if isinstance(det.get(k), (str, int)):
+                out[k] = str(det[k])[:120]
+        probs = det.get("problems")
+        if isinstance(probs, list):
+            out["problems"] = [str(p.get("check") if isinstance(p, dict) else p)[:80] for p in probs[:20]]
+    if isinstance(blocking, list):
+        out["blocking"] = [{k: str(b.get(k))[:60] for k in ("role", "kind", "state") if isinstance(b, dict) and b.get(k) is not None}
+                           for b in blocking[:20]]
+    return out
 HEAD_PROCEDURES_GATE = ("prepare",)
 VERIFY_GATE_DEPTH = 2        # a container verify gate: the evidence overlay and the reviewed head (`_request`)
 NO_HEAD_PROCEDURES = ("native-review",)
@@ -1031,6 +1058,7 @@ class Supervisor:
                                               "actual_reason": tot["actual_reason"]},
             "usage_rows": len(mine),
             "handoff": detail.get("handoff"),
+            "error": result_error(getattr(a, "result", None)),
             "retry_of": [x["attempt_id"] for x in (a.task.get("attempts") or [])],
             "reconcile": "recovery" if detail.get("handoff") else None,
         }

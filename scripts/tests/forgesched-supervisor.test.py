@@ -311,6 +311,19 @@ for status, extra in (("termination_unverified", {"blocking": ["obl-1"]}), ("con
     C.check("... recovery once the lease lapsed; the verifier cannot prove the end: needs_human",
             (t["state"], t["state_reason"], facts(w, rep["run_id"], "reconciled")), ("needs_human", "execution_status_unknown", []))
     C.check("... and the run stays open for a person", w.store.run_view(rep["run_id"])["state"], "open")
+# WF-008C round 10 (installed-node diagnostic window): a controller that failed with something blocking is handed to recovery,
+# and its reason must survive in the store. Before, the hand-off summary kept only `handoff: failed` (repro3 on the guest).
+ERR = {"code": "unverifiable", "message": "no daemon-continuity hook: a mutating role must verify continuity",
+       "detail": {"reason": "no_continuity_hook", "op": "containers.create", "secret_path": "/x"}}
+w, rep, sup, t = one(scripted("failed", blocking=[{"role": "worker", "kind": "container", "state": "open", "name": "wf-wrk-x"}],
+                              error=ERR), verifier=lambda r, a: dict(NOT_GONE))
+summ = [f for f in facts(w, rep["run_id"], "attempt_summary") if f.get("handoff") == "failed"]
+C.check("round 10: the hand-off summary keeps the controller's error (code, message, closed detail words) and what blocked "
+        "(role, kind, state; never a name or a free-form detail value)",
+        [f.get("error") for f in summ],
+        [{"code": "unverifiable", "message": ERR["message"], "reason": "no_continuity_hook", "op": "containers.create",
+          "blocking": [{"role": "worker", "kind": "container", "state": "open"}]}])
+C.check("... a completed attempt's summary carries no error", SV.result_error({"ok": True, "status": "completed"}), None)
 # the verifier proves the end: lost, a reconcile record, and the retry policy decides
 w, rep, sup, t = one(scripted("controller_died", blocking=None), verifier=lambda r, a: dict(GONE))
 w.clock.advance(5)

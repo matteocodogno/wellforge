@@ -326,6 +326,12 @@ def collect_diag(c, state, run_id):
         jl = jl[:100] + [{"elided": len(jl) - DIAG_JOURNAL}] + jl[-(DIAG_JOURNAL - 100):]
     out["journal"] = jl
     completed = {r["attempt_id"]: (_json(r["data"]) or {}).get("detail") or {} for r in journal if r["type"] == "task.completed"}
+    summaries = {}
+    for r in journal:
+        if r["type"] == "fact.recorded":
+            f = _json(r["data"]) or {}
+            if f.get("kind") == "attempt_summary" and isinstance(f.get("data"), dict):
+                summaries[f["data"].get("attempt_id")] = f["data"]
     tasks, failures = [], []
     for t in _rows(c, "SELECT task_id, ref, ref_kind, state, state_reason, fence_counter, lease_holder, lease_expires_at "
                       "FROM tasks WHERE run_id = ? ORDER BY ref", (run_id,)):
@@ -365,6 +371,8 @@ def collect_diag(c, state, run_id):
                     "attempt_state": at.get("state"), "attempt_reason": _safe(at.get("state_reason"), DIAG_REASON),
                     "delivery_outcome": (dl or {}).get("delivery_outcome"), "harness_outcome": (dl or {}).get("harness_outcome"),
                     "delivery_reason": _reason((dl or {}).get("detail")), "completion_reason": _reason(done),
+                    "handoff": (summaries.get(aid) or {}).get("handoff"),
+                    "controller_error": _safe((summaries.get(aid) or {}).get("error"), DIAG_REASON),
                     "result": (rec["dir"].get("result") if isinstance(rec["dir"], dict) else None),
                     "error_lines": ((rec["dir"].get("output_error_lines") or [])[-12:] if isinstance(rec["dir"], dict) else None)})
         tasks.append({"task": _safe(t), "spec": _safe(spec), "attempts": atts})
