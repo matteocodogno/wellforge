@@ -1623,3 +1623,35 @@ case. The test fails without the fix (`credential_unavailable: the credentials d
 
 **Budget accounting:** this fix, like the driver fixes above, is counted inside round 10, the local acceptance round that
 closes with the next integration CI run. No round remains after it.
+
+### 7.24 Integration CI run 14 of 17 (2026-12-16)
+
+Candidate `28147b6`, branch `wf008c-integration-r14`, `ci` by `workflow_dispatch`, before it:
+- the local end-to-end execution on the diagnostic guest;
+- every installed-node phase on the guest, `revoke` included;
+- full local checks green (4 usual skips);
+- gate runtime `6333a51b…`, equal to the worker and history-verifier pins;
+- no change under `adapters/`, the relay or the gate-runtime closure since publication 5, so no republication.
+
+**Result:** 62 jobs succeeded, 3 were skipped, 1 failed and 1 was cancelled.
+- Every WF-008C job succeeded:
+  - `wf008c-arm64-integration`, the published images on linux/arm64;
+  - the real Linux install;
+  - both bundle-digest jobs that ran;
+  - the installed-node acceptance, where every phase from `stage` to `revoke` completed with no FAIL line. This is the
+    first full pass of the installed node in CI.
+- **Failed:** the scaffold mutation gate (spring-kotlin-react, PIT). Maven Central answered `429 Too Many Requests` for
+  `spring-boot-starter-parent:4.0.10`. This is an external transient, and nothing in it is WF-008C code.
+- **Cancelled:** `forge-node bundle digest (macos arm64)`. No hosted macOS runner acquired the job ("capacity
+  constraints"); zero steps ran.
+
+Neither is a product or test failure. Both jobs run again in the final protected PR's CI (reserved run).
+
+**Diagnostic window closed:**
+- wrapup reconciled every run, with nothing unreconciled;
+- the node daemon was empty;
+- evidence and 12 runs' diagnostics were collected;
+- the guest was destroyed after 143 minutes, host invariants unchanged, the watchdog stopped;
+- the GHCR token had been revoked by the operator.
+
+The window's evidence is diagnostic. It does not replace G1.
