@@ -852,6 +852,7 @@ unresolvable external prerequisite, or completion. Every stop includes the G2/D7
 | 10 | ci 49280151093 (workflow_dispatch) | remediation round 5 | 9431bff | **failure** (62 success, 3 skipped, 2 failure). `forgenode-installed-acceptance` passed `stage` (bundle staged on the arm runner), `prereq`, `install` (synthetic acceptance profile), `k1`, `catalogue`, `predoctor`, then stopped in `images`: all three pulls refused `image_id_mismatch` (the node's rootless Docker 29.10.2 uses the containerd image store, driver `overlayfs`, whose inspect Id is not the config-digest Id the pins hold), and K7 found 2 raw hits of the job token in live processes (the CI step's own environment). `forgenode-linux-e2e`: every doctor row satisfied the by-row check, but under `pipefail` the pipeline status was doctor's own expected non-zero exit. Stop, §7.16 |
 | 11 | ci 49767044270 (workflow_dispatch) | remediation round 6, rebased on main 93e4945 (release 2.83.0) | 6b21d00 | **failure** (61 success, 3 skipped, 2 failure, 1 cancelled: the macOS bundle-digest job, after the failures). Both failures are the pin check, before any test: the published worker and history-verifier images carry gate runtime `b2db6a89…`, this checkout's is `6333a51b…`. The gate-runtime closure (`config/gate-runtime.json`) includes `.claude-plugin/plugin.json`, whose version main's 2.83.0 release changed; the rebase alone moved the digest (de25571 `b2db6a89…`, its rebased twin 2e3f3bf `6333a51b…`). `wf008c-arm64-integration` and `forgenode-installed-acceptance` (`images`) refused the pulls, fail-closed. Every other job passed, including the WF-008B e2e with the separated doctor checks. §7.18 |
 | 12 | images-publish 49778743855 (push of 4ccc752 to `publish/images-wf008c-4`) | publication 5: re-pin after the 2.83.0 release moved the gate-runtime closure (`b2db6a89…` → `6333a51b…`), closure unchanged (operator, 2026-12-16) | 4ccc752 | **success**: pre-flight passed, three images pushed and verified, post-push anonymous refusal; independent anonymous check: token 401, package page 404 for all three. Worker and history verifier re-pinned; the egress build (inputs byte-identical to publication 4, Dockerfile `999edb5d…`) is NOT adopted, its publication-4 pin stays (§7.19) |
+| 13 | ci 49784113804 (workflow_dispatch) | integration CI on the publication-5 pins (round 7) | b49e888 | **failure** (63 success, 3 skipped, 1 failure). Green for the first time: `wf008c-arm64-integration` on the new images (H1/H7, X1–X9), the WF-008B real Linux install with the classic-store checks and the separated doctor checks, the macOS bundle digest. `forgenode-installed-acceptance` passed stage..register (every capability `ok`, `runtime_image_store` ok, A20, verify clean), `a1` (K2/K5) and, in `run`, the gateway submit, `spec-approval`, and `prepare` with `prepare#hv1` (the shipped gate delegated history, the pinned verifier accepted it): the data-root fix holds on the installed node. The `execute` attempt consumed its A1 record and then failed; the run closed `partial`. Its failure reason is not in the evidence (the driver truncates the status to 600 bytes and collects neither the run facts nor the node journal) and the runner is gone. The later phases did not run (`run` is their prerequisite). Stop, §7.20 |
 
 Budget: originally at most **5** explicitly started CI or image-publication workflow runs. The operator's
 "Autonomous WF-008C completion" authorization (2026-12-13, after run 4) extends this to **8** in total, including the
@@ -1448,3 +1449,37 @@ labels) is not pinned. Publication 4's egress pin stays, so an unchanged image i
 - verifier `sha256:328f7d04d961…`.
 
 Publication 4's worker and verifier digests are superseded and stay recorded as evidence.
+
+### 7.20 Stop: the installed node's execute attempt fails; budgets exhausted (2026-12-16)
+
+Run 13 is the last integration run before the run reserved for the final protected PR (14 of 14), and remediation round 7
+of 7 is spent. That is a stop condition. Nothing was weakened. No credential was requested and no paid call was made.
+
+**Established on the installed node (CI arm64, run 13), on the publication-5 images:**
+- the classic image store, effective and enforced;
+- pulls by pinned digest with the config-digest identity;
+- registration, every capability `ok`, A20, `verify` clean;
+- the A1 records (K2/K5);
+- the gateway submit;
+- the native plan's `prepare` with the trusted history verifier, accepted. The data-root continuity fix (§7.17) holds:
+  run 10's and the rehearsal's `continuity_lost` is gone.
+
+**Not established:** `execute` (synthetic adapter, controlled egress, the granted synthetic slot), and everything after it:
+- `verify`, `review`, `close`;
+- the restart, cancel, enforcement, tamper, wiring, K7, final and revoke phases.
+
+**The failure reason is unknown.** The execute attempt consumed its A1 record, so it got past authorization, and then
+failed. The evidence has no reason, for three causes:
+- the driver records the gateway status cut to 600 bytes;
+- it does not collect the run's facts or delivery detail, or the node service journal;
+- the CI runner is gone.
+
+This is an evidence gap of the driver, recorded as such.
+
+**What closing it needs (operator decision):**
+1. A diagnostic run on the disposable guest, which is not a CI workflow run. It needs a fresh read-only GHCR token
+   through the operator step. The driver change would collect the execute attempt's facts (delivery detail,
+   class, refusal code) and the node journal into the evidence; that change itself is a remediation round.
+2. A remediation round to fix whatever the diagnosis shows.
+3. Integration CI on the fix. The only remaining run is reserved for the final PR, so this needs a budget extension, or an
+   explicit decision that the final-PR run doubles as the integration run.
