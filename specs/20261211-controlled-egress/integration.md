@@ -1580,3 +1580,19 @@ refuses the attempt.
 **Regression (`forgesched-supervisor`):** the A1-matched request carries notes accepted by the worker's own parser
 (`run._notes`) and pre-validation (`credentials._prevalidate`). The negative control, the same request without notes, is
 refused `has no exposure note`, and the test fails without the fix.
+
+**Driver fix (inside round 10):** `left_wf` read `{{index .Labels "wf.role"}}`, but `docker ps` renders `.Labels` as one
+string, so the listing failed and printed nothing. Every "nothing left on the node daemon" check since `9d5caac` was
+therefore vacuous. It now reads `{{.Label "wf.role"}}`, and a failed listing fails the phase instead of returning an empty
+answer. Checked by hand on the guest after `repro5`: the node daemon held only the runtime's canary
+(`wf-canary-wellforge-node-1`, running), so `repro5`'s conclusion holds.
+
+**Local end-to-end (`repro5`, `0448ddf`):** submit, prepare (with `prepare#hv1`), execute, verify (with `verify#hv1`),
+review and close all succeeded through the installed node and the authenticated gateway. The run closed `accepted`:
+- 82 obligations released, none unreconciled;
+- one A1 record consumed per attempt (`native-execute`, `native-review`);
+- the exposure of `WF008C_SYNTHETIC` recorded (name only);
+- the in-worker digest probe reported `match`;
+- the relay allowed `example.com:443` and nothing else.
+
+This is diagnostic evidence, not G1 evidence.

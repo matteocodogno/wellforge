@@ -244,7 +244,9 @@ authorized_run() {
 # (forgeworker.runtime: `wf-canary-<runtime>-<seq>`, label wf.role=canary, created by register-runtime and running for the
 # runtime's lifetime by design; checked on its own by canary_ok). Found by the diagnostic window: no earlier window reached
 # a left-over check after register-runtime.
-left_wf() { wfdocker ps -a --format '{{.Names}} {{index .Labels "wf.role"}}' < /dev/null | awk '$1 ~ /^wf-/ && !($1 ~ /^wf-canary-/ && $2 == "canary") {print $1}' | tr '\n' ' ' || true; }   # every kind: egr fwd sbx wrk egv hand chk self pre svc
+# docker ps renders .Labels as one string: .Label reads one label. A listing that fails is fatal, never an empty (vacuous) answer.
+left_wf() { local out; out=$(wfdocker ps -a --format '{{.Names}} {{.Label "wf.role"}}' < /dev/null) || die "left_wf: the node daemon's container listing failed"
+  printf '%s\n' "$out" | awk '$1 ~ /^wf-/ && !($1 ~ /^wf-canary-/ && $2 == "canary") {print $1}' | tr '\n' ' '; }   # every kind: egr fwd sbx wrk egv hand chk self pre svc
 # the runtime's canary: exactly one, running, carrying the canary role
 canary_ok() { [ "$(wfdocker ps --filter label=wf.role=canary --format '{{.Names}}' < /dev/null | grep -c '^wf-canary-')" = 1 ] \
   && [ "$(wfdocker ps -a --filter label=wf.role=canary -q < /dev/null | wc -l)" = 1 ]; }
