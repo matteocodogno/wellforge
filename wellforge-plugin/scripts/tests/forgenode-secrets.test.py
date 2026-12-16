@@ -235,6 +235,16 @@ C.check("missing_ok: the unloaded slot is named, never a value", v3.missing(), (
 C.true("missing_ok: the unloaded slot is not in the vault", "OPENAI_API_KEY" not in v3)
 C.check("missing_ok: no credentials directory at all (nothing stored) -> every slot missing",
         S.Vault.from_credentials_directory(None, names=[SLOT], missing_ok=True).missing(), (SLOT,))
+# WF-008C round 10 (diagnostic guest, K8): systemd 255 sets $CREDENTIALS_DIRECTORY even when it loaded nothing and never creates
+# the directory. Before the fix the service refused itself `credential_unavailable` (unreadable) after the last slot was removed.
+_absent = os.path.join(cd, "not-created-by-systemd")
+C.check("missing_ok: a credentials directory systemd named but did not create (nothing loaded) -> every slot missing",
+        S.Vault.from_credentials_directory(_absent, names=[SLOT], missing_ok=True).missing(), (SLOT,))
+C.raises("... without missing_ok the same absent directory is refused", "credential_unavailable",
+         lambda: S.Vault.from_credentials_directory(_absent, names=[SLOT]))
+_notdir = os.path.join(cd, CID(SLOT))
+C.raises("missing_ok: a credentials 'directory' that is a file is still refused (only ENOENT means nothing loaded)",
+         "credential_unavailable", lambda: S.Vault.from_credentials_directory(_notdir, names=[SLOT], missing_ok=True))
 C.raises("missing_ok: a present but unusable slot is still refused", "credential_unavailable",
          lambda: S.Vault.from_credentials_directory(cd, names=[SLOT2], missing_ok=True))
 C.raises("missing_ok: a relative directory is still refused", "credential_unavailable",

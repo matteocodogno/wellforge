@@ -319,7 +319,12 @@ class Vault:
                                reason="no_credentials_directory")
         try:
             dfd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-        except OSError:
+        except OSError as e:
+            # systemd (255, observed on the WF-008C diagnostic guest) sets $CREDENTIALS_DIRECTORY even when it loaded nothing
+            # (every slot removed) and does not create the directory: that is "nothing loaded", not an unreadable vault.
+            # Any other error, and an absent directory without missing_ok, still refuses.
+            if missing_ok and e.errno == errno.ENOENT:
+                return cls({}, missing=names)
             raise _unavailable("the credentials directory cannot be opened", slots=names, reason="unreadable") from None
         values, missing = {}, []
         try:

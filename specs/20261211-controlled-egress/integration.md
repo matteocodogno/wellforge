@@ -1602,3 +1602,24 @@ AC-10.13 requires bytecode writing on, and `6ab97d3` (round 7) had set `PYTHONDO
 had not run again after that fix. `svc_run` runs as the service identity, which cannot write into the root-owned
 `/opt/wellforge/python`, so the variable is removed there; root's own calls of the protected interpreter keep `-I -B`.
 `verify` now also runs after the suites, so a write into the protected install fails the phase.
+
+**Third product defect (K8, inside round 10):** with the code and driver fixes above, every phase through `final` passed on
+the guest (suites, supplementary, run, restart, cancel, enforcement, tamper, wiring, k7, final). `revoke` then failed: after
+`credential remove WF008C_SYNTHETIC` emptied `/etc/wellforge/credentials`, the restarted service refused itself
+`credential_unavailable` (reason `unreadable`). The documented contract is that a removed slot refuses only the attempts
+that need it, and the service stays up.
+
+**Root cause, observed rather than inferred:** a transient unit with the same
+`LoadCredentialEncrypted=wellforge:/etc/wellforge/credentials` showed that systemd 255 (Ubuntu 24.04) sets
+`$CREDENTIALS_DIRECTORY` even when it loaded nothing, and never creates the directory. `Vault.from_credentials_directory`
+treated only an unset variable as "nothing loaded"; an absent directory fell through to `unreadable`.
+
+**Fix:** with `missing_ok` (the node service only), ENOENT on the credentials directory means nothing was loaded, so every
+declared slot is missing. Any other error still refuses: a file in place of the directory, a relative path. An absent
+directory without `missing_ok` also still refuses.
+
+**Regression (`forgenode-secrets`):** the absent-directory case; the same case without `missing_ok`; and the not-a-directory
+case. The test fails without the fix (`credential_unavailable: the credentials directory cannot be opened`).
+
+**Budget accounting:** this fix, like the driver fixes above, is counted inside round 10, the local acceptance round that
+closes with the next integration CI run. No round remains after it.
