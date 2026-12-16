@@ -440,7 +440,9 @@ def build(layout, cfg, *, runtime_id, vault, owners=(0,), state_owners=None, all
         w.report.append(_piece("runtime", "ok", "registered", detail=runtime_id))
     cap = None
     if worker is not None and runtime_id is not None:
-        c = {"runtime_id": runtime_id, "image": worker}
+        # the runtime's data-root path (the one install registered, layout.runtime_data_root): every controller and verifier
+        # re-reads its identity for daemon continuity (pre-CI rehearsal 2026-12-16)
+        c = {"runtime_id": runtime_id, "image": worker, "data_root": layout.runtime_data_root}
         if hv is not None:
             c["history_verifier_image"] = hv
         w.probe = egress_mod.capability_probe(layout, owners=owners, allow_sticky=allow_sticky,

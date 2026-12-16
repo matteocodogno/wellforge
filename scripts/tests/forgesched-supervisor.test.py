@@ -1262,6 +1262,36 @@ finally:
     _RUN.run_attempt = _real
 C.check("the autonomous controller gets the vault environment; a runner's keeps WF-008A's default (no environ passed)",
         (got[0].get("environ"), "environ" in got[1]), ({"WF_ANTHROPIC_KEY": "synthetic-not-a-key"}, False))
+C.check("NEG data root: the controller's forgeworker env carries the injected container config's data root, never a "
+        "request field (none injected -> None: continuity stays unknown)", (got[0]["env"].data_root, got[1]["env"].data_root),
+        (CONT.get("data_root"), CONT.get("data_root")))
+wdr = egress_world(session="scheduler")
+wdr.cfg = _dc.replace(wdr.cfg, container=dict(CONT, data_root="/var/lib/wellforge/home/.local/share/docker"))
+C.check("NEG data root: an injected data root reaches the controller env and the reconcile verifier's argv",
+        wdr.supervisor(ad, ct)._worker_env().data_root, "/var/lib/wellforge/home/.local/share/docker")
+
+# the reconcile verifier (its own forge-worker process) gets the same data root as an argument, never from a request
+from forgesched import recovery as _REC  # noqa: E402
+_runs = []
+_real_run = _REC.subprocess.run
+try:
+    _REC.subprocess.run = lambda argv, **kw: _runs.append(argv) or _types.SimpleNamespace(stdout=b'{"ok": true}', returncode=0)
+    _REC.cli_verifier(python="/p", node_state="/s", runs_root="/r", repo="/g", authorized_by="runner:1")("run-1", "att-1")
+    _REC.cli_verifier(python="/p", node_state="/s", runs_root="/r", repo="/g", authorized_by="runner:1",
+                      data_root="/srv/docker-root")("run-1", "att-1")
+finally:
+    _REC.subprocess.run = _real_run
+C.check("NEG verifier argv: no data root -> no --data-root; a data root -> exactly `--data-root <path>` at the end",
+        ("--data-root" in _runs[0], _runs[1][-2:]), (False, ["--data-root", "/srv/docker-root"]))
+# the injected container config validates its data root like every other path the node hands over
+C.check("container_config keeps a normalized absolute data root", CF.container_config(dict(CONT, data_root="/srv/d"))["data_root"], "/srv/d")
+for _bad_dr in ("relative/d", "/srv/../d", "", "/srv/d/", 7):
+    try:
+        CF.container_config(dict(CONT, data_root=_bad_dr))
+        _got = "accepted"
+    except Exception as e:  # noqa: BLE001
+        _got = getattr(e, "code", type(e).__name__)
+    C.check("container_config refuses data root %r (config_invalid)" % (_bad_dr,), _got, "config_invalid")
 
 for wd in WORLDS:
     wd.close()

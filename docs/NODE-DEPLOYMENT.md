@@ -324,7 +324,7 @@ Nothing has a default: each piece that is missing or invalid refuses only its ow
 
 | Capability | Source of truth | Missing or invalid |
 |---|---|---|
-| container runtime | the runtime `node.json` registers for the configured socket (`register-runtime`) | no container execution |
+| container runtime | the runtime `node.json` registers for the configured socket (`register-runtime`), and the runtime's data-root path from the installed layout: every attempt's dedicated controller and every reconcile verifier receive it as `--data-root` and re-read its identity (the continuity evidence `register-runtime` recorded), never from a request | no container execution; without the data root every container attempt is refused `continuity_lost` (`data_root_unverifiable`) |
 | worker image | the release's `worker-image-gate/definition.json` publication pin, and the protected record `image pull --kind worker` wrote (its gate-runtime digest must equal the pin's) | no container execution; doctor names the exact `image pull` command |
 | history verifier | `history-verifier-image/definition.json`'s pin and its record (`image pull --kind history-verifier`) | native gates on this backend refused `verification_unavailable` |
 | Claude Code harness image | the newest protected record whose harness fields equal `worker-image-claude/definition.json`'s pin and whose base is the published worker (`image derive-harness --harness claude-code`) | the Claude Code adapter refused `harness_unavailable` |

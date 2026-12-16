@@ -224,7 +224,9 @@ behind a gateway socket that only the ops group can connect to and that authoriz
 root-owned operators file (never the service identity; a change takes effect on restart); the scheduler,
 its state and its store belong to the service identity. Honest limits: what a node dispatches is its WF-008C
 production wiring (below), not yet evidenced on an installed node; no cloud-connected execution before WF-008C is done; the runtime shares the service identity (a VM escape is a control-plane
-compromise). Decision: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`.
+compromise). Every attempt's controller and every reconcile verifier re-read the identity of the runtime's data root
+(handed over by the node, never by a request), so a restored or replaced Docker data root is never taken for the registered
+daemon. Decision: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`.
 
 **Controlled egress (WF-008C, in progress).** A `controlled-egress` network policy: the worker keeps a
 loopback-only pod, and a trusted per-run CONNECT relay on its own image is the only component with an

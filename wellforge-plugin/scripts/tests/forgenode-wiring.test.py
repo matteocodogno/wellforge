@@ -281,6 +281,13 @@ C.check("NEG container: the node-derived harness image (the derivation record), 
         cont.get("harness_image"), {"image_id": HARNESS_ID, "definition": os.path.join(n.rr, WR.HARNESS_DEF),
                                     "platform": ["linux", "arm64"]})
 C.true("no enforcement image without an installed catalogue (controlled egress is not ready)", "egress_image" not in cont)
+# NEG: before the pre-CI rehearsal fix (2026-12-16) the container config had no data root, the controller opened the runtime
+# without a data-root reader and every container attempt was refused `continuity_lost: data_root_unverifiable`
+C.check("NEG container: the runtime's data-root path is the installed layout's (the one register-runtime recorded)",
+        cont.get("data_root"), n.lay.runtime_data_root)
+if sup is not None:
+    C.check("NEG the supervisor's forgeworker wiring carries that data root to the controller and the verifier",
+            (sup._worker_env().data_root, sup._worker_env().data_root_reader), (cont.get("data_root"), None))
 if sup is not None:
     C.check("the supervisor's own harness admission accepts the wired harness image (record = pin, base = published worker)",
             sup._harness_image(cont)["image_id"], HARNESS_ID)

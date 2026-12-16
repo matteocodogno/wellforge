@@ -664,6 +664,37 @@ def _():
         C.check("usage: %s -> exit 2, nothing on stdout" % label, usage(bad), (2, ""))
 
 
+@case("F17 --data-root (pre-CI rehearsal 2026-12-16): controller, run, cleanup and reconcile take the runtime's data-root path "
+      "as an argument and hand it to the library as Env.data_root; an injected reader is never replaced; no other command takes it")
+def _():
+    seen = []
+    from forgeworker import run as RUNM
+    orig = (RUNM.controller_entry, RUNM.run_attempt, RUNM.reconcile)
+    try:
+        RUNM.controller_entry = lambda rq, rs, mode="run", env=None: seen.append(("controller", env)) or {"ok": True}
+        RUNM.run_attempt = lambda req, mode="run", timeout=None, env=None: seen.append((mode, env)) or {"ok": True}
+        RUNM.reconcile = lambda *a, env=None, **k: seen.append(("reconcile", env)) or {"ok": True}
+        req = os.path.join(ROOT, "f17-req.json")
+        with open(req, "w") as f:
+            json.dump(json.loads(json.dumps({})), f)
+        cli(["controller", "--request", req, "--result", req + ".out", "--data-root", "/srv/dr"])
+        cli(["reconcile", "--state-dir", "/s", "--runs-root", "/r", "--repo", "/g", "--run", "r", "--attempt", "a",
+             "--authorized-by", "x", "--request-id", "i", "--data-root", "/srv/dr"])
+        cli(["controller", "--request", req, "--result", req + ".out"])
+        inj = RUNM.Env(data_root_reader=lambda: "injected")
+        cli(["controller", "--request", req, "--result", req + ".out", "--data-root", "/srv/dr"], env=inj)
+    finally:
+        RUNM.controller_entry, RUNM.run_attempt, RUNM.reconcile = orig
+    C.check("controller --data-root -> Env.data_root", seen[0][1].data_root if seen and seen[0][1] else None, "/srv/dr")
+    C.check("reconcile --data-root -> Env.data_root", seen[1][1].data_root if len(seen) > 1 and seen[1][1] else None, "/srv/dr")
+    C.check("no --data-root -> the default wiring (no env built)", seen[2][1] if len(seen) > 2 else "missing", None)
+    C.check("an injected reader is kept, the argument does not replace it",
+            (seen[3][1] is inj, seen[3][1].data_root) if len(seen) > 3 else None, (True, None))
+    C.check("usage: --data-root on another command (cancel) -> exit 2",
+            usage(["cancel", "--state-dir", "/s", "--runs-root", "/r", "--run", "r", "--attempt", "a", "--by", "x", "--reason", "y",
+                   "--data-root", "/srv/dr"])[0], 2)
+
+
 for f in RT.FAKES:
     f.stop()
 for p_ in RT.CHILDREN:

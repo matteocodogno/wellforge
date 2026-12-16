@@ -215,10 +215,12 @@ def _parser():
         r = sub.add_parser(name, help=hlp)
         r.add_argument("--request", required=True, help="the request file (JSON, no credential values)")
         r.add_argument("--timeout", type=float, help="seconds to wait for the controller process (default: until it ends)")
+        r.add_argument("--data-root", help="the runtime's data-root path whose identity is its continuity evidence (the node wiring passes it)")
     c = sub.add_parser("controller", help="(internal) the dedicated controller process that `run`/`cleanup` start")
     c.add_argument("--mode", choices=("run", "cleanup"), default="run")
     c.add_argument("--request", required=True)
     c.add_argument("--result", required=True)
+    c.add_argument("--data-root", help="the runtime's data-root path whose identity is its continuity evidence (the node wiring passes it)")
     k = sub.add_parser("cancel", help="record a cancellation request for an attempt (signals nothing; the controller acts)")
     k.add_argument("--state-dir", required=True, help="the node state directory (holds node.json: the trusted-invocation check reads it)")
     k.add_argument("--runs-root", required=True)
@@ -236,6 +238,7 @@ def _parser():
     v.add_argument("--request-id", required=True)
     v.add_argument("--take-over-active-lease", action="store_true",
                    help="explicitly take over an attempt whose lease is still active (recorded; never the default)")
+    v.add_argument("--data-root", help="the runtime's data-root path whose identity is its continuity evidence (the node wiring passes it)")
     i = sub.add_parser("inspect", help="read-only: what the daemon holds for one attempt's obligations (forgeworker.reconcile.inspect_attempt)")
     i.add_argument("--state-dir", required=True)
     i.add_argument("--runs-root", required=True)
@@ -429,6 +432,12 @@ def dispatch(argv, env=None, stdout=None):
         _emit(rep, out)
         return 0 if rep["ok"] else 1
     from forgeworker import run as run_mod
+    if getattr(args, "data_root", None) and args.cmd in ("run", "cleanup", "controller", "reconcile"):
+        # the data root crosses as an argument only (never a request field); an injected wiring keeps its own reader
+        env = env or run_mod.Env()
+        if env.data_root_reader is None and not env.data_root:
+            import dataclasses
+            env = dataclasses.replace(env, data_root=args.data_root)
     try:
         if args.cmd in ("run", "cleanup", "controller"):
             if args.cmd == "controller":

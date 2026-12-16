@@ -212,6 +212,10 @@ class Env:
     console: object = None
     euid: object = None
     data_root_reader: object = None
+    # the runtime's data-root PATH (node wiring only, never a request field): when no reader is injected, the evidence reader
+    # is `node.identity_reader(data_root)`. It crosses to the dedicated controller and verifier processes as their trusted
+    # `--data-root` argument, so the continuity check of every attempt reads the same evidence `runtime register` recorded
+    data_root: object = None
     environ: object = None                # where `env:` grants are read (default: os.environ)
     store_open: object = None             # (repo) -> forgerun.Store
     inspector: object = None
@@ -420,7 +424,7 @@ def open_session(req, env, mode="run"):
             c.runtime, c.read_client, continuity, epoch = host.HOST_IDENTITY, None, None, None
         else:
             c.runtime = runtime_mod.Runtime.open(req.state_dir, req.runtime_id, clock=c.clock, timeouts=c.timeouts, sleeper=c.sleeper,
-                                                 data_root_reader=env.data_root_reader, **kw, **env.runtime_kw)
+                                                 data_root_reader=data_root_reader(env), **kw, **env.runtime_kw)
             stack.callback(c.runtime.close)
             c.read_client = _client(c.runtime, c.clock, c.timeouts)
             continuity, epoch = (lambda: c.runtime.require_continuity(c.read_client)), (lambda: c.runtime.current_epoch(c.read_client))
@@ -1073,6 +1077,14 @@ def _child_environ(req, environ):
     return out
 
 
+def data_root_reader(env):
+    """The data-root evidence reader of a runtime opened by this process: the injected one, else the identity of the node's
+    `data_root` path (`node.identity_reader`), else None (continuity is then `unknown`: `data_root_unverifiable`)."""
+    if env.data_root_reader is not None:
+        return env.data_root_reader
+    return node_mod.identity_reader(env.data_root) if env.data_root else None
+
+
 def spawn_controller(req, *, mode="run", popen=subprocess.Popen, script=SCRIPT, environ=None, interpreter=None, env=None):
     """Start the attempt's dedicated controller process (plan §5.2) and return `(process, request_path, result_path)`. Interpreter
     `-I -S`, the first stage (it is `forge-worker.py`'s first act), the constructed environment, stdin `/dev/null`, `close_fds`,
@@ -1090,6 +1102,8 @@ def spawn_controller(req, *, mode="run", popen=subprocess.Popen, script=SCRIPT, 
     finally:
         os.close(fd)
     argv = [interpreter or sys.executable, "-I", "-S", script, "controller", "--mode", mode, "--request", rp, "--result", resp]
+    if getattr(env, "data_root", None):
+        argv += ["--data-root", env.data_root]
     proc = popen(argv, env=_child_environ(req, os.environ if environ is None else environ), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                  close_fds=True, start_new_session=True)
     return proc, rp, resp
@@ -1148,7 +1162,7 @@ def _verifier_env(state_dir, runs_root, repo, env, digest, kw, **extra):
     from . import reconcile as rc
     clock = env.clock or MonotonicClock()
     return rc.Env(runs_root=runs_root, open_runtime=lambda rid: runtime_mod.Runtime.open(state_dir, rid, clock=clock, sleeper=env.sleeper,
-                                                                                        data_root_reader=env.data_root_reader, **kw, **env.runtime_kw),
+                                                                                        data_root_reader=data_root_reader(env), **kw, **env.runtime_kw),
                   node_digest=digest, store_factory=lambda: (env.store_open or _open_store)(repo), clock=clock, timeouts=env.timeouts,
                   sleeper=env.sleeper, roles=env.roles, reader=env.reader, fence_hooks=env.fence_hooks, host_platform=env.host_platform,
                   host_members=env.host_members, **kw, **extra)

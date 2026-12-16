@@ -249,7 +249,9 @@ class Supervisor:
         self._request_cancel = request_cancel or self._default_request_cancel
         self.verifier = verifier or cli_verifier(python=self.controller_python, node_state=self.node_state,
                                                  runs_root=self.runs_root, repo=self.repo.path,
-                                                 authorized_by="runner:%d" % self.uid)
+                                                 authorized_by="runner:%d" % self.uid,
+                                                 data_root=((container if container is not None else getattr(cfg, "container", None))
+                                                            or {}).get("data_root"))
         self.gate_runner = gate_runner or self._default_gate_runner
         self.open_store = open_store
         self.threaded = threaded
@@ -446,11 +448,19 @@ class Supervisor:
             return True
         return False
 
+    def _worker_env(self):
+        """The forgeworker wiring of this process's controller, cancel and verifier calls: the state rules, and the runtime's
+        data-root path from the node-injected container config (never from a request), so the dedicated controller re-reads
+        the continuity evidence `runtime register` recorded (pre-CI rehearsal 2026-12-16: without it every container attempt
+        was refused `continuity_lost: data_root_unverifiable`)."""
+        from forgeworker import run as RUN
+        return RUN.Env(allow_sticky=self.cfg.allow_sticky, data_root=(self.container or {}).get("data_root"))
+
     def _default_request_cancel(self, run_id, attempt_id):
         from forgeworker import run as RUN
         return RUN.request_cancel(self.node_state, self.runs_root, run_id, attempt_id,
                                   by="operator:%d" % self.uid, reason="operator_cancel",
-                                  env=RUN.Env(allow_sticky=self.cfg.allow_sticky))
+                                  env=self._worker_env())
 
     def ledger_reason(self, run_id, attempt_id):
         from forgeworker import cancel as CN
@@ -843,7 +853,7 @@ class Supervisor:
         kw = {"popen": popen} if popen is not None else {}
         if self.cfg.session == "scheduler":
             kw["environ"] = self.vault_environ(req)        # never the service's own environment (WF-008C I15)
-        return RUN.run_attempt(req, timeout=timeout, env=RUN.Env(allow_sticky=self.cfg.allow_sticky),
+        return RUN.run_attempt(req, timeout=timeout, env=self._worker_env(),
                                interpreter=self.controller_python, **kw)
 
     def vault_environ(self, req):

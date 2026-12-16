@@ -506,6 +506,19 @@ def _():
     C.check("close_fds, its own session, stdin /dev/null", (kw["close_fds"], kw["start_new_session"], kw["stdin"] == subprocess.DEVNULL), (True, True, True))
     C.check("a constructed environment: PATH and the one variable the grant names - nothing else", kw["env"], {"PATH": "/usr/bin:/bin", "SRC_TOKEN": "synthetic-secret-A2"})
     C.check("no credential value in argv", any("synthetic-secret-A2" in a for a in argv), False)
+    C.check("NEG no data root in the env -> no --data-root argument", "--data-root" in argv, False)
+    spied.clear()
+    RUN.run_attempt(req, popen=Spy, env=RUN.Env(allow_sticky=True, data_root="/srv/docker-root"), environ={"SRC_TOKEN": "x"})
+    C.check("NEG the env's data root crosses to the dedicated controller as its --data-root argument (rehearsal 2026-12-16: "
+            "without it every container attempt was refused continuity_lost: data_root_unverifiable)",
+            spied[0][0][-2:], ["--data-root", "/srv/docker-root"])
+    _dr = os.path.join(rig.root if hasattr(rig, "root") else os.path.dirname(req.scratch()), "dr-probe")
+    os.makedirs(_dr, exist_ok=True)
+    C.check("data_root_reader: none injected, no path -> None (continuity unknown, fail closed)", RUN.data_root_reader(RUN.Env()), None)
+    C.check("data_root_reader: a path -> the node identity reader of that path (dir:<dev>:<ino>)",
+            RUN.data_root_reader(RUN.Env(data_root=_dr))().split(":")[0], "dir")
+    _inj = lambda: "injected"  # noqa: E731
+    C.check("data_root_reader: an injected reader wins over the path", RUN.data_root_reader(RUN.Env(data_root=_dr, data_root_reader=_inj)), _inj)
     C.check("the request and result files are gone afterwards", sorted(os.listdir(req.scratch())), [])
     C.raises("an fd source cannot cross to the dedicated process", "credential_source_unsupported",
              lambda: RUN.spawn_controller(rig.request(grants=["API_TOKEN=fd:5"], spec=rig.spec(required_credential_names=["API_TOKEN"], stdin_protocol="bootstrap")), popen=Spy, env=RUN.Env(allow_sticky=True)))

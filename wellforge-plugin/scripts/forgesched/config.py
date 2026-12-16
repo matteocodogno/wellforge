@@ -254,10 +254,12 @@ def container_config(c):
     "history_verifier_image"?: {"image_id", ...}, "harness_image"?: {"image_id", "definition"}}` (the WF-008A RunRequest's own
     shapes; the history verifier is WF-008C I13's trusted image, absent = native gates on this backend are incomplete; the
     harness image is the node-derived Claude Code worker of integration.md §7.7, the api-key-container mode's ONLY image,
-    absent = that mode cannot run). None stays None (no container execution)."""
+    absent = that mode cannot run; `data_root`, the registered runtime's data-root path, whose identity every controller and verifier
+    process re-reads for daemon continuity: absent = continuity is `unknown`, every container attempt refused). None stays None (no
+    container execution)."""
     if c is None:
         return None
-    _only(c, ("runtime_id", "image", "egress_image", "history_verifier_image", "harness_image"), "container")
+    _only(c, ("runtime_id", "image", "egress_image", "history_verifier_image", "harness_image", "data_root"), "container")
     if not isinstance(c.get("runtime_id"), str) or not _RUNTIME_ID.match(c["runtime_id"]):
         raise _bad("container.runtime_id must be a runtime id", field="container.runtime_id")
     out = {"runtime_id": c["runtime_id"]}
@@ -282,6 +284,8 @@ def container_config(c):
         if out["harness_image"]["image_id"] in (out["image"]["image_id"], out.get("egress_image", {}).get("image_id"),
                                                 out.get("history_verifier_image", {}).get("image_id")):
             raise _bad("the harness image is its own, node-derived image", field="container.harness_image")
+    if "data_root" in c:          # the runtime's data-root path: its identity is the continuity evidence `register` recorded
+        out["data_root"] = _abs("container.data_root", c["data_root"])
     return out
 
 
