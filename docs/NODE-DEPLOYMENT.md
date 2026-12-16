@@ -194,6 +194,12 @@ in-worker digest check are WF-008C (its AC-6.2, transferred on 2026-12-13), as i
   expiry of at most 24 h. The concrete run and attempt are bound when the record is consumed, exactly once, in the run
   store. `verify` reports any other file, a link, or a wrong owner or mode there; `uninstall` removes the directory (a
   reinstall never inherits an unconsumed authorization).
+- **Exposure records of A1 grants.** Before a granted slot reaches the worker, the run store records one
+  `credential_exposures` row per grant, names only. On a node the administrator is the declaring party, through the slot
+  and the record: lifetime class `static` (the node cannot vouch for a provider-side expiry), revocation path
+  `manual:<slot>` (only you can revoke the credential, at its provider; removing the slot or letting the record expire
+  does not revoke it), and a scope note naming the slot, the delivered name, the procedure, the attempt sequence and the
+  record id prefix. The rows are append-only: rotate or revoke the provider credential yourself when an exposure needs it.
 
 ## Images, publication pins and registry access (WF-008C I4)
 
