@@ -1142,6 +1142,26 @@ C.check("A1: the reader is asked by what the store says the attempt is (request 
 C.check("A1: the record's grants become the attempt's env grants (name=env:slot); the required name is declared",
         (list(seen[0].grants), list(seen[0].spec["required_credential_names"]), seen[0].egress_profile),
         (["ANTHROPIC_API_KEY=env:WF_ANTHROPIC_KEY"], ["ANTHROPIC_API_KEY"], EGP))
+# WF-008C round 9 (installed-node diagnostic window): the supervisor's spec must pass the worker's OWN launch check with the
+# attempt's grants. Before the fix every credential-bearing execute was refused LaunchSpecInvalid "stdin_protocol: grants
+# travel on the bootstrap protocol" on the installed node (no test reached WF-008A's check_launch from a supervisor spec).
+from forgeworker.backends import base as _WB  # noqa: E402
+
+
+def _launch_check(spec, names):
+    try:
+        _WB.check_launch(_WB.LaunchSpec.from_data(spec), _types.SimpleNamespace(names=tuple(names)) if names else None,
+                         float(spec["timeout_s"]) + 600, None)
+        return "ok"
+    except _WB.LaunchSpecInvalid as e:
+        return "LaunchSpecInvalid:%s" % str(e)[:80]
+
+
+C.check("round 9: a credential-bearing attempt's spec is a bootstrap launch, and the worker's check_launch admits it with its "
+        "grants (negative control: without the supervisor's protocol it is refused stdin_protocol)",
+        (seen[0].spec.get("stdin_protocol"), _launch_check(seen[0].spec, ["ANTHROPIC_API_KEY"]),
+         _launch_check(dict(seen[0].spec, stdin_protocol="none"), ["ANTHROPIC_API_KEY"]).startswith("LaunchSpecInvalid")),
+        ("bootstrap", "ok", True))
 w = egress_world(session="runner", authorizations=lambda **kw: calls.append(kw) or ([], []))
 calls = []
 rep = w.submit(key_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))

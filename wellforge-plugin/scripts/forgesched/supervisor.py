@@ -666,7 +666,14 @@ class Supervisor:
         lease_s = int(min(LEASE_MAX_S, max(LEASE_MIN_S, timeout_s + self.lease_margin_s)))
         if backend == "host":
             argv = [self.python, "-I", "-S", WSINIT, "--repo", self.repo.path, "--sha", input_sha, "--"] + list(argv)
-        spec = {"argv": argv, "timeout_s": timeout_s, "required_credential_names": list(info.get("required") or [])}
+        required = list(info.get("required") or [])
+        # WF-008A's launch contract (backends.base.check_launch): grants are delivered on the `bootstrap` stdin protocol
+        # only, and `bootstrap` without grants has nothing to deliver. The adapter declares the names; the supervisor
+        # assembles the spec, so it selects the protocol: an attempt that requires a credential is a bootstrap launch
+        # (an ungranted name is refused credential_unavailable before the launch, run.py). Found on the installed node
+        # (WF-008C diagnostic window, round 8): every credential-bearing execute was refused LaunchSpecInvalid.
+        spec = {"argv": argv, "timeout_s": timeout_s, "required_credential_names": required,
+                "stdin_protocol": "bootstrap" if required else "none"}
         if info.get("harness_config"):
             spec["harness_config"] = list(info["harness_config"])
         net = a.network = attempt_network(a.spec.get("kind"), backend, env.get("network_policy", "none"),

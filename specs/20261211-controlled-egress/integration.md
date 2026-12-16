@@ -1516,3 +1516,35 @@ reserved for the final PR. Remediation: round 8 of 10. No workflow run in this r
     journal.
   - No token, synthetic value or model output reaches the record.
   - Negative control: `facts`, which is what run 13 had, loses the root-cause marker.
+
+### 7.22 Round 9 of 10: the root cause of the execute failure (2026-12-16)
+
+**Reproduced** on the diagnostic guest (`repro1`, candidate `caa7f94`, publication-5 images), through the installed node and
+the authenticated gateway, with fresh A1 records:
+- `prepare` and `prepare#hv1` were accepted;
+- the `execute` attempt consumed its A1 record and was refused before any container started;
+- the run closed `partial`, with 33 obligations released and nothing unreconciled.
+
+The collected `diag.json` names the reason that run 13 lost: class `policy_violation`, refusal `LaunchSpecInvalid`,
+message `stdin_protocol: grants travel on the bootstrap protocol, and the bootstrap protocol needs grants`.
+
+**Root cause:** `forgesched/supervisor.py` built the worker's launch spec with the adapter's `required_credential_names`
+and no `stdin_protocol`, so the default was `none`. WF-008A's launch contract (`backends.base.check_launch`) delivers grants
+only on the `bootstrap` stdin protocol, and refuses grants under `none`. Every credential-bearing attempt from the
+scheduler was therefore refused. The tests missed it for two reasons:
+- the real-Docker suites build their specs with `bootstrap` directly;
+- the Docker-free installed-node test stops at the first dispatch.
+
+No test checked a supervisor-built spec against `check_launch`.
+
+**Fix:** the supervisor selects `bootstrap` exactly when the attempt requires a credential. An ungranted name is still
+refused `credential_unavailable` before the launch. No check was weakened: `check_launch` is unchanged and still refuses
+both mismatches.
+
+**Regression:**
+- `forgesched-supervisor`: the A1-matched attempt's spec is `bootstrap` and passes `check_launch` with its grants. The
+  negative control, the same spec under `none`, is refused `LaunchSpecInvalid`, and the test fails without the fix.
+- `forgesched-nativecontainer` H1: every credential-free attempt (gates, verifiers, harness) is a `none` launch that
+  `check_launch` admits without grants.
+
+The gate runtime is unchanged (`6333a51b…`), so the images are not republished.

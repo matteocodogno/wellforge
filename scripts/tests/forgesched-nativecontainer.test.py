@@ -252,6 +252,12 @@ C.check("H1 WF-008A workspace depth: 1 for every container attempt but the verif
         sorted([("prepare", 1), ("verify", SV.VERIFY_GATE_DEPTH), ("harness", 1), ("harness", 1), ("verifier", 1),
                 ("verifier", 1)]))
 C.check("... and that depth is 2", SV.VERIFY_GATE_DEPTH, 2)
+from forgeworker.backends import base as _WB  # noqa: E402
+C.check("round 9: every credential-free attempt (gates, verifiers, the synthetic harness without a grant) is a `none` stdin "
+        "launch the worker's own check_launch admits without grants",
+        sorted({(_WB.LaunchSpec.from_data(c.spec).stdin_protocol, bool(_WB.check_launch(_WB.LaunchSpec.from_data(c.spec), None,
+                                                                      float(c.spec["timeout_s"]) + 600, None)))
+                for c in h.calls}), [("none", True)])
 C.check("H1 every container attempt carries the CONTROL PLANE's gate runtime digest for WF-008A's image verification",
         sorted({(c.image["image_id"], c.image.get("gate_runtime_sha256")) for c in h.calls}),
         sorted({(WID, DIGEST), (HVID, DIGEST)}))
