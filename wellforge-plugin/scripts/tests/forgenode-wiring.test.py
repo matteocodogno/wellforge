@@ -251,7 +251,8 @@ class Installed:
         return code, box
 
 
-CLAUDE = {"kind": "claude-code", "model": "claude-haiku-5-5", "timeout_s": 900}
+CLAUDE = {"kind": "claude-code", "model": "claude-haiku-5-5", "timeout_s": 900,
+          "max_turns": {"native-execute": 4, "native-review": 2}, "max_output_tokens": 2048}
 SYNTH = {"kind": "synthetic-acceptance", "deliverable": {"path": "hello.txt", "content": "hello\n"},
          "digest_probe": {"name": SLOT, "expected_sha256": "ab" * 32},
          "egress_probe": {"host": "example.org", "port": 443, "via": "proxy", "expect": "allowed"}}
@@ -308,6 +309,9 @@ if sup is not None:
     C.check("NEG adapters: claude is the WF-009 Claude Code adapter in its api-key-container mode",
             (type(ads.get("claude-code")).__name__, getattr(ads.get("claude-code"), "credential_mode", None)),
             ("ClaudeCodeExecutionAdapter", "api-key-container"))
+    C.check("adapters: the D7 limits reach the adapter exactly as declared (max_turns per procedure, output cap)",
+            (getattr(ads.get("claude-code"), "max_turns", None), getattr(ads.get("claude-code"), "max_output_tokens", None)),
+            ({"native-execute": 4, "native-review": 2}, 2048))
     C.check("adapters: its contract module is the shipped one", getattr(sup.contracts.get("claude-code"), "__name__", None),
             WR.CLAUDE_CONTRACT)
     syn = ads.get("synthetic-acceptance")
@@ -396,6 +400,15 @@ e = C.raises("adapters set: a credential slot that is not declared is refused", 
              lambda: WR.parse_adapters(json.dumps({"schema": WR.SCHEMA, "adapters": {"claude-code": dict(
                  CLAUDE, credential_slot="OTHER_API_KEY")}}).encode(), n.cfg))
 C.check("  reason", e and e.detail.get("reason"), "slot_undeclared")
+# WF-008C D7 limits: required in the node's file (never defaulted) and bounded
+for label, entry in (("without max_turns", {k: v for k, v in CLAUDE.items() if k != "max_turns"}),
+                     ("without max_output_tokens", {k: v for k, v in CLAUDE.items() if k != "max_output_tokens"}),
+                     ("max_turns missing the review", dict(CLAUDE, max_turns={"native-execute": 4})),
+                     ("max_turns 0", dict(CLAUDE, max_turns={"native-execute": 0, "native-review": 2})),
+                     ("max_turns a boolean", dict(CLAUDE, max_turns={"native-execute": True, "native-review": 2})),
+                     ("max_output_tokens too large", dict(CLAUDE, max_output_tokens=64001))):
+    C.raises("adapters set: a claude-code entry %s is refused" % label, "config_invalid",
+             lambda entry=entry: WR.parse_adapters(json.dumps({"schema": WR.SCHEMA, "adapters": {"claude-code": entry}}).encode(), n.cfg))
 # WF-008C track D: a request names its adapter from a closed list (forgesched.request.ADAPTERS), so the name IS the kind
 for nm, entry in (("claude", CLAUDE), ("synthetic", SYNTH), ("claude-code", SYNTH), ("synthetic-acceptance", CLAUDE)):
     e = C.raises("adapters set: the name %s for kind %s is refused (a request could never select it as declared)"

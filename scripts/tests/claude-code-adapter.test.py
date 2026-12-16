@@ -984,9 +984,12 @@ PINNED = "claude-haiku-5-5"
 KEY_GRANT = ("ANTHROPIC_API_KEY=env:WF_ANTHROPIC_KEY",)
 
 
+D7_TURNS = {"native-execute": 4, "native-review": 2}      # integration.md §3 run definition
+
+
 def container_adapter(**kw):
     base = dict(claude="/usr/local/bin/claude", plugin_dir="/opt/wellforge/plugin", credential_mode="api-key-container",
-                grants=KEY_GRANT, model=PINNED, platform="linux")
+                grants=KEY_GRANT, model=PINNED, platform="linux", max_turns=dict(D7_TURNS), max_output_tokens=2048)
     base.update(kw)
     return ClaudeCodeExecutionAdapter(**base)
 
@@ -998,9 +1001,22 @@ def api_key_container_is_a_distinct_configured_mode():
     raises(ValueError, container_adapter, model="--fallback-model x")
     raises(ValueError, container_adapter, model="haiku 5")
     raises(ValueError, container_adapter, bare="yes")
+    # WF-008C D7 limits: required, explicit, bounded; never defaulted
+    raises(ValueError, container_adapter, max_turns=None)
+    raises(ValueError, container_adapter, max_output_tokens=None)
+    raises(ValueError, container_adapter, max_turns={"native-execute": 4})
+    raises(ValueError, container_adapter, max_turns={"native-execute": 4, "native-review": 0})
+    raises(ValueError, container_adapter, max_turns={"native-execute": 51, "native-review": 2})
+    raises(ValueError, container_adapter, max_turns={"native-execute": True, "native-review": 2})
+    raises(ValueError, container_adapter, max_turns={"native-execute": 4, "native-review": 2, "resume": 1})
+    raises(ValueError, container_adapter, max_output_tokens=255)
+    raises(ValueError, container_adapter, max_output_tokens=64001)
+    raises(ValueError, container_adapter, max_output_tokens="2048")
     for mode in ("login", "api-key"):                                       # model/bare are this mode's settings only
         raises(ValueError, adapter, credential_mode=mode, model=PINNED)
         raises(ValueError, adapter, credential_mode=mode, bare=True)
+        raises(ValueError, adapter, credential_mode=mode, max_turns=dict(D7_TURNS))
+        raises(ValueError, adapter, credential_mode=mode, max_output_tokens=2048)
     raises(ValueError, adapter, credential_mode="login", config_dir=None)  # login keeps its host config dir
     assert container_adapter().config_dir is None
 
@@ -1011,9 +1027,12 @@ def api_key_container_argv_is_the_d_settings_1_builder_with_the_pinned_model():
     for proc in CA.PROCEDURES:
         plan = a.launch(ctx(procedure=proc))
         argv = list(plan.argv)
-        assert argv[3:3 + len(BASE_FLAGS)] == [("/opt/wellforge/plugin" if x == PLUGIN else x) for x in BASE_FLAGS], proc
+        assert argv[3:3 + len(BASE_FLAGS) - 1] == [("/opt/wellforge/plugin" if x == PLUGIN else x) for x in BASE_FLAGS[:-1]], proc
         assert _flag_values(argv, "--setting-sources") == ["user"] and "--strict-mcp-config" in argv
-        assert _flag_values(argv, "--settings") == [CA.HARD_SETTINGS]
+        # the hard settings plus the D7 output cap (its env, never the repository's); hooks stay off
+        assert _flag_values(argv, "--settings") == ['{"disableAllHooks":true,"env":{"CLAUDE_CODE_MAX_OUTPUT_TOKENS":"2048"}}']
+        assert json.loads(_flag_values(argv, "--settings")[0])["disableAllHooks"] is True
+        assert _flag_values(argv, "--max-turns") == [str(D7_TURNS[proc])] and argv.count("--max-turns") == 1, proc
         assert _flag_values(argv, "--model") == [PINNED] and argv.count("--model") == 1
         assert "--bare" not in argv and "--fallback-model" not in argv
         assert plan.required_credential_names == ("ANTHROPIC_API_KEY",)

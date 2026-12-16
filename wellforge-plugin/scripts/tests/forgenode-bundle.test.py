@@ -851,7 +851,8 @@ def adapter():
         "import_dir": os.path.join(S, "adapters", "runtime"), "module": mod, "class": cls[0].__name__,
         "contract_module": top + ".execution",
         "settings": {"claude": "/usr/local/bin/claude", "plugin_dir": "/opt/wellforge/plugin",
-                     "credential_mode": "api-key-container", "model": "probe-model"}}, allow_sticky=True)
+                     "credential_mode": "api-key-container", "model": "probe-model",
+                     "max_turns": {"native-execute": 4, "native-review": 2}, "max_output_tokens": 2048}}, allow_sticky=True)
     d = ad.declaration()
     ct = importlib.import_module(top + ".contract")
     ct.runtime_schema()

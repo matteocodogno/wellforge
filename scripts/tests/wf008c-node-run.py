@@ -124,6 +124,23 @@ def _adapter_events(text):
     return out
 
 
+def _claude_result(text):
+    """WF-008C D7: the Claude Code CLI's own `result` line of a harness attempt (stream-json), closed fields and numbers only:
+    never the result text. None when the attempt produced none."""
+    res = None
+    for ln in (text or "").splitlines():
+        o = _json(ln.strip()) if ln.strip().startswith("{") else None
+        if isinstance(o, dict) and o.get("type") == "result" and "subtype" in o:
+            u = o.get("usage") if isinstance(o.get("usage"), dict) else {}
+            mu = o.get("modelUsage") if isinstance(o.get("modelUsage"), dict) else {}
+            res = {"subtype": str(o.get("subtype"))[:40], "is_error": o.get("is_error"), "num_turns": o.get("num_turns"),
+                   "total_cost_usd": o.get("total_cost_usd"),
+                   "usage": {k: u.get(k) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                                                   "cache_read_input_tokens") if isinstance(u.get(k), int)},
+                   "models": sorted(str(m)[:64] for m in mu)[:8]}
+    return res
+
+
 def _relay_decisions(text):
     out = []
     for ln in (text or "").splitlines():
@@ -148,6 +165,7 @@ def cmd_facts(a):
                         "AND json_extract(data, '$.kind') = 'lifecycle' ORDER BY id", (a.run,))
         ev = ((_json(life[-1]["data"]) or {}).get("data") or {}).get("events") if life else None
         out["lifecycle_reason"] = ev[0].get("state_reason") if ev else None
+        out["head"] = ev[0].get("head") if ev else None       # the run's execution revision, as the runner recorded it
         req = _rows(c, "SELECT request_sha256, profile FROM run_requests WHERE run_id = ?", (a.run,))
         out["request"] = req[0] if req else None
         details = {}
@@ -166,6 +184,7 @@ def cmd_facts(a):
                            "why": str(d.get("delegated_why") or d.get("why") or "")[:200] or None,
                            "history_checks": hv.get("checks"), "history_image": hv.get("image_id"),
                            "events": _adapter_events(_read_log(os.path.join(adir, "output.log"))),
+                           "claude": _claude_result(_read_log(os.path.join(adir, "output.log"))),
                            "relay": _relay_decisions(_read_log(os.path.join(adir, "egress.log")))})
                 atts.append(at)
             t["attempts"] = atts
@@ -527,6 +546,61 @@ def judge(mode, f, a):
         check(bool(why), "an attempt was refused credential_unavailable (%d)" % len(why))
         check(not exposures, "no credential was exposed")
         check(not _accepted(f), "the run is not accepted")
+    elif mode == "d7":
+        # integration.md §3: D7 decides elements 1-6 (infrastructure); the gate verdict is the TASK result, reported apart
+        # (OBSERVED), never a D7 pass or failure. The spend and request bounds are the §3.1-measured figures (stop conditions).
+        harness = {"execute": "native-execute", "review": "native-review"}
+        turns = {"execute": a.max_turns_execute, "review": a.max_turns_review}
+        cost = 0.0
+        for ref, proc in harness.items():
+            atts = _atts(f, ref)
+            check(len(atts) == 1, "%s: exactly one harness attempt (max_attempts 1, no retry, no remediation): %d" % (ref, len(atts)))
+            for at in atts:
+                aid = at.get("attempt_id")
+                recs = [r for r in a1 if r.get("attempt_id") == aid]
+                check(len(recs) == 1 and recs[0].get("procedure") == proc and recs[0].get("consumed_at"),
+                      "element 2, %s: its own A1 record (%s) consumed exactly once" % (ref, proc))
+                check(any(e.get("attempt_id") == aid and e.get("grant_name") == a.slot for e in exposures),
+                      "element 1, %s: the exposure of %s recorded before delivery (names only)" % (ref, a.slot))
+                relay = at.get("relay") or []
+                allowed = [d for d in relay if d.get("decision") == "allowed"]
+                check(bool(allowed) and all(d.get("host") == a.host and str(d.get("port", 443)) == "443" for d in allowed),
+                      "element 3, %s: the per-run relay allowed %s:443 and nothing else (%d allowed of %d logged)"
+                      % (ref, a.host, len(allowed), len(relay)))
+                cr = at.get("claude") or {}
+                check(bool(cr) and cr.get("models") == [a.model],
+                      "element 4, %s: the pinned CLI ran and reported usage for the pinned model only (%s, %s, turns %s)"
+                      % (ref, cr.get("subtype"), cr.get("models"), cr.get("num_turns")))
+                nt = cr.get("num_turns")
+                check(isinstance(nt, int) and nt <= turns[ref] + 1,
+                      "stop condition, %s: turns within the measured bound (num_turns %s <= max_turns %d + 1, §3.1)"
+                      % (ref, nt, turns[ref]))
+                c = cr.get("total_cost_usd")
+                cost += c if isinstance(c, (int, float)) else 0.0
+                out.append(("OBSERVED", "%s: CLI-reported usage %s, cost estimate USD %s" % (ref, cr.get("usage"), c)))
+        check(cost <= a.max_cost, "stop condition: the CLI-reported cost of the run, USD %.4f, is within the per-run figure "
+              "USD %.2f (§3.2; the provider console is the authority)" % (cost, a.max_cost))
+        consumed = sorted(r.get("record_id") for r in a1)
+        check(len(consumed) == len(set(consumed)) == 2, "element 2: two distinct records, the review's is not the execute's")
+        for ref in GATE_TASKS:
+            last = (_atts(f, ref) or [{}])[-1]
+            check(bool(last.get("history_checks")) and (not a.hv_image or last.get("history_image") == a.hv_image),
+                  "element 5, %s: the trusted history verifier ran (pinned verifier image) and its checks are bound" % ref)
+        check(run.get("state") == "closed" and all(at.get("state") not in ("running", "pending", "launching", "queued")
+                                                   for at in _atts(f)),
+              "element 6: the run closed with every attempt terminal")
+        out.append(("OBSERVED", "TASK RESULT (not D7): the gate-decided verdict is %s (result %s); head %s"
+                    % (f.get("lifecycle_reason"), run.get("result"), str(f.get("head"))[:12])))
+    elif mode == "d7-unauthorized":
+        # N3 with the provider slot present: no A1 record -> refused before the vault copy, no exposure, no provider byte
+        atts = [at for ref in ("execute", "review") for at in _atts(f, ref)]
+        why = [at for at in atts if "authorization" in json.dumps([at.get("state_reason"), at.get("class"), at.get("why")])]
+        check(bool(why), "N3: the harness attempt was refused for its missing authorization (%d)" % len(why))
+        check(not a1 and not exposures, "N3: no A1 record consumed and no credential exposure recorded")
+        check(not [d for at in atts for d in at.get("relay") or [] if d.get("decision") == "allowed"],
+              "N3: no connection reached the provider")
+        check(not [at for at in atts if at.get("claude")], "N3: the CLI never ran")
+        check(not _accepted(f), "N3: the run is not accepted")
     else:
         raise SystemExit("unknown judge mode %r" % mode)
     return out
@@ -556,13 +630,18 @@ def main(argv):
     s.add_argument("--state", required=True)
     s.add_argument("run")
     s = sub.add_parser("judge")
-    s.add_argument("mode", choices=("accepted", "enforcement", "cancel", "restart", "credential-refused", "credential-free"))
+    s.add_argument("mode", choices=("accepted", "enforcement", "cancel", "restart", "credential-refused", "credential-free",
+                                    "d7", "d7-unauthorized"))
     s.add_argument("facts")
     s.add_argument("--digest")
     s.add_argument("--hv-image", dest="hv_image")
     s.add_argument("--slot")
     s.add_argument("--host", default="example.com")
     s.add_argument("--since")
+    s.add_argument("--model", default="claude-haiku-5-5")
+    s.add_argument("--max-turns-execute", dest="max_turns_execute", type=int, default=4)
+    s.add_argument("--max-turns-review", dest="max_turns_review", type=int, default=2)
+    s.add_argument("--max-cost", dest="max_cost", type=float, default=3.06)
     a = ap.parse_args(argv)
     if a.cmd == "judge":
         return cmd_judge(a)

@@ -268,3 +268,38 @@ reproduction is not G1.
 - **Teardown.** Run `g1-host.sh guest wrapup` (it cancels open runs, waits for them and reports each run's
   reconciliation), then `collect` (which also copies `diag-<instance>/`), then `destroy`. CI runs `wrapup` and uploads
   the diagnostics with the evidence, under `if: always()`.
+
+## 7. G2/D7 window (integration.md §3, §7.26; operator decision 2026-12-16, "option 1")
+
+The paid integrated run. It is never started before all of these hold:
+- the G2 candidate's integration CI is green;
+- the operator has confirmed the provider controls (§3.2): a dedicated workspace whose spend limit is at or below the
+  remaining envelope, low rate limits, a dedicated revocable key, and the price recheck.
+
+- **Window.** `G1_WINDOW=g2` at `create`: 3 hours, a fresh guest, and the watchdog as in §6. The pre phases, `images`,
+  `register` and `harness` are G1's, repeated on the G2 candidate. The install also declares `ANTHROPIC_API_KEY`
+  (purpose `harness:claude-code`).
+- **The operator step** (`g1-host.sh operator`) has two no-echo prompts in the guest:
+  1. The GitHub username and the read-only GHCR token. Revoke the token when asked.
+  2. The Anthropic key (`d7key`). It goes on stdin to `forge-node credential set ANTHROPIC_API_KEY` and is dropped.
+     Never paste it into chat, a command line or a file.
+- **`g1-host.sh post`** runs `register harness d7config d7n3 d7run d7n5 final summary`:
+  - `d7config`: adapters.json with `claude-code` only (`claude-haiku-5-5`, max turns 4/2, output cap 2048).
+  - `d7n3`: N3 with the slot present. A D7 request with no A1 record must be refused before the vault copy, with no
+    exposure and no provider connection.
+  - `d7run`: P1.
+    - Two A1 records (execute, review), bound to the derived harness image Id. One submit, `max_attempts 1`, no
+      remediation. It never submits twice.
+    - The judge decides elements 1–6 and the stop conditions: turns, at most $3.06 CLI-reported, only
+      `api.anthropic.com:443`.
+    - The gate verdict and the fixture criterion are reported apart, as the TASK RESULT.
+  - `d7n5`: the key, read from the vault on stdin, searched everywhere. Counts only.
+- **Stop.** A failed phase stops the window, and nothing is re-submitted. Revoke the key at the console at once.
+- **Usage.** Compare the provider console's usage for the workspace with the per-run figure ($3.06) and the $5 total
+  before revoking.
+- **Revocation** (`g1-host.sh d7revoke`, interactive, always, including after a failure):
+  1. Revoke the key at the console, then type `REVOKED`.
+  2. The guest checks that a request with the key returns 401. This runs before `credential remove`, because the vault
+     holds the only copy.
+  3. It runs `credential remove`, restarts the service, checks the slot is refused, and reports the A1 records.
+- **Teardown.** Then `collect` and `destroy`, as in §4.4.

@@ -2095,6 +2095,32 @@ jobs:
           WF_REQUIRE_CLAUDE_CLI: "1"
         run: WF_CLAUDE_CLI="$RUNNER_TEMP/cc/node_modules/.bin/claude" python3 scripts/tests/claude-code-settings-boundary.test.py
 
+  claude-code-apikey-limits:
+    name: Claude Code API-key mode limits (pinned official linux-arm64 CLI, fake API through a CONNECT proxy)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # WF-008C integration.md §3.1, the verification before G2. The pinned OFFICIAL binary (the lock's URL; the test refuses
+      # any other size or sha256) runs in the bootstrap's api-key-container environment against a fake Messages API reached
+      # only through a local CONNECT proxy that admits api.anthropic.com:443. No model, no credential: the key is synthetic and
+      # no secret of this repository is exposed to the job. It measures the request count per --max-turns, the output-token
+      # cap, the deadline kill, the key's only header and the hosts contacted.
+      - name: Download the pinned official binary (temp dir; checked by the test)
+        run: |
+          set -eu
+          URL="$(python3 -c 'import json; print(json.load(open("adapters/worker-image-claude/harness.lock.json"))["binary"]["url"])')"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/claude" "$URL"
+          chmod 0755 "$RUNNER_TEMP/claude"
+      - name: Measured limits of the container API-key mode
+        env:
+          WF_REQUIRE_CLAUDE_CLI: "1"
+        run: WF_CLAUDE_CLI="$RUNNER_TEMP/claude" python3 scripts/tests/claude-code-apikey-limits.test.py
+
   forgeworker-docker-rootless:
     name: forgeworker real Docker (Linux, rootless dockerd as the runner user)
     runs-on: ubuntu-24.04
@@ -2800,6 +2826,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - adapter-smoke
+      - claude-code-apikey-limits
       - claude-code-settings-boundary
       - cli
       - evals-preflight

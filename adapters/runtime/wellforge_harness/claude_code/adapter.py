@@ -103,6 +103,18 @@ DENIED_TOOLS = {
 # configure (the dedicated config dir's included). With `--setting-sources user` no repository
 # hook is loaded at all; this stays as the second layer (observed, 2.1.334: no hook ran either way).
 HARD_SETTINGS = '{"disableAllHooks":true}'
+# api-key-container (WF-008C D7 limits, integration.md §3): per-procedure `--max-turns` and the per-request output cap,
+# both REQUIRED settings of the mode. The cap travels as the hard settings' `env` (CLAUDE_CODE_MAX_OUTPUT_TOKENS), never
+# from the repository, the request or the bootstrap; whether the pinned CLI honours each is measured (§3.1,
+# scripts/tests/claude-code-apikey-limits.test.py), never assumed.
+MAX_TURNS_RANGE = (1, 50)
+MAX_OUTPUT_TOKENS_RANGE = (256, 64000)
+OUTPUT_CAP_ENV = "CLAUDE_CODE_MAX_OUTPUT_TOKENS"
+
+
+def container_settings(max_output_tokens):
+    """The api-key-container mode's `--settings` JSON: the hard settings plus the output cap."""
+    return '{"disableAllHooks":true,"env":{"%s":"%d"}}' % (OUTPUT_CAP_ENV, max_output_tokens)
 # `--setting-sources`: the dedicated config dir only (D-SETTINGS-1). Never `project` or `local`.
 SETTING_SOURCES = "user"
 # The CLI controls this adapter's boundary depends on; readiness refuses a CLI that lacks one.
@@ -153,7 +165,8 @@ class ClaudeCodeExecutionAdapter:
                  timeout_s: int = 3600, probe_timeout_s: float = 20.0,
                  probe: Optional[Callable[..., Any]] = None,
                  controls_probe: Optional[Callable[..., Any]] = None,
-                 platform: Optional[str] = None, model: Optional[str] = None, bare: bool = False):
+                 platform: Optional[str] = None, model: Optional[str] = None, bare: bool = False,
+                 max_turns: Optional[dict] = None, max_output_tokens: Optional[int] = None):
         if credential_mode not in CREDENTIAL_MODES:
             raise ValueError(f"credential_mode must be one of {CREDENTIAL_MODES}")
         self.credential_mode = credential_mode
@@ -164,11 +177,20 @@ class ClaudeCodeExecutionAdapter:
         if credential_mode == API_KEY_CONTAINER:
             if not isinstance(model, str) or not _SAFE_ARG.match(model) or any(c.isspace() for c in model):
                 raise ValueError("api-key-container needs the pinned model name (`model`)")
-        elif model is not None or bare:
-            raise ValueError("model and bare are settings of the api-key-container mode only")
+            lo, hi = MAX_TURNS_RANGE
+            if not isinstance(max_turns, dict) or set(max_turns) != set(PROCEDURES) or not all(
+                    isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi for v in max_turns.values()):
+                raise ValueError(f"api-key-container needs max_turns for exactly {PROCEDURES}, each an integer in {lo}..{hi}")
+            lo, hi = MAX_OUTPUT_TOKENS_RANGE
+            if isinstance(max_output_tokens, bool) or not isinstance(max_output_tokens, int) or not lo <= max_output_tokens <= hi:
+                raise ValueError(f"api-key-container needs max_output_tokens, an integer in {lo}..{hi}")
+        elif model is not None or bare or max_turns is not None or max_output_tokens is not None:
+            raise ValueError("model, bare, max_turns and max_output_tokens are settings of the api-key-container mode only")
         if not isinstance(bare, bool):
             raise ValueError("bare must be a boolean")
         self.model, self.bare = model, bare
+        self.max_turns = dict(max_turns) if max_turns is not None else None
+        self.max_output_tokens = max_output_tokens
         if isinstance(grants, (str, bytes)):
             raise TypeError("grants must be a sequence of grant specs, not one string")
         self.grants = tuple(grants)
@@ -337,7 +359,8 @@ class ClaudeCodeExecutionAdapter:
         argv = [self.claude, "-p", prompt,
                 "--output-format", "stream-json", "--verbose",
                 "--setting-sources", SETTING_SOURCES, "--strict-mcp-config",
-                "--plugin-dir", self.plugin_dir, "--settings", HARD_SETTINGS,
+                "--plugin-dir", self.plugin_dir, "--settings",
+                container_settings(self.max_output_tokens) if self.credential_mode == API_KEY_CONTAINER else HARD_SETTINGS,
                 "--permission-mode", PERMISSION_MODES[ctx.procedure],
                 "--permission-prompts", "none",
                 "--disallowed-tools", *DENIED_TOOLS[ctx.procedure],
@@ -355,7 +378,7 @@ class ClaudeCodeExecutionAdapter:
             # the pinned model only: no override from the request, no escalation, no fallback model
             if ctx.model is not None and ctx.model != self.model:
                 raise ValueError(f"api-key-container runs only the pinned model; {ctx.model!r} is refused")
-            argv += ["--model", self.model]
+            argv += ["--model", self.model, "--max-turns", str(self.max_turns[ctx.procedure])]
         elif ctx.model is not None:
             if not _SAFE_ARG.match(ctx.model) or any(c.isspace() for c in ctx.model):
                 raise ValueError(f"model {ctx.model!r} is not a model name")

@@ -24,7 +24,8 @@ few settings; WHERE its code is is fixed by the release (never a path from the f
 
     {"schema": "wellforge-node-adapters/1",
      "adapters": {"claude-code": {"kind": "claude-code", "model": "claude-haiku-5-5", "bare": false,
-                                  "credential_slot": "ANTHROPIC_API_KEY", "timeout_s": 3600},
+                                  "credential_slot": "ANTHROPIC_API_KEY", "timeout_s": 3600,
+                                  "max_turns": {"native-execute": 4, "native-review": 2}, "max_output_tokens": 2048},
                   "synthetic-acceptance": {"kind": "synthetic-acceptance",
                                            "deliverable": {"path": "hello.txt", "content": "hi\\n"},
                                            "digest_probe": {"name": "WF008C_SYNTHETIC", "expected_sha256": "<64 hex>"},
@@ -56,6 +57,7 @@ SCHEMA = "wellforge-node-adapters/1"
 MAX_ADAPTERS_FILE = 64 * 1024
 MAX_ADAPTERS = 16
 KIND_CLAUDE = "claude-code"
+CLAUDE_PROCEDURES = ("native-execute", "native-review")     # the adapter's PROCEDURES (not imported: forgenode stays apart)
 KIND_SYNTHETIC = "synthetic-acceptance"
 KINDS = (KIND_CLAUDE, KIND_SYNTHETIC)
 TEST_DOUBLE_NAMES = ("fake",)                       # forgesched.config.TEST_DOUBLE_NAMES (checked again there)
@@ -97,7 +99,8 @@ def validate_entry(name, e, cfg):
         raise _bad("%s.kind is one of %s" % (where, ", ".join(KINDS)), adapter=name)
     kind = e["kind"]
     if kind == KIND_CLAUDE:
-        allowed, required = {"kind", "model", "bare", "credential_slot", "timeout_s"}, {"kind", "model"}
+        allowed = {"kind", "model", "bare", "credential_slot", "timeout_s", "max_turns", "max_output_tokens"}
+        required = {"kind", "model", "max_turns", "max_output_tokens"}
     else:
         allowed, required = {"kind", "deliverable", "digest_probe", "egress_probe", "timeout_s", "hold_s"}, {"kind"}
     extra, missing = sorted(set(e) - allowed), sorted(required - set(e))
@@ -113,6 +116,12 @@ def validate_entry(name, e, cfg):
             raise _bad("%s.model is the pinned model name" % where, adapter=name)
         if not isinstance(e.get("bare", False), bool):
             raise _bad("%s.bare is a boolean" % where, adapter=name)
+        # WF-008C D7 limits (integration.md §3): explicit, never defaulted; the adapter refuses them again
+        mt = e["max_turns"]
+        if not isinstance(mt, dict) or set(mt) != set(CLAUDE_PROCEDURES) or not all(_ints(v, 1, 50) for v in mt.values()):
+            raise _bad("%s.max_turns is {%s} with integers in 1..50" % (where, ", ".join(CLAUDE_PROCEDURES)), adapter=name)
+        if not _ints(e["max_output_tokens"], 256, 64000):
+            raise _bad("%s.max_output_tokens is an integer in 256..64000" % where, adapter=name)
         slot = e.get("credential_slot", CLAUDE_KEY)
         if not isinstance(slot, str) or slot not in CF.slot_names(cfg):
             raise _bad("%s.credential_slot %r is not a declared credential slot" % (where, slot), adapter=name,
@@ -218,7 +227,8 @@ def declarations(layout, cfg, specs, *, profile_check=None):
         if s["kind"] == KIND_CLAUDE:
             grant = "%s=env:%s" % (CLAUDE_KEY, s["credential_slot"])
             settings = {"claude": CLAUDE_BIN, "plugin_dir": CLAUDE_PLUGIN_DIR, "credential_mode": "api-key-container",
-                        "grants": [grant], "model": s["model"], "bare": s["bare"]}
+                        "grants": [grant], "model": s["model"], "bare": s["bare"],
+                        "max_turns": dict(s["max_turns"]), "max_output_tokens": s["max_output_tokens"]}
             if "timeout_s" in s:
                 settings["timeout_s"] = s["timeout_s"]
             decls[name] = {"import_dir": os.path.join(rr, HARNESS_RUNTIME), "module": CLAUDE_MODULE, "class": CLAUDE_CLASS,

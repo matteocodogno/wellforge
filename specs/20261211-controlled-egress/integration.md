@@ -346,7 +346,7 @@ A manually exported key, a standalone `claude -p`, a provider smoke test, or any
 
 N1, N2, N4 and N6 run in G1 without the credential where possible. In G2 they are repeated only where the credential's presence changes the path, which is N3 with a present slot, and N5.
 
-### 3.1 Container API-key mode (adapter; design, not implemented)
+### 3.1 Container API-key mode (adapter; implemented, limits measured on the pinned CLI 2026-12-16, §7.26)
 
 - **A distinct mode.** Container API-key execution is a new, separately named authentication mode of the WF-009
   Claude Code adapter (for example `api-key-container`). It is selectable only when **all** of these hold:
@@ -402,6 +402,25 @@ N1, N2, N4 and N6 run in G1 without the credential where possible. In G2 they ar
     - that the scheduler deadline kills the CLI and stops further requests.
 
   The results are recorded, and they replace every assumption in §3.2.
+- **Measured (2026-12-16, §7.26).** `scripts/tests/claude-code-apikey-limits.test.py` on the official 2.1.334 linux-arm64
+  binary (the lock's sha256), with the bootstrap's own environment, through a CONNECT proxy admitting only
+  `api.anthropic.com:443`, against a fake Messages API that always asks for another tool call:
+  - **Requests per invocation** (identical on repeat): `native-execute` at `--max-turns 4` makes **4** Messages requests;
+    `native-review` at `--max-turns 2` makes **2**. Each invocation also makes 7 configuration GETs
+    (`/api/claude_code/policy_limits` ×5, `/api/claude_code/settings` ×2) to the same host. The CLI stops with
+    `error_max_turns` and reports `num_turns` = max turns + 1. So one D7 run makes at most **6 Messages requests**.
+  - **Output cap:** `CLAUDE_CODE_MAX_OUTPUT_TOKENS` in the adapter's hard `--settings` env is every request's `max_tokens`
+    (2048; 1024 when configured so). Without it the CLI sends 128000.
+  - **Deadline:** after a SIGKILL, no further request and no further CONNECT arrives.
+  - **Key:** only in `x-api-key`; no `authorization` header; not in a path, a body, the output or a file the CLI wrote.
+  - **Hosts and model:** every CONNECT is `api.anthropic.com:443`; every request names `claude-haiku-5-5`.
+  - **Hostile repository:** the D-SETTINGS-1 set and the F2 set change nothing: no hook, helper or MCP server runs; no
+    request leaves for the repository's endpoint; no model, cap or key change takes effect. The reviewer runs no Bash.
+    Execute runs Bash because the adapter's own execute tool list allows it (WF-009), not because of the repository.
+    `CLAUDE.local.md` did not reach the request, and the repository's agents, skills and commands were not listed.
+  - **Not measured:** the CLI's retries on provider errors (the fake never errors). A 429 or 402 is a stop condition, and
+    the deadline and the rate limits bound the rest.
+  - **`--bare`:** not added. The boundary holds without it, and D3's reserved shape is not evidence.
 
 ### 3.2 Spending envelope (USD 10 accepted 2026-12-12; paid execution not authorized)
 
@@ -421,6 +440,9 @@ N1, N2, N4 and N6 run in G1 without the credential where possible. In G2 they ar
 **Estimate (planning only).**
 - Assumptions: at most 36 requests over P1 and a P2 refused before dispatch, with the request count replaced by the measured §3.1 figure; up to 60K input tokens priced as cache writes at 1.25×; and 2048 output tokens.
 - Result: 36 × (60K × $0.125/M + 2048 × $0.50/M) ≈ **$0.31**.
+- **Replaced by the §3.1 measurement (2026-12-16):** P1 makes at most **6 Messages requests** (4 + 2). The per-run figure
+  for the stop conditions is **6 × $0.51 = $3.06** (the in-flight worst case below), and the request-count bound is 6
+  Messages requests (plus 7 configuration GETs per attempt). The judge applies both.
 
 **Enforceable controls** (each verified, before G2, to exist and to behave as configured):
 - **Provider workspace spend limit** on a dedicated API workspace:
@@ -1696,3 +1718,49 @@ authorized by the operator. The GHCR step exited 0, and the token was revoked.
 - T9b and the G2 half of T10 remain open.
 
 No Anthropic credential was requested, and nothing was spent ($0). G2 waits for an operator decision.
+
+### 7.26 G2 preparation (operator, 2026-12-16: "Go with option 1")
+
+This is planned preparation, not a remediation round. Rounds stay at 10 of 10.
+
+**Correction.** Option 1 was proposed as "the product code wouldn't change". That was wrong. The adapter never passed
+`--max-turns` and nothing set `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, so §3's limits did not exist in the product:
+- `adapters/runtime/wellforge_harness/claude_code/adapter.py`: in `api-key-container` mode, `max_turns` (per procedure,
+  1..50) and `max_output_tokens` (256..64000) are required. The argv adds `--model`, `--max-turns`, and `--settings` with
+  the hard settings plus the output-cap env. Other modes refuse them.
+- `wellforge-plugin/scripts/forgenode/wiring.py`: the `claude-code` adapter entry requires `max_turns` and
+  `max_output_tokens`, validates them and passes them to the adapter.
+
+**Verification before G2 (§3.1).** `scripts/tests/claude-code-apikey-limits.test.py` (M1–M6) passed on the pinned
+binary in a disposable arm64 Linux VM: 51 checks, 0 failed. The figures are in §3.1. The first M6 run failed on a wrong
+expectation of mine: the Bash marker ran in `native-execute`, which allows Bash by the adapter's own tool list. The check
+now derives the expectation from that list; the reviewer runs none. A new CI job (`claude-code-apikey-limits`, arm64)
+runs the test on the lock's binary, and the release guard requires it.
+
+**G2 driver** (`g1/`, window `G1_WINDOW=g2`):
+- The install also declares `ANTHROPIC_API_KEY`. The operator step takes the GHCR token, then the key at a second
+  no-echo prompt (`d7key`).
+- Post phases: `register harness d7config d7n3 d7run d7n5 final summary`.
+  - `d7run` refuses to submit twice: a paid dispatch is never retried, and P2 is an operator decision.
+  - Its judge (`wf008c-node-run.py judge d7`) checks elements 1–6 and the stop conditions: turns, cost of at most
+    $3.06, only `api.anthropic.com:443`. It reports the task result and the fixture criterion apart.
+- `g1-host.sh d7revoke` (interactive) runs the revocation after the operator revokes at the console. The 401 check
+  comes before `credential remove`, because the vault holds the only copy.
+
+**Images.** Unchanged: `wf008c-pinned-images.py` agrees with this checkout's gate-runtime closure (`6333a51b…`).
+`bootstrap.py` is untouched, and the adapter runs host-side in no image. Nothing is republished.
+
+**G1 evidence applicability.** G1 (§7.25) ran on `733a556`. Since then the installed bundle changed:
+- The Claude adapter and the `claude-code` wiring entry changed. G1 never exercised them: its runs use the synthetic
+  adapter.
+- The driver's acceptance path is unchanged (`SLOT_ARGS` is the same single slot outside g2).
+- The bundle digest differs, so G1's evidence is not carried over by assumption:
+  - CI run 15 re-runs the installed-node acceptance job on the new candidate;
+  - the G2 window repeats `stage`→`harness` and `final` on that candidate.
+
+**Before the key is requested:**
+1. CI run 15 of 17 must be green on the new candidate.
+2. The operator must confirm the provider controls (§3.2):
+   - a workspace spend limit at or below the remaining envelope (suggested $5);
+   - low rate limits;
+   - the price recheck.

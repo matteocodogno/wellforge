@@ -147,5 +147,93 @@ try:
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
+# ── WF-008C D7: the judge's d7 and d7-unauthorized modes on facts documents (pure; `judge`, the guest's own command) ──
+def _judge(mode, facts, *extra):
+    d = tempfile.mkdtemp(prefix="wf-d7j-")
+    try:
+        fp = os.path.join(d, "facts.json")
+        with open(fp, "w") as fh:
+            json.dump(facts, fh)
+        r = subprocess.run([sys.executable, "-I", HELPER, "judge", mode, fp, "--slot", "ANTHROPIC_API_KEY",
+                            "--host", "api.anthropic.com", "--hv-image", "sha256:hv", *extra], capture_output=True, text=True)
+        rows = [ln.split("|", 1) for ln in r.stdout.splitlines() if "|" in ln]
+        return r.returncode, rows
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _harness_att(aid, turns, cost, relay=None, models=("claude-haiku-5-5",)):
+    return {"attempt_id": aid, "state": "succeeded",
+            "relay": relay if relay is not None else [{"host": "api.anthropic.com", "port": 443, "decision": "allowed"},
+                                                      {"host": "example.org", "port": 443, "decision": "denied"}],
+            "claude": {"subtype": "success", "num_turns": turns, "total_cost_usd": cost, "models": list(models),
+                       "usage": {"input_tokens": 100, "output_tokens": 20}}}
+
+
+def _d7_facts(**over):
+    f = {"ok": True, "run": {"run_id": "r1", "state": "closed", "result": "completed"}, "lifecycle_reason": "accepted",
+         "head": "a" * 40, "request": {"request_sha256": "d" * 64},
+         "tasks": [{"ref": "execute", "state": "succeeded", "attempts": [_harness_att("ae", 3, 0.01)]},
+                   {"ref": "review", "state": "succeeded", "attempts": [_harness_att("ar", 2, 0.005)]},
+                   {"ref": "prepare", "attempts": [{"attempt_id": "p", "state": "succeeded", "history_checks": ["c"],
+                                                    "history_image": "sha256:hv"}]},
+                   {"ref": "verify", "attempts": [{"attempt_id": "v", "state": "succeeded", "history_checks": ["c"],
+                                                   "history_image": "sha256:hv"}]}],
+         "a1": [{"attempt_id": "ae", "record_id": "r-e", "procedure": "native-execute", "consumed_at": "t"},
+                {"attempt_id": "ar", "record_id": "r-r", "procedure": "native-review", "consumed_at": "t"}],
+         "exposures": [{"attempt_id": "ae", "grant_name": "ANTHROPIC_API_KEY"}, {"attempt_id": "ar", "grant_name": "ANTHROPIC_API_KEY"}]}
+    f.update(over)
+    return f
+
+
+rc, rows = _judge("d7", _d7_facts())
+check("d7: a complete run passes every infrastructure element (exit 0, no FAIL)", (rc, [t for r, t in rows if r == "FAIL"]), (0, []))
+true("d7: the gate verdict is reported as the TASK result, apart from D7",
+     any(r == "OBSERVED" and t.startswith("TASK RESULT (not D7)") for r, t in rows))
+rc, rows = _judge("d7", _d7_facts(lifecycle_reason="remediation", run={"run_id": "r1", "state": "closed", "result": "partial"}))
+check("d7: a remediation verdict is a task result, never a D7 failure", rc, 0)
+bad = _d7_facts()
+bad["tasks"][0]["attempts"][0]["relay"].append({"host": "telemetry.example", "port": 443, "decision": "allowed"})
+check("d7: an allowed connection to another host fails element 3", _judge("d7", bad)[0], 1)
+bad = _d7_facts(a1=[_d7_facts()["a1"][0], dict(_d7_facts()["a1"][1], record_id="r-e")])
+check("d7: the review consuming the execute's record id fails element 2", _judge("d7", bad)[0], 1)
+bad = _d7_facts()
+bad["tasks"][0]["attempts"][0]["claude"]["num_turns"] = 6
+check("d7: more turns than max_turns + 1 is a stop condition", _judge("d7", bad)[0], 1)
+bad = _d7_facts()
+bad["tasks"][0]["attempts"][0]["claude"]["total_cost_usd"] = 3.5
+check("d7: a CLI-reported cost above the per-run figure is a stop condition", _judge("d7", bad)[0], 1)
+bad = _d7_facts()
+bad["tasks"][0]["attempts"][0]["claude"]["models"] = ["claude-haiku-5-5", "claude-opus-5-5"]
+check("d7: usage for another model fails element 4 (no escalation)", _judge("d7", bad)[0], 1)
+bad = _d7_facts(exposures=[])
+check("d7: no exposure record fails element 1", _judge("d7", bad)[0], 1)
+bad = _d7_facts()
+bad["tasks"][0]["attempts"].append(_harness_att("ae2", 1, 0.0))
+check("d7: a second harness attempt (a retry) fails", _judge("d7", bad)[0], 1)
+n3 = _d7_facts(lifecycle_reason="incomplete", a1=[], exposures=[],
+               tasks=[{"ref": "execute", "state": "failed", "attempts": [
+                   {"attempt_id": "ae", "state": "failed", "class": "authorization_refused", "relay": [], "claude": None}]}])
+check("d7-unauthorized (N3): refused for its authorization, nothing exposed, no provider byte (exit 0)",
+      _judge("d7-unauthorized", n3)[0], 0)
+bad = dict(n3, exposures=[{"attempt_id": "ae", "grant_name": "ANTHROPIC_API_KEY"}])
+check("d7-unauthorized (N3): an exposure without a record fails", _judge("d7-unauthorized", bad)[0], 1)
+
+import importlib.util as _ilu  # noqa: E402
+_spec = _ilu.spec_from_file_location("wf008c_node_run_t", HELPER)
+_NR = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_NR)
+_log = "\n".join([json.dumps({"type": "system", "subtype": "init", "model": "claude-haiku-5-5"}),
+                  json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "num_turns": 5,
+                              "result": "MODEL-TEXT-MARKER", "total_cost_usd": 0.0123,
+                              "usage": {"input_tokens": 1200, "output_tokens": 80, "service_tier": "standard"},
+                              "modelUsage": {"claude-haiku-5-5": {"inputTokens": 1200}}})])
+cr = _NR._claude_result(_log)
+check("facts: the CLI result line keeps closed fields and numbers (subtype, turns, cost, token counts, models)",
+      cr, {"subtype": "error_max_turns", "is_error": True, "num_turns": 5, "total_cost_usd": 0.0123,
+           "usage": {"input_tokens": 1200, "output_tokens": 80}, "models": ["claude-haiku-5-5"]})
+true("facts: the model's result text is never kept", "MODEL-TEXT-MARKER" not in json.dumps(cr))
+check("facts: an attempt without a CLI result line has none", _NR._claude_result("not json\n{}"), None)
+
 print("wf008c-node-diag: %d failed" % len(FAILS))
 sys.exit(1 if FAILS else 0)

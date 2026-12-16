@@ -344,7 +344,8 @@ a name selects and its few settings; where the code is, and which image and CLI 
 
 ```json
 {"schema": "wellforge-node-adapters/1",
- "adapters": {"claude-code": {"kind": "claude-code", "model": "claude-haiku-5-5", "credential_slot": "ANTHROPIC_API_KEY"},
+ "adapters": {"claude-code": {"kind": "claude-code", "model": "claude-haiku-5-5", "credential_slot": "ANTHROPIC_API_KEY",
+                              "max_turns": {"native-execute": 4, "native-review": 2}, "max_output_tokens": 2048},
               "synthetic-acceptance": {"kind": "synthetic-acceptance",
                                        "deliverable": {"path": "hello.txt", "content": "hello\n"},
                                        "digest_probe": {"name": "ANTHROPIC_API_KEY", "expected_sha256": "<sha256 of the stored value>"},
@@ -361,8 +362,14 @@ a name selects and its few settings; where the code is, and which image and CLI 
 
 - **`claude-code`** (production): WF-009's Claude Code adapter in its `api-key-container` mode only, from the release
   (`<release>/wellforge/adapters/runtime`), run in the node-derived harness image under controlled egress. The key is the
-  declared slot (`credential_slot`, default `ANTHROPIC_API_KEY`), granted per attempt only through an A1 record. Optional:
-  `bare`, `timeout_s`.
+  declared slot (`credential_slot`, default `ANTHROPIC_API_KEY`), granted per attempt only through an A1 record.
+  Required limits:
+  - `max_turns`: `--max-turns` per procedure, `native-execute` and `native-review`, each an integer in 1..50;
+  - `max_output_tokens`: the per-request output cap (`CLAUDE_CODE_MAX_OUTPUT_TOKENS` in the CLI's hard settings), 256..64000.
+
+  On the pinned CLI, one invocation makes exactly `max_turns` Messages requests, plus 7 configuration requests to the same
+  host (measured: `scripts/tests/claude-code-apikey-limits.test.py`). `--max-turns` is not a request bound in general:
+  the CLI's retries on provider errors were not measured. Optional: `bare`, `timeout_s`.
 - **`synthetic-acceptance`**: a deterministic adapter shipped in the release for installed-node acceptance and the
   installed-artifact CI job. It replaces only the model: it writes the configured deliverable, answers the review, runs the
   in-worker credential digest probe (`forgeworker/digest_probe.py`: match, mismatch or absent, never a value) and

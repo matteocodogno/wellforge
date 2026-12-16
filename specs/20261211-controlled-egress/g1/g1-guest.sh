@@ -55,6 +55,16 @@
 #   D redeploy    a controlled reinstall of a newly pushed sha over this node (quiescent store, product install, register,
 #                 restart, doctor, verify, A20), recorded with the old and new release and digest
 #   D wrapup      before teardown: open runs cancelled and waited for, every run's reconciliation reported
+# G2/D7 phases (window g2 only; integration.md §3, operator authorization 2026-12-16 "Go with option 1"; the install also
+# declares the provider slot ANTHROPIC_API_KEY; the pre phases and images are G1's, repeated on the G2 candidate):
+#   O d7key       THE OPERATOR'S SECOND INPUT: the Anthropic key at a no-echo prompt, on stdin to `credential set` (element 1)
+#   A d7config    adapters.json with the claude-code adapter only: the pinned model, max turns 4/2, output cap 2048
+#   A d7n3        N3 with the slot present: a D7 request with NO A1 record: refused before the vault copy, no provider byte
+#   A d7run       P1, THE PAID RUN: A1 records for execute and review (bound to the derived harness Id), one submit,
+#                 max_attempts 1, no remediation; elements 1-6 judged; the task result and the fixture criterion apart
+#   A d7n5        N5: the key (from the vault, on stdin) searched everywhere, counts only
+#   O d7revoke    after the operator revoked the key at the provider: a request with it returns 401, credential remove,
+#                 restart, refused without it; the A1 records' state reported
 # Every run a phase submits leaves evidence/diag/<phase>-<run>/ (status, diag.json, service and daemon logs, container
 # lifecycle, provenance), collected on success, failure, timeout and interruption, searched for secrets (collect_diag).
 set -euo pipefail
@@ -66,6 +76,12 @@ SRC=/opt/wf-g1/src
 EVF="$G1/evidence/evidence.txt"
 SLOT=WF008C_SYNTHETIC
 SLOT_ARG="$SLOT:test:wf008c-g1"
+# the window kind (g1-host.sh push writes it; absent in CI): g2 = WF-008C G2/D7 (integration.md §3), the paid integrated run
+WMODE="$(cat "$G1/state/window.mode" 2>/dev/null || printf acceptance)"
+KSLOT=ANTHROPIC_API_KEY                  # G2 only: the provider key's slot, declared at install with the release's default purpose
+SLOT_ARGS=(--slot "$SLOT_ARG"); [ "$WMODE" != g2 ] || SLOT_ARGS+=(--slot "$KSLOT:harness:claude-code")
+D7_MODEL=claude-haiku-5-5; D7_TURNS_EXECUTE=4; D7_TURNS_REVIEW=2; D7_OUTPUT_CAP=2048   # integration.md §3 run definition
+D7_MAX_COST=3.06                         # §3.2 per-run figure from the §3.1 measurement (6 Messages requests x USD 0.51)
 PROFILE=claude-code-anthropic
 HELPER="$SRC/scripts/tests/wf008c-g1-node.py"
 
@@ -239,6 +255,26 @@ authorized_run() {
   r="$(submit "$scen" "$f")"
   printf '%s %s' "$r" "$d"
 }
+# G2/D7: the fixture repository (integration.md §3): a baseline, a spec-only commit (the base), objective "add hello.txt
+# containing hi"; and its request (adapter claude-code, controlled egress claude-code-anthropic, max_attempts 1, no
+# remediation). Prints "REQUEST-FILE BASE".
+d7_request() {
+  local d="$G1/req/repo-d7-$1" base
+  rm -rf "$d"; install -d -m 0755 "$G1/req"; install -d -m 0755 -o wellforge -g wellforge "$d"
+  dgit() { (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 /bin/sh -c 'umask 022 && exec "$@"' \
+    dgit git -C "$d" -c user.name=wf-g2 -c user.email=wf-g2@example.invalid -c commit.gpgsign=false "$@"); }
+  dgit init -q -b main
+  printf '# D7 fixture\n' | sudo -u wellforge sh -c 'umask 022; cat > "$1"' sh "$d/README.md"
+  dgit add -A; dgit commit -q -m "chore: baseline"
+  sudo -u wellforge install -d -m 0755 "$d/specs/0001-hello"
+  printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - hello.txt\n---\n\n# Hello\n\n## Goal\n\nAdd a greeting file at the repository root.\n\n- AC-1: hello.txt exists at the repository root and its content is exactly the line `hi` (the two bytes h, i and one newline)\n' \
+    | sudo -u wellforge sh -c 'umask 022; cat > "$1"' sh "$d/specs/0001-hello/spec.md"
+  dgit add -A; dgit commit -q -m "docs: spec 0001-hello"
+  base="$(dgit rev-parse HEAD)"
+  printf '{"schema":"wellforge-run-request/1","request_id":"g2-%s-%s","repo":"%s","base":"%s","feature":"specs/0001-hello","objective":"Add hello.txt containing hi.","acceptance":["AC-1"],"profile":"native","rigor":"production","declared_risk":"low","harness":{"adapter":"claude-code"},"scope":{"paths":["hello.txt"]},"envelope":{"backend":"container","network_policy":"controlled-egress","egress_profile":"%s"},"budgets":{"max_attempts":1,"max_remediation":0},"preauthorized":["spec-approval"]}\n' \
+    "$1" "$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$d" "$base" "$PROFILE" > "$G1/req/d7-$1.json"
+  chmod 0644 "$G1/req/d7-$1.json"; printf '%s %s' "$G1/req/d7-$1.json" "$base"
+}
 # what of an attempt is left on the node daemon (the final phase's set)
 # what of an attempt or a suite is left: every wf-* container but the registered runtime's own daemon-epoch canary
 # (forgeworker.runtime: `wf-canary-<runtime>-<seq>`, label wf.role=canary, created by register-runtime and running for the
@@ -310,7 +346,7 @@ do_install() {   # MODE: install (a fresh node) | redeploy (the product's reinst
   OPHOME="$G1/ophome"; install -d -m 0700 -o "$OP" "$OPHOME"
   cleanop() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$OPHOME" "$@"); }
   cleanop /usr/bin/python3 -I -S -B "$FNSRC" check > "$G1/work/check.json" || die "$1" "first stage: $(head -c 400 "$G1/work/check.json")"
-  cleanop /usr/bin/python3 -I -S -B "$FNSRC" plan --bundle "$B" --digest "$D" --operator "$OP" --authorized-by "$AUTH" --slot "$SLOT_ARG" \
+  cleanop /usr/bin/python3 -I -S -B "$FNSRC" plan --bundle "$B" --digest "$D" --operator "$OP" --authorized-by "$AUTH" "${SLOT_ARGS[@]}" \
     > "$G1/work/plan.json" || die "$1" "plan: $(head -c 600 "$G1/work/plan.json")"
   /usr/bin/python3 -I - "$G1/work/plan.json" "$G1/work/commands.txt" <<'EOF'
 import json, sys
@@ -325,7 +361,7 @@ EOF
     bash -c "${LINES[$i]}" || die "$1" "provisioning line $((i + 1)) of $((N - 1)): ${LINES[$i]}"
   done
   ev "$1" PASS "B1 checks on the copied bundle: $((N - 1)) printed lines passed (digest $D)"
-  INSTALL_LINE="${LINES[$((N - 1))]} --slot $SLOT_ARG --acceptance-profile synthetic"
+  INSTALL_LINE="${LINES[$((N - 1))]} ${SLOT_ARGS[*]} --acceptance-profile synthetic"
   bash -c "/usr/bin/systemd-run --scope --quiet --unit=wf-g1-provisioning-$1-$(date +%s) ${INSTALL_LINE#/usr/bin/sudo }" > "$G1/work/install.out" 2> "$G1/work/install.err" \
     || { tail -20 "$G1/work/install.err"; die "$1" "forge-node install exited non-zero"; }
   WF_UID="$(id -u wellforge)"; WF_GID="$(id -g wellforge)"; OP_UID="$(id -u "$OP")"
@@ -1147,6 +1183,150 @@ revoke)
   ev K8 PASS "restored: a new synthetic value set on stdin, doctor ok, every capability ok"
   [ -z "$(left_wf)" ] || die K8 "containers left on the node daemon"
   mark revoke
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# G2/D7 (integration.md §3). Never in CI; never outside a g2 window; never a retry after a paid dispatch.
+d7key)
+  [ "$WMODE" = g2 ] && [ "$CI_MODE" = 0 ] || { echo "refusing: the provider key is set only in a G2 guest window" >&2; exit 2; }
+  need images; load_node
+  skip_if_done d7key
+  [ -t 0 ] || { echo "refusing: the operator step needs a terminal (g1-host.sh operator)" >&2; exit 2; }
+  cat >&2 <<'EOF'
+
+  ==============================  OPERATOR STEP (G2/D7 key)  ==============================
+  Paste the Anthropic API key of the dedicated D7 workspace and press Enter. It is read
+  without echo, sent only on stdin to `forge-node credential set ANTHROPIC_API_KEY`
+  (systemd-creds, encrypted at rest) and dropped. It is never stored elsewhere, logged,
+  printed or put in a command line. Revoke it at the console only when asked (d7revoke).
+  =========================================================================================
+EOF
+  read -r -s -p "  Anthropic API key (no echo): " K; echo >&2
+  if [ -z "$K" ] || [[ "$K" =~ [[:space:]] ]] || [[ "$K" != sk-ant-* ]]; then unset K; die D7-1 "empty, malformed or not an Anthropic API key (not shown)"; fi
+  printf '%s' "$K" | fn credential set "$KSLOT" > "$G1/work/cred-set-d7.json" || { unset K; die D7-1 "credential set: $(head -c 300 "$G1/work/cred-set-d7.json")"; }
+  unset K
+  [ "$(fn credential status "$KSLOT" | jq_py result.state)" = present ] || die D7-1 "credential status is not present"
+  ev D7-1 PASS "element 1: the provider key set as guest root from the console on stdin (no echo, never argv or a file); status present; $(stat -c '%n %a %U:%G' "/etc/wellforge/credentials/$KSLOT.cred")"
+  mark d7key
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+d7config)
+  [ "$WMODE" = g2 ] || die D7 "a G2 phase outside a g2 window"
+  need register harness d7key; load_node
+  skip_if_done d7config
+  printf '{"schema":"wellforge-node-adapters/1","adapters":{"claude-code":{"kind":"claude-code","model":"%s","bare":false,"credential_slot":"%s","timeout_s":900,"max_turns":{"native-execute":%d,"native-review":%d},"max_output_tokens":%d}}}\n' \
+    "$D7_MODEL" "$KSLOT" "$D7_TURNS_EXECUTE" "$D7_TURNS_REVIEW" "$D7_OUTPUT_CAP" | fn adapters set > "$G1/work/adapters-d7.json" \
+    || die D7 "adapters set: $(head -c 400 "$G1/work/adapters-d7.json")"
+  restart_ready D7
+  CAPS="$(status_json | jq_py capabilities)"
+  /usr/bin/python3 -I -c 'import json,sys; c=json.loads(sys.argv[1]); sys.exit(0 if c and all(v == "ok" for v in c.values()) else 1)' "$CAPS" \
+    || die D7 "status.json capabilities are not all ok with the claude-code adapter: $CAPS"
+  doctor_rows > "$G1/work/doctor-d7.txt" || true
+  head -1 "$G1/work/doctor-d7.txt" | grep -qx 'ok=True' || die D7 "doctor is not ok: $(grep '|fail|' "$G1/work/doctor-d7.txt" | tr '\n' ' ')"
+  ev D7-4 PASS "adapters.json: claude-code only, model $D7_MODEL (no fallback), max turns execute $D7_TURNS_EXECUTE review $D7_TURNS_REVIEW, $D7_OUTPUT_CAP output tokens, slot $KSLOT; every capability ok: $CAPS"
+  mark d7config
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+d7n3)
+  [ "$WMODE" = g2 ] || die D7 "a G2 phase outside a g2 window"
+  need d7config; load_node
+  skip_if_done d7n3
+  X="$(d7_request n3)"; F="${X%% *}"
+  RUN="$(submit N3 "$F")"
+  wait_closed N3 "$RUN" 1500
+  facts "$RUN" "$G1/work/facts-d7n3.json" || die N3 "facts"
+  judge N3 d7-unauthorized "$G1/work/facts-d7n3.json" || die N3 "the unauthorized D7 request (lines above)"
+  [ -z "$(left_wf)" ] || die N3 "containers left on the node daemon"
+  mark d7n3
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+d7run)
+  [ "$WMODE" = g2 ] || die D7 "a G2 phase outside a g2 window"
+  need d7n3; load_node
+  # never twice: a paid dispatch is not retried (§3 P2); a half-done phase refuses instead of submitting again
+  skip_if_done d7run
+  [ ! -e "$G1/state/d7run.submitted" ] || die D7 "a D7 run was already submitted ($(cat "$G1/state/d7run.submitted")): no second paid run; P2 is an operator decision"
+  X="$(d7_request p1)"; F="${X%% *}"; BASE="${X##* }"; RD="$(rdigest "$F")"
+  [[ "$RD" =~ ^[0-9a-f]{64}$ ]] || die D7 "request digest: $RD"
+  for p in native-execute native-review; do
+    fn authorize-attempt --request-digest "$RD" --procedure "$p" --attempt-seq 1 --profile "$PROFILE" --worker-image "$DID" \
+      --enforcement-image "$EID" --grant "$KSLOT=$KSLOT" --ttl-s 3600 > "$G1/work/a1-d7-$p.json" \
+      || die D7-2 "authorize-attempt $p: $(head -c 400 "$G1/work/a1-d7-$p.json")"
+    ev D7-2 PASS "A1 for $p: record $(jq_py record.record_id < "$G1/work/a1-d7-$p.json"), profile $PROFILE, worker = the derived harness Id, grant $KSLOT, expires $(jq_py record.expires_at < "$G1/work/a1-d7-$p.json")"
+  done
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$G1/state/d7run.submitted"
+  RUN="$(submit D7 "$F")"
+  printf 'RUN_D7=%s\n' "$RUN" >> "$G1/state/node.env"
+  wait_closed D7 "$RUN" 3000
+  facts "$RUN" "$G1/work/facts-d7.json" || die D7 "facts: $(head -c 400 "$G1/work/facts-d7.json")"
+  D7OK=0
+  judge D7 d7 "$G1/work/facts-d7.json" --digest "$RD" --hv-image "$HID" --slot "$KSLOT" --host api.anthropic.com --model "$D7_MODEL" \
+    --max-turns-execute "$D7_TURNS_EXECUTE" --max-turns-review "$D7_TURNS_REVIEW" --max-cost "$D7_MAX_COST" || D7OK=1
+  # the independent fixture criterion (§3), from the run repository on the node, never from a worker or gate output
+  H="$(jq_py head < "$G1/work/facts-d7.json" 2>/dev/null || true)"
+  rg() { git -c safe.directory='*' --git-dir=/var/lib/wellforge/state/repo.git "$@"; }
+  FX="not met"; WHY="no execution revision recorded"
+  if [[ "$H" =~ ^[0-9a-f]{40}$ ]]; then
+    if ! rgit merge-base --is-ancestor "$BASE" "$H" 2>/dev/null; then WHY="the revision is not a descendant of the base"
+    elif [ "$(rgit diff --name-status "$BASE" "$H")" != "$(printf 'A\thello.txt')" ]; then WHY="diff --name-status: $(rgit diff --name-status "$BASE" "$H" | tr '\n\t' ' :' | head -c 200)"
+    elif [ "$(rgit show "$H:hello.txt" | sha256sum | cut -c1-64)" != "$(printf 'hi\n' | sha256sum | cut -c1-64)" ]; then WHY="hello.txt is not byte-for-byte hi\\n ($(rgit cat-file -s "$H:hello.txt") bytes)"
+    else FX="met"; WHY="descendant of the base, exactly A hello.txt, content hi\\n"; fi
+  fi
+  ev D7 OBSERVED "TASK RESULT (not D7): fixture: $FX ($WHY); base ${BASE:0:12}, revision ${H:0:12}"
+  ev D7 OBSERVED "provider usage: compare with the console of the dedicated workspace before d7revoke (stop condition: over USD $D7_MAX_COST for the run or USD 5 in total)"
+  [ -z "$(left_wf)" ] || die D7-6 "containers of the D7 run are left on the node daemon"
+  ev D7-6 PASS "element 6: nothing of the run is left on the node daemon"
+  [ "$D7OK" = 0 ] || die D7 "a D7 element or stop condition failed (lines above): STOP, no further paid call"
+  mark d7run
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+d7n5)
+  [ "$WMODE" = g2 ] || die D7 "a G2 phase outside a g2 window"
+  need d7run; load_node
+  skip_if_done d7n5
+  CF="/etc/wellforge/credentials/$KSLOT.cred"
+  systemd-creds decrypt --name="wellforge_$KSLOT.cred" "$CF" - 2>/dev/null | /usr/bin/python3 -I "$HELPER" leaks --label provider-key --journal --proc \
+    /var/lib/wellforge /etc/wellforge /run/wellforge "/run/user/$WF_UID" /var/log /tmp /var/tmp /root /home /opt/wellforge "$G1" /opt/wf-g1 \
+    | tee -a "$EVF" || die N5 "the provider key (or an aligned encoding) was found: STOP"
+  ev N5 INFO "searched: the node's state, store, attempt logs, egress.log and results, the daemon data root (layers, removed containers), journald, every process's argv and environment"
+  mark d7n5
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+d7revoke)
+  [ "$WMODE" = g2 ] && [ "$CI_MODE" = 0 ] || { echo "refusing: a G2 guest window only" >&2; exit 2; }
+  need d7key; load_node
+  skip_if_done d7revoke
+  [ -t 0 ] || { echo "refusing: the operator confirms the revocation at a terminal (g1-host.sh d7revoke)" >&2; exit 2; }
+  read -r -p "  Revoke the key at the Anthropic console now, then type REVOKED: " A
+  [ "$A" = REVOKED ] || die D7-R "the operator did not confirm the revocation"
+  ev D7-R INFO "step 1: the operator revoked the key at the provider ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
+  # step 4 before 2: the vault holds the only copy, so the 401 check reads it (stdin) before it is removed. Not billed.
+  CF="/etc/wellforge/credentials/$KSLOT.cred"
+  CODE=""
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    CODE="$(systemd-creds decrypt --name="wellforge_$KSLOT.cred" "$CF" - 2>/dev/null | /usr/bin/python3 -I -c 'import sys, urllib.request, urllib.error
+k = sys.stdin.read()
+r = urllib.request.Request("https://api.anthropic.com/v1/models", headers={"x-api-key": k, "anthropic-version": "2023-06-01"})
+del k
+try:
+    print(urllib.request.urlopen(r, timeout=20).status)
+except urllib.error.HTTPError as e:
+    print(e.code)
+except Exception as e:
+    print("error:" + type(e).__name__)')"
+    [ "$CODE" = 401 ] && break; sleep 30
+  done
+  [ "$CODE" = 401 ] || die D7-R "a request with the revoked key returned $CODE, not 401: the key may still be valid, revoke it at the console"
+  ev D7-R PASS "step 4: a request with the revoked key returns 401 (models list, not billed)"
+  fn credential remove "$KSLOT" > "$G1/work/cred-rm-d7.json" || die D7-R "credential remove: $(head -c 300 "$G1/work/cred-rm-d7.json")"
+  [ "$(fn credential status "$KSLOT" | jq_py result.state)" = absent ] || die D7-R "status is not absent after remove"
+  ev D7-R PASS "step 2: credential remove $KSLOT: status absent; $( [ -e "$CF" ] && echo "the .cred file remains" || echo "the .cred file is gone")"
+  restart_ready D7-R
+  case "$(cap credentials)" in refused:credential_unavailable*) ev D7-R PASS "step 3: restarted, ready; capabilities.credentials = $(cap credentials)" ;;
+    *) die D7-R "capabilities.credentials = $(cap credentials), expected refused:credential_unavailable" ;; esac
+  ev D7-R OBSERVED "step 5, A1 records: $(for f in /etc/wellforge/attempt-authorizations/*.json; do [ -e "$f" ] && /usr/bin/python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["record_id"][:8], r["procedure"], "expires", r["expires_at"])' "$f"; done | tr '\n' ';') (consumed in the store; they expire, and the guest is destroyed)"
+  [ -z "$(left_wf)" ] || die D7-R "containers left on the node daemon"
+  ev D7-R PASS "step 6: nothing left on the node daemon; the guest is destroyed next (step 7)"
+  mark d7revoke
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 repro)

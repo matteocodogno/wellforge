@@ -24,6 +24,10 @@
 #               (open runs cancelled, reconciliation reported), collect, then destroy - no guest outlives its window
 # G1_WINDOW=diagnostic at `create` (operator authorization 2026-12-16, installed-node diagnostic closure): an 8-hour window
 # for diagnosis and local synthetic acceptance on ONE guest; diagnostic evidence never substitutes for G1 acceptance evidence.
+# G1_WINDOW=g2 at `create` (WF-008C G2/D7, integration.md §3; the operator's "option 1", 2026-12-16): a 3-hour window on a
+# fresh guest; the operator step also takes the Anthropic key (a second no-echo prompt in the guest), post runs the D7
+# phases, and the watchdog runs as in a diagnostic window.
+#   d7revoke    G2 ONLY, interactive: after the operator revoked the key at the console, the guest's revocation sequence
 #   destroy     limactl stop, delete --force, remove the dedicated LIMA_HOME only; snapshot "after" and compare
 # State (instance name, window clock, tars, logs, evidence): $HOME/wellforge-development/wf008c.lnx7lJ/guest/g1-state.
 set -euo pipefail
@@ -45,10 +49,12 @@ WINDOW="$(cat "$STATE/window.mode" 2>/dev/null || printf '%s' "${G1_WINDOW:-acce
 case "$WINDOW" in
   acceptance) ;;
   diagnostic) WALL_S=28800; OPERATOR_LATEST_S=14400 ;;
-  *) printf 'g1-host: REFUSED: G1_WINDOW must be acceptance or diagnostic\n' >&2; exit 1 ;;
+  g2) ;;
+  *) printf 'g1-host: REFUSED: G1_WINDOW must be acceptance, diagnostic or g2\n' >&2; exit 1 ;;
 esac
 PRE_PHASES=(stage prereq install k1 catalogue predoctor)
 POST_PHASES=(register harness loopback suites supplementary a1 run restart cancel enforcement tamper wiring k7 final revoke summary)
+[ "$WINDOW" != g2 ] || POST_PHASES=(register harness d7config d7n3 d7run d7n5 final summary)
 
 say() { printf 'g1-host: %s\n' "$*"; }
 die() { printf 'g1-host: REFUSED: %s\n' "$*" >&2; exit 1; }
@@ -143,19 +149,20 @@ push)
   lsh sudo /usr/bin/chmod -R go-w /opt/wf-g1/src
   tr -d '\n' < "$STATE/sha" | lsh sudo /usr/bin/dd of=/var/lib/wf-g1/state/sha status=none
   printf '%s' "$G1_AUTHORIZED_BY" | lsh sudo /usr/bin/dd of=/var/lib/wf-g1/state/authorized-by status=none
-  lsh sudo /usr/bin/chmod 0644 /var/lib/wf-g1/state/sha /var/lib/wf-g1/state/authorized-by
+  printf '%s' "$WINDOW" | lsh sudo /usr/bin/dd of=/var/lib/wf-g1/state/window.mode status=none
+  lsh sudo /usr/bin/chmod 0644 /var/lib/wf-g1/state/sha /var/lib/wf-g1/state/authorized-by /var/lib/wf-g1/state/window.mode
   say "pushed sha $(cat "$STATE/sha") (source archive); the guest stages the bundle"
   ;;
 guest)
   P="${1:-}"; [ -n "$P" ] || die "guest PHASE"
-  case "$P" in summary|wrapup) ;; *) clock ;; esac
+  case "$P" in summary|wrapup|d7revoke) ;; *) clock ;; esac
   lsh sudo /bin/bash "$GUEST_DRIVER" "$P" 2>&1 | tee -a "$STATE/log-$P.txt"
   exit "${PIPESTATUS[0]}"
   ;;
 pre)
   need_sha
   "$0" create
-  if [ "$WINDOW" = diagnostic ]; then     # no guest outlives its window, even if this terminal closes
+  if [ "$WINDOW" != acceptance ]; then     # no guest outlives its window, even if this terminal closes
     nohup "$0" watchdog >> "$STATE/watchdog.log" 2>&1 < /dev/null &
     printf '%s\n' "$!" > "$STATE/watchdog.pid"; say "watchdog started (pid $!): wrapup, collect, destroy at the window's end"
   fi
@@ -168,6 +175,13 @@ operator)
   e="$(elapsed)"; [ "$e" -lt "$OPERATOR_LATEST_S" ] || die "the operator step starts $((e / 60)) min after create: the post phases no longer fit the $((WALL_S / 3600))-hour bound; destroy and run pre again when the operator is ready"
   clock
   limactl shell --workdir / "$(inst)" sudo /bin/bash "$GUEST_DRIVER" images
+  [ "$WINDOW" != g2 ] || limactl shell --workdir / "$(inst)" sudo /bin/bash "$GUEST_DRIVER" d7key
+  ;;
+d7revoke)
+  [ "$WINDOW" = g2 ] || die "d7revoke is a G2-window command"
+  [ -t 0 ] && [ -t 1 ] || die "the revocation needs an interactive terminal"
+  limactl shell --workdir / "$(inst)" sudo /bin/bash "$GUEST_DRIVER" d7revoke 2>&1 | tee -a "$STATE/log-d7revoke.txt"
+  exit "${PIPESTATUS[0]}"
   ;;
 post)
   for p in "${POST_PHASES[@]}"; do "$0" guest "$p" || die "phase $p failed: stop here (collect, then destroy)"; done
@@ -216,7 +230,7 @@ destroy)
   if diff -u "$STATE/host-before.txt" "$STATE/host-after.txt"; then say "host invariants unchanged"; else say "HOST INVARIANTS DIFFER: investigate before anything else"; exit 1; fi
   ;;
 *)
-  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
   ;;
 esac
