@@ -647,6 +647,17 @@ suites|supplementary)
   need register; load_node
   skip_if_done "$PHASE"
   guest_only "$PHASE"
+  # a TEST-TOOL prerequisite of the real-daemon suites only (never used by the node): forgeworker-docker builds its fixture
+  # worker image with the `docker` CLI and BuildKit, which needs the buildx plugin (the CI runners ship it; the guest did not:
+  # pre-CI rehearsal 2026-12-16). Exact version from Docker's signed repository (prereq), held, recorded.
+  if [ "$PHASE" = suites ] && ! dpkg-query -W -f '${Status}' docker-buildx-plugin 2>/dev/null | grep -q 'install ok installed'; then
+    VBX="$(apt-cache madison docker-buildx-plugin | awk '{print $3}' | grep -E '^0\.39\.1-' | sort -u)"
+    [ "$(printf '%s\n' "$VBX" | grep -c .)" = 1 ] || die suites "docker-buildx-plugin 0.39.1 is not exactly one candidate"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "docker-buildx-plugin=$VBX" > "$G1/work/apt-buildx.log" 2>&1 \
+      || { tail -20 "$G1/work/apt-buildx.log"; die suites "apt-get install docker-buildx-plugin"; }
+    apt-mark hold docker-buildx-plugin >/dev/null
+  fi
+  [ "$PHASE" != suites ] || ev suites INFO "test tool (suites only, not the node): docker-buildx-plugin=$(dpkg-query -W -f '${Version}' docker-buildx-plugin)"
   # the node's own interpreter (SQLite new enough for the WF-007 store) in a scratch venv, plus PyYAML's pure-Python part from
   # the hash-pinned wheel the gate runtime already pins (config/gate-runtime.json); nothing is installed into /opt/wellforge
   VENV="$G1/venv"
@@ -666,14 +677,15 @@ for n in z.namelist():
     "$VENV/bin/python3" -c 'import sqlite3, yaml; print("venv ok: sqlite", sqlite3.sqlite_version, "yaml", yaml.__version__)' | tee -a "$G1/work/venv.txt"
   fi
   # svc_run NAME ENV=V... -- ARGV: as the service identity, INSIDE its user manager (A20 admits it as user_runtime), with a
-  # private protected work dir; its output stays in that dir and only the summary reaches the evidence
+  # private protected work dir and an explicit UMask 0022 (Ubuntu's user manager runs with the usergroups umask 0002, which
+  # made the suite's own directories group-writable and fs_unsafe_path refused them: pre-CI rehearsal 2026-12-16); its output stays in that dir and only the summary reaches the evidence
   svc_run() {
     local name="$1"; shift; local dir="$G1/run/$name"; local props=()
     while [ "$1" != -- ]; do props+=(-E "$1"); shift; done; shift
     rm -rf "$dir"; install -d -m 0700 -o wellforge -g wellforge "$dir" "$dir/tmp"
     # shellcheck disable=SC2016 # the inner sh expands "$@" and "$0", not this shell
     env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS systemd-run --user --machine=wellforge@.host --wait --quiet --collect \
-      -p RuntimeMaxSec=3600 -p WorkingDirectory="$dir" -E HOME="$dir" -E TMPDIR="$dir/tmp" -E PATH=/usr/bin:/bin "${props[@]}" \
+      -p RuntimeMaxSec=3600 -p UMask=0022 -p WorkingDirectory="$dir" -E HOME="$dir" -E TMPDIR="$dir/tmp" -E PATH=/usr/bin:/bin "${props[@]}" \
       /bin/sh -c '"$@" > "$0/out.log" 2>&1; echo $? > "$0/rc"' "$dir" "$@" || true
     local rc; rc="$(cat "$dir/rc" 2>/dev/null || echo none)"
     local sumline; sumline="$(grep -E '^[A-Za-z0-9_.-]+: [0-9]+ passed, [0-9]+ failed' "$dir/out.log" | tail -1 || true)"
