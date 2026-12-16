@@ -1350,3 +1350,45 @@ of files and journald. The run phases (G-A end to end) did not execute.
 
 Budget: 10 of 11 runs used, run 11 reserved for the final protected PR; remediation 5 of 5. G1 and G2/D7 not started; no
 credential was requested or provisioned; no paid call was made.
+
+### 7.17 Remediation round 6 (operator decision 2026-12-14, option A) and the pre-CI rehearsal
+
+Budget after the decision: 14 workflow runs (10 used, one reserved for the final PR), 7 remediation rounds (this is the
+sixth), D7 USD 10 unchanged. Commits, rebased onto main `93e4945` (release 2.83.0) without conflict:
+- **Classic image store (WF-008B amendment, decisions.md).** `/etc/wellforge/docker-daemon.json` (root 0644:
+  `containerd-snapshotter` false, `storage-driver` overlay2) read by the node's rootless dockerd through `--config-file`;
+  `forgenode/imagestore.py` judges the daemon's own `GET /info`; install preflight (an existing runtime with resources under
+  another store is refused `image_store_migration_required`, nothing changed), the post-start check, `verify`, doctor
+  (`runtime_image_store`) and the service (before ready and before every dispatch) refuse any other effective store
+  (`image_store_unsupported`). Docs: NODE-DEPLOYMENT "Image store" with the migration procedure; 2.84.0 migration entry.
+- **CI registry token.** The images step `exec`s `env -u TOKEN -u ACTOR sudo ... < <(printf ...)`: the token reaches the
+  driver on stdin only and no long-lived process keeps it in its environment; RUNBOOK §3.1 records the transient CI
+  exposure separately from the product's credential delivery; K7's search is unchanged.
+- **WF-008B e2e doctor check.** `doctor --json` captured first; its exit (1) and the rows judged apart, no `|| true`.
+- **G1 harness phase.** `forge-node image derive-harness --harness claude-code` on the node: base = the pinned worker
+  config Id, inspect Id = build Id, no repository digest or tag, `verify` clean.
+
+**Pre-CI rehearsal (disposable guest, candidate `de25571`, operator token step 2026-12-16, token revoked after).**
+Passed: classic store effective on Docker 29.10.2 (`Driver overlay2`, no snapshotter; doctor agrees); the three pinned
+images pulled as the service identity, no registry configuration left, token search clean; `register-runtime` with the
+worker's config-digest Id; harness derivation (Claude Code 2.1.334, signature and digests verified, local only); the
+loopback isolation probe; the real-daemon suites on the installed node's rootless dockerd, as the service identity
+(`forgeworker-docker` X 108/0, G 23/0; `forgesched-nativecontainer-docker` H1-H7 23/0); the supplementary suites; `a1`
+(K2/K5). Defects found, each fixed with a regression before any CI run:
+1. G1 driver: the suites need the buildx CLI plugin (a test tool the node never uses; now installed in `suites` at an exact
+   version) and run under `UMask=0022` (the service user's manager runs with Ubuntu's usergroups umask 0002, which made the
+   suite's own directories group-writable, refused by `fs_unsafe_path`).
+2. G1 driver: the scratch venv was created by running the protected interpreter as root without `-B`, which wrote 51 `.pyc`
+   files into `/opt/wellforge/python`; `verify` in `a1` refused the install (as it must). Every root call now uses
+   `-I -B`, and `suites`/`supplementary` re-run `verify` right after their own preparation. On the rehearsal guest the 51
+   files (all listed by `verify`, root-owned, venv-creation time) were removed and `verify` was clean again; recorded.
+3. **Product: every container attempt refused `continuity_lost` (`data_root_unverifiable`).** The service registers its
+   runtime with data-root evidence and checks it itself, but the scheduler's dedicated controller (and the reconcile
+   verifier) opened the runtime with no data-root reader, so continuity was always `unknown`. The node now injects the
+   runtime's data-root path (`layout.runtime_data_root`) in the container config; the supervisor hands it to the controller
+   and the verifier as `--data-root` (never from a request); `forgeworker.run.data_root_reader` re-reads its identity.
+   Regressions: forgenode-wiring, forgesched-supervisor (env, verifier argv, config validation), forgeworker-run (spawn
+   argv, reader), forgeworker-cli F17.
+The rehearsal stopped at `run` on defect 3 (the installed release is fixed, and the driver refuses an in-place reinstall),
+so the run phases are first exercised by integration run 11. The rehearsal driver was replaced on the guest twice (sha256
+recorded in its evidence) and the guest was destroyed after collection.
