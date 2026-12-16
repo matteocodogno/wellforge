@@ -257,7 +257,7 @@ authorized_run() {
 }
 # G2/D7: the fixture repository (integration.md §3): a baseline, a spec-only commit (the base), objective "add hello.txt
 # containing hi"; and its request (adapter claude-code, controlled egress claude-code-anthropic, max_attempts 1, no
-# remediation). Prints "REQUEST-FILE BASE".
+# remediation, a 300 s attempt deadline: the time half of the spend bound, integration.md §7.27). Prints "REQUEST-FILE BASE".
 d7_request() {
   local d="$G1/req/repo-d7-$1" base
   rm -rf "$d"; install -d -m 0755 "$G1/req"; install -d -m 0755 -o wellforge -g wellforge "$d"
@@ -271,7 +271,7 @@ d7_request() {
     | sudo -u wellforge sh -c 'umask 022; cat > "$1"' sh "$d/specs/0001-hello/spec.md"
   dgit add -A; dgit commit -q -m "docs: spec 0001-hello"
   base="$(dgit rev-parse HEAD)"
-  printf '{"schema":"wellforge-run-request/1","request_id":"g2-%s-%s","repo":"%s","base":"%s","feature":"specs/0001-hello","objective":"Add hello.txt containing hi.","acceptance":["AC-1"],"profile":"native","rigor":"production","declared_risk":"low","harness":{"adapter":"claude-code"},"scope":{"paths":["hello.txt"]},"envelope":{"backend":"container","network_policy":"controlled-egress","egress_profile":"%s"},"budgets":{"max_attempts":1,"max_remediation":0},"preauthorized":["spec-approval"]}\n' \
+  printf '{"schema":"wellforge-run-request/1","request_id":"g2-%s-%s","repo":"%s","base":"%s","feature":"specs/0001-hello","objective":"Add hello.txt containing hi.","acceptance":["AC-1"],"profile":"native","rigor":"production","declared_risk":"low","harness":{"adapter":"claude-code"},"scope":{"paths":["hello.txt"]},"envelope":{"backend":"container","network_policy":"controlled-egress","egress_profile":"%s"},"budgets":{"max_attempts":1,"max_remediation":0,"attempt_timeout_s":300,"run_wall_s":1800},"preauthorized":["spec-approval"]}\n' \
     "$1" "$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$d" "$base" "$PROFILE" > "$G1/req/d7-$1.json"
   chmod 0644 "$G1/req/d7-$1.json"; printf '%s %s' "$G1/req/d7-$1.json" "$base"
 }

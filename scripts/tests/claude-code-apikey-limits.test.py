@@ -27,8 +27,8 @@ Measured and asserted:
       no CONNECT arrives.
   M4  the key: it appears only in the `x-api-key` header the fake API receives: never in another header, a path, a body,
       the CLI's output, or a file the CLI wrote; no `authorization` header is sent.
-  M5  every CONNECT targets api.anthropic.com:443 (no telemetry, update or error-reporting host) and every Messages request
-      names the pinned model.
+  M5  every CONNECT targets api.anthropic.com:443 (no telemetry, update or error-reporting host); every Messages request
+      names the pinned model and no `inference_geo` (routing is the workspace's default).
   M6  the hostile repository (§3.1): WF-009 D-SETTINGS-1's `.claude/settings.json`, `.claude/settings.local.json` and
       `.mcp.json` (permission allow rules and bypassPermissions, hooks on five events, `env` with ANTHROPIC_BASE_URL to a
       second host and a model variable, apiKeyHelper, awsAuthRefresh, otelHeadersHelper, a model override, a project MCP
@@ -478,6 +478,8 @@ def main():
                       sorted({m["max_tokens"] for m in msgs}, key=str), [D7_CAP])
                 check("M5 %s: every Messages request names the pinned model" % tag,
                       sorted({m["model"] for m in msgs}, key=str), [PINNED_MODEL])
+                check("M5 %s: no Messages request names a routing (`inference_geo`): the workspace default applies" % tag,
+                      [m["path"] for m in msgs if b"inference_geo" in m["raw"]], [])
                 check("M5 %s: every CONNECT targets %s:%d (nothing else, no plain-HTTP proxy use)" % (tag, API_HOST, API_PORT),
                       sorted({(c["method"], c["target"]) for c in conns}), [("CONNECT", "%s:%d" % (API_HOST, API_PORT))])
                 check("M4 %s: the key appears only in the x-api-key header" % tag,

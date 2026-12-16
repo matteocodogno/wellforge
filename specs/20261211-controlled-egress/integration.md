@@ -1792,3 +1792,81 @@ succeeded and 3 were skipped (the advisory Homebrew formula, the optional prompt
 - The installed-node acceptance job and the arm64 integration job passed on the new bundle. That is the re-test of G1's
   installed path after the adapter and wiring change.
 - The G2 candidate is `ec49143` plus this record.
+
+### 7.27 G2 spending envelope: the reconciliation the operator asked for (2026-12-17)
+
+The operator accepted the G2 preparation and stated the provider controls:
+- a dedicated workspace and service account;
+- a dedicated, revocable key used for nothing else;
+- Haiku 5.5 rate limits of **5 RPM, 50,000 input tokens/min and 8,000 output tokens/min**.
+
+The operator also asked that `--max-turns` not be treated as a proven HTTP request limit. So the bound below rests on
+**time × rate**, not on turns.
+
+**The provider's rules** (rate-limit and error pages, read 2026-12-17):
+- Input tokens per minute counts uncached input and cache writes, but **not cache reads**.
+- Output tokens per minute counts actual output, not `max_tokens`.
+- The limiter is a token bucket: replenished continuously, with short bursts possible.
+- The pages do not say whether failed requests (429, 5xx, 529) are billed. Every accepted request is therefore counted
+  as billed in full.
+- The pages state no enforcement latency or overshoot for a spend limit. The spend limit is a backstop, not the bound.
+
+**The time bound.**
+- The D7 request now sets `attempt_timeout_s: 300` and `run_wall_s: 1800` (driver `d7_request`). In container mode
+  the attempt deadline is the harness's whole lifetime (`supervisor._deadline`, `_request`). §3.1/M3 measured that
+  the deadline kill stops every further request and connection.
+- Only the two harness attempts carry the key, so the CLI can reach the provider for at most **10 minutes** in all.
+- G1's accepted synthetic run completed every attempt, gates included, in about 30 s, so 300 s does not starve the
+  gates.
+
+**The rate bound,** per minute, every price at the over-100K tier:
+
+| Source | Bound per minute | Cost per minute |
+| :--- | :--- | :--- |
+| uncached input and cache writes | 50K tokens, at the 1-hour write price of $1/MTok | $0.050 |
+| cache reads (not rate-limited by tokens) | 5 requests × a 1M-token prompt at $0.05/MTok | $0.250 |
+| output | 8K tokens at $2.50/MTok | $0.020 |
+| **total** | | **$0.320** |
+
+**The worst case for the run:**
+- **Base:** 11 minutes of bucket capacity (a full bucket at the start plus 10 minutes of refill) × $0.320 = **$3.52**.
+- **In flight:** one request in flight at each deadline kill, at most $0.105 each, adds **$0.21**.
+- **Total: $3.73.** With the 1.1× US-residency multiplier it would be $4.10.
+
+How that compares with the limits:
+- Both figures are under the **$5 operational stop**, which stays, and the **USD 10 envelope**.
+- **Retries and provider errors are inside the bound.** Every retry is a request the RPM limit admits, so at most 55
+  requests can be accepted in the 11 minutes, whether they are turns, retries or auxiliary requests.
+- **The $6.03 figure (§7.26) is superseded** as the operative worst case. That figure assumed 6 requests with 1M-token
+  1-hour cache writes; the input rate limit makes such a request impossible.
+- **The judge's $3.06 per-run stop stays.** It checks the CLI-reported cost afterwards. A run over it fails D7 and is
+  never retried.
+
+**What this rests on:**
+- the provider enforcing the stated rate limits;
+- a prompt never exceeding the 1M context window;
+- the deadline kill (measured).
+
+**Routing.** `claude-code-apikey-limits.test.py` M5 now asserts that no Messages request carries `inference_geo`. On
+the pinned binary: 55 checks, 0 failed (local disposable VM, destroyed). So routing is the workspace's default, and that
+default must be global. Only the operator can see it.
+
+**Stop conditions to settle before dispatch.**
+- 5 RPM is enforced as roughly one request every 12 s. The CLI's turns can arrive faster, so **429 `rate_limit_error`
+  throttling from the configured limits is expected**: it is the control working. §3.2 lists "any 429" as a stop.
+- Proposed reading, which needs the operator's decision:
+  - a `rate_limit_error` from the configured limits is throttling, not a stop;
+  - a spend-limit refusal (`enforced_spend_limit_reached`, or a 400 for a user-set limit) or any 402 is still a stop.
+- Neither is visible inside TLS. The operator reads them in the console's logs.
+
+**G1 evidence applicability** (G1 ran on `733a556`; the G2 candidate adds §7.26–§7.27):
+
+| Area | Changed since `733a556`? | Re-tested on the new candidate |
+| :--- | :--- | :--- |
+| install, K1, catalogue, predoctor, images, register, a1, run, restart, cancel, enforcement, tamper, wiring, K7, final, K8 revoke | bundle digest only; the synthetic adapter and these paths unchanged | CI run 15 installed-node acceptance, every phase `stage`→`revoke` complete; repeated in the G2 window up to `harness`, plus `final` |
+| harness derivation (`derive-harness`) | no | CI run 15 installed acceptance, and the G2 window |
+| loopback, real-daemon suites (X, G, H1/H7) | no (forgeworker, egress, images unchanged) | CI run 15: arm64 integration and the rootful/rootless Docker jobs |
+| `claude-code` adapter, its wiring entry | **yes** (§7.26) | adapter, wiring and bundle unit suites; pinned-CLI M1–M6 in CI run 15; exercised for real only in G2 |
+| G2 driver phases | new | shellcheck; judge regressions; first run is G2 itself |
+
+G1's verdict stands for what it covered. Nothing about the `claude-code` adapter is claimed from G1.
