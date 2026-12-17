@@ -1262,17 +1262,13 @@ d7run)
   D7OK=0
   judge D7 d7 "$G1/work/facts-d7.json" --digest "$RD" --hv-image "$HID" --slot "$KSLOT" --host api.anthropic.com --model "$D7_MODEL" \
     --max-turns-execute "$D7_TURNS_EXECUTE" --max-turns-review "$D7_TURNS_REVIEW" --max-cost "$D7_MAX_COST" || D7OK=1
-  # the independent fixture criterion (§3), from the run repository on the node, never from a worker or gate output
-  H="$(jq_py head < "$G1/work/facts-d7.json" 2>/dev/null || true)"
-  rg() { git -c safe.directory='*' --git-dir=/var/lib/wellforge/state/repo.git "$@"; }
-  FX="not met"; WHY="no execution revision recorded"
-  if [[ "$H" =~ ^[0-9a-f]{40}$ ]]; then
-    if ! rgit merge-base --is-ancestor "$BASE" "$H" 2>/dev/null; then WHY="the revision is not a descendant of the base"
-    elif [ "$(rgit diff --name-status "$BASE" "$H")" != "$(printf 'A\tdocs/hello.txt')" ]; then WHY="diff --name-status: $(rgit diff --name-status "$BASE" "$H" | tr '\n\t' ' :' | head -c 200)"
-    elif [ "$(rgit show "$H:docs/hello.txt" | sha256sum | cut -c1-64)" != "$(printf 'hi\n' | sha256sum | cut -c1-64)" ]; then WHY="docs/hello.txt is not byte-for-byte hi\\n ($(rgit cat-file -s "$H:docs/hello.txt") bytes)"
-    else FX="met"; WHY="descendant of the base, exactly A docs/hello.txt, content hi\\n"; fi
-  fi
-  ev D7 OBSERVED "TASK RESULT (not D7): fixture: $FX ($WHY); base ${BASE:0:12}, revision ${H:0:12}"
+  # the independent fixture criterion (§3), from the run repository on the node and the runner's recorded revision provenance
+  # (§7.34: implementation = execute's recorded input..output; the runner's prepare commit is attributed, not excluded by name),
+  # never from a worker or gate output. (§7.32: the shell check this replaces called an undefined helper, so its "not a
+  # descendant" was a command-not-found.)
+  FXOUT="$(cd / && /usr/bin/python3 -I "$NR" fixture "$G1/work/facts-d7.json" \
+    --git-dir /var/lib/wellforge/state/repo.git --base "$BASE" --path docs/hello.txt --content-hex 68690a 2>&1)" || true
+  while IFS='|' read -r r t; do [ -n "$t" ] && ev D7 OBSERVED "TASK RESULT (not D7): fixture $r: $t"; done <<< "$FXOUT"
   ev D7 OBSERVED "provider usage: compare with the console of the dedicated workspace before d7revoke (stop condition: over USD $D7_MAX_COST for the run or USD 5 in total)"
   [ -z "$(left_wf)" ] || die D7-6 "containers of the D7 run are left on the node daemon"
   ev D7-6 PASS "element 6: nothing of the run is left on the node daemon"

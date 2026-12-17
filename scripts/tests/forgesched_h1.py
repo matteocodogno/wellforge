@@ -43,6 +43,11 @@ out = {"head": g("rev-parse", "HEAD"), "shallow": open(sh).read().split() if os.
        "commits": sorted(o[0] for o in objs if len(o) > 1 and o[1] == "commit"),
        "unreachable": [l for l in g("fsck", "--unreachable", "--no-reflogs", "--no-progress").splitlines() if l],
        "promisor": g("config", "--get", "remote.origin.promisor"), "alternates": os.path.exists(os.path.join(gd, "objects", "info", "alternates"))}
+# the comparison a review makes (prompts.py step 3): the feature's `base:` (prepare records it in the spec) against HEAD
+import glob, re
+bases = [m.group(1) for f in sorted(glob.glob("specs/*/spec.md")) for m in [re.search(r'(?m)^base: *"?([0-9a-f]{40,64})"? *$', open(f).read())] if m]
+out["spec_base"] = bases[0] if bases else None
+out["diff_base"] = g("diff", "--name-status", bases[0], "HEAD") if bases else None
 print(json.dumps({"type": "log", "text": "WF_H7 " + json.dumps(out, sort_keys=True)}), flush=True)
 rest = sys.argv[sys.argv.index("--") + 1:]
 os.execv(rest[0], rest)
@@ -55,9 +60,7 @@ class ProbeFake(FakeExecutionAdapter):
 
     def launch(self, ctx):
         plan = super().launch(ctx)
-        if ctx.procedure != "native-review":
-            plan = dataclasses.replace(plan, argv=(plan.argv[0], PROBE_REL, "--") + tuple(plan.argv))
-        return plan
+        return dataclasses.replace(plan, argv=(plan.argv[0], PROBE_REL, "--") + tuple(plan.argv))
 
 
 def script(ctx):
@@ -256,4 +259,26 @@ def check_run(C, w, rep, sup, requests, results, *, worker_image, verifier_image
     C.check("H7 every ref names the input commit (no other run's or source's ref), no unreachable object, no alternates or promisor",
             (sorted({r_[0] for r_ in pr.get("refs") or []}), pr.get("unreachable"), pr.get("alternates"),
              str(pr.get("promisor")).startswith("rc=")), ([einput], [], False, True))
+    # WF-008C §7.32 (second paid D7 run): the review worker must hold the base it compares against. Its workspace gets the
+    # base through the reviewed head as OBJECTS (supervisor `_review_depth`), still grafted at its input: no walkable history.
+    ratt = last_attempt(by, "review")
+    rid = (ratt or {}).get("attempt_id")
+    rq = next((q for q in requests if q.attempt_id == rid), None)
+    rinput = rq.sha if rq else None
+    rp = (probe_of(output_of(w, rep["run_id"], rid)) if rid else None) or {}
+    print("#   review probe: %s" % json.dumps(rp, sort_keys=True)[:1200])
+    want_commits = sorted(L.git(w.run_repo.path, "rev-list", "%s..%s" % (w.base, rinput)).split() + [w.base]) if rinput else []
+    C.check("%s review: the probe ran inside the review worker's workspace, whose spec names the run's base" % label,
+            (bool(rp), rp.get("spec_base")), (True, w.base))
+    C.check("%s review: the workspace depth is base..head plus the base, never the whole history"
+            % label, ((rq.depth if rq else None), int(L.git(w.run_repo.path, "rev-list", "--count", rinput)) > len(want_commits)),
+            (len(want_commits), True))
+    C.check("%s review: the object database holds exactly the base and the commits after it" % label, rp.get("commits"), want_commits)
+    C.check("%s review: still grafted at the input (.git/shallow = the input, rev-list --all counts 1), refs name the input only"
+            % label, (rp.get("shallow"), rp.get("rev_list_all"), sorted({r_[0] for r_ in rp.get("refs") or []})),
+            ([rinput], "1", [rinput]))
+    C.check("%s review: `git diff <base> HEAD` in the review workspace is the runner-side base-to-revision diff" % label,
+            rp.get("diff_base"), L.git(w.run_repo.path, "diff", "--name-status", w.base, rinput) if rinput else "<no review>")
+    C.check("%s negative control: the depth-1 execute workspace cannot make that comparison (the base object is absent)"
+            % label, (pr.get("spec_base"), str(pr.get("diff_base")).startswith("rc=128")), (w.base, True))
     return gates, hvs

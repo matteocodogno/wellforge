@@ -2089,3 +2089,99 @@ decisions that are outside the current authorization:
 - a corrected judge turn check (requests, not `num_turns`);
 - a fixture criterion that accounts for the runner's prepare commit;
 - a third paid run.
+
+### 7.33 Second G2 window: revocation and teardown (2026-12-17)
+
+Guest `wfg1-0605185d` (g2 window, candidate `7d6bc7c`). Evidence: `evidence-wfg1-0605185d.txt` (175 lines) and the
+diagnostics of its runs, collected before teardown.
+
+**`g1-host.sh d7revoke` did not run the revocation — a driver defect.** The host command passed its own terminal check and
+then piped the guest's output through `tee`. The guest's stdout was therefore a pipe, and the guest refused ("the operator
+confirms the revocation at a terminal"). The first line of `log-d7revoke.txt` ("instance name `` is not a valid
+identifier", 12:05 CET) is older than this guest: it is from the first G2 window, after its watchdog had destroyed that
+guest. Fixed in §7.34 (no pipe; the exit status is logged instead).
+
+**What was done instead, at 155 min of the 180-min window, recorded as manual evidence (`G1-EVIDENCE D7-R OBSERVED manual`):**
+1. A models-list request (not billed) with the vault's key returned **200**: at 13:48:53Z the key was **not yet revoked**
+   at the provider. That is recorded as observed, not as a pass.
+2. `credential remove ANTHROPIC_API_KEY`: the status is `absent` and the `.cred` file is gone.
+3. The service restarted `active`; `capabilities.credentials` reads `refused:credential_unavailable`.
+
+The guest held the only machine copy of the key; it is gone with the guest. **The provider-side revocation of both D7
+keys is the operator's, at the console, and is recorded separately when confirmed** (with the console's usage figures).
+The 401 check after revocation cannot be made from a node any more.
+
+**Teardown.**
+- Reconciliation, from the run facts: all 3 runs closed, every attempt terminal. Each paid run's two A1 records were
+  consumed exactly once; N3 consumed none. `element 6`: nothing of any run left on the node daemon.
+- `collect`: 175 evidence lines; diagnostics of 2 runs.
+- `destroy`: `wfg1-0605185d` destroyed after 157 min; dedicated `LIMA_HOME` removed; **host invariants unchanged**. The
+  watchdog (started with the window) was stopped after the destroy.
+- No key appears in the collected evidence or diagnostics (searched for the provider's key prefix: 0 hits).
+- A `g1-host.sh wrapup` call exited 2 (usage: `wrapup` is a guest phase); reconciliation was read from the run facts
+  above instead.
+
+### 7.34 Remediation round 11 of 11: the three §7.32 defects (2026-12-17)
+
+Operator authorization (2026-12-17): one focused remediation round (11 of 11) and one integration CI run (16 of 17), run
+17 kept for the final protected PR; no partial merge, no paid run, no release, no spend. Prompts, gates and D7's
+acceptance criteria are unchanged.
+
+**1. Review history (product, `forgesched/supervisor.py`).** A container `native-review` attempt now gets the run's base
+through the reviewed head (`_review_depth`: `depth_between(base, head) + 1`), instead of depth 1.
+- Minimum ancestry: provisioning still grafts the workspace at its input (WF-008A `.git/shallow` = the input), so the base
+  is present as an object to diff against, never as walkable history. History checks stay the trusted verifier's.
+- Bounded: `REVIEW_DEPTH_MAX` 32. No base, base = head, an unknown base, a base that is not an ancestor, or a distance over
+  the bound all give depth 1 (the previous behaviour), and an event is recorded. The review is never handed more.
+- Isolation and credential boundaries are unchanged: the same image, network policy, grants, A1 record and quarantine
+  (which seeds with the same depth, as for the verify gate's depth 2).
+- Image provenance: the scheduler is in the node bundle, not in any image. The gate runtime digest is still
+  `6333a51b…`, matching the worker and history-verifier pins (`wf008c-pinned-images.py`); no image input changed, so
+  nothing is republished.
+- Regression (`forgesched_h1.check_run`, run by the RG replay with WF-008A's real provisioning helper, and by the
+  real-daemon suite in CI): the probe in the review workspace finds the spec's `base:`, holds exactly the base and the
+  commits after it, is still grafted (`rev-list --all` = 1), and its `git diff --name-status <base> HEAD` equals the
+  runner-side diff. Negative control in the same run: the depth-1 execute workspace cannot resolve the base (git exit 128).
+  Unit controls for every depth-1 case and the bound. Mutation check: with the old depth-1 review, 4 checks fail.
+
+**2. Fixture criterion and ancestry (driver and judge).**
+- Root cause of the wrong "not a descendant of the base" (§7.32): the shell check defined a helper `rg()` and called
+  `rgit`, which does not exist. `merge-base` never ran; "command not found" was reported as a failed ancestry check.
+- The criterion moved into a tested judge, `wf008c-node-run.py fixture`, using the runner's recorded revision provenance
+  (the `deliveries` rows, now part of the facts), not file exclusions: prepare starts from the request's base; execute
+  starts from prepare's delivered revision; the run's revision is execute's delivery; the base is an ancestor (git's own
+  answer, with its error text when git fails); **execute's own diff** is exactly `A docs/hello.txt`, byte-for-byte
+  `hi\n`. The runner's preparation (base..prepare output) is reported and attributed to the prepare attempt, never
+  counted as implementation. D7's criterion — exactly one added file, `docs/hello.txt`, `hi\n` — is unchanged; what
+  changed is that the implementation is identified by provenance instead of by the base.
+- Regression with negative controls (a real repository: base -> runner prepare commit -> execute commit): the §7.32
+  shape is met while the old base..head diff still lists the spec; not met for a second file, a missing newline, broken
+  provenance (execute not from prepare, head not execute's, prepare not from the base), a non-ancestor base (git says
+  "no"), an unusable repository (a git error, never "not a descendant"), no execute delivery. Mutation check: judging
+  base..head fails the met case.
+
+**3. Turn judge (judge).** `num_turns` counts the CLI's tool rounds, not API requests. The judge now counts **model
+responses**: distinct assistant message ids in the CLI's stream (one response streams one event per content block, so
+parallel tool calls repeat its id). The stop condition is `1 <= responses <= max_turns + 1`; `num_turns` is reported as
+observed, not judged. This is not an HTTP request bound: the CLI's own small requests and any retry are outside it, and
+the time x rate bound (§7.27) still governs spend. Regression: the §7.32 review shape (num_turns 12, 7 responses, max 10)
+passes; 12 responses fail whatever `num_turns` says; a stream without message ids is not a pass; the parser counts three
+parallel tool calls in one response as one. Mutation check: judging `num_turns` again fails 4 checks.
+
+**Also fixed (driver, §7.33):** host `d7revoke` no longer pipes the guest's output, so the guest's terminal check sees the
+operator's terminal; the exit status is logged.
+
+**Docs.** README and FEATURES: `--max-turns` bounds tool rounds, not requests; the review's grafted base-to-head
+workspace. RUNBOOK: the response-count stop condition, the fixture judge, and `d7revoke` without a pipe.
+
+**Item 5 — the unpaid installed-node rehearsal with the real CLI against a simulated provider: blocked by design.**
+- The node-derived harness image trusts only public certificate authorities. A simulated `api.anthropic.com` cannot
+  present a certificate the pinned CLI accepts.
+- The node passes no CA, base-URL or proxy override to the worker: `NODE_EXTRA_CA_CERTS` and every `*_BASE_URL`,
+  `*_PROXY`, `*_CA_BUNDLE` name are reserved (`forgeworker/credentials.py`, the bootstrap), and repository settings are
+  inert (M6).
+- The harness image is admitted only against its protected provenance record (`supervisor._harness_image`), so an image
+  with a test CA added is refused, as it must be.
+
+Running it as specified needs either a product test seam or a bypass of the provenance check; neither is authorized. CI
+run 16 is not dispatched (the authorization requires the rehearsal first). Operator decision pending.

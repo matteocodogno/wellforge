@@ -180,8 +180,11 @@ operator)
 d7revoke)
   [ "$WINDOW" = g2 ] || die "d7revoke is a G2-window command"
   [ -t 0 ] && [ -t 1 ] || die "the revocation needs an interactive terminal"
-  limactl shell --workdir / "$(inst)" sudo /bin/bash "$GUEST_DRIVER" d7revoke 2>&1 | tee -a "$STATE/log-d7revoke.txt"
-  exit "${PIPESTATUS[0]}"
+  # no pipe: the guest's own terminal check needs the operator's terminal on stdin AND stdout (§7.33: a `| tee` here made
+  # stdout a pipe, the guest refused, and the revocation never ran); the guest records its evidence lines itself
+  rc=0; limactl shell --workdir / "$(inst)" sudo /bin/bash "$GUEST_DRIVER" d7revoke || rc=$?
+  printf '%s d7revoke exit %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >> "$STATE/log-d7revoke.txt"
+  exit "$rc"
   ;;
 post)
   for p in "${POST_PHASES[@]}"; do "$0" guest "$p" || die "phase $p failed: stop here (collect, then destroy)"; done

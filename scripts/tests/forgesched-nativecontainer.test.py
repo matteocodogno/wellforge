@@ -245,12 +245,32 @@ C.check("H1 gate attempts: the closure's pinned interpreter, isolated, the read-
 C.check("H1 gate attempts: a container attempt of the pinned worker image, network none, no grants, no credential",
         [(c.backend, c.network_policy, list(c.grants), list(c.spec["required_credential_names"]), c.image["image_id"])
          for c in gates], [("container", "none", [], [], WID)] * 2)
+_rin = next(c.sha for c in h.calls if c.attempt_id == by["review"]["attempts"][-1]["attempt_id"])
+_rdepth = int(L.git(w.run_repo.path, "rev-list", "--count", "%s..%s" % (w.base, _rin))) + 1
 C.check("H1 WF-008A workspace depth: 1 for every container attempt but the verify gate, which gets its evidence overlay AND the "
-        "reviewed head (2) so the recorded review resolves there (the RG replay failed with 'revision ... does not resolve' at 1)",
+        "reviewed head (2) so the recorded review resolves there (the RG replay failed with 'revision ... does not resolve' at 1), "
+        "and the review harness, which gets the base through its input (WF-008C §7.32: at 1 its base diff failed on a missing object)",
         sorted((c.spec["argv"][c.spec["argv"].index(GATE) + 1] if GATE in c.spec["argv"] else
-                "verifier" if "/opt/wellforge/verify.py" in c.spec["argv"] else "harness", c.depth) for c in h.calls),
-        sorted([("prepare", 1), ("verify", SV.VERIFY_GATE_DEPTH), ("harness", 1), ("harness", 1), ("verifier", 1),
+                "verifier" if "/opt/wellforge/verify.py" in c.spec["argv"] else
+                "review" if c.attempt_id == by["review"]["attempts"][-1]["attempt_id"] else "harness", c.depth) for c in h.calls),
+        sorted([("prepare", 1), ("verify", SV.VERIFY_GATE_DEPTH), ("harness", 1), ("review", _rdepth), ("verifier", 1),
                 ("verifier", 1)]))
+C.check("... and the review depth spans more than its input (base, prepare, execute)", _rdepth >= 3, True)
+import types as _T  # noqa: E402
+
+
+def _rd(base, head):
+    return sup._review_depth(_T.SimpleNamespace(run_id="rd", view={"request": {"request": {"base": base} if base else {}}}), head)
+
+
+C.check("review depth: base..head + 1 for the run's own base and head", _rd(w.base, _rin), _rdepth)
+C.check("review depth negative controls -> 1 (the head only, never more): no base, base = head, an unknown base, a base that is "
+        "not an ancestor of the head", [_rd(None, _rin), _rd(_rin, _rin), _rd("f" * 40, _rin), _rd(_rin, w.base)], [1, 1, 1, 1])
+_saved_max, SV.REVIEW_DEPTH_MAX = SV.REVIEW_DEPTH_MAX, _rdepth - 1
+C.check("review depth negative control: a distance over REVIEW_DEPTH_MAX -> 1, recorded as an event", (_rd(w.base, _rin),
+        any(e[0] == "review_depth" and str(e[2]).startswith("too_far") for e in sup.events)), (1, True))
+SV.REVIEW_DEPTH_MAX = _saved_max
+C.check("review depth is bounded (REVIEW_DEPTH_MAX 32)", SV.REVIEW_DEPTH_MAX, 32)
 C.check("... and that depth is 2", SV.VERIFY_GATE_DEPTH, 2)
 from forgeworker.backends import base as _WB  # noqa: E402
 C.check("round 9: every credential-free attempt (gates, verifiers, the synthetic harness without a grant) is a `none` stdin "

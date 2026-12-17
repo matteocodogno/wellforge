@@ -151,6 +151,7 @@ def result_error(res):
     return out
 HEAD_PROCEDURES_GATE = ("prepare",)
 VERIFY_GATE_DEPTH = 2        # a container verify gate: the evidence overlay and the reviewed head (`_request`)
+REVIEW_DEPTH_MAX = 32        # a container review harness: at most this many commits, base included (`_review_depth`)
 NO_HEAD_PROCEDURES = ("native-review",)
 
 
@@ -742,6 +743,8 @@ class Supervisor:
             # resolve", exit 2). So this gate container gets the overlay and its parent: two commit objects, no ancestry
             # (WF-008A's provisioning grafts the workspace at the input; history stays the trusted verifier's).
             data["depth"] = VERIFY_GATE_DEPTH
+        elif backend == "container" and a.spec.get("procedure") == "native-review":
+            data["depth"] = self._review_depth(a, input_sha)
         if backend == "container":
             c = self.container or {}
             if not c.get("runtime_id") or not c.get("image"):
@@ -755,6 +758,28 @@ class Supervisor:
             data["grants"], data["grant_notes"] = self._a1_grants(store, a, data)
         a.timeout_s, a.lease_s = timeout_s, lease_s
         return data
+
+    def _review_depth(self, a, input_sha):
+        """The commits a container review workspace gets: the run's base through the reviewed head (`base..head` plus the base
+        itself), so the review can diff the delivered revision against the base it was asked about. A depth-1 workspace holds the
+        head only, and the review's base-to-head comparison fails on a missing object (WF-008C §7.32, second paid D7 run).
+
+        Minimum ancestry, not history: provisioning still grafts the workspace at the input (WF-008A), so the base is present as
+        an object to compare with, never as walkable history; the history checks stay the trusted verifier's. Depth 1 (the
+        previous behavior) when the request names no base, the base is not an ancestor of the head, or the distance exceeds
+        REVIEW_DEPTH_MAX; the review then cannot prove its criteria and says so (blocking), it is never handed more."""
+        base = (((a.view.get("request") or {}).get("request") or {}).get("base")) or ""
+        if not base or base == input_sha:
+            return 1
+        try:
+            n = self.repo.depth_between(base, input_sha) + 1
+        except Exception as e:  # noqa: BLE001 - not a descendant, or unknown: the review gets the head only
+            self.events.append(("review_depth", a.run_id, type(e).__name__))
+            return 1
+        if n > REVIEW_DEPTH_MAX:
+            self.events.append(("review_depth", a.run_id, "too_far:%d" % n))
+            return 1
+        return n
 
     def _egress_fields(self, env, c):
         """WF-008C T9: a controlled-egress workload attempt carries the envelope's catalogue profile and the configured enforcement

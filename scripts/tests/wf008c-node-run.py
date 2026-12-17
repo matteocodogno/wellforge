@@ -47,6 +47,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 
 MAX_LOG = 4 * 1024 * 1024
@@ -127,9 +128,15 @@ def _adapter_events(text):
 def _claude_result(text):
     """WF-008C D7: the Claude Code CLI's own `result` line of a harness attempt (stream-json), closed fields and numbers only:
     never the result text. None when the attempt produced none."""
-    res = None
+    res, ids = None, set()
     for ln in (text or "").splitlines():
         o = _json(ln.strip()) if ln.strip().startswith("{") else None
+        if isinstance(o, dict) and o.get("type") == "assistant" and isinstance(o.get("message"), dict):
+            # one Messages API response streams as one or more assistant events sharing its message id (one per content
+            # block, so parallel tool calls repeat it): distinct ids count the model responses, the cost-bearing requests
+            mid = o["message"].get("id")
+            if isinstance(mid, str) and mid:
+                ids.add(mid)
         if isinstance(o, dict) and o.get("type") == "result" and "subtype" in o:
             u = o.get("usage") if isinstance(o.get("usage"), dict) else {}
             mu = o.get("modelUsage") if isinstance(o.get("modelUsage"), dict) else {}
@@ -138,6 +145,10 @@ def _claude_result(text):
                    "usage": {k: u.get(k) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
                                                    "cache_read_input_tokens") if isinstance(u.get(k), int)},
                    "models": sorted(str(m)[:64] for m in mu)[:8]}
+    if res is not None:
+        # WF-008C §7.32: `num_turns` counts the CLI's tool rounds, not API requests (parallel tool calls in one response
+        # count several), so it is reported, never judged as a request count
+        res["api_messages"] = len(ids) if ids else None
     return res
 
 
@@ -179,6 +190,11 @@ def cmd_facts(a):
                                "WHERE task_id = ? ORDER BY seq", (t["task_id"],)):
                 d = details.get(at["attempt_id"]) or {}
                 hv = d.get("history_verdict") or {}
+                # the revision provenance the runner recorded for this attempt (§7.34 fixture judge): what it started from
+                # and what it delivered, never read from a worker or gate output
+                dl = (_rows_if(c, "deliveries", "SELECT delivery_outcome, input_sha, output_sha FROM deliveries "
+                                                "WHERE attempt_id = ?", (at["attempt_id"],)) or [None])[0]
+                at["delivery"] = dl
                 adir = os.path.join(state, "attempts", a.run, at["attempt_id"])
                 at.update({"class": d.get("class"), "delegated": d.get("delegated"), "gate_verdict": d.get("gate_verdict"),
                            "why": str(d.get("delegated_why") or d.get("why") or "")[:200] or None,
@@ -569,12 +585,17 @@ def judge(mode, f, a):
                       % (ref, a.host, len(allowed), len(relay)))
                 cr = at.get("claude") or {}
                 check(bool(cr) and cr.get("models") == [a.model],
-                      "element 4, %s: the pinned CLI ran and reported usage for the pinned model only (%s, %s, turns %s)"
-                      % (ref, cr.get("subtype"), cr.get("models"), cr.get("num_turns")))
-                nt = cr.get("num_turns")
-                check(isinstance(nt, int) and nt <= turns[ref] + 1,
-                      "stop condition, %s: turns within the measured bound (num_turns %s <= max_turns %d + 1, §3.1)"
-                      % (ref, nt, turns[ref]))
+                      "element 4, %s: the pinned CLI ran and reported usage for the pinned model only (%s, %s)"
+                      % (ref, cr.get("subtype"), cr.get("models")))
+                # WF-008C §7.32/§7.34: the bound is on MODEL RESPONSES (distinct assistant message ids in the CLI's stream),
+                # not on `num_turns` (tool rounds: one response with parallel tool calls counts several). It is not an HTTP
+                # request bound either: the CLI's own small requests and any retry are outside it (the time x rate bound, §7.27)
+                nm = cr.get("api_messages")
+                check(isinstance(nm, int) and 1 <= nm <= turns[ref] + 1,
+                      "stop condition, %s: model responses within the measured bound (%s distinct message ids <= max_turns "
+                      "%d + 1, §3.1)" % (ref, nm, turns[ref]))
+                out.append(("OBSERVED", "%s: the CLI's num_turns %s (tool rounds, not requests; not judged)"
+                            % (ref, cr.get("num_turns"))))
                 c = cr.get("total_cost_usd")
                 cost += c if isinstance(c, (int, float)) else 0.0
                 out.append(("OBSERVED", "%s: CLI-reported usage %s, cost estimate USD %s" % (ref, cr.get("usage"), c)))
@@ -615,6 +636,71 @@ def cmd_judge(a):
     return 1 if any(r == "FAIL" for r, _t in rows) else 0
 
 
+# ── fixture: the D7 task's independent criterion, from the run repository and the runner's revision provenance ─────────
+# WF-008C §7.32/§7.34. The run's history is base -> the runner's prepare commit (the gate records `base:` in the spec) -> the
+# execute delivery. The IMPLEMENTATION is what the execute attempt delivered: its recorded input (which must be prepare's
+# recorded output) to its recorded output (which must be the run's revision). The runner's own preparation is attributed to
+# the prepare attempt by the same records and reported, never excluded by file name and never counted as implementation.
+
+def _git(gd, *args):
+    r = subprocess.run(["git", "-c", "safe.directory=*", "--git-dir=" + gd] + list(args), capture_output=True,
+                       env={"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}, timeout=60)
+    return r.returncode, r.stdout, r.stderr.decode("utf-8", "replace").strip()[:300]
+
+
+def _delivery(f, ref):
+    atts = [x for x in _atts(f, ref) if x.get("state") == "succeeded"]
+    return (atts[-1].get("delivery") or {}, atts[-1].get("attempt_id")) if len(atts) == 1 else ({}, None)
+
+
+def judge_fixture(f, gd, base, path, content):
+    """-> (met, rows). rows: (PASS|FAIL|OBSERVED, text)."""
+    rows = []
+
+    def check(ok, text):
+        rows.append(("PASS" if ok else "FAIL", text))
+        return ok
+    sha = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
+    pd, paid = _delivery(f, "prepare")
+    ed, eaid = _delivery(f, "execute")
+    p_in, p_out, e_in, e_out = pd.get("input_sha"), pd.get("output_sha"), ed.get("input_sha"), ed.get("output_sha")
+    head = f.get("head")
+    if not (check(bool(paid) and bool(eaid), "provenance: exactly one succeeded prepare and one succeeded execute attempt")
+            and check(all(isinstance(x, str) and sha.match(x) for x in (p_in, p_out, e_in, e_out)),
+                      "provenance: both attempts recorded their input and output revisions")):
+        return False, rows
+    ok = check(p_in == base, "provenance: prepare started from the request's base %s (recorded %s)" % (base[:12], p_in[:12]))
+    ok &= check(e_in == p_out, "provenance: execute started from prepare's delivered revision %s (recorded %s)"
+                % (p_out[:12], e_in[:12]))
+    ok &= check(head == e_out, "provenance: the run's revision is execute's delivery %s (run head %s)"
+                % (e_out[:12], str(head)[:12]))
+    rc, _o, err = _git(gd, "merge-base", "--is-ancestor", base, e_out)
+    ok &= check(rc == 0, "ancestry: the base is an ancestor of the delivered revision (%s)"
+                % ("yes" if rc == 0 else "no" if rc == 1 else "git exit %d: %s" % (rc, err)))
+    rc, o, err = _git(gd, "diff", "--name-status", "--no-renames", e_in, e_out)
+    got = o.decode("utf-8", "replace").strip() if rc == 0 else "git exit %d: %s" % (rc, err)
+    ok &= check(got == "A\t" + path, "implementation (execute %s, %s..%s): exactly 'A %s' (got %r)"
+                % (eaid, e_in[:12], e_out[:12], path, got[:200]))
+    rc, o, err = _git(gd, "cat-file", "blob", "%s:%s" % (e_out, path))
+    ok &= check(rc == 0 and o == content, "implementation: %s is byte-for-byte %r (%s)"
+                % (path, content.decode("utf-8", "replace"), "%d bytes" % len(o) if rc == 0 else "git exit %d: %s" % (rc, err)))
+    rc, o, _err = _git(gd, "diff", "--name-status", "--no-renames", p_in, p_out)
+    rows.append(("OBSERVED", "runner preparation (prepare %s, %s..%s), not implementation: %s"
+                 % (paid, p_in[:12], p_out[:12], o.decode("utf-8", "replace").strip().replace("\n", "; ").replace("\t", " ")[:200]
+                    if rc == 0 else "unreadable")))
+    return ok, rows
+
+
+def cmd_fixture(a):
+    with open(a.facts, encoding="utf-8") as fh:
+        f = json.load(fh)
+    met, rows = judge_fixture(f, a.git_dir, a.base, a.path, bytes.fromhex(a.content_hex))
+    for r, t in rows:
+        print("%s|%s" % (r, t))
+    print("RESULT|fixture %s" % ("met" if met else "not met"))
+    return 0 if met else 1
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="wf008c-node-run.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -642,9 +728,17 @@ def main(argv):
     s.add_argument("--max-turns-execute", dest="max_turns_execute", type=int, default=4)
     s.add_argument("--max-turns-review", dest="max_turns_review", type=int, default=2)
     s.add_argument("--max-cost", dest="max_cost", type=float, default=3.06)
+    s = sub.add_parser("fixture")
+    s.add_argument("facts")
+    s.add_argument("--git-dir", dest="git_dir", required=True)
+    s.add_argument("--base", required=True)
+    s.add_argument("--path", required=True)
+    s.add_argument("--content-hex", dest="content_hex", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "judge":
         return cmd_judge(a)
+    if a.cmd == "fixture":
+        return cmd_fixture(a)
     try:
         return {"digest": cmd_digest, "facts": cmd_facts, "diag": cmd_diag}[a.cmd](a)
     except Exception as e:  # noqa: BLE001 - an unreadable request or store: reported, never a traceback with data in it

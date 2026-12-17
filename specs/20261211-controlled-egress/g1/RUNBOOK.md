@@ -290,14 +290,19 @@ The paid integrated run. It is never started before all of these hold:
   - `d7run`: P1.
     - Two A1 records (execute, review), bound to the derived harness image Id. One submit, `max_attempts 1`, no
       remediation. It never submits twice.
-    - The judge decides elements 1–6 and the stop conditions: turns, at most $3.06 CLI-reported, only
-      `api.anthropic.com:443`.
-    - The gate verdict and the fixture criterion are reported apart, as the TASK RESULT.
+    - The judge decides elements 1–6 and the stop conditions: model responses (distinct message ids in the CLI's stream)
+      at most max turns + 1, at most $3.06 CLI-reported, only `api.anthropic.com:443`. The CLI's `num_turns` counts tool
+      rounds and is reported, not judged (§7.34).
+    - The gate verdict and the fixture criterion are reported apart, as the TASK RESULT. The fixture judge
+      (`wf008c-node-run.py fixture`) reads the runner's recorded provenance: prepare starts from the base, execute starts
+      from prepare's delivery, the run head is execute's delivery, and execute's own diff is exactly `A docs/hello.txt`
+      containing `hi\n`. The runner's preparation commit is reported and attributed to prepare, never counted (§7.34).
   - `d7n5`: the key, read from the vault on stdin, searched everywhere. Counts only.
 - **Stop.** A failed phase stops the window, and nothing is re-submitted. Revoke the key at the console at once.
 - **Usage.** Compare the provider console's usage for the workspace with the per-run figure ($3.06) and the $5 total
   before revoking.
-- **Revocation** (`g1-host.sh d7revoke`, interactive, always, including after a failure):
+- **Revocation** (`g1-host.sh d7revoke`, interactive, always, including after a failure; run it in a terminal with nothing
+  piped, since the guest refuses without a terminal on stdin and stdout, §7.33):
   1. Revoke the key at the console, then type `REVOKED`.
   2. The guest checks that a request with the key returns 401. This runs before `credential remove`, because the vault
      holds the only copy.

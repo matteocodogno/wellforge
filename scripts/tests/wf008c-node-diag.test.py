@@ -162,11 +162,12 @@ def _judge(mode, facts, *extra):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def _harness_att(aid, turns, cost, relay=None, models=("claude-haiku-5-5",)):
+def _harness_att(aid, turns, cost, relay=None, models=("claude-haiku-5-5",), messages=None):
     return {"attempt_id": aid, "state": "succeeded",
             "relay": relay if relay is not None else [{"host": "api.anthropic.com", "port": 443, "decision": "allowed"},
                                                       {"host": "example.org", "port": 443, "decision": "denied"}],
             "claude": {"subtype": "success", "num_turns": turns, "total_cost_usd": cost, "models": list(models),
+                       "api_messages": turns if messages is None else messages,
                        "usage": {"input_tokens": 100, "output_tokens": 20}}}
 
 
@@ -198,8 +199,24 @@ check("d7: an allowed connection to another host fails element 3", _judge("d7", 
 bad = _d7_facts(a1=[_d7_facts()["a1"][0], dict(_d7_facts()["a1"][1], record_id="r-e")])
 check("d7: the review consuming the execute's record id fails element 2", _judge("d7", bad)[0], 1)
 bad = _d7_facts()
-bad["tasks"][0]["attempts"][0]["claude"]["num_turns"] = 6
-check("d7: more turns than max_turns + 1 is a stop condition", _judge("d7", bad)[0], 1)
+bad["tasks"][0]["attempts"][0]["claude"]["api_messages"] = 6
+check("d7: more model responses than max_turns + 1 is a stop condition", _judge("d7", bad)[0], 1)
+# WF-008C §7.32 regression: the second paid run's review (max_turns 10) made 7 model responses with parallel tool calls, and
+# the CLI reported num_turns 12; the judge counted num_turns as requests and failed it
+ok = _d7_facts(tasks=[_d7_facts()["tasks"][0], {"ref": "review", "state": "succeeded",
+                                                 "attempts": [_harness_att("ar", 12, 0.005, messages=7)]}] + _d7_facts()["tasks"][2:])
+rc, rows = _judge("d7", ok, "--max-turns-execute", "20", "--max-turns-review", "10")
+check("d7 (§7.32): num_turns 12 over max_turns 10 with 7 model responses is within the bound (num_turns is tool rounds)",
+      (rc, [t for r, t in rows if r == "FAIL"]), (0, []))
+true("d7: num_turns is reported as observed, not judged",
+     any(r == "OBSERVED" and "num_turns 12" in t and "not judged" in t for r, t in rows))
+bad = _d7_facts(tasks=[_d7_facts()["tasks"][0], {"ref": "review", "state": "succeeded",
+                                                  "attempts": [_harness_att("ar", 7, 0.005, messages=12)]}] + _d7_facts()["tasks"][2:])
+check("d7 negative control: 12 model responses over max_turns 10 + 1 fail, whatever num_turns says",
+      _judge("d7", bad, "--max-turns-execute", "20", "--max-turns-review", "10")[0], 1)
+bad = _d7_facts()
+bad["tasks"][0]["attempts"][0]["claude"]["api_messages"] = None
+check("d7 negative control: a response count the stream does not give is not a pass", _judge("d7", bad)[0], 1)
 bad = _d7_facts()
 bad["tasks"][0]["attempts"][0]["claude"]["total_cost_usd"] = 3.5
 check("d7: a CLI-reported cost above the per-run figure is a stop condition", _judge("d7", bad)[0], 1)
@@ -231,9 +248,101 @@ _log = "\n".join([json.dumps({"type": "system", "subtype": "init", "model": "cla
 cr = _NR._claude_result(_log)
 check("facts: the CLI result line keeps closed fields and numbers (subtype, turns, cost, token counts, models)",
       cr, {"subtype": "error_max_turns", "is_error": True, "num_turns": 5, "total_cost_usd": 0.0123,
-           "usage": {"input_tokens": 1200, "output_tokens": 80}, "models": ["claude-haiku-5-5"]})
+           "usage": {"input_tokens": 1200, "output_tokens": 80}, "models": ["claude-haiku-5-5"], "api_messages": None})
+_par = "\n".join([json.dumps({"type": "assistant", "message": {"id": "msg_1", "content": [{"type": "tool_use", "name": "Read"}]}}),
+                  json.dumps({"type": "assistant", "message": {"id": "msg_1", "content": [{"type": "tool_use", "name": "Glob"}]}}),
+                  json.dumps({"type": "assistant", "message": {"id": "msg_1", "content": [{"type": "tool_use", "name": "Bash"}]}}),
+                  json.dumps({"type": "user", "message": {"content": [{"type": "tool_result"}]}}),
+                  json.dumps({"type": "assistant", "message": {"id": "msg_2", "content": [{"type": "text", "text": "x"}]}}),
+                  json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 4, "total_cost_usd": 0.001,
+                              "usage": {}, "modelUsage": {"claude-haiku-5-5": {}}})])
+_pc = _NR._claude_result(_par)
+check("facts (§7.32): three parallel tool calls in one response and a final answer are 2 model responses, num_turns 4",
+      (_pc["api_messages"], _pc["num_turns"]), (2, 4))
 true("facts: the model's result text is never kept", "MODEL-TEXT-MARKER" not in json.dumps(cr))
 check("facts: an attempt without a CLI result line has none", _NR._claude_result("not json\n{}"), None)
+
+# ── §7.34 fixture judge: implementation = execute's recorded input..output; the runner's prepare commit is attributed ──
+_fx = tempfile.mkdtemp(prefix="wf-fx-")
+_FXENV = {"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+          "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+          "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+
+def _fg(*a):
+    return subprocess.run(["git", "-C", _fx] + list(a), capture_output=True, text=True, env=_FXENV, check=True).stdout.strip()
+
+
+def _fw(rel, text):
+    os.makedirs(os.path.dirname(os.path.join(_fx, rel)), exist_ok=True)
+    with open(os.path.join(_fx, rel), "w") as fh:
+        fh.write(text)
+    _fg("add", "-A")
+
+
+_fg("init", "-q")
+_fw("specs/0001-hello/spec.md", "---\nid: 1\n---\n")
+_fg("commit", "-q", "-m", "docs: spec")
+FB = _fg("rev-parse", "HEAD")
+_fw("specs/0001-hello/spec.md", '---\nid: 1\nbase: "%s"\n---\n' % FB)
+_fg("commit", "-q", "-m", "chore(run): prepare attempt 1")
+FP = _fg("rev-parse", "HEAD")
+_fw("docs/hello.txt", "hi\n")
+_fg("commit", "-q", "-m", "chore(run): execute attempt 1")
+FE = _fg("rev-parse", "HEAD")
+_fg("checkout", "-q", "-b", "extra", FP)
+_fw("docs/hello.txt", "hi\n")
+_fw("docs/other.txt", "x\n")
+_fg("commit", "-q", "-m", "execute, two files")
+FE2 = _fg("rev-parse", "HEAD")
+_fg("checkout", "-q", "-b", "nonl", FP)
+_fw("docs/hello.txt", "hi")
+_fg("commit", "-q", "-m", "execute, no newline")
+FE3 = _fg("rev-parse", "HEAD")
+_fg("checkout", "-q", "--orphan", "other")
+_fw("x.txt", "y\n")
+_fg("commit", "-q", "-m", "unrelated")
+FX_UNREL = _fg("rev-parse", "HEAD")
+FGD = os.path.join(_fx, ".git")
+
+
+def _fxf(p_in=FB, p_out=FP, e_in=FP, e_out=FE, head=FE):
+    return {"head": head, "tasks": [
+        {"ref": "prepare", "attempts": [{"attempt_id": "ap", "state": "succeeded",
+                                         "delivery": {"input_sha": p_in, "output_sha": p_out}}]},
+        {"ref": "execute", "attempts": [{"attempt_id": "ae", "state": "succeeded",
+                                         "delivery": {"input_sha": e_in, "output_sha": e_out}}]}]}
+
+
+def _fxj(facts, base=FB, gd=FGD):
+    return _NR.judge_fixture(facts, gd, base, "docs/hello.txt", b"hi\n")
+
+
+met, rows = _fxj(_fxf())
+check("fixture (§7.32 shape): base -> runner prepare (spec.md base:) -> execute adds docs/hello.txt = met",
+      (met, [t for r, t in rows if r == "FAIL"]), (True, []))
+true("fixture: the runner's preparation is attributed to the prepare attempt and reported, not counted",
+     any(r == "OBSERVED" and "runner preparation (prepare ap" in t and "specs/0001-hello/spec.md" in t for r, t in rows))
+check("fixture regression control: the old base..head criterion sees the runner's spec.md change too (why §7.32 said not met)",
+      _fg("diff", "--name-status", FB, FE).split("\n"), ["A\tdocs/hello.txt", "M\tspecs/0001-hello/spec.md"])
+check("fixture negative: execute delivering a second file is not met", _fxj(_fxf(e_out=FE2, head=FE2))[0], False)
+check("fixture negative: content 'hi' without the newline is not met", _fxj(_fxf(e_out=FE3, head=FE3))[0], False)
+check("fixture negative: execute not starting from prepare's delivery is not met (provenance)", _fxj(_fxf(e_in=FB))[0], False)
+check("fixture negative: a run head other than execute's delivery is not met", _fxj(_fxf(head=FP))[0], False)
+check("fixture negative: prepare not starting from the request's base is not met", _fxj(_fxf(p_in=FP))[0], False)
+met, rows = _fxj(_fxf(p_in=FX_UNREL), base=FX_UNREL)
+check("fixture negative: a base that is not an ancestor is reported as 'no' by git itself", (met, any(
+    r == "FAIL" and "ancestry" in t and "(no)" in t for r, t in rows)), (False, True))
+met, rows = _fxj(_fxf(), gd=os.path.join(_fx, "missing.git"))
+check("fixture negative (§7.32 driver defect): an unusable repository is a git error with its message, never 'not a descendant'",
+      (met, any(r == "FAIL" and "git exit" in t for r, t in rows), any("(no)" in t for _r, t in rows)), (False, True, False))
+check("fixture negative: no execute delivery recorded is not met",
+      _fxj({"head": FE, "tasks": [_fxf()["tasks"][0], {"ref": "execute", "attempts": [{"attempt_id": "ae", "state": "succeeded",
+                                                                                         "delivery": None}]}]})[0], False)
+_cli = subprocess.run([sys.executable, "-I", HELPER, "fixture", "/dev/stdin", "--git-dir", FGD, "--base", FB, "--path", "docs/hello.txt",
+                       "--content-hex", "68690a"], input=json.dumps(_fxf()), capture_output=True, text=True)
+check("fixture CLI: exit 0 and RESULT|fixture met", (_cli.returncode, _cli.stdout.strip().splitlines()[-1]), (0, "RESULT|fixture met"))
+shutil.rmtree(_fx, ignore_errors=True)
 
 print("wf008c-node-diag: %d failed" % len(FAILS))
 sys.exit(1 if FAILS else 0)
