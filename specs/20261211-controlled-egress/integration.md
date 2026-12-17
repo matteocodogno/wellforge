@@ -2266,3 +2266,18 @@ held. Not built in WF-008C (no product change authorized).
 
 Unchanged: every security boundary and acceptance criterion; no remediation, product change, image publication or paid
 execution is authorized by this decision.
+
+### 7.37 CI run 16 of 17: green (2026-12-17)
+
+Run 50106089555 on `722225e` (code = `5769ba2`, whose full local checks passed; the two later commits are records only):
+**success, 65 jobs succeeded, 3 skipped as usual, none failed.** Round 11 on CI:
+- `WF-008C integration (linux/arm64, rootful dockerd, published images)`: `forgesched-nativecontainer-docker` 29 passed,
+  0 failed, through the real scheduler and WF-008A's container backend on a real daemon. The review workspace held the
+  base, the prepare commit and the head (still grafted) and its `git diff <base> HEAD` was `A docs/h1.md`,
+  `M specs/0001-demo/spec.md`; negative control, the depth-1 execute workspace: `fatal: bad object <base>`.
+- `forgesched scenarios (Linux)`: `forgesched-nativecontainer` 68 passed, 0 failed (the RG replay, the depth unit controls).
+- `Claude Code API-key mode limits (pinned official linux-arm64 CLI)`: the measurement and `wf008c-d7-rehearsal-cli`
+  (rehearsal B on GitHub's arm64 runner) 0 failed: parallel tool calls, the review's base diff at the scheduler's depth
+  with its depth-1 control, the fixture by provenance, model responses vs `num_turns`.
+- `forge-node installed-artifact acceptance (linux/arm64, installed service, synthetic adapter)`: success.
+CI usage: 16 of 17; run 17 reserved for the final protected PR. No image published; images unchanged.
