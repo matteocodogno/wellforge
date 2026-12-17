@@ -284,7 +284,7 @@ The paid integrated run. It is never started before all of these hold:
   2. The Anthropic key (`d7key`). It goes on stdin to `forge-node credential set ANTHROPIC_API_KEY` and is dropped.
      Never paste it into chat, a command line or a file.
 - **`g1-host.sh post`** runs `register harness d7config d7n3 d7run d7n5 final summary`:
-  - `d7config`: adapters.json with `claude-code` only (`claude-haiku-5-5`, max turns 4/2, output cap 2048).
+  - `d7config`: adapters.json with `claude-code` only (`claude-haiku-5-5`, max turns 20/10 since §7.31, output cap 2048).
   - `d7n3`: N3 with the slot present. A D7 request with no A1 record must be refused before the vault copy, with no
     exposure and no provider connection.
   - `d7run`: P1.

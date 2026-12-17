@@ -1929,3 +1929,104 @@ records:
 - The installed bundle stays the one staged from `1aaa147`. `specs/` is not part of the node bundle.
 - The driver commit is pushed into the same guest as source only. The evidence records both shas.
 - The final PR's CI runs the updated driver: shellcheck, and the installed-node acceptance job.
+
+### 7.30 G2/D7: the single paid run, D7 not passed (2026-12-17)
+
+**N3, repeated** (run `2026-12-17T08-36-33Z-…-f5628000`, fixture `docs/hello.txt`): **PASS**.
+- `prepare` and the history verifier succeeded. The execute attempt was refused before the vault copy:
+  `authorization_refused` / `authorization_missing`.
+- No A1 record was consumed and no exposure was recorded. Nothing reached the provider, and the CLI never ran.
+- The run was not accepted; all 18 obligations were released.
+
+**P1, the single paid run** (run `2026-12-17T08-36-48Z-headless-0001-hello-4ca8fb86`): **D7 NOT PASSED. Stopped; no
+retry and no second paid run.**
+- Evidenced, for the execute attempt:
+  - element 1: the exposure of `ANTHROPIC_API_KEY` was recorded before delivery;
+  - element 2: execute's own A1 record was consumed exactly once;
+  - element 3: the relay allowed only `api.anthropic.com:443`. Its 5 denials are WF-008A's in-pod self-test probes, run
+    before the CLI: `host_denied`, `ip_literal`, `port_denied`, `method`, `sni_mismatch`;
+  - element 4: the pinned CLI ran on `claude-haiku-5-5` only;
+  - element 5: `prepare`'s history verification;
+  - element 6: the run closed with every attempt terminal, and nothing was left on the daemon (`final` passed).
+- Usage the CLI reported: `num_turns` 5, `cost USD 0.0019`. That is within the $3.06 per-run stop and the measured turn
+  bound.
+- **Why it stopped:** Haiku spent all 4 execute turns reading the repository (`AGENTS.md`/`CLAUDE.md`, `ls`, `git log`,
+  the spec tree, `spec.md`) and never wrote the file. The CLI ended with `error_max_turns`; the attempt was classed
+  `harness_transient`; the run closed `incomplete` (result `partial`).
+- **Not evidenced:** review was never dispatched. So there is no second A1 record (element 2's "distinct review
+  record") and no verify-stage history verification (element 5).
+- **Task result (not D7):** verdict `incomplete`; fixture: not met (no delivered revision).
+- **N5:** the key, read from the vault on stdin, was found nowhere: 14 locations, every encoding, 0 hits. This was run
+  by hand with the `d7n5` phase's exact command, because the phase requires a completed `d7run`.
+
+**Finding for the operator.** §3's `native-execute --max-turns 4` is too few for the adapter's prompt on this fixture:
+the model orients itself before acting. §3.1 measured what the limit *bounds*, not whether the task *fits* in it. Closing
+D7 needs a new operator decision: a turn limit and a new paid run. Neither is authorized now, so G2 ends here.
+
+### 7.31 G2 teardown, and the authorized acceptance configuration amendment for one more paid run (2026-12-17)
+
+**Teardown of guest `wfg1-3ca5386e`.** The operator's revocation step (`d7revoke`) had not run when the window ended.
+The watchdog ran `wrapup`, `collect` and `destroy` at 170 minutes:
+- `wrapup`: all 3 runs closed with nothing unreconciled (obligations released: 9, 18 and 41); A1 records consumed: 0,
+  0 and 1; nothing left on the daemon.
+- `collect`: 187 evidence lines and 3 runs' diagnostics, all kept, including the first failed N3 and the failed P1.
+- `destroy`: the guest and the dedicated `LIMA_HOME` were removed, and the host invariants were unchanged.
+
+The key's vault copy went with the guest. **The provider-side revocation of that key is the operator's and is recorded
+separately.** The 401 check could not run, because the only copy was destroyed. The first paid D7 run stays a **FAIL**
+(§7.30), with its incomplete task result and its passed infrastructure checks preserved.
+
+**Operator authorization (2026-12-17): exactly one more paid D7 acceptance run.**
+
+Changed:
+- `native-execute --max-turns` **20** (was 4);
+- `native-review --max-turns` **10** (was 2).
+
+Unchanged:
+- Claude Haiku 5.5;
+- the 300 s attempt deadline and the 1800 s run wall;
+- the rate, output-token and spending limits;
+- the `docs/hello.txt` fixture and its criterion.
+
+Fresh for the run: the guest, both credentials, the request and the A1 records.
+
+This is an **acceptance configuration amendment, not a product remediation**:
+- the turn limits are node configuration (`adapters.json`, written by the driver's `d7config`);
+- no product code changes, no image is republished, and no gate changes;
+- remediation rounds stay at 10 of 10, and CI at 15 of 17.
+
+**The prompts, read for mandatory exploration** (`claude_code/prompts.py`, unchanged):
+- **Execute:**
+  - It must read `AGENTS.md` and `CLAUDE.md`. The fixture has neither, so this is one cheap turn.
+  - It is told to "implement it with tests… running the relevant tests, lint and typecheck". The fixture has no
+    toolchain, so expect a few probing turns and a final reply.
+  - The first run spent its 4 turns on exactly this orientation (§7.30). A completed task should need roughly 6–10
+    turns; 20 leaves margin.
+- **Review:**
+  - Read-only; it pins the revision, reads `AGENTS.md`/`CLAUDE.md`, the log, the diff and the spec, then looks for the
+    proof of each criterion. Roughly 6–8 turns; 10 leaves margin.
+  - Its prompt makes a criterion without a test or check a blocking finding. **A review FAIL is therefore plausible for
+    a docs-only fixture.** That is a task result, not D7: the verify gate runs after review whatever its verdict
+    (verify reads the review block; a FAIL makes verify ask for remediation, and with `max_remediation 0` the run
+    closes not accepted). So elements 2 and 5 (review's record, and verify's history check) are evidenced whenever both
+    harness attempts end normally.
+- **Residual risk:** at 5 RPM, 20 execute requests need about 4 minutes of the 300 s deadline. A model that used
+  every turn could be cut by the deadline (`deadline`, not `error_max_turns`). The deadline stays, as authorized.
+
+**Measured again on the pinned binary** (disposable VM, destroyed; `claude-code-apikey-limits.test.py` with
+`D7_TURNS` 20/10): 55 checks, 0 failed.
+- `--max-turns 20` made exactly **20** Messages requests and `--max-turns 10` exactly **10**, identical on repeat.
+  `num_turns` was the limit plus one, and each invocation also made 7 configuration GETs.
+- No auxiliary or compaction request appeared at the longer limits.
+- The cap, the deadline kill, the key, the hosts, routing and the hostile repository held as before.
+- Without provider errors, one run makes at most **30 Messages requests**.
+
+**Spending, revalidated:**
+- **The time × rate bound of §7.27 does not depend on turns.** It stays **$3.73** (conditional, not a guaranteed hard
+  bound): two attempts at 300 s, at 5 RPM, 50K input TPM and 8K output TPM. The 30 requests fit inside the at most
+  55 requests the RPM limit can admit in that time.
+- **Realistic estimate:** the first run's 4 requests cost $0.0019 (CLI-reported). 30 requests with a growing context
+  is a few cents.
+- **Cumulative provider spend:** about $0.002 so far (the console is the authority), plus at most $3.73. That stays
+  under the $5 workspace limit and the USD 10 envelope.
+- The per-run stop stays **$3.06** (CLI-reported), and the $5 total stop is unchanged.

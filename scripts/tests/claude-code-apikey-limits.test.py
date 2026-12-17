@@ -71,7 +71,7 @@ from wellforge_harness.claude_code import adapter as CA  # noqa: E402
 LOCK = json.loads((ROOT / "adapters" / "worker-image-claude" / "harness.lock.json").read_text())
 PINNED_MODEL = "claude-haiku-5-5"
 API_HOST, API_PORT, PROXY_PORT = "api.anthropic.com", 443, 3128
-D7_TURNS = {"native-execute": 4, "native-review": 2}
+D7_TURNS = {"native-execute": 20, "native-review": 10}   # the D7 configuration (integration.md §7.31; was 4/2)
 D7_CAP = 2048
 LOOP_TOOLS = ("Glob", "Read", "Grep")
 FAILED = []

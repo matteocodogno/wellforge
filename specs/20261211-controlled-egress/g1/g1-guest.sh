@@ -80,8 +80,8 @@ SLOT_ARG="$SLOT:test:wf008c-g1"
 WMODE="$(cat "$G1/state/window.mode" 2>/dev/null || printf acceptance)"
 KSLOT=ANTHROPIC_API_KEY                  # G2 only: the provider key's slot, declared at install with the release's default purpose
 SLOT_ARGS=(--slot "$SLOT_ARG"); [ "$WMODE" != g2 ] || SLOT_ARGS+=(--slot "$KSLOT:harness:claude-code")
-D7_MODEL=claude-haiku-5-5; D7_TURNS_EXECUTE=4; D7_TURNS_REVIEW=2; D7_OUTPUT_CAP=2048   # integration.md §3 run definition
-D7_MAX_COST=3.06                         # §3.2 per-run figure from the §3.1 measurement (6 Messages requests x USD 0.51)
+D7_MODEL=claude-haiku-5-5; D7_TURNS_EXECUTE=20; D7_TURNS_REVIEW=10; D7_OUTPUT_CAP=2048   # integration.md §3, turns amended 2026-12-17 (§7.31)
+D7_MAX_COST=3.06                         # the per-run stop (§3.2; kept by the operator: under the $3.73 time x rate estimate, §7.27)
 PROFILE=claude-code-anthropic
 HELPER="$SRC/scripts/tests/wf008c-g1-node.py"
 
