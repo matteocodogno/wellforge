@@ -2242,3 +2242,27 @@ have stopped another session's check run; whether it did cannot be established a
 operator: terminate only processes whose ownership this session has established, by exact PID or a verified process
 group; never by name or pattern. Background jobs now record their PID when started (the replacement check run: PID
 recorded at start).
+
+### 7.36 Operator decision: combined evidence for review ancestry; CI run 16 authorized (2026-12-17)
+
+**Decision (operator, 2026-12-17).** The review-ancestry requirement of round 11 is accepted on the **combined** evidence
+of rehearsal A (§7.35: the installed node closed the D7-shaped run accepted through review, the history verifier and
+close; fixture by provenance met), rehearsal B (§7.35: the pinned CLI received the real base-to-revision diff at the
+scheduler's review depth; depth-1 control `bad object`) and the real-daemon integration suite (`forgesched_h1.check_run`
+in `forgesched-nativecontainer-docker.test.py`, CI job `wf008c-arm64-integration`: the real scheduler and WF-008A's
+container backend; the review workspace holds exactly the base and the commits after it, still grafted, and its
+`git diff <base> HEAD` equals the runner-side diff; negative control, the depth-1 execute workspace cannot resolve the
+base). CI run 16 is authorized; run 17 stays reserved for the final protected PR.
+
+**Rehearsal A's outcome is unchanged: STOPPED, not a pass.** On the installed node the review's workspace depth is **not
+evidenced**: the node keeps no durable record of an attempt's workspace provisioning (its `request.json` is not kept; the
+attempt directories record no depth). The combined evidence is accepted in its place by this decision; rehearsal A is not
+retroactively passed.
+
+**Technical debt → WF-013, WF-018: durable workspace provisioning provenance.** The node should durably record, per
+attempt, how its workspace was provisioned (input revision, depth or graft boundary, the objects present by role: base,
+input, overlay) in the attempt's protected record, so an installed node can prove after the fact what history a worker
+held. Not built in WF-008C (no product change authorized).
+
+Unchanged: every security boundary and acceptance criterion; no remediation, product change, image publication or paid
+execution is authorized by this decision.
