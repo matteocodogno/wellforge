@@ -255,8 +255,9 @@ authorized_run() {
   r="$(submit "$scen" "$f")"
   printf '%s %s' "$r" "$d"
 }
-# G2/D7: the fixture repository (integration.md §3): a baseline, a spec-only commit (the base), objective "add hello.txt
-# containing hi"; and its request (adapter claude-code, controlled egress claude-code-anthropic, max_attempts 1, no
+# G2/D7: the fixture repository (integration.md §3, fixture amended 2026-12-17, §7.29): a baseline, a spec-only commit (the
+# base), objective "add docs/hello.txt containing hi" (a documentation path: a root-level file no stack owns blocks the
+# production native gate's prepare, found by the first G2 N3); and its request (adapter claude-code, controlled egress claude-code-anthropic, max_attempts 1, no
 # remediation, a 300 s attempt deadline: the time half of the spend bound, integration.md §7.27). Prints "REQUEST-FILE BASE".
 d7_request() {
   local d="$G1/req/repo-d7-$1" base
@@ -267,11 +268,11 @@ d7_request() {
   printf '# D7 fixture\n' | sudo -u wellforge sh -c 'umask 022; cat > "$1"' sh "$d/README.md"
   dgit add -A; dgit commit -q -m "chore: baseline"
   sudo -u wellforge install -d -m 0755 "$d/specs/0001-hello"
-  printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - hello.txt\n---\n\n# Hello\n\n## Goal\n\nAdd a greeting file at the repository root.\n\n- AC-1: hello.txt exists at the repository root and its content is exactly the line `hi` (the two bytes h, i and one newline)\n' \
+  printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - docs/hello.txt\n---\n\n# Hello\n\n## Goal\n\nAdd a greeting file under docs/.\n\n- AC-1: docs/hello.txt exists and its content is exactly the line `hi` (the two bytes h, i and one newline); no other file changes\n' \
     | sudo -u wellforge sh -c 'umask 022; cat > "$1"' sh "$d/specs/0001-hello/spec.md"
   dgit add -A; dgit commit -q -m "docs: spec 0001-hello"
   base="$(dgit rev-parse HEAD)"
-  printf '{"schema":"wellforge-run-request/1","request_id":"g2-%s-%s","repo":"%s","base":"%s","feature":"specs/0001-hello","objective":"Add hello.txt containing hi.","acceptance":["AC-1"],"profile":"native","rigor":"production","declared_risk":"low","harness":{"adapter":"claude-code"},"scope":{"paths":["hello.txt"]},"envelope":{"backend":"container","network_policy":"controlled-egress","egress_profile":"%s"},"budgets":{"max_attempts":1,"max_remediation":0,"attempt_timeout_s":300,"run_wall_s":1800},"preauthorized":["spec-approval"]}\n' \
+  printf '{"schema":"wellforge-run-request/1","request_id":"g2-%s-%s","repo":"%s","base":"%s","feature":"specs/0001-hello","objective":"Add docs/hello.txt containing hi.","acceptance":["AC-1"],"profile":"native","rigor":"production","declared_risk":"low","harness":{"adapter":"claude-code"},"scope":{"paths":["docs/hello.txt"]},"envelope":{"backend":"container","network_policy":"controlled-egress","egress_profile":"%s"},"budgets":{"max_attempts":1,"max_remediation":0,"attempt_timeout_s":300,"run_wall_s":1800},"preauthorized":["spec-approval"]}\n' \
     "$1" "$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$d" "$base" "$PROFILE" > "$G1/req/d7-$1.json"
   chmod 0644 "$G1/req/d7-$1.json"; printf '%s %s' "$G1/req/d7-$1.json" "$base"
 }
@@ -1230,7 +1231,7 @@ d7n3)
   [ "$WMODE" = g2 ] || die D7 "a G2 phase outside a g2 window"
   need d7config; load_node
   skip_if_done d7n3
-  X="$(d7_request n3)"; F="${X%% *}"
+  X="$(d7_request n3b)"; F="${X%% *}"     # n3b: the first N3 (fixture hello.txt, refused at prepare) keeps repo-d7-n3
   RUN="$(submit N3 "$F")"
   wait_closed N3 "$RUN" 1500
   facts "$RUN" "$G1/work/facts-d7n3.json" || die N3 "facts"
@@ -1267,9 +1268,9 @@ d7run)
   FX="not met"; WHY="no execution revision recorded"
   if [[ "$H" =~ ^[0-9a-f]{40}$ ]]; then
     if ! rgit merge-base --is-ancestor "$BASE" "$H" 2>/dev/null; then WHY="the revision is not a descendant of the base"
-    elif [ "$(rgit diff --name-status "$BASE" "$H")" != "$(printf 'A\thello.txt')" ]; then WHY="diff --name-status: $(rgit diff --name-status "$BASE" "$H" | tr '\n\t' ' :' | head -c 200)"
-    elif [ "$(rgit show "$H:hello.txt" | sha256sum | cut -c1-64)" != "$(printf 'hi\n' | sha256sum | cut -c1-64)" ]; then WHY="hello.txt is not byte-for-byte hi\\n ($(rgit cat-file -s "$H:hello.txt") bytes)"
-    else FX="met"; WHY="descendant of the base, exactly A hello.txt, content hi\\n"; fi
+    elif [ "$(rgit diff --name-status "$BASE" "$H")" != "$(printf 'A\tdocs/hello.txt')" ]; then WHY="diff --name-status: $(rgit diff --name-status "$BASE" "$H" | tr '\n\t' ' :' | head -c 200)"
+    elif [ "$(rgit show "$H:docs/hello.txt" | sha256sum | cut -c1-64)" != "$(printf 'hi\n' | sha256sum | cut -c1-64)" ]; then WHY="docs/hello.txt is not byte-for-byte hi\\n ($(rgit cat-file -s "$H:docs/hello.txt") bytes)"
+    else FX="met"; WHY="descendant of the base, exactly A docs/hello.txt, content hi\\n"; fi
   fi
   ev D7 OBSERVED "TASK RESULT (not D7): fixture: $FX ($WHY); base ${BASE:0:12}, revision ${H:0:12}"
   ev D7 OBSERVED "provider usage: compare with the console of the dedicated workspace before d7revoke (stop condition: over USD $D7_MAX_COST for the run or USD 5 in total)"

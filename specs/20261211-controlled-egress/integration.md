@@ -305,11 +305,11 @@ A manually exported key, a standalone `claude -p`, a provider smoke test, or any
 **So I13 must land before D7.** The full profile cannot satisfy D7 independently without new WF-009 adapter work (full-profile procedures for Claude Code), which is outside WF-008C and would need its own authorization. D7's acceptance requirements are not relaxed to fit the full profile instead.
 
 **Run definition:**
-- **Fixture:** a tiny repository. A baseline commit, then a spec-only commit (the base), then an objective: "add `hello.txt` containing `hi`". It has a known-clean history.
+- **Fixture:** a tiny repository. A baseline commit, then a spec-only commit (the base), then an objective: "add `docs/hello.txt` containing `hi`". It has a known-clean history. *(Amended 2026-12-17 by the operator, §7.29: it was `hello.txt` at the root, which the production native gate blocks at `prepare` because no known stack owns it.)*
 - **Independent fixture criterion,** checked by the operator from the run repository on the node, not from any worker or gate output. The delivered execution revision (the runner's record) must satisfy all of these:
   - it is a descendant of the authorized base;
-  - `git diff --name-status <base> <revision>` lists exactly `A hello.txt`;
-  - `git show <revision>:hello.txt` is byte-for-byte `hi\n`.
+  - `git diff --name-status <base> <revision>` lists exactly `A docs/hello.txt`;
+  - `git show <revision>:docs/hello.txt` is byte-for-byte `hi\n`.
 
   The result is recorded as `fixture: met | not met`, next to the gate verdict.
 - **Model:** Claude Haiku 5.5 (`claude-haiku-5-5`), pinned in the run configuration and recorded. **No automatic model escalation:** no fallback model is configured, and a model change needs a new decision.
@@ -1898,3 +1898,34 @@ Unchanged:
 - the USD 10 envelope;
 - CI at 15 of 17;
 - remediation rounds at 10 of 10.
+
+### 7.29 G2: the first N3 refused at `prepare`; the D7 fixture amended (2026-12-17)
+
+G2 guest `wfg1-3ca5386e`, installed from `1aaa147` (window `g2`):
+- the operator step completed: the GHCR token was revoked, and the Anthropic key was set;
+- `register`, `harness` and `d7config` passed.
+
+**The first N3** (run `2026-12-17T08-12-59Z-headless-0001-hello-717f79e5`, fixture repository `repo-d7-n3`) closed
+`incomplete`, before any harness attempt.
+- Its other assertions held: no A1 record consumed, no credential exposure, no provider connection, the CLI never ran,
+  and the run was not accepted. All 9 obligations were released, with nothing unreconciled.
+- Its first assertion failed: no harness attempt was refused for authorization, because none was reached.
+- **Cause:** the production native gate's `prepare` was not ready. The changed file `hello.txt` at the repository root
+  is neither documentation (`native-gate.py` `DOC_PATH`) nor owned by a known stack, so lint, tests, coverage, typecheck,
+  sast, sast-high and cve-audit were "blocked, not skipped".
+- **No paid call was made.** The paid run would have stopped at `prepare` the same way. The fault was the fixture, not
+  the product.
+
+**Operator decision (2026-12-17):** the fixture becomes `docs/hello.txt`, and the criterion becomes exactly
+`A docs/hello.txt` with content `hi\n` (§3 amended). The authorization is limited to the fixture, the driver and the
+records:
+- no product change and no weakened gate;
+- the first N3's evidence is kept;
+- N3 is repeated on a fresh request (`repo-d7-n3b`);
+- the single paid run follows only if N3 reaches the authorization refusal;
+- the guest deadline, spending limits and stop conditions are unchanged.
+
+**Provenance:**
+- The installed bundle stays the one staged from `1aaa147`. `specs/` is not part of the node bundle.
+- The driver commit is pushed into the same guest as source only. The evidence records both shas.
+- The final PR's CI runs the updated driver: shellcheck, and the installed-node acceptance job.
