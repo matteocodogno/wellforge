@@ -2185,3 +2185,60 @@ workspace. RUNBOOK: the response-count stop condition, the fixture judge, and `d
 
 Running it as specified needs either a product test seam or a bypass of the provenance check; neither is authorized. CI
 run 16 is not dispatched (the authorization requires the rehearsal first). Operator decision pending.
+
+### 7.35 The split D7 rehearsal (operator decision 2026-12-17): part b passed, part a stopped
+
+Operator decision: option A, split rehearsal, no product change; both parts must exercise the three round-11 defects;
+CI run 16 only if both rehearsals and the full local checks pass; on failure stop and report. **These rehearsals are not
+a real-provider D7 acceptance and are not presented as one.**
+
+**Part b — the pinned real CLI against a simulated provider: PASS** (`scripts/tests/wf008c-d7-rehearsal-cli.py`, measurement
+VM, pinned binary sha256 `a15c00ae…adf9`; candidate `5769ba2`; VM destroyed afterwards). 0 failed:
+- execute (depth 1): one response with two parallel tool calls (Write, Read); `docs/hello.txt` = `hi\n` delivered;
+- review at the real `Supervisor._review_depth` (3) in a workspace built by WF-008A's provisioning: one response with
+  three parallel tool calls; the simulated provider received the real `git diff --name-status <base> HEAD`
+  (`A docs/hello.txt`, `M specs/0001-hello/spec.md`), equal to the runner-side diff. Negative control at depth 1:
+  `fatal: bad object <base>`, the §7.32 failure;
+- fixture judge by provenance: met; the runner's spec change attributed to prepare;
+- responses vs turns: 2 model responses per attempt, equal to the Messages requests the provider received, while the
+  CLI reported `num_turns` 3 (execute) and 4 (review);
+- the synthetic key only in `x-api-key`; every CONNECT to `api.anthropic.com:443`.
+The first two VM runs stopped in setup (the VM's umask 002, then a run repository not owner-only): WF-008A's path checks
+refused them, correctly; both are fixed in the script, not in the product.
+
+**Part a — the installed node: STOPPED, a rehearsal-tooling defect.** Guest `wfg1-bb26aa04` (diagnostic window,
+candidate `5769ba2`), phases `register`, `a1`, `d7rehearse` (run `…-7f39e4f8`, D7's fixture and request shape with the
+shipped synthetic adapter):
+- PASS: the run closed **accepted**; every task succeeded (prepare, execute, review, verify, close and both history-
+  verifier tasks); both gates delegated history and the pinned verifier accepted it; each A1 record consumed once; the
+  synthetic credential's exposure recorded by name; the digest probe matched; the relay allowed only the profile's host;
+- PASS, round 11 fixture on the runner's real delivery records: prepare from the base, execute from prepare's delivery,
+  the run head = execute's delivery, execute's own diff exactly `A docs/hello.txt` = `hi\n`; the runner's spec change
+  attributed to prepare; control: base..head also lists the spec;
+- **FAIL, round 11 review ancestry: not evidenced.** The new depth judge reads each attempt's WF-008A `request.json`, but
+  the node does not keep it after the attempt: the attempt directories hold only `ops.journal`, `handoff/`, `output.log`
+  and `egress.log`, and none of them records the workspace depth (read-only search after the failure). The judge's
+  assumption was wrong; the product behaved as designed. Per the operator's instruction the rehearsal stopped there; the
+  judge was not changed (no further remediation is authorized).
+- Parallel tool calls cannot happen on the node with the synthetic adapter (no model); they are covered by part b only.
+
+Teardown: `wrapup` reconciled the run (closed, 2 A1 records consumed, 82 obligations released, none unreconciled; nothing
+left on the node daemon); evidence collected (142 lines; 5 FAIL lines: the four depth lines and the phase's stop); no token
+shape in the evidence or diagnostics; guest destroyed after 99 min, dedicated LIMA_HOME removed, **host invariants
+unchanged**; the window's watchdog stopped by its recorded PID. The GHCR token was revoked by the operator.
+
+**Local checks:** full `check-all` on `5769ba2` passed (4 suites skipped as usual).
+
+**CI run 16 not dispatched**: part a did not pass. CI usage stays 15 of 17; remediation rounds 11 of 11.
+
+**Remaining integration gap (recorded, not closed):** the real CLI inside the node-derived harness container, behind
+the real per-run relay, under the node's scheduler, A1 records and vault, is exercised only by a paid run. On the
+installed node, the review's workspace depth is not evidenced: the node keeps no durable record of it. In-process it is
+evidenced by the RG replay and part b, and on a real daemon by the CI integration suite (`forgesched_h1.check_run`).
+
+**Cross-session isolation lesson (2026-12-17).** Stopping a check run started on the wrong commit, the session used a
+pattern kill (`pkill -f` matching `bash scripts/check-all.sh`). Several sessions share this host, so that pattern could
+have stopped another session's check run; whether it did cannot be established afterwards. Standing rule from the
+operator: terminate only processes whose ownership this session has established, by exact PID or a verified process
+group; never by name or pattern. Background jobs now record their PID when started (the replacement check run: PID
+recorded at start).
