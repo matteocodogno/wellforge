@@ -2120,6 +2120,12 @@ jobs:
         env:
           WF_REQUIRE_CLAUDE_CLI: "1"
         run: WF_CLAUDE_CLI="$RUNNER_TEMP/claude" python3 scripts/tests/claude-code-apikey-limits.test.py
+      # WF-008C §7.35 part b: the same pinned CLI on the shapes of round 11 (parallel tool calls; a review in a workspace
+      # built by WF-008A's provisioning at the scheduler's review depth, whose base diff the simulated provider receives;
+      # the fixture judged by provenance; model responses vs num_turns). umask 022: the node's path checks refuse
+      # group-writable directories.
+      - name: D7 rehearsal on the pinned CLI (simulated provider)
+        run: umask 022 && WF_CLAUDE_CLI="$RUNNER_TEMP/claude" python3 scripts/tests/wf008c-d7-rehearsal-cli.py
 
   forgeworker-docker-rootless:
     name: forgeworker real Docker (Linux, rootless dockerd as the runner user)

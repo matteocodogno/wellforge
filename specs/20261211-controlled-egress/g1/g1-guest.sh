@@ -235,14 +235,16 @@ restart_ready() {
 }
 svc_serving() { phase_is ready && [ "$(cap adapters)" != absent ] && [ -S /run/wellforge/sched.sock ]; }
 cap() { status_json | /usr/bin/python3 -I -c 'import json,sys; print((json.load(sys.stdin).get("capabilities") or {}).get(sys.argv[1], "absent"))' "$1"; }
-# adapters_json [hold_s] [probes: yes|no] [egress-expect]: the node's adapters.json for the synthetic acceptance adapter
+# adapters_json [hold_s] [probes: yes|no] [egress-expect] [deliverable-path] [deliverable-content-json]: the node's adapters.json
+# for the synthetic acceptance adapter (the deliverable defaults to G1's docs/accept.md; d7rehearse uses D7's docs/hello.txt)
 adapters_json() {
-  local hold="${1:-0}" probes="${2:-yes}" expect="${3:-allowed}" exp; exp="$(cat "$G1/evidence/k-expected.sha256")"
+  local hold="${1:-0}" probes="${2:-yes}" expect="${3:-allowed}" dpath="${4:-docs/accept.md}" dcont="${5:-\"# Accepted\\n\"}" exp
+  exp="$(cat "$G1/evidence/k-expected.sha256")"
   if [ "$probes" = yes ]; then
-    printf '{"schema":"wellforge-node-adapters/1","adapters":{"%s":{"kind":"%s","deliverable":{"path":"docs/accept.md","content":"# Accepted\\n"},"digest_probe":{"name":"%s","expected_sha256":"%s"},"egress_probe":{"host":"%s","port":443,"via":"proxy","expect":"%s"},"timeout_s":900,"hold_s":%s}}}\n' \
-      "$SYN" "$SYN" "$SLOT" "$exp" "$SHOST" "$expect" "$hold"
+    printf '{"schema":"wellforge-node-adapters/1","adapters":{"%s":{"kind":"%s","deliverable":{"path":"%s","content":%s},"digest_probe":{"name":"%s","expected_sha256":"%s"},"egress_probe":{"host":"%s","port":443,"via":"proxy","expect":"%s"},"timeout_s":900,"hold_s":%s}}}\n' \
+      "$SYN" "$SYN" "$dpath" "$dcont" "$SLOT" "$exp" "$SHOST" "$expect" "$hold"
   else
-    printf '{"schema":"wellforge-node-adapters/1","adapters":{"%s":{"kind":"%s","deliverable":{"path":"docs/accept.md","content":"# Accepted\\n"},"timeout_s":900,"hold_s":%s}}}\n' "$SYN" "$SYN" "$hold"
+    printf '{"schema":"wellforge-node-adapters/1","adapters":{"%s":{"kind":"%s","deliverable":{"path":"%s","content":%s},"timeout_s":900,"hold_s":%s}}}\n' "$SYN" "$SYN" "$dpath" "$dcont" "$hold"
   fi
 }
 set_adapters() { adapters_json "$@" | fn adapters set > "$G1/work/adapters-set.json" || die adapters "adapters set: $(head -c 400 "$G1/work/adapters-set.json")"; }
@@ -1345,6 +1347,52 @@ repro)
   [ -z "$(left_wf)" ] || die "$PHASE" "containers of the run are left on the node daemon"
   ev "$PHASE" PASS "reproduction $N closed accepted (submit, prepare, execute, verify, review, close); nothing left on the node daemon"
   diag_phase
+  ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+d7rehearse)
+  # REHEARSAL (§7.35 part a; operator decision 2026-12-17; not acceptance evidence, not a D7 pass): D7's fixture
+  # repository and request shape (docs/hello.txt, max_attempts 1, no remediation, the 300 s / 30 min budgets) through the
+  # installed node with the SHIPPED synthetic adapter instead of Claude Code: the real gateway, scheduler, A1 records, the
+  # synthetic credential's grant, controlled egress, the native gates, the trusted history verifier, close and cleanup.
+  # Round 11 on the node: the depth the scheduler gave each attempt (review = base..input + 1) and the fixture judged by the
+  # runner's recorded provenance. Parallel tool calls need the real CLI: wf008c-d7-rehearsal-cli.py (part b). Re-runnable:
+  # every invocation builds a new repository, request and digest and writes NEW A1 records.
+  need register a1; load_node
+  N=$(( $(cat "$G1/state/d7r.count" 2>/dev/null || echo 0) + 1 )); printf '%s\n' "$N" > "$G1/state/d7r.count"
+  PHASE="d7r$N"
+  set_adapters 0 yes allowed docs/hello.txt '"hi\n"'; restart_ready "$PHASE"
+  X="$(d7_request "r$N")"; F0="${X%% *}"; BASE="${X##* }"; F="$G1/req/d7r-$N.json"
+  # the same request, naming the synthetic adapter and the synthetic runs' controlled-egress profile
+  /usr/bin/python3 -I - "$F0" "$F" "$SYN" "$SPROFILE" "$N" <<'EOF'
+import json, os, sys
+r = json.load(open(sys.argv[1]))
+r["request_id"] = "d7r-%s-%s" % (sys.argv[5], os.urandom(4).hex())
+r["harness"] = {"adapter": sys.argv[3]}
+r["envelope"]["egress_profile"] = sys.argv[4]
+with open(sys.argv[2], "w") as f:
+    json.dump(r, f)
+EOF
+  chmod 0644 "$F"
+  ev "$PHASE" OBSERVED "request: $(/usr/bin/python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); e=r["envelope"]; print("adapter", r["harness"]["adapter"], "profile", e.get("egress_profile"), "budgets", r.get("budgets"), "scope", r["scope"])' "$F")"
+  RD="$(rdigest "$F")"; [[ "$RD" =~ ^[0-9a-f]{64}$ ]] || die "$PHASE" "request digest: $RD"
+  authorize "$PHASE" "$RD" native-execute 1; authorize "$PHASE" "$RD" native-review 1
+  RUN="$(submit "$PHASE" "$F")"
+  wait_closed "$PHASE" "$RUN" 1800
+  facts "$RUN" "$G1/work/facts-$PHASE.json" || die "$PHASE" "facts: $(head -c 400 "$G1/work/facts-$PHASE.json")"
+  RC=0
+  judge "$PHASE" accepted "$G1/work/facts-$PHASE.json" --digest "$RD" --hv-image "$HID" --slot "$SLOT" --host "$SHOST" || RC=1
+  OUT="$(cd / && /usr/bin/python3 -I "$NR" depths "$G1/work/facts-$PHASE.json" --state /var/lib/wellforge/state \
+    --git-dir /var/lib/wellforge/state/repo.git --base "$BASE" 2>&1)" || RC=1
+  while IFS='|' read -r r t; do [ -n "$t" ] && ev "$PHASE" "$r" "round 11, review ancestry: $t"; done <<< "$OUT"
+  OUT="$(cd / && /usr/bin/python3 -I "$NR" fixture "$G1/work/facts-$PHASE.json" --git-dir /var/lib/wellforge/state/repo.git \
+    --base "$BASE" --path docs/hello.txt --content-hex 68690a 2>&1)" || RC=1
+  while IFS='|' read -r r t; do [ -n "$t" ] && ev "$PHASE" "$([ "$r" = RESULT ] && echo OBSERVED || echo "$r")" "round 11, fixture: $t"; done <<< "$OUT"
+  H="$(jq_py head < "$G1/work/facts-$PHASE.json" 2>/dev/null || true)"
+  ev "$PHASE" OBSERVED "round 11 control: base..head lists $(git -c safe.directory='*' --git-dir=/var/lib/wellforge/state/repo.git diff --name-status "$BASE" "$H" 2>&1 | tr '\n\t' '; ' | head -c 200) (the runner's spec change included)"
+  [ -z "$(left_wf)" ] || { RC=1; ev "$PHASE" FAIL "containers of the run are left on the node daemon"; }
+  diag_phase
+  [ "$RC" = 0 ] || die "$PHASE" "the installed-node rehearsal failed (lines above; evidence/diag/$PHASE-$RUN)"
+  ev "$PHASE" PASS "rehearsal $N: closed accepted through review, the trusted history verifier and close; review ancestry and fixture provenance as round 11 requires; nothing left on the node daemon"
   ;;
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 redeploy)

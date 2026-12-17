@@ -691,6 +691,44 @@ def judge_fixture(f, gd, base, path, content):
     return ok, rows
 
 
+def judge_depths(f, state, gd, base):
+    """§7.35 installed-node rehearsal: the workspace depth the node's scheduler gave each attempt, read from the WF-008A
+    request it wrote (`<state>/attempts/<run>/<attempt>/request.json`, its `depth` and `sha`). Expected: prepare and execute
+    1, the verify gate 2 (its evidence overlay and the reviewed head), the review the run's base through its input
+    (`depth_between(base, input) + 1`, round 11). -> (ok, rows)."""
+    rows = []
+    run_id = (f.get("run") or {}).get("run_id")
+    ok = True
+    for ref in ("prepare", "execute", "review", "verify"):
+        atts = [x for x in _atts(f, ref) if x.get("state") == "succeeded"]
+        req = _json_file(os.path.join(state, "attempts", str(run_id), str(atts[-1].get("attempt_id")), "request.json")) \
+            if atts else None
+        depth, sha = (req or {}).get("depth"), (req or {}).get("sha")
+        if not isinstance(sha, str):
+            rows.append(("FAIL", "%s: no WF-008A request recorded for its succeeded attempt" % ref))
+            ok = False
+            continue
+        if ref == "review":
+            rc, o, err = _git(gd, "rev-list", "--count", "%s..%s" % (base, sha))
+            want = int(o.decode().strip()) + 1 if rc == 0 else "git exit %d: %s" % (rc, err)
+        else:
+            want = 2 if ref == "verify" else 1
+        good = depth == want and (ref != "review" or (isinstance(want, int) and want >= 3))
+        rows.append(("PASS" if good else "FAIL", "%s: workspace depth %s (expected %s%s), input %s" % (
+            ref, depth, want, "; base..input + 1, base, prepare and execute" if ref == "review" else "", sha[:12])))
+        ok &= good
+    return ok, rows
+
+
+def cmd_depths(a):
+    with open(a.facts, encoding="utf-8") as fh:
+        f = json.load(fh)
+    ok, rows = judge_depths(f, a.state, a.git_dir, a.base)
+    for r, t in rows:
+        print("%s|%s" % (r, t))
+    return 0 if ok else 1
+
+
 def cmd_fixture(a):
     with open(a.facts, encoding="utf-8") as fh:
         f = json.load(fh)
@@ -734,11 +772,18 @@ def main(argv):
     s.add_argument("--base", required=True)
     s.add_argument("--path", required=True)
     s.add_argument("--content-hex", dest="content_hex", required=True)
+    s = sub.add_parser("depths")
+    s.add_argument("facts")
+    s.add_argument("--state", required=True)
+    s.add_argument("--git-dir", dest="git_dir", required=True)
+    s.add_argument("--base", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "judge":
         return cmd_judge(a)
     if a.cmd == "fixture":
         return cmd_fixture(a)
+    if a.cmd == "depths":
+        return cmd_depths(a)
     try:
         return {"digest": cmd_digest, "facts": cmd_facts, "diag": cmd_diag}[a.cmd](a)
     except Exception as e:  # noqa: BLE001 - an unreadable request or store: reported, never a traceback with data in it

@@ -257,6 +257,13 @@ reproduction is not G1.
   the file and is a `FAIL`.
 - **Reproductions.** `g1-host.sh guest repro` is re-runnable. Each run gets a new repository, request, digest and A1
   records. A consumed record is never reused.
+- **D7 rehearsal on the node** (§7.35 part a; after `register` and `a1`): `g1-host.sh guest d7rehearse` runs D7's
+  fixture repository and request shape with the shipped synthetic adapter (deliverable `docs/hello.txt` = `hi\n`), fresh
+  A1 records and the synthetic credential under controlled egress. It must close `accepted` through review, the trusted
+  history verifier and close. It then checks the depth the scheduler gave each attempt (`wf008c-node-run.py depths`: the
+  review gets base..input + 1) and the fixture by the runner's recorded provenance (`fixture`). It is re-runnable, is not
+  acceptance evidence, and does not exercise the real CLI: part b is `scripts/tests/wf008c-d7-rehearsal-cli.py` with the
+  pinned binary against a simulated provider.
 - **A new candidate.** `G1_SHA=<new> g1-host.sh redeploy` stages and pushes the sha, then runs the guest's `redeploy`:
   1. It refuses a store with an open run or containers left.
   2. It runs the product's own `plan` and `install` with the printed provisioning lines.

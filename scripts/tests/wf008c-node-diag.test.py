@@ -342,6 +342,35 @@ check("fixture negative: no execute delivery recorded is not met",
 _cli = subprocess.run([sys.executable, "-I", HELPER, "fixture", "/dev/stdin", "--git-dir", FGD, "--base", FB, "--path", "docs/hello.txt",
                        "--content-hex", "68690a"], input=json.dumps(_fxf()), capture_output=True, text=True)
 check("fixture CLI: exit 0 and RESULT|fixture met", (_cli.returncode, _cli.stdout.strip().splitlines()[-1]), (0, "RESULT|fixture met"))
+# §7.35 depth judge: the depths the node's scheduler recorded in each attempt's WF-008A request
+_st = tempfile.mkdtemp(prefix="wf-dp-")
+
+
+def _dfacts(depths):
+    tasks = []
+    for ref, (aid, sha, d) in depths.items():
+        tasks.append({"ref": ref, "attempts": [{"attempt_id": aid, "state": "succeeded"}]})
+        ad = os.path.join(_st, "attempts", "r1", aid)
+        os.makedirs(ad, exist_ok=True)
+        with open(os.path.join(ad, "request.json"), "w") as fh:
+            json.dump({"depth": d, "sha": sha, "run_id": "r1"}, fh)
+    return {"run": {"run_id": "r1"}, "tasks": tasks}
+
+
+good = {"prepare": ("p", FB, 1), "execute": ("e", FP, 1), "review": ("rv", FE, 3), "verify": ("v", FE, 2)}
+ok, rows = _NR.judge_depths(_dfacts(good), _st, FGD, FB)
+check("depths (§7.35): prepare 1, execute 1, review base..input + 1 = 3, verify 2",
+      (ok, [t for r, t in rows if r == "FAIL"]), (True, []))
+check("depths negative control: a depth-1 review (before round 11) fails",
+      _NR.judge_depths(_dfacts(dict(good, review=("rv", FE, 1))), _st, FGD, FB)[0], False)
+check("depths negative control: a review given more than base..input + 1 fails",
+      _NR.judge_depths(_dfacts(dict(good, review=("rv", FE, 4))), _st, FGD, FB)[0], False)
+check("depths negative control: an execute given history fails",
+      _NR.judge_depths(_dfacts(dict(good, execute=("e", FP, 2))), _st, FGD, FB)[0], False)
+_nf = _dfacts(good)
+_nf["tasks"] = [t for t in _nf["tasks"] if t["ref"] != "verify"]
+check("depths negative control: an attempt without a recorded request fails", _NR.judge_depths(_nf, _st, FGD, FB)[0], False)
+shutil.rmtree(_st, ignore_errors=True)
 shutil.rmtree(_fx, ignore_errors=True)
 
 print("wf008c-node-diag: %d failed" % len(FAILS))
