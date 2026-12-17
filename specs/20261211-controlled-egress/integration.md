@@ -2030,3 +2030,62 @@ This is an **acceptance configuration amendment, not a product remediation**:
 - **Cumulative provider spend:** about $0.002 so far (the console is the authority), plus at most $3.73. That stays
   under the $5 workspace limit and the USD 10 envelope.
 - The per-run stop stays **$3.06** (CLI-reported), and the $5 total stop is unchanged.
+
+### 7.32 G2/D7: the second (last authorized) paid run, D7 not passed (2026-12-17)
+
+**Setup.** Guest `wfg1-0605185d` was installed from `7d6bc7c`, with a fresh GHCR token and a fresh Anthropic key
+(operator step; exit 0). `register`, `harness` and `d7config` passed (claude-code only, max turns 20/10).
+N3 passed (run `2026-12-17T11-16-31Z-…-a6e06b53`): the execute attempt was refused `authorization_missing` before the
+vault copy, nothing was consumed or exposed, nothing reached the provider, and the CLI never ran.
+
+**P1** (run `2026-12-17T11-16-43Z-headless-0001-hello-cf256561`, the only paid submission in this window):
+**D7 NOT PASSED. Stopped; no retry.** CLI-reported cost: **USD 0.0086** (execute $0.0027, review $0.0059).
+
+Evidenced:
+
+| Element | Evidence |
+| :--- | :--- |
+| 1 | the exposure of `ANTHROPIC_API_KEY` was recorded before delivery, for execute and for review |
+| 2 | each harness attempt consumed its own A1 record exactly once; two distinct records |
+| 3 | both relays allowed only `api.anthropic.com:443`; their other 5 decisions are WF-008A's self-test probes |
+| 4 | the pinned CLI ran on `claude-haiku-5-5` only and ended `success` in both attempts: execute 6 API requests, review 7 |
+| 5, prepare | the trusted history verifier ran and its checks are bound |
+| 6 | the run closed with every attempt terminal; nothing left on the daemon (`final` passed) |
+
+N5: the key was found nowhere (14 locations, 0 hits). This was run by hand with the `d7n5` phase's exact command.
+
+The judge's three FAIL lines, each examined:
+1. **"Stop condition, review: num_turns 12 ≤ 10 + 1" — a defect in my judge check, not a limit violation.** The review
+   made **7** API requests (7 distinct message ids in its stream) with 11 tool calls, several of them parallel within
+   one response. The CLI's `num_turns` counts tool rounds, not requests. §3.1's fake answered with one tool call per
+   response, so "`num_turns` = max + 1" held only there. `--max-turns 10` bounded the requests (7 ≤ 10).
+2. **"Element 5, verify" — not evidenced, and it could not have been.** Review returned FAIL. The delegated verify gate
+   then exits `remediation` on its own failing check, before it hands off to the trusted history verifier (which runs
+   only on the `pending_verifier` exit, `supervisor._completed_gate`). With `max_remediation 0` the run closed
+   `incomplete` (`remediation_rounds_exhausted`). **§7.31 was wrong** to say element 5 is evidenced whenever both
+   harness attempts end normally: verify's history check needs the gate's own checks to pass, review included.
+3. **Why review returned FAIL — a product defect.** The review worker's workspace is depth 1 with no parent:
+   - `git diff 91e2fb7 HEAD` failed with `bad object`, and `HEAD~1` was an unknown revision;
+   - so the reviewer saw the whole tree as added by the head commit;
+   - it blocked on `README.md` and `specs/0001-hello/spec.md` being outside the footprint.
+
+   The prompt's step 3 ("read the diff from the feature's base") cannot be done in the container backend. The verify
+   gate gets depth 2 for the same reason (§7 I13); the review harness attempt does not. Any real reviewer on the
+   isolated native path is exposed to this, and the synthetic G1 reviewer never was. **Fixing it is a product change,
+   and none is authorized.**
+
+**Task result (not D7):** verdict `incomplete`.
+- The agent's commit `3ccac9e` adds exactly `docs/hello.txt`, with content `hi\n`. Its parent is the runner's prepare
+  commit `97dcdce`, whose parent is the base `91e2fb7`.
+- **Fixture: not met as §3 defines it.** `git diff --name-status <base> <revision>` also lists
+  `M specs/0001-hello/spec.md`: the runner's own prepare commit records `base:` in the spec.
+- The driver printed "not a descendant of the base", which is **wrong**: `merge-base --is-ancestor` returns 0 when run
+  by hand. That line is kept as recorded, and corrected here.
+
+**Authorization state.** Both authorized paid D7 runs are used, and **D7 is not passed**. Closing it needs operator
+decisions that are outside the current authorization:
+- a product fix giving the review attempt the base, as verify has, with its remediation round, CI and republication
+  question;
+- a corrected judge turn check (requests, not `num_turns`);
+- a fixture criterion that accounts for the runner's prepare commit;
+- a third paid run.
