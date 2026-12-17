@@ -1870,3 +1870,31 @@ default must be global. Only the operator can see it.
 | G2 driver phases | new | shellcheck; judge regressions; first run is G2 itself |
 
 G1's verdict stands for what it covered. Nothing about the `claude-code` adapter is claimed from G1.
+
+### 7.28 Operator confirmation before G2/D7 (2026-12-17)
+
+Verified by the operator in the provider console, for the dedicated acceptance workspace:
+- effective monthly spend limit **USD 5**, with current spend USD 0;
+- inference geography unrestricted, and default routing **global**;
+- Haiku 5.5 limits of 5 RPM, 50K input TPM and 8K output TPM;
+- the dedicated key used by no other workload.
+
+Local checks on `947bb33`: all run checks passed, with the usual 4 skipped.
+
+**The 429 policy is amended (operator decision).**
+- Confirmed rate-limit throttling from the configured limits may be retried within the existing deadline, respecting
+  `Retry-After` where available. The CLI does this itself; nothing is extended.
+- These remain stop conditions:
+  - an unknown 429 cause;
+  - a spend-limit refusal;
+  - HTTP 402, 401 or 403.
+
+**$3.73 is a conditional, conservative cost estimate, not a guaranteed hard bound.** It is conditional on the
+provider's rate-limit enforcement and the measured deadline kill. The USD 5 workspace limit is the provider-side
+backstop.
+
+Unchanged:
+- no deadline extension, model escalation or duplicate paid run;
+- the USD 10 envelope;
+- CI at 15 of 17;
+- remediation rounds at 10 of 10.
