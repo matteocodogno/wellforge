@@ -243,7 +243,9 @@ domain fronting are not prevented. The node side is integrated:
   model responses stay at or under it plus one; a per-request output cap);
 - a trusted history verifier, so isolated native runs keep grafted workers with no walkable history; the in-worker gate leaves
   the history checks and their tools to it (the verify gate's container also holds the reviewed head under its evidence commit,
-  and a container review holds the run's base through the reviewed head, both grafted, no ancestry);
+  and a container review holds the run's base through the reviewed head, both grafted, no ancestry). The review objective
+  states the runner's own preparation commit (the spec's `base:` line), verified from the runner's delivery records, so
+  the review judges the implementation from it; nothing else is exempted, and the gate and verifier decide independently;
 - a dedicated workflow that publishes the worker (gate runtime, no harness), egress and history-verifier images to
   operator-created private GHCR packages for linux/arm64, after a pre-flight that refuses any anonymously readable
   package; nodes pull them by platform-manifest digest. The Claude Code binary is never published;

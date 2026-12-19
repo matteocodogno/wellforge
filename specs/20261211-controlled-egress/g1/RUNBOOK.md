@@ -304,6 +304,8 @@ The paid integrated run. It is never started before all of these hold:
       (`wf008c-node-run.py fixture`) reads the runner's recorded provenance: prepare starts from the base, execute starts
       from prepare's delivery, the run head is execute's delivery, and execute's own diff is exactly `A docs/hello.txt`
       containing `hi\n`. The runner's preparation commit is reported and attributed to prepare, never counted (§7.34).
+    - The review objective names the same preparation commit, verified by the runner from its delivery records
+      (`review_preparation verified` in the supervisor events); the review judges the implementation from it (§7.39).
   - `d7n5`: the key, read from the vault on stdin, searched everywhere. Counts only.
 - **Stop.** A failed phase stops the window, and nothing is re-submitted. Revoke the key at the console at once.
 - **Usage.** Compare the provider console's usage for the workspace with the per-run figure ($3.06) and the $5 total

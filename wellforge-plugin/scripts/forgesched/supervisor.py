@@ -674,6 +674,7 @@ class Supervisor:
         proc = a.spec.get("procedure")
         if proc == "native-review":
             text += "\n\nReview revision %s. End with a REVIEW: block naming that revision." % a.input_sha
+            text += "\n\n" + self._preparation_note(store, a)
         if a.spec.get("remediation_of") and proc == "native-execute":
             findings = self.read_evidence(a.run_id).get("verify-findings.txt")
             if findings:
@@ -758,6 +759,61 @@ class Supervisor:
             data["grants"], data["grant_notes"] = self._a1_grants(store, a, data)
         a.timeout_s, a.lease_s = timeout_s, lease_s
         return data
+
+    def _preparation(self, store, a):
+        """WF-008C §7.39: the runner's own preparation commit, verified from the runner's records -> (prep, base, spec path,
+        added line or None) or (None, reason). The source is the run's accepted `prepare` delivery (input = the request's base,
+        output = the preparation commit), never anything the workspace says; the commit is then checked in repo.git: the base
+        is its parent chain, the reviewed revision descends from it, and `base..prep` changes exactly one path, the feature's
+        `spec.md`, by adding exactly the single line `base: "<base>"` (native-gate `prepare`'s write) and removing nothing.
+        `prep == base` (the spec already named its base, nothing to write) is a verified preparation with no change.
+        Anything else is not verified: the review is told every change from the base is the implementation's."""
+        req = ((a.view.get("request") or {}).get("request") or {})
+        base, feature = req.get("base") or "", (req.get("feature") or "").strip("/")
+        if not base or not feature or feature.startswith(("/", "-")) or ".." in feature.split("/") or "\\" in feature:
+            return None, "the request names no base or no feature"
+        rows = _query(store, "SELECT d.input_sha, d.output_sha FROM deliveries d JOIN attempts a ON a.attempt_id = d.attempt_id "
+                             "JOIN task_specs s ON s.task_id = a.task_id JOIN tasks t ON t.task_id = a.task_id "
+                             "WHERE t.run_id = ? AND s.procedure = 'prepare' AND a.state = 'succeeded' "
+                             "AND d.delivery_outcome = 'accepted' ORDER BY d.recorded_at DESC, d.rowid DESC", (a.run_id,))
+        if len(rows) != 1:
+            return None, "%d accepted prepare deliveries in this run" % len(rows)
+        inp, prep = rows[0]["input_sha"], rows[0]["output_sha"] or rows[0]["input_sha"]
+        if inp != base:
+            return None, "the prepare delivery's input is not the request's base"
+        return self.verify_preparation(base, prep, a.input_sha, feature + "/spec.md")
+
+    def verify_preparation(self, base, prep, head, spec):
+        """`_preparation`'s repository half: `prep` (from the runner's own delivery record) against repo.git."""
+        try:
+            self.repo.depth_between(prep, head)
+            n, names, added, removed = self.repo.preparation_delta(base, prep, spec)
+        except Exception as e:  # noqa: BLE001 - not a descendant, unknown commit: not verified
+            return None, "the preparation commit does not verify (%s)" % type(e).__name__
+        if prep == base and n == 0 and not names:
+            return (prep, base, spec, None), ""
+        want = "base: %s" % json.dumps(base)
+        if n != 1 or names != ["M\t" + spec] or added != [want] or removed:
+            return None, "the preparation commit changes more than the runner's base line"
+        return (prep, base, spec, want), ""
+
+    def _preparation_note(self, store, a):
+        """The review objective's statement of the runner's preparation (`_preparation`). It exempts nothing but the one
+        verified change, and tells the reviewer to check that too; it never says what the verdict should be."""
+        got, why = self._preparation(store, a)
+        self.events.append(("review_preparation", a.run_id, "verified" if got else why))
+        if not got:
+            return ("Runner preparation: no verified preparation record (%s). Treat every change from the base as the "
+                    "implementation's." % why)
+        prep, base, spec, line = got
+        if line is None:
+            return ("Runner preparation (verified from the runner's own delivery records): it changed nothing; the feature's "
+                    "base is %s and every change from it is the implementation's." % base)
+        return ("Runner preparation (verified from the runner's own delivery records, not from the workspace): commit %s, "
+                "the only commit between base %s and it, adds exactly one line to `%s`, `%s`, and changes nothing else. "
+                "That line is the runner's bookkeeping, not the implementation's; confirm the commit matches this statement. "
+                "The implementation delta is `git diff %s..HEAD`: judge scope and every criterion on it; any change it makes "
+                "to the spec, and any path in it outside the footprint, is the implementation's." % (prep, base, spec, line, prep))
 
     def _review_depth(self, a, input_sha):
         """The commits a container review workspace gets: the run's base through the reviewed head (`base..head` plus the base

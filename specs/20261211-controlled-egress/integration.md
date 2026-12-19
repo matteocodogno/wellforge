@@ -308,8 +308,14 @@ A manually exported key, a standalone `claude -p`, a provider smoke test, or any
 - **Fixture:** a tiny repository. A baseline commit, then a spec-only commit (the base), then an objective: "add `docs/hello.txt` containing `hi`". It has a known-clean history. *(Amended 2026-12-17 by the operator, §7.29: it was `hello.txt` at the root, which the production native gate blocks at `prepare` because no known stack owns it.)*
 - **Independent fixture criterion,** checked by the operator from the run repository on the node, not from any worker or gate output. The delivered execution revision (the runner's record) must satisfy all of these:
   - it is a descendant of the authorized base;
-  - `git diff --name-status <base> <revision>` lists exactly `A docs/hello.txt`;
+  - the **implementation delta** lists exactly `A docs/hello.txt`: `git diff --name-status <preparation> <revision>`, where
+    `<preparation>` is the runner's own preparation commit, taken from the run's accepted `prepare` delivery record (its
+    input is the base; it adds only the spec's `base:` line). With no such record the delta is taken from the base itself;
   - `git show <revision>:docs/hello.txt` is byte-for-byte `hi\n`.
+
+  *(Clarified 2026-12-19 by the operator, §7.39: the implementation delta still consists exclusively of `docs/hello.txt`
+  containing `hi\n`; the runner's preparation commit is runner bookkeeping, identified by its delivery record, never by a
+  file exclusion. The fixture spec's AC-1 says the same. This does not change what D7 decides.)*
 
   The result is recorded as `fixture: met | not met`, next to the gate verdict.
 - **Model:** Claude Haiku 5.5 (`claude-haiku-5-5`), pinned in the run configuration and recorded. **No automatic model escalation:** no fallback model is configured, and a model change needs a new decision.
@@ -2349,3 +2355,77 @@ Security, Evaluation, the done gate and the PR were not started (they follow a D
   rate-limit throttling is not a stop condition; the operator confirms the cause in the console.
 - **Credential revocation verification:** cannot be completed. The guest, which held the only machine copy, was destroyed
   by the watchdog before `d7revoke` ran. The provider-side revocation rests on the operator's console confirmation.
+
+### 7.39 Remediation round 12 of 12: runner-preparation provenance for the review (operator authorization 2026-12-19)
+
+**Operator decision (2026-12-19).** One focused remediation round (12 of 12) and a CI budget of 18 runs: run 17 is
+integration CI, run 18 stays reserved for the final protected PR. Scope: align the reviewer's footprint policy with the
+deterministic gate and the trusted verifier; give the runner's preparation change explicit, trusted provenance; clarify
+AC-1 so the implementation delta is still exactly `docs/hello.txt` = `hi\n`; regression tests for legitimate bookkeeping,
+unauthorized implementation changes to the spec, genuine out-of-footprint changes, missing or invalid provenance, and
+consistency across review, verify and the trusted verifier. No blanket `spec.md` exemption, no weakened gate, no
+instruction to answer PASS. No fourth paid run, merge or release. §7.30, §7.32 and §7.38 (the three paid failures) and
+the incomplete revocation verification of §7.38 stand as recorded.
+
+**What changed (product: scheduler and review prompt only; nothing in any image).**
+- `forgesched/supervisor.py` `_preparation` / `verify_preparation` / `_preparation_note`: the native review's objective
+  now states the runner's own preparation commit. Source: the run's one accepted `prepare` delivery record (never the
+  workspace). Checked in repo.git (`RunRepo.preparation_delta`, new, read-only): the delivery's input is the request's
+  base; the preparation commit is the only commit after the base; it changes exactly one path, the feature's `spec.md`,
+  by adding exactly the line `base: "<base>"` (native-gate `prepare`'s own write) and removing nothing; the reviewed
+  revision descends from it. Verified: the objective names the commit, its one line, and the implementation delta
+  `git diff <preparation>..HEAD`, and tells the reviewer to confirm the commit. Not verified (no record, more than one,
+  another input, any other change, an unquoted or foreign `base:` line, a non-descendant head): the objective says there
+  is no verified record and every change from the base is the implementation's. The objective never states a verdict.
+  The supervisor records `review_preparation` (`verified` or the reason) as an event.
+- `prompts.py` review steps 3 and 6: check that a stated preparation commit changes exactly what the objective states
+  (anything more is blocking), then judge scope and criteria on the implementation delta; in it, any path outside the
+  footprint and any spec change the objective does not authorize stay blocking. No path is exempted by name.
+- D7 fixture: AC-1 in the fixture spec (`g1-guest.sh d7_request`) and the §3 criterion now say "the implementation adds
+  `docs/hello.txt` = `hi\n` and changes no other file; the runner's preparation commit is not part of the
+  implementation". The judge already took the delta from the delivery records (§7.34); D7's decision is unchanged.
+
+**Tests (all DETERMINISTIC POLICY TESTS; none is evidence of real-model behaviour).** `forgesched-nativecontainer` RP
+section, through the RG replay: the real staged gate closure (native-gate `prepare` and `verify`, forge-state), the real
+`verify.py`, WF-008A's workspace and handoff code, the real supervisor and store. Review answers are scripted: either a
+fixed verdict, or `rp_oracle`, a deterministic emulation of prompt steps 3 and 6 that uses only the objective and the run
+repository. 89 passed, 0 failed.
+- RP-1 legitimate bookkeeping: base..head holds `docs/h1.md` and the runner's spec line, preparation..head holds
+  `docs/h1.md` alone; the objective names the delivered preparation commit and its line; the oracle review passes, the
+  verify gate accepts, the trusted verifier's assessment passes; the run closes `accepted`.
+- RP-2 the third paid run's verdict (the false footprint finding on the runner's `base:` line), with the provenance
+  stated in every review objective: verify still asks for remediation and the run is not accepted. A FAIL verdict still
+  blocks; the gate is not weakened.
+- RP-3 / RP-4 unauthorized spec changes (footprint widened; rigor lowered; acceptance criterion rewritten) and a genuine
+  out-of-footprint file: the objective's preparation stays the runner's line only and the oracle review fails each one.
+  With a review that passes blind, the gate and verifier still refuse the widened footprint (blocked checks), the
+  lowered rigor (verifier assessment, `incomplete`) and the out-of-footprint file (verifier assessment, remediation).
+- **Known gap, pre-existing, recorded and not changed:** with a blind PASS review, an implementation that rewrites the
+  spec's acceptance-criterion prose is accepted by the gate and the verifier. They guard the spec's authorization
+  fields (`AUTH_FIELDS`), and treat its prose as bookkeeping. Only the independent review guards the prose, and the
+  objective never exempts it. Closing this needs `forge-state.py`/`verify.py`, which are in the pinned gate runtime and
+  the verifier image (republication, not authorized); the check is asserted as a KNOWN GAP so a later fix flips it.
+  Debt for WF-016/WF-017 with the plugin-version coupling.
+- RP-5 provenance negative controls against repo.git and the store: a commit that also writes another file, a `base:`
+  line naming another commit, an unquoted line, a criterion rewrite, two commits, a non-descendant head and an unknown
+  commit are not verified; neither are a run with no prepare delivery, a request base that is not the delivery's
+  input, no base, no feature, or a feature path escaping the repository; the objective then exempts nothing.
+- Mutation checks: dropping the path-set, the added-line or the descendant check, or always reporting a record as
+  verified, each turns the suite red.
+- Shared H1 checks (`forgesched_h1.check_run`, also run by the real-daemon CI job on the published images): the review
+  objective's preparation is verified against the real native-gate `prepare` write, the review workspace holds that
+  commit, and preparation..revision is `A docs/h1.md` alone.
+- `claude-code-adapter`: the review prompt's preparation rule wording, no file exempted by name, the PASS rule unchanged.
+
+**Real-model behaviour.** Not exercised by any of the above. Whether a real reviewer follows the stated provenance is
+shown only by a paid run. The pinned-CLI rehearsal (part b, §7.35) is unchanged and proves the CLI's handling, not the
+model's judgement.
+
+**Image provenance and evidence applicability.** The gate runtime digest is still `6333a51b…`, matching the worker and
+history-verifier pins; `forgesched` and `adapters/runtime` are in no image; nothing is republished. G1's verdict (§7.25)
+stands for what it covered; the scheduler change reaches the installed node through the bundle, so CI run 17's
+installed-node acceptance and arm64 real-daemon jobs re-run those paths on this candidate. The new prompt wording is
+judged by a real model only in a paid run.
+
+**Budgets.** Remediation rounds 12 of 12 (none left). CI 16 of 18 used; run 17 is integration CI, run 18 is reserved for
+the final protected PR. No provider spend in this round.

@@ -1130,6 +1130,20 @@ def api_key_container_delivery_reaches_only_a_fake_api_with_a_synthetic_key():
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
 
+@case
+def review_prompt_preparation_rule():
+    """WF-008C §7.39: the review checks the stated runner preparation and judges the implementation delta from it; it is
+    never told what to answer, and nothing but the stated preparation change is exempted."""
+    p = CPR.review_prompt(ctx(procedure="native-review", acceptance=("AC-1: a",)))
+    for must in ("verified runner preparation commit", "changes exactly what the objective states",
+                 "a preparation commit that changes anything else is a blocking finding",
+                 "In the implementation delta, a changed path outside the feature's `footprint:` is a blocking finding",
+                 "any change to the feature's spec the objective does not authorize"):
+        assert must in " ".join(p.split()), must
+    assert "spec.md" not in p, "no file is exempted by name"
+    assert "verdict: PASS` only when `blocking` is the single item" in " ".join(p.split())
+
+
 if __name__ == "__main__":
     wanted = sys.argv[1:]
     todo = [c for c in CASES if not wanted or c.__name__ in wanted]

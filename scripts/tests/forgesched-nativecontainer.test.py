@@ -134,7 +134,7 @@ def prep_standin(code=6, head=None):
     get = ("h=%r" % head) if head else "h=subprocess.check_output(['git','rev-parse','HEAD']).decode().strip()"
     return [sys.executable, "-c",
             "import subprocess,sys\n" + get + "\n"
-            "p='specs/0001-demo/spec.md'\ns=open(p).read()\nopen(p,'w').write(s.replace('---\\nid: 1','---\\nbase: '+h+'\\nid: 1',1))\n"
+            "p='specs/0001-demo/spec.md'\ns=open(p).read()\nopen(p,'w').write(s.replace('---\\nid: 1','---\\nbase: \"'+h+'\"\\nid: 1',1))\n"
             "sys.exit(%d)" % code]
 
 
@@ -489,6 +489,251 @@ while time.monotonic() < _end and w.store.run_view(rep["run_id"])["state"] == "o
     time.sleep(0.05)
 H.summary(w, rep, rg.results)
 H.check_run(C, w, rep, sup, rg.requests, rg.results, worker_image=WID, verifier_image=HVID, verifier_argv=HV.verifier_argv(pin()), label="RG H1")
+
+# ═══ RP: the runner's preparation commit, the review and verify agree on what is the implementation's (WF-008C §7.39) ═════
+# The same replay (staged gate closure: REAL native-gate prepare/verify and forge-state; REAL verify.py; WF-008A workspace code),
+# varying only what execute writes and what the review answers. DETERMINISTIC POLICY TESTS: the review answers are scripted -
+# either a fixed verdict or `rp_oracle`, a deterministic emulation of prompts.py steps 3 and 6 that only uses what the review
+# objective states and what the run repository holds. They prove the review is GIVEN what it needs and that the gate and the
+# verifier decide independently of it; how a real model uses that information is shown only by a paid run (§7.39).
+print("# RP the runner's preparation: review objective provenance, review, verify and the trusted verifier (deterministic)")
+import fnmatch  # noqa: E402
+import re as _re  # noqa: E402
+
+RP_SPEC = "specs/0001-demo/spec.md"
+# the third paid D7 run's blocking finding (§7.38), restated for this fixture: a review that ignores the runner's provenance
+RP_FALSE = ("Reviewed.\n\nREVIEW:\nrevision: %s\nverdict: FAIL\nacs:\n- AC-1: met\nblocking:\n- " + RP_SPEC + ":8 changes a path "
+            "outside the footprint (`docs/**` only); the added `base:` frontmatter line is likely runner bookkeeping, but it is "
+            "still an out-of-footprint change\n")
+RP_PREP = _re.compile(r"commit ([0-9a-f]{40}), the only commit between base ([0-9a-f]{40}) and it, adds exactly one line to "
+                      r"`([^`]+)`, `([^`]*)`, and changes nothing else")
+
+
+def rp_oracle(repo):
+    """prompts.py steps 3 and 6, deterministically: check the stated preparation commit against the repository, then judge
+    the implementation delta (from it, or from the spec's base when no preparation is stated) against the footprint."""
+    def review(ctx, rev):
+        m = RP_PREP.search(ctx.objective)
+        blocking = []
+        if m:
+            prep, base, spec, line = m.groups()
+            names = L.git(repo, "diff", "--name-status", "--no-renames", base, prep).splitlines()
+            hunk = [x for x in L.git(repo, "diff", "-U0", base, prep, "--", spec).splitlines()
+                    if x[:1] in "+-" and not x.startswith(("+++", "---"))]
+            if names != ["M\t" + spec] or hunk != ["+" + line]:
+                blocking.append("the stated preparation commit %s changes more than the objective states" % prep)
+            start = prep
+        else:
+            start = _re.search(r'(?m)^base: *"?([0-9a-f]{40})', L.git(repo, "show", "%s:%s" % (rev, RP_SPEC))).group(1)
+        for path in L.git(repo, "diff", "--name-only", "--no-renames", start, rev).splitlines():
+            if not fnmatch.fnmatch(path, "docs/**"):
+                blocking.append("%s changes a path outside the footprint" % path)
+        return ("Reviewed.\n\nREVIEW:\nrevision: %s\nverdict: %s\nacs:\n- AC-1: met\nblocking:%s\n"
+                % (rev, "FAIL" if blocking else "PASS", "".join("\n- " + b for b in blocking) if blocking else " none"))
+    return review
+
+
+def rp_blind(ctx, rev):
+    return H.REVIEW_OK % rev          # a PASS that looked at nothing: the gate and the verifier must still decide
+
+
+def rp_run(label, writes, review):
+    """One replayed run. `writes(base)` -> [(path, text)] execute writes; `review(ctx, rev)` -> the review's reply, or a factory
+    taking the run repository (`rp_oracle`)."""
+    wr = H.world(os.path.join(TMP, "rp-" + label), clock=None)
+    WORLDS.append(wr)
+    H.runner_config(wr, CF, CONTAINER)
+    wr.node = os.path.join(wr.root, "node")
+    os.makedirs(wr.node, 0o700, exist_ok=True)
+    record(wr.node, WID, WDEF)
+    record(wr.node, HVID, HVDEF)
+    objectives, answers = [], []
+    answer = review(wr.run_repo.path) if review is rp_oracle else review
+
+    def script(ctx):
+        if ctx.procedure == "native-review":
+            objectives.append(ctx.objective)
+            rev = _re.search(r"Review revision ([0-9a-f]{40})", ctx.objective).group(1)
+            answers.append(answer(ctx, rev))
+            return [{"do": "init"}, {"do": "final", "text": answers[-1]}, {"do": "result", "status": "success"}]
+        return ([{"do": "init"}] + [{"do": "write", "path": p_, "text": t_} for p_, t_ in writes(wr.base)]
+                + [{"do": "final", "text": "done"}, {"do": "result", "status": "success"}])
+    ad_ = {"fake": H.ProbeFake(python=H.IMAGE_PYTHON, worker=H.WORKER_REL, script=script, timeout_s=300.0,
+                               path_exists=lambda p_: p_ in (H.IMAGE_PYTHON, H.WORKER_REL) or p_.endswith("/" + H.WORKER_REL))}
+    rep_ = H.submit(wr, ad_)
+    rp = L.ContainerReplay(wr, paths=RG_PATHS, bin_dir=RG_BIN, extra={HVID: ["--betterleaks", STUB]})
+    sup_ = wr.supervisor(ad_, {"fake": L.EXEC}, run_attempt=rp, node_state=wr.node, container=CONTAINER, history_pin=pin())
+    sch_ = S.Scheduler(wr.store, wr.cfg, sup_.dispatch, wr.clock, before_tick=sup_.maintain, **sup_.scheduler_kwargs())
+    end_ = time.monotonic() + 600
+    while time.monotonic() < end_ and wr.store.run_view(rep_["run_id"])["state"] == "open":
+        sch_.tick()
+        time.sleep(0.05)
+    v_ = wr.store.run_view(rep_["run_id"])
+    by_ = {t["ref"]: t for t in v_["tasks"]}
+    prep_ = _query(wr.store, "SELECT d.output_sha FROM deliveries d JOIN attempts a ON a.attempt_id = d.attempt_id JOIN task_specs "
+                             "s ON s.task_id = a.task_id JOIN tasks t ON t.task_id = a.task_id WHERE t.run_id = ? AND "
+                             "s.procedure = 'prepare' AND d.delivery_outcome = 'accepted'", (rep_["run_id"],))
+    out = {"w": wr, "rep": rep_, "sup": sup_, "view": v_, "by": by_, "objectives": objectives, "answers": answers, "reason": H.reason(wr, rep_),
+           "prep": prep_[0]["output_sha"] if len(prep_) == 1 else None,
+           "review": H.detail_of(wr, (H.last_attempt(by_, "review") or {}).get("attempt_id")) or {},
+           "verify": H.detail_of(wr, (H.last_attempt(by_, "verify") or {}).get("attempt_id")) or {}}
+    print("#   RP %s: state=%s reason=%s verify=%s/%s events=%s" % (
+        label, v_["state"], out["reason"], out["verify"].get("gate_verdict"), out["verify"].get("why"),
+        [e[2] for e in sup_.events if e[0] == "review_preparation"]))
+    return out
+
+
+def rp_docs(base):
+    return [("docs/h1.md", "# H1\n\nWritten by the run.\n")]
+
+
+def rp_prepared(base):
+    """The spec exactly as the runner's preparation leaves it (native-gate `prepare`: `base:` appended to the frontmatter)."""
+    return H.SPEC.replace("  - docs/**\n---", '  - docs/**\nbase: "%s"\n---' % base)
+
+
+def rp_spec_widened(base):
+    """An implementation change to the specification's authorization: execute widens the footprint."""
+    return rp_docs(base) + [(RP_SPEC, rp_prepared(base).replace("  - docs/**\n", "  - docs/**\n  - notes/**\n"))]
+
+
+def rp_spec_rigor(base):
+    """An implementation change to the specification's authorization: execute lowers the rigor tier (no path effect)."""
+    return rp_docs(base) + [(RP_SPEC, rp_prepared(base).replace("rigor: production", "rigor: mvp"))]
+
+
+def rp_spec_ac(base):
+    """An implementation change to the specification's content: execute rewrites its acceptance criterion."""
+    return rp_docs(base) + [(RP_SPEC, rp_prepared(base).replace("- AC-1: done", "- AC-1: nothing to do"))]
+
+
+def rp_outside(base):
+    return rp_docs(base) + [("src/extra.py", "x = 1\n")]
+
+
+def output_of_review(r):
+    a_ = H.last_attempt(r["by"], "review") or {}
+    return H.output_of(r["w"], r["rep"]["run_id"], a_.get("attempt_id"))
+
+
+def rp_rev(r):
+    return _re.search(r"Review revision ([0-9a-f]{40})", r["objectives"][-1]).group(1) if r["objectives"] else "HEAD"
+
+
+ok = rp_run("legit", rp_docs, rp_oracle)
+okw = ok["w"]
+C.check("RP-1 legitimate runner bookkeeping: the base-to-head diff includes the runner's spec line, the preparation-to-head diff "
+        "is the implementation's docs/h1.md alone",
+        (L.git(okw.run_repo.path, "diff", "--name-only", okw.base, rp_rev(ok)).split(),
+         L.git(okw.run_repo.path, "diff", "--name-only", ok["prep"] or okw.base, rp_rev(ok)).split()),
+        (["docs/h1.md", RP_SPEC], ["docs/h1.md"]))
+C.check("RP-1 the review objective states the verified preparation: the prepare delivery's commit, its one added line, and the "
+        "implementation delta from it",
+        (len(ok["objectives"]), bool(ok["prep"]) and ("commit %s" % ok["prep"]) in ok["objectives"][-1],
+         ('`base: "%s"`' % okw.base) in ok["objectives"][-1], ("git diff %s..HEAD" % ok["prep"]) in ok["objectives"][-1],
+         [e[2] for e in ok["sup"].events if e[0] == "review_preparation"]),
+        (1, True, True, True, ["verified"]))
+C.check("RP-1 the objective never states a verdict", any(_re.search(r"PASS|FAIL|verdict", o) for o in ok["objectives"]), False)
+C.check("RP-1 consistent: the review (oracle) PASSes, the verify gate accepts, the trusted verifier's footprint assessment "
+        "passes with the runner's spec line in the history, the run closes accepted",
+        (ok["answers"] and "verdict: PASS" in ok["answers"][0], ok["view"]["state"], ok["reason"], ok["verify"].get("gate_verdict"),
+         ok["verify"].get("delegated"), ((ok["verify"].get("history_verdict") or {}).get("checks") or {}).get("assessment")),
+        (True, "closed", "accepted", "accepted", "accepted", "pass"))
+
+fp = rp_run("false-finding", rp_docs, lambda ctx, rev: RP_FALSE % rev)
+C.check("RP-2 the third paid run's verdict (a false footprint finding on the runner's base line) with the provenance stated "
+        "in every review objective: the FAIL verdict still makes verify ask for remediation (the gate is not weakened), and the "
+        "run is not accepted when the review keeps failing",
+        (sorted(set(e[2] for e in fp["sup"].events if e[0] == "review_preparation")), len(fp["objectives"]),
+         fp["verify"].get("gate_verdict"), fp["view"]["state"], fp["reason"]),
+        (["verified"], 2, "remediation", "closed", "incomplete"))
+
+for label, writes, path in (("spec-change", rp_spec_widened, RP_SPEC), ("spec-rigor", rp_spec_rigor, RP_SPEC),
+                            ("outside", rp_outside, "src/extra.py"), ("spec-ac", rp_spec_ac, RP_SPEC)):
+    orc = rp_run(label + "-oracle", writes, rp_oracle)
+    C.check("RP-3 %s: the review objective's preparation is still only the runner's line, and the oracle review flags %s in the "
+            "implementation delta (FAIL), so the run is not accepted" % (label, path),
+            (sorted(set(e[2] for e in orc["sup"].events if e[0] == "review_preparation")),
+             bool(orc["answers"]) and ("verdict: FAIL" in orc["answers"][0] and "%s changes a path outside" % path in orc["answers"][0]),
+             orc["reason"] == "accepted"), (["verified"], True, False))
+    bl = rp_run(label + "-blind", writes, rp_blind)
+    if label == "spec-ac":
+        # KNOWN GAP (pre-existing, recorded in integration.md §7.39, not changed here: forge-state.py is in the pinned gate
+        # runtime): the gate treats the feature's spec prose as bookkeeping and guards only its authorization fields, so an
+        # implementation that rewrites an acceptance criterion is caught by the independent review alone (RP-3 above)
+        C.check("RP-4 spec-ac KNOWN GAP: an acceptance-criterion rewrite with a blind PASS review is accepted by the gate and the "
+                "verifier; only the review guards spec prose (the review objective never exempts it)",
+                (bl["reason"], bl["verify"].get("gate_verdict"), sorted(set(e[2] for e in bl["sup"].events
+                                                                             if e[0] == "review_preparation"))),
+                ("accepted", "accepted", ["verified"]))
+        continue
+    C.check("RP-4 %s with a review that PASSes blind: the deterministic gate and verifier still refuse it (the review's provenance "
+            "exempts nothing for them), the run is not accepted" % label,
+            (bl["view"]["state"], bl["reason"] == "accepted", bl["verify"].get("gate_verdict") == "accepted"), ("closed", False, False))
+    print("#   RP %s-blind verify: %s / %s" % (label, bl["verify"].get("gate_verdict"), bl["verify"].get("delegated_why")))
+# RP-5 provenance negative controls (deterministic, the legitimate run's repository and store): a missing or invalid preparation
+# record is never verified, and the review is then told every change from the base is the implementation's
+_ps, _pw, _prep, _rev = ok["sup"], okw, ok["prep"], rp_rev(ok)
+_wc = os.path.join(TMP, "rp-wc")
+L.git(TMP, "clone", "-q", _pw.run_repo.path, _wc)
+for _k, _v in (("user.name", "rp"), ("user.email", "rp@localhost"), ("commit.gpgSign", "false")):
+    L.git(_wc, "config", _k, _v)
+
+
+def rp_commit(parent, files, msg="chore(run): crafted"):
+    """A commit on `parent` writing `files` {path: text}, pushed into the run repository (test-only refs)."""
+    L.git(_wc, "checkout", "-q", "--detach", parent)
+    for p_, t_ in files.items():
+        os.makedirs(os.path.dirname(os.path.join(_wc, p_)) or _wc, exist_ok=True)
+        with open(os.path.join(_wc, p_), "w") as f_:
+            f_.write(t_)
+    L.git(_wc, "add", "-A")
+    L.git(_wc, "commit", "-q", "-m", msg)
+    sha = L.git(_wc, "rev-parse", "HEAD")
+    L.git(_wc, "push", "-q", "origin", "%s:refs/rp/%s" % (sha, sha))
+    return sha
+
+
+_base = _pw.base
+_good = rp_prepared(_base)
+_vp = lambda prep, head=None: _ps.verify_preparation(_base, prep, head or prep, RP_SPEC)  # noqa: E731
+_extra = rp_commit(_base, {RP_SPEC: _good, "docs/extra.md": "x\n"})
+_wrong = rp_commit(_base, {RP_SPEC: H.SPEC.replace("  - docs/**\n---", '  - docs/**\nbase: "%s"\n---' % ("0" * 40))})
+_unq = rp_commit(_base, {RP_SPEC: H.SPEC.replace("  - docs/**\n---", "  - docs/**\nbase: %s\n---" % _base)})
+_more = rp_commit(_base, {RP_SPEC: _good.replace("- AC-1: done", "- AC-1: changed")})
+_two0 = rp_commit(_base, {"docs/a.md": "a\n"})
+_two = rp_commit(_two0, {RP_SPEC: _good})
+_side = rp_commit(_base, {"docs/side.md": "s\n"})
+C.check("RP-5 the legitimate preparation verifies against repo.git, for the reviewed revision", _vp(_prep, _rev),
+        ((_prep, _base, RP_SPEC, 'base: "%s"' % _base), ""))
+C.check("RP-5 a crafted commit identical to the runner's write verifies too (the check is the content, not the author)",
+        _vp(rp_commit(_base, {RP_SPEC: _good}))[0] is not None, True)
+_bad = {"also writes another file": _vp(_extra), "a base line naming another commit": _vp(_wrong),
+        "an unquoted base line (not native-gate's write)": _vp(_unq), "also rewrites the criterion": _vp(_more),
+        "two commits": _vp(_two), "the reviewed revision does not descend from it": _vp(_prep, _side),
+        "an unknown commit": _vp("e" * 40)}
+C.check("RP-5 invalid preparation records are not verified: " + "; ".join(sorted(_bad)),
+        sorted((k, v[0]) for k, v in _bad.items()), sorted((k, None) for k in _bad))
+
+
+def rp_attempt(run_id=None, base=None, feature="specs/0001-demo"):
+    req = dict(ok["view"]["request"]["request"], base=_base if base is None else base, feature=feature)
+    return _T.SimpleNamespace(run_id=run_id or ok["rep"]["run_id"], input_sha=_rev, view={"request": {"request": req}})
+
+
+_miss = {"no prepare delivery in the run": _ps._preparation(_pw.store, rp_attempt(run_id="no-such-run")),
+         "the request's base is not the delivery's input": _ps._preparation(_pw.store, rp_attempt(base=_side)),
+         "no base in the request": _ps._preparation(_pw.store, rp_attempt(base="")),
+         "a feature path escaping the repository": _ps._preparation(_pw.store, rp_attempt(feature="specs/../x")),
+         "no feature": _ps._preparation(_pw.store, rp_attempt(feature=""))}
+C.check("RP-5 a missing preparation record is not verified: " + "; ".join(sorted(_miss)),
+        sorted((k, v[0]) for k, v in _miss.items()), sorted((k, None) for k in _miss))
+C.check("RP-5 ... and the review is then told every change from the base is the implementation's (no exemption at all)",
+        _ps._preparation_note(_pw.store, rp_attempt(run_id="no-such-run")).startswith(
+            "Runner preparation: no verified preparation record") and "implementation's" in
+        _ps._preparation_note(_pw.store, rp_attempt(run_id="no-such-run")), True)
+C.check("RP-5 the run's own preparation, read through the store, verifies", _ps._preparation(_pw.store, rp_attempt())[0],
+        (_prep, _base, RP_SPEC, 'base: "%s"' % _base))
 for _root, _dirs, _files in os.walk(RG_STAGE):
     os.chmod(_root, 0o755)
 

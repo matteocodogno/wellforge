@@ -842,6 +842,36 @@ class RunRepo:
             shutil.rmtree(path, ignore_errors=True)
             raise
 
+    def preparation_delta(self, base, prep, path):
+        """WF-008C §7.39: what the commits `base..prep` change, read from repo.git only. -> (commit count, the
+        `--name-status` lines of base..prep, the added lines and the removed lines of `path` in that range: unified diff
+        with no context, hunk content only). `base` must be an ancestor of `prep` (`not_descendant`)."""
+        _check_sha(base, "base")
+        _check_sha(prep)
+        self._check_repo()
+        with _Scratch(self.tmp) as s:
+            for x in (base, prep):
+                if self._rev(s, self.path, x + "^{commit}") != x:
+                    raise _refuse("unknown_commit", "a commit is not in repo.git")
+            rc, _ = self._run(s, self.path, ["merge-base", "--is-ancestor", base, prep], ok=(0, 1))
+            if rc != 0:
+                raise _refuse("not_descendant", "base is not an ancestor of the preparation")
+            n = int(self._run(s, self.path, ["rev-list", "--count", "%s..%s" % (base, prep)]).strip() or b"0")
+            ns = self._run(s, self.path, ["diff", "--name-status", "--no-renames", base, prep]).decode("utf-8", "replace")
+            d = self._run(s, self.path, ["diff", "-U0", "--no-renames", "--no-color", base, prep, "--", path]).decode(
+                "utf-8", "replace")
+        added, removed, in_hunk = [], [], False
+        for ln in d.splitlines():
+            if ln.startswith("diff --git "):
+                in_hunk = False
+            elif ln.startswith("@@"):
+                in_hunk = True
+            elif in_hunk and ln.startswith("+"):
+                added.append(ln[1:])
+            elif in_hunk and ln.startswith("-"):
+                removed.append(ln[1:])
+        return n, [x for x in ns.splitlines() if x], added, removed
+
     def depth_between(self, base, sha):
         """The number of commits in `base..sha` (0 when equal); `base` must be an ancestor of `sha`."""
         _check_sha(base, "base")

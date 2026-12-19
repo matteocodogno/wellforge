@@ -270,7 +270,7 @@ d7_request() {
   printf '# D7 fixture\n' | sudo -u wellforge sh -c 'umask 022; cat > "$1"' sh "$d/README.md"
   dgit add -A; dgit commit -q -m "chore: baseline"
   sudo -u wellforge install -d -m 0755 "$d/specs/0001-hello"
-  printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - docs/hello.txt\n---\n\n# Hello\n\n## Goal\n\nAdd a greeting file under docs/.\n\n- AC-1: docs/hello.txt exists and its content is exactly the line `hi` (the two bytes h, i and one newline); no other file changes\n' \
+  printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - docs/hello.txt\n---\n\n# Hello\n\n## Goal\n\nAdd a greeting file under docs/.\n\n- AC-1: the implementation adds docs/hello.txt, whose content is exactly the line `hi` (the two bytes h, i and one newline), and changes no other file; the runner preparation commit (the spec base line the runner writes) is not part of the implementation\n' \
     | sudo -u wellforge sh -c 'umask 022; cat > "$1"' sh "$d/specs/0001-hello/spec.md"
   dgit add -A; dgit commit -q -m "docs: spec 0001-hello"
   base="$(dgit rev-parse HEAD)"

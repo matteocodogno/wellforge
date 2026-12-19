@@ -279,6 +279,20 @@ def check_run(C, w, rep, sup, requests, results, *, worker_image, verifier_image
             ([rinput], "1", [rinput]))
     C.check("%s review: `git diff <base> HEAD` in the review workspace is the runner-side base-to-revision diff" % label,
             rp.get("diff_base"), L.git(w.run_repo.path, "diff", "--name-status", w.base, rinput) if rinput else "<no review>")
+    # WF-008C §7.39 (third paid D7 run): the review objective states the runner's own preparation commit, verified from the
+    # runner's delivery records against repo.git (supervisor `_preparation`): here the REAL native-gate prepare's write
+    prows = _query(w.store, "SELECT d.output_sha FROM deliveries d JOIN attempts a ON a.attempt_id = d.attempt_id JOIN task_specs s "
+                            "ON s.task_id = a.task_id JOIN tasks t ON t.task_id = a.task_id WHERE t.run_id = ? AND s.procedure = "
+                            "'prepare' AND d.delivery_outcome = 'accepted'", (rep["run_id"],))
+    prep = prows[0]["output_sha"] if len(prows) == 1 else None
+    C.check("%s review objective: the runner's preparation verified (one accepted prepare delivery, its commit adds exactly "
+            "`base: \"<base>\"` to the spec), and the review workspace holds that commit" % label,
+            ([e[2] for e in sup.events if e[0] == "review_preparation"],
+             sup.verify_preparation(w.base, prep, rinput, "specs/0001-demo/spec.md")[0] if prep and rinput else None,
+             prep in (rp.get("commits") or [])),
+            (["verified"], (prep, w.base, "specs/0001-demo/spec.md", 'base: "%s"' % w.base), True))
+    C.check("%s review objective: the implementation delta it names (preparation..revision) is execute's docs/h1.md alone" % label,
+            L.git(w.run_repo.path, "diff", "--name-status", prep, rinput) if prep and rinput else None, "A\tdocs/h1.md")
     C.check("%s negative control: the depth-1 execute workspace cannot make that comparison (the base object is absent)"
             % label, (pr.get("spec_base"), str(pr.get("diff_base")).startswith("rc=128")), (w.base, True))
     return gates, hvs
