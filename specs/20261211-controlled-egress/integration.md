@@ -2322,3 +2322,30 @@ the guest destroyed, dedicated LIMA_HOME removed, host invariants unchanged; the
 **State.** All three authorized paid runs are used; D7 is **not passed**. CLI-reported spend: about USD 0.021 in total
 (0.0019 + 0.0086 + 0.0100; the console is the authority). CI 16 of 17 (run 17 reserved); remediation rounds 11 of 11. QE,
 Security, Evaluation, the done gate and the PR were not started (they follow a D7 pass).
+
+**§7.38 diagnosis (read-only, from the collected diagnostics; 2026-12-19).**
+- **The exact check:** the verify gate's review-evidence check, `forge-state.py _review_record`: `rec["verdicts"]["review"]
+  != "PASS"` → `("remediation", "review verdict is FAIL: <blocking>")`. It is the only failing entry. Every other verify
+  input held: the review applied to the revision, mapped AC-1, and had a separate context.
+- **Why it failed although execute, review and the fixture succeeded:** "review succeeded" is the harness attempt (the CLI
+  ended normally); its verdict was FAIL. The reviewer's tool calls show it ran `git diff <base>..HEAD` (resolving, round
+  11 working) and saw `docs/hello.txt` plus the runner's `base:` line in `specs/0001-hello/spec.md`. The review prompt
+  says "a changed path outside the feature's `footprint:` is a blocking finding" (`prompts.py`, review step 6), and the
+  fixture's AC-1 says "no other file changes".
+- **Classification: a product policy mismatch (primary), with a fixture wording that reinforces it.**
+  - The deterministic product rules exempt the feature's own artefacts: `forge-state._bookkeeping_path` (and the
+    verifier's `bookkeeping`) treat `specs/<feature>/*.md` as bookkeeping, never as an out-of-footprint change. That is why
+    G1, rehearsal A and every history verification accept the runner's `base:` line.
+  - The review prompt states the footprint rule without that exemption, and nothing tells the reviewer which commit is the
+    runner's. A real reviewer therefore blocks the runner's own preparation in every native run whose prepare records
+    `base:`. The synthetic reviewer always answers PASS, so no earlier window could show it. This is a latent product
+    defect on the isolated native path with a real reviewer.
+  - The fixture's "no other file changes" (§3, amended 2026-12-17) makes the conflict explicit, but rewording it alone
+    would not remove prompt step 6.
+  - Not an execution defect (execute did exactly the task), not a round-11 regression (the review's history resolved),
+    and not an evidence-collection issue (the failure reason was collected whole).
+- **Provider throttling observed:** the review attempt logged several `api_retry` events with `error_status 429`,
+  `error rate_limit` (retried by the CLI, within the attempt deadline). Under the approved 429 policy, confirmed
+  rate-limit throttling is not a stop condition; the operator confirms the cause in the console.
+- **Credential revocation verification:** cannot be completed. The guest, which held the only machine copy, was destroyed
+  by the watchdog before `d7revoke` ran. The provider-side revocation rests on the operator's console confirmation.
