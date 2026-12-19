@@ -2429,3 +2429,16 @@ judged by a real model only in a paid run.
 
 **Budgets.** Remediation rounds 12 of 12 (none left). CI 16 of 18 used; run 17 is integration CI, run 18 is reserved for
 the final protected PR. No provider spend in this round.
+
+### 7.40 CI run 17 of 18: green (2026-12-19)
+
+Run 50471662234 (workflow_dispatch) on `43dfe3a` (round 12, §7.39): **success**, 65 jobs succeeded, 3 skipped as usual,
+none failed. The arm64 real-daemon integration job (published images, rootful dockerd): `forgesched-nativecontainer-docker`
+31 passed, 0 failed (29 before; the two new shared H1 checks: the review objective's preparation verified against the
+real image's native-gate `prepare` write, and preparation..revision is `A docs/h1.md` alone). `forgesched-nativecontainer`
+89 passed, 0 failed, RP section included. The installed-node acceptance job passed on the new bundle. (The `FAIL: 1/6
+fact(s)` line in the terse-mode job is that job's intentional negative fixture; the job succeeded.)
+
+**State.** CI 17 of 18 used; run 18 reserved for the final protected PR. Remediation rounds 12 of 12. No paid run, no
+image publication, no provider spend. D7 is still not passed: the change is shown deterministically only; a real
+reviewer's use of the stated provenance is shown only by a paid run, which needs separate operator authorization.
