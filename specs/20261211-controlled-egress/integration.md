@@ -2281,3 +2281,44 @@ Run 50106089555 on `722225e` (code = `5769ba2`, whose full local checks passed; 
   with its depth-1 control, the fixture by provenance, model responses vs `num_turns`.
 - `forge-node installed-artifact acceptance (linux/arm64, installed service, synthetic adapter)`: success.
 CI usage: 16 of 17; run 17 reserved for the final protected PR. No image published; images unchanged.
+
+### 7.38 G2/D7: the third (last authorized) paid run, D7 not passed (2026-12-18)
+
+Operator authorization (2026-12-17): exactly one more paid run on candidate `a735178`, configuration unchanged, fresh
+credentials and A1 records; both previous keys revoked (operator confirmation before dispatch; their console usage figures
+not yet reported). Guest `wfg1-dba4bdf9` (g2 window). N3 (no A1 record) passed: refused before the vault copy, no exposure,
+no provider connection, the CLI never ran.
+
+**Paid run `2026-12-18T15-44-33Z-headless-0001-hello-bef3b50d`: D7 FAIL on element 5 (verify).**
+- PASS: elements 1-4 and 6 for both harness attempts (each its own A1 record consumed once; exposure recorded before
+  delivery; the relay allowed only `api.anthropic.com:443`; the pinned CLI and model only); model responses 6 (execute,
+  `num_turns` 6) and 8 (review, `num_turns` 15), within 20 + 1 and 10 + 1; CLI-reported cost **USD 0.0100** (execute
+  0.0029, review 0.0071), within USD 3.06; prepare's trusted history verification ran; nothing left on the node daemon.
+- **Round 11 worked with the real model**: the review attempt ran to completion in its base-to-head workspace (no
+  `bad object`), and the fixture is **met** by provenance (execute's own diff exactly `A docs/hello.txt` = `hi\n`; the
+  runner's spec change attributed to prepare).
+- FAIL: the reviewer's verdict was **FAIL**. Its blocking finding, verbatim from the verify gate's failing list:
+  "`specs/0001-hello/spec.md:8` changes a path outside the footprint (`docs/hello.txt` only) and violates AC-1's \"no
+  other file changes\"; the added `base:` frontmatter line is likely runner bookkeeping, but it is still an
+  out-of-footprint change". The verify gate exited `remediation`; with `max_remediation 0` the run closed `incomplete`
+  (`remediation_rounds_exhausted`), so verify's history verification never ran.
+- **Root cause: the runner's own prepare commit is inside the reviewed base-to-head diff.** The fixture judge separates it
+  by provenance (§7.34), but the review is asked to read `git diff <base>..HEAD` (prompt step 3) against a spec whose AC-1
+  (§3 fixture, amended 2026-12-17) says "no other file changes", and nothing tells the reviewer which commit is the
+  runner's. The reviewer applied its criteria literally and correctly. Any fix (telling the review the runner's
+  preparation commit, reviewing from prepare's output, or rewording the fixture's AC-1) is a product or acceptance-criteria
+  change; none is authorized, and no remediation round remains.
+
+**Credential revocation: the verification was NOT completed before the guest expired.** The operator was told at once
+(about 6 min into the window) that revocation was due. `g1-host.sh d7revoke` was not run on this guest (no new entry in
+`log-d7revoke.txt`); the watchdog ran wrapup, collect and destroy at 170 min (19:31 CET). The guest held the only machine
+copy of the key, destroyed with it. The operator then reported the key revoked at the console ("REVOKED", 2026-12-19); the
+401 check cannot be made any more. Provider-side revocation is recorded on the operator's confirmation only.
+
+**Teardown (watchdog):** both runs reconciled (N3: no A1 consumed, 18 obligations released; paid run: 2 A1 consumed, 73
+released; none unreconciled); nothing left on the node daemon; 165 evidence lines and the diagnostics of 2 runs collected;
+the guest destroyed, dedicated LIMA_HOME removed, host invariants unchanged; the watchdog ended.
+
+**State.** All three authorized paid runs are used; D7 is **not passed**. CLI-reported spend: about USD 0.021 in total
+(0.0019 + 0.0086 + 0.0100; the console is the authority). CI 16 of 17 (run 17 reserved); remediation rounds 11 of 11. QE,
+Security, Evaluation, the done gate and the PR were not started (they follow a D7 pass).
