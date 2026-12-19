@@ -2442,3 +2442,60 @@ fact(s)` line in the terse-mode job is that job's intentional negative fixture; 
 **State.** CI 17 of 18 used; run 18 reserved for the final protected PR. Remediation rounds 12 of 12. No paid run, no
 image publication, no provider spend. D7 is still not passed: the change is shown deterministically only; a real
 reviewer's use of the stated provenance is shown only by a paid run, which needs separate operator authorization.
+
+### 7.41 G2/D7: the fourth paid attempt, refused 401 (key revoked by the operator before the run) (2026-12-19)
+
+Guest `wfg1-e0adafce`, candidate `87ae3d3`, run `2026-12-19T11-28-11Z-headless-0001-hello-d10ebf74`.
+- Unpaid phases passed: register, harness, d7config; N3 (run `…-b08712aa`) refused the attempt for its missing
+  authorization, no A1 consumed, no provider connection, the CLI never ran.
+- Paid run: submit through the gateway PASS; execute consumed its own A1 record once; exposure recorded before delivery;
+  the relay allowed only `api.anthropic.com:443`. The CLI's first request got `api_error_status 401`,
+  `authentication_failed`, "Invalid API key"; its reply is a `<synthetic>` message, 0 tokens, USD 0. Execute closed
+  `harness_transient`; review never launched (its A1 record unused); the run closed `incomplete`, every attempt
+  terminal, nothing left on the node (D7-6 PASS). **D7 not passed** (element 4 and the checks depending on review and
+  verify).
+- **Cause (operator statement, 2026-12-19):** the operator revoked the GitHub token and the Anthropic key before the
+  operator script had completed, so the key was already revoked when the paid run started. This agrees with the
+  evidence: a 401 on the first request, while the delivery code is unchanged since the second and third paid runs,
+  which authenticated with the same path. Not a product defect.
+- **Cleanup:** evidence collected (154 lines, diagnostics for both runs: N3 0 A1, 18 obligations released; paid run 1
+  A1, 41 released; 0 unreconciled); guest destroyed; host invariants unchanged; the window's watchdog exited on its own.
+  `d7revoke` was not run: the key was already revoked at the provider (the run's own 401 is the evidence), and the
+  node's encrypted copy was destroyed with the guest.
+- **Procedural error (mine):** the cleanup ran `guest d7n5` and `guest wrapup` through an unsplit shell variable, so
+  both printed usage and did not run before `collect` and `destroy`. The run was already closed and reconciled (above),
+  so `wrapup` had nothing to do; the **N5 leak search was not run for this attempt** and cannot be now. Recorded, not
+  substituted.
+
+**Operator decision (2026-12-19):** one replacement D7 attempt on the same candidate `87ae3d3`, unchanged model, limits,
+security controls and acceptance criteria; no product change, no remediation round, no CI run. The failed attempt stays
+in the record.
+
+### 7.42 G2/D7: the replacement paid attempt, D7 PASS (2026-12-19)
+
+Guest `wfg1-cbfb4154`, candidate `87ae3d3`, run `2026-12-19T11-37-56Z-headless-0001-hello-e991db22`. Summary: PASS 117,
+FAIL 0, BLOCKED 0, NOT-RUN 0.
+- **Unpaid:** register, harness, d7config; N3 refused the attempt for its missing authorization (no A1 consumed, no
+  provider connection, the CLI never ran).
+- **D7 elements 1–6: PASS.** Execute and review each consumed their own, distinct A1 record exactly once; the key's
+  exposure was recorded before each delivery; each per-run relay allowed only `api.anthropic.com:443`; the pinned CLI ran
+  and reported usage for `claude-haiku-5-5` only; the trusted history verifier ran for prepare and verify, bound to the
+  run; the run closed with every attempt terminal and nothing left on the node daemon.
+- **Stop conditions held:** execute 6 model responses (num_turns 7, observed), review 2 (num_turns 3); CLI-reported cost
+  USD 0.0043 + 0.0041 = **USD 0.0084**, within the USD 3.06 per-run figure; the console is the authority.
+- **Task result (reported apart):** the gate-decided verdict is `accepted`; **fixture met**: the implementation
+  (execute's input `307ea853087b` = prepare's delivery .. `439f79f1d0bc`) is exactly `A docs/hello.txt`, byte-for-byte
+  `hi\n`; the runner's preparation (`c8d4b523dcc5..307ea853087b`, `M specs/0001-hello/spec.md`) is attributed to prepare.
+  The review passed with the round-12 provenance stated: first real-model evidence that the reviewer uses it.
+- **N5 leak search: PASS**, 0 hits (raw, hex, base64, base64url) in 14 locations, including the node's state and store,
+  attempt logs, the daemon data root, journald and 138 live argv+environ snapshots.
+- **Revocation (`d7revoke`, operator terminal, 11:40:17Z): PASS.** The operator revoked the key at the console; a request
+  with it returned 401 (not billed); `credential remove` left the slot absent and the `.cred` file gone; after restart,
+  `capabilities.credentials = refused:credential_unavailable`; the two A1 records were consumed and expire.
+- **Reconciliation and teardown:** wrapup: 2 A1 consumed, 82 obligations released, none unreconciled, nothing left on the
+  daemon; evidence collected (193 lines, no key material); guest destroyed; host invariants unchanged; the watchdog
+  exited on its own.
+
+**D7: PASS.** The three earlier paid failures (§7.30, §7.32, §7.38) and the 401 attempt (§7.41) stay in the record.
+CLI-reported spend over all five paid attempts: about USD 0.029. Next: QE, security (with the §7.39 acceptance-criterion
+integrity gap in scope), evaluation and the done gate, then the protected PR on CI run 18.
