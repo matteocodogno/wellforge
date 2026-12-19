@@ -2499,3 +2499,19 @@ FAIL 0, BLOCKED 0, NOT-RUN 0.
 **D7: PASS.** The three earlier paid failures (§7.30, §7.32, §7.38) and the 401 attempt (§7.41) stay in the record.
 CLI-reported spend over all five paid attempts: about USD 0.029. Next: QE, security (with the §7.39 acceptance-criterion
 integrity gap in scope), evaluation and the done gate, then the protected PR on CI run 18.
+
+### 7.43 Closure gates: security PASS, QE FAIL on K3 — stop (2026-12-19)
+
+- **Security (independent owasp-reviewer): PASS with notes** — `security-report.md`. 0 critical/high/medium new; 3 low,
+  2 info. The §7.39 acceptance-criterion integrity gap: pre-existing, medium in the abstract, low for this merge,
+  acceptable as WF-016/WF-017 debt on the stated conditions. Scope limit stated: parts of the credential vault, I11/I12
+  and the I13 verifier rest on CI 17, G1 and D7 evidence rather than line-by-line review.
+- **QE (independent quality-engineer): FAIL** — `qe-report.md`. One defect, D1: **AC-6.2 / T9c scenario K3** (§2.3 step
+  6a: the synthetic value probed `absent` from the relay, forwarder, sandbox siblings, history verifier, gate attempts and
+  an ungranted concurrent worker on the real node) was **never run**: `g1-guest.sh` has no K3 step and the official G1
+  evidence (`wfg1-197e4ecb`) has no K3 line. §7.25's "every phase passed" is true of the phases that exist; this gap was
+  missed by the G1 driver and by that record. Only deterministic and by-construction K3 evidence exists. K4's negative
+  half (wrong expected digest → `mismatch`) is likewise deterministic only. T8, T9, T9a and T10 verified and ticked; T9c
+  left unticked. 23 of 24 ACs proven; 22 local suites, 0 failed.
+- **Stopped** per the operator's instruction (a mandatory gate failed): no evaluation, done gate, PR or CI run 18. No
+  product change, no remediation round, no provider spend.
