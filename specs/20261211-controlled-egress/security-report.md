@@ -24,7 +24,7 @@ the PR's human review reads this branch's `spec.md` diff.
   the delivered tree.
 - low, new: `images-publish.yml:44,93` pins `actions/checkout@v7` and `upload-artifact@v4` by tag, not SHA, in a job
   with `packages: write` (trigger and gating otherwise tight).
-- low: (counted above) — see the reviewer's list in the chat record.
+- note: the reviewer's summary counts 3 low findings but itemises the two above; no third low finding was described.
 - info, new: the feature path is not checked for git pathspec magic (`:(...)`); harmless because the exact
   `--name-status` equality on the literal path only fails to verify. Option: `GIT_LITERAL_PATHSPECS=1`.
 - info, new: a mode-only change to `spec.md` alongside the base line would verify; runner-authored commit, no security issue.
