@@ -351,5 +351,6 @@ by the driver's own `sudo -u wellforge ... docker ps` sampler (integration.md §
 - it reads the store as root (`svcread`, SQLite `mode=ro`);
 - it writes fixtures as root and hands them over with `chown` (`fxgit`, `fxput`, `fxdir`).
 
-Only the five commands marked `A20-exempt` switch identity. `scripts/tests/wf008c-g1-a20.test.py` enforces this. Never
+Only the five commands marked `A20-exempt` switch identity, and only inside `a20_quiesced`: the product's A20 check clean, the
+service's main process paused and confirmed, the command, the check clean again, resumed (claim2: inside the crash phase's pause). `scripts/tests/wf008c-g1-a20.test.py` enforces this. Never
 add a `sudo -u wellforge` without a reviewed exemption.

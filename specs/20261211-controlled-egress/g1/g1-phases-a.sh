@@ -191,10 +191,12 @@ pa_k7live() {
   cpid="$(sed -n 's/.*trusted controller (pid \([0-9]*\):.*/\1/p' "$out" | head -1)"
   [[ "$cpid" =~ ^[1-9][0-9]*$ ]] || die K7 "live: the exempted controller's pid is not in the judge's output"
   # the controller is not dumpable: its own uid cannot read its environment (negative control: root can)
-  # A20-exempt: one sub-second negative control, which must be the service uid to mean anything
-  if sudo -u wellforge /bin/cat "/proc/$cpid/environ" > /dev/null 2>&1; then
-    die K7 "live: the service identity can read the controller's environment (it is dumpable)"
-  fi
+  k7_eacces() {
+    # A20-exempt: the negative control must be the service uid to mean anything; only through a20_quiesced
+    if sudo -u wellforge /bin/cat "/proc/$cpid/environ" > /dev/null 2>&1 < /dev/null; then K7EACCES=readable; else K7EACCES=denied; fi
+  }
+  K7EACCES=unknown; a20_quiesced K7 k7_eacces
+  [ "$K7EACCES" = denied ] || die K7 "live: the service identity can read the controller's environment (it is dumpable): $K7EACCES"
   /bin/cat "/proc/$cpid/environ" > /dev/null 2>&1 || die K7 "live: root cannot read the controller's environment (control)"
   ev K7 PASS "live: the granted controller (pid $cpid) is not readable by its own uid (EACCES), readable by root (control)"
   tr '\0' '\n' < "/proc/$cpid/cmdline" | sed -n '9p' > "$G1/work/k7live-$scen.ctlreq"

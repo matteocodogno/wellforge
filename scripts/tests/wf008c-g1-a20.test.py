@@ -17,7 +17,11 @@ Static audit of the three driver files (g1-guest.sh, g1-phases-a.sh, g1-phases-b
      that it is a socket and that the service uid owns it, and that $DHOME is root's, mode 700;
   4. the K3/K3d samplers and the exit-slice event stream use that same root client form;
   5. `netsvc` (the service-identity helper) is used by claim2 only; facts, diag and xatt read through `svcread` (root);
-  6. fixture writes go through fxgit/fxput/fxdir (root, then chown to the service identity).
+  6. fixture writes go through fxgit/fxput/fxdir (root, then chown to the service identity);
+  7. structural, not timing: every exempt command runs only inside `a20_quiesced` (the product's own A20 check clean
+     before; the service's main process paused by exact pid and confirmed stopped, a resumer armed first; the command;
+     the product's A20 check clean again; resumed and confirmed), and claim2 only inside the crash phase's pause,
+     checked paused before and A20-clean after.
 
 NEGATIVE CONTROLS: mutants of the real files - wfdocker back to sudo, an unmarked `sudo -u wellforge` line, the sampler
 back to sudo, the socket ownership check removed, facts back to sudo, a second netsvc use, a sixth exemption - must each
@@ -133,6 +137,58 @@ def audit(texts):
             code = code_part(line)
             if re.search(r"\bsudo\s+-u\s+wellforge\b[^|]*\b(git|install -d|cat >)", code):
                 problems.append("%s:%d writes a fixture as the service identity" % (name, no))
+    problems += quiesce_audit(texts)
+    return problems
+
+
+def _func(text, name):
+    m = re.search(r"^\s*%s\(\) \{\n(.*?)^\s*\}$" % re.escape(name), text, re.S | re.M)
+    return m.group(1) if m else None
+
+
+def quiesce_audit(texts):
+    """Structural, not timing: every exempt command runs only while the service's main process is paused."""
+    problems = []
+    g, a, b = texts.get("g1-guest.sh", ""), texts.get("g1-phases-a.sh", ""), texts.get("g1-phases-b.sh", "")
+    body = _func(g, "a20_quiesced")
+    if body is None:
+        problems.append("a20_quiesced not found")
+    else:
+        order = ['x="$(a20_clean)" || die', "--sig CONT --after 300", "--sig STOP", "netpy stopped", '"$@" || rc=$?',
+                 'x="$(a20_clean)" && { clean=yes; break; }', 'netpy signal --pid "$pid" --start "$st" --sig CONT < /dev/null',
+                 'kill "$res"', '[ "$clean" = yes ] || die']
+        pos = -1
+        for need in order:
+            i = body.find(need, pos + 1)
+            if i < 0:
+                problems.append("a20_quiesced lacks, or has out of order, %r" % need)
+            else:
+                pos = i
+    if _func(g, "a20_clean") is None and "a20_clean() {" not in g:
+        problems.append("a20_clean not found")
+    elif "RI.verify(" not in g or "from forgenode import runtimeid as RI" not in g:
+        problems.append("a20_clean does not use the product's own A20 check")
+    for name, text in texts.items():
+        for no, line, _ in joined(text):
+            code = code_part(line)
+            if re.search(r"(^|[|;&]\s*|\$\(\s*)fnsvc\s", code) and "a20_quiesced 4 fnsvc" not in code:
+                problems.append("%s:%d runs fnsvc outside a20_quiesced" % (name, no))
+            if re.search(r"(^|[;&|]\s*)(tamper_probes|k7_eacces)\s*$", code.strip()) and "a20_quiesced" not in code:
+                problems.append("%s:%d runs an exempt probe outside a20_quiesced" % (name, no))
+    tp = _func(g, "tamper_probes")
+    if tp is None or 'AS_W="$(setpriv' not in tp or 'AS_S="$(cd / && sudo -u wellforge' not in tp:
+        problems.append("the tamper probes are not inside tamper_probes")
+    if "a20_quiesced tamper tamper_probes" not in g:
+        problems.append("tamper_probes does not run through a20_quiesced")
+    ke = _func(a, "k7_eacces")
+    if ke is None or 'sudo -u wellforge /bin/cat "/proc/$cpid/environ"' not in ke:
+        problems.append("the EACCES control is not inside k7_eacces")
+    if "a20_quiesced K7 k7_eacces" not in a:
+        problems.append("k7_eacces does not run through a20_quiesced")
+    i = b.find("netsvc claim2")
+    pre, post = b[max(0, i - 400):i], b[i:i + 900]
+    if i < 0 or 'netpy stopped --pid "$SVC" --start "$SVCST"' not in pre or "a20_clean" not in post:
+        problems.append("claim2 is not bracketed by the paused check and the product's A20 check")
     return problems
 
 
@@ -177,12 +233,75 @@ mutant("a second netsvc use", "g1-phases-b.sh", 'xatt() { svcread "$NET" xatt', 
 mutant("a sixth, unreviewed exemption", "g1-phases-a.sh", 'pa_put() { fxput "$1" "$2"; }',
        'pa_put() { (cd / && sudo -u wellforge /bin/sh -c \'cat\'); }  # A20-exempt: convenience')
 mutant("a reviewed exemption marker removed", "g1-phases-a.sh",
-       "  # A20-exempt: one sub-second negative control, which must be the service uid to mean anything\n", "")
+       "    # A20-exempt: the negative control must be the service uid to mean anything; only through a20_quiesced\n", "")
 mutant("the exit-slice stream back to sudo", "g1-phases-b.sh",
        '(rootdocker_ok && cd / && exec env -i HOME="$DHOME" DOCKER_CONFIG="$DHOME" PATH=/usr/bin:/bin',
        '(cd / && exec sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin')
 mutant("a fixture write as the service identity", "g1-guest.sh", '  fxdir "$d" "$d/specs/0001-hello"',
        '  sudo -u wellforge install -d -m 0755 "$d/specs/0001-hello"  # A20-exempt: x')
+
+mutant("fnsvc pull outside the quiesce", "g1-guest.sh", "| a20_quiesced 4 fnsvc image pull", "| fnsvc image pull")
+mutant("tamper probes run directly", "g1-guest.sh", "  a20_quiesced tamper tamper_probes", "  tamper_probes")
+mutant("the EACCES control run directly", "g1-phases-a.sh", "a20_quiesced K7 k7_eacces", "k7_eacces")
+mutant("the pause removed from a20_quiesced", "g1-guest.sh",
+       'netpy signal --pid "$pid" --start "$st" --sig STOP < /dev/null || { touch "$wdf"; die "$scen" "A20 quiesce: pause the service"; }', ":")
+mutant("the after-check removed from a20_quiesced", "g1-guest.sh",
+       'for ((i = 0; i < 10; i++)); do x="$(a20_clean)" && { clean=yes; break; }; sleep 1; done', "clean=yes")
+mutant("the resumer removed from a20_quiesced", "g1-guest.sh",
+       'netpy signal --pid "$pid" --start "$st" --sig CONT --after 300 --unless-file "$wdf" > /dev/null 2>&1 < /dev/null & res=$!', "res=0")
+mutant("claim2 without the paused check", "g1-phases-b.sh",
+       'netpy stopped --pid "$SVC" --start "$SVCST" < /dev/null || die "$scen" "A20: the service is not paused for the second claim"', ":")
+mutant("a20_clean not the product's check", "g1-guest.sh", "r = RI.verify(", "r = dict(ok=True, bad=[], missing=[]) or (")
+
+# behaviour: the real a20_quiesced under bash, with stubs that log every step
+import subprocess
+import tempfile
+
+FN = re.search(r"^a20_quiesced\(\) \{\n.*?^\}\n", real["g1-guest.sh"], re.S | re.M).group(0)
+STUBS = r'''
+LOG="$T/log"; : > "$LOG"
+die() { echo "DIE $*" >> "$LOG"; exit 9; }
+ev() { :; }
+sleep() { :; }
+hex8() { echo 0badc0de; }
+systemctl() { [ "${INACTIVE:-0}" = 1 ] && return 3; return 0; }
+a20_clean() { local n; n=$(cat "$T/cleans" 2>/dev/null || echo 0); echo $((n + 1)) > "$T/cleans"
+  if [ "$n" = 0 ]; then echo "clean-before" >> "$LOG"; [ "${DIRTY_BEFORE:-0}" = 0 ]; return; fi
+  echo "clean-after" >> "$LOG"; [ "${DIRTY_AFTER:-0}" = 0 ]; }
+netpy() { case "$1" in
+  mainpid) echo "123 456" ;;
+  signal) case " $* " in *" --after "*) echo "resumer-armed" >> "$LOG" ;;
+          *" STOP "*) echo STOP >> "$LOG"; echo T > "$T/state" ;;
+          *" CONT "*) echo CONT >> "$LOG"; echo R > "$T/state" ;; esac ;;
+  stopped) [ "${NOT_STOPPED:-0}" = 0 ] && [ "$(cat "$T/state" 2>/dev/null)" = T ] ;;
+  esac; }
+probe() { echo "CMD state=$(cat "$T/state" 2>/dev/null)" >> "$LOG"; }
+'''
+
+
+def quiesce(env):
+    with tempfile.TemporaryDirectory() as t:
+        script = "T=%s; G1=$T; mkdir -p $T/work\n%s\n%s\na20_quiesced SC probe; echo \"RC $?\" >> \"$LOG\"\n" % (t, STUBS, FN)
+        e = dict(os.environ); e.update(env)
+        subprocess.run(["bash", "-c", script], env=e, capture_output=True, text=True, timeout=60)
+        with open(os.path.join(t, "log")) as f:
+            return [ln for ln in f.read().split("\n") if ln]
+
+
+got = quiesce({})
+check("quiesce: clean check, resumer armed, STOP, the command while stopped, clean check, CONT, rc 0",
+      [x for x in got if x != "resumer-armed"] == ["clean-before", "STOP", "CMD state=T", "clean-after", "CONT", "RC 0"]
+      and "resumer-armed" in got, repr(got))  # the resumer is a background job: its order is checked statically
+got = quiesce({"DIRTY_BEFORE": "1"})
+check("negative control: a foreign process before -> refused before any pause, the command never runs",
+      "STOP" not in got and not any(x.startswith("CMD") for x in got) and any(x.startswith("DIE") for x in got), repr(got))
+got = quiesce({"DIRTY_AFTER": "1"})
+check("negative control: a foreign process left after -> the phase fails, the service is still resumed",
+      "CONT" in got and any(x.startswith("DIE") for x in got) and got.index("CONT") < [i for i, x in enumerate(got) if x.startswith("DIE")][0],
+      repr(got))
+got = quiesce({"NOT_STOPPED": "1"})
+check("negative control: the service not confirmed paused -> resumed, the command never runs",
+      "CONT" in got and not any(x.startswith("CMD") for x in got) and any(x.startswith("DIE") for x in got), repr(got))
 
 print("%d failure(s)" % len(FAILS))
 sys.exit(1 if FAILS else 0)

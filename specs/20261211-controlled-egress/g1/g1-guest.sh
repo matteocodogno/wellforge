@@ -138,7 +138,7 @@ fn() { "$PY" -I -S -B "$FNS" "$@"; }
 # explicitly identified socket, the store is read as root (SQLite mode=ro), fixtures are written as root and handed to the
 # service identity by chown. The only exceptions are marked `A20-exempt` and are single, sub-second processes (the 3 s
 # recheck cannot see them twice) or run while the service's main process is paused. scripts/tests/wf008c-g1-a20.test.py.
-fnsvc() { (cd / && sudo -u wellforge "$PY" -I -S -B "$FNS" "$@"); }  # A20-exempt: images phase only, before any run exists
+fnsvc() { (cd / && sudo -u wellforge "$PY" -I -S -B "$FNS" "$@"); }  # A20-exempt: image pulls, only through a20_quiesced
 # the node daemon, as root: only the socket at /run/user/<service uid>/docker.sock, owned by the service uid; an empty,
 # root-owned client home and config (no context, no credential helper, no registry auth)
 rootdocker_ok() {
@@ -159,6 +159,49 @@ fxgit() { local d="$1" rc=0; shift
   fxown "$d"; return "$rc"; }
 fxput() { local rc=0; (umask 022; mkdir -p "$(dirname "$1/$2")" && cat > "$1/$2") || rc=$?; fxown "$1"; return "$rc"; }
 fxdir() { local rc=0; (umask 022; mkdir -p "$@") || rc=$?; fxown "$1"; return "$rc"; }
+# a20_clean: the PRODUCT's own A20 classification (forgenode.runtimeid.verify, read-only, as root) over every process now:
+# exit 0 when nothing in scope is foreign. Prints one JSON line (kinds, pids, names; no value can be among them).
+a20_clean() { (cd / && env -i PATH=/usr/bin:/bin "$PY" -I -S -B -c 'import json, sys
+sys.path.insert(0, sys.argv[1])
+from forgenode import runtimeid as RI
+from forgenode.services import NODE_UNIT
+r = RI.verify(uid=int(sys.argv[2]), gid=int(sys.argv[3]), user="wellforge", node_unit=NODE_UNIT)
+print(json.dumps({"ok": bool(r["ok"]), "bad": [RI.summary(x) for x in r["bad"]][:10], "missing": list(r["missing"])}, sort_keys=True))
+sys.exit(0 if r["ok"] else 1)' "$REL/wellforge" "$WF_UID" "$WF_GID" < /dev/null); }
+# a20_quiesced SCEN CMD...: the ONLY way an A20-exempt command runs while the node service is up. Structural, not timing:
+#   1. the product's A20 check is clean before (nothing foreign is in scope);
+#   2. the service's main process - where the scheduler runs verify_identity before every dispatch - is PAUSED (SIGSTOP,
+#      exact pid and start time; a resumer started first sends SIGCONT after 300 s on every path unless cancelled), and is
+#      confirmed stopped: while it is stopped no dispatch and no A20 snapshot can happen;
+#   3. CMD runs (in this shell; its stdin is the caller's, every helper here reads /dev/null);
+#   4. the product's A20 check is clean again (no process of CMD is left) for up to 10 s, else the phase fails;
+#   5. SIGCONT, confirmed running; the resumer, this shell's own child, is cancelled and stopped by its exact pid.
+# With the service not running there is no dispatcher: CMD runs and the service must not have started meanwhile.
+a20_quiesced() {
+  local scen="$1" x pid st wdf res rc=0 i clean=no; shift
+  if ! systemctl is-active --quiet wellforge-node.service; then
+    "$@" || rc=$?
+    systemctl is-active --quiet wellforge-node.service && die "$scen" "A20 quiesce: the node service started during an exempt command"
+    ev "$scen" OBSERVED "A20 quiesce: the node service is not running (no dispatcher); exempt command '$1' ran, rc $rc"
+    return "$rc"
+  fi
+  x="$(a20_clean)" || die "$scen" "A20 quiesce: the product's A20 check is not clean before '$1': $x"
+  x="$(netpy mainpid --unit wellforge-node.service < /dev/null)" || die "$scen" "A20 quiesce: no service main pid"
+  pid="${x%% *}"; st="${x##* }"
+  wdf="$G1/work/a20q-$(hex8).cancel"; rm -f "$wdf"
+  netpy signal --pid "$pid" --start "$st" --sig CONT --after 300 --unless-file "$wdf" > /dev/null 2>&1 < /dev/null & res=$!
+  netpy signal --pid "$pid" --start "$st" --sig STOP < /dev/null || { touch "$wdf"; die "$scen" "A20 quiesce: pause the service"; }
+  netpy stopped --pid "$pid" --start "$st" < /dev/null \
+    || { netpy signal --pid "$pid" --start "$st" --sig CONT < /dev/null; touch "$wdf"; die "$scen" "A20 quiesce: the service is not paused"; }
+  "$@" || rc=$?
+  for ((i = 0; i < 10; i++)); do x="$(a20_clean)" && { clean=yes; break; }; sleep 1; done
+  netpy signal --pid "$pid" --start "$st" --sig CONT < /dev/null || true
+  touch "$wdf"; kill "$res" 2> /dev/null || true; wait "$res" 2> /dev/null || true
+  ! netpy stopped --pid "$pid" --start "$st" < /dev/null || die "$scen" "A20 quiesce: the service did not resume"
+  [ "$clean" = yes ] || die "$scen" "A20 quiesce: a foreign process is still in scope after '$1': $x"
+  ev "$scen" OBSERVED "A20 quiesce: '$1' ran with the service's main process $pid paused; the product's A20 check clean before and after; resumed"
+  return "$rc"
+}
 status_json() { cat /run/wellforge/status.json 2>/dev/null; }
 status_phase() { status_json | jq_py phase 2>/dev/null; }
 phase_is() { [ "$(status_phase)" = "$1" ]; }
@@ -724,7 +767,7 @@ EOF
     while read -r ref id name; do
       kind="$name"; [ "$name" = egress ] && kind=enforcement
       wfdocker image inspect "$id" >/dev/null 2>&1 < /dev/null && { ev 4 INFO "$name already provisioned ($id)"; continue; }
-      if printf '%s\n%s\n' "$U" "$TOK" | fnsvc image pull --kind "$kind" --registry-auth-stdin "$ref" > "$G1/work/pull-$name.json" 2>&1 \
+      if printf '%s\n%s\n' "$U" "$TOK" | a20_quiesced 4 fnsvc image pull --kind "$kind" --registry-auth-stdin "$ref" > "$G1/work/pull-$name.json" 2>&1 \
          && [ "$(jq_py id < "$G1/work/pull-$name.json")" = "$id" ]; then
         ev 4 PASS "image pull --kind $kind by digest: Id $id equals the pin; provenance recorded"
       else
@@ -1089,10 +1132,13 @@ print(json.dumps(out, sort_keys=True))'
            "$REL/wellforge/forgesched/acceptance.py" "$REL/scripts/native-gate.py" "$REL/wellforge/history-verifier-image/definition.json"
            "$REL/config/gate-runtime.json")
   for f in /etc/wellforge/attempt-authorizations/*.json; do [ -e "$f" ] && TARGETS+=("$f"); done
-  # A20-exempt: one sub-second probe as the worker's mapped (subordinate) host uid
-  AS_W="$(setpriv --reuid="$MAPPED" --regid="$MAPPED" --clear-groups /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2>&1 || true)"
-  # A20-exempt: one sub-second probe (the tamper write test as the service identity)
-  AS_S="$(cd / && sudo -u wellforge /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2>&1 || true)"
+  tamper_probes() {
+    # A20-exempt: the write probe as the worker's mapped (subordinate) host uid, only through a20_quiesced
+    AS_W="$(setpriv --reuid="$MAPPED" --regid="$MAPPED" --clear-groups /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2>&1 < /dev/null || true)"
+    # A20-exempt: the write probe as the service identity, only through a20_quiesced
+    AS_S="$(cd / && sudo -u wellforge /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2>&1 < /dev/null || true)"
+  }
+  a20_quiesced tamper tamper_probes
   ev tamper OBSERVED "as the worker's mapped host uid $MAPPED: $AS_W"
   ev tamper OBSERVED "as the service identity: $AS_S"
   case "$AS_W$AS_S" in *WRITABLE*|'') die tamper "protected configuration or verification authority is writable by a worker or the service" ;; esac

@@ -335,8 +335,15 @@ do_crash() {     # do_crash SCEN egress|runlocal
     || die "$scen" "the orphaned plane (lines above)"
   # 5.7a second claim: the production guarded claim, as the service identity, on the live store
   wfdocker ps -a --no-trunc --filter "label=wf.run=$RUN" --format '{{.ID}} {{.Label "wf.kind"}}' < /dev/null | sort > "$G1/work/$scen-ps-before.txt"
+  # A20: the claim runs as the service identity only while the service's main process is confirmed paused, and the
+  # product's own A20 check must be clean again before the service resumes (structural, as a20_quiesced)
+  netpy stopped --pid "$SVC" --start "$SVCST" < /dev/null || die "$scen" "A20: the service is not paused for the second claim"
   netsvc claim2 --release "$REL" --run-repo "$STATE_DIR/repo.git" --run "$RUN" --ref execute --request-id "g1-second-claim-$(hex8)" \
-    > "$G1/work/$scen-claim.json" || die "$scen" "the second claim did not run: $(head -c 400 "$G1/work/$scen-claim.json")"
+    > "$G1/work/$scen-claim.json" < /dev/null || die "$scen" "the second claim did not run: $(head -c 400 "$G1/work/$scen-claim.json")"
+  local a20x a20i a20ok=no
+  for ((a20i = 0; a20i < 10; a20i++)); do a20x="$(a20_clean)" && { a20ok=yes; break; }; sleep 1; done
+  [ "$a20ok" = yes ] || die "$scen" "A20: a foreign process is still in scope after the second claim: $a20x"
+  ev "$scen" OBSERVED "A20: the second claim ran with the service paused; the product's A20 check clean afterwards"
   wfdocker ps -a --no-trunc --filter "label=wf.run=$RUN" --format '{{.ID}} {{.Label "wf.kind"}}' < /dev/null | sort > "$G1/work/$scen-ps-after.txt"
   njudge "$([ "$mode" = egress ] && echo 5.7a || echo 5.7d)" judge-crash --stage claim --claim "$G1/work/$scen-claim.json" \
     --ps-before "$G1/work/$scen-ps-before.txt" --ps-after "$G1/work/$scen-ps-after.txt" || die "$scen" "the second claim (lines above)"

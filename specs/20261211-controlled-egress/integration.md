@@ -2613,3 +2613,15 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
     the guest.
   - **G1 status:** `register`, `harness`, `loopback`, `suites`, `a1` and `run` passed. `k3` has a live-K7 PASS but no
     complete phase. Every phase from `k3` on still needs a fresh 8-hour window, which needs new operator authorization.
+- **New window authorized (operator, 2026-12-20), preconditions:** the operator asked that the exempt identity switches
+  not rely on timing alone. Every exempt command now runs only inside `a20_quiesced`, a driver-only bracket:
+  1. the product's own A20 check (`forgenode.runtimeid.verify`, read-only, as root) must be clean;
+  2. a resumer is armed (SIGCONT after 300 s on every path), then the service's main process, where the scheduler runs
+     `verify_identity` before every dispatch, is paused by exact pid and start time and confirmed stopped;
+  3. the command runs;
+  4. the product's A20 check must be clean again;
+  5. the service resumes, confirmed, and the resumer is stopped by its own pid.
+
+  While the service is paused, no dispatch and no A20 snapshot can happen. `claim2` keeps the crash phase's own pause,
+  now checked paused before and A20-clean after. Tests: `wf008c-g1-a20.test.py` adds 8 static negative controls and a
+  bash behaviour test of the real function (order; foreign process before or after; not paused), 24 checks in total.
