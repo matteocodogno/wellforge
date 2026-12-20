@@ -246,7 +246,11 @@ Wall time: at most 3 hours.
      - a later authorized attempt gets a fresh copy, so the source is not re-read: the vault copy is not exhausted (WF-008B plan §5.4).
    - **K7, no plaintext leakage.** A non-printing search for the value and its base encodings reports match counts only and must find none in:
      - journald and all service and attempt logs;
-     - every process's argv and environment snapshot (sampled while live);
+     - every process's argv and environment snapshot (sampled while live), with ONE amendment (operator, 2026-12-20,
+       after independent QE and security confirmation, §7.45): the granted attempt's own trusted controller may hold
+       exactly its granted slot in its environment, by design (`supervisor.py` `vault_environ`, `run.py`
+       `_child_environ`), bound by exact identity, ownership and attempt, non-dumpable, never in argv, with no other
+       slot, no propagation to any child, and gone with its scratch directory after the attempt; no other process;
      - the WF-007 store and all durable state;
      - the repository and worker workspace;
      - `egress.log`, results and exported evidence;
@@ -2543,3 +2547,28 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
   `wiring.py`, the Claude Code adapter), so the whole post list runs again on the new candidate. Previous evidence and
   failed verdicts are kept.
 - **Next:** full local checks, CI run 18 on the exact candidate, then the G1 window only if it passes.
+
+### 7.45 G1 round-13 window, first pass: K7 live FAIL on the controller; operator amendment (2026-12-20)
+
+- **Window:** guest `wfg1-` (acceptance, 8 h) on candidate `afafd33` (CI run 18 green, attempt 2 of the mutation gate after
+  a Maven Central 429). A first guest created as a G2 window by an inherited `G1_WINDOW=g2` was destroyed before any post
+  phase (no run submitted, no provider call); the next command set the window kind explicitly.
+- **Passed before the stop:** register, harness, loopback, suites (forgeworker-docker X 108/0, G 23/0,
+  forgesched-nativecontainer-docker 31/0), a1, run.
+- **FAIL, kept as evidence:** phase `k3`, live K7: the synthetic value in exactly one process besides the granted worker,
+  the node's per-attempt controller (`forge-worker.py controller --mode run`, service uid, `wellforge-node.service`,
+  parent the service main process, environment exactly PATH and the slot, argv clean). By design: the supervisor hands
+  the attempt's `env:` slots to its controller, which delivers them to the worker. The official G1 on `733a556` never saw
+  it because its K7 ran after the runs. Evidence: `evidence-<instance>-k3fail-afafd33.txt` (host state dir).
+- **Independent confirmation:** security (owasp-reviewer): CONSISTENT with the trust boundary (same identity as the vault
+  reader; non-dumpable; no environment inheritance by its subprocesses; request file holds no value), with conditions.
+  QE: ACCEPT as a clarification of K3/K7, not a change to AC-6.2, with the amendment recorded visibly here and in K7.
+- **Operator decision:** K7 amended to permit only the granted attempt's exact trusted controller to hold its own granted
+  credential. Driver-only judge change (`controller_binding` in `wf008c-g1-node.py`; `pa_k7live`/`pa_k7after` in
+  `g1-phases-a.sh`): exact argv and interpreter, service uid, parent the service main process, session leader, the node
+  service's cgroup, non-dumpable (its own uid gets EACCES on its environment), request bound to the granted run and
+  attempt and granting exactly the slot, environment exactly `PATH=/usr/bin:/bin` and the slot, argv clean, exactly one
+  such process, children and session members searched like every other; after the attempt the controller and its
+  scratch directory are gone and a fresh search (processes, journald, core dumps, state) finds nothing. Tests:
+  `wf008c-g1-k7ctl.test.py` with negative controls. The change is pushed into the same guest (both shas recorded) and
+  validated in the final PR's CI 19; no product change, no extra CI run.

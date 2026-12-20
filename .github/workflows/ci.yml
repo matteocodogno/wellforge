@@ -1696,6 +1696,7 @@ jobs:
       # exit slice, crash, N1, N6), each with negative controls; and H5's two sub-cases on the real verifier binding path.
       - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-probes.test.py
       - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-judges.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-k7ctl.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/wf008c-g1-net.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/wf008c-h5-binding.test.py
       # WF-008B T3: identity command plans (dscl/dseditgroup, useradd/groupadd/usermod), first free id pair, reuse only with the configured ids, conflict refusals.

@@ -201,7 +201,87 @@ def _excluded(path, excludes):
     return any(path == x or path.startswith(x.rstrip("/") + "/") for x in excludes)
 
 
-def leaks(label, paths, journal, proc, excludes=(), exempt_env_pidns=(), proc_root="/proc"):
+CTL_PYTHON = "/opt/wellforge/python/"
+CTL_RELEASES = "/opt/wellforge/releases/"
+CTL_SCRATCH = "/var/lib/wellforge/state/scratch/"
+CTL_CGROUP = "0::/system.slice/wellforge-node.service"
+
+
+def controller_binding(proc_root, pid, ctl, needles):
+    """Round 13, K7 as amended by the operator (2026-12-20): the ONE process besides the granted worker that may hold the
+    value is the granted attempt's own trusted controller, which the supervisor hands exactly that attempt's `env:` slots
+    (forgesched/supervisor.py vault_environ). -> (ok, reasons). `ctl`: attempt, slot, uid, ppid, and the trusted roots.
+    Every condition is checked; any failure means the process is NOT exempt and its hits count as a leak."""
+    why = []
+    raw = _read(os.path.join(proc_root, str(pid), "cmdline")) or b""
+    argv = [a.decode("utf-8", "replace") for a in raw.split(b"\0")[:-1]] if raw.endswith(b"\0") else []
+    if any(raw.count(v) for v in needles.values()):
+        why.append("the value is in its argv")
+    rel = re.escape(ctl.get("releases", CTL_RELEASES))
+    scratch = re.escape(ctl.get("scratch", CTL_SCRATCH))
+    shape = (len(argv) >= 9 and argv[0].startswith(ctl.get("python", CTL_PYTHON))
+             and os.path.basename(argv[0]).startswith("python3") and argv[1:3] == ["-I", "-S"]
+             and re.fullmatch(rel + r"[^/]+/wellforge/forge-worker\.py", argv[3] or "")
+             and argv[4:8] == ["controller", "--mode", "run", "--request"]
+             and re.fullmatch(scratch + r"ctl-[0-9a-f]{16}/request\.json", argv[8] or "")
+             and len(argv) in (11, 13) and argv[9] == "--result"
+             and argv[10] == os.path.join(os.path.dirname(argv[8]), "result.json")
+             and (len(argv) == 11 or argv[11] == "--data-root"))
+    if not shape:
+        why.append("its argv is not the node's controller (%s)" % " ".join(a[:60] for a in argv[:9]))
+    st = (_read(os.path.join(proc_root, str(pid), "status")) or b"").decode("utf-8", "replace").split("\n")
+    uids = [ln.split()[1:5] for ln in st if ln.startswith("Uid:")]
+    ppid = [ln.split()[1] for ln in st if ln.startswith("PPid:")]
+    if uids != [[str(ctl["uid"])] * 4]:
+        why.append("its uids %s are not the service identity %s" % (uids, ctl["uid"]))
+    if ppid != [str(ctl["ppid"])]:
+        why.append("its parent %s is not the service main process %s" % (ppid, ctl["ppid"]))
+    # not dumpable (run.py harden: PR_SET_DUMPABLE 0): the kernel then owns its /proc entries as root, so its own uid
+    # cannot read its environment or ptrace it
+    try:
+        owner = os.stat(os.path.join(proc_root, str(pid), "environ")).st_uid
+    except OSError:
+        owner = None
+    if owner != ctl.get("proc_owner", 0):
+        why.append("its /proc environment is owned by uid %s, not root: it is dumpable" % owner)
+    stat = (_read(os.path.join(proc_root, str(pid), "stat")) or b"").decode("utf-8", "replace")
+    fields = stat.rpartition(")")[2].split()
+    if len(fields) < 4 or fields[3] != str(pid):
+        why.append("it is not its own session leader")
+    cg = (_read(os.path.join(proc_root, str(pid), "cgroup")) or b"").decode("utf-8", "replace").strip()
+    if cg != ctl.get("cgroup", CTL_CGROUP):
+        why.append("its cgroup %r is not the node service's" % cg[:120])
+    req = None
+    if shape:
+        try:
+            with open(os.path.join(ctl.get("root", "/"), argv[8].lstrip("/")), "rb") as f:
+                req = json.load(f)
+        except (OSError, ValueError):
+            why.append("its request is unreadable")
+    if req is not None:
+        if ctl.get("run") and req.get("run_id") != ctl["run"]:
+            why.append("its request is for run %s, not the granted run %s" % (req.get("run_id"), ctl["run"]))
+        if req.get("attempt_id") != ctl["attempt"]:
+            why.append("its request is for attempt %s, not the granted attempt %s" % (req.get("attempt_id"), ctl["attempt"]))
+        slots = sorted({str(g).partition("=")[2].partition(":")[2] for g in req.get("grants") or []
+                        if str(g).partition("=")[2].startswith("env:")})
+        if slots != [ctl["slot"]]:
+            why.append("its request grants the slots %s, not exactly %s" % (slots, ctl["slot"]))
+    env = _read(os.path.join(proc_root, str(pid), "environ")) or b""
+    entries = [e for e in env.split(b"\0") if e]
+    names = sorted(e.partition(b"=")[0].decode("utf-8", "replace") for e in entries)
+    if names != sorted(["PATH", ctl["slot"]]):
+        why.append("its environment names %s are not exactly PATH and %s" % (names, ctl["slot"]))
+    if b"PATH=/usr/bin:/bin" not in entries:
+        why.append("its PATH is not the controller's constructed /usr/bin:/bin")
+    holders = sorted({e.partition(b"=")[0].decode("utf-8", "replace") for e in entries
+                      if any(e.count(v) for v in needles.values())})
+    if holders != [ctl["slot"]]:
+        why.append("the value is held by %s, not by %s alone" % (holders, ctl["slot"]))
+    return not why, why
+
+
+def leaks(label, paths, journal, proc, excludes=(), exempt_env_pidns=(), proc_root="/proc", controller=None):
     """`excludes`: path prefixes that hold the secret ON PURPOSE (round 13, H3: the crafted repository, the adapters file
     that carries the deliverable); their files are counted as excluded and reported, never searched. `exempt_env_pidns`:
     PIDs whose PID namespace's processes hold the value in their ENVIRONMENT by design (round 13, K7 live: the granted
@@ -264,10 +344,38 @@ def leaks(label, paths, journal, proc, excludes=(), exempt_env_pidns=(), proc_ro
         seen = exempt = 0
         me = str(os.getpid())
         ns_exempt = {n for n in (_pidns(proc_root, p) for p in exempt_env_pidns) if n}
-        for pid in sorted((d for d in os.listdir(proc_root) if d.isdigit()), key=int):
+        ctl_ok, ctl_children, ctl_seen = [], 0, 0
+        pids = sorted((d for d in os.listdir(proc_root) if d.isdigit()), key=int)
+        if controller:
+            # the operator-amended K7: candidates are processes outside the worker's namespace whose environment holds
+            # the value; each must pass every binding condition, else its hits count below
+            for pid in pids:
+                if pid == me or (ns_exempt and _pidns(proc_root, pid) in ns_exempt):
+                    continue
+                env = _read(os.path.join(proc_root, pid, "environ")) or b""
+                if not any(env.count(v) for v in needles.values()):
+                    continue
+                ctl_seen += 1
+                ok, why = controller_binding(proc_root, pid, controller, needles)
+                if ok:
+                    ctl_ok.append(pid)
+                else:
+                    ev("K7", "FAIL", "%s live: process %s holds the value and is not the granted attempt's trusted "
+                       "controller: %s" % (label, pid, "; ".join(why)))
+            if len(ctl_ok) > 1:
+                ev("K7", "FAIL", "%s live: %d processes pass as the granted attempt's controller; exactly one may"
+                   % (label, len(ctl_ok)))
+                ctl_ok = []
+        for pid in pids:
             if pid == me:
                 continue
-            mine = bool(ns_exempt) and _pidns(proc_root, pid) in ns_exempt
+            if ctl_ok and pid != ctl_ok[0]:
+                # its children and the other members of its session are searched like every other process: counted here
+                st = (_read(os.path.join(proc_root, pid, "status")) or b"").decode("utf-8", "replace")
+                sf = (_read(os.path.join(proc_root, pid, "stat")) or b"").decode("utf-8", "replace").rpartition(")")[2].split()
+                ctl_children += (any(ln.split()[1:2] == [ctl_ok[0]] for ln in st.split("\n") if ln.startswith("PPid:"))
+                                 or (len(sf) > 3 and sf[3] == ctl_ok[0]))
+            mine = (bool(ns_exempt) and _pidns(proc_root, pid) in ns_exempt) or pid in ctl_ok
             for what in ("cmdline", "environ"):
                 try:
                     with open(os.path.join(proc_root, pid, what), "rb") as f:
@@ -287,6 +395,18 @@ def leaks(label, paths, journal, proc, excludes=(), exempt_env_pidns=(), proc_ro
             total += 0 if ok else 1
             ev("K7", "PASS" if ok else "FAIL", "%s positive control: the granted worker's own environment holds the value "
                "while the search runs (%d process(es), hits %s)" % (label, exempt, ",".join("%s=%d" % kv for kv in sorted(held.items()))))
+        if controller:
+            # second positive control: the granted attempt's own controller, bound to it, held exactly its slot; its
+            # children are searched like every other process (no propagation), and it is the only exemption
+            ok = len(ctl_ok) == 1
+            total += 0 if ok else 1
+            ev("K7", "PASS" if ok else "FAIL", "%s amended K7 (operator 2026-12-20): the granted attempt %s's trusted "
+               "controller (pid %s: the node's controller argv and interpreter, service uid %s, parent the service main "
+               "process %s, the node service's cgroup, its request bound to that attempt and granting exactly %s, "
+               "environment exactly PATH and %s, argv clean) is the only process outside the worker exempted; %d "
+               "candidate(s) checked; its %d child or same-session process(es) searched like every other" % (
+                   label, controller["attempt"], ",".join(ctl_ok) or "none", controller["uid"], controller["ppid"],
+                   controller["slot"], controller["slot"], ctl_seen, ctl_children))
         held.clear()
     needles.clear()
     return 1 if total else 0
@@ -692,6 +812,11 @@ def main(argv):
     s.add_argument("--proc", action="store_true")
     s.add_argument("--exclude", action="append", default=[])
     s.add_argument("--exempt-env-pidns", dest="exempt", action="append", default=[], type=int)
+    s.add_argument("--exempt-controller-attempt", dest="ctl_attempt")
+    s.add_argument("--exempt-controller-run", dest="ctl_run")
+    s.add_argument("--exempt-controller-slot", dest="ctl_slot")
+    s.add_argument("--service-uid", dest="ctl_uid", type=int)
+    s.add_argument("--service-pid", dest="ctl_ppid", type=int)
     s.add_argument("paths", nargs="*")
     s = sub.add_parser("inotify")
     s.add_argument("--out", required=True)
@@ -739,7 +864,14 @@ def main(argv):
         doc = inotify_watch(a.paths, a.out, a.stop_file, a.parent, a.seconds)
         ev("K6", "OBSERVED", "inotify watch finished: %d event(s) on %s" % (len(doc["events"]), doc["watched"]))
     else:
-        rc = leaks(a.label, a.paths, a.journal, a.proc, a.exclude, a.exempt)
+        ctl = None
+        if a.ctl_attempt:
+            if not (a.ctl_slot and a.ctl_uid is not None and a.ctl_ppid and a.ctl_run):
+                print("refused: --exempt-controller-attempt needs --exempt-controller-run, --exempt-controller-slot, "
+                      "--service-uid and --service-pid", file=sys.stderr)
+                return 2
+            ctl = {"attempt": a.ctl_attempt, "run": a.ctl_run, "slot": a.ctl_slot, "uid": a.ctl_uid, "ppid": a.ctl_ppid}
+        rc = leaks(a.label, a.paths, a.journal, a.proc, a.exclude, a.exempt, controller=ctl)
         if rc == 2:
             return 2
     return 1 if FAILS else 0

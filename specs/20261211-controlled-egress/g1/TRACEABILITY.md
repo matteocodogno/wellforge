@@ -258,3 +258,10 @@ The matrix above is kept as written; where it differs from what was built, this 
 - **5.7a second claim:** `crash` calls the production `Store.claim` as the service identity on the live store (decision 6).
 - **N6:** phase `net`, a fresh container created through the product's bootstrap prefix without proxy variables (decision 6).
 - **Evidence retention (E5-E8, N5, step 8):** phase `evidence`, the `G1 SUMMARY` line in the evidence file, the `host` line at `destroy`.
+
+## K7 amendment (operator, 2026-12-20, integration.md §7.45)
+
+The live K7 search on afafd33 found the value in the granted attempt's own controller (by design). After independent
+security (CONSISTENT) and QE (ACCEPT) confirmation, K7 permits only that exact trusted controller to hold its own granted
+slot, enforced by `controller_binding` and `pa_k7after`, tested in `scripts/tests/wf008c-g1-k7ctl.test.py`. The original
+FAIL is kept as evidence.

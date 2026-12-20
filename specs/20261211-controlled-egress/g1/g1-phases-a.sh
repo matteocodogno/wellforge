@@ -172,12 +172,33 @@ r["envelope"]["egress_profile"]=sys.argv[3]; open(sys.argv[2],"w").write(json.du
 # P16 (K7 live): while the granted worker W holds the value: every process's argv and every environment but W's own
 # (counted apart: its positive control), W's workspace volume(s) before removal, the daemon's data root (image layers,
 # container configurations), the node's state and runtime directories, journald
+# pa_k7live SCEN WORKER RUN: K7 as amended by the operator (2026-12-20, after the first round-13 window's K7 FAIL on
+# afafd33): besides the granted worker, ONLY the granted attempt's own trusted controller may hold its granted slot, bound
+# by identity, ownership and attempt (wf008c-g1-node.py controller_binding); it must be non-dumpable (its own uid cannot
+# read its environment), and it is gone with its scratch directory after the attempt (pa_k7after)
 pa_k7live() {
-  local scen="$1" w="$2" pid droot v mp vols=()
+  local scen="$1" w="$2" run="$3" pid att mpid droot v mp vols=() out cpid
   pid="$(wfdocker inspect --format '{{.State.Pid}}' "$w" < /dev/null)" || die "$scen" "inspect the held worker $w"
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || die "$scen" "the held worker has no live init process ($pid)"
-  pa_decrypt | /usr/bin/python3 -I "$HELPER" leaks --label k7-live --proc --exempt-env-pidns "$pid" | tee -a "$EVF" \
-    || die K7 "live: the synthetic value outside the granted worker's environment, or the positive control failed"
+  att="$(wfdocker inspect --format '{{index .Config.Labels "wf.attempt"}}' "$w" < /dev/null)" || die "$scen" "the worker's attempt label"
+  [ -n "$att" ] || die "$scen" "the held worker carries no attempt label"
+  mpid="$(systemctl show -p MainPID --value wellforge-node.service)"
+  [[ "$mpid" =~ ^[1-9][0-9]*$ ]] || die "$scen" "the node service has no main process ($mpid)"
+  out="$G1/work/k7live-$scen.txt"
+  pa_decrypt | /usr/bin/python3 -I "$HELPER" leaks --label k7-live --proc --exempt-env-pidns "$pid" \
+    --exempt-controller-attempt "$att" --exempt-controller-run "$run" --exempt-controller-slot "$SLOT" \
+    --service-uid "$WF_UID" --service-pid "$mpid" | tee "$out" | tee -a "$EVF" \
+    || die K7 "live: the synthetic value outside the granted worker and its own trusted controller, or a positive control failed"
+  cpid="$(sed -n 's/.*trusted controller (pid \([0-9]*\):.*/\1/p' "$out" | head -1)"
+  [[ "$cpid" =~ ^[1-9][0-9]*$ ]] || die K7 "live: the exempted controller's pid is not in the judge's output"
+  # the controller is not dumpable: its own uid cannot read its environment (negative control: root can)
+  if sudo -u wellforge /bin/cat "/proc/$cpid/environ" > /dev/null 2>&1; then
+    die K7 "live: the service identity can read the controller's environment (it is dumpable)"
+  fi
+  /bin/cat "/proc/$cpid/environ" > /dev/null 2>&1 || die K7 "live: root cannot read the controller's environment (control)"
+  ev K7 PASS "live: the granted controller (pid $cpid) is not readable by its own uid (EACCES), readable by root (control)"
+  tr '\0' '\n' < "/proc/$cpid/cmdline" | sed -n '9p' > "$G1/work/k7live-$scen.ctlreq"
+  printf '%s\n' "$cpid" > "$G1/work/k7live-$scen.ctlpid"
   for v in $(wfdocker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$w" < /dev/null); do
     mp="$(wfdocker volume inspect --format '{{.Mountpoint}}' "$v" < /dev/null)" || die "$scen" "volume inspect $v"
     [ -d "$mp" ] || die "$scen" "the held worker's volume $v is not readable at $mp"
@@ -196,6 +217,27 @@ pa_k7live() {
   pa_decrypt | /usr/bin/python3 -I "$HELPER" leaks --label k7-live-rest --journal "$droot" /var/log /var/tmp "$G1/evidence" \
     | tee -a "$EVF" || die K7 "live: the synthetic value in the daemon's data root, journald or the logs"
   ev K7 PASS "live search completed while the granted worker still held the value (worker $w)"
+}
+# pa_k7after SCEN: after the granted attempt's run closed: its controller is gone, its scratch directory is gone, and a
+# fresh search with NO exemption finds the value in no process, no core dump and nowhere at rest
+pa_k7after() {
+  local scen="$1" cpid req
+  cpid="$(cat "$G1/work/k7live-$scen.ctlpid")"; req="$(cat "$G1/work/k7live-$scen.ctlreq")"
+  if [ -d "/proc/$cpid" ] && tr '\0' ' ' < "/proc/$cpid/cmdline" 2>/dev/null | grep -qF -- "$req"; then
+    die K7 "after: the granted attempt's controller (pid $cpid) is still running"
+  fi
+  [[ "$req" == /var/lib/wellforge/state/scratch/ctl-*/request.json ]] || die K7 "after: unexpected controller request path"
+  [ ! -e "$(dirname "$req")" ] || die K7 "after: the controller's scratch directory $(dirname "$req") is still there"
+  ev K7 PASS "after: the granted controller (pid $cpid) and its scratch directory are gone"
+  pa_decrypt | /usr/bin/python3 -I "$HELPER" leaks --label k7-after-close --journal --proc /var/lib/wellforge/state \
+    /run/wellforge "/run/user/$WF_UID" /tmp /var/lib/systemd/coredump | tee -a "$EVF" \
+    || die K7 "after: the synthetic value remains in a process, journald, a core dump or the node's state"
+  if command -v coredumpctl > /dev/null; then
+    [ -z "$(coredumpctl list --no-pager -q 2>/dev/null)" ] || die K7 "after: a core dump was recorded during the window"
+    ev K7 PASS "after: no core dump recorded (coredumpctl)"
+  else
+    ev K7 OBSERVED "after: coredumpctl not installed; /var/lib/systemd/coredump searched"
+  fi
 }
 
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -223,8 +265,9 @@ phase_k3() {
   rb="$(submit K3 "$f")"
   base="$(mkrepo k3-refused)"; f="$(mkreq k3-refused "$G1/req/repo-k3-refused" "$base" "$EGRESS_ENV")"
   rc="$(submit K3 "$f")"
-  pa_k7live K3 "$w"
+  pa_k7live K3 "$w" "$ra"
   wait_closed K3 "$rb" 2400; wait_closed K3 "$ra" 2400; wait_closed K3 "$rc" 2400
+  pa_k7after K3
   touch "$stop"; wait "$pidk" || die K3 "the sampler failed: $(tail -c 400 "$G1/work/k3-sampler.log" | tr '\n' ' ')"
   cat "$G1/work/k3-sampler.log" >> "$EVF"
   pa_judged K3 "$ra" accepted --digest "$rda" --hv-image "$HID" --slot "$SLOT" --host "$SHOST"
