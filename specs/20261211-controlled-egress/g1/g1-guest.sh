@@ -141,6 +141,9 @@ fn() { "$PY" -I -S -B "$FNS" "$@"; }
 # service identity by chown. The only exceptions are marked `A20-exempt` and are single, sub-second processes (the 3 s
 # recheck cannot see them twice) or run while the service's main process is paused. scripts/tests/wf008c-g1-a20.test.py.
 fnsvc() { (cd / && sudo -u wellforge "$PY" -I -S -B "$FNS" "$@"); }  # A20-exempt: image pulls, only through a20_quiesced
+# one pull: the credential on this function's stdin, its result in FILE (the redirect inside, so the quiesce's own
+# evidence lines never reach FILE). pull_one KIND REF FILE
+pull_one() { fnsvc image pull --kind "$1" --registry-auth-stdin "$2" > "$3" 2>&1; }
 # the node daemon, as root: only the socket at /run/user/<service uid>/docker.sock, owned by the service uid; an empty,
 # root-owned client home and config (no context, no credential helper, no registry auth)
 rootdocker_ok() {
@@ -184,7 +187,7 @@ a20_quiesced() {
   # a failed quiesce poisons the phase (a die inside a pipeline or $(...) only ends that subshell): no further quiesce,
   # and `mark` refuses to complete the phase while the marker exists
   [ ! -e "$G1/state/a20-quiesce.failed" ] || { ev "$scen" FAIL "A20 quiesce: refused, an earlier quiesce failed"; return 1; }
-  [ -z "${A20Q_PID:-}" ] || { ev "$scen" FAIL "A20 quiesce: refused, nested inside a pause"; return 1; }
+  [ -z "${A20Q_PID:-}" ] && [ ! -e "$G1/state/a20-paused" ] || { ev "$scen" FAIL "A20 quiesce: refused, nested inside a pause"; return 1; }
   # the unit's state settles first: only `active` (bracketed) or `inactive`/`failed` with nothing pending is quiet
   for ((i = 0; i < 120; i++)); do
     state="$(systemctl show -p ActiveState --value wellforge-node.service)"
@@ -207,6 +210,10 @@ a20_quiesced() {
   setsid /usr/bin/python3 -I "$NET" signal --pid "$pid" --start "$st" --sig CONT --after "$bound" --unless-file "$wdf" \
     > /dev/null 2>&1 < /dev/null & res=$!
   A20Q_PID="$pid"; A20Q_ST="$st"; A20Q_RES="$res"; A20Q_WDF="$wdf"
+  # the pause is also recorded in a file, so the parent's traps can resume it when this runs in a subshell that is
+  # killed; and a subshell caller resumes on its own exit or signal
+  printf '%s %s %s %s\n' "$pid" "$st" "$res" "$wdf" > "$G1/state/a20-paused"
+  if [ "$BASHPID" != "$$" ]; then trap 'a20q_resume' EXIT; trap 'a20q_resume; exit 143' INT TERM HUP; fi
   netpy signal --pid "$pid" --start "$st" --sig STOP < /dev/null || a20q_fail "$scen" "pause the service"
   # every task of the main process stopped (the scheduler loop runs in its main thread), polled up to 2 s
   for ((i = 0; i < 20; i++)); do a20q_all_stopped "$pid" "$st" && break; sleep 0.1; done
@@ -231,10 +238,14 @@ a20q_all_stopped() {
 }
 # resume the paused service (exact pid and start time) and stop this shell's own resumer by its pid; idempotent
 a20q_resume() {
+  if [ -z "${A20Q_PID:-}" ] && [ -s "$G1/state/a20-paused" ]; then
+    read -r A20Q_PID A20Q_ST A20Q_RES A20Q_WDF < "$G1/state/a20-paused" || true
+  fi
   [ -n "${A20Q_PID:-}" ] || return 0
   netpy signal --pid "$A20Q_PID" --start "$A20Q_ST" --sig CONT < /dev/null || true
   touch "$A20Q_WDF" 2> /dev/null || true
   kill "$A20Q_RES" 2> /dev/null || true; wait "$A20Q_RES" 2> /dev/null || true
+  rm -f "$G1/state/a20-paused"
   A20Q_PID=""; A20Q_ST=""; A20Q_RES=""; A20Q_WDF=""
 }
 # a failed quiesce: resume first, record the marker, then fail
@@ -246,7 +257,7 @@ phase_is() { [ "$(status_phase)" = "$1" ]; }
 # so it runs only through a20_quiesced (its stdout goes to a file; a failed quiesce leaves no rows and fails the caller)
 doctor_raw() { fn doctor --json > "$1" < /dev/null || true; }
 doctor_rows() { local raw rc=0; raw="$G1/work/doctor-raw-$(hex8).json"
-  ( a20_quiesced doctor doctor_raw "$raw" ) || rc=$?
+  ( A20Q_BOUND=180 a20_quiesced doctor doctor_raw "$raw" ) || rc=$?
   if [ "$rc" != 0 ] || [ ! -s "$raw" ]; then rm -f "$raw"; echo "doctor: not run (A20 quiesce rc $rc)"; return 1; fi
   doctor_parse < "$raw"; rc=$?; rm -f "$raw"; return "$rc"; }
 doctor_parse() { /usr/bin/python3 -I -c 'import json,sys
@@ -815,7 +826,7 @@ EOF
     while read -r ref id name; do
       kind="$name"; [ "$name" = egress ] && kind=enforcement
       wfdocker image inspect "$id" >/dev/null 2>&1 < /dev/null && { ev 4 INFO "$name already provisioned ($id)"; continue; }
-      if printf '%s\n%s\n' "$U" "$TOK" | A20Q_BOUND=1900 a20_quiesced 4 fnsvc image pull --kind "$kind" --registry-auth-stdin "$ref" > "$G1/work/pull-$name.json" 2>&1 \
+      if printf '%s\n%s\n' "$U" "$TOK" | A20Q_BOUND=1900 a20_quiesced 4 pull_one "$kind" "$ref" "$G1/work/pull-$name.json" \
          && [ "$(jq_py id < "$G1/work/pull-$name.json")" = "$id" ]; then
         ev 4 PASS "image pull --kind $kind by digest: Id $id equals the pin; provenance recorded"
       else
@@ -1594,6 +1605,7 @@ wrapup)
   RH="$(find /var/lib/wellforge/state -xdev -user root -print -quit 2>/dev/null)"
   if [ -z "$RH" ]; then ev wrapup PASS "no root-owned file in the service's state tree"; else ev wrapup FAIL "a root-owned file in the service's state tree: $RH"; fi
   [ ! -e "$G1/state/a20-quiesce.failed" ] || ev wrapup FAIL "an A20 quiesce failed during the window (state/a20-quiesce.failed)"
+  if [ -e "$G1/state/a20-paused" ]; then a20q_resume || true; ev wrapup FAIL "a pause was still recorded (state/a20-paused): resumed now"; fi
   if client list > "$G1/work/list-wrapup.json" 2>&1; then
     for r in $(/usr/bin/python3 -I -c 'import json,sys
 def walk(o):

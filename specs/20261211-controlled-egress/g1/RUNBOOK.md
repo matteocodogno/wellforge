@@ -228,6 +228,12 @@ root-owned file in the state tree, and any failed A20 quiesce. G1 closes only if
 NOT-RUN=0, and its BLOCKED lines are exactly the operator-accepted ones. Today that is the single 5.8 literal I12b
 `ownership_mismatch` line. Any other BLOCKED stops closure (QE4 C5, C6).
 
+When an A20 quiesce fails it writes `state/a20-quiesce.failed`. From then on no later quiesce runs and no phase can
+complete, which is the stop on a mandatory failure. Wrapup only reports it. Resuming afterwards means the operator
+deliberately deletes the marker after reading the failure. A pause in progress is recorded in `state/a20-paused`, and
+the EXIT/INT/TERM traps resume it. If the whole process group is killed, the `setsid` resumer resumes the service after
+the bound (180 s for doctor, 300 s for the probes, 1900 s for an image pull).
+
 ```sh
 g1-host.sh collect     # g1-state/evidence-<instance>.txt and guest-<instance>.txt (kernel, distribution, sha, digest, template sha)
 g1-host.sh destroy     # limactl stop, limactl delete --force, the dedicated LIMA_HOME removed; host snapshot "after" == "before"

@@ -44,7 +44,7 @@ EXEMPT = {
     "fnsvc() {": "fnsvc: images phase only",
     'AS_W="$(setpriv': "tamper probe as the mapped host uid",
     'AS_S="$(cd / && sudo -u wellforge': "tamper probe as the service identity",
-    'if sudo -u wellforge /bin/cat "/proc/$cpid/environ"': "K7 EACCES negative control",
+    'err="$(sudo -u wellforge /bin/cat "/proc/$cpid/environ"': "K7 EACCES negative control",
     "netsvc() {": "netsvc: claim2 while paused",
 }
 ROOT_CLIENT = 'env -i HOME="$DHOME" DOCKER_CONFIG="$DHOME" PATH=/usr/bin:/bin'
@@ -175,8 +175,13 @@ def quiesce_audit(texts):
     for name, text in texts.items():
         for no, line, _ in joined(text):
             code = code_part(line)
-            if re.search(r"(^|[|;&]\s*|\$\(\s*)fnsvc\s", code) and "a20_quiesced 4 fnsvc" not in code:
-                problems.append("%s:%d runs fnsvc outside a20_quiesced" % (name, no))
+            if re.search(r"(^|[|;&{]\s*|\$\(\s*)fnsvc\s", code) and not code.lstrip().startswith("pull_one()"):
+                problems.append("%s:%d runs fnsvc outside pull_one" % (name, no))
+            if re.search(r"(^|[|;&]\s*)pull_one\s", code) and "a20_quiesced 4 pull_one" not in code:
+                problems.append("%s:%d runs pull_one outside a20_quiesced" % (name, no))
+            for m in re.finditer(r"\ba20_quiesced\s+\S+\s+[^;&|)]*", code):
+                if re.search(r"[0-9&]?>", m.group(0)):
+                    problems.append("%s:%d redirects an a20_quiesced call (its evidence lines would join the output)" % (name, no))
             if re.search(r"(^|[;&|]\s*)(tamper_probes|k7_eacces)\s*$", code.strip()) and "a20_quiesced" not in code:
                 problems.append("%s:%d runs an exempt probe outside a20_quiesced" % (name, no))
     tp = _func(g, "tamper_probes")
@@ -189,8 +194,14 @@ def quiesce_audit(texts):
         problems.append("the EACCES control is not inside k7_eacces")
     if "a20_quiesced K7 k7_eacces" not in a:
         problems.append("k7_eacces does not run through a20_quiesced")
+    if body is not None:
+        if 'printf \'%s %s %s %s\\n\' "$pid" "$st" "$res" "$wdf" > "$G1/state/a20-paused"' not in body:
+            problems.append("a20_quiesced does not record the pause in state/a20-paused")
+        if "trap 'a20q_resume; exit 143' INT TERM HUP" not in body or "trap 'a20q_resume' EXIT" not in body:
+            problems.append("a20_quiesced does not resume (and exit) on a subshell's signal or exit")
     rs = _func(g, "a20q_resume") or ""
-    for need in ('--sig CONT', 'touch "$A20Q_WDF"', 'kill "$A20Q_RES"', 'A20Q_PID=""'):
+    for need in ('read -r A20Q_PID A20Q_ST A20Q_RES A20Q_WDF < "$G1/state/a20-paused"', '--sig CONT', 'touch "$A20Q_WDF"',
+                 'kill "$A20Q_RES"', 'rm -f "$G1/state/a20-paused"', 'A20Q_PID=""'):
         if need not in rs:
             problems.append("a20q_resume lacks %r" % need)
     if "a20q_fail() { a20q_resume; touch \"$G1/state/a20-quiesce.failed\"; die" not in g:
@@ -199,7 +210,7 @@ def quiesce_audit(texts):
         problems.append("the EXIT/INT/TERM traps do not resume a paused service")
     if not re.search(r'^mark\(\) \{[^\n]*\n\s*\[ ! -e "\$G1/state/a20-quiesce.failed" \] \|\| die', g, re.M):
         problems.append("mark does not refuse after a failed quiesce")
-    if "( a20_quiesced doctor doctor_raw" not in g:
+    if "( A20Q_BOUND=180 a20_quiesced doctor doctor_raw" not in g:
         problems.append("doctor does not run through a20_quiesced")
     for name, text in texts.items():
         for no, line, _ in joined(text):
@@ -265,8 +276,15 @@ mutant("the exit-slice stream back to sudo", "g1-phases-b.sh",
 mutant("a fixture write as the service identity", "g1-guest.sh", '  fxdir "$d" "$d/specs/0001-hello"',
        '  sudo -u wellforge install -d -m 0755 "$d/specs/0001-hello"  # A20-exempt: x')
 
-mutant("fnsvc pull outside the quiesce", "g1-guest.sh", "| A20Q_BOUND=1900 a20_quiesced 4 fnsvc image pull", "| fnsvc image pull")
-mutant("doctor run directly", "g1-guest.sh", "( a20_quiesced doctor doctor_raw \"$raw\" )", "( doctor_raw \"$raw\" )")
+mutant("pull outside the quiesce", "g1-guest.sh", "| A20Q_BOUND=1900 a20_quiesced 4 pull_one", "| pull_one")
+mutant("a redirected a20_quiesced call (security F1)", "g1-guest.sh",
+       'a20_quiesced 4 pull_one "$kind" "$ref" "$G1/work/pull-$name.json"',
+       'a20_quiesced 4 pull_one "$kind" "$ref" "$G1/work/pull-$name.json" > "$G1/work/pull-$name.json" 2>&1')
+mutant("the pause record no longer written", "g1-guest.sh",
+       "  printf '%s %s %s %s\\n' \"$pid\" \"$st\" \"$res\" \"$wdf\" > \"$G1/state/a20-paused\"\n", "")
+mutant("the subshell trap removed", "g1-guest.sh",
+       "  if [ \"$BASHPID\" != \"$$\" ]; then trap 'a20q_resume' EXIT; trap 'a20q_resume; exit 143' INT TERM HUP; fi\n", "")
+mutant("doctor run directly", "g1-guest.sh", "( A20Q_BOUND=180 a20_quiesced doctor doctor_raw \"$raw\" )", "( doctor_raw \"$raw\" )")
 mutant("a second doctor call outside doctor_raw", "g1-guest.sh", 'doctor_rows > "$G1/work/doctor-final.txt" || true',
        'fn doctor --json > "$G1/work/doctor-final.txt" || true')
 mutant("the traps no longer resume", "g1-guest.sh", "on_exit() { a20q_resume || true; ", "on_exit() { ")
@@ -363,6 +381,29 @@ check("inactive service: the command runs without a pause (no dispatcher), rc 0"
 got = quiesce({"ACTIVE_STATE": "activating"})
 check("negative control: a service that never settles -> refused, the command never runs, marker set",
       not any(x.startswith("CMD") for x in got) and "MARKER" in got and "STOP" not in got, repr(got))
+# a killed subshell: its own trap resumes (TERM); after a SIGKILL the parent resumes from the pause record
+KILL_SCRIPT = (
+    "T=%s; G1=$T; NET=/nonexistent; mkdir -p $T/work $T/state\n%s\n%s\n"
+    "hang() { echo \"CMD state=$(cat \"$T/pstate\")\" >> \"$LOG\"; while :; do command sleep 0.05; done; }\n"
+    "( a20_quiesced SC hang ) & sp=$!\n"
+    "for i in $(seq 1 200); do grep -q '^CMD' \"$LOG\" && break; command sleep 0.05; done\n"
+    "kill -%s $sp; wait $sp 2>/dev/null\n"
+    "echo PARENT >> \"$LOG\"; a20q_resume\n"
+    "[ -e $T/state/a20-paused ] && echo RECORD-LEFT >> \"$LOG\"\n")
+for sig in ("TERM", "KILL"):
+    with tempfile.TemporaryDirectory() as t:
+        with open(os.path.join(t, "s.sh"), "w") as f:
+            f.write(KILL_SCRIPT % (t, STUBS, FN, sig))
+        subprocess.run(["bash", os.path.join(t, "s.sh")], capture_output=True, text=True, timeout=60)
+        with open(os.path.join(t, "log")) as f:
+            got = [ln for ln in f.read().split("\n") if ln]
+    where = got.index("CONT") if "CONT" in got else -1
+    ok = "CMD state=T" in got and where >= 0 and "RECORD-LEFT" not in got and "PARENT" in got
+    if ok and sig == "TERM":
+        ok = where < got.index("PARENT")      # the subshell's own trap resumed
+    elif ok:
+        ok = where > got.index("PARENT")      # SIGKILL: only the parent, from the pause record
+    check("a subshell killed with SIG%s while paused: the service is resumed and the record removed" % sig, ok, repr(got))
 got = quiesce({"PRE_MARKER": "1"})
 check("negative control: after a failed quiesce, a new one is refused without pausing",
       "STOP" not in got and not any(x.startswith("CMD") for x in got) and "RC 1" in got, repr(got))

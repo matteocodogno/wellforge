@@ -2664,3 +2664,16 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
     - C2: run `stage` with the final sha and check `g1-state/sha`.
     - C3: set `G1_WINDOW=acceptance` explicitly.
     - C4: the root helpers get their first live use in `images`, `register`, `a1` and `run`.
+- **Security re-review of `d3c6126`: CONSISTENT WITH CONDITIONS.** Its findings, and the driver fixes:
+  - **F1 (high):** the bracket's own evidence line went into `pull-<name>.json`, so every image pull would have been
+    judged FAIL right after the token step. The pull now runs through `pull_one`, which redirects inside. The test
+    reports any redirected `a20_quiesced` call.
+  - **F2 (medium):** a killed subshell could not be resumed by the traps. The pause is now recorded in
+    `state/a20-paused`, which `a20q_resume`, the parent's traps and wrapup read. Subshell callers resume on EXIT and on
+    INT/TERM/HUP, and exit 143 after a signal. The new kill tests found and fixed a bug: a TERM trap that resumed but
+    did not exit. Doctor's bound is now 180 s.
+  - **F3 (low):** the failed-quiesce marker semantics are documented in RUNBOOK §4.4.
+  - **Tests:** `wf008c-g1-a20.test.py` now has 45 checks, including subshell SIGTERM and SIGKILL cases.
+  - **What still rests on a bound, not on structure:**
+    - the resumer's own bound;
+    - "nothing autonomous starts an inactive or failed unit".
