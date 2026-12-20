@@ -282,7 +282,12 @@ phase_k3dual() {
   fi
   touch "$stop"; wait "$pidk" || die K3d "the sampler failed: $(tail -c 400 "$G1/work/k3dual-sampler.log" | tr '\n' ' ')"
   cat "$G1/work/k3dual-sampler.log" >> "$EVF"
-  client cancel "$rb" > "$G1/work/cancel-k3dual.json" 2>&1 || die K3d "cancel the ungranted run: $(head -c 300 "$G1/work/cancel-k3dual.json")"
+  # QE3 R1: the ungranted run may already have closed at the end of its hold; only an open run is cancelled
+  if [ "$(run_state "$rb" || true)" != closed ]; then
+    client cancel "$rb" > "$G1/work/cancel-k3dual.json" 2>&1 \
+      || [ "$(run_state "$rb" || true)" = closed ] \
+      || die K3d "cancel the ungranted run: $(head -c 300 "$G1/work/cancel-k3dual.json")"
+  fi
   wait_closed K3d "$rb" 900
   facts "$ra" "$G1/work/facts-k3dual-a.json" || die K3d "facts (granted)"
   facts "$rb" "$G1/work/facts-k3dual-b.json" || die K3d "facts (ungranted)"
