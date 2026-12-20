@@ -2677,3 +2677,6 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
   - **What still rests on a bound, not on structure:**
     - the resumer's own bound;
     - "nothing autonomous starts an inactive or failed unit".
+- **Security re-review of `87fdb02`: CONSISTENT.** Both of its low residuals are fixed:
+  - the resumer is killed only if its pid's cmdline is still this pause's resumer;
+  - the tamper probes' stderr goes to a file, so the JSON check sees only their output.

@@ -244,7 +244,10 @@ a20q_resume() {
   [ -n "${A20Q_PID:-}" ] || return 0
   netpy signal --pid "$A20Q_PID" --start "$A20Q_ST" --sig CONT < /dev/null || true
   touch "$A20Q_WDF" 2> /dev/null || true
-  kill "$A20Q_RES" 2> /dev/null || true; wait "$A20Q_RES" 2> /dev/null || true
+  # the resumer, only if that pid is still our resumer (a stale record's pid may have been reused)
+  if tr '\0' ' ' < "/proc/$A20Q_RES/cmdline" 2> /dev/null | grep -q "wf008c-g1-net.py signal --pid $A20Q_PID "; then
+    kill "$A20Q_RES" 2> /dev/null || true; wait "$A20Q_RES" 2> /dev/null || true
+  fi
   rm -f "$G1/state/a20-paused"
   A20Q_PID=""; A20Q_ST=""; A20Q_RES=""; A20Q_WDF=""
 }
@@ -1193,9 +1196,9 @@ print(json.dumps(out, sort_keys=True))'
   for f in /etc/wellforge/attempt-authorizations/*.json; do [ -e "$f" ] && TARGETS+=("$f"); done
   tamper_probes() {
     # A20-exempt: the write probe as the worker's mapped (subordinate) host uid, only through a20_quiesced
-    AS_W="$(setpriv --reuid="$MAPPED" --regid="$MAPPED" --clear-groups /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2>&1 < /dev/null || true)"
+    AS_W="$(setpriv --reuid="$MAPPED" --regid="$MAPPED" --clear-groups /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2> "$G1/work/tamper-w.err" < /dev/null || true)"
     # A20-exempt: the write probe as the service identity, only through a20_quiesced
-    AS_S="$(cd / && sudo -u wellforge /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2>&1 < /dev/null || true)"
+    AS_S="$(cd / && sudo -u wellforge /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2> "$G1/work/tamper-s.err" < /dev/null || true)"
   }
   a20_quiesced tamper tamper_probes
   ev tamper OBSERVED "as the worker's mapped host uid $MAPPED: $AS_W"
