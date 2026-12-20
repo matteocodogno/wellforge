@@ -2625,3 +2625,26 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
   While the service is paused, no dispatch and no A20 snapshot can happen. `claim2` keeps the crash phase's own pause,
   now checked paused before and A20-clean after. Tests: `wf008c-g1-a20.test.py` adds 8 static negative controls and a
   bash behaviour test of the real function (order; foreign process before or after; not paused), 24 checks in total.
+- **Independent security review of the exemptions (2026-12-20): CONSISTENT WITH CONDITIONS.** It found 0 critical,
+  0 high, 2 medium and 5 low issues. The product facts it confirmed:
+  - dispatch and `verify_identity` run only in the service's main thread (serve.guarded);
+  - no other process dispatches;
+  - there is no `WatchdogSec`.
+
+  So SIGSTOP of the main process is a sound structural guarantee. Fixed in the driver (`d1ff298` and after):
+  - **M1:** root `forge-node doctor` forks a service-uid child for its image-store probe. Doctor now runs only through
+    `a20_quiesced`, via `doctor_raw` to a file.
+  - **M2:** the "not running" branch now waits for the unit to settle. Only `active` (bracketed) or `inactive`/`failed`
+    are quiet; anything else is refused.
+  - **L3:** the resumer's bound is per command (1900 s for the image pull), and the pause must hold for the whole command.
+  - **L4:** the resumer runs under `setsid`, and the EXIT/INT/TERM traps resume a paused service by its exact identity.
+  - **L5:** every task of the main process must be stopped, polled for up to 2 s.
+  - **L6:** a failed quiesce writes `state/a20-quiesce.failed`. No further quiesce runs, `mark` refuses to complete
+    the phase, and wrapup reports it.
+  - **L7:** claim2 is checked paused before and after the claim.
+  - **Also:** no root-owned file may appear in the state tree (checked before every restart and in wrapup), and the
+    round-11 control uses `rogit`.
+
+  The regression test covers the broader spellings of an identity switch, 14 more mutants and 7 behaviour cases,
+  40 checks in total. The forks of `install`, `derive-harness` and `register-runtime` run only before any run exists
+  (`redeploy` refuses an open run). They are recorded here as reviewed.

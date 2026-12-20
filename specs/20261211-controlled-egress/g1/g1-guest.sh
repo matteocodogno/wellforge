@@ -110,7 +110,9 @@ touch "$EVF"; chmod 0600 "$EVF"
 ev() { local line; line="G1-EVIDENCE $1 $2 $(printf '%s' "${*:3}" | tr '\n' ' ')"; printf '%s\n' "$line" >&2; printf '%s\n' "$line" >> "$EVF"; }
 die() { ev "$1" FAIL "${*:2}"; diag_phase || true; echo "G1 PHASE ${PHASE:-?}: FAILED at $1" >&2; exit 1; }
 done_p() { [ -e "$G1/state/$1.done" ]; }
-mark() { diag_phase || true; date -u +%Y-%m-%dT%H:%M:%SZ > "$G1/state/$1.done"; ev "$1" INFO "phase complete"; }
+mark() { diag_phase || true
+  [ ! -e "$G1/state/a20-quiesce.failed" ] || die "$1" "an A20 quiesce failed in this phase: it cannot complete (state/a20-quiesce.failed)"
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$G1/state/$1.done"; ev "$1" INFO "phase complete"; }
 need() { local p; for p in "$@"; do done_p "$p" || { echo "refusing: phase $p has not completed" >&2; exit 2; }; done; }
 skip_if_done() { if done_p "$1"; then ev "$1" INFO "already complete at $(cat "$G1/state/$1.done"), skipped"; exit 0; fi; }
 jq_py() { /usr/bin/python3 -I -c 'import json,sys
@@ -160,12 +162,12 @@ fxgit() { local d="$1" rc=0; shift
 fxput() { local rc=0; (umask 022; mkdir -p "$(dirname "$1/$2")" && cat > "$1/$2") || rc=$?; fxown "$1"; return "$rc"; }
 fxdir() { local rc=0; (umask 022; mkdir -p "$@") || rc=$?; fxown "$1"; return "$rc"; }
 # a20_clean: the PRODUCT's own A20 classification (forgenode.runtimeid.verify, read-only, as root) over every process now:
-# exit 0 when nothing in scope is foreign. Prints one JSON line (kinds, pids, names; no value can be among them).
+# exit 0 when nothing in scope is foreign (presence of the runtime is not required here: `require=()`). Prints one JSON line (kinds, pids, names; no value can be among them).
 a20_clean() { (cd / && env -i PATH=/usr/bin:/bin "$PY" -I -S -B -c 'import json, sys
 sys.path.insert(0, sys.argv[1])
 from forgenode import runtimeid as RI
 from forgenode.services import NODE_UNIT
-r = RI.verify(uid=int(sys.argv[2]), gid=int(sys.argv[3]), user="wellforge", node_unit=NODE_UNIT)
+r = RI.verify(uid=int(sys.argv[2]), gid=int(sys.argv[3]), user="wellforge", node_unit=NODE_UNIT, require=())
 print(json.dumps({"ok": bool(r["ok"]), "bad": [RI.summary(x) for x in r["bad"]][:10], "missing": list(r["missing"])}, sort_keys=True))
 sys.exit(0 if r["ok"] else 1)' "$REL/wellforge" "$WF_UID" "$WF_GID" < /dev/null); }
 # a20_quiesced SCEN CMD...: the ONLY way an A20-exempt command runs while the node service is up. Structural, not timing:
@@ -178,34 +180,76 @@ sys.exit(0 if r["ok"] else 1)' "$REL/wellforge" "$WF_UID" "$WF_GID" < /dev/null)
 #   5. SIGCONT, confirmed running; the resumer, this shell's own child, is cancelled and stopped by its exact pid.
 # With the service not running there is no dispatcher: CMD runs and the service must not have started meanwhile.
 a20_quiesced() {
-  local scen="$1" x pid st wdf res rc=0 i clean=no; shift
-  if ! systemctl is-active --quiet wellforge-node.service; then
-    "$@" || rc=$?
-    systemctl is-active --quiet wellforge-node.service && die "$scen" "A20 quiesce: the node service started during an exempt command"
-    ev "$scen" OBSERVED "A20 quiesce: the node service is not running (no dispatcher); exempt command '$1' ran, rc $rc"
-    return "$rc"
-  fi
-  x="$(a20_clean)" || die "$scen" "A20 quiesce: the product's A20 check is not clean before '$1': $x"
-  x="$(netpy mainpid --unit wellforge-node.service < /dev/null)" || die "$scen" "A20 quiesce: no service main pid"
+  local scen="$1" x pid st wdf res rc=0 i clean=no t0 bound="${A20Q_BOUND:-300}" state; shift
+  # a failed quiesce poisons the phase (a die inside a pipeline or $(...) only ends that subshell): no further quiesce,
+  # and `mark` refuses to complete the phase while the marker exists
+  [ ! -e "$G1/state/a20-quiesce.failed" ] || { ev "$scen" FAIL "A20 quiesce: refused, an earlier quiesce failed"; return 1; }
+  [ -z "${A20Q_PID:-}" ] || { ev "$scen" FAIL "A20 quiesce: refused, nested inside a pause"; return 1; }
+  # the unit's state settles first: only `active` (bracketed) or `inactive`/`failed` with nothing pending is quiet
+  for ((i = 0; i < 120; i++)); do
+    state="$(systemctl show -p ActiveState --value wellforge-node.service)"
+    case "$state" in active|inactive|failed) break ;; esac; sleep 1
+  done
+  case "$state" in
+    inactive|failed)
+      "$@" || rc=$?
+      [ "$(systemctl show -p ActiveState --value wellforge-node.service)" = "$state" ] \
+        || a20q_fail "$scen" "the node service left '$state' during the exempt command '$1'"
+      ev "$scen" OBSERVED "A20 quiesce: the node service is $state (no dispatcher); exempt command '$1' ran, rc $rc"
+      return "$rc" ;;
+    active) ;;
+    *) a20q_fail "$scen" "the node service did not settle (ActiveState $state) before '$1'" ;;
+  esac
+  x="$(a20_clean)" || a20q_fail "$scen" "the product's A20 check is not clean before '$1': $x"
+  x="$(netpy mainpid --unit wellforge-node.service < /dev/null)" || a20q_fail "$scen" "no service main pid"
   pid="${x%% *}"; st="${x##* }"
   wdf="$G1/work/a20q-$(hex8).cancel"; rm -f "$wdf"
-  netpy signal --pid "$pid" --start "$st" --sig CONT --after 300 --unless-file "$wdf" > /dev/null 2>&1 < /dev/null & res=$!
-  netpy signal --pid "$pid" --start "$st" --sig STOP < /dev/null || { touch "$wdf"; die "$scen" "A20 quiesce: pause the service"; }
-  netpy stopped --pid "$pid" --start "$st" < /dev/null \
-    || { netpy signal --pid "$pid" --start "$st" --sig CONT < /dev/null; touch "$wdf"; die "$scen" "A20 quiesce: the service is not paused"; }
+  setsid /usr/bin/python3 -I "$NET" signal --pid "$pid" --start "$st" --sig CONT --after "$bound" --unless-file "$wdf" \
+    > /dev/null 2>&1 < /dev/null & res=$!
+  A20Q_PID="$pid"; A20Q_ST="$st"; A20Q_RES="$res"; A20Q_WDF="$wdf"
+  netpy signal --pid "$pid" --start "$st" --sig STOP < /dev/null || a20q_fail "$scen" "pause the service"
+  # every task of the main process stopped (the scheduler loop runs in its main thread), polled up to 2 s
+  for ((i = 0; i < 20; i++)); do a20q_all_stopped "$pid" "$st" && break; sleep 0.1; done
+  a20q_all_stopped "$pid" "$st" || a20q_fail "$scen" "the service's tasks are not all stopped"
+  t0="$(date +%s)"
   "$@" || rc=$?
+  [ $(( $(date +%s) - t0 )) -lt "$bound" ] && a20q_all_stopped "$pid" "$st" \
+    || a20q_fail "$scen" "the pause did not hold for the whole of '$1' (bound $bound s)"
   for ((i = 0; i < 10; i++)); do x="$(a20_clean)" && { clean=yes; break; }; sleep 1; done
-  netpy signal --pid "$pid" --start "$st" --sig CONT < /dev/null || true
-  touch "$wdf"; kill "$res" 2> /dev/null || true; wait "$res" 2> /dev/null || true
-  ! netpy stopped --pid "$pid" --start "$st" < /dev/null || die "$scen" "A20 quiesce: the service did not resume"
-  [ "$clean" = yes ] || die "$scen" "A20 quiesce: a foreign process is still in scope after '$1': $x"
+  a20q_resume
+  ! netpy stopped --pid "$pid" --start "$st" < /dev/null || a20q_fail "$scen" "the service did not resume"
+  [ "$clean" = yes ] || a20q_fail "$scen" "a foreign process is still in scope after '$1': $x"
   ev "$scen" OBSERVED "A20 quiesce: '$1' ran with the service's main process $pid paused; the product's A20 check clean before and after; resumed"
   return "$rc"
 }
+# every task of PID (start time ST) in state T/t
+a20q_all_stopped() {
+  local t s; [ "$(netpy stopped --pid "$1" --start "$2" < /dev/null && echo y)" = y ] || return 1
+  for t in /proc/"$1"/task/*/stat; do
+    s="$(sed 's/.*) //' "$t" 2>/dev/null | cut -d' ' -f1)"; case "$s" in T|t) ;; *) return 1 ;; esac
+  done
+}
+# resume the paused service (exact pid and start time) and stop this shell's own resumer by its pid; idempotent
+a20q_resume() {
+  [ -n "${A20Q_PID:-}" ] || return 0
+  netpy signal --pid "$A20Q_PID" --start "$A20Q_ST" --sig CONT < /dev/null || true
+  touch "$A20Q_WDF" 2> /dev/null || true
+  kill "$A20Q_RES" 2> /dev/null || true; wait "$A20Q_RES" 2> /dev/null || true
+  A20Q_PID=""; A20Q_ST=""; A20Q_RES=""; A20Q_WDF=""
+}
+# a failed quiesce: resume first, record the marker, then fail
+a20q_fail() { a20q_resume; touch "$G1/state/a20-quiesce.failed"; die "$1" "A20 quiesce: $2"; }
 status_json() { cat /run/wellforge/status.json 2>/dev/null; }
 status_phase() { status_json | jq_py phase 2>/dev/null; }
 phase_is() { [ "$(status_phase)" = "$1" ]; }
-doctor_rows() { fn doctor --json | /usr/bin/python3 -I -c 'import json,sys
+# doctor, as root, forks a child dropped to the service uid for its image-store probe (imagestore.probe, call_as_service):
+# so it runs only through a20_quiesced (its stdout goes to a file; a failed quiesce leaves no rows and fails the caller)
+doctor_raw() { fn doctor --json > "$1" < /dev/null || true; }
+doctor_rows() { local raw rc=0; raw="$G1/work/doctor-raw-$(hex8).json"
+  ( a20_quiesced doctor doctor_raw "$raw" ) || rc=$?
+  if [ "$rc" != 0 ] || [ ! -s "$raw" ]; then rm -f "$raw"; echo "doctor: not run (A20 quiesce rc $rc)"; return 1; fi
+  doctor_parse < "$raw"; rc=$?; rm -f "$raw"; return "$rc"; }
+doctor_parse() { /usr/bin/python3 -I -c 'import json,sys
 d=json.load(sys.stdin); print("ok=%s" % d["ok"])
 for c in d["checks"]: print("%s|%s|%s|%s|%s" % (c["name"], c["outcome"], c.get("code") or "-", " ".join(str(c.get("detail","")).split())[:200], " ".join(str(c.get("action") or "").split())[:200]))'; }
 guest_only() { [ "$CI_MODE" = 0 ] || { ev "$1" NOT-RUN "G1 guest only (CI runs the installed-node phases, not the suites)"; mark "$1"; exit 0; }; }
@@ -300,7 +344,11 @@ wait_worker() {
     sleep 3; done
   return 1
 }
+# the driver reads the store as root (svcread, SQLite mode=ro): nothing in the state tree may become root-owned
+no_root_in_state() { local hit; hit="$(find /var/lib/wellforge/state -xdev -user root -print -quit 2>/dev/null)"
+  [ -z "$hit" ] || die "$1" "a root-owned file in the service's state tree: $hit"; }
 restart_ready() {
+  no_root_in_state "$1"
   systemctl restart wellforge-node.service
   # ready is written before the wiring report and before the gateway binds (service.py, serve.py): wait for all three
   wait_for 240 svc_serving || die "$1" "the service did not reach ready (capabilities reported, gateway bound) after the restart: $(status_json | head -c 600)"
@@ -550,9 +598,9 @@ diag_phase() {
   if [ -z "${REL:-}" ]; then [ -s "$G1/state/node.env" ] || return 0; load_node; fi
   for r in $(sort -u "$f"); do collect_diag "$r" || ev diag OBSERVED "run $r: collection incomplete"; done
 }
-on_exit() { [ "${1:-0}" = 0 ] || diag_phase || true; }
+on_exit() { a20q_resume || true; [ "${1:-0}" = 0 ] || diag_phase || true; }
 trap 'on_exit $?' EXIT
-trap 'ev "${PHASE:-?}" FAIL "interrupted by a signal"; diag_phase || true; exit 130' INT TERM
+trap 'a20q_resume || true; ev "${PHASE:-?}" FAIL "interrupted by a signal"; diag_phase || true; exit 130' INT TERM
 
 # round 13 (§7.44): further phases live in g1-phases-*.sh beside this driver (root-owned with it under /opt/wf-g1/src), each
 # a function phase_<name>; a phase not in the case below is dispatched to its function
@@ -767,7 +815,7 @@ EOF
     while read -r ref id name; do
       kind="$name"; [ "$name" = egress ] && kind=enforcement
       wfdocker image inspect "$id" >/dev/null 2>&1 < /dev/null && { ev 4 INFO "$name already provisioned ($id)"; continue; }
-      if printf '%s\n%s\n' "$U" "$TOK" | a20_quiesced 4 fnsvc image pull --kind "$kind" --registry-auth-stdin "$ref" > "$G1/work/pull-$name.json" 2>&1 \
+      if printf '%s\n%s\n' "$U" "$TOK" | A20Q_BOUND=1900 a20_quiesced 4 fnsvc image pull --kind "$kind" --registry-auth-stdin "$ref" > "$G1/work/pull-$name.json" 2>&1 \
          && [ "$(jq_py id < "$G1/work/pull-$name.json")" = "$id" ]; then
         ev 4 PASS "image pull --kind $kind by digest: Id $id equals the pin; provenance recorded"
       else
@@ -1474,7 +1522,7 @@ EOF
     --base "$BASE" --path docs/hello.txt --content-hex 68690a 2>&1)" || RC=1
   while IFS='|' read -r r t; do [ -n "$t" ] && ev "$PHASE" "$([ "$r" = RESULT ] && echo OBSERVED || echo "$r")" "round 11, fixture: $t"; done <<< "$OUT"
   H="$(jq_py head < "$G1/work/facts-$PHASE.json" 2>/dev/null || true)"
-  ev "$PHASE" OBSERVED "round 11 control: base..head lists $(git -c safe.directory='*' --git-dir=/var/lib/wellforge/state/repo.git diff --name-status "$BASE" "$H" 2>&1 | tr '\n\t' '; ' | head -c 200) (the runner's spec change included)"
+  ev "$PHASE" OBSERVED "round 11 control: base..head lists $(rogit --git-dir=/var/lib/wellforge/state/repo.git diff --name-status "$BASE" "$H" 2>&1 | tr '\n\t' '; ' | head -c 200) (the runner's spec change included)"
   [ -z "$(left_wf)" ] || { RC=1; ev "$PHASE" FAIL "containers of the run are left on the node daemon"; }
   diag_phase
   [ "$RC" = 0 ] || die "$PHASE" "the installed-node rehearsal failed (lines above; evidence/diag/$PHASE-$RUN)"
@@ -1531,6 +1579,9 @@ wrapup)
   # collect + destroy, whatever state the guest is in; it never fails the teardown.
   [ -s "$G1/state/node.env" ] || { ev wrapup INFO "no node installed: nothing to reconcile"; exit 0; }
   load_node
+  RH="$(find /var/lib/wellforge/state -xdev -user root -print -quit 2>/dev/null)"
+  if [ -z "$RH" ]; then ev wrapup PASS "no root-owned file in the service's state tree"; else ev wrapup FAIL "a root-owned file in the service's state tree: $RH"; fi
+  [ ! -e "$G1/state/a20-quiesce.failed" ] || ev wrapup FAIL "an A20 quiesce failed during the window (state/a20-quiesce.failed)"
   if client list > "$G1/work/list-wrapup.json" 2>&1; then
     for r in $(/usr/bin/python3 -I -c 'import json,sys
 def walk(o):

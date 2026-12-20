@@ -340,6 +340,7 @@ do_crash() {     # do_crash SCEN egress|runlocal
   netpy stopped --pid "$SVC" --start "$SVCST" < /dev/null || die "$scen" "A20: the service is not paused for the second claim"
   netsvc claim2 --release "$REL" --run-repo "$STATE_DIR/repo.git" --run "$RUN" --ref execute --request-id "g1-second-claim-$(hex8)" \
     > "$G1/work/$scen-claim.json" < /dev/null || die "$scen" "the second claim did not run: $(head -c 400 "$G1/work/$scen-claim.json")"
+  netpy stopped --pid "$SVC" --start "$SVCST" < /dev/null || die "$scen" "A20: the service resumed during the second claim"
   local a20x a20i a20ok=no
   for ((a20i = 0; a20i < 10; a20i++)); do a20x="$(a20_clean)" && { a20ok=yes; break; }; sleep 1; done
   [ "$a20ok" = yes ] || die "$scen" "A20: a foreign process is still in scope after the second claim: $a20x"

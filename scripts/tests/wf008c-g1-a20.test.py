@@ -37,7 +37,9 @@ G1 = os.path.join(os.path.dirname(os.path.dirname(HERE)), "specs", "20261211-con
 NAMES = ("g1-guest.sh", "g1-phases-a.sh", "g1-phases-b.sh")
 FAILS = []
 
-SWITCH = re.compile(r"\bsudo\s+-u\s+wellforge\b|\bsetpriv\b[^\n]*--reuid|\brunuser\b|\bsu\s+(-\s+)?wellforge\b")
+SWITCH = re.compile(r"\bsudo\b[^|;&\n]*?(\s-[A-Za-z]*u\s*[\"']?(wellforge|#)|\s--user[= ][\"']?(wellforge|#))"
+                    r"|\bsetpriv\b[^\n]*--reuid|\brunuser\b|\bsu\s+(-\S*\s+)*wellforge\b|\bnsenter\b[^\n]*(-S|--setuid)"
+                    r"|\bchroot\b[^\n]*--userspec|\bsystemd-run\b[^\n]*--uid")
 EXEMPT = {
     "fnsvc() {": "fnsvc: images phase only",
     'AS_W="$(setpriv': "tamper probe as the mapped host uid",
@@ -154,9 +156,11 @@ def quiesce_audit(texts):
     if body is None:
         problems.append("a20_quiesced not found")
     else:
-        order = ['x="$(a20_clean)" || die', "--sig CONT --after 300", "--sig STOP", "netpy stopped", '"$@" || rc=$?',
-                 'x="$(a20_clean)" && { clean=yes; break; }', 'netpy signal --pid "$pid" --start "$st" --sig CONT < /dev/null',
-                 'kill "$res"', '[ "$clean" = yes ] || die']
+        order = ['[ ! -e "$G1/state/a20-quiesce.failed" ]', '[ -z "${A20Q_PID:-}" ]', 'systemctl show -p ActiveState',
+                 'x="$(a20_clean)" || a20q_fail', 'setsid /usr/bin/python3 -I "$NET" signal', '--sig CONT --after "$bound"',
+                 'A20Q_PID="$pid"', "--sig STOP", 'a20q_all_stopped "$pid" "$st" || a20q_fail', '"$@" || rc=$?',
+                 '-lt "$bound" ] && a20q_all_stopped', 'x="$(a20_clean)" && { clean=yes; break; }', "a20q_resume",
+                 '[ "$clean" = yes ] || a20q_fail']
         pos = -1
         for need in order:
             i = body.find(need, pos + 1)
@@ -185,9 +189,30 @@ def quiesce_audit(texts):
         problems.append("the EACCES control is not inside k7_eacces")
     if "a20_quiesced K7 k7_eacces" not in a:
         problems.append("k7_eacces does not run through a20_quiesced")
+    rs = _func(g, "a20q_resume") or ""
+    for need in ('--sig CONT', 'touch "$A20Q_WDF"', 'kill "$A20Q_RES"', 'A20Q_PID=""'):
+        if need not in rs:
+            problems.append("a20q_resume lacks %r" % need)
+    if "a20q_fail() { a20q_resume; touch \"$G1/state/a20-quiesce.failed\"; die" not in g:
+        problems.append("a20q_fail does not resume, then mark, then die")
+    if 'on_exit() { a20q_resume || true;' not in g or "trap 'a20q_resume || true;" not in g:
+        problems.append("the EXIT/INT/TERM traps do not resume a paused service")
+    if not re.search(r'^mark\(\) \{[^\n]*\n\s*\[ ! -e "\$G1/state/a20-quiesce.failed" \] \|\| die', g, re.M):
+        problems.append("mark does not refuse after a failed quiesce")
+    if "( a20_quiesced doctor doctor_raw" not in g:
+        problems.append("doctor does not run through a20_quiesced")
+    for name, text in texts.items():
+        for no, line, _ in joined(text):
+            code = code_part(line)
+            if re.search(r"\bfn\s+doctor\b", code) and not code.lstrip().startswith("doctor_raw()"):
+                problems.append("%s:%d runs doctor outside doctor_raw" % (name, no))
+    if 'no_root_in_state "$1"' not in (_func(g, "restart_ready") or ""):
+        problems.append("restart_ready does not check the state tree for root-owned files")
     i = b.find("netsvc claim2")
-    pre, post = b[max(0, i - 400):i], b[i:i + 900]
-    if i < 0 or 'netpy stopped --pid "$SVC" --start "$SVCST"' not in pre or "a20_clean" not in post:
+    pre, post = b[max(0, i - 400):i], b[i:i + 1100]
+    if i < 0 or 'netpy stopped --pid "$SVC" --start "$SVCST"' not in pre or "a20_clean" not in post \
+            or post.find('netpy stopped --pid "$SVC" --start "$SVCST"') < 0 \
+            or post.find('netpy stopped --pid "$SVC" --start "$SVCST"') > post.find("a20_clean"):
         problems.append("claim2 is not bracketed by the paused check and the product's A20 check")
     return problems
 
@@ -240,15 +265,31 @@ mutant("the exit-slice stream back to sudo", "g1-phases-b.sh",
 mutant("a fixture write as the service identity", "g1-guest.sh", '  fxdir "$d" "$d/specs/0001-hello"',
        '  sudo -u wellforge install -d -m 0755 "$d/specs/0001-hello"  # A20-exempt: x')
 
-mutant("fnsvc pull outside the quiesce", "g1-guest.sh", "| a20_quiesced 4 fnsvc image pull", "| fnsvc image pull")
+mutant("fnsvc pull outside the quiesce", "g1-guest.sh", "| A20Q_BOUND=1900 a20_quiesced 4 fnsvc image pull", "| fnsvc image pull")
+mutant("doctor run directly", "g1-guest.sh", "( a20_quiesced doctor doctor_raw \"$raw\" )", "( doctor_raw \"$raw\" )")
+mutant("a second doctor call outside doctor_raw", "g1-guest.sh", 'doctor_rows > "$G1/work/doctor-final.txt" || true',
+       'fn doctor --json > "$G1/work/doctor-final.txt" || true')
+mutant("the traps no longer resume", "g1-guest.sh", "on_exit() { a20q_resume || true; ", "on_exit() { ")
+mutant("mark ignores a failed quiesce", "g1-guest.sh",
+       '  [ ! -e "$G1/state/a20-quiesce.failed" ] || die "$1" "an A20 quiesce failed in this phase: it cannot complete (state/a20-quiesce.failed)"\n', "")
+mutant("a20q_fail without resume", "g1-guest.sh", 'a20q_fail() { a20q_resume; touch', 'a20q_fail() { touch')
+mutant("the resumer no longer under setsid", "g1-guest.sh", 'setsid /usr/bin/python3 -I "$NET" signal', '/usr/bin/python3 -I "$NET" signal')
+mutant("the all-tasks check removed", "g1-guest.sh", 'a20q_all_stopped "$pid" "$st" || a20q_fail', ':')
+mutant("the hold check after the command removed", "g1-guest.sh", '-lt "$bound" ] && a20q_all_stopped "$pid" "$st"', '-lt 999999 ]')
+mutant("the state-tree root check removed", "g1-guest.sh", '  no_root_in_state "$1"\n  systemctl restart', '  systemctl restart')
+mutant("claim2 without the after-claim paused check", "g1-phases-b.sh",
+       'netpy stopped --pid "$SVC" --start "$SVCST" < /dev/null || die "$scen" "A20: the service resumed during the second claim"', ":")
+mutant("sudo -Hu wellforge spelled differently", "g1-phases-a.sh", 'pa_put() { fxput "$1" "$2"; }', 'pa_put() { sudo -Hu wellforge cat; }')
+mutant("sudo --user=wellforge", "g1-phases-a.sh", 'pa_put() { fxput "$1" "$2"; }', 'pa_put() { sudo --user=wellforge cat; }')
+mutant("sudo -u \"#uid\"", "g1-phases-a.sh", 'pa_put() { fxput "$1" "$2"; }', 'pa_put() { sudo -u "#$WF_UID" cat; }')
 mutant("tamper probes run directly", "g1-guest.sh", "  a20_quiesced tamper tamper_probes", "  tamper_probes")
 mutant("the EACCES control run directly", "g1-phases-a.sh", "a20_quiesced K7 k7_eacces", "k7_eacces")
 mutant("the pause removed from a20_quiesced", "g1-guest.sh",
-       'netpy signal --pid "$pid" --start "$st" --sig STOP < /dev/null || { touch "$wdf"; die "$scen" "A20 quiesce: pause the service"; }', ":")
+       'netpy signal --pid "$pid" --start "$st" --sig STOP < /dev/null || a20q_fail "$scen" "pause the service"', ":")
 mutant("the after-check removed from a20_quiesced", "g1-guest.sh",
        'for ((i = 0; i < 10; i++)); do x="$(a20_clean)" && { clean=yes; break; }; sleep 1; done', "clean=yes")
 mutant("the resumer removed from a20_quiesced", "g1-guest.sh",
-       'netpy signal --pid "$pid" --start "$st" --sig CONT --after 300 --unless-file "$wdf" > /dev/null 2>&1 < /dev/null & res=$!', "res=0")
+       '--sig CONT --after "$bound" --unless-file "$wdf" \\\n    > /dev/null 2>&1 < /dev/null & res=$!', '--sig CONT\n res=0')
 mutant("claim2 without the paused check", "g1-phases-b.sh",
        'netpy stopped --pid "$SVC" --start "$SVCST" < /dev/null || die "$scen" "A20: the service is not paused for the second claim"', ":")
 mutant("a20_clean not the product's check", "g1-guest.sh", "r = RI.verify(", "r = dict(ok=True, bad=[], missing=[]) or (")
@@ -257,51 +298,75 @@ mutant("a20_clean not the product's check", "g1-guest.sh", "r = RI.verify(", "r 
 import subprocess
 import tempfile
 
-FN = re.search(r"^a20_quiesced\(\) \{\n.*?^\}\n", real["g1-guest.sh"], re.S | re.M).group(0)
-STUBS = r'''
+FN = ""
+for _n in ("a20_quiesced", "a20q_resume", "a20q_fail"):
+    _m = re.search(r"^%s\(\) \{.*?^\}\n" % _n, real["g1-guest.sh"], re.S | re.M) if _n != "a20q_fail" else \
+        re.search(r"^a20q_fail\(\) \{[^\n]*\}\n", real["g1-guest.sh"], re.M)
+    assert _m, _n
+    FN += _m.group(0)
+STUBS = r"""
 LOG="$T/log"; : > "$LOG"
 die() { echo "DIE $*" >> "$LOG"; exit 9; }
 ev() { :; }
 sleep() { :; }
 hex8() { echo 0badc0de; }
-systemctl() { [ "${INACTIVE:-0}" = 1 ] && return 3; return 0; }
+systemctl() { [ "$1" = show ] && echo "${ACTIVE_STATE:-active}"; return 0; }
+setsid() { echo "resumer-armed" >> "$LOG"; }
+a20q_all_stopped() { [ "${NOT_STOPPED:-0}" = 0 ] && [ "$(cat "$T/pstate" 2>/dev/null)" = T ]; }
 a20_clean() { local n; n=$(cat "$T/cleans" 2>/dev/null || echo 0); echo $((n + 1)) > "$T/cleans"
   if [ "$n" = 0 ]; then echo "clean-before" >> "$LOG"; [ "${DIRTY_BEFORE:-0}" = 0 ]; return; fi
   echo "clean-after" >> "$LOG"; [ "${DIRTY_AFTER:-0}" = 0 ]; }
 netpy() { case "$1" in
   mainpid) echo "123 456" ;;
-  signal) case " $* " in *" --after "*) echo "resumer-armed" >> "$LOG" ;;
-          *" STOP "*) echo STOP >> "$LOG"; echo T > "$T/state" ;;
-          *" CONT "*) echo CONT >> "$LOG"; echo R > "$T/state" ;; esac ;;
-  stopped) [ "${NOT_STOPPED:-0}" = 0 ] && [ "$(cat "$T/state" 2>/dev/null)" = T ] ;;
+  signal) case " $* " in
+          *" STOP "*) echo STOP >> "$LOG"; echo T > "$T/pstate" ;;
+          *" CONT "*) echo CONT >> "$LOG"; echo R > "$T/pstate" ;; esac ;;
+  stopped) [ "$(cat "$T/pstate" 2>/dev/null)" = T ] ;;
   esac; }
-probe() { echo "CMD state=$(cat "$T/state" 2>/dev/null)" >> "$LOG"; }
-'''
+probe() { echo "CMD state=$(cat "$T/pstate" 2>/dev/null)" >> "$LOG"; }
+"""
 
 
 def quiesce(env):
     with tempfile.TemporaryDirectory() as t:
-        script = "T=%s; G1=$T; mkdir -p $T/work\n%s\n%s\na20_quiesced SC probe; echo \"RC $?\" >> \"$LOG\"\n" % (t, STUBS, FN)
+        pre = "touch $T/state/a20-quiesce.failed\n" if env.get("PRE_MARKER") else ""
+        script = ("T=%s; G1=$T; NET=/nonexistent; mkdir -p $T/work $T/state\n%s\n%s\n%s"
+                  "( a20_quiesced SC probe ); echo \"RC $?\" >> \"$LOG\"\n"
+                  "[ -e $T/state/a20-quiesce.failed ] && echo MARKER >> \"$LOG\"\n") % (t, STUBS, FN, pre)
         e = dict(os.environ); e.update(env)
         subprocess.run(["bash", "-c", script], env=e, capture_output=True, text=True, timeout=60)
         with open(os.path.join(t, "log")) as f:
             return [ln for ln in f.read().split("\n") if ln]
 
 
+def dies(got):
+    return any(x.startswith("DIE") for x in got)
+
+
 got = quiesce({})
 check("quiesce: clean check, resumer armed, STOP, the command while stopped, clean check, CONT, rc 0",
       [x for x in got if x != "resumer-armed"] == ["clean-before", "STOP", "CMD state=T", "clean-after", "CONT", "RC 0"]
-      and "resumer-armed" in got, repr(got))  # the resumer is a background job: its order is checked statically
+      and "resumer-armed" in got, repr(got))  # the resumer is a background job: its place before STOP is checked statically
 got = quiesce({"DIRTY_BEFORE": "1"})
-check("negative control: a foreign process before -> refused before any pause, the command never runs",
-      "STOP" not in got and not any(x.startswith("CMD") for x in got) and any(x.startswith("DIE") for x in got), repr(got))
+check("negative control: a foreign process before -> refused before any pause, the command never runs, marker set",
+      "STOP" not in got and not any(x.startswith("CMD") for x in got) and dies(got) and "MARKER" in got, repr(got))
 got = quiesce({"DIRTY_AFTER": "1"})
-check("negative control: a foreign process left after -> the phase fails, the service is still resumed",
-      "CONT" in got and any(x.startswith("DIE") for x in got) and got.index("CONT") < [i for i, x in enumerate(got) if x.startswith("DIE")][0],
-      repr(got))
+check("negative control: a foreign process left after -> resumed first, then the phase fails, marker set",
+      "CONT" in got and dies(got) and got.index("CONT") < [i for i, x in enumerate(got) if x.startswith("DIE")][0]
+      and "MARKER" in got, repr(got))
 got = quiesce({"NOT_STOPPED": "1"})
-check("negative control: the service not confirmed paused -> resumed, the command never runs",
-      "CONT" in got and not any(x.startswith("CMD") for x in got) and any(x.startswith("DIE") for x in got), repr(got))
+check("negative control: the service's tasks not all stopped -> resumed, the command never runs",
+      "CONT" in got and not any(x.startswith("CMD") for x in got) and dies(got), repr(got))
+got = quiesce({"ACTIVE_STATE": "inactive"})
+check("inactive service: the command runs without a pause (no dispatcher), rc 0",
+      "STOP" not in got and "CMD state=" in got and "RC 0" in got, repr(got))
+got = quiesce({"ACTIVE_STATE": "activating"})
+check("negative control: a service that never settles -> refused, the command never runs, marker set",
+      not any(x.startswith("CMD") for x in got) and "MARKER" in got and "STOP" not in got, repr(got))
+got = quiesce({"PRE_MARKER": "1"})
+check("negative control: after a failed quiesce, a new one is refused without pausing",
+      "STOP" not in got and not any(x.startswith("CMD") for x in got) and "RC 1" in got, repr(got))
+
 
 print("%d failure(s)" % len(FAILS))
 sys.exit(1 if FAILS else 0)
