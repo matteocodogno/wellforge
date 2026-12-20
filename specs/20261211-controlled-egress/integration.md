@@ -2572,3 +2572,9 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
   scratch directory are gone and a fresh search (processes, journald, core dumps, state) finds nothing. Tests:
   `wf008c-g1-k7ctl.test.py` with negative controls. The change is pushed into the same guest (both shas recorded) and
   validated in the final PR's CI 19; no product change, no extra CI run.
+- **Second pass, FAIL kept as evidence (driver defect):** the resumed `k3` judged the wrong worker. `wait_worker` took
+  the first held worker on the node, a leftover of the first pass (the review attempt of run `...97444637`, started
+  13:45 after the first failure, its controller ended by the phase's own service restart, the plane held for recovery as
+  designed), so the amended judge found no controller and the new run was never examined. Operator approval
+  (2026-12-20): `wait_worker` bound to its run (`wf.run`), unbound calls refused when two relays are live
+  (`wf008c-g1-waitworker.test.py`); the first pass's open runs cancelled and reconciled before resuming.

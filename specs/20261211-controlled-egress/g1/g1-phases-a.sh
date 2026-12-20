@@ -259,7 +259,9 @@ phase_k3() {
     DOCKER_HOST="unix://$SOCK" docker > "$G1/work/k3-sampler.log" 2>&1 &
   pidk=$!
   x="$(authorized_run k3-granted 1)"; ra="${x%% *}"; rda="${x##* }"
-  w="$(wait_worker 900)" || { touch "$stop"; die K3 "the granted run's worker never ran"; }
+  w="$(wait_worker 900 "$ra")" || { touch "$stop"; die K3 "the granted run's worker never ran"; }
+  [ "$(wfdocker inspect --format '{{index .Config.Labels "wf.run"}}' "$w" < /dev/null)" = "$ra" ] \
+    || { touch "$stop"; die K3 "the held worker $w is not the granted run $ra's"; }
   ev K3 OBSERVED "granted run $ra: execute worker $w live and held; submitting the runs without a record"
   base="$(mkrepo k3-none)"; f="$(mkreq k3-none "$G1/req/repo-k3-none" "$base" "$NONE_ENV")"
   rb="$(submit K3 "$f")"

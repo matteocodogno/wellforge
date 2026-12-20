@@ -216,9 +216,14 @@ judge() {
 }
 # the running worker of a controlled-egress attempt (an execute or review turn, not a gate or verifier attempt, which run
 # with network none): a per-run relay (wf.kind=egr) and the worker (wf.kind=wrk) of the same attempt (wf.attempt), waited for
+# wait_worker SECONDS [RUN]: with RUN, only that run's relay counts (round 13: a leftover held plane of an earlier pass was
+# taken for the new run's worker, §7.45); without it, exactly one live relay is required (two are ambiguous: refused)
 wait_worker() {
-  local i e att w; for ((i = 0; i < $1; i += 3)); do
-    e="$(wfdocker ps -q --filter label=wf.kind=egr < /dev/null | head -1)"
+  local i e att w n flt=(--filter label=wf.kind=egr); [ -z "${2:-}" ] || flt+=(--filter "label=wf.run=$2")
+  for ((i = 0; i < $1; i += 3)); do
+    e="$(wfdocker ps -q "${flt[@]}" < /dev/null)"
+    n="$(printf '%s\n' "$e" | grep -c . || true)"
+    [ "$n" -le 1 ] || { echo "wait_worker: $n live relays${2:+ for run $2}: ambiguous" >&2; return 1; }
     if [ -n "$e" ]; then
       att="$(wfdocker inspect --format '{{index .Config.Labels "wf.attempt"}}' "$e" < /dev/null 2>/dev/null || true)"
       [ -n "$att" ] || { sleep 3; continue; }       # a self-test relay removed between ps and inspect
