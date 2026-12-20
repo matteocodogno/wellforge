@@ -2578,3 +2578,38 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
   designed), so the amended judge found no controller and the new run was never examined. Operator approval
   (2026-12-20): `wait_worker` bound to its run (`wf.run`), unbound calls refused when two relays are live
   (`wf008c-g1-waitworker.test.py`); the first pass's open runs cancelled and reconciled before resuming.
+- **Third pass, amended K7 PASS, then A20 refusal (driver defect; the product guard worked):** driver `8d715ae`, the
+  installed bundle unchanged from `afafd33`. The granted attempt's controller was bound exactly (pid, service uid,
+  parent, cgroup, request); its own uid got EACCES on its environment; every live K7 path was clean. That successful
+  K7 evidence is kept. About 14 minutes later, with the K3 runs still open, the node service refused and exited:
+  `identity_conflict runtime_identity`, `pid ... unknown sudo uids=0 gids=300`. That is A20 (WF-008B) doing its job:
+  before every dispatch it refuses any process carrying the service uid or gid outside the node's own unit, once a
+  second snapshot 3 s later confirms one. The foreign processes were the driver's own: the K3 sampler ran `sudo -u
+  wellforge ... docker ps` every 0.2 s, and the other driver helpers used the same form. `wait_closed` then reported
+  `gateway_unavailable`. The refusal is recorded as positive A20 evidence on the installed node. A20 is unchanged.
+- **Operator approval (2026-12-20), driver-only:** the audit of every G1 phase found these service-identity processes
+  that could run while the node dispatches: the Docker client (`wfdocker`, the two K3 samplers, the exit-slice event
+  stream), store reads (`facts`, `diag`, `xatt`), fixture git and writes (`mkrepo`, `d7_request`, `pa_git`/`pa_put`,
+  the H4 clones), the delivered-tree `ls-tree` and the twin/look-alike `engine-create`. All now run as root. Docker
+  inspection is limited to the one identified socket: `rootdocker_ok` requires `/run/user/<service uid>/docker.sock`,
+  a socket owned by the service uid, with an empty root-owned client home and config (mode 700). Store reads use SQLite
+  `mode=ro`. Fixtures are written as root and handed over with `chown -R wellforge:wellforge`. Five reviewed exceptions
+  remain, each marked `A20-exempt`:
+  - `fnsvc`: the images phase, before any run exists;
+  - the two tamper probes, as the mapped subordinate uid and as the service identity;
+  - the K7 EACCES negative control. It must be the service uid to mean anything, and it is a single sub-second
+    process, so the guard's 3 s recheck cannot see it twice;
+  - `netsvc claim2`: the production guarded claim, while the service's main process is paused (SIGSTOP), so no dispatch
+    check runs.
+
+  Regression test: `wf008c-g1-a20.test.py`, a static audit with 11 negative controls, added to CI.
+- **Window closed, G1 not complete:** when the fix was ready, 341 of the 480 minutes were used, about 119 minutes
+  before the 20-minute teardown reserve. The runbook gives about 305 minutes for the phases from `k3` to `summary`.
+  They could not fit, and no window extension is authorized, so the window was not resumed.
+  - **Teardown:** the node service was restarted the normal way once the cause was gone (`ready`), and `wrapup`
+    cancelled the two runs left open. Every run on the node is closed with zero unreconciled obligations, and nothing
+    is left on the daemon. The evidence was collected (413 lines, 16 run diagnostics), the guest destroyed (wfg1-04bda561),
+    the watchdog exited, and host invariants are unchanged. Two empty probe directories, made while auditing, went with
+    the guest.
+  - **G1 status:** `register`, `harness`, `loopback`, `suites`, `a1` and `run` passed. `k3` has a live-K7 PASS but no
+    complete phase. Every phase from `k3` on still needs a fresh 8-hour window, which needs new operator authorization.

@@ -56,8 +56,7 @@ pa_authorize() {
 # (the content on stdin, never in argv: the H3/H6 canaries are only ever in a pipe); pa_commit DIR MESSAGE -> the new head
 pa_git() {
   local d="$1"; shift
-  (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 /bin/sh -c 'umask 022 && exec "$@"' \
-    pa_git git -C "$d" -c user.name=wf-g1 -c user.email=wf-g1@example.invalid -c commit.gpgsign=false "$@")
+  fxgit "$d" -C "$d" -c user.name=wf-g1 -c user.email=wf-g1@example.invalid -c commit.gpgsign=false "$@"
 }
 pa_repo() {
   local d="$G1/req/repo-$1"
@@ -65,7 +64,7 @@ pa_repo() {
   pa_git "$d" init -q -b main
   printf '%s' "$d"
 }
-pa_put() { (cd / && sudo -u wellforge /bin/sh -c 'umask 022; mkdir -p "$(dirname "$1/$2")" && cat > "$1/$2"' sh "$1" "$2"); }
+pa_put() { fxput "$1" "$2"; }
 pa_commit() { pa_git "$1" add -A; pa_git "$1" commit -q -m "$2"; pa_git "$1" rev-parse HEAD; }
 pa_spec() {
   printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - docs/**\n---\n\n# Accept\n\n## Goal\n\nDocument the installed node.\n\n- AC-1: docs/accept.md exists\n' \
@@ -137,7 +136,7 @@ pa_not_delivered() {
   for o in $(/usr/bin/python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1]))
 print(" ".join(sorted({(a.get("delivery") or {}).get("output_sha") for t in f["tasks"] for a in t["attempts"]} - {None})))' "$2"); do
     n=$((n + 1))
-    t="$(cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 git \
+    t="$(rogit \
         --git-dir=/var/lib/wellforge/state/repo.git ls-tree -r --name-only "$o" -- "$3")" || die "$1" "ls-tree of delivered $o"
     if grep -qxF -- "$3" <<< "$t"; then hit=1; fi
   done
@@ -192,6 +191,7 @@ pa_k7live() {
   cpid="$(sed -n 's/.*trusted controller (pid \([0-9]*\):.*/\1/p' "$out" | head -1)"
   [[ "$cpid" =~ ^[1-9][0-9]*$ ]] || die K7 "live: the exempted controller's pid is not in the judge's output"
   # the controller is not dumpable: its own uid cannot read its environment (negative control: root can)
+  # A20-exempt: one sub-second negative control, which must be the service uid to mean anything
   if sudo -u wellforge /bin/cat "/proc/$cpid/environ" > /dev/null 2>&1; then
     die K7 "live: the service identity can read the controller's environment (it is dumpable)"
   fi
@@ -255,8 +255,7 @@ phase_k3() {
   rm -f "$stop" "$G1/work/k3-summary.json"
   pa_decrypt | /usr/bin/python3 -I "$HELPER" k3 --expected "$(cat "$G1/evidence/k-expected.sha256")" --name "$SLOT" \
     --out "$G1/work/k3-summary.json" --seconds 3600 --interval 0.2 --stop-file "$stop" --parent $$ -- \
-    sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
-    DOCKER_HOST="unix://$SOCK" docker > "$G1/work/k3-sampler.log" 2>&1 &
+    env -i HOME="$DHOME" DOCKER_CONFIG="$DHOME" PATH=/usr/bin:/bin DOCKER_HOST="unix://$SOCK" docker > "$G1/work/k3-sampler.log" 2>&1 &
   pidk=$!
   x="$(authorized_run k3-granted 1)"; ra="${x%% *}"; rda="${x##* }"
   w="$(wait_worker 900 "$ra")" || { touch "$stop"; die K3 "the granted run's worker never ran"; }
@@ -305,8 +304,7 @@ phase_k3dual() {
   rm -f "$stop" "$G1/work/k3dual-summary.json"
   pa_decrypt | /usr/bin/python3 -I "$HELPER" k3 --expected "$(cat "$G1/evidence/k-expected.sha256")" --name ANTHROPIC_API_KEY \
     --out "$G1/work/k3dual-summary.json" --seconds 3000 --interval 0.2 --stop-file "$stop" --parent $$ -- \
-    sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
-    DOCKER_HOST="unix://$SOCK" docker > "$G1/work/k3dual-sampler.log" 2>&1 &
+    env -i HOME="$DHOME" DOCKER_CONFIG="$DHOME" PATH=/usr/bin:/bin DOCKER_HOST="unix://$SOCK" docker > "$G1/work/k3dual-sampler.log" 2>&1 &
   pidk=$!
   base="$(mkrepo k3d-ungranted)"; f="$(mkreq k3d-ungranted "$G1/req/repo-k3d-ungranted" "$base" "$NONE_ENV")"
   rb="$(submit K3d "$f")"
@@ -519,11 +517,9 @@ phase_h4() {
     d="$G1/req/repo-h4-$v"; rm -rf "$d"
     [ "$v" = missing ] || install -d -m 0755 -o wellforge -g wellforge "$d"
     case "$v" in
-      shallow) (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 \
-                 git clone -q --depth 1 "file://$s" "$d") || die H4 "shallow clone" ;;
+      shallow) fxgit "$d" clone -q --depth 1 "file://$s" "$d" || die H4 "shallow clone" ;;
       partial) pa_git "$s" config uploadpack.allowFilter true
-               (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 \
-                 git -c protocol.file.allow=always clone -q --filter=blob:none --no-local "file://$s" "$d") || die H4 "partial clone" ;;
+               fxgit "$d" -c protocol.file.allow=always clone -q --filter=blob:none --no-local "file://$s" "$d" || die H4 "partial clone" ;;
       missing) cp -a "$s" "$d" || die H4 "copy"
                blob="$(pa_git "$d" rev-parse HEAD~2:docs/old.md)"
                [ -f "$d/.git/objects/${blob:0:2}/${blob:2}" ] || die H4 "the historical blob is not a loose object"

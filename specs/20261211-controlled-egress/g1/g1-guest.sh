@@ -127,13 +127,38 @@ load_node() {
   PY="/opt/wellforge/python/$PYVER/bin/python3.13"
   FNS="/opt/wellforge/releases/$RID/wellforge/forge-node.py"
   SOCK="/run/user/$WF_UID/docker.sock"
+  DHOME="$G1/dockerhome"
   REL="/opt/wellforge/releases/$RID"
   CL="$REL/wellforge/forge-sched.py"
 }
 fn() { "$PY" -I -S -B "$FNS" "$@"; }
-fnsvc() { (cd / && sudo -u wellforge "$PY" -I -S -B "$FNS" "$@"); }
-wfdocker() { (cd / && sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
-  DOCKER_HOST="unix://$SOCK" docker "$@"); }
+# A20 (WF-008B): before every dispatch the node refuses ANY process carrying the service uid or gid outside its own unit
+# (`identity_conflict runtime_identity`, confirmed by a second snapshot 3 s later). So no driver process takes the service
+# identity while the node can dispatch (integration.md §7.45, third K3 pass): the daemon is inspected as root on its one
+# explicitly identified socket, the store is read as root (SQLite mode=ro), fixtures are written as root and handed to the
+# service identity by chown. The only exceptions are marked `A20-exempt` and are single, sub-second processes (the 3 s
+# recheck cannot see them twice) or run while the service's main process is paused. scripts/tests/wf008c-g1-a20.test.py.
+fnsvc() { (cd / && sudo -u wellforge "$PY" -I -S -B "$FNS" "$@"); }  # A20-exempt: images phase only, before any run exists
+# the node daemon, as root: only the socket at /run/user/<service uid>/docker.sock, owned by the service uid; an empty,
+# root-owned client home and config (no context, no credential helper, no registry auth)
+rootdocker_ok() {
+  [ "$SOCK" = "/run/user/$WF_UID/docker.sock" ] && [ -S "$SOCK" ] && [ "$(stat -c %u "$SOCK")" = "$WF_UID" ] || return 1
+  [ -d "$DHOME" ] || install -d -m 0700 -o root -g root "$DHOME"
+  [ "$(stat -c '%u %a' "$DHOME")" = "0 700" ]
+}
+wfdocker() { rootdocker_ok || { echo "wfdocker: the node socket is not $SOCK owned by uid $WF_UID" >&2; return 125; }
+  (cd / && env -i HOME="$DHOME" DOCKER_CONFIG="$DHOME" PATH=/usr/bin:/bin DOCKER_HOST="unix://$SOCK" docker "$@"); }
+# the store and the attempt files, read as root (never written: SQLite mode=ro; root's -shm, if any, is chowned by SQLite)
+svcread() { (cd / && env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$@"); }
+# git as root: rogit reads (never on a fixture it does not own), fxgit writes a fixture DIR and hands it to the service
+rogit() { (cd / && env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 git -c 'safe.directory=*' "$@"); }
+fxown() { chown -R wellforge:wellforge "$1"; }
+fxgit() { local d="$1" rc=0; shift
+  (cd / && env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 /bin/sh -c 'umask 022 && exec "$@"' \
+    fxgit git -c 'safe.directory=*' "$@") || rc=$?
+  fxown "$d"; return "$rc"; }
+fxput() { local rc=0; (umask 022; mkdir -p "$(dirname "$1/$2")" && cat > "$1/$2") || rc=$?; fxown "$1"; return "$rc"; }
+fxdir() { local rc=0; (umask 022; mkdir -p "$@") || rc=$?; fxown "$1"; return "$rc"; }
 status_json() { cat /run/wellforge/status.json 2>/dev/null; }
 status_phase() { status_json | jq_py phase 2>/dev/null; }
 phase_is() { [ "$(status_phase)" = "$1" ]; }
@@ -150,14 +175,13 @@ mkrepo() {
   local d="$G1/req/repo-$1"
   rm -rf "$d"; install -d -m 0755 "$G1/req"; install -d -m 0755 -o wellforge -g wellforge "$d"
   # umask 022 in every process that writes the repository (sudo imposes none on the CI runner, CI run 49272372774)
-  wgit() { (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 /bin/sh -c 'umask 022 && exec "$@"' \
-    wgit git -C "$d" -c user.name=wf-g1 -c user.email=wf-g1@example.invalid -c commit.gpgsign=false "$@"); }
+  wgit() { fxgit "$d" -C "$d" -c user.name=wf-g1 -c user.email=wf-g1@example.invalid -c commit.gpgsign=false "$@"; }
   wgit init -q -b main
-  sudo -u wellforge install -d -m 0755 "$d/docs" "$d/specs/0001-accept"
-  sudo -u wellforge sh -c 'umask 022; : > "$1/docs/.keep"' sh "$d"
+  fxdir "$d" "$d/docs" "$d/specs/0001-accept"
+  printf '' | fxput "$d" docs/.keep
   wgit add -A; wgit commit -q -m "chore: baseline"
   printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - docs/**\n---\n\n# Accept\n\n## Goal\n\nDocument the installed node.\n\n- AC-1: docs/accept.md exists\n' \
-    | sudo -u wellforge sh -c 'umask 022; cat > "$1"' sh "$d/specs/0001-accept/spec.md"
+    | fxput "$d" specs/0001-accept/spec.md
   wgit add -A; wgit commit -q -m "docs: spec 0001-accept"
   wgit rev-parse HEAD
 }
@@ -199,7 +223,7 @@ except Exception: print("unreadable")' "$G1/work/submit-$1.json")"
   elif [ -z "$3" ] && [ "$code" != accepted ] && [ "$code" != unreadable ]; then ev "$1" PASS "submit refused $code: $detail"
   else die "$1" "submit expected to be refused ${3:-(any code)}, got $code: $detail"; fi
 }
-facts() { (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$NR" facts --release "$REL" --state /var/lib/wellforge/state "$1") > "$2"; }
+facts() { (svcread "$NR" facts --release "$REL" --state /var/lib/wellforge/state "$1") > "$2"; }
 run_state() { facts "$1" "$G1/work/facts-poll.json" 2>/dev/null && jq_py run.state < "$G1/work/facts-poll.json" 2>/dev/null; }
 # wait_closed SCEN RUN SECONDS
 wait_closed() {
@@ -269,14 +293,13 @@ authorized_run() {
 d7_request() {
   local d="$G1/req/repo-d7-$1" base
   rm -rf "$d"; install -d -m 0755 "$G1/req"; install -d -m 0755 -o wellforge -g wellforge "$d"
-  dgit() { (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 /bin/sh -c 'umask 022 && exec "$@"' \
-    dgit git -C "$d" -c user.name=wf-g2 -c user.email=wf-g2@example.invalid -c commit.gpgsign=false "$@"); }
+  dgit() { fxgit "$d" -C "$d" -c user.name=wf-g2 -c user.email=wf-g2@example.invalid -c commit.gpgsign=false "$@"; }
   dgit init -q -b main
-  printf '# D7 fixture\n' | sudo -u wellforge sh -c 'umask 022; cat > "$1"' sh "$d/README.md"
+  printf '# D7 fixture\n' | fxput "$d" README.md
   dgit add -A; dgit commit -q -m "chore: baseline"
-  sudo -u wellforge install -d -m 0755 "$d/specs/0001-hello"
+  fxdir "$d" "$d/specs/0001-hello"
   printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - docs/hello.txt\n---\n\n# Hello\n\n## Goal\n\nAdd a greeting file under docs/.\n\n- AC-1: the implementation adds docs/hello.txt, whose content is exactly the line `hi` (the two bytes h, i and one newline), and changes no other file; the runner preparation commit (the spec base line the runner writes) is not part of the implementation\n' \
-    | sudo -u wellforge sh -c 'umask 022; cat > "$1"' sh "$d/specs/0001-hello/spec.md"
+    | fxput "$d" specs/0001-hello/spec.md
   dgit add -A; dgit commit -q -m "docs: spec 0001-hello"
   base="$(dgit rev-parse HEAD)"
   printf '{"schema":"wellforge-run-request/1","request_id":"g2-%s-%s","repo":"%s","base":"%s","feature":"specs/0001-hello","objective":"Add docs/hello.txt containing hi.","acceptance":["AC-1"],"profile":"native","rigor":"production","declared_risk":"low","harness":{"adapter":"claude-code"},"scope":{"paths":["docs/hello.txt"]},"envelope":{"backend":"container","network_policy":"controlled-egress","egress_profile":"%s"},"budgets":{"max_attempts":1,"max_remediation":0,"attempt_timeout_s":300,"run_wall_s":1800},"preauthorized":["spec-approval"]}\n' \
@@ -419,7 +442,7 @@ collect_diag() {
   d="$G1/evidence/diag/${PHASE:-none}-$run"
   install -d -m 0700 -o root -g root "$G1/evidence/diag" "$d"
   client status "$run" > "$d/status.json" 2>&1 || true
-  (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$NR" diag --release "$REL" --state /var/lib/wellforge/state \
+  (svcread "$NR" diag --release "$REL" --state /var/lib/wellforge/state \
     "$run") > "$d/diag.json" 2> "$d/diag.err" || true
   e="$(date -d "$(jq_py run.created_at < "$d/diag.json" 2>/dev/null || echo '2 hours ago')" +%s 2>/dev/null || date -d '2 hours ago' +%s)"
   e=$((e - 60)); now="$(date +%s)"
@@ -1066,7 +1089,9 @@ print(json.dumps(out, sort_keys=True))'
            "$REL/wellforge/forgesched/acceptance.py" "$REL/scripts/native-gate.py" "$REL/wellforge/history-verifier-image/definition.json"
            "$REL/config/gate-runtime.json")
   for f in /etc/wellforge/attempt-authorizations/*.json; do [ -e "$f" ] && TARGETS+=("$f"); done
+  # A20-exempt: one sub-second probe as the worker's mapped (subordinate) host uid
   AS_W="$(setpriv --reuid="$MAPPED" --regid="$MAPPED" --clear-groups /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2>&1 || true)"
+  # A20-exempt: one sub-second probe (the tamper write test as the service identity)
   AS_S="$(cd / && sudo -u wellforge /usr/bin/python3 -I -S -c "$HOSTPROG" "${TARGETS[@]}" 2>&1 || true)"
   ev tamper OBSERVED "as the worker's mapped host uid $MAPPED: $AS_W"
   ev tamper OBSERVED "as the service identity: $AS_S"
@@ -1480,7 +1505,7 @@ print(" ".join(sorted(set(walk(json.load(open(sys.argv[1])))))))' "$G1/work/list
   for f in "$G1"/state/runs-*.list; do
     [ -e "$f" ] || continue
     for r in $(sort -u "$f"); do
-      (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$NR" diag --release "$REL" --state /var/lib/wellforge/state "$r") 2>/dev/null \
+      (svcread "$NR" diag --release "$REL" --state /var/lib/wellforge/state "$r") 2>/dev/null \
         | /usr/bin/python3 -I -c 'import json,sys
 d=json.load(sys.stdin); s=d.get("summary") or {}
 print("%s state=%s result=%s a1_consumed=%s obligations=%s unreconciled=%s" % (s.get("run_id"), s.get("state"), s.get("result"), s.get("a1_consumed"), json.dumps(s.get("obligations"), sort_keys=True), json.dumps(s.get("unreconciled"))))' 2>&1 \

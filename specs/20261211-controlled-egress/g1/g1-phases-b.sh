@@ -22,8 +22,9 @@ STATE_DIR=/var/lib/wellforge/state
 UNIT=wellforge-node.service
 netpy() { /usr/bin/python3 -I "$NET" "$@"; }
 # as the service identity with the installed release's interpreter (the store's own reader and writer)
+# A20-exempt: claim2 only, the production guarded claim as the service identity, while the service's main process is paused
 netsvc() { (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$NET" "$@"); }
-xatt() { netsvc xatt --release "$REL" --state "$STATE_DIR" "$1" > "$2" || die "$3" "xatt $1: $(head -c 300 "$2")"; }
+xatt() { svcread "$NET" xatt --release "$REL" --state "$STATE_DIR" "$1" > "$2" || die "$3" "xatt $1: $(head -c 300 "$2")"; }
 hex8() { head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 # njudge SCEN ARGS...: one wf008c-g1-net.py judge, every line an evidence line; returns its exit (1 FAIL, 3 not exercised)
 njudge() {
@@ -108,7 +109,7 @@ phase_net() {
   trap 'rc=$?; [ -z "$TW" ] || wfdocker rm -f -v "$TW" > /dev/null 2>&1 < /dev/null || true; on_exit "$rc"' EXIT
   netpy n6spec --worker <(wfdocker inspect "$W" < /dev/null) --params "$(netpy net-params --mode twin --ports "$PORTS" --gateway "$GW" --relay-ip "$RIP" --host "$SHOST")" \
     > "$G1/work/net-twin-body.json" || die N6 "the twin's create body"
-  TW="$(cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin /usr/bin/python3 -I "$NET" engine-create --sock "$SOCK" --name "g1-n6-$(hex8)" \
+  TW="$(rootdocker_ok && cd / && env -i PATH=/usr/bin:/bin /usr/bin/python3 -I "$NET" engine-create --sock "$SOCK" --name "g1-n6-$(hex8)" \
     < "$G1/work/net-twin-body.json")" || die N6 "create the clean-bootstrap twin: $TW"
   printf '{}' | wfdocker start -a -i "$TW" > "$G1/work/net-twin.json" 2> "$G1/work/net-twin.err" || true
   TWX="$(wfdocker inspect --format '{{.State.ExitCode}}' "$TW" < /dev/null)"
@@ -208,8 +209,8 @@ phase_exitslice() {
   for try in 1 2; do
     delay=1.0; [ "$try" = 1 ] || delay=2.0
     EVT="$G1/work/exitslice-$try.starts"; : > "$EVT"
-    # the daemon's start events, streamed (exec: $! is the client's own sudo; stopped by that exact pid)
-    (cd / && exec sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
+    # the daemon's start events, streamed (exec: $! is the docker client itself; stopped by that exact pid)
+    (rootdocker_ok && cd / && exec env -i HOME="$DHOME" DOCKER_CONFIG="$DHOME" PATH=/usr/bin:/bin \
       DOCKER_HOST="unix://$SOCK" docker events --filter type=container --filter event=start \
       --format '{{.TimeNano}} {{.Actor.ID}} {{index .Actor.Attributes "wf.kind"}} {{index .Actor.Attributes "wf.attempt"}}') \
       > "$EVT" 2>/dev/null < /dev/null & EVP=$!
@@ -355,7 +356,7 @@ do_crash() {     # do_crash SCEN egress|runlocal
       || die 5.7b "catalogue growth (lines above)"
     # 5.8: the seeded look-alike on the worker's nonce (never started; removed by its exact id)
     netpy seedspec --worker <(wfdocker inspect "$W" < /dev/null) --image "$WID" > "$G1/work/$scen-seed-body.json"
-    TWIN="$(cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin /usr/bin/python3 -I "$NET" engine-create --sock "$SOCK" \
+    TWIN="$(rootdocker_ok && cd / && env -i PATH=/usr/bin:/bin /usr/bin/python3 -I "$NET" engine-create --sock "$SOCK" \
       --name "g1-twin-$(hex8)" < "$G1/work/$scen-seed-body.json")" || die 5.8 "seed the look-alike: $TWIN"
     wfdocker inspect "$TWIN" < /dev/null > "$G1/work/$scen-twin0.json"
     ev 5.8 OBSERVED "look-alike ${TWIN:0:12} created with the worker's wf.* labels and nonce $(jq_py 0.Config.Labels < "$G1/work/$scen-twin0.json" | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("wf.nonce"))')"
@@ -375,7 +376,7 @@ sys.exit(0 if a and a[0]["state"] not in ("running","claimed") else 1)' "$G1/wor
   sleep 15
   xatt "$RUN" "$G1/work/$scen-xatt2.json" "$scen"
   if [ "$mode" = egress ]; then
-    (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$NR" diag --release "$REL" --state "$STATE_DIR" "$RUN") \
+    (svcread "$NR" diag --release "$REL" --state "$STATE_DIR" "$RUN") \
       > "$G1/work/$scen-diag2.json" 2>/dev/null || printf '{}\n' > "$G1/work/$scen-diag2.json"
     wfdocker inspect "$TWIN" < /dev/null > "$G1/work/$scen-twin1.json" 2>/dev/null || printf '[]\n' > "$G1/work/$scen-twin1.json"
     njudge 5.8 judge-crash --stage twin --twin0 "$G1/work/$scen-twin0.json" --twin1 "$G1/work/$scen-twin1.json" \

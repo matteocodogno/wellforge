@@ -341,3 +341,15 @@ The paid integrated run. It is never started before all of these hold:
      holds the only copy.
   3. It runs `credential remove`, restarts the service, checks the slot is refused, and reports the A1 records.
 - **Teardown.** Then `collect` and `destroy`, as in §4.4.
+
+## The driver never takes the service identity while the node dispatches (A20, 2026-12-20)
+
+Before every dispatch, the node's A20 guard refuses any process with the service uid or gid outside its own unit
+(`identity_conflict runtime_identity`), and that refusal is permanent. The third round-13 K3 pass was refused this way,
+by the driver's own `sudo -u wellforge ... docker ps` sampler (integration.md §7.45). Since then:
+- the driver inspects the daemon as root, and only on `/run/user/<service uid>/docker.sock` (`rootdocker_ok`);
+- it reads the store as root (`svcread`, SQLite `mode=ro`);
+- it writes fixtures as root and hands them over with `chown` (`fxgit`, `fxput`, `fxdir`).
+
+Only the five commands marked `A20-exempt` switch identity. `scripts/tests/wf008c-g1-a20.test.py` enforces this. Never
+add a `sudo -u wellforge` without a reviewed exemption.
