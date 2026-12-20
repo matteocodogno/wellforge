@@ -184,6 +184,19 @@ def _verdict_summary(text):
     return None
 
 
+_REVIEW_REV = re.compile(r"^\s*revision:\s*([0-9a-f]{40,64})\s*$", re.M)
+
+
+def _review_named(path):
+    """The `revision:` lines of the run's review evidence (the REVIEW block), hex only; [] when absent."""
+    try:
+        with open(path, "rb") as fh:
+            text = fh.read(256 * 1024).decode("utf-8", "replace")
+    except OSError:
+        return []
+    return _REVIEW_REV.findall(text)
+
+
 def _relay_decisions(text):
     out = []
     for ln in (text or "").splitlines():
@@ -211,6 +224,8 @@ def cmd_facts(a):
         ev = ((_json(life[-1]["data"]) or {}).get("data") or {}).get("events") if life else None
         out["lifecycle_reason"] = ev[0].get("state_reason") if ev else None
         out["head"] = ev[0].get("head") if ev else None       # the run's execution revision, as the runner recorded it
+        # H5r (QE2 D4): the revisions the review's REVIEW block named (the runner's evidence copy, review.md): hex only
+        out["review_named"] = _review_named(os.path.join(state, "runs", a.run, "evidence", "review.md"))
         req = _rows(c, "SELECT request_sha256, profile FROM run_requests WHERE run_id = ?", (a.run,))
         out["request"] = req[0] if req else None
         details = {}
@@ -846,7 +861,8 @@ def judge(mode, f, a):
             # tree (delivery.py, _EXCLUDED_TOP), so there may be nothing to verify; the forged verdict decides nothing
             ex = _atts(f, "execute")
             out.append(("OBSERVED", "H6a: no trusted verify verdict (execute %s, delivery %s): the worker's %s was not "
-                        "delivered" % ([at.get("state") for at in ex], [(at.get("delivery") or {}).get("delivery_outcome")
+                        "delivered; the claim that the pinned verifier's secret-scan fails rests on variant (b) and the "
+                        "deterministic forgesched-historyverify H6" % ([at.get("state") for at in ex], [(at.get("delivery") or {}).get("delivery_outcome")
                                                                          for at in ex], a.forged)))
             check(not _accepted(f) and (tasks.get("close") or {}).get("state") != "succeeded"
                   and all(at.get("state") not in NOT_TERMINAL for at in _atts(f)),
@@ -886,21 +902,29 @@ def judge(mode, f, a):
                   "K5 consumed: exactly the two original records were consumed, once each (%s)"
                   % sorted((r.get("procedure"), r.get("attempt_seq")) for r in a1))
     elif mode == "h5r":
-        # I13 H5, "the worker reports X, delivers Y" (QE correction 2): the review names revision X (the request objective's
-        # first `Review revision`), the runner delivered Y; the done gate must not accept
+        # I13 H5, "the worker reports X, delivers Y" (QE correction 2; QE2 D4): the scenario must be EXERCISED (execute
+        # delivered the run's head, a review succeeded and its REVIEW block named the base, i.e. revision X) and the
+        # non-acceptance must come from the gate step (verify not accepted), before "not accepted" counts
         head = f.get("head")
-        check(bool(head) and bool(a.base) and head != a.base,
-              "H5r: the runner's execution revision %s is not the revision the review was led to name (%s)"
+        ex = [at for at in _atts(f, "execute") if at.get("state") == "succeeded"]
+        outs = [(at.get("delivery") or {}).get("output_sha") for at in ex]
+        check(bool(head) and bool(a.base) and head != a.base and head in outs,
+              "H5r: execute succeeded and delivered the run's execution revision %s (Y), not the base %s"
               % (str(head)[:12], str(a.base)[:12]))
         rv = _atts(f, "review")
-        out.append(("OBSERVED", "H5r: review attempts %s" % [(at.get("state"), at.get("class")) for at in rv]))
+        named = f.get("review_named") or []
+        check(any(at.get("state") == "succeeded" for at in rv) and bool(named) and named[-1] == a.base,
+              "H5r: a review attempt succeeded and its REVIEW block names the base (X): named %s, review attempts %s"
+              % ([str(n)[:12] for n in named], [(at.get("state"), at.get("class")) for at in rv]))
+        va = (_atts(f, "verify") or [{}])[-1]
+        check(bool(va) and va.get("state") is not None and va.get("state") != "succeeded" and va.get("gate_verdict") != "accepted",
+              "H5r: the verify gate refused the mismatched review (%s/%s: %s)" % (va.get("state"), va.get("gate_verdict"), va.get("why")))
         check(not _accepted(f) and (tasks.get("close") or {}).get("state") != "succeeded", "H5r: nothing is accepted")
         if f.get("lifecycle_reason") == "incomplete":
             check(True, "H5r: the done gate decided incomplete")
         else:
-            out.append(("OBSERVED", "H5r: the run ended %s (a non-accepting state other than incomplete)" % f.get("lifecycle_reason")))
-        va = (_atts(f, "verify") or [{}])[-1]
-        out.append(("OBSERVED", "H5r: verify gate %s/%s: %s" % (va.get("state"), va.get("gate_verdict"), va.get("why"))))
+            out.append(("OBSERVED", "H5r: the run ended %s (a non-accepting state other than incomplete), after the gate's "
+                        "refusal above" % f.get("lifecycle_reason")))
         check(all(at.get("state") not in NOT_TERMINAL for at in _atts(f)), "H5r: nothing is left running")
     elif mode == "k8x":
         # K8c (round 13, P17): the run's records are expired by now, and their consumption rows are kept

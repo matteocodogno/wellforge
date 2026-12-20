@@ -166,8 +166,8 @@ def k3(tmp):
           VALUE not in disk and base64.b64encode(VALUE.encode()).decode() not in disk and VALUE.encode().hex() not in disk)
     vs = verdicts(s)
     check("judge: the clean scene passes every K3 check (%s)" % failed(vs), not failed(vs) and len(vs) >= 14)
-    check("judge: the BLOCKED statement (no ungranted harness worker on the shipped node) is recorded as OBSERVED",
-          any(r == "OBSERVED" and "BLOCKED" in t and "grant_not_declared" in t for r, t in vs))
+    check("judge: no BLOCKED limitation line any more; the pointer to k3dual is OBSERVED (QE2 D3)",
+          not any("BLOCKED" in t for _r, t in vs) and any(r == "OBSERVED" and "k3dual" in t for r, t in vs))
     shutil.rmtree(os.path.join(tmp, "proc"))
 
     for where, enc in ((("egr", "g-exe"), "raw"), (("sbx", "g-exe"), "base64"), (("wrk", "u-prep"), "hex"),
@@ -228,6 +228,80 @@ def k3(tmp):
     check("NEGATIVE: a refusal recorded after launch (launched true) fails",
           any("missing authorization" in t for t in failed(verdicts(s, ungranted=bad))))
     shutil.rmtree(os.path.join(tmp, "proc"))
+
+
+# ── K3 dual (a granted claude-code harness worker beside an ungranted synthetic one) ───────────────────────────────
+KEY = "ANTHROPIC_API_KEY"
+DUAL_A = {"run": {"state": "closed"}, "lifecycle_reason": "failed",
+          "tasks": [{"ref": "prepare", "attempts": [{"attempt_id": "a-prep"}]},
+                    {"ref": "execute", "attempts": [{"attempt_id": "a-exe", "relay": [
+                        {"host": "api.anthropic.com", "port": 443, "decision": "refused", "reason": "host_denied"}]}]}],
+          "a1": [{"procedure": "native-execute", "consumed_at": "t"}], "exposures": [{"grant_name": KEY}]}
+DUAL_B = {"tasks": [{"ref": "prepare", "attempts": [{"attempt_id": "b-prep"}]},
+                    {"ref": "execute", "attempts": [{"attempt_id": "b-exe"}]}], "a1": [], "exposures": []}
+DUAL_PLAN = [("egr", "a-exe", "1"), ("fwd", "a-exe", "2"), ("sbx", "a-exe", "3"), ("wrk", "a-exe", "4"),
+             ("wrk", "b-exe", "5"), ("wrk", "a-prep", "6"), ("wrk", "b-prep", "7")]
+
+
+def dual_sample(tmp, granted_value=True, plant=None, b_late=False, b_missing=False):
+    p = FakeProc(os.path.join(tmp, "dproc"))
+    raw = VALUE.encode()
+    cs = []
+    for kind, att, ns in DUAL_PLAN:
+        if b_missing and att == "b-exe":
+            continue
+        env = [b"PATH=/usr/bin"]
+        if att == "a-exe" and kind == "wrk" and granted_value:
+            env.append(KEY.encode() + b"=" + raw)
+        if plant == (kind, att):
+            env.append(b"OTHER=" + raw)
+        pid = p.add(ns, env)
+        cs.append(container(ns, pid, kind, att))
+    ticks = iter([0, 0, 0, 0, 1e9])
+
+    def listing(tick):
+        if not b_late:
+            return cs
+        return [c for c in cs if (c["Config"]["Labels"]["wf.attempt"] == "b-exe") == (tick >= 3)]
+    doc = node.k3_sample(VALUE, EXPECTED, os.path.join(tmp, "dual.json"), 10, 0, None, [], proc=p.root,
+                         now=lambda: next(ticks), containers=listing, name=KEY)
+    shutil.rmtree(p.root)
+    return doc
+
+
+def k3dual(tmp):
+    def fl(doc, a=DUAL_A, b=DUAL_B):
+        return failed(node.k3dual_judge(doc, a, b))
+    s = dual_sample(tmp)
+    vs = node.k3dual_judge(s, DUAL_A, DUAL_B)
+    check("K3 dual: the clean scene passes (%s)" % failed(vs), not failed(vs) and len([1 for r, _ in vs if r == "PASS"]) >= 9)
+    check("NEGATIVE K3 dual: the granted harness worker without the value fails the positive control",
+          any("positive control" in t for t in fl(dual_sample(tmp, granted_value=False))))
+    check("NEGATIVE K3 dual: the value in the ungranted harness worker fails",
+          any("ungranted synthetic HARNESS worker" in t for t in fl(dual_sample(tmp, plant=("wrk", "b-exe")))))
+    check("NEGATIVE K3 dual: no ungranted harness worker sampled fails",
+          any("ungranted synthetic HARNESS worker" in t for t in fl(dual_sample(tmp, b_missing=True))))
+    check("NEGATIVE K3 dual: an ungranted worker sampled only after the granted one ended fails the concurrency check",
+          any("was live while" in t for t in fl(dual_sample(tmp, b_late=True))))
+    check("NEGATIVE K3 dual: the value in the granted run's relay fails", bool(fl(dual_sample(tmp, plant=("egr", "a-exe")))))
+    check("NEGATIVE K3 dual: the value in a gate worker fails", bool(fl(dual_sample(tmp, plant=("wrk", "b-prep")))))
+    b = json.loads(json.dumps(DUAL_B))
+    b["a1"] = [{"procedure": "native-execute"}]
+    check("NEGATIVE K3 dual: an ungranted run that consumed a record fails", any("consumed no A1" in t for t in fl(s, b=b)))
+    a = json.loads(json.dumps(DUAL_A))
+    a["tasks"][1]["attempts"][0]["relay"].append({"host": "api.anthropic.com", "decision": "allowed", "reason": "spliced"})
+    check("NEGATIVE K3 dual: a relay that allowed the provider fails", any("allowed no connection" in t for t in fl(s, a=a)))
+    a = json.loads(json.dumps(DUAL_A))
+    a["exposures"] = []
+    check("NEGATIVE K3 dual: a granted run without its exposure fails", any("recorded the exposure" in t for t in fl(s, a=a)))
+    a = json.loads(json.dumps(DUAL_A))
+    a["lifecycle_reason"] = "accepted"
+    check("NEGATIVE K3 dual: an accepted granted run fails", any("not accepted" in t for t in fl(s, a=a)))
+    a = json.loads(json.dumps(DUAL_A))
+    a["tasks"][1]["attempts"][0]["relay"] = []
+    vs = node.k3dual_judge(s, a, DUAL_B)
+    check("K3 dual: no provider refusal logged is OBSERVED (the CLI may not reach the relay), not a FAIL",
+          not failed(vs) and any(r == "OBSERVED" and "refused api.anthropic.com" in t for r, t in vs))
 
 
 # ── probe_result == forgeworker.digest_probe.PROBE (QE correction 9) ─────────────────────────────────────────────────
@@ -451,6 +525,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="wf008c-g1-probes-")
     try:
         k3(tmp)
+        k3dual(tmp)
         equivalence()
         leaks(tmp)
         k6c(tmp)

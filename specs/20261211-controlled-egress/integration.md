@@ -2515,3 +2515,31 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
   left unticked. 23 of 24 ACs proven; 22 local suites, 0 failed.
 - **Stopped** per the operator's instruction (a mandatory gate failed): no evaluation, done gate, PR or CI run 18. No
   product change, no remediation round, no provider spend.
+
+### 7.44 Round 13: the complete G1 acceptance matrix, driver-only probes (2026-12-20)
+
+- **Authorization:** remediation round 13 of 13, strictly scoped to completing the missing G1 acceptance evidence (operator,
+  2026-12-20); no product change, test hook, image republication or paid call. CI budget extended to 19: run 18 is
+  integration CI on the exact G1 candidate, run 19 the final protected PR.
+- **Matrix:** `g1/TRACEABILITY.md` maps every mandatory G1 scenario to its AC, required evidence, existing evidence and
+  planned verification. Two independent QE validations: `g1/TRACEABILITY-QE.md` (valid with corrections: B2 and part of
+  H5 feasible; A2/A3 not permitted as written; CI-on-candidate precondition) and `g1/TRACEABILITY-QE2.md` (ready with
+  corrections D1-D7, all applied). Both files carry the operator's decisions.
+- **Operator decisions:** (1) H5's two sub-cases without a driver-only path (verdict bound to another attempt, base or
+  plan; stale verdict replayed) are deterministic, on the real verifier binding path (`wf008c-h5-binding.test.py`), the
+  installed-node gap recorded; (2)/(O3) an 8-hour G1 window with a watchdog for every window kind; (3) `supplementary`
+  dropped (QE2 §5: no mandatory coverage lost); (5) sslip.io names and the literal N1 with the pinned CLI approved,
+  synthetic values only; (6) AAAA-only recorded as a fail-closed connection failure with zero bytes, not a policy refusal;
+  N6 by a fresh container created through the product's bootstrap; 5.7a through the production `Store.claim`; (O1) K3 by a
+  dual-adapter run with a real ungranted harness worker; (O2) I12b by X9 in `suites` plus the installed never-adopted
+  evidence, the literal installed `ownership_mismatch` a recorded gap; (O4) H8 CI-only.
+- **Built:** 22 driver phases in `g1/g1-phases-a.sh` and `g1/g1-phases-b.sh` (`k3`, `k3dual`, `k4n`, `k5d`, `h2`, `h3`,
+  `h4`, `h6`, `h7i`, `h5r`, `k6`, `k8x`, `fwdkill`, `exitslice`, `cancelloss`, `net`, `nonglobal`, `crash`, `crashrl`,
+  `n1s`, `n1c`, `evidence`), dispatched by `g1-guest.sh`; the `G1 SUMMARY` line and the host-invariant line written into
+  the evidence file. Deterministic judges with negative controls, mutation-checked: `wf008c-g1-probes`,
+  `wf008c-g1-judges`, `wf008c-g1-net`, `wf008c-h5-binding`, all in check-all and the CI workflow. RUNBOOK §2 and §4.3
+  updated.
+- **Freshness:** the official G1 ran on `733a556`; the installed path changed since (`supervisor.py`, `delivery.py`,
+  `wiring.py`, the Claude Code adapter), so the whole post list runs again on the new candidate. Previous evidence and
+  failed verdicts are kept.
+- **Next:** full local checks, CI run 18 on the exact candidate, then the G1 window only if it passes.

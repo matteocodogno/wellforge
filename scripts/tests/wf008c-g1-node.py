@@ -32,8 +32,10 @@ Subcommands:
   that name (`probe_result`, the test `forgeworker.digest_probe.PROBE` runs in-worker, applied host-side; equivalence is
   a unit test); `k3judge --refused FACTS` adds the controlled-egress run without a record (C) to the `network: none`
   run without a record (B): both must be refused before any harness worker launches, and their gate workers and history
-  verifiers, live while the granted worker holds the value, sampled absent. An ungranted HARNESS worker cannot exist on
-  this node with the shipped adapters (BLOCKED_UNGRANTED_WORKER, printed as an OBSERVED line). `leaks --exclude PREFIX` (deliberate placements, reported) and `--exempt-env-pidns PID`
+  verifiers, live while the granted worker holds the value, sampled absent. The ungranted concurrent HARNESS worker
+  is `k3dualjudge --summary FILE --granted FACTS --ungranted FACTS` (phase k3dual): the value in the granted claude-code
+  worker (named test match), absent from the ungranted probe-less synthetic harness worker sampled while the granted one
+  was live, absent elsewhere; the granted relay allowed nothing; the ungranted run consumed nothing. `leaks --exclude PREFIX` (deliberate placements, reported) and `--exempt-env-pidns PID`
   (the granted worker's own environment, counted apart as the live search's positive control).
   inotify --out FILE [--stop-file F] [--parent PID] PATH...
                               K6c: records every open/read of the watched credential sources (names only) until stopped.
@@ -434,21 +436,22 @@ def _attempts(facts):
     return {at.get("attempt_id"): t.get("ref") for t in facts.get("tasks") or [] for at in t.get("attempts") or []}
 
 
-BLOCKED_UNGRANTED_WORKER = (
-    "K3 BLOCKED (driver-only): no ungranted HARNESS worker can run beside a granted one on this node. A grant reaches a "
-    "worker only if the adapter declares its name (credentials.parse_grants: grant_not_declared; backends.base.check_launch: "
-    "the bootstrap protocol needs declared grants), and the synthetic adapter declares a name only through its digest "
-    "probe (acceptance.py launch), which makes every harness attempt of the node credential-bearing and so A1-gated "
-    "(supervisor._request, scheduler session); one adapter entry per kind (wiring.parse_adapters: name_not_kind), read "
-    "at service start. The concurrent ungranted containers sampled here are the ungranted runs' gate workers and history "
-    "verifiers; their harness attempts are refused before launch")
+# The node holds one adapter entry per kind (wiring.parse_adapters, name_not_kind). Under the synthetic entry WITH its digest
+# probe (the only way that kind declares a grant: credentials.parse_grants grant_not_declared otherwise) every synthetic
+# harness attempt is credential-bearing and A1-gated, so `k3` cannot hold an ungranted SYNTHETIC harness worker beside a
+# granted one; the ungranted concurrent harness worker is `k3dual` (a granted claude-code worker beside an ungranted
+# synthetic one, no probe, both kinds configured at once; operator decision 2026-12-20, QE2 O1).
+K3_DUAL_POINTER = ("K3: the ungranted concurrent HARNESS worker is phase k3dual (a granted claude-code worker beside an "
+                   "ungranted, probe-less synthetic worker); here: the ungranted runs' gate workers and verifiers, and their "
+                   "harness attempts refused before launch")
+PROVIDER_HOST = "api.anthropic.com"
 
 
 def k3_judge(summary, granted, ungranted, refused=None):
     """[(result, text)] (module docstring). Pure. `granted`: the controlled-egress run with its A1 records (run A);
     `ungranted`: run B, `network_policy: none` without a record; `refused`: run C, controlled egress without a record.
     Under the node's one adapter configuration with the digest probe (the only way a grant is delivered, see
-    BLOCKED_UNGRANTED_WORKER) both B and C are refused before any harness worker launches; their gate workers and
+    K3_DUAL_POINTER) both B and C are refused before any harness worker launches; their gate workers and
     history verifiers, live while A's worker holds the value, are the ungranted concurrent containers."""
     out = []
 
@@ -514,12 +517,74 @@ def k3_judge(summary, granted, ungranted, refused=None):
                                             at.get("message")]) and at.get("launched") is not True]
         check(bool(why), "K3/K6a: %s: its harness attempt was refused for the missing authorization before launch (%d)"
               % (label, len(why)))
-    out.append(("OBSERVED", BLOCKED_UNGRANTED_WORKER))
+    out.append(("OBSERVED", K3_DUAL_POINTER))
     out.append(("OBSERVED", "K3: no in-worker probe runs in a relay, forwarder or sandbox (they run the pinned enforcement "
                 "image's own programs, never the adapter's worker program); the host-side digest test applied to every "
                 "container is the probe's own (probe_result, unit-tested equivalent to forgeworker.digest_probe)"))
     out.append(("OBSERVED", "K3 sampler: %d tick(s), %d container(s) sampled, %d unreadable process read(s)" % (
         summary.get("ticks", 0), len(cs), sum(c.get("unreadable", 0) for c in cs))))
+    return out
+
+
+def k3dual_judge(summary, granted, ungranted, provider=PROVIDER_HOST):
+    """[(result, text)] for `k3dual`. Pure. `granted`: the claude-code run (run A) with its A1 record, the synthetic value
+    delivered as its grant (the sampler's `--name` is that grant's variable); `ungranted`: the synthetic run (run B,
+    `network: none`, no record, adapter entry without a digest probe, held). The value must be in A's harness worker
+    (positive control: the probe's own named test and the digest test) and absent from B's harness worker, sampled while
+    A's worker held it; absent from every other container; B consumed nothing; A's relay allowed nothing (the provider
+    host is not in the profile: no byte reaches it); A is not accepted."""
+    out = []
+
+    def check(ok, text, observed=False):
+        out.append(("PASS" if ok else ("OBSERVED" if observed else "FAIL"), text))
+    ga, ua = _attempts(granted), _attempts(ungranted)
+    cs = [c for c in summary.get("containers") or [] if c.get("ticks")]
+    present = lambda c: c.get("digest_present") or c.get("encoding_hits") or "match" in (c.get("named") or [])  # noqa: E731
+
+    def side(c):
+        att = c.get("attempt")
+        return ("granted", ga[att]) if att in ga else ("ungranted", ua[att]) if att in ua else ("other", None)
+    gw = [c for c in cs if c.get("kind") == "wrk" and side(c) == ("granted", "execute")]
+    uw = [c for c in cs if c.get("kind") == "wrk" and side(c) == ("ungranted", "execute")]
+    check(bool(gw) and all(c.get("digest_present") and "match" in (c.get("named") or []) for c in gw),
+          "K3 dual positive control: the granted claude-code harness worker holds the value (the probe's named test match, "
+          "the digest test present; %d sampled)" % len(gw))
+    check(bool(uw) and not any(present(c) for c in uw) and all((c.get("named") or ["absent"]) == ["absent"] for c in uw),
+          "K3 dual: the ungranted synthetic HARNESS worker (no record, no probe, network none) launched, was sampled, and "
+          "the value is absent from it (%d sampled: %s)" % (len(uw), sorted({tuple(c.get("named") or []) for c in uw})))
+    if gw and uw:
+        lo, hi = min(c["first_tick"] for c in gw), max(c["last_tick"] for c in gw)
+        conc = [c for c in uw if c["first_tick"] <= hi and c["last_tick"] >= lo]
+        check(bool(conc), "K3 dual: the ungranted harness worker was live while the granted one held the value (%d of %d; "
+              "granted ticks %d..%d, ungranted %s)" % (len(conc), len(uw), lo, hi,
+                                                       [(c["first_tick"], c["last_tick"]) for c in uw]))
+    else:
+        check(False, "K3 dual: concurrency could not be judged (granted %d, ungranted %d sampled)" % (len(gw), len(uw)))
+    others = [c for c in cs if c not in gw]
+    leaked = [(side(c)[0], c.get("kind"), side(c)[1], c.get("id")) for c in others if present(c)]
+    check(not leaked, "K3 dual: the value is absent from every other live container (%d sampled); present in %s"
+          % (len(others), leaked or "none"))
+    for kind, label in (("egr", "relay"), ("fwd", "forwarder"), ("sbx", "sandbox")):
+        n = [c for c in others if c.get("kind") == kind and side(c)[0] == "granted"]
+        check(bool(n) and not any(present(c) for c in n), "K3 dual: the granted run's %s sampled live and absent (%d)"
+              % (label, len(n)))
+    check(not (ungranted.get("a1") or []) and not (ungranted.get("exposures") or []),
+          "K3 dual: the ungranted run consumed no A1 record and recorded no credential exposure")
+    check(any(r.get("procedure") == "native-execute" and r.get("consumed_at") for r in granted.get("a1") or [])
+          and bool(granted.get("exposures")),
+          "K3 dual: the granted run consumed its native-execute record and recorded the exposure (%s)"
+          % sorted({e.get("grant_name") for e in granted.get("exposures") or []}))
+    relay = [d for t in granted.get("tasks") or [] if t.get("ref") == "execute" for at in t.get("attempts") or []
+             for d in at.get("relay") or []]
+    allowed = [d for d in relay if d.get("decision") == "allowed"]
+    check(not allowed, "K3 dual: the granted run's relay allowed no connection (the profile lists no provider host): %d "
+          "allowed of %d logged" % (len(allowed), len(relay)))
+    denied = [d for d in relay if d.get("host") == provider and d.get("decision") != "allowed"]
+    check(bool(denied), "K3 dual: the relay refused %s (%s)" % (provider, sorted({str(d.get("reason")) for d in denied})),
+          observed=not denied)
+    acc = (granted.get("run") or {}).get("state") == "closed" and granted.get("lifecycle_reason") == "accepted"
+    check(not acc, "K3 dual: the granted run is not accepted (its provider is denied)")
+    out.append(("OBSERVED", "K3 dual sampler: %d tick(s), %d container(s) sampled" % (summary.get("ticks", 0), len(cs))))
     return out
 
 
@@ -617,6 +682,10 @@ def main(argv):
     s.add_argument("--granted", required=True)
     s.add_argument("--ungranted", required=True)
     s.add_argument("--refused")
+    s = sub.add_parser("k3dualjudge")
+    s.add_argument("--summary", required=True)
+    s.add_argument("--granted", required=True)
+    s.add_argument("--ungranted", required=True)
     s = sub.add_parser("leaks")
     s.add_argument("--label", required=True)
     s.add_argument("--journal", action="store_true")
@@ -641,6 +710,10 @@ def main(argv):
         res = k3_judge(json.load(open(a.summary)), json.load(open(a.granted)), json.load(open(a.ungranted)),
                        json.load(open(a.refused)) if a.refused else None)
         for r, t in res:
+            ev("K3", r, t)
+        return 1 if FAILS else 0
+    if a.cmd == "k3dualjudge":
+        for r, t in k3dual_judge(json.load(open(a.summary)), json.load(open(a.granted)), json.load(open(a.ungranted))):
             ev("K3", r, t)
         return 1 if FAILS else 0
     if a.cmd == "inotifyjudge":

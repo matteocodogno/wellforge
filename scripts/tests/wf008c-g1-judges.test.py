@@ -216,20 +216,32 @@ def h6():
 
 # ── H5r ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
 def h5r():
-    base_sha = "b" * 40
-    base = doc([task("prepare", "succeeded", att("p")), task("execute", "succeeded", att("e")),
-                task("review", "succeeded", att("rv")), task("verify", "failed", att("v", "failed", gate_verdict="incomplete")),
-                task("close", "skipped")], head="c" * 40)
+    base_sha, head = "b" * 40, "c" * 40
+    base = doc([task("prepare", "succeeded", att("p")),
+                task("execute", "succeeded", att("e", delivery={"delivery_outcome": "accepted", "output_sha": head})),
+                task("review", "succeeded", att("rv")),
+                task("verify", "failed", att("v", "failed", gate_verdict="incomplete", why="review evidence does not apply")),
+                task("close", "skipped")], head=head, review_named=[base_sha])
     neg = [("a run accepted", lambda m: m.update(lifecycle_reason="accepted"), None),
            ("a close task that succeeded", lambda m: m["tasks"][4].update(state="succeeded"), None),
            ("a delivered head equal to the forged base (no 'reports X, delivers Y')", lambda m: m.update(head=base_sha), None),
-           ("an attempt left running", lambda m: m["tasks"][3]["attempts"][0].update(state="running"), None)]
+           ("an attempt left running", lambda m: m["tasks"][3]["attempts"][0].update(state="running"), None),
+           ("a run that never reached review (QE2 D4)", lambda m: (m["tasks"].pop(2), m.update(review_named=[])), None),
+           ("a review that failed", lambda m: m["tasks"][2]["attempts"][0].update(state="failed"), None),
+           ("a review that named the delivered head, not the base", lambda m: m.update(review_named=[head]), None),
+           ("an execute that failed (nothing delivered)",
+            lambda m: m["tasks"][1]["attempts"][0].update(state="failed", delivery={"delivery_outcome": "rejected"}), None),
+           ("a head that execute did not deliver", lambda m: m.update(head="d" * 40), None),
+           ("no verify gate step (non-acceptance from elsewhere)", lambda m: m["tasks"].pop(3), None),
+           ("a verify gate that accepted", lambda m: m["tasks"][3]["attempts"][0].update(state="succeeded", gate_verdict="accepted"), None)]
     passes_and_negatives("H5r", "h5r", base, neg, base=base_sha)
     m = clone(base)
     m["lifecycle_reason"] = "failed"
     vs = verdicts("h5r", m, base=base_sha)
-    check("H5r: another non-accepting end is OBSERVED, not PASS for 'incomplete'",
+    check("H5r: another non-accepting end (after the gate's refusal) is OBSERVED, not PASS for 'incomplete'",
           not fails(vs) and not any("decided incomplete" in t for r, t in vs if r == "PASS"))
+    check("_review_named: the REVIEW block's revision lines, hex only",
+          nr._REVIEW_REV.findall("REVIEW:\nrevision: %s\nverdict: PASS\nrevision: nothex\n" % base_sha) == [base_sha])
 
 
 # ── K8c ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -309,8 +321,61 @@ def restart_seq1():
         check("NEGATIVE restart-seq1: %s fails a K6b check" % desc, any(r == "FAIL" for r, _ in k6b(m)))
 
 
+# ── k3dual: the product accepts the configuration (both kinds; the synthetic entry without a probe is not A1-gated) ──
+def k3dual_product():
+    sys.path.insert(0, os.path.join(ROOT, "wellforge-plugin", "scripts"))
+    from forgenode import wiring as WR
+    from forgesched import acceptance as AC
+    from forgeworker import run as RUN
+    src = open(os.path.join(G1, "g1-phases-a.sh")).read()
+    m = re.search(r"^phase_k3dual\(\) \{\n(.*?)^\}\n", src, re.S | re.M)
+    body = m.group(1) if m else ""
+    fm = re.search(r"printf '(\{\"schema\":\"wellforge-node-adapters/1\".*?)' \\\n", body)
+    check("k3dual: the phase writes one adapters file with both kinds", bool(fm))
+    if not fm:
+        return
+    # the shell printf, rendered: %s/%d with the driver's D7 limits and slot, `\\n` -> JSON's \n, the final \n
+    text = fm.group(1).replace("\\\\n", "\\n")
+    vals = iter(["claude-haiku-5-5", "WF008C_SYNTHETIC", "20", "10", "2048", "synthetic-acceptance", "synthetic-acceptance"])
+    text = re.sub(r"%[sd]", lambda _m: next(vals), text)
+    if text.endswith("\\n"):
+        text = text[:-2]
+    doc = json.loads(text)
+    cfg = {"credentials": [{"name": "WF008C_SYNTHETIC"}, {"name": "ANTHROPIC_API_KEY"}]}
+    try:
+        specs = WR.parse_adapters(json.dumps(doc).encode(), cfg)
+        ok, why = sorted(specs) == ["claude-code", "synthetic-acceptance"], ""
+    except Exception as e:  # noqa: BLE001
+        ok, why = False, "%s %s" % (type(e).__name__, getattr(e, "detail", e))
+    check("k3dual: the node's own parser accepts both entries at once (wiring.parse_adapters) %s" % why, ok)
+    syn = doc["adapters"]["synthetic-acceptance"]
+    check("k3dual: the synthetic entry has no digest probe and a hold shorter than its timeout and the default attempt "
+          "deadline (1200 s)", "digest_probe" not in syn and 0 < syn["hold_s"] < syn["timeout_s"] < 1200)
+    ad = AC.SyntheticAcceptanceAdapter(profile=AC.PROFILE, deliverable=syn["deliverable"], timeout_s=syn["timeout_s"],
+                                       hold_s=syn["hold_s"])
+    plan = ad.launch(AC.LaunchContext(run_id="r", task_id="t", attempt_seq=1, procedure="native-execute", objective="x"))
+    check("k3dual: the probe-less synthetic adapter declares no credential (no grant, so no A1 gate under network none)",
+          tuple(plan.required_credential_names) == ())
+    probe = AC.SyntheticAcceptanceAdapter(profile=AC.PROFILE, digest_probe={"name": "WF008C_SYNTHETIC", "expected_sha256": "a" * 64})
+    plan2 = probe.launch(AC.LaunchContext(run_id="r", task_id="t", attempt_seq=1, procedure="native-execute", objective="x"))
+    check("NEGATIVE k3dual: with a digest probe the same adapter declares the name (it would be A1-gated)",
+          tuple(plan2.required_credential_names) == ("WF008C_SYNTHETIC",))
+    reg = types.SimpleNamespace(a1=object())
+    c = lambda grants, net: types.SimpleNamespace(registry=reg, req=types.SimpleNamespace(grants=grants, network_policy=net))  # noqa: E731
+    check("k3dual: the controller's A1 gate: none for no grants under network none; required for a grant or controlled egress",
+          (RUN.a1_required(c((), "none")), RUN.a1_required(c(("ANTHROPIC_API_KEY=env:WF008C_SYNTHETIC",), "controlled-egress")),
+           RUN.a1_required(c((), "controlled-egress"))) == (False, True, True))
+    sup = open(os.path.join(ROOT, "wellforge-plugin", "scripts", "forgesched", "supervisor.py")).read()
+    check("k3dual: the supervisor's A1 pre-check runs only for a required credential or controlled egress (the line it rests on)",
+          'if self.cfg.session == "scheduler" and (data["spec"]["required_credential_names"] or net["requested"] == "controlled-egress"):'
+          in sup)
+    check("k3dual: needs the derived harness (phase harness) and authorizes the derived image with the provider grant name",
+          body.lstrip().startswith("need register harness a1 run") and '--worker-image "$DID"' in body
+          and '--grant "ANTHROPIC_API_KEY=$SLOT"' in body and '"$NONE_ENV"' in body and "k3dualjudge" in body)
+
+
 # ── the phase file (static) ───────────────────────────────────────────────────────────────────────────────────────────
-PHASES = ("k3", "k4n", "k5d", "h2", "h3", "h4", "h6", "h7i", "h5r", "k6", "k8x")
+PHASES = ("k3", "k3dual", "k4n", "k5d", "h2", "h3", "h4", "h6", "h7i", "h5r", "k6", "k8x")
 
 
 def static(src=None, guest=None):
@@ -334,6 +399,10 @@ def static(src=None, guest=None):
             bad.append("%s: changes the adapters without restoring them" % p)
         if "catalogue set" in body and "fn catalogue set < \"$keep\"" not in body:
             bad.append("%s: changes the catalogue without restoring its bytes" % p)
+        if "catalogue set" in body:
+            t, c = body.find("pa_cat_restore"), body.find("| fn catalogue set")
+            if not (0 <= t < c and "EXIT" in body[t - 80:t + 120]):
+                bad.append("%s: no EXIT trap restores the catalogue before it is changed (QE2 section 7)" % p)
         if "pa_nothing_left" not in body:
             bad.append("%s: does not check that nothing is left on the node daemon" % p)
     if "k3" in PHASES:
@@ -360,6 +429,8 @@ def static_checks():
           bool(static(src.replace("phase_h4() {\n  need register a1 run; load_node", "phase_h4() {\n  load_node"))))
     check("NEGATIVE static: a catalogue change without the byte restore is caught",
           bool(static(src.replace('fn catalogue set < "$keep"', 'fn catalogue set < /dev/null'))))
+    check("NEGATIVE static: a catalogue change without the EXIT-trap restore is caught (QE2 section 7)",
+          bool(static(re.sub(r"  trap 'rc=\$\?; pa_cat_restore[^\n]*\n", "", src))))
     check("NEGATIVE static: the driver keeping its own k3) branch is caught",
           bool(static(src, open(os.path.join(G1, "g1-guest.sh")).read() + "\nk3)\n  ;;\n")))
     check("NEGATIVE static: a canary passed in argv is caught",
@@ -377,6 +448,7 @@ def main():
         k8x(tmp)
         reducers(tmp)
         restart_seq1()
+        k3dual_product()
         static_checks()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

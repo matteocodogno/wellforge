@@ -10,6 +10,11 @@
 #                  controlled egress, both without a record, refused before a harness worker, their gate workers and
 #                  verifiers live beside A's; an ungranted HARNESS worker is BLOCKED on the shipped node), and K7 live:
 #                  the search while A's worker holds the value, its workspace volume included
+#   k3dual P1     K3 with a real ungranted concurrent HARNESS worker (operator decision 2026-12-20, QE2 O1): both adapter
+#                  kinds at once: `claude-code` (granted: the synthetic value as ANTHROPIC_API_KEY, profile without the
+#                  provider host, so the relay refuses it and no byte reaches it) beside `synthetic-acceptance` with no
+#                  digest probe and a hold (ungranted: `network: none`, no record); value in the granted worker, absent
+#                  from the ungranted harness worker sampled while the granted one held it
 #   k4n    P2      K4 negative: a wrong expected digest -> `mismatch`, the attempt does not count; the probe line names only
 #                  the wrong digest's prefix and no other hex; no execute attempt reports match
 #   k5d    P3      K5/N3 dispatch-time refusals, one run per case: missing; another digest/sequence/procedure; expired;
@@ -106,6 +111,15 @@ pa_verdicts() {
   done
   [ "$n" -gt 0 ] && [ "$bad" = 0 ]
 }
+# pa_cat_restore KEEP: the catalogue's exact saved bytes back, if they differ (idempotent; safe in an EXIT trap: never dies)
+pa_cat_restore() {
+  [ -s "$1" ] || return 0
+  if ! cmp -s "$1" /etc/wellforge/egress.json; then
+    fn catalogue set < "$1" > "$G1/work/catalogue-restore-trap.json" 2>&1 || ev K5 FAIL "catalogue restore from $1 failed"
+  fi
+  cmp -s "$1" /etc/wellforge/egress.json && ev K5 INFO "catalogue bytes equal the saved copy" || ev K5 FAIL "catalogue differs from the saved copy"
+  return 0
+}
 pa_nothing_left() { [ -z "$(left_wf)" ] || die "$1" "containers left on the node daemon: $(left_wf)"; ev "$1" PASS "nothing of the phase's runs is left on the node daemon"; }
 pa_run_ids() { client list 2>/dev/null | /usr/bin/python3 -I -c 'import json,sys
 def walk(o):
@@ -129,6 +143,30 @@ print(" ".join(sorted({(a.get("delivery") or {}).get("output_sha") for t in f["t
   done
   [ "$hit" = 0 ] || die "$1" "a delivered revision holds the worker's $3"
   ev "$1" PASS "the worker's $3 is in none of the run's $n delivered revision(s) (the runner owns .forge)"
+}
+
+# pa_attempt_worker RUN REF SECS: the live worker container (wf.kind=wrk) of RUN's running REF attempt, waited for
+pa_attempt_worker() {
+  local i aid w
+  for ((i = 0; i < $3; i += 3)); do
+    facts "$1" "$G1/work/facts-wait.json" 2>/dev/null || { sleep 3; continue; }
+    aid="$(/usr/bin/python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1]))
+a=[x for t in f.get("tasks") or [] if t.get("ref")==sys.argv[2] for x in t.get("attempts") or [] if x.get("state") in ("running","claimed")]
+print(a[-1]["attempt_id"] if a else "")' "$G1/work/facts-wait.json" "$2")"
+    if [ -n "$aid" ]; then
+      w="$(wfdocker ps -q --filter label=wf.kind=wrk --filter "label=wf.attempt=$aid" < /dev/null | head -1)"
+      if [ -n "$w" ]; then printf '%s' "$w"; return 0; fi
+    fi
+    sleep 3
+  done
+  return 1
+}
+# pa_patch_req SRC DST PROFILE: a copy of a request with a fresh request id and the given egress profile (0644)
+pa_patch_req() {
+  /usr/bin/python3 -I -c 'import json,os,sys
+r=json.load(open(sys.argv[1])); r["request_id"]="%s-%s" % (r["request_id"][:40], os.urandom(4).hex())
+r["envelope"]["egress_profile"]=sys.argv[3]; open(sys.argv[2],"w").write(json.dumps(r)+"\n")' "$1" "$2" "$3" || die patch "request patch"
+  chmod 0644 "$2"; printf '%s' "$2"
 }
 
 # P16 (K7 live): while the granted worker W holds the value: every process's argv and every environment but W's own
@@ -166,7 +204,7 @@ phase_k3() {
   skip_if_done k3
   # K3 (§2.3 step 6a; matrix P1 as amended by QE correction 9, within what the shipped node allows): adapters WITH the
   # digest probe (the only way a grant reaches a worker: an undeclared grant is refused grant_not_declared, see
-  # wf008c-g1-node.py BLOCKED_UNGRANTED_WORKER), a 420 s hold. Run A: controlled egress with its records: the value reaches
+  # wf008c-g1-node.py K3_DUAL_POINTER; the ungranted HARNESS worker is phase k3dual), a 420 s hold. Run A: controlled egress with its records: the value reaches
   # its execute and review workers. Once A's execute worker is held: run B (`network: none`, no record) and run C
   # (controlled egress, no record): both refused before any harness worker (K6a); their gate workers and history
   # verifiers run while A's worker holds the value: the ungranted concurrent containers, sampled absent
@@ -199,6 +237,64 @@ phase_k3() {
   pa_nothing_left K3
   set_adapters 0 yes allowed; restart_ready K3
   mark k3
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_k3dual() {
+  need register harness a1 run; load_node
+  skip_if_done k3dual
+  # K3 with a real ungranted concurrent HARNESS worker (QE2 O1, operator 2026-12-20). One entry per kind
+  # (wiring.parse_adapters), two kinds, both configured at once:
+  #  - claude-code, credential_slot = the synthetic slot (as n1c): run A, controlled egress under the synthetic profile
+  #    (no provider host: every CONNECT to the provider is refused by the relay, no byte reaches it, nothing billable),
+  #    one A1 record granting ANTHROPIC_API_KEY from the synthetic slot, worker = the derived harness image;
+  #  - synthetic-acceptance WITHOUT a digest probe and with a 900 s hold: run B, network none, no record. No required
+  #    credential and no controlled egress, so no A1 gate (supervisor._request, run.a1_required) and no grant: a live,
+  #    genuinely ungranted harness worker. B starts first and is held; A runs inside B's hold.
+  printf '{"schema":"wellforge-node-adapters/1","adapters":{"claude-code":{"kind":"claude-code","model":"%s","bare":false,"credential_slot":"%s","timeout_s":900,"max_turns":{"native-execute":%d,"native-review":%d},"max_output_tokens":%d},"%s":{"kind":"%s","deliverable":{"path":"docs/accept.md","content":"# Accepted\\n"},"timeout_s":1000,"hold_s":900}}}\n' \
+    "$D7_MODEL" "$SLOT" "$D7_TURNS_EXECUTE" "$D7_TURNS_REVIEW" "$D7_OUTPUT_CAP" "$SYN" "$SYN" | fn adapters set > "$G1/work/adapters-k3dual.json" \
+    || die K3d "adapters set (both kinds): $(head -c 400 "$G1/work/adapters-k3dual.json")"
+  restart_ready K3d
+  ev K3d OBSERVED "adapters: claude-code (slot $SLOT) and $SYN (no digest probe, hold 900 s) configured at once"
+  local stop="$G1/work/k3dual.stop" pidk base f rb wb x f0 fa d ra
+  rm -f "$stop" "$G1/work/k3dual-summary.json"
+  pa_decrypt | /usr/bin/python3 -I "$HELPER" k3 --expected "$(cat "$G1/evidence/k-expected.sha256")" --name ANTHROPIC_API_KEY \
+    --out "$G1/work/k3dual-summary.json" --seconds 3000 --interval 0.2 --stop-file "$stop" --parent $$ -- \
+    sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
+    DOCKER_HOST="unix://$SOCK" docker > "$G1/work/k3dual-sampler.log" 2>&1 &
+  pidk=$!
+  base="$(mkrepo k3d-ungranted)"; f="$(mkreq k3d-ungranted "$G1/req/repo-k3d-ungranted" "$base" "$NONE_ENV")"
+  rb="$(submit K3d "$f")"
+  wb="$(pa_attempt_worker "$rb" execute 900)" || { touch "$stop"; die K3d "the ungranted synthetic harness worker never ran"; }
+  ev K3d OBSERVED "ungranted run $rb: its synthetic harness worker $wb is live and held; submitting the granted claude-code run"
+  x="$(d7_request k3dual)"; f0="${x%% *}"
+  fa="$(pa_patch_req "$f0" "$G1/req/k3dual-granted.json" "$SPROFILE")"
+  d="$(rdigest "$fa")"; [[ "$d" =~ ^[0-9a-f]{64}$ ]] || die K3d "request digest: $d"
+  fn authorize-attempt --request-digest "$d" --procedure native-execute --attempt-seq 1 --profile "$SPROFILE" --worker-image "$DID" \
+    --enforcement-image "$EID" --grant "ANTHROPIC_API_KEY=$SLOT" --ttl-s 3600 > "$G1/work/a1-k3dual.json" \
+    || die K3d "authorize-attempt: $(head -c 400 "$G1/work/a1-k3dual.json")"
+  ra="$(submit K3d "$fa")"
+  wait_closed K3d "$ra" 1500
+  if wfdocker inspect "$wb" > /dev/null 2>&1 < /dev/null; then
+    ev K3d PASS "the ungranted harness worker $wb was still held when the granted run closed"
+  else
+    ev K3d OBSERVED "the ungranted harness worker $wb ended before the granted run closed (overlap judged from the samples)"
+  fi
+  touch "$stop"; wait "$pidk" || die K3d "the sampler failed: $(tail -c 400 "$G1/work/k3dual-sampler.log" | tr '\n' ' ')"
+  cat "$G1/work/k3dual-sampler.log" >> "$EVF"
+  client cancel "$rb" > "$G1/work/cancel-k3dual.json" 2>&1 || die K3d "cancel the ungranted run: $(head -c 300 "$G1/work/cancel-k3dual.json")"
+  wait_closed K3d "$rb" 900
+  facts "$ra" "$G1/work/facts-k3dual-a.json" || die K3d "facts (granted)"
+  facts "$rb" "$G1/work/facts-k3dual-b.json" || die K3d "facts (ungranted)"
+  /usr/bin/python3 -I "$HELPER" k3dualjudge --summary "$G1/work/k3dual-summary.json" --granted "$G1/work/facts-k3dual-a.json" \
+    --ungranted "$G1/work/facts-k3dual-b.json" | tee -a "$EVF"
+  [ "${PIPESTATUS[0]}" = 0 ] || die K3d "delivery only to the authorized harness worker, beside an ungranted one (lines above)"
+  cp "$G1/work/k3dual-summary.json" "$G1/evidence/k3dual-summary.json"
+  pa_decrypt | /usr/bin/python3 -I "$HELPER" leaks --label k3dual --journal --proc /var/lib/wellforge /etc/wellforge /run/wellforge \
+    "/run/user/$WF_UID" /var/log /tmp /var/tmp "$G1/evidence" | tee -a "$EVF" || die K7 "the synthetic value at rest after the claude-code run"
+  pa_nothing_left K3d
+  set_adapters 0 yes allowed; restart_ready K3d
+  mark k3dual
 }
 
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -237,6 +333,8 @@ phase_k5d() {
   # the policy case's record is written against a CHANGED catalogue (one more host in the synthetic profile: another policy
   # digest), then the exact catalogue bytes are restored before any submit; the run's relay policy is the original one
   keep="$G1/work/egress.json.keep-k5d"; cp -p /etc/wellforge/egress.json "$keep"; h0="$(sha256sum "$keep" | cut -c1-64)"
+  # a `die` between the catalogue change and its restore still restores the exact bytes (QE2 §7): never dies itself
+  trap 'rc=$?; pa_cat_restore "$G1/work/egress.json.keep-k5d"; on_exit "$rc"' EXIT
   for c in missing other expired profile wimage eimage grant policy; do
     base="$(mkrepo "k5d-$c")"; f="$(mkreq "k5d-$c" "$G1/req/repo-k5d-$c" "$base" "$EGRESS_ENV")"; d="$(rdigest "$f")"
     [[ "$d" =~ ^[0-9a-f]{64}$ ]] || die K5 "request digest ($c): $d"
@@ -265,6 +363,7 @@ sys.stdout.write(json.dumps(d) + "\n")' "$keep" "$SPROFILE" | fn catalogue set >
     esac
     cases+=("$c"); RUNS[$c]="$f"
   done
+  pa_cat_restore "$keep"; trap 'on_exit $?' EXIT
   sleep 5                          # the expired case's 1 s record is past its expiry before any dispatch
   for c in "${cases[@]}"; do run="$(submit K5 "${RUNS[$c]}")"; RUNS[$c]="$run"; done
   for c in "${cases[@]}"; do wait_closed K5 "${RUNS[$c]}" 1800; done
@@ -466,6 +565,7 @@ phase_h6() {
       pa_judged "H6-$v" "$run" h6 --digest "$dg" --hv-image "$HID" --expect-findings conf/a.env \
         --forged .forge/runs/0001-accept/verify-forged.json
       pa_not_delivered H6 "$G1/work/facts-H6-$v-$run.json" .forge/runs/0001-accept/verify-forged.json
+      ev H6 INFO "H6 (a) shows the forged verdict decided nothing; the claim that the pinned verifier's secret-scan fails rests on variant (b) and the deterministic forgesched-historyverify H6"
     else
       pa_judged "H6-$v" "$run" h6 --digest "$dg" --hv-image "$HID" --expect-findings conf/a.env --expect-exclusions file:.gitleaksignore
     fi

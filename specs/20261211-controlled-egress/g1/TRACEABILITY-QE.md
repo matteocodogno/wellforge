@@ -211,3 +211,7 @@ Recorded verbatim in substance from the operator's answer to the six questions; 
    - 5.7a second claim: exercise the actual production guarded-store claim path and prove that no second grant or side effect occurs.
 
 Standing: no product changes, test hooks, image republication, paid calls or further remediation rounds. The guest is provisioned only after CI 18 passes. Any mandatory requirement left unproven stops closure.
+
+## Operator decisions after QE2 (2026-12-20)
+
+See TRACEABILITY.md, "Operator decisions after QE2" and "Status after the round-13 implementation": O1 dual-adapter K3 required; O2 I12b by X9 plus installed never-adopted evidence, literal installed `ownership_mismatch` a recorded gap; O3 8-hour window with a watchdog for every window kind; O4 H8 CI-only; `supplementary` dropped.

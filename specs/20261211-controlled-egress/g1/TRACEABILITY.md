@@ -235,3 +235,26 @@ Recorded verbatim in substance from the operator's answer to the six questions; 
    - 5.7a second claim: exercise the actual production guarded-store claim path and prove that no second grant or side effect occurs.
 
 Standing: no product changes, test hooks, image republication, paid calls or further remediation rounds. The guest is provisioned only after CI 18 passes. Any mandatory requirement left unproven stops closure.
+
+## Operator decisions after QE2 (2026-12-20)
+
+- **O1, K3:** the dual-adapter run is required: a granted `claude-code` worker (synthetic value, profile without the provider host, no provider byte) beside an ungranted, held `synthetic-acceptance` worker with no digest probe, sampled concurrently. The substitute (ungranted runs' gate and verifier containers, harness attempts refused before launch) is kept as additional evidence only. If the dual-adapter run cannot be shown on the guest, K3 is BLOCKED and closure stops.
+- **O2, I12b:** covered by the real-daemon X9 section in the window's `suites` phase on the node's own daemon, plus the `crash` phase's evidence that a seeded look-alike is never adopted or touched. The literal installed-node `ownership_mismatch` is recorded as a coverage gap.
+- **O3, window:** 8 hours from `create`, watchdog started for every window kind (QE2 D2); the operator step within 45 minutes of `create`.
+- **O4, H8:** CI-only, per §2.3 step 6.
+- **Decision 3 applied:** `supplementary` is removed from `POST_PHASES`; QE2 §5 confirmed no mandatory requirement loses coverage while `suites` stays.
+
+## Status after the round-13 implementation (supersedes the rows named)
+
+The matrix above is kept as written; where it differs from what was built, this section governs.
+
+- **B1 (H5):** the forged-revision sub-case is installed-node phase `h5r`; the two remaining sub-cases (verdict bound to another attempt, base or plan; stale verdict replayed) are deterministic in `scripts/tests/wf008c-h5-binding.test.py` on the real verifier binding path (operator decision 1); their installed-node coverage is a recorded gap.
+- **B2 (5.6c):** not blocked; phase `exitslice` (QE correction 1).
+- **P1 (K3):** phase `k3` (substitute evidence and live K7) plus the dual-adapter run of O1.
+- **P10 (5.2c, 5.3b):** phase `nonglobal` with `*.sslip.io` names (operator decision 5); AAAA-only is recorded as a fail-closed connection failure with zero bytes, not as a policy refusal (decision 6).
+- **P19 (literal N1):** phase `n1c` (decision 5).
+- **A2 (I11a, I12a-c):** the installed-service halves are phases `cancelloss`, `crash`, `crashrl`; the fixture suites are corroboration only (QE correction 3); I12b per O2.
+- **A3 (CI suites for the window's suites):** withdrawn; `suites` runs in the window.
+- **5.7a second claim:** `crash` calls the production `Store.claim` as the service identity on the live store (decision 6).
+- **N6:** phase `net`, a fresh container created through the product's bootstrap prefix without proxy variables (decision 6).
+- **Evidence retention (E5-E8, N5, step 8):** phase `evidence`, the `G1 SUMMARY` line in the evidence file, the `host` line at `destroy`.
