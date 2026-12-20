@@ -41,7 +41,7 @@ BASE="$HOME/wellforge-development/wf008c.lnx7lJ/guest"
 export LIMA_HOME="$BASE/lima"
 STATE="$BASE/g1-state"
 GUEST_DRIVER=/opt/wf-g1/src/specs/20261211-controlled-egress/g1/g1-guest.sh
-WALL_S=10800                 # integration.md §2.3: at most 3 hours, from `create` to `destroy`
+WALL_S=21600                 # integration.md §2.3 bound 3 h, extended to 6 h for the round-13 G1 window (operator decision 2026-12-20, TRACEABILITY.md)
 RESERVE_S=1200               # kept for collect + destroy: no new phase starts inside it
 OPERATOR_LATEST_S=4200       # the operator step must start within 70 min of create, or the post phases cannot fit
 # the window kind is fixed at create (window.mode); diagnostic: at most 8 hours (operator authorization 2026-12-16)
@@ -49,11 +49,11 @@ WINDOW="$(cat "$STATE/window.mode" 2>/dev/null || printf '%s' "${G1_WINDOW:-acce
 case "$WINDOW" in
   acceptance) ;;
   diagnostic) WALL_S=28800; OPERATOR_LATEST_S=14400 ;;
-  g2) ;;
+  g2) WALL_S=10800 ;;          # G2 keeps the 3-hour bound
   *) printf 'g1-host: REFUSED: G1_WINDOW must be acceptance, diagnostic or g2\n' >&2; exit 1 ;;
 esac
 PRE_PHASES=(stage prereq install k1 catalogue predoctor)
-POST_PHASES=(register harness loopback suites supplementary a1 run restart cancel enforcement tamper wiring k7 final revoke summary)
+POST_PHASES=(register harness loopback suites supplementary a1 run k3 k4n k5d h2 h3 h4 h6 h7i h5r k6 k8x restart cancel enforcement fwdkill exitslice cancelloss net nonglobal crash crashrl n1s n1c tamper wiring k7 evidence final revoke summary)
 [ "$WINDOW" != g2 ] || POST_PHASES=(register harness d7config d7n3 d7run d7n5 final summary)
 
 say() { printf 'g1-host: %s\n' "$*"; }
@@ -230,7 +230,13 @@ destroy)
   [ ! -e "$STATE/window.mode" ] || mv "$STATE/window.mode" "$STATE/window.mode.destroyed-$N"
   say "destroyed $N after $(( $(elapsed) / 60 )) min; dedicated LIMA_HOME removed"
   snapshot after
-  if diff -u "$STATE/host-before.txt" "$STATE/host-after.txt"; then say "host invariants unchanged"; else say "HOST INVARIANTS DIFFER: investigate before anything else"; exit 1; fi
+  cp "$STATE/host-before.txt" "$STATE/host-before-$N.txt"; cp "$STATE/host-after.txt" "$STATE/host-after-$N.txt"
+  hd="before $(shasum -a 256 < "$STATE/host-before-$N.txt" | cut -c1-16) after $(shasum -a 256 < "$STATE/host-after-$N.txt" | cut -c1-16)"
+  if diff -u "$STATE/host-before.txt" "$STATE/host-after.txt"; then
+    printf 'G1-EVIDENCE host PASS host invariants unchanged (%s)\n' "$hd" >> "$STATE/evidence-$N.txt"; say "host invariants unchanged"
+  else
+    printf 'G1-EVIDENCE host FAIL host invariants differ (%s)\n' "$hd" >> "$STATE/evidence-$N.txt"; say "HOST INVARIANTS DIFFER: investigate before anything else"; exit 1
+  fi
   ;;
 *)
   sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'

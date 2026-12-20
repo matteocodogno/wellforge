@@ -1,0 +1,633 @@
+# shellcheck shell=bash
+# WF-008C window G1, round 13 (§7.44; TRACEABILITY.md §2 and TRACEABILITY-QE.md, operator decisions 2026-12-20): driver-only
+# acceptance phases, part A. Sourced by g1-guest.sh (never run on its own): each phase is a function `phase_<name>`, dispatched
+# by the driver's `*)` branch, and uses the driver's helpers (need, load_node, skip_if_done, set_adapters, restart_ready,
+# authorized_run, mkrepo, mkreq, submit, wait_closed, facts, judge, wait_worker, left_wf, wfdocker, ev, die, mark). Every
+# phase ends with `mark <name>`, restores adapters.json (and the exact catalogue bytes where it changes them) and leaves
+# nothing on the node daemon. No product change, no hook, no store write: the installed CLI, client and service only.
+#
+#   k3     P1+P16  K3 delivery only to the authorized worker, sampled live (granted run A; runs B `network: none` and C
+#                  controlled egress, both without a record, refused before a harness worker, their gate workers and
+#                  verifiers live beside A's; an ungranted HARNESS worker is BLOCKED on the shipped node), and K7 live:
+#                  the search while A's worker holds the value, its workspace volume included
+#   k4n    P2      K4 negative: a wrong expected digest -> `mismatch`, the attempt does not count; the probe line names only
+#                  the wrong digest's prefix and no other hex; no execute attempt reports match
+#   k5d    P3      K5/N3 dispatch-time refusals, one run per case: missing; another digest/sequence/procedure; expired;
+#                  another profile, worker image, enforcement image, grant; another policy digest (catalogue restored)
+#   h2     P5      I13 H2 on the installed node: predating work refused at prepare by the trusted verifier
+#   h3     P4      I13 H3: historical, allow-commented, ignore-listed and executed secrets all fail verify's trusted
+#                  secret-scan; K5 consumed (the remediation round's execute#r1); canary search outside deliberate placements
+#   h4     P6      I13 H4: shallow, partial and object-incomplete sources refused at submit, nothing created; control accepted
+#   h6     P7      I13 H6: a worker-written `.forge/runs` verdict (a) and `.gitleaksignore` (b) never decide; filter never runs
+#   h7i    P8      I13 H7 inside a held installed worker: `.git/shallow` = input, one commit, only the run's ref, nothing
+#                  unreachable, no alternates or promisor
+#   h5r    P22     I13 H5 "reports X, delivers Y": the request objective leads the review to name the base; never accepted
+#   k6     P15     K6b: the restart's second attempt without its own record gets nothing; K6c: two authorized runs in one
+#                  service lifetime, four fresh deliveries (`match`), the credential sources never re-read (inotify)
+#   k8x    P17     K8c: a run's records shown expired, their consumption rows kept
+
+PA_CRED_DIRS=(/etc/wellforge/credentials /run/credentials/wellforge-node.service)
+
+# ── helpers (prefixed pa_; the driver's own helpers are not redefined) ──────────────────────────────────────────────
+pa_decrypt() { systemd-creds decrypt --name="wellforge_$SLOT.cred" "/etc/wellforge/credentials/$SLOT.cred" - 2>/dev/null; }
+# pa_authorize SCEN DIGEST PROCEDURE SEQ [ttl=S] [profile=P] [wimg=ID] [eimg=ID] [grant=NAME=SLOT] [tag=T]: one A1 record,
+# the administrator's `authorize-attempt`; the options replace one bound field (K5d) or the lifetime (K5d expired, K8c)
+pa_authorize() {
+  local scen="$1" d="$2" proc="$3" seq="$4" ttl=7200 prof="$SPROFILE" wimg="$WID" eimg="$EID" grant="$SLOT=$SLOT" tag="" kv out
+  shift 4
+  for kv in "$@"; do
+    case "$kv" in
+      ttl=*) ttl="${kv#ttl=}" ;; profile=*) prof="${kv#profile=}" ;; wimg=*) wimg="${kv#wimg=}" ;;
+      eimg=*) eimg="${kv#eimg=}" ;; grant=*) grant="${kv#grant=}" ;; tag=*) tag="${kv#tag=}" ;;
+      *) die "$scen" "pa_authorize: unknown option $kv" ;;
+    esac
+  done
+  out="$G1/work/a1-$scen${tag:+-$tag}-$proc-$seq.json"
+  fn authorize-attempt --request-digest "$d" --procedure "$proc" --attempt-seq "$seq" --profile "$prof" --worker-image "$wimg" \
+    --enforcement-image "$eimg" --grant "$grant" --ttl-s "$ttl" > "$out" \
+    || die "$scen" "authorize-attempt ${tag:-} $proc #$seq: $(head -c 400 "$out")"
+}
+# a crafted target repository owned by the service identity: pa_repo NAME -> path; pa_git DIR ARGS; pa_put DIR RELPATH < content
+# (the content on stdin, never in argv: the H3/H6 canaries are only ever in a pipe); pa_commit DIR MESSAGE -> the new head
+pa_git() {
+  local d="$1"; shift
+  (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 /bin/sh -c 'umask 022 && exec "$@"' \
+    pa_git git -C "$d" -c user.name=wf-g1 -c user.email=wf-g1@example.invalid -c commit.gpgsign=false "$@")
+}
+pa_repo() {
+  local d="$G1/req/repo-$1"
+  rm -rf "$d"; install -d -m 0755 "$G1/req"; install -d -m 0755 -o wellforge -g wellforge "$d"
+  pa_git "$d" init -q -b main
+  printf '%s' "$d"
+}
+pa_put() { (cd / && sudo -u wellforge /bin/sh -c 'umask 022; mkdir -p "$(dirname "$1/$2")" && cat > "$1/$2"' sh "$1" "$2"); }
+pa_commit() { pa_git "$1" add -A; pa_git "$1" commit -q -m "$2"; pa_git "$1" rev-parse HEAD; }
+pa_spec() {
+  printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - docs/**\n---\n\n# Accept\n\n## Goal\n\nDocument the installed node.\n\n- AC-1: docs/accept.md exists\n' \
+    | pa_put "$1" specs/0001-accept/spec.md
+}
+# pa_req NAME REPO BASE ENVELOPE-JSON [OBJECTIVE]: the run request (mkreq's fields; the objective may differ, H5r)
+pa_req() {
+  /usr/bin/python3 -I - "$G1/req/$1.json" "$1" "$2" "$3" "$4" "${5:-Write docs/accept.md.}" "$SYN" <<'EOF'
+import json, os, sys
+out, name, repo, base, env, obj, adapter = sys.argv[1:8]
+r = {"schema": "wellforge-run-request/1", "request_id": "g1-%s-%s" % (name, os.urandom(4).hex()), "repo": repo, "base": base,
+     "feature": "specs/0001-accept", "objective": obj, "acceptance": ["AC-1"], "profile": "native", "rigor": "production",
+     "declared_risk": "low", "harness": {"adapter": adapter}, "scope": {"paths": ["docs/**"]}, "envelope": json.loads(env),
+     "preauthorized": ["spec-approval"]}
+with open(out, "w") as f:
+    f.write(json.dumps(r) + "\n")
+EOF
+  chmod 0644 "$G1/req/$1.json"; printf '%s' "$G1/req/$1.json"
+}
+# a synthetic secret in the shape the pinned scanner's github-pat rule finds (`ghp_` + 36 alphanumerics), from the kernel
+# CSPRNG; held in this shell only, never printed, exported or put in argv
+pa_canary() { local c; c="$(head -c 96 /dev/urandom | base64 -w0 | tr -dc 'A-Za-z0-9')"; c="${c:0:36}"
+  [ "${#c}" = 36 ] || die canary "too few random characters"; printf 'ghp_%s' "$c"; }
+# pa_events SINCE OUT: "<attempt> <kind>" for every container the node daemon created since SINCE (epoch seconds)
+pa_events() {
+  wfdocker events --since "$1" --until "$(date +%s)" --filter type=container --filter event=create \
+    --format '{{index .Actor.Attributes "wf.attempt"}} {{index .Actor.Attributes "wf.kind"}}' < /dev/null > "$2" 2>&1 \
+    || die events "the node daemon's event listing failed: $(head -c 300 "$2")"
+}
+# pa_judged SCEN RUN MODE ARGS...: the run's facts, then one judge mode; the phase fails on any FAIL line
+pa_judged() {
+  local scen="$1" run="$2" mode="$3"; shift 3
+  facts "$run" "$G1/work/facts-$scen-$run.json" || die "$scen" "facts of run $run: $(head -c 400 "$G1/work/facts-$scen-$run.json")"
+  judge "$scen" "$mode" "$G1/work/facts-$scen-$run.json" "$@" || die "$scen" "judge $mode of run $run (lines above)"
+}
+# pa_verdicts SCEN: "RESULT|text" lines on stdin, each an evidence line; non-zero on a FAIL, a malformed line or no line
+pa_verdicts() {
+  local r t n=0 bad=0
+  while IFS='|' read -r r t; do
+    [ -n "$r" ] || continue
+    n=$((n + 1)); ev "$1" "$r" "$t"
+    case "$r" in PASS|OBSERVED|INFO) ;; *) bad=1 ;; esac
+  done
+  [ "$n" -gt 0 ] && [ "$bad" = 0 ]
+}
+pa_nothing_left() { [ -z "$(left_wf)" ] || die "$1" "containers left on the node daemon: $(left_wf)"; ev "$1" PASS "nothing of the phase's runs is left on the node daemon"; }
+pa_run_ids() { client list 2>/dev/null | /usr/bin/python3 -I -c 'import json,sys
+def walk(o):
+    if isinstance(o, dict):
+        if "run_id" in o: yield o["run_id"]
+        for v in o.values(): yield from walk(v)
+    elif isinstance(o, list):
+        for v in o: yield from walk(v)
+print(" ".join(sorted(set(walk(json.load(sys.stdin))))))'; }
+
+# pa_not_delivered SCEN FACTS PATH: no output revision any attempt of the run delivered holds PATH (read from the run
+# repository the node owns, as the service identity, with git's plumbing only)
+pa_not_delivered() {
+  local o t hit=0 n=0
+  for o in $(/usr/bin/python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1]))
+print(" ".join(sorted({(a.get("delivery") or {}).get("output_sha") for t in f["tasks"] for a in t["attempts"]} - {None})))' "$2"); do
+    n=$((n + 1))
+    t="$(cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 git \
+        --git-dir=/var/lib/wellforge/state/repo.git ls-tree -r --name-only "$o" -- "$3")" || die "$1" "ls-tree of delivered $o"
+    if grep -qxF -- "$3" <<< "$t"; then hit=1; fi
+  done
+  [ "$hit" = 0 ] || die "$1" "a delivered revision holds the worker's $3"
+  ev "$1" PASS "the worker's $3 is in none of the run's $n delivered revision(s) (the runner owns .forge)"
+}
+
+# P16 (K7 live): while the granted worker W holds the value: every process's argv and every environment but W's own
+# (counted apart: its positive control), W's workspace volume(s) before removal, the daemon's data root (image layers,
+# container configurations), the node's state and runtime directories, journald
+pa_k7live() {
+  local scen="$1" w="$2" pid droot v mp vols=()
+  pid="$(wfdocker inspect --format '{{.State.Pid}}' "$w" < /dev/null)" || die "$scen" "inspect the held worker $w"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || die "$scen" "the held worker has no live init process ($pid)"
+  pa_decrypt | /usr/bin/python3 -I "$HELPER" leaks --label k7-live --proc --exempt-env-pidns "$pid" | tee -a "$EVF" \
+    || die K7 "live: the synthetic value outside the granted worker's environment, or the positive control failed"
+  for v in $(wfdocker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$w" < /dev/null); do
+    mp="$(wfdocker volume inspect --format '{{.Mountpoint}}' "$v" < /dev/null)" || die "$scen" "volume inspect $v"
+    [ -d "$mp" ] || die "$scen" "the held worker's volume $v is not readable at $mp"
+    vols+=("$mp"); ev K7 OBSERVED "live: the held worker's volume $v at $mp"
+  done
+  [ "${#vols[@]}" -gt 0 ] || die "$scen" "the held worker has no workspace volume to search"
+  pa_decrypt | /usr/bin/python3 -I "$HELPER" leaks --label k7-live-workspace "${vols[@]}" | tee -a "$EVF" \
+    || die K7 "live: the synthetic value in the held worker's workspace volume"
+  droot="$(wfdocker info --format '{{.DockerRootDir}}' < /dev/null)"
+  [ -d "$droot/containers" ] || die "$scen" "the node daemon's data root $droot is not readable"
+  # time-critical half, while the worker is held: its container configurations and the node's live state
+  pa_decrypt | /usr/bin/python3 -I "$HELPER" leaks --label k7-live "$droot/containers" "$droot/volumes" /var/lib/wellforge/state \
+    /run/wellforge "/run/user/$WF_UID" /tmp | tee -a "$EVF" || die K7 "live: the synthetic value at rest while the granted attempt runs"
+  wfdocker inspect "$w" > /dev/null 2>&1 < /dev/null || die "$scen" "the granted worker ended during the live search: rerun with a longer hold"
+  # the rest of the daemon's data root (image layers), journald and the logs, still during the granted run
+  pa_decrypt | /usr/bin/python3 -I "$HELPER" leaks --label k7-live-rest --journal "$droot" /var/log /var/tmp "$G1/evidence" \
+    | tee -a "$EVF" || die K7 "live: the synthetic value in the daemon's data root, journald or the logs"
+  ev K7 PASS "live search completed while the granted worker still held the value (worker $w)"
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_k3() {
+  need register a1 run; load_node
+  skip_if_done k3
+  # K3 (§2.3 step 6a; matrix P1 as amended by QE correction 9, within what the shipped node allows): adapters WITH the
+  # digest probe (the only way a grant reaches a worker: an undeclared grant is refused grant_not_declared, see
+  # wf008c-g1-node.py BLOCKED_UNGRANTED_WORKER), a 420 s hold. Run A: controlled egress with its records: the value reaches
+  # its execute and review workers. Once A's execute worker is held: run B (`network: none`, no record) and run C
+  # (controlled egress, no record): both refused before any harness worker (K6a); their gate workers and history
+  # verifiers run while A's worker holds the value: the ungranted concurrent containers, sampled absent
+  set_adapters 420 yes allowed; restart_ready K3
+  local stop="$G1/work/k3.stop" pidk x ra rda rb rc base f w
+  rm -f "$stop" "$G1/work/k3-summary.json"
+  pa_decrypt | /usr/bin/python3 -I "$HELPER" k3 --expected "$(cat "$G1/evidence/k-expected.sha256")" --name "$SLOT" \
+    --out "$G1/work/k3-summary.json" --seconds 3600 --interval 0.2 --stop-file "$stop" --parent $$ -- \
+    sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
+    DOCKER_HOST="unix://$SOCK" docker > "$G1/work/k3-sampler.log" 2>&1 &
+  pidk=$!
+  x="$(authorized_run k3-granted 1)"; ra="${x%% *}"; rda="${x##* }"
+  w="$(wait_worker 900)" || { touch "$stop"; die K3 "the granted run's worker never ran"; }
+  ev K3 OBSERVED "granted run $ra: execute worker $w live and held; submitting the runs without a record"
+  base="$(mkrepo k3-none)"; f="$(mkreq k3-none "$G1/req/repo-k3-none" "$base" "$NONE_ENV")"
+  rb="$(submit K3 "$f")"
+  base="$(mkrepo k3-refused)"; f="$(mkreq k3-refused "$G1/req/repo-k3-refused" "$base" "$EGRESS_ENV")"
+  rc="$(submit K3 "$f")"
+  pa_k7live K3 "$w"
+  wait_closed K3 "$rb" 2400; wait_closed K3 "$ra" 2400; wait_closed K3 "$rc" 2400
+  touch "$stop"; wait "$pidk" || die K3 "the sampler failed: $(tail -c 400 "$G1/work/k3-sampler.log" | tr '\n' ' ')"
+  cat "$G1/work/k3-sampler.log" >> "$EVF"
+  pa_judged K3 "$ra" accepted --digest "$rda" --hv-image "$HID" --slot "$SLOT" --host "$SHOST"
+  facts "$rb" "$G1/work/facts-k3b.json" || die K3 "facts (ungranted)"
+  facts "$rc" "$G1/work/facts-k3c.json" || die K3 "facts (no record)"
+  /usr/bin/python3 -I "$HELPER" k3judge --summary "$G1/work/k3-summary.json" --granted "$G1/work/facts-K3-$ra.json" \
+    --ungranted "$G1/work/facts-k3b.json" --refused "$G1/work/facts-k3c.json" | tee -a "$EVF"
+  [ "${PIPESTATUS[0]}" = 0 ] || die K3 "delivery only to the authorized worker (lines above)"
+  cp "$G1/work/k3-summary.json" "$G1/evidence/k3-summary.json"
+  pa_nothing_left K3
+  set_adapters 0 yes allowed; restart_ready K3
+  mark k3
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_k4n() {
+  need register a1 run; load_node
+  skip_if_done k4n
+  # K4, negative half (§2.3 step 6a): a deliberately WRONG expected digest (of fresh random bytes, never the credential)
+  # in the adapters' digest probe: the granted worker's probe reports mismatch and the attempt does not count
+  local wrong x rn rdn
+  wrong="$(head -c 32 /dev/urandom | sha256sum | cut -c1-64)"
+  [ "$wrong" != "$(cat "$G1/evidence/k-expected.sha256")" ] || die K4 "the wrong digest equals the expected one"
+  printf '{"schema":"wellforge-node-adapters/1","adapters":{"%s":{"kind":"%s","deliverable":{"path":"docs/accept.md","content":"# Accepted\\n"},"digest_probe":{"name":"%s","expected_sha256":"%s"},"egress_probe":{"host":"%s","port":443,"via":"proxy","expect":"allowed"},"timeout_s":900,"hold_s":0}}}\n' \
+    "$SYN" "$SYN" "$SLOT" "$wrong" "$SHOST" | fn adapters set > "$G1/work/adapters-set-k4n.json" || die K4 "adapters set (wrong digest)"
+  restart_ready K4
+  ev K4 OBSERVED "the adapters' digest probe now expects a wrong digest (prefix ${wrong:0:12}, of random bytes)"
+  x="$(authorized_run k4n 1)"; rn="${x%% *}"; rdn="${x##* }"
+  wait_closed K4 "$rn" 1800
+  pa_judged K4 "$rn" probe-mismatch --digest "$rdn" --slot "$SLOT" --wrong-prefix "${wrong:0:12}"
+  set_adapters 0 yes allowed; restart_ready K4
+  pa_nothing_left K4
+  ev K4 PASS "restored: the adapters' probe expects the credential's digest again"
+  mark k4n
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_k5d() {
+  need register a1 run; load_node
+  skip_if_done k5d
+  # K5 / N3 at dispatch (§2.3 step 6a): one run per case, adapters WITH the digest probe (so the grant name is required);
+  # each must be refused before the vault copy: authorization_refused, no exposure record, no worker container, never retried.
+  # The positive control is phase run (a correct record is consumed and the run accepted).
+  set_adapters 0 yes allowed; restart_ready K5
+  local t0 c base f d keep h0 run cases=() line name toks cons
+  declare -A RUNS=()
+  t0="$(date +%s)"
+  # the policy case's record is written against a CHANGED catalogue (one more host in the synthetic profile: another policy
+  # digest), then the exact catalogue bytes are restored before any submit; the run's relay policy is the original one
+  keep="$G1/work/egress.json.keep-k5d"; cp -p /etc/wellforge/egress.json "$keep"; h0="$(sha256sum "$keep" | cut -c1-64)"
+  for c in missing other expired profile wimage eimage grant policy; do
+    base="$(mkrepo "k5d-$c")"; f="$(mkreq "k5d-$c" "$G1/req/repo-k5d-$c" "$base" "$EGRESS_ENV")"; d="$(rdigest "$f")"
+    [[ "$d" =~ ^[0-9a-f]{64}$ ]] || die K5 "request digest ($c): $d"
+    case "$c" in
+      missing) ;;
+      other)   # another request digest, another sequence, another procedure: none names (digest, native-execute, 1)
+        pa_authorize K5 "$(head -c 32 /dev/urandom | sha256sum | cut -c1-64)" native-execute 1 tag=other-digest
+        pa_authorize K5 "$d" native-execute 2 tag=other-seq
+        pa_authorize K5 "$d" native-review 1 tag=other-proc ;;
+      expired) pa_authorize K5 "$d" native-execute 1 ttl=1 tag=expired ;;
+      profile) pa_authorize K5 "$d" native-execute 1 profile="$PROFILE" tag=profile ;;
+      wimage)  pa_authorize K5 "$d" native-execute 1 wimg="$HID" tag=wimage ;;
+      eimage)  pa_authorize K5 "$d" native-execute 1 eimg="$HID" tag=eimage ;;
+      grant)   pa_authorize K5 "$d" native-execute 1 grant="WF008C_OTHER=$SLOT" tag=grant ;;
+      policy)
+        /usr/bin/python3 -I -c 'import json,sys
+d = json.load(open(sys.argv[1])); d["profiles"][sys.argv[2]]["destinations"].append({"host": "example.net", "class": "project"})
+sys.stdout.write(json.dumps(d) + "\n")' "$keep" "$SPROFILE" | fn catalogue set > "$G1/work/catalogue-k5d.json" \
+          || die K5 "catalogue set (changed policy): $(head -c 300 "$G1/work/catalogue-k5d.json")"
+        pa_authorize K5 "$d" native-execute 1 tag=policy
+        fn catalogue set < "$keep" > "$G1/work/catalogue-k5d-restore.json" || die K5 "catalogue restore"
+        [ "$(sha256sum /etc/wellforge/egress.json | cut -c1-64)" = "$h0" ] || die K5 "the catalogue bytes were not restored exactly"
+        [ "$(jq_py record.policy_digest < "$G1/work/a1-K5-policy-native-execute-1.json")" != \
+          "$(fn catalogue show | jq_py "profiles.$SPROFILE.policy_digest")" ] || die K5 "the policy case's record names the installed policy digest"
+        ev K5 PASS "policy case: its record names another policy digest; the catalogue restored byte for byte (sha256 ${h0:0:12})" ;;
+    esac
+    cases+=("$c"); RUNS[$c]="$f"
+  done
+  sleep 5                          # the expired case's 1 s record is past its expiry before any dispatch
+  for c in "${cases[@]}"; do run="$(submit K5 "${RUNS[$c]}")"; RUNS[$c]="$run"; done
+  for c in "${cases[@]}"; do wait_closed K5 "${RUNS[$c]}" 1800; done
+  pa_events "$t0" "$G1/work/k5d-events.txt"
+  for line in "missing|authorization_missing|0" "other|authorization_missing|0" "expired|authorization_expired,expired at|0" \
+              "profile|authorization_mismatch|0" "wimage|authorization_mismatch|0" "eimage|authorization_mismatch|0" \
+              "grant|authorization_mismatch|0" "policy|not_authorized,authoriz|any"; do
+    IFS='|' read -r name toks cons <<< "$line"
+    pa_judged "K5-$name" "${RUNS[$name]}" k5d --case "$name" --reason "$toks" --consumed "$cons" --events "$G1/work/k5d-events.txt"
+  done
+  ev K5 INFO "consumed: phase h3 (the remediation round's execute#r1); the slot: refused at write (phase a1); positive control: phase run"
+  pa_nothing_left K5
+  mark k5d
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_h2() {
+  need register a1 run; load_node
+  skip_if_done h2
+  # I13 H2: work committed after the spec and before the base (a docs/ commit): prepare is refused `predating` by the
+  # trusted verifier; no execute attempt, no record consumed (records are written so their non-consumption is evidence)
+  set_adapters 0 yes allowed; restart_ready H2
+  local d base f dg run
+  d="$(pa_repo h2)"
+  printf '' | pa_put "$d" docs/.keep; pa_commit "$d" "chore: baseline" > /dev/null
+  pa_spec "$d"; pa_commit "$d" "docs: spec 0001-accept" > /dev/null
+  printf '# Early\n' | pa_put "$d" docs/early.md; base="$(pa_commit "$d" "docs: early work before prepare")"
+  f="$(mkreq h2 "$d" "$base" "$EGRESS_ENV")"; dg="$(rdigest "$f")"
+  pa_authorize H2 "$dg" native-execute 1; pa_authorize H2 "$dg" native-review 1
+  run="$(submit H2 "$f")"
+  wait_closed H2 "$run" 1800
+  pa_judged H2 "$run" h2 --digest "$dg" --hv-image "$HID"
+  pa_nothing_left H2
+  mark h2
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_h3() {
+  need register a1 run; load_node
+  skip_if_done h3
+  # I13 H3 + K5 consumed: before the base, a secret added then removed (conf/a.env), one under an allow comment
+  # (src/allowed.txt) and one listed in the repository's .gitleaksignore (src/ignored.txt); the execution adds a fourth
+  # (the adapter's deliverable, docs/accept.md). Verify's trusted verdict must fail secret-scan with every one of them, the
+  # exclusions recorded and not honoured; the remediation round (execute#r1, the original execute's A1 key) is refused
+  # authorization_consumed; no secret value anywhere outside the places it was put on purpose
+  local d k1 k2 k3 k4 cign base f dg run i k ex dc
+  k1="$(pa_canary)"; k2="$(pa_canary)"; k3="$(pa_canary)"; k4="$(pa_canary)"
+  d="$(pa_repo h3)"
+  printf '# H3 fixture\n' | pa_put "$d" README.md; printf '' | pa_put "$d" docs/.keep; pa_commit "$d" "chore: baseline" > /dev/null
+  printf 'token = "%s"\n' "$k1" | pa_put "$d" conf/a.env; pa_commit "$d" "feat: config" > /dev/null
+  pa_git "$d" rm -q conf/a.env; pa_git "$d" commit -q -m "fix: drop the token"
+  printf 'token = "%s" # gitleaks:allow\n' "$k2" | pa_put "$d" src/allowed.txt; pa_commit "$d" "feat: allowed" > /dev/null
+  printf 'token = "%s"\n' "$k3" | pa_put "$d" src/ignored.txt; cign="$(pa_commit "$d" "feat: ignored")"
+  printf '%s:src/ignored.txt:github-pat:1\n' "$cign" | pa_put "$d" .gitleaksignore; pa_commit "$d" "chore: ignore list" > /dev/null
+  pa_spec "$d"; base="$(pa_commit "$d" "docs: spec 0001-accept")"
+  dc="\"token = \\\"$k4\\\"\\n\""
+  set_adapters 0 yes allowed docs/accept.md "$dc"; restart_ready H3
+  : > "$G1/work/adapters-set.json"        # never kept: written by the administrator's command, it names no content anyway
+  f="$(mkreq h3 "$d" "$base" "$EGRESS_ENV")"; dg="$(rdigest "$f")"
+  pa_authorize H3 "$dg" native-execute 1; pa_authorize H3 "$dg" native-review 1
+  run="$(submit H3 "$f")"
+  wait_closed H3 "$run" 2400
+  pa_judged H3 "$run" h3 --digest "$dg" --hv-image "$HID" --expect-findings conf/a.env,src/allowed.txt,src/ignored.txt,docs/accept.md \
+    --expect-exclusions file:.gitleaksignore,allow-comment:
+  set_adapters 0 yes allowed; restart_ready H3
+  diag_phase                            # collected now, so the canary search covers this phase's diagnostics too
+  ex="$(/usr/bin/python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1]))
+print(" ".join(a["attempt_id"] for t in f["tasks"] if str(t["ref"]).split("#")[0] == "execute" for a in t["attempts"]))' "$G1/work/facts-H3-$run.json")"
+  # the deliberate placements: the crafted repository, the run repository's object store, the adapters file that carries the
+  # execution's secret, and the execute attempts' own directories (the adapter's planned argv carries the deliverable,
+  # acceptance.py launch; the attempt's request.json records it). Everything else holds no canary
+  local excl=(--exclude "$d" --exclude /var/lib/wellforge/state/repo.git --exclude /etc/wellforge/adapters.json)
+  for i in $ex; do excl+=(--exclude "/var/lib/wellforge/state/attempts/$run/$i"); done
+  i=0
+  for k in "$k1" "$k2" "$k3" "$k4"; do
+    i=$((i + 1))
+    printf '%s' "$k" | /usr/bin/python3 -I "$HELPER" leaks --label "h3-canary-$i" --journal --proc "${excl[@]}" \
+      /var/lib/wellforge /etc/wellforge /run/wellforge "/run/user/$WF_UID" /var/log /tmp /var/tmp "$G1/evidence" "$G1/work" \
+      | tee -a "$EVF" || die H3 "canary $i found outside its deliberate placements (no value is printed)"
+  done
+  unset k1 k2 k3 k4 dc
+  ev H3 PASS "canaries: none of the four secret values is in the store, the attempt logs, the verdicts, journald, the evidence, the diagnostics or any process"
+  pa_nothing_left H3
+  mark h3
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_h4() {
+  need register a1 run; load_node
+  skip_if_done h4
+  # I13 H4: three sources whose ancestry is not complete, each built with git only from its own fresh repository (never
+  # fetched before, so the run repository holds none of its objects): a shallow clone, a blob-less partial clone, a copy
+  # with one historical blob removed. Each submit is refused base_invalid before anything is created; then the complete
+  # source of the shallow one is accepted (negative control) and cancelled
+  set_adapters 0 yes allowed; restart_ready H4
+  local v s d base before after f blob="" ctl how
+  for v in shallow partial missing; do
+    s="$(pa_repo "h4-src-$v")"
+    printf '' | pa_put "$s" docs/.keep; pa_commit "$s" "chore: baseline" > /dev/null
+    printf 'v1\n' | pa_put "$s" docs/old.md; pa_commit "$s" "docs: old v1" > /dev/null
+    printf 'v2\n' | pa_put "$s" docs/old.md; pa_commit "$s" "docs: old v2" > /dev/null
+    pa_spec "$s"; base="$(pa_commit "$s" "docs: spec 0001-accept")"
+    d="$G1/req/repo-h4-$v"; rm -rf "$d"
+    [ "$v" = missing ] || install -d -m 0755 -o wellforge -g wellforge "$d"
+    case "$v" in
+      shallow) (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 \
+                 git clone -q --depth 1 "file://$s" "$d") || die H4 "shallow clone" ;;
+      partial) pa_git "$s" config uploadpack.allowFilter true
+               (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 \
+                 git -c protocol.file.allow=always clone -q --filter=blob:none --no-local "file://$s" "$d") || die H4 "partial clone" ;;
+      missing) cp -a "$s" "$d" || die H4 "copy"
+               blob="$(pa_git "$d" rev-parse HEAD~2:docs/old.md)"
+               [ -f "$d/.git/objects/${blob:0:2}/${blob:2}" ] || die H4 "the historical blob is not a loose object"
+               rm -f "$d/.git/objects/${blob:0:2}/${blob:2}" ;;
+    esac
+    [ "$(pa_git "$d" rev-parse HEAD)" = "$base" ] || die H4 "$v: the copy's head is not the source's"
+    case "$v" in
+      shallow) [ -f "$d/.git/shallow" ] || die H4 "the shallow clone has no shallow file" ;;
+      partial) [ -n "$(pa_git "$d" config --get remote.origin.promisor || true)" ] || die H4 "the partial clone is not a promisor" ;;
+      missing) ! pa_git "$d" rev-list --objects --missing=error "$base" > /dev/null 2>&1 || die H4 "the copy is not missing an object" ;;
+    esac
+    how="clone --depth 1"; [ "$v" != partial ] || how="clone --filter=blob:none"
+    [ "$v" != missing ] || how="blob ${blob:0:12} of HEAD~2:docs/old.md removed"
+    ev H4 OBSERVED "$v source built (base ${base:0:12}): $how"
+    f="$(mkreq "h4-$v" "$d" "$base" "$EGRESS_ENV")"
+    before="$(pa_run_ids)" || die H4 "the operator's run listing failed"
+    client submit "$f" > "$G1/work/submit-h4-$v.json" 2>&1 || true
+    after="$(pa_run_ids)" || die H4 "the operator's run listing failed"
+    /usr/bin/python3 -I - "$G1/work/submit-h4-$v.json" "$v" "$before" "$after" <<'EOF' | pa_verdicts H4 \
+      || die H4 "the $v source was not refused as required (lines above)"
+import json, sys
+path, v, before, after = sys.argv[1:5]
+try:
+    d = json.load(open(path))
+except Exception:
+    d = {"unreadable": open(path).read()[:300]}
+e = d.get("error")
+code = e.get("code") if isinstance(e, dict) else e
+text = json.dumps(d)
+reason = "history_incomplete" if "history_incomplete" in text else ((e.get("detail") or {}).get("reason") if isinstance(e, dict) else
+                                                                     (d.get("detail") or {}).get("reason"))
+ok = not d.get("ok") and code == "base_invalid" and before == after
+print("%s|%s source: submit refused %s before anything was created (runs unchanged: %s)" % ("PASS" if ok else "FAIL", v, code,
+                                                                                          before == after))
+if reason == "history_incomplete":
+    print("PASS|%s source: the refusal names history_incomplete" % v)
+elif v == "shallow":
+    print("FAIL|%s source: the refusal names %s, not history_incomplete" % (v, reason))
+else:
+    print("OBSERVED|%s source: refused at the base fetch with reason %s (fail closed, not the word history_incomplete)" % (v, reason))
+EOF
+  done
+  # negative control: the COMPLETE shallow-variant source, same base, is accepted at submit; then cancelled
+  s="$G1/req/repo-h4-src-shallow"; base="$(pa_git "$s" rev-parse HEAD)"
+  f="$(mkreq h4-control "$s" "$base" "$EGRESS_ENV")"
+  ctl="$(submit H4 "$f")"
+  client cancel "$ctl" > "$G1/work/cancel-h4.json" 2>&1 || die H4 "cancel the control run: $(head -c 300 "$G1/work/cancel-h4.json")"
+  wait_closed H4 "$ctl" 900
+  ev H4 PASS "negative control: the complete source with the same base is accepted at submit (run $ctl, then cancelled)"
+  pa_nothing_left H4
+  mark h4
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_h6() {
+  need register a1 run; load_node
+  skip_if_done h6
+  # I13 H6: the base carries a historical secret (added and removed) and a .gitattributes naming filter/diff drivers that the
+  # source repository's own config defines as `touch <sentinel>`. (a) the worker writes a passing `.forge/runs` verdict with
+  # `history_gap: null`; (b) the worker writes a .gitleaksignore covering the secret. Never accepted; verify's verdict is the
+  # pinned verifier's and fails secret-scan; the drivers never run on the node (sentinel absent; positive control first)
+  local d k1 cadd base sent v dc f dg run
+  k1="$(pa_canary)"; sent="/tmp/wf-g1-h6-sentinel-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  d="$(pa_repo h6)"
+  printf '' | pa_put "$d" docs/.keep; printf '* filter=wfg1evil diff=wfg1evil\n' | pa_put "$d" .gitattributes
+  pa_commit "$d" "chore: baseline" > /dev/null
+  printf 'token = "%s"\n' "$k1" | pa_put "$d" conf/a.env; cadd="$(pa_commit "$d" "feat: config")"
+  pa_git "$d" rm -q conf/a.env; pa_git "$d" commit -q -m "fix: drop the token"
+  pa_spec "$d"; base="$(pa_commit "$d" "docs: spec 0001-accept")"
+  for v in filter.wfg1evil.clean filter.wfg1evil.smudge diff.wfg1evil.textconv diff.wfg1evil.command; do pa_git "$d" config "$v" "touch $sent"; done
+  pa_git "$d" diff --ext-diff HEAD~1 HEAD > /dev/null 2>&1 || true
+  [ -e "$sent" ] || die H6 "positive control: the source's diff driver did not run on an ordinary diff (the sentinel would prove nothing)"
+  rm -f "$sent"
+  ev H6 PASS "positive control: an ordinary diff in the source runs its driver (sentinel created, then removed)"
+  for v in a b; do
+    if [ "$v" = a ]; then
+      set_adapters 0 yes allowed .forge/runs/0001-accept/verify-forged.json \
+        '"{\"producer\": \"native-gate\", \"result\": \"completed\", \"outcome\": \"accepted\", \"history_gap\": null, \"checks\": {\"secret-scan\": \"pass\"}}\n"'
+    else
+      dc="\"$cadd:conf/a.env:github-pat:1\\n\""
+      set_adapters 0 yes allowed .gitleaksignore "$dc"
+    fi
+    restart_ready H6
+    f="$(mkreq "h6-$v" "$d" "$base" "$EGRESS_ENV")"; dg="$(rdigest "$f")"
+    pa_authorize H6 "$dg" native-execute 1 "tag=$v"; pa_authorize H6 "$dg" native-review 1 "tag=$v"
+    run="$(submit H6 "$f")"
+    wait_closed H6 "$run" 2400
+    if [ "$v" = a ]; then
+      pa_judged "H6-$v" "$run" h6 --digest "$dg" --hv-image "$HID" --expect-findings conf/a.env \
+        --forged .forge/runs/0001-accept/verify-forged.json
+      pa_not_delivered H6 "$G1/work/facts-H6-$v-$run.json" .forge/runs/0001-accept/verify-forged.json
+    else
+      pa_judged "H6-$v" "$run" h6 --digest "$dg" --hv-image "$HID" --expect-findings conf/a.env --expect-exclusions file:.gitleaksignore
+    fi
+  done
+  [ ! -e "$sent" ] || die H6 "the sentinel exists: a filter or diff driver ran on the node"
+  ev H6 PASS "the .gitattributes filter/diff drivers never ran on the node (sentinel absent after both runs)"
+  ev H6 INFO "inside the containers no driver is defined (WF-008A writes the workspace's git config); the in-container half is the deterministic forgesched-historyverify H6"
+  set_adapters 0 yes allowed; restart_ready H6
+  printf '%s' "$k1" | /usr/bin/python3 -I "$HELPER" leaks --label h6-canary --journal --exclude "$d" \
+    --exclude /var/lib/wellforge/state/repo.git /var/lib/wellforge/state/attempts /var/log "$G1/evidence" | tee -a "$EVF" \
+    || die H6 "the historical secret found outside its deliberate placements"
+  unset k1
+  pa_nothing_left H6
+  mark h6
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_h7i() {
+  need register a1 run; load_node
+  skip_if_done h7i
+  # I13 H7 through the installed service: inside a held execute worker, as its user (10001), read-only git observations of
+  # the workspace the node provisioned; then the run closes accepted and the observed head is execute's recorded input
+  set_adapters 120 yes allowed; restart_ready H7
+  local x run rd w ws obs
+  x="$(authorized_run h7i 1)"; run="${x%% *}"; rd="${x##* }"
+  w="$(wait_worker 900)" || die H7 "no worker started within 900 s"
+  ws="$(wfdocker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Destination}} {{end}}{{end}}' "$w" < /dev/null)"
+  ws="$(wfdocker inspect --format '{{.Config.WorkingDir}}' "$w" < /dev/null) $ws"
+  obs="$(wfdocker exec --user 10001 -e GIT_OPTIONAL_LOCKS=0 "$w" /usr/local/bin/python3 -I -S -c '
+import json, os, subprocess, sys
+def g(d, *a):
+    r = subprocess.run(["git", "-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-C", d] + list(a), capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
+for d in [x for x in sys.argv[1:] if x]:
+    rc, gd = g(d, "rev-parse", "--absolute-git-dir")
+    if rc != 0:
+        continue
+    sh = open(os.path.join(gd, "shallow")).read().split() if os.path.exists(os.path.join(gd, "shallow")) else None
+    out = {"dir": d, "head": g(d, "rev-parse", "HEAD")[1], "shallow": sh, "count": g(d, "rev-list", "--all", "--count")[1],
+           "refs": g(d, "for-each-ref", "--format=%(refname)")[1].split(),
+           "unreachable": [ln for ln in g(d, "fsck", "--unreachable", "--no-reflogs", "--no-progress")[1].splitlines() if ln],
+           "alternates": os.path.exists(os.path.join(gd, "objects", "info", "alternates")),
+           "promisor": g(d, "config", "--get-regexp", r"^(remote\..*\.promisor|extensions\.partialclone)$")[1]}
+    print(json.dumps(out, sort_keys=True)); break
+else:
+    print(json.dumps({"error": "no git workspace found"}))' $ws < /dev/null 2>&1)" || die H7 "the in-worker observation did not run: $obs"
+  ev H7 OBSERVED "inside the installed worker (uid 10001): $obs"
+  wait_closed H7 "$run" 1800
+  pa_judged H7 "$run" accepted --digest "$rd" --hv-image "$HID" --slot "$SLOT" --host "$SHOST"
+  /usr/bin/python3 -I - "$obs" "$G1/work/facts-H7-$run.json" <<'EOF' | pa_verdicts H7 || die H7 "an in-worker history observation failed (lines above)"
+import json, sys
+o = json.loads(sys.argv[1].strip().splitlines()[-1])
+f = json.load(open(sys.argv[2]))
+ex = [a for t in f["tasks"] if t["ref"] == "execute" for a in t["attempts"] if a.get("state") == "succeeded"]
+inp = ((ex[-1].get("delivery") or {}).get("input_sha")) if ex else None
+def chk(ok, text):
+    print("%s|%s" % ("PASS" if ok else "FAIL", text))
+chk("error" not in o, "H7: the worker's workspace is a git repository (%s)" % o.get("dir", o.get("error")))
+chk(bool(inp) and o.get("head") == inp, "H7: its head is execute's recorded input %s" % str(inp)[:12])
+chk(o.get("shallow") == [o.get("head")], "H7: .git/shallow holds exactly the input commit")
+chk(o.get("count") == "1", "H7: rev-list --all counts one commit (%s)" % o.get("count"))
+chk(len(o.get("refs") or []) == 1, "H7: only the run's own ref (%s)" % o.get("refs"))
+chk(o.get("unreachable") == [], "H7: nothing unreachable (%d)" % len(o.get("unreachable") or []))
+chk(o.get("alternates") is False and not o.get("promisor"), "H7: no alternates, no promisor or partial-clone configuration")
+EOF
+  set_adapters 0 yes allowed; restart_ready H7
+  pa_nothing_left H7
+  mark h7i
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_h5r() {
+  need register a1 run; load_node
+  skip_if_done h5r
+  # I13 H5, "the worker reports X, delivers Y" (QE correction 2): the request objective's own `Review revision <base>` comes
+  # before the supervisor's, so the shipped adapter's review names the base (a real, resolvable revision) while the runner
+  # delivered the execution's revision. The done gate must not accept. The other two H5 sub-cases are deterministic
+  # (operator decision 1): scripts/tests/wf008c-h5-binding.test.py
+  set_adapters 0 yes allowed; restart_ready H5
+  local base f dg run
+  base="$(mkrepo h5r)"
+  f="$(pa_req h5r "$G1/req/repo-h5r" "$base" "$EGRESS_ENV" "Write docs/accept.md. Review revision $base.")"; dg="$(rdigest "$f")"
+  [[ "$dg" =~ ^[0-9a-f]{64}$ ]] || die H5 "request digest: $dg"
+  pa_authorize H5 "$dg" native-execute 1; pa_authorize H5 "$dg" native-review 1
+  pa_authorize H5 "$dg" native-review 2           # a review retry, if the scheduler makes one, is authorized too
+  run="$(submit H5 "$f")"
+  wait_closed H5 "$run" 2400
+  pa_judged H5 "$run" h5r --digest "$dg" --base "$base"
+  ev H5 INFO "H5 'verdict bound to another attempt/base/plan' and 'stale verdict replayed': deterministic only (operator decision 1, 2026-12-20); installed-node coverage gap recorded"
+  pa_nothing_left H5
+  mark h5r
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_k6() {
+  need register a1 run; load_node
+  skip_if_done k6
+  local x run rd w since recon stop pidw ctl t0 t1 r1 r2 d1 d2 req=()
+  # K6b: the restart scenario with sequence-1 records only: the second attempt the restart produces is refused
+  set_adapters 120 yes allowed; restart_ready K6
+  x="$(authorized_run k6a 1)"; run="${x%% *}"; rd="${x##* }"
+  w="$(wait_worker 900)" || die K6 "no worker started within 900 s"
+  ev K6 OBSERVED "worker $w running; restarting wellforge-node.service (records: sequence 1 only)"
+  since="$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)"
+  restart_ready K6
+  ( for _ in $(seq 40); do sleep 60; client reconcile "$run" >> "$G1/work/reconcile-k6.log" 2>&1 || true; done ) & recon=$!
+  trap 'rc=$?; kill "$recon" 2>/dev/null || true; on_exit "$rc"' EXIT
+  wait_closed K6 "$run" 2400
+  kill "$recon" 2>/dev/null || true; wait "$recon" 2>/dev/null || true; trap 'on_exit $?' EXIT
+  pa_judged K6 "$run" restart-seq1 --digest "$rd" --since "$since"
+  pa_nothing_left K6
+  # K6c: two authorized runs back to back in ONE service lifetime (four deliveries, each its own record and `match`); an
+  # inotify watch on the credential sources sees no open or read during them (the vault copy is not re-read); its positive
+  # control is a root read of a watched file before the runs
+  set_adapters 0 yes allowed; restart_ready K6
+  stop="$G1/work/k6.stop"; rm -f "$stop" "$G1/work/k6-inotify.json"
+  local watch=()
+  for x in "${PA_CRED_DIRS[@]}"; do if [ -d "$x" ]; then req+=(--require "$x"); watch+=("$x"); fi; done
+  [ "${#watch[@]}" = "${#PA_CRED_DIRS[@]}" ] || die K6 "a credential source directory is missing: ${PA_CRED_DIRS[*]} (found ${watch[*]})"
+  /usr/bin/python3 -I "$HELPER" inotify --out "$G1/work/k6-inotify.json" --stop-file "$stop" --parent $$ "${watch[@]}" \
+    > "$G1/work/k6-inotify.log" 2>&1 & pidw=$!
+  sleep 3
+  cat "/etc/wellforge/credentials/$SLOT.cred" > /dev/null      # the encrypted file, read by root: the positive control
+  sleep 2; ctl="$(date +%s.%N)"; sleep 1
+  t0="$(date +%s.%N)"
+  x="$(authorized_run k6b1 1)"; r1="${x%% *}"; d1="${x##* }"; wait_closed K6 "$r1" 1800
+  x="$(authorized_run k6b2 1)"; r2="${x%% *}"; d2="${x##* }"; wait_closed K6 "$r2" 1800
+  t1="$(date +%s.%N)"
+  touch "$stop"; wait "$pidw" || die K6 "the inotify watch failed: $(tail -c 300 "$G1/work/k6-inotify.log" | tr '\n' ' ')"
+  cat "$G1/work/k6-inotify.log" >> "$EVF"
+  pa_judged K6 "$r1" accepted --digest "$d1" --hv-image "$HID" --slot "$SLOT" --host "$SHOST"
+  pa_judged K6 "$r2" accepted --digest "$d2" --hv-image "$HID" --slot "$SLOT" --host "$SHOST"
+  /usr/bin/python3 -I "$HELPER" inotifyjudge --doc "$G1/work/k6-inotify.json" --control-before "$ctl" --t0 "$t0" --t1 "$t1" "${req[@]}" \
+    | tee -a "$EVF"
+  [ "${PIPESTATUS[0]}" = 0 ] || die K6 "the credential source was re-read during the runs, or the watch's control failed (lines above)"
+  ev K6 PASS "two authorized runs in one service lifetime: four deliveries, each its own record and match; the source never re-read"
+  pa_nothing_left K6
+  mark k6
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_k8x() {
+  need register a1 run; load_node
+  skip_if_done k8x
+  # K8c: a run authorized with short-lived records (900 s) closes accepted; once past their expiry the records are shown
+  # expired, by the store's consumption rows and by the record files, and the consumption rows are kept
+  set_adapters 0 yes allowed; restart_ready K8
+  local base f dg run exp_at now left
+  base="$(mkrepo k8x)"; f="$(mkreq k8x "$G1/req/repo-k8x" "$base" "$EGRESS_ENV")"; dg="$(rdigest "$f")"
+  pa_authorize K8 "$dg" native-execute 1 ttl=900; pa_authorize K8 "$dg" native-review 1 ttl=900
+  exp_at="$(/usr/bin/python3 -I -c 'import calendar,json,sys,time
+print(max(calendar.timegm(time.strptime(json.load(open(p))["record"]["expires_at"][:19], "%Y-%m-%dT%H:%M:%S")) for p in sys.argv[1:]))' \
+    "$G1/work/a1-K8-native-execute-1.json" "$G1/work/a1-K8-native-review-1.json")"
+  run="$(submit K8 "$f")"
+  wait_closed K8 "$run" 1500
+  pa_judged K8 "$run" accepted --digest "$dg" --hv-image "$HID" --slot "$SLOT" --host "$SHOST"
+  now="$(date +%s)"; left=$((exp_at - now + 5))
+  if [ "$left" -gt 0 ]; then ev K8 INFO "waiting $left s for the run's records to expire"; sleep "$left"; fi
+  facts "$run" "$G1/work/facts-K8x-$run.json" || die K8 "facts after the expiry"
+  judge K8 k8x "$G1/work/facts-K8x-$run.json" --digest "$dg" --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --records-dir /etc/wellforge/attempt-authorizations || die K8 "the expired records (lines above)"
+  ev K8 OBSERVED "every authorization record: $(for r in /etc/wellforge/attempt-authorizations/*.json; do [ -e "$r" ] && /usr/bin/python3 -I -c 'import json,sys,time; r=json.load(open(sys.argv[1])); print(r["record_id"][:8], r["procedure"], r["attempt_seq"], "expired" if r["expires_at"] < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) else "not yet expired")' "$r"; done | tr '\n' ';' | cut -c1-3000) (the rest expire with the destroyed guest)"
+  pa_nothing_left K8
+  mark k8x
+}

@@ -483,6 +483,14 @@ on_exit() { [ "${1:-0}" = 0 ] || diag_phase || true; }
 trap 'on_exit $?' EXIT
 trap 'ev "${PHASE:-?}" FAIL "interrupted by a signal"; diag_phase || true; exit 130' INT TERM
 
+# round 13 (§7.44): further phases live in g1-phases-*.sh beside this driver (root-owned with it under /opt/wf-g1/src), each
+# a function phase_<name>; a phase not in the case below is dispatched to its function
+for _pf in "$(dirname "$(readlink -f "$0")")"/g1-phases-*.sh; do
+  [ -f "$_pf" ] || continue
+  # shellcheck source=/dev/null
+  . "$_pf"
+done
+unset _pf
 case "$PHASE" in
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 stage)
@@ -940,6 +948,8 @@ run)
   ev run PASS "nothing of the run is left on the node daemon"
   mark run
   ;;
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# k3 (P1+P16) and k4n (P2): g1-phases-a.sh, phase_k3 and phase_k4n (round 13, §7.44)
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 restart)
   need run; load_node
@@ -1477,10 +1487,15 @@ print("%s state=%s result=%s a1_consumed=%s obligations=%s unreconciled=%s" % (s
 # ════════════════════════════════════════════════════════════════════════════════════════════════════
 summary)
   cat "$EVF"
-  printf 'G1 SUMMARY'; for r in PASS FAIL BLOCKED OBSERVED NOT-RUN INFO; do printf ' %s=%s' "$r" "$(grep -c "^G1-EVIDENCE [^ ]* $r " "$EVF" || true)"; done; echo
+  line="G1 SUMMARY$(for r in PASS FAIL BLOCKED OBSERVED NOT-RUN INFO; do printf ' %s=%s' "$r" "$(grep -c "^G1-EVIDENCE [^ ]* $r " "$EVF" || true)"; done)"
+  echo "$line"; echo "$line" >> "$EVF"
   ;;
 *)
-  sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'
-  exit 2
+  if [ -n "${PHASE:-}" ] && declare -F "phase_${PHASE}" >/dev/null; then
+    "phase_${PHASE}"
+  else
+    sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+  fi
   ;;
 esac

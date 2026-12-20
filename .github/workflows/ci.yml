@@ -1692,6 +1692,12 @@ jobs:
       # WF-008C round 8: a failed execute attempt yields actionable, bounded, secret-safe diagnostics (wf008c-node-run.py diag
       # on the real run-state schema); negative control: `facts` loses the reason.
       - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-node-diag.test.py
+      # WF-008C round 13 (§7.44): the G1 driver's probes and judges (K3 sampler, K4-negative, K5d, H2-H7, K6, K8, network,
+      # exit slice, crash, N1, N6), each with negative controls; and H5's two sub-cases on the real verifier binding path.
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-probes.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-judges.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/wf008c-g1-net.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/wf008c-h5-binding.test.py
       # WF-008B T3: identity command plans (dscl/dseditgroup, useradd/groupadd/usermod), first free id pair, reuse only with the configured ids, conflict refusals.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-identity.test.py
         env:

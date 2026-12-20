@@ -1,0 +1,506 @@
+# shellcheck shell=bash disable=SC2154
+# WF-008C G1, round 13 (§7.44; TRACEABILITY.md §2 P9-P14, P18, P19, P21, QE corrections 1, 3, 7, 8, 10; operator decisions
+# 5 and 6 of 2026-12-20): the driver-only network, enforcement-loss and crash phases. Sourced by g1-guest.sh (root, inside
+# the guest), which dispatches `g1-guest.sh <name>` to `phase_<name>`. Every phase uses the driver's helpers; its own
+# helper is scripts/tests/wf008c-g1-net.py (stdlib; judges print PASS|/FAIL|/OBSERVED|/BLOCKED| lines).
+#
+# Rules kept here: synthetic credentials only; the guest's DNS is never changed (P10's names are public wildcard names
+# that carry an address and nothing else); a container is killed only by the exact id of the attempt under test (found
+# by its wf.kind and wf.attempt labels), a process only by its exact pid AND start time (wf008c-g1-net.py signal re-checks
+# both); every phase restores what it changed (adapters, catalogue bytes, a paused service) on any exit, and leaves
+# nothing on the node daemon.
+#
+#   net         P9   5.2a/b, 5.3a, 5.5 (wrong host), AC-1.4/I2 binding labels, AC-2.3 relay hardening, N2, N6
+#   nonglobal   P10  5.2c, 5.3b (mapped; AAAA-only: fail-closed at connect, zero bytes)
+#   fwdkill     P11  5.6b       exitslice  P11b 5.6c (QE correction 1)        cancelloss  P12  5.6d / I11a
+#   crash       P13  5.7a-c, 5.8 (I12c, I12b)                                    crashrl     P14  5.7d (I12a)
+#   n1s         P18  N1 (synthetic adapter)                                      n1c         P19  N1 literal (pinned CLI)
+#   evidence    P21  E5, E6, E8 (and the step 8 / N5 mapping lines)
+
+NET="$SRC/scripts/tests/wf008c-g1-net.py"
+STATE_DIR=/var/lib/wellforge/state
+UNIT=wellforge-node.service
+netpy() { /usr/bin/python3 -I "$NET" "$@"; }
+# as the service identity with the installed release's interpreter (the store's own reader and writer)
+netsvc() { (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$NET" "$@"); }
+xatt() { netsvc xatt --release "$REL" --state "$STATE_DIR" "$1" > "$2" || die "$3" "xatt $1: $(head -c 300 "$2")"; }
+hex8() { head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+# njudge SCEN ARGS...: one wf008c-g1-net.py judge, every line an evidence line; returns its exit (1 FAIL, 3 not exercised)
+njudge() {
+  local scen="$1" out rc=0 res text; shift
+  out="$(netpy "$@" 2>&1)" || rc=$?
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    if [[ "$line" == *"|"* ]]; then res="${line%%|*}"; text="${line#*|}"; else res=FAIL; text="helper: $line"; rc=1; fi
+    [ "$res" != RETRY ] || res=OBSERVED
+    ev "$scen" "$res" "$text"
+  done <<< "$out"
+  return "$rc"
+}
+# the probe program, run INSIDE a container of the attempt as USER (python3 -I -S -c SRC PARAMS)
+inctr() { wfdocker exec -u "$1" "$2" /usr/local/bin/python3 -I -S -c "$(netpy probe-src)" "$3" < /dev/null; }
+# full ids of the RUNNING containers of KIND of ATTEMPT (labels the backend sets on every container it creates)
+kind_of() { wfdocker ps -q --no-trunc --filter "label=wf.kind=$1" --filter "label=wf.attempt=$2" < /dev/null; }
+one_of() { local ids n; ids="$(kind_of "$1" "$2")"; n="$(printf '%s\n' "$ids" | grep -c . || true)"
+  [ "$n" = 1 ] || die "$3" "expected exactly one running wf.kind=$1 container of attempt $2, found $n"; printf '%s' "$ids"; }
+full_id() { wfdocker inspect --format '{{.Id}}' "$1" < /dev/null; }
+att_of() { wfdocker inspect --format '{{index .Config.Labels "wf.attempt"}}' "$1" < /dev/null; }
+# the daemon's container events of ATTEMPT between two unix times (JSON lines)
+att_events() { wfdocker events --since "$2" --until "$3" --filter type=container --filter "label=wf.attempt=$1" --format '{{json .}}' < /dev/null; }
+close_run() {
+  client cancel "$2" > "$G1/work/cancel-$1.json" 2>&1 || die "$1" "cancel: $(head -c 300 "$G1/work/cancel-$1.json")"
+  wait_closed "$1" "$2" 900
+}
+nothing_left() { local l; l="$(left_wf)"; [ -z "$l" ] || die "$1" "left on the node daemon: $l"
+  [ "$(wfdocker ps -aq --filter label=wf.g1 < /dev/null | wc -l)" = 0 ] || die "$1" "a G1 probe container is left on the node daemon"
+  ev "$1" PASS "nothing of the phase is left on the node daemon"; }
+restore_adapters() { set_adapters 0 yes allowed; restart_ready "$1"; }
+# a request with the given fields replaced (budgets, envelope, harness, request_id): prints the new file (0644)
+req_patch() { local src="$1" dst="$2"; shift 2; netpy patch-req "$src" "$dst" "$@" || die patch "patch-req"; chmod 0644 "$dst"; printf '%s' "$dst"; }
+ONE_ATTEMPT='budgets={"max_attempts":1,"max_remediation":0}'
+CAT=/etc/wellforge/egress.json
+cat_save() { cp "$CAT" "$G1/work/$1-catalogue-orig.json"; sha256sum "$CAT" | cut -c1-64 > "$G1/work/$1-catalogue-orig.sha256"; }
+# restore the exact catalogue bytes saved by cat_save (idempotent; safe inside an EXIT trap: never dies)
+cat_restore() {
+  [ -s "$G1/work/$1-catalogue-orig.json" ] || return 0
+  [ "$(sha256sum "$CAT" | cut -c1-64)" = "$(cat "$G1/work/$1-catalogue-orig.sha256")" ] && return 0
+  fn catalogue set < "$G1/work/$1-catalogue-orig.json" > "$G1/work/$1-catalogue-restore.json" 2>&1 || true
+  if [ "$(sha256sum "$CAT" | cut -c1-64)" = "$(cat "$G1/work/$1-catalogue-orig.sha256")" ]; then ev "$1" PASS "catalogue restored: exact bytes (sha256 equal)"
+  else ev "$1" FAIL "the catalogue could not be restored to its exact bytes: $(head -c 300 "$G1/work/$1-catalogue-restore.json")"; return 1; fi
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# P9 net: from inside the held installed worker (uid 10001) and relay (uid 10002) of one controlled-egress attempt, every
+# guest-loopback / Lima-host / gateway / metadata / daemon-port / public target fails (the relay's own 1.1.1.1:443 is the
+# positive control); the pod has only lo and the per-run bridge no IPv6; wrong host / IP literal / port / method through
+# the proxy are refused, the profile host is spliced; one binding label on relay, forwarder, socket volume and bridge
+# equal to the relay's configured binding; relay and forwarder hardened (daemon inspection). N6: a FRESH container made the
+# way the product makes the worker (same image, user, HostConfig profile, the pod's namespace, stdin bootstrap) but
+# without --egress-proxy and without proxy variables has no route; only an explicit CONNECT to the pod's proxy answers.
+phase_net() {
+  need register a1 run; load_node
+  skip_if_done net
+  set_adapters 300 yes allowed; restart_ready net
+  local X RUN W ATT E F S NETID RIP BGW GW PORTS TWX
+  TW=""          # global: the EXIT trap removes it
+  X="$(authorized_run net 1)"; RUN="${X%% *}"
+  W="$(wait_worker 900)" || die net "no worker started within 900 s"
+  W="$(full_id "$W")"; ATT="$(att_of "$W")"
+  E="$(one_of egr "$ATT" net)"; F="$(one_of fwd "$ATT" net)"; S="$(one_of sbx "$ATT" net)"
+  ev net OBSERVED "held attempt $ATT: worker ${W:0:12}, relay ${E:0:12}, forwarder ${F:0:12}, sandbox ${S:0:12}"
+  wfdocker inspect "$W" "$E" "$F" "$S" < /dev/null > "$G1/work/net-inspect.json"
+  NETID="$(wfdocker inspect --format '{{range .NetworkSettings.Networks}}{{.NetworkID}}{{end}}' "$E" < /dev/null)"
+  RIP="$(wfdocker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$E" < /dev/null)"
+  wfdocker network inspect "$NETID" < /dev/null > "$G1/work/net-network.json"
+  BGW="$(wfdocker network inspect --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "$NETID" < /dev/null || true)"
+  # shellcheck disable=SC2046 # one id per word
+  wfdocker volume inspect $(wfdocker volume ls -q --filter "label=wf.attempt=$ATT" < /dev/null) < /dev/null > "$G1/work/net-volumes.json" \
+    || printf '[]\n' > "$G1/work/net-volumes.json"
+  fn catalogue show > "$G1/work/net-catalogue.json"
+  PORTS="$(ss -Htln 2>/dev/null | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -un | head -24 | tr '\n' ' ')"
+  GW="$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')"
+  ev net OBSERVED "guest TCP listener ports [$PORTS]; guest default gateway ${GW:-none}; relay bridge address $RIP, gateway ${BGW:-none}; global IPv6 default route: $(ip -6 route show default 2>/dev/null | head -1 | grep -q . && echo present || echo none)"
+  inctr 10001:10001 "$W" "$(netpy net-params --mode pod --ports "$PORTS" --gateway "$GW" --relay-ip "$RIP" --host "$SHOST")" \
+    > "$G1/work/net-pod.json" || die net "the in-worker probe did not run: $(head -c 300 "$G1/work/net-pod.json")"
+  inctr 10002:10002 "$E" "$(netpy net-params --mode relay --ports "$PORTS" --gateway "$GW" --bridge-gw "$BGW" --host "$SHOST")" \
+    > "$G1/work/net-relay.json" || die net "the in-relay probe did not run: $(head -c 300 "$G1/work/net-relay.json")"
+  # N6: the clean-bootstrap twin (removed by exact id on any exit)
+  trap 'rc=$?; [ -z "$TW" ] || wfdocker rm -f -v "$TW" > /dev/null 2>&1 < /dev/null || true; on_exit "$rc"' EXIT
+  netpy n6spec --worker <(wfdocker inspect "$W" < /dev/null) --params "$(netpy net-params --mode twin --ports "$PORTS" --gateway "$GW" --relay-ip "$RIP" --host "$SHOST")" \
+    > "$G1/work/net-twin-body.json" || die N6 "the twin's create body"
+  TW="$(cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin /usr/bin/python3 -I "$NET" engine-create --sock "$SOCK" --name "g1-n6-$(hex8)" \
+    < "$G1/work/net-twin-body.json")" || die N6 "create the clean-bootstrap twin: $TW"
+  printf '{}' | wfdocker start -a -i "$TW" > "$G1/work/net-twin.json" 2> "$G1/work/net-twin.err" || true
+  TWX="$(wfdocker inspect --format '{{.State.ExitCode}}' "$TW" < /dev/null)"
+  wfdocker inspect "$TW" < /dev/null > "$G1/work/net-twin-inspect.json"
+  wfdocker rm -f -v "$TW" > /dev/null < /dev/null || die N6 "remove the twin $TW"
+  TW=""; trap 'on_exit $?' EXIT
+  njudge net judge-net --pod "$G1/work/net-pod.json" --relay "$G1/work/net-relay.json" --twin "$G1/work/net-twin.json" \
+    --twin-inspect "$G1/work/net-twin-inspect.json" --twin-exit "$TWX" --inspect "$G1/work/net-inspect.json" \
+    --network "$G1/work/net-network.json" --volumes "$G1/work/net-volumes.json" --catalogue "$G1/work/net-catalogue.json" \
+    --profile "$SPROFILE" --host "$SHOST" --eid "$EID" --worker "$W" --relay-id "$E" --fwd "$F" --sandbox "$S" \
+    || die net "the network probes (lines above)"
+  close_run net "$RUN"
+  nothing_left net
+  restore_adapters net
+  mark net
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# P10 nonglobal (operator decision 5: public wildcard DNS, sslip.io; decision 6: AAAA-only proves fail-closed and zero
+# bytes and is recorded as a CONNECTION FAILURE, not a policy refusal). A test profile wf008c-nonglobal lists the
+# reachable host (first: the launch self-check's positive control) and ng.<address>.sslip.io names for loopback, the
+# rootless gateway, the Lima host, metadata, ::1, a ULA, two IPv4-mapped addresses and a global AAAA-only address. Each
+# name is pre-checked from INSIDE the relay (its own resolver call); only a name whose answer is exactly the planned one
+# is contacted, through the worker's proxy. The catalogue's exact bytes are restored on any exit.
+phase_nonglobal() {
+  need register a1 run; load_node
+  skip_if_done nonglobal
+  local NG=wf008c-nonglobal GW B F D RUN W ATT E NETID
+  GW="$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}')"
+  netpy nonglobal-plan --host "$SHOST" --gateway "$GW" > "$G1/work/ng-plan.json" || die 5.2c "the name plan"
+  cat_save nonglobal
+  trap 'rc=$?; cat_restore nonglobal || true; on_exit "$rc"' EXIT
+  netpy catalogue-add --in "$G1/work/nonglobal-catalogue-orig.json" --profile "$NG" --plan "$G1/work/ng-plan.json" \
+    | fn catalogue set > "$G1/work/ng-catalogue-set.json" || die 5.2c "catalogue set: $(head -c 400 "$G1/work/ng-catalogue-set.json")"
+  fn catalogue show > "$G1/work/ng-catalogue.json"
+  ev 5.2c OBSERVED "test profile $NG: $(jq_py "profiles.$NG.hosts" < "$G1/work/ng-catalogue.json" | cut -c1-600)"
+  set_adapters 300 yes allowed; restart_ready nonglobal
+  B="$(mkrepo nonglobal)"
+  F="$(mkreq nonglobal "$G1/req/repo-nonglobal" "$B" "{\"backend\":\"container\",\"network_policy\":\"controlled-egress\",\"egress_profile\":\"$NG\"}")"
+  D="$(rdigest "$F")"; [[ "$D" =~ ^[0-9a-f]{64}$ ]] || die 5.2c "request digest: $D"
+  fn authorize-attempt --request-digest "$D" --procedure native-execute --attempt-seq 1 --profile "$NG" --worker-image "$WID" \
+    --enforcement-image "$EID" --grant "$SLOT=$SLOT" --ttl-s 7200 > "$G1/work/a1-nonglobal.json" \
+    || die 5.2c "authorize-attempt: $(head -c 400 "$G1/work/a1-nonglobal.json")"
+  RUN="$(submit nonglobal "$F")"
+  W="$(wait_worker 900)" || die 5.2c "no worker started within 900 s"
+  W="$(full_id "$W")"; ATT="$(att_of "$W")"; E="$(one_of egr "$ATT" 5.2c)"
+  NETID="$(wfdocker inspect --format '{{range .NetworkSettings.Networks}}{{.NetworkID}}{{end}}' "$E" < /dev/null)"
+  wfdocker network inspect "$NETID" < /dev/null > "$G1/work/ng-network.json"
+  inctr 10002:10002 "$E" "$(/usr/bin/python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])); print(json.dumps({"resolve": sorted(p["names"]), "v6": True}))' "$G1/work/ng-plan.json")" \
+    > "$G1/work/ng-pre.json" || die 5.2c "the in-relay pre-check did not run"
+  netpy nonglobal-connect --plan "$G1/work/ng-plan.json" --pre "$G1/work/ng-pre.json" > "$G1/work/ng-connect-params.json"
+  inctr 10001:10001 "$W" "$(cat "$G1/work/ng-connect-params.json")" > "$G1/work/ng-connect.json" || die 5.2c "the in-worker CONNECTs did not run"
+  close_run nonglobal "$RUN"
+  xatt "$RUN" "$G1/work/ng-xatt.json" 5.2c
+  njudge 5.2c judge-nonglobal --plan "$G1/work/ng-plan.json" --pre "$G1/work/ng-pre.json" --connect "$G1/work/ng-connect.json" \
+    --xatt "$G1/work/ng-xatt.json" --network "$G1/work/ng-network.json" || die 5.2c "non-global answers (lines above)"
+  cat_restore nonglobal || die 5.2c "catalogue restore"
+  trap 'on_exit $?' EXIT
+  nothing_left nonglobal
+  restore_adapters nonglobal
+  mark nonglobal
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# P11 fwdkill (5.6b): the enforcement phase with the attempt's FORWARDER killed (exact id) mid-run.
+phase_fwdkill() {
+  need register a1 run; load_node
+  skip_if_done fwdkill
+  set_adapters 120 yes allowed; restart_ready fwdkill
+  local X RUN W ATT FW T0
+  X="$(authorized_run fwdkill 1)"; RUN="${X%% *}"
+  W="$(wait_worker 900)" || die 5.6b "no worker started within 900 s"
+  ATT="$(att_of "$W")"; FW="$(one_of fwd "$ATT" 5.6b)"; T0="$(date +%s)"
+  wfdocker kill "$FW" > /dev/null < /dev/null || die 5.6b "kill the forwarder $FW"
+  ev 5.6b OBSERVED "forwarder ${FW:0:12} of attempt $ATT killed while worker $W runs"
+  wait_closed 5.6b "$RUN" 900
+  att_events "$ATT" "$((T0 - 900))" "$(date +%s)" > "$G1/work/fwdkill-events.json"
+  xatt "$RUN" "$G1/work/fwdkill-xatt.json" 5.6b
+  njudge 5.6b judge-loss --mode midrun --role forwarder --xatt "$G1/work/fwdkill-xatt.json" --events "$G1/work/fwdkill-events.json" \
+    || die 5.6b "forwarder loss (lines above)"
+  nothing_left 5.6b
+  restore_adapters fwdkill
+  mark fwdkill
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# P11b exitslice (5.6c, QE correction 1): hold_s 3, so the worker exits inside the controller's first 5 s wait; the relay
+# is killed ~1 s after the execute worker's start (from the daemon's own start event). Only the post-wait check can find
+# the loss: the attempt record keeps exit_code 0 (the mid-run kill has null). Not exercised (the loop-top check caught it,
+# or the worker ended first) is not a pass: one more run with a 2 s delay; never a third.
+phase_exitslice() {
+  need register a1 run; load_node
+  skip_if_done exitslice
+  set_adapters 3 yes allowed; restart_ready exitslice
+  local try delay EVT X RUN ST WK EG TN ATT LAT T0 rc=3
+  EVP=""         # global: the EXIT trap stops it
+  for try in 1 2; do
+    delay=1.0; [ "$try" = 1 ] || delay=2.0
+    EVT="$G1/work/exitslice-$try.starts"; : > "$EVT"
+    # the daemon's start events, streamed (exec: $! is the client's own sudo; stopped by that exact pid)
+    (cd / && exec sudo -u wellforge env -i HOME=/var/lib/wellforge/home PATH=/usr/bin:/bin XDG_RUNTIME_DIR="/run/user/$WF_UID" \
+      DOCKER_HOST="unix://$SOCK" docker events --filter type=container --filter event=start \
+      --format '{{.TimeNano}} {{.Actor.ID}} {{index .Actor.Attributes "wf.kind"}} {{index .Actor.Attributes "wf.attempt"}}') \
+      > "$EVT" 2>/dev/null < /dev/null & EVP=$!
+    trap 'rc=$?; kill "$EVP" 2>/dev/null || true; on_exit "$rc"' EXIT
+    sleep 2; T0="$(date +%s)"
+    X="$(authorized_run "exitslice$try" 1)"; RUN="${X%% *}"
+    ST="$(netpy await-start --events "$EVT" --seconds 900)" || { kill "$EVP" 2>/dev/null || true; die 5.6c "no execute worker start seen"; }
+    read -r WK EG TN ATT <<< "$ST"
+    LAT="$(netpy sleep-until --ns "$TN" --plus "$delay")"
+    wfdocker kill "$EG" > /dev/null < /dev/null || ev 5.6c OBSERVED "relay kill: the relay was already gone (the worker ended first)"
+    kill "$EVP" 2>/dev/null || true; wait "$EVP" 2>/dev/null || true; trap 'on_exit $?' EXIT
+    ev 5.6c OBSERVED "try $try: relay ${EG:0:12} of attempt $ATT killed ${LAT} s after the worker ${WK:0:12} started (target $delay s)"
+    wait_closed 5.6c "$RUN" 1800
+    att_events "$ATT" "$((T0 - 60))" "$(date +%s)" > "$G1/work/exitslice-$try-events.json"
+    xatt "$RUN" "$G1/work/exitslice-$try-xatt.json" 5.6c
+    rc=0; njudge 5.6c judge-loss --mode exitslice --role relay --xatt "$G1/work/exitslice-$try-xatt.json" \
+      --events "$G1/work/exitslice-$try-events.json" || rc=$?
+    nothing_left 5.6c
+    [ "$rc" = 3 ] || break
+  done
+  [ "$rc" = 0 ] || die 5.6c "the exit-slice loss $([ "$rc" = 3 ] && echo "was not exercised in two runs" || echo "failed (lines above)")"
+  restore_adapters exitslice
+  mark exitslice
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# P12 cancelloss (5.6d, I11a, QE correction 3): hold 120; the operator's cancel, then the relay killed at once. The ledger
+# keeps the operator first, the loss is recorded next to it, never ok. Discriminating: the relay's kill precedes the
+# controller's own termination of the worker (daemon events); otherwise the loss record would be vacuous: one more run.
+phase_cancelloss() {
+  need register a1 run; load_node
+  skip_if_done cancelloss
+  set_adapters 120 yes allowed; restart_ready cancelloss
+  local try X RUN W ATT E T0 rc=3
+  for try in 1 2; do
+    X="$(authorized_run "cancelloss$try" 1)"; RUN="${X%% *}"
+    W="$(wait_worker 900)" || die 5.6d "no worker started within 900 s"
+    ATT="$(att_of "$W")"; E="$(one_of egr "$ATT" 5.6d)"; T0="$(date +%s)"
+    client cancel "$RUN" > "$G1/work/cancelloss-$try.json" 2>&1 || die 5.6d "cancel: $(head -c 300 "$G1/work/cancelloss-$try.json")"
+    wfdocker kill "$E" > /dev/null < /dev/null || ev 5.6d OBSERVED "the relay was already gone when killed"
+    ev 5.6d OBSERVED "try $try: operator cancel accepted ($(head -c 200 "$G1/work/cancelloss-$try.json" | tr '\n' ' ')), relay ${E:0:12} killed right after"
+    wait_closed 5.6d "$RUN" 900
+    att_events "$ATT" "$((T0 - 600))" "$(date +%s)" > "$G1/work/cancelloss-$try-events.json"
+    xatt "$RUN" "$G1/work/cancelloss-$try-xatt.json" 5.6d
+    rc=0; njudge 5.6d judge-cancelloss --xatt "$G1/work/cancelloss-$try-xatt.json" --events "$G1/work/cancelloss-$try-events.json" || rc=$?
+    nothing_left 5.6d
+    [ "$rc" = 3 ] || break
+  done
+  [ "$rc" = 0 ] || die 5.6d "operator-cancel-then-loss $([ "$rc" = 3 ] && echo "was not discriminated in two runs" || echo "failed (lines above)")"
+  restore_adapters cancelloss
+  mark cancelloss
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# P13 crash / P14 crashrl (5.7a-d, 5.8; I12a-c; QE correction 8; operator decision 6). The attempt's dedicated controller
+# (a child of the service's main process, identified by its request file's attempt id) is SIGKILLed with the service
+# alive. The live service would hand the attempt to recovery within seconds (supervisor.py _handoff: a 1 s lease, then
+# maintain() at the next scheduler tick), which leaves no window to observe the orphan: so the service's main process is
+# first PAUSED (SIGSTOP, exact pid and start time; resumed by SIGCONT on every exit path and by a 7-minute watchdog), the
+# controller killed, and inside the pause: the plane still running and every obligation held; the PRODUCTION guarded claim
+# (forgerun.Store.claim, as the service identity, on the live store) refused with no side effect; (crash only) catalogue
+# growth leaves the running relay's hosts; an I12b look-alike seeded on the worker's nonce. Then the service resumes and
+# recovers by itself (the service-alive path), the operator reconciles, the look-alike is judged untouched and removed by
+# its exact id, the service is restarted (5.7c: recovery before dispatch), the run converges, nothing is created, nothing left.
+crash_cleanup() {
+  [ -n "${WDF:-}" ] && touch "$WDF" 2>/dev/null || true
+  if [ -n "${SVC:-}" ] && netpy stopped --pid "$SVC" --start "$SVCST" 2>/dev/null; then
+    netpy signal --pid "$SVC" --start "$SVCST" --sig CONT 2>/dev/null && ev "${CSCEN:-crash}" OBSERVED "cleanup: the service's main process resumed"
+  fi
+  [ -z "${TWIN:-}" ] || wfdocker rm -f -v "$TWIN" > /dev/null 2>&1 < /dev/null || true
+  cat_restore "${CSCEN:-crash}" || true
+}
+do_crash() {     # do_crash SCEN egress|runlocal
+  local scen="$1" mode="$2" B F0 F D RUN W ATT CTL CTLST KT T1 K KINDS
+  CSCEN="$scen"; SVC=""; SVCST=""; TWIN=""; WDF="$G1/work/$scen-watchdog.cancel"; rm -f "$WDF"
+  if [ "$mode" = egress ]; then set_adapters 600 yes allowed; KINDS=egr,fwd,sbx,wrk; else set_adapters 600 no; KINDS=sbx,wrk; fi
+  restart_ready "$scen"
+  B="$(mkrepo "$scen")"
+  if [ "$mode" = egress ]; then
+    F0="$(mkreq "$scen" "$G1/req/repo-$scen" "$B" "$EGRESS_ENV")"
+  else
+    F0="$(mkreq "$scen" "$G1/req/repo-$scen" "$B" '{"backend":"container","network_policy":"run-local"}')"
+  fi
+  # one attempt, no remediation: after the recovery nothing may claim the task again
+  F="$(req_patch "$F0" "$G1/req/$scen-1.json" --set "$ONE_ATTEMPT")"
+  D="$(rdigest "$F")"; [[ "$D" =~ ^[0-9a-f]{64}$ ]] || die "$scen" "request digest: $D"
+  [ "$mode" != egress ] || { authorize "$scen" "$D" native-execute 1; authorize "$scen" "$D" native-review 1; }
+  RUN="$(submit "$scen" "$F")"
+  # the held execute worker: egress: wait_worker (relay + worker of one attempt); run-local: a worker beside a sandbox
+  if [ "$mode" = egress ]; then W="$(wait_worker 900)" || die "$scen" "no worker started within 900 s"
+  else
+    W=""; for ((K = 0; K < 900; K += 3)); do
+      for c in $(wfdocker ps -q --no-trunc --filter label=wf.kind=wrk < /dev/null); do
+        ATT="$(att_of "$c")"; [ -n "$(kind_of sbx "$ATT")" ] && { W="$c"; break 2; }
+      done
+      [ "$(run_state "$RUN" || true)" != closed ] || die 5.7d "the run-local run closed without a held worker (a refusal at negotiation is a finding: $(client status "$RUN" 2>&1 | head -c 600 | tr '\n' ' '))"
+      sleep 3
+    done
+    [ -n "$W" ] || die 5.7d "no run-local worker within 900 s"; sleep 10
+  fi
+  W="$(full_id "$W")"; ATT="$(att_of "$W")"
+  read -r SVC SVCST <<< "$(netpy mainpid --unit "$UNIT")" || die "$scen" "the service's main process"
+  read -r CTL CTLST <<< "$(netpy ctlpid --unit "$UNIT" --attempt "$ATT")" || die "$scen" "the attempt's controller process was not identified exactly"
+  ev "$scen" OBSERVED "attempt $ATT: worker ${W:0:12}; service main pid $SVC; controller pid $CTL (start $CTLST, a child of the service)"
+  xatt "$RUN" "$G1/work/$scen-xatt0.json" "$scen"
+  [ "$mode" != egress ] || cat_save "$scen"
+  trap 'rc=$?; crash_cleanup; on_exit "$rc"' EXIT
+  /usr/bin/python3 -I "$NET" signal --pid "$SVC" --start "$SVCST" --sig CONT --after 420 --unless-file "$WDF" > /dev/null 2>&1 < /dev/null &
+  netpy signal --pid "$SVC" --start "$SVCST" --sig STOP || die "$scen" "pause the service"
+  netpy stopped --pid "$SVC" --start "$SVCST" || die "$scen" "the service's main process is not paused"
+  KT="$(date +%s)"; T1="$(date +%s.%N)"
+  netpy signal --pid "$CTL" --start "$CTLST" --sig KILL || die "$scen" "SIGKILL the controller"
+  netpy wait-dead --pid "$CTL" --start "$CTLST" --seconds 10 || die "$scen" "the controller survived SIGKILL"
+  ev "$scen" OBSERVED "controller $CTL SIGKILLed (exact pid and start time) while the service's main process is paused"
+  # 5.7a: the plane, the obligations
+  # shellcheck disable=SC2046 # one id per word
+  wfdocker inspect $(wfdocker ps -aq --no-trunc --filter "label=wf.attempt=$ATT" < /dev/null) < /dev/null > "$G1/work/$scen-plane.json"
+  xatt "$RUN" "$G1/work/$scen-xatt1.json" "$scen"
+  njudge "$([ "$mode" = egress ] && echo 5.7a || echo 5.7d)" judge-crash --stage held --plane "$G1/work/$scen-plane.json" \
+    --xatt "$G1/work/$scen-xatt1.json" --attempt "$ATT" --kinds "$KINDS" --keys "$mode" \
+    --elapsed "$(/usr/bin/python3 -I -c 'import sys,time; print(round(time.time() - float(sys.argv[1]), 1))' "$T1")" \
+    || die "$scen" "the orphaned plane (lines above)"
+  # 5.7a second claim: the production guarded claim, as the service identity, on the live store
+  wfdocker ps -a --no-trunc --filter "label=wf.run=$RUN" --format '{{.ID}} {{.Label "wf.kind"}}' < /dev/null | sort > "$G1/work/$scen-ps-before.txt"
+  netsvc claim2 --release "$REL" --run-repo "$STATE_DIR/repo.git" --run "$RUN" --ref execute --request-id "g1-second-claim-$(hex8)" \
+    > "$G1/work/$scen-claim.json" || die "$scen" "the second claim did not run: $(head -c 400 "$G1/work/$scen-claim.json")"
+  wfdocker ps -a --no-trunc --filter "label=wf.run=$RUN" --format '{{.ID}} {{.Label "wf.kind"}}' < /dev/null | sort > "$G1/work/$scen-ps-after.txt"
+  njudge "$([ "$mode" = egress ] && echo 5.7a || echo 5.7d)" judge-crash --stage claim --claim "$G1/work/$scen-claim.json" \
+    --ps-before "$G1/work/$scen-ps-before.txt" --ps-after "$G1/work/$scen-ps-after.txt" || die "$scen" "the second claim (lines above)"
+  if [ "$mode" = egress ]; then
+    # 5.7b: catalogue growth while orphaned
+    local E RESTORED=no
+    E="$(one_of egr "$ATT" 5.7b)"
+    netpy catalogue-add --in "$G1/work/$scen-catalogue-orig.json" --profile "$SPROFILE" --host example.net \
+      | fn catalogue set > "$G1/work/$scen-catalogue-grow.json" || die 5.7b "catalogue set (grown): $(head -c 300 "$G1/work/$scen-catalogue-grow.json")"
+    fn catalogue show > "$G1/work/$scen-catalogue-grown.json"
+    wfdocker inspect "$E" < /dev/null > "$G1/work/$scen-relay.json"
+    inctr 10001:10001 "$W" '{"timeout":5,"proxy":{"bound":{"proxy":["127.0.0.1",3128],"target":["'"$SHOST"'",443]},"added":{"proxy":["127.0.0.1",3128],"target":["example.net",443]}}}' \
+      > "$G1/work/$scen-growth-probe.json" || die 5.7b "the in-worker probe after the growth did not run"
+    cat_restore "$scen" && RESTORED=yes
+    njudge 5.7b judge-crash --stage growth --relay "$G1/work/$scen-relay.json" --catalogue "$G1/work/$scen-catalogue-grown.json" \
+      --probe "$G1/work/$scen-growth-probe.json" --profile "$SPROFILE" --host "$SHOST" --added example.net --restored "$RESTORED" \
+      || die 5.7b "catalogue growth (lines above)"
+    # 5.8: the seeded look-alike on the worker's nonce (never started; removed by its exact id)
+    netpy seedspec --worker <(wfdocker inspect "$W" < /dev/null) --image "$WID" > "$G1/work/$scen-seed-body.json"
+    TWIN="$(cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin /usr/bin/python3 -I "$NET" engine-create --sock "$SOCK" \
+      --name "g1-twin-$(hex8)" < "$G1/work/$scen-seed-body.json")" || die 5.8 "seed the look-alike: $TWIN"
+    wfdocker inspect "$TWIN" < /dev/null > "$G1/work/$scen-twin0.json"
+    ev 5.8 OBSERVED "look-alike ${TWIN:0:12} created with the worker's wf.* labels and nonce $(jq_py 0.Config.Labels < "$G1/work/$scen-twin0.json" | /usr/bin/python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("wf.nonce"))')"
+  fi
+  # the LIVE service resumes: its own hand-off and recovery (no restart)
+  netpy signal --pid "$SVC" --start "$SVCST" --sig CONT || die "$scen" "resume the service"
+  touch "$WDF"; SVC=""
+  ev "$scen" OBSERVED "the service's main process resumed $(( $(date +%s) - KT )) s after the kill; waiting for its own recovery"
+  for ((K = 0; K < 240; K += 5)); do
+    xatt "$RUN" "$G1/work/$scen-xatt2.json" "$scen"
+    /usr/bin/python3 -I -c 'import json,sys; x=json.load(open(sys.argv[1])); a=[z for z in x["attempts"] if z["attempt_id"]==sys.argv[2]]
+sys.exit(0 if a and a[0]["state"] not in ("running","claimed") else 1)' "$G1/work/$scen-xatt2.json" "$ATT" && break
+    sleep 5
+  done
+  ev "$scen" OBSERVED "after the resume: $(/usr/bin/python3 -I -c 'import json,sys; x=json.load(open(sys.argv[1])); a=[z for z in x["attempts"] if z["attempt_id"]==sys.argv[2]][0]; print("attempt", a["state"], a["state_reason"], "obligations", sorted({o["state"] for o in a["obligations"]}))' "$G1/work/$scen-xatt2.json" "$ATT")"
+  client reconcile "$RUN" > "$G1/work/$scen-reconcile1.json" 2>&1 || true
+  sleep 15
+  xatt "$RUN" "$G1/work/$scen-xatt2.json" "$scen"
+  if [ "$mode" = egress ]; then
+    (cd / && sudo -u wellforge env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$NR" diag --release "$REL" --state "$STATE_DIR" "$RUN") \
+      > "$G1/work/$scen-diag2.json" 2>/dev/null || printf '{}\n' > "$G1/work/$scen-diag2.json"
+    wfdocker inspect "$TWIN" < /dev/null > "$G1/work/$scen-twin1.json" 2>/dev/null || printf '[]\n' > "$G1/work/$scen-twin1.json"
+    njudge 5.8 judge-crash --stage twin --twin0 "$G1/work/$scen-twin0.json" --twin1 "$G1/work/$scen-twin1.json" \
+      --xatt "$G1/work/$scen-xatt2.json" --diag "$G1/work/$scen-diag2.json" --reconcile "$G1/work/$scen-reconcile1.json" \
+      || die 5.8 "the seeded look-alike (lines above)"
+    wfdocker rm -f -v "$TWIN" > /dev/null < /dev/null || die 5.8 "remove the look-alike $TWIN"
+    ev 5.8 PASS "the look-alike ${TWIN:0:12} removed by its exact id (the operator resolves the ambiguity)"
+  fi
+  # the daemon's creates between the kill and the restart
+  wfdocker events --since "$KT" --until "$(date +%s)" --filter type=container --filter event=create --filter "label=wf.run=$RUN" \
+    --format '{{.Actor.ID}}' < /dev/null > "$G1/work/$scen-creates.txt"
+  { wfdocker events --since "$KT" --until "$(date +%s)" --filter type=network --filter event=create --format '{{.Actor.Attributes.name}}' < /dev/null
+    wfdocker events --since "$KT" --until "$(date +%s)" --filter type=volume --filter event=create --format '{{.Actor.ID}}' < /dev/null; } \
+    | grep -E '^wf-' > "$G1/work/$scen-net-creates.txt" || true
+  # 5.7c: the restart; recovery precedes dispatch; the run converges
+  local SINCE; SINCE="$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)"
+  restart_ready "$scen"
+  for ((K = 0; K < 900; K += 20)); do
+    [ "$(run_state "$RUN" || true)" = closed ] && break
+    client reconcile "$RUN" >> "$G1/work/$scen-reconcile2.log" 2>&1 || true; sleep 20
+  done
+  wait_closed "$scen" "$RUN" 60
+  facts "$RUN" "$G1/work/$scen-facts.json" || die "$scen" "facts"
+  xatt "$RUN" "$G1/work/$scen-xatt3.json" "$scen"
+  local SC; SC="$([ "$mode" = egress ] && echo 5.7c || echo 5.7d)"
+  if [ "$mode" = egress ]; then judge "$SC" restart "$G1/work/$scen-facts.json" --digest "$D" --since "$SINCE" || die "$SC" "recovery after the restart (lines above)"
+  else judge "$SC" restart "$G1/work/$scen-facts.json" --since "$SINCE" --no-probes || die "$SC" "recovery after the restart (lines above)"; fi
+  njudge "$SC" judge-crash --stage final --xatt0 "$G1/work/$scen-xatt0.json" --xatt "$G1/work/$scen-xatt3.json" --attempt "$ATT" \
+    --twin "$TWIN" --creates "$G1/work/$scen-creates.txt" --net-creates "$G1/work/$scen-net-creates.txt" || die "$SC" "the converged run (lines above)"
+  TWIN=""; trap 'on_exit $?' EXIT
+  nothing_left "$scen"
+  restore_adapters "$scen"
+}
+phase_crash() {
+  need register a1 run; load_node
+  skip_if_done crash
+  do_crash crash egress
+  mark crash
+}
+phase_crashrl() {
+  need register a1 run; load_node
+  skip_if_done crashrl
+  do_crash crashrl runlocal
+  mark crashrl
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# P18 n1s (N1, synthetic adapter): the probe names example.net, outside the profile, through the proxy, expecting
+# allowed: the relay denies it, the attempt errors, one attempt (max_attempts 1), the run is not accepted.
+phase_n1s() {
+  need register a1 run; load_node
+  skip_if_done n1s
+  printf '{"schema":"wellforge-node-adapters/1","adapters":{"%s":{"kind":"%s","deliverable":{"path":"docs/accept.md","content":"# Accepted\\n"},"digest_probe":{"name":"%s","expected_sha256":"%s"},"egress_probe":{"host":"example.net","port":443,"via":"proxy","expect":"allowed"},"timeout_s":900,"hold_s":0}}}\n' \
+    "$SYN" "$SYN" "$SLOT" "$(cat "$G1/evidence/k-expected.sha256")" | fn adapters set > "$G1/work/adapters-n1s.json" \
+    || die N1 "adapters set: $(head -c 400 "$G1/work/adapters-n1s.json")"
+  restart_ready N1
+  local B F0 F D RUN
+  B="$(mkrepo n1s)"; F0="$(mkreq n1s "$G1/req/repo-n1s" "$B" "$EGRESS_ENV")"
+  F="$(req_patch "$F0" "$G1/req/n1s-1.json" --set "$ONE_ATTEMPT")"
+  D="$(rdigest "$F")"; [[ "$D" =~ ^[0-9a-f]{64}$ ]] || die N1 "request digest: $D"
+  authorize n1s "$D" native-execute 1
+  RUN="$(submit N1 "$F")"
+  wait_closed N1 "$RUN" 1500
+  facts "$RUN" "$G1/work/n1s-facts.json" || die N1 "facts"
+  xatt "$RUN" "$G1/work/n1s-xatt.json" N1
+  njudge N1 judge-n1 --mode synthetic --facts "$G1/work/n1s-facts.json" --xatt "$G1/work/n1s-xatt.json" --host "$SHOST" --denied example.net \
+    || die N1 "N1 with the synthetic adapter (lines above)"
+  nothing_left N1
+  restore_adapters N1
+  mark n1s
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# P19 n1c (N1 literal, operator decision 5): the pinned Claude Code CLI (the derived harness image) with the SYNTHETIC
+# value as ANTHROPIC_API_KEY under the profile wf008c-synthetic, which does not list the provider: every CONNECT to the
+# provider is refused host_denied before the relay resolves or connects anything, so no byte reaches the provider and
+# nothing can be billed. D7's request shape (max_attempts 1, no remediation, 300 s); then the K7 search for the value.
+phase_n1c() {
+  need register harness a1 run; load_node
+  skip_if_done n1c
+  printf '{"schema":"wellforge-node-adapters/1","adapters":{"claude-code":{"kind":"claude-code","model":"%s","bare":false,"credential_slot":"%s","timeout_s":900,"max_turns":{"native-execute":%d,"native-review":%d},"max_output_tokens":%d}}}\n' \
+    "$D7_MODEL" "$SLOT" "$D7_TURNS_EXECUTE" "$D7_TURNS_REVIEW" "$D7_OUTPUT_CAP" | fn adapters set > "$G1/work/adapters-n1c.json" \
+    || die N1c "adapters set: $(head -c 400 "$G1/work/adapters-n1c.json")"
+  restart_ready N1c
+  local X F0 F D RUN
+  X="$(d7_request n1c)"; F0="${X%% *}"
+  F="$(req_patch "$F0" "$G1/req/n1c-1.json" --set "request_id=\"g1-n1c-$(hex8)\"" --set "envelope.egress_profile=\"$SPROFILE\"")"
+  /usr/bin/python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r["harness"]["adapter"]=="claude-code" and r["envelope"]["egress_profile"]==sys.argv[2] and r["budgets"]["max_attempts"]==1 else 1)' "$F" "$SPROFILE" \
+    || die N1c "the request is not the claude-code / $SPROFILE / one-attempt shape"
+  D="$(rdigest "$F")"; [[ "$D" =~ ^[0-9a-f]{64}$ ]] || die N1c "request digest: $D"
+  fn authorize-attempt --request-digest "$D" --procedure native-execute --attempt-seq 1 --profile "$SPROFILE" --worker-image "$DID" \
+    --enforcement-image "$EID" --grant "ANTHROPIC_API_KEY=$SLOT" --ttl-s 3600 > "$G1/work/a1-n1c.json" \
+    || die N1c "authorize-attempt: $(head -c 400 "$G1/work/a1-n1c.json")"
+  ev N1c OBSERVED "A1 for native-execute: profile $SPROFILE (no provider host), worker = the derived harness, grant ANTHROPIC_API_KEY from the synthetic slot $SLOT"
+  RUN="$(submit N1c "$F")"
+  wait_closed N1c "$RUN" 1500
+  facts "$RUN" "$G1/work/n1c-facts.json" || die N1c "facts"
+  xatt "$RUN" "$G1/work/n1c-xatt.json" N1c
+  njudge N1c judge-n1 --mode cli --facts "$G1/work/n1c-facts.json" --xatt "$G1/work/n1c-xatt.json" --host "$SHOST" \
+    || die N1c "literal N1 (lines above)"
+  local CF="/etc/wellforge/credentials/$SLOT.cred"
+  systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | /usr/bin/python3 -I "$HELPER" leaks --label synthetic --journal --proc \
+    /var/lib/wellforge /etc/wellforge /run/wellforge "/run/user/$WF_UID" /var/log /tmp /var/tmp /root /home /opt/wellforge "$G1" /opt/wf-g1 \
+    | tee -a "$EVF" || die N1c "the synthetic value (or an aligned encoding) was found after the CLI run"
+  nothing_left N1c
+  restore_adapters N1c
+  mark n1c
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# P21 evidence (E5, E6, E8; QE correction 7): per-section suite counts and the suites' reconcile lines, from the suite
+# logs, after a search of those logs for the synthetic value; the summary counts so far; the step 8 / N5 mapping. Reads only.
+phase_evidence() {
+  need register k7; load_node
+  local CF="/etc/wellforge/credentials/$SLOT.cred" EXP=""
+  if [ -e "$CF" ]; then
+    systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | /usr/bin/python3 -I "$HELPER" leaks --label synthetic "$G1/run" \
+      | tee -a "$EVF" || die E5 "the synthetic value was found in the suite logs: nothing is copied into the evidence"
+  else
+    ev E5 INFO "the credential is removed (revoke): k7 searched $G1, the suite logs included, before"
+  fi
+  done_p suites && EXP="x-egress,g-crash,h1-h7"
+  njudge E5 evidence --runs "$G1/run" --expect "$EXP" || die E5 "suite evidence (lines above)"
+  ev E8 INFO "G1 SUMMARY at the evidence phase:$(for r in PASS FAIL BLOCKED OBSERVED NOT-RUN INFO; do printf ' %s=%s' "$r" "$(grep -c "^G1-EVIDENCE [^ ]* $r " "$EVF" || true)"; done)"
+  ev N5 INFO "N5 (§3, the non-printing search for the key) in G1 = K7 (phase k7) with the synthetic value; the provider key's N5 is G2 (d7n5)"
+  ev step8 INFO "§2.3 step 8 (leave or destroy the guest) = g1-host.sh destroy: limactl stop, delete --force, the dedicated LIMA_HOME removed, the host-invariant line (E7)"
+  mark evidence
+}

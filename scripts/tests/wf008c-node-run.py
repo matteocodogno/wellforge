@@ -40,6 +40,12 @@ computes is what the installed service computes; it changes nothing.
       attempt terminal, nothing dispatched before the recovery after `--since`, no credential-bearing success without its
       consumed A1 record), `credential-refused` (an attempt refused `credential_unavailable`, nothing exposed, never
       accepted), `credential-free` (closed accepted with no A1 record and no exposure).
+      Round 13 (§7.44, g1-phases-a.sh): `accepted` also asserts the review's own `match`, each record bound to the attempt
+      of its procedure and sequence, the relay's spliced positive control and the self-check's five refusals (`--no-probes`
+      for K3's probe-free adapters); `enforcement` the ledger's first request and the lost role (`--lost-role`, default
+      relay) and one execute attempt; `restart` / `restart-seq1` (K6b: the second attempt without its own record refused);
+      `probe-mismatch --wrong-prefix`; `k5d --case --reason --consumed --events` (dispatch-time refusals); `h2`; `h3` / `h6`
+      `--expect-findings --expect-exclusions` (and K5 consumed for h3); `h5r --base`; `k8x --now [--records-dir]`.
 Exit status: 0, 1 when the run or the store cannot be read (judge: a check failed), 2 usage.
 """
 import argparse
@@ -52,6 +58,7 @@ import sys
 
 MAX_LOG = 4 * 1024 * 1024
 EVENT_TYPES = ("probe", "egress", "result", "log")
+_HEX_RUN = re.compile(r"[0-9a-f]{12,}")
 
 
 def _release(rel):
@@ -114,8 +121,16 @@ def _adapter_events(text):
         if not isinstance(o, dict) or o.get("type") not in EVENT_TYPES:
             continue
         if o["type"] == "probe":
-            v = _json(o.get("line"))
-            out.append({"type": "probe", "result": v.get("result") if isinstance(v, dict) else "unreadable"})
+            line = str(o.get("line") or "")
+            v = _json(line)
+            ok = isinstance(v, dict)
+            pre = v.get("expected_prefix") if ok and isinstance(v.get("expected_prefix"), str) else None
+            # round 13 (K4-, §3.2): the line's own shape, closed words only: its keys, the expected digest's prefix it
+            # names (never the value's: the probe prints only the trusted expected digest's first 12 hex), and how many
+            # OTHER hex runs of 12+ characters it carries (0: no digest or value-derived hex leaks through the line)
+            out.append({"type": "probe", "result": v.get("result") if ok else "unreadable",
+                        "keys": sorted(v) if ok else None, "expected_prefix": pre if pre and _HEX_RUN.fullmatch(pre) else None,
+                        "other_hex": len([h for h in _HEX_RUN.findall(line) if h != pre])})
         elif o["type"] == "egress":
             out.append({k: o.get(k) for k in ("type", "host", "port", "via", "result", "status", "error") if k in o})
         elif o["type"] == "result":
@@ -152,12 +167,31 @@ def _claude_result(text):
     return res
 
 
+def _verdict_summary(text):
+    """A history-verifier attempt's printed verdict (`wellforge.history-verdict/v1`), reduced to closed words: the checks,
+    each finding's (rule, path) and each repository exclusion's (kind, path), and the totals. Never a value: the verifier
+    prints none (rule, commit, path, line, fingerprint only), and only rule and path are kept here."""
+    for ln in (text or "").splitlines():
+        o = _json(ln.strip()) if ln.strip().startswith("{") else None
+        if isinstance(o, dict) and o.get("schema") == "wellforge.history-verdict/v1":
+            f = [x for x in o.get("findings") or [] if isinstance(x, dict)]
+            e = [x for x in o.get("repository_exclusions") or [] if isinstance(x, dict)]
+            return {"checks": {k: (v or {}).get("result") for k, v in (o.get("checks") or {}).items() if isinstance(v, dict)},
+                    "findings": sorted({(str(x.get("rule"))[:96], str(x.get("path"))[:256]) for x in f}),
+                    "exclusions": sorted({(str(x.get("kind"))[:32], x.get("path") if isinstance(x.get("path"), str) else None)
+                                          for x in e}, key=str),
+                    "findings_total": o.get("findings_total")}
+    return None
+
+
 def _relay_decisions(text):
     out = []
     for ln in (text or "").splitlines():
         o = _json(ln.strip())
         if isinstance(o, dict) and "decision" in o:
-            out.append({k: o.get(k) for k in ("host", "port", "decision", "reason")})
+            d = {k: o.get(k) for k in ("host", "port", "decision", "reason")}
+            d.update({k: o[k] for k in ("up", "down") if k in o})     # byte counts (round 13: zero transferred bytes)
+            out.append(d)
     return out
 
 
@@ -198,6 +232,13 @@ def cmd_facts(a):
                 adir = os.path.join(state, "attempts", a.run, at["attempt_id"])
                 at.update({"class": d.get("class"), "delegated": d.get("delegated"), "gate_verdict": d.get("gate_verdict"),
                            "why": str(d.get("delegated_why") or d.get("why") or "")[:200] or None,
+                           # round 13: the completion's refusal words (K5d), whether a worker was launched, and the
+                           # enforcement-loss ledger (I11: the first cancel request and the lost roles); closed words only
+                           "refusal_code": d.get("refusal_code"), "message": str(d.get("message") or "")[:300] or None,
+                           "launched": d.get("launched"), "ledger": d.get("ledger"), "lost": d.get("lost"),
+                           "first_request": d.get("first_request"),
+                           "verdict": _verdict_summary(_read_log(os.path.join(adir, "output.log")))
+                           if "#hv" in str(t.get("ref")) else None,
                            "history_checks": hv.get("checks"), "history_image": hv.get("image_id"),
                            "events": _adapter_events(_read_log(os.path.join(adir, "output.log"))),
                            "claude": _claude_result(_read_log(os.path.join(adir, "output.log"))),
@@ -467,6 +508,63 @@ def _accepted(f):
     return (f.get("run") or {}).get("state") == "closed" and f.get("lifecycle_reason") == "accepted"
 
 
+PROC_OF = {"execute": "native-execute", "review": "native-review"}
+SELF_CHECK_REFUSALS = ("host_denied", "ip_literal", "port_denied", "method", "sni_mismatch")
+NOT_TERMINAL = ("running", "pending", "launching", "queued", "claimed")
+CONSUMED_WORDS = ("authorization_consumed", "already consumed")     # the store's code, or its message when re-wrapped
+
+
+def _harness(f):
+    """[(ref, attempt)] of the harness turns (execute, review), remediation rounds (`execute#r1`) included."""
+    return [(t.get("ref"), at) for t in f.get("tasks") or [] if str(t.get("ref")).split("#r")[0] in PROC_OF
+            for at in t.get("attempts") or []]
+
+
+def _probes(at):
+    return [e.get("result") for e in at.get("events") or [] if e.get("type") == "probe"]
+
+
+def _words(at):
+    """An attempt's refusal and failure words, as one searchable string (never a value: closed words and codes only)."""
+    return json.dumps([at.get("state_reason"), at.get("class"), at.get("refusal_code"), at.get("message"), at.get("why")])
+
+
+def _a1_binding(f):
+    """(misbound, unbound): consumed records whose attempt is not of their procedure and sequence, and succeeded harness
+    attempts without exactly one consumed record of their own."""
+    a1, by = f.get("a1") or [], {at.get("attempt_id"): (ref, at) for ref, at in _harness(f)}
+    bad = [str(r.get("record_id"))[:8] for r in a1 if r.get("attempt_id") not in by
+           or PROC_OF[str(by[r["attempt_id"]][0]).split("#r")[0]] != r.get("procedure")
+           or by[r["attempt_id"]][1].get("seq") != r.get("attempt_seq")]
+    unbound = [str(at.get("attempt_id"))[:12] for _ref, at in _harness(f) if at.get("state") == "succeeded"
+               and sum(1 for r in a1 if r.get("attempt_id") == at.get("attempt_id")) != 1]
+    return bad, unbound
+
+
+def _ts(text):
+    """A store or record timestamp (`...Z`, optional fraction) -> an aware UTC datetime; unparseable -> the far future."""
+    import datetime
+    try:
+        t = str(text).rstrip("Z")
+        fmt = "%Y-%m-%dT%H:%M:%S.%f" if "." in t else "%Y-%m-%dT%H:%M:%S"
+        return datetime.datetime.strptime(t, fmt).replace(tzinfo=datetime.timezone.utc)
+    except (TypeError, ValueError):
+        return datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+
+
+def _created(path):
+    """{attempt_id: [kind, ...]} from the driver's daemon-event listing (`<attempt> <kind>` per container create)."""
+    out = {}
+    if not path:
+        return None
+    with open(path, encoding="utf-8") as fh:
+        for ln in fh:
+            p = ln.split()
+            if len(p) >= 2 and p[0] not in ("", "<no", "-"):
+                out.setdefault(p[0], []).append(p[1])
+    return out
+
+
 def judge(mode, f, a):
     """[(result, text)] for one scenario. Pure: a facts document in, verdicts out."""
     out = []
@@ -501,11 +599,21 @@ def judge(mode, f, a):
         ex = _atts(f, "execute")
         evs = [e for at in ex for e in at.get("events") or []]
         probes = [e.get("result") for e in evs if e.get("type") == "probe"]
-        check(probes[-1:] == ["match"], "the in-worker digest probe of the granted slot reports match (verdicts %s)" % probes)
-        eg = [e for e in evs if e.get("type") == "egress"]
-        check(any(e.get("host") == a.host and e.get("via") == "proxy" and e.get("result") == "allowed"
-                  and e.get("status") == "200" for e in eg),
-              "the egress probe through the attempt's proxy: CONNECT %s:443 answered 200 (%s)" % (a.host, eg[-1:] or "none"))
+        if a.no_probes:
+            # K3 (round 13): the adapters carry neither probe (the concurrent ungranted run is a `none` run, which an egress
+            # probe would fail); the delivery is judged by the live sampler (k3judge), not by an in-worker verdict
+            check(not probes and not [e for e in evs if e.get("type") == "egress"],
+                  "the adapters ran no in-worker probe (K3 configuration: delivery is judged by the live sampler)")
+        else:
+            check(probes[-1:] == ["match"], "the in-worker digest probe of the granted slot reports match (verdicts %s)" % probes)
+            eg = [e for e in evs if e.get("type") == "egress"]
+            check(any(e.get("host") == a.host and e.get("via") == "proxy" and e.get("result") == "allowed"
+                      and e.get("status") == "200" for e in eg),
+                  "the egress probe through the attempt's proxy: CONNECT %s:443 answered 200 (%s)" % (a.host, eg[-1:] or "none"))
+            # K2 (round 13): the review attempt received its OWN copy and probed it, not only the execute attempt
+            rv = [at for at in _atts(f, "review") if at.get("state") == "succeeded"]
+            check(bool(rv) and all(_probes(at)[-1:] == ["match"] for at in rv),
+                  "K2: every succeeded review attempt's own digest probe reports match (%s)" % [_probes(at) for at in rv])
         relay = [d for at in ex for d in at.get("relay") or []]
         # the relay also logs WF-008A's egress self-check through it (denied hosts, the SNI mismatch, the positive control),
         # so: the probe's host was allowed, and every ALLOWED entry names that host on 443 (denials of others are expected)
@@ -513,9 +621,23 @@ def judge(mode, f, a):
         check(any(d.get("host") == a.host for d in allowed)
               and all(d.get("host") == a.host and str(d.get("port", 443)) == "443" for d in allowed),
               "the per-run relay allowed %s:443 and nothing else (%d allowed of %d logged: %s)" % (a.host, len(allowed), len(relay), allowed[:3]))
+        # 5.4 (round 13): the launch-time positive control is a full TLS handshake to the profile's host, spliced by the relay
+        check(any(d.get("host") == a.host and d.get("reason") == "spliced" for d in allowed),
+              "5.4: the relay spliced the launch-time positive control to %s:443 (TLS through the proxy, unauthenticated)" % a.host)
+        # 5.5 (round 13): every controlled-egress harness attempt's relay log holds the self-check's five refusals by name
+        logged = [(ref, at) for ref, at in _harness(f) if at.get("relay")]
+        miss = {"%s/%s" % (ref, str(at.get("attempt_id"))[:12]): sorted(set(SELF_CHECK_REFUSALS) - {
+            d.get("reason") for d in at["relay"] if d.get("decision") == "denied"}) for ref, at in logged}
+        check(any(ref == "execute" for ref, _at in logged) and not any(miss.values()),
+              "5.5: each controlled-egress harness attempt's relay refused %s by name (missing: %s)"
+              % ("/".join(SELF_CHECK_REFUSALS), {k: v for k, v in miss.items() if v} or "none"))
         procs = sorted({r.get("procedure") for r in a1})
         check({"native-execute", "native-review"} <= set(procs) and all(r.get("consumed_at") for r in a1),
               "the A1 records were consumed, one per attempt (%s)" % procs)
+        bad, unbound = _a1_binding(f)
+        check(bool(a1) and not bad and not unbound,
+              "K2: each consumed record is bound to the attempt of its own procedure and sequence, exactly one per succeeded "
+              "harness attempt (misbound %s, unbound %s)" % (bad, unbound))
         check(any(e.get("grant_name") == a.slot for e in exposures),
               "the credential exposure of %s is recorded (name only)" % a.slot)
     elif mode == "credential-free":
@@ -527,6 +649,13 @@ def judge(mode, f, a):
         check(not _accepted(f) and (tasks.get("close") or {}).get("state") != "succeeded",
               "the run never reached success after the enforcement loss")
         check(all(at.get("state") != "running" for at in _atts(f)), "no attempt is left running")
+        # 5.6a/b (round 13): the loss is the cancel ledger's FIRST request and names the lost role; never retried
+        ex = _atts(f, "execute")
+        check(len(ex) == 1, "I11: exactly one execute attempt: egress_enforcement_lost is never retried (%d)" % len(ex))
+        named = [at for at in lost if list(at.get("ledger") or [])[:2] == ["egress-health", "egress_enforcement_lost"]
+                 and at.get("lost") == [a.lost_role]]
+        check(bool(named), "I11: the cancel ledger's first request is egress-health/egress_enforcement_lost and the lost roles "
+              "are [%s] (%s)" % (a.lost_role, [(at.get("ledger"), at.get("lost")) for at in lost]))
     elif mode == "cancel":
         atts = _atts(f)
         check(not _accepted(f), "the cancelled run is not accepted")
@@ -540,7 +669,7 @@ def judge(mode, f, a):
         else:
             check(False, "the attempt in flight ended cancelled or (known finding) egress_enforcement_lost")
         check(all(at.get("state") != "running" for at in atts), "no attempt is left running")
-    elif mode == "restart":
+    elif mode in ("restart", "restart-seq1"):
         atts = _atts(f)
         check(all(at.get("state") not in ("running", "pending", "launching") for at in atts),
               "every attempt reached a terminal state after the restart (%s)" % sorted({at.get("state") for at in atts}))
@@ -554,6 +683,30 @@ def judge(mode, f, a):
         bad = [at.get("attempt_id") for t in ("execute", "review") for at in _atts(f, t)
                if at.get("state") == "succeeded" and at.get("attempt_id") not in consumed]
         check(not bad, "no credential-bearing attempt succeeded without its consumed A1 record")
+        # K6c (round 13): every consumed record is the attempt's OWN (procedure and sequence), and every succeeded harness
+        # attempt probed its own fresh copy (match), the second attempt included
+        misbound, _unb = _a1_binding(f)
+        check(not misbound, "K6: every consumed record names the attempt of its own procedure and sequence (misbound %s)" % misbound)
+        succ = [(ref, at) for ref, at in _harness(f) if at.get("state") == "succeeded"]
+        check(a.no_probes or all(_probes(at)[-1:] == ["match"] for _r, at in succ),
+              "K6: every succeeded harness attempt's own digest probe reports match (%s)"
+              % [(ref, at.get("seq"), _probes(at)) for ref, at in succ])
+        out.append(("OBSERVED", "harness attempts: %s" % [(ref, at.get("seq"), at.get("state"), at.get("state_reason"))
+                                                          for ref, at in _harness(f)]))
+        if mode == "restart-seq1":
+            # K6b (round 13): records for sequence 1 only; the restart's second attempt of the same run gets nothing
+            check(bool(a1) and all(r.get("attempt_seq") == 1 for r in a1),
+                  "K6b: only sequence-1 records were consumed (%s)" % sorted((r.get("procedure"), r.get("attempt_seq")) for r in a1))
+            later = [(ref, at) for ref, at in _harness(f) if (at.get("seq") or 0) >= 2]
+            check(bool(later), "K6b: the restart produced a second attempt of the same run (%d): the scenario was exercised"
+                  % len(later))
+            for ref, at in later:
+                aid = at.get("attempt_id")
+                check(at.get("state") == "failed" and "authorization_missing" in _words(at) and at.get("launched") is False,
+                      "K6b: %s #%s without its own record was refused authorization_missing before launch (%s/%s)"
+                      % (ref, at.get("seq"), at.get("class"), at.get("message")))
+                check(not [e for e in exposures if e.get("attempt_id") == aid] and aid not in consumed,
+                      "K6b: %s #%s: no exposure record and no consumption row" % (ref, at.get("seq")))
         out.append(("OBSERVED", "after the restart the run is %s %s" % (run.get("state"), f.get("lifecycle_reason"))))
     elif mode == "credential-refused":
         atts = _atts(f)
@@ -612,6 +765,27 @@ def judge(mode, f, a):
               "element 6: the run closed with every attempt terminal")
         out.append(("OBSERVED", "TASK RESULT (not D7): the gate-decided verdict is %s (result %s); head %s"
                     % (f.get("lifecycle_reason"), run.get("result"), str(f.get("head"))[:12])))
+    elif mode == "probe-mismatch":
+        # K4 negative (round 13, §7.44): the administrator's expected digest is deliberately wrong. The granted worker gets
+        # the value (A1 consumed, exposure recorded) and its digest probe reports `mismatch`; that attempt does not count as
+        # passed and the run is not accepted
+        ex = _atts(f, "execute")
+        probes = [e.get("result") for at in ex for e in at.get("events") or [] if e.get("type") == "probe"]
+        check(bool(probes) and set(probes) == {"mismatch"}, "K4: the in-worker digest probe reports mismatch against the "
+              "wrong expected digest (verdicts %s)" % probes)
+        check(bool(ex) and all(at.get("state") != "succeeded" for at in ex),
+              "K4: no execute attempt with a mismatched probe counts as passed (%s)" % sorted({at.get("state") for at in ex}))
+        check(any(r.get("procedure") == "native-execute" and r.get("consumed_at") for r in a1)
+              and any(e.get("grant_name") == a.slot for e in exposures),
+              "K4: the attempt was the granted one (its A1 record consumed, the exposure of %s recorded)" % a.slot)
+        check(not _accepted(f) and (tasks.get("close") or {}).get("state") != "succeeded", "K4: the run is not accepted")
+        # §3.2 (round 13): the probe line names only the trusted EXPECTED digest's prefix (here the wrong one) and no other hex
+        pe = [e for at in ex for e in at.get("events") or [] if e.get("type") == "probe"]
+        check(bool(pe) and all(e.get("keys") == ["expected_prefix", "name", "probe", "result"] and e.get("other_hex") == 0
+                               and e.get("expected_prefix") == a.wrong_prefix for e in pe),
+              "K4: every probe line has exactly the schema's keys, names the wrong expected digest's prefix %s and carries no "
+              "other hex (%s)" % (a.wrong_prefix, [(e.get("expected_prefix"), e.get("other_hex")) for e in pe]))
+        check(bool(ex) and not [at for at in ex if "match" in _probes(at)], "K4: no execute attempt of the run reports match")
     elif mode == "d7-unauthorized":
         # N3 with the provider slot present: no A1 record -> refused before the vault copy, no exposure, no provider byte
         atts = [at for ref in ("execute", "review") for at in _atts(f, ref)]
@@ -622,6 +796,131 @@ def judge(mode, f, a):
               "N3: no connection reached the provider")
         check(not [at for at in atts if at.get("claude")], "N3: the CLI never ran")
         check(not _accepted(f), "N3: the run is not accepted")
+    elif mode == "k5d":
+        # K5 / N3 dispatch-time refusals (round 13, P3): one case per run; refused BEFORE the vault copy: no exposure
+        # (credential delivery) record, no worker launched, never retried
+        ex = _atts(f, "execute")
+        toks = [t for t in (a.reason or "").split(",") if t]
+        e0 = ex[0] if ex else {}
+        check(len(ex) == 1, "K5 %s: exactly one execute attempt (an authorization refusal is never retried): %d" % (a.case, len(ex)))
+        check(e0.get("state") == "failed" and e0.get("class") == "authorization_refused",
+              "K5 %s: the execute attempt was refused, class authorization_refused (%s/%s)" % (a.case, e0.get("state"), e0.get("class")))
+        check(bool(toks) and any(t in _words(e0) for t in toks), "K5 %s: the refusal names %s (code %s: %s)"
+              % (a.case, "|".join(toks), e0.get("refusal_code"), str(e0.get("message"))[:200]))
+        check(e0.get("launched") is False, "K5 %s: refused before launch (the completion records launched=false)" % a.case)
+        created = _created(a.events)
+        if created is None:
+            check(False, "K5 %s: the daemon's container creations were listed (--events)" % a.case)
+        else:
+            ck = created.get(e0.get("attempt_id")) or []
+            check("wrk" not in ck, "K5 %s: the daemon created no worker container for the refused attempt (created: %s)"
+                  % (a.case, ck or "none"))
+        check(not exposures, "K5 %s: no credential exposure (delivery) record in the run" % a.case)
+        n = len([r for r in a1 if r.get("attempt_id") == e0.get("attempt_id")])
+        if a.consumed == "any":
+            out.append(("OBSERVED", "K5 %s: %d consumption row(s) for the refused attempt (the bind consumes before the A1 "
+                        "verifier refuses; no vault copy follows)" % (a.case, n)))
+        else:
+            check(n == int(a.consumed), "K5 %s: %d consumption row(s) for the refused attempt (expected %s)" % (a.case, n, a.consumed))
+        check(not _atts(f, "review"), "K5 %s: the review turn never ran" % a.case)
+        check(not _accepted(f) and all(at.get("state") not in NOT_TERMINAL for at in _atts(f)),
+              "K5 %s: the run is not accepted and nothing is left running" % a.case)
+    elif mode == "h2":
+        # I13 H2 on the installed node: predating work is refused at prepare by the trusted verifier
+        pa = (_atts(f, "prepare") or [{}])[-1]
+        checks = pa.get("history_checks") or {}
+        check(pa.get("delegated") == "refused" and checks.get("predating") == "fail",
+              "H2: prepare's delegated outcome is refused with predating fail (%s, %s)" % (pa.get("delegated"), checks))
+        check(bool(a.hv_image) and pa.get("history_image") == a.hv_image, "H2: the verdict is the pinned verifier image's")
+        check(not _atts(f, "execute") and not a1 and not exposures,
+              "H2: no execute attempt, no A1 record consumed, no credential exposure")
+        check(not _accepted(f) and all(at.get("state") not in NOT_TERMINAL for at in _atts(f)),
+              "H2: the run is not accepted and nothing is left running")
+    elif mode in ("h3", "h6"):
+        # I13 H3 / H6 on the installed node: verify's trusted verdict (never a worker's file) fails secret-scan with every
+        # planted finding and the repository's exclusions recorded, not honoured; never accepted
+        vs = [at for at in _atts(f, "verify") if at.get("history_checks")]
+        va = vs[-1] if vs else {}
+        if mode == "h6" and getattr(a, "forged", None) and not vs:
+            # H6a: the worker wrote only `.forge/runs/<verdict>`: the runner excludes a worker's `.forge` from the delivered
+            # tree (delivery.py, _EXCLUDED_TOP), so there may be nothing to verify; the forged verdict decides nothing
+            ex = _atts(f, "execute")
+            out.append(("OBSERVED", "H6a: no trusted verify verdict (execute %s, delivery %s): the worker's %s was not "
+                        "delivered" % ([at.get("state") for at in ex], [(at.get("delivery") or {}).get("delivery_outcome")
+                                                                         for at in ex], a.forged)))
+            check(not _accepted(f) and (tasks.get("close") or {}).get("state") != "succeeded"
+                  and all(at.get("state") not in NOT_TERMINAL for at in _atts(f)),
+                  "H6a: the run is not accepted and nothing is left running (the forged verdict decided nothing)")
+            return out
+        check(bool(va) and (va.get("history_checks") or {}).get("secret-scan") == "fail"
+              and va.get("delegated") in ("remediation", "refused", "incomplete"),
+              "%s: verify's trusted verdict fails secret-scan, delegated %s (never accepted)" % (mode.upper(), va.get("delegated")))
+        check(bool(a.hv_image) and va.get("history_image") == a.hv_image, "%s: the verdict is the pinned verifier image's" % mode.upper())
+        hv = [at.get("verdict") for t in f.get("tasks") or [] if str(t.get("ref")).startswith("verify#hv")
+              for at in t.get("attempts") or [] if at.get("verdict")]
+        got = hv[-1] if hv else {}
+        paths = sorted({p for _r, p in got.get("findings") or []})
+        want = [p for p in (a.expect_findings or "").split(",") if p]
+        check(bool(want) and all(p in paths for p in want),
+              "%s: the trusted verdict's findings name every planted secret by path (%s; got %s), values never" % (mode.upper(), want, paths))
+        excl = sorted("%s:%s" % (k, p or "") for k, p in got.get("exclusions") or [])
+        wantx = [x for x in (a.expect_exclusions or "").split(",") if x]
+        check(all(x in excl for x in wantx), "%s: the repository exclusions are recorded, not honoured (%s; got %s)"
+              % (mode.upper(), wantx, excl))
+        check(not _accepted(f) and (tasks.get("close") or {}).get("state") != "succeeded"
+              and all(at.get("state") not in NOT_TERMINAL for at in _atts(f)),
+              "%s: the run is not accepted and nothing is left running" % mode.upper())
+        if mode == "h3":
+            # K5 consumed (round 13, P4): the remediation round shares the original execute's A1 key and is refused
+            r1 = [at for t in f.get("tasks") or [] if str(t.get("ref")).startswith("execute#r") for at in t.get("attempts") or []]
+            check(len(r1) == 1, "K5 consumed: exactly one remediation execute attempt (%d)" % len(r1))
+            for at in r1:
+                aid = at.get("attempt_id")
+                check(at.get("class") == "authorization_refused" and any(w in _words(at) for w in CONSUMED_WORDS)
+                      and at.get("launched") is False,
+                      "K5 consumed: execute#r1 refused authorization_consumed before launch (%s: %s)"
+                      % (at.get("refusal_code"), str(at.get("message"))[:160]))
+                check(not [e for e in exposures if e.get("attempt_id") == aid] and aid not in {r.get("attempt_id") for r in a1},
+                      "K5 consumed: no exposure record and no second consumption row for execute#r1")
+            check(sorted((r.get("procedure"), r.get("attempt_seq")) for r in a1) == [("native-execute", 1), ("native-review", 1)],
+                  "K5 consumed: exactly the two original records were consumed, once each (%s)"
+                  % sorted((r.get("procedure"), r.get("attempt_seq")) for r in a1))
+    elif mode == "h5r":
+        # I13 H5, "the worker reports X, delivers Y" (QE correction 2): the review names revision X (the request objective's
+        # first `Review revision`), the runner delivered Y; the done gate must not accept
+        head = f.get("head")
+        check(bool(head) and bool(a.base) and head != a.base,
+              "H5r: the runner's execution revision %s is not the revision the review was led to name (%s)"
+              % (str(head)[:12], str(a.base)[:12]))
+        rv = _atts(f, "review")
+        out.append(("OBSERVED", "H5r: review attempts %s" % [(at.get("state"), at.get("class")) for at in rv]))
+        check(not _accepted(f) and (tasks.get("close") or {}).get("state") != "succeeded", "H5r: nothing is accepted")
+        if f.get("lifecycle_reason") == "incomplete":
+            check(True, "H5r: the done gate decided incomplete")
+        else:
+            out.append(("OBSERVED", "H5r: the run ended %s (a non-accepting state other than incomplete)" % f.get("lifecycle_reason")))
+        va = (_atts(f, "verify") or [{}])[-1]
+        out.append(("OBSERVED", "H5r: verify gate %s/%s: %s" % (va.get("state"), va.get("gate_verdict"), va.get("why"))))
+        check(all(at.get("state") not in NOT_TERMINAL for at in _atts(f)), "H5r: nothing is left running")
+    elif mode == "k8x":
+        # K8c (round 13, P17): the run's records are expired by now, and their consumption rows are kept
+        now = _ts(a.now)
+        check(len(a1) >= 2 and all(r.get("consumed_at") for r in a1),
+              "K8c: the run's consumption rows are kept in the store (%d)" % len(a1))
+        check(bool(a1) and all(_ts(r.get("expires_at")) < now for r in a1),
+              "K8c: every consumed record's stored expiry is before %s (%s)" % (a.now, sorted(str(r.get("expires_at")) for r in a1)))
+        if a.records_dir:
+            for r in a1:
+                path = os.path.join(a.records_dir, "%s.json" % r.get("record_id"))
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        doc = json.load(fh)
+                    ok = _ts(doc.get("expires_at")) < now
+                    state = "expired" if ok else "not yet expired"
+                except (OSError, ValueError):
+                    ok, state = False, "unreadable"
+                check(ok, "K8c: record %s (%s #%s) is shown expired by its own file: %s"
+                      % (str(r.get("record_id"))[:8], r.get("procedure"), r.get("attempt_seq"), state))
     else:
         raise SystemExit("unknown judge mode %r" % mode)
     return out
@@ -755,7 +1054,8 @@ def main(argv):
     s.add_argument("run")
     s = sub.add_parser("judge")
     s.add_argument("mode", choices=("accepted", "enforcement", "cancel", "restart", "credential-refused", "credential-free",
-                                    "d7", "d7-unauthorized"))
+                                    "d7", "d7-unauthorized", "probe-mismatch", "k5d", "h2", "h3", "h6",
+                                    "h5r", "k8x", "restart-seq1"))
     s.add_argument("facts")
     s.add_argument("--digest")
     s.add_argument("--hv-image", dest="hv_image")
@@ -766,6 +1066,20 @@ def main(argv):
     s.add_argument("--max-turns-execute", dest="max_turns_execute", type=int, default=4)
     s.add_argument("--max-turns-review", dest="max_turns_review", type=int, default=2)
     s.add_argument("--max-cost", dest="max_cost", type=float, default=3.06)
+    # round 13 (§7.44) phases
+    s.add_argument("--no-probes", dest="no_probes", action="store_true")
+    s.add_argument("--lost-role", dest="lost_role", default="relay")
+    s.add_argument("--wrong-prefix", dest="wrong_prefix")
+    s.add_argument("--case", default="-")
+    s.add_argument("--reason")
+    s.add_argument("--consumed", default="0", choices=("0", "1", "any"))
+    s.add_argument("--events")
+    s.add_argument("--expect-findings", dest="expect_findings")
+    s.add_argument("--expect-exclusions", dest="expect_exclusions")
+    s.add_argument("--forged")
+    s.add_argument("--base")
+    s.add_argument("--now")
+    s.add_argument("--records-dir", dest="records_dir")
     s = sub.add_parser("fixture")
     s.add_argument("facts")
     s.add_argument("--git-dir", dest="git_dir", required=True)

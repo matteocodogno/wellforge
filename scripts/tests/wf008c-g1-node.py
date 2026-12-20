@@ -14,11 +14,40 @@ Subcommands:
                               base64, base64url without padding, lower hex) and counts occurrences in every regular file under
                               each PATH, in journald (`--journal`) and in every live process's argv and environment (`--proc`).
                               Prints counts only. FAIL on any hit. The value is dropped before the process exits.
+  k3 --expected HEX --out FILE [--seconds N] [--interval S] [--stop-file F] [--parent PID] -- DOCKER...
+                              K3 (round 13, §7.44): reads ONE secret from stdin like `leaks`. Until the stop file exists (or N
+                              seconds), samples every live container of the node daemon (DOCKER... is the node's docker CLI):
+                              each container's processes (those in its init's PID namespace), and in each process's environment
+                              the probe's own test (an entry NAME=VALUE with sha256(VALUE) == the trusted expected digest, as
+                              `forgeworker.digest_probe` does in-worker), plus the value's aligned encodings in its environment and
+                              argv. Writes a per-container summary to FILE: labels, ticks, processes, present-by-digest and
+                              encoding hit counts. Never the value, a digest of it, or any environment content. It also
+                              stops when the driver's phase (--parent) is gone, so a failed phase never leaves it running.
+  k3judge --summary FILE --granted FACTS --ungranted FACTS
+                              K3 verdicts from that summary and both runs' facts (wf008c-node-run.py facts): the value present
+                              in the granted run's execute (and, if sampled, review) worker; absent from every other container
+                              (relay, forwarder, sandbox, gate attempts, history verifiers, the ungranted concurrent run); each
+                              of those kinds sampled at least once; the ungranted run sampled while the granted worker was live.
+  Round 13 (§7.44, QE corrections 9 and 12): `k3 --name SLOT` also records, per container, the probe's OWN verdict for
+  that name (`probe_result`, the test `forgeworker.digest_probe.PROBE` runs in-worker, applied host-side; equivalence is
+  a unit test); `k3judge --refused FACTS` adds the controlled-egress run without a record (C) to the `network: none`
+  run without a record (B): both must be refused before any harness worker launches, and their gate workers and history
+  verifiers, live while the granted worker holds the value, sampled absent. An ungranted HARNESS worker cannot exist on
+  this node with the shipped adapters (BLOCKED_UNGRANTED_WORKER, printed as an OBSERVED line). `leaks --exclude PREFIX` (deliberate placements, reported) and `--exempt-env-pidns PID`
+  (the granted worker's own environment, counted apart as the live search's positive control).
+  inotify --out FILE [--stop-file F] [--parent PID] PATH...
+                              K6c: records every open/read of the watched credential sources (names only) until stopped.
+  inotifyjudge --doc FILE --control-before T --t0 T --t1 T [--require PATH]...
+                              K6c verdicts: positive control seen before T, no event inside [t0, t1].
 Exit status: 0 all PASS/OBSERVED, 1 any FAIL, 2 usage.
 """
+import hashlib
+import json
+import time
 import argparse
 import base64
 import os
+import re
 import subprocess
 import sys
 
@@ -166,7 +195,16 @@ def _count_stream(stream, needles, counts):
         tail = buf[-keep:] if keep else b""
 
 
-def leaks(label, paths, journal, proc):
+def _excluded(path, excludes):
+    return any(path == x or path.startswith(x.rstrip("/") + "/") for x in excludes)
+
+
+def leaks(label, paths, journal, proc, excludes=(), exempt_env_pidns=(), proc_root="/proc"):
+    """`excludes`: path prefixes that hold the secret ON PURPOSE (round 13, H3: the crafted repository, the adapters file
+    that carries the deliverable); their files are counted as excluded and reported, never searched. `exempt_env_pidns`:
+    PIDs whose PID namespace's processes hold the value in their ENVIRONMENT by design (round 13, K7 live: the granted
+    worker, an `env:` grant); their environments are counted apart and must hold it (the live search's positive
+    control), their argv is searched like every other process's."""
     value = sys.stdin.read().strip("\n")
     if len(value) < 16:
         print("refused: the secret on stdin is missing or too short", file=sys.stderr)
@@ -176,7 +214,7 @@ def leaks(label, paths, journal, proc):
     total = 0
     for root in paths:
         counts = {k: 0 for k in needles}
-        files = unread = 0
+        files = unread = skipped = 0
         if not os.path.lexists(root):
             ev("K7", "OBSERVED", "%s %s: absent" % (label, root))
             continue
@@ -184,8 +222,14 @@ def leaks(label, paths, journal, proc):
             if dirpath.startswith(("/proc", "/sys", "/dev")):
                 dirnames[:] = []
                 continue
+            if excludes and _excluded(dirpath, excludes):
+                skipped += len(filenames)
+                continue
             for fn in filenames:
                 p = os.path.join(dirpath, fn)
+                if excludes and _excluded(p, excludes):
+                    skipped += 1
+                    continue
                 try:
                     st = os.lstat(p)
                     if not (st.st_mode & 0o170000) == 0o100000 or st.st_size > MAX_FILE:
@@ -197,8 +241,11 @@ def leaks(label, paths, journal, proc):
                     unread += 1
         hits = sum(counts.values())
         total += hits
-        ev("K7", "PASS" if hits == 0 else "FAIL", "%s %s: %d file(s) searched, %d unreadable, hits %s" % (
-            label, root, files, unread, ",".join("%s=%d" % kv for kv in sorted(counts.items()))))
+        ev("K7", "PASS" if hits == 0 else "FAIL", "%s %s: %d file(s) searched, %d unreadable, hits %s%s" % (
+            label, root, files, unread, ",".join("%s=%d" % kv for kv in sorted(counts.items())),
+            "; %d file(s) under a deliberate placement not searched" % skipped if skipped else ""))
+    for x in excludes:
+        ev("K7", "OBSERVED", "%s: deliberate placement excluded from the search: %s" % (label, x))
     if journal:
         counts = {k: 0 for k in needles}
         p = subprocess.Popen(["/usr/bin/journalctl", "--no-pager", "-q", "-o", "export"], stdout=subprocess.PIPE,
@@ -211,24 +258,341 @@ def leaks(label, paths, journal, proc):
             label, rc, ",".join("%s=%d" % kv for kv in sorted(counts.items()))))
     if proc:
         counts = {k: 0 for k in needles}
-        seen = 0
+        held = {k: 0 for k in needles}
+        seen = exempt = 0
         me = str(os.getpid())
-        for pid in _pids():
+        ns_exempt = {n for n in (_pidns(proc_root, p) for p in exempt_env_pidns) if n}
+        for pid in sorted((d for d in os.listdir(proc_root) if d.isdigit()), key=int):
             if pid == me:
                 continue
+            mine = bool(ns_exempt) and _pidns(proc_root, pid) in ns_exempt
             for what in ("cmdline", "environ"):
                 try:
-                    with open("/proc/%s/%s" % (pid, what), "rb") as f:
-                        _count_stream(f, needles, counts)
+                    with open(os.path.join(proc_root, pid, what), "rb") as f:
+                        _count_stream(f, needles, held if (mine and what == "environ") else counts)
                 except OSError:
                     continue
             seen += 1
+            exempt += mine
         hits = sum(counts.values())
         total += hits
-        ev("K7", "PASS" if hits == 0 else "FAIL", "%s live processes: %d argv+environ snapshot(s), hits %s" % (
-            label, seen, ",".join("%s=%d" % kv for kv in sorted(counts.items()))))
+        ev("K7", "PASS" if hits == 0 else "FAIL", "%s live processes: %d argv+environ snapshot(s), hits %s%s" % (
+            label, seen, ",".join("%s=%d" % kv for kv in sorted(counts.items())),
+            "; the environments of %d process(es) of the granted worker counted apart" % exempt if exempt_env_pidns else ""))
+        if exempt_env_pidns:
+            # the live search's positive control: it ran while the granted worker held its copy (else it proves nothing)
+            ok = exempt > 0 and sum(held.values()) > 0
+            total += 0 if ok else 1
+            ev("K7", "PASS" if ok else "FAIL", "%s positive control: the granted worker's own environment holds the value "
+               "while the search runs (%d process(es), hits %s)" % (label, exempt, ",".join("%s=%d" % kv for kv in sorted(held.items()))))
+        held.clear()
     needles.clear()
     return 1 if total else 0
+
+
+# ── K3 delivery only to the authorized isolated worker (round 13) ─────────────────────────────────────────────────
+def _read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _pidns(proc, pid):
+    try:
+        return os.readlink(os.path.join(proc, str(pid), "ns", "pid"))
+    except OSError:
+        return None
+
+
+def container_pids(proc, init_pid):
+    """Every process in the PID namespace of a container's init (as root on the node, its processes are visible here)."""
+    ns = _pidns(proc, init_pid)
+    if not ns:
+        return []
+    return sorted(int(d) for d in os.listdir(proc) if d.isdigit() and _pidns(proc, d) == ns)
+
+
+def environ_lookup(env, name):
+    """The value `os.environ.get(name)` gives a process whose /proc/<pid>/environ is `env` (bytes), as str, or None.
+    CPython builds os.environ from the C environ in order, the FIRST entry of a name winning, and decodes it with the
+    filesystem encoding (UTF-8) and surrogateescape."""
+    want = name.encode("utf-8") if isinstance(name, str) else name
+    for entry in env.split(b"\0"):
+        k, sep, val = entry.partition(b"=")
+        if sep and k == want:
+            return val.decode("utf-8", "surrogateescape")
+    return None
+
+
+def probe_result(env, name, expected):
+    """`forgeworker.digest_probe.PROBE`'s verdict for a process with environment `env`, computed host-side (K3, QE
+    correction 9: the same test, byte for byte): the named entry, `absent` when unset or empty, else sha256 of its UTF-8
+    encoding compared in constant time with the trusted expected digest. A value the probe could not encode (it would
+    raise, print nothing and read as `unreadable`) is `unreadable`. Equivalence with the shipped probe program is a unit
+    test (wf008c-g1-probes.test.py)."""
+    value = environ_lookup(env, name) or ""
+    if not value:
+        return "absent"
+    try:
+        got = hashlib.sha256(value.encode("utf-8")).hexdigest()
+    except UnicodeEncodeError:
+        return "unreadable"
+    return "match" if hmac_eq(got, expected) else "mismatch"
+
+
+def scan_process(proc, pid, needles, expected, name=None):
+    """-> (present_by_digest, encoding hits, named) of one process: the digest test on EVERY environment entry (stricter
+    than the probe, which reads one name), the aligned encodings in its environment and argv, and the probe's own verdict
+    for `name` (`probe_result`; None without a name). None when the process is gone or unreadable."""
+    env, argv = _read(os.path.join(proc, str(pid), "environ")), _read(os.path.join(proc, str(pid), "cmdline"))
+    if env is None:
+        return None
+    digest = False
+    for entry in env.split(b"\0"):
+        _k, sep, val = entry.partition(b"=")
+        if sep and val and hmac_eq(hashlib.sha256(val).hexdigest(), expected):
+            digest = True
+    hits = sum((env + b"\0" + (argv or b"")).count(v) for v in needles.values())
+    return digest, hits, (probe_result(env, name, expected) if name else None)
+
+
+def hmac_eq(a, b):
+    import hmac
+    return hmac.compare_digest(a, b)
+
+
+def _containers(docker):
+    ids = subprocess.run(list(docker) + ["ps", "-q", "--no-trunc"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                         timeout=30).stdout.split()
+    if not ids:
+        return []
+    r = subprocess.run(list(docker) + ["inspect"] + ids, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+    try:
+        return json.loads(r.stdout or "[]")
+    except ValueError:
+        return []
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def k3_sample(value, expected, out, seconds, interval, stop_file, docker, proc="/proc", now=time.monotonic,
+              containers=None, parent=None, name=None):
+    """The sampler (module docstring). `containers` replaces the docker listing (tests)."""
+    needles = _needles(value)
+    del value
+    seen, tick, end = {}, 0, now() + seconds
+    me = os.getpid()
+    while now() < end and not (stop_file and os.path.exists(stop_file)) and not (parent and not _alive(parent)):
+        tick += 1
+        for c in (containers(tick) if containers else _containers(docker)):
+            cid, pid = c.get("Id"), int(((c.get("State") or {}).get("Pid")) or 0)
+            if not cid or pid <= 0:
+                continue
+            labels = (c.get("Config") or {}).get("Labels") or {}
+            rec = seen.setdefault(cid, {"id": cid[:12], "kind": labels.get("wf.kind"), "role": labels.get("wf.role"),
+                                        "run": labels.get("wf.run"), "attempt": labels.get("wf.attempt"),
+                                        "image": c.get("Image"), "first_tick": tick, "last_tick": tick, "ticks": 0,
+                                        "max_procs": 0, "digest_present": False, "encoding_hits": 0, "unreadable": 0,
+                                        "named": []})
+            pids = [p for p in container_pids(proc, pid) if p != me]
+            got = 0
+            for p in pids:
+                r = scan_process(proc, p, needles, expected, name)
+                if r is None:
+                    rec["unreadable"] += 1
+                    continue
+                got += 1
+                rec["digest_present"] = rec["digest_present"] or r[0]
+                rec["encoding_hits"] += r[1]
+                if r[2] and r[2] not in rec["named"]:
+                    rec["named"] = sorted(rec["named"] + [r[2]])
+            if got:
+                rec["ticks"] += 1
+                rec["last_tick"] = tick
+                rec["max_procs"] = max(rec["max_procs"], got)
+        if interval:
+            time.sleep(interval)
+    needles.clear()
+    doc = {"ticks": tick, "containers": sorted(seen.values(), key=lambda r: (r["first_tick"], r["id"]))}
+    with open(out, "w") as f:
+        json.dump(doc, f, sort_keys=True)
+    return doc
+
+
+def _attempts(facts):
+    """{attempt_id: task ref} of a facts document."""
+    return {at.get("attempt_id"): t.get("ref") for t in facts.get("tasks") or [] for at in t.get("attempts") or []}
+
+
+BLOCKED_UNGRANTED_WORKER = (
+    "K3 BLOCKED (driver-only): no ungranted HARNESS worker can run beside a granted one on this node. A grant reaches a "
+    "worker only if the adapter declares its name (credentials.parse_grants: grant_not_declared; backends.base.check_launch: "
+    "the bootstrap protocol needs declared grants), and the synthetic adapter declares a name only through its digest "
+    "probe (acceptance.py launch), which makes every harness attempt of the node credential-bearing and so A1-gated "
+    "(supervisor._request, scheduler session); one adapter entry per kind (wiring.parse_adapters: name_not_kind), read "
+    "at service start. The concurrent ungranted containers sampled here are the ungranted runs' gate workers and history "
+    "verifiers; their harness attempts are refused before launch")
+
+
+def k3_judge(summary, granted, ungranted, refused=None):
+    """[(result, text)] (module docstring). Pure. `granted`: the controlled-egress run with its A1 records (run A);
+    `ungranted`: run B, `network_policy: none` without a record; `refused`: run C, controlled egress without a record.
+    Under the node's one adapter configuration with the digest probe (the only way a grant is delivered, see
+    BLOCKED_UNGRANTED_WORKER) both B and C are refused before any harness worker launches; their gate workers and
+    history verifiers, live while A's worker holds the value, are the ungranted concurrent containers."""
+    out = []
+
+    def check(ok, text):
+        out.append(("PASS" if ok else "FAIL", text))
+    others_facts = [("ungranted", ungranted)] + ([("refused", refused)] if refused is not None else [])
+    ga = _attempts(granted)
+    side_of = {}
+    for side, fx in others_facts:
+        for att, ref in _attempts(fx).items():
+            side_of[att] = (side, ref)
+    cs = [c for c in summary.get("containers") or [] if c.get("ticks")]
+    present = lambda c: c.get("digest_present") or c.get("encoding_hits") or "match" in (c.get("named") or [])  # noqa: E731
+
+    def role(c):
+        att = c.get("attempt")
+        side, ref = ("granted", ga[att]) if att in ga else side_of.get(att, ("other", None))
+        if c.get("kind") == "wrk" and ref in ("execute", "review"):
+            return side, "worker:" + ref
+        if c.get("kind") == "wrk" and ref and "#hv" in ref:
+            return side, "history-verifier"
+        if c.get("kind") == "wrk" and ref in ("prepare", "verify"):
+            return side, "gate:" + ref
+        return side, {"egr": "relay", "fwd": "forwarder", "sbx": "sandbox"}.get(c.get("kind"), "other:%s" % c.get("kind"))
+    roles = [(c,) + role(c) for c in cs]
+    gw = [c for c, side, r in roles if side == "granted" and r == "worker:execute"]
+    check(bool(gw) and all(c.get("digest_present") and "match" in (c.get("named") or []) for c in gw),
+          "K3 positive control: the granted execute worker holds the value: the probe's own test on its named entry is "
+          "match, and the digest test finds it (%d sampled container(s))" % len(gw))
+    rv = [c for c, side, r in roles if side == "granted" and r == "worker:review"]
+    check(bool(rv) and all(c.get("digest_present") and "match" in (c.get("named") or []) for c in rv),
+          "K3: the granted review worker holds its own copy (%d sampled)" % len(rv))
+    others = [(c, side, r) for c, side, r in roles if not (side == "granted" and r.startswith("worker:"))]
+    leaked = [(side, r, c.get("id")) for c, side, r in others if present(c)]
+    check(not leaked, "K3: the value is absent from every other live container: %d sampled (%s); present in %s" % (
+        len(others), ", ".join(sorted({"%s %s" % (side, r) for c, side, r in others})), leaked or "none"))
+    for need in ("relay", "forwarder", "sandbox", "history-verifier"):
+        # the GRANTED run's own: an ungranted run's sandbox says nothing about the run that holds the value
+        n = [c for c, side, r in others if r == need and side == "granted"]
+        check(bool(n) and not any(present(c) for c in n), "K3: the granted run's %s sampled live and absent (%d)"
+              % (need, len(n)))
+    gates = [c for c, side, r in others if r.startswith("gate:")]
+    check(bool(gates) and not any(present(c) for c in gates), "K3: gate attempts sampled live and absent (%d)" % len(gates))
+    un = [c for c, side, r in roles if side in ("ungranted", "refused")]
+    if gw:
+        lo, hi = min(c["first_tick"] for c in gw), max(c["last_tick"] for c in gw)
+        conc = [c for c in un if c["first_tick"] <= hi and c["last_tick"] >= lo]
+        check(bool(conc) and not any(present(c) for c in conc) and all((c.get("named") or ["absent"]) == ["absent"] for c in conc),
+              "K3: ungranted containers were live while the granted execute worker held the value, each sampled absent by "
+              "the probe's own test (%d of %d; ticks %d..%d; %s)" % (
+                  len(conc), len(un), lo, hi, ", ".join(sorted({"%s %s" % (side_of[c["attempt"]][0], role(c)[1]) for c in conc}))))
+    for side, fx in others_facts:
+        label = "the network-none run without a record" if side == "ungranted" else "the controlled-egress run without a record"
+        att = _attempts(fx)
+        rx = [(a, ref) for a, ref in att.items() if ref in ("execute", "review")]
+        launched = [c for c, s2, r in roles if s2 == side and r.startswith("worker:")]
+        check(bool(rx) and not launched, "K3/K6a: %s never launched a harness worker (%d harness attempt(s), %d of its "
+              "containers sampled)" % (label, len(rx), len([1 for c, s2, r in roles if s2 == side])))
+        check(not (fx.get("a1") or []) and not (fx.get("exposures") or []),
+              "K3/K6a: %s consumed no A1 record and recorded no credential exposure" % label)
+        why = [at for t in fx.get("tasks") or [] if t.get("ref") in ("execute", "review") for at in t.get("attempts") or []
+               if "authoriz" in json.dumps([at.get("state_reason"), at.get("class"), at.get("why"), at.get("refusal_code"),
+                                            at.get("message")]) and at.get("launched") is not True]
+        check(bool(why), "K3/K6a: %s: its harness attempt was refused for the missing authorization before launch (%d)"
+              % (label, len(why)))
+    out.append(("OBSERVED", BLOCKED_UNGRANTED_WORKER))
+    out.append(("OBSERVED", "K3: no in-worker probe runs in a relay, forwarder or sandbox (they run the pinned enforcement "
+                "image's own programs, never the adapter's worker program); the host-side digest test applied to every "
+                "container is the probe's own (probe_result, unit-tested equivalent to forgeworker.digest_probe)"))
+    out.append(("OBSERVED", "K3 sampler: %d tick(s), %d container(s) sampled, %d unreadable process read(s)" % (
+        summary.get("ticks", 0), len(cs), sum(c.get("unreadable", 0) for c in cs))))
+    return out
+
+
+def r_of(attempts, c):
+    return attempts.get(c.get("attempt"))
+
+
+# ── K6c "the source is not re-read" (round 13, P15b): an inotify watch on the credential sources ─────────────────────
+IN_ACCESS, IN_OPEN = 0x00000001, 0x00000020
+def inotify_watch(paths, out, stop_file=None, parent=None, seconds=7200, interval=0.5, now=time.time):
+    """Until the stop file exists (or the parent is gone, or `seconds`), every open or read of each watched path (a
+    directory: of the files in it) -> {"watched": [...], "errors": {path: errno}, "events": [{t, path, name, mask}]}
+    in `out`. Names only: nothing is read from the watched files. Linux inotify through ctypes (stdlib only)."""
+    import ctypes
+    import ctypes.util
+    import select
+    import struct
+    libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+    fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), "inotify_init1")
+    wds, errors, events = {}, {}, []
+    for p in paths:
+        wd = libc.inotify_add_watch(fd, os.fsencode(p), IN_OPEN | IN_ACCESS)
+        if wd < 0:
+            errors[p] = ctypes.get_errno()
+        else:
+            wds[wd] = p
+    end = now() + seconds
+    hdr = struct.calcsize("iIII")
+    try:
+        while now() < end and not (stop_file and os.path.exists(stop_file)) and not (parent and not _alive(parent)):
+            r, _w, _x = select.select([fd], [], [], interval)
+            if not r:
+                continue
+            try:
+                buf = os.read(fd, 65536)
+            except BlockingIOError:
+                continue
+            i = 0
+            while i + hdr <= len(buf):
+                wd, mask, _cookie, ln = struct.unpack_from("iIII", buf, i)
+                name = buf[i + hdr:i + hdr + ln].split(b"\0", 1)[0].decode("utf-8", "replace")
+                events.append({"t": round(now(), 3), "path": wds.get(wd), "name": name[:128], "mask": mask})
+                i += hdr + ln
+    finally:
+        os.close(fd)
+    doc = {"watched": sorted(wds.values()), "errors": errors, "events": events}
+    with open(out, "w") as f:
+        json.dump(doc, f, sort_keys=True)
+    return doc
+
+
+def inotify_judge(doc, control_before, window, require):
+    """[(result, text)]: the positive control (an open by root of a watched file before `control_before`) was seen; no
+    open or read of any watched source inside `window` (t0, t1); every `require`d path was watched. Pure."""
+    out = []
+    t0, t1 = window
+    watched = set(doc.get("watched") or [])
+    for p in require:
+        out.append(("PASS" if p in watched else "FAIL", "K6c: the credential source %s is watched (%s)"
+                    % (p, "watched" if p in watched else "errno %s" % (doc.get("errors") or {}).get(p))))
+    for p, e in sorted((doc.get("errors") or {}).items()):
+        if p not in require:
+            out.append(("OBSERVED", "K6c: %s could not be watched (errno %s)" % (p, e)))
+    ev = doc.get("events") or []
+    ctl = [e for e in ev if e.get("t", 0) < control_before]
+    out.append(("PASS" if ctl else "FAIL", "K6c positive control: the watch sees a root read of a watched source before the "
+                "runs (%d event(s))" % len(ctl)))
+    inside = [e for e in ev if t0 <= e.get("t", 0) <= t1]
+    out.append(("PASS" if not inside else "FAIL", "K6c: no credential source was opened or read during the runs (%d event(s)%s)"
+                % (len(inside), ": %s" % sorted({(e.get("path"), e.get("name")) for e in inside})[:8] if inside else "")))
+    return out
 
 
 def main(argv):
@@ -239,12 +603,50 @@ def main(argv):
     s = sub.add_parser("a20")
     s.add_argument("--uid", type=int, required=True)
     s.add_argument("--gid", type=int, required=True)
+    s = sub.add_parser("k3")
+    s.add_argument("--expected", required=True)
+    s.add_argument("--out", required=True)
+    s.add_argument("--seconds", type=float, default=1800)
+    s.add_argument("--interval", type=float, default=0.25)
+    s.add_argument("--stop-file", dest="stop_file")
+    s.add_argument("--parent", type=int, help="stop when this process (the driver's phase) is gone")
+    s.add_argument("--name", help="the granted slot's variable: the probe's own named test, per process")
+    s.add_argument("docker", nargs="+")
+    s = sub.add_parser("k3judge")
+    s.add_argument("--summary", required=True)
+    s.add_argument("--granted", required=True)
+    s.add_argument("--ungranted", required=True)
+    s.add_argument("--refused")
     s = sub.add_parser("leaks")
     s.add_argument("--label", required=True)
     s.add_argument("--journal", action="store_true")
     s.add_argument("--proc", action="store_true")
+    s.add_argument("--exclude", action="append", default=[])
+    s.add_argument("--exempt-env-pidns", dest="exempt", action="append", default=[], type=int)
     s.add_argument("paths", nargs="*")
+    s = sub.add_parser("inotify")
+    s.add_argument("--out", required=True)
+    s.add_argument("--stop-file", dest="stop_file")
+    s.add_argument("--parent", type=int)
+    s.add_argument("--seconds", type=float, default=7200)
+    s.add_argument("paths", nargs="+")
+    s = sub.add_parser("inotifyjudge")
+    s.add_argument("--doc", required=True)
+    s.add_argument("--control-before", dest="control_before", type=float, required=True)
+    s.add_argument("--t0", type=float, required=True)
+    s.add_argument("--t1", type=float, required=True)
+    s.add_argument("--require", action="append", default=[])
     a = ap.parse_args(argv)
+    if a.cmd == "k3judge":
+        res = k3_judge(json.load(open(a.summary)), json.load(open(a.granted)), json.load(open(a.ungranted)),
+                       json.load(open(a.refused)) if a.refused else None)
+        for r, t in res:
+            ev("K3", r, t)
+        return 1 if FAILS else 0
+    if a.cmd == "inotifyjudge":
+        for r, t in inotify_judge(json.load(open(a.doc)), a.control_before, (a.t0, a.t1), a.require):
+            ev("K6", r, t)
+        return 1 if FAILS else 0
     if os.geteuid() != 0:
         print("refused: run as guest root (it reads every process and the service's state)", file=sys.stderr)
         return 2
@@ -252,8 +654,19 @@ def main(argv):
         netdriver(a.uid)
     elif a.cmd == "a20":
         a20(a.uid, a.gid)
+    elif a.cmd == "k3":
+        value = sys.stdin.read().strip("\n")
+        if len(value) < 16 or not re.fullmatch(r"[0-9a-f]{64}", a.expected):
+            print("refused: the secret on stdin is missing or too short, or --expected is not 64 lowercase hex", file=sys.stderr)
+            return 2
+        doc = k3_sample(value, a.expected, a.out, a.seconds, a.interval, a.stop_file, a.docker, parent=a.parent, name=a.name)
+        del value
+        ev("K3", "OBSERVED", "sampler finished: %d tick(s), %d container(s)" % (doc["ticks"], len(doc["containers"])))
+    elif a.cmd == "inotify":
+        doc = inotify_watch(a.paths, a.out, a.stop_file, a.parent, a.seconds)
+        ev("K6", "OBSERVED", "inotify watch finished: %d event(s) on %s" % (len(doc["events"]), doc["watched"]))
     else:
-        rc = leaks(a.label, a.paths, a.journal, a.proc)
+        rc = leaks(a.label, a.paths, a.journal, a.proc, a.exclude, a.exempt)
         if rc == 2:
             return 2
     return 1 if FAILS else 0
