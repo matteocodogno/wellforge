@@ -2648,3 +2648,19 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
   The regression test covers the broader spellings of an identity switch, 14 more mutants and 7 behaviour cases,
   40 checks in total. The forks of `install`, `derive-harness` and `register-runtime` run only before any run exists
   (`redeploy` refuses an open run). They are recorded here as reviewed.
+- **Independent QE4 (TRACEABILITY-QE4.md, measured at `d1ff298`): READY WITH CONDITIONS.**
+  - **Coverage:** no GAP and no silent downgrade. Every mandatory scenario has a phase in `POST_PHASES` or the pre
+    phases, or an operator decision.
+  - **Time:** create to destroy is 413-445 min against the 480 bound. The guard has only about 15-25 min of slack for
+    `revoke` in the worst operator timing. The operator step should come at about create + 25 min. Checkpoints: `k3`
+    starts at 125 min or earlier, `k6` at 277, `crash` at 369.
+  - **Fixed in the driver:**
+    - F4a: the tamper probes must refuse every target with an errno, from both identities.
+    - F4c: the EACCES control must see a real "Permission denied".
+    - C5/C6: RUNBOOK §4.4 now runs wrapup before collect and states the closure rule: FAIL=0, NOT-RUN=0, and BLOCKED
+      only the single accepted 5.8 line.
+  - **Operating conditions for the window:**
+    - C1: name the final candidate in the authorization.
+    - C2: run `stage` with the final sha and check `g1-state/sha`.
+    - C3: set `G1_WINDOW=acceptance` explicitly.
+    - C4: the root helpers get their first live use in `images`, `register`, `a1` and `run`.

@@ -192,8 +192,11 @@ pa_k7live() {
   [[ "$cpid" =~ ^[1-9][0-9]*$ ]] || die K7 "live: the exempted controller's pid is not in the judge's output"
   # the controller is not dumpable: its own uid cannot read its environment (negative control: root can)
   k7_eacces() {
+    local err
     # A20-exempt: the negative control must be the service uid to mean anything; only through a20_quiesced
-    if sudo -u wellforge /bin/cat "/proc/$cpid/environ" > /dev/null 2>&1 < /dev/null; then K7EACCES=readable; else K7EACCES=denied; fi
+    if err="$(sudo -u wellforge /bin/cat "/proc/$cpid/environ" 2>&1 > /dev/null < /dev/null)"; then K7EACCES=readable
+    elif [[ "$err" == *"Permission denied"* ]]; then K7EACCES=denied
+    else K7EACCES="other: ${err:0:200}"; fi      # a sudo or cat failure that is not EACCES proves nothing (QE4 F4c)
   }
   K7EACCES=unknown; a20_quiesced K7 k7_eacces
   [ "$K7EACCES" = denied ] || die K7 "live: the service identity can read the controller's environment (it is dumpable): $K7EACCES"

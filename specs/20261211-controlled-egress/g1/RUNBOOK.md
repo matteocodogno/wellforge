@@ -223,6 +223,11 @@ The guest now waits at a safe point (§2).
 
 ### 4.4 Evidence and destruction (§2.3 step 8)
 
+Before `collect`, run `g1-host.sh guest wrapup`. It cancels any open run and reports every run's reconciliation, any
+root-owned file in the state tree, and any failed A20 quiesce. G1 closes only if the `G1 SUMMARY` shows FAIL=0 and
+NOT-RUN=0, and its BLOCKED lines are exactly the operator-accepted ones. Today that is the single 5.8 literal I12b
+`ownership_mismatch` line. Any other BLOCKED stops closure (QE4 C5, C6).
+
 ```sh
 g1-host.sh collect     # g1-state/evidence-<instance>.txt and guest-<instance>.txt (kernel, distribution, sha, digest, template sha)
 g1-host.sh destroy     # limactl stop, limactl delete --force, the dedicated LIMA_HOME removed; host snapshot "after" == "before"

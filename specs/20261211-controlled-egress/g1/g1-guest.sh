@@ -1190,6 +1190,18 @@ print(json.dumps(out, sort_keys=True))'
   ev tamper OBSERVED "as the worker's mapped host uid $MAPPED: $AS_W"
   ev tamper OBSERVED "as the service identity: $AS_S"
   case "$AS_W$AS_S" in *WRITABLE*|'') die tamper "protected configuration or verification authority is writable by a worker or the service" ;; esac
+  # every target refused with an errno by both identities: a probe that did not run cannot pass (QE4 F4a)
+  /usr/bin/python3 -I -c 'import json, sys
+want = set(sys.argv[3:])
+for label, text in (("worker uid", sys.argv[1]), ("service identity", sys.argv[2])):
+    try:
+        d = json.loads(text)
+    except ValueError:
+        raise SystemExit("%s: the probe did not run: %r" % (label, text[:200]))
+    bad = sorted(p for p in want if not str(d.get(p, "")).startswith("errno:"))
+    if bad or set(d) != want:
+        raise SystemExit("%s: not refused with an errno for %s" % (label, bad or sorted(set(d) ^ want)))' "$AS_W" "$AS_S" "${TARGETS[@]}" \
+    || die tamper "a host write probe did not run or did not refuse every target (lines above)"
   ev tamper PASS "protected configuration (deployment, adapters, catalogue, operators, A1 records) and verification authority (gate closure, verifier definition, adapter code) refuse writes from the worker's host uid and the service identity"
   client cancel "$RUN" > /dev/null 2>&1 || true
   wait_closed tamper "$RUN" 900
