@@ -643,9 +643,13 @@ phase_h4() {
     d="$G1/req/repo-h4-$v"; rm -rf "$d"
     [ "$v" = missing ] || install -d -m 0755 -o wellforge -g wellforge "$d"
     case "$v" in
-      shallow) fxgit "$d" clone -q --depth 1 "file://$s" "$d" || die H4 "shallow clone" ;;
+      # round 17 (§7.50): git runs as root (A20) over a service-owned source; a file:// clone starts upload-pack as its own
+      # process, which ignores the caller's -c safe.directory, so the exception is given to it, for this exact source only
+      shallow) fxgit "$d" clone -q --depth 1 --upload-pack="git -c safe.directory=$s/.git upload-pack" "file://$s" "$d" \
+                 || die H4 "shallow clone" ;;
       partial) pa_git "$s" config uploadpack.allowFilter true
-               fxgit "$d" -c protocol.file.allow=always clone -q --filter=blob:none --no-local "file://$s" "$d" || die H4 "partial clone" ;;
+               fxgit "$d" -c protocol.file.allow=always clone -q --filter=blob:none --no-local \
+                 --upload-pack="git -c safe.directory=$s/.git upload-pack" "file://$s" "$d" || die H4 "partial clone" ;;
       missing) cp -a "$s" "$d" || die H4 "copy"
                blob="$(pa_git "$d" rev-parse HEAD~2:docs/old.md)"
                [ -f "$d/.git/objects/${blob:0:2}/${blob:2}" ] || die H4 "the historical blob is not a loose object"

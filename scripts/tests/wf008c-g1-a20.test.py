@@ -409,5 +409,43 @@ check("negative control: after a failed quiesce, a new one is refused without pa
       "STOP" not in got and not any(x.startswith("CMD") for x in got) and "RC 1" in got, repr(got))
 
 
+# round 17 (§7.50): git runs as root (A20) over service-owned fixtures. A file:// clone starts upload-pack as its own process,
+# which ignores the caller's -c safe.directory: every file:// clone must give upload-pack the exception for its exact source
+# (never a wildcard), and no driver file may write git configuration outside a command line
+def clone_audit(texts):
+    import re
+    bad = []
+    for n, t in texts.items():
+        for _n, ln, _c in joined(t):
+            code = code_part(ln)
+            if "clone" in code and "file://" in code:
+                m = re.search(r'--upload-pack="git -c safe\.directory=(\$\w+)/\.git upload-pack" "file://(\$\w+)"', code)
+                if not m or m.group(1) != m.group(2):
+                    bad.append("%s: a file:// clone without its exact-source upload-pack exception: %s" % (n, code.strip()[:160]))
+            if re.search(r"git[^|;&]*config\s+--(global|system)", code) or "safe.directory=*\" upload-pack" in code:
+                bad.append("%s: git configuration outside a command line, or a wildcard for upload-pack: %s" % (n, code.strip()[:160]))
+    return bad
+
+
+got = clone_audit(real)
+check("every file:// clone in the driver gives upload-pack its exact-source safe.directory exception (%d problem(s))"
+      % len(got), got == [], "; ".join(got))
+n_clone = sum(code_part(ln).count("file://") for t in real.values() for _n, ln, _c in joined(t) if "clone" in code_part(ln))
+check("the clone audit is not vacuous (%d file:// clone(s) seen)" % n_clone, n_clone >= 2)
+for desc, old_, new_ in (
+        ("the exception dropped from the shallow clone",
+         ' --upload-pack="git -c safe.directory=$s/.git upload-pack" "file://$s" "$d" \\\n                 || die H4 "shallow clone"',
+         ' "file://$s" "$d" \\\n                 || die H4 "shallow clone"'),
+        ("a wildcard given to upload-pack", 'safe.directory=$s/.git upload-pack" "file://$s" "$d" \\\n                 || die H4 "shallow',
+         'safe.directory=*" upload-pack" "file://$s" "$d" \\\n                 || die H4 "shallow'),
+        ("the exception naming another repository", '--upload-pack="git -c safe.directory=$s/.git upload-pack" "file://$s" "$d" || die H4 "partial',
+         '--upload-pack="git -c safe.directory=$d/.git upload-pack" "file://$s" "$d" || die H4 "partial')):
+    m = dict(real)
+    src = m["g1-phases-a.sh"]
+    hit = src.count(old_)
+    m["g1-phases-a.sh"] = src.replace(old_, new_)
+    check("negative control: %s is reported (fixture found %d)" % (desc, hit), hit == 1 and clone_audit(m) != [])
+
+
 print("%d failure(s)" % len(FAILS))
 sys.exit(1 if FAILS else 0)

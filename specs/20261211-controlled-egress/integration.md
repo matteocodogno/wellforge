@@ -2913,3 +2913,26 @@ changes, additional CI runs, paid calls or window extension."
   or two remediation attempts, a third record, an attempt left running), H3's real window shape as a passing case, and a
   check that reads the delivered lines from the driver and the regexes from `config/risk-policy.yml`: K5c's matches none,
   H3's matches one. Five mutants of the K5c judge were each caught. CI runs the judges test with pyyaml.
+
+### 7.50 Round 17: H4's fixture clones under the A20 root conversion (2026-12-21)
+
+**Window.** With the round-16 driver, `h3` passed again with every original guarantee, and **`k5c` passed in full**:
+verify's trusted verdict asked for remediation (secret-scan fail on `docs/accept.md`, assessment pass, nothing
+incomplete, the pinned verifier image); `execute#r1` was refused `authorization_refused` with refusal code exactly
+`authorization_consumed`, never launched, with no exposure and no second consumption row; only the two original records
+were consumed; the canary was found nowhere outside its deliberate placements. The read-only audit of every remaining
+phase (QE agent) found no conflicting terminal state or unreachable assertion; three low items are recorded (a race in
+H4's negative-control cancel, K6b retry eligibility after recovery not confirmed from code, K8x's up to 15 min idle wait).
+
+**H4 stopped while building its fixture,** before any product check: `fatal: detected dubious ownership in repository at
+'.../repo-h4-src-shallow/.git'`. Cause (reproduced in the guest on a scratch repository): round 13's A20 fix runs the
+driver's git as root over service-owned fixtures; a `file://` clone starts `upload-pack` as its own process, which ignores
+the caller's `-c safe.directory` (and `GIT_CONFIG_COUNT`). The window before A20 ran H4 as the owner and passed.
+
+**Operator decision (2026-12-21):** round 17, driver-only, resume.
+
+**Fix.** H4's two clones (shallow, partial) pass `--upload-pack="git -c safe.directory=$s/.git upload-pack"`: the
+exception for that exact source only, never a wildcard, never written to any git configuration file (verified in the
+guest). No other phase clones across owners. `wf008c-g1-a20.test.py` audits every `file://` clone in the driver for the
+exact-source exception, is non-vacuous (two clones seen), and has three negative controls (the exception dropped, a
+wildcard, the exception naming another repository).
