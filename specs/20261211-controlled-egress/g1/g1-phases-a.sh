@@ -648,7 +648,10 @@ phase_h4() {
       shallow) fxgit "$d" clone -q --depth 1 --upload-pack="git -c safe.directory=$s/.git upload-pack" "file://$s" "$d" \
                  || die H4 "shallow clone" ;;
       partial) pa_git "$s" config uploadpack.allowFilter true
-               fxgit "$d" -c protocol.file.allow=always clone -q --filter=blob:none --no-local \
+               # the checkout's lazy blob fetch is a second upload-pack: the one-shot remote.origin.uploadpack gives it the
+               # same exact-source exception, and nothing is written to the copy's configuration
+               fxgit "$d" -c protocol.file.allow=always -c remote.origin.uploadpack="git -c safe.directory=$s/.git upload-pack" \
+                 clone -q --filter=blob:none --no-local \
                  --upload-pack="git -c safe.directory=$s/.git upload-pack" "file://$s" "$d" || die H4 "partial clone" ;;
       missing) cp -a "$s" "$d" || die H4 "copy"
                blob="$(pa_git "$d" rev-parse HEAD~2:docs/old.md)"

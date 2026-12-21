@@ -422,6 +422,11 @@ def clone_audit(texts):
                 m = re.search(r'--upload-pack="git -c safe\.directory=(\$\w+)/\.git upload-pack" "file://(\$\w+)"', code)
                 if not m or m.group(1) != m.group(2):
                     bad.append("%s: a file:// clone without its exact-source upload-pack exception: %s" % (n, code.strip()[:160]))
+            if "clone" in code and "--filter=" in code and "file://" in code:
+                m2 = re.search(r'-c remote\.origin\.uploadpack="git -c safe\.directory=(\$\w+)/\.git upload-pack"', code)
+                m3 = re.search(r'"file://(\$\w+)"', code)
+                if not m2 or not m3 or m2.group(1) != m3.group(1):
+                    bad.append("%s: a partial clone whose lazy blob fetch lacks the exact-source exception: %s" % (n, code.strip()[:160]))
             if re.search(r"git[^|;&]*config\s+--(global|system)", code) or "safe.directory=*\" upload-pack" in code:
                 bad.append("%s: git configuration outside a command line, or a wildcard for upload-pack: %s" % (n, code.strip()[:160]))
     return bad
@@ -438,6 +443,12 @@ for desc, old_, new_ in (
          ' "file://$s" "$d" \\\n                 || die H4 "shallow clone"'),
         ("a wildcard given to upload-pack", 'safe.directory=$s/.git upload-pack" "file://$s" "$d" \\\n                 || die H4 "shallow',
          'safe.directory=*" upload-pack" "file://$s" "$d" \\\n                 || die H4 "shallow'),
+        ("the lazy-fetch exception dropped from the partial clone",
+         ' -c remote.origin.uploadpack="git -c safe.directory=$s/.git upload-pack" \\\n                 clone -q --filter',
+         ' \\\n                 clone -q --filter'),
+        ("the lazy-fetch exception naming another repository",
+         '-c remote.origin.uploadpack="git -c safe.directory=$s/.git upload-pack" \\\n',
+         '-c remote.origin.uploadpack="git -c safe.directory=$d/.git upload-pack" \\\n'),
         ("the exception naming another repository", '--upload-pack="git -c safe.directory=$s/.git upload-pack" "file://$s" "$d" || die H4 "partial',
          '--upload-pack="git -c safe.directory=$d/.git upload-pack" "file://$s" "$d" || die H4 "partial')):
     m = dict(real)

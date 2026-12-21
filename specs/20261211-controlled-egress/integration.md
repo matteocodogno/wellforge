@@ -2936,3 +2936,11 @@ exception for that exact source only, never a wildcard, never written to any git
 guest). No other phase clones across owners. `wf008c-g1-a20.test.py` audits every `file://` clone in the driver for the
 exact-source exception, is non-vacuous (two clones seen), and has three negative controls (the exception dropped, a
 wildcard, the exception naming another repository).
+
+**Round 17, completed in the same round (2026-12-21).** On resume, H4's shallow source passed (submit refused
+`base_invalid` naming `history_incomplete`, nothing created). The partial clone then failed at its checkout: the lazy blob
+fetch from the promisor remote is a second `upload-pack` process, which did not get the `--upload-pack` exception.
+Same defect, same clone: the partial clone also passes a one-shot `-c remote.origin.uploadpack="git -c
+safe.directory=$s/.git upload-pack"` (command line only; verified in the guest that nothing is written to the copy's
+configuration, which stays a plain promisor clone). The clone audit also requires that exception, with the exact source,
+on every `file://` partial clone (two more negative controls: dropped, naming another repository).
