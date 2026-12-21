@@ -53,7 +53,7 @@ case "$WINDOW" in
   *) printf 'g1-host: REFUSED: G1_WINDOW must be acceptance, diagnostic or g2\n' >&2; exit 1 ;;
 esac
 PRE_PHASES=(stage prereq install k1 catalogue predoctor)
-POST_PHASES=(register harness loopback suites a1 run k3 k3dual k4n k5d h2 h3 h4 h6 h7i h5r k6 k8x restart cancel enforcement fwdkill exitslice cancelloss net nonglobal crash crashrl n1s n1c tamper wiring k7 evidence final revoke summary)
+POST_PHASES=(register harness loopback suites a1 run k3 k3dual k4n k5d h2 h3 k5c h4 h6 h7i h5r k6 k8x restart cancel enforcement fwdkill exitslice cancelloss net nonglobal crash crashrl n1s n1c tamper wiring k7 evidence final revoke summary)
 [ "$WINDOW" != g2 ] || POST_PHASES=(register harness d7config d7n3 d7run d7n5 final summary)
 
 say() { printf 'g1-host: %s\n' "$*"; }

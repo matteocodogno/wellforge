@@ -511,7 +511,7 @@ sys.stdout.write(json.dumps(d) + "\n")' "$keep" "$SPROFILE" | fn catalogue set >
     IFS='|' read -r name toks cons <<< "$line"
     pa_judged "K5-$name" "${RUNS[$name]}" k5d --case "$name" --reason "$toks" --consumed "$cons" --events "$G1/work/k5d-events.txt"
   done
-  ev K5 INFO "consumed: phase h3 (the remediation round's execute#r1); the slot: refused at write (phase a1); positive control: phase run"
+  ev K5 INFO "consumed: phase k5c (the remediation round's execute#r1; round 16); the slot: refused at write (phase a1); positive control: phase run"
   pa_nothing_left K5
   mark k5d
 }
@@ -541,11 +541,10 @@ phase_h2() {
 phase_h3() {
   need register a1 run; load_node
   skip_if_done h3
-  # I13 H3 + K5 consumed: before the base, a secret added then removed (conf/a.env), one under an allow comment
+  # I13 H3 (K5 consumed moved to phase k5c, round 16): before the base, a secret added then removed (conf/a.env), one under an allow comment
   # (src/allowed.txt) and one listed in the repository's .gitleaksignore (src/ignored.txt); the execution adds a fourth
   # (the adapter's deliverable, docs/accept.md). Verify's trusted verdict must fail secret-scan with every one of them, the
-  # exclusions recorded and not honoured; the remediation round (execute#r1, the original execute's A1 key) is refused
-  # authorization_consumed; no secret value anywhere outside the places it was put on purpose
+  # exclusions recorded and not honoured; no secret value anywhere outside the places it was put on purpose
   local d k1 k2 k3 k4 cign base f dg run i k ex dc
   k1="$(pa_canary)"; k2="$(pa_canary)"; k3="$(pa_canary)"; k4="$(pa_canary)"
   d="$(pa_repo h3)"
@@ -585,6 +584,44 @@ print(" ".join(a["attempt_id"] for t in f["tasks"] if str(t["ref"]).split("#")[0
   ev H3 PASS "canaries: none of the four secret values is in the store, the attempt logs, the verdicts, journald, the evidence, the diagnostics or any process"
   pa_nothing_left H3
   mark h3
+}
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+phase_k5c() {
+  need register a1 run; load_node
+  skip_if_done k5c
+  # K5 consumed (round 16, integration.md §7.49; was a sub-check of H3 in round 13): a CLEAN fixture (no history before the
+  # base), and the execution adds one secret on a NEUTRAL line (no risk-policy critical_content keyword), so the trusted
+  # verifier's assessment passes, secret-scan fails and verify asks for REMEDIATION (historyverify: an incomplete check
+  # would outrank it, which is why H3's `token = ...` line could never reach it). The remediation round's execute#r1
+  # shares the original execute's A1 key (request digest, native-execute, attempt 1), already consumed: it must be refused
+  # authorization_consumed before launch, with no exposure and no second consumption row
+  local d k base f dg run ex i dc
+  k="$(pa_canary)"
+  d="$(pa_repo k5c)"
+  printf '# K5c fixture\n' | pa_put "$d" README.md; printf '' | pa_put "$d" docs/.keep; pa_commit "$d" "chore: baseline" > /dev/null
+  pa_spec "$d"; base="$(pa_commit "$d" "docs: spec 0001-accept")"
+  dc="\"note = \\\"$k\\\"\\n\""
+  set_adapters 0 yes allowed docs/accept.md "$dc"; restart_ready K5c
+  : > "$G1/work/adapters-set.json"
+  f="$(mkreq k5c "$d" "$base" "$EGRESS_ENV")"; dg="$(rdigest "$f")"
+  pa_authorize K5c "$dg" native-execute 1; pa_authorize K5c "$dg" native-review 1
+  run="$(submit K5c "$f")"
+  wait_closed K5c "$run" 2400
+  pa_judged K5c "$run" k5c --digest "$dg" --hv-image "$HID" --expect-findings docs/accept.md
+  set_adapters 0 yes allowed; restart_ready K5c
+  diag_phase
+  ex="$(/usr/bin/python3 -I -c 'import json,sys; f=json.load(open(sys.argv[1]))
+print(" ".join(a["attempt_id"] for t in f["tasks"] if str(t["ref"]).split("#")[0] == "execute" for a in t["attempts"]))' "$G1/work/facts-K5c-$run.json")"
+  # the deliberate placements, as in H3: the crafted repository, the run repository, the adapters file, the execute attempts
+  local excl=(--exclude "$d" --exclude /var/lib/wellforge/state/repo.git --exclude /etc/wellforge/adapters.json)
+  for i in $ex; do excl+=(--exclude "/var/lib/wellforge/state/attempts/$run/$i"); done
+  printf '%s' "$k" | /usr/bin/python3 -I "$HELPER" leaks --label "k5c-canary" --journal --proc "${excl[@]}" \
+    /var/lib/wellforge /etc/wellforge /run/wellforge "/run/user/$WF_UID" /var/log /tmp /var/tmp "$G1/evidence" "$G1/work" \
+    | tee -a "$EVF" || die K5c "the canary found outside its deliberate placements (no value is printed)"
+  unset k dc
+  pa_nothing_left K5c
+  mark k5c
 }
 
 # ════════════════════════════════════════════════════════════════════════════════════════════════════

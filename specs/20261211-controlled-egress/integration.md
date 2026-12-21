@@ -2872,3 +2872,44 @@ signature), the real shape as the positive control and 13 negative controls (an 
 reordered or incomplete signature, a second allowed line, harness traffic first, the verification container dying after
 the worker started, exiting non-zero or missing, no collector start, no stream, no launch, no signature, an allowed
 provider line). Six mutants of the attribution judge were each caught. All G1 driver suites pass; shellcheck is clean.
+
+### 7.49 Round 16: K5 consumed gets its own scenario (`k5c`) (2026-12-21)
+
+**Round-15 re-checks (recorded).** Security: consistent, 0 critical/high/medium, 2 low (the relay log's completeness is not
+verified; the judge executes product code, trusted only because it is the candidate's own tree). QE: ready with advisory
+conditions (a theoretical false FAIL if two refusal lines are logged out of order; three further negatives worth adding).
+With the round-15 driver, `k3dual` passed in the window (the one allowed relay line attributed to the product's probe),
+then `k4n`, `k5d` and `h2` passed.
+
+**H3 stopped on a round-13 sub-check.** Every H3 guarantee passed (the pinned verifier's trusted verdict fails
+secret-scan and names all four planted secrets by path, the exclusions are recorded and not honoured, the run is not
+accepted, only the two original A1 records were consumed). The "K5 consumed" sub-check round 13 placed in H3 failed:
+`exactly one remediation execute attempt (0)`.
+
+**Cause (driver assumption, from evidence).** The trusted verifier returned `assessment: incomplete`; its output names the
+reason: `risk is critical — escalation required ... diff content: docs/accept.md: 'token'`. H3's delivered line
+`token = "<canary>"` matches the product risk policy's `critical_content` (`\btokens?\b`), and
+`historyverify.delegated_outcome` ranks any incomplete check above remediation. So H3 can never schedule a remediation
+round: product behaviour as designed.
+
+**Operator decision (2026-12-21).** "Approved, round 16, driver-only. Keep all original H3 guarantees unchanged. Create an
+independent K5c scenario that demonstrably reaches remediation and verifies the exact authorization_consumed refusal before
+worker launch. Audit remaining scenarios for conflicting terminal states and unreachable assertions before resuming.
+Preserve previous evidence and reconcile all runs. Resume in the same guest if sufficient time remains. No product
+changes, additional CI runs, paid calls or window extension."
+
+**Fix (driver only).**
+- H3 keeps every original check; the K5 sub-check is removed from it, and the two-original-records check stays.
+- New phase `k5c` (after `h3`): a clean fixture (no history before the base); the execution delivers `docs/accept.md` with
+  one canary on a NEUTRAL line (`note = "<canary>"`). Judge mode `k5c` requires: verify delegated `remediation` with
+  secret-scan fail, assessment pass and no incomplete check; the pinned verifier image; findings exactly
+  `docs/accept.md`; exactly one `execute#r*` attempt, refused `authorization_refused` with refusal code exactly
+  `authorization_consumed` (the store code, as `authorization_expired` is recorded in K5d) and never launched; no exposure
+  and no consumption row for it; exactly the two original records consumed; not accepted, nothing left running. The canary
+  is searched outside its deliberate placements as in H3.
+- Tests: `wf008c-g1-judges.test.py` gains the K5c passing fixture and 19 negatives (incomplete delegated, assessment
+  incomplete or failed, secret-scan passed, another incomplete check, another image, an extra finding, no verdict,
+  accepted, wrong or generic refusal code, a non-authorization class, launched, its own consumption row, an exposure, no
+  or two remediation attempts, a third record, an attempt left running), H3's real window shape as a passing case, and a
+  check that reads the delivered lines from the driver and the regexes from `config/risk-policy.yml`: K5c's matches none,
+  H3's matches one. Five mutants of the K5c judge were each caught. CI runs the judges test with pyyaml.

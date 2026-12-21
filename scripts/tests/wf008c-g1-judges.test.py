@@ -178,14 +178,86 @@ def h3():
             lambda m: m["tasks"][4]["attempts"][0]["verdict"].update(exclusions=[["allow-comment", None]]), None),
            ("no trusted verdict printed", lambda m: m["tasks"][4]["attempts"][0].update(verdict=None), None),
            ("an accepted run", lambda m: m.update(lifecycle_reason="accepted"), None),
+           ("a third consumed record", lambda m: m["a1"].append({"attempt_id": "x", "procedure": "native-execute",
+                                                                 "attempt_seq": 1}), None)]
+    passes_and_negatives("H3", "h3", base, neg, expect_findings=H3_FIND, expect_exclusions=H3_EXCL)
+    # round 16 (§7.49): the window's real H3 shape (assessment incomplete, delegated incomplete, NO remediation round) passes
+    real = h3_base()
+    real["tasks"].pop(5)
+    real["tasks"][3]["attempts"][0].update(delegated="incomplete", history_checks={"assessment": "incomplete", "secret-scan": "fail"})
+    vs = verdicts("h3", real, expect_findings=H3_FIND, expect_exclusions=H3_EXCL)
+    check("H3: the window's real shape (assessment incomplete, no remediation round) passes (%s)" % fails(vs), not fails(vs))
+
+
+# ── round 16: the K5c fixture line is chosen from the PRODUCT's risk policy, not assumed ──────────────────────────────────
+def k5c_fixture_line():
+    import re
+    import yaml
+    root = os.path.join(HERE, "..", "..")
+    pol = yaml.safe_load(open(os.path.join(root, "wellforge-plugin", "config", "risk-policy.yml")))
+    regs = [re.compile(r, re.I) for r in pol.get("critical_content") or []]
+    drv = open(os.path.join(root, "specs", "20261211-controlled-egress", "g1", "g1-phases-a.sh")).read()
+    body = drv[drv.index("phase_k5c() {"):drv.index("phase_h4() {")]
+    h3body = drv[drv.index("phase_h3() {"):drv.index("phase_k5c() {")]
+    m = re.search(r'dc="\\"(\w+) = ', body)
+    m3 = re.search(r'dc="\\"(\w+) = ', h3body)
+    check("K5c fixture: the driver's delivered line is found (%s)" % (m.group(1) if m else None), bool(m))
+    canary = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    line = '%s = "%s"' % (m.group(1) if m else "token", canary)
+    check("K5c fixture: its delivered line matches NO critical_content pattern of the product's risk policy (assessment can "
+          "pass, so verify can ask for remediation): %r" % line.replace(canary, "ghp_<canary>"),
+          bool(m) and not any(r.search(line) for r in regs))
+    line3 = '%s = "%s"' % (m3.group(1) if m3 else "", canary)
+    check("K5c fixture: H3's delivered line DOES match one (why H3 cannot reach remediation): %r"
+          % line3.replace(canary, "ghp_<canary>"), bool(m3) and any(r.search(line3) for r in regs))
+
+
+# ── K5 consumed (round 16, §7.49: its own scenario) ───────────────────────────────────────────────────────────────────
+K5C_VERDICT = {"checks": {"assessment": "pass", "secret-scan": "fail", "history": "pass", "predating": "pass",
+                          "linear-history": "pass", "commit-lint": "pass"},
+               "findings": [["github-pat", "docs/accept.md"]], "exclusions": [], "findings_total": 1}
+
+
+def k5c():
+    ver = att("v", "failed", delegated="remediation", history_image=HV, history_checks=dict(K5C_VERDICT["checks"]))
+    r1 = att("r1", "failed", **{"class": "authorization_refused", "refusal_code": "authorization_consumed",
+                                "message": "the attempt authorization is already consumed", "launched": False})
+    base = doc([task("prepare", "succeeded", att("p")), task("execute", "succeeded", att("e")),
+                task("review", "succeeded", att("rv")), task("verify", "failed", ver),
+                task("verify#hv1", "succeeded", att("hv", verdict=K5C_VERDICT)), task("execute#r1", "failed", r1),
+                task("close", "skipped")],
+               a1=[{"attempt_id": "e", "procedure": "native-execute", "attempt_seq": 1, "record_id": "a"},
+                   {"attempt_id": "rv", "procedure": "native-review", "attempt_seq": 1, "record_id": "b"}],
+               exposures=[{"attempt_id": "e", "grant_name": "WF008C_SYNTHETIC"}])
+    neg = [("verify delegated incomplete (the H3 situation: an incomplete check outranks remediation)",
+            lambda m: m["tasks"][3]["attempts"][0].update(delegated="incomplete"), None),
+           ("an assessment that failed (remediation on footprint, not the secret)",
+            lambda m: m["tasks"][3]["attempts"][0]["history_checks"].update(assessment="fail"), None),
+           ("an assessment that is incomplete",
+            lambda m: m["tasks"][3]["attempts"][0]["history_checks"].update(assessment="incomplete"), None),
+           ("a secret-scan that passed", lambda m: m["tasks"][3]["attempts"][0]["history_checks"].update({"secret-scan": "pass"}), None),
+           ("another check incomplete", lambda m: m["tasks"][3]["attempts"][0]["history_checks"].update(history="incomplete"), None),
+           ("another verifier image", lambda m: m["tasks"][3]["attempts"][0].update(history_image="sha256:" + "1" * 64), None),
+           ("a verdict with an extra finding", lambda m: m["tasks"][4]["attempts"][0]["verdict"].update(
+               findings=[["github-pat", "docs/accept.md"], ["github-pat", "README.md"]]), None),
+           ("no trusted verdict printed", lambda m: m["tasks"][4]["attempts"][0].update(verdict=None), None),
+           ("an accepted run", lambda m: m.update(lifecycle_reason="accepted"), None),
            ("execute#r1 refused for another reason",
             lambda m: m["tasks"][5]["attempts"][0].update(refusal_code="authorization_missing", message="no record"), None),
+           ("execute#r1 refused with the generic code and only the message naming consumption",
+            lambda m: m["tasks"][5]["attempts"][0].update(refusal_code="authorization_refused"), None),
+           ("execute#r1 failed for a non-authorization class",
+            lambda m: m["tasks"][5]["attempts"][0].update({"class": "harness_failed"}), None),
            ("execute#r1 launched", lambda m: m["tasks"][5]["attempts"][0].update(launched=True), None),
            ("execute#r1 with its own consumption row", lambda m: m["a1"].append({"attempt_id": "r1", "procedure": "native-execute",
                                                                                 "attempt_seq": 1}), None),
            ("execute#r1 with an exposure", lambda m: m["exposures"].append({"attempt_id": "r1", "grant_name": "X"}), None),
-           ("no remediation attempt at all", lambda m: m["tasks"].pop(5), None)]
-    passes_and_negatives("H3", "h3", base, neg, expect_findings=H3_FIND, expect_exclusions=H3_EXCL)
+           ("no remediation attempt at all", lambda m: m["tasks"].pop(5), None),
+           ("two remediation attempts", lambda m: m["tasks"][5]["attempts"].append(dict(r1, attempt_id="r2")), None),
+           ("a third consumed record", lambda m: m["a1"].append({"attempt_id": "x", "procedure": "native-review",
+                                                                 "attempt_seq": 2}), None),
+           ("an attempt left running", lambda m: m["tasks"][2]["attempts"][0].update(state="running"), None)]
+    passes_and_negatives("K5c", "k5c", base, neg, expect_findings="docs/accept.md")
 
 
 def h6():
@@ -443,6 +515,8 @@ def main():
         k5d(tmp)
         h2()
         h3()
+        k5c()
+        k5c_fixture_line()
         h6()
         h5r()
         k8x(tmp)

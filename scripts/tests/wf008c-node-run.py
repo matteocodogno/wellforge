@@ -887,20 +887,47 @@ def judge(mode, f, a):
               and all(at.get("state") not in NOT_TERMINAL for at in _atts(f)),
               "%s: the run is not accepted and nothing is left running" % mode.upper())
         if mode == "h3":
-            # K5 consumed (round 13, P4): the remediation round shares the original execute's A1 key and is refused
-            r1 = [at for t in f.get("tasks") or [] if str(t.get("ref")).startswith("execute#r") for at in t.get("attempts") or []]
-            check(len(r1) == 1, "K5 consumed: exactly one remediation execute attempt (%d)" % len(r1))
-            for at in r1:
-                aid = at.get("attempt_id")
-                check(at.get("class") == "authorization_refused" and any(w in _words(at) for w in CONSUMED_WORDS)
-                      and at.get("launched") is False,
-                      "K5 consumed: execute#r1 refused authorization_consumed before launch (%s: %s)"
-                      % (at.get("refusal_code"), str(at.get("message"))[:160]))
-                check(not [e for e in exposures if e.get("attempt_id") == aid] and aid not in {r.get("attempt_id") for r in a1},
-                      "K5 consumed: no exposure record and no second consumption row for execute#r1")
+            # round 16 (§7.49): K5 consumed moved to its own scenario (`k5c`): this fixture's delivered line names a
+            # critical_content keyword, so the trusted assessment is incomplete and no remediation round is scheduled
             check(sorted((r.get("procedure"), r.get("attempt_seq")) for r in a1) == [("native-execute", 1), ("native-review", 1)],
-                  "K5 consumed: exactly the two original records were consumed, once each (%s)"
+                  "H3: exactly the two original records were consumed, once each (%s)"
                   % sorted((r.get("procedure"), r.get("attempt_seq")) for r in a1))
+    elif mode == "k5c":
+        # K5 consumed (round 16, §7.49; was part of H3 in round 13): a clean fixture whose delivered change adds a secret on a
+        # neutral line, so the trusted verifier's assessment passes, secret-scan fails and verify asks for REMEDIATION
+        # (historyverify.delegated_outcome); the remediation round's execute#r1 shares the original execute's A1 key and
+        # is refused authorization_consumed before launch
+        vs = [at for at in _atts(f, "verify") if at.get("history_checks")]
+        va = vs[0] if vs else {}
+        checks = va.get("history_checks") or {}
+        check(bool(va) and va.get("delegated") == "remediation" and checks.get("secret-scan") == "fail"
+              and checks.get("assessment") == "pass" and "incomplete" not in checks.values(),
+              "K5 consumed: verify's trusted verdict asks for remediation (secret-scan fail, assessment pass, no incomplete "
+              "check): delegated %s, %s" % (va.get("delegated"), checks))
+        check(bool(a.hv_image) and va.get("history_image") == a.hv_image, "K5 consumed: the verdict is the pinned verifier image's")
+        hv = [at.get("verdict") for t in f.get("tasks") or [] if str(t.get("ref")).startswith("verify#hv")
+              for at in t.get("attempts") or [] if at.get("verdict")]
+        paths = sorted({p for _r, p in (hv[0] if hv else {}).get("findings") or []})
+        want = [p for p in (a.expect_findings or "").split(",") if p]
+        check(bool(want) and paths == sorted(want),
+              "K5 consumed: the trusted verdict's findings are exactly the delivered secret (%s; got %s), values never"
+              % (want, paths))
+        r1 = [at for t in f.get("tasks") or [] if str(t.get("ref")).startswith("execute#r") for at in t.get("attempts") or []]
+        check(len(r1) == 1, "K5 consumed: exactly one remediation execute attempt (%d)" % len(r1))
+        for at in r1:
+            aid = at.get("attempt_id")
+            check(at.get("class") == "authorization_refused" and at.get("refusal_code") == "authorization_consumed"
+                  and at.get("launched") is False,
+                  "K5 consumed: execute#r1 refused exactly authorization_consumed before launch (%s: %s)"
+                  % (at.get("refusal_code"), str(at.get("message"))[:160]))
+            check(not [e for e in exposures if e.get("attempt_id") == aid] and aid not in {r.get("attempt_id") for r in a1},
+                  "K5 consumed: no exposure record and no second consumption row for execute#r1")
+        check(sorted((r.get("procedure"), r.get("attempt_seq")) for r in a1) == [("native-execute", 1), ("native-review", 1)],
+              "K5 consumed: exactly the two original records were consumed, once each (%s)"
+              % sorted((r.get("procedure"), r.get("attempt_seq")) for r in a1))
+        check(not _accepted(f) and (tasks.get("close") or {}).get("state") != "succeeded"
+              and all(at.get("state") not in NOT_TERMINAL for at in _atts(f)),
+              "K5 consumed: the run is not accepted and nothing is left running")
     elif mode == "h5r":
         # I13 H5, "the worker reports X, delivers Y" (QE correction 2; QE2 D4): the scenario must be EXERCISED (execute
         # delivered the run's head, a review succeeded and its REVIEW block named the base, i.e. revision X) and the
@@ -1078,7 +1105,7 @@ def main(argv):
     s.add_argument("run")
     s = sub.add_parser("judge")
     s.add_argument("mode", choices=("accepted", "enforcement", "cancel", "restart", "credential-refused", "credential-free",
-                                    "d7", "d7-unauthorized", "probe-mismatch", "k5d", "h2", "h3", "h6",
+                                    "d7", "d7-unauthorized", "probe-mismatch", "k5d", "k5c", "h2", "h3", "h6",
                                     "h5r", "k8x", "restart-seq1"))
     s.add_argument("facts")
     s.add_argument("--digest")
